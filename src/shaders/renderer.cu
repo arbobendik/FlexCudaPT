@@ -10,6 +10,10 @@ __device__ float3 operator+(float3 a, float3 b) { return make_float3(a.x + b.x, 
 __device__ float3 operator-(float3 a, float3 b) { return make_float3(a.x - b.x, a.y - b.y, a.z - b.z); }
 __device__ float3 operator*(float3 a, float3 b) { return make_float3(a.x * b.x, a.y * b.y, a.z * b.z); }
 __device__ float3 operator*(float3 a, float s) { return make_float3(a.x * s, a.y * s, a.z * s); }
+__device__ float4 mix(float4 a, float4 b, float t) {
+    return make_float4(a.x * (1 - t) + b.x * t, a.y * (1 - t) + b.y * t,
+        a.z * (1 - t) + b.z * t, a.w * (1 - t) + b.w * t);
+}
 __device__ float dot(float3 a, float3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 __device__ float3 cross(float3 a, float3 b) {
     return make_float3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
@@ -29,6 +33,14 @@ __device__ double random53(unsigned& state) {
     const unsigned low = (state = hash(state)) >> 6;
     return (high * 0x1p26 + low) * 0x1p-53;
 }
+// Cubic B-spline weights of the four texels around t
+__device__ float spline(float t, int k) {
+    return k == 0 ? (1 - t) * (1 - t) * (1 - t) / 6 : k == 1 ? (t * t * (3 * t - 6) + 4) / 6
+        : k == 2 ? (t * (t * (3 - 3 * t) + 3) + 1) / 6 : t * t * t / 6;
+}
+__device__ float4 texel(const Scene& scene, const Op& op, int x, int y) {
+    return scene.texels[op.texel + ((y + op.height) % op.height) * op.width + (x + op.width) % op.width];
+}
 // Surface a program resolves to at a UV, facing along the normal
 __device__ Surface shade(const Scene& scene, unsigned program, float3 normal, float u, float v) {
     float3 stack[STACK], *top = stack, saved[SLOTS];
@@ -38,10 +50,28 @@ __device__ Surface shade(const Scene& scene, unsigned program, float3 normal, fl
         case LOAD: *top++ = saved[op->texel]; break;
         case UV: *top++ = make_float3(u, v, 0); break;
         case NORMAL: *top++ = normal; break;
-        case IMAGE: case ALPHA: { // Repeating
-            const float4 texel = scene.texels[op->texel + unsigned(wrap(top[-1].y) * op->height) * op->width
-                + unsigned(wrap(top[-1].x) * op->width)];
-            top[-1] = op->code == IMAGE ? make_float3(texel.x, texel.y, texel.z) : make_float3(1, 1, 1) * texel.w;
+        case IMAGE: case ALPHA: case IMAGE_LINEAR: case ALPHA_LINEAR: case IMAGE_CUBIC: case ALPHA_CUBIC: { // Repeating
+            float x = wrap(top[-1].x) * op->width, y = wrap(top[-1].y) * op->height;
+            float4 color = texel(scene, *op, int(x), int(y));
+            if (op->code == IMAGE_LINEAR || op->code == ALPHA_LINEAR) {
+                x -= 0.5f; y -= 0.5f;
+                const int i = int(floorf(x)), j = int(floorf(y));
+                color = mix(mix(texel(scene, *op, i, j), texel(scene, *op, i + 1, j), x - i),
+                    mix(texel(scene, *op, i, j + 1), texel(scene, *op, i + 1, j + 1), x - i), y - j);
+            }
+            if (op->code == IMAGE_CUBIC || op->code == ALPHA_CUBIC) {
+                x -= 0.5f; y -= 0.5f;
+                const int i = int(floorf(x)), j = int(floorf(y));
+                color = make_float4(0, 0, 0, 0);
+                for (int k = 0; k < 16; ++k) {
+                    const float4 t = texel(scene, *op, i + k % 4 - 1, j + k / 4 - 1);
+                    const float w = spline(x - i, k % 4) * spline(y - j, k / 4);
+                    color = make_float4(color.x + t.x * w, color.y + t.y * w, color.z + t.z * w, color.w + t.w * w);
+                }
+            }
+            top[-1] = op->code == IMAGE || op->code == IMAGE_LINEAR || op->code == IMAGE_CUBIC
+                ? make_float3(color.x, color.y, color.z)
+                : make_float3(1, 1, 1) * color.w;
         } break;
         case ADD: --top; top[-1] = top[-1] + *top; break;
         case SUBTRACT: --top; top[-1] = top[-1] - *top; break;

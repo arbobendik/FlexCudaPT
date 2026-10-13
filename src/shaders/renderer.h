@@ -5,7 +5,8 @@
 struct Camera { float3 origin, x, y, z; };
 // Step of a program on a stack of values: pushes its value, the UV or the normal, replaces a UV with the color or alpha
 // there of the width * height linear texels from texel on, or combines the two topmost.
-enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, ADD, SUBTRACT, MULTIPLY, DOT_PRODUCT, STORE, LOAD };
+enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, ADD, SUBTRACT, MULTIPLY, DOT_PRODUCT, IMAGE_LINEAR,
+    ALPHA_LINEAR, IMAGE_CUBIC, ALPHA_CUBIC, STORE, LOAD };
 struct Op { unsigned code; union { float3 value; struct { unsigned texel, width, height; }; }; };
 // What a material's program leaves on the stack, from the bottom
 struct Surface { float3 normal, albedo; float metallic, roughness; float3 emissive; float transparency, ior; };
