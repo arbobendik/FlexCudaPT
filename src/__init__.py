@@ -1,4 +1,4 @@
-# Blender render engine: exports the scene as camera-space triangles and path traces it with the bundled OptiX binary.
+# Blender render engine: exports the scene as world-space triangles and path traces it with the bundled OptiX binary.
 import bpy, bmesh, math, numpy, os, struct, subprocess
 from mathutils import Matrix
 
@@ -65,8 +65,29 @@ class Flex(bpy.types.RenderEngine):
         with Reported(self): self.render_layer(depsgraph)
 
     def render_layer(self, depsgraph):
+        render, self.eye = depsgraph.scene.render, None
+        views = [view.name for view in (render.stereo_views if render.views_format == 'STEREO_3D' else render.views)
+            if view.use] if render.use_multiview else ['']
+        for k, view in enumerate(views):
+            if k and self.test_break(): return
+            self.render_view(depsgraph, view, k, len(views))
+
+    # The camera of the view rendered, its matrix and its projection, as Blender offsets, turns and shifts it for an eye
+    def viewer(self, depsgraph):
+        render, camera = depsgraph.scene.render, self.camera_override
+        x, y = render.resolution_x, render.resolution_y
+        projection = camera.calc_matrix_camera(depsgraph, x=x, y=y)
+        fit, aspect = camera.data.sensor_fit, y * render.pixel_aspect_y / (x * render.pixel_aspect_x)
+        side = 1 if fit == 'HORIZONTAL' or fit == 'AUTO' and aspect <= 1 else aspect  # What shifts are shares of
+        shift = 2 * side * (self.camera_shift_x(camera) - camera.data.shift_x)
+        if projection[3][3] == 1: projection[0][3] -= shift
+        else: projection[0][2] += shift
+        return Matrix(self.camera_model_matrix(camera)), projection, camera
+
+    # Shows the result after ever larger batches of samples, until it has them all or the render is cancelled
+    def render_view(self, depsgraph, view, k, views):
         scene = depsgraph.scene_eval
-        view = scene.camera.matrix_world.normalized().inverted()
+        if view: self.active_view_set(view)
         vertices = []
         uvs = []
         materials = []
@@ -104,7 +125,7 @@ class Flex(bpy.types.RenderEngine):
                     disk(bm, 32, *2 * [2 * SUN_DISTANCE * math.tan(light.angle / 2)], SUN_DISTANCE)
                 else: bmesh.ops.create_icosphere(bm, subdivisions=3, radius=radius)
             bmesh.ops.triangulate(bm, faces=bm.faces[:])
-            bm.transform(view @ instance.matrix_world)
+            bm.transform(instance.matrix_world)
             if ob.type == 'LIGHT':
                 area = sum(face.calc_area() for face in bm.faces if not face.material_index)
                 # Sun irradiance, else watts
@@ -124,8 +145,16 @@ class Flex(bpy.types.RenderEngine):
                 world = tint(node.inputs['Color'], textures, texels)
                 world[:3] = [c * node.inputs['Strength'].default_value for c in world[:3]]
         materials.extend((*world[:3], 0, 0, 0, *world[3:], 0, 1, 1, 0, 0))
-        focal = scene.camera.calc_matrix_camera(depsgraph, x=scene.render.resolution_x,
-            y=scene.render.resolution_y)[1][1]
+        matrix, projection = self.viewer(depsgraph)[:2] if view else (scene.camera.matrix_world.normalized(),
+            scene.camera.calc_matrix_camera(depsgraph, x=scene.render.resolution_x, y=scene.render.resolution_y))
+        right = matrix.col[0].xyz / projection[0][0]
+        up = matrix.col[1].xyz / projection[1][1]
+        center = right * projection[0][2] + up * projection[1][2] - matrix.col[2].xyz
+        # The renderer looks along the cross product of the rays' directions per NDC y and x, which points backwards in
+        # a camera mirrored by a negative scale. It is asked for that camera upside down, one not mirrored, up
+        # turned over, whose picture is then read from its other end
+        mirrored = matrix.determinant() < 0
+        if mirrored: up = -up
         width = self.resolution_x
         height = self.resolution_y
         triangles = numpy.array(vertices, 'f').reshape(-1, 3, 3)
@@ -135,20 +164,21 @@ class Flex(bpy.types.RenderEngine):
         # tiny emitters after bright ones keep intervals of their power.
         normals = numpy.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
         power = numpy.cumsum(numpy.linalg.norm(normals, axis=1) * materials[:-1, 3:6].sum(1))
-        # Scene on stdin: triangle count, texel count, focal, world axes in camera space; per triangle 9 vertex floats,
-        # 6 UV floats, a material of 6 floats and 9 integers (then the world's), the power; then the texels. Radiance
-        # sums and sample count per pixel on stdout.
-        axes = [c for column in view.col[:3] for c in column[:3]]
-        description = b''.join((struct.pack('<II10f', len(power), len(texels) // 4, focal, *axes),
+        # Scene on stdin: triangle count, texel count, the camera's origin and its ray direction per NDC x, per NDC y
+        # and at the center; per triangle 9 vertex floats, 6 UV floats, a material of 6 floats and 9 integers (then the
+        # world's), the power; then the texels. Radiance sums and sample count per pixel on stdout.
+        header = struct.pack('<II12f', len(power), len(texels) // 4, *matrix.translation, *right, *up, *center)
+        description = b''.join((header,
             triangles.tobytes(), numpy.array(uvs, 'f').tobytes(),
             numpy.hstack((materials[:, :6].astype('f').view('I'), materials[:, 6:].astype('I'))).tobytes(),
             power.astype('d').tobytes(), texels.tobytes()))
         output = subprocess.run([BINARY, str(width), str(height), str(scene.flex_samples)], input=description,
             stdout=subprocess.PIPE, check=True).stdout
         # Blender rows run bottom to top
-        sums = numpy.frombuffer(output, numpy.float32).reshape(height, width, 4)[::-1]
+        sums = numpy.frombuffer(output, numpy.float32).reshape(height, width, 4)[
+            ::1 if mirrored else -1]
         # Of this view layer alone, else the first of them all is written; Blender clips it to the render border
-        result = self.begin_result(0, 0, width, height, layer=depsgraph.view_layer.name)
+        result = self.begin_result(0, 0, width, height, layer=depsgraph.view_layer.name, view=view)
         border = depsgraph.scene.render
         x = int(border.use_border * border.border_min_x * width)
         y = int(border.use_border * border.border_min_y * height)
