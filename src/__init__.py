@@ -1,8 +1,11 @@
 # Blender render engine: exports the scene as world-space triangles and path traces it with the bundled OptiX binary.
-import bpy, bmesh, fcntl, math, numpy, os, struct, subprocess, types
+import bpy, bmesh, fcntl, gpu, math, numpy, os, struct, subprocess, types
+from gpu_extras.presets import draw_texture_2d
 from mathutils import Matrix
 
 SUN_DISTANCE = 1e5
+SUN_MIN_ANGLE = 1e-4  # Blender's parallel sun of angle 0 as the smallest disk, which delivers the same irradiance
+VIEWPORT_SAMPLES = 4  # Per redraw
 BINARY = os.path.join(os.path.dirname(__file__), 'renderer')
 # Material: baseColor, emission, then first texel, width, height and ramp of each one's texture; a hidden flag follows
 GRAY = [0.8, 0.8, 0.8, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 0]
@@ -61,6 +64,15 @@ class Flex(bpy.types.RenderEngine):
     bl_idname = 'FLEX'
     bl_label = 'Flex'
 
+    def __init__(self, source):  # Blender calls it twice: with the engine it made, then with this instance itself
+        super().__init__(source)
+        if source is self: return
+        self.visible = ()  # Names of the instances the renderer was last started on
+        self.mirrored = False  # Whether the view last asked for is, by its camera's negative scale
+        self.upended = False  # Whether the scene last piped was exported for such a view
+        self.facing = None  # Whether a viewport's view is one, none of a render, whose scene's camera tells
+        self.texture = None  # The viewport's view as last traced
+
     def start(self, depsgraph):  # Starts the renderer on the exported scene
         scene = depsgraph.scene_eval
         vertices = []
@@ -97,7 +109,7 @@ class Flex(bpy.types.RenderEngine):
                 for face in bm.faces: face.material_index = 1
                 if light.type == 'AREA': disk(bm, sides, *size, 0)
                 elif light.type == 'SUN':
-                    disk(bm, 32, *2 * [2 * SUN_DISTANCE * math.tan(light.angle / 2)], SUN_DISTANCE)
+                    disk(bm, 32, *2 * [2 * SUN_DISTANCE * math.tan(max(light.angle, SUN_MIN_ANGLE) / 2)], SUN_DISTANCE)
                 else: bmesh.ops.create_icosphere(bm, subdivisions=3, radius=radius)
             bmesh.ops.triangulate(bm, faces=bm.faces[:])
             bm.transform(instance.matrix_world)
@@ -214,6 +226,33 @@ class Flex(bpy.types.RenderEngine):
         pixels = (sums / sums[..., 3:])[y:y + result.resolution_y, x:x + result.resolution_x]
         result.layers[0].passes['Combined'].rect.foreach_set(pixels.ravel())
         self.end_result(result)
+
+    # Restarts the renderer when what it renders changed. Blender also reports selection, scene settings and cameras
+    # here, which need none.
+    def view_update(self, context, depsgraph):
+        self.facing = context.region_data.view_matrix.determinant() < 0
+        visible = [instance.object.name for instance in depsgraph.object_instances]
+        if visible != self.visible or any(not isinstance(update.id, (bpy.types.Scene, bpy.types.Camera))
+                and getattr(update.id, 'type', '') != 'CAMERA' for update in depsgraph.updates):
+            self.visible = visible
+            self.start(depsgraph)
+
+    def view_draw(self, context, depsgraph):  # Draws the viewport's view, after a few more samples while it lacks any
+        region = context.region
+        scene = depsgraph.scene
+        sums = self.trace(region.width, region.height, scene.flex_samples, VIEWPORT_SAMPLES,
+            context.region_data.view_matrix.inverted(), context.region_data.window_matrix)
+        if len(sums):
+            pixels = (sums * (1 / sums[0, 0, 3])).ravel()
+            self.texture = gpu.types.GPUTexture((region.width, region.height), format='RGBA32F',
+                data=gpu.types.Buffer('FLOAT', len(pixels), pixels))
+            self.tag_redraw()
+        if self.texture is None: return  # No view traced yet: the renderer stopped before its first
+        gpu.state.blend_set('ALPHA_PREMULT')
+        self.bind_display_space_shader(scene)
+        draw_texture_2d(self.texture, (0, 0), region.width, region.height)
+        self.unbind_display_space_shader()
+        gpu.state.blend_set('NONE')
 
 class RENDER_PT_flex(bpy.types.Panel):  # Render properties of the Flex engine
     bl_label = 'Flex'
