@@ -6,6 +6,7 @@ from mathutils import Matrix
 SUN_DISTANCE = 1e5
 SUN_MIN_ANGLE = 1e-4  # Blender's parallel sun of angle 0 as the smallest disk, which delivers the same irradiance
 VIEWPORT_SAMPLES = 4  # Per redraw
+RENDER_SAMPLES = 64  # At most, per update of a final render
 BINARY = os.path.join(os.path.dirname(__file__), 'renderer')
 # Material: baseColor, emission, then first texel, width, height and ramp of each one's texture; a hidden flag follows
 GRAY = [0.8, 0.8, 0.8, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 0]
@@ -182,6 +183,7 @@ class Flex(bpy.types.RenderEngine):
     def render(self, depsgraph):
         with Reported(self): self.render_layer(depsgraph)
 
+    # Each view of a render of several, as stereo's eyes, by its own camera and alone, else the one of no name
     def render_layer(self, depsgraph):
         render, self.eye = depsgraph.scene.render, None
         views = [view.name for view in (render.stereo_views if render.views_format == 'STEREO_3D' else render.views)
@@ -214,17 +216,22 @@ class Flex(bpy.types.RenderEngine):
         # Past the first view what changed is piped: anew where the camera's kind or place needs it alone
         self.start(types.SimpleNamespace(scene_eval=depsgraph.scene_eval, scene=scene, mode=depsgraph.mode, updates=[],
             object_instances=depsgraph.object_instances, view_layer=depsgraph.view_layer) if k else depsgraph)
-        eye = view and self.viewer(depsgraph)[:2]
-        sums = self.trace(width, height, scene.flex_samples, scene.flex_samples, *eye) if view else self.trace(width,
-            height, scene.flex_samples, scene.flex_samples, scene.camera.matrix_world.normalized(),
+        if view: camera = self.viewer(depsgraph)[:2]
+        else: camera = (scene.camera.matrix_world.normalized(),
             scene.camera.calc_matrix_camera(depsgraph, x=scene.render.resolution_x, y=scene.render.resolution_y))
         # Of this view layer alone, else the first of them all is written; Blender clips it to the render border
         result = self.begin_result(0, 0, width, height, layer=depsgraph.view_layer.name, view=view)
         border = depsgraph.scene.render
         x = int(border.use_border * border.border_min_x * width)
         y = int(border.use_border * border.border_min_y * height)
-        pixels = (sums / sums[..., 3:])[y:y + result.resolution_y, x:x + result.resolution_x]
-        result.layers[0].passes['Combined'].rect.foreach_set(pixels.ravel())
+        count = 1
+        while (len(sums := self.trace(width, height, scene.flex_samples, min(count, RENDER_SAMPLES), *camera))
+                and not self.test_break()):
+            count = int(sums[0, 0, 3])
+            pixels = sums[y:y + result.resolution_y, x:x + result.resolution_x] * (1 / count)
+            result.layers[0].passes['Combined'].rect.foreach_set(pixels.ravel())
+            self.update_result(result)
+            self.update_progress((k + count / scene.flex_samples) / views)
         self.end_result(result)
 
     # Restarts the renderer when what it renders changed. Blender also reports selection, scene settings and cameras
