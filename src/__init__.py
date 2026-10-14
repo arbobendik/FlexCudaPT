@@ -16,17 +16,22 @@ OPS = {'END': lambda *surface: numpy.sum(numpy.resize(surface[4], 3)), **dict.fr
     'ALPHA', 'NORMAL_MAP')), 'ADD': numpy.add, 'SUBTRACT': numpy.subtract, 'MULTIPLY': numpy.multiply,
     'DOT_PRODUCT': numpy.dot, **dict.fromkeys(('IMAGE_LINEAR', 'ALPHA_LINEAR', 'IMAGE_CUBIC',
     'ALPHA_CUBIC', 'STORE', 'LOAD'))}
-# Surface: expressions of its normal, albedo, metallic, roughness, emissive, transparency and ior
-GRAY = [('NORMAL',), 0.8, 0, 0.5, 0, 0, 1.5]
-BLACK = [('NORMAL',), 0, 0, 1, 0, 0, 1.5]
+# Surface: expressions of its normal, albedo, metallic, roughness, emissive, transparency, ior, absorption and density
+GRAY = [('NORMAL',), 0.8, 0, 0.5, 0, 0, 1, 1, 0]
+BLACK = [('NORMAL',), 0, 0, 1, 0, 0, 1, 1, 0]
 # Albedo, metallic, roughness, emissive, its strength, transparency and ior per shader node, each the name of an input
-# or a constant; any other shader is diffuse
+# or a constant; an ior of 1 reflects nothing specularly, as Cycles' diffuse shaders. Volume shaders on surfaces
+# reflect nothing, and rays pass through a portal without a position or direction; any other shader is diffuse.
 SHADERS = {'BSDF_PRINCIPLED': ('Base Color', 'Metallic', 'Roughness', 'Emission Color', 'Emission Strength',
         'Transmission Weight', 'IOR'), 'BSDF_METALLIC': ('Base Color', 1, 'Roughness', 0, 0, 0, 1.5),
     'EEVEE_SPECULAR': ('Base Color', 0, 'Roughness', 'Emissive Color', 1, 'Transparency', 1.5),
+    **dict.fromkeys(('PRINCIPLED_VOLUME', 'VOLUME_ABSORPTION', 'VOLUME_SCATTER', 'VOLUME_COEFFICIENTS'),
+        (0, 0, 1, 0, 0, 0, 1)), 'BSDF_RAY_PORTAL': ('Color', 0, 0, 0, 0, 1, 1),
     'BSDF_GLOSSY': ('Color', 1, 'Roughness', 0, 0, 0, 1.5), 'BSDF_GLASS': ('Color', 0, 'Roughness', 0, 0, 1, 'IOR'),
     'BSDF_REFRACTION': ('Color', 0, 'Roughness', 0, 0, 1, 'IOR'), 'BSDF_TRANSPARENT': ('Color', 0, 0, 0, 0, 1, 1),
-    'EMISSION': (0, 0, 1, 'Color', 'Strength', 0, 1.5), 'BACKGROUND': (0, 0, 1, 'Color', 'Strength', 0, 1.5)}
+    'EMISSION': (0, 0, 1, 'Color', 'Strength', 0, 1), 'BACKGROUND': (0, 0, 1, 'Color', 'Strength', 0, 1)}
+# Absorption color and density per volume shader node; any other absorbs nothing
+VOLUMES = {'VOLUME_ABSORPTION': ('Color', 'Density'), 'PRINCIPLED_VOLUME': ('Absorption Color', 'Density')}
 # Luminance of a color and mean of a vector, as Blender converts them to values
 WEIGHTS = {'RGBA': numpy.array((0.2126, 0.7152, 0.0722)), 'VECTOR': numpy.full(3, 1 / 3)}
 # Blender's material panels the engine shows: the slots, the surface's nodes and the generic ones
@@ -134,7 +139,8 @@ def image(node, inputs, index):
 # The nodes resolved exactly: the expression of an output by its index, given those of the node's enabled inputs. An
 # image is read at the UV without a vector and is pink when missing; mixes blend plainly unless by an operation; a
 # mapping of points scales and moves them without rotating. A normal map bends the normal by its strength toward the
-# color's normal in tangent space and keeps it in any other space.
+# color's normal in tangent space and keeps it in any other space. Added shaders sum their iors' excess over 1, as
+# Cycles sums their reflections.
 NODES = {'NORMAL_MAP': lambda node, inputs, index: mix(('NORMAL',), ('NORMAL_MAP', inputs[1]), inputs[0])
         if node.space == 'TANGENT' else ('NORMAL',), 'REROUTE': lambda node, inputs, index: inputs[0],
     'TEX_IMAGE': image,
@@ -143,7 +149,8 @@ NODES = {'NORMAL_MAP': lambda node, inputs, index: mix(('NORMAL',), ('NORMAL_MAP
         ('ADD', ('MULTIPLY', clamp(inputs[0]), 255 / 256), 0.5 / 256), node),
     'MIX': lambda node, inputs, index: mix(inputs[1], (node.blend_type, *inputs[1:])
         if OPS.get(getattr(node, 'blend_type', 0)) else inputs[2], inputs[0]),
-    'ADD_SHADER': lambda node, inputs, index: [mix(a, b, 0.5) if attribute in (2, 3, 6) else ('ADD', a, b)
+    'ADD_SHADER': lambda node, inputs, index: [mix(a, b, 0.5) if attribute in (2, 3, 7)
+        else ('SUBTRACT', ('ADD', a, b), 1) if attribute == 6 else ('ADD', a, b)
         for attribute, (a, b) in enumerate(zip(*inputs))],
     'MATH': lambda node, inputs, index: (node.operation, *inputs[:2]) if OPS.get(node.operation) else inputs[0],
     'MAPPING': lambda node, inputs, index: ('ADD', ('MULTIPLY', inputs[0], inputs[3]), inputs[1])
@@ -177,23 +184,31 @@ def resolve(socket, groups=()):
         if node.type in ('MATH', 'MIX_RGB') and node.use_clamp or node.type == 'MIX' and node.clamp_result:
             value = clamp(value)
     else:  # Alpha fades a shader into full transparency without refraction
-        albedo, metallic, roughness, emissive, strength, transparency, ior = (get(source) if isinstance(source, str)
-            else source for source in SHADERS.get(node.type, ('Color', 0, 1, 0, 0, 0, 1.5)))
+        albedo, metallic, roughness, emissive, strength, transparency, ior, absorption, density = (get(source)
+            if isinstance(source, str) else source for source in SHADERS.get(node.type, ('Color', 0, 1, 0, 0, 0, 1))
+            + VOLUMES.get(node.type, (1, 0)))
         value = [get('Normal', ('NORMAL',)), albedo, metallic, roughness, ('MULTIPLY', emissive, strength),
-            mix(1, transparency, get('Alpha', 1)), mix(1, ior, get('Alpha', 1))]
+            mix(1, transparency, get('Alpha', 1)), mix(1, ior, get('Alpha', 1)), absorption, density]
     if socket.type == 'VALUE' and output.type in WEIGHTS: return 'DOT_PRODUCT', value, WEIGHTS[output.type]
     if socket.type == 'SHADER' and not isinstance(value, list): value = [*BLACK[:4], value, *BLACK[5:]]  # Emits it
     return value
 
-# The material's surface as rows, one or none: the row of its surface; none for volumes without a surface shader and
-# for textured alpha
+def upstream(socket, nodes):  # nodes, with those the socket receives from through links that are not muted added
+    for node in {link.from_node for link in socket.links if not link.is_muted} - nodes:
+        nodes.add(node)
+        for input in node.inputs: upstream(input, nodes)
+    return nodes
+
+# The material's surface as rows, one or none: the row of its surface, absorbing as its volume, black without an output;
+# none for volumes without a surface shader and for textured alpha of a Principled BSDF the surface receives from
 def shade(material, program):
     output = material.node_tree.get_output_node('CYCLES')
-    shaders = [node for node in material.node_tree.nodes if node.type == 'BSDF_PRINCIPLED'][:1]
-    if not (output and output.inputs['Surface'].is_linked) or any(isinstance(fold(resolve(node.inputs['Alpha'])), tuple)
-            for node in shaders):
+    if not output: return [program(BLACK)]
+    if output.inputs['Volume'].is_linked and not output.inputs['Surface'].is_linked or any(
+            node.type == 'BSDF_PRINCIPLED' and isinstance(fold(resolve(node.inputs['Alpha'])), tuple)
+            for node in upstream(output.inputs['Surface'], set())):
         return []
-    return [program(resolve(output.inputs['Surface']))]
+    return [program([*resolve(output.inputs['Surface'])[:7], *resolve(output.inputs['Volume'])[7:]])]
 
 def disk(bm, sides, x, y, z):  # Polygon at height z around the ellipse with diameters x, y
     bmesh.ops.create_circle(bm, cap_ends=True, segments=sides, radius=0.5 / math.cos(math.pi / sides),
