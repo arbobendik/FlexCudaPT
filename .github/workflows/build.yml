@@ -1,9 +1,8 @@
-# Builds the extension on pushes to main and on pull requests; a v* tag also publishes it as a release.
+# Builds the extension on pushes to main and on pull requests; every push to main also publishes it as a release.
 name: build
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
 
 permissions:
@@ -19,19 +18,40 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - name: Install the CUDA compiler and headers
         run: |
           wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
           sudo dpkg -i cuda-keyring_1.1-1_all.deb
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cuda-nvcc-13-4 xxd
+      # The third number counts the commits, but goes on past the highest release there is, as a rewritten history can count
+      # fewer; a commit that has its release already, as on a repeated run, keeps that number and gets no second one
+      - name: Version
+        run: |
+          minor=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\)\..*/\1/p' src/blender_manifest.toml)
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | "\(.tag_name) \(.target_commitish) \(.draft)"' > "$RUNNER_TEMP/releases"
+          number=$(awk -v tag="v$minor." -v sha="$GITHUB_SHA" -v next_="$(git rev-list --count HEAD)" '
+            { number = substr($1, length(tag) + 1) }
+            index($1, tag) == 1 && number ~ /^[0-9]+$/ {
+              if (number + 0 >= next_ + 0) next_ = number + 1
+              if ($2 == sha && $3 == "false") released = number
+            }
+            END { print released ? released : next_ }' "$RUNNER_TEMP/releases")
+          sed -i "s/^\(version = \"[0-9]*\.[0-9]*\)\.[0-9]*\"/\1.$number\"/" src/blender_manifest.toml
+          echo "VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' src/blender_manifest.toml)" >> "$GITHUB_ENV"
+          if grep -qxF "v$minor.$number $GITHUB_SHA false" "$RUNNER_TEMP/releases"; then echo "RELEASED=yes" >> "$GITHUB_ENV"; fi
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: make
       - uses: actions/upload-artifact@v7
         with:
           path: build/flex.zip
           archive: false
       - name: Release
-        if: startsWith(github.ref, 'refs/tags/')
-        run: gh release create "$GITHUB_REF_NAME" build/flex.zip --generate-notes
+        if: github.event_name == 'push' && env.RELEASED != 'yes'
+        run: gh release create "v$VERSION" build/flex.zip --target "$GITHUB_SHA" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
