@@ -481,6 +481,11 @@ __device__ SampleBSDF sampleBSDF(float3 in_dir, float3 n, const Surface& materia
     return sample;
 }
 
+// Logarithm of a to the base b, zero where undefined
+__device__ float logarithm(float a, float b) { return a > 0 && b > 0 && b != 1 ? logf(a) / logf(b) : 0; }
+__device__ float3 divide(float3 a, float3 b) {
+    return make_float3(b.x != 0 ? a.x / b.x : 0, b.y != 0 ? a.y / b.y : 0, b.z != 0 ? a.z / b.z : 0);
+}
 // Cubic B-spline weights of the four texels around t
 __device__ float spline(float t, int k) {
     return k == 0 ? (1 - t) * (1 - t) * (1 - t) / 6 : k == 1 ? (t * t * (3 * t - 6) + 4) / 6
@@ -526,6 +531,19 @@ __device__ Surface shade(const Scene& scene, unsigned program, float3 normal, Ma
         case SUBTRACT: --top; top[-1] = top[-1] - *top; break;
         case MULTIPLY: --top; top[-1] = top[-1] * *top; break;
         case DOT_PRODUCT: --top; top[-1] = make_float3(1, 1, 1) * dot(top[-1], *top); break;
+        case MAXIMUM: --top;
+            top[-1] = make_float3(fmaxf(top[-1].x, top->x), fmaxf(top[-1].y, top->y), fmaxf(top[-1].z, top->z));
+            break;
+        case LOGARITHM: --top;
+            top[-1] = make_float3(logarithm(top[-1].x, top->x), logarithm(top[-1].y, top->y),
+                logarithm(top[-1].z, top->z));
+            break;
+        case MULTIPLY_ADD: top -= 2; top[-1] = top[-1] * top[0] + top[1]; break;
+        case DIVIDE: --top; top[-1] = divide(top[-1], *top); break;
+        case SNAP: { --top;
+            const float3 q = divide(top[-1], *top);
+            top[-1] = make_float3(floorf(q.x) * top->x, floorf(q.y) * top->y, floorf(q.z) * top->z);
+        } break;
     }
     return {normalize(stack[0]), stack[1], stack[2].x, stack[3].x, stack[4], stack[5].x, stack[6].x, stack[7],
         stack[8].x};
