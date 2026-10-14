@@ -37,6 +37,7 @@ def plane(name, x, y=0, size=1):  # Square at height 0 with a Principled BSDF, r
     mesh.normals_split_custom_set([(0, 0.01 if name == 'colored' else 0, 1)] * len(mesh.loops))
     mesh.materials.append(bpy.data.materials.new(name))
     add(mesh, (x, y, 0))
+    mesh.materials[0].node_tree.nodes['Principled BSDF'].inputs['IOR'].default_value = 1  # Pure colors: no specular
     return mesh.materials[0].node_tree.nodes['Principled BSDF']
 
 # The camera looks down on [-1, 1]^2: sky above and below the planes, colored plane left, textured plane right, light
@@ -74,8 +75,37 @@ emitter.inputs['Emission Strength'].default_value = 1
 emitter.id_data.links.new(emitter.id_data.nodes.new('ShaderNodeTexImage').outputs['Color'],
     emitter.inputs['Emission Color'])
 emitter.id_data.nodes['Image Texture'].image = texture.image
+# Rendered through the outputs for Cycles, as versioning leaves materials saved without nodes: the one for EEVEE is not
+emitter.id_data.nodes['Material Output'].target = 'CYCLES'
+eevee = emitter.id_data.nodes.new('ShaderNodeOutputMaterial')
+eevee.target = 'EEVEE'
+emitter.id_data.links.new(emitter.id_data.nodes.new('ShaderNodeBsdfPrincipled').outputs[0], eevee.inputs['Surface'])
+scene.world.node_tree.nodes['World Output'].target = 'CYCLES'
+leaf = plane('leaf', 0.5, -0.75, 0.25)  # Rendered: textured alpha in the deactivated tree, emitting through Cycles'
+leaf.id_data.links.new(leaf.id_data.nodes.new('ShaderNodeTexImage').outputs['Alpha'], leaf.inputs['Alpha'])
+leaf.id_data.nodes['Image Texture'].image = texture.image
+leaf.id_data.nodes['Material Output'].is_active_output = False
+cycles = leaf.id_data.nodes.new('ShaderNodeOutputMaterial')
+cycles.target = 'CYCLES'
+leaf.id_data.links.new(leaf.id_data.nodes.new('ShaderNodeEmission').outputs[0], cycles.inputs['Surface'])
+void = plane('void', 0.8, -0.875, 0.2).id_data  # Black: an output without a shader
+void.links.remove(void.nodes['Material Output'].inputs['Surface'].links[0])
+bare = plane('bare', 0.8, -0.625, 0.2).id_data  # Black: no output
+bare.nodes.remove(bare.nodes['Material Output'])
+for node in (node for material in bpy.data.materials for node in material.node_tree.nodes if node.type == 'TEX_IMAGE'):
+    node.interpolation = 'Closest'  # Whole texels
 
+STATS = []
+def stats(*args): STATS.append(args[0])
+bpy.app.handlers.render_stats.append(stats)
 bpy.ops.render.render(scene=scene.name, write_still=True)
+bpy.app.handlers.render_stats.remove(stats)
+progress = [message for message in STATS if ' | Sample ' in message]
+counts = [int(message.split('Sample ')[1].split('/')[0]) for message in progress]
+assert counts[0] == 1 and counts[-1] == scene.flex_samples and all(
+    0 < batch <= 64 for batch in numpy.diff([0, *counts])), 'sample progress'
+assert len(counts) <= 10, 'batched progress'
+assert all('Remaining:' in message and 'samples/s' in message for message in progress), 'performance stats'
 pixels = numpy.array(bpy.data.images.load(scene.render.filepath).pixels).reshape(SIZE, SIZE, 4)[..., :3]
 
 def chroma(x, y, size, color):  # Whether the block of pixels has the color's hue
@@ -90,6 +120,8 @@ for texel, (x, y) in zip(TEXELS, ((32, 16), (48, 16), (32, 32), (48, 32))):
 assert not numpy.allclose(pixels[18:46, 34:62], SKY, atol=0.01), 'opaque'  # The textured plane hides the sky
 for texel, (x, y) in zip(TEXELS, ((24, 0), (32, 0), (24, 8), (32, 8))):
     assert chroma(x, y, 8, texel), f'emission {texel}'
+assert chroma(44, 4, 8, (1, 1, 1)), 'leaf'
+for y in (2, 10): assert not pixels[y:y + 4, 56:60].any(), 'black'  # Reflecting nothing, as in Cycles
 lit = pixels[18:46, 2:30].sum(2)  # Light sampling leaves no pixel of the colored plane dark or far off its neighbors
 assert lit.min() > 0.5 * lit.mean() and lit.max() < 2 * lit.mean(), 'lighting'
 # Hidden from the camera wherever it sees straight: an emitter of radiance 1 under clear glass of IOR 1, which bends no
@@ -139,6 +171,14 @@ class Viewport:  # Stands in for the engine instance Blender creates for a viewp
     def bind_display_space_shader(self, scene): pass
     def unbind_display_space_shader(self): pass
 
+# EEVEE's specular shader resolves to a surface of its base color with a dielectric's specular reflection, not black
+specular = bpy.data.materials.new('specular').node_tree
+specular.links.new(specular.nodes.new('ShaderNodeEeveeSpecular').outputs[0],
+    specular.nodes['Material Output'].inputs['Surface'])
+module = Viewport.engine.start.__globals__
+surface = module['fold'](module['resolve'](specular.nodes['Material Output'].inputs['Surface']))
+assert numpy.any(surface[1]) and numpy.all(surface[6] == 1.5), 'eevee specular'
+
 gpu.init()
 bpy.context.window.scene = scene
 depsgraph = bpy.context.evaluated_depsgraph_get()
@@ -154,6 +194,7 @@ with offscreen.bind():
     gpu.matrix.load_projection_matrix(Matrix.Translation((-1, -1, 0)) @ Matrix.Diagonal((2 / SIZE, 2 / SIZE, 1, 1)))
     viewport.view_update(context, depsgraph)
     viewport.view_draw(context, depsgraph)
+    assert 0 < viewport.memory[0] <= viewport.memory[1], 'memory stats'
     while viewport.__dict__.pop('redraw', False): viewport.view_draw(context, depsgraph)  # Until the sample limit
     drawn = numpy.array(gpu.state.active_framebuffer_get().read_color(0, 0, SIZE, SIZE, 4, 0, 'FLOAT').to_list())
 assert numpy.allclose(drawn[:56, :, :3], pixels[:56], rtol=0.05, atol=0.01), 'viewport'
