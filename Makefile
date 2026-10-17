@@ -4,7 +4,7 @@ CUDA_PATH ?= /opt/cuda
 OPTIX_PATH ?= .deps/optix
 # FlexKernels' version, as the module it generates loads in it alone
 SLANG_VERSION := $(shell sed -n 's/^SLANG_VERSION ?= //p' flexkernels/Makefile)
-SLANG_PATH ?= flexkernels/.deps/slang
+SLANG_PATH ?= flexkernels/.deps/slang-$(SLANG_VERSION)
 SLANGC ?= $(SLANG_PATH)/bin/slangc
 CPPFLAGS += -I$(CUDA_PATH)/include -I$(OPTIX_PATH)/include
 LDLIBS += -L$(CUDA_PATH)/lib64 -lcuda -ldl
@@ -15,7 +15,7 @@ build/flex.zip: src/__init__.py src/blender_manifest.toml build/renderer
 build/renderer: src/main.cpp src/loader.h src/shaders/renderer.h build/shaders.h
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< -o $@ $(LDLIBS)
 
-build/shaders.h: src/shaders/renderer.cu src/shaders/renderer.h src/shaders/flexkernels/bsdf.cuh $(SLANGC) \
+build/shaders.h: src/shaders/renderer.cu src/shaders/renderer.h src/shaders/flexkernels/pathtracer.cuh $(SLANGC) \
 	$(OPTIX_PATH)/include/optix.h
 	mkdir -p build
 	$(NVCC) -std=c++20 -ptx -arch=compute_75 --use_fast_math -I$(OPTIX_PATH)/include -I$(SLANG_PATH)/include $< -o build/shaders.ptx
@@ -41,7 +41,7 @@ clean:
 # FlexKernels' generated files: built by the pinned submodule flexkernels whenever make reads this file for a goal
 # other than clean, and copied where the vendored files were. The sub-make runs without this make's flags, so -n
 # generates too
-FK_FILES := build/cuda/bsdf.cuh
+FK_FILES := build/cuda/pathtracer.cuh
 ifneq ($(if $(MAKECMDGOALS),$(filter-out clean,$(MAKECMDGOALS)),all),)
 FK_GENERATED := $(shell MAKEFLAGS= $(MAKE) -C flexkernels SLANGC=$(abspath $(SLANGC)) $(FK_FILES) >&2 && mkdir -p src/shaders/flexkernels && \
 	for f in $(FK_FILES); do cmp -s flexkernels/$$f src/shaders/flexkernels/$${f##*/} || \
