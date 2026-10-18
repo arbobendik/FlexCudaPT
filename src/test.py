@@ -169,6 +169,7 @@ class Viewport:  # Stands in for the engine instance Blender creates for a viewp
     view_draw = engine.view_draw
     visible = ()
     shared = open(os.memfd_create('flex'), 'rb', 0)
+    __init__ = engine.spawn
     def tag_redraw(self): self.redraw = True
     # A report printed, as Blender prints a viewport engine's, which has no reports list to take it
     def report(self, types, message): print(*types, message, sep=': ')
