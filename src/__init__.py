@@ -1,5 +1,5 @@
 # Blender render engine: exports the scene as world-space triangles and path traces it with the bundled OptiX binary.
-import addon_utils, bpy, bmesh, gpu, math, mmap, numpy, os, struct, subprocess, time, types
+import addon_utils, bpy, bmesh, functools, gpu, math, mmap, numpy, os, struct, subprocess, time, types
 from gpu_extras.presets import draw_texture_2d
 from mathutils import Matrix
 from bl_ui.properties_data_camera import classes as CAMERA_PANELS
@@ -79,7 +79,7 @@ OPS = {'END': lambda *surface: numpy.sum(numpy.resize(surface[4], 3)), **dict.fr
     'ROTATE': lambda v, k, a: v * numpy.cos(a) + numpy.cross(k, v) * numpy.sin(a)
         + k * numpy.dot(k, v) * (1 - numpy.cos(a)), 'EQUIRECTANGULAR': equirectangular, 'MIRROR_BALL': mirror_ball,
     **dict.fromkeys(('POSITION', 'INCOMING', 'BACKFACING', 'DIELECTRIC', 'LIGHT_PATH', 'WHITE_NOISE', 'VORONOI',
-    'MAGIC', 'BRICK', 'OBJECT', 'VERTEX_COLOR', 'VERTEX_ALPHA', 'STORE', 'LOAD'))}
+    'MAGIC', 'BRICK', 'OBJECT', 'VERTEX_COLOR', 'VERTEX_ALPHA', 'OBJECT_INFO', 'STORE', 'LOAD'))}
 # Surface: expressions of its normal, albedo, metallic, roughness, emissive, transparency, ior, specular tint, specular
 # level, coverage, absorption and density
 GRAY = [('NORMAL',), 0.8, 0, 0.5, 0, 0, 1, 1, 1, 1, 1, 0]
@@ -386,14 +386,15 @@ def vector(x, y, z):
     return 'ADD', ('ADD', ('MULTIPLY', x, numpy.eye(3)[0]), ('MULTIPLY', y, numpy.eye(3)[1])), \
         ('MULTIPLY', z, numpy.eye(3)[2])
 
+def hashed(x, y):  # Jenkins' hash of two keys in [0, 1], as Cycles'
+    v = [(0xdeadbeef + 21 + key) & 0xFFFFFFFF for key in (x, y, 0)]
+    for t, s, k in ((2, 1, 14), (0, 2, 11), (1, 0, 25), (2, 1, 16), (0, 2, 4), (1, 0, 14), (2, 1, 24)):
+        v[t] = ((v[t] ^ v[s]) - (v[s] << k | v[s] >> 32 - k)) & 0xFFFFFFFF
+    return v[2] / 0xFFFFFFFF
+
 def offset(seed):  # Cycles' random offset of noise by the seed: Jenkins' hash of it with each axis, as floats
-    def hash(*keys):
-        v = [(0xdeadbeef + 21 + key) & 0xFFFFFFFF for key in (*keys, 0)]
-        for t, s, k in ((2, 1, 14), (0, 2, 11), (1, 0, 25), (2, 1, 16), (0, 2, 4), (1, 0, 14), (2, 1, 24)):
-            v[t] = ((v[t] ^ v[s]) - (v[s] << k | v[s] >> 32 - k)) & 0xFFFFFFFF
-        return v[2] / 0xFFFFFFFF
     bits = lambda value: struct.unpack('<I', struct.pack('<f', value))[0]
-    return numpy.array([100 + 100 * hash(bits(seed), bits(axis)) for axis in range(3)])
+    return numpy.array([100 + 100 * hashed(bits(seed), bits(axis)) for axis in range(3)])
 
 # Of a noise texture node, as Cycles' of 3D points, which it takes in any dimension, at the generated point without a
 # vector: its fractal, the type of which the renderer numbers, at the point distorted by signed noise, for its color
@@ -520,6 +521,19 @@ def curves(node, inputs, index):  # Of an RGB, vector or float curves node, each
         numpy.eye(3)[k]), k) for k in range(3)))
     return mix(value, looked, factor)
 
+# Of a normal map node, as Cycles': its strength scaling the normal in tangent space, else fading into it, of object
+# space the normal unknown
+def normal_map(node, inputs, index):
+    strength, color = inputs
+    if node.space == 'TANGENT':
+        color = 'ADD', ('MULTIPLY', ('SUBTRACT', color, 0.5), vector(strength, strength, clamp(strength))), \
+            ('MULTIPLY', ('SUBTRACT', 1, clamp(strength)), numpy.array((0, 0, 0.5)))
+        return 'NORMAL_MAP', ('ADD', color, 0.5)
+    if 'WORLD' not in node.space: return ('NORMAL',)
+    color = normalize(('MULTIPLY', ('SUBTRACT', ('MULTIPLY', color, 2), 1), numpy.array((1, -1, -1))
+        if node.space == 'BLENDER_WORLD' else 1))
+    return normalize(mix(('NORMAL',), color, ('MAXIMUM', strength, 0)))
+
 # Color or alpha of an image node at its vector, pink when missing, of an environment node along its projected
 # direction. Cycles dissociates colors from their alpha where reading it unless the image packs channels, ignores its
 # alpha, which is one then, or holds data.
@@ -536,12 +550,10 @@ def image(node, inputs, index):
     return 'UNASSOCIATE', read('IMAGE'), read('ALPHA')
 
 # The nodes resolved exactly: the expression of an output by its index, given those of the node's enabled inputs. An
-# image is read at the UV without a vector and is pink when missing; mixes blend plainly unless by an operation. A
-# normal map bends the normal by its strength toward the color's normal in tangent space and keeps it in any other
-# space. Added shaders sum their iors' excess over 1, as Cycles sums their reflections. Of texture coordinates only the
-# generated, object and reflection ones are known.
-NODES = {'NORMAL_MAP': lambda node, inputs, index: mix(('NORMAL',), ('NORMAL_MAP', inputs[1]), inputs[0])
-        if node.space == 'TANGENT' else ('NORMAL',), 'REROUTE': lambda node, inputs, index: inputs[0],
+# image is read at the UV without a vector and is pink when missing; mixes blend plainly unless by an operation. Added
+# shaders sum their iors' excess over 1, as Cycles sums their reflections. Of texture coordinates only the generated,
+# object and reflection ones are known.
+NODES = {'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs[0],
     'TEX_IMAGE': image,
     'VALTORGB': lambda node, inputs, index: (('ALPHA' if index else 'IMAGE')
         + ('_LINEAR' if node.color_ramp.interpolation != 'CONSTANT' else ''),
@@ -578,6 +590,7 @@ NODES = {'NORMAL_MAP': lambda node, inputs, index: mix(('NORMAL',), ('NORMAL_MAP
     'NORMAL': lambda node, inputs, index: ('DOT_PRODUCT', normalize(inputs[0]), normalize(resolve(node.outputs[0])))
         if index else normalize(resolve(node.outputs[0])),
     'VERTEX_COLOR': lambda node, inputs, index: ('VERTEX_ALPHA',) if index else ('VERTEX_COLOR',),
+    'OBJECT_INFO': lambda node, inputs, index: ('OBJECT_INFO', index),
     'ATTRIBUTE': lambda node, inputs, index: (('VERTEX_COLOR',), ('VERTEX_COLOR',), ('DOT_PRODUCT', ('VERTEX_COLOR',),
         numpy.full(3, 1 / 3)), ('VERTEX_ALPHA',))[index] if node.attribute_type == 'GEOMETRY' and any(
         node.attribute_name in mesh.color_attributes for mesh in bpy.data.meshes) else resolve(node.outputs[index]),
@@ -755,6 +768,9 @@ class Flex(bpy.types.RenderEngine):
         generated = [numpy.empty((0, 3, 3), 'f')]  # Texture coordinates, the points in the mesh's texture space
         local = [numpy.empty((0, 3, 3), 'f')]  # Object coordinates, the points in the object's space
         colors = [numpy.empty((0, 3, 4), 'f')]  # Of the render color attributes, zero without, as Cycles' missing ones
+        tangents = [numpy.empty((0, 3, 4), 'f')]  # MikkTSpace tangents and their handedness, in object space
+        infos = [numpy.empty((0, 19), 'f')]  # Per triangle: its object's location, color, pass index, random number and
+        # its material's pass index, as Cycles' object info node tells, then the object's axes
         materials = []
         ops = []  # Steps of all programs
         textures = {}  # First texel, width, height and mean per image and ramp
@@ -794,6 +810,14 @@ class Flex(bpy.types.RenderEngine):
                 orco = numpy.empty(3 * len(mesh.vertices), 'f')
                 rest.vertices.foreach_get('co' if rest is not mesh else 'undeformed_co', orco)
                 orco = (orco.reshape(-1, 3) - rest.texspace_location) / (2 * numpy.array(rest.texspace_size)) + 0.5
+                totals = numpy.empty(len(mesh.polygons), 'i')  # Corners per face, read at once
+                mesh.polygons.foreach_get('loop_total', totals)
+                if (totals > 4).any():
+                    bm.from_mesh(mesh)
+                    # By the mesh's own fill, which Cycles triangulates n-gons by, without BMesh's beautify
+                    bmesh.ops.triangulate(bm, faces=[face for face in bm.faces if len(face.verts) > 4],
+                        ngon_method='EAR_CLIP')
+                    bm.to_mesh(mesh)
                 loops, index = (numpy.empty(n * len(mesh.loop_triangles), 'i') for n in (3, 1))
                 co, vertex = numpy.empty(3 * len(mesh.vertices), 'f'), numpy.empty(len(mesh.loops), 'i')
                 normal, uv = numpy.empty(3 * len(mesh.loops), 'f'), numpy.zeros(2 * len(mesh.loops), 'f')
@@ -809,7 +833,21 @@ class Flex(bpy.types.RenderEngine):
                 norms = numpy.linalg.norm(face, axis=1, keepdims=True)  # Zero-area faces fall back to +Z, not NaN
                 normal.reshape(-1, 3)[loops[zero]] = numpy.where(norms > 0, face / numpy.where(norms > 0, norms, 1),
                     (0, 0, 1))
-                if mesh.uv_layers.active: mesh.uv_layers.active.uv.foreach_get('vector', uv)
+                render = next((layer for layer in mesh.uv_layers if layer.active_render), None)  # As Cycles renders
+                if render: render.uv.foreach_get('vector', uv)
+                else:  # Cycles makes default tangents from spherical coordinates of the mesh's positions
+                    p = co.reshape(-1, 3)[vertex]
+                    lengths = numpy.linalg.norm(p, axis=1)
+                    sphere = numpy.column_stack((numpy.where(numpy.any(p[:, :2], axis=1),
+                        0.5 - numpy.arctan2(p[:, 0], p[:, 1]) / (2 * math.pi), 0), numpy.where(lengths > 0,
+                        1 - numpy.arccos(numpy.clip(p[:, 2] / numpy.maximum(lengths, 1e-30), -1, 1)) / math.pi, 0)))
+                    (render := mesh.uv_layers.new()).uv.foreach_set('vector', sphere.ravel())
+                if mesh.polygons:  # Of faces, which curves without a bevel have none of, along the UVs exported
+                    mesh.calc_tangents(uvmap=render.name)
+                tangent, sign = numpy.empty(3 * len(mesh.loops), 'f'), numpy.empty(len(mesh.loops), 'f')
+                mesh.loops.foreach_get('tangent', tangent)
+                mesh.loops.foreach_get('bitangent_sign', sign)
+                tangent = numpy.column_stack((tangent.reshape(-1, 3), sign))[loops].reshape(-1, 3, 4)
                 color = numpy.zeros((len(mesh.loops), 4), 'f')
                 if (layer := mesh.color_attributes.render_color_index) >= 0:
                     attribute = mesh.color_attributes[layer]
@@ -820,6 +858,7 @@ class Flex(bpy.types.RenderEngine):
                 matrix = numpy.array(instance.matrix_world)
                 positions = (co.reshape(-1, 3) @ matrix[:3, :3].T + matrix[:3, 3])[vertex[loops]].reshape(-1, 3, 3)
                 normals = normal.reshape(-1, 3)[loops] @ numpy.array(instance.matrix_world.to_3x3().adjugated())
+                normals /= numpy.linalg.norm(normals, axis=1, keepdims=True)
                 uv = uv.reshape(-1, 2)[loops].reshape(-1, 3, 2)
                 orco = orco[vertex[loops]].reshape(-1, 3, 3)
                 point = co.reshape(-1, 3)[vertex[loops]].reshape(-1, 3, 3)
@@ -847,8 +886,7 @@ class Flex(bpy.types.RenderEngine):
                 elif light.type == 'SUN':
                     disk(bm, 32, *2 * [2 * SUN_DISTANCE * math.tan(max(light.angle, SUN_MIN_ANGLE) / 2)], SUN_DISTANCE)
                 else: bmesh.ops.create_icosphere(bm, subdivisions=3, radius=radius)
-            # By the mesh's own fill, which Cycles triangulates n-gons by, without BMesh's beautify
-            bmesh.ops.triangulate(bm, faces=bm.faces[:], ngon_method='EAR_CLIP')
+            bmesh.ops.triangulate(bm, faces=bm.faces[:])
             bm.transform(instance.matrix_world)
             bm.normal_update()  # Of the faces of lights, which have no corner normals
             if ob.type == 'LIGHT':
@@ -862,6 +900,7 @@ class Flex(bpy.types.RenderEngine):
                 uv = numpy.zeros((len(bm.faces), 3, 2), 'f')
                 orco = point = numpy.zeros((len(bm.faces), 3, 3), 'f')
                 color = numpy.zeros((len(bm.faces), 3, 4), 'f')
+                tangent = numpy.zeros((len(bm.faces), 3, 4), 'f')
                 index = numpy.array([face.material_index for face in bm.faces], 'i')
             # Triangles of the surfaces rendered, normals turned as the faces turn, a material of its row each
             rendered = numpy.array([bool(row) for row in shades])[index]
@@ -871,6 +910,15 @@ class Flex(bpy.types.RenderEngine):
             generated.append(orco[rendered])
             local.append(point[rendered])
             colors.append(color[rendered])
+            tangents.append(tangent[rendered])
+            passes = numpy.array([slot.material and slot.material.pass_index or 0 for slot in ob.material_slots] or [0])
+            # Cycles' random number of an object, not instanced, by Jenkins' hash of its name's
+            random = instance.random_id / 0xFFFFFFFF if instance.is_instance else hashed(functools.reduce(
+                lambda h, c: (h * 37 + c) & 0xFFFFFFFF, ob.name.encode(), 0), 0)
+            info = numpy.tile([*instance.matrix_world.translation, *ob.color, ob.pass_index, 0, random,
+                *numpy.array(instance.matrix_world.to_3x3()).T.ravel()], (len(index), 1))
+            info[:, 8] = passes[numpy.minimum(index, len(passes) - 1)]
+            infos.append(info[rendered])
             table = numpy.array([(*(row or [(0, 0)])[0], not ob.visible_camera, len(row)) for row in shades])
             materials.append(table[index[rendered]])
             slots.append((i, len(vertices[-1]), (ob.visible_camera, [slot.material and slot.material.name
@@ -883,7 +931,7 @@ class Flex(bpy.types.RenderEngine):
             self.requests.writelines((struct.pack('<2I', UPDATE, len(slots)), *(array for k, (i, count, _) in
                 enumerate(slots) for array in (struct.pack('<2I', self.slots[i][0], count),
                 *(arrays[k + 1].astype('f') for arrays in (vertices, corners, generated, local, uvs,
-                colors))))))
+                colors, tangents, infos))))))
             return
         firsts = numpy.cumsum([0] + [count for _, count, _ in slots])
         self.slots = {i: (int(first), count, key) for (i, count, key), first in zip(slots, firsts)}
@@ -891,12 +939,12 @@ class Flex(bpy.types.RenderEngine):
         materials.append([(*program(resolve(world.inputs['Surface']) if world else BLACK), 0, 1)])
         triangles = numpy.concatenate(vertices, dtype='f')
         materials = numpy.concatenate(materials)
-        # Scene on stdin: triangle, step and texel counts; per triangle 9 vertex, 9 normal, 9 generated, 9 object, 6 UV
-        # and 12 color floats, a material of its emission, program, hidden flag and layer count (then the world's); then
-        # the steps of 4 integers and the texels.
+        # Scene on stdin: triangle, step and texel counts; per triangle 9 vertex, 9 normal, 9 generated, 9 object, 6 UV,
+        # 12 color, 12 tangent and 19 info floats, a material of its emission, program, hidden flag and layer count (then
+        # the world's); then the steps of 4 integers and the texels.
         self.requests.writelines((struct.pack('<4I', SCENE, len(triangles), len(ops), sum(map(len, texels)) // 4),
             triangles,
-            *(numpy.concatenate(arrays, dtype='f') for arrays in (corners, generated, local, uvs, colors)),
+            *(numpy.concatenate(arrays, dtype='f') for arrays in (corners, generated, local, uvs, colors, tangents, infos)),
             numpy.hstack((materials[:, :1].astype('f').view('I'), materials[:, 1:].astype('I'))),
             numpy.array(ops, 'I'), *texels))
 
