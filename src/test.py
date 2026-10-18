@@ -191,8 +191,9 @@ viewport = Viewport()
 offscreen = gpu.types.GPUOffScreen(SIZE, SIZE, format='RGBA32F')
 region = types.SimpleNamespace(width=SIZE, height=SIZE)
 region_data = types.SimpleNamespace(view_matrix=scene.camera.matrix_world.inverted(),
-    window_matrix=scene.camera.calc_matrix_camera(depsgraph, x=SIZE, y=SIZE))
-context = types.SimpleNamespace(region=region, region_data=region_data)
+    window_matrix=scene.camera.calc_matrix_camera(depsgraph, x=SIZE, y=SIZE), view_perspective='CAMERA')
+context = types.SimpleNamespace(region=region, region_data=region_data,
+    space_data=types.SimpleNamespace(camera=scene.camera))
 with offscreen.bind():
     gpu.matrix.load_matrix(Matrix.Identity(4))
     # Pixel space, as in a viewport
@@ -294,3 +295,76 @@ glass.inputs['Base Color'].default_value = (*COLOR, 1)
 bpy.ops.render.render(scene=scene.name, write_still=True)
 pixels = numpy.array(bpy.data.images.load(scene.render.filepath).pixels).reshape(SIZE, SIZE, 4)[24:40, 24:40, :3]
 assert numpy.allclose(pixels.mean((0, 1)), numpy.array(COLOR), rtol=0.02), 'glass'
+
+# Camera controls remain visible with Flex selected; a small emitter on black measures its lens's bokeh.
+context = types.SimpleNamespace(engine='FLEX', camera=scene.camera.data)
+for name in ('DATA_PT_lens', 'DATA_PT_camera', 'DATA_PT_camera_dof', 'DATA_PT_camera_dof_aperture'):
+    assert getattr(bpy.types, name).poll(context), name
+for ob in scene.objects: ob.hide_render = ob != scene.camera
+scene.render.use_border = False
+scene.camera.data.angle, scene.flex_samples = math.pi / 2, 512
+scene.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
+bokeh = plane('bokeh', 0, size=0.125)
+bokeh.inputs['Base Color'].default_value, bokeh.inputs['Emission Color'].default_value = (0, 0, 0, 1), (1, 1, 1, 1)
+bokeh.inputs['Emission Strength'].default_value = 1
+dof = scene.camera.data.dof
+dof.aperture_fstop = fstop = scene.camera.data.lens * 1e-3  # Radius 0.5, measurable at 64 pixels
+
+def camera_render(**values):  # Image, bokeh variance and skew on each image axis
+    for name, value in values.items(): setattr(dof, name, value)
+    bpy.ops.render.render(scene=scene.name, write_still=True)
+    pixels = numpy.array(bpy.data.images.load(scene.render.filepath).pixels).reshape(SIZE, SIZE, 4)[..., :3]
+    weights = pixels.mean(2) / pixels.mean(2).sum()
+    coordinates = numpy.indices(weights.shape)[::-1]
+    centered = coordinates - (coordinates * weights).sum((1, 2))[:, None, None]
+    variance = (centered ** 2 * weights).sum((1, 2))
+    return pixels, variance, (centered ** 3 * weights).sum((1, 2)) / variance ** 1.5
+
+sharp, variance, _ = camera_render(use_dof=False)
+assert numpy.allclose(camera_render(use_dof=True, focus_distance=1)[0], sharp, atol=0.01), 'focus plane'
+_, spread, _ = camera_render(focus_distance=2)
+assert numpy.all(spread > 4 * variance), 'depth of field'
+_, stopped, _ = camera_render(aperture_fstop=2 * fstop)
+assert numpy.all((stopped / spread > 0.2) & (stopped / spread < 0.45)), 'f-stop'
+_, squeezed, _ = camera_render(aperture_fstop=fstop, aperture_ratio=2)
+assert squeezed[0] < spread[0] / 2 and abs(squeezed[1] / spread[1] - 1) < 0.1, 'aperture ratio'
+_, _, triangle = camera_render(aperture_ratio=1, aperture_blades=3)
+_, _, rotated = camera_render(aperture_rotation=math.pi / 2)
+assert abs(triangle[0]) > 0.3 and abs(triangle[1]) < 0.15, 'aperture blades'
+assert abs(rotated[1]) > 0.3 and abs(rotated[0]) < 0.15, 'aperture rotation'
+assert numpy.allclose(camera_render(focus_object=bpy.data.objects['textured'])[0], sharp, atol=0.01), 'focus object'
+# Node regressions compared to Cycles through emission, independently of the engines' different BSDFs
+for ob in scene.objects: ob.hide_render = ob != scene.camera
+scene.camera.data.angle, scene.flex_samples, dof.use_dof = 0.1, 16, False
+tree = plane('nodes', 0, 0, 100).id_data
+emission = tree.nodes.new('ShaderNodeEmission')
+tree.links.new(emission.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+scene.cycles.samples, scene.cycles.use_denoising = 16, False
+scene.cycles.pixel_filter_type, scene.cycles.filter_width = 'BOX', 1
+
+def node_matches(socket):
+    tree.links.new(socket, emission.inputs['Color'])
+    colors = []
+    for engine in ('FLEX', 'CYCLES'):
+        scene.render.engine = engine
+        bpy.ops.render.render(scene=scene.name, write_still=True)
+        colors.append(numpy.array(bpy.data.images.load(scene.render.filepath).pixels).reshape(SIZE, SIZE, 4)[
+            24:40, 24:40, :3].mean((0, 1)))
+    assert numpy.allclose(*colors, atol=1e-4), (socket.node.name, colors)
+
+image = tree.nodes.new('ShaderNodeTexImage')
+image.image = bpy.data.images.new('alpha regression', 1, 1, alpha=True, float_buffer=True)
+image.image.pixels.foreach_set((0.8, 0.2, 0.1, 0.25))
+image.image.alpha_mode = 'NONE'
+node_matches(image.outputs['Alpha'])
+image.image.alpha_mode = 'STRAIGHT'
+tree.links.new(image.outputs['Alpha'], tree.nodes.new('ShaderNodeMath').inputs[0])  # An unused alpha link
+node_matches(image.outputs['Color'])
+tree.links.remove(image.outputs['Alpha'].links[0])
+other = tree.nodes.new('ShaderNodeTexImage')
+other.image, other.extension = image.image, image.extension
+tree.links.new(other.outputs['Alpha'], emission.inputs['Strength'])
+node_matches(image.outputs['Color'])
+other.interpolation = 'Closest'
+node_matches(image.outputs['Color'])
+tree.links.remove(emission.inputs['Strength'].links[0])
