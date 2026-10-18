@@ -1,7 +1,7 @@
 # End-to-end test, run by make test: renders a lit plane, half colored and half textured, and a textured emitter under a
 # sky with Flex through a render border and checks the pixels, then draws the same view through the engine's viewport
 # methods and compares.
-import bpy, bmesh, gpu, math, numpy, os, sys, types
+import bpy, bmesh, gpu, io, math, numpy, os, sys, types
 from mathutils import Matrix
 
 SIZE = 64
@@ -254,12 +254,26 @@ bpy.data.objects['colored'].scale, scene.camera.data.angle = (100, 100, 1), math
 bpy.ops.render.render(scene=scene.name, write_still=True)
 pixels = numpy.array(bpy.data.images.load(scene.render.filepath).pixels).reshape(SIZE, SIZE, 4)[:56, :, :3]
 assert abs(pixels.mean() - 0.0735) < 0.004, 'grazing specular'
+# Metallic blends a metal and a dielectric linearly: under a black ceiling, the white sky a white plane of IOR 1 passes
+# halfway between them is the mean of what each passes
+for ob in scene.objects: ob.hide_render = ob != scene.camera
+scene.camera.data.angle, scene.flex_samples = 0.1, 16
+probe = plane('probe', 0, 0, 4)
+plane('ceiling', 0, 0, 100).inputs['Base Color'].default_value = (0, 0, 0, 1)
+bpy.data.objects['ceiling'].location.z = 2
+probe.inputs['Base Color'].default_value, probe.inputs['Roughness'].default_value = (1, 1, 1, 1), 0
+def passed(metallic, transmission):  # Mean light the plane passes, its metallic and transmission weight given
+    probe.inputs['Metallic'].default_value, probe.inputs['Transmission Weight'].default_value = metallic, transmission
+    bpy.ops.render.render(scene=scene.name, write_still=True)
+    return numpy.array(bpy.data.images.load(scene.render.filepath).pixels).reshape(SIZE, SIZE, 4)[24:40, 24:40, :3].mean()
+metal, dielectric = passed(1, 0), passed(0, 0.5)
+assert abs(passed(0.5, 0.5) - (metal + dielectric) / 2) < 0.02, 'metallic share blends linearly'
 # Light sampling finds a dim emitter by the points it lights, a bright light behind them outshining it: at a sample
 # every pixel is lit, where picking emitters by their power alone lights next to none
 for ob in scene.objects: ob.hide_render = ob != scene.camera
 scene.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
 scene.camera.data.angle, scene.flex_samples = math.pi / 2, 1
-plane('floor', 0, 0, 4)
+floor = plane('floor', 0, 0, 4)
 dim = plane('dim', 0, 0, 1)
 dim.inputs['Base Color'].default_value, dim.inputs['Emission Color'].default_value = (0, 0, 0, 1), (1, 1, 1, 1)
 dim.inputs['Emission Strength'].default_value = 1
@@ -268,6 +282,93 @@ add(bpy.data.lights.new('bright', 'POINT'), (0, 0, -1)).data.energy = 1e6
 bpy.ops.render.render(scene=scene.name, write_still=True)
 pixels = numpy.array(bpy.data.images.load(scene.render.filepath).pixels).reshape(SIZE, SIZE, 4)[:56, :, :3]
 assert pixels.sum(2).min() > 0, 'many lights'
+# Only the center tile emits: its nonlinear shader has zero emission at the texture's mean, like the dark tile.
+mesh = bpy.data.objects['dim'].data
+bm = bmesh.new()
+bm.from_mesh(mesh)
+uv = bm.loops.layers.uv.active
+for face in bm.faces:
+    for loop in face.loops: loop[uv].uv = (0.75, 0.75)  # The white texel
+bmesh.ops.create_grid(bm, size=0.5, matrix=Matrix.Translation((1, 0, 0)))
+bm.to_mesh(mesh)
+bm.free()
+mask = dim.id_data.nodes.new('ShaderNodeMath')
+mask.operation, mask.use_clamp = 'SUBTRACT', True
+mask.inputs[1].default_value = 0.75
+dim.id_data.links.new(dim.id_data.nodes.new('ShaderNodeTexImage').outputs['Color'], mask.inputs[0])
+dim.id_data.nodes['Image Texture'].image = texture.image
+dim.id_data.links.new(mask.outputs[0], dim.inputs['Emission Color'])
+scene.flex_restir = False
+bpy.ops.render.render(scene=scene.name, write_still=True)
+pixels = numpy.array(bpy.data.images.load(scene.render.filepath).pixels).reshape(SIZE, SIZE, 4)[:56, :, :3]
+assert pixels.sum(2).min() > 0, 'textured light sampling'
+def mis_render(bounces, reuse):
+    scene.flex_bounces, scene.flex_restir = bounces, reuse
+    bpy.ops.render.render(scene=scene.name, write_still=True)
+    return numpy.array(bpy.data.images.load(scene.render.filepath).pixels).reshape(SIZE, SIZE, 4)[:56, :, :3]
+
+# MIS preserves the rough BSDF's energy and adds the smooth dielectric's delta reflection, with and without reuse.
+bpy.data.objects['bright'].hide_render = True
+dim.id_data.links.remove(dim.inputs['Emission Color'].links[0])
+floor.inputs['IOR'].default_value = 1.5
+scene.flex_samples = 4096
+bounces = scene.flex_bounces
+for roughness in (0, 1):
+    floor.inputs['Roughness'].default_value = roughness
+    direct = mis_render(0, False)
+    for reuse in (False, True):
+        pixels = mis_render(1, reuse)
+        if roughness:
+            assert numpy.isclose(pixels.mean(), direct.mean(), rtol=0.01), 'MIS energy'
+        else:
+            assert 0.03 < (pixels - direct)[28:36, 28:36].mean() < 0.05, 'MIS delta reflection'
+# MIS and light sampling alone integrate the same BSDF even with strongly tilted shading normals.
+scene.camera.data.angle = 0.3
+floor.inputs['IOR'].default_value = 1
+mesh = bpy.data.objects['floor'].data
+mesh.shade_smooth()
+mesh.normals_split_custom_set([(0.95, 0, 0.3122499)] * len(mesh.loops))
+direct = mis_render(0, False)
+for reuse in (False, True):
+    pixels = mis_render(1, reuse)
+    assert numpy.isclose(pixels.mean(), direct.mean(), rtol=0.01), 'MIS shading normals'
+mesh.normals_split_custom_set([(0, 0, 1)] * len(mesh.loops))
+scene.camera.data.angle, floor.inputs['IOR'].default_value = math.pi / 2, 1.5
+# Light sampling where the estimated diffuse share exceeds 0.04 or roughness exceeds 0.2: metal of roughness 0.3 and
+# rough transmission below the face sample lights
+scene.camera.data.angle = 0.3
+for metallic, transparency, roughness, height in ((1, 0, 0.3, 0.5), (0, 1, 0.6, -0.5)):
+    floor.inputs['Metallic'].default_value, floor.inputs['Transmission Weight'].default_value = metallic, transparency
+    floor.inputs['Roughness'].default_value, bpy.data.objects['dim'].location.z = roughness, height
+    direct = mis_render(0, False)
+    assert direct.mean() > 0, 'continuous light sampling'
+    for reuse in (False, True):
+        pixels = mis_render(1, reuse)
+        assert numpy.isclose(pixels.mean(), direct.mean(), rtol=0.02), \
+            f'MIS continuous lobes {metallic, transparency, reuse}: {pixels.mean()} vs {direct.mean()}'
+# Metal of roughness 0.1 takes no light sample: it gathers its light by its BSDF alone, as much over all bounces as
+# light sampling gave it, 0.79955 (16 disjoint images under the former rule; 0.0001 an image)
+floor.inputs['Metallic'].default_value, floor.inputs['Transmission Weight'].default_value = 1, 0
+floor.inputs['Roughness'].default_value, bpy.data.objects['dim'].location.z = 0.1, 0.5
+assert not mis_render(0, False).any(), 'smooth metal samples no light'
+gathered = mis_render(bounces, False).mean()
+assert abs(gathered - 0.79955) < 0.0005, ('smooth metal by its BSDF', gathered)
+floor.inputs['Metallic'].default_value = floor.inputs['Transmission Weight'].default_value = 0
+floor.inputs['Roughness'].default_value, bpy.data.objects['dim'].location.z = 1, 0.5
+scene.camera.data.angle = math.pi / 2
+# Rough IOR-1 transmission has the same masking in shadow visibility and BSDF paths, including partial coverage.
+bpy.data.objects['cutout'].hide_render, bpy.data.objects['cutout'].location.z = False, 0.25
+cutout.inputs['Base Color'].default_value = (1, 1, 1, 1)
+cutout.inputs['Transmission Weight'].default_value, cutout.inputs['Roughness'].default_value = 1, 1
+mesh = bpy.data.objects['cutout'].data
+mesh.shade_smooth()
+mesh.normals_split_custom_set([(0.6, 0, 0.8)] * len(mesh.loops))
+direct = mis_render(1, False)
+for reuse in (False, True):
+    pixels = mis_render(3, reuse)
+    assert numpy.isclose(pixels.mean(), direct.mean(), rtol=0.01), 'MIS straight transmission'
+scene.flex_bounces = bounces
+scene.flex_restir = True
 # Through a slab of white glass of IOR 1 and depth 0.5 under the white sky, a Volume Absorption of the color and density 1
 # passes its transmittance over unit distance, exp(color - 1), to the power of depth, as FlexLight's Beer's law
 for ob in scene.objects: ob.hide_render = ob != scene.camera
@@ -295,6 +396,33 @@ glass.inputs['Base Color'].default_value = (*COLOR, 1)
 bpy.ops.render.render(scene=scene.name, write_still=True)
 pixels = numpy.array(bpy.data.images.load(scene.render.filepath).pixels).reshape(SIZE, SIZE, 4)[24:40, 24:40, :3]
 assert numpy.allclose(pixels.mean((0, 1)), numpy.array(COLOR), rtol=0.02), 'glass'
+# A long glass prism needs repeated total internal reflections to reach the white sky instead of turning black.
+bpy.data.objects['slab'].location, bpy.data.objects['slab'].scale = (0, 0, -10), (1, 1, 20)
+glass.inputs['Base Color'].default_value, glass.inputs['IOR'].default_value = (1, 1, 1, 1), 1.45
+matrix = scene.camera.matrix_world.copy()
+scene.camera.location, scene.camera.rotation_euler = (1, 0, 1), (0, math.pi / 4, 0)
+bpy.ops.render.render(scene=scene.name, write_still=True)
+pixels = numpy.array(bpy.data.images.load(scene.render.filepath).pixels).reshape(SIZE, SIZE, 4)[24:40, 24:40, :3]
+assert pixels.mean() > 0.9, 'glass internal reflections at default bounces'
+scene.camera.matrix_world = matrix
+# Both MIS strategies absorb the same light through straight glass, even when hidden from the primary ray.
+for ob in scene.objects: ob.hide_render = ob not in (scene.camera, bpy.data.objects['floor'], bpy.data.objects['dim'])
+scene.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
+scene.camera.data.angle, scene.flex_samples = 0.3, 4096
+floor.inputs['IOR'].default_value = 1
+clear = mis_render(0, False)
+slab = bpy.data.objects['slab']
+slab.location.z, slab.scale, slab.hide_render, slab.visible_camera = 0.25, (4, 4, 0.1), False, False
+glass.inputs['Base Color'].default_value, glass.inputs['IOR'].default_value = (1, 1, 1, 1), 1
+absorption.inputs['Density'].default_value = 8
+glass.id_data.links.new(absorption.outputs[0], glass.id_data.nodes['Material Output'].inputs['Volume'])
+direct = mis_render(0, False)
+ratio = direct.mean((0, 1)) / clear.mean((0, 1))
+assert 0 < ratio[2] < ratio[1] < ratio[0] < 0.9, f'shadow absorption: {ratio}'
+for reuse in (False, True):
+    pixels = mis_render(3, reuse)
+    assert numpy.allclose(pixels.mean((0, 1)), direct.mean((0, 1)), rtol=0.01), 'MIS shadow absorption'
+scene.flex_bounces = bounces
 
 # Camera controls remain visible with Flex selected; a small emitter on black measures its lens's bokeh.
 context = types.SimpleNamespace(engine='FLEX', camera=scene.camera.data)
@@ -387,3 +515,40 @@ node_matches(image.outputs['Color'])
 other.interpolation = 'Closest'
 node_matches(image.outputs['Color'])
 tree.links.remove(emission.inputs['Strength'].links[0])
+reference = bpy.data.objects.new('coordinate reference', None)
+scene.collection.objects.link(reference)
+coordinates = tree.nodes.new('ShaderNodeTexCoord')
+coordinates.object = reference
+tree.links.new(coordinates.outputs['Object'], emission.inputs['Color'])
+bpy.context.view_layer.update()
+depsgraph = bpy.context.evaluated_depsgraph_get()
+exporter = types.SimpleNamespace(visible=(), requests=io.BytesIO())
+Viewport.engine.start(exporter, depsgraph)
+reference.location.x = 1
+bpy.context.view_layer.update()
+exporter.requests = io.BytesIO()
+Viewport.engine.start(exporter, types.SimpleNamespace(scene_eval=depsgraph.scene_eval,
+    object_instances=depsgraph.object_instances, updates=[types.SimpleNamespace(id=reference)]))
+assert numpy.frombuffer(exporter.requests.getvalue(), 'I', count=1)[0] == flex.SCENE, 'reference coordinates update'
+collection = bpy.data.collections.new('instance source')
+member = bpy.data.objects.new('instance member', ob.data)
+collection.objects.link(member)
+instance = bpy.data.objects.new('instancer', None)
+scene.collection.objects.link(instance)
+instance.instance_type, instance.instance_collection = 'COLLECTION', collection
+bpy.context.view_layer.update()
+exporter.visible, exporter.requests = (), io.BytesIO()
+Viewport.engine.start(exporter, depsgraph)
+slot = next(i for i, item in enumerate(depsgraph.object_instances)
+    if item.is_instance and item.object.original == member)
+first = exporter.slots[slot][0]
+before = numpy.frombuffer(exporter.requests.getvalue(), 'f', count=9, offset=16 + 36 * first).copy()
+instance.location.x = 1
+bpy.context.view_layer.update()
+exporter.requests = io.BytesIO()
+Viewport.engine.start(exporter, types.SimpleNamespace(scene_eval=depsgraph.scene_eval,
+    object_instances=depsgraph.object_instances, updates=[types.SimpleNamespace(id=instance)]))
+assert tuple(numpy.frombuffer(exporter.requests.getvalue(), 'I', count=4)) == (flex.UPDATE, 1,
+    *exporter.slots[slot][:2]), 'instancer update'
+after = numpy.frombuffer(exporter.requests.getvalue(), 'f', count=9, offset=16)
+assert numpy.allclose(after.reshape(3, 3), before.reshape(3, 3) + (1, 0, 0)), 'instance motion'
