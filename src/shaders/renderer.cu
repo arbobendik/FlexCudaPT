@@ -392,8 +392,11 @@ __device__ float gradient(unsigned h, float f0, float f1, float f2, float f3, in
     return (h & 1 ? -u : u) + (h & 2 ? -v : v) + (h & 4 ? -s : s);
 }
 __device__ float fade(float t) { return t * t * t * (t * (t * 6 - 15) + 10); }
+// Repeats every 100000, half a cell off past a million, for float precision
+__device__ float wrapped(float x) { return fmodf(x, 100000) + 0.5f * (fabsf(x) >= 1000000); }
 // Signed Perlin noise of p's first components and w: lattice gradients blended by faded distances
 __device__ float noise(float3 p, float w, int dims) {
+    p = make_float3(wrapped(p.x), wrapped(p.y), wrapped(p.z)), w = wrapped(w);
     const float lx = floorf(p.x), ly = floorf(p.y), lz = floorf(p.z), lw = floorf(w);
     float sum = 0;
     for (int corner = 0; corner < 1 << dims; ++corner) {
