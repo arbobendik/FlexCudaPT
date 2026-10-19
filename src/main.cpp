@@ -5,7 +5,7 @@
 #include <cstddef>
 #include <sys/mman.h>
 #include <unistd.h>
-#include "../build/shaders.h"
+#include "shaders.h"
 
 // Kinds of what the extension pipes in
 enum { SCENE, REQUEST, UPDATE };
@@ -33,7 +33,7 @@ int main(int, char** argv) { // Usage: renderer file < scenes and requests > an 
     CHECK(optixDenoiserCreate(context, OPTIX_DENOISER_MODEL_KIND_TEMPORAL_AOV, &denoiserOptions, &denoiser));
 
     // Load embedded PTX
-    OptixPipelineCompileOptions compile{.numPayloadValues = 1}; // The triangle a ray skips
+    OptixPipelineCompileOptions compile{.numPayloadValues = 6}; // The triangle a ray skips, a layer and its gathering
     OptixModuleCompileOptions moduleOptions{};
     OptixModule module;
     CHECK(optixModuleCreate(context, &moduleOptions, &compile,
