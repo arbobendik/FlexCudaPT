@@ -1,7 +1,7 @@
 # Blender render engine: exports the scene as world-space triangles and path traces it with the bundled OptiX binary.
 import addon_utils, bpy, bmesh, functools, gpu, math, mmap, numpy, os, struct, subprocess, time, types
 from gpu_extras.presets import draw_texture_2d
-from mathutils import Matrix
+from mathutils import Color, Matrix
 from bl_ui.properties_data_camera import classes as CAMERA_PANELS
 
 SUN_DISTANCE = 1e5
@@ -117,7 +117,11 @@ def rebuilt(mapping):
     mapping.update() if ordered else mapping.initialize()
     return mapping
 
-def table(node):  # 256 colors of a ramp, or of a curves node's curves over their span, of RGB curves after the combined
+def table(node):  # Colors of a wavelength, blackbody, ramp or curves node, RGB curves after the combined curve
+    if node.type == 'WAVELENGTH': return [(*numpy.array(Color(xyz).from_xyz_d65_to_scene_linear()) / 2.52, 1)
+        for xyz in CIE]
+    if node.type in ('BLACKBODY', 'PRINCIPLED_VOLUME'):
+        return [(*Color(xyz / xyz[1]).from_xyz_d65_to_scene_linear(), 1) for xyz in radiated()]
     if node.type == 'VALTORGB': return [node.color_ramp.evaluate(i / 255) for i in range(256)]
     mapping, curves = rebuilt(node.mapping), [*node.mapping.curves]
     rgb = node.type == 'CURVE_RGB'
@@ -127,23 +131,22 @@ def table(node):  # 256 colors of a ramp, or of a curves node's curves over thei
 def decode(srgb):  # sRGB to linear
     return numpy.where(srgb <= 0.04045, srgb / 12.92, ((srgb + 0.055) / 1.055) ** 2.4)
 
-# First texel, width, height, its top byte the extension, and mean of an image node's image or of a ramp or curves
-# node's 256 colors, added as linear floats at first use
+# First texel, width, height, its top byte the extension, and mean of an image node's image or of a node's color table,
+# added as linear floats at first use
 def texture(source, textures, texels):
     if isinstance(source, ImageRead): source = source.node
     ramp = source.type not in ('TEX_IMAGE', 'TEX_ENVIRONMENT')
     key = source if ramp else (source.image, getattr(source, 'extension', 'REPEAT'))
     if key not in textures:
         image = source if ramp else source.image
-        pixels = numpy.empty(1024 if ramp else len(image.pixels), 'f')
-        if ramp: pixels[:] = numpy.ravel(table(source))
-        else: image.pixels.foreach_get(pixels)
+        pixels = numpy.array(table(source), 'f').ravel() if ramp else numpy.empty(len(image.pixels), 'f')
+        if not ramp: image.pixels.foreach_get(pixels)
         if not (ramp or image.is_float or image.colorspace_settings.is_data):
             pixels.reshape(-1, 4)[:, :3] = decode(pixels.reshape(-1, 4)[:, :3])
         if not ramp and image.alpha_mode == 'STRAIGHT' and not image.colorspace_settings.is_data:  # As Cycles keeps
             pixels.reshape(-1, 4)[:, :3] *= pixels.reshape(-1, 4)[:, 3:]  # them, associated
         if not ramp and image.alpha_mode == 'NONE': pixels.reshape(-1, 4)[:, 3] = 1
-        width, height = (256, 1) if ramp else image.size
+        width, height = (len(pixels) // 4, 1) if ramp else image.size
         textures[key] = (sum(map(len, texels)) // 4, width, height | ('REPEAT', 'EXTEND', 'CLIP', 'MIRROR').index(
             'REPEAT' if ramp else key[1]) << 24, pixels.reshape(-1, 4).mean(0))
         texels.append(pixels)
@@ -327,36 +330,54 @@ def hue_saturation(hue, saturation, value, factor, color):  # Of a hue saturatio
         numpy.eye(3)[2])
     return 'MAXIMUM', mix(color, ('HSV_TO_RGB', hsv), factor), 0
 
-# Cycles' fit of blackbody colors in Rec.709 from each temperature on: a / t + b t + c for red and green and
-# ((a t + b) t + c) t + d for blue, constant below and above the fit
-BLACKBODY = ((0, (5.413294490189271, -0.20319390035873933, -0.0822535242887164)),
-    (800, (1.61919106e+03, -2.05010916e-03, 5.02995757e+00), (-4.88999748e+02, 6.04330754e-04, -7.55807526e-02),
-        (5.96945309e-11, -4.85742887e-08, -9.70622247e-05, -4.07936148e-03)),
-    (965, (2.48845471e+03, -1.11330907e-03, 3.22621544e+00), (-7.55994277e+02, 3.16730098e-04, 4.78306139e-01),
-        (2.40430366e-11, 5.55021075e-08, -1.98503712e-04, 2.89312858e-02)),
-    (1167, (3.34143193e+03, -4.86551192e-04, 1.76486769e+00), (-1.02363977e+03, 1.20223470e-04, 9.36662319e-01),
-        (-1.40949732e-11, 1.89878968e-07, -3.56632824e-04, 9.10767778e-02)),
-    (1449, (4.09461742e+03, -1.27446582e-04, 7.25731635e-01), (-1.26571316e+03, 4.87340896e-06, 1.27054498e+00),
-        (-3.61460868e-11, 2.84822009e-07, -4.93211319e-04, 1.56723440e-01)),
-    (1902, (4.67028036e+03, 2.91258199e-05, 1.26703442e-01), (-1.42529332e+03, -4.01150431e-05, 1.43972784e+00),
-        (-1.97075738e-11, 1.75359352e-07, -2.50542825e-04, -2.22783266e-02)),
-    (3315, (4.59509185e+03, 2.87495649e-05, 1.50345020e-01), (-1.17554822e+03, -2.16378048e-05, 1.30408023e+00),
-        (-1.61997957e-13, -1.64216008e-08, 3.86216271e-04, -7.38077418e-01)),
-    (6365, (3.78717450e+03, 9.35907826e-06, 3.99075871e-01), (-5.00799571e+02, -4.59832026e-06, 1.09098763e+00),
-        (6.72650283e-13, -2.73078809e-08, 4.24098264e-04, -7.52335691e-01)),
-    (12000, (0.8262954810464208, 0.9945080501520986, 1.566307710274283)))
+# Of a black body at 256 temperatures evenly apart in 1/T, from T unbounded to 800 K, its radiance per wavelength as CIE
+# XYZ: by Planck's law, against Rayleigh-Jeans' 1 / wavelength^4 at the first, in scale alone, which colors lose
+def radiated():
+    wavelengths = numpy.arange(380, 781, 5) * 1e-9
+    x = numpy.linspace(0, 1 / 800, 256)[:, None] * RADIATION / wavelengths  # hc / (wavelength k T)
+    return numpy.where(x > 0, x / numpy.expm1(numpy.maximum(x, 1e-30)), 1) / wavelengths ** 4 @ numpy.array(CIE)
+RADIATION = 6.62607015e-34 * 299792458 / 1.380649e-23  # hc / k in m K, of SI's exact Planck, light and Boltzmann
 
-def blackbody(t):  # Cycles' color of a blackbody at the temperature, for scene linear Rec.709
-    def fit(r, g, b):
-        rg = 'ADD', ('ADD', ('MULTIPLY', numpy.array((r[0], g[0], 0)), ('DIVIDE', 1, t)),
-            ('MULTIPLY', numpy.array((r[1], g[1], 0)), t)), numpy.array((r[2], g[2], 0))
-        cubic = 'ADD', ('MULTIPLY', ('ADD', ('MULTIPLY', ('ADD', ('MULTIPLY', b[0], t), b[1]), t), b[2]), t), b[3]
-        return 'ADD', rg, ('MULTIPLY', cubic, numpy.eye(3)[2])
-    colors = [numpy.array(fits[0]) if len(fits) == 1 else fit(*fits) for _, *fits in BLACKBODY]
-    color = colors[0]
-    for (low, *_), before, after in zip(BLACKBODY[1:], colors, colors[1:]):
-        color = 'ADD', color, ('MULTIPLY', ('SUBTRACT', 1, ('LESS_THAN', t, low)), ('SUBTRACT', after, before))
-    return 'MAXIMUM', color, 0
+def blackbody(t, node):  # Of a black body at the temperature, its color in scene linear of luminance 1, 800 K's below
+    point = 'ADD', ('MULTIPLY', ('DIVIDE', 800, ('MAXIMUM', t, 800)), 255 / 256), 0.5 / 256  # Along its table in 1/T
+    return 'MAXIMUM', ('IMAGE_LINEAR', point, node), 0
+
+# CIE 1931 XYZ color matching functions at 5 nm intervals, 380 to 780 nm, as Cycles'
+CIE = ((0.0014, 0.0000, 0.0065), (0.0022, 0.0001, 0.0105), (0.0042, 0.0001, 0.0201),
+    (0.0076, 0.0002, 0.0362), (0.0143, 0.0004, 0.0679), (0.0232, 0.0006, 0.1102),
+    (0.0435, 0.0012, 0.2074), (0.0776, 0.0022, 0.3713), (0.1344, 0.0040, 0.6456),
+    (0.2148, 0.0073, 1.0391), (0.2839, 0.0116, 1.3856), (0.3285, 0.0168, 1.6230),
+    (0.3483, 0.0230, 1.7471), (0.3481, 0.0298, 1.7826), (0.3362, 0.0380, 1.7721),
+    (0.3187, 0.0480, 1.7441), (0.2908, 0.0600, 1.6692), (0.2511, 0.0739, 1.5281),
+    (0.1954, 0.0910, 1.2876), (0.1421, 0.1126, 1.0419), (0.0956, 0.1390, 0.8130),
+    (0.0580, 0.1693, 0.6162), (0.0320, 0.2080, 0.4652), (0.0147, 0.2586, 0.3533),
+    (0.0049, 0.3230, 0.2720), (0.0024, 0.4073, 0.2123), (0.0093, 0.5030, 0.1582),
+    (0.0291, 0.6082, 0.1117), (0.0633, 0.7100, 0.0782), (0.1096, 0.7932, 0.0573),
+    (0.1655, 0.8620, 0.0422), (0.2257, 0.9149, 0.0298), (0.2904, 0.9540, 0.0203),
+    (0.3597, 0.9803, 0.0134), (0.4334, 0.9950, 0.0087), (0.5121, 1.0000, 0.0057),
+    (0.5945, 0.9950, 0.0039), (0.6784, 0.9786, 0.0027), (0.7621, 0.9520, 0.0021),
+    (0.8425, 0.9154, 0.0018), (0.9163, 0.8700, 0.0017), (0.9786, 0.8163, 0.0014),
+    (1.0263, 0.7570, 0.0011), (1.0567, 0.6949, 0.0010), (1.0622, 0.6310, 0.0008),
+    (1.0456, 0.5668, 0.0006), (1.0026, 0.5030, 0.0003), (0.9384, 0.4412, 0.0002),
+    (0.8544, 0.3810, 0.0002), (0.7514, 0.3210, 0.0001), (0.6424, 0.2650, 0.0000),
+    (0.5419, 0.2170, 0.0000), (0.4479, 0.1750, 0.0000), (0.3608, 0.1382, 0.0000),
+    (0.2835, 0.1070, 0.0000), (0.2187, 0.0816, 0.0000), (0.1649, 0.0610, 0.0000),
+    (0.1212, 0.0446, 0.0000), (0.0874, 0.0320, 0.0000), (0.0636, 0.0232, 0.0000),
+    (0.0468, 0.0170, 0.0000), (0.0329, 0.0119, 0.0000), (0.0227, 0.0082, 0.0000),
+    (0.0158, 0.0057, 0.0000), (0.0114, 0.0041, 0.0000), (0.0081, 0.0029, 0.0000),
+    (0.0058, 0.0021, 0.0000), (0.0041, 0.0015, 0.0000), (0.0029, 0.0010, 0.0000),
+    (0.0020, 0.0007, 0.0000), (0.0014, 0.0005, 0.0000), (0.0010, 0.0004, 0.0000),
+    (0.0007, 0.0002, 0.0000), (0.0005, 0.0002, 0.0000), (0.0003, 0.0001, 0.0000),
+    (0.0002, 0.0001, 0.0000), (0.0002, 0.0001, 0.0000), (0.0001, 0.0000, 0.0000),
+    (0.0001, 0.0000, 0.0000), (0.0001, 0.0000, 0.0000), (0.0000, 0.0000, 0.0000))
+
+def wavelength(node, inputs, index):  # Cycles' spectral color, clamped after interpolation in scene linear
+    value = inputs[0]
+    point = 'ADD', ('MULTIPLY', clamp(('DIVIDE', ('SUBTRACT', value, 380), 400)), 80 / 81), 0.5 / 81
+    colors = numpy.array(table(node))[:, :3]
+    color = 'ADD', ('IMAGE_LINEAR', point, node), ('MULTIPLY', ('MINIMUM', ('SUBTRACT', value, 380), 0),
+        (colors[1] - colors[0]) / 5)
+    return 'MULTIPLY', ('MAXIMUM', color, 0), ('MULTIPLY', ('LESS_THAN', 375, value), ('LESS_THAN', value, 780))
 
 # Conversions of colors from RGB into the modes of separate and combine color nodes and back
 MODES = {'RGB': (lambda c: c, lambda c: c), 'HSV': (lambda c: ('RGB_TO_HSV', c), lambda c: ('HSV_TO_RGB', c)),
@@ -620,7 +641,8 @@ NODES = {'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs
     'BRIGHTCONTRAST': lambda node, inputs, index: ('MAXIMUM', ('ADD', ('MULTIPLY', inputs[0], ('ADD', 1, inputs[2])),
         ('SUBTRACT', inputs[1], ('MULTIPLY', inputs[2], 0.5))), 0),
     'RGBTOBW': lambda node, inputs, index: ('DOT_PRODUCT', inputs[0], WEIGHTS['RGBA']),
-    'BLACKBODY': lambda node, inputs, index: blackbody(inputs[0]),
+    'BLACKBODY': lambda node, inputs, index: blackbody(inputs[0], node),
+    'WAVELENGTH': wavelength,
     'HUE_SAT': lambda node, inputs, index: hue_saturation(*inputs),
     'SEPARATE_COLOR': lambda node, inputs, index: ('DOT_PRODUCT', MODES[node.mode][0](inputs[0]), numpy.eye(3)[index]),
     'COMBINE_COLOR': lambda node, inputs, index: MODES[node.mode][1](NODES['COMBXYZ'](node, inputs, index)),
