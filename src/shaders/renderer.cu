@@ -784,9 +784,10 @@ __device__ unsigned extractBits(unsigned path, unsigned offset, unsigned count) 
 __device__ Hit traverse(const Scene& scene, float3 origin, float3 direction, float far, float& distance,
     unsigned skip = NONE) {
     const float back = skip == NONE ? 0 : 1e-4f;
+    unsigned layer = __float_as_uint(-INFINITY);
     // Traverse only; hit data is read from the hit object below.
     optixTraverse(scene.handle, origin - direction * back, direction, 1e-4f - back, far + back, 0.0f, 255,
-        skip == NONE ? OPTIX_RAY_FLAG_DISABLE_ANYHIT : OPTIX_RAY_FLAG_NONE, 0, 1, 0, skip);
+        skip == NONE ? OPTIX_RAY_FLAG_DISABLE_ANYHIT : OPTIX_RAY_FLAG_NONE, 0, 1, 0, skip, layer);
     if (!optixHitObjectIsHit()) return {NONE};
     distance = optixHitObjectGetRayTmax() - back;
     // Barycentrics from the first two attributes
@@ -794,8 +795,35 @@ __device__ Hit traverse(const Scene& scene, float3 origin, float3 direction, flo
         __uint_as_float(optixHitObjectGetAttribute_1()))};
 }
 
+// Next layer past the triangle after at distance at, by distance then index; at becomes its distance
+__device__ Hit nextLayer(const Scene& scene, float3 origin, float3 direction, float far, float& at, unsigned after) {
+    unsigned layer = __float_as_uint(at), gather = __float_as_uint(INFINITY), index = NONE, u, v;
+    optixTraverse(scene.handle, origin, direction, at * (1 - 4.76837158203125e-7f), far, 0.0f, 255, OPTIX_RAY_FLAG_NONE,
+        0, 1, 0, after, layer, gather, index, u, v);
+    if (!optixHitObjectIsHit()) return {NONE};
+    at = optixHitObjectGetRayTmax(), gather = __float_as_uint(at);
+    optixTraverse(scene.handle, origin, direction, at * (1 - 4.76837158203125e-7f), at * (1 + 4.76837158203125e-7f), 0.0f,
+        255, OPTIX_RAY_FLAG_NONE, 0, 1, 0, after, layer, gather, index, u, v);
+    return {index, make_float2(__uint_as_float(u), __uint_as_float(v))};
+}
+
+// Skip the triangle of payload 0; past a layer at payload 1, skip those before it by distance then index
+// Gathering at payload 2, skip every candidate, keeping the lowest index and its barycentrics in payloads 3 to 5
 extern "C" __global__ void __anyhit__skip() {
-    if (optixGetPrimitiveIndex() == optixGetPayload_0()) optixIgnoreIntersection();
+    const unsigned triangle = optixGetPrimitiveIndex(), skip = optixGetPayload_0();
+    const float at = __uint_as_float(optixGetPayload_1());
+    if (at == -INFINITY) {
+        if (triangle == skip) optixIgnoreIntersection();
+        return;
+    }
+    const float t = optixGetRayTmax(), gather = __uint_as_float(optixGetPayload_2());
+    if (!(t > at || (t == at && triangle > skip)))
+        optixIgnoreIntersection();
+    else if (gather != INFINITY) {
+        if (t == gather && triangle < optixGetPayload_3())
+            optixSetPayload_3(triangle), optixSetPayload_4(optixGetAttribute_0()), optixSetPayload_5(optixGetAttribute_1());
+        optixIgnoreIntersection();
+    }
 }
 
 __device__ float3 hitPosition(const float3* vertices, Hit hit) { // On the triangles of vertices
@@ -942,17 +970,24 @@ __device__ float3 sampleLight(const Scene& scene, float3 origin, float3 normal, 
     const float side = sqrtf(random(state));
     const float along = random(state);
     const float3 toLight = la * (1 - side) + lb * (side * (1 - along)) + lc * (side * along) - origin;
-    if (dot(normal, normal) > 0 && !(dot(normal, toLight) > 0))
+    if (dot(normal, normal) > 0 && !(dot(normal, toLight) > 0 && dot(face, toLight) > 0))
         return make_float3(0, 0, 0);
     float3 from = origin, transmitted = make_float3(1, 1, 1);
     // Visibility along the segment to the sampled point
     const float3 toward = normalize(toLight);
-    float occluder = 0, left = length(toLight) * (1 - 1e-4f);
+    const float left = length(toLight) * (1 - 1e-4f);
+    float before = 0, at = 0, occluder;
     direction = toward;
     Medium medium = sides[dot(face, toLight) > 0];
-    // Through each layer of occluders, tinted by their transparency, entering and leaving their volumes
-    for (Hit hit = {NONE}; (hit = traverse(scene, from, toward, left, occluder, occluder < 1e-4f ? NONE
-        : hit.triangle)).triangle != NONE; left -= occluder) {
+    // Through each layer of occluders by distance then index, tinted by their transparency, entering their volumes
+    // where the first hit lets light through, the layers start an ulp short of it
+    Hit first = traverse(scene, from, toward, left, at);
+    if (first.triangle != NONE && !scene.materials[first.triangle].opaque)
+        at = __uint_as_float(__float_as_uint(at) - 1), first = nextLayer(scene, from, toward, left, at, NONE);
+    for (Hit hit = first; hit.triangle != NONE;
+        before = at, hit = nextLayer(scene, from, toward, left, at, hit.triangle)) {
+        occluder = at - before;
+        if (scene.materials[hit.triangle].opaque) return make_float3(0, 0, 0);  // Shading it would pass nothing
         transmitted = transmitted * exponential(medium.extinction * -occluder);
         for (unsigned layer = 0; layer < scene.materials[hit.triangle].layers; ++layer) {
             const Surface surface = shade(scene, hit.triangle, hit.uv.x, hit.uv.y, smoothNormal(scene, hit), toward,
@@ -965,9 +1000,8 @@ __device__ float3 sampleLight(const Scene& scene, float3 origin, float3 normal, 
         }
         if (rgb_to_greyscale(transmitted) <= 0)
             return make_float3(0, 0, 0);
-        from = from + toward * occluder;
     }
-    return transmitted * exponential(medium.extinction * -left)
+    return transmitted * exponential(medium.extinction * (before - left))
         * shade(scene, light, side * (1 - along), side * along, lightNormal, direction,
         Ray{false, false, LOBE_NONE, ray.depth + 1, length(toLight)}).emissive
         / (density = solidAngle(probability, lightNormal, toLight));
@@ -1209,10 +1243,11 @@ __device__ Shift walk(const Scene& scene, const Domain& dom, const Reservoir& r,
         if (connect || arrived) {
             lobe = connectBSDF(direction, dir, surface.normal, material, eta_i, eta_o, lobe_index, stream(r.seed, b));
         }
-        // Delta lobes have no competing light sample; straight transmission keeps the preceding vertex's weights.
+        // Delta lobes and wrong-sided directions, of unknown density, have no competing light sample; straight
+        // transmission keeps the preceding vertex's weights.
         const bool delta = lobe_index != LOBE_DIFFUSE
             && (surface.roughness == 0.0f || (lobe_index == LOBE_REFRACT && eta_i == eta_o));
-        const bool weighs = nee && !delta;
+        const bool weighs = nee && !delta && lobe.pdf > 0;
         direct_light_emission = !weighs && (direct_light_emission || lobe_index != LOBE_REFRACT || surface.ior != 1);
         if (weighs) {
             nee_origin = origin, nee_normal = light_normal;
