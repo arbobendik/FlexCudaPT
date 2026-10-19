@@ -397,6 +397,19 @@ __device__ float wrapped(float x) { return fmodf(x, 100000) + 0.5f * (fabsf(x) >
 // Signed Perlin noise of p's first components and w: lattice gradients blended by faded distances
 __device__ float noise(float3 p, float w, int dims) {
     p = make_float3(wrapped(p.x), wrapped(p.y), wrapped(p.z)), w = wrapped(w);
+    if (dims == 3) {
+        const float3 low = make_float3(floorf(p.x), floorf(p.y), floorf(p.z));
+        float sum = 0;
+        for (unsigned corner = 0; corner < 8; ++corner) {
+            const float3 d = make_float3(corner & 1, corner >> 1 & 1, corner >> 2), f = p - low - d;
+            const unsigned h = jenkins(3, int(low.x) + int(d.x), int(low.y) + int(d.y), int(low.z) + int(d.z)) & 15;
+            const float u = h < 8 ? f.x : f.y, v = h < 4 ? f.y : h == 12 || h == 14 ? f.x : f.z;
+            const float weight = (d.x ? fade(f.x + 1) : 1 - fade(f.x))
+                * (d.y ? fade(f.y + 1) : 1 - fade(f.y)) * (d.z ? fade(f.z + 1) : 1 - fade(f.z));
+            sum += weight * ((h & 1 ? -u : u) + (h & 2 ? -v : v));
+        }
+        return 0.9820f * sum;
+    }
     const float lx = floorf(p.x), ly = floorf(p.y), lz = floorf(p.z), lw = floorf(w);
     float sum = 0;
     for (int corner = 0; corner < 1 << dims; ++corner) {
@@ -410,7 +423,7 @@ __device__ float noise(float3 p, float w, int dims) {
         if (dims > 3) weight *= b3 ? fade(f3 + 1) : 1 - fade(f3);
         sum += weight * gradient(jenkins(dims, x0, x1, x2, x3), f0, f1, f2, f3, dims);
     }
-    return (dims == 1 ? 0.25f : dims == 2 ? 0.6616f : dims == 3 ? 0.9820f : 0.8344f) * sum;
+    return (dims == 1 ? 0.25f : dims == 2 ? 0.6616f : 0.8344f) * sum;
 }
 // Fractal noise: octaves up to the detail as fBm, multifractal, hetero terrain, hybrid or ridged multifractal
 __device__ float fractal(float3 p, float3 params, float3 extra, float w, int dims) {
