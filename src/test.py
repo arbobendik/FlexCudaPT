@@ -30,18 +30,23 @@ def add(data, location, rotation=(0, 0, 0)):
     scene.collection.objects.link(ob)
     return ob
 
-def plane(name, x, y=0, size=1):  # Square at height 0 with a Principled BSDF, returned
-    mesh = bpy.data.meshes.new(name)
+def shape(name, create, location, rotation=(0, 0, 0)):  # Of a bmesh operator's shape, with a Principled BSDF, returned
+    data = bpy.data.meshes.new(name)
     bm = bmesh.new()
     bm.loops.layers.uv.new()
-    bmesh.ops.create_grid(bm, size=size / 2, calc_uvs=True)
-    bm.to_mesh(mesh)
-    mesh.shade_smooth()  # The colored plane's normals slightly off the face
-    mesh.normals_split_custom_set([(0, 0.01 if name == 'colored' else 0, 1)] * len(mesh.loops))
-    mesh.materials.append(bpy.data.materials.new(name))
-    add(mesh, (x, y, 0))
-    mesh.materials[0].node_tree.nodes['Principled BSDF'].inputs['IOR'].default_value = 1  # Pure colors: no specular
-    return mesh.materials[0].node_tree.nodes['Principled BSDF']
+    create(bm)
+    bm.to_mesh(data)
+    data.materials.append(bpy.data.materials.new(name))
+    add(data, location, rotation)
+    return data.materials[0].node_tree.nodes['Principled BSDF']
+
+def plane(name, x, y=0, size=1):  # Square at height 0 with a Principled BSDF, returned
+    bsdf = shape(name, lambda bm: bmesh.ops.create_grid(bm, size=size / 2, calc_uvs=True), (x, y, 0))
+    data = bpy.data.meshes[name]
+    data.shade_smooth()  # The colored plane's normals slightly off the face
+    data.normals_split_custom_set([(0, 0.01 if name == 'colored' else 0, 1)] * len(data.loops))
+    bsdf.inputs['IOR'].default_value = 1  # Pure colors: no specular
+    return bsdf
 
 # The camera looks down on [-1, 1]^2: sky above and below the planes, colored plane left, textured plane right, light
 # behind the camera, black plane emitting the texture at the bottom center.
@@ -354,16 +359,25 @@ for roughness in (0, 1):
             assert numpy.isclose(pixels.mean(), direct.mean(), rtol=0.01), 'MIS energy'
         else:
             assert 0.03 < (pixels - direct)[28:36, 28:36].mean() < 0.05, 'MIS delta reflection'
-# MIS and light sampling alone integrate the same BSDF even with strongly tilted shading normals.
+# Even with strongly tilted shading normals MIS keeps the BSDF's energy: in a box emitting white the white floor reads
+# white, with the light that directions sent to a face's wrong side carry on to, which light sampling cannot reach: it
+# finds the lobe's share on the face's side alone, (1 + cos) / 2 of the tilt
 scene.camera.data.angle = 0.3
 floor.inputs['IOR'].default_value = 1
 mesh = bpy.data.objects['floor'].data
 mesh.shade_smooth()
 mesh.normals_split_custom_set([(0.95, 0, 0.3122499)] * len(mesh.loops))
-direct = mis_render(0, False)
+color = floor.inputs['Base Color'].default_value[:]
+floor.inputs['Base Color'].default_value, bpy.data.objects['dim'].hide_render = (1, 1, 1, 1), True
+box = shape('box', lambda bm: [bmesh.ops.create_cube(bm, size=4), bmesh.ops.reverse_faces(bm, faces=bm.faces[:])],
+    (0, 0, 0))  # Facing in
+box.inputs['Base Color'].default_value, box.inputs['Emission Color'].default_value = (0, 0, 0, 1), (1, 1, 1, 1)
+box.inputs['Emission Strength'].default_value, box.inputs['IOR'].default_value = 1, 1  # No specular: it reads 1 alone
 for reuse in (False, True):
-    pixels = mis_render(1, reuse)
-    assert numpy.isclose(pixels.mean(), direct.mean(), rtol=0.01), 'MIS shading normals'
+    assert numpy.isclose(mis_render(1, reuse).mean(), 1, rtol=0.01), 'MIS shading normals'
+assert numpy.isclose(mis_render(0, False).mean(), (1 + 0.3122499) / 2, rtol=0.01), 'light sampling shading normals'
+floor.inputs['Base Color'].default_value, bpy.data.objects['dim'].hide_render = color, False
+bpy.data.objects['box'].hide_render = True
 mesh.normals_split_custom_set([(0, 0, 1)] * len(mesh.loops))
 scene.camera.data.angle, floor.inputs['IOR'].default_value = math.pi / 2, 1.5
 # Light sampling where the estimated diffuse share exceeds 0.04 or roughness exceeds 0.2: metal of roughness 0.3 and
@@ -418,13 +432,8 @@ scene.flex_restir = True
 for ob in scene.objects: ob.hide_render = ob != scene.camera
 scene.world.node_tree.nodes['Background'].inputs['Color'].default_value = (1, 1, 1, 1)
 scene.camera.data.angle, scene.flex_samples = 0.1, 16
-mesh = bpy.data.meshes.new('slab')
-bm = bmesh.new()
-bmesh.ops.create_cube(bm, size=1)
-bm.to_mesh(mesh)
-mesh.materials.append(bpy.data.materials.new('slab'))
-add(mesh, (0, 0, 0)).scale = (4, 4, 0.5)
-glass = mesh.materials[0].node_tree.nodes['Principled BSDF']
+glass = shape('slab', lambda bm: bmesh.ops.create_cube(bm, size=1), (0, 0, 0))
+bpy.data.objects['slab'].scale = (4, 4, 0.5)
 glass.inputs['Transmission Weight'].default_value, glass.inputs['Roughness'].default_value = 1, 0
 glass.inputs['Base Color'].default_value, glass.inputs['IOR'].default_value = (1, 1, 1, 1), 1
 absorption = glass.id_data.nodes.new('ShaderNodeVolumeAbsorption')
@@ -733,19 +742,9 @@ for ob in made: ob.hide_render = True
 # on OptiX and on Vulkan, with ReSTIR and without, and compares the images, which trace the same random numbers.
 scene = new('parity')
 
-def mesh(name, create, location, rotation=(0, 0, 0)):  # Of a bmesh operator's shape, with a Principled BSDF, returned
-    data = bpy.data.meshes.new(name)
-    bm = bmesh.new()
-    bm.loops.layers.uv.new()
-    create(bm)
-    bm.to_mesh(data)
-    data.materials.append(bpy.data.materials.new(name))
-    add(data, location, rotation)
-    return data.materials[0].node_tree.nodes['Principled BSDF']
-
 scene.camera = add(bpy.data.cameras.new('camera'), (0, -3, 2), (math.radians(60), 0, 0))
 add(bpy.data.lights.new('light', 'POINT'), (1, -1, 3)).data.energy = 500
-floor = mesh('floor', lambda bm: bmesh.ops.create_grid(bm, size=2, calc_uvs=True), (0, 0, 0))
+floor = shape('floor', lambda bm: bmesh.ops.create_grid(bm, size=2, calc_uvs=True), (0, 0, 0))
 image = floor.id_data.nodes.new('ShaderNodeTexImage')
 image.image = bpy.data.images.new('checker', 4, 4)
 image.image.pixels.foreach_set([c for i in range(16) for c in ((0.9, 0.9, 0.9, 1) if (i + i // 4) % 2 else
@@ -761,19 +760,19 @@ negative.operation, negative.inputs['Scale'].default_value = 'SCALE', -3
 floor.id_data.links.new(floor.id_data.nodes.new('ShaderNodeTexCoord').outputs['UV'], negative.inputs[0])
 floor.id_data.links.new(negative.outputs[0], mirrored.inputs['Vector'])
 floor.id_data.links.new(mirrored.outputs['Color'], floor.inputs['Roughness'])
-metal = mesh('metal', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=32, v_segments=16, radius=0.5,
+metal = shape('metal', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=32, v_segments=16, radius=0.5,
     calc_uvs=True), (-0.8, 0, 0.5))
 metal.inputs['Metallic'].default_value, metal.inputs['Roughness'].default_value = 1, 0.1
 noise = metal.id_data.nodes.new('ShaderNodeTexNoise')
 metal.id_data.links.new(noise.outputs['Color'], metal.inputs['Base Color'])
-glass = mesh('glass', lambda bm: bmesh.ops.create_cube(bm, size=0.8, calc_uvs=True), (0.8, 0, 0.4),
+glass = shape('glass', lambda bm: bmesh.ops.create_cube(bm, size=0.8, calc_uvs=True), (0.8, 0, 0.4),
     (0, 0, math.radians(30)))
 glass.inputs['Transmission Weight'].default_value, glass.inputs['Roughness'].default_value = 1, 0
 glass.inputs['IOR'].default_value = 1.45
 absorption = glass.id_data.nodes.new('ShaderNodeVolumeAbsorption')
 absorption.inputs['Color'].default_value, absorption.inputs['Density'].default_value = (0.8, 0.4, 0.2, 1), 2
 glass.id_data.links.new(absorption.outputs[0], glass.id_data.nodes['Material Output'].inputs['Volume'])
-emitter = mesh('emitter', lambda bm: bmesh.ops.create_grid(bm, size=0.3, calc_uvs=True), (0, 1, 1),
+emitter = shape('emitter', lambda bm: bmesh.ops.create_grid(bm, size=0.3, calc_uvs=True), (0, 1, 1),
     (math.radians(90), 0, 0))
 emitter.inputs['Emission Strength'].default_value = 5
 voronoi = emitter.id_data.nodes.new('ShaderNodeTexVoronoi')
@@ -797,3 +796,45 @@ for restir in (False, True):
     rtol, atol = (0.1, 0.02) if restir else (0.05, 0.01)
     assert numpy.allclose(blocks(vulkan), blocks(optix), rtol=rtol, atol=atol), \
         f'blocks {restir}: {numpy.abs(blocks(vulkan) - blocks(optix)).max()}'
+
+# Stacked planes of half coverage, coincident or closer than shadow rays used to step over, each let half of the light
+# of an emitter so small that light sampling alone carries it through to the floor below them, on both backends
+scene = new('layers')
+scene.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
+scene.flex_samples, scene.flex_restir = 1024, False
+scene.camera = add(bpy.data.cameras.new('layers'), (0, 0, 0.5))
+scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 1
+grid = lambda size: lambda bm: bmesh.ops.create_grid(bm, size=size / 2)
+shape('floor', grid(4), (0, 0, 0)).inputs['Roughness'].default_value = 1
+light = shape('light', grid(0.01), (0, 0, 2))
+for name, value in (('Base Color', (0, 0, 0, 1)), ('Specular IOR Level', 0), ('Emission Color', (1, 1, 1, 1)),
+        ('Emission Strength', 20 * 150 ** 2)): light.inputs[name].default_value = value
+for i in range(4):
+    layer = shape(f'layer {i}', grid(6), (0, 0, 1))
+    for name, value in (('Base Color', (0, 0, 0, 1)), ('Specular IOR Level', 0), ('Alpha', 0.5)):
+        layer.inputs[name].default_value = value
+layers = [bpy.data.objects[f'layer {i}'] for i in range(4)]
+for device in ('OPTIX', 'VULKAN'):
+    preferences.device = device
+    for ob in layers: ob.hide_render = True
+    open_ = render().mean()
+    for n, spacing in ((2, 0), (4, 0), (2, 5e-5), (4, 5e-5)):
+        for i, ob in enumerate(layers): ob.hide_render, ob.location.z = i >= n, 1 + i * spacing
+        assert numpy.isclose(render().mean() / open_, 0.5 ** n, rtol=0.02), f'layers {device} {n} {spacing}'
+preferences.device = device = 'OPTIX'
+
+# A sun of angle 0 is Blender's parallel light: straight down at pi W/m^2 on white Lambertian diffuse, each pixel holds
+# its irradiance over pi, one, on both backends
+scene = new('sun')
+scene.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
+scene.flex_samples = 64
+scene.camera = add(bpy.data.cameras.new('sun'), (0, 0, 1))
+scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 1
+floor = plane('sun floor', 0, size=4)
+floor.inputs['Base Color'].default_value, floor.inputs['Roughness'].default_value = (1, 1, 1, 1), 1
+sun = add(bpy.data.lights.new('sun', 'SUN'), (0, 0, 2)).data
+sun.energy, sun.angle = math.pi, 0
+for device in ('OPTIX', 'VULKAN'):
+    preferences.device = device
+    assert numpy.isclose(render().mean(), 1, rtol=0.01), f'parallel sun {device}'
+preferences.device = device = 'OPTIX'
