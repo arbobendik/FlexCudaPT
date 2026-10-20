@@ -859,12 +859,11 @@ class Flex(bpy.types.RenderEngine):
         viewer, stands = vars(self).get('eye') or (viewer, viewer and viewer.matrix_world)
         mirrored = vars(self).get('facing')
         if mirrored is None: mirrored = bool(viewer) and stands.determinant() < 0
-        if visible == self.visible and not references & changed and mirrored == self.upended and all(
-                isinstance(update.id, (bpy.types.Scene, bpy.types.Camera))
+        same = visible == self.visible and not references & changed and mirrored == self.upended
+        if same and all(isinstance(update.id, (bpy.types.Scene, bpy.types.Camera))
                 or getattr(update.id, 'type', '') == 'CAMERA' for update in depsgraph.updates): return
-        moved = visible == self.visible and not references & changed and mirrored == self.upended and all(
-            isinstance(update.id, (bpy.types.Scene, bpy.types.Camera, bpy.types.Object, bpy.types.Action))
-            for update in depsgraph.updates) and changed
+        moved = same and all(isinstance(update.id, (bpy.types.Scene, bpy.types.Camera, bpy.types.Object,
+            bpy.types.Action)) for update in depsgraph.updates) and changed
         self.visible = visible
         self.upended = MIRRORED[0] = mirrored
         scene = depsgraph.scene_eval
