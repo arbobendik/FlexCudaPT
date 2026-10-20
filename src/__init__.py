@@ -1,5 +1,5 @@
 # Blender render engine: exports the scene as world-space triangles and path traces it with the bundled OptiX binary.
-import addon_utils, bpy, bmesh, functools, gpu, math, mmap, numpy, os, struct, subprocess, time, types
+import addon_utils, bpy, bmesh, concurrent.futures, functools, gpu, math, mmap, numpy, os, struct, subprocess, time, types
 from gpu_extras.presets import draw_texture_2d
 from mathutils import Color, Matrix
 from bl_ui.properties_data_camera import classes as CAMERA_PANELS
@@ -9,6 +9,7 @@ SUN_MIN_ANGLE = 1e-4  # Blender's parallel sun of angle 0 as the smallest disk, 
 VIEWPORT_SAMPLES = 4  # Per redraw
 RENDER_SAMPLES = 64  # At most, per update of a final render
 SLOTS = 32  # Values a program keeps for reuse, as the shader's
+LEVELS = numpy.arange(256, dtype='u1')
 BINARY = os.path.join(os.path.dirname(__file__), 'renderer')
 MODIFIED = os.path.getmtime(__file__)
 def logarithm(a, b):  # Of a to the base b, zero where undefined as Blender's
@@ -132,8 +133,19 @@ def table(node):  # Colors of a wavelength, blackbody, ramp or curves node, RGB 
 def decode(srgb):  # sRGB to linear
     return numpy.where(srgb <= 0.04045, srgb / 12.92, ((srgb + 0.055) / 1.055) ** 2.4)
 
-# First texel, width, height, its top byte the extension, and mean of an image node's image or of a node's color table,
-# added as linear floats at first use
+def chunks(n):  # Slices over n values, whole texels, about one per thread
+    step = -(-n // os.cpu_count() // 16) * 16
+    return [slice(i, i + step) for i in range(0, n, step)]
+
+def counted(levels):  # Counts of each level by channel of RGBA8 texels, sorted in parts in threads
+    parts = pool.map(lambda s: [numpy.diff(numpy.sort(levels[s][c::4], kind='stable').searchsorted(LEVELS),
+        append=len(levels[s]) // 4) for c in range(4)], chunks(len(levels)))
+    return [sum(counts) for counts in zip(*parts)]
+
+# First texel, width, height, its top byte the extension and above it whether RGBA8 and, in bit 29, sRGB, and linear
+# mean of an image node's image or of a node's color table, added as linear floats at first use; those Blender reads as
+# k / 255 exactly as RGBA8, four texels to a float4, which the shader decodes to the same floats and from sRGB, before
+# it filters them
 def texture(source, textures, texels):
     if isinstance(source, ImageRead): source = source.node
     ramp = source.type not in ('TEX_IMAGE', 'TEX_ENVIRONMENT')
@@ -142,15 +154,31 @@ def texture(source, textures, texels):
         image = source if ramp else source.image
         pixels = numpy.array(table(source), 'f').ravel() if ramp else numpy.empty(len(image.pixels), 'f')
         if not ramp: image.pixels.foreach_get(pixels)
-        if not (ramp or image.is_float or image.colorspace_settings.is_data):
-            pixels.reshape(-1, 4)[:, :3] = decode(pixels.reshape(-1, 4)[:, :3])
-        if not ramp and image.alpha_mode == 'STRAIGHT' and not image.colorspace_settings.is_data:  # As Cycles keeps
-            pixels.reshape(-1, 4)[:, :3] *= pixels.reshape(-1, 4)[:, 3:]  # them, associated
         if not ramp and image.alpha_mode == 'NONE': pixels.reshape(-1, 4)[:, 3] = 1
         width, height = (len(pixels) // 4, 1) if ramp else image.size
+        srgb = not (ramp or image.is_float or image.colorspace_settings.is_data)
+        straight = not ramp and image.alpha_mode == 'STRAIGHT' and not image.colorspace_settings.is_data
+        levels = numpy.empty(len(pixels), 'u1')  # Rounded: read only where they are k / 255 exactly
+        list(pool.map(lambda s: numpy.add(pixels[s] * 255, numpy.float32(0.5), out=levels[s], casting='unsafe'),
+            chunks(len(pixels))))
+        # Colors associated by alpha, as Cycles keeps them, in linear light: in RGBA8 exactly by alphas of 0 and 1
+        # alone, a byte image's texels being k / 255 exactly
+        packed = not ramp and (not image.is_float or numpy.array_equal(levels * (numpy.float32(1) / numpy.float32(
+            255)), pixels)) and not (straight and ((levels[3::4] > 0) & (levels[3::4] < 255)).any())
+        if packed:  # Its mean in linear light by the count of each level, decoding no texel
+            if straight: levels.reshape(-1, 4)[levels[3::4] == 0, :3] = 0
+            red, green, blue, alphas = counted(levels)
+            k = numpy.arange(256) / 255
+            mean = numpy.array([counts @ (decode(k) if srgb and i < 3 else k) for i, counts in
+                enumerate((red, green, blue, alphas))]) / (len(levels) // 4)
+        else:
+            rgb = pixels.reshape(-1, 4)[:, :3]  # Decoded in parts in threads
+            if srgb: list(pool.map(lambda s: rgb.__setitem__(s, decode(rgb[s])), chunks(len(rgb))))
+            if straight: pixels.reshape(-1, 4)[:, :3] *= pixels.reshape(-1, 4)[:, 3:]
+            mean = pixels.reshape(-1, 4).mean(0)
         textures[key] = (sum(map(len, texels)) // 4, width, height | ('REPEAT', 'EXTEND', 'CLIP', 'MIRROR').index(
-            'REPEAT' if ramp else key[1]) << 24, pixels.reshape(-1, 4).mean(0))
-        texels.append(pixels)
+            'REPEAT' if ramp else key[1]) << 24 | packed << 26 | (packed and srgb) << 29, mean)
+        texels.append(numpy.concatenate((levels, numpy.zeros(-len(levels) % 16, 'u1'))).view('f') if packed else pixels)
     return textures[key]
 
 def expression_key(expression):
@@ -1281,6 +1309,8 @@ def reload():
 
 def register():
     for binary in (BINARY, BINARY + '-vulkan'): os.chmod(binary, 0o755)  # Extension installs drop the executable bit
+    global pool  # Images' per-texel work, in numpy calls freeing the GIL, until unregistered
+    pool = concurrent.futures.ThreadPoolExecutor(os.cpu_count())
     # Started without a file, a renderer exits once its device is up, failing without one
     tried = {key: subprocess.run((BINARY + suffix,), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE, text=True) for key, suffix in BACKENDS}
@@ -1294,6 +1324,7 @@ def register():
     for name in PANELS: getattr(bpy.types, name).COMPAT_ENGINES.add(Flex.bl_idname)
 
 def unregister():
+    pool.shutdown()
     bpy.app.timers.unregister(reload)
     for name in PANELS: getattr(bpy.types, name).COMPAT_ENGINES.remove(Flex.bl_idname)
     for cls in reversed(CLASSES): bpy.utils.unregister_class(cls)
