@@ -771,7 +771,15 @@ def disk(bm, sides, x, y, z):  # Polygon at height z around the ellipse with dia
     bmesh.ops.create_circle(bm, cap_ends=True, segments=sides, radius=0.5 / math.cos(math.pi / sides),
         matrix=Matrix.Translation((0, 0, z)) @ Matrix.Diagonal((x, y, 1, 1)) @ Matrix.Rotation(math.pi / sides, 4, 'Z'))
 
-def device(): return bpy.context.preferences.addons[__package__].preferences.device
+BACKENDS = (('OPTIX', ''), ('VULKAN', '-vulkan'))  # The renderer of each, by the suffix of its binary
+runnable = ()  # The backends whose renderer starts on this machine, which register finds
+refusals = {}  # Of the others, why, in the words their renderer ended with
+def refusal(backend): return f'Flex: {dict(OPTIX="OptiX", VULKAN="Vulkan")[backend]} is chosen in the add-on\'s ' \
+    f'preferences, but no graphics card here starts it: {refusals[backend]}'
+def device():  # The backend picked, which its render says where it doesn't run; until one is, the default or what runs
+    preferences = bpy.context.preferences.addons[__package__].preferences
+    return preferences.device if preferences.is_property_set('device') or preferences.device in runnable \
+        or not runnable else runnable[0]
 
 # The scene's settings of the renderer, in its order, which denoises on OptiX alone; the viewport denoises every result
 def settings(scene, viewport, device):
@@ -1151,7 +1159,16 @@ class FlexPreferences(bpy.types.AddonPreferences):  # The API the renderer trace
     device: bpy.props.EnumProperty(name='Device', items=(('OPTIX', 'OptiX', 'NVIDIA RTX GPUs'),
         ('VULKAN', 'Vulkan', 'GPUs with Vulkan ray queries, without denoising')))
 
-    def draw(self, context): self.layout.prop(self, 'device')
+    def draw(self, context):  # Those this machine runs selectable alone
+        if not runnable: self.layout.label(text='No backend runs on this machine', icon='ERROR')
+        elif device() in refusals: self.layout.label(text=refusal(device()), icon='ERROR')
+        elif device() != self.device: self.layout.label(text='Renders on %s: the default one does not start here'
+            % self.bl_rna.properties['device'].enum_items[device()].name, icon='INFO')
+        row = self.layout.row()
+        for key, _ in BACKENDS:
+            button = row.row()
+            button.enabled = key in runnable
+            button.prop_enum(self, 'device', key)
 
 class RENDER_PT_flex(bpy.types.Panel):  # Render properties of the Flex engine
     bl_label = 'Flex'
@@ -1210,6 +1227,13 @@ def reload():
 
 def register():
     for binary in (BINARY, BINARY + '-vulkan'): os.chmod(binary, 0o755)  # Extension installs drop the executable bit
+    # Started without a file, a renderer exits once its device is up, failing without one
+    tried = {key: subprocess.run((BINARY + suffix,), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE, text=True) for key, suffix in BACKENDS}
+    global runnable
+    runnable = tuple(key for key, run in tried.items() if not run.returncode)
+    refusals.clear(), refusals.update((key, run.stderr.strip().rpartition('\n')[2]) for key, run in tried.items()
+        if run.returncode)
     bpy.app.timers.register(reload, persistent=True)
     bpy.types.Scene.flex_samples = bpy.props.IntProperty(name='Max Samples', description='Paths traced per pixel',
         default=1024, min=1)
