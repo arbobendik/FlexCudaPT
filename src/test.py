@@ -9,21 +9,24 @@ COLOR = (0.8, 0.2, 0.1)
 TEXELS = ((1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1))  # 2x2 texture, bottom row first
 SKY = (0.1, 0.2, 0.4)
 
-scene = bpy.data.scenes.new('test')
-scene.render.engine = 'FLEX'
-scene.render.resolution_x = SIZE
-scene.render.resolution_y = SIZE
-scene.flex_samples = 256
-scene.render.image_settings.file_format = 'OPEN_EXR'
-scene.render.filepath = bpy.app.tempdir + 'test.exr'
+def new(name):  # Scene rendered by Flex into an EXR of SIZE x SIZE pixels at 256 samples, under the sky
+    scene = bpy.data.scenes.new(name)
+    scene.render.engine = 'FLEX'
+    scene.render.resolution_x = scene.render.resolution_y = SIZE
+    scene.flex_samples = 256
+    scene.render.image_settings.file_format = 'OPEN_EXR'
+    scene.render.filepath = bpy.app.tempdir + name + '.exr'
+    scene.world = bpy.data.worlds.new('sky')
+    scene.world.node_tree.nodes['Background'].inputs['Color'].default_value = (*SKY, 1)
+    return scene
+
+scene = new('test')
 scene.render.use_border = True
 scene.render.border_max_y = 0.875  # Leaves the top eighth unrendered
-scene.world = bpy.data.worlds.new('sky')
-scene.world.node_tree.nodes['Background'].inputs['Color'].default_value = (*SKY, 1)
 
-def add(data, location):
+def add(data, location, rotation=(0, 0, 0)):
     ob = bpy.data.objects.new(data.name, data)
-    ob.location = location
+    ob.location, ob.rotation_euler = location, rotation
     scene.collection.objects.link(ob)
     return ob
 
@@ -113,6 +116,16 @@ assert counts[0] == 1 and counts[-1] == scene.flex_samples and all(
     0 < batch <= 64 for batch in numpy.diff([0, *counts])), 'sample progress'
 assert len(counts) <= 10, 'batched progress'
 assert all('Remaining:' in message and 'samples/s' in message for message in progress), 'performance stats'
+# With persistent data the engine keeps its scene between renders, which still take Flex's settings as since changed
+# alone: raising the samples renders what a render without persistent data does
+shot = lambda: bpy.ops.render.render(scene=scene.name, write_still=True) and bpy.data.images.load(scene.render.filepath)
+scene.render.use_persistent_data, samples, scene.flex_samples = True, scene.flex_samples, 1
+render()
+scene.flex_samples = 2
+persisted = numpy.array(shot().pixels)
+scene.render.use_persistent_data = False
+assert numpy.array_equal(persisted, numpy.array(shot().pixels)), 'persistent settings'
+scene.flex_samples = samples
 
 def chroma(x, y, size, color):  # Whether the block of pixels has the color's hue
     mean = pixels[y + 2:y + size - 2, x + 2:x + size - 2].mean((0, 1))
@@ -669,3 +682,118 @@ assert tuple(numpy.frombuffer(exporter.requests.getvalue(), 'I', count=4)) == (f
     *exporter.slots[slot][:2]), 'instancer update'
 after = numpy.frombuffer(exporter.requests.getvalue(), 'f', count=9, offset=16)
 assert numpy.allclose(after.reshape(3, 3), before.reshape(3, 3) + (1, 0, 0)), 'instance motion'
+# Twisted, a mesh keeps the generated coordinates of its vertices undeformed, those of a final render, though this
+# depsgraph, evaluated for no render as the viewport's first, holds no orco layer
+twisted = bpy.data.objects.new('twisted', bpy.data.meshes.new('twisted'))
+scene.collection.objects.link(twisted)
+bm = bmesh.new()
+bmesh.ops.create_grid(bm, x_segments=4, y_segments=4, size=1)
+bm.to_mesh(twisted.data)
+twist = twisted.modifiers.new('twist', 'SIMPLE_DEFORM')
+twist.deform_axis, twist.angle = 'X', 0.6
+bpy.context.view_layer.update()
+exporter.visible, exporter.requests = (), io.BytesIO()
+Viewport.engine.start(exporter, depsgraph)
+first, count = exporter.slots[next(i for i, item in enumerate(depsgraph.object_instances)
+    if item.object.original == twisted)][:2]
+piped = exporter.requests.getvalue()
+generated = numpy.frombuffer(piped, 'f', count=9 * count, offset=16 + 36 * (2 * numpy.frombuffer(piped, 'I', count=2)[1]
+    + first)).reshape(-1, 3)
+mesh = twisted.data
+rest = (numpy.array([v.co for v in mesh.vertices]) - mesh.texspace_location) / (2 * numpy.array(mesh.texspace_size)) + 0.5
+assert all(numpy.isclose(rest, point, atol=1e-5).all(1).any() for point in generated), 'undeformed generated coordinates'
+twisted.hide_render = True
+# Curves, text, surfaces and metaballs evaluate to meshes their originals hold no vertices of: their generated
+# coordinates are those meshes' orco layers
+made = []
+for primitive in (bpy.ops.curve.primitive_bezier_curve_add, bpy.ops.object.text_add,
+        bpy.ops.surface.primitive_nurbs_surface_surface_add, bpy.ops.object.metaball_add):
+    primitive(location=(5, 0, 0))
+    made.append(bpy.context.object)
+made[0].data.extrude = 0.1
+bpy.context.view_layer.update()
+exporter.visible, exporter.requests = (), io.BytesIO()
+Viewport.engine.start(exporter, depsgraph)
+piped, kinds = exporter.requests.getvalue(), set()
+for i, item in enumerate(depsgraph.object_instances):
+    if item.object.original in made and item.object.type == 'MESH':
+        first, count = exporter.slots[i][:2]
+        generated = numpy.frombuffer(piped, 'f', count=9 * count, offset=16 + 36 * (2 * numpy.frombuffer(piped, 'I',
+            count=2)[1] + first)).reshape(-1, 3)
+        mesh, kinds = item.object.to_mesh(), kinds | {item.object.original.type}
+        orco = (numpy.array([v.undeformed_co for v in mesh.vertices]) - mesh.texspace_location) / (2 * numpy.array(
+            mesh.texspace_size)) + 0.5
+        assert all(numpy.isclose(orco, point, atol=1e-5).all(1).any() for point in generated), 'curve generated'
+        item.object.to_mesh_clear()
+assert kinds == {'CURVE', 'FONT', 'SURFACE', 'META'}, 'curves made meshes'
+for ob in made: ob.hide_render = True
+
+# End-to-end parity test, run by make test: renders a scene of textures, among them one mirrored and interpolated at
+# negative coordinates, node programs, an emitter, a point light, glossy metal, glass and a volume under a sky with Flex
+# on OptiX and on Vulkan, with ReSTIR and without, and compares the images, which trace the same random numbers.
+scene = new('parity')
+
+def mesh(name, create, location, rotation=(0, 0, 0)):  # Of a bmesh operator's shape, with a Principled BSDF, returned
+    data = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    bm.loops.layers.uv.new()
+    create(bm)
+    bm.to_mesh(data)
+    data.materials.append(bpy.data.materials.new(name))
+    add(data, location, rotation)
+    return data.materials[0].node_tree.nodes['Principled BSDF']
+
+scene.camera = add(bpy.data.cameras.new('camera'), (0, -3, 2), (math.radians(60), 0, 0))
+add(bpy.data.lights.new('light', 'POINT'), (1, -1, 3)).data.energy = 500
+floor = mesh('floor', lambda bm: bmesh.ops.create_grid(bm, size=2, calc_uvs=True), (0, 0, 0))
+image = floor.id_data.nodes.new('ShaderNodeTexImage')
+image.image = bpy.data.images.new('checker', 4, 4)
+image.image.pixels.foreach_set([c for i in range(16) for c in ((0.9, 0.9, 0.9, 1) if (i + i // 4) % 2 else
+    (0.2, 0.3, 0.1, 1))])
+image.interpolation = 'Closest'
+floor.id_data.links.new(image.outputs['Color'], floor.inputs['Base Color'])
+mirrored = floor.id_data.nodes.new('ShaderNodeTexImage')  # At negative UVs, between texels, of a width no power of two
+mirrored.image = bpy.data.images.new('mirrored', 3, 3)
+mirrored.image.pixels.foreach_set([c for i in range(9) for c in (*(0.1 + 0.1 * i,) * 3, 1)])
+mirrored.interpolation, mirrored.extension = 'Linear', 'MIRROR'
+negative = floor.id_data.nodes.new('ShaderNodeVectorMath')
+negative.operation, negative.inputs['Scale'].default_value = 'SCALE', -3
+floor.id_data.links.new(floor.id_data.nodes.new('ShaderNodeTexCoord').outputs['UV'], negative.inputs[0])
+floor.id_data.links.new(negative.outputs[0], mirrored.inputs['Vector'])
+floor.id_data.links.new(mirrored.outputs['Color'], floor.inputs['Roughness'])
+metal = mesh('metal', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=32, v_segments=16, radius=0.5,
+    calc_uvs=True), (-0.8, 0, 0.5))
+metal.inputs['Metallic'].default_value, metal.inputs['Roughness'].default_value = 1, 0.1
+noise = metal.id_data.nodes.new('ShaderNodeTexNoise')
+metal.id_data.links.new(noise.outputs['Color'], metal.inputs['Base Color'])
+glass = mesh('glass', lambda bm: bmesh.ops.create_cube(bm, size=0.8, calc_uvs=True), (0.8, 0, 0.4),
+    (0, 0, math.radians(30)))
+glass.inputs['Transmission Weight'].default_value, glass.inputs['Roughness'].default_value = 1, 0
+glass.inputs['IOR'].default_value = 1.45
+absorption = glass.id_data.nodes.new('ShaderNodeVolumeAbsorption')
+absorption.inputs['Color'].default_value, absorption.inputs['Density'].default_value = (0.8, 0.4, 0.2, 1), 2
+glass.id_data.links.new(absorption.outputs[0], glass.id_data.nodes['Material Output'].inputs['Volume'])
+emitter = mesh('emitter', lambda bm: bmesh.ops.create_grid(bm, size=0.3, calc_uvs=True), (0, 1, 1),
+    (math.radians(90), 0, 0))
+emitter.inputs['Emission Strength'].default_value = 5
+voronoi = emitter.id_data.nodes.new('ShaderNodeTexVoronoi')
+emitter.id_data.links.new(voronoi.outputs['Color'], emitter.inputs['Emission Color'])
+
+engine = bpy.types.RenderEngine.bl_rna_get_subclass_py('FLEX')
+preferences = bpy.context.preferences.addons[engine.__module__].preferences
+blocks = lambda pixels: pixels.reshape(8, 8, 8, 8, 3).mean((1, 3))  # Of 8 x 8 pixels
+
+def render_on(device):
+    preferences.device = device
+    return render()
+
+for restir in (False, True):
+    scene.flex_restir = restir
+    optix, vulkan = render_on('OPTIX'), render_on('VULKAN')
+    assert numpy.isfinite(optix).all() and numpy.isfinite(vulkan).all(), f'finite {restir}'
+    assert numpy.isclose(vulkan.mean(), optix.mean(), rtol=0.01), f'mean {restir}: {vulkan.mean()} vs {optix.mean()}'
+    # Reuse spreads the backends' last bits of difference over the neighborhoods it resamples, so their blocks differ as
+    # its noise does, which their means average out
+    rtol, atol = (0.1, 0.02) if restir else (0.05, 0.01)
+    assert numpy.allclose(blocks(vulkan), blocks(optix), rtol=rtol, atol=atol), \
+        f'blocks {restir}: {numpy.abs(blocks(vulkan) - blocks(optix)).max()}'
