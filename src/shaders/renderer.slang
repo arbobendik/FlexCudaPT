@@ -45,7 +45,6 @@ float random(inout uint state) { return ((state = hash(state)) >> 8) * (1.0f / 1
 float sinpi(float x) { return sin(PI * (x - 2 * round(x / 2))); }
 float cospi(float x) { return cos(PI * (x - 2 * round(x / 2))); }
 
-static const uint LOBE_REFLECT = 2u;
 static const uint LOBE_NONE = 3u;
 // Ray a surface or the world is shaded for: from the camera or a shadow ray, its lobe, bounce and length
 struct Ray { bool camera, shadow; uint lobe; float depth, length; };
@@ -934,7 +933,7 @@ Medium volume(Surface surface) {
         for (uint layer = 0; layer < scene.materials[hit.triangle].layers; ++layer) {
             const Surface surface = shade(scene, hit.triangle, hit.uv.x, hit.uv.y, smoothNormal(scene, hit), toward,
                 Ray(ray.camera, true, ray.lobe, ray.depth + 1, occluder), layer);
-            const float3 through = surface.ior == 1 ? straightThrough(toward, surface.normal, Material(surface.albedo,
+            const float3 through = surface.ior == 1 ? straightThrough(Material(surface.albedo,
                 float3(0), surface.roughness, surface.metallic, surface.transparency, 0, float3(0))) : float3(0, 0, 0);
             transmitted = transmitted * (through * surface.coverage + float3(1, 1, 1) * (1 - surface.coverage));
             if (layer == 0 && surface.density > 0)
@@ -970,9 +969,22 @@ float lightPdf(Scene scene, float3 origin, float3 normal, uint triangle, float3 
 // Each lobe competes with light sampling, but on the last bounce, which samples no BSDF
 float3 lightBSDF(float3 in_dir, float3 out_dir, float3 n, float3 g_n, Material material, float eta_i,
     float eta_o, uint random_state, float light, bool competing) {
-    return competing ? neeBSDF(in_dir, out_dir, n, material, eta_i, eta_o,
-        !(dot(g_n, -in_dir) * dot(g_n, out_dir) > 0), light, true, random_state) * light
-        : BSDF(in_dir, out_dir, n, g_n, material, eta_i, eta_o, random_state);
+    // BSDF's lobes toward the light, each weighed against BSDF sampling where it competes (power heuristic)
+    float3 throughputs[3];
+    float pdfs[3];
+    const float3 f = BSDF(in_dir, out_dir, n, material, eta_i, eta_o, !(dot(g_n, -in_dir) * dot(g_n, out_dir) > 0),
+        random_state, throughputs, pdfs);
+    if (!competing) {
+        return f;
+    }
+    float3 weighted = float3(0);
+    for (int i = 0; i < 3; i++) {
+        if (pdfs[i] > 0) {
+            const float ratio = pdfs[i] / light;
+            weighted += throughputs[i] * pdfs[i] / (light * (1 + ratio * ratio));
+        }
+    }
+    return weighted * light;
 }
 
 // Generating, whether the path survives Russian roulette and the bounce limit after vertex b
@@ -984,6 +996,33 @@ bool survives(Scene scene, uint seed, float3 throughput, inout float density, ui
     }
     density *= survival_probability;
     return true;
+}
+
+// A lobe toward a direction given to it, as sampleBSDF returns it where it draws that direction: by the pair's own half
+// vector, a diffuse one's as sampled
+SampleBSDF lobeBSDF(float3 in_dir, float3 out_dir, float3 n, Material material, float eta_i, float eta_o,
+    uint lobe, uint random_state) {
+    const float3 v = -in_dir, n_i = dot(n, v) < 0 ? -n : n;
+    const float alpha = material.roughness * material.roughness, along = dot(n_i, out_dir), facing = abs(dot(n, v));
+    const float3 h = lobe == LOBE_REFRACT ? refractedHalf(in_dir, out_dir, n, eta_i, eta_o)
+        : lobe == LOBE_DIFFUSE ? sampledHalf(in_dir, n, material, random_state) : reflectedHalf(in_dir, out_dir);
+    BSDFLobes lobes = bsdfLobes(in_dir, v, n_i, h, material, eta_i, eta_o);
+    SampleBSDF sampled = {};
+    sampled.unit_direction = out_dir, sampled.random_state = random_state;
+    sampled.refracted = lobe == LOBE_REFRACT, sampled.lobe = lobe;
+    if (lobe == LOBE_DIFFUSE) {
+        sampled.pdf = diffusePDF(along, 0.0f, facing, alpha, lobes, eta_i, eta_o);
+        sampled.throughput = diffuseBSDF(out_dir, n_i, alpha, material, lobes);
+    } else if (lobe == LOBE_REFRACT) {
+        sampled.pdf = refractPDF(along, dot(out_dir, h), facing, alpha, lobes, eta_i, eta_o);
+        sampled.throughput = refractBSDF(out_dir, n_i, alpha, material, lobes);
+    } else {
+        sampled.pdf = reflectPDF(along, 0.0f, facing, alpha, lobes, eta_i, eta_o);
+        sampled.throughput = reflectBSDF(out_dir, n_i, alpha, material, lobes);
+    }
+    // A direction the lobe can't draw carries nothing
+    if (!(sampled.pdf > 0)) sampled.pdf = 0, sampled.throughput = float3(0, 0, 0);
+    return sampled;
 }
 
 // Walk a path from dom: generating, every path of the tree resampled into sel (Sec. 6.1); replaying,
@@ -1060,8 +1099,7 @@ bool survives(Scene scene, uint seed, float3 throughput, inout float density, ui
         // Incident side is material, outgoing side is air (exiting)
         const float eta_o = is_entering ? 1.0f : surface.ior;
         // Light is sampled at the top layer alone
-        const bool nee = !passed && layer == 0u && (surface.roughness > 0
-            || (surface.metallic < 1 && surface.transparency < 1));
+        const bool nee = !passed && layer == 0u && neeDecision(material, n_dot_v, eta_i, eta_o);
         const float3 light_normal = surface.transparency > 0 && scene.materials[hit.triangle].layers == 1
             ? float3(0, 0, 0) : surface.normal;
         // Emission met against light sampling at the vertex the ray left, light sampled here against sampling the BSDF,
@@ -1185,7 +1223,7 @@ bool survives(Scene scene, uint seed, float3 throughput, inout float density, ui
         }
         // Connections evaluate the given direction
         if (connect || arrived) {
-            lobe = connectBSDF(direction, dir, surface.normal, material, eta_i, eta_o, lobe_index, stream(r.seed, b));
+            lobe = lobeBSDF(direction, dir, surface.normal, material, eta_i, eta_o, lobe_index, stream(r.seed, b));
         }
         // Delta lobes and wrong-sided directions, of unknown density, have no competing light sample; straight
         // transmission keeps the preceding vertex's weights.
