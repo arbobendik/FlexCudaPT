@@ -393,6 +393,18 @@ direct = mis_render(1, False)
 for reuse in (False, True):
     pixels = mis_render(3, reuse)
     assert numpy.isclose(pixels.mean(), direct.mean(), rtol=0.01), 'MIS straight transmission'
+# Light sampling passes a half metallic white cutout as a dielectric one of a quarter its color: straight through,
+# transmission (1 - metallic) sqrt(albedo) per crossing, 0.5 both; the cutout, half covering, rough and of IOR 1, set
+# here, and the light it passes not black
+alpha.image.pixels.foreach_set((0, 0, 0, 0.5))
+bpy.data.objects['cutout'].hide_render, bpy.data.objects['cutout'].visible_camera = False, False
+cutout.inputs['Transmission Weight'].default_value, cutout.inputs['Roughness'].default_value = 1, 1
+cutout.inputs['IOR'].default_value, cutout.inputs['Base Color'].default_value = 1, (1, 1, 1, 1)
+cutout.inputs['Metallic'].default_value = 0.5
+metal = mis_render(0, False)
+cutout.inputs['Base Color'].default_value, cutout.inputs['Metallic'].default_value = (0.25, 0.25, 0.25, 1), 0
+assert metal.mean() > 0.05 and numpy.isclose(mis_render(0, False).mean(), metal.mean(), rtol=0.01), (
+    'metallic straight transmission', metal.mean())
 scene.flex_bounces = bounces
 scene.flex_restir = True
 # Through a slab of white glass of IOR 1 and depth 0.5 under the white sky, a Volume Absorption of the color and density 1
