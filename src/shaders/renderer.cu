@@ -557,7 +557,8 @@ __device__ Surface shade(const Scene& scene, unsigned program, float3 normal, Sl
             const Camera& c = scene.camera; // world along its direction from the camera
             const float3 d = program == scene.materials[scene.count].program ? position : position - c.origin;
             const float3 forward = normalize(cross(c.y, c.x));
-            const float3 q = d * (dot(c.z, forward) / dot(d, forward)) - c.z; // On its image plane
+            const float3 q = c.lens.ortho ? d - c.z : d * (dot(c.z, forward) / dot(d, forward)) - c.z; // On its
+            // image plane
             *top++ = op->code == CAMERA_POINT ? make_float3(dot(d, normalize(c.x)), dot(d, normalize(c.y)),
                 dot(d, forward)) : make_float3(dot(q, c.x) / dot(c.x, c.x) + 1, dot(q, c.y) / dot(c.y, c.y) + 1, 0) / 2;
         } break;
@@ -880,8 +881,9 @@ __device__ Domain pixelDomain(const Scene& scene, const Camera& camera, int pixe
     unsigned state = stream(seed, STREAM_JITTER);
     const float x = pixel % size.x + random(state);
     const float y = pixel / size.x + random(state);
-    float3 direction = normalize(camera.x * (2 * x / size.x - 1) + camera.y * (1 - 2 * y / size.y) + camera.z);
-    float3 origin = camera.origin;
+    const float3 plane = camera.x * (2 * x / size.x - 1) + camera.y * (1 - 2 * y / size.y) + camera.z;
+    float3 direction = camera.lens.ortho ? normalize(cross(camera.y, camera.x)) : normalize(plane);
+    float3 origin = camera.lens.ortho ? camera.origin + plane : camera.origin;
     if (camera.lens.aperture > 0) {
         const float2 point = aperture(camera.lens, state);
         const float3 offset = normalize(camera.x) * point.x + normalize(camera.y) * point.y;
@@ -889,12 +891,15 @@ __device__ Domain pixelDomain(const Scene& scene, const Camera& camera, int pixe
         direction = normalize(direction * (camera.lens.focus / dot(direction, forward)) - offset);
         origin = origin + offset;
     }
+    const float along = dot(direction, normalize(cross(camera.y, camera.x))); // Clipped: from the near plane to the far
+    origin = origin + direction * (camera.lens.near / along);
+    float reach = (camera.lens.far - camera.lens.near) / along;
     const float3 start = origin;
     Hit hit = {NONE};
     float distance = 0;
     do {
-        hit = traverse(scene, origin, direction, 1e16f, distance, distance < 1e-4f ? NONE : hit.triangle);
-        origin = origin + direction * distance;
+        hit = traverse(scene, origin, direction, reach, distance, distance < 1e-4f ? NONE : hit.triangle);
+        origin = origin + direction * distance, reach -= distance;
     } while (hit.triangle != NONE && scene.materials[hit.triangle].hidden);
     return {start, hit.triangle == NONE ? start + direction : hitPosition(scene.vertices, hit), hit};
 }
@@ -1055,8 +1060,10 @@ __device__ Shift walk(const Scene& scene, const Domain& dom, const Reservoir& r,
     Reservoir chain = {};
     chain.seed = r.seed;
     float3 chain_throughput = make_float3(0.0f, 0.0f, 0.0f);
-    // Medium the ray travels in, none at the camera
-    Medium medium = {};
+    // Medium the ray travels in, from the camera that of the volume it is in
+    Medium medium = scene.settings.medium == NONE ? Medium{} : volume(shade(scene, scene.settings.medium, 0, 0,
+        scene.normals[3 * scene.settings.medium], direction, Ray{true, false, LOBE_NONE, 0.0f, distance}));
+    throughput = exponential((medium.scatter - medium.extinction) * distance);
     // Generating, whether the path survives Russian roulette and the bounce limit after vertex b
     const auto survives = [&](unsigned b) {
         const float survival_probability = fminf(fmaxf(fmaxf(throughput.x, fmaxf(throughput.y, throughput.z))
@@ -1097,7 +1104,7 @@ __device__ Shift walk(const Scene& scene, const Domain& dom, const Reservoir& r,
         if (b == 0u) {
             // Primary ray footprint (Eq. 5)
             threshold = RESTIR_FOOTPRINT / geometry_density;
-            seen = surface.emissive;
+            seen = throughput * surface.emissive;
         }
         // Ray footprint criterion for reconnecting from the previous vertex to this one (Eq. 5), never between layers
         const bool footprint = !passed && prev.rough && prev.pdf * geometry_density * threshold <= 1.0f;
@@ -1419,6 +1426,9 @@ __device__ Shift shift(const Scene& scene, const Camera& camera, int pixel, uint
 // Pixel coordinates a camera sees a position at
 __device__ float2 project(const Camera& camera, float3 position, uint3 size) {
     const float3 d = position - camera.origin;
+    if (camera.lens.ortho)
+        return make_float2((1 + dot(d - camera.z, camera.x) / dot(camera.x, camera.x)) * 0.5f * size.x,
+            (1 - dot(d - camera.z, camera.y) / dot(camera.y, camera.y)) * 0.5f * size.y);
     // d = (x * u + y * v + z) * s, det = dot(cross(x, y), z)
     // depth = dot(cross(x, y), d) = s * det, dot(cross(d, y), z) = u * s * det, dot(cross(x, d), z) = v * s * det
     // => u = dot(cross(d, y), z) / depth, v = dot(cross(x, d), z) / depth
@@ -1549,11 +1559,8 @@ extern "C" __global__ void __raygen__temporal() {
     const bool still = scene.frame > 0u && scene.camera.origin == scene.previousCamera.origin
         && scene.camera.x == scene.previousCamera.x && scene.camera.y == scene.previousCamera.y
         && scene.camera.z == scene.previousCamera.z;
-    Scene before = scene;
-    if (scene.frame == 0u) {
-        before.handle = scene.anchorHandle, before.vertices = scene.anchorVertices;
-        before.normals = scene.anchorNormals, before.lights = scene.anchorLights, before.trails = scene.anchorTrails;
-    }
+    // The view's first frame reuses reservoirs of the anchor's scene
+    const Scene& before = scene.frame == 0u ? *(const Scene*)((const char*)&scene - 2 * RECORD_STRIDE) : scene;
     int q = scene.previous[index].c > 0.0f ? int(index) : -1;
     if (!still) {
         const Domain dom = pixelDomain(scene, scene.camera, index, size, r.seed);

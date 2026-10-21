@@ -3,7 +3,8 @@
 // renderer.slang declares these layouts again for Vulkan
 
 // Thin lens: aperture radius, depth of its focus plane, polygon sides (0 for a disk), rotation and anamorphic ratio.
-struct Lens { float aperture, focus, blades, rotation, ratio; };
+struct Lens { float aperture, focus, blades, rotation, ratio, ortho, near, far; }; // Orthographic: rays along
+// z's normal; rays start at the near plane's depth and end at the far one's
 // Perspective: the pinhole ray through NDC (u, v) leaves origin along x * u + y * v + z.
 struct Camera { float3 origin, x, y, z; Lens lens; };
 // Step of a program on a stack of values: pushes its value, the UV or the normal, replaces a UV with the color or alpha
@@ -20,6 +21,9 @@ struct Op { unsigned code; union { float3 value; struct { unsigned texel, width,
 // Raygen programs of a frame's passes, numbered as renderer.slang's main runs them
 constexpr const char* PROGRAMS[] = {"__raygen__initial", "__raygen__temporal", "__raygen__shift", "__raygen__spatial",
     "__raygen__duplicates", "__raygen__lights", "__raygen__denoise"};
+// Bytes from one SBT record to the next: OptiX's header, then the scene, aligned as main.cpp asserts. The table holds
+// the anchor's record first, then the passes', so a pass finds it its program's number and one records back
+constexpr unsigned RECORD_STRIDE = 592;
 // Launch parameters, bound at compile time: per step code whether the scene's programs take it
 struct Params { unsigned long long ops[2]; };
 // What a material's program leaves on the stack, from the bottom
@@ -61,8 +65,9 @@ struct Reservoir {
 // Integrand of a sample shifted into another pixel times the Jacobian determinant of the shift, and the latter
 struct Shift { float3 f; float jac; };
 // Of the scene: whether ReSTIR reuses paths, whether it lowers temporal reuse where samples repeat, which biases it, the
-// spatial neighbors it reuses from, the bounces of a path after the camera's hit and the paths per pixel and sample
-struct Settings { unsigned restir, decorrelation, neighbors, bounces, paths, denoise; };
+// spatial neighbors it reuses from, the bounces of a path after the camera's hit and the paths per pixel and sample, and
+// a triangle of the volume the camera is in, or none
+struct Settings { unsigned restir, decorrelation, neighbors, bounces, paths, denoise, medium; };
 // Reuse texture sizes, different per neighbor to avoid repeating patterns (Sec. 3.2)
 constexpr int PAIRING_SIZES[] = {254, 230, 210};
 // Per triangle: three vertices, normals, generated points, points in their object, UVs, colors and tangents, an info and one
