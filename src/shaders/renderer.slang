@@ -1,6 +1,7 @@
 import pathtracer;
 
-struct Lens { float aperture, focus, blades, rotation, ratio; };
+struct Lens { float aperture, focus, blades, rotation, ratio, ortho, near, far; }; // Orthographic: rays along
+// z's normal; near, far: depths rays start and end at
 struct Camera { float3 origin, x, y, z; Lens lens; };
 [UnscopedEnum] enum Code : uint { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY, DOT_PRODUCT,
     MAXIMUM, LOGARITHM, MULTIPLY_ADD, IMAGE_LINEAR, ALPHA_LINEAR, DIVIDE, SNAP, GENERATED, NOISE, IMAGE_CUBIC,
@@ -19,7 +20,7 @@ struct Info { float location[3], color[4], index, material, random, axes[9]; };
 struct LightNode { float3 low, high, w; float phi, cos_theta_o; uint child; uint8_t leaf; };
 static const uint NONE = ~0u;
 struct Hit { uint triangle; float2 uv; };
-struct Settings { uint restir, decorrelation, neighbors, bounces, paths, denoise; };
+struct Settings { uint restir, decorrelation, neighbors, bounces, paths, denoise, medium; };
 static const int PAIRING_SIZES[] = {254, 230, 210};
 struct Scene {
     float4* accumulation; uint64_t handle; float3* vertices; float3* normals; float3* generated; float3* objects;
@@ -527,7 +528,8 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
             const Camera c = scene.camera; // world along its direction from the camera
             const float3 d = program == scene.materials[scene.count].program ? at.position : at.position - c.origin;
             const float3 forward = normalize(cross(c.y, c.x));
-            const float3 q = d * (dot(c.z, forward) / dot(d, forward)) - c.z; // On its image plane
+            const float3 q = c.lens.ortho != 0 ? d - c.z : d * (dot(c.z, forward) / dot(d, forward)) - c.z; // On its
+            // image plane
             stack[top++] = op.code == CAMERA_POINT ? float3(dot(d, normalize(c.x)), dot(d, normalize(c.y)),
                 dot(d, forward)) : float3(dot(q, c.x) / dot(c.x, c.x) + 1, dot(q, c.y) / dot(c.y, c.y) + 1, 0) / 2;
         } break;
@@ -857,8 +859,9 @@ Domain pixelDomain(Scene scene, Camera camera, int pixel, uint3 size, uint seed)
     uint state = stream(seed, STREAM_JITTER);
     const float x = pixel % size.x + random(state);
     const float y = pixel / size.x + random(state);
-    float3 direction = normalize(camera.x * (2 * x / size.x - 1) + camera.y * (1 - 2 * y / size.y) + camera.z);
-    float3 origin = camera.origin;
+    const float3 plane = camera.x * (2 * x / size.x - 1) + camera.y * (1 - 2 * y / size.y) + camera.z;
+    float3 direction = camera.lens.ortho != 0 ? normalize(cross(camera.y, camera.x)) : normalize(plane);
+    float3 origin = camera.lens.ortho != 0 ? camera.origin + plane : camera.origin;
     if (camera.lens.aperture > 0) {
         const float2 point = aperture(camera.lens, state);
         const float3 offset = normalize(camera.x) * point.x + normalize(camera.y) * point.y;
@@ -866,12 +869,15 @@ Domain pixelDomain(Scene scene, Camera camera, int pixel, uint3 size, uint seed)
         direction = normalize(direction * (camera.lens.focus / dot(direction, forward)) - offset);
         origin = origin + offset;
     }
+    const float along = dot(direction, normalize(cross(camera.y, camera.x))); // Clipped: from the near plane to the far
+    origin = origin + direction * (camera.lens.near / along);
+    float reach = (camera.lens.far - camera.lens.near) / along;
     const float3 start = origin;
     Hit hit = Hit(NONE, float2(0, 0));
     float distance = 0;
     do {
-        hit = traverse(scene, origin, direction, 1e16f, distance, distance < 1e-4f ? NONE : hit.triangle);
-        origin = origin + direction * distance;
+        hit = traverse(scene, origin, direction, reach, distance, distance < 1e-4f ? NONE : hit.triangle);
+        origin = origin + direction * distance, reach -= distance;
     } while (hit.triangle != NONE && scene.materials[hit.triangle].hidden != 0);
     return Domain(start, hit.triangle == NONE ? start + direction : hitPosition(scene.vertices, hit), hit);
 }
@@ -1071,8 +1077,10 @@ SampleBSDF lobeBSDF(float3 in_dir, float3 out_dir, float3 n, Material material, 
     Reservoir chain = {};
     chain.seed = r.seed;
     float3 chain_throughput = float3(0.0f, 0.0f, 0.0f);
-    // Medium the ray travels in, none at the camera
-    Medium medium = NO_MEDIUM;
+    // Medium the ray travels in, from the camera that of the volume it is in
+    Medium medium = scene.settings.medium == NONE ? NO_MEDIUM : volume(shade(scene, scene.settings.medium, 0, 0,
+        scene.normals[3 * scene.settings.medium], direction, Ray(true, false, LOBE_NONE, 0.0f, distance)));
+    throughput = exp((medium.scatter - medium.extinction) * distance);
     bool viewed = true;  // Seen straight from the camera, past refractions at an IOR of 1 alone, which bend no ray
     for (uint b = 0u; ; b++) {
         const float3 face = faceNormal(scene, hit.triangle);
@@ -1102,7 +1110,7 @@ SampleBSDF lobeBSDF(float3 in_dir, float3 out_dir, float3 n, Material material, 
         if (b == 0u) {
             // Primary ray footprint (Eq. 5)
             threshold = RESTIR_FOOTPRINT / geometry_density;
-            seen = surface.emissive;
+            seen = throughput * surface.emissive;
         }
         // Ray footprint criterion for reconnecting from the previous vertex to this one (Eq. 5), never between layers
         const bool footprint = !passed && prev.rough && prev.pdf * geometry_density * threshold <= 1.0f;
@@ -1414,6 +1422,9 @@ Shift shift(Scene scene, Camera camera, int pixel, uint3 size, Reservoir r) {
 // Pixel coordinates a camera sees a position at
 float2 project(Camera camera, float3 position, uint3 size) {
     const float3 d = position - camera.origin;
+    if (camera.lens.ortho != 0)
+        return float2((1 + dot(d - camera.z, camera.x) / dot(camera.x, camera.x)) * 0.5f * size.x,
+            (1 - dot(d - camera.z, camera.y) / dot(camera.y, camera.y)) * 0.5f * size.y);
     // d = (x * u + y * v + z) * s, det = dot(cross(x, y), z)
     // depth = dot(cross(x, y), d) = s * det, dot(cross(d, y), z) = u * s * det, dot(cross(x, d), z) = v * s * det
     // => u = dot(cross(d, y), z) / depth, v = dot(cross(x, d), z) / depth
@@ -1532,14 +1543,8 @@ void temporal(uint3 p, uint3 size, Scene scene) {
     const bool still = scene.frame > 0u && all(scene.camera.origin == scene.previousCamera.origin)
         && all(scene.camera.x == scene.previousCamera.x) && all(scene.camera.y == scene.previousCamera.y)
         && all(scene.camera.z == scene.previousCamera.z);
-    Scene before = scene;
-    if (scene.frame == 0u) {
-        before.handle = scene.anchorHandle;
-        before.vertices = scene.anchorVertices;
-        before.normals = scene.anchorNormals;
-        before.lights = scene.anchorLights;
-        before.trails = scene.anchorTrails;
-    }
+    // The view's first frame reuses reservoirs of the anchor's scene
+    const Scene before = scene.frame == 0u ? ((Record*)((uint64_t)launch.record - 2 * RECORD_STRIDE)).scene : scene;
     int q = scene.previous[index].c > 0.0f ? int(index) : -1;
     if (!still) {
         const Domain dom = pixelDomain(scene, scene.camera, index, size, r.seed);
@@ -1629,6 +1634,7 @@ void duplicates(uint3 p, uint3 size, Scene scene) {
 
 // A pass's record: its raygen program's number, then its scene
 struct Record { uint program; uint header[7]; Scene scene; };
+static const uint RECORD_STRIDE = 592; // From one record to the next
 struct Launch { Record* record; uint width, height, depth; };
 [[vk::push_constant]] Launch launch;
 
