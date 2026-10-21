@@ -1,7 +1,8 @@
 # Blender render engine: exports the scene as world-space triangles and path traces it with the bundled OptiX binary.
 import addon_utils, bpy, bmesh, concurrent.futures, functools, gpu, math, mmap, numpy, os, struct, subprocess, time, types
 from gpu_extras.presets import draw_texture_2d
-from mathutils import Color, Matrix
+from mathutils import Color, Matrix, Vector
+from mathutils.bvhtree import BVHTree
 from bl_ui.properties_data_camera import classes as CAMERA_PANELS
 
 SUN_DISTANCE = 1e5
@@ -806,6 +807,14 @@ def device():  # The backend picked, which its render says where it doesn't run;
     return preferences.device if preferences.is_property_set('device') or preferences.device in runnable \
         or not runnable else runnable[0]
 
+# Whether the point lies in the closed mesh of the BVH: a ray up from it crosses it an odd number of times, stepping a
+# float's precision past each crossing
+def inside(tree, point):
+    crossings = 0
+    while (hit := tree.ray_cast(point, (0, 0, 1)))[0] is not None:
+        crossings, point = crossings + 1, hit[0] + Vector((0, 0, 1e-5 + 1e-6 * abs(hit[0].z)))
+    return crossings % 2 == 1
+
 # The scene's settings of the renderer, in its order, which denoises on OptiX alone; the viewport denoises every result
 def settings(scene, viewport, device):
     return scene.flex_restir, scene.flex_decorrelation, scene.flex_neighbors, scene.flex_bounces, scene.flex_paths, \
@@ -851,6 +860,8 @@ class Flex(bpy.types.RenderEngine):
         if source is self: return
         self.visible = ()  # Names of the instances the renderer was last started on
         self.slots = {}  # First triangle, triangle count and key of each instance exported, by its index
+        self.volumes = {}  # Of each instance exported filling a volume, by its index: its triangles' BVH in the world and
+        # its first triangle of a material filling it
         self.mirrored = False  # Whether the view last asked for is, by its camera's negative scale
         self.upended = False  # Whether the scene last piped was exported for such a view
         self.facing = None  # Whether a viewport's view is one, none of a render, whose scene's camera tells
@@ -937,7 +948,7 @@ class Flex(bpy.types.RenderEngine):
             opaque = scalar(9) == 1 and (scalar(6) not in (None, 1) or scalar(5) == 0)
             return max(emitted, 1e-6 if isinstance(surface[4], tuple) else 0), first, opaque
         rows = {None: [program(GRAY)]}  # Rows of the surface each material renders; an empty slot renders gray
-        slots = []  # Index, triangle count and key of each instance exported
+        slots, volumes = [], {}  # Index, triangle count and key of each instance exported; BVHs of those filling volumes
         for i, instance in enumerate(depsgraph.object_instances):
             ob = instance.object
             bm = bmesh.new()
@@ -1003,6 +1014,11 @@ class Flex(bpy.types.RenderEngine):
                 ob.to_mesh_clear()
                 matrix = numpy.array(instance.matrix_world)
                 positions = (co.reshape(-1, 3) @ matrix[:3, :3].T + matrix[:3, 3])[vertex[loops]].reshape(-1, 3, 3)
+                if (filled := numpy.flatnonzero(numpy.isin(index, [k for k, slot in enumerate(ob.material_slots)
+                        if slot.material and (output := slot.material.node_tree.get_output_node('CYCLES'))
+                        and output.inputs['Volume'].is_linked]))).size:
+                    volumes[i] = BVHTree.FromPolygons(positions.reshape(-1, 3).tolist(),
+                        numpy.arange(3 * len(positions)).reshape(-1, 3).tolist()), int(filled[0])
                 normals = normal.reshape(-1, 3)[loops] @ numpy.array(instance.matrix_world.to_3x3().adjugated())
                 normals /= numpy.linalg.norm(normals, axis=1, keepdims=True)
                 uv = uv.reshape(-1, 2)[loops].reshape(-1, 3, 2)
@@ -1065,6 +1081,7 @@ class Flex(bpy.types.RenderEngine):
             if not all(self.slots.get(i, ())[1:] == (count, key) for i, count, key in slots):
                 self.visible = None
                 return self.start(depsgraph)
+            self.volumes.update(volumes)
             self.requests.writelines((struct.pack('<2I', UPDATE, len(slots)), *(array for k, (i, count, _) in
                 enumerate(slots) for array in (struct.pack('<2I', self.slots[i][0], count),
                 *(column[k + 1].astype('f') for column in columns)))))
@@ -1073,6 +1090,7 @@ class Flex(bpy.types.RenderEngine):
         self.slots = {i: (int(first), count, key) for (i, count, key), first in zip(slots, firsts)}
         world = scene.world and scene.world.node_tree.get_output_node('CYCLES')
         materials.append([(*program(resolve(world.inputs['Surface']) if world else BLACK)[:2], 0, 1, 0)])
+        self.volumes = volumes
         materials = numpy.concatenate(materials)
         # Scene on stdin: triangle, step and texel counts; per triangle 9 vertex, 9 normal, 9 generated, 9 object, 6 UV,
         # 12 color, 12 tangent and 19 info floats, a material of its emission, program, hidden flag, layer count and
@@ -1086,24 +1104,37 @@ class Flex(bpy.types.RenderEngine):
     # samples, at most the first of sampling's samples or, reusing the last view's reservoirs, the second, of the view
     # from the camera's matrix through its perspective projection under the settings; none launched if the view already
     # had its samples. A view other than the last starts over.
-    def trace(self, width, height, sampling, launches, settings, matrix, projection, camera=None):
+    def trace(self, width, height, sampling, launches, settings, matrix, projection, camera=None, clip_end=None):
         right = matrix.col[0].xyz
         up = matrix.col[1].xyz
         back = matrix.col[2].xyz
         x = right / projection[0][0]
         y = up / projection[1][1]
-        center = x * projection[0][2] + y * projection[1][2] - back
+        ortho = projection[3][3] == 1  # Orthographic: rays along the view from points across it and its shift; else
+        # from the origin, the shift in their direction
+        center = (-x * projection[0][3] - y * projection[1][3] if ortho
+            else x * projection[0][2] + y * projection[1][2] - back)
+        # Rays start on the near plane, at its depth along the view: the clip start, which a viewport's orthographic one
+        # has behind the view; and end on the far one, at the clip end: a perspective one's as set, which its matrix
+        # holds too coarsely at wide clip ranges
+        near, far = (((1 + projection[2][3]) / projection[2][2], (projection[2][3] - 1) / projection[2][2]) if ortho
+            else (projection[2][3] / (projection[2][2] - 1), camera.data.clip_end if camera else clip_end))
+        # The volume the rays start in: of an instance filling one that a ray up from the near plane's center leaves an
+        # odd number of times, its first triangle of a material filling it, or none
+        medium = next((self.slots[i][0] + first for i, (tree, first) in self.volumes.items()
+            if inside(tree, matrix.translation - back * near)), 2 ** 32 - 1)
         # The renderer looks along the cross product of the rays' directions per NDC y and x, which points backwards in
-        # a camera mirrored by a negative scale. It is asked for that camera upside down, one not mirrored, its
-        # blades' rotation and up
-        # turned over, whose picture is then read from its other end
+        # a camera mirrored by a negative scale. It is asked for that camera upside down, one not mirrored: up, the
+        # blades' rotation and a panorama's heights turned over, whose picture answer() then reads from its other end
         self.mirrored = mirrored = matrix.determinant() < 0
         radius, focus, blades, rotation, ratio = lens(camera)
         if mirrored: y, rotation = -y, -rotation
-        # Request on stdin: sampling, launches, size, settings, the camera's origin and its ray direction
-        # per NDC x, per NDC y and at the center, then the thin lens.
-        self.requests.write(struct.pack(f'<3I2f{3 + len(settings)}I17f', REQUEST, *sampling, launches, width, height,
-            *settings, *matrix.translation, *x, *y, *center, radius, focus, blades, rotation, ratio))
+        # Request on stdin: sampling, launches, size, settings, the volume the camera is in, the camera's origin and its
+        # ray direction per NDC x, per NDC y and at the center (orthographic: the rays' offsets), then the thin lens and
+        # whether orthographic, and the near and far planes' depths.
+        self.requests.write(struct.pack(f'<3I2f{4 + len(settings)}I20f', REQUEST, *sampling, launches, width, height,
+            *settings, medium, *matrix.translation, *x, *y, *center, radius, focus, blades, rotation, ratio,
+            ortho, near, far))
         self.requests.flush()
         launched, *self.memory = struct.unpack('<I2f', self.answers.read(12))  # Launches, memory, the view's sums
         sums = mmap.mmap(self.shared.fileno(), 16 * width * height, access=mmap.ACCESS_READ)
@@ -1197,7 +1228,7 @@ class Flex(bpy.types.RenderEngine):
         camera = context.space_data.camera if context.region_data.view_perspective == 'CAMERA' else None
         launched, sums = self.trace(region.width, region.height, sampling(scene, True), VIEWPORT_SAMPLES,
             settings(scene, True, self.device), context.region_data.view_matrix.inverted(), context.region_data.window_matrix,
-            camera.evaluated_get(depsgraph) if camera else None)
+            camera.evaluated_get(depsgraph) if camera else None, context.space_data.clip_end)
         if launched:
             pixels = (sums * (1 / sums[0, 0, 3])).ravel()
             self.texture = gpu.types.GPUTexture((region.width, region.height), format='RGBA32F',
