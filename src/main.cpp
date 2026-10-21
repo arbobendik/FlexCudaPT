@@ -14,7 +14,7 @@
 #include "shaders.h"
 
 // Kinds of what the extension pipes in
-enum { SCENE, REQUEST, UPDATE };
+enum { SCENE, REQUEST, UPDATE, STEPS };
 
 int main(int, char** argv) { // Usage: renderer file parent < scenes, requests > an answer per request, sums in the file
     // CUDA + OptiX contexts
@@ -141,7 +141,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     for (unsigned done = 0, launched, kind; std::fread(&kind, sizeof(kind), 1, stdin); std::fflush(stdout)) {
         if (kind != REQUEST) {
             const unsigned count = scene.count;
-            kind == SCENE ? loadScene(context, scene, loaded) : updateScene(context, scene, loaded);
+            kind == SCENE ? loadScene(context, scene, loaded) : kind == UPDATE ? updateScene(context, scene, loaded)
+                : updateSteps(scene, loaded);
+            // A light's power is told as in a renderer just started, not by the camera of the view before, as a stereo
+            // eye's, where its emission reads the point in the camera
+            if (kind == SCENE) scene.camera = Camera{.x = {1, 0, 0}, .y = {0, 1, 0}};
             Params next{};
             for (const Op& op : loaded.ops) next.ops[op.code >> 6] |= 1ull << (op.code & 63);
             if (!pipeline || std::memcmp(&next, &params, sizeof(params))) { // Compiled for the first scene's steps,
