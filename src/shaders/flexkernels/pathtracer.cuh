@@ -986,20 +986,46 @@ __device__ float3  straightThrough(BSDFMaterial material_11)
     return make_float3 (material_11.transmission * (1.0f - _S245)) * sqrt_0(material_11.albedo);
 }
 
+__device__ float3  shadowLift(float3  light_n_0, float light_offset_0, float3  start_0, float3  end_0)
+{
+    float _S246 = sign_0(dot_0(light_n_0, start_0 - end_0));
+    return light_n_0 * make_float3 (_S246 * light_offset_0);
+}
+
+__device__ float shadowLength(float3  shadow_0)
+{
+    return length_0(shadow_0) * 0.99989998340606689f;
+}
+
+__device__ float3  occluderTransmittance(float3  toward_0, float3  n_9, BSDFMaterial material_12, float coverage_0)
+{
+    float3  _S247;
+    if((material_12.ior) == 1.0f)
+    {
+        float3  _S248 = straightThrough(material_12);
+        _S247 = _S248;
+    }
+    else
+    {
+        _S247 = make_float3 (0.0f);
+    }
+    return _S247 * make_float3 (coverage_0) + make_float3 (1.0f - coverage_0);
+}
+
 __device__ uint stream(uint seed_0, uint index_0)
 {
-    uint _S246 = hash(index_0);
-    uint _S247 = hash(seed_0 ^ _S246);
-    return _S247;
+    uint _S249 = hash(index_0);
+    uint _S250 = hash(seed_0 ^ _S249);
+    return _S250;
 }
 
 __device__ float3  safeDivide(float3  a_4, float3  b_0)
 {
-    float3  _S248 = a_4 / b_0;
-    float3  _S249 = make_float3 (0.0f);
-    bool3  _S250 = b_0 == _S249;
-    float3  _S251 = _slang_select(_S250, _S249,_S248);
-    return _S251;
+    float3  _S251 = a_4 / b_0;
+    float3  _S252 = make_float3 (0.0f);
+    bool3  _S253 = b_0 == _S252;
+    float3  _S254 = _slang_select(_S253, _S252,_S251);
+    return _S254;
 }
 
 struct Selection
@@ -1012,30 +1038,30 @@ struct Selection
 
 __device__ void offer(Selection * sel_0, Reservoir candidate_0, float3  weight_0)
 {
-    float _S252 = rgb_to_greyscale(weight_0);
-    bool _S253 = _S252 > 0.0f;
-    bool _S254;
-    if(_S253)
+    float _S255 = rgb_to_greyscale(weight_0);
+    bool _S256 = _S255 > 0.0f;
+    bool _S257;
+    if(_S256)
     {
-        _S254 = _S252 < 3.00000000549775576e+38f;
+        _S257 = _S255 < 3.00000000549775576e+38f;
     }
     else
     {
-        _S254 = false;
+        _S257 = false;
     }
-    bool _S255 = !_S254;
-    if(_S255)
+    bool _S258 = !_S257;
+    if(_S258)
     {
         return;
     }
-    float _S256 = sel_0->w_sum + _S252;
-    sel_0->w_sum = _S256;
-    float3  _S257 = sel_0->color + weight_0;
-    sel_0->color = _S257;
-    Random _S258 = pcg(sel_0->random_state);
-    sel_0->random_state = _S258.state;
-    bool _S259 = (_S258.value * sel_0->w_sum) <= _S252;
-    if(_S259)
+    float _S259 = sel_0->w_sum + _S255;
+    sel_0->w_sum = _S259;
+    float3  _S260 = sel_0->color + weight_0;
+    sel_0->color = _S260;
+    Random _S261 = pcg(sel_0->random_state);
+    sel_0->random_state = _S261.state;
+    bool _S262 = (_S261.value * sel_0->w_sum) <= _S255;
+    if(_S262)
     {
         sel_0->r = candidate_0;
     }
@@ -1045,10 +1071,10 @@ __device__ void offer(Selection * sel_0, Reservoir candidate_0, float3  weight_0
 __device__ void offerShifted(Selection * sel_1, Reservoir r_0, Shift shifted_0, float mis_0)
 {
     Reservoir candidate_1 = r_0;
-    float3  _S260 = shifted_0.f / make_float3 (shifted_0.jac);
-    (&candidate_1)->f = _S260;
-    float _S261 = r_0.jac * shifted_0.jac;
-    (&candidate_1)->jac = _S261;
+    float3  _S263 = shifted_0.f / make_float3 (shifted_0.jac);
+    (&candidate_1)->f = _S263;
+    float _S264 = r_0.jac * shifted_0.jac;
+    (&candidate_1)->jac = _S264;
     offer(sel_1, candidate_1, make_float3 (mis_0) * shifted_0.f * make_float3 (r_0.w));
     return;
 }
@@ -1056,53 +1082,53 @@ __device__ void offerShifted(Selection * sel_1, Reservoir r_0, Shift shifted_0, 
 __device__ Reservoir finalize(Selection sel_2, float c_0)
 {
     Reservoir r_1 = sel_2.r;
-    float _S262 = rgb_to_greyscale((&r_1)->f);
-    float _S263 = sel_2.w_sum / _S262;
-    bool _S264 = _S262 > 0.0f;
-    float _S265 = _slang_select(_S264, _S263,0.0f);
-    (&r_1)->w = _S265;
+    float _S265 = rgb_to_greyscale((&r_1)->f);
+    float _S266 = sel_2.w_sum / _S265;
+    bool _S267 = _S265 > 0.0f;
+    float _S268 = _slang_select(_S267, _S266,0.0f);
+    (&r_1)->w = _S268;
     (&r_1)->c = c_0;
     return r_1;
 }
 
 static __device__ uint insertBits_0(uint e_1, uint newbits_0, uint offset_0, uint count_0)
 {
-    uint _S266 = (1U << count_0) - 1U;
-    return (e_1 & (~(_S266 << offset_0))) | ((newbits_0 & _S266) << offset_0);
+    uint _S269 = (1U << count_0) - 1U;
+    return (e_1 & (~(_S269 << offset_0))) | ((newbits_0 & _S269) << offset_0);
 }
 
-__device__ Reservoir withEnd(Reservoir r_2, uint end_type_0, uint end_0, float3  f_1)
+__device__ Reservoir withEnd(Reservoir r_2, uint end_type_0, uint end_1, float3  f_1)
 {
     Reservoir candidate_2 = r_2;
-    uint _S267 = insertBits_0(r_2.path, end_0, 0U, 5U);
-    uint _S268 = insertBits_0(_S267, end_type_0, 12U, 3U);
-    (&candidate_2)->path = _S268;
+    uint _S270 = insertBits_0(r_2.path, end_1, 0U, 5U);
+    uint _S271 = insertBits_0(_S270, end_type_0, 12U, 3U);
+    (&candidate_2)->path = _S271;
     (&candidate_2)->f = f_1;
     return candidate_2;
 }
 
 __device__ float facingSign(float transmission_0, float3  face_0, float3  direction_0)
 {
-    bool _S269 = transmission_0 > 0.0f;
-    bool _S270;
-    if(_S269)
+    bool _S272 = transmission_0 > 0.0f;
+    bool _S273;
+    if(_S272)
     {
-        _S270 = true;
+        _S273 = true;
     }
     else
     {
-        _S270 = (dot_0(face_0, direction_0)) < 0.0f;
+        _S273 = (dot_0(face_0, direction_0)) < 0.0f;
     }
-    float _S271;
-    if(_S270)
+    float _S274;
+    if(_S273)
     {
-        _S271 = 1.0f;
+        _S274 = 1.0f;
     }
     else
     {
-        _S271 = -1.0f;
+        _S274 = -1.0f;
     }
-    return _S271;
+    return _S274;
 }
 
 __device__ float survivalProbability(float3  throughput_1, float density_0)
@@ -1112,10 +1138,10 @@ __device__ float survivalProbability(float3  throughput_1, float density_0)
 
 __device__ float cosSubClamped(float sin_a_0, float cos_a_0, float sin_b_0, float cos_b_0)
 {
-    float _S272 = cos_a_0 * cos_b_0 + sin_a_0 * sin_b_0;
-    bool _S273 = cos_a_0 > cos_b_0;
-    float _S274 = _slang_select(_S273, 1.0f,_S272);
-    return _S274;
+    float _S275 = cos_a_0 * cos_b_0 + sin_a_0 * sin_b_0;
+    bool _S276 = cos_a_0 > cos_b_0;
+    float _S277 = _slang_select(_S276, 1.0f,_S275);
+    return _S277;
 }
 
 __device__ float sine(float c_1)
@@ -1125,126 +1151,126 @@ __device__ float sine(float c_1)
 
 __device__ float importance(LightNode node_0, float3  p_0, float3  normal_0)
 {
-    float3  _S275 = (node_0.low + node_0.high) * make_float3 (0.5f);
-    float3  _S276 = node_0.high - node_0.low;
-    float3  _S277 = p_0 - _S275;
-    float3  _S278 = ((((_S277)) * make_float3(rnorm3df(((_S277)).x, ((_S277)).y, ((_S277)).z))));
-    float _S279 = dot_0(_S277, _S277);
-    float _S280 = dot_0(_S276, _S276) / 4.0f;
-    float _S281 = (F32_abs((dot_0(node_0.w, _S278))));
-    float _S282 = sine(node_0.cos_theta_o);
-    float _S283 = (F32_sqrt(((F32_max((1.0f - _S280 / _S279), (0.0f))))));
-    bool _S284 = _S279 < _S280;
-    float _S285 = _slang_select(_S284, -1.0f,_S283);
-    float _S286 = sine(_S285);
-    float _S287 = sine(_S281);
-    float _S288 = cosSubClamped(_S287, _S281, _S282, node_0.cos_theta_o);
-    float _S289 = sine(_S281);
-    float _S290 = _S289 * node_0.cos_theta_o - _S281 * _S282;
-    bool _S291 = _S281 > (node_0.cos_theta_o);
-    float _S292 = _slang_select(_S291, 0.0f,_S290);
-    float _S293 = cosSubClamped(_S292, _S288, _S286, _S285);
-    bool _S294 = _S293 <= 0.0f;
-    if(_S294)
+    float3  _S278 = (node_0.low + node_0.high) * make_float3 (0.5f);
+    float3  _S279 = node_0.high - node_0.low;
+    float3  _S280 = p_0 - _S278;
+    float3  _S281 = ((((_S280)) * make_float3(rnorm3df(((_S280)).x, ((_S280)).y, ((_S280)).z))));
+    float _S282 = dot_0(_S280, _S280);
+    float _S283 = dot_0(_S279, _S279) / 4.0f;
+    float _S284 = (F32_abs((dot_0(node_0.w, _S281))));
+    float _S285 = sine(node_0.cos_theta_o);
+    float _S286 = (F32_sqrt(((F32_max((1.0f - _S283 / _S282), (0.0f))))));
+    bool _S287 = _S282 < _S283;
+    float _S288 = _slang_select(_S287, -1.0f,_S286);
+    float _S289 = sine(_S288);
+    float _S290 = sine(_S284);
+    float _S291 = cosSubClamped(_S290, _S284, _S285, node_0.cos_theta_o);
+    float _S292 = sine(_S284);
+    float _S293 = _S292 * node_0.cos_theta_o - _S284 * _S285;
+    bool _S294 = _S284 > (node_0.cos_theta_o);
+    float _S295 = _slang_select(_S294, 0.0f,_S293);
+    float _S296 = cosSubClamped(_S295, _S291, _S289, _S288);
+    bool _S297 = _S296 <= 0.0f;
+    if(_S297)
     {
         return 0.0f;
     }
-    float _S295 = - dot_0(_S278, normal_0);
-    float _S296 = node_0.phi * _S293 / (F32_max((_S279), (length_0(_S276) / 2.0f)));
-    float _S297 = sine(_S295);
-    float _S298 = cosSubClamped(_S297, _S295, _S286, _S285);
-    bool _S299 = (dot_0(normal_0, normal_0)) == 0.0f;
-    float _S300 = _slang_select(_S299, 1.0f,_S298);
-    return (F32_max((_S296 * _S300), (0.0f)));
+    float _S298 = - dot_0(_S281, normal_0);
+    float _S299 = node_0.phi * _S296 / (F32_max((_S282), (length_0(_S279) / 2.0f)));
+    float _S300 = sine(_S298);
+    float _S301 = cosSubClamped(_S300, _S298, _S289, _S288);
+    bool _S302 = (dot_0(normal_0, normal_0)) == 0.0f;
+    float _S303 = _slang_select(_S302, 1.0f,_S301);
+    return (F32_max((_S299 * _S303), (0.0f)));
 }
 
-__device__ float solidAngle(float probability_0, float3  normal_1, float3  toward_0)
+__device__ float solidAngle(float probability_0, float3  normal_1, float3  toward_1)
 {
-    return 2.0f * probability_0 * (F32_pow((length_0(toward_0)), (3.0f))) / (F32_abs((dot_0(normal_1, toward_0))));
+    return 2.0f * probability_0 * (F32_pow((length_0(toward_1)), (3.0f))) / (F32_abs((dot_0(normal_1, toward_1))));
 }
 
 __device__ uint pickChild(LightNode first_0, LightNode second_0, float3  p_1, float3  normal_2, float * pick_0, float * probability_1)
 {
-    float _S301 = importance(first_0, p_1, normal_2);
-    float _S302 = importance(second_0, p_1, normal_2);
-    float2  _S303 = make_float2 (_S301, _S302);
-    bool _S304 = _S301 == 0.0f;
-    bool _S305;
-    if(_S304)
+    float _S304 = importance(first_0, p_1, normal_2);
+    float _S305 = importance(second_0, p_1, normal_2);
+    float2  _S306 = make_float2 (_S304, _S305);
+    bool _S307 = _S304 == 0.0f;
+    bool _S308;
+    if(_S307)
     {
-        _S305 = _S302 == 0.0f;
+        _S308 = _S305 == 0.0f;
     }
     else
     {
-        _S305 = false;
+        _S308 = false;
     }
-    if(_S305)
+    if(_S308)
     {
         return 2U;
     }
-    float _S306 = _S301 + _S302;
-    bool _S307 = _S302 > 0.0f;
-    if(_S307)
+    float _S309 = _S304 + _S305;
+    bool _S310 = _S305 > 0.0f;
+    if(_S310)
     {
-        _S305 = (*pick_0 * _S306) >= _S301;
+        _S308 = (*pick_0 * _S309) >= _S304;
     }
     else
     {
-        _S305 = false;
+        _S308 = false;
     }
-    uint _S308 = uint(_S305);
-    float _S309 = (F32_min(((*pick_0 * _S306 - float(_S308) * _S301) / _slang_vector_get_element(_S303, _S308)), (0.99999994039535522f)));
-    *pick_0 = _S309;
-    float _S310 = *probability_1 * (_slang_vector_get_element(_S303, _S308) / _S306);
-    *probability_1 = _S310;
-    return _S308;
+    uint _S311 = uint(_S308);
+    float _S312 = (F32_min(((*pick_0 * _S309 - float(_S311) * _S304) / _slang_vector_get_element(_S306, _S311)), (0.99999994039535522f)));
+    *pick_0 = _S312;
+    float _S313 = *probability_1 * (_slang_vector_get_element(_S306, _S311) / _S309);
+    *probability_1 = _S313;
+    return _S311;
 }
 
 __device__ float childShare(LightNode first_1, LightNode second_1, float3  p_2, float3  normal_3, uint child_0)
 {
-    float _S311 = importance(first_1, p_2, normal_3);
-    float _S312 = importance(second_1, p_2, normal_3);
-    float2  _S313 = make_float2 (_S311, _S312);
-    float _S314 = _slang_vector_get_element(_S313, child_0) / (_S311 + _S312);
-    bool _S315 = _slang_vector_get_element(_S313, child_0) > 0.0f;
-    float _S316 = _slang_select(_S315, _S314,0.0f);
-    return _S316;
+    float _S314 = importance(first_1, p_2, normal_3);
+    float _S315 = importance(second_1, p_2, normal_3);
+    float2  _S316 = make_float2 (_S314, _S315);
+    float _S317 = _slang_vector_get_element(_S316, child_0) / (_S314 + _S315);
+    bool _S318 = _slang_vector_get_element(_S316, child_0) > 0.0f;
+    float _S319 = _slang_select(_S318, _S317,0.0f);
+    return _S319;
 }
 
 __device__ float powerHeuristic(float a_5, float b_1)
 {
-    float _S317 = 1.0f / (1.0f + b_1 / a_5 * (b_1 / a_5));
-    bool _S318 = b_1 > 0.0f;
-    float _S319 = _slang_select(_S318, _S317,1.0f);
-    return _S319;
+    float _S320 = 1.0f / (1.0f + b_1 / a_5 * (b_1 / a_5));
+    bool _S321 = b_1 > 0.0f;
+    float _S322 = _slang_select(_S321, _S320,1.0f);
+    return _S322;
 }
 
 __device__ float sphereDensity(float3  center_0, float radius_1, float3  p_3)
 {
-    float3  _S320 = center_0 - p_3;
-    float _S321 = radius_1 * radius_1 / dot_0(_S320, _S320);
-    bool _S322 = _S321 >= 1.0f;
-    if(_S322)
+    float3  _S323 = center_0 - p_3;
+    float _S324 = radius_1 * radius_1 / dot_0(_S323, _S323);
+    bool _S325 = _S324 >= 1.0f;
+    if(_S325)
     {
         return 0.07957746833562851f;
     }
-    return (1.0f + (F32_sqrt((1.0f - _S321)))) / (6.28318548202514648f * _S321);
+    return (1.0f + (F32_sqrt((1.0f - _S324)))) / (6.28318548202514648f * _S324);
 }
 
 __device__ float3  sampleSphere(float3  center_1, float radius_2, float3  p_4, float u1_0, float u2_0)
 {
-    float3  _S323 = center_1 - p_4;
-    float _S324 = radius_2 * radius_2 / dot_0(_S323, _S323);
-    float _S325 = u1_0 * _S324 / (1.0f + (F32_sqrt(((F32_max((1.0f - _S324), (0.0f)))))));
-    float _S326 = 2.0f * u1_0;
-    bool _S327 = _S324 >= 1.0f;
-    float _S328 = _slang_select(_S327, _S326,_S325);
-    float _S329 = (F32_sqrt(((F32_max((_S328 * (2.0f - _S328)), (0.0f))))));
-    float _S330 = 6.28318548202514648f * u2_0;
-    float3  _S331 = make_float3 (_S329 * (F32_cos((_S330))), 1.0f - _S328, _S329 * (F32_sin((_S330))));
-    float3  _S332 = ((((_S323)) * make_float3(rnorm3df(((_S323)).x, ((_S323)).y, ((_S323)).z))));
-    float3  _S333 = tangentToWorld(_S331, _S332);
-    return _S333;
+    float3  _S326 = center_1 - p_4;
+    float _S327 = radius_2 * radius_2 / dot_0(_S326, _S326);
+    float _S328 = u1_0 * _S327 / (1.0f + (F32_sqrt(((F32_max((1.0f - _S327), (0.0f)))))));
+    float _S329 = 2.0f * u1_0;
+    bool _S330 = _S327 >= 1.0f;
+    float _S331 = _slang_select(_S330, _S329,_S328);
+    float _S332 = (F32_sqrt(((F32_max((_S331 * (2.0f - _S331)), (0.0f))))));
+    float _S333 = 6.28318548202514648f * u2_0;
+    float3  _S334 = make_float3 (_S332 * (F32_cos((_S333))), 1.0f - _S331, _S332 * (F32_sin((_S333))));
+    float3  _S335 = ((((_S326)) * make_float3(rnorm3df(((_S326)).x, ((_S326)).y, ((_S326)).z))));
+    float3  _S336 = tangentToWorld(_S334, _S335);
+    return _S336;
 }
 
 #undef Matrix
