@@ -1,7 +1,7 @@
 # End-to-end test, run by make test: renders a lit plane, half colored and half textured, and a textured emitter under a
 # sky with Flex through a render border and checks the pixels, then draws the same view through the engine's viewport
 # methods and compares.
-import bpy, bmesh, gpu, io, math, numpy, os, sys, types
+import bpy, bmesh, gpu, io, math, numpy, os, sys, time, types
 from mathutils import Matrix
 
 SIZE = 64
@@ -713,7 +713,7 @@ Viewport.engine.start(exporter, depsgraph)
 slot = next(i for i, item in enumerate(depsgraph.object_instances)
     if item.is_instance and item.object.original == member)
 first = exporter.slots[slot][0]
-before = numpy.frombuffer(exporter.requests.getvalue(), 'f', count=9, offset=16 + 36 * first).copy()
+before = numpy.frombuffer(exporter.requests.getvalue(), 'f', count=9, offset=24 + 36 * first).copy()
 instance.location.x = 1
 bpy.context.view_layer.update()
 exporter.requests = io.BytesIO()
@@ -738,7 +738,7 @@ Viewport.engine.start(exporter, depsgraph)
 first, count = exporter.slots[next(i for i, item in enumerate(depsgraph.object_instances)
     if item.object.original == twisted)][:2]
 piped = exporter.requests.getvalue()
-generated = numpy.frombuffer(piped, 'f', count=9 * count, offset=16 + 36 * (2 * numpy.frombuffer(piped, 'I', count=2)[1]
+generated = numpy.frombuffer(piped, 'f', count=9 * count, offset=24 + 36 * (2 * numpy.frombuffer(piped, 'I', count=2)[1]
     + first)).reshape(-1, 3)
 mesh = twisted.data
 rest = (numpy.array([v.co for v in mesh.vertices]) - mesh.texspace_location) / (2 * numpy.array(mesh.texspace_size)) + 0.5
@@ -759,7 +759,7 @@ piped, kinds = exporter.requests.getvalue(), set()
 for i, item in enumerate(depsgraph.object_instances):
     if item.object.original in made and item.object.type == 'MESH':
         first, count = exporter.slots[i][:2]
-        generated = numpy.frombuffer(piped, 'f', count=9 * count, offset=16 + 36 * (2 * numpy.frombuffer(piped, 'I',
+        generated = numpy.frombuffer(piped, 'f', count=9 * count, offset=24 + 36 * (2 * numpy.frombuffer(piped, 'I',
             count=2)[1] + first)).reshape(-1, 3)
         mesh, kinds = item.object.to_mesh(), kinds | {item.object.original.type}
         orco = (numpy.array([v.undeformed_co for v in mesh.vertices]) - mesh.texspace_location) / (2 * numpy.array(
@@ -901,3 +901,20 @@ for device in ('OPTIX', 'VULKAN'):
     preferences.device = device
     assert numpy.isclose(render().mean(), 1, rtol=0.01), f'parallel sun {device}'
 preferences.device = device = 'OPTIX'
+
+# A chain of mixes, each multiplying the last into itself, shares the first one's expression 2^10 times: folding, keying
+# and summarizing each shared part once, its export takes linear time, not exponential
+scene = new('chain')
+bpy.context.window.scene = scene
+scene.camera = add(bpy.data.cameras.new('chain'), (0, 0, 2))
+chain = plane('chain', 0, 0)
+last = chain.id_data.nodes.new('ShaderNodeTexNoise').outputs['Color']
+for _ in range(10):
+    mix = chain.id_data.nodes.new('ShaderNodeMix')  # Its color sockets: A 6, B 7, the result 2
+    mix.data_type, mix.blend_type, mix.inputs[7].default_value = 'RGBA', 'MULTIPLY', (0.9, 0.8, 0.7, 1)
+    chain.id_data.links.new(last, mix.inputs[6])
+    last = mix.outputs[2]
+chain.id_data.links.new(last, chain.inputs['Base Color'])
+start = time.perf_counter()
+Viewport.engine.start(types.SimpleNamespace(visible=(), requests=io.BytesIO()), bpy.context.evaluated_depsgraph_get())
+assert time.perf_counter() - start < 1, 'shared expressions once'
