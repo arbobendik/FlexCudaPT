@@ -1167,7 +1167,9 @@ class Flex(bpy.types.RenderEngine):
 
     # Shows the result after ever larger batches of samples, until it has them all or the render is cancelled
     def render_view(self, depsgraph, view, k, views):
-        scene = depsgraph.scene_eval
+        # The scene as set: with persistent data the evaluated one keeps its first render's values of its properties
+        # changed alone, such as Flex's settings, while its camera follows
+        scene = depsgraph.scene
         width = self.resolution_x
         height = self.resolution_y
         self.update_progress(k / views)
@@ -1180,9 +1182,10 @@ class Flex(bpy.types.RenderEngine):
         self.start(types.SimpleNamespace(scene_eval=depsgraph.scene_eval, scene=scene, mode=depsgraph.mode, updates=[],
             object_instances=depsgraph.object_instances, view_layer=depsgraph.view_layer) if k else depsgraph)
         if view: camera = *self.viewer(depsgraph)[:2], self.camera_override
-        else: camera = (scene.camera.matrix_world.normalized(),
-            scene.camera.calc_matrix_camera(depsgraph, x=scene.render.resolution_x, y=scene.render.resolution_y),
-            scene.camera)
+        else:
+            evaluated = scene.camera.evaluated_get(depsgraph)
+            camera = (evaluated.matrix_world.normalized(), evaluated.calc_matrix_camera(depsgraph,
+                x=scene.render.resolution_x, y=scene.render.resolution_y), evaluated)
         # Of this view layer alone, else the first of them all is written; Blender clips it to the render border
         result = self.begin_result(0, 0, width, height, layer=depsgraph.view_layer.name, view=view)
         border = depsgraph.scene.render
