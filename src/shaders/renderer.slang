@@ -893,7 +893,7 @@ Medium volume(Surface surface) {
     const float side = sqrt(random(state));
     const float along = random(state);
     const float3 toLight = la * (1 - side) + lb * (side * (1 - along)) + lc * (side * along) - origin;
-    if (dot(normal, normal) > 0 && !(dot(normal, toLight) > 0))
+    if (dot(normal, normal) > 0 && !(dot(normal, toLight) > 0 && dot(face, toLight) > 0))
         return float3(0, 0, 0);
     float3 from = origin, transmitted = float3(1, 1, 1);
     // Visibility along the segment to the sampled point
@@ -1207,10 +1207,11 @@ SampleBSDF lobeBSDF(float3 in_dir, float3 out_dir, float3 n, Material material, 
         if (connect || arrived) {
             lobe = lobeBSDF(direction, dir, surface.normal, material, eta_i, eta_o, lobe_index, stream(r.seed, b));
         }
-        // Delta lobes have no competing light sample; straight transmission keeps the preceding vertex's weights.
+        // Delta lobes and wrong-sided directions, of unknown density, have no competing light sample; straight
+        // transmission keeps the preceding vertex's weights.
         const bool delta = lobe_index != LOBE_DIFFUSE
             && (surface.roughness == 0.0f || (lobe_index == LOBE_REFRACT && eta_i == eta_o));
-        const bool weighs = nee && !delta;
+        const bool weighs = nee && !delta && lobe.pdf > 0;
         direct_light_emission = !weighs && (direct_light_emission || lobe_index != LOBE_REFRACT || surface.ior != 1);
         if (weighs) {
             nee_origin = origin;
