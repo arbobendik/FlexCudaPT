@@ -265,6 +265,25 @@ colored.inputs['Specular Tint'].default_value = (0, 1, 0, 1)
 flex = sys.modules[Viewport.engine.__module__]
 surface = flex.fold(flex.resolve(colored.outputs[0].links[0].to_socket))
 assert numpy.allclose(numpy.array(surface[6:9]), ((1.5,) * 3, (0, 1, 0), (2,) * 3)), 'specular level'
+# A mapping at its defaults turns no point: an image read through it folds to its read at the UV, as a noise times zero
+# folds to zero, and transmitting nothing under a textured metallic, opaque; a degenerate map range of the noise times
+# zero returns its To Min, as Blender 5.3 does whether its input varies or not
+identities = bpy.data.materials.new('identities').node_tree
+bsdf, (mapping, image, product, ranged) = identities.nodes['Principled BSDF'], (identities.nodes.new(kind) for kind in
+    ('ShaderNodeMapping', 'ShaderNodeTexImage', 'ShaderNodeMath', 'ShaderNodeMapRange'))
+image.image, product.operation, product.inputs[1].default_value = texture.image, 'MULTIPLY', 0
+ranged.inputs['From Min'].default_value = ranged.inputs['From Max'].default_value = 0.5
+ranged.inputs['To Min'].default_value, ranged.clamp = 0.3, False
+identities.links.new(identities.nodes.new('ShaderNodeTexCoord').outputs['UV'], mapping.inputs['Vector'])
+identities.links.new(mapping.outputs['Vector'], image.inputs['Vector'])
+for output, target in ((image.outputs['Color'], bsdf.inputs['Base Color']), (image.outputs['Color'],
+        bsdf.inputs['Metallic']), (identities.nodes.new('ShaderNodeTexNoise').outputs['Fac'], product.inputs[0]),
+        (product.outputs[0], bsdf.inputs['Roughness']), (product.outputs[0], ranged.inputs['Value']),
+        (ranged.outputs['Result'], bsdf.inputs['Emission Strength'])):
+    identities.links.new(output, target)
+surface = flex.fold(flex.resolve(identities.nodes['Material Output'].inputs['Surface']))
+assert 'ROTATE' not in str(surface[1]) and not any(isinstance(surface[k], tuple) for k in (3, 5)), 'identities fold'
+assert not isinstance(surface[4], tuple) and numpy.allclose(surface[4], 0.3), 'degenerate range to its To Min'
 pixels = render()
 red, green, blue = pixels[18:46, 2:30].mean((0, 1))
 assert max(red, green, blue) < 1.02 * min(red, green, blue), 'specular tint'
@@ -780,6 +799,16 @@ steps.image, steps.interpolation = bpy.data.images.new('steps', 2, 1), 'Linear'
 steps.image.pixels.foreach_set((0, 0, 0, 1, 1, 1, 1, 1))
 edge.id_data.links.new(steps.outputs['Color'], edge.inputs['Emission Color'])
 assert abs(render()[24:40, 24:40].mean() - 0.5) < 0.05, 'linear filtering'
+# A unit's bake scale holds still under the noise Blender's threads leave in the last bits of UVs: eight triangles of a
+# tenth of the UV square, their generated points stretched 1 to 8 times along them, and two slivers a millionth wide
+# stretched 9 and 10 times, whose derivatives are only as exact as their UVs; two ulps of noise move it under 1e-4
+uv = numpy.array([[(0.1 * k, 0.5), (0.1 * k + 0.1, 0.5), (0.1 * k, 0.6)] for k in range(8)]
+    + [[(x, 0.8), (x + 0.1, 0.8), (x + 0.05, 0.8 + 1e-6)] for x in (0.2, 0.5)], 'f')
+points = numpy.concatenate((uv, numpy.zeros((10, 3, 1), 'f')), 2) * numpy.arange(1, 11, dtype='f')[:, None, None]
+noise = numpy.random.default_rng(0)
+scales = [flex.stretch(points, (uv + noise.integers(-2, 3, uv.shape) * numpy.spacing(uv)).astype('f'))
+    for _ in range(20)]
+assert max(scales) - min(scales) < 1e-4 * flex.stretch(points, uv), 'scale of slivers'
 # A noise of the generated point with detail at its bake's texel scale (scale 50, 2272 texels across) bakes over the
 # plane's UVs and renders as it does live, its UVs moved off [0, 1], where nothing bakes: at 256 samples and two
 # pixels a texel all but 1% of pixels within 0.0018, three times the live render's seed floor there, the bake at half
@@ -967,3 +996,51 @@ chain.id_data.links.new(last, chain.inputs['Base Color'])
 start = time.perf_counter()
 Viewport.engine.start(types.SimpleNamespace(visible=(), requests=io.BytesIO()), bpy.context.evaluated_depsgraph_get())
 assert time.perf_counter() - start < 1, 'shared expressions once'
+
+# Classroom's schoolDesk_wood rebuilt: one image three times under mappings and curves, mixed by the object's random
+# number, overlaid with a color attribute and bumping its diffuse shader by the mix. It keeps 37 values for reuse but
+# never more than 6 at once, so its slots are taken again as their last loads pass, and it exports and renders
+scene = new('slots')
+bpy.context.window.scene = scene
+scene.camera = add(bpy.data.cameras.new('slots'), (0, 0, 2))
+desk = plane('desk', 0, 0)
+tree, mesh = desk.id_data, bpy.data.objects['desk'].data
+tree.nodes.remove(desk)
+mesh.color_attributes.new('Col', 'BYTE_COLOR', 'CORNER').data.foreach_set('color',
+    numpy.random.default_rng(1).uniform(0, 1, 4 * len(mesh.loops)).astype('f'))
+wood = bpy.data.images.new('wood', 8, 8)
+wood.pixels.foreach_set(numpy.random.default_rng(2).uniform(0, 1, 4 * 64).astype('f'))
+node = tree.nodes.new
+link = lambda a, b: tree.links.new(a, b)
+uv, info = node('ShaderNodeTexCoord').outputs['UV'], node('ShaderNodeObjectInfo').outputs['Random']
+curves = []
+for location, rotation, scale, points in (((0, 0, 0), (0, 0, 0), 0.9, ((0.518, 0.556), None, (0.527, 0.456), None)),
+        ((0, 1.6, 0), (0, 0, 0), 0.8, ((0.518, 0.55), None, (0.523, 0.512), None)),
+        ((0.7, 0, 0), (0.0349, 0, 0), 0.85, ((0.518, 0.556), None, (0.523, 0.512), (0.455, 0.425)))):
+    mapping, image, curve = node('ShaderNodeMapping'), node('ShaderNodeTexImage'), node('ShaderNodeRGBCurve')
+    mapping.vector_type, image.image, curve.inputs['Fac'].default_value = 'TEXTURE', wood, 0.9
+    mapping.inputs['Location'].default_value, mapping.inputs['Rotation'].default_value = location, rotation
+    mapping.inputs['Scale'].default_value = (scale, scale, 1)
+    for k, point in enumerate(points):
+        if point: curve.mapping.curves[k].points.new(*point)
+    curve.mapping.update()
+    link(uv, mapping.inputs['Vector']), link(mapping.outputs['Vector'], image.inputs['Vector'])
+    link(image.outputs['Color'], curve.inputs['Color']), curves.append(curve.outputs['Color'])
+mixes = []  # Of the mixes' color sockets: A 6, B 7, the result 2
+for operation, threshold, a, b in (('LESS_THAN', 0.33, curves[0], curves[1]), ('GREATER_THAN', 0.66, None, curves[2])):
+    math_, mix = node('ShaderNodeMath'), node('ShaderNodeMix')
+    math_.operation, math_.inputs[1].default_value, mix.data_type = operation, threshold, 'RGBA'
+    link(info, math_.inputs[0]), link(math_.outputs[0], mix.inputs['Factor'])
+    link(a or mixes[-1], mix.inputs[6]), link(b, mix.inputs[7])
+    mixes.append(mix.outputs[2])
+overlay, attribute, bump, diffuse = (node(kind) for kind in ('ShaderNodeMix', 'ShaderNodeAttribute', 'ShaderNodeBump',
+    'ShaderNodeBsdfDiffuse'))
+overlay.data_type, overlay.blend_type, overlay.inputs['Factor'].default_value = 'RGBA', 'OVERLAY', 0.5
+attribute.attribute_name, bump.inputs['Distance'].default_value = 'Col', 0.1
+link(mixes[1], overlay.inputs[6]), link(attribute.outputs['Color'], overlay.inputs[7])
+link(mixes[1], bump.inputs['Strength']), link(overlay.outputs[2], diffuse.inputs['Color'])
+link(bump.outputs['Normal'], diffuse.inputs['Normal'])
+link(diffuse.outputs['BSDF'], tree.get_output_node('CYCLES').inputs['Surface'])
+Viewport.engine.start(types.SimpleNamespace(visible=(), requests=io.BytesIO()), bpy.context.evaluated_depsgraph_get())
+pixels = render()
+assert numpy.isfinite(pixels).all() and pixels.mean() > 0, 'values a program keeps for reuse'
