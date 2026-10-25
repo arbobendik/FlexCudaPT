@@ -223,10 +223,10 @@ READ_COSTS = {'IMAGE_LINEAR': 5, 'IMAGE_CUBIC': 17}  # Texel fetches of the read
 # Largest change of an expression of math on the point inputs per unit of one of them, as its derivative halfway along
 # all, the noises in it held (their frequencies count of their own); infinite unless it's a function of the inputs
 def jacobian(expression, input):
-    at = lambda e, value: (value if e == (input,) else numpy.full(3, 0.5) if len(e) == 1 and e[0] in POINTS
-        or e[0] == 'NOISE'
-        else (e[0], *(at(operand, value) for operand in e[1:]))) if isinstance(e, tuple) else e
-    values = [fold(at(expression, numpy.full(3, 0.5) + 1e-3 * step)) for step in (*numpy.eye(3), numpy.zeros(3))]
+    at = lambda value: lambda e: value if e == (input,) else numpy.full(3, 0.5) if len(e) == 1 and e[0] in POINTS \
+        or e[0] == 'NOISE' else None  # The expression at the value, as fold() takes it
+    values = [fold(mapped(expression, at(numpy.full(3, 0.5) + 1e-3 * step), {}))
+        for step in (*numpy.eye(3), numpy.zeros(3))]
     if any(isinstance(value, tuple) for value in values): return math.inf
     return max(numpy.linalg.norm(numpy.resize(value, 3) - numpy.resize(values[3], 3)) for value in values[:3]) * 1e3
 
@@ -365,12 +365,15 @@ def uv_domain(expression, uvs, need, cache, keys):  # Of a unit of the UV alone:
                 numpy.r_[span, 1], size, repeat)  # Repeating, at the first object's corner, as it was baked there
     cache[key] = None
 
-def moved_to(expression, point, memo):  # The expression with its UV at the point, each shared part once
-    if not isinstance(expression, tuple): return expression
-    if expression[0] == 'UV': return point
-    if id(expression) not in memo: memo[id(expression)] = expression[0], *(moved_to(part, point, memo)
-        for part in expression[1:])
+def mapped(expression, change, memo):  # The expression, or a surface, its parts changed where change gives a value
+    if isinstance(expression, list): return [mapped(part, change, memo) for part in expression]  # (not None), each
+    if not isinstance(expression, tuple): return expression  # shared part once and shared still
+    if id(expression) not in memo: memo[id(expression)] = changed if (changed := change(expression)) is not None \
+        else (expression[0], *(mapped(part, change, memo) for part in expression[1:]))
     return memo[id(expression)]
+
+def moved_to(expression, point, memo, leaf='UV'):  # The expression, or a surface, with its UV (or another leaf) at the
+    return mapped(expression, lambda e: point if e[0] == leaf else None, memo)  # point
 
 def alpha_reads(expression, seen=None):  # Image samples whose alpha contributes to the resolved surface, each part
     seen = set() if seen is None else seen  # shared entered once
@@ -442,13 +445,8 @@ def folded(expression, memo):
     return name, *operands
 
 def unanimated(value, memo=None):  # The expression with its animated values, which its cut keeps from bakes, as
-    # constants
-    memo = {} if memo is None else memo
-    if isinstance(value, list): return [unanimated(part, memo) for part in value]
-    if not isinstance(value, tuple): return value
-    if id(value) not in memo: memo[id(value)] = unanimated(value[1], memo) if value[0] == 'ANIMATED' else (
-        value[0], *(unanimated(part, memo) for part in value[1:]))
-    return memo[id(value)]
+    memo = {} if memo is None else memo  # constants
+    return mapped(value, lambda e: unanimated(e[1], memo) if e[0] == 'ANIMATED' else None, memo)
 
 def nonzero(value):  # Whether a value resolved is an expression or a constant not zero, its animated ones as constants
     return isinstance(unanimated(value), tuple) or numpy.any(unanimated(value))
@@ -795,6 +793,13 @@ def bump(node, inputs, index):
     return 'BUMP', normal, height, ('SHIFTED', ('SHIFT', 1), height), ('SHIFTED', ('SHIFT', 2), height), \
         vector(strength, ('MULTIPLY', distance, -1 if node.invert else 1), 0)
 
+# Of a light falloff node: its strength by the ray's length to the power of the output's index, smoothed toward the
+# ray's start
+def light_falloff(node, inputs, index):
+    (strength, smooth), squared = inputs, ('MULTIPLY', ('LIGHT_PATH', 8), ('LIGHT_PATH', 8))
+    strength = ('MULTIPLY', strength, ('POWER', ('LIGHT_PATH', 8), index)) if index else strength
+    return ('MULTIPLY', strength, ('DIVIDE', squared, ('ADD', smooth, squared))) if nonzero(smooth) else strength
+
 def fresnel(node, inputs, index):  # Of a fresnel node, as Cycles'
     eta = 'MAXIMUM', inputs[0], 1e-5
     return 'DIELECTRIC', ('DOT_PRODUCT', ('INCOMING',), facing(inputs[1])), mix(eta, ('DIVIDE', 1, eta),
@@ -835,6 +840,8 @@ def curves(node, inputs, index):  # Of an RGB, vector or float curves node, each
 def normal_map(node, inputs, index):
     strength, color = inputs
     if node.space == 'TANGENT':
+        if getattr(node, 'convention', 'OPENGL') == 'DIRECTX':  # Its green the other way
+            color = 'ADD', ('MULTIPLY', color, numpy.array((1, -1, 1))), numpy.array((0, 1, 0))
         color = 'ADD', ('MULTIPLY', ('SUBTRACT', color, 0.5), vector(strength, strength, clamp(strength))), \
             ('MULTIPLY', ('SUBTRACT', 1, clamp(strength)), numpy.array((0, 0, 0.5)))
         return 'NORMAL_MAP', ('ADD', color, 0.5)
@@ -913,10 +920,12 @@ NODES = {'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs
         ('DOT_PRODUCT', ('CAMERA_POINT',), numpy.eye(3)[2]), length(('CAMERA_POINT',)))[index],
     'NEW_GEOMETRY': lambda node, inputs, index: {0: ('POSITION',), 1: facing(('NORMAL',)), 4: ('INCOMING',),
         6: ('BACKFACING',)}.get(index) or resolve(node.outputs[index]),
-    'FRESNEL': fresnel, 'LAYER_WEIGHT': layer_weight, 'BUMP': bump,
+    'FRESNEL': fresnel, 'LAYER_WEIGHT': layer_weight, 'BUMP': bump, 'LIGHT_FALLOFF': light_falloff,
     # Its direction, which its Normal output stores, or the cosine of its input to it, of length 1 both
     'NORMAL': lambda node, inputs, index: ('DOT_PRODUCT', normalize(inputs[0]), normalize(resolve(node.outputs[0])))
         if index else normalize(resolve(node.outputs[0])),
+    'DISPLACEMENT': lambda node, inputs, index: ('MULTIPLY', inputs[3], ('MULTIPLY', ('SUBTRACT', *inputs[:2]),
+        inputs[2])),
     'VERTEX_COLOR': lambda node, inputs, index: ('VERTEX_ALPHA',) if index else ('VERTEX_COLOR',),
     'OBJECT_INFO': lambda node, inputs, index: ('OBJECT_INFO', index),
     'ATTRIBUTE': lambda node, inputs, index: (('VERTEX_COLOR',), ('VERTEX_COLOR',), ('DOT_PRODUCT', ('VERTEX_COLOR',),
@@ -947,7 +956,11 @@ def resolve(socket, groups=()):
         return {'Normal': ('NORMAL',), 'Coat Normal': ('NORMAL',), 'UV': ('UV',)}.get(socket.name, value)
     node, output = link.from_node, link.from_socket
     index = [*node.outputs].index(output)
-    get = lambda name, default=0: resolve(node.inputs[name], groups) if name in node.inputs else default
+    # An input an option hides reads as under the option showing it, the closest Flex renders: Subsurface Scattering's
+    # IOR and roughness, which Christensen-Burley and Random Walk (Skin) hide, as Random Walk reads them
+    hidden = ('IOR', 'Roughness') if node.type == 'SUBSURFACE_SCATTERING' else ()
+    get = lambda name, default=0: next(resolve(input, groups) for input in node.inputs if input.name == name) \
+        if name in node.inputs or name in hidden else default
     if node.type == 'GROUP_INPUT': value = resolve(groups[-1].inputs[index], groups[:-1])
     elif node.mute or not (node.type in NODES or node.type == 'GROUP' or output.type == 'SHADER'):
         value = ([resolve(passed.from_socket, groups) for passed in node.internal_links if passed.to_socket == output]
@@ -965,6 +978,26 @@ def resolve(socket, groups=()):
         albedo, metallic, roughness, emissive, strength, transparency, ior, absorption, density, scatter = (get(source)
             if isinstance(source, str) else source for source in SHADERS.get(node.type, ('Color', 0, 1, 0, 0, 0, 1))
             + VOLUMES.get(node.type, (1, 0, 0)))
+        if node.type in ('BSDF_TRANSPARENT', 'BSDF_RAY_PORTAL'):  # Crossed once per hit, tinted by its color there,
+            albedo = 'MULTIPLY', albedo, albedo  # as Cycles: squared, a crossing at IOR 1 taking the albedo's root
+        if node.type == 'BSDF_METALLIC' and node.fresnel_type == 'PHYSICAL_CONDUCTOR':  # Its reflectance at normal
+            n, k = get('IOR'), get('Extinction')  # incidence, by its complex IOR
+            k = 'MULTIPLY', k, k
+            albedo = 'DIVIDE', ('ADD', ('MULTIPLY', ('SUBTRACT', n, 1), ('SUBTRACT', n, 1)), k), \
+                ('ADD', ('MULTIPLY', ('ADD', n, 1), ('ADD', n, 1)), k)
+        # Principled hair renders as a diffuse of its color: by melanin or absorption, of the color derived from
+        # Blender's documented parameters by the formulas Cycles' source reads them with, the absorption of a color at
+        # the radial roughness, and melanin's by eumelanin's and pheomelanin's coefficients and the tint's
+        if node.type == 'BSDF_HAIR_PRINCIPLED' and node.parametrization != 'COLOR':  # An approximation, as hair's is
+            fit, x = 0.245, get('Radial Roughness')
+            for c in (5.574, -10.73, 2.532, -0.215, 5.969): fit = 'MULTIPLY_ADD', fit, x, c
+            sigma = get('Absorption Coefficient')
+            if node.parametrization == 'MELANIN':  # Its amount from the input's perceptually linear one
+                tint = 'DIVIDE', ('LOGARITHM', get('Tint'), math.e), fit
+                melanin = 'MULTIPLY', -1, ('LOGARITHM', ('MAXIMUM', ('SUBTRACT', 1, get('Melanin')), 1e-4), math.e)
+                sigma = 'ADD', ('MULTIPLY', melanin, mix(numpy.array((0.506, 0.841, 1.653)),
+                    numpy.array((0.343, 0.733, 1.924)), get('Melanin Redness'))), ('MULTIPLY', tint, tint)
+            albedo = 'EXPONENT', ('MULTIPLY', ('POWER', sigma, 0.5), ('MULTIPLY', fit, -1))
         if node.type == 'PRINCIPLED_VOLUME':  # Absorbs what it does not scatter by the absorption color, not its root
             absorption = 'SUBTRACT', 1, ('MULTIPLY', ('SUBTRACT', 1, absorption),
                 ('MAXIMUM', 0, ('SUBTRACT', 1, scatter)))
@@ -998,6 +1031,10 @@ def shade(material, program):
     output = material.node_tree.get_output_node('CYCLES')
     if not output: return [program(BLACK)]
     surface, volume = resolve(output.inputs['Surface']), resolve(output.inputs['Volume'])[10:13]
+    if output.inputs['Displacement'].is_linked:  # Onto the normal alone, displacing only as well, as Flex moves no
+        height = 'DOT_PRODUCT', resolve(output.inputs['Displacement']), ('NORMAL',)  # geometry: a Bump of the height
+        surface = moved_to(surface, ('BUMP', ('NORMAL',), height, *(('SHIFTED', ('SHIFT', k), height) for k in (1, 2)),
+            vector(1, 1, 0)), {}, 'NORMAL')  # along it, where the surface reads the normal
     if output.inputs['Volume'].is_linked and not output.inputs['Surface'].is_linked:
         surface = [*BLACK[:9], 0, *BLACK[10:]]
     layers = [surface[:10]] if len(surface) == 14 else [[*surface[14][:4], surface[4], *surface[14][5:]],
@@ -1242,17 +1279,26 @@ class Flex(bpy.types.RenderEngine):
             # Its translucent color only marked: scenes without one run programs that compile it out
             if len(surface) == 14 and not marks(surface[13], 'TRANSLUCENT'): surface = surface[:13]
             emit(surface, [], textures, texels, alpha, uses)
-            emitted = emit(surface, ops, textures, texels, alpha, uses, slots)
-            # Each value kept for reuse takes the lowest slot free from its store to its last load, as the steps run
-            # straight through, so a program needs only as many slots as it keeps values at once
             store, load = [*OPS].index('STORE'), [*OPS].index('LOAD')
-            last, taken, renamed = {op[1]: k for k, op in enumerate(ops[first:], first) if op[0] == load}, set(), {}
-            for k in range(first, len(ops)):
-                code, slot = ops[k][:2]
-                if code == store: renamed[slot] = min(set(range(len(taken) + 1)) - taken); taken.add(renamed[slot])
-                if code in (store, load): ops[k] = (code, renamed[slot], 0, 0)
-                if code == load and last[slot] == k: taken.discard(renamed[slot])
-            assert max(renamed.values(), default=-1) < SLOTS, 'values a program keeps for reuse'
+            # Each value kept for reuse takes the lowest slot free from its store to its last load, as the steps run
+            # straight through, so a program needs only as many slots as it keeps values at once; while that is more
+            # than SLOTS, the value kept longest of those live at the most crowded step is computed again where read
+            while True:
+                del ops[first:]
+                slots.clear()
+                emitted = emit(surface, ops, textures, texels, alpha, uses, slots)
+                last, taken, renamed = {op[1]: k for k, op in enumerate(ops[first:], first) if op[0] == load}, set(), {}
+                stored, crowded = {}, set()
+                for k in range(first, len(ops)):
+                    code, slot = ops[k][:2]
+                    if code == store: renamed[slot] = min(set(range(len(taken) + 1)) - taken); taken.add(renamed[slot])
+                    if code == store: stored[slot] = k
+                    if len(taken) > len(crowded): crowded = {s for s in stored if last[s] >= k}
+                    if code in (store, load): ops[k] = (code, renamed[slot], 0, 0)
+                    if code == load and last[slot] == k: taken.discard(renamed[slot])
+                if len(crowded) <= SLOTS: break
+                spilled = max(crowded, key=lambda s: last[s] - stored[s])
+                uses[next(key for key, slot in slots.items() if slot == spilled)][0] = 1
             # Opaque where it covers and passes nothing whatever the point: coverage 1, and ior not 1 or transparency 0
             scalar = lambda k: None if isinstance(surface[k], tuple) else numpy.float32(numpy.resize(surface[k], 3)[0])
             opaque = scalar(9) == 1 and (scalar(6) not in (None, 1) or scalar(5) == 0)
