@@ -230,6 +230,28 @@ specular.links.new(specular.nodes.new('ShaderNodeEeveeSpecular').outputs[0],
 module = Viewport.engine.start.__globals__
 surface = module['fold'](module['resolve'](specular.nodes['Material Output'].inputs['Surface']))
 assert numpy.any(surface[1]) and numpy.all(surface[6] == 1.5), 'eevee specular'
+# Subsurface scattering of a closed mesh by a weight linked past 1 is of weight 1, all of it passing its face white, and
+# of a scale of 0 the diffuse it is the limit of
+module['SEALING']['closed'] = True
+waxen = bpy.data.materials.new('waxen').node_tree
+wax, exits = waxen.nodes['Principled BSDF'], waxen.nodes['Material Output'].inputs['Surface']
+wax.inputs['Base Color'].default_value = 0.8, 0.5, 0.2, 1
+over = waxen.nodes.new('ShaderNodeValue')
+over.outputs[0].default_value = 2
+waxen.links.new(over.outputs[0], wax.inputs['Subsurface Weight'])
+for size, passed, color in ((0, 0, (0.8, 0.5, 0.2)), (0.1, 1, 1)):
+    wax.inputs['Subsurface Scale'].default_value = size
+    surface = module['fold'](module['resolve'](exits))
+    assert numpy.allclose(surface[5], passed) and numpy.allclose(surface[1], color), ('subsurface weight', size, surface)
+# Of a scale that varies, as an image's, the diffuse where it is 0 and the medium elsewhere, from within the medium alike
+seen, other = waxen.nodes.new('ShaderNodeNewGeometry'), waxen.nodes.new('ShaderNodeInvert')
+waxen.links.new(seen.outputs['Backfacing'], other.inputs['Color'])
+for socket, front in ((seen.outputs['Backfacing'], (0, (0.8, 0.5, 0.2))), (other.outputs[0], (1, 1))):
+    waxen.links.new(socket, wax.inputs['Subsurface Scale'])
+    for side, (passed, color) in enumerate((front, (1, 1))):
+        surface = [module['fold'](module['moved_to'](value, side, {}, 'BACKFACING')) for value in
+            module['resolve'](exits)[:6]]
+        assert numpy.allclose(surface[5], passed) and numpy.allclose(surface[1], color), ('its scale', side, surface)
 
 gpu.init()
 bpy.context.window.scene = scene
@@ -477,6 +499,34 @@ for shader in (translucent, both):
         assert numpy.isclose(mis_render(1, False).mean(), 1, rtol=0.01), 'translucent furnace'
         assert numpy.isclose(mis_render(1, True).mean(), 1, rtol=0.01), 'translucent furnace, reused'
 scene.camera.location.z, scene.camera.rotation_euler.x = 1, 0
+bpy.data.meshes['sheet'].normals_split_custom_set([(0.6, 0, 0.8)] * 4)
+# White subsurface scattering of mean free path 0.1 fills a closed slab 0.05 thick, lit from behind by the lamp, which
+# glows through it, while the open sheet of the same material keeps its diffuse; a closed sphere of it in the emitting
+# box returns at most what it receives, short by the walks the bounces cut
+sss = shape('sss', lambda bm: bmesh.ops.create_cube(bm, size=1), (0, 0, 0))
+bpy.data.objects['sss'].scale = (4, 4, 0.05)
+sss.inputs['Subsurface Weight'].default_value, sss.inputs['Subsurface Scale'].default_value = 1, 0.1
+sss.inputs['Base Color'].default_value, sss.inputs['Subsurface Radius'].default_value = (1, 1, 1, 1), (1, 1, 1)
+links.new(sss.outputs[0], nodes['Material Output'].inputs['Surface'])  # The sheet's too
+bpy.data.meshes['sheet'].materials[0] = bpy.data.objects['sss'].active_material
+for name, hidden in (('shell', True), ('lamp', False), ('sheet', True)): bpy.data.objects[name].hide_render = hidden
+through = mis_render(bounces, False).mean()
+print('SUBSURFACE through', through, flush=True)
+assert through > 0.05, 'subsurface through a closed slab'
+bpy.data.objects['sss'].hide_render, bpy.data.objects['sheet'].hide_render = True, False
+print('SUBSURFACE open sheet', mis_render(bounces, False).mean(), flush=True)
+assert mis_render(bounces, False).mean() < 0.01, 'open subsurface diffuse'
+bpy.data.objects['sheet'].modifiers.new('solid', 'SOLIDIFY').thickness = 0.05  # Closed by a modifier, it fills
+solid = mis_render(bounces, False).mean()
+print('SUBSURFACE solidified sheet', solid, flush=True)
+assert solid > 0.05, 'subsurface through a sheet a modifier closes'
+bpy.data.objects['sheet'].modifiers.clear()
+bpy.data.objects['sheet'].hide_render, bpy.data.objects['lamp'].hide_render = True, True
+bpy.data.objects['shell'].hide_render, bpy.data.objects['sss'].hide_render = False, False
+bpy.data.objects['sss'].scale, bpy.data.objects['sss'].location.z = (1, 1, 1), -0.6  # A cube, its top 0.1 below
+furnace = mis_render(bounces, False).mean()
+print('SUBSURFACE furnace', furnace, flush=True)
+assert furnace <= 1.005, 'subsurface furnace'
 for ob in scene.objects: ob.hide_render = ob not in shown
 scene.camera.data.angle, floor.inputs['IOR'].default_value = math.pi / 2, 1.5
 # Light sampling where the estimated diffuse share exceeds 0.04 or roughness exceeds 0.2: metal of roughness 0.3 and
@@ -1290,6 +1340,10 @@ bpy.context.preferences.edit.keyframe_new_interpolation_type = 'CONSTANT'
 tinted = [plane(name, x, y, 0.8) for name, x, y in (('moving', -0.5, 0.5), ('tinted', 0.5, 0.5),
     ('bending', -0.5, -0.5), ('leaving', 0.5, -0.5), ('arriving', 0.5, -0.5))][1]
 lamp = add(bpy.data.lights.new('lamp', 'POINT'), (0, 0, 1))
+sealed = plane('sealed', 0, 0, 0.4)  # Subsurface on a sheet a modifier closes, filled as a fresh export fills it
+bpy.data.objects['sealed'].location.z = 0.2
+bpy.data.objects['sealed'].modifiers.new('solid', 'SOLIDIFY').thickness = 0.1
+sealed.inputs['Subsurface Weight'].default_value, sealed.inputs['Subsurface Scale'].default_value = 1, 0.1
 bent = bpy.data.objects['bending']
 bent.shape_key_add(name='basis'), bent.shape_key_add(name='bent')
 for point in bent.data.shape_keys.key_blocks['bent'].data: point.co.z = 0.3 * point.co.x
@@ -1310,7 +1364,8 @@ def saving(scene, *_): during.append(scene.render.use_persistent_data), bpy.data
     bpy.app.tempdir + 'during.blend', {scene})
 for animate, expected in ((lambda: keys(bpy.data.objects['moving'], 'location', (-0.5, 0.5, 0), (-0.3, 0.5, 0)),
         flex.UPDATE), (lambda: keys(tinted.inputs['Base Color'], 'default_value', (0.8, 0.2, 0.1, 1),
-        (0.1, 0.6, 0.2, 1)), flex.STEPS), (lambda: (keys(bent.data.shape_keys.key_blocks['bent'], 'value', 0, 1),
+        (0.1, 0.6, 0.2, 1)), flex.STEPS), (lambda: keys(sealed.inputs['Base Color'], 'default_value',
+        (0.8, 0.8, 0.8, 1), (0.3, 0.6, 0.9, 1)), flex.STEPS), (lambda: (keys(bent.data.shape_keys.key_blocks['bent'], 'value', 0, 1),
         keys(lamp.data, 'energy', 20, 40), keys(lamp.data, 'color', (1, 1, 1), (1, 0.5, 0.2)),
         keys(bpy.data.objects['leaving'], 'hide_render', False, True),
         keys(bpy.data.objects['arriving'], 'hide_render', True, False)), flex.SCENE)):
