@@ -106,7 +106,7 @@ SHADERS = {'BSDF_PRINCIPLED': ('Base Color', 'Metallic', 'Roughness', 'Emission 
     'BSDF_GLOSSY': ('Color', 1, 'Roughness', 0, 0, 0, 1.5), 'BSDF_GLASS': ('Color', 0, 'Roughness', 0, 0, 1, 'IOR'),
     'BSDF_REFRACTION': ('Color', 0, 'Roughness', 0, 0, 1, 'IOR'), 'BSDF_TRANSPARENT': ('Color', 0, 0, 0, 0, 1, 1),
     'EMISSION': (0, 0, 1, 'Color', 'Strength', 0, 1), 'BACKGROUND': (0, 0, 1, 'Color', 'Strength', 0, 1),
-    'BSDF_TRANSLUCENT': (0, 0, 1, 0, 0, 0, 1)}
+    'BSDF_TRANSLUCENT': (0, 0, 1, 0, 0, 0, 1), 'SUBSURFACE_SCATTERING': ('Color', 0, 'Roughness', 0, 0, 0, 'IOR')}
 # Absorption color, density and scattering color per volume shader node; any other absorbs and scatters nothing
 VOLUMES = {'VOLUME_ABSORPTION': ('Color', 'Density', 0), 'VOLUME_SCATTER': (1, 'Density', 'Color'),
     'PRINCIPLED_VOLUME': ('Absorption Color', 'Density', 'Color')}
@@ -1036,10 +1036,40 @@ def resolve(socket, groups=()):
         if node.type == 'PRINCIPLED_VOLUME':  # Absorbs what it does not scatter by the absorption color, not its root
             absorption = 'SUBTRACT', 1, ('MULTIPLY', ('SUBTRACT', 1, absorption),
                 ('MAXIMUM', 0, ('SUBTRACT', 1, scatter)))
+        # Subsurface scattering as the medium its share transmitted enters: of mean free path the radius by the scale
+        # per channel, its albedo that of a deep slab giving back that color; on closed meshes alone, as an open one, a
+        # leaf, would fill the space behind it, and keeps its diffuse. Behind a face of index n, which sends most of
+        # what arrives from within back again, a slab of albedo a returns that color of an even light entering where
+        # sqrt(1 - a) = (1 - color) / (1 + (2.861 n^2 + 0.246 n - 1.856) color^0.886), fitted to Chandrasekhar's exact
+        # solution with Fresnel's equations: off by 0.008 of the color at most from n 1 to 2.5
+        sss = node.type == 'SUBSURFACE_SCATTERING'
+        subsurface = 1 if sss else get('Subsurface Weight')
+        passing, within = transparency, subsurface
+        subsurface = subsurface if sss else fold(('MULTIPLY', subsurface, ('MULTIPLY', ('SUBTRACT', 1, metallic),
+            ('SUBTRACT', 1, passing))))
+        radius = fold(('MAXIMUM', 0, ('MULTIPLY', get('Radius' if sss else 'Subsurface Radius'), get('Scale' if sss
+            else 'Subsurface Scale')))) if nonzero(subsurface) else 0
+        sss_share = 0
+        if nonzero(radius) and sealed():  # Of no radius it stays the diffuse it is the limit of
+            path, entering = ('MAXIMUM', 1e-4, radius), within
+            if isinstance(radius, tuple):  # There alone, where an image gives one, seen from outside: light within leaves
+                subsurface, entering = (fold(('MULTIPLY', x, ('MAXIMUM', ('BACKFACING',), ('LESS_THAN', 1e-4,
+                    ('DOT_PRODUCT', radius, numpy.ones(3)))))) for x in (subsurface, within))
+            index = 'MAXIMUM', 1, ior
+            bent = fold(('SUBTRACT', ('MULTIPLY', index, ('ADD', 0.246, ('MULTIPLY', 2.861, index))), 1.856))
+            single = 'SUBTRACT', 1, ('POWER', ('DIVIDE', ('SUBTRACT', 1, albedo), ('ADD', 1, ('MULTIPLY', bent, (
+                'POWER', albedo, 0.886)))), 2)
+            # A channel of no radius beside others walks the least free path to its color, as near the diffuse
+            # FlexKernels tints what refracts by the albedo, which the medium's color carries here alone
+            sss_share = subsurface
+            if not nonzero(fold(('SUBTRACT', 1, sss_share))): transparency, albedo = 1, 1
+            else: transparency, albedo = mix(passing, 1, entering), mix(albedo, 1, sss_share)
+            absorption = 'SUBTRACT', 1, ('DIVIDE', ('SUBTRACT', 1, single), path)
+            density, scatter = 1, ('DIVIDE', single, path)
         # The specular level scales the reflectance at normal incidence of the share not transmitted, as Cycles'; a
         # tint or level off Blender's defaults marks the tint, the shader compiling both out for scenes marking none
         tint, factor = get('Specular Tint', 1), get('Specular IOR Level', 0.5)
-        level = mix(('MULTIPLY', factor, 2), 1, transparency)
+        level = mix(('MULTIPLY', factor, 2), 1, passing)
         if any(isinstance(x, tuple) or numpy.any(x != y) for x, y in ((tint, 1), (factor, 0.5))):
             tint = 'SPECULAR', tint
         # Transmitting and refracting by the share of the energy not metallic, as Cycles' shaders mix it. A volume
@@ -1060,12 +1090,24 @@ def resolve(socket, groups=()):
     if socket.type == 'SHADER' and not isinstance(value, list): value = [*BLACK[:4], value, *BLACK[5:]]  # Emits it
     return value
 
+def closed(ob, mesh):  # Whether the object is a closed mesh, each edge shared by two faces
+    if ob.type != 'MESH': return False
+    edges = numpy.empty(len(mesh.loops), 'i')
+    mesh.loops.foreach_get('edge_index', edges)
+    return bool(numpy.all(numpy.bincount(edges, minlength=len(mesh.edges)) == 2))
+# Of the object whose material shade() resolves: whether it is closed, and whether its subsurface scattering asked
+SEALING = {'closed': True, 'asked': False}
+def sealed():
+    SEALING['asked'] = True
+    return SEALING['closed']
+
 # The material's surface as rows, one per layer from the top: the row of its surface, filled by its volume, under that
 # of a coat emitting in its place; black without an output; passing rays straight through without a surface shader
 def shade(material, program):
     output = material.node_tree.get_output_node('CYCLES')
     if not output: return [program(BLACK)]
-    surface, volume = resolve(output.inputs['Surface']), resolve(output.inputs['Volume'])[10:13]
+    surface = resolve(output.inputs['Surface'])  # Its volume, or the medium its subsurface scattering fills
+    volume = resolve(output.inputs['Volume'])[10:13] if output.inputs['Volume'].is_linked else surface[10:13]
     if output.inputs['Displacement'].is_linked:  # Onto the normal alone, displacing only as well, as Flex moves no
         height = 'DOT_PRODUCT', resolve(output.inputs['Displacement']), ('NORMAL',)  # geometry: a Bump of the height
         surface = moved_to(surface, ('BUMP', ('NORMAL',), height, *(('SHIFTED', ('SHIFT', k), height) for k in (1, 2)),
@@ -1349,6 +1391,13 @@ class Flex(bpy.types.RenderEngine):
             hints[first] = max(emitted, 1e-6 if isinstance(surface[4], tuple) else 0)
             return hints[first], first, opaque
         rows = {None: [program(GRAY)]}  # Rows of the surface each material renders; an empty slot renders gray
+        subsurface = set()  # Materials whose subsurface scattering asked for their object's closedness: on open objects
+        variant = lambda material: (material, None) if material in subsurface and not SEALING['closed'] else material
+        def shaded_row(material):  # Its row, apart for the open objects of a material with subsurface scattering
+            SEALING['asked'] = False
+            row = shade(material, program)
+            if SEALING['asked']: subsurface.add(material)
+            return row
         slots, volumes = [], {}  # Index, triangle count and key of each instance exported; BVHs of those filling volumes
         cuts = {}  # What each material of each object was cut over
         members = functools.cache(lambda collection: {name for ob in collection.all_objects for name in (ob.name, *(
@@ -1370,15 +1419,18 @@ class Flex(bpy.types.RenderEngine):
                 or moved and ob.name not in moved and not (instance.is_instance and instance.parent.name in moved):
                 continue
             if shaded and ob.type != 'LIGHT':  # Its rows alone, cut over its UVs as the last export's
-                for slot in ob.material_slots:
-                    if slot.material in rows or (slot.material, ob.name) in rows: continue
-                    current.update(self.cuts.get((slot.material, ob.name), {'scales': None}), made=[])
-                    row = shade(slot.material, program)
-                    rows[(slot.material, ob.name) if current['made'] else slot.material] = row
+                SEALING['closed'] = closed(ob, ob.data)
+                for slot in ob.material_slots:  # Of those the last export cut, not its linked duplicates'
+                    if variant(slot.material) in rows or (slot.material, ob.name) in rows \
+                        or (slot.material, ob.name) not in self.cuts: continue
+                    current.update(self.cuts[(slot.material, ob.name)], made=[])
+                    row = shaded_row(slot.material)
+                    rows[(slot.material, ob.name) if current['made'] else variant(slot.material)] = row
                 current.clear()
                 continue
             if ob.type != 'LIGHT':  # Per corner of its triangles: index, vertex, normal (smooth, sharp or custom), UV
                 mesh = ob.to_mesh()
+                sealing = closed(ob, mesh)  # Read while the evaluated mesh lives
                 # Generated coordinates of the undeformed mesh, through the orco layer Cycles reads, which the mesh
                 # loses when triangulated; of a mesh its modifiers only deform, the same vertices in the same order,
                 # its original's, which a depsgraph evaluated for no render, as the viewport's first, holds no such layer
@@ -1446,8 +1498,9 @@ class Flex(bpy.types.RenderEngine):
                 orco = orco[vertex[loops]].reshape(-1, 3, 3)
                 point = co.reshape(-1, 3)[vertex[loops]].reshape(-1, 3, 3)
                 color = color[loops].reshape(-1, 3, 4)
+                SEALING['closed'] = sealing
                 for slot in ob.material_slots:  # Of a material with units baked over this object's UVs, its own row
-                    if slot.material in rows or (slot.material, ob.name) in rows: continue
+                    if variant(slot.material) in rows or (slot.material, ob.name) in rows: continue
                     mask = numpy.isin(index, [k for k, other in enumerate(ob.material_slots)
                         if other.material == slot.material])
                     t = uv[mask]
@@ -1457,11 +1510,11 @@ class Flex(bpy.types.RenderEngine):
                         scales=not trivial(slot.material) and {'UV': 1, **(not moved and 0 < flat <= 1 and 0 <= t.min()
                         and t.max() <= 1 and {'GENERATED': stretch(orco[mask], t)} or {})})
                     cuts[(slot.material, ob.name)] = dict(current)
-                    row = shade(slot.material, program)
-                    rows[(slot.material, ob.name) if current['made'] else slot.material] = row
+                    row = shaded_row(slot.material)
+                    rows[(slot.material, ob.name) if current['made'] else variant(slot.material)] = row
                 current.clear()
-                shades = [rows.get((slot.material, ob.name), rows.get(slot.material)) for slot in ob.material_slots] \
-                    or [rows[None]]
+                shades = [rows.get((slot.material, ob.name), rows.get(variant(slot.material)))
+                    for slot in ob.material_slots] or [rows[None]]
             # Emitter faces use material 0, black faces shaping the light material 1; lights shine down -z.
             if ob.type == 'LIGHT':
                 light = ob.data
