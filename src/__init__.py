@@ -192,13 +192,29 @@ def texture(source, textures, texels):
         texels.append(numpy.concatenate((levels, numpy.zeros(-len(levels) % 16, 'u1'))).view('f') if packed else pixels)
     return textures[key]
 
+class Key(tuple):  # An expression's key, of its parts' keys: equal keys made one by a table and each hashed once, as a
+    # tuple's hash and compare would walk its parts, which are shared, once per use
+    def __new__(cls, parts, table):
+        key = tuple.__new__(cls, parts)
+        key.hash = tuple.__hash__(key)
+        return table.setdefault(key, key)
+    def __hash__(self): return self.hash
+
+def interned(key, table):  # A key of another table into this one, its parts first
+    if isinstance(key, Key) and key not in table:
+        for part in key: interned(part, table)
+        table[key] = key
+
+KEYS = {}  # Expression keys interned across calls of an export so equal keys share identity
 # Recursions over resolve()'s expressions, whose parts are shared, take each part once per outermost call: memo by its
-# id, which the parts keep as they outlive the call, made by that call and passed down
-def expression_key(expression, memo=None):
+# id, which the parts keep as they outlive the call, made by that call and passed down; keys made one in table, by
+# default KEYS, so keys built in separate calls compare equal by identity instead of walking shared subtrees
+def expression_key(expression, memo=None, table=None):
     memo = {} if memo is None else memo
     if isinstance(expression, tuple):
-        if id(expression) not in memo: memo[id(expression)] = tuple(expression_key(part, memo) for part in expression)
-        return memo[id(expression)]
+        if id(expression) not in memo: memo[id(expression)] = expression, Key((expression_key(part, memo, table)
+            for part in expression), KEYS if table is None else table)
+        return memo[id(expression)][1]
     if isinstance(expression, ImageRead): return expression.key
     if isinstance(expression, (int, float, numpy.number, numpy.ndarray)):
         return tuple(numpy.resize(expression, 3).astype('f'))
@@ -393,23 +409,25 @@ def alpha_reads(expression, seen=None):  # Image samples whose alpha contributes
 def marks(expression, name):  # Whether the expression holds an operation of the name
     return isinstance(expression, tuple) and (expression[0] == name or any(marks(x, name) for x in expression[1:]))
 
-def emit(expression, ops, textures, texels, alphas, uses, slots=None, shift=None):
+# Keys are made once in keys, a memo of expression_key passed down, which both passes of a program share.
+def emit(expression, ops, textures, texels, alphas, uses, slots=None, shift=None, keys=None):
+    keys = {} if keys is None else keys
     if isinstance(expression, list): expression = 'END', *expression
     if not isinstance(expression, tuple):
         ops.append((1, *numpy.resize(expression, 3).astype('f').view('I')))
         return expression
     name, *operands = expression
-    key = shift, expression_key(expression)
+    key = shift, expression_key(expression, keys)
     if name != 'SHIFT' and key in (uses if slots is None else slots):
         if slots is None: uses[key][0] += 1
         else: ops.append(([*OPS].index('LOAD'), slots[key], 0, 0))
         return uses[key][1]
     if name == 'UNASSOCIATE':
         return emit(('DIVIDE', *operands) if operands[1][-1].key in alphas else operands[0], ops, textures, texels,
-            alphas, uses, slots, shift)
+            alphas, uses, slots, shift, keys)
     payload = texture(operands.pop(), textures, texels) if name in READS else (0, 0, 0, numpy.ones(4))
     values = [emit(operand, ops, textures, texels, alphas, uses, slots,
-        operands[0] if name == 'SHIFTED' and k else shift) for k, operand in enumerate(operands)]
+        operands[0] if name == 'SHIFTED' and k else shift, keys) for k, operand in enumerate(operands)]
     ops.append(([*OPS].index(name), *payload[:3]))
     if name == 'LIGHT_PATH': return float(values[0] >= 8)  # Of no ray, length and depth one, as light sampling shades
     value = OPS[name](*values) if OPS[name] else numpy.resize(payload[3][3:] if 'ALPHA' in name else payload[3][:3], 3)
@@ -1198,16 +1216,20 @@ class Flex(bpy.types.RenderEngine):
         columns = [[numpy.empty((0, *shape), 'f')] for shape in (*[(3, 3)] * 4, (3, 2), (3, 4), (3, 4), (19,))]
         materials = []
         ops, hints = [], {}  # Steps of all programs; the light power hint of each by its first
+        aside, tilings = ([], {}), {}  # The bakes' steps and hints, apart, which the renderer frees once baked; tiles
+        shaded or KEYS.clear()
         textures = dict(self.shape[2]) if shaded else {}  # First texel, width, height and mean per image and ramp
         texels = [numpy.ones(4, 'f')]  # Linear floats after a white texel: the renderer loads no empty array
         baked, bakes, units, summaries, placed, again = [0], [], {}, {}, [], []  # Texels baked after those piped, each
         # bake's program, each unit's texture, what each expression of the surface the cut takes is as a unit, each
         # unit's place, and the bakes to run again. A unit's texture's steps, and the end before its program with its
         # first texel and size, count from the baked texels, as halves two to a texel, flagged in their height's bit 28.
-        images, keys = {None: None if shaded else (textures, texels)}, {}  # Images units over UVs read; cut parts' keys
+        images, keys = {None: None if shaded else (textures, texels)}, {}  # Images units over UVs read; parts' keys, a
+        # memo of expression_key's for the export, holding its parts as it does, its keys made one with the last's
         current = {}  # Of the object whose materials are shaded: the triangles of the material, their UVs, the scales
         # of its point inputs along them if they lie in [0, 1] without overlap, the bakes made over them
         places = self.placed if shaded else []  # The last export's units, which an update of values keeps in place
+        for place in places: interned(place[1][1], KEYS)  # So a unit kept compares its key in its arity
         def bake(expression, memo=None):  # Each part once per outermost call, as the recursions above
             memo = {} if memo is None else memo
             if id(expression) not in memo: memo[id(expression)] = baking(expression, memo)
@@ -1216,6 +1238,7 @@ class Flex(bpy.types.RenderEngine):
             # reads, baked up to 4K and read at the UV: of generated points without reads over its object's UVs, as
             # fine as its frequencies need; of the UV alone over UV space as uv_domain() plans it, once for every object
             # where it repeats with the UV. Never affine in one image's read: it would only bake that texture again
+            nonlocal ops, hints
             reads, affine, cost, inputs, need = summaries[id(expression)] if isinstance(expression, tuple) \
                 else (set(), False, None, set(), 0)
             uvs = current.get('uv', numpy.empty((0, 3, 2))).reshape(-1, 2)
@@ -1246,11 +1269,14 @@ class Flex(bpy.types.RenderEngine):
             tiles = numpy.stack((current['triangles'][j], low[j, 0] + k % width, low[j, 1] + k // width, 0 * j), 1)
             if domain:  # Over UV space the texels' own UVs, the bake pass baking texel by texel
                 expression = moved_to(expression, ('ADD', ('MULTIPLY', ('UV',), domain[1]), domain[0]), {})
-            # In an update of values the last export's unit, its steps and value again unless its expression changed
+            # In an update of values the last export's unit, its steps and value again unless its expression changed;
+            # its steps and hint among the bakes'
+            (ops, hints), outer = aside, (ops, hints)
             tile, last, units[key], steps, value = places[len(bakes)] if len(bakes) < len(places) else (
                 sum(map(len, texels)) // 4, None, Bake(), None, None)
             ops.append((0, tile, len(tiles), 0))
-            texels.append(tiles.astype('u4').view('f').ravel())
+            tilings[tile] = tiles.astype('u4').view('f').ravel()  # Its own, though another's empty list starts there
+            texels.append(tilings[tile])
             ops.append((0, baked[0], size[0], size[1] | 1 << 28))
             if last == key:
                 hints[len(ops)] = steps[0]
@@ -1265,20 +1291,21 @@ class Flex(bpy.types.RenderEngine):
             textures[units[key]] = (baked[0], size[0], size[1] | 1 << 28 | bool(domain and domain[3]) << 29,
                 numpy.array((*value, 1)))
             baked[0] += -(-size.prod() // 2)
+            ops, hints = outer
             return 'BAKED', point, units[key]
         # Counted, then emitted keeping what it uses again, its colors associated as in the surface reads, its units
         def program(surface, reads=None, cut=not moved, emitted=True):  # baked, but in an update of moves: its bakes
             # the last's; with emitted false only cut
-            surface, alpha, uses, slots = fold(surface), set(alpha_reads(reads or surface)), {}, {}
+            surface, alpha, uses, slots, keyed = fold(surface), set(alpha_reads(reads or surface)), {}, {}, {}
             if cut:  # Its expressions as units, all, then its units cut
-                for table in (summaries, keys): table.clear()
+                summaries.clear()
                 for attribute in surface: summarize(attribute, summaries, current.get('scales'))
                 surface = [bake(attribute) for attribute in surface]
             if not emitted: return surface
             surface, first = fold(unanimated(surface)), len(ops)
             # Its translucent color only marked: scenes without one run programs that compile it out
             if len(surface) == 14 and not marks(surface[13], 'TRANSLUCENT'): surface = surface[:13]
-            emit(surface, [], textures, texels, alpha, uses)
+            emit(surface, [], textures, texels, alpha, uses, keys=keyed)
             store, load = [*OPS].index('STORE'), [*OPS].index('LOAD')
             # Each value kept for reuse takes the lowest slot free from its store to its last load, as the steps run
             # straight through, so a program needs only as many slots as it keeps values at once; while that is more
@@ -1286,7 +1313,7 @@ class Flex(bpy.types.RenderEngine):
             while True:
                 del ops[first:]
                 slots.clear()
-                emitted = emit(surface, ops, textures, texels, alpha, uses, slots)
+                emitted = emit(surface, ops, textures, texels, alpha, uses, slots, keys=keyed)
                 last, taken, renamed = {op[1]: k for k, op in enumerate(ops[first:], first) if op[0] == load}, set(), {}
                 stored, crowded = {}, set()
                 for k in range(first, len(ops)):
@@ -1479,11 +1506,29 @@ class Flex(bpy.types.RenderEngine):
         world = scene.world and scene.world.node_tree.get_output_node('CYCLES')
         world = program(resolve(world.inputs['Surface']) if world else BLACK)
         materials.append([(*world[:2], 0, 1, 0, world[1])])
-        shape = [op[0] for op in ops], [(row[1], row[2], row[0] > 0, *row[3:]) for layers in rows.values()
+        shape = [op[0] for op in ops + aside[0]], [(row[1], row[2], row[0] > 0, *row[3:]) for layers in rows.values()
             for row in layers], textures
-        piped = self.piped if shaded else sum(map(len, texels)) // 4
+        if not shaded:  # The texels the materials' programs read first, then those only bakes read, flagged in bit 30
+            starts = numpy.cumsum([0, *map(len, texels)])[:-1] // 4
+            read = {texel for code, texel, _, height in ops if [*OPS][code] in READS and not height >> 28 & 1}
+            apart = [k > 0 and first not in read for k, first in enumerate(starts)]
+            at, counts = {}, [0, 0]
+            for first, entry, side in zip(starts, texels, apart):
+                at[first], counts[side] = (counts[side], side), counts[side] + len(entry) // 4
+            def relocated(ops):  # Of their reads' and tiles' firsts, those piped apart flagged
+                return [(code, at[texel][0], width, height | at[texel][1] << 30) if (code == 0 or [*OPS][code] in READS)
+                    and not height >> 28 & 1 else (code, texel, width, height) for code, texel, width, height in ops]
+            ops[:], aside[0][:] = relocated(ops), relocated(aside[0])
+            placed = [(at[tile][0], key, unit, (hint, relocated(steps)), value)
+                for tile, key, unit, (hint, steps), value in placed]
+            textures.update({key: (*at[entry[0]][:1], entry[1], entry[2] | at[entry[0]][1] << 30, entry[3])
+                for key, entry in textures.items() if not isinstance(key, Bake)})
+            texels = [entry for entry, side in zip(texels, apart) if not side] + [
+                entry for entry, side in zip(texels, apart) if side]
+        piped, rows = self.piped if shaded else counts[0], len(ops)
+        bakes, again = [k + rows for k in bakes], [k + rows for k in again]  # The bakes' steps after the materials'
         ops = [(code, texel + piped, width, height & ~(1 << 28)) if (code == 0 or [*OPS][code] in READS)
-            and height >> 28 & 1 else (code, texel, width, height) for code, texel, width, height in ops]
+            and height >> 28 & 1 else (code, texel, width, height) for code, texel, width, height in ops + aside[0]]
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
             if shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or any(  # textures keep their shape
                     textures[key][:3] != entry[:3] for key, entry in self.shape[2].items() if isinstance(key, Bake)):
@@ -1496,10 +1541,18 @@ class Flex(bpy.types.RenderEngine):
             if any((means[key] != textures[key][3]).any() for key in tables):  # hints take, as the renderer has them
                 self.shape[2].update({key: (*textures[key][:3], means[key]) for key in tables})
                 return self.start(depsgraph)
-            # Then per table its first texel, width and texels, until a width of 0; per program its first step and
-            # light power hint, until a first of 2^32 - 1; then the count and programs of the bakes to run again
-            self.requests.writelines((struct.pack('<2I', STEPS, len(ops)), numpy.array(ops, 'I'), *(part for key in
-                tables for part in (struct.pack('<2I', *textures[key][:2]), *tables[key])), struct.pack('<2I', 0, 0),
+            # Then per table its first texel, width and texels, until a width of 0, those only bakes read flagged in bit
+            # 31, and with bakes to run again their images, as piped, and tiles; per program its first step and light
+            # power hint, until a first of 2^32 - 1; then the count and programs of the bakes to run again
+            def anew(key):  # An image only bakes read, read again as piped
+                texture(types.SimpleNamespace(type='TEX_IMAGE', image=key[0], extension=key[1]), {}, data := [])
+                return data
+            tables = [(entry[0] | (entry[2] >> 30 & 1) << 31, entry[1], tables[key]) for key, entry in textures.items()
+                if key in tables] + [(entry[0] | 1 << 31, len(data[0]) // 4, data) for key, entry in textures.items()
+                if again and isinstance(key, tuple) and entry[2] >> 30 & 1 for data in [anew(key)]] + [
+                (first | 1 << 31, len(tiles) // 4, [tiles]) for first, tiles in tilings.items() if again and len(tiles)]
+            self.requests.writelines((struct.pack('<2I', STEPS, len(ops)), numpy.array(ops, 'I'), *(part for first,
+                width, data in tables for part in (struct.pack('<2I', first, width), *data)), struct.pack('<2I', 0, 0),
                 numpy.array([*hints.items(), (2 ** 32 - 1, 0)], 'u4, f4'), struct.pack('<I', len(again)),
                 numpy.array(again, 'I')))
             return
@@ -1513,7 +1566,8 @@ class Flex(bpy.types.RenderEngine):
         # generated, 9 object, 6 UV, 12 color, 12 tangent and 19 info floats, a material of its emission, program,
         # hidden flag, layer count, opaque flag and emission program (then the world's); then the steps of 4 integers,
         # the texels and the programs of the bakes.
-        self.requests.writelines((struct.pack('<6I', SCENE, firsts[-1], len(ops), piped, baked[0], len(bakes)),
+        self.requests.writelines((struct.pack('<8I', SCENE, firsts[-1], len(ops), piped, baked[0], len(bakes), rows,
+            counts[1]),
             *(numpy.concatenate(column, dtype='f') for column in columns),
             numpy.hstack((materials[:, :1].astype('f').view('I'), materials[:, 1:].astype('I'))),
             numpy.array(ops, 'I'), *texels, numpy.array(bakes, 'I')))
