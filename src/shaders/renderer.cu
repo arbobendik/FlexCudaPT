@@ -45,15 +45,16 @@ constexpr unsigned LOBE_DIFFUSE = 0u;
 constexpr unsigned LOBE_REFRACT = 1u;
 constexpr unsigned LOBE_REFLECT = 2u;
 constexpr unsigned LOBE_NONE = 3u;
+constexpr unsigned LOBE_SHEEN_VELVET = 4u;  // The sheen or velvet lobe, which Light Path reads as a diffuse reflection
 // Ray a surface or the world is shaded for: from the camera or a shadow ray, its lobe, bounce and length
 struct Ray { bool camera, shadow; unsigned lobe; float depth, length; };
 __device__ float lightPath(const Ray& ray, int output) {
     switch (output) {
         case 0: return ray.camera;
         case 1: return ray.shadow;
-        case 2: return ray.lobe == LOBE_DIFFUSE;
+        case 2: return ray.lobe == LOBE_DIFFUSE || ray.lobe == LOBE_SHEEN_VELVET;
         case 3: return ray.lobe == LOBE_REFRACT || ray.lobe == LOBE_REFLECT;
-        case 5: return ray.lobe == LOBE_DIFFUSE || ray.lobe == LOBE_REFLECT;
+        case 5: return ray.lobe == LOBE_DIFFUSE || ray.lobe == LOBE_REFLECT || ray.lobe == LOBE_SHEEN_VELVET;
         case 6: return ray.lobe == LOBE_REFRACT;
         case 8: return ray.length;
         default: return ray.depth;
@@ -986,9 +987,10 @@ __device__ SampleBSDF lobeBSDF(float3 in_dir, float3 out_dir, float3 n, const BS
     float eta_o, unsigned lobe, unsigned random_state) {
     const float3 v = -in_dir, n_i = dot(n, v) < 0 ? -n : n;
     const float alpha = material.roughness * material.roughness, along = dot(n_i, out_dir), facing = fabsf(dot(n, v));
+    const SheenProfile sheen = sheenProfile(v, n_i, material);
     const float3 h = lobe == LOBE_REFRACT ? refractedHalf(in_dir, out_dir, n, eta_i, eta_o)
         : lobe == LOBE_DIFFUSE ? sampledHalf(in_dir, n, material, random_state) : reflectedHalf(in_dir, out_dir);
-    BSDFLobes lobes = bsdfLobes(in_dir, v, n_i, h, material, eta_i, eta_o);
+    BSDFLobes lobes = bsdfLobes(in_dir, v, n_i, h, material, eta_i, eta_o, sheen);
     lobes.translucent_share = translucentShare(material);
     SampleBSDF sampled = {};
     sampled.unit_direction = out_dir, sampled.random_state = random_state;
@@ -999,6 +1001,9 @@ __device__ SampleBSDF lobeBSDF(float3 in_dir, float3 out_dir, float3 n, const BS
     } else if (lobe == LOBE_REFRACT) {
         sampled.pdf = refractPDF(along, dot(out_dir, h), facing, alpha, lobes, eta_i, eta_o);
         sampled.throughput = refractBSDF(out_dir, n_i, alpha, material, lobes);
+    } else if (lobe == 4u) { // LOBE_SHEEN_VELVET
+        sampled.pdf = sheenVelvetPDF(along, 0.0f, facing, alpha, lobes, eta_i, eta_o);
+        sampled.throughput = sheenVelvetBSDF(out_dir, n_i, alpha, material, lobes);
     } else {
         sampled.pdf = reflectPDF(along, 0.0f, facing, alpha, lobes, eta_i, eta_o);
         sampled.throughput = reflectBSDF(out_dir, n_i, alpha, material, lobes);
@@ -1115,13 +1120,13 @@ __device__ Shift walk(const Scene& scene, const Domain& dom, const Reservoir& r,
         // Each lobe competes with light sampling separately, except on the last bounce
         const auto lit = [&](float3 light_dir, float light) __attribute__((always_inline)) {
             // BSDF's lobes toward the light, each weighed against BSDF sampling but on the last bounce
-            FixedArray<float3, 3> throughputs;
-            FixedArray<float, 3> pdfs;
+            FixedArray<float3, 4> throughputs;
+            FixedArray<float, 4> pdfs;
             const float3 f = BSDF(direction, light_dir, surface.normal, material, eta_i, eta_o,
                 !(dot(geometry_n, -direction) * dot(geometry_n, light_dir) > 0), stream(r.seed, b), &throughputs, &pdfs);
             if (!(b < scene.settings.bounces)) return f;
             float3 weighted = make_float3(0, 0, 0);
-            for (int i = 0; i < 3; i++) {
+            for (int i = 0; i < 4; i++) {
                 if (!(pdfs[i] > 0)) continue;
                 const float ratio = pdfs[i] / light;
                 weighted = weighted + throughputs[i] * pdfs[i] / (light * (1 + ratio * ratio));
