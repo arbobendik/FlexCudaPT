@@ -18,6 +18,7 @@
 enum { SCENE, REQUEST, UPDATE, STEPS };
 
 int main(int, char** argv) { // Usage: renderer file parent < scenes, requests > an answer per request, sums in the file
+    serving = argv[1] && std::atoi(argv[1]); // Given the file, no probe nor helper
     // CUDA + OptiX contexts
     CUcontext cuda;
     OptixDeviceContext context;
@@ -139,7 +140,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     OptixDenoiserSizes sizes;
     CUdeviceptr state, scratch, denoised, guides[2];
     bool history = false;
-    for (unsigned done = 0, launched, kind; std::fread(&kind, sizeof(kind), 1, stdin); std::fflush(stdout)) {
+    for (unsigned done = 0, launched, kind; receive(&kind, sizeof(kind), 1); std::fflush(stdout)) {
         if (kind != REQUEST) {
             const unsigned count = scene.count;
             kind == SCENE ? loadScene(context, scene, loaded) : kind == UPDATE ? updateScene(context, scene, loaded)
@@ -193,7 +194,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (scene.count != count) view.width = 0;
             continue;
         }
-        std::fread(&request, sizeof(request), 1, stdin);
+        receive(&request, sizeof(request), 1);
         if (std::memcmp(&view, &request.view, sizeof(View))) {
             const Camera &last = anchorCamera, &next = request.view.camera;
             reused = length(next.origin - last.origin) <= request.distance
