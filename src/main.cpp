@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <utility>
 #include <thread>
+#include <future>
 #include <mutex>
 #include <condition_variable>
 #include <vector>
@@ -13,6 +14,20 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include "shaders.h"
+#include <algorithm>
+#include <string>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/resource.h>
+#include <pwd.h>
+
+// Whether a scene's module, while it compiles, has the generic one stand in: OptiX's compile runs as tasks beside
+// frames; Vulkan compiles a pipeline whole, at once, so there each scene takes its own as before
+#ifdef VK_VERSION_1_0
+constexpr bool TIERED = false;
+#else
+constexpr bool TIERED = true;
+#endif
 
 // Kinds of what the extension pipes in
 enum { SCENE, REQUEST, UPDATE, STEPS };
@@ -52,19 +67,21 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         .traversableGraphFlags = OPTIX_TRAVERSABLE_GRAPH_FLAG_ALLOW_SINGLE_LEVEL_INSTANCING,
         .numPayloadValues = 7, // The triangle a ray skips, a layer and its gathering
         .pipelineLaunchParamsVariableName = "params"};
-    Params params{};
-    const OptixModuleCompileBoundValueEntry bound{0, sizeof(params), &params};
-    OptixModuleCompileOptions moduleOptions{.boundValues = &bound, .numBoundValues = 1};
+    Params params{}; // Those of the module launches take
     const CUdeviceptr launch = allocate(sizeof(params));
-    OptixModule module;
     // Raygen programs of a frame's passes, then the any-hit program skipping a triangle: rays are only traversed, so
     // none runs on a miss or a closest hit
     constexpr unsigned PASSES = std::size(PROGRAMS);
-    OptixProgramGroup groups[PASSES + 1];
     OptixProgramGroupOptions groupOptions{};
     // Link pipeline, no recursion
     OptixPipelineLinkOptions link{.maxTraceDepth = 1};
-    OptixPipeline pipeline = nullptr; // None until then
+    OptixPipeline pipeline = nullptr; // That launches take: none until then
+    // A module compiled for an op set, bound in its params, with its programs and pipeline once linked
+    // quick: from the stand-in PTX, its shading not inlined, quicker to compile, to stand in while the module of its
+    // op set compiles
+    struct Tier {
+        Params params; OptixModule module; OptixProgramGroup groups[PASSES + 1]; OptixPipeline pipeline; bool quick;
+    };
     // SBT records carrying scene: first the anchor's, scene in the BVH, triangles and lights its reservoirs were last
     // traced in, which a view's first temporal pass reprojects into, then one per pass
     struct alignas(OPTIX_SBT_RECORD_ALIGNMENT) Record { char header[OPTIX_SBT_RECORD_HEADER_SIZE]; Scene data; };
@@ -78,9 +95,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // freed, as its workers wait on it to the end
     struct Workers {
         std::vector<OptixTask> tasks; std::mutex mutex; std::condition_variable changed; unsigned running;
+        bool yielding; // The warm-up's: each task waits while a renderer awaits its own compile
     };
     Workers& workers = *new Workers{};
-    for (unsigned k = 0; k < std::max(1u, std::thread::hardware_concurrency()); ++k) std::thread([&workers] {
+    // OptiX's disk cache, by the user's name, where a renderer awaiting its own compile holds busy shared
+    const char* cacheDirectory = std::getenv("OPTIX_CACHE_PATH");
+    const std::string cache = cacheDirectory ? std::string(cacheDirectory)
+        : "/var/tmp/OptixCache_" + std::string(getpwuid(getuid())->pw_name);
+    const int busy = open((cache + "/flex-busy.lock").c_str(), O_CREAT | O_RDWR, 0644);
+    for (unsigned k = 0; k < std::max(1u, std::thread::hardware_concurrency()); ++k) std::thread([&workers, busy] {
         std::unique_lock lock(workers.mutex);
         while (true) {
             workers.changed.wait(lock, [&] { return !workers.tasks.empty(); });
@@ -88,6 +111,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             workers.tasks.pop_back();
             ++workers.running;
             lock.unlock();
+            while (workers.yielding && flock(busy, LOCK_EX | LOCK_NB))
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            if (workers.yielding) flock(busy, LOCK_UN);
             OptixTask more[16];
             unsigned count = 0;
             CHECK(optixTaskExecute(task, more, std::size(more), &count));
@@ -97,31 +123,87 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             workers.changed.notify_all();
         }
     }).detach();
-    const auto specialize = [&] { // Module, programs and pipeline for params
-        CHECK(cuMemcpyHtoD(launch, &params, sizeof(params)));
-        // Compiled as OptiX's tasks by the renderer's workers, the module's functions apart, awaited
+    const auto begin = [&](Tier& tier) { // Its module created: its compile's first task
+        const OptixModuleCompileBoundValueEntry bound{0, sizeof(tier.params), &tier.params};
+        const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
         OptixTask first;
-        CHECK(optixModuleCreateWithTasks(context, &moduleOptions, &compile, (const char*)build_shaders_ptx,
-            build_shaders_ptx_len, nullptr, nullptr, &module, &first));
-        std::unique_lock lock(workers.mutex);
-        workers.tasks.push_back(first);
-        workers.changed.notify_all();
-        workers.changed.wait(lock, [&] { return workers.tasks.empty() && !workers.running; });
+        CHECK(optixModuleCreateWithTasks(context, &options, &compile, (const char*)(tier.quick ? build_standin_ptx
+            : build_shaders_ptx), tier.quick ? build_standin_ptx_len : build_shaders_ptx_len, nullptr, nullptr,
+            &tier.module, &first));
+        return first;
+    };
+    const auto compiled = [&](const Tier& tier) { // OptiX's disk cache holding it, it is so at once
         OptixModuleCompileState state;
-        CHECK(optixModuleGetCompilationState(module, &state));
-        CHECK(state != OPTIX_MODULE_COMPILE_STATE_COMPLETED);
+        CHECK(optixModuleGetCompilationState(tier.module, &state));
+        return state == OPTIX_MODULE_COMPILE_STATE_COMPLETED;
+    };
+    const auto give = [&](OptixTask task) {
+        const std::lock_guard lock(workers.mutex);
+        workers.tasks.push_back(task);
+        workers.changed.notify_all();
+    };
+    const auto start = [&](Tier& tier) { // Its compile's first task run here: OptiX's cache holding the module, it is
+        OptixTask more[16]; // compiled then (in some 0.02 s), else the tasks it leaves follow
+        unsigned count = 0;
+        CHECK(optixTaskExecute(begin(tier), more, std::size(more), &count));
+        return std::vector<OptixTask>(more, more + count);
+    };
+    const auto finish = [&](const Tier& tier) {
+        std::unique_lock lock(workers.mutex);
+        workers.changed.wait(lock, [&] { return compiled(tier); });
+    };
+    const auto linked = [&](Tier& tier) { // Its programs and pipeline
         for (unsigned pass = 0; pass < PASSES; ++pass) {
-            OptixProgramGroupDesc desc{.kind = OPTIX_PROGRAM_GROUP_KIND_RAYGEN, .raygen = {module, PROGRAMS[pass]}};
-            CHECK(optixProgramGroupCreate(context, &desc, 1, &groupOptions, nullptr, nullptr, &groups[pass]));
-            CHECK(optixSbtRecordPackHeader(groups[pass], &records[pass + 1]));
+            OptixProgramGroupDesc desc{.kind = OPTIX_PROGRAM_GROUP_KIND_RAYGEN,
+                .raygen = {tier.module, PROGRAMS[pass]}};
+            CHECK(optixProgramGroupCreate(context, &desc, 1, &groupOptions, nullptr, nullptr, &tier.groups[pass]));
         }
         OptixProgramGroupDesc skip{.kind = OPTIX_PROGRAM_GROUP_KIND_HITGROUP,
-            .hitgroup = {.moduleAH = module, .entryFunctionNameAH = "__anyhit__skip"}};
-        CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr, &groups[PASSES]));
-        CHECK(optixPipelineCreate(context, &compile, &link, groups, PASSES + 1, nullptr, nullptr, &pipeline));
-        CHECK(optixSbtRecordPackHeader(groups[PASSES], &hit));
+            .hitgroup = {.moduleAH = tier.module, .entryFunctionNameAH = "__anyhit__skip"}};
+        CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr, &tier.groups[PASSES]));
+        CHECK(optixPipelineCreate(context, &compile, &link, tier.groups, PASSES + 1, nullptr, nullptr, &tier.pipeline));
+    };
+    const auto use = [&](const Tier& tier) { // Launches take it from here on: its params and its programs' headers
+        params = tier.params, pipeline = tier.pipeline;
+        CHECK(cuMemcpyHtoD(launch, &params, sizeof(params)));
+        for (unsigned pass = 0; pass < PASSES; ++pass)
+            CHECK(optixSbtRecordPackHeader(tier.groups[pass], &records[pass + 1]));
+        CHECK(optixSbtRecordPackHeader(tier.groups[PASSES], &hit));
         CHECK(cuMemcpyHtoD(sbt.hitgroupRecordBase, &hit, sizeof(hit)));
     };
+    const auto drop = [&](Tier* tier) {
+        if (tier->pipeline) {
+            CHECK(optixPipelineDestroy(tier->pipeline));
+            for (OptixProgramGroup group : tier->groups) CHECK(optixProgramGroupDestroy(group));
+        }
+        CHECK(optixModuleDestroy(tier->module));
+        delete tier;
+    };
+    // The generic module, every op compiled in: bound to no scene, compiled once per release by the warm-up Blender
+    // starts, then found in OptiX's disk cache. Taken only if found there: this renderer compiles none of it
+    if (!std::strcmp(argv[1], "warm")) { // Blender's warm-up, at its start: the generic module into OptiX's disk cache,
+        // at the lowest priority, by one warm-up at a time, none if it is there already, yielding to renderers
+        if (flock(open((cache + "/flex-warm.lock").c_str(), O_CREAT | O_RDWR, 0644), LOCK_EX | LOCK_NB)) return 0;
+        CHECK(setpriority(PRIO_PROCESS, 0, 19));
+        workers.yielding = true;
+        Tier tier{.params = {{~0ull, ~0ull}}, .quick = true};
+        const OptixTask first = begin(tier);
+        if (!compiled(tier)) give(first), finish(tier);
+        return 0;
+    }
+    flock(busy, LOCK_SH); // From its start to its own compile: the warm-up yields
+    Tier* generic = nullptr;
+    std::future<void> linking; // The generic's programs and pipeline, linked beside the scene's export
+    if (TIERED) {
+        Tier* tier = new Tier{.params = {{~0ull, ~0ull}}, .quick = true};
+        start(*tier);
+        if (compiled(*tier))
+            generic = tier, linking = std::async(std::launch::async, [&linked, tier] { linked(*tier); });
+        else drop(tier);
+    }
+    Tier* special = nullptr; // The module of the scene's op set, launches taking it once compiled
+    Tier* interim = nullptr; // Its stand-in's, standing in without a generic until it is
+    std::vector<Tier*> retiring; // Those of earlier op sets, compiling still or awaiting their end
     // Each request accumulates up to launches more samples of its view, samples at most, and is answered with the
     // number launched, memory used and peak in MiB, the sums left in the shared file if any were. A new view starts
     // over: it persists the last one if it has its size and settings and its camera did not jump, move farther than
@@ -149,6 +231,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     CUdeviceptr state, scratch, denoised, guides[2];
     bool history = false;
     for (unsigned done = 0, launched, kind; receive(&kind, sizeof(kind), 1); std::fflush(stdout)) {
+        // At a frame's start, every launch before it ended: the scene's module swapped in once compiled, its renders
+        // a stand-in's to rounding; those of earlier op sets dropped once compiled
+        if (special && pipeline != special->pipeline && compiled(*special)) {
+            linked(*special), use(*special), flock(busy, LOCK_UN);
+            if (interim) drop(interim), interim = nullptr;
+        }
+        std::erase_if(retiring, [&](Tier* tier) { return compiled(*tier) && (drop(tier), true); });
         if (kind != REQUEST) {
             const unsigned count = scene.count;
             kind == SCENE ? loadScene(context, scene, loaded) : kind == UPDATE ? updateScene(context, scene, loaded)
@@ -158,14 +247,27 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (kind == SCENE) scene.camera = Camera{.x = {1, 0, 0}, .y = {0, 1, 0}};
             Params next{};
             for (const Op& op : loaded.ops) next.ops[op.code >> 6] |= 1ull << (op.code & 63);
-            if (!pipeline || std::memcmp(&next, &params, sizeof(params))) { // Compiled for the first scene's steps,
-                if (pipeline) { // then anew for other steps, in place of the last
-                    CHECK(optixPipelineDestroy(pipeline));
-                    for (OptixProgramGroup group : groups) CHECK(optixProgramGroupDestroy(group));
-                    CHECK(optixModuleDestroy(module));
+            if (!special || std::memcmp(&next, &special->params, sizeof(next))) { // Another op set: its own module,
+                if (special) retiring.push_back(special); // one still compiling taken back, the generic standing in
+                const auto again = std::find_if(retiring.begin(), retiring.end(), // while it compiles, or without one
+                    [&](const Tier* tier) { return !std::memcmp(&tier->params, &next, sizeof(next)); }); // awaited
+                if (again != retiring.end()) special = *again, retiring.erase(again);
+                else { // Its compile's other tasks, unless OptiX's cache held it, given to the workers
+                    special = new Tier{.params = next};
+                    for (OptixTask task : start(*special)) give(task);
                 }
-                params = next;
-                specialize();
+                Tier* const last = std::exchange(interim, nullptr); // The last op set's: dropped once replaced
+                if (TIERED && !generic && !compiled(*special)) { // Its module from the stand-in PTX, quicker, stands
+                    interim = new Tier{.params = next, .quick = true}; // in: its tasks, given last, taken first
+                    for (OptixTask task : start(*interim)) give(task);
+                    finish(*interim), linked(*interim);
+                }
+                if (!generic && !interim) finish(*special);
+                if (!compiled(*special) && generic) linking.wait(); // Awaited only when it stands in
+                if (compiled(*special) && !special->pipeline) linked(*special);
+                use(compiled(*special) ? *special : interim ? *interim : *generic);
+                if (last) drop(last);
+                flock(busy, compiled(*special) ? LOCK_UN : LOCK_SH); // Awaiting its own: the warm-up yields
             }
             for (unsigned bake : std::exchange(kind == SCENE ? loaded.bakes : loaded.rebakes, {})) { // A scene's, or
                 const Op& texture = loaded.ops[bake - 1]; // those new steps run again, once: numbered by its frame,
