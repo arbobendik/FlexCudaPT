@@ -2093,6 +2093,9 @@ def register():
     runnable = tuple(key for key, run in tried.items() if not run.returncode)
     refusals.clear(), refusals.update((key, run.stderr.strip().rpartition('\n')[2]) for key, run in tried.items()
         if run.returncode)
+    if 'OPTIX' in runnable and not bpy.app.background:  # Interactive Blender warms OptiX's disk cache with the generic
+        subprocess.Popen((BINARY, 'warm', str(os.getpid())), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            start_new_session=True)  # module, once per release, a renderer of its own ending with Blender
     bpy.app.timers.register(reload, persistent=True)
     for name, prop in PROPERTIES.items(): setattr(bpy.types.Scene, name, prop)
     for cls in CLASSES: bpy.utils.register_class(cls)
