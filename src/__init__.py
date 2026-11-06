@@ -91,7 +91,8 @@ OPS = {'END': lambda *surface: numpy.sum(numpy.resize(surface[4], 3)), **dict.fr
     'MAGIC', 'BRICK', 'OBJECT', 'VERTEX_COLOR', 'VERTEX_ALPHA', 'OBJECT_INFO', 'CAMERA_POINT', 'WINDOW',
     'TRANSFORM', 'BOX', 'SHIFT', 'SHIFTED', 'BUMP', 'STORE', 'LOAD', 'ANIMATED', 'BAKED')),
     'SPECULAR': lambda tint: tint, 'TRANSLUCENT': lambda color: color, 'SHEEN': lambda color: color, 'INSTANCER': None,
-    'ANISOTROPIC': lambda anisotropy: anisotropy}
+    'ANISOTROPIC': lambda anisotropy: anisotropy, 'MEDIUM': None}  # The last a step past every program's end, of a
+# scene whose media vary from point to point, so the renderer tracks those it fills alone
 # Surface: expressions of its normal, albedo, metallic, roughness, emissive, transparency, ior, specular tint, specular
 # level, coverage, absorption, density, scattering color, translucent color, sheen color and roughness, and anisotropy,
 # its rotation and tangent, the last six of which a program carries only marked
@@ -103,6 +104,9 @@ BLACK = [('NORMAL',), 0, 0, 1, 0, 0, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0.5, 0, 0, 0]
 # ramps, powers of a texel), and emission and coverage, which light sampling and shadow rays read with no cone, one
 # value for both
 UNFILTERED = (0, 3, 4, 6, 8, 9, 10, 11, 12, 15, 16, 17, 18)
+# Of those and the volume's emission after them, the ones a varying medium reads at points inside, which have no UV:
+# absorption, density, scattering color and emission, shaded live and never baked over UV space
+LIVE = (10, 11, 12, 19)
 # Albedo, metallic, roughness, emissive, its strength, transparency and ior per shader node, each the name of an input
 # or a constant; an ior of 1 reflects nothing specularly, as Cycles' diffuse shaders. Volume shaders on surfaces
 # reflect nothing, and rays pass through a portal without a position or direction; any other shader is diffuse. The
@@ -1401,6 +1405,7 @@ class Flex(bpy.types.RenderEngine):
         if source is self: return
         self.visible = ()  # Names of the instances the renderer was last started on
         self.slots = {}  # First triangle, triangle count and key of each instance exported, by its index
+        self.varying = set()  # Of those, the ones whose volume varies: their bounds, made where they are, made anew
         self.volumes = {}  # Of each instance exported filling a volume, by its index: its triangles' BVH in the world and
         # its first triangle of a material filling it
         self.mirrored = False  # Whether the view last asked for is, by its camera's negative scale
@@ -1617,7 +1622,7 @@ class Flex(bpy.types.RenderEngine):
             if cut:  # Its expressions as units, all, then its units cut
                 summaries.clear()
                 for attribute in surface: summarize(attribute, summaries, current.get('scales'))
-                surface = [bake(attribute) for attribute in surface]
+                surface = [attribute if k in LIVE else bake(attribute) for k, attribute in enumerate(surface)]
             if not emitted: return surface
             surface, first = fold(unanimated(surface)), len(ops)
             # Its translucent color, sheen and anisotropy only marked: scenes without them run programs that compile
@@ -1930,8 +1935,10 @@ class Flex(bpy.types.RenderEngine):
         bakes, again = [k + rows for k in bakes], [k + rows for k in again]  # The bakes' steps after the materials'
         ops = [(code, texel + piped, width, height & ~(1 << 28)) if (code == 0 or [*OPS][code] in READS)
             and height >> 28 & 1 else (code, texel, width, height) for code, texel, width, height in ops + aside[0]]
+        ops += [([*OPS].index('MEDIUM'), 0, 0, 0)] * bool(varying)
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
-            if shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or any(  # textures keep their shape
+            if self.varying or shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or any(  # textures
+                # keep their shape, and no volume varies, whose bounds a value changed may move
                     textures[key][:3] != entry[:3] for key, entry in self.shape[2].items() if isinstance(key, Bake)) \
                     or any(entry[2] >> 26 & 2 for key, entry in textures.items()  # and no image a Bump now
                     if isinstance(key, tuple) and key[0] in derived):  # differentiates stays compacted
@@ -1962,7 +1969,7 @@ class Flex(bpy.types.RenderEngine):
         self.shape = shape
         firsts = numpy.cumsum([0] + [count for _, count, _ in slots])
         self.slots = {i: (int(first), count, key) for (i, count, key), first in zip(slots, firsts)}
-        self.volumes = volumes
+        self.volumes, self.varying = volumes, varying
         self.cuts, self.placed, self.piped = cuts, placed, piped
         materials = numpy.concatenate(materials)
         # Scene on stdin: triangle, step, texel, baked texel and bake counts, the steps of the materials' programs and
