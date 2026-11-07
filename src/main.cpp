@@ -214,9 +214,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     struct View { unsigned width, height; Settings settings; Camera camera; } view{};
     struct { unsigned samples, reuse; float distance, cosine; unsigned launches; View view; } request;
     bool reused = false;
-    size_t pixels = 1;
+    size_t pixels = 1, reservoirs = 1; // The view's pixels, and of them those with reservoirs: one without ReSTIR
     float4* sums = (float4*)mmap(nullptr, sizeof(float4), PROT_WRITE, MAP_SHARED, shared, 0);
-    loadView(scene, 1); // For the first view to free like any later one's
+    loadView(scene, 1, 1); // For the first view to free like any later one's
     scene.vertices = scene.previousVertices = (float3*)allocate(0); // For the first scene to keep or free
     // The reservoirs the last view starting over ended with and their duplication, its camera and the BVHs of the
     // meshes of the scene it was traced in and over its instances
@@ -225,6 +225,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     Camera anchorCamera{};
     scene.anchorVertices = (float3*)allocate(0), scene.anchorNormals = (float3*)allocate(0);
     scene.anchorLights = (LightNode*)allocate(0), scene.anchorTrails = (unsigned long long*)allocate(0);
+    // Its instances as then, which a view's first temporal pass reads: a scene since only of instances moved keeps it
+    Instance* anchorInstances = (Instance*)allocate(0);
+    bool stale = false; // Whether the scene changed since otherwise: a new scene, steps or a mesh deformed
     // Of a denoised view's state and scratch, besides its denoised means and the internal guides of the frame last
     // denoised and the next; whether those hold one of its sequence
     OptixDenoiserSizes sizes;
@@ -302,12 +305,16 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             scene.lights = lights, scene.trails = trails;
             view.camera = {};
             if (scene.count != count) view.width = 0;
+            stale |= kind != UPDATE || std::exchange(loaded.deformed, false);
             continue;
         }
         receive(&request, sizeof(request), 1);
-        if (std::memcmp(&view, &request.view, sizeof(View))) {
+        // Fewer samples than the view has done, as a kept engine's later render asks, against the limit the view runs
+        // to (a reused one's its reuse samples, which may pass the samples): the view anew, not persisted
+        const bool fewer = done > (reused ? request.reuse : request.samples);
+        if (fewer || std::memcmp(&view, &request.view, sizeof(View))) {
             const Camera &last = anchorCamera, &next = request.view.camera;
-            reused = length(next.origin - last.origin) <= request.distance
+            reused = !fewer && !stale && length(next.origin - last.origin) <= request.distance
                 && dot(next.z, last.z) >= request.cosine * length(next.z) * length(last.z)
                 && !std::memcmp(&next.lens, &last.lens, sizeof(Lens));
             if (!reused || std::memcmp(&view, &request.view, offsetof(View, camera))) {
@@ -315,14 +322,25 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 for (void* array : {(void*)scene.accumulation, (void*)scene.previous, (void*)scene.initial,
                     (void*)scene.temporal, (void*)scene.shifts, (void*)anchor})
                     release((CUdeviceptr)array);
-                loadView(scene, request.view.width * request.view.height);
                 CHECK(munmap(sums, pixels * sizeof(float4)));
                 pixels = request.view.width * request.view.height;
+                reservoirs = request.view.settings.restir ? pixels : 1;
+                loadView(scene, pixels, reservoirs);
                 CHECK(ftruncate(shared, pixels * sizeof(float4)));
                 sums = (float4*)mmap(nullptr, pixels * sizeof(float4), PROT_WRITE, MAP_SHARED, shared, 0);
                 CHECK(sums == MAP_FAILED);
-                anchor = (CUdeviceptr)zeros<char>(pixels * (sizeof(Reservoir) + sizeof(float)));
+                anchor = (CUdeviceptr)zeros<char>(reservoirs * (sizeof(Reservoir) + sizeof(float)));
                 anchorCamera = request.view.camera;
+                if (!request.view.settings.restir) { // Without ReSTIR no anchor's scene, as before the first view
+                    for (CUdeviceptr array : {(CUdeviceptr)scene.anchorVertices, (CUdeviceptr)scene.anchorNormals,
+                        (CUdeviceptr)scene.anchorLights, (CUdeviceptr)scene.anchorTrails, anchorTop,
+                        (CUdeviceptr)anchorInstances}) release(array);
+                    for (auto& [first, mesh] : std::exchange(anchorMeshes, {}))
+                        release(mesh.temp), release(mesh.output);
+                    scene.anchorVertices = (float3*)allocate(0), scene.anchorNormals = (float3*)allocate(0);
+                    scene.anchorLights = (LightNode*)allocate(0), scene.anchorTrails = (unsigned long long*)allocate(0);
+                    anchorTop = allocate(0), scene.anchorHandle = 0, anchorInstances = (Instance*)allocate(0);
+                }
                 if (view.settings.denoise) for (CUdeviceptr array : {state, scratch, denoised, guides[0], guides[1],
                     (CUdeviceptr)scene.mean, (CUdeviceptr)scene.flow, (CUdeviceptr)scene.trust,
                     (CUdeviceptr)scene.seen, (CUdeviceptr)scene.previousSeen}) release(array);
@@ -341,7 +359,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                         sizes.withoutOverlapScratchSizeInBytes));
                 }
             } else {
-                CHECK(cuMemcpyDtoD((CUdeviceptr)scene.previous, anchor, pixels * (sizeof(Reservoir) + sizeof(float))));
+                CHECK(cuMemcpyDtoD((CUdeviceptr)scene.previous, anchor,
+                    reservoirs * (sizeof(Reservoir) + sizeof(float))));
                 scene.previousCamera = anchorCamera;
             }
             view = request.view;
@@ -363,7 +382,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             Scene& anchored = records[0].data;
             anchored.handle = scene.anchorHandle, anchored.vertices = scene.anchorVertices;
             anchored.normals = scene.anchorNormals, anchored.lights = scene.anchorLights;
-            anchored.trails = scene.anchorTrails;
+            anchored.trails = scene.anchorTrails, anchored.instances = anchorInstances;
             CHECK(cuMemcpyHtoD(table, records, sizeof(records)));
             for (unsigned pass = 0; pass < PASSES; ++pass) if (depths[pass]) {
                 sbt.raygenRecord = table + (pass + 1) * sizeof(Record);
@@ -371,11 +390,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             }
             scene.previousCamera = scene.camera;
         }
-        if (!reused && launched && done == samples) {
+        if (!reused && launched && done == samples && view.settings.restir) {
             CHECK(cuMemcpyDtoD(anchor, (CUdeviceptr)scene.previous, pixels * (sizeof(Reservoir) + sizeof(float))));
             for (CUdeviceptr array : {(CUdeviceptr)scene.anchorVertices, (CUdeviceptr)scene.anchorNormals,
-                (CUdeviceptr)scene.anchorLights, (CUdeviceptr)scene.anchorTrails})
+                (CUdeviceptr)scene.anchorLights, (CUdeviceptr)scene.anchorTrails, (CUdeviceptr)anchorInstances})
                 release(array);
+            anchorInstances = (Instance*)copy((CUdeviceptr)scene.instances), stale = false;
             scene.anchorVertices = (float3*)copy((CUdeviceptr)scene.vertices);
             scene.anchorNormals = (float3*)copy((CUdeviceptr)scene.normals);
             scene.anchorLights = (LightNode*)copy((CUdeviceptr)scene.lights);
