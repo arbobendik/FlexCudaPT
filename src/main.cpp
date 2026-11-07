@@ -1,5 +1,6 @@
 #include "shaders/renderer.h"
 #include <optix_function_table_definition.h>
+#include <optix_stack_size.h>
 #include "loader.h"
 #include <cstring>
 #include <cstddef>
@@ -80,7 +81,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // quick: from the stand-in PTX, its shading not inlined, quicker to compile, to stand in while the module of its
     // op set compiles
     struct Tier {
-        Params params; OptixModule module; OptixProgramGroup groups[PASSES + 1]; OptixPipeline pipeline; bool quick;
+        Params params; OptixModule module; OptixProgramGroup groups[PASSES + 2]; OptixPipeline pipeline; bool quick;
     };
     // SBT records carrying scene: first the anchor's, scene in the BVH, triangles and lights its reservoirs were last
     // traced in, which a view's first temporal pass reprojects into, then one per pass
@@ -89,8 +90,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     Record records[PASSES + 1]{};
     const CUdeviceptr table = allocate(sizeof(records));
     struct alignas(OPTIX_SBT_RECORD_ALIGNMENT) HitRecord { char header[OPTIX_SBT_RECORD_HEADER_SIZE]; } hit;
+    HitRecord walk; // The stand-in's walk
     OptixShaderBindingTable sbt = {.hitgroupRecordBase = allocate(sizeof(hit)),
-        .hitgroupRecordStrideInBytes = sizeof(hit), .hitgroupRecordCount = 1};
+        .hitgroupRecordStrideInBytes = sizeof(hit), .hitgroupRecordCount = 1, .callablesRecordBase = allocate(sizeof(walk)),
+        .callablesRecordStrideInBytes = sizeof(walk), .callablesRecordCount = 1};
     // OptiX's compile tasks, taken by a worker on every core while any is given: the renderer's for its lifetime, never
     // freed, as its workers wait on it to the end
     struct Workers {
@@ -127,9 +130,14 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         const OptixModuleCompileBoundValueEntry bound{0, sizeof(tier.params), &tier.params};
         const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
         OptixTask first;
-        CHECK(optixModuleCreateWithTasks(context, &options, &compile, (const char*)(tier.quick ? build_standin_ptx
-            : build_shaders_ptx), tier.quick ? build_standin_ptx_len : build_shaders_ptx_len, nullptr, nullptr,
-            &tier.module, &first));
+        const bool rare = tier.params.ops[MEDIUM >> 6] >> (MEDIUM & 63) & 1; // Varying media: the extended PTX alone
+        const bool quick = tier.quick || tier.params.ops[DEEP >> 6] >> (DEEP & 63) & 1; // Whose programs need the stand-in's larger memory
+        const unsigned char* ptx[2][2] = {{build_shaders_ptx, build_standin_ptx}, {build_extended_ptx,
+            build_extended_standin_ptx}};
+        const unsigned lengths[2][2] = {{build_shaders_ptx_len, build_standin_ptx_len}, {build_extended_ptx_len,
+            build_extended_standin_ptx_len}};
+        CHECK(optixModuleCreateWithTasks(context, &options, &compile, (const char*)ptx[rare][quick],
+            lengths[rare][quick], nullptr, nullptr, &tier.module, &first));
         return first;
     };
     const auto compiled = [&](const Tier& tier) { // OptiX's disk cache holding it, it is so at once
@@ -161,7 +169,16 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         OptixProgramGroupDesc skip{.kind = OPTIX_PROGRAM_GROUP_KIND_HITGROUP,
             .hitgroup = {.moduleAH = tier.module, .entryFunctionNameAH = "__anyhit__skip"}};
         CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr, &tier.groups[PASSES]));
-        CHECK(optixPipelineCreate(context, &compile, &link, tier.groups, PASSES + 1, nullptr, nullptr, &tier.pipeline));
+        OptixProgramGroupDesc callable{.kind = OPTIX_PROGRAM_GROUP_KIND_CALLABLES,
+            .callables = {.moduleDC = tier.module, .entryFunctionNameDC = "__direct_callable__walk"}};
+        CHECK(optixProgramGroupCreate(context, &callable, 1, &groupOptions, nullptr, nullptr,
+            &tier.groups[PASSES + 1]));
+        CHECK(optixPipelineCreate(context, &compile, &link, tier.groups, PASSES + 2, nullptr, nullptr, &tier.pipeline));
+        OptixStackSizes sizes{}; // The walk's stack beside the passes', which OptiX's default leaves out
+        for (OptixProgramGroup group : tier.groups) CHECK(optixUtilAccumulateStackSizes(group, &sizes, tier.pipeline));
+        unsigned traversal, state, continuation;
+        CHECK(optixUtilComputeStackSizes(&sizes, 1, 0, 1, &traversal, &state, &continuation));
+        CHECK(optixPipelineSetStackSize(tier.pipeline, traversal, state, continuation, 2));
     };
     const auto use = [&](const Tier& tier) { // Launches take it from here on: its params and its programs' headers
         params = tier.params, pipeline = tier.pipeline;
@@ -170,6 +187,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             CHECK(optixSbtRecordPackHeader(tier.groups[pass], &records[pass + 1]));
         CHECK(optixSbtRecordPackHeader(tier.groups[PASSES], &hit));
         CHECK(cuMemcpyHtoD(sbt.hitgroupRecordBase, &hit, sizeof(hit)));
+        CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 1], &walk));
+        CHECK(cuMemcpyHtoD(sbt.callablesRecordBase, &walk, sizeof(walk)));
     };
     const auto drop = [&](Tier* tier) {
         if (tier->pipeline) {
@@ -193,7 +212,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     }
     flock(busy, LOCK_SH); // From its start to its own compile: the warm-up yields
     Tier* generic = nullptr;
-    std::future<void> linking; // The generic's programs and pipeline, linked beside the scene's export
+    std::future<void> linking; // The generic's programs and pipeline, linked beside the scene's export, or a module's
+    // compiled at once, beside its scene's load
     if (TIERED) {
         Tier* tier = new Tier{.params = {{~0ull, ~0ull}}, .quick = true};
         start(*tier);
@@ -243,30 +263,41 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         std::erase_if(retiring, [&](Tier* tier) { return compiled(*tier) && (drop(tier), true); });
         if (kind != REQUEST) {
             const unsigned count = scene.count;
-            kind == SCENE ? loadScene(context, scene, loaded) : kind == UPDATE ? updateScene(context, scene, loaded)
+            kind == SCENE ? loadSteps(scene, loaded) : kind == UPDATE ? updateScene(context, scene, loaded)
                 : updateSteps(scene, loaded);
             // A light's power is told as in a renderer just started, not by the camera of the view before, as a stereo
             // eye's, where its emission reads the point in the camera
             if (kind == SCENE) scene.camera = Camera{.x = {1, 0, 0}, .y = {0, 1, 0}};
             Params next{};
             for (const Op& op : loaded.ops) next.ops[op.code >> 6] |= 1ull << (op.code & 63);
-            if (!special || std::memcmp(&next, &special->params, sizeof(next))) { // Another op set: its own module,
-                if (special) retiring.push_back(special); // one still compiling taken back, the generic standing in
-                const auto again = std::find_if(retiring.begin(), retiring.end(), // while it compiles, or without one
-                    [&](const Tier* tier) { return !std::memcmp(&tier->params, &next, sizeof(next)); }); // awaited
+            const bool another = !special || std::memcmp(&next, &special->params, sizeof(next));
+            Tier* last = nullptr; // The last op set's stand-in: dropped once replaced
+            bool early = false; // Its module compiled at once, as Vulkan's: its pipeline linked as the rest loads
+            if (another) { // Another op set: its own module, one still compiling taken back, the generic standing in
+                if (special) retiring.push_back(special); // as it compiles, or without one awaited
+                const auto again = std::find_if(retiring.begin(), retiring.end(),
+                    [&](const Tier* tier) { return !tier->quick && !std::memcmp(&tier->params, &next, sizeof(next)); });
                 if (again != retiring.end()) special = *again, retiring.erase(again);
-                else { // Its compile's other tasks, unless OptiX's cache held it, given to the workers
-                    special = new Tier{.params = next};
-                    for (OptixTask task : start(*special)) give(task);
-                }
-                Tier* const last = std::exchange(interim, nullptr); // The last op set's: dropped once replaced
-                if (TIERED && !generic && !compiled(*special)) { // Its module from the stand-in PTX, quicker, stands
-                    interim = new Tier{.params = next, .quick = true}; // in: its tasks, given last, taken first
-                    for (OptixTask task : start(*interim)) give(task);
-                    finish(*interim), linked(*interim);
-                }
+                else special = new Tier{.params = next}, give(begin(*special)); // Its compile, to the workers
+                last = std::exchange(interim, nullptr);
+                if (TIERED && !generic && !compiled(*special)) // Its module from the stand-in PTX, quicker, stands in:
+                    interim = new Tier{.params = next, .quick = true}, give(begin(*interim)); // its tasks taken first
+                if ((early = compiled(*special) && !special->pipeline))
+                    linking = std::async(std::launch::async, [&linked, tier = special] { linked(*tier); });
+            }
+            if (kind == SCENE) loadScene(context, scene, loaded); // The rest of a scene, as those compile
+            if (another) {
+                std::unique_lock lock(workers.mutex); // Until its first task ran, which OptiX's cache holding it compiles
+                workers.changed.wait(lock, [&] { // in some 0.02 s, else in some 2 s, beside the stand-in's
+                    OptixModuleCompileState state;
+                    CHECK(optixModuleGetCompilationState(special->module, &state));
+                    return state != OPTIX_MODULE_COMPILE_STATE_NOT_STARTED;
+                });
+                lock.unlock();
+                if (interim && compiled(*special)) retiring.push_back(std::exchange(interim, nullptr)); // Not needed
+                if (interim) finish(*interim), linked(*interim);
                 if (!generic && !interim) finish(*special);
-                if (!compiled(*special) && generic) linking.wait(); // Awaited only when it stands in
+                if (early || (!compiled(*special) && generic)) linking.wait(); // Linked early, or standing in
                 if (compiled(*special) && !special->pipeline) linked(*special);
                 use(compiled(*special) ? *special : interim ? *interim : *generic);
                 if (last) drop(last);
