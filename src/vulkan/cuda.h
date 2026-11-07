@@ -300,6 +300,7 @@ inline CUresult cuMemcpyDtoD(CUdeviceptr dst, CUdeviceptr src, size_t bytes) {
 }
 
 inline CUresult cuMemsetD32(CUdeviceptr ptr, unsigned value, size_t count) {
+    if (!count) return 0; // No fill of none, which Vulkan forbids
     const auto [allocation, offset] = find(ptr);
     return run([&](VkCommandBuffer commands) {
         vkCmdFillBuffer(commands, allocation.buffer, offset, 4 * count, value); });
