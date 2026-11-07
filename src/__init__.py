@@ -12,6 +12,7 @@ SPREAD_ZERO = math.radians(5)  # An area light's spread of 0, a parallel beam no
 VIEWPORT_SAMPLES = 4  # Per redraw
 RENDER_SAMPLES = 64  # At most, per update of a final render
 SLOTS = 32  # Values a program keeps for reuse, as the shader's
+SHALLOW = 40, 16  # The values on the stack and those kept that a scene's module has room for, but for one marked DEEP
 LEVELS = numpy.arange(256, dtype='u1')
 BINARY = os.path.join(os.path.dirname(__file__), 'renderer')
 MODIFIED = os.path.getmtime(__file__)
@@ -91,7 +92,7 @@ OPS = {'END': lambda *surface: numpy.sum(numpy.resize(surface[4], 3)), **dict.fr
     'MAGIC', 'BRICK', 'OBJECT', 'VERTEX_COLOR', 'VERTEX_ALPHA', 'OBJECT_INFO', 'CAMERA_POINT', 'WINDOW',
     'TRANSFORM', 'BOX', 'SHIFT', 'SHIFTED', 'BUMP', 'STORE', 'LOAD', 'ANIMATED', 'BAKED')),
     'SPECULAR': lambda tint: tint, 'TRANSLUCENT': lambda color: color, 'SHEEN': lambda color: color, 'INSTANCER': None,
-    'ANISOTROPIC': lambda anisotropy: anisotropy, 'MEDIUM': None}  # The last a step past every program's end, of a
+    'ANISOTROPIC': lambda anisotropy: anisotropy, 'MEDIUM': None, 'DEEP': None}  # The last a step past every program's end, of a
 # scene whose media vary from point to point, so the renderer tracks those it fills alone
 # Surface: expressions of its normal, albedo, metallic, roughness, emissive, transparency, ior, specular tint, specular
 # level, coverage, absorption, density, scattering color, translucent color, sheen color and roughness, and anisotropy,
@@ -608,6 +609,20 @@ def emit(expression, ops, textures, texels, alphas, uses, slots=None, shift=None
         slots[key] = len(slots)
         ops.append(([*OPS].index('STORE'), slots[key], 0, 0))
     return value
+
+PUSHES = ('PUSH', 'LOAD', 'CARRIED', 'UV', 'GENERATED', 'OBJECT', 'CAMERA_POINT', 'WINDOW', 'VERTEX_COLOR',
+    'VERTEX_ALPHA', 'FOOTPRINT', 'NORMAL', 'POSITION', 'INCOMING', 'BACKFACING')
+POPS = {'TRANSFORM': 1, 'SHIFTED': 1, 'BUMP': 4, 'MULTIPLY_ADD': 2, 'SELECT': 2, 'NOISE': 3, 'NOISE_EXTRA': 3,
+    'BRICK': 3, 'MAGIC': 1, 'VORONOI': 4, 'WHITE_NOISE': 1, 'SNAP': 1, 'BOX': 1, 'DIELECTRIC': 1, 'ROTATE': 2,
+    'OCCLUSION': 1, **dict.fromkeys(('ADD', 'SUBTRACT', 'MULTIPLY', 'DOT_PRODUCT', 'MAXIMUM', 'LOGARITHM', 'DIVIDE',
+        'POWER', 'MINIMUM', 'LESS_THAN', 'MODULO', 'ARCTAN2', 'CROSS_PRODUCT'), 1)}
+def deep(ops):  # Whether a program of the steps, ended by END each, puts more on the stack or keeps more than SHALLOW
+    effect = numpy.array([(name in PUSHES) - POPS.get(name, 0) for name in OPS])
+    codes, texels = numpy.array([op[:2] for op in ops], 'i8').T
+    held = numpy.append(0, numpy.cumsum(effect[codes]))
+    begun = numpy.maximum.accumulate(numpy.where(numpy.append(True, codes == 0), numpy.arange(len(held)), 0))
+    slots = numpy.where(numpy.isin(codes, ([*OPS].index('STORE'), [*OPS].index('LOAD'))), texels, 0)
+    return bool((held - held[begun]).max() > SHALLOW[0] or slots.max() >= SHALLOW[1])
 
 def fold(expression, memo=None):  # The expression with its operations on constants alone computed, as the shader would
     memo = {} if memo is None else memo
@@ -1935,7 +1950,7 @@ class Flex(bpy.types.RenderEngine):
         bakes, again = [k + rows for k in bakes], [k + rows for k in again]  # The bakes' steps after the materials'
         ops = [(code, texel + piped, width, height & ~(1 << 28)) if (code == 0 or [*OPS][code] in READS)
             and height >> 28 & 1 else (code, texel, width, height) for code, texel, width, height in ops + aside[0]]
-        ops += [([*OPS].index('MEDIUM'), 0, 0, 0)] * bool(varying)
+        ops += [([*OPS].index(name), 0, 0, 0) for name, any in (('MEDIUM', varying), ('DEEP', deep(ops))) if any]
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
             if self.varying or shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or any(  # textures
                 # keep their shape, and no volume varies, whose bounds a value changed may move
@@ -1973,17 +1988,18 @@ class Flex(bpy.types.RenderEngine):
         self.cuts, self.placed, self.piped = cuts, placed, piped
         materials = numpy.concatenate(materials)
         # Scene on stdin: triangle, step, texel, baked texel and bake counts, the steps of the materials' programs and
-        # the texels only bakes read, mesh triangle, instance and image counts; per instance its mesh's first triangle,
-        # count and whether in world space, its 12 transform, 9 adjugate and 19 info floats; per triangle of the meshes
-        # 9 vertex, 9 normal, 9 generated, 9 object, 6 UV, 12 color and 12 tangent floats, its material's pass index, a
-        # material of its emission, program, hidden flag, layer count, opaque flag and emission program (then the
-        # world's); then the steps of 4 integers, the texels and the programs of the bakes;
-        # then each image's width and height, RGBA8 in its bit 26, and its texels
+        # the texels only bakes read, mesh triangle, instance and image counts; the steps of 4 integers, first, as the
+        # renderer compiles from them while the rest loads; per instance its mesh's first triangle, count and whether in
+        # world space, its 12 transform, 9 adjugate and 19 info floats; per triangle of the meshes 9 vertex, 9 normal, 9
+        # generated, 9 object, 6 UV, 12 color and 12 tangent floats, its material's pass index, a material of its
+        # emission, program, hidden flag, layer count, opaque flag and emission program (then the world's); then the
+        # texels and the programs of the bakes; then each image's width and height, RGBA8 in its bit 26, and its texels
         self.requests.writelines((struct.pack('<11I', SCENE, firsts[-1], len(ops), piped, baked[0], len(bakes), rows,
-            counts[1], sum(map(len, columns[0])), len(instances), counts[2]), *(part for first, count, world, values
-            in instances for part in (numpy.array((first, count, world), 'I'), values)), *(numpy.concatenate(column,
-            dtype='f') for column in columns), numpy.hstack((materials[:, :1].astype('f').view('I'),
-            materials[:, 1:].astype('I'))), numpy.array(ops, 'I'), *texels, numpy.array(bakes, 'I'),
+            counts[1], sum(map(len, columns[0])), len(instances), counts[2]), numpy.array(ops, 'I'),
+            *(part for first, count, world, values in instances for part in (numpy.array((first, count, world), 'I'),
+            values)), *(numpy.concatenate(column, dtype='f') for column in columns),
+            numpy.hstack((materials[:, :1].astype('f').view('I'), materials[:, 1:].astype('I'))), *texels,
+            numpy.array(bakes, 'I'),
             numpy.array([shape for _, shape in images], 'I'), *(entry for entry, _ in images),
             struct.pack('<I', len(attributes) * len(INSTANCER)), *attributes))
 
