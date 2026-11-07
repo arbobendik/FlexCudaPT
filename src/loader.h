@@ -15,14 +15,23 @@
 #include <optix_stubs.h>
 #include <cstdio>
 #include <cstdlib>
+#include <fcntl.h>
+#include <unistd.h>
+inline bool serving = false; // Whether this process is a renderer, no probe or helper, whose input may be a renderer's
+// Ends on a fatal error. A renderer's answers end at once, by which the extension reports it stopped, while a reader in
+// its place, its threads and memory gone, takes its input to the end: a write cut off would leave Blender no result
+[[noreturn]] inline void fail() {
+    if (serving && dup2(open("/dev/null", O_WRONLY), 1) == 1) execl("/bin/sh", "sh", "-c", "cat; exit 1", nullptr);
+    std::_Exit(1);
+}
 #define CHECK(call) do { int error = (call); if (error) { \
-    std::fprintf(stderr, "%s failed (%d)\n", #call, error); std::exit(1); } } while (0)
+    std::fprintf(stderr, "%s failed (%d)\n", #call, error); fail(); } } while (0)
 
 // Count items of size piped in by the extension into data. Its pipe ends only once the extension is gone, closed,
 // crashed or killed, when the renderer ends too, whatever it was reading, rather than go on with what never came: true
-// as it returns only with them all
+// as it returns only with them all. Ended without exit handlers: those of OptiX unload its compiler under its threads
 inline bool receive(void* data, size_t size, size_t count) {
-    if (std::fread(data, size, count, stdin) != count) std::exit(0);
+    if (std::fread(data, size, count, stdin) != count) std::_Exit(0);
     return true;
 }
 
