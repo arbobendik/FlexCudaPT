@@ -33,6 +33,7 @@ constexpr bool TIERED = true;
 enum { SCENE, REQUEST, UPDATE, STEPS };
 
 int main(int, char** argv) { // Usage: renderer file parent < scenes, requests > an answer per request, sums in the file
+    serving = argv[1] && std::atoi(argv[1]); // Given the file, no probe nor helper
     // CUDA + OptiX contexts
     CUcontext cuda;
     OptixDeviceContext context;
