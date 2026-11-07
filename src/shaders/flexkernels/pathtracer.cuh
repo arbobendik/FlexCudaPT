@@ -1525,15 +1525,7 @@ __device__ float facingSign(float transmission_0, float3  face_0, float3  direct
     {
         _S427 = (dot_0(face_0, direction_0)) < 0.0f;
     }
-    float _S428;
-    if(_S427)
-    {
-        _S428 = 1.0f;
-    }
-    else
-    {
-        _S428 = -1.0f;
-    }
+    float _S428 = _slang_select(_S427, 1.0f,-1.0f);
     return _S428;
 }
 
