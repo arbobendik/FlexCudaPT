@@ -15,13 +15,19 @@ build/flex.zip: src/__init__.py src/blender_manifest.toml build/renderer build/r
 build/renderer: src/main.cpp src/loader.h src/shaders/renderer.h build/shaders.h
 	$(CXX) $(CPPFLAGS) -Ibuild $(CXXFLAGS) -ffp-contract=off $< -o $@ $(LDLIBS)
 
+# The walk's CUDA reads Slang's prelude from the Slang it pins
+PTXFLAGS = -std=c++20 -ptx -arch=compute_75 --use_fast_math -rdc=true -I$(OPTIX_PATH)/include -I$(SLANG_PATH)/include
 build/shaders.h: src/shaders/renderer.cu src/shaders/renderer.h src/shaders/flexkernels/pathtracer.cuh $(SLANGC) \
 	$(OPTIX_PATH)/include/optix.h
 	mkdir -p build
-	$(NVCC) -std=c++20 -ptx -arch=compute_75 --use_fast_math -I$(OPTIX_PATH)/include -I$(SLANG_PATH)/include $< -o build/shaders.ptx
-	$(NVCC) -std=c++20 -ptx -arch=compute_75 --use_fast_math -DSTANDIN -I$(OPTIX_PATH)/include -I$(SLANG_PATH)/include $< -o build/standin.ptx
+	$(NVCC) $(PTXFLAGS) $< -o build/shaders.ptx
+	$(NVCC) $(PTXFLAGS) -DSTANDIN $< -o build/standin.ptx
+	$(NVCC) $(PTXFLAGS) -DEXTENDED $< -o build/extended.ptx
+	$(NVCC) $(PTXFLAGS) -DEXTENDED -DSTANDIN $< -o build/extended_standin.ptx
 	xxd -i build/shaders.ptx > $@
 	xxd -i build/standin.ptx >> $@
+	xxd -i build/extended.ptx >> $@
+	xxd -i build/extended_standin.ptx >> $@
 
 # The same host on Vulkan, which src/vulkan stands in for CUDA and OptiX on
 build/renderer-vulkan: src/main.cpp src/loader.h src/shaders/renderer.h src/vulkan/cuda.h src/vulkan/optix_stubs.h \
@@ -33,9 +39,13 @@ build/vulkan/shaders.h: src/shaders/renderer.slang src/shaders/renderer.h src/sh
 	$(SLANGC)
 	mkdir -p build/vulkan
 	$(SLANGC) -warnings-disable 41035 -Isrc/shaders/flexkernels $< -target spirv -o build/vulkan/shaders.spv
+	$(SLANGC) -warnings-disable 41035 -DEXTENDED -Isrc/shaders/flexkernels $< -target spirv -o build/vulkan/extended.spv
 	xxd -i -n build_shaders_ptx build/vulkan/shaders.spv > $@
+	xxd -i -n build_extended_ptx build/vulkan/extended.spv >> $@
 	printf '#define build_standin_ptx build_shaders_ptx\n' >> $@ # Its own stand-in: Vulkan has no inlining to undo
 	printf '#define build_standin_ptx_len build_shaders_ptx_len\n' >> $@
+	printf '#define build_extended_standin_ptx build_extended_ptx\n' >> $@
+	printf '#define build_extended_standin_ptx_len build_extended_ptx_len\n' >> $@
 
 $(SLANGC):
 	$(MAKE) -C flexkernels $(SLANGC:flexkernels/%=%)

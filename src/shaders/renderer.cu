@@ -3,8 +3,17 @@
 #include <cuda_runtime.h>
 #include "flexkernels/pathtracer.cuh"
 
-constexpr int STACK = 64;
-constexpr int SLOTS = 32; // Values a program keeps for reuse
+// The values a program has on the stack at most and those it keeps for reuse. Every copy of the interpreter that OptiX
+// writes into a callable takes them anew, 11 in a scene of all marks: so fewer in the scene's own module, where the
+// exporter finds them enough (its SHALLOW); a scene marked DEEP is drawn by the stand-in's
+#if defined(NATIVE) && defined(NATIVE_OPS0)
+constexpr bool SHALLOW = !HAS_OP(DEEP);
+#elif defined(STANDIN) || defined(REGEN_MODULE) || defined(WAVE_MODULE) || defined(BDPT_MODULE)
+constexpr bool SHALLOW = false;
+#else
+constexpr bool SHALLOW = true;
+#endif
+constexpr int STACK = SHALLOW ? 40 : 64, SLOTS = SHALLOW ? 16 : 32;
 extern "C" __constant__ Params params;
 constexpr float PI = 3.14159265f;
 constexpr float INV_PI = 0.3183098861837907f;
@@ -540,6 +549,9 @@ __device__ Point shifted(const Scene& scene, const Point& point, const Ray& ray,
 __device__ bool used(unsigned code) {
     return params.ops[code >> 6] >> (code & 63) & 1;
 }
+#ifndef EXTENDED // Nor varying media
+#define used(code) (code != MEDIUM && used(code))
+#endif
 #define CASE(code) case code: if (!used(code)) break;
 // Surface the program resolves to at the point
 __device__ SHADE_INLINE Surface shade(const Scene& scene, unsigned program, float3 normal,
@@ -1605,6 +1617,11 @@ __device__ Shift walk(const Scene& scene, const Domain& dom, const Reservoir& r,
     }
     return fail;
 }
+// The walk as a direct callable that the passes call
+extern "C" __device__ Shift __direct_callable__walk(const Scene* scene, const Domain* dom, const Reservoir* r,
+    bool replay, float scale, Selection* sel, float3* seen) { return walk(*scene, *dom, *r, replay, scale, *sel, *seen); }
+#define WALK(scene, dom, r, replay, scale, sel, seen) \
+    optixDirectCall<Shift>(0, &(scene), &(dom), &(r), replay, scale, &(sel), &(seen))
 
 // The sample of r shifted into the pixel the camera sees, zero if its primary ray misses there
 __device__ Shift shift(const Scene& scene, const Camera& camera, int pixel, uint3 size, const Reservoir& r) {
@@ -1617,7 +1634,7 @@ __device__ Shift shift(const Scene& scene, const Camera& camera, int pixel, uint
     if (dom.hit.triangle == NONE) {
         return Shift{make_float3(0.0f, 0.0f, 0.0f), 0.0f};
     }
-    return walk(scene, dom, r, true, 0.0f, sel, seen);
+    return WALK(scene, dom, r, true, 0.0f, sel, seen);
 }
 
 // Pixel coordinates a camera sees a position at
@@ -1776,7 +1793,7 @@ extern "C" __global__ void __raygen__initial() {
         const Domain dom = pixelDomain(scene, scene.camera, index, size, r.seed);
         float3 first;
         if (dom.hit.triangle != NONE) {
-            walk(scene, dom, r, false, 1.0f / scene.settings.paths, initial, first);
+            WALK(scene, dom, r, false, 1.0f / scene.settings.paths, initial, first);
         }
         seen = seen + (dom.hit.triangle == NONE
             ? environment(scene, normalize(dom.x1 - dom.x0), {true, false, LOBE_NONE, 1, 0}) : first)
