@@ -1460,12 +1460,14 @@ def lens(camera):  # Cycles' thin lens: radius in scene units, focus depth, blad
         dof.aperture_blades if dof.aperture_blades >= 3 else 0, dof.aperture_rotation, dof.aperture_ratio
 
 # What an engine's render raises, as of a scene the export refuses, is its report's too, without which Blender would save a
-# blank picture or, into OpenEXR, crash
+# blank picture or, into OpenEXR, crash; and a viewport's export, which tells it over the view if its renderer is gone
 class Reported:
     def __init__(self, engine): self.engine = engine
     def __enter__(self): pass
     def __exit__(self, kind, error, trace):
-        if error:
+        if isinstance(error, BrokenPipeError): self.engine.stopped(b'')  # Its renderer gone while written to
+        elif error:
+            self.engine.lacking = 0  # Its next render starts a renderer, as this one may await the rest of a scene
             self.engine.report({'ERROR'}, f'{error}' if f'{error}'.startswith('Flex') else f'Flex: {error!r}')
 
 class Flex(bpy.types.RenderEngine):
@@ -1493,23 +1495,27 @@ class Flex(bpy.types.RenderEngine):
         self.shared = open(os.memfd_create('flex'), 'rb', 0)  # In memory file the renderer leaves its sums in
         self.spawn()
 
-    # The engine keeps only the renderer's pipes, taken off the Popen, which Python keeps alive while its process runs:
-    # once the engine drops them, the renderer reads the end of its input and exits.
+    # The engine keeps the renderer's pipes, taken off the Popen, kept for whether it still runs: once the engine drops
+    # them, the renderer reads the end of its input and exits.
     def spawn(self):
         self.device = device()  # That of the renderer, which the preference may change since
-        process = subprocess.Popen((BINARY + '-vulkan' * (self.device == 'VULKAN'), str(self.shared.fileno()),
-            str(os.getpid())),
+        self.lacking = None  # 0 once it stopped, so that the next render starts another
+        # Through a shell, which ends as a renderer that stopped does where the system can't start it
+        process = subprocess.Popen(('sh', '-c', 'exec "$0" "$@"', BINARY + '-vulkan' * (self.device == 'VULKAN'),
+            str(self.shared.fileno()), str(os.getpid())) + ('headless',) * bpy.app.background,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, pass_fds=(self.shared.fileno(),))
         self.requests = process.stdin
         self.answers = process.stdout
         process.stdin = process.stdout = None
+        self.process = process
 
-    # A renderer on the device the preference changed to since, as an engine persistent data keeps may see, piped the
-    # whole scene, with no reservoirs of a frame before to reuse
+    # A renderer on the device the preference changed to since, as an engine persistent data keeps may see, or after one
+    # that stopped or was ended, piped the whole scene, with no reservoirs of a frame before to reuse
     def restart(self):
-        if self.device != device():
+        if self.device != device() or self.lacking is not None or self.process.poll() is not None:
             self.spawn()
             self.visible = self.following = None
+            self.update_stats('', '')  # What was said over a viewport of the one before
 
     # Starts the renderer on the exported scene when what it renders changed. Blender also reports selection, scene
     # settings and cameras, which need none. Objects that only moved or deformed update their triangles in place, as
@@ -2085,6 +2091,7 @@ class Flex(bpy.types.RenderEngine):
         # odd number of times, its first triangle of a material filling it, or none
         medium = next((self.slots[i][0] + first for i, (tree, first) in self.volumes.items()
             if inside(tree, matrix.translation - back * near)), 2 ** 32 - 1)
+        if self.process.poll() is not None: return  # Gone, as answer() finds
         # The renderer looks along the cross product of the rays' directions per NDC y and x, which points backwards in
         # a camera mirrored by a negative scale. It is asked for that camera upside down, one not mirrored: up, the
         # blades' rotation and a panorama's heights turned over, whose picture answer() then reads from its other end
@@ -2098,10 +2105,22 @@ class Flex(bpy.types.RenderEngine):
             *settings, medium, *matrix.translation, *x, *y, *center, radius, focus, blades, rotation, ratio,
             ortho, near, far))
         self.requests.flush()
-        launched, *self.memory = struct.unpack('<I2f', self.answers.read(12))  # Launches, memory, the view's sums
+        # Launches, memory and the view's sums; none if the renderer stopped, which fails the render
+        answer = self.answers.read(12)
+        if len(answer) < 12: return self.stopped(answer)
+        launched, *self.memory = struct.unpack('<I2f', answer)
         sums = mmap.mmap(self.shared.fileno(), 16 * width * height, access=mmap.ACCESS_READ)
         return launched, numpy.frombuffer(sums, 'f').reshape(-1, width, 4)[
             ::1 if self.mirrored else -1]
+
+    # Says that the renderer stopped, after an answer cut off or none
+    def stopped(self, words):
+        text, self.lacking = 'Flex: the renderer stopped' + (not words) * ', crashed, killed or unable to start', 0
+        if self.device in refusals: text = refusal(self.device)
+        self.report({'ERROR'}, text)
+        # Shown over a viewport, whose reports go to the terminal alone
+        self.update_stats('', text)
+        return 0, None
 
     def render(self, depsgraph):
         with Reported(self): self.render_layer(depsgraph)
@@ -2112,7 +2131,7 @@ class Flex(bpy.types.RenderEngine):
         views = [view.name for view in (render.stereo_views if render.views_format == 'STEREO_3D' else render.views)
             if view.use] if render.use_multiview else ['']
         for k, view in enumerate(views):
-            if k and self.test_break(): return
+            if k and (self.lacking is not None or self.test_break()): return
             self.render_view(depsgraph, view, k, len(views))
 
     # The camera of the view rendered, its matrix and its projection, as Blender offsets, turns and shifts it for an eye
@@ -2162,7 +2181,7 @@ class Flex(bpy.types.RenderEngine):
         while not self.test_break():
             launched, sums = self.trace(width, height, sampling(scene, follows), min(count or 1, RENDER_SAMPLES),
                 settings(scene, False, self.device), *camera)
-            if count and not launched: break
+            if sums is None or count and not launched: break
             count = int(sums[0, 0, 3])
             pixels = sums[y:y + result.resolution_y, x:x + result.resolution_x] * (1 / count)
             result.layers[0].passes['Combined'].rect.foreach_set(pixels.ravel())
@@ -2179,7 +2198,7 @@ class Flex(bpy.types.RenderEngine):
     def view_update(self, context, depsgraph):
         self.restart()
         self.facing = context.region_data.view_matrix.determinant() < 0
-        self.start(depsgraph)
+        with Reported(self): self.start(depsgraph)
 
     def view_draw(self, context, depsgraph):  # Draws the viewport's view, after a few more samples while it lacks any
         if (context.region_data.view_matrix.determinant() < 0) != self.upended:  # In or out of a mirrored camera's view
@@ -2191,15 +2210,21 @@ class Flex(bpy.types.RenderEngine):
         launched, sums = self.trace(region.width, region.height, sampling(scene, True), VIEWPORT_SAMPLES,
             settings(scene, True, self.device), context.region_data.view_matrix.inverted(), context.region_data.window_matrix,
             camera.evaluated_get(depsgraph) if camera else None, context.space_data.clip_end)
+        if sums is None:  # Stopped: nothing to trace until a renderer is started
+            self.visible = None
+            return
         if launched:
             pixels = (sums * (1 / sums[0, 0, 3])).ravel()
             self.texture = gpu.types.GPUTexture((region.width, region.height), format='RGBA32F',
                 data=gpu.types.Buffer('FLOAT', len(pixels), pixels))
             self.tag_redraw()
-        if self.texture is None: return  # No view traced yet: the renderer stopped before its first
+        self.show(context, scene)
+
+    def show(self, context, scene):  # The last picture traced, if any
+        if not self.texture: return
         gpu.state.blend_set('ALPHA_PREMULT')
         self.bind_display_space_shader(scene)
-        draw_texture_2d(self.texture, (0, 0), region.width, region.height)
+        draw_texture_2d(self.texture, (0, 0), context.region.width, context.region.height)
         self.unbind_display_space_shader()
         gpu.state.blend_set('NONE')
 
