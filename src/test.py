@@ -323,7 +323,7 @@ assert not isinstance(surface[4], tuple) and numpy.allclose(surface[4], 0.3), 'd
 # Options Flex lacks render as the closest it has: Subsurface Scattering's Burley and Skin as Random Walk, which main
 # read with an IOR of 0, as no subsurface; a DirectX normal map as the OpenGL one of its green inverted; a displacement
 # alone as its bump. A physical conductor's color is its reflectance at normal incidence, and Principled hair's by
-# melanin or absorption the color derived from Blender's documented parameters, by Cycles' source's formulas, at three
+# melanin or absorption its transmittance per hit e^(-2 sigma), sigma by Cycles' source's formulas, at three
 # values each
 closest = bpy.data.materials.new('closest')
 nodes, links, out = closest.node_tree.nodes, closest.node_tree.links, closest.node_tree.nodes['Material Output']
@@ -362,11 +362,10 @@ for melanin, redness, roughness in ((0.2, 0, 0.3), (0.5, 0.5, 0.5), (0.8, 1, 0.9
     m, r, x = (hair.inputs[name].default_value for name in ('Melanin', 'Melanin Redness', 'Radial Roughness'))
     sigma = -numpy.log(max(1 - m, 1e-4)) * ((1 - r) * numpy.array((0.506, 0.841, 1.653)) + r * numpy.array((0.343,
         0.733, 1.924))) + (numpy.log(tint) / fit(x)) ** 2
-    assert numpy.allclose(surface_of(hair)[1], numpy.exp(-numpy.sqrt(sigma) * fit(x))), ('hair by melanin', melanin)
+    assert numpy.allclose(surface_of(hair)[1], numpy.exp(-2 * sigma)), ('hair by melanin', melanin)
 hair.parametrization = 'ABSORPTION'
 sigma = numpy.array(hair.inputs['Absorption Coefficient'].default_value)
-x = hair.inputs['Radial Roughness'].default_value
-assert numpy.allclose(surface_of(hair)[1], numpy.exp(-numpy.sqrt(sigma) * fit(x))), 'hair by absorption'
+assert numpy.allclose(surface_of(hair)[1], numpy.exp(-2 * sigma)), 'hair by absorption'
 # A volume shader's Draine phase reads its α, an input named Alpha, as the phase's alone: the shader covers all of the
 # surface, as under Henyey-Greenstein, where main covered a quarter of it
 scatter = nodes.new('ShaderNodeVolumeScatter')
@@ -379,6 +378,12 @@ coated.inputs['Coat Weight'].default_value = 0.5
 for shader in (nodes.new('ShaderNodeMixShader'), nodes.new('ShaderNodeAddShader')):
     links.new(diffuse.outputs[0], shader.inputs[-2]), links.new(coated.outputs[0], shader.inputs[-1])
     assert numpy.allclose(surface_of(shader)[19][9], 0.25), ('coat mixed', shader.type)
+# An Emission added to a smooth mirror leaves it the mirror, its metal and roughness, as in Cycles: main averaged them
+glossy, glow, summed = (nodes.new(name) for name in ('ShaderNodeBsdfGlossy', 'ShaderNodeEmission',
+    'ShaderNodeAddShader'))
+glossy.inputs['Roughness'].default_value = 0
+links.new(glossy.outputs[0], summed.inputs[0]), links.new(glow.outputs[0], summed.inputs[1])
+assert [numpy.mean(x) for x in surface_of(summed)[2:4]] == [1, 0], 'added emission keeps the mirror'
 pixels = render()
 red, green, blue = pixels[18:46, 2:30].mean((0, 1))
 assert green > 50 * max(red, blue), 'specular tint'
