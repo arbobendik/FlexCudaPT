@@ -1,8 +1,9 @@
 # End-to-end test, run by make test: renders a lit plane, half colored and half textured, and a textured emitter under a
 # sky with Flex through a render border and checks the pixels, then draws the same view through the engine's viewport
 # methods and compares.
-import bpy, bmesh, bpy_extras.object_utils, gc, gpu, io, math, numpy, os, struct, sys, time, types, weakref, zlib
-from mathutils import Matrix
+import bpy, bmesh, bpy_extras.object_utils, gc, gpu, io, math, numpy, os, struct, subprocess, sys, threading, time, types
+import weakref, zlib
+from mathutils import Color, Matrix
 
 SIZE = 64
 COLOR = (0.8, 0.2, 0.1)
@@ -149,7 +150,8 @@ assert not numpy.allclose(pixels[18:46, 34:62], SKY, atol=0.01), 'opaque'  # The
 for texel, (x, y) in zip(TEXELS, ((24, 0), (32, 0), (24, 8), (32, 8))):
     assert chroma(x, y, 8, texel), f'emission {texel}'
 assert chroma(44, 4, 8, (1, 1, 1)), 'leaf'
-for y in (2, 10): assert not pixels[y:y + 4, 56:60].any(), 'black'  # Reflecting nothing, as in Cycles
+# Reflecting nothing, as in Cycles: to the float noise of its evaluation, under 1e-31 where the sky lights it alone
+for y in (2, 10): assert pixels[y:y + 4, 56:60].max() < 1e-20, 'black'
 lit = pixels[18:46, 2:30].sum(2)  # Light sampling leaves no pixel of the colored plane dark or far off its neighbors
 assert lit.min() > 0.5 * lit.mean() and lit.max() < 2 * lit.mean(), 'lighting'
 # Hidden from the camera wherever it sees straight: an emitter of radiance 1 under clear glass of IOR 1, which bends no
@@ -215,6 +217,7 @@ for density, passed in ((0, 1), (1, math.exp(-0.6))):
 class Viewport:  # Stands in for the engine instance Blender creates for a viewport, which background mode has none of
     engine = bpy.types.RenderEngine.bl_rna_get_subclass_py('FLEX')
     start = engine.start
+    restart = engine.restart
     trace = engine.trace
     view_update = engine.view_update
     view_draw = engine.view_draw
@@ -954,8 +957,9 @@ exporter.visible, exporter.requests = (), io.BytesIO()
 Viewport.engine.start(exporter, depsgraph)
 def generated_of(piped, i):  # Generated coordinates of the mesh entry of instance i, by the scene's instance table
     header, k = numpy.frombuffer(piped, 'I', count=11), [*exporter.slots].index(i)
-    first, count = numpy.frombuffer(piped, 'I', count=2, offset=44 + 204 * k)
-    return numpy.frombuffer(piped, 'f', count=9 * count, offset=44 + 204 * header[9] + 36 * (2 * header[8]
+    instances = 44 + 16 * header[2]  # After the header and the steps, four words each
+    first, count = numpy.frombuffer(piped, 'I', count=2, offset=instances + 204 * k)
+    return numpy.frombuffer(piped, 'f', count=9 * count, offset=instances + 204 * header[9] + 36 * (2 * header[8]
         + first)).reshape(-1, 3)
 generated = generated_of(exporter.requests.getvalue(), next(i for i, item in enumerate(depsgraph.object_instances)
     if item.object.original == twisted))
@@ -1365,6 +1369,15 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     assert numpy.array_equal(rendered, shaded()), ('16-bit heights', preferences.device)
 preferences.device = device
 bpy.context.window.scene = scene
+# An engine persistent data keeps renders on the device the preference changed to since, as a new engine does
+scene.render.use_persistent_data, preferences.device = True, 'OPTIX'
+optix = numpy.array(shot().pixels)
+preferences.device = 'VULKAN'
+switched = numpy.array(shot().pixels)
+scene.render.use_persistent_data = False
+assert numpy.array_equal(switched, numpy.array(shot().pixels)) and not numpy.array_equal(switched, optix), \
+    'device switch'
+preferences.device = device
 # Mips: a diffuse plane of a checker of single texels, 1024 a side over 100 units, under a sky of one, seen 10 degrees
 # below the horizon from a unit above at 4 samples. Its far rows, where a pixel spans tens of texels, read its base
 # color at the level the ray's cone covers (emission reads level 0): they spread across pixels as the same plane of the
@@ -1432,12 +1445,54 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     seen = numpy.array(bpy.data.images.load(fog.render.filepath).pixels).reshape(SIZE, SIZE, 4)[..., :3].mean()
     assert abs(seen / math.exp(-2) - 1) < 0.01, ('varying absorber', preferences.device, seen)
 preferences.device = device
+# The absorber at a cost a bake takes, of density 2 z + Fac - Fac of a noise, on the cube unwrapped over [0, 1]: read
+# live at its points inside, which have no UV, it passes exp(-2) as before; baked over its UVs, every point inside would
+# read the one texel at UV (0, 0), which no face of the cube covers. The Fac - Fac pad is there only to put its cost
+# past the bake threshold: a change to the costs must keep this density one a bake would take
+unwrapped = new('unwrapped')
+unwrapped.world.node_tree.nodes['Background'].inputs['Color'].default_value = (1, 1, 1, 1)
+unwrapped.camera = fog.camera
+unwrapped.collection.objects.link(fog.camera)
+cover = bpy.data.meshes.new('unwrapped')
+bm = bmesh.new()
+bm.loops.layers.uv.new()
+bmesh.ops.create_cube(bm, size=2, calc_uvs=True)
+bm.to_mesh(cover)
+unwrapped.collection.objects.link(bpy.data.objects.new('unwrapped', cover))
+cover.materials.append(costly := mesh.materials[0].copy())
+nodes, links = costly.node_tree.nodes, costly.node_tree.links
+noise, cancel, padded = nodes.new('ShaderNodeTexNoise'), nodes.new('ShaderNodeMath'), nodes.new('ShaderNodeMath')
+cancel.operation, padded.operation = 'SUBTRACT', 'ADD'
+links.new(noise.outputs['Fac'], cancel.inputs[0]), links.new(noise.outputs['Fac'], cancel.inputs[1])
+links.new(nodes['Math'].outputs[0], padded.inputs[0]), links.new(cancel.outputs[0], padded.inputs[1])
+links.new(padded.outputs[0], nodes['Principled Volume'].inputs['Density'])
+for preferences.device in ('OPTIX', 'VULKAN'):
+    bpy.ops.render.render(scene=unwrapped.name, write_still=True)
+    seen = numpy.array(bpy.data.images.load(unwrapped.render.filepath).pixels).reshape(SIZE, SIZE, 4)[..., :3].mean()
+    assert abs(seen / math.exp(-2) - 1) < 0.01, ('varying absorber over UVs', preferences.device, seen)
+preferences.device = device
 # The absorber under a modifier making vertices of its own, its generated points those of its evaluated mesh, exports:
 # its texture space read while that mesh lives, which the export frees before bounding the volume
 shown = bpy.context.window.scene
 opened('subdivided fog').collection.objects.link(smooth := bpy.data.objects.new('subdivided fog', mesh))
 smooth.modifiers.new('subdivision', 'SUBSURF')
 assert len(exported().varying) == 1, 'subdivided varying volume'
+# A fog of a varying color absorbing nothing, Principled Volume of density 0.5 colored by a noise mixing two colors,
+# tracks under its extinction, 0.5 as the color lies in [0, 1], not under the 1 its scattering and absorption bounded
+# apart give
+opened('colored fog').collection.objects.link(bpy.data.objects.new('colored fog', tinted := mesh.copy()))
+tinted.materials[0] = colored_fog = mesh.materials[0].copy()
+nodes, links = colored_fog.node_tree.nodes, colored_fog.node_tree.links
+links.remove(nodes['Principled Volume'].inputs['Density'].links[0])
+nodes['Principled Volume'].inputs['Density'].default_value = 0.5
+mix = nodes.new('ShaderNodeMix')
+mix.data_type, mix.inputs['A'].default_value, mix.inputs['B'].default_value = 'RGBA', (1, 0.2, 0, 1), (0, 0.6, 1, 1)
+links.new(nodes.new('ShaderNodeTexNoise').outputs['Fac'], mix.inputs['Factor'])
+links.new(mix.outputs['Result'], nodes['Principled Volume'].inputs['Color'])
+assert len(exported().varying) == 1, 'colored fog'
+majorant = flex.medium(colored_fog.evaluated_get(bpy.context.evaluated_depsgraph_get()), {'POSITION': (  # As shaded
+    numpy.full(3, -1), numpy.ones(3)), 'GENERATED': (numpy.zeros(3), numpy.ones(3))})
+assert majorant == 0.5, ('majorant of a colored fog', majorant)
 bpy.context.window.scene = shown
 # Light reaching a varying volume through it: the cube scattering all it meets, white, of density 1 + x along x, lit
 # by a sun along -x and seen straight down, once. A column at x scatters (1 - exp(-2 (1 + x))) of what reaches it
@@ -1531,9 +1586,113 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     seen = numpy.array(bpy.data.images.load(inside.render.filepath).pixels).reshape(SIZE, SIZE, 4)[..., :3].mean()
     assert abs(seen / math.exp(-0.99 ** 2 / 2) - 1) < 0.01, ('camera inside a varying volume', preferences.device, seen)
 preferences.device = device
-# A Principled Volume's blackbody emits per unit length a black body's radiance at its temperature, its exitance
-# 5.670374419e-8 T^4 over PI, by its intensity at Blender's unit scale of 1e-6, colored by its blackbody color: at
-# intensity 2 and 1500 K 0.18275 times that color; at 0 K nothing, never negative
+# A renderer that fails while the scene is still written to it, here for want of a GPU, tells why and fails the F12
+# alone: cut off, the write left the render without a result, on which OpenEXR crashes Blender, so in one of its own
+for backend in ('OPTIX', 'VULKAN'):
+    stopped = subprocess.run([bpy.app.binary_path, '-b', '--factory-startup', '--python-exit-code', '1', '--python-expr',
+        f"""
+import bpy, os, addon_utils
+addon_utils.enable('{module['__name__']}', default_set=True)
+bpy.context.preferences.addons['{module['__name__']}'].preferences.device = '{backend}'
+os.environ.update(CUDA_VISIBLE_DEVICES='', VK_DRIVER_FILES='/none')
+bpy.ops.mesh.primitive_grid_add(x_subdivisions=500, y_subdivisions=500)  # Megabytes, which no pipe holds
+scene = bpy.context.scene
+scene.render.engine, scene.render.filepath = 'FLEX', '{bpy.app.tempdir}stopped'
+scene.render.image_settings.file_format = 'OPEN_EXR'
+bpy.ops.render.render(write_still=True)
+"""], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    assert stopped.returncode == 1 and 'cuInit(0) failed' in stopped.stdout and 'Flex: the renderer stopped' \
+        in stopped.stdout, ('renderer stopped as written to', backend, stopped.returncode, stopped.stdout[-300:])
+
+# A black body's color, of luminance 1 in scene linear, lies on the Planckian locus within 3e-4 in xy, as Kim et al.
+# 2002 fit it, from 4000 K to past 12000 K: a Blackbody node seen on an emitter of strength 1, its table filtered as
+# each backend filters it
+shown = bpy.context.window.scene
+body = opened('black body')
+body.world.node_tree.nodes['Background'].inputs['Color'].default_value, body.flex_samples = (0, 0, 0, 1), 4
+body.camera = bpy.data.objects.new('black body', bpy.data.cameras.new('black body'))
+body.collection.objects.link(body.camera)
+body.camera.location.z, body.camera.data.type, body.camera.data.ortho_scale = 2, 'ORTHO', 1  # Filled by the emitter
+glowing = bpy.data.meshes.new('black body')
+bm = bmesh.new()
+bmesh.ops.create_grid(bm, size=2)
+bm.to_mesh(glowing)
+glowing.materials.append(hot := bpy.data.materials.new('black body'))
+emitting, heated = (hot.node_tree.nodes.new(kind) for kind in ('ShaderNodeEmission', 'ShaderNodeBlackbody'))
+hot.node_tree.links.new(heated.outputs[0], emitting.inputs['Color'])
+hot.node_tree.links.new(emitting.outputs[0], hot.node_tree.nodes['Material Output'].inputs['Surface'])
+body.collection.objects.link(portal := bpy.data.objects.new('black body', glowing))
+for temperature in (4000, 6500, 20000):
+    heated.inputs['Temperature'].default_value = temperature
+    kim = -3.0258469e9 / temperature ** 3 + 2.1070379e6 / temperature ** 2 + 0.2226347e3 / temperature + 0.240390
+    locus = kim, 3.0817580 * kim ** 3 - 5.87338670 * kim ** 2 + 3.75112997 * kim - 0.37001483, 1
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        bpy.ops.render.render(scene=body.name, write_still=True)
+        seen = numpy.array(bpy.data.images.load(body.render.filepath).pixels).reshape(SIZE, SIZE, 4)[..., :3]
+        xyz = numpy.array(Color(seen.mean((0, 1))).from_scene_linear_to_xyz_d65())
+        assert numpy.allclose((*xyz[:2] / xyz.sum(), xyz[1]), locus, atol=3e-4), ('black body', temperature,
+            preferences.device, xyz)
+preferences.device = device
+# An Environment Texture without a vector reads along its position from the world's origin, as in the world along the
+# ray: an emitter at (-2, -2, 2.83) seen straight down reads the texel at u 0.875, v 0.75 of a 4 x 2 image, where its
+# generated point, a direction of the +x+y+z octant, read u 0.25 to 0.5
+body.camera.location = -2, -2, 4.83
+portal.location = -2, -2, 2.83
+texels = numpy.array([(k / 8, 1 - k / 8, (k % 3) / 2, 1) for k in range(8)], 'f')
+(sky := bpy.data.images.new('sky texels', 4, 2, float_buffer=True)).pixels.foreach_set(texels.ravel())
+looked = hot.node_tree.nodes.new('ShaderNodeTexEnvironment')
+looked.image, looked.interpolation = sky, 'Closest'
+hot.node_tree.links.new(looked.outputs[0], emitting.inputs['Color'])
+for preferences.device in ('OPTIX', 'VULKAN'):
+    bpy.ops.render.render(scene=body.name, write_still=True)
+    seen = numpy.array(bpy.data.images.load(body.render.filepath).pixels).reshape(SIZE, SIZE, 4)[..., :3].mean((0, 1))
+    assert numpy.allclose(seen, texels[4 + 3, :3], atol=1e-3), ('environment by position', preferences.device, seen)
+preferences.device = device
+# A light emitting from its back alone, as a window mixing a transparent front by Backfacing, is sampled by its back's
+# power: a Lambert floor of albedo 0.8 a unit below a square of half 0.1 emitting 10 blue downward, seen straight down
+# through it, reads 0.8 * 10 F within a tenth, F the square's form factor at the floor (Hottel), at 16 samples its
+# pixels spread under 0.45 of their mean beside a red square of its power, which shares the light samples with it (main
+# 02f9398, counting the back at a thousandth of its power, 0.63)
+def backlit():  # The scene: its squares, each a material of its nodes and links without a shader
+    lit = opened('back light')
+    lit.world.node_tree.nodes['Background'].inputs['Color'].default_value, lit.flex_samples = (0, 0, 0, 1), 16
+    lit.camera = bpy.data.objects.new('back light', bpy.data.cameras.new('back light'))
+    lit.collection.objects.link(lit.camera)
+    lit.camera.location.z, lit.camera.data.type, lit.camera.data.ortho_scale = 2, 'ORTHO', 0.04
+    def square(name, half, z):
+        bm, mesh = bmesh.new(), bpy.data.meshes.new(name)
+        bmesh.ops.create_grid(bm, size=half)
+        bm.to_mesh(mesh)
+        lit.collection.objects.link(placed := bpy.data.objects.new(name, mesh))
+        placed.location.z, made = z, bpy.data.materials.new(name)
+        mesh.materials.append(made)
+        made.node_tree.nodes.remove(made.node_tree.nodes['Principled BSDF'])
+        return made.node_tree.nodes, made.node_tree.links, made.node_tree.nodes['Material Output'].inputs['Surface']
+    nodes, links, out = square('back floor', 5, 0)
+    links.new((floor := nodes.new('ShaderNodeBsdfDiffuse')).outputs[0], out)
+    floor.inputs['Color'].default_value = (0.8, 0.8, 0.8, 1)
+    nodes, links, out = square('back light', 0.1, 1)  # Its back emits, its front passes light
+    links.new((sides := nodes.new('ShaderNodeMixShader')).outputs[0], out)
+    links.new(nodes.new('ShaderNodeNewGeometry').outputs['Backfacing'], sides.inputs[0])
+    links.new(nodes.new('ShaderNodeBsdfTransparent').outputs[0], sides.inputs[1])
+    links.new((glow := nodes.new('ShaderNodeEmission')).outputs[0], sides.inputs[2])
+    glow.inputs['Color'].default_value, glow.inputs['Strength'].default_value = (0, 0, 1, 1), 10
+    nodes, links, out = square('back decoy', 0.1, 1)  # Beside it, a red emitter of its power facing down
+    links.new((decoy := nodes.new('ShaderNodeEmission')).outputs[0], out)
+    decoy.inputs['Color'].default_value, decoy.inputs['Strength'].default_value = (1, 0, 0, 1), 10
+    bpy.data.objects['back decoy'].location.x, bpy.data.objects['back decoy'].rotation_euler.x = 0.6, math.pi
+    return lit
+backlight, form = backlit(), 4 / (2 * math.pi) * 2 * 0.1 / math.sqrt(1.01) * math.atan(0.1 / math.sqrt(1.01))
+for preferences.device in ('OPTIX', 'VULKAN'):
+    bpy.ops.render.render(scene=backlight.name, write_still=True)
+    blue = numpy.array(bpy.data.images.load(backlight.render.filepath).pixels).reshape(SIZE, SIZE, 4)[..., 2]
+    assert abs(blue.mean() / (8 * form) - 1) < 0.1 and blue.std() < 0.45 * blue.mean(), ('back light',
+        preferences.device, blue.mean() / (8 * form), blue.std() / blue.mean())
+preferences.device = device
+bpy.context.window.scene = shown
+# A Principled Volume's blackbody emits per unit length that color times a black body's radiance at its temperature,
+# its exitance 5.670374419e-8 T^4 over PI, by its intensity at Blender's unit scale of 1e-6: at intensity 2 and 1500 K
+# 0.18275 times that color; at 0 K nothing, never negative
 radiant = bpy.data.materials.new('blackbody').node_tree
 radiator = radiant.nodes.new('ShaderNodeVolumePrincipled')
 radiant.links.new(radiator.outputs[0], radiant.nodes['Material Output'].inputs['Volume'])
@@ -1543,8 +1702,10 @@ for temperature in (1500, 0):
     flex.SIDE['volume'] = True
     glow = flex.fold(flex.resolve(radiant.nodes['Material Output'].inputs['Volume']))[4]
     flex.SIDE['volume'] = False
-    radiance = 2 * 5.670374419e-8 * temperature ** 4 * 1e-6 / math.pi * flex.fold(flex.blackbody(temperature))
-    assert numpy.allclose(glow, radiance, rtol=1e-6, atol=0), ('blackbody radiance', temperature, glow, radiance)
+    radiance = 2 * 5.670374419e-8 * temperature ** 4 * 1e-6 / math.pi
+    assert not numpy.any(glow) if not radiance else glow[0] == 'MULTIPLY' and repr(glow[1]) == repr(flex.fold(
+        flex.blackbody(temperature, radiator))) and numpy.allclose(glow[2], radiance, rtol=1e-6, atol=0), (
+        'blackbody radiance', temperature, glow, radiance)
 # A volume emitting 0.5 per unit length, unscaled by its density, absorbing by the density 2 z over its
 # generated points or by 1, seen straight down against a black world, glows by the integral of its emission times its
 # transmittance along its depth of 2: 0.3200 and 0.4323, where its emission dropped would leave it black
@@ -1705,6 +1866,25 @@ for device in ('OPTIX', 'VULKAN'):
         for i, ob in enumerate(layers): ob.hide_render, ob.location.z = i >= n, 1 + i * spacing
         assert numpy.isclose(render().mean() / open_, 0.5 ** n, rtol=0.02), f'layers {device} {n} {spacing}'
 
+# Camera rays through three overlapping camera-hidden point lights of radius 1, as the Junkshop scene's, under reuse:
+# their spheres cross where two surfaces lie 1e-4 apart, which once held a ray between them forever, on both backends
+scene = new('hidden lights')
+scene.render.resolution_x, scene.render.resolution_y = 1280, 720
+scene.flex_samples, scene.flex_restir, scene.flex_neighbors, scene.flex_bounces = 64, True, 3, 16
+scene.camera = add(bpy.data.cameras.new('hidden lights'), (0, 0, 0))
+scene.camera.matrix_world = Matrix(((0.776316, 0.127446, 0.617326, 4.49636),
+    (0.630344, -0.157011, -0.760272, -8.036633), (3.4e-05, 0.979339, -0.202225, 0.634935), (0, 0, 0, 1)))
+scene.camera.data.lens, scene.camera.data.sensor_width = 24.972034, 32
+shape('hidden floor', grid(40), (0, 0, -0.5))
+for k, x, y in ((0, 1.372625, -1.460703), (1, 1.823639, -1.343166), (2, 1.594032, -1.392367)):
+    light = bpy.data.lights.new(f'hidden light {k}', 'POINT')
+    light.shadow_soft_size, light.energy = 1, 12
+    add(light, (x, y, 0.903875)).visible_camera = False
+for device in ('OPTIX', 'VULKAN'):
+    preferences.device = device
+    bpy.ops.render.render(scene=scene.name, write_still=True)
+    assert numpy.isfinite(bpy.data.images.load(scene.render.filepath).pixels[:]).all(), f'hidden lights {device}'
+
 # A sun of angle 0 is Blender's parallel light: straight down at pi W/m^2 on white Lambertian diffuse, each pixel holds
 # its irradiance over pi, one, on both backends
 scene = new('sun')
@@ -1719,6 +1899,49 @@ sun.energy, sun.angle = math.pi, 0
 for device in ('OPTIX', 'VULKAN'):
     preferences.device = device
     assert numpy.isclose(render().mean(), 1, rtol=0.01), f'parallel sun {device}'
+# A sphere light occludes nothing, as Cycles' lights: the sun reaches the floor through a camera-hidden point light of
+# radius 1 centered 2.5 over it, whose own 0.01 W adds 0.01 / (4 pi^2 2.5^2) there, and through one of no power
+# centered 0.5 over it, which the floor and the camera lie within; the floor holds one, as before, on both backends
+for height, power in ((2.5, 0.01), (0.5, 0)):
+    shell = add(bpy.data.lights.new(f'shell {height}', 'POINT'), (0, 0, height))
+    shell.data.shadow_soft_size, shell.data.energy, shell.visible_camera = 1, power, False
+    for device in ('OPTIX', 'VULKAN'):
+        preferences.device = device
+        seen = render().mean()
+        assert numpy.isclose(seen, 1 + power / (4 * math.pi ** 2 * height ** 2), rtol=0.01), ('light shell', height,
+            device, seen)
+    bpy.data.objects.remove(shell)
+# A sphere light is a thin shell glowing on both sides at half its radiance L = P / (4 pi^2 r^2): the floor crossing a
+# hidden one of 100 W and radius 1 centered 0.5 over it, the sun off, holds L / 2 within it, each way up meeting the
+# shell once, and without it L / 2 by the projected solid angle of the ways up through it, met twice, by quadrature
+# over the hemisphere: within 2% both, nowhere dark, seen across the rim at 0.866 from the axis
+shell = add(bpy.data.lights.new('crossed shell', 'POINT'), (0, 0, 0.5))
+shell.data.shadow_soft_size, shell.data.energy, shell.visible_camera = 1, 100, False
+sun.energy, scene.flex_samples = 0, 1024
+scene.camera.location, scene.camera.data.ortho_scale = (1, 0, 1.6), 2
+half = 100 / (8 * math.pi ** 2)
+theta, phi = ((numpy.arange(n) + 0.5) / n * k for n, k in ((256, math.pi / 2), (512, 2 * math.pi)))
+theta, phi = numpy.meshgrid(theta, phi, indexing='ij')
+up = numpy.stack((numpy.sin(theta) * numpy.cos(phi), numpy.sin(theta) * numpy.sin(phi), numpy.cos(theta)), -1)
+def crossed(rho):  # Of a point of the floor at rho from the axis, half the radiance's multiple its irradiance over pi is
+    b = up @ (numpy.array((rho, 0, 0)) - (0, 0, 0.5))
+    c = rho * rho + 0.25 - 1
+    root = numpy.sqrt(numpy.maximum(b * b - c, 0))
+    meets = (b * b > c) * ((root - b > 0).astype(float) + (-root - b > 0))
+    return (meets * numpy.cos(theta) * numpy.sin(theta)).sum() * (2 * math.pi / 512) * (math.pi / 2 / 256) / math.pi
+y, x = (numpy.mgrid[:SIZE, :SIZE] + 0.5) / SIZE * 2  # The pixels' points, the axis at y 1, x 0
+y = y - 1
+rho = numpy.hypot(x, y)
+rings = numpy.linspace(0, 2.3, 93)
+due = half * numpy.interp(rho, rings, [crossed(r) for r in rings])
+for device in ('OPTIX', 'VULKAN'):
+    preferences.device = device
+    seen = render().mean(2)
+    for name, band in (('inside', rho < 0.8), ('outside', (rho > 0.95) & (rho < 1.4))):
+        assert numpy.isclose(seen[band].mean(), due[band].mean(), rtol=0.02), ('crossed shell', name, device,
+            seen[band].mean(), due[band].mean())
+    assert (seen > 0.5 * due).all(), ('crossed shell dark', device)
+bpy.data.objects.remove(shell)
 
 # Blender's lights 2 m over Lambertian 0.8, seen from above: each ring of pixels about the light holds 0.8 / pi of the
 # irradiance Cycles' conventions give there, within 3% where above a tenth of the peak and under 1% of the peak where
@@ -1803,8 +2026,9 @@ quarter.uv.foreach_set('vector', [0.25] * 2 * len(mesh.loops))
 quarter.active_render, mesh.uv_layers.active = True, mesh.uv_layers[0]  # The grid's own UVs selected
 exporter = exported()
 piped = exporter.requests.getvalue()
-header = numpy.frombuffer(piped, 'I', count=11)  # Mesh triangles, after the instances and four columns before UVs
-assert numpy.all(numpy.frombuffer(piped, 'f', count=6 * header[8], offset=44 + 204 * header[9] + 36 * 4 * header[8])
+header = numpy.frombuffer(piped, 'I', count=11)  # Mesh triangles, past the steps, instances and four columns before UVs
+assert numpy.all(numpy.frombuffer(piped, 'f', count=6 * header[8], offset=44 + 16 * header[2] + 204 * header[9]
+    + 36 * 4 * header[8])
     == 0.25), 'render uv map'
 
 # A chain of mixes, each multiplying the last into itself at a factor of a half, which keeps it in both of the mix's
