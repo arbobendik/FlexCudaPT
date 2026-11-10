@@ -1,5 +1,6 @@
 # Blender render engine: exports the scene as world-space triangles and path traces it with the bundled OptiX binary.
 import addon_utils, bpy, bmesh, concurrent.futures, functools, gpu, math, mmap, numpy, os, struct, subprocess, time, types
+import weakref
 from gpu_extras.presets import draw_texture_2d
 from mathutils import Color, Matrix, Vector
 from mathutils.bvhtree import BVHTree
@@ -1467,6 +1468,9 @@ def lens(camera):  # Cycles' thin lens: radius in scene units, focus depth, blad
     return camera.data.lens * 1e-3 / (2 * max(dof.aperture_fstop, 1e-5)), max(distance, 1e-5), \
         dof.aperture_blades if dof.aperture_blades >= 3 else 0, dof.aperture_rotation, dof.aperture_ratio
 
+OUT_OF_MEMORY = 2, -2, 7807  # CUDA's, Vulkan's and OptiX's error where a device's memory is full
+LAUNCH_FAILED = 719, -4  # CUDA's and Vulkan's of a launch: for want of memory where its stacks take more than is free
+STACKS = 8192  # MiB, theirs where the renderer doesn't tell them
 # What an engine's render raises, as of a scene the export refuses, is its report's too, without which Blender would save a
 # blank picture or, into OpenEXR, crash; and a viewport's export, which tells it over the view if its renderer is gone
 class Reported:
@@ -1477,6 +1481,12 @@ class Reported:
         elif error:
             self.engine.lacking = 0  # Its next render starts a renderer, as this one may await the rest of a scene
             self.engine.report({'ERROR'}, f'{error}' if f'{error}'.startswith('Flex') else f'Flex: {error!r}')
+
+# A render that lacks memory beside rendered viewports ends their renderers and starts anew; until its job is done they
+# show their last picture, then start again
+viewports, yielding = weakref.WeakSet(), weakref.WeakSet()  # The viewports' engines, and those of them that yielded
+takers = []  # The input and process of each renderer of the render they yielded to
+renderers = []  # Every renderer that may still run: its engine, weakly, and its process
 
 class Flex(bpy.types.RenderEngine):
     bl_idname = 'FLEX'
@@ -1507,7 +1517,10 @@ class Flex(bpy.types.RenderEngine):
     # them, the renderer reads the end of its input and exits.
     def spawn(self):
         self.device = device()  # That of the renderer, which the preference may change since
-        self.lacking = None  # 0 once it stopped, so that the next render starts another
+        self.lacking = None  # Once it stopped, the MiB of GPU memory the viewport's next one awaits, 0 for none
+        end = time.monotonic() + 10  # Those of engines Blender freed end first, as at a render of another scene before:
+        while any(not engine() and process.poll() is None for engine, process in renderers) and time.monotonic() < end:
+            time.sleep(0.01)  # their memory is the card's again only then
         # Through a shell, which ends as a renderer that stopped does where the system can't start it
         process = subprocess.Popen(('sh', '-c', 'exec "$0" "$@"', BINARY + '-vulkan' * (self.device == 'VULKAN'),
             str(self.shared.fileno()), str(os.getpid())) + ('headless',) * bpy.app.background,
@@ -1516,6 +1529,7 @@ class Flex(bpy.types.RenderEngine):
         self.answers = process.stdout
         process.stdin = process.stdout = None
         self.process = process
+        renderers[:] = [*(entry for entry in renderers if entry[1].poll() is None), (weakref.ref(self), process)]
 
     # A renderer on the device the preference changed to since, as an engine persistent data keeps may see, or after one
     # that stopped or was ended, piped the whole scene, with no reservoirs of a frame before to reuse
@@ -2201,13 +2215,35 @@ class Flex(bpy.types.RenderEngine):
         return launched, numpy.frombuffer(sums, 'f').reshape(-1, width, 4)[
             ::1 if self.mirrored else -1]
 
-    # Says that the renderer stopped, after an answer cut off or none
+    # Says why the renderer stopped, by its last words, if any: its error and the MiB of the GPU's memory the scene
+    # took, that were free and that it asked for. Where those were too few, a viewport awaits what it needed, while a
+    # render ends the renderers kept idle for other scenes' next render, else the viewports', launched None then, as it
+    # has to start anew
     def stopped(self, words):
+        if self in yielding: return 0, None
         text, self.lacking = 'Flex: the renderer stopped' + (not words) * ', crashed, killed or unable to start', 0
-        if self.device in refusals: text = refusal(self.device)
+        if words:
+            error, taken, free, asked = struct.unpack('<i3f', words)
+            had, needed = taken + free, taken + (asked or free + 256)
+            launch = error in LAUNCH_FAILED
+            if error in OUT_OF_MEMORY or launch and free < (asked or STACKS): self.lacking, text = int(needed) + 1, (
+                f'Flex: the graphics card has {had / 1024:.2f} GiB free, this scene needs at least '
+                f'{needed / 1024:.2f} GiB')
+            else: text += f' on error {error}' + launch * f', {free / 1024:.2f} GiB of the graphics card free'
+        if self.device in refusals and not self.lacking: text = refusal(self.device)
+        if self.lacking and self not in viewports and (idle := [process for engine, process in renderers if process is
+                not self.process and engine() not in viewports and process.poll() is None]):
+            for process in idle: process.kill(), process.wait()
+            return None, None
+        if self.lacking and self not in viewports and (running := [viewport for viewport in [*viewports]
+                if viewport.process.poll() is None]):
+            yielding.update([*viewports])
+            for viewport in running: viewport.process.kill(), viewport.process.wait()
+            takers.append((self.requests, self.process))
+            return None, None
         self.report({'ERROR'}, text)
         # Shown over a viewport, whose reports go to the terminal alone
-        self.update_stats('', text)
+        self.update_stats('', text + bool(self.lacking) * '; starts again once that is free or its shading is switched')
         return 0, None
 
     def render(self, depsgraph):
@@ -2244,6 +2280,7 @@ class Flex(bpy.types.RenderEngine):
         self.update_progress(k / views)
         self.update_stats('', f'{scene.name} | Syncing scene')
         self.restart()
+        if takers: takers.append((self.requests, self.process))
         if view:
             self.active_view_set(view)
             matrix, _, camera = self.viewer(depsgraph)
@@ -2266,6 +2303,7 @@ class Flex(bpy.types.RenderEngine):
         self.following = scene.frame_current + scene.frame_step
         started = time.perf_counter()
         count = 0  # Shown none yet: a view that already has its samples is shown once
+        launched = 0
         while not self.test_break():
             launched, sums = self.trace(width, height, sampling(scene, follows), min(count or 1, RENDER_SAMPLES),
                 settings(scene, False, self.device), *camera)
@@ -2281,14 +2319,31 @@ class Flex(bpy.types.RenderEngine):
             self.update_stats(f'Mem:{self.memory[0]:.2f}M, Peak:{self.memory[1]:.2f}M',
                 f'Remaining:{remaining:.1f}s | {scene.name}, {depsgraph.view_layer.name} | '
                 f'Sample {count}/{scene.flex_samples} | {count / elapsed:.2f} samples/s')
-        self.end_result(result)
+        self.end_result(result, cancel=launched is None)
+        if launched is None and not self.test_break(): self.render_view(depsgraph, view, k, views)  # The viewports' memory
+            # free: this view again, those before it done
+
+    # What may change the memory a view takes beside its objects' geometry, whose data an update tells, unlike selecting
+    def extent(self, context, depsgraph):
+        scene = depsgraph.scene
+        return ({ob.name for ob in depsgraph.objects}, scene.render.use_simplify, scene.render.simplify_subdivision,
+            settings(scene, True, self.device, context.region.width, context.region.height))
 
     def view_update(self, context, depsgraph):
+        viewports.add(self)
+        if takers: yielding.add(self)
+        if self in yielding: return
+        if self.lacking and self.device == device():  # Until revive() finds the memory or tries the scene as edited
+            self.edited |= self.extent(context, depsgraph) != self.lacked or any(update.is_updated_geometry and not
+                isinstance(update.id, (bpy.types.Object, bpy.types.Collection, bpy.types.Scene)) for update in
+                depsgraph.updates)
+            return
         self.restart()
         self.facing = context.region_data.view_matrix.determinant() < 0
         with Reported(self): self.start(depsgraph)
 
     def view_draw(self, context, depsgraph):  # Draws the viewport's view, after a few more samples while it lacks any
+        if self in yielding: return self.show(context, depsgraph.scene)
         if (context.region_data.view_matrix.determinant() < 0) != self.upended:  # In or out of a mirrored camera's view
             self.view_update(context, depsgraph)  # without an update from Blender: the scene's programs turned over
             if self.visible is None: return
@@ -2299,7 +2354,10 @@ class Flex(bpy.types.RenderEngine):
             settings(scene, True, self.device), context.region_data.view_matrix.inverted(), context.region_data.window_matrix,
             camera.evaluated_get(depsgraph) if camera else None, context.space_data.clip_end)
         if sums is None:  # Stopped: nothing to trace until a renderer is started
-            self.visible = None
+            self.visible, self.probe, self.edited = None, None, False
+            if self in yielding: return self.show(context, scene)
+            self.lacked = self.extent(context, depsgraph)
+            if self.lacking: bpy.app.timers.register(functools.partial(revive, weakref.ref(self)))
             return
         if launched:
             pixels = (sums * (1 / sums[0, 0, 3])).ravel()
@@ -2309,6 +2367,7 @@ class Flex(bpy.types.RenderEngine):
         self.show(context, scene)
 
     def show(self, context, scene):  # The last picture traced, if any
+        if self in yielding: self.update_stats('', 'Flex: waits for the render, which needs its memory')
         if not self.texture: return
         gpu.state.blend_set('ALPHA_PREMULT')
         self.bind_display_space_shader(scene)
@@ -2452,12 +2511,32 @@ def restore(scene, *_):
     if scene.name in users: scene.render.use_persistent_data = users.pop(scene.name)
 @bpy.app.handlers.persistent
 def release(scene, *_):  # Only once the job is done: setting it off frees the depsgraph a job's frames keep
+    for requests, process in takers:  # Their memory the viewports' again
+        if process.poll() is None: requests.close(), process.wait()
+    takers.clear()
+    resumed = [*yielding]
+    yielding.clear()
+    for viewport in resumed: viewport.tag_update()
     restore(scene)
     if scene.render.engine == Flex.bl_idname and not scene.render.use_persistent_data:
         scene.render.use_persistent_data = False
 HANDLERS = ((bpy.app.handlers.render_init, persist), (bpy.app.handlers.render_pre, restore),
     (bpy.app.handlers.render_complete, release), (bpy.app.handlers.render_cancel, release))
 CLASSES = (FlexPreferences, Flex, RENDER_PT_flex, RENDER_PT_flex_restir, DATA_PT_flex_light, OBJECT_PT_flex_visibility)
+
+# Timer: starts the renderer of a viewport that stopped anew once a probe finds the GPU memory it lacks, or for a scene
+# edited to take other memory, but not while it plays, as each try may take seconds
+def revive(engine):
+    if not (self := engine()) or not self.lacking: return
+    if self in yielding: return 5
+    playing = any(window.screen.is_animation_playing for window in bpy.context.window_manager.windows)
+    if self.edited and not playing or self.probe and self.probe.poll() == 0:
+        self.lacking = 0
+        return self.tag_update()
+    if not self.probe or self.probe.poll(): self.probe = subprocess.Popen((BINARY + '-vulkan' * (self.device ==
+        'VULKAN'), 'free', str(self.lacking)), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL)
+    return 5
 
 # Timer: once make install has replaced this build, has Blender unregister, reload and register the extension
 def reload():
