@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <vector>
 #include <map>
+#include <mutex>
+#include <optional>
 #include <tuple>
 #include <utility>
 #include <unordered_map>
@@ -17,15 +19,97 @@
 #include <cstdlib>
 #include <fcntl.h>
 #include <unistd.h>
+#include <filesystem>
+#include <sys/file.h>
 inline bool serving = false; // Whether this process is a renderer, no probe or helper, whose input may be a renderer's
-// Ends on a fatal error. A renderer's answers end at once, by which the extension reports it stopped, while a reader in
-// its place, its threads and memory gone, takes its input to the end: a write cut off would leave Blender no result
-[[noreturn]] inline void fail() {
-    if (serving && dup2(open("/dev/null", O_WRONLY), 1) == 1) execl("/bin/sh", "sh", "-c", "cat; exit 1", nullptr);
+inline size_t memory_used = 0, memory_peak = 0; // Of the scene's allocations
+inline size_t memory_had = 0, memory_free = 0; // The device's free before any scene, and as last seen
+inline size_t stacks = 0, stacks_held = 0; // The bytes the largest stacks linked so far take of it, and those launched
+inline size_t stacks_taken = 0; // And those of launches begun
+// Of bytes free those that count: a test has the renderer take others to hold FLEX_HELD MiB, none of the card's taken
+inline size_t counted(size_t free) {
+    static const char* held = std::getenv("FLEX_HELD");
+    return free - std::min(free, held ? size_t(std::atoll(held)) << 20 : 0);
+}
+
+// The directory every Blender of the user shares: its runtime directory, its cache root without one
+inline std::filesystem::path sharedDirectory() {
+    const char* runtime = std::getenv("XDG_RUNTIME_DIR");
+    std::error_code absent;
+    const std::filesystem::path shared = runtime && std::filesystem::is_directory(runtime, absent) ? runtime
+        : std::getenv("XDG_CACHE_HOME") ? std::getenv("XDG_CACHE_HOME")
+        : std::filesystem::path(std::getenv("HOME") ? std::getenv("HOME") : ".") / ".cache";
+    std::filesystem::create_directories(shared, absent);
+    return shared;
+}
+// The card's memory to one of the user's renderers alone while it lives: from asking what is free until what counted on
+// it is taken, as two that start at once would count on the same. Past 30 s, as of a hung holder, without it
+struct Alone {
+    int file = open((sharedDirectory() / "flex-card.lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0644);
+    Alone() {
+        for (unsigned waited = 0; file >= 0 && waited < 3000 && flock(file, LOCK_EX | LOCK_NB); ++waited) usleep(10000);
+    }
+    ~Alone() { if (file >= 0) close(file); }
+};
+
+// Ends on a fatal error, asked: the bytes it found no memory for, a launch's those of the stacks it is the first to
+// take. A renderer tells the extension why in place of an answer, unbuffered as one may be half written: the error
+// and the MiB the scene took, OptiX's stacks among them, but others' memory freed meanwhile, nor what they took past
+// the 1 GiB this process's programs may take besides, those free and those asked for. Its answers end at once, by which
+// the extension reports it stopped, while a reader in its place, its threads and memory gone, takes its input to the
+// end: a write cut off would leave Blender no result
+[[noreturn]] inline void fail(int error, size_t asked = 0) {
+    static std::atomic_flag failed;
+    while (failed.test_and_set()) pause(); // Another thread's failure ends this one
+    if (error == 719 && !asked && stacks > stacks_held) asked = stacks - stacks_held;
+    if (size_t total; serving) {
+        // As last seen where the error broke the context
+        if (size_t free; !cuMemGetInfo(&free, &total)) memory_free = counted(free);
+        size_t taken = memory_had - std::min(memory_had, memory_free);
+#ifndef VK_VERSION_1_0 // Whose threads' memory the driver alone knows
+        taken = std::min(taken, memory_used + std::max(stacks_held, stacks_taken) + (size_t(1) << 30));
+#endif
+        taken = std::max(taken, memory_used);
+        const struct { int error; float taken, free, asked; } words{error, taken / 1048576.0f, memory_free / 1048576.0f,
+            asked / 1048576.0f};
+        const int none = open("/dev/null", O_WRONLY);
+        if (write(1, &words, sizeof(words)) == sizeof(words) && dup2(none, 1) == 1)
+            execl("/bin/sh", "sh", "-c", "cat; exit 1", nullptr);
+    }
     std::_Exit(1);
 }
-#define CHECK(call) do { int error = (call); if (error) { \
-    std::fprintf(stderr, "%s failed (%d)\n", #call, error); fail(); } } while (0)
+#define CHECK_OF(call, asked) do { int error = (call); if (error) { \
+    std::fprintf(stderr, "%s failed (%d)\n", #call, error); fail(error, asked); } } while (0)
+#define CHECK(call) CHECK_OF(call, 0)
+
+inline size_t freeMemory() {
+    size_t free, total;
+    CHECK(cuMemGetInfo(&free, &total));
+    return counted(free);
+}
+// The bytes of stacks each pipeline linked takes at its launch, linked by a thread beside those that launch, and the most
+// that launches took so far: the device holds them from then on, and once for all pipelines
+inline std::mutex stacking;
+inline std::map<OptixPipeline, size_t> stacks_of;
+// An OptiX launch. Where it is the first to take larger stacks and the device surely lacks what they take beyond those it
+// holds, known to 1 %, it ends as one that failed for them would, but before the driver finds it out, whose error every
+// program on the card may feel; what may fit is launched
+template<class... Arguments> OptixResult launchFitting(OptixPipeline pipeline, Arguments... arguments) {
+    size_t bytes = 0;
+    if (std::lock_guard lock(stacking); stacks_of.contains(pipeline)) bytes = stacks_of[pipeline];
+    if (bytes > stacks_taken) {
+        const Alone alone;
+        const size_t more = bytes - stacks_taken;
+        if (more - more / 64 > freeMemory()) fail(719, more);
+        stacks_taken = bytes;
+        const OptixResult result = optixLaunch(pipeline, arguments...);
+#ifndef VK_VERSION_1_0 // Whose launches wait for their end
+        if (!result) CHECK(cuStreamSynchronize(nullptr)); // Its stacks taken
+#endif
+        return result;
+    }
+    return optixLaunch(pipeline, arguments...);
+}
 
 // Count items of size piped in by the extension into data. Its pipe ends only once the extension is gone, closed,
 // crashed or killed, when the renderer ends too, whatever it was reading, rather than go on with what never came: true
@@ -35,13 +119,16 @@ inline bool receive(void* data, size_t size, size_t count) {
     return true;
 }
 
-inline size_t memory_used = 0, memory_peak = 0;
-
 inline CUdeviceptr allocate(size_t bytes, const void* data = nullptr) {
     CUdeviceptr ptr;
-    CHECK(cuMemAlloc(&ptr, bytes ? bytes : 1)); // CUDA allocates no empty arrays, as of scenes without triangles
+    {
+        std::optional<Alone> alone; // Of a size to count
+        if (bytes >> 20) alone.emplace();
+        CHECK_OF(cuMemAlloc(&ptr, bytes ? bytes : 1), bytes); // CUDA allocates no empty arrays, as without triangles
+    }
     memory_used += bytes ? bytes : 1;
     memory_peak = std::max(memory_peak, memory_used);
+    if (bytes >> 20) memory_free = freeMemory();
     if (data) CHECK(cuMemcpyHtoD(ptr, data, bytes));
     return ptr;
 }
