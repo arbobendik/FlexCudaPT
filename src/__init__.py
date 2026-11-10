@@ -1435,7 +1435,8 @@ class Reported:
     def __init__(self, engine): self.engine = engine
     def __enter__(self): pass
     def __exit__(self, kind, error, trace):
-        if error:
+        if isinstance(error, BrokenPipeError): self.engine.stopped(b'')  # Its renderer gone while written to
+        elif error:
             self.engine.lacking = 0  # Its next render starts a renderer, as this one may await the rest of a scene
             self.engine.report({'ERROR'}, f'{error}' if f'{error}'.startswith('Flex') else f'Flex: {error!r}')
 
@@ -1469,22 +1470,24 @@ class Flex(bpy.types.RenderEngine):
         self.shared = open(os.memfd_create('flex'), 'rb', 0)  # In memory file the renderer leaves its sums in
         self.spawn()
 
-    # The engine keeps only the renderer's pipes, taken off the Popen, which Python keeps alive while its process runs:
-    # once the engine drops them, the renderer reads the end of its input and exits.
+    # The engine keeps the renderer's pipes, taken off the Popen, kept for whether it still runs: once the engine drops
+    # them, the renderer reads the end of its input and exits.
     def spawn(self):
         self.device = device()  # That of the renderer, which the preference may change since
         self.lacking = None  # Once it stopped, the MiB of GPU memory the viewport's next one awaits, 0 for none
-        process = subprocess.Popen((BINARY + '-vulkan' * (self.device == 'VULKAN'), str(self.shared.fileno()),
-            str(os.getpid())) + ('headless',) * bpy.app.background,
+        # Through a shell, which ends as a renderer that stopped does where the system can't start it
+        process = subprocess.Popen(('sh', '-c', 'exec "$0" "$@"', BINARY + '-vulkan' * (self.device == 'VULKAN'),
+            str(self.shared.fileno()), str(os.getpid())) + ('headless',) * bpy.app.background,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, pass_fds=(self.shared.fileno(),))
         self.requests = process.stdin
         self.answers = process.stdout
         process.stdin = process.stdout = None
+        self.process = process
 
     # A renderer on the device the preference changed to since, as an engine persistent data keeps may see, or after one
     # that stopped or was ended, piped the whole scene, with no reservoirs of a frame before to reuse
     def restart(self):
-        if self.device != device() or self.lacking is not None:
+        if self.device != device() or self.lacking is not None or self.process.poll() is not None:
             self.spawn()
             self.visible = self.following = None
             self.update_stats('', '')  # What was said over a viewport of the one before
@@ -2143,6 +2146,7 @@ class Flex(bpy.types.RenderEngine):
         # odd number of times, its first triangle of a material filling it, or none
         medium = next((self.slots[i][0] + first for i, (tree, first) in self.volumes.items()
             if inside(tree, matrix.translation - back * near)), 2 ** 32 - 1)
+        if self.process.poll() is not None: return  # Gone, as answer() finds
         # The renderer looks along the cross product of the rays' directions per NDC y and x, which points backwards in
         # a camera mirrored by a negative scale. It is asked for that camera upside down, one not mirrored: up, the
         # blades' rotation and a panorama's heights turned over, whose picture answer() then reads from its other end
@@ -2169,7 +2173,7 @@ class Flex(bpy.types.RenderEngine):
     # render ends the viewports' renderers, launched None then, as it has to start anew
     def stopped(self, words):
         if self in yielding: return 0, None
-        text, self.lacking = 'Flex: the renderer stopped', 0
+        text, self.lacking = 'Flex: the renderer stopped' + (not words) * ', crashed, killed or unable to start', 0
         if words:
             error, taken, free, asked = struct.unpack('<i3f', words)
             had, needed = taken + free, taken + (asked or free + 256)
