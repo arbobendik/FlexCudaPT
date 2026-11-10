@@ -39,7 +39,14 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     CUcontext cuda;
     OptixDeviceContext context;
     CHECK(cuInit(0));
-    CHECK(cuCtxCreate(&cuda, nullptr, 0, 0));
+    {
+        const Alone alone;
+        CHECK_OF(cuCtxCreate(&cuda, nullptr, 0, 0), size_t(512) << 20); // About what it takes
+    }
+    memory_had = freeMemory();
+    memory_free = memory_had;
+    if (argv[1] && !std::strcmp(argv[1], "free")) // Probe: whether its device has the MiB given free
+        return memory_had >> 20 < std::strtoull(argv[2], nullptr, 10);
     CHECK(optixInit());
     CHECK(optixDeviceContextCreate(cuda, nullptr, &context));
     // Require RT cores
@@ -328,7 +335,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     records[PASSES - 2].data.ops = (Op*)loaded.bakeOps - loaded.rows; // the bakes' steps, numbered on
                     CHECK(cuMemcpyHtoD(table + (PASSES - 2) * sizeof(Record), &records[PASSES - 2], sizeof(Record)));
                     const OptixShaderBindingTable sbt = {.raygenRecord = table + (PASSES - 2) * sizeof(Record)};
-                    CHECK(optixLaunch(pipeline, nullptr, launch, sizeof(params), &sbt, tiles ? 16 * tiles // or,
+                    CHECK(launchFitting(pipeline, nullptr, launch, sizeof(params), &sbt, tiles ? 16 * tiles // or,
                         : texture.width, tiles ? 16 : texture.height, 1)); // without tiles, every texel at once
                 }
             }
@@ -341,7 +348,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 records[PASSES - 1].data = scene;
                 CHECK(cuMemcpyHtoD(table + (PASSES - 1) * sizeof(Record), &records[PASSES - 1], sizeof(Record)));
                 const OptixShaderBindingTable sbt = {.raygenRecord = table + (PASSES - 1) * sizeof(Record)};
-                CHECK(optixLaunch(pipeline, nullptr, launch, sizeof(params), &sbt, scene.count, 1, 1));
+                CHECK(launchFitting(pipeline, nullptr, launch, sizeof(params), &sbt, scene.count, 1, 1));
                 CHECK(cuMemcpyDtoH(materials.data(), (CUdeviceptr)scene.materials, materials.size() * sizeof(Material)));
             }
             unsigned long long* trails;
@@ -430,7 +437,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             CHECK(cuMemcpyHtoD(table, records, sizeof(records)));
             for (unsigned pass = 0; pass < PASSES; ++pass) if (depths[pass]) {
                 sbt.raygenRecord = table + (pass + 1) * sizeof(Record);
-                CHECK(optixLaunch(pipeline, nullptr, launch, sizeof(params), &sbt, view.width, view.height, depths[pass]));
+                CHECK(launchFitting(pipeline, nullptr, launch, sizeof(params), &sbt, view.width, view.height, depths[pass]));
             }
             scene.previousCamera = scene.camera;
         }
@@ -460,7 +467,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             for (Record& record : records) record.data = scene;
             CHECK(cuMemcpyHtoD(table, records, sizeof(records)));
             sbt.raygenRecord = table + PASSES * sizeof(Record);
-            CHECK(optixLaunch(pipeline, nullptr, launch, sizeof(params), &sbt, view.width, view.height, 1));
+            CHECK(launchFitting(pipeline, nullptr, launch, sizeof(params), &sbt, view.width, view.height, 1));
             if (!history) { // The first of a sequence moves nowhere
                 CHECK(cuMemsetD32((CUdeviceptr)scene.flow, 0, 2 * pixels));
                 CHECK(cuMemsetD32((CUdeviceptr)scene.trust, 0, pixels));
@@ -490,6 +497,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             history = true;
         }
         CHECK(cuMemcpyDtoH(sums, result, pixels * sizeof(float4)));
+        stacks_held = stacks; // Their launches ended well
         if (denoise) for (size_t i = 0; i < pixels; ++i) sums[i] = {sums[i].x * done, sums[i].y * done,
             sums[i].z * done, float(done)};
     }
