@@ -38,7 +38,7 @@ struct LightNode { float3 low, high, w; float phi, cos_theta_o; uint child, inst
 // texspace: location and size of the mesh's texture space; majorant: its volume's largest extinction
 static const uint STRANDS = 2; // An instance's world flag of strands, in its object's space
 struct Instance { uint first, count, world; float matrix[12], adjugate[9]; Info info; float texspace[6], majorant;
-    uint key; };
+    uint key; float size; };
 static const uint NONE = ~0u;
 struct Hit { uint triangle, instance; float2 uv; };
 struct Settings { uint restir, decorrelation, neighbors, bounces, paths, denoise, medium; };
@@ -1130,10 +1130,16 @@ Domain pixelDomain(Scene* scene, Camera camera, int pixel, uint3 size, uint seed
         if (first) at = asfloat(asuint(at) - 1);
         hit = nextLayer(scene, origin, direction, reach, at, first ? NONE : key(scene, hit));
     }
+    float3 end = start + direction;
+    if (hit.triangle != NONE) {
+        end = hitPosition(scene, scene.vertices, hit);
+        const float distance = length(end - start);
+        end -= (end - start) * (retreat(scene, hit, start, distance) / distance);
+    }
     // A pixel's cone: from the lens a point spreading by the angle the pixel spans, orthographic a pixel wide
     const float across = 2 * length(camera.x) / size.x;
-    return Domain(start, hit.triangle == NONE ? start + direction : hitPosition(scene, scene.vertices, hit),
-        hit, camera.lens.ortho != 0 ? across : 0, camera.lens.ortho != 0 ? 0 : across / length(plane));
+    return Domain(start, end, hit, camera.lens.ortho != 0 ? across : 0,
+        camera.lens.ortho != 0 ? 0 : across / length(plane));
 }
 
 // World: equirectangular texture along the direction
@@ -1286,22 +1292,29 @@ float3 passing(Scene* scene, Medium medium, uint material, float3 origin, float3
 
 static const float MARGIN = 1e-4f; // Rays passing a surface straight, a lamp or leaving a strand start past
 float extent(float3 v) { return abs(v.x) + abs(v.y) + abs(v.z); }
-// How far before the hit the walk takes it, half the way at most, so that the ray keeps its direction
+// How far before the hit the walk takes it, half the way at most, so that the ray keeps its direction: by its instance's
+// size where that is told, as |o| <= size + sqrt(3) t, else by the ray's own start
 float retreat(Scene* scene, Hit hit, float3 origin, float distance) {
-    return hit.triangle != NONE && (scene.materials[key(scene, hit)].opaque & SOLID) != 0
-        ? min(RETREAT * (extent(origin) + distance), distance / 2) : 0;
+    if (hit.triangle == NONE) return 0;
+    const float size = scene.instances[hit.instance].size;
+    if (!(size < 0 || (scene.materials[key(scene, hit)].opaque & SOLID) != 0)) return 0;
+    return min(RETREAT * (size != 0 ? abs(size) + 2.75f * distance : extent(origin) + distance), distance / 2);
 }
 Hit nativeHit(FKHit hit) { return Hit(hit.triangle_index, hit.instance_index, hit.uv); }
 // Geometry offset of a triangle's point along its smooth normal by its corners' normals' tilt, at least its hit's
-// rounding, that alone where light passes, from flight = |o| + t away; a strand's a margin; negative where the shaded
+// rounding, that alone where light passes, reached along dir from distance away; a strand's a margin; negative where the shaded
 // normal points through the face
-float geometryOffsetAt(Scene* scene, Hit at, float3 face, float3 position, float3 shaded, float flight, bool passes) {
+float geometryOffsetAt(Scene* scene, Hit at, float3 face, float3 position, float3 shaded, float3 dir,
+    float distance, bool passes) {
     if (used(CURVES) && scene.instances[at.instance].world == STRANDS) return MARGIN;
     const Corners corner = corners(scene.vertices, scene.instances[at.instance], at.triangle);
-    const float3 reach = max(max(abs(corner.p[0]), abs(corner.p[1])), abs(corner.p[2]));
-    float size = flight;
-    for (int k = 0; k < 12; k += 4) size += dot(abs(float3(corner.instance.matrix[k], corner.instance.matrix[k + 1],
-        corner.instance.matrix[k + 2])), reach) + abs(corner.instance.matrix[k + 3]);
+    float size = 2 * abs(corner.instance.size) + 2.75f * distance; // As |o| <= size + sqrt(3) t
+    if (corner.instance.size == 0) { // By the triangle's own corners
+        const float3 reach = max(max(abs(corner.p[0]), abs(corner.p[1])), abs(corner.p[2]));
+        size = extent(position - dir * distance) + distance;
+        for (int k = 0; k < 12; k += 4) size += dot(abs(float3(corner.instance.matrix[k], corner.instance.matrix[k + 1],
+            corner.instance.matrix[k + 2])), reach) + abs(corner.instance.matrix[k + 3]);
+    }
     const float along = dot(shaded, face), lift = LIFT * size / max(abs(along), 0.0625f);
     if (passes) return along < 0 ? -lift : lift;
     const Corners normal = cornerNormals(scene.normals, scene.instances[at.instance], at.triangle);
@@ -1310,7 +1323,8 @@ float geometryOffsetAt(Scene* scene, Hit at, float3 face, float3 position, float
     return along < 0 ? -offset : offset;
 }
 // The surface as the walk takes it: unfaced, offset only where it lets no light through
-FKSurface walkSurface(Scene* scene, Hit at, Surface surface, float3 position, uint random_state, float flight) {
+FKSurface walkSurface(Scene* scene, Hit at, Surface surface, float3 position, uint random_state, float3 dir,
+    float distance) {
     const float3 face = faceNormal(scene, at);
     Material material = {surface.albedo, surface.emissive, surface.roughness, surface.metallic, surface.transparency,
         surface.ior, float3(1, 1, 1), used(SPECULAR) ? surface.tint : float3(1, 1, 1),
@@ -1323,11 +1337,134 @@ FKSurface walkSurface(Scene* scene, Hit at, Surface surface, float3 position, ui
     const bool hair = used(HAIR) && dot(surface.hair, surface.hair) > 0;  // Its fiber, which rays leave from the vertex
     const bool passes = surface.transparency > 0 || used(TRANSLUCENT) && rgb_to_greyscale(surface.translucent) > 0;
     return {surface.normal, face, hair ? 0.0f : geometryOffsetAt(scene, at, face, position,
-        surface.normal, flight, passes), material, false,
+        surface.normal, dir, distance, passes), material, false,
         random_state,
         surface.coverage, enclosed, {filled.scatter, filled.extinction},
         enclosed ? fills(scene, at.instance, at.triangle) : NONE, surface.hair};
 }
+struct VkScene : IScene {
+    Scene* scene;
+    // Nearest hit, from past a surface's margin or from a medium's vertex; from the camera past hidden layers
+    FKHit traverseInstanceBVH(FKRay ray, bool consider_point_lights, float max_len, bool surface, FKHit left,
+        bool viewed) {
+        float distance = 0;
+        Hit hit = traverse(scene, ray.origin, ray.unit_direction, max_len, distance,
+            left.instance_index != NONE && (!surface || left.distance >= MARGIN) ? key(scene, nativeHit(left)) : NONE,
+            surface && left.instance_index != NONE ? MARGIN : 0);
+        for (bool first = true; viewed && hit.triangle != NONE && scene.materials[key(scene, hit)].hidden != 0;
+            first = false) {
+            if (first) distance = asfloat(asuint(distance) - 1);
+            hit = nextLayer(scene, ray.origin, ray.unit_direction, max_len, distance, first ? NONE : key(scene, hit));
+        }
+        return FKHit(hit.uv, hit.triangle == NONE ? NONE : hit.instance, hit.triangle, 0, distance - retreat(scene, hit, ray.origin, distance));
+    }
+    // No environment CDF
+    float3 shadowTransmittance(FKRay ray, float l) { return float3(0, 0, 0); }
+    // Transmittance toward the light, zero if blocked
+    float3 shadowTransmittanceIn(FKRay ray, float l, float3 extinction, uint filling, uint random_state, uint depth,
+        uint lobe, bool surface, float length, float width, FKHit left, FKHit light) {
+        float3 transmitted;
+        uint state = random_state;
+        return occluded(scene, ray.origin, ray.unit_direction, l, Medium(float3(0, 0, 0), extinction), filling, state,
+            Ray(depth == 0, false, lobe, float(depth), length, width), false, transmitted,
+            left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, light.instance_index != NONE
+            && (scene.materials[key(scene, nativeHit(light))].opaque & 4) != 0 ? 0 : SHADOWS) ? float3(0, 0, 0)
+            : transmitted;
+    }
+    // Unused
+    FKSurface surfaceAt(FKHit hit, float3 origin, uint init_random_state) { return {}; }
+    // A light sample's emission: its emission program toward the face, and its smooth normal
+    FKSurface lightSurfaceAt(FKHit hit, float3 point, uint init_random_state, float3 dir, uint depth, float length) {
+        const Hit at = nativeHit(hit);
+        const Corners corner = corners(scene.vertices, scene.instances[at.instance], at.triangle);
+        FKSurface light = walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y,
+            cross(corner[1] - corner[0], corner[2] - corner[0]), dir, Ray(false, false, LOBE_NONE, float(depth + 1),
+            length), 0, true), point, init_random_state, dir, 0);
+        light.smooth_n = smoothNormal(scene, at);
+        return light;
+    }
+    // The emitter shaded before its shadow query
+    [ForceInline] bool shadowFirst() { return false; }
+    // The surface at a path's hit
+    FKSurface surfaceAtPath(FKHit hit, float3 origin, uint init_random_state, float width, uint layer, uint depth,
+        uint lobe, float3 dir) {
+        const Hit at = nativeHit(hit);
+        return walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, smoothNormal(scene, at),
+            dir, Ray(depth == 0, false, lobe, float(depth), hit.distance, width), layer),
+            hitPosition(scene, scene.vertices, at), init_random_state, dir, hit.distance);
+    }
+    uint layers(FKHit hit) { return scene.materials[key(scene, nativeHit(hit))].layers; }
+    // Its size: stored negative, it marks an extinction drawn exactly, which FlexKernels' track() reads by its sign
+    float majorant(uint filling) { return scene.instances[owner(scene, filling)].majorant; }
+    // Whether varying media are compiled in
+    bool varyingUsed() { return used(MEDIUM); }
+    // Whether hair is compiled in
+    bool hairUsed() { return used(HAIR); }
+    FKMedium cameraMedium(float3 direction, float distance, out uint filling) {
+        const Medium medium = fcpt.cameraMedium(scene, direction, distance, filling);
+        return {medium.scatter, medium.extinction};
+    }
+    // Coefficients of a varying medium at a point inside: the renderer's inside(), behind FlexKernels' track()
+    FKMedium mediumAt(uint filling, float3 p, float3 dir, MediumRay ray, out float3 glow) {
+        const Medium medium = fcpt.inside(scene, filling, p, dir,
+            fcpt.Ray(ray.camera, false, ray.lobe, float(ray.depth), ray.length, ray.width), glow);
+        return {medium.scatter, medium.extinction};
+    }
+    float3 hitPosition(FKHit hit) { return fcpt.hitPosition(scene, scene.vertices, nativeHit(hit)); }
+    float3x3 worldTriangle(uint instance_index, uint triangle_index) {
+        const Corners corner = corners(scene.vertices, scene.instances[instance_index], triangle_index);
+        return float3x3(corner[0], corner[1], corner[2]);
+    }
+    // Light tree node: x 0 a node, 1 a triangle; a leaf's y its instance, z its triangle; the first child next
+    LightBounds lightBounds(uint n) {
+        const LightNode node = scene.lights[n];
+        return {node.low, node.high, node.w, node.phi, node.cos_theta_o};
+    }
+    uint4 lightNode(uint n) {
+        const LightNode node = scene.lights[n];
+        return uint4(node.leaf, node.instance, node.child - scene.instances[node.instance].first, 0);
+    }
+    uint lightSecond(uint n) { return scene.lights[n].child; }
+    // A light's slot, its triangle's number; none of a strand
+    uint lightSlot(FKHit hit) {
+        return used(CURVES) && scene.instances[hit.instance_index].world == STRANDS ? NONE
+            : key(scene, nativeHit(hit));
+    }
+    uint4 lightTrail(uint j) {
+        const uint64_t trail = scene.trails[j];
+        return uint4(uint(trail), uint(trail >> 32), 0, 0);
+    }
+    bool slotLeaf(uint n, uint j, uint4 trail_texel) {
+        const Hit light = owned(scene, j);
+        return scene.lights[n].child == light.triangle && scene.lights[n].instance == light.instance;
+    }
+    // No point lights
+    FKLight light(uint index) { return {}; }
+    uint triangleOffset(uint instance_index) { return scene.instances[instance_index].first; }
+    float3 calculatePointLightContrib(uint index) { return float3(0, 0, 0); }
+    // The world along an escape's direction, shaded at bounce depth + 2 by lobe
+    float3 env_map_sample(float3 dir, uint depth, uint lobe) {
+        return environment(scene, dir, Ray(false, false, lobe, float(depth + 2u), 0));
+    }
+    // Emitters emit on both sides
+    [ForceInline] bool twoSided() { return true; }
+    float4 environmentCdf(uint2 cell) { return float4(0, 0, 0, 0); }
+    uint2 environmentCdfSize() { return uint2(0, 0); }
+    uint2 environmentMapSize() { return uint2(2, 2); }
+    float3 ambient() { return float3(0, 0, 0); }
+    uint maxBounces() { return scene.settings.bounces; }
+    // A hair fiber's scattering by its fiber, color and specular tint
+    SampleBSDF connectHair(float3 hair, float3 albedo, float3 tint, float3 in_dir, float3 out_dir) {
+        Surface fiber = {};
+        fiber.hair = hair, fiber.albedo = albedo, fiber.tint = tint;
+        return fcpt.connectHair(scene, fiber, in_dir, out_dir);
+    }
+    SampleBSDF sampleHair(float3 hair, float3 albedo, float3 tint, float3 in_dir, uint random_state) {
+        Surface fiber = {};
+        fiber.hair = hair, fiber.albedo = albedo, fiber.tint = tint;
+        return fcpt.sampleHair(scene, fiber, in_dir, random_state);
+    }
+};
 
 // Light sampling: a light picked by the light tree, P(light) the product of child shares down to it
 // Triangle: uniform point, PDF = solidAngle(P(light))
@@ -2168,7 +2305,8 @@ void denoise(uint3 p, uint3 size, Scene* scene) {
     const float3 before = dom.hit.triangle == NONE ? last.origin + dom.x1 - dom.x0
         : hitPosition(scene, scene.previousVertices, dom.hit);
     const float2 then = project(last, before, size);
-    scene.flow[index] = project(scene.camera, dom.x1, size) - then;
+    scene.flow[index] = project(scene.camera, dom.hit.triangle == NONE ? dom.x1
+        : hitPosition(scene, scene.vertices, dom.hit), size) - then;
     const int x = int(floor(then.x)), y = int(floor(then.y));
     const float3 back = cross(last.x, last.y);
     scene.trust[index] = float(dot(back, before - last.origin) * dot(back, last.z) > 0.0f && x >= 0 && y >= 0
