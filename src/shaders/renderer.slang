@@ -1,5 +1,13 @@
 import pathtracer;
 
+// Imported types under names of their own
+typealias FKHit = Hit;
+typealias FKRay = Ray;
+typealias FKSurface = Surface;
+typealias FKMedium = Medium;
+typealias FKDomain = Domain;
+typealias FKLight = Light;
+
 // Names apart from the imported ones
 namespace fcpt {
 
@@ -21,7 +29,9 @@ struct Surface {
     float level, coverage; float3 absorption; float density; float3 scatter, translucent, sheen; float sheen_roughness;
     float anisotropy, anisotropic_rotation; float3 tangent, glow, hair;
 };
-static const uint SHADOWS = 1; // Visibility bit of shadow rays, which instances hidden from them clear
+// Visibility bit of shadow rays, which instances hidden from them clear; bit 7 of SceneMaterial.opaque marks surfaces
+// passing no light
+static const uint SHADOWS = 1, SOLID = 128;
 struct SceneMaterial { float emitted; uint program, hidden, layers, opaque, emission; };
 struct Info { float location[3], color[4], index, random, axes[9]; uint attributes; };
 struct LightNode { float3 low, high, w; float phi, cos_theta_o; uint child, instance; uint8_t leaf; };
@@ -71,6 +81,8 @@ static const uint LOBE_REFLECT = 2u;
 static const uint LOBE_NONE = 3u;
 // Share of a ray cone's width a mip level covers, 2^-1.5
 static const float CONE_SHARE = 0.35355339;
+// A hit's rounding off its face and what the walk takes it before the hit by, as in renderer.cu
+static const float LIFT = 4 * 5.9604645e-8f, RETREAT = 4 * LIFT;
 // Ray a surface or the world is shaded for: from the camera or a shadow ray, its lobe, bounce and length,
 // and its cone: its width where it hits and the mip level of the hit's UVs that width covers
 struct Ray { bool camera, shadow; uint lobe; float depth, length, width = 0, level = 0; };
@@ -1270,6 +1282,51 @@ float3 passing(Scene* scene, Medium medium, uint material, float3 origin, float3
         Ray(true, false, LOBE_NONE, 0.0f, distance)));
     filling = held.triangle == NONE ? NONE : fills(scene, held.instance, held.triangle);
     return medium;
+}
+
+static const float MARGIN = 1e-4f; // Rays passing a surface straight, a lamp or leaving a strand start past
+float extent(float3 v) { return abs(v.x) + abs(v.y) + abs(v.z); }
+// How far before the hit the walk takes it, half the way at most, so that the ray keeps its direction
+float retreat(Scene* scene, Hit hit, float3 origin, float distance) {
+    return hit.triangle != NONE && (scene.materials[key(scene, hit)].opaque & SOLID) != 0
+        ? min(RETREAT * (extent(origin) + distance), distance / 2) : 0;
+}
+Hit nativeHit(FKHit hit) { return Hit(hit.triangle_index, hit.instance_index, hit.uv); }
+// Geometry offset of a triangle's point along its smooth normal by its corners' normals' tilt, at least its hit's
+// rounding, that alone where light passes, from flight = |o| + t away; a strand's a margin; negative where the shaded
+// normal points through the face
+float geometryOffsetAt(Scene* scene, Hit at, float3 face, float3 position, float3 shaded, float flight, bool passes) {
+    if (used(CURVES) && scene.instances[at.instance].world == STRANDS) return MARGIN;
+    const Corners corner = corners(scene.vertices, scene.instances[at.instance], at.triangle);
+    const float3 reach = max(max(abs(corner.p[0]), abs(corner.p[1])), abs(corner.p[2]));
+    float size = flight;
+    for (int k = 0; k < 12; k += 4) size += dot(abs(float3(corner.instance.matrix[k], corner.instance.matrix[k + 1],
+        corner.instance.matrix[k + 2])), reach) + abs(corner.instance.matrix[k + 3]);
+    const float along = dot(shaded, face), lift = LIFT * size / max(abs(along), 0.0625f);
+    if (passes) return along < 0 ? -lift : lift;
+    const Corners normal = cornerNormals(scene.normals, scene.instances[at.instance], at.triangle);
+    const float offset = max(lift, geometryOffset(corner[0], corner[1], corner[2], normal[0], normal[1], normal[2],
+        face, float3(1 - at.uv.x - at.uv.y, at.uv.x, at.uv.y), position));
+    return along < 0 ? -offset : offset;
+}
+// The surface as the walk takes it: unfaced, offset only where it lets no light through
+FKSurface walkSurface(Scene* scene, Hit at, Surface surface, float3 position, uint random_state, float flight) {
+    const float3 face = faceNormal(scene, at);
+    Material material = {surface.albedo, surface.emissive, surface.roughness, surface.metallic, surface.transparency,
+        surface.ior, float3(1, 1, 1), used(SPECULAR) ? surface.tint : float3(1, 1, 1),
+        used(SPECULAR) ? surface.level : 1, used(TRANSLUCENT) ? surface.translucent : float3(0, 0, 0),
+        used(SHEEN) ? surface.sheen : float3(0, 0, 0), used(SHEEN) ? surface.sheen_roughness : 0.5f,
+        used(ANISOTROPIC) ? surface.anisotropy : 0, used(ANISOTROPIC) ? surface.anisotropic_rotation : 0,
+        used(ANISOTROPIC) ? surface.tangent : float3(0, 0, 0)};
+    const bool enclosed = encloses(scene, surface, at.instance);  // The medium it fills, only where it encloses one
+    const Medium filled = enclosed ? volume(surface) : Medium(float3(0, 0, 0), float3(0, 0, 0));
+    const bool hair = used(HAIR) && dot(surface.hair, surface.hair) > 0;  // Its fiber, which rays leave from the vertex
+    const bool passes = surface.transparency > 0 || used(TRANSLUCENT) && rgb_to_greyscale(surface.translucent) > 0;
+    return {surface.normal, face, hair ? 0.0f : geometryOffsetAt(scene, at, face, position,
+        surface.normal, flight, passes), material, false,
+        random_state,
+        surface.coverage, enclosed, {filled.scatter, filled.extinction},
+        enclosed ? fills(scene, at.instance, at.triangle) : NONE, surface.hair};
 }
 
 // Light sampling: a light picked by the light tree, P(light) the product of child shares down to it
