@@ -21,7 +21,9 @@ struct Surface {
     float level, coverage; float3 absorption; float density; float3 scatter, translucent, sheen; float sheen_roughness;
     float anisotropy, anisotropic_rotation; float3 tangent, glow, hair;
 };
-static const uint SHADOWS = 1; // Visibility bit of shadow rays, which instances hidden from them clear
+// Visibility bit of shadow rays, which instances hidden from them clear; bit 7 of SceneMaterial.opaque marks surfaces
+// passing no light
+static const uint SHADOWS = 1, SOLID = 128;
 struct SceneMaterial { float emitted; uint program, hidden, layers, opaque, emission; };
 struct Info { float location[3], color[4], index, random, axes[9]; uint attributes; };
 struct LightNode { float3 low, high, w; float phi, cos_theta_o; uint child, instance; uint8_t leaf; };
@@ -71,6 +73,8 @@ static const uint LOBE_REFLECT = 2u;
 static const uint LOBE_NONE = 3u;
 // Share of a ray cone's width a mip level covers, 2^-1.5
 static const float CONE_SHARE = 0.35355339;
+// A hit's rounding off its face and what the walk takes it before the hit by, as in renderer.cu
+static const float LIFT = 4 * 5.9604645e-8f, RETREAT = 4 * LIFT;
 // Ray a surface or the world is shaded for: from the camera or a shadow ray, its lobe, bounce and length,
 // and its cone: its width where it hits and the mip level of the hit's UVs that width covers
 struct Ray { bool camera, shadow; uint lobe; float depth, length, width = 0, level = 0; };
@@ -1118,10 +1122,16 @@ Domain pixelDomain(Scene* scene, Camera camera, int pixel, uint3 size, uint seed
         if (first) at = asfloat(asuint(at) - 1);
         hit = nextLayer(scene, origin, direction, reach, at, first ? NONE : key(scene, hit));
     }
+    float3 end = start + direction;
+    if (hit.triangle != NONE) {
+        end = hitPosition(scene, scene.vertices, hit);
+        const float distance = length(end - start);
+        end -= (end - start) * (retreat(scene, hit, start, distance) / distance);
+    }
     // A pixel's cone: from the lens a point spreading by the angle the pixel spans, orthographic a pixel wide
     const float across = 2 * length(camera.x) / size.x;
-    return Domain(start, hit.triangle == NONE ? start + direction : hitPosition(scene, scene.vertices, hit),
-        hit, camera.lens.ortho != 0 ? across : 0, camera.lens.ortho != 0 ? 0 : across / length(plane));
+    return Domain(start, end, hit, camera.lens.ortho != 0 ? across : 0,
+        camera.lens.ortho != 0 ? 0 : across / length(plane));
 }
 
 // World: equirectangular texture along the direction
@@ -1270,6 +1280,13 @@ float3 passing(Scene* scene, Medium medium, uint material, float3 origin, float3
         Ray(true, false, LOBE_NONE, 0.0f, distance)));
     filling = held.triangle == NONE ? NONE : fills(scene, held.instance, held.triangle);
     return medium;
+}
+
+float extent(float3 v) { return abs(v.x) + abs(v.y) + abs(v.z); }
+// How far before the hit the walk takes it, half the way at most, so that the ray keeps its direction
+float retreat(Scene* scene, Hit hit, float3 origin, float distance) {
+    return hit.triangle != NONE && (scene.materials[key(scene, hit)].opaque & SOLID) != 0
+        ? min(RETREAT * (extent(origin) + distance), distance / 2) : 0;
 }
 
 // Light sampling: a light picked by the light tree, P(light) the product of child shares down to it
@@ -2078,7 +2095,8 @@ void denoise(uint3 p, uint3 size, Scene* scene) {
     const float3 before = dom.hit.triangle == NONE ? last.origin + dom.x1 - dom.x0
         : hitPosition(scene, scene.previousVertices, dom.hit);
     const float2 then = project(last, before, size);
-    scene.flow[index] = project(scene.camera, dom.x1, size) - then;
+    scene.flow[index] = project(scene.camera, dom.hit.triangle == NONE ? dom.x1
+        : hitPosition(scene, scene.vertices, dom.hit), size) - then;
     const int x = int(floor(then.x)), y = int(floor(then.y));
     const float3 back = cross(last.x, last.y);
     scene.trust[index] = float(dot(back, before - last.origin) * dot(back, last.z) > 0.0f && x >= 0 && y >= 0
