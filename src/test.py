@@ -250,6 +250,38 @@ specular.links.new(specular.nodes.new('ShaderNodeEeveeSpecular').outputs[0],
 module = Viewport.engine.start.__globals__
 surface = module['fold'](module['resolve'](specular.nodes['Material Output'].inputs['Surface']))
 assert numpy.any(surface[1]) and numpy.all(surface[6] == 1.5), 'eevee specular'
+# A varying volume's majorant bounds its extinction everywhere in its box: densities of sines, cosines, a divisor of one
+# sign, floors, fractions, comparisons and absolute values of 7 (x + 0.07) at the generated x, against the extinction
+# the CPU shades at 10,000 points of the box; of 0.5 (x + 0.07), where sines and cosines have no extremum, by their
+# ends alone, as tight as the points reach; a divisor reaching 0 has none, which makes its export raise
+bounded = bpy.data.materials.new('bounded').node_tree
+x, shifted, scaled, step = (bounded.nodes.new(kind) for kind in ('ShaderNodeSeparateXYZ', *3 * ('ShaderNodeMath',)))
+absorber = bounded.nodes.new('ShaderNodeVolumeAbsorption')
+for a, b in ((bounded.nodes.new('ShaderNodeTexCoord').outputs['Generated'], x.inputs[0]), (x.outputs[0],
+        shifted.inputs[0]), (shifted.outputs[0], scaled.inputs[0]), (scaled.outputs[0], step.inputs[0]),
+        (step.outputs[0], absorber.inputs['Density']), (absorber.outputs[0],
+        bounded.nodes['Material Output'].inputs['Volume'])):
+    bounded.links.new(a, b)
+shifted.inputs[1].default_value, scaled.operation = 0.07, 'MULTIPLY'
+swapped = lambda e: (('UV',) if e[0] == 'GENERATED' else (e[0], *map(swapped, e[1:]))) if isinstance(e, tuple) else e
+uv, boxes = numpy.random.default_rng(0).random((10000, 2)), {'GENERATED': (numpy.zeros(3), numpy.ones(3))}
+for operation, by, factor in (('SINE', 1, 7), ('COSINE', 1, 7), ('SINE', 1, 0.5), ('COSINE', 1, 0.5),
+        ('DIVIDE', scaled, 7), ('FLOOR', 1, 7), ('FRACT', 1, 7), ('LESS_THAN', 3, 7), ('ABSOLUTE', 1, 7),
+        ('DIVIDE', x, 7)):
+    step.operation, scaled.inputs[1].default_value = operation, factor
+    for link in step.inputs[1].links: bounded.links.remove(link)
+    bounded.links.new(by.outputs[0], step.inputs[1]) if by in (scaled, x) else setattr(step.inputs[1], 'default_value',
+        by)
+    module['SIDE']['volume'] = True
+    absorption, density, scatter = module['resolve'](bounded.nodes['Material Output'].inputs['Volume'])[10:13]
+    module['SIDE']['volume'] = False
+    extinction = 'MULTIPLY', ('SUBTRACT', ('ADD', scatter, 1), absorption), density
+    box = module['bounds'](extinction, boxes, {})
+    if by is x: assert box is None, 'unbounded divisor'
+    else:
+        shaded = module['shaded'](swapped(extinction), uv, {None: None}, {})
+        assert box is not None and (box[0] <= shaded).all() and (shaded <= box[1]).all(), ('bounded', operation)
+        assert factor > 1 or numpy.allclose(box, (shaded.min(0), shaded.max(0)), atol=1e-3), ('ends', operation, box)
 # Subsurface scattering of a closed mesh by a weight linked past 1 is of weight 1, all of it passing its face white, and
 # of a scale of 0 the diffuse it is the limit of
 module['SEALING']['closed'] = True
@@ -2026,21 +2058,90 @@ for device in ('OPTIX', 'VULKAN'):
     assert numpy.allclose(render().mean((0, 1)), due, rtol=0.02), ('folded sky', device, due)
 preferences.device = device = 'OPTIX'
 # A value edited in a material whose emission is a folded sky chain pipes steps alone, the chain's table kept, as in a
-# material without one, where a table made anew would count as a new texture and export the scene anew
+# material without one, where a table made anew would count as a new texture and export the scene anew; also after
+# Blender copied the material anew in between, as new data makes it do, its nodes at new addresses: tables are keyed by
+# the original nodes, read from the evaluated
 bpy.context.window.scene = scene
 glowing, material = plane('glowing', 0), bpy.data.materials['glowing']
 glow, gamma = material.node_tree.nodes.new('ShaderNodeTexSky'), material.node_tree.nodes.new('ShaderNodeGamma')
 glow.sky_type, gamma.inputs['Gamma'].default_value = 'HOSEK_WILKIE', 2.2
 material.node_tree.links.new(glow.outputs['Color'], gamma.inputs['Color'])
 material.node_tree.links.new(gamma.outputs['Color'], glowing.inputs['Emission Color'])
-exporter = exported()
-exporter.start, exporter.requests = lambda depsgraph: Viewport.engine.start(exporter, depsgraph), io.BytesIO()
-glowing.inputs['Roughness'].default_value += 0.1
+def churned(material):  # Of a value edited in the material after Blender copied it anew, the kind piped
+    exporter = exported()
+    exporter.start, exporter.requests = lambda depsgraph: Viewport.engine.start(exporter, depsgraph), io.BytesIO()
+    for group in [bpy.data.node_groups.new(f'churn {k}', 'ShaderNodeTree') for k in range(50)]:
+        for _ in range(5): group.nodes.new('ShaderNodeMath')
+    material.node_tree.nodes['Principled BSDF'].inputs['Roughness'].default_value += 0.1
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    Viewport.engine.start(exporter, types.SimpleNamespace(scene_eval=depsgraph.scene_eval,
+        object_instances=depsgraph.object_instances, updates=[types.SimpleNamespace(id=material,
+        is_updated_geometry=False, is_updated_transform=False)]))
+    for group in [group for group in bpy.data.node_groups if group.name.startswith('churn')]:
+        bpy.data.node_groups.remove(group)
+    return numpy.frombuffer(exporter.requests.getvalue(), 'I', count=1)[0]
+assert churned(material) == flex.STEPS, 'value beside a folded sky'
+# So beside a live color ramp, which the update reads again from the material's evaluated copy
+ramped, material = plane('ramped', 0), bpy.data.materials['ramped']
+facing, ramp = material.node_tree.nodes.new('ShaderNodeLayerWeight'), material.node_tree.nodes.new('ShaderNodeValToRGB')
+ramp.color_ramp.elements[1].color, ramped.inputs['Emission Strength'].default_value = (0.2, 0.5, 0.9, 1), 1
+material.node_tree.links.new(facing.outputs['Facing'], ramp.inputs['Fac'])
+material.node_tree.links.new(ramp.outputs['Color'], ramped.inputs['Emission Color'])
+assert churned(material) == flex.STEPS, 'value beside a color ramp'
+assert all(node.id_data.is_evaluated for node in module['SOURCES'].values() if isinstance(node, bpy.types.Node)), \
+    'tables read from evaluated nodes'
+# A kept engine under two skies, an emitter of one's colour tinted by the other's edited between two F12s with no
+# export between, pipes steps alone, which the renderer reads as piped: its second F12 is a new engine's; so a kept
+# viewport's draw after the same edit, both without ReSTIR, whose history the new one lacks. The edit shows: the plane
+# lies over the others and reflects. Steps it can't read leave it waiting: its renderers killed after 60 s, the row fails
+scene.camera.location, scene.camera.rotation_euler = (0, 0, 3), (0, 0, 0)
+scene.camera.data.sensor_width, scene.camera.data.lens = 36, 50
+material = bpy.data.materials['glowing']
+roughness = material.node_tree.nodes['Principled BSDF'].inputs['Roughness']
+tint = material.node_tree.nodes.new('ShaderNodeTexSky')
+tint.sky_type, tint.turbidity = 'HOSEK_WILKIE', 5
+material.node_tree.links.new(tint.outputs['Color'], material.node_tree.nodes['Principled BSDF'].inputs['Base Color'])
+material.node_tree.nodes['Principled BSDF'].inputs['Metallic'].default_value = 1
+bpy.data.objects['glowing'].location.z, reuse, scene.flex_restir = 1, scene.flex_restir, False
 depsgraph = bpy.context.evaluated_depsgraph_get()
-Viewport.engine.start(exporter, types.SimpleNamespace(scene_eval=depsgraph.scene_eval,
-    object_instances=depsgraph.object_instances, updates=[types.SimpleNamespace(id=material, is_updated_geometry=False,
-    is_updated_transform=False)]))
-assert numpy.frombuffer(exporter.requests.getvalue(), 'I', count=1)[0] == flex.STEPS, 'value beside a folded sky'
+context = types.SimpleNamespace(region=region, region_data=types.SimpleNamespace(view_matrix=scene.camera.matrix_world
+    .inverted(), window_matrix=scene.camera.calc_matrix_camera(depsgraph, x=SIZE, y=SIZE), view_perspective='CAMERA'),
+    space_data=types.SimpleNamespace(camera=scene.camera, clip_end=1000))
+def sky_drawn(viewport, updated):  # The viewport's draw to its sample limit once updated by the depsgraph given
+    with offscreen.bind():
+        gpu.matrix.load_matrix(Matrix.Identity(4))
+        gpu.matrix.load_projection_matrix(Matrix.Translation((-1, -1, 0)) @ Matrix.Diagonal((2 / SIZE, 2 / SIZE, 1, 1)))
+        gpu.state.active_framebuffer_get().clear(color=(0, 0, 0, 0))  # Of the last viewport's picture
+        viewport.view_update(context, updated)
+        viewport.view_draw(context, bpy.context.evaluated_depsgraph_get())
+        while viewport.__dict__.pop('redraw', False): viewport.view_draw(context, bpy.context.evaluated_depsgraph_get())
+        drawn = numpy.array(gpu.state.active_framebuffer_get().read_color(0, 0, SIZE, SIZE, 4, 0, 'FLOAT').to_list())
+    return drawn if drawn.any() else drawn + numpy.nan
+def watched(f, *args):  # f(*args), its renderers killed if it takes past 60 s
+    watchdog = threading.Timer(60, subprocess.run, (('pkill', '-P', str(os.getpid()), 'renderer'),))
+    watchdog.start()
+    value = f(*args)
+    watchdog.cancel()
+    return value
+for device in ('OPTIX', 'VULKAN'):
+    preferences.device = device
+    scene.render.use_persistent_data, roughness.default_value = True, 0.1
+    before = render()
+    roughness.default_value = 0.6
+    shown = watched(render)
+    scene.render.use_persistent_data = False
+    assert numpy.allclose(shown, render(), atol=2e-3), ('kept sky', device)
+    assert (abs(shown - before) > 4e-3).any(-1).mean() > 0.1, ('kept sky unchanged', device, abs(shown - before).max())
+    roughness.default_value = 0.1
+    sky_drawn(kept := Viewport(), bpy.context.evaluated_depsgraph_get())
+    roughness.default_value = 0.6
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    edit = types.SimpleNamespace(scene_eval=depsgraph.scene_eval, object_instances=depsgraph.object_instances,
+        updates=[types.SimpleNamespace(id=material, is_updated_geometry=False, is_updated_transform=False)])
+    assert numpy.allclose(watched(sky_drawn, kept, edit), sky_drawn(Viewport(), depsgraph), atol=2e-3), \
+        ('kept sky viewport', device)
+preferences.device = device = 'OPTIX'
+bpy.data.objects['glowing'].location.z, scene.flex_restir = 0, reuse
 
 # A sun of angle 0 is Blender's parallel light: straight down at pi W/m^2 on white Lambertian diffuse, each pixel holds
 # its irradiance over pi, one, on both backends
