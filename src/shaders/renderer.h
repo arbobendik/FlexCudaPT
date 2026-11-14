@@ -47,7 +47,9 @@ struct BSDFMaterial {
 // The programs of its layers follow each other from the top. Opaque ones block shadow rays whatever the point; bit 1
 // marks a surface they pass whole, its instance outside their mask, bit 2 a light whose shadow rays pass all. Light
 // sampling shades the program of its emission alone.
-constexpr unsigned SHADOWS = 1; // Visibility bit of shadow rays, which instances hidden from them clear
+// Visibility bit of shadow rays, which instances hidden from them clear; bit 7 of Material.opaque marks surfaces passing
+// no light whatever the point
+constexpr unsigned SHADOWS = 1, SOLID = 128;
 struct Material { float emitted; unsigned program, hidden, layers, opaque, emission; };
 // Of the object a triangle is of, as Cycles' object info node tells: its location, color, pass index and its random
 // number, then its axes, which with its location transform it into the world
@@ -61,8 +63,11 @@ struct LightNode { float3 low, high, w; float phi, cos_theta_o; unsigned child, 
 // Of an instance filling a volume: its mesh's texture space (location and size), by which a point inside has its
 // generated point, and the largest extinction its volume reaches, 0 unless it varies from point to point
 constexpr unsigned STRANDS = 2; // An instance's world flag of strands, in its object's space
+// Past what is piped, key and size: size bounds the sum of |x|, |y| and |z|, its transform's terms each, at any of its
+// points, negative where its every triangle is SOLID, 0 past SIZES (loader.h's sized())
 struct Instance { unsigned first, count, world; float matrix[12], adjugate[9]; Info info; float texspace[6], majorant;
-    unsigned key; };
+    unsigned key; float size; };
+constexpr float SIZES = 64; // Rays start by an instance's size up to it, 3e-5 off at most, else by each triangle's
 // Point of a triangle of an instance at its barycentrics, triangle NONE for no point
 constexpr unsigned NONE = ~0u;
 struct Hit { unsigned triangle, instance; float2 uv; };
