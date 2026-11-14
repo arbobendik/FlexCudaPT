@@ -64,10 +64,13 @@ def from_hsl(c):  # HSL to RGB, as Cycles'
     n = numpy.clip((abs(h * 6 - 3) - 1, 2 - abs(h * 6 - 2), 2 - abs(h * 6 - 4)), 0, 1)
     return (n - 0.5) * (1 - abs(2 * l - 1)) * s + l
 
-def equirectangular(d):  # Image coordinates of a direction, as Cycles'
+# Image coordinates (u, v) of a direction, as Cycles'; with rows, v sky()'s row instead, row k of 129 at elevation
+# fraction e = 2 v - 1, clamped at the horizon: e = (k / 128)^3 => k = 128 max(e, 0)^(1/3), at (k + 0.5) / 129
+def equirectangular(d, rows=0):
     d = numpy.resize(d, 3)
-    return numpy.array((0.5 - math.atan2(d[1], d[0]) / (2 * math.pi), 0.5 + math.atan2(d[2], math.hypot(*d[:2]))
-        / math.pi, 0))
+    v = 0.5 + math.atan2(d[2], math.hypot(*d[:2])) / math.pi
+    v = (0.5 + 128 * max(2 * v - 1, 0) ** (1 / 3)) / 129 if numpy.resize(rows, 3)[0] else v
+    return numpy.array((0.5 - math.atan2(d[1], d[0]) / (2 * math.pi), v, 0))
 
 def mirror_ball(d):  # Image coordinates of a direction on a mirror ball, as Cycles'
     d = numpy.resize(d, 3)
@@ -168,7 +171,34 @@ def rebuilt(mapping):
     mapping.update() if ordered else mapping.initialize()
     return mapping
 
-def table(node):  # Colors of a wavelength, blackbody, ramp or curves node, RGB curves after the combined curve
+# Hosek and Wilkie's sky model: its RGB dataset (hosek_wilkie.LICENSE) by channel, ground albedo, turbidity, coefficient
+# and Bezier point over the cube root of the sun's elevation
+HOSEK_WILKIE = numpy.load(os.path.join(os.path.dirname(__file__), 'hosek_wilkie.npy'))
+
+# A Hosek-Wilkie sky node's radiance in scene linear as Blender's node, at the directions of an equirectangular image's
+# columns and of rows from the nadir up, uniform in the cube root of the elevation, where the radiance turns fastest;
+# below the horizon its zenith angle held at the horizon's and its angle to the sun the direction's
+def sky(node, width=512, height=257):
+    sun = numpy.array(node.sun_direction) / numpy.linalg.norm(node.sun_direction)
+    x = (max(math.asin(sun[2]), 0) / (math.pi / 2)) ** (1 / 3)
+    t, a = min(max(node.turbidity, 1), 10), node.ground_albedo
+    low = min(int(t), 9)  # Between the turbidities low and low + 1, numbered from 1
+    config = sum(wa * wt * HOSEK_WILKIE[:, i, j] for i, wa in enumerate((1 - a, a))
+        for j, wt in ((low - 1, low + 1 - t), (low, t - low))) \
+        @ (numpy.array((1, 5, 10, 10, 5, 1)) * (1 - x) ** numpy.arange(5, -1, -1) * x ** numpy.arange(6))
+    phi, up = numpy.meshgrid((0.5 - (numpy.arange(width) + 0.5) / width) * 2 * math.pi,
+        (numpy.arange(height) / (height - 1) * 2 - 1) ** 3 * math.pi / 2)
+    cos_theta = numpy.maximum(numpy.sin(up), math.sin(0.001))  # Of the zenith angle, at most 90 degrees less 0.001
+    gamma = numpy.arccos(numpy.clip(numpy.cos(up) * (numpy.cos(phi) * sun[0] + numpy.sin(phi) * sun[1])
+        + numpy.sin(up) * sun[2], -1, 1))
+    c = config[:, :, None, None]
+    radiance = (1 + c[:, 0] * numpy.exp(c[:, 1] / (cos_theta + 0.01))) * (c[:, 2] + c[:, 3] * numpy.exp(c[:, 4] * gamma)
+        + c[:, 5] * numpy.cos(gamma) ** 2 + c[:, 6] * (1 + numpy.cos(gamma) ** 2) / (1 + c[:, 8] ** 2 - 2 * c[:, 8]
+        * numpy.cos(gamma)) ** 1.5 + c[:, 7] * numpy.sqrt(cos_theta)) * c[:, 9] * (2 * math.pi / 683)
+    return numpy.concatenate((radiance.transpose(1, 2, 0), numpy.ones((height, width, 1))), -1)
+
+def table(node):  # Colors of a wavelength, blackbody, ramp or curves node, RGB curves after the combined curve, or sky
+    if node.type == 'TEX_SKY': return sky(node)
     if node.type == 'WAVELENGTH': return [(*numpy.array(Color(xyz).from_xyz_d65_to_scene_linear()) / 2.52, 1)
         for xyz in CIE]
     if node.type in ('BLACKBODY', 'PRINCIPLED_VOLUME'):
@@ -202,10 +232,11 @@ def texture(source, textures, texels):
     key = source if ramp else (source.image, getattr(source, 'extension', 'REPEAT'))
     if key not in textures:
         image = source if ramp else source.image
-        pixels = numpy.array(table(source), 'f').ravel() if ramp else numpy.empty(len(image.pixels), 'f')
+        pixels = numpy.array(table(source), 'f') if ramp else numpy.empty(len(image.pixels), 'f')
         if not ramp: image.pixels.foreach_get(pixels)
         if not ramp and image.alpha_mode == 'NONE': pixels.reshape(-1, 4)[:, 3] = 1
-        width, height = (len(pixels) // 4, 1) if ramp else image.size
+        width, height = (pixels.shape[-2], pixels.size // 4 // pixels.shape[-2]) if ramp else image.size  # A sky's 2D
+        pixels = pixels.ravel()
         srgb = not (ramp or image.is_float or image.colorspace_settings.is_data)
         straight = not ramp and image.alpha_mode == 'STRAIGHT' and not image.colorspace_settings.is_data
         levels = numpy.empty(len(pixels), 'u1')  # Rounded: read only where they are k / 255 exactly
@@ -226,8 +257,9 @@ def texture(source, textures, texels):
             if srgb: list(pool.map(lambda s: rgb.__setitem__(s, decode(rgb[s])), chunks(len(rgb))))
             if straight: pixels.reshape(-1, 4)[:, :3] *= pixels.reshape(-1, 4)[:, 3:]
             mean = pixels.reshape(-1, 4).mean(0)
+        extension = key[1] if not ramp else 'EXTEND' if source.type == 'TEX_SKY' else 'REPEAT'  # A sky's poles apart
         textures[key] = (sum(map(len, texels)) // 4, width, height | ('REPEAT', 'EXTEND', 'CLIP', 'MIRROR').index(
-            'REPEAT' if ramp else key[1]) << 24 | packed << 26 | (packed and srgb) << 29, mean)
+            extension) << 24 | packed << 26 | (packed and srgb) << 29, mean)
         texels.append(numpy.concatenate((levels, numpy.zeros(-len(levels) % 16, 'u1'))).view('f') if packed else pixels)
     return textures[key]
 
@@ -614,6 +646,7 @@ def emit(expression, ops, textures, texels, alphas, uses, slots=None, shift=None
             alphas, uses, slots, shift, keys)
     source = operands[-1] if name in READS else None
     payload = texture(operands.pop(), textures, texels) if name in READS else (0, 0, 0, numpy.ones(4))
+    if name == 'EQUIRECTANGULAR' and len(operands) > 1: payload = operands.pop(), 0, 0, numpy.ones(4)  # Its rows'
     # In bits 20 on of its width, log2 of how far its point moves per unit of the UVs in 64ths, by which its mip level
     # follows the ray's cone; reads not by the UVs or not affine in them, and those of UNFILTERED attributes, at level 0
     if name in ('IMAGE_LINEAR', 'ALPHA_LINEAR') and slots is not None:
@@ -1244,6 +1277,9 @@ NODES = {'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs
         ('SUBTRACT', inputs[1], ('MULTIPLY', inputs[2], 0.5))), 0),
     'RGBTOBW': lambda node, inputs, index: ('DOT_PRODUCT', inputs[0], WEIGHTS['RGBA']),
     'BLACKBODY': lambda node, inputs, index: blackbody(inputs[0], node),
+    'TEX_SKY': lambda node, inputs, index: ('IMAGE_LINEAR', ('EQUIRECTANGULAR', point_of(node, inputs[0],
+        ('POSITION',)), 1), node) if node.sky_type == 'HOSEK_WILKIE' else 0,  # Along its direction, sky()'s rows;
+    # other skies black
     'WAVELENGTH': wavelength,
     'HUE_SAT': lambda node, inputs, index: hue_saturation(*inputs),
     'SEPARATE_COLOR': lambda node, inputs, index: ('DOT_PRODUCT', MODES[node.mode][0](inputs[0]), numpy.eye(3)[index]),
@@ -2222,15 +2258,16 @@ class Flex(bpy.types.RenderEngine):
             if any((means[key] != textures[key][3]).any() for key in tables):  # hints take, as the renderer has them
                 self.shape[2].update({key: (*textures[key][:3], means[key]) for key in tables})
                 return self.start(depsgraph)
-            # Then per table its first texel, width and texels, until a width of 0, those only bakes read flagged in bit
-            # 31, and with bakes to run again their images, as piped, and tiles; per program its first step and light
-            # power hint, until a first of 2^32 - 1; then the count and programs of the bakes to run again
+            # Then per table its first texel, texel count and texels, until a count of 0, those only bakes read flagged
+            # in bit 31, and with bakes to run again their images, as piped, and tiles; per program its first step and
+            # light power hint, until a first of 2^32 - 1; then the count and programs of the bakes to run again
             def anew(key):  # An image only bakes read, read again as piped
                 texture(types.SimpleNamespace(type='TEX_IMAGE', image=key[0], extension=key[1]), {}, data := [])
                 return data
-            tables = [(entry[0] | (entry[2] >> 30 & 1) << 31, entry[1], tables[key]) for key, entry in textures.items()
-                if key in tables] + [(entry[0] | 1 << 31, len(data[0]) // 4, data) for key, entry in textures.items()
-                if again and isinstance(key, tuple) and entry[2] >> 30 & 1 for data in [anew(key)]] + [
+            tables = [(entry[0] | (entry[2] >> 30 & 1) << 31, sum(map(len, tables[key])) // 4, tables[key])
+                for key, entry in textures.items() if key in tables] + [(entry[0] | 1 << 31, len(data[0]) // 4, data)
+                for key, entry in textures.items() if again and isinstance(key, tuple) and entry[2] >> 30 & 1
+                for data in [anew(key)]] + [
                 (first | 1 << 31, len(tiles) // 4, [tiles]) for first, tiles in tilings.items() if again and len(tiles)]
             self.requests.writelines((struct.pack('<2I', STEPS, len(ops)), numpy.array(ops, 'I'), *(part for first,
                 width, data in tables for part in (struct.pack('<2I', first, width), *data)), struct.pack('<2I', 0, 0),
