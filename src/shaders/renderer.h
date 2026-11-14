@@ -47,7 +47,9 @@ struct BSDFMaterial {
 // The programs of its layers follow each other from the top. Opaque ones block shadow rays whatever the point; bit 1
 // marks a surface they pass whole, its instance outside their mask, bit 2 a light whose shadow rays pass all. Light
 // sampling shades the program of its emission alone.
-constexpr unsigned SHADOWS = 1; // Visibility bit of shadow rays, which instances hidden from them clear
+// Visibility bit of shadow rays, which instances hidden from them clear; bit 7 of Material.opaque marks surfaces passing
+// no light whatever the point
+constexpr unsigned SHADOWS = 1, SOLID = 128;
 struct Material { float emitted; unsigned program, hidden, layers, opaque, emission; };
 // Of the object a triangle is of, as Cycles' object info node tells: its location, color, pass index and its random
 // number, then its axes, which with its location transform it into the world

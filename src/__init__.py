@@ -1855,8 +1855,10 @@ class Flex(bpy.types.RenderEngine):
             # Opaque where it covers and passes nothing whatever the point: coverage 1, and ior not 1 or transparency 0
             scalar = lambda k: None if isinstance(surface[k], tuple) else numpy.float32(numpy.resize(surface[k], 3)[0])
             opaque = scalar(9) == 1 and (scalar(6) not in (None, 1) or scalar(5) == 0)
+            solid = opaque and scalar(5) == 0 and not any(len(surface) > k and marks(surface[k], name)
+                for k, name in ((13, 'TRANSLUCENT'), (20, 'HAIR')))
             hints[first] = max(emitted, 1e-6 if isinstance(surface[4], tuple) else 0)
-            return hints[first], first, opaque
+            return hints[first], first, int(opaque) | (128 * int(solid))
         rows = {None: [program(GRAY)]}  # Rows of the surface each material renders; an empty slot renders gray
         subsurface = set()  # Materials whose subsurface scattering asked for their object's closedness: on open objects
         variant = lambda material: (material, None) if material in subsurface and not SEALING['closed'] else material
@@ -1875,8 +1877,9 @@ class Flex(bpy.types.RenderEngine):
         # per strand its first point, point count, random number, root's UV and color; per object its texture space
         # Opaque in bit 0; hidden from shadows in bit 1, an object's or a light's casting none, which bit 2 marks too
         dark = lambda ob: ob.type == 'LIGHT' and not ob.data.use_shadow
+        flags = lambda row: functools.reduce(lambda a, b: a | b, (int(layer[2]) for layer in row))  # What any layer is
         tabled = lambda shades, ob: numpy.array([(*row[0][:2], not ob.visible_camera, len(row), 2 | dark(ob) << 2
-            if not ob.visible_shadow or dark(ob) else any(layer[2] for layer in row), row[0][3] if len(row[0]) > 3
+            | flags(row) & 128 if not ob.visible_shadow or dark(ob) else flags(row), row[0][3] if len(row[0]) > 3
             else row[0][1]) for row in shades])  # Per slot a material
         pathed = lambda ob: [(system, m) for m in ob.modifiers if ob.type == 'MESH' and m.type == 'PARTICLE_SYSTEM'
             and (system := m.particle_system).settings.type == 'HAIR' and system.settings.render_type == 'PATH'
