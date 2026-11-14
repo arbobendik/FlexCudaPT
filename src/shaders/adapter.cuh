@@ -126,7 +126,7 @@ static __device__ __noinline__ FKMedium fcptCameraMedium(float3 direction, float
 // Coefficients of a varying medium at a point inside: the renderer's inside(), behind FlexKernels' track()
 static __device__ FKMedium fcptMediumAt(unsigned filling, float3 p, float3 dir, MediumRay ray, float3* glow) {
     const Medium medium = inside(hookScene(), filling, p, dir, Ray{ray.camera, false, ray.lobe, float(ray.depth),
-        ray.length}, *glow);
+        ray.length, ray.width}, *glow);
     return {medium.scatter, medium.extinction};
 }
 static __device__ float3 fcptHitPosition(FKHit hit) {
