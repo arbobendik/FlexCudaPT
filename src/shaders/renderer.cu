@@ -1,7 +1,7 @@
 #include "renderer.h"
 #include <optix.h>
 #include <cuda_runtime.h>
-#include "flexkernels/pathtracer.cuh"
+#include "adapter.h"
 
 // The values a program has on the stack at most and those it keeps for reuse. Every copy of the interpreter that OptiX
 // writes into a callable takes them anew, 11 in a scene of all marks: so fewer in the scene's own module, where the
@@ -52,6 +52,11 @@ constexpr unsigned LOBE_REFLECT = 2u;
 constexpr unsigned LOBE_NONE = 3u;
 constexpr unsigned LOBE_SHEEN_VELVET = 4u;  // The sheen or velvet lobe, which Light Path reads as a diffuse reflection
 constexpr float BIAS = 0.0000152587890625f;
+// A hit at o + t d on a triangle of corners v errs off its face by LIFT (sum of |v|'s largest, |o|'s and t) at most, in
+// float's rounding u = 2^-24 of each step: o + t d's sum, v - o, and two of t's quotient => LIFT = 4 u. On a solid
+// surface the walk takes it RETREAT (|o| + t) before the hit, on the segment just crossed free of hits, four times what
+// it may err by; one passing light keeps its point, which the layers and media behind it are measured from
+constexpr float LIFT = 4 * 5.9604645e-8f, RETREAT = 4 * LIFT;
 // Share of a ray cone's width a mip level covers, 2^-1.5
 constexpr float CONE_SHARE = 0.35355339f;
 // Ray a surface or the world is shaded for: from the camera or a shadow ray, its lobe, bounce and length,
@@ -925,22 +930,24 @@ struct Domain {
     float width, spread;
 };
 
-// Sampling record of the previous path vertex for the reconnection criteria (Sec. 4)
-struct Vertex {
-    bool rough;
-    unsigned lobe;
-    float pdf;
-    float cos;
-};
-
 __device__ unsigned extractBits(unsigned path, unsigned offset, unsigned count) {
     return path >> offset & ((1u << count) - 1u);
 }
 
 // Nearest hit of a ray within far and its distance, NONE on a miss
 // Rays start past near; leaving the skipped triangle, back by near, to keep triangles there
+constexpr float MARGIN = 1e-4f;  // Rays passing a surface straight, a lamp or leaving a strand start past
+__device__ float extent(float3 v) { return fabsf(v.x) + fabsf(v.y) + fabsf(v.z); }
+// How far before the hit the walk takes it, half the way at most, so that the ray keeps its direction: by its instance's
+// size where that is told, as |o| <= size + sqrt(3) t, else by the ray's own start
+__device__ float retreat(const Scene& scene, Hit hit, float3 origin, float distance) {
+    if (hit.triangle == NONE) return 0;
+    const float size = scene.instances[hit.instance].size;
+    if (!(size < 0 || scene.materials[key(scene, hit)].opaque & SOLID)) return 0;
+    return fminf(RETREAT * (size != 0 ? fabsf(size) + 2.75f * distance : extent(origin) + distance), distance / 2);
+}
 __device__ Hit traverse(const Scene& scene, float3 origin, float3 direction, float far, float& distance,
-    unsigned skip = NONE, float near = 1e-4f, unsigned mask = 255) {
+    unsigned skip = NONE, float near = MARGIN, unsigned mask = 255) {
     const float back = skip == NONE ? 0 : near;
     unsigned layer = __float_as_uint(-INFINITY);
     // Traverse only; hit data is read from the hit object below.
@@ -1122,9 +1129,15 @@ __device__ Domain pixelDomain(const Scene& scene, const Camera& camera, int pixe
         if (first) at = __uint_as_float(__float_as_uint(at) - 1);
         hit = nextLayer(scene, origin, direction, reach, at, first ? NONE : key(scene, hit));
     }
+    float3 end = start + direction;
+    if (hit.triangle != NONE) {
+        end = hitPosition(scene, scene.vertices, hit);
+        const float distance = length(end - start);
+        end = end - (end - start) * (retreat(scene, hit, start, distance) / distance);
+    }
     // A pixel's cone: from the lens a point spreading by the angle the pixel spans, orthographic a pixel wide
     const float across = 2 * length(camera.x) / size.x;
-    return {start, hit.triangle == NONE ? start + direction : hitPosition(scene, scene.vertices, hit), hit,
+    return {start, end, hit,
         camera.lens.ortho ? across : 0, camera.lens.ortho ? 0 : across / length(plane)};
 }
 
@@ -1219,14 +1232,13 @@ __device__ float3 passing(const Scene& scene, Medium medium, unsigned material, 
 
 // Whether a shadow ray is blocked; transmitted: the light passing its occluders' layers and media
 __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3 toward, float left, Medium medium,
-    unsigned filling, unsigned& state, const Ray& ray, bool onSurface, float3& transmitted, unsigned skip = NONE,
+    unsigned filling, unsigned& state, const Ray& ray, float3& transmitted, unsigned skip = NONE,
     unsigned mask = SHADOWS) {
     float before = 0, at = 0, occluder;
     transmitted = make_float3(1, 1, 1);
-    // First hit off a surface past its margin, else from the start, a hair vertex's segment skipped;
+    // First hit from the start, lifted off its surface, a hair vertex's segment skipped;
     // where it lets light through, the layers start an ulp short of it
-    Hit first = onSurface && skip == NONE ? traverse(scene, from, toward, left, at, NONE, 1e-4f, mask)
-        : traverse(scene, from, toward, left, at, skip, 0, mask);
+    Hit first = traverse(scene, from, toward, left, at, skip, 0, mask);
     if (first.triangle != NONE && !scene.materials[key(scene, first)].opaque)
         at = __uint_as_float(__float_as_uint(at) - 1), first = nextLayer(scene, from, toward, left, at, NONE, mask);
     for (Hit hit = first; hit.triangle != NONE;
@@ -1301,7 +1313,7 @@ __device__ __noinline__ float3 sampleLight(const Scene& scene, float3 origin, fl
     direction = toward;
     float3 transmitted;
     if (occluded(scene, origin, toward, left, sides[dot(face, toLight) > 0], dot(face, toLight) > 0 ? fillings.y
-        : fillings.x, state, ray, onSurface, transmitted, self,
+        : fillings.x, state, ray, transmitted, self,
         scene.materials[key(scene, instance, light)].opaque & 4 ? 0 : SHADOWS)) // A light casting none: past all
         return make_float3(0, 0, 0);
     return transmitted * shade(scene, instance, light, side * (1 - along), side * along, lightNormal, direction,
@@ -1917,16 +1929,21 @@ __device__ Shift walk(const Scene& scene, const Domain& dom, const Reservoir& r,
     }
     return fail;
 }
-// The walk as a direct callable that the passes call
-extern "C" __device__ Shift __direct_callable__walk(const Scene* scene, const Domain* dom, const Reservoir* r,
-    bool replay, float scale, Selection* sel, float3* seen) { return walk(*scene, *dom, *r, replay, scale, *sel, *seen); }
-#define WALK(scene, dom, r, replay, scale, sel, seen) \
-    optixDirectCall<Shift>(0, &(scene), &(dom), &(r), replay, scale, &(sel), &(seen))
+// The walk as direct callables the passes call, one per replay; their records hold the scene the hooks
+// read: the first pass's, the pass's; then the shift's, the pass's and the anchor's
+#define WALK_CALLABLE(name, replay) extern "C" __device__ Shift name(const Domain* dom, const Reservoir* r, \
+    float scale, Selection* sel) { \
+    return walk_hook(FKDomain{dom->x0, dom->x1, {dom->hit.uv, dom->hit.instance, dom->hit.triangle, 0, \
+        length(dom->x1 - dom->x0)}, dom->width, dom->spread}, *r, replay, scale, sel); \
+}
+WALK_CALLABLE(__direct_callable__first, false)
+WALK_CALLABLE(__direct_callable__walk, true)
+#define WALK(scene, dom, r, replay, scale, sel) optixDirectCall<Shift>( \
+    !(replay) ? 0 : &(scene) == (const Scene*)optixGetSbtDataPointer() ? 1 : 2, &(dom), &(r), scale, &(sel))
 
 // The sample of r shifted into the pixel the camera sees, zero if its primary ray misses there
 __device__ Shift shift(const Scene& scene, const Camera& camera, int pixel, uint3 size, const Reservoir& r) {
     Selection sel;
-    float3 seen;
     if (r.w <= 0.0f) {
         return Shift{make_float3(0.0f, 0.0f, 0.0f), 0.0f};
     }
@@ -1934,7 +1951,7 @@ __device__ Shift shift(const Scene& scene, const Camera& camera, int pixel, uint
     if (dom.hit.triangle == NONE) {
         return Shift{make_float3(0.0f, 0.0f, 0.0f), 0.0f};
     }
-    return WALK(scene, dom, r, true, 0.0f, sel, seen);
+    return WALK(scene, dom, r, true, 0.0f, sel);
 }
 
 // Pixel coordinates a camera sees a position at
@@ -2083,6 +2100,7 @@ extern "C" __global__ void __raygen__initial() {
     const unsigned pixel_seed = stream(hash(scene.frame), index);
     Selection initial = {};
     initial.random_state = stream(pixel_seed, STREAM_SELECT);
+    initial.sums = !scene.settings.restir;
     // The pixel's own seed even without a sample, its domain for later passes
     initial.r.seed = stream(pixel_seed, 0u);
     float3 seen = make_float3(0.0f, 0.0f, 0.0f);
@@ -2090,14 +2108,15 @@ extern "C" __global__ void __raygen__initial() {
         Reservoir r = {};
         r.seed = stream(pixel_seed, i);
         const Domain dom = pixelDomain(scene, scene.camera, index, size, r.seed);
-        float3 first;
         if (dom.hit.triangle != NONE) {
-            WALK(scene, dom, r, false, 1.0f / scene.settings.paths, initial, first);
+            WALK(scene, dom, r, false, 1.0f / scene.settings.paths, initial);
+        } else {
+            seen = seen + environment(scene, normalize(dom.x1 - dom.x0), {true, false, LOBE_NONE, 1, 0})
+                / scene.settings.paths;
         }
-        seen = seen + (dom.hit.triangle == NONE
-            ? environment(scene, normalize(dom.x1 - dom.x0), {true, false, LOBE_NONE, 1, 0}) : first)
-            / scene.settings.paths;
     }
+    // What the walks saw at their first hits through the camera's medium, which they add up unresampled
+    seen = seen + initial.glow / scene.settings.paths;
     if (scene.settings.restir) scene.initial[index] = finalize(initial, 1.0f);
     const float3 radiance = scene.settings.restir ? seen : seen + initial.color;
     float4& sum = scene.accumulation[index];
@@ -2118,7 +2137,8 @@ extern "C" __global__ void __raygen__denoise() {
     const float3 before = dom.hit.triangle == NONE ? last.origin + dom.x1 - dom.x0
         : hitPosition(scene, scene.previousVertices, dom.hit);
     const float2 then = project(last, before, size);
-    scene.flow[index] = project(scene.camera, dom.x1, size) - then;
+    scene.flow[index] = project(scene.camera, dom.hit.triangle == NONE ? dom.x1
+        : hitPosition(scene, scene.vertices, dom.hit), size) - then;
     const int x = int(floorf(then.x)), y = int(floorf(then.y));
     const float3 back = cross(last.x, last.y);
     scene.trust[index] = dot(back, before - last.origin) * dot(back, last.z) > 0.0f && x >= 0 && y >= 0
@@ -2241,3 +2261,4 @@ extern "C" __global__ void __raygen__duplicates() {
     }
     scene.duplication[index] = own.w > 0.0f ? (count - 1u) / 288.0f : 0.0f;
 }
+#include "adapter.cuh"
