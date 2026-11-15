@@ -65,7 +65,8 @@ static __device__ FKSurface walkSurface(const Scene& scene, Hit at, const Surfac
         used(SHEEN) ? surface.sheen : make_float3(0, 0, 0), used(SHEEN) ? surface.sheen_roughness : 0.5f,
         used(ANISOTROPIC) ? surface.anisotropy : 0, used(ANISOTROPIC) ? surface.anisotropic_rotation : 0,
         used(ANISOTROPIC) ? surface.tangent : make_float3(0, 0, 0)}, false, random_state, surface.coverage,
-        enclosed, enclosed ? FKMedium{volume(surface).scatter, volume(surface).extinction} : FKMedium{},
+        enclosed, enclosed ? FKMedium{volume(surface).scatter, volume(surface).extinction, volume(surface).g}
+        : FKMedium{},
         enclosed ? fills(scene, at.instance, at.triangle) : NONE, surface.hair};
 }
 // A light sample's emission as the renderer's light sampling shaded it: its emission program toward the triangle's
@@ -121,13 +122,13 @@ static __device__ float fcptMajorant(unsigned filling) {
 static __device__ __forceinline__ bool fcptVaryingUsed() { return used(MEDIUM); }
 static __device__ __noinline__ FKMedium fcptCameraMedium(float3 direction, float distance, unsigned* filling) {
     const Medium medium = cameraMedium(hookScene(), direction, distance, *filling);
-    return {medium.scatter, medium.extinction};
+    return {medium.scatter, medium.extinction, medium.g};
 }
 // Coefficients of a varying medium at a point inside: the renderer's inside(), behind FlexKernels' track()
 static __device__ __noinline__ FKMedium fcptMediumAt(unsigned filling, float3 p, float3 dir, MediumRay ray, float3* glow) {
     const Medium medium = inside(hookScene(), filling, p, dir, Ray{ray.camera, false, ray.lobe, float(ray.depth),
         ray.length, ray.width}, *glow);
-    return {medium.scatter, medium.extinction};
+    return {medium.scatter, medium.extinction, medium.g};
 }
 static __device__ float3 fcptHitPosition(FKHit hit) {
     return hitPosition(hookScene(), hookScene().vertices, nativeHit(hit));
