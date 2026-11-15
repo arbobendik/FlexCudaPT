@@ -5,7 +5,7 @@
 #undef Matrix
 struct FKHit { float2 uv; unsigned instance_index, triangle_index, is_point_light; float distance; };
 struct FKRay { float3 origin, unit_direction; };
-struct FKMedium { float3 scatter, extinction; };
+struct FKMedium { float3 scatter, extinction; float g; };
 struct FKSurface {
     float3 smooth_n, geometry_n; float geometry_offset; BSDFMaterial material; bool skip; unsigned random_state;
     float coverage; bool encloses; FKMedium volume; unsigned fills; float3 hair;
