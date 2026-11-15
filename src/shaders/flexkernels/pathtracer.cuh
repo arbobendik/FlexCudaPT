@@ -5732,34 +5732,28 @@ __device__ float3  hairDirection(float3  in_dir_13, float3  t_5, uint p_6, float
     return _S1369;
 }
 
-__device__ float3  shadowLift(float3  light_n_0, float light_offset_0, float3  start_3, float3  end_1)
-{
-    float _S1370 = sign_0(dot_0(light_n_0, start_3 - end_1));
-    return light_n_0 * make_float3 (_S1370 * light_offset_0);
-}
-
 __device__ float3  occluderTransmittance(float3  toward_1, float3  n_14, BSDFMaterial material_22, float coverage_1)
 {
-    float3  _S1371;
+    float3  _S1370;
     if((material_22.ior) == 1.0f)
     {
-        float3  _S1372 = straightThrough(material_22);
-        _S1371 = _S1372;
+        float3  _S1371 = straightThrough(material_22);
+        _S1370 = _S1371;
     }
     else
     {
-        _S1371 = make_float3 (0.0f);
+        _S1370 = make_float3 (0.0f);
     }
-    return _S1371 * make_float3 (coverage_1) + make_float3 (1.0f - coverage_1);
+    return _S1370 * make_float3 (coverage_1) + make_float3 (1.0f - coverage_1);
 }
 
 __device__ void offerShifted(Selection * sel_2, Reservoir r_2, Shift shifted_0, float mis_0)
 {
     Reservoir candidate_10 = r_2;
-    float3  _S1373 = shifted_0.f / make_float3 (shifted_0.jac);
-    (&candidate_10)->f = _S1373;
-    float _S1374 = r_2.jac * shifted_0.jac;
-    (&candidate_10)->jac = _S1374;
+    float3  _S1372 = shifted_0.f / make_float3 (shifted_0.jac);
+    (&candidate_10)->f = _S1372;
+    float _S1373 = r_2.jac * shifted_0.jac;
+    (&candidate_10)->jac = _S1373;
     offer(sel_2, candidate_10, make_float3 (mis_0) * shifted_0.f * make_float3 (r_2.w));
     return;
 }
@@ -5767,21 +5761,21 @@ __device__ void offerShifted(Selection * sel_2, Reservoir r_2, Shift shifted_0, 
 __device__ Reservoir finalize(Selection sel_3, float c_1)
 {
     Reservoir r_3 = sel_3.r;
-    float _S1375 = rgb_to_greyscale((&r_3)->f);
-    float _S1376 = sel_3.w_sum / _S1375;
-    bool _S1377 = _S1375 > 0.0f;
-    float _S1378 = _slang_select(_S1377, _S1376,0.0f);
-    (&r_3)->w = _S1378;
+    float _S1374 = rgb_to_greyscale((&r_3)->f);
+    float _S1375 = sel_3.w_sum / _S1374;
+    bool _S1376 = _S1374 > 0.0f;
+    float _S1377 = _slang_select(_S1376, _S1375,0.0f);
+    (&r_3)->w = _S1377;
     (&r_3)->c = c_1;
     return r_3;
 }
 
 __device__ Shift walk_hook(Domain dom_1, Reservoir r_4, bool replay_1, float scale_2, Selection * sel_4)
 {
-    Domain _S1379 = dom_1;
-    Reservoir _S1380 = r_4;
-    Shift _S1381 = walk_0(&_S1379, &_S1380, replay_1, scale_2, sel_4);
-    return _S1381;
+    Domain _S1378 = dom_1;
+    Reservoir _S1379 = r_4;
+    Shift _S1380 = walk_0(&_S1378, &_S1379, replay_1, scale_2, sel_4);
+    return _S1380;
 }
 
 #undef Matrix
