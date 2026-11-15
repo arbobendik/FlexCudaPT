@@ -21,13 +21,13 @@ struct Camera { float3 origin, x, y, z; Lens lens; };
     ROTATE, EQUIRECTANGULAR, MIRROR_BALL, POSITION, INCOMING, BACKFACING, DIELECTRIC,
     LIGHT_PATH, WHITE_NOISE, VORONOI, MAGIC, BRICK, OBJECT, VERTEX_COLOR, VERTEX_ALPHA,
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
-    TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR }; // MEDIUM and CURVES no program takes: a
-// scene's varying media and strands
+    TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE }; // MEDIUM and CURVES no
+// program takes: a scene's varying media and strands; PHASE marks a volume's Henyey-Greenstein asymmetry
 struct Op { Code code; float3 value; };
 struct Surface {
     float3 normal, albedo; float metallic, roughness; float3 emissive; float transparency, ior; float3 tint;
     float level, coverage; float3 absorption; float density; float3 scatter, translucent, sheen; float sheen_roughness;
-    float anisotropy, anisotropic_rotation; float3 tangent, glow, hair;
+    float anisotropy, anisotropic_rotation; float3 tangent, glow, hair; float phase;
 };
 static const uint SHADOWS = 1; // Visibility bit of shadow rays, which instances hidden from them clear
 struct SceneMaterial { float emitted; uint program, hidden, layers, opaque, emission; };
@@ -567,6 +567,7 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
         CASE(TRANSLUCENT) break;
         CASE(SHEEN) break;
         CASE(ANISOTROPIC) break;
+        CASE(PHASE) break;
         CASE(HAIR) stack[top - 1] = normalize(transform(scene, tbn[0], 1, info)) * stack[top - 1].x; break; // Its fiber
         CASE(UV) stack[top++] = float3(at.u, at.v, 0); break;
         CASE(GENERATED) stack[top++] = at.generated; break;
@@ -755,7 +756,8 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
         used(TRANSLUCENT) && top > 13 ? stack[13] : float3(0, 0, 0), used(SHEEN) && top > 15 ? stack[14]
         : float3(0, 0, 0), used(SHEEN) && top > 15 ? stack[15].x : 0.5f, used(ANISOTROPIC) && top > 18 ? stack[16].x : 0,
         used(ANISOTROPIC) && top > 18 ? stack[17].x : 0, used(ANISOTROPIC) && top > 18 ? stack[18] : float3(0, 0, 0),
-        used(MEDIUM) && top > 19 ? stack[19] : float3(0, 0, 0), used(HAIR) && top > 20 ? stack[20] : float3(0, 0, 0));
+        used(MEDIUM) && top > 19 ? stack[19] : float3(0, 0, 0), used(HAIR) && top > 20 ? stack[20] : float3(0, 0, 0),
+        used(PHASE) && top > 21 ? stack[21].x : 0);
 }
 // Object-space MikkTSpace frame interpolated at the triangle's barycentrics
 float3x3 tangentSpace(float4* p, float3 n, float s, float t) {
@@ -1098,13 +1100,13 @@ float3 environment(Scene* scene, float3 direction, Ray ray) {
         point, -direction, false, ray, info).emissive;
 }
 
-// Scattering and extinction coefficients of a medium, none by default
-struct Medium { float3 scatter, extinction; };
-static const Medium NO_MEDIUM = {float3(0), float3(0)};
+// Scattering and extinction coefficients and Henyey-Greenstein g of a medium, none by default
+struct Medium { float3 scatter, extinction; float g = 0; };
+static const Medium NO_MEDIUM = {float3(0), float3(0), 0};
 // Of the volume filling the inside of a surface, behind its faces
 Medium volume(Surface surface) {
     return Medium(surface.scatter * surface.density,
-        (surface.scatter + float3(1, 1, 1) - surface.absorption) * surface.density);
+        (surface.scatter + float3(1, 1, 1) - surface.absorption) * surface.density, surface.phase);
 }
 // Of the volume behind a face of an instance's triangle: of one varying, its material's key, else NONE
 uint fills(Scene* scene, uint instance, uint triangle) {
@@ -1142,8 +1144,8 @@ bool encloses(Scene* scene, Surface surface, uint instance) {
         before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), mask)) {
         occluder = at - before;
         if (scene.materials[key(scene, hit)].opaque != 0) return true;  // Shading it would pass nothing
-        transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction}, filling, from, toward,
-            before, at, state, MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
+        transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g}, filling,
+            from, toward, before, at, state, MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
         for (uint layer = 0; layer < scene.materials[key(scene, hit)].layers; ++layer) {
             const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y,
                 smoothNormal(scene, hit), toward,
@@ -1161,8 +1163,8 @@ bool encloses(Scene* scene, Surface surface, uint instance) {
         if (rgb_to_greyscale(transmitted) <= 0)
             return true;
     }
-    transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction}, filling, from, toward,
-        before, left, state, MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
+    transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g}, filling, from,
+        toward, before, left, state, MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
     return false;
 }
 
@@ -1202,7 +1204,7 @@ FKSurface walkSurface(Scene* scene, Hit at, Surface surface, float3 position, ui
     const bool passes = surface.transparency > 0 || used(TRANSLUCENT) && rgb_to_greyscale(surface.translucent) > 0;
     return {surface.normal, face, hair || passes ? 0.0f : geometryOffsetAt(scene, at, face, position), material, false,
         random_state,
-        surface.coverage, enclosed, {filled.scatter, filled.extinction},
+        surface.coverage, enclosed, {filled.scatter, filled.extinction, filled.g},
         enclosed ? fills(scene, at.instance, at.triangle) : NONE, surface.hair};
 }
 struct VkScene : IScene {
@@ -1266,13 +1268,13 @@ struct VkScene : IScene {
     bool hairUsed() { return used(HAIR); }
     FKMedium cameraMedium(float3 direction, float distance, out uint filling) {
         const Medium medium = fcpt.cameraMedium(scene, direction, distance, filling);
-        return {medium.scatter, medium.extinction};
+        return {medium.scatter, medium.extinction, medium.g};
     }
     // Coefficients of a varying medium at a point inside: the renderer's inside(), behind FlexKernels' track()
     FKMedium mediumAt(uint filling, float3 p, float3 dir, MediumRay ray, out float3 glow) {
         const Medium medium = fcpt.inside(scene, filling, p, dir,
             fcpt.Ray(ray.camera, false, ray.lobe, float(ray.depth), ray.length, ray.width), glow);
-        return {medium.scatter, medium.extinction};
+        return {medium.scatter, medium.extinction, medium.g};
     }
     float3 hitPosition(FKHit hit) { return fcpt.hitPosition(scene, scene.vertices, nativeHit(hit)); }
     float3x3 worldTriangle(uint instance_index, uint triangle_index) {
