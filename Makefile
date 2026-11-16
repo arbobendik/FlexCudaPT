@@ -13,7 +13,7 @@ build/flex.zip: src/__init__.py src/blender_manifest.toml src/hosek_wilkie.npy s
 	build/renderer-vulkan
 	python3 -m zipfile -c $@ $^
 
-build/renderer: src/main.cpp src/loader.h src/shaders/renderer.h build/shaders.h
+build/renderer: src/main.cpp src/loader.h src/environment.h src/shaders/renderer.h build/shaders.h
 	$(CXX) $(CPPFLAGS) -Ibuild $(CXXFLAGS) -ffp-contract=off $< -o $@ $(LDLIBS)
 
 # The walk's CUDA reads Slang's prelude from the Slang it pins
@@ -32,8 +32,8 @@ build/shaders.h: src/shaders/renderer.cu src/shaders/renderer.h src/shaders/adap
 	xxd -i build/extended_standin.ptx >> $@
 
 # The same host on Vulkan, which src/vulkan stands in for CUDA and OptiX on
-build/renderer-vulkan: src/main.cpp src/loader.h src/shaders/renderer.h src/vulkan/cuda.h src/vulkan/optix_stubs.h \
-	src/vulkan/vector_types.h build/vulkan/shaders.h $(OPTIX_PATH)/include/optix.h
+build/renderer-vulkan: src/main.cpp src/loader.h src/environment.h src/shaders/renderer.h src/vulkan/cuda.h \
+	src/vulkan/optix_stubs.h src/vulkan/vector_types.h build/vulkan/shaders.h $(OPTIX_PATH)/include/optix.h
 	$(CXX) -Isrc/vulkan -I$(OPTIX_PATH)/include -Ibuild/vulkan $(CXXFLAGS) -ffp-contract=off $< -o $@ -lvulkan
 
 # Under the name of the PTX, which the host loads; shading fills its program's stack before reading it
