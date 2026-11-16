@@ -21,8 +21,9 @@ struct Camera { float3 origin, x, y, z; Lens lens; };
     ROTATE, EQUIRECTANGULAR, MIRROR_BALL, POSITION, INCOMING, BACKFACING, DIELECTRIC,
     LIGHT_PATH, WHITE_NOISE, VORONOI, MAGIC, BRICK, OBJECT, VERTEX_COLOR, VERTEX_ALPHA,
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
-    TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, DEEP }; // MEDIUM and CURVES no
-// program takes: a scene's varying media and strands; PHASE marks a volume's Henyey-Greenstein asymmetry
+    TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, DEEP }; // MEDIUM, CURVES
+// and WORLD no program takes: a scene's varying media, strands and world volume; PHASE marks a volume's
+// Henyey-Greenstein asymmetry
 struct Op { Code code; float3 value; };
 struct Surface {
     float3 normal, albedo; float metallic, roughness; float3 emissive; float transparency, ior; float3 tint;
@@ -47,6 +48,7 @@ struct Scene {
     float4* accumulation; uint64_t handle; float3* vertices; float3* normals; float3* generated; float3* objects;
     float2* uvs; float4* colors; float4* tangents; Instance* instances; float4* attributes; float* passes;
     uint instanceCount;
+    uint box; // The instance of the world's box, NONE without
     SceneMaterial* materials; LightNode* lights; uint64_t* trails; Op* ops; uint4* texels; uint count; Camera camera;
     Reservoir* previous; Reservoir* initial; Reservoir* temporal; float* duplication; Shift* shifts; int8_t* pairing[3];
     uint frame; Camera previousCamera; Settings settings;
@@ -1062,6 +1064,31 @@ float2 aperture(Lens lens, uint state) {
     return float2((x * cos(angle) - y * sin(angle)) / lens.ratio, x * sin(angle) + y * cos(angle));
 }
 
+// Nearest forward hit of a ray with the world volume's box past the camera's far plane, up to POW32, NONE if missed
+Hit hitBox(Scene* scene, float3 origin, float3 direction) {
+    const Instance box = scene.instances[scene.box];
+    Hit best = Hit(NONE, NONE, float2(0, 0));
+    float far = POW32;
+    for (uint k = 0; k < box.count; ++k) {
+        const uint tri = box.first + k;
+        const Corners c = corners(scene.vertices, box, tri);
+        const float3 e1 = c[1] - c[0], e2 = c[2] - c[0], p = cross(direction, e2);
+        const float det = dot(e1, p);
+        if (det == 0) continue;
+        const float inv = 1 / det;
+        const float3 s = origin - c[0];
+        const float u = dot(s, p) * inv;
+        const float3 q = cross(s, e1);
+        const float v = dot(direction, q) * inv;
+        const float t = dot(e2, q) * inv;
+        if (u >= -1e-5f && v >= -1e-5f && u + v <= 1 + 1e-5f && t > 0 && t < far) {
+            const float cu = min(max(u, 0.0f), 1.0f);
+            far = t, best = Hit(tri, scene.box, float2(cu, min(max(v, 0.0f), 1.0f - cu)));
+        }
+    }
+    return best;
+}
+
 // Camera and primary hit of a pixel by its seed's jitter and lens point; on a miss x1 is one along the ray
 Domain pixelDomain(Scene* scene, Camera camera, int pixel, uint3 size, uint seed) {
     uint state = stream(seed, STREAM_JITTER);
@@ -1088,6 +1115,9 @@ Domain pixelDomain(Scene* scene, Camera camera, int pixel, uint3 size, uint seed
         if (first) at = asfloat(asuint(at) - 1);
         hit = nextLayer(scene, origin, direction, reach, at, first ? NONE : key(scene, hit));
     }
+    // Past clip_end, intersect only the enclosing world volume box so sky rays still integrate world media
+    if (used(WORLD) && hit.triangle == NONE && reach > 0 && scene.box != NONE && scene.settings.medium != NONE)
+        hit = hitBox(scene, origin, direction);
     float3 end = start + direction;
     if (hit.triangle != NONE) {
         end = hitPosition(scene, scene.vertices, hit);
@@ -1139,6 +1169,14 @@ bool encloses(Scene* scene, Surface surface, uint instance) {
     glow = surface.glow;
     return volume(surface);
 }
+// Medium entered leaving a volume: the world's inside its box, else none
+Medium outside(Scene* scene, uint instance) {
+    if (!used(WORLD) || scene.box == NONE || instance == scene.box) return NO_MEDIUM;
+    const uint first = scene.instances[scene.box].first;
+    return volume(shade(scene, scene.box, first, 0, 0, cornerNormals(scene.normals, scene.instances[scene.box],
+        first)[0], float3(0, 0, 1), Ray(false, false, LOBE_NONE, 0.0f, 0.0f)));
+}
+
 // Whether a shadow ray is blocked; transmitted: the light passing its occluders' layers and media
 [noinline] bool occluded(Scene* scene, float3 from, float3 toward, float left, Medium medium, uint filling,
     inout uint state, Ray ray, out float3 transmitted, uint skip = NONE, uint mask = SHADOWS) {
@@ -1165,7 +1203,7 @@ bool encloses(Scene* scene, Surface surface, uint instance) {
                 : 0, used(ANISOTROPIC) ? surface.tangent : float3(0)), surface.coverage);
             if (layer == 0 && encloses(scene, surface, hit.instance)) {
                 const bool leaves = dot(faceNormal(scene, hit), toward) > 0;
-                medium = leaves ? NO_MEDIUM : volume(surface), filling = leaves ? NONE : fills(scene, hit.instance,
+                medium = leaves ? outside(scene, hit.instance) : volume(surface), filling = leaves ? NONE : fills(scene, hit.instance,
                     hit.triangle);
             }
         }
@@ -1296,6 +1334,11 @@ struct VkScene : IScene {
     float majorant(uint filling) { return scene.instances[owner(scene, filling)].majorant; }
     // Whether varying media are compiled in
     bool varyingUsed() { return used(MEDIUM); }
+    // The medium a ray leaving a volume through the face of hit enters
+    FKMedium outsideMedium(FKHit hit) {
+        const Medium medium = outside(scene, hit.instance_index);
+        return {medium.scatter, medium.extinction, medium.g};
+    }
     // Whether hair is compiled in
     bool hairUsed() { return used(HAIR); }
     FKMedium cameraMedium(float3 direction, float distance, out uint filling) {
