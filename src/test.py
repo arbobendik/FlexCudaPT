@@ -1952,6 +1952,46 @@ def burning():  # Fire through Volume Info
         preferences.device = device
     bpy.context.window.scene = shown
 burning()
+# A volume object is filled a whole voxel past the last voxels of the grids its material reads, as in Blender: a grid,
+# read between its voxels, falls to 0 over it, so a cube of N voxels of 1 a side is N voxels deep, seen straight
+# through, and one of a typed density that reads the grid in its color alone, N + 1; of 4, whose box Blender rounds up
+# to a block of 8 on one side, as of 8
+def fog_falls():
+    made = opened('fog falls', (1, 1, 1))
+    made.render.resolution_x, made.render.resolution_y, made.flex_samples, made.flex_denoise = 16, 16, 4096, False
+    made.collection.objects.link(camera := bpy.data.objects.new('fog falls', bpy.data.cameras.new('fog falls')))
+    made.camera, camera.location.z = camera, 10
+    made.camera.data.type, made.camera.data.ortho_scale = 'ORTHO', 0.4
+    tree = bpy.data.node_groups.new('fog falls', 'GeometryNodeTree')
+    tree.interface.new_socket('Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    cube, turn, filled, out = (tree.nodes.new(kind) for kind in ('GeometryNodeVolumeCube', 'GeometryNodeTransform',
+        'GeometryNodeSetMaterial', 'NodeGroupOutput'))
+    for one, other in zip((cube, turn, filled), (turn, filled, out)):
+        tree.links.new(one.outputs[0], other.inputs['Geometry'])
+    made.collection.objects.link(fog := bpy.data.objects.new('fog falls', bpy.data.volumes.new('fog falls')))
+    fog.modifiers.new('fog falls', 'NODES').node_group = tree
+    filled.inputs['Material'].default_value = haze = bpy.data.materials.new('fog falls')
+    nodes, links = haze.node_tree.nodes, haze.node_tree.links
+    nodes.remove(nodes['Principled BSDF'])
+    absorber, named, scaled = (nodes.new('ShaderNode' + kind) for kind in ('VolumeAbsorption', 'Attribute',
+        'VectorMath'))
+    absorber.inputs['Color'].default_value, named.attribute_name, scaled.operation = (0, 0, 0, 1), 'density', 'SCALE'
+    links.new(named.outputs['Color'], scaled.inputs[0])
+    links.new(absorber.outputs[0], nodes['Material Output'].inputs['Volume'])
+    was = preferences.device
+    for typed, n in (False, 4), (False, 8), (True, 4):
+        for k in 'XYZ': cube.inputs['Resolution ' + k].default_value = n
+        scaled.inputs['Scale'].default_value, absorber.inputs['Density'].default_value = 1e-5 if typed else 0.3, 0.3
+        for link in [*scaled.outputs[0].links]: links.remove(link)
+        links.new(scaled.outputs[0], absorber.inputs['Color' if typed else 'Density'])
+        bpy.context.view_layer.update()
+        due = math.exp(-0.3 * (n + typed) * 2 / (n - 1))
+        for preferences.device in ('OPTIX', 'VULKAN'):
+            seen = render(made, 16).mean()
+            assert abs(seen - due) < 0.003, ('fog falls', typed, n, preferences.device, float(seen), due)
+    preferences.device, bpy.context.window.scene = was, scene
+fog_falls()
+
 # A renderer that fails while the scene is still written to it, here for want of a GPU, tells why and fails the F12
 # alone: cut off, the write left the render without a result, on which OpenEXR crashes Blender, so in one of its own
 for backend in ('OPTIX', 'VULKAN'):
