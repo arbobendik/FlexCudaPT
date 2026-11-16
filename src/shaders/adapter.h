@@ -30,6 +30,7 @@ static __device__ SampleBSDF fcptSampleHair(float3 hair, float3 albedo, float3 t
 static __device__ unsigned fcptLayers(FKHit hit);
 static __device__ float fcptMajorant(unsigned filling);
 static __device__ bool fcptVaryingUsed();
+static __device__ FKMedium fcptOutsideMedium(FKHit hit);
 static __device__ __noinline__ FKMedium fcptCameraMedium(float3 direction, float distance, unsigned* filling);
 struct MediumRay;  // FlexKernels' path a varying medium is shaded for, which mediumAt takes
 static __device__ FKMedium fcptMediumAt(unsigned filling, float3 p, float3 dir, MediumRay ray, float3* glow);
