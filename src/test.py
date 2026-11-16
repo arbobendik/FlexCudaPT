@@ -3,7 +3,7 @@
 # methods and compares.
 import bpy, bmesh, bpy_extras.object_utils, gc, gpu, io, math, numpy, os, struct, subprocess, sys, threading, time, types
 import weakref, zlib
-from mathutils import Color, Matrix
+from mathutils import Color, Matrix, Vector
 
 SIZE = 64
 COLOR = (0.8, 0.2, 0.1)
@@ -2680,7 +2680,7 @@ with offscreen.bind():
 assert numpy.allclose(drawn[..., :3].mean((0, 1)), 1, atol=0.01), ('exported anew', drawn[..., :3].mean((0, 1)))
 
 # A camera that moved changes no step, as each request carries it: with a value changed, the update Blender reports
-# pipes the steps; with an object parented to it, moved too, the whole scene, as an export anew pipes it; alone, nothing
+# pipes the steps; with an object parented to it, moved too, the moves, then the steps; alone, nothing
 def cameraed():  # A moved camera's updates
     shown, moving = bpy.context.window.scene, opened('moved camera')
     moving.camera = bpy.data.objects.new('moved camera', bpy.data.cameras.new('moved camera'))
@@ -2695,24 +2695,24 @@ def cameraed():  # A moved camera's updates
         meshes[-1].parent, meshes[-1].location.z = parent, -2 if parent else 0
     for ob in (moving.camera, *meshes): moving.collection.objects.link(ob)
     color = meshes[0].data.materials[0].node_tree.nodes['Principled BSDF'].inputs['Base Color']
-    exporter = exported()
-    def piped():  # The kind and bytes start() pipes on the updates Blender reports
+    exporter, kinds = exported(), []
+    exporter.start = lambda depsgraph, keeping=False: Viewport.engine.start(exporter, depsgraph, keeping)
+    def piped():  # The kind start() pipes first on the updates Blender reports, each message's kind in kinds
         run = lambda _, graph: Viewport.engine.start(exporter, graph)
-        exporter.requests = io.BytesIO()
+        kinds[:], exporter.requests = [], types.SimpleNamespace(writelines=lambda parts: kinds.append(struct.unpack(
+            '<I', (parts := [*parts])[0][:4])[0]))
         bpy.app.handlers.depsgraph_update_post.append(run)
         bpy.context.view_layer.update()
         bpy.app.handlers.depsgraph_update_post.remove(run)
-        data = exporter.requests.getvalue()
-        return struct.unpack('<I', data[:4])[0] if data else None, data
+        return kinds[0] if kinds else None
     moving.camera.location.x, color.default_value = 0.5, (0.2, 0.4, 0.6, 1)
-    kind, data = piped()
-    assert kind == flex.SCENE and data == exported().requests.getvalue(), ('camera and child moved', kind)
+    assert piped() == flex.UPDATE and kinds == [flex.UPDATE, flex.STEPS], ('camera and child moved', kinds)
     meshes[1].parent = None
     piped()
     moving.camera.location.x, color.default_value = 1, (0.6, 0.4, 0.2, 1)
-    assert piped()[0] == flex.STEPS, 'camera moved, a value changed'
+    assert piped() == flex.STEPS, 'camera moved, a value changed'
     moving.camera.location.x = 1.5
-    assert piped()[0] is None, 'camera moved alone'
+    assert piped() is None, 'camera moved alone'
     bpy.context.window.scene = shown
 cameraed()
 
@@ -3401,8 +3401,9 @@ gc.collect()
 assert scene.render.use_persistent_data and engines[0](), 'user persistent data kept'
 scene.render.use_persistent_data = False
 # A kept engine's F12 renders what an engine anew does after the edits Blender hands it at once: a material's value and
-# another object's camera visibility together, and fewer samples than it last traced; and a lamp hidden from the camera
-# in fog, which it sees through the fog until hidden, unlike the lamp seen
+# another object's camera visibility together, fewer samples than it last traced, and the camera moved and its lens
+# changed with a value; and a lamp hidden from the camera in fog, which it sees through the fog until hidden, unlike the
+# lamp seen
 scene = opened('kept')
 scene.camera = add(bpy.data.cameras.new('kept'), (0, 0, 2))
 scene.flex_samples, scene.flex_denoise, scene.render.use_persistent_data = 16, False, True
@@ -3417,12 +3418,43 @@ def anew():  # The F12 an engine anew renders, the kept one let go
     return rendered
 for name, edit in (('values and visibility', lambda: (setattr(floor.inputs['Base Color'], 'default_value',
         (0.2, 0.6, 0.3, 1)), setattr(bpy.data.objects['kept cover'], 'visible_camera', False))),
-        ('fewer samples', lambda: setattr(scene, 'flex_samples', 8))):
+        ('fewer samples', lambda: setattr(scene, 'flex_samples', 8)),
+        ('camera and a value', lambda: (setattr(scene.camera, 'location', (0.05, 0, 2)),
+        setattr(scene.camera.data, 'lens', scene.camera.data.lens + 2),
+        setattr(floor.inputs['Base Color'], 'default_value', (0.3, 0.6, 0.2, 1))))):
     render()  # The engine kept for the edit
     edit()
     kept = render()
     # To rounding: the kept engine may run the native tier, which differs from the special by fmad's rounding alone
     assert numpy.mean(numpy.abs(kept - anew()) > 1e-3) < 0.005, ('kept export', name)
+scene.render.use_persistent_data = False
+# A camera moved, its lens changed with it, adds no step to a value edited in the same update: a kept export pipes the
+# steps, not the scene
+moving = exported()
+moving.start = lambda depsgraph, keeping=False: Viewport.engine.start(moving, depsgraph, keeping)
+moving.requests, run = io.BytesIO(), lambda _, graph: Viewport.engine.start(moving, graph, True)
+bpy.app.handlers.depsgraph_update_post.append(run)
+scene.camera.location.x, scene.camera.data.lens = 0.1, scene.camera.data.lens + 1
+floor.inputs['Base Color'].default_value = (0.6, 0.3, 0.2, 1)
+bpy.context.view_layer.update()
+bpy.app.handlers.depsgraph_update_post.remove(run)
+assert moving.requests.getvalue()[:4] == struct.pack('<I', flex.STEPS), 'camera with a value'
+# An object moved where an Action re-tags another's material at the frame, as each F12 evaluates it, with a value
+# edited beside it: a kept engine's F12 pipes the moves, then the steps, no scene, and renders as an F12 anew
+paint = bpy.data.objects['kept cover'].active_material.node_tree.nodes['Principled BSDF'].inputs['Base Color']
+for frame, color in ((1, (0.8, 0.2, 0.1, 1)), (2, (0.1, 0.6, 0.2, 1))):
+    paint.default_value = color
+    paint.keyframe_insert('default_value', frame=frame)
+scene.frame_set(1)
+scene.render.use_persistent_data, flex.Flex.start = True, tapped
+render()  # The engine kept, the Action its own
+kinds[:] = []
+bpy.data.objects['kept cover'].location.x, floor.inputs['Roughness'].default_value = -0.2, 0.3
+moved = render()
+flex.Flex.start = start
+assert kinds[:2] == [flex.UPDATE, flex.STEPS] and flex.SCENE not in kinds and numpy.mean(numpy.abs(moved - anew())
+    > 1e-3) < 0.005, ('kept move', kinds)
+paint.id_data.animation_data_clear()
 scene.render.use_persistent_data = False
 scene = fogged('kept fog', (3, 3, 1), 64)
 scene.camera.location.z, scene.render.use_persistent_data, scene.flex_restir = 0.5, True, False
@@ -3485,6 +3517,14 @@ for kept, animate in ((True, lambda: (setattr(bpy.data.objects['shown'], 'hide_r
         alone = render()
         assert abs(frame.mean() / alone.mean() - 1) < 0.01, ('reused frame as alone', kept, preferences.device,
             frame.mean(), alone.mean())
+scene.flex_samples = 128  # Reuse Samples above Samples: the reused frame traces its 192, not started over past 128
+for preferences.device in ('OPTIX', 'VULKAN'):
+    for animated in bpy.data.objects: animated.animation_data_clear()
+    bpy.data.objects['shown'].hide_render, bpy.data.objects['hidden'].hide_render = True, False
+    keys(bpy.data.objects['hidden'], 'location', (-0.8, 0, 0.5), (0.8, 0, 0.5))
+    counts[:] = []
+    bpy.ops.render.render(animation=True, scene=scene.name)
+    assert counts[-1] == 192, ('reused past the samples', preferences.device, counts)
 flex.Flex.trace, preferences.device = trace, device
 
 # An orthographic view projects in parallel: two unit squares, one 3 units further, cover alike (64 / 3)^2 pixels in a
@@ -3520,6 +3560,73 @@ with offscreen.bind():
 drawn = lit(drawn)
 assert all(abs(n - area) < 0.1 * area for n in drawn[:2]) and drawn[2] > 0.5 * (0.4 * SIZE / 3) ** 2, \
     f'ortho viewport {drawn}'
+
+# A panoramic camera sees each direction at its u and v: a sphere of radius 0.5 glowing 10 units off, its light's
+# centroid within half a pixel of its center's, the white world 1 elsewhere, on OptiX. Equirectangular, u and v
+# its longitude to the right and latitude over their ranges; central cylindrical, its angle to the right and the height
+# it crosses a cylinder of the radius at over theirs
+scene = opened('panorama', (1, 1, 1))
+scene.render.resolution_x, scene.render.resolution_y, scene.flex_samples = 128, 64, 16
+scene.camera = add(bpy.data.cameras.new('panorama'), (0, 0, 0), (math.pi / 2, 0, 0))  # Forward y, left -x, up z
+lens = scene.camera.data
+lens.type, lens.longitude_min, lens.longitude_max = 'PANO', -math.pi / 2, math.pi
+lens.latitude_min, lens.latitude_max = -math.pi / 4, math.pi / 2
+lens.central_cylindrical_range_u_min, lens.central_cylindrical_range_u_max = -2, 2
+lens.central_cylindrical_range_v_min, lens.central_cylindrical_range_v_max, lens.central_cylindrical_radius = -0.5, 1, 2
+glow = shape('panorama glow', lambda bm: bmesh.ops.create_icosphere(bm, subdivisions=3, radius=0.5), (0, 0, 0))
+glow.inputs['Base Color'].default_value, glow.inputs['Emission Strength'].default_value = (0, 0, 0, 1), 10
+right, up = math.radians(40), math.radians(20)
+for kind, d, uv in (('EQUIRECTANGULAR', (math.cos(up) * math.cos(right), -math.cos(up) * math.sin(right),
+        math.sin(up)), ((right + math.pi / 2) / (1.5 * math.pi), (up + math.pi / 4) / (0.75 * math.pi))),
+        ('CENTRAL_CYLINDRICAL', (math.cos(1), -math.sin(1), 0.15), (3 / 4, 0.8 / 1.5))):
+    lens.panorama_type = kind
+    bpy.data.objects['panorama glow'].location = 10 * Vector((-d[1], d[0], d[2])).normalized()
+    preferences.device = 'OPTIX'
+    bpy.ops.render.render(scene=scene.name, write_still=True)
+    seen = numpy.array(bpy.data.images.load(scene.render.filepath).pixels).reshape(64, 128, 4)[..., :3].mean(2) - 1
+    at = numpy.array(uv) * (128, 64)
+    x, y = numpy.meshgrid(numpy.arange(128) + 0.5, numpy.arange(64) + 0.5)
+    centroid = numpy.array(((seen * x).sum(), (seen * y).sum())) / seen.sum()
+    assert numpy.hypot(*(centroid - at)) < 0.5 and abs(seen[numpy.hypot(x - at[0], y - at[1]) > 6]).max() < 1e-5, \
+        ('panorama', kind, centroid, at)
+# On Vulkan a panoramic camera is refused by name: its export raises before a scene is piped, so nothing is traced
+preferences.device, traced, trace = 'VULKAN', [], flex.Flex.trace
+flex.Flex.trace = lambda self, *args: traced.append(True) or trace(self, *args)
+reported, stderr = io.StringIO(), sys.stderr
+sys.stderr = reported
+try: bpy.ops.render.render(scene=scene.name)
+except RuntimeError as error: print(error, file=reported)
+sys.stderr, flex.Flex.trace, preferences.device = stderr, trace, device
+assert 'Flex: panoramic cameras render on OptiX only, not on Vulkan' in reported.getvalue() and not traced, \
+    ('panorama on Vulkan', reported.getvalue()[-300:], traced)
+
+# An animation's frame reusing the last one's reservoirs reprojects them through its panorama: an equirectangular
+# camera turned 5 degrees between frames renders the second within 1% of that frame alone, on OptiX
+scene = opened('turned panorama')
+scene.render.resolution_x, scene.render.resolution_y = 64, 32
+scene.flex_samples, scene.flex_reuse_samples, scene.flex_reuse, scene.flex_denoise = 256, 192, True, False
+scene.frame_start, scene.frame_end = 1, 2
+scene.camera = add(bpy.data.cameras.new('turned panorama'), (0, -4, 3))
+scene.camera.data.type, scene.camera.data.panorama_type = 'PANO', 'EQUIRECTANGULAR'
+keys(scene.camera, 'rotation_euler', (0.93, 0, 0), (0.93, 0, math.radians(5)))
+turned = shape('turned cube', lambda bm: bmesh.ops.create_cube(bm, size=1), (0.8, 0, 0.5))
+ground = shape('turned floor', lambda bm: bmesh.ops.create_grid(bm, size=3), (0, 0, 0))
+for bsdf, color in ((turned, (0.8, 0.1, 0.1, 1)), (ground, (0.8, 0.8, 0.8, 1))):
+    bsdf.inputs['Base Color'].default_value, bsdf.inputs['Roughness'].default_value = color, 1
+add(bpy.data.lights.new('turned sun', 'SUN'), (0, 0, 0), (0.8, 0, 0.6)).data.energy = 3
+counts, trace = [], flex.Flex.trace
+flex.Flex.trace = lambda self, *args: (traced := trace(self, *args), counts.append(int(traced[1][0, 0, 3])))[0]
+preferences.device = 'OPTIX'
+scene.frame_set(1)
+bpy.ops.render.render(animation=True, scene=scene.name)
+frame = numpy.array(bpy.data.images.load(scene.render.frame_path(frame=2)).pixels).reshape(-1, 4)[:, :3]
+reused = counts[-1]
+scene.frame_set(2)
+bpy.ops.render.render(scene=scene.name, write_still=True)
+alone = numpy.array(bpy.data.images.load(scene.render.filepath).pixels).reshape(-1, 4)[:, :3]
+assert reused == 192 and abs(frame.mean() / alone.mean() - 1) < 0.01, ('turned panorama', reused, frame.mean(),
+    alone.mean())
+preferences.device, flex.Flex.trace = device, trace
 
 # Flex offers Blender's shading nodes, shows the panels whose settings it reads, hides those it ignores, and draws its
 # own of what it reads of a light, of an object's visibility and of a world, each property one the export reads
