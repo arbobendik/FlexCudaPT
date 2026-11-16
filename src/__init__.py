@@ -1918,11 +1918,14 @@ def panorama(camera, mirrored=False):  # A camera's panorama: its number, 0 for 
     data = camera and camera.type == 'CAMERA' and camera.data
     if data and data.type == 'CUSTOM': raise ValueError('Flex: custom cameras need OSL, which Flex does not run')
     if not data or data.type != 'PANO': return 0, *[0.0] * 6
+    radius = data.central_cylindrical_radius
     low, high, bottom, top = (data.latitude_min, data.latitude_max, data.central_cylindrical_range_v_min,
         data.central_cylindrical_range_v_max)
     if mirrored: low, high, bottom, top = -high, -low, -top, -bottom
     ranges = {'EQUIRECTANGULAR': (data.longitude_min - data.longitude_max, -data.longitude_min,
-        low - high, math.pi / 2 - low)}
+        low - high, math.pi / 2 - low), 'CENTRAL_CYLINDRICAL': (
+        -data.central_cylindrical_range_u_min, -data.central_cylindrical_range_u_max,
+        bottom / radius, top / radius)}
     if data.panorama_type not in ranges:
         raise ValueError(f"Flex: the {data.bl_rna.properties['panorama_type'].enum_items[data.panorama_type].name} "
             'panorama is not supported')
