@@ -1739,7 +1739,7 @@ class Flex(bpy.types.RenderEngine):
     def __init__(self, source):  # Blender calls it twice: with the engine it made, then with this instance itself
         super().__init__(source)
         if source is self: return
-        self.visible = ()  # Names of the instances the renderer was last started on
+        self.visible = None  # Names of the instances the renderer was last started on, none before
         self.slots = {}  # First triangle, triangle count and key of each instance exported, by its index
         self.varying = set()  # Of those, the ones whose volume varies: their bounds, made where they are, made anew
         self.volumes = {}  # Of each instance exported filling a volume, by its index: its triangles' BVH in the world and
@@ -1826,7 +1826,7 @@ class Flex(bpy.types.RenderEngine):
         shaded = same and self.shape and len(depsgraph.updates) and not moved and all(not (geometric(update)
             or update.is_updated_transform and not camera(update) or isinstance(update.id, bpy.types.Image))
             for update in depsgraph.updates)
-        self.visible = visible
+        self.visible = None  # Until piped: an export that raises exports anew next
         self.upended = MIRRORED[0] = mirrored
         scene = depsgraph.scene_eval
         # Per object, after none for a scene without triangles, in the renderer's order: vertices, normals, texture
@@ -2131,7 +2131,7 @@ class Flex(bpy.types.RenderEngine):
             bm = bmesh.new()
             if ob.type == 'CURVES' or pathed(ob):  # Its strands: anew when it moved
                 if moved and (ob.name in moved or instance.is_instance and instance.parent.name in moved):
-                    if ~i not in self.slots: return self.start(setattr(self, 'visible', None) or depsgraph)
+                    if ~i not in self.slots: return self.start(depsgraph)
                     record(~i, instance, ob, (0, self.slots[~i][1], STRANDS))  # Its transform and info alone
                     for column in columns: column.append(column[0])
                 if not moved and not (ob.hide_render and not instance.is_instance): hair(i, instance, ob)
@@ -2383,16 +2383,23 @@ class Flex(bpy.types.RenderEngine):
         if moved:
             if varying or self.box != 2 ** 32 - 1 or not all(self.slots.get(i, ())[1:] == (count, key)
                     for i, count, key in slots):  # Or the world's box, which what moved may leave
-                self.visible = None
                 return self.start(depsgraph)
             self.volumes.update(volumes)
             self.requests.writelines((struct.pack('<2I', UPDATE, len(slots)), *(array for k, (i, count, _) in
                 enumerate(slots) for array in (struct.pack('<2I', self.slots[i][0], len(columns[0][k + 1])),
                 *(column[k + 1].astype('f') for column in columns[:8]), instances[k][3][21:40].astype('f'),
                 instances[k][3][:21].astype('f')))))
+            self.visible = visible
             return
         world = scene.world and scene.world.node_tree.get_output_node('CYCLES')
-        world = program(resolve(world.inputs['Surface']) if world else BLACK)
+        surface = resolve(world.inputs['Surface']) if world else BLACK
+        # The grid the world bakes over: its largest Environment Texture's, else 1024 x 512; none where its emission is
+        # the same every way
+        sizes = [tuple(node.image.size) for node in world.id_data.nodes if node.type == 'TEX_ENVIRONMENT' and node.image
+            and node.image.size[0]] if world else []
+        grid = max(sizes, key=lambda size: size[0] * size[1], default=(1024, 512)) if isinstance(fold(surface)[4],
+            tuple) else (0, 0)
+        world = program(surface)
         materials.append([(*world[:2], 0, 1, 0, world[1])])
         shape = [op[0] for op in ops + aside[0]], [(row[1], row[2], row[0] > 0, *row[3:]) for layers in rows.values()
             for row in layers], textures
@@ -2449,7 +2456,6 @@ class Flex(bpy.types.RenderEngine):
                     textures[key][:3] != entry[:3] for key, entry in self.shape[2].items() if isinstance(key, Bake)) \
                     or any(entry[2] >> 26 & 2 for key, entry in textures.items()  # and no image a Bump now
                     if isinstance(key, tuple) and key[0] in derived):  # differentiates stays compacted
-                self.visible = None
                 return self.start(depsgraph)
             read = {texel for code, texel, *_ in ops if [*OPS][code].startswith(('IMAGE', 'ALPHA'))}  # The tables
             tables = {key: [] for key, entry in textures.items()
@@ -2458,10 +2464,14 @@ class Flex(bpy.types.RenderEngine):
             means = {key: texture(SOURCES[key], {}, tables[key])[3] for key in tables}
             if any((means[key] != textures[key][3]).any() for key in tables):
                 self.shape[2].update({key: (*textures[key][:3], means[key]) for key in tables})
+                self.visible = visible  # Its steps again, as the same scene's
                 return self.start(depsgraph)
             # Then per table its first texel, texel count and texels, until a count of 0, those only bakes read flagged
             # in bit 31, and with bakes to run again their images, as piped, and tiles; per program its first step and
-            # light power hint, until a first of 2^32 - 1; then the count and programs of the bakes to run again
+            # light power hint, until a first of 2^32 - 1; then the count and programs of the bakes to run again; then
+            # the world's grid where the world or a node group changed, else none, its last bake kept
+            regrid = grid if any(isinstance(update.id, (bpy.types.World, bpy.types.NodeTree))
+                for update in depsgraph.updates) else (0, 0)
             def anew(key):  # An image only bakes read, read again as piped
                 texture(types.SimpleNamespace(type='TEX_IMAGE', image=key[0], extension=key[1]), {}, data := [])
                 return data
@@ -2473,7 +2483,8 @@ class Flex(bpy.types.RenderEngine):
             self.requests.writelines((struct.pack('<2I', STEPS, len(ops)), numpy.array(ops, 'I'), *(part for first,
                 width, data in tables for part in (struct.pack('<2I', first, width), *data)), struct.pack('<2I', 0, 0),
                 numpy.array([*hints.items(), (2 ** 32 - 1, 0)], 'u4, f4'), struct.pack('<I', len(again)),
-                numpy.array(again, 'I')))
+                numpy.array(again, 'I'), struct.pack('<2I', *regrid)))
+            self.visible = visible
             return
         self.shape, self.hairs = shape, [*HAIRS]
         firsts = numpy.cumsum([0] + [count for _, count, _ in slots])
@@ -2490,7 +2501,8 @@ class Flex(bpy.types.RenderEngine):
         # the point and segment counts, per point its position and radius, per segment its first point and strand and
         # its bounds, per strand its first point, point count, random number, root's UV and color, and per segment its
         # strand's material; then the texels and the programs of the bakes; then each image's width and height, RGBA8
-        # in its bit 26, and its texels; the hair tables' count and entries after the steps, baked as the rest loads
+        # in its bit 26, and its texels; the hair tables' count and entries after the steps, baked as the rest loads;
+        # last the instancer attributes and the world's grid
         self.requests.writelines((struct.pack('<11I', SCENE, firsts[-1], len(ops), piped, baked[0], len(bakes), rows,
             counts[1], sum(map(len, columns[0])), len(instances), counts[2]), numpy.array(ops, 'I'),
             struct.pack('<I', len(HAIRS)), numpy.array([*HAIRS], 'f'),
@@ -2503,7 +2515,8 @@ class Flex(bpy.types.RenderEngine):
             numpy.hstack((rows[:, :1].view('I'), rows[:, 1:].astype('I')))] for segment in segments),
             *texels, numpy.array(bakes, 'I'),
             numpy.array([shape for _, shape in images], 'I'), *(entry for entry, _ in images),
-            struct.pack('<I', len(attributes) * len(INSTANCER)), *attributes))
+            struct.pack('<I', len(attributes) * len(INSTANCER)), *attributes, struct.pack('<2I', *grid)))
+        self.visible = visible
 
     # Samples launched, then radiance sums and sample count per pixel, rows bottom to top, after up to launches more
     # samples, at most the first of sampling's samples or, reusing the last view's reservoirs, the second, of the view
@@ -2682,6 +2695,7 @@ class Flex(bpy.types.RenderEngine):
 
     def view_draw(self, context, depsgraph):  # Draws the viewport's view, after a few more samples while it lacks any
         if self in yielding: return self.show(context, depsgraph.scene)
+        if self.visible is None: return  # No scene piped to trace
         if (context.region_data.view_matrix.determinant() < 0) != self.upended:  # In or out of a mirrored camera's view
             self.view_update(context, depsgraph)  # without an update from Blender: the scene's programs turned over
             if self.visible is None: return
