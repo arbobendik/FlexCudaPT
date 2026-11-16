@@ -100,9 +100,9 @@ OPS = {'END': lambda *surface: numpy.sum(numpy.resize(surface[4], 3)), **dict.fr
     'TRANSFORM', 'BOX', 'SHIFT', 'SHIFTED', 'BUMP', 'STORE', 'LOAD', 'ANIMATED', 'BAKED')),
     'SPECULAR': lambda tint: tint, 'TRANSLUCENT': lambda color: color, 'SHEEN': lambda color: color, 'INSTANCER': None,
     'ANISOTROPIC': lambda anisotropy: anisotropy, 'MEDIUM': None, 'CURVES': None, 'HAIR_INFO': None,
-    'HAIR': lambda level: level, 'PHASE': lambda g: g, 'DEEP': None}  # MEDIUM and
-# CURVES steps past every program's end, of a scene whose media vary from point to point, so the renderer tracks those
-# it fills alone, and of one with strands
+    'HAIR': lambda level: level, 'PHASE': lambda g: g, 'WORLD': None, 'DEEP': None}  # MEDIUM,
+# CURVES and WORLD steps past every program's end, of a scene whose media vary from point to point, so the renderer
+# tracks those it fills alone, of one with strands, and of one whose world has a volume
 # Surface: expressions of its normal, albedo, metallic, roughness, emissive, transparency, ior, specular tint, specular
 # level, coverage, absorption, density, scattering color, translucent color, sheen color and roughness, and anisotropy,
 # its rotation and tangent, the last six of which a program carries only marked
@@ -1675,6 +1675,7 @@ class Flex(bpy.types.RenderEngine):
         self.varying = set()  # Of those, the ones whose volume varies: their bounds, made where they are, made anew
         self.volumes = {}  # Of each instance exported filling a volume, by its index: its triangles' BVH in the world and
         # its first triangle of a material filling it
+        self.box = 2 ** 32 - 1  # The instance of the world's box, none without a world volume
         self.mirrored = False  # Whether the view last asked for is, by its camera's negative scale
         self.upended = False  # Whether the scene last piped was exported for such a view
         self.facing = None  # Whether a viewport's view is one, none of a render, whose scene's camera tells
@@ -1737,7 +1738,8 @@ class Flex(bpy.types.RenderEngine):
         if mirrored is None: mirrored = bool(viewer) and stands.determinant() < 0
         same = visible == self.visible and not references & changed and mirrored == self.upended
         if same and all(isinstance(update.id, (bpy.types.Scene, bpy.types.Camera))
-                or getattr(update.id, 'type', '') == 'CAMERA' for update in depsgraph.updates): return
+                or getattr(update.id, 'type', '') == 'CAMERA' for update in depsgraph.updates) and (
+                self.box == 2 ** 32 - 1 or not vars(self).get('eye')): return
         moved = same and all(isinstance(update.id, (bpy.types.Scene, bpy.types.Camera, bpy.types.Object,
             bpy.types.Action)) for update in depsgraph.updates) and changed
         # Materials' values alone changed, as an animated one's by frame: the steps go anew, while they keep their shape
@@ -1953,10 +1955,12 @@ class Flex(bpy.types.RenderEngine):
         points, segments, hairs, bounds, roots, spaces = [numpy.empty((0, 4), 'f')], [], [], [], [], {}  # Strands:
         # their points in their object's space and radius; per segment its first point and strand, material and bounds;
         # per strand its first point, point count, random number, root's UV and color; per object its texture space
-        # Opaque in bit 0; hidden from shadows in bit 1, an object's or a light's casting none, which bit 2 marks too
+        # Opaque in bit 0; hidden from shadows in bit 1, an object's or a light's casting none, which bit 2 marks too;
+        # one filling a volume in bit 3 instead, its faces met by shadow rays, which pass it and its medium whole
         dark = lambda ob: ob.type == 'LIGHT' and not ob.data.use_shadow
         flags = lambda row: functools.reduce(lambda a, b: a | b, (int(layer[2]) for layer in row))  # What any layer is
-        tabled = lambda shades, ob: numpy.array([(*row[0][:2], not ob.visible_camera, len(row), 2 | dark(ob) << 2
+        tabled = lambda shades, ob, filling=False: numpy.array([(*row[0][:2], not ob.visible_camera, len(row), 8 if filling
+            else 2 | dark(ob) << 2
             | flags(row) & 128 if not ob.visible_shadow or dark(ob) else flags(row), row[0][3] if len(row[0]) > 3
             else row[0][1]) for row in shades])  # Per slot a material
         pathed = lambda ob: [(system, m) for m in ob.modifiers if ob.type == 'MESH' and m.type == 'PARTICLE_SYSTEM'
@@ -2232,7 +2236,7 @@ class Flex(bpy.types.RenderEngine):
             for column, array in zip(columns, (positions if world else point, (normals if world else
                 normal.reshape(-1, 3)[loops]).reshape(-1, 3, 3), orco, point, uv, color, tangent,
                 passes[numpy.minimum(index, len(passes) - 1)])): column.append(array)
-            materials.append(tabled(shades, ob)[index])
+            materials.append(tabled(shades, ob, i in volumes and not ob.visible_shadow)[index])
             if key and not world: entries[key] = entry  # Not under an update, which pipes each mesh moved
             media = ((0,) * 6, 0)
             if i in volumes:  # Its volumes' bound inside its points: in the world, its object and their generated
@@ -2402,11 +2406,11 @@ class Flex(bpy.types.RenderEngine):
         self.mirrored = mirrored = matrix.determinant() < 0
         radius, focus, blades, rotation, ratio = lens(camera)
         if mirrored: y, rotation = -y, -rotation
-        # Request on stdin: sampling, launches, size, settings, the volume the camera is in, the camera's origin and its
-        # ray direction per NDC x, per NDC y and at the center (orthographic: the rays' offsets), then the thin lens and
-        # whether orthographic, and the near and far planes' depths.
-        self.requests.write(struct.pack(f'<3I2f{4 + len(settings)}I20f', REQUEST, *sampling, launches, width, height,
-            *settings, medium, *matrix.translation, *x, *y, *center, radius, focus, blades, rotation, ratio,
+        # Request on stdin: sampling, launches, size, settings, the volume the camera is in, the world's box, the
+        # camera's origin and its ray direction per NDC x, per NDC y and at the center (orthographic: the rays'
+        # offsets), then the thin lens and whether orthographic, and the near and far planes' depths.
+        self.requests.write(struct.pack(f'<3I2f{5 + len(settings)}I20f', REQUEST, *sampling, launches, width, height,
+            *settings, medium, self.box, *matrix.translation, *x, *y, *center, radius, focus, blades, rotation, ratio,
             ortho, near, far))
         self.requests.flush()
         # Launches, memory and the view's sums; none if the renderer stopped, which fails the render
