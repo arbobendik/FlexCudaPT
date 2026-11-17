@@ -24,15 +24,19 @@ struct Projection { uint type; float range[4], shift[2]; };
     LIGHT_PATH, WHITE_NOISE, VORONOI, MAGIC, BRICK, OBJECT, VERTEX_COLOR, VERTEX_ALPHA,
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
-    TOON, SELECT, PANORAMA, DEEP };
-// MEDIUM, CURVES, WORLD and SKY no program takes: a scene's varying media, strands, world volume and world sampled by
-// its luminance; PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
-// distribution, TOON a toon lobe; SELECT, per channel, the second value where the first is not 0, else the third
+    TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, DEEP };
+// MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
+// sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
+// exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
+// distribution, TOON a toon lobe; SELECT, per channel, the second value where the first is not 0, else the third;
+// DISPERSION a transmission's IOR spread by wavelength; WORLD_PATH, which no program takes, a world that reads
+// Light Path
 struct Op { Code code; float3 value; };
 struct Surface {
     float3 normal, albedo; float metallic, roughness; float3 emissive; float transparency, ior; float3 tint;
     float level, coverage; float3 absorption; float density; float3 scatter, translucent, sheen; float sheen_roughness;
     float anisotropy, anisotropic_rotation; float3 tangent, glow, hair; float phase, velvet; float3 toon;
+    float dispersion;
 };
 // Visibility bit of shadow rays, which instances hidden from them clear; bit 7 of SceneMaterial.opaque marks surfaces
 // passing no light
@@ -599,6 +603,7 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
         CASE(PHASE) break;
         CASE(VELVET) break;
         CASE(TOON) break;
+        CASE(DISPERSION) break;
         CASE(HAIR) stack[top - 1] = normalize(transform(scene, tbn[0], 1, info)) * stack[top - 1].x; break; // Its fiber
         CASE(UV) stack[top++] = float3(at.u, at.v, 0); break;
         CASE(GENERATED) stack[top++] = at.generated; break;
@@ -810,7 +815,7 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
         used(ANISOTROPIC) && top > 18 ? stack[17].x : 0, used(ANISOTROPIC) && top > 18 ? stack[18] : float3(0, 0, 0),
         used(MEDIUM) && top > 19 ? stack[19] : float3(0, 0, 0), used(HAIR) && top > 20 ? stack[20] : float3(0, 0, 0),
         used(PHASE) && top > 21 ? stack[21].x : 0, used(VELVET) && top > 22 ? stack[22].x : 0,
-        used(TOON) && top > 23 ? stack[23] : float3(0, 0, 0));
+        used(TOON) && top > 23 ? stack[23] : float3(0, 0, 0), used(DISPERSION) && top > 24 ? stack[24].x : 0);
 }
 // Object-space MikkTSpace frame interpolated at the triangle's barycentrics
 float3x3 tangentSpace(float4* p, float3 n, float s, float t) {
@@ -1379,6 +1384,8 @@ struct VkScene : IScene {
     }
     // The emitter shaded before its shadow query
     [ForceInline] bool shadowFirst() { return false; }
+    // Whether the world reads Light Path, its sky samples then asked per lobe
+    [ForceInline] bool worldReadsPath() { return used(WORLD_PATH); }
     // The surface at a path's hit
     FKSurface surfaceAtPath(FKHit hit, float3 origin, uint init_random_state, float width, uint layer, uint depth,
         uint lobe, float3 dir) {
