@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 #include <pwd.h>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -122,6 +124,46 @@ inline OptixResult optixProgramGroupCreate(OptixDeviceContext, const OptixProgra
     return OPTIX_SUCCESS;
 }
 
+// What its cache file holds, if of the module's key, into the module's cache
+inline void mergeCache(OptixModule module) {
+    const std::string path = cacheFile();
+    uint64_t key = 0;
+    std::vector<char> data;
+    if (FILE* file = std::fopen(path.c_str(), "rb")) {
+        std::fseek(file, 0, SEEK_END);
+        data.resize(std::max(std::ftell(file) - long(sizeof(key)), 0l));
+        std::fseek(file, 0, SEEK_SET);
+        if (!std::fread(&key, sizeof(key), 1, file) || key != module->key) data.clear();
+        data.resize(std::fread(data.data(), 1, data.size(), file));
+        std::fclose(file);
+    }
+    const VkPipelineCacheCreateInfo given{.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+        .initialDataSize = data.size(), .pInitialData = data.data()};
+    VkPipelineCache cache;
+    vkCreatePipelineCache(vulkan.device, &given, nullptr, &cache);
+    vkMergePipelineCaches(vulkan.device, module->cache, 1, &cache);
+    vkDestroyPipelineCache(vulkan.device, cache, nullptr);
+}
+// The cache saved whole after the key with what the file holds by then, one at a time, as a renderer and its helpers
+// save to one file, through a file of its own renamed into place
+inline void saveCache(OptixModule module) {
+    const std::string path = cacheFile();
+    const int lock = open((path + ".lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0644);
+    if (lock >= 0) flock(lock, LOCK_EX);
+    mergeCache(module);
+    size_t size = 0;
+    vkGetPipelineCacheData(vulkan.device, module->cache, &size, nullptr);
+    std::vector<char> data(size);
+    vkGetPipelineCacheData(vulkan.device, module->cache, &size, data.data());
+    const std::string part = path + "." + std::to_string(getpid());
+    if (FILE* out = std::fopen(part.c_str(), "wb")) {
+        std::fwrite(&module->key, sizeof(module->key), 1, out), std::fwrite(data.data(), 1, size, out);
+        std::fclose(out);
+        std::rename(part.c_str(), path.c_str());
+    }
+    if (lock >= 0) close(lock);
+}
+
 inline OptixResult optixPipelineCreate(OptixDeviceContext, const OptixPipelineCompileOptions*,
     const OptixPipelineLinkOptions*, const OptixProgramGroup* groups, unsigned, char*, size_t*,
     OptixPipeline* pipeline) {
@@ -141,18 +183,7 @@ inline OptixResult optixPipelineCreate(OptixDeviceContext, const OptixPipelineCo
     const OptixModule module = groups[0]->module;
     if (vkCreateComputePipelines(vulkan.device, module->cache, 1, &info, nullptr, &(*pipeline)->pipeline))
         return OPTIX_ERROR_PIPELINE_LINK_ERROR;
-    // The cache saved whole after the key, through a file of its own renamed into place: two renderers saving at once
-    // leave one's whole, the other's pipeline coming again on its next save
-    size_t size = 0;
-    vkGetPipelineCacheData(vulkan.device, module->cache, &size, nullptr);
-    std::vector<char> data(size);
-    vkGetPipelineCacheData(vulkan.device, module->cache, &size, data.data());
-    const std::string file = cacheFile(), part = file + "." + std::to_string(getpid());
-    if (FILE* out = std::fopen(part.c_str(), "wb")) {
-        std::fwrite(&module->key, sizeof(module->key), 1, out), std::fwrite(data.data(), 1, size, out);
-        std::fclose(out);
-        std::rename(part.c_str(), file.c_str());
-    }
+    saveCache(module);
     return OPTIX_SUCCESS;
 }
 
