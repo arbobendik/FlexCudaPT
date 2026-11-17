@@ -1983,6 +1983,7 @@ class Flex(bpy.types.RenderEngine):
         super().__init__(source)
         if source is self: return
         self.visible = None  # Names of the instances the renderer was last started on, none before
+        self.tints = {}  # Of each object the renderer was last started on, its color and pass index
         self.slots = {}  # First triangle, triangle count and key of each instance exported, by its index
         self.varying = set()  # Of those, the ones whose volume varies: their bounds, made where they are, made anew
         self.volumes = {}  # Of each instance exported filling a volume, by its index: its triangles' BVH in the world and
@@ -1992,6 +1993,7 @@ class Flex(bpy.types.RenderEngine):
         self.upended = False  # Whether the scene last piped was exported for such a view
         self.facing = None  # Whether a viewport's view is one, none of a render, whose scene's camera tells
         self.shape = None  # Of the scene last piped: its steps' codes, rows' programs, opacity and emission, textures
+        self.kept = {}  # Of the scene last piped, the rows a later export may take again, by their keys
         self.cuts, self.placed, self.piped = {}, [], 0  # Of the scene last piped: what each row was cut over, each
         # unit's place (first texel of tiles, key, texture, program's hint and steps, value); texels piped before bakes
         self.texture = None  # The viewport's view as last traced
@@ -2030,16 +2032,23 @@ class Flex(bpy.types.RenderEngine):
     # settings and cameras, which need none. Objects that only moved or deformed update their triangles in place, as
     # FlexLight updates the slots of its instances, while they keep their count and the key of their materials: camera
     # visibility, those of their slots and a light's radiance, and its axes if it shapes its light by them.
-    def start(self, depsgraph):
+    # keeping: whether a later export of this engine may take this one's rows again, as a kept engine's
+    def start(self, depsgraph, keeping=False):
         # Each instance by its object's name, and each object's looks, its camera and shadow visibility and its slots'
         # materials, which an update of moves or of the steps alone keeps as last piped: any of them changed, all anew.
         # Read as the instances are iterated, past which an instance's object is not valid
         visible = [], {}
+        tints = {}  # Each object's color and pass index, which its info tells: another, piped with it as if it moved
         for instance in depsgraph.object_instances:
             ob = instance.object
             visible[0].append(ob.name)
-            if ob.name not in visible[1]: visible[1][ob.name] = (ob.visible_camera, ob.visible_shadow, *(slot.material
-                and slot.material.name for slot in ob.material_slots))
+            if ob.name not in visible[1]:  # Its materials' pass indices, whether renders hide it or its instancer and a
+                # lamp's shadow too, whose animation Blender reports as a change of shading alone
+                slots = [slot.material for slot in ob.material_slots]
+                visible[1][ob.name] = (ob.visible_camera, ob.visible_shadow, *(m and m.name for m in slots), *(m and
+                    m.pass_index for m in slots), ob.hide_render, ob.show_instancer_for_render, ob.type == 'LIGHT'
+                    and ob.data.use_shadow)
+                tints[ob.name] = *ob.color, ob.pass_index
         trees = (*bpy.data.node_groups, *(material.node_tree for material in (*bpy.data.materials, *bpy.data.worlds)))
         references = {node.object.name for tree in trees if tree for node in tree.nodes
             if node.type == 'TEX_COORD' and node.object}
@@ -2057,24 +2066,31 @@ class Flex(bpy.types.RenderEngine):
                 or getattr(update.id, 'type', '') == 'CAMERA' for update in depsgraph.updates) and (
                 self.box == 2 ** 32 - 1 or not vars(self).get('eye')): return
         near = viewer and viewer.type == 'CAMERA' and stands @ Vector((0, 0, -viewer.data.clip_start))
-        moved = same and all(isinstance(update.id, (bpy.types.Scene, bpy.types.Camera, bpy.types.Object,
-            bpy.types.Action)) for update in depsgraph.updates) and changed
-        # Materials' values alone changed, as an animated one's by frame: the steps go anew, while they keep their shape
-        # Blender 5.3 also flags an object's geometry where only a value of its material changed: not geometry where
-        # the object has no modifiers and its data changed in its shading alone
-        data = {update.id.original: update.is_updated_geometry for update in depsgraph.updates}
         # A camera that moved or changed changes no step, as each request carries it, unless the world's box holds its
         # near plane: neither its object nor its data geometry
         camera = lambda update: (isinstance(update.id, bpy.types.Camera)
             or getattr(update.id, 'type', '') == 'CAMERA') and self.box == 2 ** 32 - 1
+        # Of other data, what changed in its shading alone, as an Action's evaluation tags its users' at every frame:
+        # steps the update of moves pipes after it
+        retags = [update for update in depsgraph.updates if not isinstance(update.id, (bpy.types.Scene,
+            bpy.types.Camera, bpy.types.Object, bpy.types.Action, bpy.types.Image)) and not update.is_updated_geometry
+            and not update.is_updated_transform]
+        moved = same and all(isinstance(update.id, (bpy.types.Scene, bpy.types.Camera, bpy.types.Object,
+            bpy.types.Action)) or update in retags for update in depsgraph.updates) and (not retags or tints != self.tints
+            or any(update.is_updated_transform and not camera(update) for update in depsgraph.updates)) and changed
+        # Materials' values alone changed, as an animated one's by frame: the steps go anew, while they keep their shape
+        # Blender 5.3 also flags an object's geometry where only a value of its material changed: not geometry where
+        # the object has no modifiers and its data changed in its shading alone
+        data = {update.id.original: update.is_updated_geometry for update in depsgraph.updates}
         geometric = lambda update: update.is_updated_geometry and not camera(update) and not (
             isinstance(update.id, bpy.types.Object) and not update.id.modifiers
             and data.get(getattr(update.id.data, 'original', None)) is False)
         shaded = same and self.shape and len(depsgraph.updates) and not moved and all(not (geometric(update)
             or update.is_updated_transform and not camera(update) or isinstance(update.id, bpy.types.Image))
             for update in depsgraph.updates)
-        self.visible = None  # Until piped: an export that raises exports anew next
+        self.visible, self.tints = None, tints  # Until piped: an export that raises exports anew next
         self.upended = MIRRORED[0] = mirrored
+        tagged = {update.id.original for update in depsgraph.updates if isinstance(update.id, bpy.types.Material)}
         scene = depsgraph.scene_eval
         # Per object, after none for a scene without triangles, in the renderer's order: vertices, normals, texture
         # coordinates (the points in the mesh's texture space), object coordinates (the points in the object's space),
@@ -2268,13 +2284,59 @@ class Flex(bpy.types.RenderEngine):
         rows = {None: [program(GRAY)]}  # Rows of the surface each material renders; an empty slot renders gray
         subsurface = set()  # Materials whose subsurface scattering asked for their object's closedness: on open objects
         variant = lambda material: (material, None) if material in subsurface and not SEALING['closed'] else material
-        slotted = lambda ob: ob.material_slots or [types.SimpleNamespace(material=None)] * (ob.type == 'VOLUME')  # A
-        # volume object's slots, or the one empty slot the default volume fills
-        def shaded_row(material, filler=False):  # Its row, apart for the open objects of a material with subsurface
-            SEALING['asked'] = False  # scattering
+        # An object's slots; a volume object without any, one empty slot the default volume fills
+        slotted = lambda ob: ob.material_slots or [types.SimpleNamespace(material=None)] * (ob.type == 'VOLUME')
+        # A kept engine's rows: recorded as shaded, keyed once piped, taken again where key and places match
+        listed = lambda p: ('LIST', *map(listed, p)) if isinstance(p, list) else p
+        digest = lambda a: a is not None and hashlib.sha1(numpy.ascontiguousarray(a).tobytes()).digest()
+        def keyed(material, filler, closed, sealed, cut):
+            output = material and material.node_tree and material.node_tree.get_output_node('CYCLES')
+            parts = [resolve(output.inputs[name]) if output.inputs[name].is_linked and not SIDE.update(volume=name ==
+                'Volume') else None for name in ('Surface', 'Volume', 'Displacement')] if output else None
+            SIDE['volume'] = False
+            return (material, filler, closed, sealed, tuple(INSTANCER.items()), digest(cut.get('uv')),
+                digest(cut.get('triangles')), repr(cut.get('scales')), parts and expression_key(listed(parts)))
+        spots = lambda: (len(ops), len(aside[0]), len(bakes), len(placed), len(again), baked[0])
+        ledgers = lambda: (hints, aside[1], textures, tilings, units, SOURCES, MEDIA, FOLDED, PROGRAMS)
+        kept, spans = self.kept if shaded else {}, []
+        # Its row, apart for open objects of a material with subsurface scattering
+        def shaded_row(material, filler=False):
+            recording, at = (shaded or keeping) and not GRIDS, spots()
+            context = recording and (material, filler, SEALING['closed'], material in subsurface, dict(current))
+            key = shaded and recording and keyed(*context)
+            # Not where Blender evaluated its nodes anew, whose copies its row holds are freed: a ramp's or curves'
+            # values are no part of its key
+            if key in kept and kept[key][0] == at and getattr(material, 'original', None) not in tagged:
+                lists, dicts, sets, made, row, baked[0] = kept[key][1:]
+                for target, items in zip((ops, aside[0], bakes, placed, again), lists): target.extend(items)
+                for target, items in zip(ledgers(), dicts): target.update(items)
+                derived.update(sets[0]), subsurface.update(sets[1]), current.get('made', []).extend(made)
+                spans.append((key, context, kept[key]))
+                return row
+            before, hairs = recording and ([dict(d) for d in ledgers()], dict(HAIRS), set(derived), set(subsurface),
+                len(current.get('made', ()))), dict(HAIRS)
+            SEALING['asked'] = False
             row = shade(material, program, filler)
             if SEALING['asked']: subsurface.add(material)
+            if recording and HAIRS == hairs: spans.append((key, context, (at, spots(), [{k: v for k, v in d.items()
+                if k not in b or b[k] is not v} for d, b in zip(ledgers(), before[0])], (derived - before[2],
+                subsurface - before[3]), current.get('made', [])[before[4]:], row)))
             return row
+        # This export's rows by key in the steps path's form: a scene's at its final texels, of textures the bakes'
+        def recorded(moved):
+            rows = {}
+            for key, context, record in spans:
+                if len(record) == 6:
+                    at, end, dicts, sets, made, row = record
+                    steps = [(0, t, w, h & ~(3 << 30)) if moved is not None and c == 0 and not h >> 28 & 1
+                        else (c, t, w, h) for c, t, w, h in aside[0][at[1]:end[1]]]
+                    if moved is not None:
+                        dicts[3] = {moved[tile][0]: tiles for tile, tiles in dicts[3].items()}
+                        dicts[2] = {k: v for k, v in dicts[2].items() if isinstance(k, Bake)}
+                    record = at, [ops[at[0]:end[0]], steps, bakes[at[2]:end[2]], placed[at[3]:end[3]],
+                        again[at[4]:end[4]]], dicts, sets, made, row, end[5]
+                rows[key or keyed(*context)] = record
+            return rows
         slots, volumes = [], {}  # Index, triangle count and key of each instance exported; BVHs of those filling volumes
         varying = set()  # Those whose volume varies, bounded inside where they are: moved, exported anew
         cuts = {}  # What each material of each object was cut over
@@ -2382,7 +2444,7 @@ class Flex(bpy.types.RenderEngine):
             bm = bmesh.new()
             if ob.type == 'CURVES' or pathed(ob):  # Its strands: anew when it moved
                 if moved and (ob.name in moved or instance.is_instance and instance.parent.name in moved):
-                    if ~i not in self.slots: return self.start(depsgraph)
+                    if ~i not in self.slots: return self.start(depsgraph, keeping)
                     record(~i, instance, ob, (0, self.slots[~i][1], STRANDS))  # Its transform and info alone
                     for column in columns: column.append(column[0])
                 if not moved and not (ob.hide_render and not instance.is_instance): hair(i, instance, ob)
@@ -2640,13 +2702,15 @@ class Flex(bpy.types.RenderEngine):
         if moved:
             if varying or self.box != 2 ** 32 - 1 or not all(self.slots.get(i, ())[1:] == (count, key)
                     for i, count, key in slots):  # Or the world's box, which what moved may leave
-                return self.start(depsgraph)
+                return self.start(depsgraph, keeping)
             self.volumes.update(volumes)
             self.requests.writelines((struct.pack('<2I', UPDATE, len(slots)), *(array for k, (i, count, _) in
                 enumerate(slots) for array in (struct.pack('<2I', self.slots[i][0], len(columns[0][k + 1])),
                 *(column[k + 1].astype('f') for column in columns[:8]), instances[k][3][21:40].astype('f'),
                 instances[k][3][:21].astype('f')))))
             self.visible = visible
+            if retags: self.start(types.SimpleNamespace(scene_eval=depsgraph.scene_eval, scene=depsgraph.scene,
+                mode=depsgraph.mode, object_instances=depsgraph.object_instances, updates=retags), keeping)
             return
         world = scene.world and scene.world.node_tree.get_output_node('CYCLES')
         surface = resolve(world.inputs['Surface']) if world else BLACK
@@ -2713,7 +2777,7 @@ class Flex(bpy.types.RenderEngine):
                     textures[key][:3] != entry[:3] for key, entry in self.shape[2].items() if isinstance(key, Bake)) \
                     or any(entry[2] >> 26 & 2 for key, entry in textures.items()  # and no image a Bump now
                     if isinstance(key, tuple) and key[0] in derived):  # differentiates stays compacted
-                return self.start(depsgraph)
+                return self.start(depsgraph, keeping)
             read = {texel for code, texel, *_ in ops if [*OPS][code].startswith(('IMAGE', 'ALPHA'))}  # The tables
             tables = {key: [] for key, entry in textures.items()
                 if not isinstance(key, (tuple, Bake)) and entry[0] in read}
@@ -2721,8 +2785,8 @@ class Flex(bpy.types.RenderEngine):
             means = {key: texture(SOURCES[key], {}, tables[key])[3] for key in tables}
             if any((means[key] != textures[key][3]).any() for key in tables):
                 self.shape[2].update({key: (*textures[key][:3], means[key]) for key in tables})
-                self.visible = visible  # Its steps again, as the same scene's
-                return self.start(depsgraph)
+                self.visible = visible  # The same scene: start() pipes its steps again
+                return self.start(depsgraph, keeping)
             # Then per table its first texel, texel count and texels, until a count of 0, those only bakes read flagged
             # in bit 31, and with bakes to run again their images, as piped, and tiles; per program its first step and
             # light power hint, until a first of 2^32 - 1; then the count and programs of the bakes to run again; then
@@ -2741,7 +2805,7 @@ class Flex(bpy.types.RenderEngine):
                 width, data in tables for part in (struct.pack('<2I', first, width), *data)), struct.pack('<2I', 0, 0),
                 numpy.array([*hints.items(), (2 ** 32 - 1, 0)], 'u4, f4'), struct.pack('<I', len(again)),
                 numpy.array(again, 'I'), struct.pack('<2I', *regrid)))
-            self.visible = visible
+            self.visible, self.kept = visible, recorded(None)
             return
         self.shape, self.hairs = shape, [*HAIRS]
         firsts = numpy.cumsum([0] + [count for _, count, _ in slots])
@@ -2773,7 +2837,7 @@ class Flex(bpy.types.RenderEngine):
             *texels, numpy.array(bakes, 'I'),
             numpy.array([shape for _, shape in images], 'I'), *(entry for entry, _ in images),
             struct.pack('<I', len(attributes) * len(INSTANCER)), *attributes, struct.pack('<2I', *grid)))
-        self.visible = visible
+        self.visible, self.kept = visible, recorded(at) if keeping else {}
 
     # Samples launched, then radiance sums and sample count per pixel, rows bottom to top, after up to launches more
     # samples, at most the first of sampling's samples or, reusing the last view's reservoirs, the second, of the view
@@ -2895,7 +2959,8 @@ class Flex(bpy.types.RenderEngine):
             self.eye = camera, matrix
         # Past the first view what changed is piped: anew where the camera's kind or place needs it alone
         self.start(types.SimpleNamespace(scene_eval=depsgraph.scene_eval, scene=scene, mode=depsgraph.mode, updates=[],
-            object_instances=depsgraph.object_instances, view_layer=depsgraph.view_layer) if k else depsgraph)
+            object_instances=depsgraph.object_instances, view_layer=depsgraph.view_layer) if k else depsgraph,
+            scene.render.use_persistent_data or self.is_animation or k + 1 < views)  # Kept for a later render or view
         if view: camera = *self.viewer(depsgraph)[:2], self.camera_override
         else:
             evaluated = scene.camera.evaluated_get(depsgraph)
@@ -2949,7 +3014,7 @@ class Flex(bpy.types.RenderEngine):
             return
         self.restart()
         self.facing = context.region_data.view_matrix.determinant() < 0
-        with Reported(self): self.start(depsgraph)
+        with Reported(self): self.start(depsgraph, True)  # A viewport's engine is kept
 
     def view_draw(self, context, depsgraph):  # Draws the viewport's view, after a few more samples while it lacks any
         if self in yielding: return self.show(context, depsgraph.scene)
