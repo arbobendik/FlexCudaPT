@@ -1101,15 +1101,17 @@ float2 aperture(Lens lens, uint state) {
     return float2((x * cos(angle) - y * sin(angle)) / lens.ratio, x * sin(angle) + y * cos(angle));
 }
 
-// Camera and primary hit of a pixel by its seed's jitter and lens point; on a miss x1 is one along the ray
-Domain pixelDomain(Scene* scene, Camera camera, int pixel, uint3 size, uint seed) {
+// Camera and primary hit of a pixel by its seed's jitter and lens point, or by both centers; on a miss x1 is one along
+// the ray
+Domain pixelDomain(Scene* scene, Camera camera, int pixel, uint3 size, uint seed,
+    bool center = false) {
     uint state = stream(seed, STREAM_JITTER);
-    const float x = pixel % size.x + random(state);
-    const float y = pixel / size.x + random(state);
+    const float x = pixel % size.x + (center ? 0.5f : random(state));
+    const float y = pixel / size.x + (center ? 0.5f : random(state));
     const float3 plane = camera.x * (2 * x / size.x - 1) + camera.y * (1 - 2 * y / size.y) + camera.z;
     float3 direction = camera.lens.ortho != 0 ? normalize(cross(camera.y, camera.x)) : normalize(plane);
     float3 origin = camera.lens.ortho != 0 ? camera.origin + plane : camera.origin;
-    if (camera.lens.aperture > 0) {
+    if (camera.lens.aperture > 0 && !center) {
         const float2 point = aperture(camera.lens, state);
         const float3 offset = normalize(camera.x) * point.x + normalize(camera.y) * point.y;
         const float3 forward = normalize(cross(camera.y, camera.x));
@@ -1443,6 +1445,13 @@ struct VkScene : IScene {
     FKDomain previousDomain(int2 q, uint seed) {
         return fkDomain(pixelDomain(previousScene(), scene.previousCamera, index(q), uint3(renderSize(), 1), seed));
     }
+    // As adapter.cuh's fcptCenterDomain
+    FKDomain centerDomain(int2 p, bool previous) {
+        const uint3 size = uint3(renderSize(), 1);
+        return fkDomain(previous
+            ? pixelDomain(previousScene(), scene.previousCamera, index(p), size, 0, true)
+            : pixelDomain(scene, scene.camera, index(p), size, 0, true));
+    }
     uint restirNeighbours() { return scene.settings.neighbors; }
     Reservoir loadReservoirPrevious(int2 q) { return scene.previous[index(q)]; }
     Reservoir loadReservoirInitial(int2 p) { return scene.initial[index(p)]; }
@@ -1454,12 +1463,14 @@ struct VkScene : IScene {
         return dom.hit.instance_index != NONE;
     }
     bool storedDomainTemporal(int2 p, uint seed, out FKDomain dom) { return storedDomainInitial(p, seed, dom); }
-    // Within a view the scene stays; a view's first frame reuses the anchor's, whose scene it shifts into
+    // Within a view the camera and the scene stay, so every sample keeps its domain; a view's first frame reuses the
+    // anchor's, whose scene it shifts into
     bool sceneUnchanged() { return scene.frame > 0; }
     bool previousScenes() { return true; }
     Shift shiftPrevious(FKDomain dom, Reservoir r) {
         Selection sel = {};
-        if (r.w <= 0.0f) return Shift(float3(0, 0, 0), 0.0f);
+        // Nothing to shift, or nothing seen there
+        if (r.w <= 0.0f || dom.hit.instance_index == NONE) return Shift(float3(0, 0, 0), 0.0f);
         return walkDomain<true>(VkScene(previousScene()), dom, r, 0.0f, sel);
     }
     Shift walkCallable(FKDomain dom, Reservoir r, bool replay, float scale, inout Selection sel) {
@@ -1499,15 +1510,23 @@ struct VkScene : IScene {
     void storePreviousLayer(int2 p, uint layer, uint4 value) {}
     uint4 duplication(int2 q) { return uint4(asuint(scene.duplication[index(q)]), 0, 0, 0); }
     void storeDuplication(int2 p, uint4 value) { if (onImage(p)) scene.duplication[index(p)] = asfloat(value.x); }
-    // The temporal round's shifts, which the renderer's temporal pass makes itself
-    uint4 temporalShift(int2 p, uint layer) { return uint4(0); }
-    void storeTemporalShift(int2 p, uint layer, uint4 value) {}
     uint4 shiftData(int2 p, uint layer) {
         const Shift shift = scene.shifts[3 * index(p) + layer];
         return uint4(asuint(shift.f), asuint(shift.jac));
     }
     void storeShiftData(int2 p, uint layer, uint4 value) {
         if (onImage(p)) scene.shifts[3 * index(p) + layer] = Shift(asfloat(value.xyz), asfloat(value.w));
+    }
+    // The temporal round's shifts in the spatial round's first two slots and its neighbours, a pixel index, -1 for
+    // none, in the third: all three free until the spatial round's prepass rewrites them
+    uint4 temporalShift(int2 p, uint layer) { return shiftData(p, layer); }
+    void storeTemporalShift(int2 p, uint layer, uint4 value) { storeShiftData(p, layer, value); }
+    void storeTemporalNeighbor(int2 p, int2 q) {
+        if (onImage(p)) scene.shifts[3 * index(p) + 2].f.x = asfloat(q.x < 0 ? -1 : int(index(q)));
+    }
+    int2 loadTemporalNeighbor(int2 p) {
+        const int q = asint(scene.shifts[3 * index(p) + 2].f.x);
+        return q < 0 ? int2(-1) : int2(q % int(scene.width), q / int(scene.width));
     }
     uint4 reservoirTemporal(int2 q, uint layer) {
         const Reservoir r = scene.temporal[index(q)];
