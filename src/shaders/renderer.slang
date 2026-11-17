@@ -1852,20 +1852,18 @@ void run(uint3 thread, uint3 group, uint index) {
     const uint3 size = uint3(launch.width, launch.height, launch.depth);
     const uint3 p = size.y == 1 && size.z == 1 ? uint3((group.y * ROW_GROUPS + group.x) * 64 + index, 0, 0) : thread;
     Scene* scene = &launch.record.scene;
-    // Each round's count and queue: every invocation of a workgroup, past the image too, which have no job, for their
-    // barriers
-    if (launch.record.program == PASS_TEMPORAL_COUNT) return restir_temporal_count(VkScene(scene), thread, index);
-    if (launch.record.program == PASS_TEMPORAL_PREPASS) return restir_temporal_prepass(VkScene(scene), thread, index);
-    if (launch.record.program == PASS_COUNT) return restir_count(VkScene(scene), thread, index);
-    if (launch.record.program == PASS_PREPASS) return restir_prepass(VkScene(scene), thread, index);
+    // The spatial round's count and queue: every invocation of a workgroup, past the image too, which have no job,
+    // for their barriers
+    if (PART == PART_SPATIAL && launch.record.program == PASS_COUNT) return restir_count(VkScene(scene), thread, index);
+    if (PART == PART_SPATIAL && launch.record.program == PASS_PREPASS)
+        return restir_prepass(VkScene(scene), thread, index);
     if (any(p >= size)) return;
-    switch (launch.record.program) {
-        case PASS_INITIAL: initial(p, size, scene); break;
-        case PASS_TEMPORAL_SHIFT: restir_temporal_shift(VkScene(scene), uint3(group.xy, 0), index); break;
-        case PASS_TEMPORAL: restir_temporal(VkScene(scene), thread); break;
-        case PASS_SHIFT: restir_shift(VkScene(scene), uint3(group.xy, 0), index); break; // Jobs of the queue, 64 a bin
-        case PASS_SPATIAL: restir_spatial(VkScene(scene), thread); break;
-        case PASS_DUPLICATES: duplicates(p, size, scene); break;
+    if (PART == PART_INITIAL) initial(p, size, scene);
+    else if (PART == PART_SPATIAL) {
+        if (launch.record.program == PASS_SHIFT) restir_shift(VkScene(scene), uint3(group.xy, 0), index); // Jobs of the
+        else if (launch.record.program == PASS_SPATIAL) restir_spatial(VkScene(scene), thread); // queue, 64 a bin
+        else duplicates(p, size, scene);
+    } else switch (launch.record.program) {
         case PASS_BAKE: if (used(BAKED)) bake(p, scene); break; // Only for scenes that bake
         case PASS_LIGHTS: lights(p, scene); break;
         default: denoise(p, size, scene); break;
