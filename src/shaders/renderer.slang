@@ -571,6 +571,9 @@ struct Point {
 // Whether the scene's programs take the step
 [vk::constant_id(0)] const uint64_t OPS0 = 0xFFFFFFFFFFFFFFFFull;
 [vk::constant_id(1)] const uint64_t OPS1 = 0xFFFFFFFFFFFFFFFFull;
+// The part of the passes a pipeline runs, optix_stubs.h's Part
+[vk::constant_id(2)] const uint PART = 0;
+static const uint PART_INITIAL = 0, PART_SPATIAL = 1, PART_SHIFT = 3;
 bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1) != 0; }
 #ifndef EXTENDED // Nor varying media and strands
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID && used(code))
@@ -1858,6 +1861,21 @@ struct Launch { Record* record; uint width, height, depth; };
 
 // The launch's raygen program at its index; a group's threads in a row for launches one high, its workgroups in rows of
 // ROW_GROUPS
+// The temporal round's count and queue in a pipeline of their own: every invocation of a workgroup, for their barriers
+void runQueue(uint3 thread, uint3 group, uint index) {
+    Scene* scene = &launch.record.scene;
+    if (launch.record.program == PASS_TEMPORAL_COUNT) restir_temporal_count(VkScene(scene), thread, index);
+    else restir_temporal_prepass(VkScene(scene), thread, index);
+}
+// The temporal round's queued shifts and reuse in a third pipeline, as run takes the passes
+void runTemporal(uint3 thread, uint3 group, uint index) {
+    const uint3 size = uint3(launch.width, launch.height, launch.depth);
+    const uint3 p = size.y == 1 && size.z == 1 ? uint3((group.y * ROW_GROUPS + group.x) * 64 + index, 0, 0) : thread;
+    Scene* scene = &launch.record.scene;
+    if (any(p >= size)) return;
+    if (PART == PART_SHIFT) restir_temporal_shift(VkScene(scene), uint3(group.xy, 0), index);
+    else restir_temporal(VkScene(scene), thread);
+}
 void run(uint3 thread, uint3 group, uint index) {
     const uint3 size = uint3(launch.width, launch.height, launch.depth);
     const uint3 p = size.y == 1 && size.z == 1 ? uint3((group.y * ROW_GROUPS + group.x) * 64 + index, 0, 0) : thread;
@@ -1898,4 +1916,12 @@ void run(uint3 thread, uint3 group, uint index) {
 [shader("compute")] [numthreads(8, 8, 1)]
 void main(uint3 thread : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
     fcpt.run(thread, group, index);
+}
+[shader("compute")] [numthreads(8, 8, 1)]
+void queue(uint3 thread : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
+    fcpt.runQueue(thread, group, index);
+}
+[shader("compute")] [numthreads(8, 8, 1)]
+void temporal(uint3 thread : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
+    fcpt.runTemporal(thread, group, index);
 }
