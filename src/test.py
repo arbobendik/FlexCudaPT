@@ -4176,3 +4176,89 @@ with tempfile.TemporaryDirectory() as cache:
         assert (abs(first - means[0]) <= 4 * errors(means)).all() and first.max() > 0, ('generic switch', first,
             means[0], errors(means))
     contented()
+
+# A program that puts more on the stack than a scene's module has room for marks the scene DEEP and draws as calculated:
+# the sum of sines each added to the ones after it, all of them waiting there, 45 deep, last an ambient occlusion of 1
+# in the open, whose step a module of its own has; of 5 it marks none
+def deep_sums():
+    global scene
+    kept, device = scene, preferences.device
+    for many in (5, 45):
+        scene = opened(f'deep {many}', (0, 0, 0))
+        scene.flex_samples, scene.flex_denoise = 256, False
+        scene.camera = add(bpy.data.cameras.new('deep'), (0, 0, 2))
+        scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 2
+        bsdf = shape('deep', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0))
+        nodes, links = bsdf.id_data.nodes, bsdf.id_data.links
+        glow, split = nodes.new('ShaderNodeEmission'), nodes.new('ShaderNodeSeparateXYZ')
+        links.new(nodes.new('ShaderNodeNewGeometry').outputs['Position'], split.inputs[0])
+        rest = None
+        for k in range(many, 0, -1):
+            wave, scaled, total = (nodes.new('ShaderNodeMath') for _ in range(3))
+            scaled.operation, wave.operation, scaled.inputs[1].default_value = 'MULTIPLY', 'SINE', k / many
+            links.new(split.outputs['X'], scaled.inputs[0])
+            links.new(scaled.outputs[0], wave.inputs[0])
+            links.new(wave.outputs[0], total.inputs[0])
+            if rest: links.new(rest.outputs[0], total.inputs[1])
+            else: links.new(nodes.new('ShaderNodeAmbientOcclusion').outputs['AO'], total.inputs[1])
+            rest = total
+        glow.inputs['Color'].default_value = (1, 0.5, 0.25, 1)
+        raised = nodes.new('ShaderNodeMath')  # So that none lies below 0
+        links.new(rest.outputs[0], raised.inputs[0])
+        raised.inputs[1].default_value = many
+        links.new(raised.outputs[0], glow.inputs['Strength'])
+        links.new(glow.outputs[0], nodes['Material Output'].inputs[0])
+        piped = numpy.frombuffer(exported().requests.getvalue(), 'u4')
+        marked = [*flex.OPS].index('DEEP') in piped[11:11 + 4 * piped[2]:4] & flex.CODE
+        x = (numpy.arange(SIZE * 16) + 0.5) / (SIZE * 8) - 1
+        due = many + 1 + sum(numpy.sin(k / many * x) for k in range(1, many + 1)).reshape(SIZE, 16).mean(1)
+        for preferences.device in ('OPTIX', 'VULKAN'):
+            seen = render().mean(0) / (1, 0.5, 0.25)
+            print('DEEP', many, preferences.device, marked, abs(seen - due[:, None]).max(), 'of', due.max(), flush=True)
+            assert marked == (many == 45) and numpy.allclose(seen, due[:, None], atol=5e-3 * due.max()), ('deep', many,
+                preferences.device)
+    scene, bpy.context.window.scene, preferences.device = kept, kept, device
+deep_sums()
+# The OptiX denoiser on the fog scene: its F12 finite and its mean within 4 errors of the undenoised 16-sample frame's,
+# the errors measured from a headless viewport's 4-sample increments, past the shift it was measured to make; then a
+# viewport's draw, a camera nudge within the jump distance and a second draw, both finite
+def denoised():  # The OptiX denoiser
+    fog = bpy.data.scenes['generic fog']
+    bpy.context.window.scene, preferences.device, fog.flex_samples, fog.flex_restir = fog, 'OPTIX', 64, False
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    offscreen = gpu.types.GPUOffScreen(SIZE, SIZE, format='RGBA32F')
+    def drawn(engine, shifts):  # The engine's frames after a draw at each shift of the camera's view along x
+        frames = []
+        with offscreen.bind():
+            gpu.matrix.load_matrix(Matrix.Identity(4))
+            gpu.matrix.load_projection_matrix(Matrix.Translation((-1, -1, 0)) @ Matrix.Diagonal((2 / SIZE, 2 / SIZE,
+                1, 1)))
+            for shift in shifts:
+                view = types.SimpleNamespace(region=types.SimpleNamespace(width=SIZE, height=SIZE),
+                    region_data=types.SimpleNamespace(view_matrix=Matrix.Translation((-shift, 0, 0))
+                    @ fog.camera.matrix_world.inverted(), window_matrix=fog.camera.calc_matrix_camera(depsgraph,
+                    x=SIZE, y=SIZE), view_perspective='CAMERA'), space_data=types.SimpleNamespace(camera=fog.camera,
+                    clip_end=1000))
+                if not frames: engine.view_update(view, depsgraph)
+                engine.view_draw(view, depsgraph)
+                frames.append(numpy.array(gpu.state.active_framebuffer_get().read_color(0, 0, SIZE, SIZE, 4, 0,
+                    'FLOAT').to_list())[..., :3])
+        engine.requests.close()
+        return frames
+    fog.flex_denoise = False
+    means = numpy.array([frame.reshape(-1, 3).mean(0) for frame in drawn(Viewport(), [0] * 9)])
+    k = numpy.arange(2, len(means) + 1)[:, None]
+    errors = numpy.std(k * means[1:] - (k - 1) * means[:-1], 0, ddof=1) / 2  # Of 16 samples, four times 4
+    fog.flex_samples = 16
+    plain = render(fog, SIZE)
+    fog.flex_denoise = True
+    smooth = render(fog, SIZE)
+    shift = 0.00123  # The denoiser's shift of the mean, relative: the largest over four scenes its lamp moved by 1 mm
+    gap = abs(smooth.reshape(-1, 3).mean(0) - plain.reshape(-1, 3).mean(0))
+    assert numpy.isfinite(smooth).all() and (gap <= 4 * errors + shift * plain.reshape(-1, 3).mean(0)).all(), (
+        'denoiser', gap, errors)
+    fog.flex_samples = 64
+    nudged = drawn(Viewport(), [0, 0.01 * fog.flex_jump_distance])
+    assert all(numpy.isfinite(frame).all() and frame.max() > 0 for frame in nudged), 'denoised viewport'
+    preferences.device = device
+denoised()
