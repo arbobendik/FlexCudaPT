@@ -1120,15 +1120,17 @@ __device__ Hit hitBox(const Scene& scene, float3 origin, float3 direction) {
     return best;
 }
 
-// Camera and primary hit of a pixel by its seed's jitter and lens point; on a miss x1 is one along the ray
-__device__ Domain pixelDomain(const Scene& scene, const Camera& camera, int pixel, uint3 size, unsigned seed) {
+// Camera and primary hit of a pixel by its seed's jitter and lens point, or by both centers; on a miss x1 is one along
+// the ray
+__device__ Domain pixelDomain(const Scene& scene, const Camera& camera, int pixel, uint3 size, unsigned seed,
+    bool center = false) {
     unsigned state = stream(seed, STREAM_JITTER);
-    const float x = pixel % size.x + random(&state);
-    const float y = pixel / size.x + random(&state);
+    const float x = pixel % size.x + (center ? 0.5f : random(&state));
+    const float y = pixel / size.x + (center ? 0.5f : random(&state));
     const float3 plane = camera.x * (2 * x / size.x - 1) + camera.y * (1 - 2 * y / size.y) + camera.z;
     float3 direction = camera.lens.ortho ? normalize(cross(camera.y, camera.x)) : normalize(plane);
     float3 origin = camera.lens.ortho ? camera.origin + plane : camera.origin;
-    if (camera.lens.aperture > 0) {
+    if (camera.lens.aperture > 0 && !center) {
         const float2 point = aperture(camera.lens, state);
         const float3 offset = normalize(camera.x) * point.x + normalize(camera.y) * point.y;
         const float3 forward = normalize(cross(camera.y, camera.x));
