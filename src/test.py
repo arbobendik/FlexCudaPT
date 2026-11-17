@@ -2609,6 +2609,61 @@ for device in ('OPTIX', 'VULKAN'):
         ('world box outside', device, drawn[..., :3].mean((0, 1)))
     scene.world.node_tree.links.remove(scene.world.node_tree.nodes['World Output'].inputs['Volume'].links[0])
 
+# A world's volume that varies is tracked as an object's, its generated points the world's own, as Blender's, whatever box
+# they fill: black of density -z / 2 over the target at z = -2 passes exp(-(4 - c c) / 4), with a unit of fog of 0.5 in
+# it exp(-(4 - c c) / 4 - 0.5); emitting its extinction e in a color too, it adds that color by what it does not pass
+nodes, links = scene.world.node_tree.nodes, scene.world.node_tree.links
+smog, depth, falling = (nodes.new('ShaderNode' + kind) for kind in ('VolumePrincipled', 'SeparateXYZ', 'Math'))
+smog.inputs['Color'].default_value, falling.operation, falling.inputs[1].default_value = (0, 0, 0, 1), 'MULTIPLY', -0.5
+links.new(nodes.new('ShaderNodeTexCoord').outputs['Generated'], depth.inputs[0])
+links.new(depth.outputs['Z'], falling.inputs[0]), links.new(falling.outputs[0], smog.inputs['Density'])
+links.new(smog.outputs[0], nodes['World Output'].inputs['Volume'])
+smog.inputs['Emission Color'].default_value, scene.flex_samples = (0.5, 1, 0, 1), 1024
+bpy.data.objects['world target'].hide_render = False
+for preferences.device in ('OPTIX', 'VULKAN'):
+    for emitted, fogged in ((0, False), (0, True), (1, False)):
+        bpy.data.objects['world fog'].hide_render = not fogged
+        for link in smog.inputs['Emission Strength'].links: links.remove(link)
+        if emitted: links.new(falling.outputs[0], smog.inputs['Emission Strength'])
+        passed = math.exp(-(4 - c * c) / 4 - 0.5 * fogged)
+        due = passed + emitted * (1 - passed) * numpy.array((0.5, 1, 0))
+        seen = render(scene, 16)
+        assert flex.device() == preferences.device and numpy.allclose(seen.mean((0, 1)), due, atol=0.01), \
+            ('varying world volume', flex.device(), emitted, fogged, seen.mean((0, 1)), due)
+bpy.data.objects['world fog'].hide_render, scene.flex_samples = True, 64
+links.remove(smog.outputs[0].links[0])
+
+# A viewport whose export raises, of a world's volume without a largest density, its error caught where Blender catches
+# it, pipes no request and draws nothing; the world without it, an update of the scene alone exports anew and draws it
+preferences.device = 'OPTIX'
+falling.operation = 'TANGENT'
+links.new(smog.outputs[0], nodes['World Output'].inputs['Volume'])
+failing, raised = Viewport(), []
+pipes, failing.requests, failing.answers = (failing.requests, failing.answers), io.BytesIO(), io.BytesIO()
+def handled(_, graph): raised.append(True), failing.view_update(context, graph)
+bpy.app.handlers.depsgraph_update_post.append(handled)
+bpy.context.view_layer.update()
+bpy.app.handlers.depsgraph_update_post.remove(handled)
+with offscreen.bind():
+    gpu.state.active_framebuffer_get().clear(color=(0, 0, 0, 0))
+    failing.view_draw(context, bpy.context.evaluated_depsgraph_get())
+    blank = numpy.array(gpu.state.active_framebuffer_get().read_color(0, 0, SIZE, SIZE, 4, 0, 'FLOAT').to_list())
+assert raised and failing.visible is None and not failing.requests.getvalue() and not blank.any(), 'failed export'
+failing.requests, failing.answers = pipes
+links.remove(smog.outputs[0].links[0])
+depsgraph = bpy.context.evaluated_depsgraph_get()
+alone = types.SimpleNamespace(scene_eval=depsgraph.scene_eval, object_instances=depsgraph.object_instances,
+    scene=depsgraph.scene, mode=depsgraph.mode, updates=[types.SimpleNamespace(id=scene, is_updated_geometry=False,
+    is_updated_transform=False, is_updated_shading=False)])
+with offscreen.bind():
+    gpu.matrix.load_matrix(Matrix.Identity(4))
+    gpu.matrix.load_projection_matrix(Matrix.Translation((-1, -1, 0)) @ Matrix.Diagonal((2 / SIZE, 2 / SIZE, 1, 1)))
+    failing.view_update(context, alone)
+    failing.view_draw(context, depsgraph)
+    while failing.__dict__.pop('redraw', False): failing.view_draw(context, depsgraph)
+    drawn = numpy.array(gpu.state.active_framebuffer_get().read_color(0, 0, SIZE, SIZE, 4, 0, 'FLOAT').to_list())
+assert numpy.allclose(drawn[..., :3].mean((0, 1)), 1, atol=0.01), ('exported anew', drawn[..., :3].mean((0, 1)))
+
 # A sun of angle 0 is Blender's parallel light: straight down at pi W/m^2 on white Lambertian diffuse, each pixel holds
 # its irradiance over pi, one, on both backends
 scene = new('sun')
