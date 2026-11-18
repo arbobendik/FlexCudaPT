@@ -312,7 +312,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // eye's, where its emission reads the point in the camera
             if (kind == SCENE) scene.camera = Camera{.x = {1, 0, 0}, .y = {0, 1, 0}}, scene.cameraProjection = {};
             Params next{};
-            for (const Op& op : loaded.ops) next.ops[op.code >> 6] |= 1ull << (op.code & 63);
+            for (const Op& op : loaded.ops) next.ops[(op.code & CODE) >> 6] |= 1ull << (op.code & 63);
             const bool another = !special || std::memcmp(&next, &special->params, sizeof(next));
             Tier* last = nullptr; // The last op set's stand-in: dropped once replaced
             bool early = false; // Its module compiled at once, as Vulkan's: its pipeline linked as the rest loads
