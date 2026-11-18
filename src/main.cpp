@@ -24,10 +24,11 @@
 
 // Whether a scene's module, while it compiles, has the generic one stand in: OptiX's compile runs as tasks beside
 // frames; Vulkan compiles a pipeline whole, at once, so there each scene takes its own as before
+// Whether the temporal round queues its shifts, Vulkan's faster way; OptiX's restir_temporal makes them itself
 #ifdef VK_VERSION_1_0
-constexpr bool TIERED = false;
+constexpr bool TIERED = false, QUEUED_TEMPORAL = true;
 #else
-constexpr bool TIERED = true;
+constexpr bool TIERED = true, QUEUED_TEMPORAL = false;
 #endif
 
 // Kinds of what the extension pipes in
@@ -467,17 +468,23 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         scene.anchor = (const Scene*)(table + offsetof(Record, data));
         const unsigned samples = reused ? request.reuse : request.samples;
         for (launched = 0; launched < request.launches && done < samples; ++launched, ++done, ++scene.frame) {
-            for (Record& record : records) record.data = scene;
+            // Temporal reuse on the first frame of a view reusing the last one's alone: a still's frames, and every
+            // view's later ones, accumulate one image, whose samples it would only replay, so their spatial round reads
+            // the initial reservoirs as its temporal ones, the records' pointer naming them
+            const bool temporal = scene.frame == 0 && reused;
+            Scene framed = scene;
+            framed.temporal = temporal ? scene.temporal : scene.initial;
+            for (Record& record : records) record.data = framed;
             Scene& anchored = records[0].data;
             anchored.handle = scene.anchorHandle, anchored.vertices = scene.anchorVertices;
             anchored.normals = scene.anchorNormals, anchored.lights = scene.anchorLights;
             anchored.trails = scene.anchorTrails, anchored.instances = anchorInstances;
-            walk[0].data = walk[1].data = scene, walk[2].data = anchored;
+            walk[0].data = walk[1].data = framed, walk[2].data = anchored;
             CHECK(cuMemcpyHtoD(table, records, sizeof(records)));
             // A view's later frames keep its camera and scene, where the temporal round's queue finds no job: only a
-            // view's first frame launches its count, queue and queued shifts
-            for (unsigned pass = 0; pass < PASSES; ++pass) if (depths[pass] && (scene.frame == 0
-                || pass < PASS_TEMPORAL_COUNT || pass > PASS_TEMPORAL_SHIFT)) {
+            // view's first frame launches its count, queue and queued shifts, where the round queues them
+            for (unsigned pass = 0; pass < PASSES; ++pass) if (depths[pass] && (QUEUED_TEMPORAL && temporal
+                || pass < PASS_TEMPORAL_COUNT || pass > PASS_TEMPORAL_SHIFT) && (pass != PASS_TEMPORAL || temporal)) {
                 if (pass == PASS_TEMPORAL_COUNT || pass == PASS_COUNT)
                     CHECK(cuMemsetD32((CUdeviceptr)scene.queue, 0, QUEUE_HEADER));
                 sbt.raygenRecord = table + (pass + 1) * sizeof(Record);
