@@ -161,8 +161,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
         OptixTask first;
         const bool rare = tier.params.ops[MEDIUM >> 6] >> (MEDIUM & 63) & 15 // Varying media, strands or hair, the
-            || tier.params.ops[PANORAMA >> 6] >> (PANORAMA & 63) & 1; // steps after MEDIUM, or a panoramic camera:
-        // the extended PTX alone
+            || tier.params.ops[PANORAMA >> 6] >> (PANORAMA & 63) & 1 // steps after MEDIUM, a panoramic camera or a
+            || tier.params.ops[TRIANGLE >> 6] >> (TRIANGLE & 63) & 1; // script reading its hit's triangle: the
+        // extended PTX alone
         const bool quick = tier.quick || tier.params.ops[DEEP >> 6] >> (DEEP & 63) & 1; // Whose programs need the stand-in's larger memory
         const unsigned char* ptx[2][2] = {{build_shaders_ptx, build_standin_ptx}, {build_extended_ptx,
             build_extended_standin_ptx}};
