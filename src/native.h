@@ -4,15 +4,18 @@
 // with the renderer's source by NVRTC in a helper process, off the frames; the interpreter renders until they swap in.
 #include "shaders/renderer.h"
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <regex>
 #include <string>
 #include <vector>
 #include <dlfcn.h>
-#include <csignal>
-#include <sys/prctl.h>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 // The programs worth native code: by shade()'s calls at the hot call sites times their length, the fewest covering 90 %
@@ -159,11 +162,96 @@ inline std::string nativeDirectory() {
     return std::string(self, slash ? slash - self : 0) + "/native";
 }
 
-// The helper process: renderer.cu shipped beside the binary, with dir/native.cuh, through NVRTC into dir/native.ptx;
-// extended as the scene's module is. Without NVRTC (libnvrtc beside it), none: the scene keeps the interpreter.
-inline int compileNative(const char* dir, bool extended) {
-    prctl(PR_SET_PDEATHSIG, SIGKILL); // Ended with its renderer
+// Whether a file of the cache's directory is the add-on's, of any version, by its name, as the pattern has it, and by
+// its bytes: a PTX of renderer.cu's names, or a Vulkan cache's header after the key before it (optix_stubs.h)
+inline bool flexFile(const std::filesystem::path& path, const char* pattern) {
+    if (!std::regex_match(path.filename().string(), std::regex(pattern))) return false;
+    std::string head(4096, 0);
+    std::ifstream(path, std::ios::binary).read(head.data(), head.size());
+    return head.find("renderer_cu") != std::string::npos
+        || head.compare(8, 8, std::string("\x20\0\0\0\1\0\0\0", 8)) == 0;
+}
+// The native sets of the cache's directory (each a PTX, its halves and its mark) bounded, those of every version of the
+// add-on together, as an earlier one's are else left for good once it is gone: the longest unused go until the rest take
+// limit bytes, none used within a day, as by another Blender of another version, nor held by a helper or a renderer. A
+// set's use is its files' latest time, the mark's renewed as a renderer takes it. With them go the files a renderer or
+// helper ended while writing left a day ago or more, its pid in their names
+constexpr const char* NATIVE_SET = "flex-native-bounded-";
+constexpr const char* SET_NAMES = "flex-native-(bounded-)?[0-9a-f]{16}\\.ptx"; // An earlier version's too
+constexpr const char* UNFINISHED = "(flex-native-(bounded-)?[0-9a-f]{16}\\.ptx(\\.regen|\\.wave)?|"
+    "flex-vulkan(-bdpt)?\\.bin(\\.[0-9]+\\.helper)?)\\.[0-9]+|flex-vulkan\\.bin\\.[0-9]+\\.helper";
+constexpr size_t NATIVE_BYTES = size_t(2) << 30;
+inline void boundNative(const std::string& directory, size_t limit) {
+    struct Set { std::filesystem::file_time_type used; std::string ptx; size_t bytes; };
+    std::vector<Set> sets;
+    size_t total = 0;
+    std::error_code absent;
+    const auto recent = std::filesystem::file_time_type::clock::now() - std::chrono::hours(24);
+    const char* const parts[] = {".modules", "", ".regen", ".wave"}; // Its mark first, which a renderer takes it on
+    for (const auto& entry : std::filesystem::directory_iterator(directory, absent)) {
+        if (flexFile(entry.path(), UNFINISHED) && entry.last_write_time(absent) < recent)
+            std::filesystem::remove(entry.path(), absent);
+        if (!flexFile(entry.path(), SET_NAMES)) continue;
+        Set set{std::filesystem::file_time_type::min(), entry.path(), 0};
+        for (const char* part : parts) {
+            const size_t bytes = std::filesystem::file_size(set.ptx + part, absent);
+            if (absent) continue;
+            set.bytes += bytes;
+            set.used = std::max(set.used, std::filesystem::last_write_time(set.ptx + part, absent));
+        }
+        sets.push_back(set), total += set.bytes;
+    }
+    std::sort(sets.begin(), sets.end(), [](const Set& a, const Set& b) { return a.used < b.used; });
+    for (const Set& set : sets) {
+        if (total <= limit || set.used > recent) return;
+        const int lock = open((set.ptx + ".lock").c_str(), O_CREAT | O_RDWR, 0644); // A helper's
+        const int taken = open(set.ptx.c_str(), O_RDONLY); // A renderer's
+        if (lock >= 0 && taken >= 0 && !flock(lock, LOCK_EX | LOCK_NB) && !flock(taken, LOCK_EX | LOCK_NB)) {
+            for (const char* part : parts) std::filesystem::remove(set.ptx + part, absent);
+            total -= set.bytes;
+        }
+        for (const int file : {lock, taken}) if (file >= 0) close(file);
+    }
+}
+
+// What a native PTX is compiled from besides its programs, which its place in the cache is keyed by too: the shipped
+// sources and headers, and NVRTC by its size
+inline std::string nativeBuild() {
+    std::vector<std::filesystem::path> paths; // In order, so that the key is the same whatever the directory's
+    std::error_code ignored;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(nativeDirectory(), ignored))
+        if (entry.is_regular_file()) paths.push_back(entry.path());
+    std::sort(paths.begin(), paths.end());
+    std::string build;
+    for (const auto& path : paths) {
+        build += std::to_string(std::filesystem::file_size(path, ignored)) + "\n";
+        if (path.filename().string().find(".so") != std::string::npos) continue;
+        FILE* file = std::fopen(path.c_str(), "rb");
+        char buffer[1 << 16];
+        for (size_t n; file && (n = std::fread(buffer, 1, sizeof(buffer), file));) build.append(buffer, n);
+        if (file) std::fclose(file);
+    }
+    return build;
+}
+
+// The helper process: renderer.cu shipped beside the binary, with dir/native.cuh, which it removes once read, through
+// NVRTC into the cache's file, written whole under a name of its own first, so another renderer may read it at once;
+// then its module (main()). It outlives its renderer, so a scene ended before its compile finds both cached next time,
+// and exits once done. Extended as the scene's module is. Without NVRTC (libnvrtc beside it), none: the scene keeps
+// the interpreter.
+inline int compileNative(const char* dir, bool extended, const char* cached) {
     const std::string here = nativeDirectory();
+    const auto read = [](const std::string& path) {
+        std::string text;
+        if (FILE* file = std::fopen(path.c_str(), "rb")) {
+            char buffer[1 << 16];
+            for (size_t n; (n = std::fread(buffer, 1, sizeof(buffer), file));) text.append(buffer, n);
+            std::fclose(file);
+        }
+        return text;
+    };
+    const std::string source = read(here + "/renderer.cu"), cases = read(std::string(dir) + "/native.cuh");
+    std::filesystem::remove_all(dir); // Read, so removed on any outcome
     for (const auto& entry : std::filesystem::directory_iterator(here)) // Its builtins first, which it opens by name
         if (entry.path().filename().string().starts_with("libnvrtc-builtins.so"))
             dlopen(entry.path().c_str(), RTLD_NOW | RTLD_GLOBAL);
@@ -177,16 +265,6 @@ inline int compileNative(const char* dir, bool extended) {
     const auto compile = (Compile)dlsym(nvrtc, "nvrtcCompileProgram");
     const auto size = (Size)dlsym(nvrtc, "nvrtcGetPTXSize");
     const auto get = (Get)dlsym(nvrtc, "nvrtcGetPTX");
-    const auto read = [](const std::string& path) {
-        std::string text;
-        if (FILE* file = std::fopen(path.c_str(), "rb")) {
-            char buffer[1 << 16];
-            for (size_t n; (n = std::fread(buffer, 1, sizeof(buffer), file));) text.append(buffer, n);
-            std::fclose(file);
-        }
-        return text;
-    };
-    const std::string source = read(here + "/renderer.cu"), cases = read(std::string(dir) + "/native.cuh");
     const char* header = cases.c_str();
     const char* name = "native.cuh";
     void* program;
@@ -201,8 +279,10 @@ inline int compileNative(const char* dir, bool extended) {
     size(program, &bytes);
     std::string ptx(bytes, 0);
     get(program, ptx.data());
-    FILE* file = std::fopen((std::string(dir) + "/native.ptx").c_str(), "wb");
-    if (!file) return 1;
-    std::fwrite(ptx.data(), 1, bytes - 1, file);
-    return std::fclose(file) != 0;
+    const std::string partial = std::string(cached) + "." + std::to_string(getpid());
+    FILE* file = std::fopen(partial.c_str(), "wb");
+    const bool whole = file && std::fwrite(ptx.data(), 1, bytes - 1, file) == bytes - 1;
+    if (!file || std::fclose(file) || !whole || std::rename(partial.c_str(), cached))
+        return std::remove(partial.c_str()), 1;
+    return 0;
 }
