@@ -2179,6 +2179,9 @@ runnable = ()  # The backends whose renderer starts on this machine, which regis
 refusals = {}  # Of the others, why, in the words their renderer ended with
 def refusal(backend): return f'Flex: {dict(OPTIX="OptiX", VULKAN="Vulkan")[backend]} is chosen in the add-on\'s ' \
     f'preferences, but no graphics card here starts it: {refusals[backend]}'
+def noises():  # The directory the blue-noise tensors are stored in, the add-on's user data
+    try: return bpy.utils.extension_path_user(__package__, create=True)
+    except ValueError: return bpy.utils.user_resource('DATAFILES', path='flex', create=True)
 def device():  # The backend picked, which its render says where it doesn't run; until one is, the default or what runs
     preferences = bpy.context.preferences.addons[__package__].preferences
     return preferences.device if preferences.is_property_set('device') or preferences.device in runnable \
@@ -2195,7 +2198,7 @@ def inside(tree, point):
 # The scene's settings of the renderer, in its order, which denoises on OptiX alone; the viewport denoises every result
 def settings(scene, viewport, device):
     return scene.flex_restir, scene.flex_decorrelation, scene.flex_neighbors, scene.flex_bounces, scene.flex_paths, \
-        scene.flex_denoise * (1 + viewport) * (device == 'OPTIX')
+        scene.flex_denoise * (1 + viewport) * (device == 'OPTIX'), 1 << scene.flex_noise_size.bit_length() - 1
 
 # The scene's samples of a view and of one reusing the last one's reservoirs, then the distance and the cosine of the
 # angle its camera moves and turns at most from the last one's to reuse them and continue its denoised sequence; a view
@@ -2381,7 +2384,8 @@ class Flex(bpy.types.RenderEngine):
         # Through a shell, which ends as a renderer that stopped does where the system can't start it
         process = subprocess.Popen(('sh', '-c', 'exec "$0" "$@"', BINARY + '-vulkan' * (self.device == 'VULKAN'),
             str(self.shared.fileno()), str(os.getpid())) + ('headless',) * bpy.app.background,
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, pass_fds=(self.shared.fileno(),))
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, pass_fds=(self.shared.fileno(),),
+            env={**os.environ, 'FLEX_NOISE': noises()})
         self.requests = process.stdin
         self.answers = process.stdout
         process.stdin = process.stdout = None
@@ -3488,7 +3492,8 @@ class RENDER_PT_flex(bpy.types.Panel):  # Render properties of the Flex engine
 
     def draw(self, context):
         self.layout.use_property_split = True
-        for name in ('flex_samples', 'flex_bounces', 'flex_paths'): self.layout.prop(context.scene, name)
+        for name in ('flex_samples', 'flex_bounces', 'flex_paths', 'flex_noise_size'):
+            self.layout.prop(context.scene, name)
         denoise = self.layout.row()
         denoise.active = device() == 'OPTIX'
         denoise.prop(context.scene, 'flex_denoise', text='Denoise (OptiX)')
@@ -3580,6 +3585,8 @@ PROPERTIES = {
         description='Bounces of a path after the surface the camera sees', default=16, min=0, max=16),
     'flex_paths': bpy.props.IntProperty(name='Paths per Sample',
         description='Paths traced per pixel and sample, the initial candidates of ReSTIR', default=1, min=1, max=32),
+    'flex_noise_size': bpy.props.IntProperty(name='Noise Size', description='Side of the blue-noise tensor every '
+        'random number is drawn from, a power of two: built once per size and stored', default=512, min=256, max=2048),
     'flex_denoise': bpy.props.BoolProperty(name='Denoise',
         description='Denoise the result with the OptiX denoiser'),
     'flex_restir': bpy.props.BoolProperty(name='ReSTIR',
