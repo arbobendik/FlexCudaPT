@@ -10,7 +10,7 @@ CPPFLAGS += -I$(CUDA_PATH)/include -I$(OPTIX_PATH)/include
 LDLIBS += -L$(CUDA_PATH)/lib64 -lcuda -ldl
 
 build/flex.zip: src/__init__.py src/blender_manifest.toml src/hosek_wilkie.npy src/hosek_wilkie.LICENSE build/renderer \
-	build/renderer-vulkan build/native
+	build/renderer-vulkan build/native $(wildcard build/bluenoise-512x512x32.bin)  # The tensor CI's packaging fetches
 	python3 -m zipfile -c $@ $^
 
 # What the native programs' helper compiles with NVRTC, which it ships: the renderer's source and the headers it reads
@@ -97,7 +97,7 @@ clean:
 # FlexKernels' generated files: built by the pinned submodule flexkernels whenever make reads this file for a goal
 # other than clean, and copied where the vendored files were. The sub-make runs without this make's flags, so -n
 # generates too
-FK_FILES := build/cuda-restir/pathtracer.cuh build/cuda-restir/pathtracer.slang-module
+FK_FILES := build/cuda-restir/noise.cpp build/cuda-restir/noise.slang-module build/cuda-restir/pathtracer.cuh build/cuda-restir/pathtracer.slang-module
 ifneq ($(if $(MAKECMDGOALS),$(filter-out clean,$(MAKECMDGOALS)),all),)
 FK_GENERATED := $(shell MAKEFLAGS= $(MAKE) -C flexkernels SLANGC=$(abspath $(SLANGC)) $(FK_FILES) >&2 && mkdir -p src/shaders/flexkernels && \
 	for f in $(FK_FILES); do cmp -s flexkernels/$$f src/shaders/flexkernels/$${f##*/} || \
