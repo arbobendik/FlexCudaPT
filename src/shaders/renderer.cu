@@ -521,12 +521,51 @@ __device__ float periodic(float3 p, float w, int dims, float3 period, float wPer
     }
     return (dims == 1 ? 0.25f : dims == 2 ? 0.6616f : dims == 3 ? 0.9820f : 0.8344f) * sum;
 }
-// Of kind 0 and 1 periodic gradient noise, signed and in [0, 1]: a's w, dims and kind, b the periods, c w's
-// period
+// Signed simplex noise: of n = dims, the lattice skewed by (sqrt(n + 1) - 1) / n so that its unit cubes split into
+// simplices, p's cell i = floor(q + skew sum q) and its offset f0 = q - (i - unskew sum i), unskew = (1 - 1 /
+// sqrt(n + 1)) / n; corner c steps by 1 along the c largest components of f0, its offset f = f0 - step + c unskew,
+// weighted by (r2 - |f|^2)^4 where positive, r2 1, 0.5 or 0.6 => sum of the corners' weights times their gradients,
+// scaled so that it spans [-1, 1]
+__device__ float simplex(float3 p, float w, int dims) {
+    const float n = float(dims), skew = dims > 1 ? (sqrtf(n + 1) - 1) / n : 0;
+    const float unskew = dims > 1 ? (1 - 1 / sqrtf(n + 1)) / n : 0;
+    float s = p.x * skew;
+    if (dims > 1) s += p.y * skew;
+    if (dims > 2) s += p.z * skew;
+    if (dims > 3) s += w * skew;
+    const int i0 = int(floorf(p.x + s)), i1 = dims > 1 ? int(floorf(p.y + s)) : 0;
+    const int i2 = dims > 2 ? int(floorf(p.z + s)) : 0, i3 = dims > 3 ? int(floorf(w + s)) : 0;
+    float t = i0 * unskew;
+    if (dims > 1) t += i1 * unskew;
+    if (dims > 2) t += i2 * unskew;
+    if (dims > 3) t += i3 * unskew;
+    const float f00 = p.x - (i0 - t), f01 = dims > 1 ? p.y - (i1 - t) : 0;
+    const float f02 = dims > 2 ? p.z - (i2 - t) : 0, f03 = dims > 3 ? w - (i3 - t) : 0;
+    const int r0 = (dims > 1 && f01 > f00) + (dims > 2 && f02 > f00) + (dims > 3 && f03 > f00);
+    const int r1 = dims > 1 ? (f00 >= f01) + (dims > 2 && f02 > f01) + (dims > 3 && f03 > f01) : 0;
+    const int r2 = dims > 2 ? (f00 >= f02) + (f01 >= f02) + (dims > 3 && f03 > f02) : 0;
+    const int r3 = dims > 3 ? (f00 >= f03) + (f01 >= f03) + (f02 >= f03) : 0;
+    float sum = 0;
+    for (int c = 0; c <= dims; ++c) {
+        const int st0 = r0 < c, st1 = dims > 1 && r1 < c, st2 = dims > 2 && r2 < c, st3 = dims > 3 && r3 < c;
+        const int x0 = i0 + st0, x1 = i1 + st1, x2 = i2 + st2, x3 = i3 + st3;
+        const float g0 = f00 - st0 + c * unskew, g1 = dims > 1 ? f01 - st1 + c * unskew : 0;
+        const float g2 = dims > 2 ? f02 - st2 + c * unskew : 0, g3 = dims > 3 ? f03 - st3 + c * unskew : 0;
+        float d = dims == 1 ? 1.0f : dims == 2 ? 0.5f : 0.6f;
+        d -= g0 * g0;
+        if (dims > 1) d -= g1 * g1;
+        if (dims > 2) d -= g2 * g2;
+        if (dims > 3) d -= g3 * g3;
+        if (d > 0) sum += d * d * d * d * gradient(jenkins(dims, x0, x1, x2, x3), g0, g1, g2, g3, dims);
+    }
+    return (dims == 1 ? 0.4204f : dims == 2 ? 45.23f : dims == 3 ? 32.76f : 27.60f) * sum;
+}
+// Of kind 0 and 1 periodic gradient noise, signed and in [0, 1], 2 and 3 simplex alike: a's w, dims and kind, b
+// the periods, c w's period
 __device__ __noinline__ float noiseExtra(float3 p, float3 a, float3 b, float3 c) {
     const int dims = int(a.y), kind = int(a.z);
-    const float v = periodic(p, a.x, dims, b, c.x);
-    return kind == 1 ? 0.5f * v + 0.5f : v;
+    const float v = kind < 2 ? periodic(p, a.x, dims, b, c.x) : simplex(p, a.x, dims);
+    return kind == 1 || kind == 3 ? 0.5f * v + 0.5f : v;
 }
 #endif
 // Cubic B-spline weights of the four texels around t
