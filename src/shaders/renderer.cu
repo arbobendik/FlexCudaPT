@@ -500,6 +500,35 @@ __device__ __noinline__ float fractal(float3 p, float3 params, float3 extra, flo
             return value;
     }
 }
+#ifdef EXTENDED
+// The lattice coordinate x wrapped into [0, n), n = floor(period) where n >= 1: x - n floor(x / n) = (x % n + n) % n
+__device__ int tiled(int x, float period) { const int n = int(floorf(period)); return n >= 1 ? (x % n + n) % n : x; }
+// Signed gradient noise as noise()'s general loop, equal to it where no period applies, of corners tiled by the periods
+__device__ float periodic(float3 p, float w, int dims, float3 period, float wPeriod) {
+    const float q0 = wrapped(p.x), q1 = wrapped(p.y), q2 = wrapped(p.z), q3 = wrapped(w);
+    const float l0 = floorf(q0), l1 = floorf(q1), l2 = floorf(q2), l3 = floorf(q3);
+    float sum = 0;
+    for (int corner = 0; corner < 1 << dims; ++corner) {
+        const int b0 = corner & 1, b1 = corner >> 1 & 1, b2 = corner >> 2 & 1, b3 = corner >> 3 & 1;
+        const int x0 = tiled(int(l0) + b0, period.x), x1 = dims > 1 ? tiled(int(l1) + b1, period.y) : 0;
+        const int x2 = dims > 2 ? tiled(int(l2) + b2, period.z) : 0, x3 = dims > 3 ? tiled(int(l3) + b3, wPeriod) : 0;
+        const float f0 = q0 - l0 - b0, f1 = q1 - l1 - b1, f2 = q2 - l2 - b2, f3 = q3 - l3 - b3;
+        float weight = b0 ? fade(f0 + 1) : 1 - fade(f0);
+        if (dims > 1) weight *= b1 ? fade(f1 + 1) : 1 - fade(f1);
+        if (dims > 2) weight *= b2 ? fade(f2 + 1) : 1 - fade(f2);
+        if (dims > 3) weight *= b3 ? fade(f3 + 1) : 1 - fade(f3);
+        sum += weight * gradient(jenkins(dims, x0, x1, x2, x3), f0, f1, f2, f3, dims);
+    }
+    return (dims == 1 ? 0.25f : dims == 2 ? 0.6616f : dims == 3 ? 0.9820f : 0.8344f) * sum;
+}
+// Of kind 0 and 1 periodic gradient noise, signed and in [0, 1]: a's w, dims and kind, b the periods, c w's
+// period
+__device__ __noinline__ float noiseExtra(float3 p, float3 a, float3 b, float3 c) {
+    const int dims = int(a.y), kind = int(a.z);
+    const float v = periodic(p, a.x, dims, b, c.x);
+    return kind == 1 ? 0.5f * v + 0.5f : v;
+}
+#endif
 // Cubic B-spline weights of the four texels around t
 __device__ float spline(float t, int k) {
     return k == 0 ? (1 - t) * (1 - t) * (1 - t) / 6 : k == 1 ? (t * t * (3 * t - 6) + 4) / 6
@@ -564,9 +593,9 @@ __device__ bool used(unsigned code) {
 #define VIEW(camera) camera, camera##Projection
 #define VIEWING(camera) const Camera& camera, const Projection& camera##Projection
 #define PANORAMIC(camera) (used(PANORAMA) && camera##Projection.type != 0)
-#else // Nor varying media, strands, panoramas and a hit's triangle
+#else // Nor varying media, strands, panoramas, a hit's triangle and the rarer noises
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
-    && code != PANORAMA && code != TRIANGLE && used(code))
+    && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && used(code))
 #define STRAND(scene, i) false
 #define VIEW(camera) camera
 #define VIEWING(camera) const Camera& camera
@@ -711,6 +740,7 @@ OP op_OBJECT_INFO(const Shading& x, float3 a) { // Its location, color, alpha, p
 }
 #ifdef EXTENDED
 OP op_TRIANGLE(const Shading& x, float3 a) { return triangled(x.scene, x.point, x.backfacing, int(a.x)); }
+OP op_NOISE_EXTRA(float3 a, float3 b, float3 c, float3 d) { return make_float3(1, 1, 1) * noiseExtra(a, b, c, d); }
 OP op_HAIR_INFO(const Shading& x, float3 a) { // Of the strand at the point, else none: whether one, its intercept, by
     const Scene& scene = x.scene; // its points from the root, or random
     const bool strand = STRAND(scene, x.point.instance);
@@ -915,6 +945,7 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
         CASE(OBJECT_INFO) top[-1] = op_OBJECT_INFO(x, top[-1]); break;
 #ifdef EXTENDED
         CASE(TRIANGLE) top[-1] = op_TRIANGLE(x, top[-1]); break;
+        CASE(NOISE_EXTRA) top -= 3; top[-1] = op_NOISE_EXTRA(top[-1], top[0], top[1], top[2]); break;
         CASE(HAIR_INFO) top[-1] = op_HAIR_INFO(x, top[-1]); break;
 #endif
         CASE(INSTANCER) top[-1] = op_INSTANCER(x, top[-1]); break;
