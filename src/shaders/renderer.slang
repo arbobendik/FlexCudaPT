@@ -92,7 +92,7 @@ struct Scene {
     Scene* anchor; // The anchor's scene, in its record
     uint width, height; // The image's size, which shift passes launched over their queue need
     Projection cameraProjection, previousCameraProjection, denoisedCameraProjection;
-    uint64_t* bakeTextures; // OptiX's alone: each bake's texture
+    uint64_t* bakeTextures; // Each bake's texture, filtered by the hardware
     uint* calls; // OptiX's alone: shade()'s calls per program at the hot call sites
     float3* lensed; // OptiX's alone: of a custom camera, per pixel its sample's throughput
     uint* noise; uint noiseSize; // The blue-noise tensor, of noiseSize^2 x 32 rank pairs by layer and row,
@@ -102,6 +102,8 @@ struct Scene {
 [[vk::binding(0, 0)]] Texture2D<uint4> textures[];
 [[vk::binding(1, 0)]] Texture2D<float4> filtered[]; // And as floats, RGBA8 as k / 255 decoded from sRGB if it is
 [[vk::binding(2, 0)]] SamplerState samplers[4]; // Linear, by extension: repeated, extended, clipped to none, mirrored
+// The blue-noise tensor's, once built (main.cpp): its view's R16G16_UINT, which a declared Rg32ui would contradict
+[[vk::binding(3, 0)]] [[vk::image_format("rg16ui")]] Texture2DArray<uint2> noiseLayers;
 
 static const int STACK = 64;
 static const int SLOTS = 32; // Values a program keeps for reuse
@@ -782,8 +784,13 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
         CASE(BACKFACING) stack[top++] = float3(1, 1, 1) * float(backfacing); break;
         CASE(LIGHT_PATH) stack[top - 1] = float3(1, 1, 1) * lightPath(ray, int(stack[top - 1].x)); break;
         CASE(BAKED) { // A bake's texels, halves two to a texel, read linearly at the UV, extended at its edges or
-            const int width = int(asuint(op.value.y)), height = int(asuint(op.value.z) & 0xFFFFFF); // repeating
-            const float x = stack[top - 1].x * width - 0.5f, y = stack[top - 1].y * height - 0.5f;
+            if ((asuint(op.value.z) >> 27 & 1) != 0) { // repeating: through its texture, its index in place of its
+                stack[top - 1] = filtered[NonUniformResourceIndex(uint(scene.bakeTextures[asuint(op.value.y)]))]
+                    .SampleLevel(samplers[(asuint(op.value.z) >> 29 & 1) != 0 ? 0 : 1], stack[top - 1].xy, 0).xyz;
+                break;
+            }
+            const int width = int(asuint(op.value.y)), height = int(asuint(op.value.z) & 0xFFFFFF); // width; else
+            const float x = stack[top - 1].x * width - 0.5f, y = stack[top - 1].y * height - 0.5f; // its texels
             const int i = int(floor(x)), j = int(floor(y));
             const bool repeating = (asuint(op.value.z) >> 29 & 1) != 0;
             float3 c[4];
@@ -1982,6 +1989,10 @@ void run(uint3 thread, uint3 group, uint index) {
 // FlexKernels' blue-noise hooks: the tensor's rank pair at texel (x, y) of layer t, white without one, and its side
 export public uint fkBlueNoise(uint x, uint y, uint t) {
     fcpt.Scene* scene = &fcpt.launch.record.scene;
+    if (scene.noiseTexture != 0) {
+        const uint2 pair = fcpt.noiseLayers.Load(int4(x, y, t, 0));
+        return pair.x | pair.y << 16;
+    }
     return scene.noise != nullptr ? scene.noise[(uint64_t(t) * scene.noiseSize + y) * scene.noiseSize + x]
         : 0xFFFFFFFFu;
 }

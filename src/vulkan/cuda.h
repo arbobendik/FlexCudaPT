@@ -17,18 +17,21 @@ typedef struct CUstream_st* CUstream;
 // sets, in CUDA's order: of 4 channels, read whole
 typedef unsigned long long CUtexObject;
 typedef struct CUarray_st { VkImage image; VkDeviceMemory memory; VkImageView view, filtered; VkExtent3D extent;
-    int format; uint32_t levels, level; std::vector<CUarray_st*> below; }* CUarray; // Its view of whole texels of its
-// first level, and of floats of all, of RGBA8 once its filtering texture reads it; a level of a chain shares its image
+    int format; uint32_t levels, level, layers; std::vector<CUarray_st*> below; }* CUarray; // Its view of whole
+// texels of its first level, and of floats of all, of RGBA8 once its filtering texture reads it; a level of a chain
+// shares its image
 typedef CUarray CUmipmappedArray;
 enum { CU_AD_FORMAT_UNSIGNED_INT8 = 0x01, CU_AD_FORMAT_UNSIGNED_INT16 = 0x02, CU_AD_FORMAT_HALF = 0x10,
-    CU_AD_FORMAT_FLOAT = 0x20, CU_MEMORYTYPE_HOST = 1, CU_MEMORYTYPE_ARRAY = 3,
+    CU_AD_FORMAT_FLOAT = 0x20, CU_MEMORYTYPE_HOST = 1, CU_MEMORYTYPE_DEVICE = 2, CU_MEMORYTYPE_ARRAY = 3,
     CU_RESOURCE_TYPE_ARRAY = 0, CU_RESOURCE_TYPE_MIPMAPPED_ARRAY = 1, CU_TR_ADDRESS_MODE_WRAP = 0,
     CU_TR_ADDRESS_MODE_CLAMP = 1, CU_TR_ADDRESS_MODE_MIRROR = 2, CU_TR_ADDRESS_MODE_BORDER = 3,
     CU_TR_FILTER_MODE_POINT = 0, CU_TR_FILTER_MODE_LINEAR = 1, CU_TRSF_READ_AS_INTEGER = 1,
-    CU_TRSF_NORMALIZED_COORDINATES = 2, CU_TRSF_SRGB = 0x10 };
+    CU_TRSF_NORMALIZED_COORDINATES = 2, CU_TRSF_SRGB = 0x10, CUDA_ARRAY3D_LAYERED = 1 };
 struct CUDA_ARRAY3D_DESCRIPTOR { size_t Width, Height, Depth; int Format; unsigned NumChannels, Flags; };
-struct CUDA_MEMCPY2D { int srcMemoryType; const void* srcHost; size_t srcPitch; int dstMemoryType; CUarray dstArray;
-    size_t WidthInBytes, Height; };
+struct CUDA_MEMCPY2D { int srcMemoryType; const void* srcHost; CUdeviceptr srcDevice; size_t srcPitch;
+    int dstMemoryType; CUarray dstArray; size_t WidthInBytes, Height; };
+struct CUDA_MEMCPY3D { int srcMemoryType; CUdeviceptr srcDevice; size_t srcPitch, srcHeight; int dstMemoryType;
+    CUarray dstArray; size_t WidthInBytes, Height, Depth; };
 struct CUDA_RESOURCE_DESC { int resType; union { struct { CUarray hArray; } array;
     struct { CUmipmappedArray hMipmappedArray; } mipmap; } res; };
 struct CUDA_TEXTURE_DESC { int addressMode[3], filterMode; unsigned flags, maxAnisotropy; int mipmapFilterMode;
@@ -179,17 +182,18 @@ inline CUresult cuCtxCreate(CUcontext* context, void*, unsigned, int) {
         vkCreateSampler(vulkan.device, &sampler, nullptr, &samplers[k]);
     }
     const VkDescriptorBindingFlags partly[] = {VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
-        VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT, 0};
+        VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT, 0, VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT};
     const VkDescriptorSetLayoutBindingFlagsCreateInfo flags{
-        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO, .bindingCount = 3,
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO, .bindingCount = 4,
         .pBindingFlags = partly};
     const VkDescriptorSetLayoutBinding bindings[] = {{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, textures,
         VK_SHADER_STAGE_COMPUTE_BIT}, {1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, textures, VK_SHADER_STAGE_COMPUTE_BIT},
-        {2, VK_DESCRIPTOR_TYPE_SAMPLER, 4, VK_SHADER_STAGE_COMPUTE_BIT, samplers}};
+        {2, VK_DESCRIPTOR_TYPE_SAMPLER, 4, VK_SHADER_STAGE_COMPUTE_BIT, samplers},
+        {3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT}}; // And the one layered array's
     const VkDescriptorSetLayoutCreateInfo layout{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-        .pNext = &flags, .bindingCount = 3, .pBindings = bindings};
+        .pNext = &flags, .bindingCount = 4, .pBindings = bindings};
     vkCreateDescriptorSetLayout(vulkan.device, &layout, nullptr, &vulkan.texturesLayout);
-    const VkDescriptorPoolSize size[] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 2 * textures},
+    const VkDescriptorPoolSize size[] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 2 * textures + 1},
         {VK_DESCRIPTOR_TYPE_SAMPLER, 4}};
     const VkDescriptorPoolCreateInfo sets{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1,
         .poolSizeCount = 2, .pPoolSizes = size};
@@ -316,15 +320,18 @@ inline CUresult cuMemsetD8(CUdeviceptr ptr, unsigned char value, size_t count) {
 }
 
 // An image of a mip chain's texels, of its levels: bytes or floats' words as unsigned integers, halves, or 16-bit UNORM
+// (or of layers, of two 16-bit unsigned integers)
 inline CUresult cuMipmappedArrayCreate(CUmipmappedArray* array, const CUDA_ARRAY3D_DESCRIPTOR* desc, unsigned levels) {
     *array = new CUarray_st{.extent = {uint32_t(desc->Width), uint32_t(desc->Height), 1}, .format = desc->Format,
-        .levels = levels};
+        .levels = levels, .layers = desc->Flags & CUDA_ARRAY3D_LAYERED ? uint32_t(desc->Depth) : 1};
     const VkImageCreateInfo info{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, .imageType = VK_IMAGE_TYPE_2D,
-        .format = desc->Format == CU_AD_FORMAT_FLOAT ? VK_FORMAT_R32G32B32A32_UINT : desc->Format == CU_AD_FORMAT_HALF
+        .format = desc->NumChannels == 2 ? VK_FORMAT_R16G16_UINT : desc->Format == CU_AD_FORMAT_FLOAT
+        ? VK_FORMAT_R32G32B32A32_UINT : desc->Format == CU_AD_FORMAT_HALF
         ? VK_FORMAT_R16G16B16A16_SFLOAT : desc->Format == CU_AD_FORMAT_UNSIGNED_INT16 ? VK_FORMAT_R16G16B16A16_UNORM
         : VK_FORMAT_R8G8B8A8_UINT,
-        .extent = (*array)->extent, .mipLevels = levels, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+        .extent = (*array)->extent, .mipLevels = levels, .arrayLayers = (*array)->layers,
+        .samples = VK_SAMPLE_COUNT_1_BIT,
         .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
     if (VkResult result = vkCreateImage(vulkan.device, &info, nullptr, &(*array)->image)) return result;
     VkMemoryRequirements requirements;
@@ -335,10 +342,11 @@ inline CUresult cuMipmappedArrayCreate(CUmipmappedArray* array, const CUDA_ARRAY
     if (VkResult result = vkAllocateMemory(vulkan.device, &allocate, nullptr, &(*array)->memory)) return result;
     if (VkResult result = vkBindImageMemory(vulkan.device, (*array)->image, (*array)->memory, 0)) return result;
     VkImageViewCreateInfo view{.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = (*array)->image,
-        .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = info.format,
-        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+        .viewType = (*array)->layers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D, .format = info.format,
+        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, (*array)->layers}};
     if (VkResult result = vkCreateImageView(vulkan.device, &view, nullptr, &(*array)->view)) return result;
-    if (desc->Format == CU_AD_FORMAT_UNSIGNED_INT8) return 0; // Its view of floats as its texture reads it, sRGB or not
+    if (desc->Format == CU_AD_FORMAT_UNSIGNED_INT8 || (*array)->layers > 1) return 0; // Its view of floats as its
+    // texture reads it, sRGB or not
     view.format = desc->Format == CU_AD_FORMAT_FLOAT ? VK_FORMAT_R32G32B32A32_SFLOAT : info.format;
     view.subresourceRange.levelCount = levels;
     return vkCreateImageView(vulkan.device, &view, nullptr, &(*array)->filtered);
@@ -358,15 +366,30 @@ inline void layout(VkCommandBuffer commands, VkImage image, VkImageLayout from, 
         .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
         .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, .oldLayout = from, .newLayout = to,
         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = image,
-        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, level, 1, 0, 1}};
+        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, level, 1, 0, VK_REMAINING_ARRAY_LAYERS}};
     vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0,
         nullptr, 0, nullptr, 1, &barrier);
 }
 
 // Of host rows into an array's image, as loader.h pipes them, of no gaps: through the staging buffer a run of rows at a
-// time, for the shaders to read
+// time, for the shaders to read; or of a device array's rows, as bakes are, at once
 inline CUresult cuMemcpy2D(const CUDA_MEMCPY2D* copy) {
     const CUarray array = copy->dstArray;
+    if (copy->srcMemoryType == CU_MEMORYTYPE_DEVICE) {
+        const auto [from, offset] = find(copy->srcDevice);
+        return run([&](VkCommandBuffer commands) {
+            layout(commands, array->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                array->level);
+            const VkBufferImageCopy region{.bufferOffset = offset,
+                .bufferRowLength = uint32_t(copy->srcPitch / (copy->WidthInBytes / array->extent.width)),
+                .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, array->level, 0, 1},
+                .imageExtent = {array->extent.width, uint32_t(copy->Height), 1}};
+            vkCmdCopyBufferToImage(commands, from.buffer, array->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                &region);
+            layout(commands, array->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, array->level);
+        });
+    }
     const size_t rows = STAGING / copy->WidthInBytes;
     for (size_t row = 0; row < copy->Height; row += rows) {
         const uint32_t count = uint32_t(std::min(rows, copy->Height - row));
@@ -383,6 +406,23 @@ inline CUresult cuMemcpy2D(const CUDA_MEMCPY2D* copy) {
         })) return result;
     }
     return 0;
+}
+
+inline CUresult cuArray3DCreate(CUarray* array, const CUDA_ARRAY3D_DESCRIPTOR* desc) {
+    return cuMipmappedArrayCreate(array, desc, 1);
+}
+// Of a device array's layers into a layered array's image, at once
+inline CUresult cuMemcpy3D(const CUDA_MEMCPY3D* copy) {
+    const auto [from, offset] = find(copy->srcDevice);
+    const VkImage image = copy->dstArray->image;
+    return run([&](VkCommandBuffer commands) {
+        layout(commands, image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        const VkBufferImageCopy region{.bufferOffset = offset,
+            .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, uint32_t(copy->Depth)},
+            .imageExtent = {copy->dstArray->extent.width, uint32_t(copy->Height), 1}};
+        vkCmdCopyBufferToImage(commands, from.buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        layout(commands, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    });
 }
 
 inline CUresult cuArrayDestroy(CUarray array) {
@@ -405,6 +445,13 @@ inline CUresult cuTexObjectCreate(CUtexObject* object, const CUDA_RESOURCE_DESC*
         : resource->res.mipmap.hMipmappedArray;
     const bool filtered = texture->filterMode == CU_TR_FILTER_MODE_LINEAR // Read as floats
         || !(texture->flags & CU_TRSF_READ_AS_INTEGER);
+    const VkDescriptorImageInfo layers{.imageView = array->view,
+        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    const VkWriteDescriptorSet layered{.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = vulkan.textures,
+        .dstBinding = 3, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+        .pImageInfo = &layers};
+    if (array->layers > 1) // The one layered array's place
+        return vkUpdateDescriptorSets(vulkan.device, 1, &layered, 0, nullptr), *object = CUtexObject(3) << 32, 0;
     std::vector<bool>& taken = vulkan.taken[filtered];
     *object = std::find(taken.begin(), taken.end(), false) - taken.begin();
     if (*object == taken.size()) return VK_ERROR_OUT_OF_POOL_MEMORY;
@@ -425,4 +472,6 @@ inline CUresult cuTexObjectCreate(CUtexObject* object, const CUDA_RESOURCE_DESC*
     return 0;
 }
 
-inline CUresult cuTexObjectDestroy(CUtexObject object) { return vulkan.taken[object >> 32][uint32_t(object)] = false; }
+inline CUresult cuTexObjectDestroy(CUtexObject object) {
+    return object >> 32 < 2 ? vulkan.taken[object >> 32][uint32_t(object)] = false : 0;
+}
