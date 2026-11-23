@@ -368,7 +368,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     Tier* interim = nullptr; // Its stand-in's, standing in without a generic until it is
     // The scene's native programs: once its steps ran so many launches, those chosen by their calls are compiled by a
     // helper process, into a tier of the special's params that launches take once compiled, until the steps change
-    std::vector<std::pair<CUarray, CUtexObject>> bakes; // The bakes' textures, which their readers filter through
+    std::vector<std::pair<CUmipmappedArray, CUtexObject>> bakes; // The bakes' textures, their readers filter through
+    std::map<unsigned long long, unsigned> placed; // Each bake's texture by its texels' place and wrapping
+    std::vector<std::array<unsigned, 3>> baked; // Each bake texture's texels in the room: their first, width, height
     Tier* native = nullptr;
     pid_t helper = 0;
     std::string helping, cached; // Its directory, of the programs' source and the PTX; the PTX's in OptiX's cache
@@ -406,9 +408,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     OptixDenoiserSizes sizes;
     CUdeviceptr state, scratch, denoised, guides[2];
     bool history = false;
-#ifndef VK_VERSION_1_0
     CUarray noiseArray = nullptr; // The blue-noise tensor's layers, once built or read
-#endif
 #ifndef VK_VERSION_1_0
     CUmodule noiseModule; // FlexKernels' generation of the tensor, its own kernels
     CUfunction noiseStart, noiseSweep;
@@ -418,12 +418,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #endif
     const std::string addon = std::filesystem::canonical("/proc/self/exe").parent_path(); // Its shipped tensor
     // The blue-noise tensor of a side: stored by the user, else shipped with the add-on, else generated once by
-    // FlexKernels' own kernels, before any frame, and stored; on OptiX then read as a layered texture
+    // FlexKernels' own kernels, before any frame, and stored; then read as a layered texture
     const auto noised = [&](unsigned size) {
         const size_t texels = size_t(size) * size * 32, bytes = texels * sizeof(unsigned);
-#ifndef VK_VERSION_1_0
         if (scene.noiseTexture) { CHECK(cuTexObjectDestroy(scene.noiseTexture)); CHECK(cuArrayDestroy(noiseArray)); }
-#endif
         if (scene.noise) release((CUdeviceptr)scene.noise);
         std::vector<unsigned> ranks(texels);
         const std::string name = "/bluenoise-" + std::to_string(size) + "x" + std::to_string(size) + "x32.bin";
@@ -460,7 +458,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 }
             }
         }
-#ifndef VK_VERSION_1_0
         // Read from here on as a layered texture: a warp's tile of pixels reads one tile of it per draw
         const CUDA_ARRAY3D_DESCRIPTOR layers{size, size, 32, CU_AD_FORMAT_UNSIGNED_INT16, 2, CUDA_ARRAY3D_LAYERED};
         CHECK(cuArray3DCreate(&noiseArray, &layers));
@@ -472,7 +469,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         const CUDA_TEXTURE_DESC texture{.filterMode = CU_TR_FILTER_MODE_POINT, .flags = CU_TRSF_READ_AS_INTEGER};
         CHECK(cuTexObjectCreate(&scene.noiseTexture, &resource, &texture, nullptr));
         release((CUdeviceptr)scene.noise), scene.noise = nullptr;
-#endif
     };
     for (unsigned done = 0, launched, kind; receive(&kind, sizeof(kind), 1); std::fflush(stdout)) {
         // At a frame's start, every launch before it ended: the scene's module swapped in once compiled, its renders
@@ -593,6 +589,32 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 flock(busy, compiled(*special) ? LOCK_UN : LOCK_SH); // Awaiting its own: the warm-up yields
             }
             if (!scene.noiseSize) noised(512); // Its prepass, the first scene's: the default side, or a request's later
+            // The piped texels in a buffer of so many: the room past them, zeroed, or none
+            const auto room = [&](size_t texels) {
+                const CUdeviceptr next = allocate(texels * sizeof(float4)), last = (CUdeviceptr)scene.texels;
+                if (loaded.piped) CHECK(cuMemcpyDtoD(next, last, loaded.piped * sizeof(float4)));
+                CHECK(cuMemsetD32(next + loaded.piped * sizeof(float4), 0, 4 * (texels - loaded.piped)));
+                std::replace(loaded.arrays.begin(), loaded.arrays.end(), last, next), release(last);
+                scene.texels = (float4*)next, loaded.shrunk = texels == loaded.piped;
+            };
+            const auto keyed = [](const Op& op) { return op.texel * 2ull | (op.height >> 29 & 1); };
+            // Steps over the room let go keep the textures where no bake runs again and their readers read no other;
+            // else the room comes again, each texture's texels back in it, as the bakes and textures below take it
+            const bool kept = kind == STEPS && loaded.shrunk && loaded.rebakes.empty() && std::ranges::all_of(
+                std::span(loaded.ops.data(), loaded.rows), [&](const Op& op) {
+                    return (op.code & CODE) != BAKED || placed.contains(keyed(op)); });
+            if (kind == STEPS && loaded.shrunk && !kept) {
+                room(loaded.piped + loaded.baked);
+                for (size_t k = 0; k < bakes.size(); ++k) {
+                    CUarray level;
+                    CHECK(cuMipmappedArrayGetLevel(&level, bakes[k].first, 0));
+                    const auto [texel, width, height] = baked[k];
+                    const CUDA_MEMCPY2D copy{.srcMemoryType = CU_MEMORYTYPE_ARRAY, .srcArray = level,
+                        .dstMemoryType = CU_MEMORYTYPE_DEVICE, .dstDevice = (CUdeviceptr)(scene.texels + texel),
+                        .dstPitch = width * 8, .WidthInBytes = width * 8, .Height = height};
+                    CHECK(cuMemcpy2D(&copy));
+                }
+            }
             for (unsigned bake : std::exchange(kind == SCENE ? loaded.bakes : loaded.rebakes, {})) { // A scene's, or
                 const Op& texture = loaded.ops[bake - 1]; // those new steps run again, once: numbered by its frame,
                 CHECK(cuMemsetD32((CUdeviceptr)(scene.texels + texture.texel), 0, 2 * texture.width * texture.height));
@@ -609,30 +631,31 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (loaded.bakeOps) // Freed once baked, as nothing else reads them: those the next steps need come again
                 release(loaded.bakeOps), release((CUdeviceptr)scene.bakeTexels), loaded.bakeOps = 0,
                     scene.bakeTexels = {};
-#ifndef VK_VERSION_1_0
             if (kind != UPDATE) { // The bakes' texels copied into textures, their readers' ops marked to read those
-                for (const auto& [array, object] : bakes) {
+                for (const auto& [chain, object] : bakes) {
+                    if (kept) break; // Each texture kept, as its texels
                     CHECK(cuTexObjectDestroy(object));
-                    CHECK(cuArrayDestroy(array));
+                    CHECK(cuMipmappedArrayDestroy(chain));
                 }
-                bakes.clear();
-                std::map<unsigned long long, unsigned> index; // Each bake's texture by its texels' place and wrapping
+                if (!kept) bakes.clear(), placed.clear(), baked.clear();
                 for (Op& op : std::span(loaded.ops.data(), loaded.rows)) {
                     if ((op.code & CODE) != BAKED) continue;
                     const unsigned width = op.width, height = op.height & 0xFFFFFF;
-                    const auto [at, fresh] = index.try_emplace(op.texel * 2ull | (op.height >> 29 & 1),
-                        unsigned(bakes.size()));
+                    const auto [at, fresh] = placed.try_emplace(keyed(op), unsigned(bakes.size()));
                     if (fresh) {
-                        const CUDA_ARRAY_DESCRIPTOR array{width, height, CU_AD_FORMAT_HALF, 4};
-                        auto& [texels, object] = bakes.emplace_back();
-                        CHECK(cuArrayCreate(&texels, &array));
+                        baked.push_back({op.texel, width, height});
+                        const CUDA_ARRAY3D_DESCRIPTOR array{width, height, 0, CU_AD_FORMAT_HALF, 4, 0};
+                        auto& [chain, object] = bakes.emplace_back();
+                        CHECK(cuMipmappedArrayCreate(&chain, &array, 1));
+                        CUarray level;
+                        CHECK(cuMipmappedArrayGetLevel(&level, chain, 0));
                         const CUDA_MEMCPY2D copy{.srcMemoryType = CU_MEMORYTYPE_DEVICE,
                             .srcDevice = (CUdeviceptr)(scene.texels + op.texel), .srcPitch = width * 8,
-                            .dstMemoryType = CU_MEMORYTYPE_ARRAY, .dstArray = texels, .WidthInBytes = width * 8,
+                            .dstMemoryType = CU_MEMORYTYPE_ARRAY, .dstArray = level, .WidthInBytes = width * 8,
                             .Height = height};
                         CHECK(cuMemcpy2D(&copy));
                         const CUDA_RESOURCE_DESC resource{.resType = CU_RESOURCE_TYPE_ARRAY,
-                            .res = {.array = {texels}}};
+                            .res = {.array = {level}}};
                         const auto mode = op.height >> 29 & 1 ? CU_TR_ADDRESS_MODE_WRAP : CU_TR_ADDRESS_MODE_CLAMP;
                         const CUDA_TEXTURE_DESC filtering{.addressMode = {mode, mode},
                             .filterMode = CU_TR_FILTER_MODE_LINEAR, .flags = CU_TRSF_NORMALIZED_COORDINATES};
@@ -646,8 +669,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 scene.bakeTextures = (unsigned long long*)allocate(objects.size() * sizeof(CUtexObject),
                     objects.data());
                 CHECK(cuMemcpyHtoD((CUdeviceptr)scene.ops, loaded.ops.data(), loaded.rows * sizeof(Op)));
+                const bool chained = std::ranges::any_of(std::span(loaded.ops).subspan(loaded.rows), [](const Op& op) {
+                    return (op.code & CODE) == BAKED; }); // A bake reading another's room, which keeps it
+                if (!loaded.shrunk && loaded.baked && !chained) room(loaded.piped); // Read through textures alone now
             }
-#endif
             std::vector<Material> materials = loaded.materials;
             if (scene.count) {
                 CHECK(cuMemcpyHtoD((CUdeviceptr)scene.materials, materials.data(), materials.size() * sizeof(Material)));
