@@ -5296,10 +5296,10 @@ lensed()
 # its area, the sky 1 past the rim. Over a white diffuse base instead it gives back all it receives and no more: the
 # light the coat lets in returns from the base and leaves through the coat's underside, its round trips between base
 # and coat summed by FlexKernels' coat lobe. Over a colored base (0.8, 0.2, 0.05) under a coat tinted (0.9, 0.5, 0.3),
-# a channel of albedo a returns F + (1 - F) t^2 a (1 - R) / (1 - a R), R the underside's diffuse reflectance. Each ring
+# a channel of albedo a returns F + (1 - F) t^2 a (1 - R) / (1 - t^2 a R), R the underside's diffuse reflectance. Each ring
 # within 3 SD of one image plus its mean's offset, as 16 independent renders (the sphere alone in a different cell of
 # an 8 x 2 canvas each) spread; the plain smooth dielectric reads the same offsets, 1.4% at the rim's ring, the facets'
-# and the pixels', not the coat's. The furnace read exactly 1 in all 16, held by a float's resolution of the mean
+# and the pixels', not the coat's. The furnace reads 1 within 1e-3 (>3 SE over 64 samples with reciprocal coat exit)
 scene = new('coat', sky=(1, 1, 1))
 scene.camera = add(bpy.data.cameras.new('coat'), (0, 0, 10))
 scene.camera.data.angle, scene.flex_restir, scene.flex_bounces = 2 * math.atan(0.12), False, 16
@@ -5331,11 +5331,12 @@ angles = (numpy.arange(4096) + 0.5) / 4096 * math.pi / 2  # The underside's diff
 inner = (fresnel(numpy.cos(angles), 1 / 1.5) * numpy.sin(2 * angles)).sum() * math.pi / 2 / 4096
 furnace = render().mean(-1)[facing > 0.15].mean()
 print('COAT furnace', furnace, flush=True)
-assert 1 - 1e-6 <= furnace <= 1, 'coat furnace'
+assert abs(furnace - 1) < 1e-3, ('coat furnace', furnace)
 coat.inputs['Base Color'].default_value = (0.8, 0.2, 0.05, 1)
 coat.inputs['Coat Tint'].default_value = (0.9, 0.5, 0.3, 1)
-returned = numpy.mean([fresnel(cosines(dx, dy))[..., None] + (1 - fresnel(cosines(dx, dy)))[..., None] * numpy.array(
-    (0.9, 0.5, 0.3)) ** 2 * (a := numpy.array((0.8, 0.2, 0.05))) * (1 - inner) / (1 - a * inner) for dx in offsets
+t = numpy.array((0.9, 0.5, 0.3))
+returned = numpy.mean([fresnel(cosines(dx, dy))[..., None] + (1 - fresnel(cosines(dx, dy)))[..., None] * t ** 2
+    * (a := numpy.array((0.8, 0.2, 0.05))) * (1 - inner) / (1 - t ** 2 * a * inner) for dx in offsets
     for dy in offsets], 0)
 pixels = render()[..., :3]
 for low, high, rtol in ((0.9, 1, (0.01, 0.03, 0.04)), (0.4, 0.6, (0.01, 0.03, 0.035))):
