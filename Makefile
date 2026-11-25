@@ -21,7 +21,7 @@ build/bluenoise: tools/bluenoise.cpp src/shaders/flexkernels/noise.cpp
 
 # What the native programs' helper compiles with NVRTC, which it ships: the renderer's source and the headers it reads
 build/native: src/shaders/renderer.cu src/shaders/renderer.h src/shaders/adapter.h src/shaders/adapter.cuh \
-	src/shaders/flexkernels/pathtracer.cuh
+	src/shaders/reuse.cuh src/shaders/flexkernels/pathtracer.cuh
 	rm -rf $@ && mkdir -p $@/flexkernels
 	cp $(filter-out %pathtracer.cuh,$^) $(SLANG_PATH)/include/slang-cuda-prelude.h $(CUDA_PATH)/include/cuda_fp16.h \
 		$(CUDA_PATH)/include/cuda_fp16.hpp $@
@@ -35,16 +35,20 @@ build/renderer: src/main.cpp src/loader.h src/native.h src/shaders/renderer.h bu
 # The walk's CUDA reads Slang's prelude from the Slang it pins
 PTXFLAGS = -std=c++20 -ptx -arch=compute_75 --use_fast_math -rdc=true -I$(OPTIX_PATH)/include -I$(SLANG_PATH)/include
 build/shaders.h: src/shaders/renderer.cu src/shaders/renderer.h src/shaders/adapter.h src/shaders/adapter.cuh \
-	src/shaders/flexkernels/pathtracer.cuh src/shaders/noise.cu src/shaders/flexkernels/noise.cuh $(SLANGC) \
-	$(OPTIX_PATH)/include/optix.h
+	src/shaders/reuse.cuh src/shaders/flexkernels/pathtracer.cuh src/shaders/noise.cu src/shaders/flexkernels/noise.cuh \
+	src/shaders/passes.cu src/shaders/flexkernels/passes.cuh $(SLANGC) $(OPTIX_PATH)/include/optix.h
 	mkdir -p build
 	$(NVCC) $(PTXFLAGS) $< -o build/shaders.ptx
 	$(NVCC) $(PTXFLAGS) -DSTANDIN $< -o build/standin.ptx
 	$(NVCC) $(PTXFLAGS) -DEXTENDED $< -o build/extended.ptx
 	$(NVCC) $(PTXFLAGS) -DEXTENDED -DSTANDIN $< -o build/extended_standin.ptx
 	$(NVCC) $(PTXFLAGS) src/shaders/noise.cu -o build/noise.ptx && printf '\0' >> build/noise.ptx
+	# The reuse passes' own kernels, whole: none of the header's functions they leave uncalled
+	$(NVCC) $(filter-out -rdc=true,$(PTXFLAGS)) src/shaders/passes.cu -o build/passes.ptx \
+		&& printf '\0' >> build/passes.ptx
 	xxd -i build/shaders.ptx > $@
 	xxd -i build/noise.ptx >> $@
+	xxd -i build/passes.ptx >> $@
 	xxd -i build/standin.ptx >> $@
 	xxd -i build/extended.ptx >> $@
 	xxd -i build/extended_standin.ptx >> $@
