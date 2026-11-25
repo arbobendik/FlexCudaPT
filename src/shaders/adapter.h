@@ -103,7 +103,11 @@ static __device__ unsigned fcptQueuedShifts(unsigned index);
 // The blue-noise tensor's rank at texel (x, y) of layer t, white (0xFFFFFFFF) without one, and its side
 static __device__ unsigned fkBlueNoise(unsigned x, unsigned y, unsigned t);
 static __device__ unsigned fkBlueNoiseSize();
+#ifdef PASS_KERNELS  // Or of the passes alone, FlexKernels' own kernels' (passes.cu)
+#include "flexkernels/passes.cuh"
+#else
 #include "flexkernels/pathtracer.cuh"
+#endif
 // The walk's camera domain beside the renderer's own, which its pixels keep
 typedef Domain FKDomain;
 #define Domain NativeDomain
