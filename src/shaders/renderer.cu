@@ -1180,8 +1180,7 @@ template <bool HOT = false> __device__ __forceinline__ Surface shade(const Scene
 constexpr unsigned STREAM_JITTER = 192u; // A custom camera's uniforms, white
 constexpr unsigned STREAM_SELECT = 193u;
 // A path's own variables, drawn at its origin as noise.slang's NOISE_ ones
-constexpr unsigned NOISE_SECOND = 0x80000000u, NOISE_CAMERA_X = 14u, NOISE_CAMERA_Y = NOISE_CAMERA_X | NOISE_SECOND,
-    NOISE_LENS_X = 15u, NOISE_LENS_Y = NOISE_LENS_X | NOISE_SECOND;
+constexpr unsigned NOISE_CAMERA_X = 14u, NOISE_LENS_X = 15u;
 
 // Camera and primary hit of a pixel
 struct Domain {
@@ -1334,8 +1333,9 @@ __device__ float3 smoothNormal(const Scene& scene, Hit hit) {
 // CDF(x) = x^2 / (aperture * cos(half))^2 = u => x = radius * cos(half), y uniform across the width
 // => y = radius * (2 * (sector - floor(sector)) - 1) * sin(half)
 __device__ float2 aperture(const Lens& lens, unsigned seed) {
-    float angle = 2 * PI * draw(seed, NOISE_LENS_X).value;
-    float radius = lens.aperture * sqrtf(draw(seed, NOISE_LENS_Y).value), x = radius, y = 0;
+    const float2 lens_uv = drawPair(seed, NOISE_LENS_X);
+    float angle = 2 * PI * lens_uv.x;
+    float radius = lens.aperture * sqrtf(lens_uv.y), x = radius, y = 0;
     if (lens.blades >= 3) {
         const float sector = angle * lens.blades / (2 * PI), half = PI / lens.blades;
         x = radius * cosf(half), y = radius * (2 * (sector - floorf(sector)) - 1) * sinf(half);
@@ -1347,8 +1347,9 @@ __device__ float2 aperture(const Lens& lens, unsigned seed) {
 // Camera and primary hit of a pixel by its seed's jitter and lens point; on a miss x1 is one along the ray
 __device__ Domain pixelDomain(const Scene& scene, VIEWING(camera), int pixel, uint3 size, unsigned seed) {
     unsigned state = stream(seed, STREAM_JITTER);
-    const float x = pixel % size.x + draw(seed, NOISE_CAMERA_X).value;
-    const float y = pixel / size.x + draw(seed, NOISE_CAMERA_Y).value;
+    const float2 jitter = drawPair(seed, NOISE_CAMERA_X);
+    const float x = pixel % size.x + jitter.x;
+    const float y = pixel / size.x + jitter.y;
     const float3 plane = camera.x * (2 * x / size.x - 1) + camera.y * (1 - 2 * y / size.y) + camera.z;
     float3 direction = camera.lens.ortho ? normalize(cross(camera.y, camera.x)) : normalize(plane);
     float3 origin = camera.lens.ortho ? camera.origin + plane : camera.origin;
@@ -1818,9 +1819,8 @@ extern "C" __global__ void __raygen__denoise() {
 }
 
 // The temporal round of FlexKernels' shift queue: each pixel's neighbour stored and its jobs counted per bin, then
-// queued bin after bin, then run over the queue, a launch index its job; then temporal reuse at the neighbour
-extern "C" __global__ void __raygen__temporal_count() { restir_temporal_count_hook(optixGetLaunchIndex(), 0); }
-extern "C" __global__ void __raygen__temporal_prepass() { restir_temporal_prepass_hook(optixGetLaunchIndex(), 0); }
+// queued bin after bin, then run over the queue, a launch index its job; then temporal reuse at the neighbour. Its
+// count and queue unqueued here, as restir_temporal makes the shifts itself: no program
 extern "C" __global__ void __raygen__temporal_shift() {
     const unsigned i = optixGetLaunchIndex().x;
     restir_temporal_shift_hook(make_uint3(i / 64, 0, 0), i % 64);
@@ -1828,17 +1828,13 @@ extern "C" __global__ void __raygen__temporal_shift() {
 extern "C" __global__ void __raygen__temporal() { restir_temporal_hook(optixGetLaunchIndex()); }
 
 // The spatial round of FlexKernels' shift queue: each pixel's jobs counted per bin, then queued bin after bin, then
-// run over the queue, a launch index its job; then paired spatial reuse (Sec. 3)
-extern "C" __global__ void __raygen__count() { restir_count_hook(optixGetLaunchIndex(), 0); }
-extern "C" __global__ void __raygen__prepass() { restir_prepass_hook(optixGetLaunchIndex(), 0); }
+// run over the queue, a launch index its job; then paired spatial reuse (Sec. 3). Its count and queue FlexKernels'
+// own kernels (passes.cu), sharing a workgroup's memory: no program
 extern "C" __global__ void __raygen__shift() {
     const unsigned i = optixGetLaunchIndex().x;
     restir_shift_hook(make_uint3(i / 64, 0, 0), i % 64);
 }
 extern "C" __global__ void __raygen__spatial() { restir_spatial_hook(optixGetLaunchIndex()); }
 
-// Fraction of the 17 x 17 neighborhood sharing each pixel's sample (Sec. 5)
-extern "C" __global__ void __raygen__duplicates() {
-    restir_duplicates_hook(optixGetLaunchIndex(), make_uint3(0, 0, 0), 0);
-}
+// Fraction of the 17 x 17 neighborhood sharing each pixel's sample (Sec. 5): a kernel of passes.cu's, no program
 #include "adapter.cuh"
