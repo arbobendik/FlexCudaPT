@@ -1229,8 +1229,9 @@ float3 smoothNormal(Scene* scene, Hit hit) {
 // CDF(x) = x^2 / (aperture * cos(half))^2 = u => x = radius * cos(half), y uniform across the width
 // => y = radius * (2 * (sector - floor(sector)) - 1) * sin(half)
 float2 aperture(Lens lens, uint seed) {
-    float angle = 2 * PI * draw(seed, NOISE_LENS_X).value;
-    float radius = lens.aperture * sqrt(draw(seed, NOISE_LENS_Y).value), x = radius, y = 0;
+    const float2 lens_uv = drawPair(seed, NOISE_LENS_X);
+    float angle = 2 * PI * lens_uv.x;
+    float radius = lens.aperture * sqrt(lens_uv.y), x = radius, y = 0;
     if (lens.blades >= 3) {
         const float sector = angle * lens.blades / (2 * PI), half = PI / lens.blades;
         x = radius * cos(half);
@@ -1242,8 +1243,9 @@ float2 aperture(Lens lens, uint seed) {
 
 // Camera and primary hit of a pixel by its seed's jitter and lens point; on a miss x1 is one along the ray
 Domain pixelDomain(Scene* scene, Camera camera, int pixel, uint3 size, uint seed) {
-    const float x = pixel % size.x + draw(seed, NOISE_CAMERA_X).value;
-    const float y = pixel / size.x + draw(seed, NOISE_CAMERA_Y).value;
+    const float2 jitter = drawPair(seed, NOISE_CAMERA_X);
+    const float x = pixel % size.x + jitter.x;
+    const float y = pixel / size.x + jitter.y;
     const float3 plane = camera.x * (2 * x / size.x - 1) + camera.y * (1 - 2 * y / size.y) + camera.z;
     float3 direction = camera.lens.ortho != 0 ? normalize(cross(camera.y, camera.x)) : normalize(plane);
     float3 origin = camera.lens.ortho != 0 ? camera.origin + plane : camera.origin;
@@ -1569,6 +1571,10 @@ struct VkScene : IScene {
     float3 env_map_sample(float3 dir, uint depth, uint lobe) {
         return environment(scene, dir, Ray(false, false, lobe, float(depth + 2u), 0));
     }
+    // Blender's z up
+    [ForceInline] bool zUp() { return true; }
+    // Emitters emit on both sides
+    [ForceInline] bool twoSided() { return true; }
     // Its luminance CDF by cell, (cdf, share), the marginal in the last column; none where the world is not sampled
     float4 environmentCdf(uint2 cell) {
         const float2 c = scene.environmentCdf[cell.y * scene.cdfWidth + cell.x];

@@ -38,6 +38,16 @@ constexpr bool TIERED = false, QUEUED_TEMPORAL = true;
 #else
 constexpr bool TIERED = true, QUEUED_TEMPORAL = false;
 #endif
+// Whether OptiX runs a pass as a program: not those FlexKernels' own kernels run (passes.cu), nor the temporal round's
+// count and queue, which restir_temporal leaves unqueued; Vulkan's pipelines run every pass
+constexpr bool programmed(unsigned pass) {
+#ifdef VK_VERSION_1_0
+    return true;
+#else
+    return pass != PASS_TEMPORAL_COUNT && pass != PASS_TEMPORAL_PREPASS && pass != PASS_COUNT && pass != PASS_PREPASS
+        && pass != PASS_DUPLICATES;
+#endif
+}
 constexpr unsigned NATIVE_AFTER = 8; // Launches of the scene's steps whose calls choose its native programs
 
 // Kinds of what the extension pipes in
@@ -230,7 +240,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         for (unsigned pass = 0; pass < PASSES; ++pass) {
             OptixProgramGroupDesc desc{.kind = OPTIX_PROGRAM_GROUP_KIND_RAYGEN,
                 .raygen = {tier.module, PROGRAMS[pass]}};
-            CHECK(optixProgramGroupCreate(context, &desc, 1, &groupOptions, nullptr, nullptr, &tier.groups[pass]));
+            tier.groups[pass] = nullptr;
+            if (programmed(pass))
+                CHECK(optixProgramGroupCreate(context, &desc, 1, &groupOptions, nullptr, nullptr, &tier.groups[pass]));
         }
         OptixProgramGroupDesc skip{.kind = OPTIX_PROGRAM_GROUP_KIND_HITGROUP,
             .hitgroup = {.moduleAH = tier.module, .entryFunctionNameAH = "__anyhit__skip"}};
@@ -246,11 +258,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         skip.hitgroup.moduleIS = tier.module, skip.hitgroup.entryFunctionNameIS = "__intersection__strand";
         if (strands) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
             &tier.groups[PASSES + 3]));
-        CHECK(optixPipelineCreate(context, &compile, &link, tier.groups, PASSES + 3 + strands, nullptr, nullptr,
-            &tier.pipeline));
+        OptixProgramGroup programs[PASSES + 4]; // Those made, in order
+        unsigned made = 0;
+        for (unsigned k = 0; k < PASSES + 3 + strands; ++k) if (tier.groups[k]) programs[made++] = tier.groups[k];
+        CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &tier.pipeline));
         OptixStackSizes sizes{}; // The walk's stack beside the passes', which OptiX's default leaves out
-        for (unsigned k = 0; k < PASSES + 3 + strands; ++k)
-            CHECK(optixUtilAccumulateStackSizes(tier.groups[k], &sizes, tier.pipeline));
+        for (unsigned k = 0; k < made; ++k) CHECK(optixUtilAccumulateStackSizes(programs[k], &sizes, tier.pipeline));
         unsigned traversal, state, continuation;
         CHECK(optixUtilComputeStackSizes(&sizes, 1, 0, 1, &traversal, &state, &continuation));
         CHECK(optixPipelineSetStackSize(tier.pipeline, traversal, state, continuation, 2));
@@ -259,7 +272,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         params = tier.params, params.noise = scene.noiseSize, pipeline = tier.pipeline;
         CHECK(cuMemcpyHtoD(launch, &params, sizeof(params)));
         for (unsigned pass = 0; pass < PASSES; ++pass)
-            CHECK(optixSbtRecordPackHeader(tier.groups[pass], &records[pass + 1]));
+            if (tier.groups[pass]) CHECK(optixSbtRecordPackHeader(tier.groups[pass], &records[pass + 1]));
         for (unsigned k = 0; k < 1 + (tier.params.ops[CURVES >> 6] >> (CURVES & 63) & 1); ++k)
             CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 3 * k], &hit[k]));
         CHECK(cuMemcpyHtoD(sbt.hitgroupRecordBase, hit, sizeof(hit)));
@@ -345,6 +358,18 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     CHECK(cuModuleLoadData(&noiseModule, build_noise_ptx));
     CHECK(cuModuleGetFunction(&noiseStart, noiseModule, "noiseStart"));
     CHECK(cuModuleGetFunction(&noiseSweep, noiseModule, "noiseSweep"));
+    // The reuse passes sharing a workgroup's memory, FlexKernels' own kernels, per pass, of the scene the count's
+    // record holds, as every pass's but the anchor's
+    CUmodule passModule;
+    CUfunction kernels[PASSES]{};
+    CHECK(cuModuleLoadData(&passModule, build_passes_ptx));
+    CHECK(cuModuleGetFunction(&kernels[PASS_COUNT], passModule, "count"));
+    CHECK(cuModuleGetFunction(&kernels[PASS_PREPASS], passModule, "prepass"));
+    CHECK(cuModuleGetFunction(&kernels[PASS_DUPLICATES], passModule, "duplicates"));
+    CUdeviceptr passScene;
+    const CUdeviceptr held = table + (PASS_COUNT + 1) * sizeof(Record) + offsetof(Record, data);
+    CHECK(cuModuleGetGlobal(&passScene, nullptr, passModule, "passScene"));
+    CHECK(cuMemcpyHtoD(passScene, &held, sizeof(held)));
 #endif
     const std::string addon = std::filesystem::canonical("/proc/self/exe").parent_path(); // Its shipped tensor
     // The blue-noise tensor of a side: stored by the user, else shipped with the add-on, else generated once by
@@ -706,6 +731,20 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 if (pass == PASS_TEMPORAL_COUNT || pass == PASS_COUNT)
                     CHECK(cuMemsetD32((CUdeviceptr)scene.queue, 0, QUEUE_HEADER));
                 sbt.raygenRecord = table + (pass + 1) * sizeof(Record);
+#ifndef VK_VERSION_1_0
+                if (kernels[pass]) { // In workgroups of 8 x 8 pixels
+                    CHECK(cuLaunchKernel(kernels[pass], (view.width + 7) / 8, (view.height + 7) / 8, depths[pass], 8,
+                        8, 1, 0, nullptr, nullptr, nullptr));
+                    continue;
+                }
+                if (pass == PASS_SHIFT) { // Only the queued jobs, in groups of 64 a bin each, by the count's tallies
+                    unsigned counts[40], groups = 0; // read back, as no OptiX launch takes its size from the device
+                    CHECK(cuMemcpyDtoH(counts, (CUdeviceptr)(scene.queue + 3), sizeof(counts)));
+                    for (const unsigned count : counts) groups += (count + 63) / 64;
+                    if (groups) CHECK(optixLaunch(pipeline, nullptr, launch, sizeof(params), &sbt, groups * 64, 1, 1));
+                    continue;
+                }
+#endif
                 CHECK(pass == PASS_TEMPORAL_SHIFT || pass == PASS_SHIFT ? optixLaunch(pipeline, nullptr, launch,
                     sizeof(params), &sbt, jobs[pass == PASS_SHIFT], 1, 1) : optixLaunch(pipeline, nullptr, launch,
                     sizeof(params), &sbt, view.width, view.height, depths[pass]));
