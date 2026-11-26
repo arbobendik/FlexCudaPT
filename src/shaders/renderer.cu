@@ -1488,12 +1488,22 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
     // First hit from the start, lifted off its surface, a hair vertex's segment skipped;
     // where it lets light through, the layers start an ulp short of it
     Hit first = traverse(scene, from, toward, left, at, skip, 0, mask);
-    if (first.triangle != NONE && !scene.materials[key(scene, first)].opaque)
+    if (first.triangle != NONE && !(scene.materials[key(scene, first)].opaque & 1))
         at = __uint_as_float(__float_as_uint(at) - 1), first = nextLayer(scene, from, toward, left, at, NONE, mask);
     for (Hit hit = first; hit.triangle != NONE;
         before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), mask)) {
         occluder = at - before;
-        if (scene.materials[key(scene, hit)].opaque) return true;  // Shading it would pass nothing
+        const unsigned opaque = scene.materials[key(scene, hit)].opaque;
+        if (opaque & 1) return true;  // Shading it would pass nothing
+        if (opaque & 8) {  // A volume hidden from shadows: its faces and medium pass them whole
+            const bool leaves = dot(faceNormal(scene, hit), toward) > 0;
+            if (!leaves)
+                transmitted = transmitted * passing_hook({medium.scatter, medium.extinction, medium.g}, filling, from,
+                    toward, before, at, &state,
+                    MediumRay{ray.camera, ray.lobe, unsigned(ray.depth), ray.length, ray.width}, false, &dropped);
+            medium = leaves ? outside(scene, hit.instance) : Medium{}, filling = NONE;
+            continue;
+        }
         transmitted = transmitted * passing_hook({medium.scatter, medium.extinction, medium.g}, filling, from, toward,
             before, at, &state, MediumRay{ray.camera, ray.lobe, unsigned(ray.depth), ray.length, ray.width}, false,
             &dropped);
