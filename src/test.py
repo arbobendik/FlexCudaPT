@@ -3216,7 +3216,9 @@ for name, kind, values, irradiance in (('point', 'POINT', dict(shadow_soft_size=
         ('ies', 'AREA', dict(shape='DISK', size=1, use_nodes=True), disk(math.pi / 2)),  # Its tree unknown, as main's
         ('blackbody', 'AREA', dict(shape='DISK', size=1, use_nodes=True), disk(math.pi / 2,
         lambda length: 20 * length ** 2 * length ** 2 / (1 + length ** 2))),
-        ('turned sun', 'SUN', dict(energy=3, angle=math.radians(1)), numpy.full_like(x, 3 * math.cos(math.pi / 6)))):
+        ('turned sun', 'SUN', dict(energy=3, angle=math.pi / 2), numpy.full_like(x, 3 * math.cos(math.pi / 6))),
+        # Half a sky of radiance 3 / pi, turned: the floor sees (1 + cos(30 degrees)) / 2 of it, cosine weighted
+        ('half a sky', 'SUN', dict(energy=3, angle=math.pi), numpy.full_like(x, 1.5 + 1.5 * math.cos(math.pi / 6)))):
     light = bpy.data.lights.new(name, kind)
     light.energy = 500
     for key, value in values.items(): setattr(light, key, value)
