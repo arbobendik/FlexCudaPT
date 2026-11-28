@@ -544,7 +544,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     records[PASSES - 2].data.frame = bake | pass << 31; // triangles, then off their edges, as halves;
                     records[PASSES - 2].data.ops = (Op*)loaded.bakeOps - loaded.rows; // the bakes' steps, numbered on
                     CHECK(cuMemcpyHtoD(table + (PASSES - 2) * sizeof(Record), &records[PASSES - 2], sizeof(Record)));
-                    const OptixShaderBindingTable sbt = {.raygenRecord = table + (PASSES - 2) * sizeof(Record)};
+                    sbt.raygenRecord = table + (PASSES - 2) * sizeof(Record); // The whole table, the shim's pipeline by its place
                     CHECK(optixLaunch(pipeline, nullptr, launch, sizeof(params), &sbt, tiles ? 16 * tiles // or,
                         : texture.width, tiles ? 16 : texture.height, 1)); // without tiles, every texel at once
                 }
@@ -596,7 +596,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 CHECK(cuMemcpyHtoD((CUdeviceptr)scene.materials, materials.data(), materials.size() * sizeof(Material)));
                 records[PASSES - 1].data = scene;
                 CHECK(cuMemcpyHtoD(table + (PASSES - 1) * sizeof(Record), &records[PASSES - 1], sizeof(Record)));
-                const OptixShaderBindingTable sbt = {.raygenRecord = table + (PASSES - 1) * sizeof(Record)};
+                sbt.raygenRecord = table + (PASSES - 1) * sizeof(Record);
                 CHECK(optixLaunch(pipeline, nullptr, launch, sizeof(params), &sbt, scene.count, 1, 1));
                 CHECK(cuMemcpyDtoH(materials.data(), (CUdeviceptr)scene.materials, materials.size() * sizeof(Material)));
             }
@@ -611,7 +611,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     records[PASSES - 1].data = scene, records[PASSES - 1].data.bakeTexels = (float4*)band;
                     records[PASSES - 1].data.frame = 1u << 30 | row;
                     CHECK(cuMemcpyHtoD(table + (PASSES - 1) * sizeof(Record), &records[PASSES - 1], sizeof(Record)));
-                    const OptixShaderBindingTable sbt = {.raygenRecord = table + (PASSES - 1) * sizeof(Record)};
+                    sbt.raygenRecord = table + (PASSES - 1) * sizeof(Record);
                     CHECK(optixLaunch(pipeline, nullptr, launch, sizeof(params), &sbt, width, span, 1));
                     CHECK(cuMemcpyDtoH(texels.data(), band, span * size_t(width) * sizeof(float4)));
                     luminance.add(texels.data(), row, span);
