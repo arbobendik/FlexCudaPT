@@ -917,20 +917,10 @@ OP op_DIELECTRIC(float3 a, float3 b) { return make_float3(1, 1, 1) * fresnel(fab
     const float3 a = own && left ? op->value : from && first ? saved[c >> 8 & 31] : *p; \
     const float3 b = own && !left ? op->value : from && !first ? saved[c >> 8 & 31] : top[-1]; \
     top = p + 1, top[-1] = op_##name(a, b); } break;
-#ifdef NATIVE // The scene's native programs, compiled with it (native.h)
-#include "native.cuh"
-#endif
-// Surface the program resolves to at the point; at a hot call site, counted, and a native program's own code if any
-template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& scene, unsigned program, float3 normal,
-    SlangMatrix<float, 3, 3> tbn, const Point& point, float3 incoming, bool backfacing, const Ray& ray,
-    const Info& info, float material = 0) {
-    Shading x{scene, program, normal, tbn, point, incoming, backfacing, ray, info, material};
-    x.at(point);
-#ifdef NATIVE // Counted no more once native
-    if (HOT) switch (program) { NATIVE_CASES }
-#else
-    if (HOT) atomicAdd(scene.calls + program, 1u);
-#endif
+// The interpreter: inlined at a hot call site, its state in registers and its unread fields dropped
+__device__ __forceinline__ Surface interpret(Shading& x) {
+    const Scene& scene = x.scene;
+    const unsigned program = x.program;
     float3 stack[STACK], *top = stack, saved[SLOTS];
     for (const Op* op = scene.ops + program; op->code; ++op) { const unsigned code = op->code & CODE; switch (code) {
         CASE(PUSH) *top++ = op->value; break;
@@ -1034,6 +1024,25 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
         used(COAT) && top - stack > 27 ? stack[25] : make_float3(0, 0.03f, 1.5f),
         used(COAT) && top - stack > 27 ? stack[26] : make_float3(1, 1, 1),
         used(COAT) && top - stack > 27 ? stack[27] : make_float3(0, 0, 0)};
+}
+// At a cold one, called (never inlined): one copy of it for them all, whose callers carry none of its stacks
+__device__ __noinline__ Surface interpretCold(Shading& x) { return interpret(x); }
+#ifdef NATIVE // The scene's native programs, compiled with it (native.h)
+#include "native.cuh"
+#endif
+// Surface the program resolves to at the point; at a hot call site, counted, and a native program's own code if any
+template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& scene, unsigned program, float3 normal,
+    SlangMatrix<float, 3, 3> tbn, const Point& point, float3 incoming, bool backfacing, const Ray& ray,
+    const Info& info, float material = 0) {
+    Shading x{scene, program, normal, tbn, point, incoming, backfacing, ray, info, material};
+    x.at(point);
+#ifdef NATIVE // Counted no more once native
+    if (HOT) switch (program) { NATIVE_CASES }
+#else
+    if (HOT) atomicAdd(scene.calls + program, 1u);
+#endif
+    if (!HOT) return interpretCold(x);
+    return interpret(x);
 }
 // Object-space MikkTSpace frame interpolated at the triangle's barycentrics
 __device__ SlangMatrix<float, 3, 3> tangentSpace(const float4* p, float3 n, float s, float t) {
