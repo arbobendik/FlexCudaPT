@@ -167,6 +167,6 @@ struct Scene {
     float4* specular; float* depth; // normal; DLSS's too: specular albedo, roughness in the normal's w, linear depth
     float2* specularFlow; // and the first reflection's motion
     float4 *deferred, *mirrors; // The paths' feature throughput, DLSS's their first hits' (adapter.cuh's guide)
-    float2 jitter; // A DLSS frame's offset from its pixels' centers, its samples' (pixelDomain)
+    float2 jitter, previousJitter; // A DLSS frame's offset from its pixels' centers, its samples', and the last frame's
     unsigned guiding; // Whether a pass sums the guides: the initial pass's, where denoised
 };
