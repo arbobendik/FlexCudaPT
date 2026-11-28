@@ -771,7 +771,11 @@ def uv_domain(expression, uvs, need, cache, keys):  # Of a unit of the UV alone:
         span = numpy.ones(2) if repeat else numpy.ceil((uvs.max(0) - low) * base).clip(1) / base
     sized = lambda k: numpy.ceil(span * base * (k or 0) - 1e-6).astype(int)
     tried = [] if noise or key in cache else [k for k in range(1, 9, 2) if not (sized(k) > 4096).any()]
-    stray = dict(zip(tried, strays(expression, low, span, [*map(sized, tried)], cache) if tried else []))
+    # As measured for another object of it over the same domain
+    measured = key, low.tobytes(), span.tobytes(), tuple(tried)
+    if measured not in cache:
+        cache[measured] = dict(zip(tried, strays(expression, low, span, [*map(sized, tried)], cache) if tried else []))
+    stray = cache[measured]
     for k in [cache[key]] if key in cache else range(1, 9, 2):
         size = sized(k)
         if not k or (size > 4096).any(): return None
