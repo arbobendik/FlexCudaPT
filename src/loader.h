@@ -358,6 +358,7 @@ struct Loaded { std::vector<CUdeviceptr> arrays; std::vector<float3> vertices; s
     std::vector<std::tuple<CUtexObject, CUtexObject, CUmipmappedArray, size_t>> textures;
     std::vector<HairTable> tables; std::vector<float4> hairs; std::future<void> baking; // Hair tables, as they bake
     std::vector<float4> lamps; // The lamps' rows, which the light tree bounds
+    float4 sphere{}; // About a scene with a flat lamp, found as it loads or moves (boundingSphere)
     bool deformed{}; // Whether an update since last asked changed a mesh in its own space, not only moved its instances
     struct { unsigned count, ops, texels, baked, bakes, rows, only, triangles, instances, images; } header; }; // Its counts
 
@@ -598,6 +599,63 @@ inline unsigned long long buildInstances(OptixDeviceContext context, const std::
         sizes.outputSizeInBytes, &handle, nullptr, 0));
     return handle;
 }
+// Whether a lamp is flat, a rectangle or an ellipse, by its rows (lampBox)
+inline bool flat(const std::vector<float4>& lamps) {
+    for (size_t k = 0; k < lamps.size(); k += 4) if (!(lamps[k].w > 0) && lamps[k + 1].x * lamps[k + 1].x + lamps[k + 1].y
+        * lamps[k + 1].y + lamps[k + 1].z * lamps[k + 1].z > 0) return true;
+    return false;
+}
+// The sphere about the scene's triangles and strands, of their instances' boxes in the world: its center and radius,
+// which a bidirectional view's light paths from the world start on the disc of; each mesh's box once, the strands'
+// segments' boxes read back from the device
+inline float4 boundingSphere(const Loaded& loaded) {
+    std::map<unsigned, OptixAabb> meshes;
+    float3 low = {INFINITY, INFINITY, INFINITY}, high = {-INFINITY, -INFINITY, -INFINITY};
+    for (const Instance& instance : loaded.instances) {
+        if (!instance.count) continue;
+        OptixAabb box{INFINITY, INFINITY, INFINITY, -INFINITY, -INFINITY, -INFINITY};
+        const auto grow = [&](float3 p) {
+            box = {std::min(box.minX, p.x), std::min(box.minY, p.y), std::min(box.minZ, p.z),
+                std::max(box.maxX, p.x), std::max(box.maxY, p.y), std::max(box.maxZ, p.z)};
+        };
+        if (instance.world == STRANDS) {
+            std::vector<OptixAabb> segments(instance.count);
+            CHECK(cuMemcpyDtoH(segments.data(), loaded.bounds + instance.first * sizeof(OptixAabb),
+                instance.count * sizeof(OptixAabb)));
+            for (const OptixAabb& s : segments) grow({s.minX, s.minY, s.minZ}), grow({s.maxX, s.maxY, s.maxZ});
+        } else if (const auto [mesh, fresh] = meshes.try_emplace(instance.first); fresh) {
+            for (size_t k = 3 * size_t(instance.first); k < 3 * size_t(instance.first + instance.count); ++k)
+                grow(loaded.vertices[k]);
+            mesh->second = box;
+        } else box = mesh->second;
+        const float* m = instance.matrix;
+        for (unsigned corner = 0; corner < 8; ++corner) {
+            const float x = corner & 1 ? box.maxX : box.minX, y = corner & 2 ? box.maxY : box.minY,
+                z = corner & 4 ? box.maxZ : box.minZ;
+            const float3 p = {m[0] * x + m[1] * y + m[2] * z + m[3], m[4] * x + m[5] * y + m[6] * z + m[7],
+                m[8] * x + m[9] * y + m[10] * z + m[11]};
+            low = {std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z)};
+            high = {std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
+        }
+    }
+    if (!(low.x <= high.x)) return {0, 0, 0, 0}; // Nothing in the scene
+    const float3 d = {high.x - low.x, high.y - low.y, high.z - low.z};
+    return {(low.x + high.x) / 2, (low.y + high.y) / 2, (low.z + high.z) / 2,
+        std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z) / 2};
+}
+
+// Rays meet a flat lamp before the face it lies on, by FlexKernels' FACE_ROUNDING of the scene's size, as shadow rays
+// end short of it: that length below 0 in its row's radius
+inline void offFaces(const Scene& scene, Loaded& loaded) {
+    if (!flat(loaded.lamps)) return;
+    const float4 sphere = loaded.sphere = boundingSphere(loaded);
+    const float off = 0x1p-20f * (std::max({std::abs(sphere.x), std::abs(sphere.y), std::abs(sphere.z)}) + sphere.w);
+    for (size_t k = 0; k < loaded.lamps.size(); k += 4) if (flat({&loaded.lamps[k], &loaded.lamps[k] + 4})) {
+        const float below = -off;
+        CHECK(cuMemcpyHtoD((CUdeviceptr)&scene.lamps[k].w, &below, sizeof(below)));
+    }
+}
+
 // BVH rays traverse over the instances of the meshes of vertices by their transforms, each instance's id its first
 // triangle's number in the scene's order: each mesh's BVH built or refit in its own, the instances' anew in top
 inline unsigned long long buildScene(OptixDeviceContext context, const float3* vertices,
@@ -734,6 +792,7 @@ inline void loadScene(OptixDeviceContext context, Scene& scene, Loaded& loaded) 
     receive(&attributes, sizeof(unsigned), 1);
     scene.attributes = upload(read<float4>(attributes));
     receive(&scene.environmentWidth, sizeof(unsigned), 2);
+    offFaces(scene, loaded);
     scene.handle = buildScene(context, scene.vertices, instances, loaded.meshes, OPTIX_BUILD_OPERATION_BUILD,
         loaded.top, loaded);
     loaded.baking.wait(); // The hair tables baked as the rest loaded: each level's rows' and columns' images after them
@@ -825,6 +884,7 @@ inline void updateScene(OptixDeviceContext context, Scene& scene, Loaded& loaded
             CHECK(cuMemcpyHtoD((CUdeviceptr)&scene.instances[instance], &entry, sizeof(Instance)));
         }
     }
+    offFaces(scene, loaded);
     scene.handle = buildScene(context, scene.vertices, loaded.instances, loaded.meshes, OPTIX_BUILD_OPERATION_UPDATE,
         loaded.top, loaded);
 }
