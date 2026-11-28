@@ -13,6 +13,7 @@ constexpr NVSDK_NGX_PerfQuality_Value DLSS_QUALITY[] = {NVSDK_NGX_PerfQuality_Va
     NVSDK_NGX_PerfQuality_Value_UltraPerformance};
 // Channels of colour, depth, diffuse and specular albedo, normal and roughness, motion, and the output
 constexpr unsigned DLSS_CHANNELS[] = {4, 1, 4, 4, 4, 2, 4};
+constexpr unsigned DLSS_SAMPLES = 4; // A DLSS frame's samples, all at its offset: the extension's per viewport draw
 
 // Whether NGX, started on the current context, runs Ray Reconstruction
 inline bool dlssStart() {
@@ -68,4 +69,46 @@ inline void dlssDestroy(const Dlss& dlss) {
     CHECK(cuSurfObjectDestroy(dlss.output));
     for (const CUtexObject texture : dlss.textures) CHECK(cuTexObjectDestroy(texture));
     for (const CUarray array : dlss.arrays) CHECK(cuArrayDestroy(array));
+}
+
+// Halton's point k in bases 2 and 3 about a pixel's center, the offset of DLSS's frame k, as Cycles jitters them
+inline float2 dlssJitter(unsigned k) {
+    float offset[2] = {-0.5f, -0.5f};
+    for (unsigned base = 2; base <= 3; ++base)
+        for (unsigned i = k, scale = base; i; i /= base, scale *= base) offset[base - 2] += float(i % base) / scale;
+    return float2{offset[0], offset[1]};
+}
+
+// The inputs, rows top to bottom (colour, linear depth, diffuse and specular albedo, normal and roughness, the motion
+// since the last frame) of a frame at the jitter's offset, denoised and upscaled into output; reset where the last
+// frame continues none
+inline void dlssRun(const Dlss& dlss, const CUdeviceptr (&inputs)[std::size(DLSS_CHANNELS) - 1], float2 jitter,
+    CUdeviceptr output, bool reset) {
+    for (size_t k = 0; k < std::size(inputs); ++k) {
+        const CUDA_MEMCPY2D copy{.srcMemoryType = CU_MEMORYTYPE_DEVICE, .srcDevice = inputs[k],
+            .srcPitch = dlss.width * DLSS_CHANNELS[k] * sizeof(float), .dstMemoryType = CU_MEMORYTYPE_ARRAY,
+            .dstArray = dlss.arrays[k], .WidthInBytes = dlss.width * DLSS_CHANNELS[k] * sizeof(float),
+            .Height = dlss.height};
+        CHECK(cuMemcpy2D(&copy));
+    }
+    NVSDK_NGX_Parameter* parameters;
+    CHECK(NVSDK_NGX_FAILED(NVSDK_NGX_CUDA_AllocateParameters(&parameters)));
+    parameters->Set(NVSDK_NGX_Parameter_Reset, int(reset));
+    parameters->Set(NVSDK_NGX_Parameter_Jitter_Offset_X, jitter.x);
+    parameters->Set(NVSDK_NGX_Parameter_Jitter_Offset_Y, jitter.y);
+    const char* names[] = {NVSDK_NGX_Parameter_Color, NVSDK_NGX_Parameter_Depth, NVSDK_NGX_Parameter_DiffuseAlbedo,
+        NVSDK_NGX_Parameter_SpecularAlbedo, NVSDK_NGX_Parameter_GBuffer_Normals, NVSDK_NGX_Parameter_MotionVectors};
+    for (size_t k = 0; k < std::size(names); ++k) parameters->Set(names[k], (void*)&dlss.textures[k]);
+    parameters->Set(NVSDK_NGX_Parameter_GBuffer_Roughness, (void*)&dlss.textures[4]);
+    parameters->Set(NVSDK_NGX_Parameter_Output, (void*)&dlss.output);
+    // The motion as the flow's opposite: from where a pixel's point is now to where it was
+    parameters->Set(NVSDK_NGX_Parameter_MV_Scale_X, -1.0f), parameters->Set(NVSDK_NGX_Parameter_MV_Scale_Y, -1.0f);
+    parameters->Set(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width, dlss.width);
+    parameters->Set(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Height, dlss.height);
+    CHECK(NVSDK_NGX_FAILED(NVSDK_NGX_CUDA_EvaluateFeature(dlss.feature, parameters)));
+    CHECK(NVSDK_NGX_FAILED(NVSDK_NGX_CUDA_DestroyParameters(parameters)));
+    const CUDA_MEMCPY2D copy{.srcMemoryType = CU_MEMORYTYPE_ARRAY, .srcArray = dlss.arrays[std::size(inputs)],
+        .dstMemoryType = CU_MEMORYTYPE_DEVICE, .dstDevice = output, .dstPitch = dlss.outputWidth * sizeof(float4),
+        .WidthInBytes = dlss.outputWidth * sizeof(float4), .Height = dlss.outputHeight};
+    CHECK(cuMemcpy2D(&copy));
 }
