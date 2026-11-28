@@ -1670,6 +1670,7 @@ struct VkScene : IScene {
         scatter = medium.scatter, extinction = medium.extinction, g = medium.g;
         return along;
     }
+    void scattered(float3 scatter, float3 extinction) {} // No denoising guides on Vulkan
     float3 hitPosition(FKHit hit) { return fcpt.hitPosition(scene, scene.vertices, nativeHit(hit)); }
     float3x3 worldTriangle(uint instance_index, uint triangle_index) {
         const Corners corner = corners(scene.vertices, scene.instances[instance_index], triangle_index);
