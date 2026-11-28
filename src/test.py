@@ -1013,14 +1013,16 @@ slot = next(i for i, item in enumerate(depsgraph.object_instances)
     if item.is_instance and item.object.original == member)
 exporter.requests = io.BytesIO()  # Its transform where it is, as an update pipes it
 Viewport.engine.start(exporter, updated(depsgraph, instance))
-before = numpy.frombuffer(exporter.requests.getvalue(), 'f')[-21:-9].copy()  # Its transform's rows, before its adjugate
+# Its transform's 12 rows, before its 9 adjugate floats and the update's last word, the moved lamps' count (none)
+ROWS = slice(-21 - 1, -9 - 1)
+before = numpy.frombuffer(exporter.requests.getvalue(), 'f')[ROWS].copy()
 instance.location.x = 1
 bpy.context.view_layer.update()
 exporter.requests = io.BytesIO()
 Viewport.engine.start(exporter, updated(depsgraph, instance))
 assert tuple(numpy.frombuffer(exporter.requests.getvalue(), 'I', count=4)) == (flex.UPDATE, 1,
     *exporter.slots[slot][:2]), 'instancer update'
-after = numpy.frombuffer(exporter.requests.getvalue(), 'f')[-21:-9]
+after = numpy.frombuffer(exporter.requests.getvalue(), 'f')[ROWS]
 assert numpy.allclose(after - before, (0, 0, 0, 1) + (0,) * 8), 'instance motion'
 # Twisted, a mesh keeps the generated coordinates of its vertices undeformed, those of a final render, though this
 # depsgraph, evaluated for no render as the viewport's first, holds no orco layer
@@ -3166,6 +3168,26 @@ for vector, kind in ((spot.location, flex.SCENE), (spot.rotation_euler, flex.SCE
     bpy.context.view_layer.update()
     exporter.start(updated(depsgraph, spot))
     assert numpy.frombuffer(exporter.requests.getvalue(), 'I', count=1)[0] == kind, ('spot update', kind)
+# Moved, a point light updates its rows alone, kept as rendered anew
+point = lights['point'][0]
+for other, _ in lights.values(): other.hide_render = other != point
+bpy.context.view_layer.update()
+exporter = exported(depsgraph := bpy.context.evaluated_depsgraph_get())
+exporter.start = lambda depsgraph, keeping=False: Viewport.engine.start(exporter, depsgraph, keeping)
+exporter.requests = io.BytesIO()
+point.location.x += 0.5
+bpy.context.view_layer.update()
+exporter.start(updated(depsgraph, point))
+assert numpy.frombuffer(exporter.requests.getvalue(), 'I', count=1)[0] == flex.UPDATE, 'point update'
+for preferences.device in ('OPTIX', 'VULKAN'):
+    scene.render.use_persistent_data = True
+    render()
+    point.location.x -= 0.5
+    kept = render()
+    scene.render.use_persistent_data = False
+    assert numpy.allclose(kept, render(), atol=2e-3), ('moved point light', preferences.device)
+    point.location.x += 0.5
+point.location.x -= 0.5
 # A spread of 0, Blender's parallel beam, renders as 5 degrees: under the footprint, inside its edge by the reach of 5
 # degrees and a pixel, the disk's exitance P / A within 5%; past the footprint 5.5% of the light, none past the reach
 beam = lights['spread'][0]
