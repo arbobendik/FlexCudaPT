@@ -58,12 +58,14 @@ static __device__ float geometryOffsetAt(const Scene& scene, Hit at, float3 face
 // the hit: a start lifted along the smooth normal passes the far side of a shell thinner than the lift, which an
 // eighth of the face's shortest edge reaches on any thin closed mesh shaded smooth
 static __device__ FKSurface walkSurface(const Scene& scene, Hit at, const Surface& surface, float3 position,
-    unsigned random_state) {
+    unsigned random_state, bool lifts = true) { // A light sample's, which no ray leaves, not lifted
     const float3 face = faceNormal(scene, at);
     const bool enclosed = encloses(scene, surface, at.instance);
     const bool hair = used(HAIR) && dot(surface.hair, surface.hair) > 0;  // Its fiber, which rays leave from the vertex
     const bool passes = surface.transparency > 0 || used(TRANSLUCENT) && rgb_to_greyscale(surface.translucent) > 0;
-    return {surface.normal, face, hair || passes ? 0.0f : geometryOffsetAt(scene, at, face, position), {surface.albedo,
+    float offset = 0;
+    if (lifts && !hair && !passes) offset = geometryOffsetAt(scene, at, face, position);
+    return {surface.normal, face, offset, {surface.albedo,
         surface.emissive,
         surface.roughness, surface.metallic, surface.transparency, surface.ior, make_float3(1, 1, 1),
         used(SPECULAR) ? surface.tint : make_float3(1, 1, 1), used(SPECULAR) ? surface.level : 1,
@@ -89,7 +91,7 @@ static __device__ __noinline__ FKSurface fcptLightSurfaceAt(FKHit hit, float3 po
     const Hit at = nativeHit(hit);
     const float3 n = smoothNormal(scene, at);
     FKSurface light = walkSurface(scene, at, shade<true>(scene, at.instance, at.triangle, at.uv.x, at.uv.y,
-        n, dir, Ray{false, false, LOBE_NONE, float(depth + 1), length}, true), point, random_state);
+        n, dir, Ray{false, false, LOBE_NONE, float(depth + 1), length}, true), point, random_state, false);
     light.smooth_n = n;
     return light;
 }
