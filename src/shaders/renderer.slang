@@ -1698,7 +1698,7 @@ struct VkScene : IScene {
         if (onImage(p)) scene.shifts[3 * index(p) + 2].f.x = asfloat(q.x < 0 ? -1 : int(index(q)));
     }
     // Vulkan's temporal round queued, its passes in pipelines of their own
-    bool temporalQueued() { return true; }
+    [ForceInline] bool temporalQueued() { return true; }
     int2 loadTemporalNeighbor(int2 p) {
         const int q = asint(scene.shifts[3 * index(p) + 2].f.x);
         return q < 0 ? int2(-1) : int2(q % int(scene.width), q / int(scene.width));
@@ -1956,36 +1956,26 @@ struct Record { uint program; uint header[7]; Scene scene; };
 struct Launch { Record* record; uint width, height, depth; };
 [[vk::push_constant]] Launch launch;
 
-// The launch's raygen program at its index; a group's threads in a row for launches one high, its workgroups in rows of
-// ROW_GROUPS
-// The temporal round's count and queue in a pipeline of their own: every invocation of a workgroup, for their barriers
-void runQueue(uint3 thread, uint3 group, uint index) {
-    Scene* scene = &launch.record.scene;
-    if (launch.record.program == PASS_TEMPORAL_COUNT) restir_temporal_count(VkScene(scene), thread, index);
-    else restir_temporal_prepass(VkScene(scene), thread, index);
-}
-// The temporal round's queued shifts and reuse in a third pipeline, as run takes the passes
-void runTemporal(uint3 thread, uint3 group, uint index) {
+// A pass's raygen program at its index, the program known as each entry inlines it; a group's threads in a row for
+// launches one high, its workgroups in rows of ROW_GROUPS
+[ForceInline] void run(uint program, bool temporal, uint3 thread, uint3 group, uint index) { // Temporal: its passes too
     const uint3 size = uint3(launch.width, launch.height, launch.depth);
     const uint3 p = size.y == 1 && size.z == 1 ? uint3((group.y * ROW_GROUPS + group.x) * 64 + index, 0, 0) : thread;
     Scene* scene = &launch.record.scene;
-    if (any(p >= size)) return;
-    if (launch.record.program == PASS_TEMPORAL_SHIFT) restir_temporal_shift(VkScene(scene), uint3(group.xy, 0), index);
-    else restir_temporal(VkScene(scene), thread);
-}
-void run(uint3 thread, uint3 group, uint index) {
-    const uint3 size = uint3(launch.width, launch.height, launch.depth);
-    const uint3 p = size.y == 1 && size.z == 1 ? uint3((group.y * ROW_GROUPS + group.x) * 64 + index, 0, 0) : thread;
-    Scene* scene = &launch.record.scene;
-    // The spatial round's count and queue: every invocation of a workgroup, past the image too, which have no job,
-    // for their barriers
-    if (launch.record.program == PASS_COUNT) return restir_count(VkScene(scene), thread, index);
-    if (launch.record.program == PASS_PREPASS) return restir_prepass(VkScene(scene), thread, index);
+    // The rounds' counts and queues: every invocation of a workgroup, past the image too, which have no job, for their
+    // barriers
+    if (temporal && program == PASS_TEMPORAL_COUNT) return restir_temporal_count(VkScene(scene), thread, index);
+    if (temporal && program == PASS_TEMPORAL_PREPASS) return restir_temporal_prepass(VkScene(scene), thread, index);
+    if (program == PASS_COUNT) return restir_count(VkScene(scene), thread, index);
+    if (program == PASS_PREPASS) return restir_prepass(VkScene(scene), thread, index);
     // The duplication over a shared tile of each workgroup's neighbourhood: every invocation, for its barrier
-    if (launch.record.program == PASS_DUPLICATES)
+    if (program == PASS_DUPLICATES)
         return restir_duplicates(VkScene(scene), thread, thread - group * uint3(8, 8, 1), index);
     if (any(p >= size)) return;
-    switch (launch.record.program) {
+    if (temporal && program == PASS_TEMPORAL_SHIFT)
+        return restir_temporal_shift(VkScene(scene), uint3(group.xy, 0), index);
+    if (temporal && program == PASS_TEMPORAL) return restir_temporal(VkScene(scene), thread);
+    switch (program) {
         case PASS_INITIAL: restir_initial(VkScene(scene), thread); break;
         case PASS_SHIFT: restir_shift(VkScene(scene), uint3(group.xy, 0), index); break; // Jobs of the queue, 64 a bin
         case PASS_SPATIAL: restir_spatial(VkScene(scene), thread); break;
@@ -2013,16 +2003,14 @@ export public uint fkBlueNoiseSize() {
     return walk(scene, dom, r, REPLAY, scale, sel);
 }
 
-// The entry point
-[shader("compute")] [numthreads(8, 8, 1)]
-void main(uint3 thread : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
-    fcpt.run(thread, group, index);
-}
-[shader("compute")] [numthreads(8, 8, 1)]
-void queue(uint3 thread : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
-    fcpt.runQueue(thread, group, index);
-}
-[shader("compute")] [numthreads(8, 8, 1)]
-void temporal(uint3 thread : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
-    fcpt.runTemporal(thread, group, index);
-}
+// The entry points, a pipeline each, of the passes each reaches: the walk's from the camera with the spatial round and
+// the lighter passes, the temporal round's queued shifts, and that round's lighter passes alone, none taking the
+// registers or workgroup arrays of another's
+#define ENTRY(name, body) [shader("compute")] [numthreads(8, 8, 1)] \
+    void name(uint3 thread : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index : SV_GroupIndex) { body; }
+#define RUN(pass) fcpt.run(fcpt.PASS_##pass, true, thread, group, index)
+ENTRY(main, fcpt.run(fcpt.launch.record.program, false, thread, group, index))
+ENTRY(temporal_shift, RUN(TEMPORAL_SHIFT))
+ENTRY(temporal_count, RUN(TEMPORAL_COUNT))
+ENTRY(temporal_prepass, RUN(TEMPORAL_PREPASS))
+ENTRY(temporal, RUN(TEMPORAL))

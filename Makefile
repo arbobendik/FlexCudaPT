@@ -55,25 +55,29 @@ build/renderer-vulkan: src/main.cpp src/loader.h src/shaders/renderer.h src/vulk
 	$(CXX) -Isrc/vulkan -I$(OPTIX_PATH)/include -Ibuild/vulkan $(CXXFLAGS) -ffp-contract=off $< -o $@ -lvulkan
 
 # Under the name of the PTX, which the host loads; shading fills its program's stack before reading it
+LIGHTER := -entry temporal_count -entry temporal_prepass -entry temporal
 build/vulkan/shaders.h: src/shaders/renderer.slang src/shaders/renderer.h src/shaders/flexkernels/pathtracer.slang-module \
 	src/shaders/flexkernels/noise-start.spv src/shaders/flexkernels/noise-sweep.spv \
 	$(SLANGC)
 	mkdir -p build/vulkan
-	$(SLANGC) -warnings-disable 41035 -O2 -Isrc/shaders/flexkernels $< -target spirv -o build/vulkan/shaders.spv
-	$(SLANGC) -warnings-disable 41035 -O2 -DEXTENDED -Isrc/shaders/flexkernels $< -target spirv -o build/vulkan/extended.spv
-	# The temporal round's count and queue alone, the second pipeline's, and its queued shifts and reuse alone, the
-	# third's: what each entry reaches
-	$(SLANGC) -warnings-disable 41035 -O2 -Isrc/shaders/flexkernels $< -entry queue -target spirv -o build/vulkan/queue.spv
-	$(SLANGC) -warnings-disable 41035 -O2 -DEXTENDED -Isrc/shaders/flexkernels $< -entry queue -target spirv \
-		-o build/vulkan/extended_queue.spv
-	$(SLANGC) -warnings-disable 41035 -O2 -Isrc/shaders/flexkernels $< -entry temporal -target spirv \
+	$(SLANGC) -warnings-disable 41035 -O2 -Isrc/shaders/flexkernels $< -entry main -target spirv \
+		-o build/vulkan/shaders.spv
+	$(SLANGC) -warnings-disable 41035 -O2 -DEXTENDED -Isrc/shaders/flexkernels $< -entry main -target spirv \
+		-o build/vulkan/extended.spv
+	# The temporal round's lighter passes' entries, a pipeline each, and its queued shifts alone: what each entry
+	# reaches
+	$(SLANGC) -warnings-disable 41035 -O2 -Isrc/shaders/flexkernels $< $(LIGHTER) -target spirv \
+		-o build/vulkan/passes.spv
+	$(SLANGC) -warnings-disable 41035 -O2 -DEXTENDED -Isrc/shaders/flexkernels $< $(LIGHTER) -target spirv \
+		-o build/vulkan/extended_passes.spv
+	$(SLANGC) -warnings-disable 41035 -O2 -Isrc/shaders/flexkernels $< -entry temporal_shift -target spirv \
 		-o build/vulkan/temporal.spv
-	$(SLANGC) -warnings-disable 41035 -O2 -DEXTENDED -Isrc/shaders/flexkernels $< -entry temporal -target spirv \
+	$(SLANGC) -warnings-disable 41035 -O2 -DEXTENDED -Isrc/shaders/flexkernels $< -entry temporal_shift -target spirv \
 		-o build/vulkan/extended_temporal.spv
 	xxd -i -n build_shaders_ptx build/vulkan/shaders.spv > $@
 	xxd -i -n build_extended_ptx build/vulkan/extended.spv >> $@
-	xxd -i -n build_queue_ptx build/vulkan/queue.spv >> $@
-	xxd -i -n build_extended_queue_ptx build/vulkan/extended_queue.spv >> $@
+	xxd -i -n build_passes_ptx build/vulkan/passes.spv >> $@
+	xxd -i -n build_extended_passes_ptx build/vulkan/extended_passes.spv >> $@
 	xxd -i -n build_noise_start_spv src/shaders/flexkernels/noise-start.spv >> $@
 	xxd -i -n build_noise_sweep_spv src/shaders/flexkernels/noise-sweep.spv >> $@
 	xxd -i -n build_temporal_ptx build/vulkan/temporal.spv >> $@
