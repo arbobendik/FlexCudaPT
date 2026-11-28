@@ -1156,21 +1156,25 @@ template <bool HOT = false> __device__ __forceinline__ Surface shade(const Scene
     const Corners vertex = corners(scene.vertices, scene.instances[instance], triangle);
     const float3* normals = scene.normals + 3 * triangle;
     const Info& object = scene.instances[instance].info;
-    const float3 a = objectNormal(scene, vertex.instance, normals[0]);
-    const float3 b = objectNormal(scene, vertex.instance, normals[1]);
-    const float3 c = objectNormal(scene, vertex.instance, normals[2]);
+    SlangMatrix<float, 3, 3> tbn{}; // The tangent frame, read only by normal maps and hair
+    if (used(NORMAL_MAP) || used(HAIR)) {
+        const float3 a = objectNormal(scene, vertex.instance, normals[0]);
+        const float3 b = objectNormal(scene, vertex.instance, normals[1]);
+        const float3 c = objectNormal(scene, vertex.instance, normals[2]);
+        tbn = tangentSpace(scene.tangents + 3 * triangle, normalize(a + (b - a) * s + (c - a) * t), s, t);
+    }
     // Footprint of the ray cone over the UVs (Akenine-Moller et al. 2019)
     // FOOTPRINT = width^2 / |cos| * UV_AREA / AREA, |cos| = |dot(face, direction)| / |face|
     // uv_cross = (uv[1] - uv[0]) x (uv[2] - uv[0]), UV_AREA / AREA = |uv_cross| / |face|
     // => level = log2(width * CONE_SHARE * sqrt(|uv_cross| / |dot(face, direction)|))
-    const float2* uv = scene.uvs + 3 * triangle;
-    const float3 face = cross(vertex[1] - vertex[0], vertex[2] - vertex[0]);
     Ray cone = ray;
-    cone.level = log2f(ray.width * CONE_SHARE * sqrtf(fabsf(((uv[1].x - uv[0].x) * (uv[2].y - uv[0].y)
-        - (uv[2].x - uv[0].x) * (uv[1].y - uv[0].y)) / dot(face, direction))));
-    return shade<HOT>(scene, program, normal,
-        tangentSpace(scene.tangents + 3 * triangle, normalize(a + (b - a) * s + (c - a) * t), s, t),
-        at(scene, instance, triangle, s, t), -direction,
+    if (used(IMAGE_LINEAR) || used(ALPHA_LINEAR)) { // Read only by filtered images
+        const float2* uv = scene.uvs + 3 * triangle;
+        const float3 face = cross(vertex[1] - vertex[0], vertex[2] - vertex[0]);
+        cone.level = log2f(ray.width * CONE_SHARE * sqrtf(fabsf(((uv[1].x - uv[0].x) * (uv[2].y - uv[0].y)
+            - (uv[2].x - uv[0].x) * (uv[1].y - uv[0].y)) / dot(face, direction))));
+    }
+    return shade<HOT>(scene, program, normal, tbn, at(scene, instance, triangle, s, t), -direction,
         dot(vertex.face(), direction) > 0, cone, object, scene.passes[triangle]);
 }
 
