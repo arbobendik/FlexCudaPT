@@ -100,8 +100,9 @@ static __device__ __noinline__ FKSurface fcptLightSurfaceAt(FKHit hit, float3 po
 // Denoising Pass Reflections on), each the running mean over the pixel's paths in the image the denoiser reads:
 // diffuse albedo (w the paths), normal (w perceptual roughness); DLSS's specular albedo, depth and specular motion
 // too. Each lobe a closure, its albedo FlexKernels' normalWeights', a refraction's per crossing as FlexKernels tints
-// it, a diffuse, translucent or toon one of roughness 1; deferred through smooth specular chains by the path's feature
-// throughput in deferred (w 1 while it follows); the specular motion from its first hit's mirrors
+// it, a diffuse, translucent or toon one of roughness 1, a fiber's along it. Deferred through smooth specular chains by
+// the path's feature throughput in deferred (w 1 while it follows), into the sky it escapes to, stopped where a volume
+// scatters it; the specular motion from its first hit's mirrors
 static __device__ float rise(float edge, float x) { x = fminf(fmaxf(x / edge, 0), 1); return x * x * (3 - 2 * x); }
 static __device__ float along(const Scene& scene, float3 dir) { // A camera ray's cosine to the view, a panorama's 1
     return PANORAMIC(scene.camera) || scene.camera.lens.ortho ? 1 : dot(dir, normalize(cross(scene.camera.y,
@@ -150,16 +151,14 @@ static __device__ __noinline__ void dlssGuide(const Scene& scene, unsigned i, bo
 }
 static __device__ void guide(const Scene& scene, const FKSurface& s, float3 dir, float distance, unsigned depth,
     unsigned lobe, float3 position) {
-    const bool first = depth == 0;
     const unsigned i = guided();
     float4& path = scene.deferred[i];
-    if (first) path = make_float4(1, 1, 1, 1);
-    if (path.w == 0) return;
+    if (path.w == 0) return; // Its features ended, 1 before counted, 2 after
     const float3 through = make_float3(path.x, path.y, path.z);
     const float t = (through.x + through.y + through.z) / 3;
     const BSDFMaterial& m = s.material;
-    const bool front = dot(s.geometry_n, dir) < 0;
-    const Weights w = normalWeights(dir, s.smooth_n, m, front ? 1 : m.ior, front ? m.ior : 1);
+    const bool front = dot(s.geometry_n, dir) < 0, hair = dot(s.hair, s.hair) > 0;
+    const Weights w = hair ? Weights{} : normalWeights(dir, s.smooth_n, m, front ? 1 : m.ior, front ? m.ior : 1);
     const float3 tint = make_float3(sqrtf(m.albedo.x), sqrtf(m.albedo.y), sqrtf(m.albedo.z)); // A crossing's
     const float3 albedos[] = {m.albedo * w.diffuse_weight, w.F, tint * w.refract_weight, w.sheen, w.coat,
         m.translucent * w.diffuse_weight, w.toon};
@@ -167,21 +166,40 @@ static __device__ void guide(const Scene& scene, const FKSurface& s, float3 dir,
     float3 diffuse = make_float3(0, 0, 0), specular = make_float3(0, 0, 0);
     const bool dlss = used(DLSS_GUIDED) && scene.settings.denoise == 3; // DLSS's too: the closures' roughness
     float sum = 0, rough = 0, roughness = 0; // The closures' albedo, the share of the rough ones, their roughness
-    for (unsigned k = 0; k < 7; ++k) {
-        const float3 a = albedos[k] * s.coverage;
-        const float weight = (a.x + a.y + a.z) / 3, share = rise(0.15f, roughnesses[k] * roughnesses[k]);
+    for (unsigned k = 0; k < (hair ? 1 : 7); ++k) {
+        const float3 a = (hair ? m.albedo : albedos[k]) * s.coverage;
+        const float weight = (a.x + a.y + a.z) / 3, share = hair ? 1 : rise(0.15f, roughnesses[k] * roughnesses[k]);
         diffuse = diffuse + a * share, specular = specular + a * (1 - share), sum += weight, rough += weight * share;
-        if (dlss) roughness += roughnesses[k] * weight;
+        if (dlss) roughness += (hair ? 1 : roughnesses[k]) * weight;
     }
     const float feature = sum > 0 ? rise(0.5f, rough / sum) : 0;
     const float3 faced = dot(s.smooth_n, dir) > 0 ? -s.smooth_n : s.smooth_n; // Toward the ray, as Cycles' N
-    blend(scene, i, first, diffuse * through * feature + m.emissive * through, faced * (sum > 0 ? sum * feature * t
-        / (sum + 1 - s.coverage) : 0));
-    if (dlss) dlssGuide(scene, i, first, sum > 0 ? roughness / sum * t : 0, specular * through, t, dir, distance,
+    blend(scene, i, path.w == 1, diffuse * through * feature + m.emissive * through, (hair ? normalize(s.hair)
+        : faced) * (sum > 0 ? sum * feature * t / (sum + 1 - s.coverage) : 0));
+    if (dlss) dlssGuide(scene, i, path.w == 1, sum > 0 ? roughness / sum * t : 0, specular * through, t, dir, distance,
         depth, lobe, position);
     const float3 deferred = specular * (1 - feature) + make_float3(1, 1, 1) * (1 - s.coverage);
     path = fmaxf(fmaxf(deferred.x, deferred.y), deferred.z) > 1e-4f ? make_float4(through.x * deferred.x,
-        through.y * deferred.y, through.z * deferred.z, 1) : make_float4(0, 0, 0, 0);
+        through.y * deferred.y, through.z * deferred.z, 2) : make_float4(0, 0, 0, 0);
+}
+// A path its features follow escaping to the sky it sees, its albedo as Cycles' background; scattering in a varying
+// volume (the one hook at a scattering), the volume's albedo and the view's opposite, unweighted, its features ending
+static __device__ void escaped(const Scene& scene, float3 seen) {
+    const unsigned i = guided();
+    float4& path = scene.deferred[i];
+    if (path.w != 0) blend(scene, i, path.w == 1, make_float3(path.x * seen.x, path.y * seen.y, path.z * seen.z),
+        make_float3(0, 0, 0));
+    path.w = 0;
+}
+static __device__ void scattered(const Scene& scene, float3 scatter, float3 extinction) {
+    const unsigned i = guided();
+    float4& path = scene.deferred[i];
+    if (path.w != 0) blend(scene, i, path.w == 1, make_float3(path.x * scatter.x / fmaxf(extinction.x, BIAS),
+        path.y * scatter.y / fmaxf(extinction.y, BIAS), path.z * scatter.z / fmaxf(extinction.z, BIAS)),
+        normalize(cross(scene.camera.x, scene.camera.y)));
+    if (used(DLSS_GUIDED) && path.w == 1 && scene.settings.denoise == 3)
+        dlssBlend(scene, i, true, 0, make_float3(0, 0, 0), 0, make_float2(0, 0));
+    path.w = 0;
 }
 // The surface as the walk's loop shades a hit; the initial pass's own guiding the denoiser
 static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 origin, unsigned random_state, float width,
@@ -204,8 +222,8 @@ static __device__ __forceinline__ bool fcptDispersionUsed() { return used(DISPER
 static __device__ __forceinline__ constexpr bool fcptShadowFirst() { return true; }
 // Whether the world reads Light Path, so that a sky sample asks it as each lobe's ray at the next depth sees it
 static __device__ __forceinline__ bool fcptWorldReadsPath() { return used(WORLD_PATH); }
-// Whether the walk flags an escape's lobe, for denoising guides following escapes: none do
-static __device__ __forceinline__ constexpr bool fcptFlagsEscapes() { return false; }
+// Whether the walk flags an escape's lobe, for the denoising guides following escapes: where they are compiled in
+static __device__ __forceinline__ bool fcptFlagsEscapes() { return used(GUIDED); }
 // A hair fiber's scattering, as the renderer's walk takes it: of its fiber along hair by its level, its color and the
 // specular tint, which are all the hair's BSDF reads of a surface
 static __device__ SampleBSDF fcptConnectHair(float3 hair, float3 albedo, float3 tint, float3 in_dir, float3 out_dir) {
@@ -241,6 +259,8 @@ static __device__ float fcptTrackMedium(unsigned filling, float3 origin, float3 
     Medium medium = {*scatter, *extinction, *g};
     const float along = track(hookScene(), medium, filling, origin, dir, distance, *random_state, *weight, *glowed,
         Ray{camera, false, lobe, float(depth), distance});
+    if (used(GUIDED) && along < distance && hookScene().guiding) // Scattered: its guides
+        scattered(hookScene(), medium.scatter, medium.extinction);
     *scatter = medium.scatter, *extinction = medium.extinction, *g = medium.g;
     return along;
 }
@@ -281,7 +301,11 @@ static __device__ float3 fcptCalculatePointLightContrib(unsigned index) { return
 // b + 2, left by FK's lobe; FK takes it for its environment map wherever its size passes 1 x 1, which none has: the
 // world always shades. No ambient color without a world
 static __device__ float3 fcptEnvMapSample(float3 dir, unsigned depth, unsigned lobe) {
-    return environment(hookScene(), dir, Ray{false, false, lobe, float(depth + 2u), 0});
+    const bool escape = used(GUIDED) && lobe & LOBE_ESCAPE; // An escape's, flagged where guided: its guides
+    const float3 seen = environment(hookScene(), dir, Ray{false, false, escape ? lobe & ~LOBE_ESCAPE : lobe,
+        float(depth + 2u), 0});
+    if (escape && hookScene().guiding) escaped(hookScene(), seen);
+    return seen;
 }
 // Its luminance CDF by cell, (cdf, share), the marginal in the last column; none where the world is not sampled
 static __device__ float4 fcptEnvironmentCdf(uint2 cell) {
@@ -314,6 +338,8 @@ static __device__ bool fcptCurrentDomain(int2 p, FKDomain* dom) {
     return onImage(p);
 }
 static __device__ bool fcptStoredDomainInitial(int2 p, unsigned seed, FKDomain* dom) {
+    if (used(GUIDED) && hookScene().guiding) // A path's guides start, its pixel's own
+        hookScene().deferred[pixelIndex(p)] = make_float4(1, 1, 1, 1);
     if (!onImage(p)) return false;
     const Domain own = pixelDomain(hookScene(), VIEW(hookScene().camera), pixelIndex(p), imageSize(), seed,
         hookScene().jitter);
@@ -403,11 +429,11 @@ static __device__ float3 fcptMissed(int2 p, FKDomain dom, float scale) {
     const Scene& scene = hookScene();
     const float3 dir = normalize(dom.x1 - dom.x0), seen = environment(scene, dir, {true, false, LOBE_NONE, 1, 0});
     if (used(GUIDED) && scene.guiding) // Its guides: the world's albedo, as Cycles' background, depth the far plane's
-        blend(scene, pixelIndex(p), true, seen, make_float3(0, 0, 0));
+        blend(scene, pixelIndex(p), scene.deferred[pixelIndex(p)].w == 1, seen, make_float3(0, 0, 0));
     if (used(DLSS_GUIDED) && scene.guiding && scene.settings.denoise == 3)
-        dlssBlend(scene, pixelIndex(p), true, 0, make_float3(0, 0, 0), scene.camera.lens.ortho
-            ? scene.camera.lens.far - scene.camera.lens.near : scene.camera.lens.far / along(scene, dir),
-            make_float2(0, 0));
+        dlssBlend(scene, pixelIndex(p), scene.deferred[pixelIndex(p)].w == 1, 0, make_float3(0, 0, 0),
+            scene.camera.lens.ortho ? scene.camera.lens.far - scene.camera.lens.near : scene.camera.lens.far
+            / along(scene, dir), make_float2(0, 0));
     return seen / scene.settings.paths;
 }
 // Added to the pixel's sum: the initial pass's with its sample counted, the spatial pass's without; through a custom
