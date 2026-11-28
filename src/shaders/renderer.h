@@ -166,5 +166,6 @@ struct Scene {
     float4 *albedo, *normal; // Denoised, per pixel: the guides, means of its paths' diffuse albedo (w their count) and
     float4* specular; float* depth; // normal; DLSS's too: specular albedo, roughness in the normal's w, linear depth
     float4* deferred; // The paths' feature throughput (adapter.cuh's guide)
+    float2 jitter; // A DLSS frame's offset from its pixels' centers, its samples' (pixelDomain)
     unsigned guiding; // Whether a pass sums the guides: the initial pass's, where denoised
 };
