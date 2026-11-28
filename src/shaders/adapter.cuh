@@ -182,8 +182,8 @@ static __device__ void guide(const Scene& scene, const FKSurface& s, float3 dir,
     path = fmaxf(fmaxf(deferred.x, deferred.y), deferred.z) > 1e-4f ? make_float4(through.x * deferred.x,
         through.y * deferred.y, through.z * deferred.z, 2) : make_float4(0, 0, 0, 0);
 }
-// A path its features follow escaping to the sky it sees, its albedo as Cycles' background; scattering in a varying
-// volume (the one hook at a scattering), the volume's albedo and the view's opposite, unweighted, its features ending
+// A path its features follow escaping to the sky it sees, its albedo as Cycles' background; scattering in a volume,
+// the volume's albedo and the view's opposite, unweighted, its features ending
 static __device__ void escaped(const Scene& scene, float3 seen) {
     const unsigned i = guided();
     float4& path = scene.deferred[i];
