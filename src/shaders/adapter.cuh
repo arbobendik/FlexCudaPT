@@ -315,7 +315,8 @@ static __device__ bool fcptCurrentDomain(int2 p, FKDomain* dom) {
 }
 static __device__ bool fcptStoredDomainInitial(int2 p, unsigned seed, FKDomain* dom) {
     if (!onImage(p)) return false;
-    const Domain own = pixelDomain(hookScene(), VIEW(hookScene().camera), pixelIndex(p), imageSize(), seed);
+    const Domain own = pixelDomain(hookScene(), VIEW(hookScene().camera), pixelIndex(p), imageSize(), seed,
+        hookScene().jitter);
 #ifdef EXTENDED // A custom camera's throughput of the pixel's own sample, in a launch over the image its own thread's
     const uint3 at = optixGetLaunchIndex();
     if (hookScene().lensed && optixGetLaunchDimensions().y > 1 && int(at.x) == p.x && int(at.y) == p.y)
@@ -328,7 +329,8 @@ static __device__ bool fcptStoredDomainTemporal(int2 p, unsigned seed, FKDomain*
     return fcptStoredDomainInitial(p, seed, dom);
 }
 static __device__ FKDomain fcptPreviousDomain(int2 q, unsigned seed) {
-    return fkDomain(pixelDomain(previousScene(), VIEW(hookScene().previousCamera), pixelIndex(q), imageSize(), seed));
+    return fkDomain(pixelDomain(previousScene(), VIEW(hookScene().previousCamera), pixelIndex(q), imageSize(), seed,
+        hookScene().previousJitter));
 }
 static __device__ float2 fcptPixelOf(float3 position, bool previous) {
     return previous ? project(VIEW(hookScene().previousCamera), position, imageSize())
@@ -336,7 +338,11 @@ static __device__ float2 fcptPixelOf(float3 position, bool previous) {
 }
 // Within a view the camera and the scene stay, so every sample keeps its domain; a view's first frame reuses the
 // anchor's, whose scene it shifts into
-static __device__ bool fcptSceneUnchanged() { return hookScene().frame > 0; }
+static __device__ bool fcptSceneUnchanged() { // A view's later frames, but where a DLSS frame's jitter stepped
+    const Scene& scene = hookScene();
+    return scene.frame > 0 && !(used(DLSS_GUIDED) && (scene.jitter.x != scene.previousJitter.x
+        || scene.jitter.y != scene.previousJitter.y));
+}
 static __device__ bool fcptPreviousScenes() { return true; }
 // The walk as the callables run it: generating, or replaying in this scene or the previous frame's
 static __device__ Shift fcptWalk(FKDomain dom, Reservoir r, bool replay, float scale, Selection* sel) {
