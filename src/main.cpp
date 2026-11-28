@@ -453,10 +453,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         release((CUdeviceptr)scene.noise), scene.noise = nullptr;
     };
 #ifndef VK_VERSION_1_0
-    // Of params, the ops of a request's denoising, as the steps have them: its guides
+    // Of params, the ops of a request's denoising, as the steps have them: its guides, DLSS's too
     const auto guided = [](Params params, unsigned denoise) {
         params.ops[GUIDED >> 6] = params.ops[GUIDED >> 6] & ~(1ull << (GUIDED & 63))
             | (unsigned long long)(denoise != 0) << (GUIDED & 63);
+        params.ops[DLSS_GUIDED >> 6] = params.ops[DLSS_GUIDED >> 6] & ~(1ull << (DLSS_GUIDED & 63))
+            | (unsigned long long)(denoise == 3) << (DLSS_GUIDED & 63);
         return params;
     };
     const auto unnative = [&] { // The native programs dropped, their helper ended, calls counted anew
@@ -718,7 +720,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 if (view.settings.denoise) for (CUdeviceptr array : {state, scratch, denoised, guides[0], guides[1],
                     (CUdeviceptr)scene.mean, (CUdeviceptr)scene.flow, (CUdeviceptr)scene.trust,
                     (CUdeviceptr)scene.seen, (CUdeviceptr)scene.previousSeen, (CUdeviceptr)scene.albedo,
-                    (CUdeviceptr)scene.normal, (CUdeviceptr)scene.deferred}) release(array);
+                    (CUdeviceptr)scene.normal, (CUdeviceptr)scene.specular, (CUdeviceptr)scene.depth,
+                    (CUdeviceptr)scene.deferred}) release(array);
                 if (request.view.settings.denoise) {
                     const unsigned width = request.view.width, height = request.view.height;
                     CHECK(optixDenoiserComputeMemoryResources(denoiser, width, height, &sizes));
@@ -730,6 +733,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     scene.mean = zeros<float4>(pixels), scene.flow = zeros<float2>(pixels);
                     scene.trust = zeros<float>(pixels);
                     scene.albedo = zeros<float4>(pixels), scene.normal = zeros<float4>(pixels);
+                    const size_t upscaling = request.view.settings.denoise == 3 ? pixels : 0; // DLSS's alone
+                    scene.specular = zeros<float4>(upscaling), scene.depth = zeros<float>(upscaling);
                     scene.deferred = zeros<float4>(pixels);
                     scene.seen = zeros<unsigned>(pixels), scene.previousSeen = zeros<unsigned>(pixels);
                     CHECK(optixDenoiserSetup(denoiser, nullptr, width, height, state, sizes.stateSizeInBytes, scratch,
