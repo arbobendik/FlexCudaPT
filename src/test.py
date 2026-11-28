@@ -1044,14 +1044,16 @@ slot = next(i for i, item in enumerate(depsgraph.object_instances)
     if item.is_instance and item.object.original == member)
 exporter.requests = io.BytesIO()  # Its transform where it is, as an update pipes it
 Viewport.engine.start(exporter, updated(depsgraph, instance))
-before = numpy.frombuffer(exporter.requests.getvalue(), 'f')[-21:-9].copy()  # Its transform's rows, before its adjugate
+# Its transform's 12 rows, before its 9 adjugate floats and the update's last word, the moved lamps' count (none)
+ROWS = slice(-21 - 1, -9 - 1)
+before = numpy.frombuffer(exporter.requests.getvalue(), 'f')[ROWS].copy()
 instance.location.x = 1
 bpy.context.view_layer.update()
 exporter.requests = io.BytesIO()
 Viewport.engine.start(exporter, updated(depsgraph, instance))
 assert tuple(numpy.frombuffer(exporter.requests.getvalue(), 'I', count=4)) == (flex.UPDATE, 1,
     *exporter.slots[slot][:2]), 'instancer update'
-after = numpy.frombuffer(exporter.requests.getvalue(), 'f')[-21:-9]
+after = numpy.frombuffer(exporter.requests.getvalue(), 'f')[ROWS]
 assert numpy.allclose(after - before, (0, 0, 0, 1) + (0,) * 8), 'instance motion'
 # Twisted, a mesh keeps the generated coordinates of its vertices undeformed, those of a final render, though this
 # depsgraph, evaluated for no render as the viewport's first, holds no orco layer
@@ -3248,6 +3250,26 @@ for vector, kind in ((spot.location, flex.SCENE), (spot.rotation_euler, flex.SCE
     bpy.context.view_layer.update()
     exporter.start(updated(depsgraph, spot))
     assert numpy.frombuffer(exporter.requests.getvalue(), 'I', count=1)[0] == kind, ('spot update', kind)
+# Moved, a point light updates its rows alone, kept as rendered anew
+point = lights['point'][0]
+for other, _ in lights.values(): other.hide_render = other != point
+bpy.context.view_layer.update()
+exporter = exported(depsgraph := bpy.context.evaluated_depsgraph_get())
+exporter.start = lambda depsgraph, keeping=False: Viewport.engine.start(exporter, depsgraph, keeping)
+exporter.requests = io.BytesIO()
+point.location.x += 0.5
+bpy.context.view_layer.update()
+exporter.start(updated(depsgraph, point))
+assert numpy.frombuffer(exporter.requests.getvalue(), 'I', count=1)[0] == flex.UPDATE, 'point update'
+for preferences.device in ('OPTIX', 'VULKAN'):
+    scene.render.use_persistent_data = True
+    render()
+    point.location.x -= 0.5
+    kept = render()
+    scene.render.use_persistent_data = False
+    assert numpy.allclose(kept, render(), atol=2e-3), ('moved point light', preferences.device)
+    point.location.x += 0.5
+point.location.x -= 0.5
 # A spread of 0, Blender's parallel beam, renders as 5 degrees: under the footprint, inside its edge by the reach of 5
 # degrees and a pixel, the disk's exitance P / A within 5%; past the footprint 5.5% of the light, none past the reach
 beam = lights['spread'][0]
@@ -3278,6 +3300,59 @@ assert numpy.all(numpy.frombuffer(piped, 'f', count=6 * header[8], offset=44 + 1
     + tables(piped, 44 + 16 * header[2]) + 200 * header[9]
     + 36 * 4 * header[8])
     == 0.25), 'render uv map'
+
+# The sun of a Multiple Scattering sky is one lamp, of its disc's size a sphere's far off, along its elevation and
+# rotation, its power by its intensity; of no other sky, nor with its disc off. It stays where a mesh moves, and where a
+# lamp of the sky node's name does, each one's rows piped by its own number; a new elevation arrives with a new scene
+skies = bpy.context.window.scene = new('sky suns')
+nodes = skies.world.node_tree.nodes
+skies.world.node_tree.links.new((sky := nodes.new('ShaderNodeTexSky')).outputs[0], nodes['Background'].inputs['Color'])
+def suns(exporter): return [exporter.lights[k:k + 4] for k in range(0, len(exporter.lights), 4)]
+for kind in [item.identifier for item in sky.bl_rna.properties['sky_type'].enum_items]:
+    for sky.sky_type, sky.sun_disc in ((kind, True), (kind, False)):
+        assert len(suns(exported())) == (kind == 'MULTIPLE_SCATTERING' and sky.sun_disc), ('sky suns', kind)
+sky.sky_type, sky.sun_disc, sky.sun_size, sky.sun_rotation = 'MULTIPLE_SCATTERING', True, math.radians(2), 0.7
+powers = []
+for sky.sun_elevation, sky.sun_intensity in ((1.2, 1), (1.2, 2), (0.3, 1)):
+    ((*center, radius), _, (*_, power), _), = suns(exported())
+    aim = [math.cos(sky.sun_elevation) * f(0.7) for f in (math.sin, math.cos)] + [math.sin(sky.sun_elevation)]
+    assert numpy.allclose(numpy.array(center) / 1e9, aim, atol=1e-5), ('sky sun direction', center, aim)
+    assert math.isclose(radius, 1e9 * math.sin(math.radians(1)), rel_tol=1e-5), ('sky sun size', radius)
+    powers.append(power)
+assert math.isclose(powers[1], 2 * powers[0], rel_tol=1e-5) and 0 < powers[2] < powers[0], ('sky sun power', powers)
+bm = bmesh.new()
+bmesh.ops.create_cube(bm)
+bm.to_mesh(data := bpy.data.meshes.new('sky cube'))
+cube, lamp = bpy.data.objects.new('sky cube', data), bpy.data.objects.new(sky.name, bpy.data.lights.new('l', 'POINT'))
+for ob in (cube, lamp): skies.collection.objects.link(ob)
+exporter = exported(depsgraph := bpy.context.evaluated_depsgraph_get())
+exporter.start = lambda depsgraph, keeping=False: Viewport.engine.start(exporter, depsgraph, keeping)
+for ob, count in ((cube, 0), (lamp, 2)):
+    exporter.requests, ob.location.x = io.BytesIO(), 3
+    bpy.context.view_layer.update()
+    exporter.start(updated(depsgraph, ob))
+    piped, fresh = exporter.requests.getvalue(), suns(exported(depsgraph))
+    moves = [*struct.iter_unpack('<I16f', piped[len(piped) - 68 * count:])]
+    assert struct.unpack_from('<I', piped)[0] == flex.UPDATE and struct.unpack_from('<I', piped, len(piped) - 68 * count
+        - 4)[0] == count == len({k for k, *_ in moves}), ('beside a sky sun, moved', ob.name)
+    assert all(numpy.allclose(rows, [x for row in fresh[k] for x in row], rtol=1e-5) for k, *rows in moves), (
+        'lamps beside a sky sun', ob.name, moves)
+exporter.requests, sky.sun_elevation = io.BytesIO(), 0.9
+bpy.context.view_layer.update()
+exporter.start(updated(depsgraph, skies.world, is_updated_transform=False, is_updated_shading=True))
+assert struct.unpack_from('<I', exporter.requests.getvalue())[0] == flex.SCENE and any(math.isclose(rows[0][2] / 1e9,
+    math.sin(0.9), rel_tol=1e-5) for rows in suns(exporter)), 'sky sun elevation'
+# Mixed with another such sky, whose light its emission less that of its disc dark holds twice, each sun is half as
+# strong
+mix, other = nodes.new('ShaderNodeMix'), nodes.new('ShaderNodeTexSky')
+alone = suns(exported())[1][2][3]  # Past the lamp's
+mix.data_type, mix.inputs[0].default_value, other.sun_elevation, other.sun_rotation = 'RGBA', 0.5, 0.4, 2
+for source, target in ((sky.outputs[0], mix.inputs[6]), (other.outputs[0], mix.inputs[7]),
+        (mix.outputs[2], nodes['Background'].inputs['Color'])): skies.world.node_tree.links.new(source, target)
+mixed = [rows for rows in suns(exported()) if rows[0][3] > 1e6]
+assert len(mixed) == 2 and any(math.isclose(rows[2][3], alone / 2, rel_tol=1e-3) for rows in mixed), ('mixed skies',
+    alone, [rows[2][3] for rows in mixed])
+bpy.context.window.scene = scene
 
 # A chain of mixes, each multiplying the last into itself at a factor of a half, which keeps it in both of the mix's
 # terms, shares the first one's expression 2^20 times: folding, keying and summarizing each shared part once, and
