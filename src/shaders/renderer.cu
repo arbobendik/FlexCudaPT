@@ -1353,10 +1353,13 @@ __device__ float2 aperture(const Lens& lens, unsigned seed) {
     return make_float2((x * cosf(angle) - y * sinf(angle)) / lens.ratio, x * sinf(angle) + y * cosf(angle));
 }
 
-// Camera and primary hit of a pixel by its seed's jitter and lens point; on a miss x1 is one along the ray
+// Camera and primary hit of a pixel by its seed's jitter and lens point; on a miss x1 is one along the ray. A DLSS
+// frame's samples all at its offset from their centers
 __device__ Domain pixelDomain(const Scene& scene, VIEWING(camera), int pixel, uint3 size, unsigned seed) {
     unsigned state = stream(seed, STREAM_JITTER);
-    const float2 jitter = drawPair(seed, NOISE_CAMERA_X);
+    const bool dlss = used(DLSS_GUIDED) && scene.settings.denoise == 3;
+    const float2 jitter = dlss ? make_float2(0.5f - scene.jitter.x, 0.5f - scene.jitter.y)
+        : drawPair(seed, NOISE_CAMERA_X);
     const float x = pixel % size.x + jitter.x;
     const float y = pixel / size.x + jitter.y;
     const float3 plane = camera.x * (2 * x / size.x - 1) + camera.y * (1 - 2 * y / size.y) + camera.z;
