@@ -3811,6 +3811,14 @@ static __device__ void restir_temporal_0(uint3  global_invocation_id_7)
         {
             if(_S1177)
             {
+                _S1162 = !_S1160;
+            }
+            else
+            {
+                _S1162 = false;
+            }
+            if(_S1162)
+            {
                 Shift _S1180 = temporalShiftAt_0(_S1152, _S1163, 0U);
                 float4  _S1181 = make_float4 (_S1180.f.x, _S1180.f.y, _S1180.f.z, _S1180.jac);
                 to_current_0 = _S1181;
@@ -3879,6 +3887,14 @@ static __device__ void restir_temporal_0(uint3  global_invocation_id_7)
         else
         {
             if(_S1190)
+            {
+                _S1162 = !_S1160;
+            }
+            else
+            {
+                _S1162 = false;
+            }
+            if(_S1162)
             {
                 Shift _S1193 = temporalShiftAt_0(_S1152, _S1163, 1U);
                 float4  _S1194 = make_float4 (_S1193.f.x, _S1193.f.y, _S1193.f.z, _S1193.jac);
