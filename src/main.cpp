@@ -360,9 +360,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     OptixDenoiserSizes sizes;
     CUdeviceptr state, scratch, denoised, guides[2];
     bool history = false;
-#ifndef VK_VERSION_1_0
     CUarray noiseArray = nullptr; // The blue-noise tensor's layers, once built or read
-#endif
 #ifndef VK_VERSION_1_0
     CUmodule noiseModule; // FlexKernels' generation of the tensor, its own kernels
     CUfunction noiseStart, noiseSweep;
@@ -372,12 +370,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #endif
     const std::string addon = std::filesystem::canonical("/proc/self/exe").parent_path(); // Its shipped tensor
     // The blue-noise tensor of a side: stored by the user, else shipped with the add-on, else generated once by
-    // FlexKernels' own kernels, before any frame, and stored; on OptiX then read as a layered texture
+    // FlexKernels' own kernels, before any frame, and stored; then read as a layered texture
     const auto noised = [&](unsigned size) {
         const size_t texels = size_t(size) * size * 32, bytes = texels * sizeof(unsigned);
-#ifndef VK_VERSION_1_0
         if (scene.noiseTexture) { CHECK(cuTexObjectDestroy(scene.noiseTexture)); CHECK(cuArrayDestroy(noiseArray)); }
-#endif
         if (scene.noise) release((CUdeviceptr)scene.noise);
         std::vector<unsigned> ranks(texels);
         const std::string name = "/bluenoise-" + std::to_string(size) + "x" + std::to_string(size) + "x32.bin";
@@ -414,7 +410,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 }
             }
         }
-#ifndef VK_VERSION_1_0
         // Read from here on as a layered texture: a warp's tile of pixels reads one tile of it per draw
         const CUDA_ARRAY3D_DESCRIPTOR layers{size, size, 32, CU_AD_FORMAT_UNSIGNED_INT16, 2, CUDA_ARRAY3D_LAYERED};
         CHECK(cuArray3DCreate(&noiseArray, &layers));
@@ -426,7 +421,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         const CUDA_TEXTURE_DESC texture{.filterMode = CU_TR_FILTER_MODE_POINT, .flags = CU_TRSF_READ_AS_INTEGER};
         CHECK(cuTexObjectCreate(&scene.noiseTexture, &resource, &texture, nullptr));
         release((CUdeviceptr)scene.noise), scene.noise = nullptr;
-#endif
     };
     for (unsigned done = 0, launched, kind; receive(&kind, sizeof(kind), 1); std::fflush(stdout)) {
         // At a frame's start, every launch before it ended: the scene's module swapped in once compiled, its renders

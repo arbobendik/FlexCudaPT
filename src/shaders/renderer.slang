@@ -105,6 +105,7 @@ struct Scene {
 [[vk::binding(0, 0)]] Texture2D<uint4> textures[];
 [[vk::binding(1, 0)]] Texture2D<float4> filtered[]; // And as floats, RGBA8 as k / 255 decoded from sRGB if it is
 [[vk::binding(2, 0)]] SamplerState samplers[4]; // Linear, by extension: repeated, extended, clipped to none, mirrored
+[[vk::binding(3, 0)]] Texture2DArray<uint2> noiseLayers; // The blue-noise tensor's, once built (main.cpp)
 
 static const int STACK = 64;
 static const int SLOTS = 32; // Values a program keeps for reuse
@@ -2011,6 +2012,10 @@ struct Launch { Record* record; uint width, height, depth; };
 // FlexKernels' blue-noise hooks: the tensor's rank pair at texel (x, y) of layer t, white without one, and its side
 export public uint fkBlueNoise(uint x, uint y, uint t) {
     fcpt.Scene* scene = &fcpt.launch.record.scene;
+    if (scene.noiseTexture != 0) {
+        const uint2 pair = fcpt.noiseLayers.Load(int4(x, y, t, 0));
+        return pair.x | pair.y << 16;
+    }
     return scene.noise != nullptr ? scene.noise[(uint64_t(t) * scene.noiseSize + y) * scene.noiseSize + x]
         : 0xFFFFFFFFu;
 }
