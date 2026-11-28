@@ -1027,6 +1027,8 @@ __device__ __noinline__ Surface interpret(Shading& x) {
 }
 #ifdef NATIVE // The scene's native programs, compiled with it (native.h)
 #include "native.cuh"
+// A cold call site's program by its native code too: all such sites call this one function, its cases compiled once
+__device__ __noinline__ Surface cold(Shading& x) { switch (x.program) { NATIVE_CASES } return interpret(x); }
 #endif
 // Surface the program resolves to at the point; at a hot call site, counted, and a native program's own code if any
 template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& scene, unsigned program, float3 normal,
@@ -1036,6 +1038,7 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
     x.at(point);
 #ifdef NATIVE // Counted no more once native
     if (HOT) switch (program) { NATIVE_CASES }
+    if (!HOT) return cold(x);
 #else
     if (HOT) atomicAdd(scene.calls + program, 1u);
 #endif
