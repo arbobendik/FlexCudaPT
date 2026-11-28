@@ -694,6 +694,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             continue;
         }
         receive(&request, sizeof(request), 1);
+#ifdef DLSS
+        if (!ngx && request.view.settings.denoise == 3) // Undenoised at its traced size, as the answer tells
+            request.view.settings.denoise = 0, request.view.outputWidth = request.view.width,
+            request.view.outputHeight = request.view.height;
+#endif
 #ifndef VK_VERSION_1_0
         // Another denoiser than the steps': its guides' module
         if (const Params next = guided(special->params, request.view.settings.denoise);
@@ -742,11 +747,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 if (request.view.settings.denoise) {
                     const unsigned width = request.view.width, height = request.view.height;
                     CHECK(optixDenoiserComputeMemoryResources(denoiser, width, height, &sizes));
-                    state = allocate(sizes.stateSizeInBytes);
-                    scratch = allocate(sizes.withoutOverlapScratchSizeInBytes);
-                    denoised = (CUdeviceptr)zeros<float4>(pixels);
+                    const size_t optix = request.view.settings.denoise < 3; // OptiX's denoiser's: DLSS's none
+                    state = allocate(optix * sizes.stateSizeInBytes);
+                    scratch = allocate(optix * sizes.withoutOverlapScratchSizeInBytes);
+                    denoised = (CUdeviceptr)zeros<float4>(optix * pixels);
                     for (CUdeviceptr& guide : guides)
-                        guide = (CUdeviceptr)zeros<char>(pixels * sizes.internalGuideLayerPixelSizeInBytes);
+                        guide = (CUdeviceptr)zeros<char>(optix * pixels * sizes.internalGuideLayerPixelSizeInBytes);
                     scene.mean = zeros<float4>(pixels), scene.flow = zeros<float2>(pixels);
                     scene.trust = zeros<float>(pixels);
                     scene.albedo = zeros<float4>(pixels), scene.normal = zeros<float4>(pixels);
@@ -759,8 +765,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                         set.outputHeight, set.upscale), upscaled = (CUdeviceptr)zeros<float4>(shown);
 #endif
                     scene.seen = zeros<unsigned>(pixels), scene.previousSeen = zeros<unsigned>(pixels);
-                    CHECK(optixDenoiserSetup(denoiser, nullptr, width, height, state, sizes.stateSizeInBytes, scratch,
-                        sizes.withoutOverlapScratchSizeInBytes));
+                    if (optix) CHECK(optixDenoiserSetup(denoiser, nullptr, width, height, state, sizes.stateSizeInBytes,
+                        scratch, sizes.withoutOverlapScratchSizeInBytes));
                 }
             } else {
                 CHECK(cuMemcpyDtoD((CUdeviceptr)scene.previous, anchor,
@@ -791,6 +797,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         scene.width = view.width, scene.height = view.height;
         scene.anchor = (const Scene*)(table + offsetof(Record, data));
         const unsigned samples = reused ? request.reuse : request.samples;
+#ifdef DLSS
+        if (view.settings.denoise == 3) { // A DLSS frame of each request: its samples alone, at its offset
+            CHECK(cuMemsetD32((CUdeviceptr)scene.accumulation, 0, 4 * pixels));
+            for (CUdeviceptr guide : {(CUdeviceptr)scene.albedo, (CUdeviceptr)scene.normal,
+                (CUdeviceptr)scene.specular}) CHECK(cuMemsetD32(guide, 0, 4 * pixels));
+            CHECK(cuMemsetD32((CUdeviceptr)scene.depth, 0, pixels));
+            scene.jitter = dlssJitter(scene.frame / DLSS_SAMPLES % 256 + 1); // Halton's first 256, as of 1024 samples
+        }
+#endif
         for (launched = 0; launched < request.launches && done < samples; ++launched, ++done, ++scene.frame) {
             // Temporal reuse on the first frame of a view reusing the last one's alone: a still's frames, and every
             // view's later ones, accumulate one image, whose samples it would only replay, so their spatial round reads
@@ -851,6 +866,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         counted += launched;
         const float memory[] = {float(memory_used) / (1024 * 1024), float(memory_peak) / (1024 * 1024)};
         std::fwrite(memory, sizeof(memory), 1, stdout);
+        std::fwrite(&view.settings.denoise, sizeof(view.settings.denoise), 1, stdout);
         if (!launched) continue;
         // Raw linear sums with the sample count in w, rows top to bottom, denoised if so set: once the view has its
         // samples, or every time at a denoise level above 1, continuing the sequence of the frame last denoised if the
@@ -883,8 +899,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 .previousOutputInternalGuideLayer = image(guides[0], stride, OPTIX_PIXEL_FORMAT_INTERNAL_GUIDE_LAYER),
                 .outputInternalGuideLayer = image(guides[1], stride, OPTIX_PIXEL_FORMAT_INTERNAL_GUIDE_LAYER),
                 .flowTrustworthiness = image((CUdeviceptr)scene.trust, sizeof(float), OPTIX_PIXEL_FORMAT_FLOAT1)};
-            CHECK(optixDenoiserInvoke(denoiser, nullptr, &params, state, sizes.stateSizeInBytes, &guide, &layer, 1,
-                0, 0, scratch, sizes.withoutOverlapScratchSizeInBytes));
+            if (view.settings.denoise < 3) CHECK(optixDenoiserInvoke(denoiser, nullptr, &params, state,
+                sizes.stateSizeInBytes, &guide, &layer, 1, 0, 0, scratch, sizes.withoutOverlapScratchSizeInBytes));
+#ifdef DLSS
+            else dlssRun(upscaler, {(CUdeviceptr)scene.mean, (CUdeviceptr)scene.depth, (CUdeviceptr)scene.albedo,
+                (CUdeviceptr)scene.specular, (CUdeviceptr)scene.normal, (CUdeviceptr)scene.flow}, scene.jitter,
+                result = upscaled, !history);
+#endif
             // The frame denoised is the last one now
             std::swap(guides[0], guides[1]);
             std::swap(scene.seen, scene.previousSeen);
