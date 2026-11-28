@@ -1491,13 +1491,14 @@ struct VkScene : IScene {
     }
     // Unused
     FKSurface surfaceAt(FKHit hit, float3 origin, uint init_random_state) { return {}; }
-    // A light sample's emission: its emission program toward the face, and its smooth normal
+    // A light sample's emission: its emission program toward the face, and its smooth normal, all the walk reads of it
     FKSurface lightSurfaceAt(FKHit hit, float3 point, uint init_random_state, float3 dir, uint depth, float length) {
         const Hit at = nativeHit(hit);
-        const float3 n = smoothNormal(scene, at);
-        FKSurface light = walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y,
-            n, dir, Ray(false, false, LOBE_NONE, float(depth + 1), length), true), point, init_random_state);
-        light.smooth_n = n;
+        FKSurface light = {};
+        light.smooth_n = smoothNormal(scene, at);
+        light.material.emissive = shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, light.smooth_n, dir,
+            Ray(false, false, LOBE_NONE, float(depth + 1), length), true).emissive;
+        light.random_state = init_random_state;
         return light;
     }
     // The emitter shaded before its shadow query
