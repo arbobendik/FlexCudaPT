@@ -646,7 +646,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (!reused || std::memcmp(&view, &request.view, offsetof(View, camera))) {
                 reused = false;
                 for (void* array : {(void*)scene.accumulation, (void*)scene.previous, (void*)scene.initial,
-                    (void*)scene.temporal, (void*)scene.shifts, (void*)scene.queue, (void*)anchor})
+                    (void*)scene.temporal, (void*)scene.shifts, (void*)scene.queue, (void*)scene.domains,
+                    (void*)anchor})
                     release((CUdeviceptr)array);
                 CHECK(munmap(sums, pixels * sizeof(float4)));
                 pixels = request.view.width * request.view.height;
@@ -713,6 +714,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         const unsigned samples = reused ? request.reuse : request.samples;
         for (launched = 0; launched < request.launches && done < samples; ++launched, ++done, ++scene.frame) {
             for (Record& record : records) record.data = scene;
+            records[PASS_INITIAL + 1].data.storing = restir;
             Scene& anchored = records[0].data;
             anchored.handle = scene.anchorHandle, anchored.vertices = scene.anchorVertices;
             anchored.normals = scene.anchorNormals, anchored.lights = scene.anchorLights;

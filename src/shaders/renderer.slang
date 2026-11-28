@@ -60,6 +60,7 @@ struct Instance { uint first, count, world; float matrix[12], adjugate[9]; Info 
     uint key; };
 static const uint NONE = ~0u;
 struct Hit { uint triangle, instance; float2 uv; };
+struct StoredDomain { Hit hit; uint seed; }; // A pixel's camera ray's hit by its seed
 struct Settings { uint restir, decorrelation, neighbors, bounces, paths, denoise, noise, medium; };
 static const int PAIRING_SIZES[] = {254, 230, 210};
 static const uint QUEUE_HEADER = 3 + 2 * 40; // The shift queue's dispatch size, jobs per bin and jobs written per bin
@@ -98,6 +99,7 @@ struct Scene {
     float3* lensed; // OptiX's alone: of a custom camera, per pixel its sample's throughput
     uint* noise; uint noiseSize; // The blue-noise tensor, of noiseSize^2 x 32 rank pairs by layer and row,
     uint64_t noiseTexture; // while built; then as a layered texture of 32 layers
+    StoredDomain* domains; uint storing; // Per pixel the initial pass's hit, stored there under ReSTIR
 };
 // The images' textures, bindless: RGBA8 ones as their bytes, others as their floats' words
 [[vk::binding(0, 0)]] Texture2D<uint4> textures[];
@@ -1239,7 +1241,8 @@ float2 aperture(Lens lens, uint seed) {
 }
 
 // Camera and primary hit of a pixel by its seed's jitter and lens point; on a miss x1 is one along the ray
-Domain pixelDomain(Scene* scene, Camera camera, int pixel, uint3 size, uint seed) {
+struct CameraRay { float3 start, direction; float reach, width, spread; }; // Its start, direction, reach and cone
+CameraRay cameraRay(Camera camera, int pixel, uint3 size, uint seed) {
     const float x = pixel % size.x + draw(seed, NOISE_CAMERA_X).value;
     const float y = pixel / size.x + draw(seed, NOISE_CAMERA_Y).value;
     const float3 plane = camera.x * (2 * x / size.x - 1) + camera.y * (1 - 2 * y / size.y) + camera.z;
@@ -1254,19 +1257,27 @@ Domain pixelDomain(Scene* scene, Camera camera, int pixel, uint3 size, uint seed
     }
     const float along = dot(direction, normalize(cross(camera.y, camera.x))); // Clipped: from the near plane to the far
     origin = origin + direction * (camera.lens.near / along);
-    float reach = (camera.lens.far - camera.lens.near) / along;
-    const float3 start = origin;
+    const float reach = (camera.lens.far - camera.lens.near) / along;
+    // A pixel's cone: from the lens a point spreading by the angle the pixel spans, orthographic a pixel wide
+    const float across = 2 * length(camera.x) / size.x;
+    return CameraRay(origin, direction, reach, camera.lens.ortho != 0 ? across : 0,
+        camera.lens.ortho != 0 ? 0 : across / length(plane));
+}
+// The domain of a camera ray and its hit
+Domain rayDomain(Scene* scene, CameraRay ray, Hit hit) {
+    return Domain(ray.start, hit.triangle == NONE ? ray.start + ray.direction : hitPosition(scene, scene.vertices, hit),
+        hit, ray.width, ray.spread);
+}
+Domain pixelDomain(Scene* scene, Camera camera, int pixel, uint3 size, uint seed) {
+    const CameraRay ray = cameraRay(camera, pixel, size, seed);
     float at = 0;
-    Hit hit = traverse(scene, origin, direction, reach, at);
+    Hit hit = traverse(scene, ray.start, ray.direction, ray.reach, at);
     // Past hidden surfaces layer by layer, from an ulp short of a hidden first hit
     for (bool first = true; hit.triangle != NONE && scene.materials[key(scene, hit)].hidden != 0; first = false) {
         if (first) at = asfloat(asuint(at) - 1);
-        hit = nextLayer(scene, origin, direction, reach, at, first ? NONE : key(scene, hit));
+        hit = nextLayer(scene, ray.start, ray.direction, ray.reach, at, first ? NONE : key(scene, hit));
     }
-    // A pixel's cone: from the lens a point spreading by the angle the pixel spans, orthographic a pixel wide
-    const float across = 2 * length(camera.x) / size.x;
-    return Domain(start, hit.triangle == NONE ? start + direction : hitPosition(scene, scene.vertices, hit),
-        hit, camera.lens.ortho != 0 ? across : 0, camera.lens.ortho != 0 ? 0 : across / length(plane));
+    return rayDomain(scene, ray, hit);
 }
 
 // World: equirectangular texture along the direction
@@ -1629,7 +1640,18 @@ struct VkScene : IScene {
     bool storedDomainInitial(int2 p, uint seed, out FKDomain dom) {
         dom = {};
         if (!onImage(p)) return false;
-        dom = fkDomain(pixelDomain(scene, scene.camera, index(p), uint3(renderSize(), 1), seed));
+        StoredDomain* stored = scene.domains + index(p); // The initial pass's hit, of its seed, in the later passes
+        if (scene.settings.restir != 0 && scene.storing == 0 && stored.seed == seed) {
+            const CameraRay ray = cameraRay(scene.camera, index(p), uint3(renderSize(), 1), seed);
+            dom = fkDomain(rayDomain(scene, ray, stored.hit));
+            return dom.hit.instance_index != NONE;
+        }
+        const Domain own = pixelDomain(scene, scene.camera, index(p), uint3(renderSize(), 1), seed);
+        if (scene.storing != 0) {
+            const StoredDomain made = {own.hit, seed};
+            *stored = made;
+        }
+        dom = fkDomain(own);
         return dom.hit.instance_index != NONE;
     }
     bool storedDomainTemporal(int2 p, uint seed, out FKDomain dom) { return storedDomainInitial(p, seed, dom); }

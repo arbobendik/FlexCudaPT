@@ -82,6 +82,9 @@ build/vulkan/shaders.h: src/shaders/renderer.slang src/shaders/renderer.h src/sh
 	printf '#define build_standin_ptx_len build_shaders_ptx_len\n' >> $@
 	printf '#define build_extended_standin_ptx build_extended_ptx\n' >> $@
 	printf '#define build_extended_standin_ptx_len build_extended_ptx_len\n' >> $@
+	# The Scene the shaders read, member by member at renderer.h's offsets
+	spirv-dis build/vulkan/shaders.spv -o build/vulkan/shaders.spvasm
+	python3 src/vulkan/layout.py build/vulkan/shaders.spvasm $(CXX) -std=c++20 -Isrc -Isrc/vulkan -I$(OPTIX_PATH)/include
 
 $(SLANGC):
 	mkdir -p $(SLANG_PATH)

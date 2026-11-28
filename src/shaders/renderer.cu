@@ -1345,7 +1345,15 @@ __device__ float2 aperture(const Lens& lens, unsigned seed) {
 }
 
 // Camera and primary hit of a pixel by its seed's jitter and lens point; on a miss x1 is one along the ray
-__device__ Domain pixelDomain(const Scene& scene, VIEWING(camera), int pixel, uint3 size, unsigned seed) {
+// A pixel's camera ray by its seed: its start on the near plane, direction, reach and cone
+struct CameraRay {
+    float3 start, direction;
+    float reach, width, spread;
+#ifdef EXTENDED
+    float3 through;
+#endif
+};
+__device__ CameraRay cameraRay(const Scene& scene, VIEWING(camera), int pixel, uint3 size, unsigned seed) {
     unsigned state = stream(seed, STREAM_JITTER);
     const float x = pixel % size.x + draw(seed, NOISE_CAMERA_X).value;
     const float y = pixel / size.x + draw(seed, NOISE_CAMERA_Y).value;
@@ -1386,25 +1394,36 @@ __device__ Domain pixelDomain(const Scene& scene, VIEWING(camera), int pixel, ui
 #ifdef EXTENDED
     if (blind) reach = 0;
 #endif
-    const float3 start = origin;
-    float at = 0;
-    Hit hit = traverse(scene, origin, direction, reach, at);
-    // Past hidden surfaces layer by layer, from an ulp short of a hidden first hit
-    for (bool first = true; hit.triangle != NONE && scene.materials[key(scene, hit)].hidden != 0; first = false) {
-        if (first) at = __uint_as_float(__float_as_uint(at) - 1);
-        hit = nextLayer(scene, origin, direction, reach, at, first ? NONE : key(scene, hit));
-    }
     // A pixel's cone: from the lens a point spreading by the angle the pixel spans, orthographic a pixel wide
     const float across = 2 * length(camera.x) / size.x;
 #ifdef EXTENDED // A panorama's by its pixel's span, a custom camera's a radian's share of a pixel
-    return {start, hit.triangle == NONE ? start + direction : hitPosition(scene, scene.vertices, hit), hit,
-        camera.lens.ortho ? across : 0, camera.lens.ortho ? 0 : blind ? -1 : custom ? 1.0f / size.x // Blind: -1
-        : PANORAMIC(camera) ? spread(cameraProjection, u, v, 1.0f / size.x, 1.0f / size.y) : across / length(plane),
-        through};
+    return {origin, direction, reach, camera.lens.ortho ? across : 0, camera.lens.ortho ? 0 : blind ? -1 : custom
+        ? 1.0f / size.x : PANORAMIC(camera) ? spread(cameraProjection, u, v, 1.0f / size.x, 1.0f / size.y) // Blind: -1
+        : across / length(plane), through};
 #else
-    return {start, hit.triangle == NONE ? start + direction : hitPosition(scene, scene.vertices, hit), hit,
-        camera.lens.ortho ? across : 0, camera.lens.ortho ? 0 : across / length(plane)};
+    return {origin, direction, reach, camera.lens.ortho ? across : 0, camera.lens.ortho ? 0 : across / length(plane)};
 #endif
+}
+// The domain of a camera ray and its hit
+__device__ Domain rayDomain(const Scene& scene, const CameraRay& ray, Hit hit) {
+#ifdef EXTENDED
+    return {ray.start, hit.triangle == NONE ? ray.start + ray.direction : hitPosition(scene, scene.vertices, hit), hit,
+        ray.width, ray.spread, ray.through};
+#else
+    return {ray.start, hit.triangle == NONE ? ray.start + ray.direction : hitPosition(scene, scene.vertices, hit), hit,
+        ray.width, ray.spread};
+#endif
+}
+__device__ Domain pixelDomain(const Scene& scene, VIEWING(camera), int pixel, uint3 size, unsigned seed) {
+    const CameraRay ray = cameraRay(scene, VIEW(camera), pixel, size, seed);
+    float at = 0;
+    Hit hit = traverse(scene, ray.start, ray.direction, ray.reach, at);
+    // Past hidden surfaces layer by layer, from an ulp short of a hidden first hit
+    for (bool first = true; hit.triangle != NONE && scene.materials[key(scene, hit)].hidden != 0; first = false) {
+        if (first) at = __uint_as_float(__float_as_uint(at) - 1);
+        hit = nextLayer(scene, ray.start, ray.direction, ray.reach, at, first ? NONE : key(scene, hit));
+    }
+    return rayDomain(scene, ray, hit);
 }
 
 // World: equirectangular texture along the direction

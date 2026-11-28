@@ -112,6 +112,7 @@ struct Reservoir {
 };
 // Integrand of a sample shifted into another pixel times the Jacobian determinant of the shift, and the latter
 struct Shift { float3 f; float jac; };
+struct StoredDomain { Hit hit; unsigned seed; }; // A pixel's camera ray's hit by its seed
 // Of the scene: whether ReSTIR reuses paths, whether it lowers temporal reuse where samples repeat, which biases it, the
 // spatial neighbors it reuses from, the bounces of a path after the camera's hit and the paths per pixel and sample,
 // the side of its blue-noise tensor, and a triangle of the volume the camera is in, or none
@@ -159,4 +160,5 @@ struct Scene {
     float3* lensed; // Of a custom camera, per pixel its sample's throughput; none for other cameras
     unsigned* noise; unsigned noiseSize; // The blue-noise tensor, of noiseSize^2 x 32 rank pairs by layer and row,
     unsigned long long noiseTexture; // while built; then as a layered texture of 32 layers
+    StoredDomain* domains; unsigned storing; // Per pixel the initial pass's hit, stored there under ReSTIR
 };

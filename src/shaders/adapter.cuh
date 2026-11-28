@@ -224,7 +224,15 @@ static __device__ bool fcptCurrentDomain(int2 p, FKDomain* dom) {
 }
 static __device__ bool fcptStoredDomainInitial(int2 p, unsigned seed, FKDomain* dom) {
     if (!onImage(p)) return false;
-    const Domain own = pixelDomain(hookScene(), VIEW(hookScene().camera), pixelIndex(p), imageSize(), seed);
+    const Scene& scene = hookScene();
+    StoredDomain& stored = scene.domains[pixelIndex(p)]; // The initial pass's, of its seed, in the later passes
+    if (scene.settings.restir && !scene.storing && stored.seed == seed) {
+        *dom = fkDomain(rayDomain(scene, cameraRay(scene, VIEW(scene.camera), pixelIndex(p), imageSize(), seed),
+            stored.hit));
+        return dom->hit.instance_index != NONE;
+    }
+    const Domain own = pixelDomain(scene, VIEW(scene.camera), pixelIndex(p), imageSize(), seed);
+    if (scene.storing) stored = {own.hit, seed};
 #ifdef EXTENDED // A custom camera's throughput of the pixel's own sample, in a launch over the image its own thread's
     const uint3 at = optixGetLaunchIndex();
     if (hookScene().lensed && optixGetLaunchDimensions().y > 1 && int(at.x) == p.x && int(at.y) == p.y)
