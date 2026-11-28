@@ -4975,6 +4975,7 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_8, bool replay_2, f
                 _S1418 = int(1);
                 break;
             }
+            fcptScattered((scatter_in_0), (extinction_in_0));
             if(passes_0)
             {
                 is_inside_5 = !replay_2;
@@ -7498,6 +7499,7 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_8, bool replay_2, f
                     _S1418 = int(2);
                     break;
                 }
+                fcptScattered((scatter_in_0), (extinction_in_0));
                 if(_S1796)
                 {
                     _S1802 = _S1643;
