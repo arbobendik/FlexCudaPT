@@ -2655,11 +2655,12 @@ def inside(tree, point):
 def quality(scene, viewport): return types.SimpleNamespace(**{name[5:]: getattr(scene, PREFIXES[viewport] + name[5:])
     for name in QUALITY})
 
-# The scene's settings of the renderer, in its order, which denoises on OptiX alone; the viewport denoises every result
-def settings(scene, viewport, device):
+# The scene's settings of the renderer, in its order, for an output of width x height, which denoises on OptiX alone;
+# the viewport denoises every result
+def settings(scene, viewport, device, width, height):
     q = quality(scene, viewport)
     return q.restir, q.decorrelation, q.neighbors, q.bounces, q.paths, \
-        q.denoise * (1 + viewport) * (device == 'OPTIX'), 1 << q.noise_size.bit_length() - 1
+        q.denoise * (1 + viewport) * (device == 'OPTIX'), 1 << q.noise_size.bit_length() - 1, 0, width, height
 
 # The scene's samples of a view and of one reusing the last one's reservoirs, then the distance and the cosine of the
 # angle its camera moves and turns at most from the last one's to reuse them and continue its denoised sequence; a view
@@ -3812,16 +3813,17 @@ class Flex(bpy.types.RenderEngine):
         # camera's origin and its ray direction per NDC x, per NDC y and at the center (orthographic: the rays'
         # offsets), then the thin lens and whether orthographic, the near and far planes' depths, and its panorama.
         self.requests.write(struct.pack(f'<3I2f{5 + len(settings)}I20fI10f', REQUEST, *sampling, launches, width,
-            height, *settings, medium, self.box, *matrix.translation, *x, *y, *center, radius, focus, blades, rotation,
-            ratio, ortho, near, far, *panorama(camera, width, height,
+            height, *settings[:7], medium, self.box, *settings[7:], *matrix.translation, *x, *y, *center, radius, focus,
+            blades, rotation, ratio, ortho, near, far, *panorama(camera, width, height,
                 self.lensing, mirrored)))
         self.requests.flush()
         # Launches, memory and the view's sums; none if the renderer stopped, which fails the render
         answer = self.answers.read(12)
         if len(answer) < 12: return self.stopped(answer)
         launched, *self.memory = struct.unpack('<I2f', answer)
-        sums = mmap.mmap(self.shared.fileno(), 16 * width * height, access=mmap.ACCESS_READ)
-        return launched, numpy.frombuffer(sums, 'f').reshape(-1, width, 4)[
+        shown = settings[-2:]  # The output's size, DLSS's upscaled
+        sums = mmap.mmap(self.shared.fileno(), 16 * shown[0] * shown[1], access=mmap.ACCESS_READ)
+        return launched, numpy.frombuffer(sums, 'f').reshape(-1, shown[0], 4)[
             ::1 if self.mirrored else -1]
 
     # Says why the renderer stopped, by its last words, if any: its error and the MiB of the GPU's memory the scene
@@ -3920,7 +3922,7 @@ class Flex(bpy.types.RenderEngine):
         launched = 0
         while not self.test_break():
             launched, sums = self.trace(width, height, sampling(scene, False, follows), min(count or 1, RENDER_SAMPLES),
-                settings(scene, False, self.device), *camera)
+                settings(scene, False, self.device, width, height), *camera)
             if sums is None or count and not launched: break
             count = int(sums[0, 0, 3])
             pixels = sums[y:y + result.resolution_y, x:x + result.resolution_x] * (1 / count)
@@ -3968,8 +3970,9 @@ class Flex(bpy.types.RenderEngine):
         scene = depsgraph.scene
         camera = context.space_data.camera if context.region_data.view_perspective == 'CAMERA' else None
         launched, sums = self.trace(region.width, region.height, sampling(scene, True, True), VIEWPORT_SAMPLES,
-            settings(scene, True, self.device), context.region_data.view_matrix.inverted(), context.region_data.window_matrix,
-            camera.evaluated_get(depsgraph) if camera else None, context.space_data.clip_end)
+            settings(scene, True, self.device, region.width, region.height), context.region_data.view_matrix.inverted(),
+            context.region_data.window_matrix, camera.evaluated_get(depsgraph) if camera else None,
+            context.space_data.clip_end)
         if sums is None:  # Stopped: nothing to trace until a renderer is started
             self.visible, self.probe, self.edited = None, None, False
             if self in yielding: return self.show(context, scene)
