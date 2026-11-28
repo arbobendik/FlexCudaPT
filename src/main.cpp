@@ -358,7 +358,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     bool chosen = false; // Whether their programs were chosen since, none or some
     std::vector<Tier*> retiring; // Those of earlier op sets, compiling still or awaiting their end
     // Each request accumulates up to launches more samples of its view, samples at most, and is answered with the
-    // number launched, memory used and peak in MiB, the sums left in the shared file if any were. A new view starts
+    // number launched, MiB used and peak, the denoising run, the sums in the shared file if any were. A new view starts
     // over: it persists the last one if it has its size and settings and its camera did not jump, move farther than
     // distance or turn further than the angle of cosine, keeping its reservoirs and denoised sequence and tracing reuse
     // samples at most; otherwise all of the view's arrays are freed and allocated zeroed. So does the view after a new
