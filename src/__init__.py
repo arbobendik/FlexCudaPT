@@ -496,13 +496,16 @@ POINTS = ('GENERATED', 'UV')  # What units read: undeformed, so no motion bakes 
 READ_COSTS = {'IMAGE_LINEAR': 5, 'IMAGE_CUBIC': 17}  # Texel fetches of the reads a unit over UV space may take
 # Largest change of an expression of math on the point inputs per unit of one of them, as its derivative halfway along
 # all, the noises in it held (their frequencies count of their own); infinite unless it's a function of the inputs
+JACOBIANS = {}  # Of each expression's key, input and point, its Jacobian's norm, once an export
 def jacobian(expression, input, around=0.5):
+    if (key := (expression_key(expression), input, around)) in JACOBIANS: return JACOBIANS[key]
     at = lambda value: lambda e: value if e == (input,) else numpy.full(3, 0.5) if len(e) == 1 and e[0] in POINTS \
         or e[0] == 'NOISE' else None  # The expression at the value, as fold() takes it
     values = [fold(mapped(expression, at(numpy.full(3, around) + 1e-3 * step), {}))
         for step in (*numpy.eye(3), numpy.zeros(3))]
-    if any(isinstance(value, tuple) for value in values): return math.inf
-    return max(numpy.linalg.norm(triple(value) - triple(values[3])) for value in values[:3]) * 1e3
+    JACOBIANS[key] = math.inf if any(isinstance(value, tuple) for value in values) else max(numpy.linalg.norm(
+        triple(value) - triple(values[3])) for value in values[:3]) * 1e3
+    return JACOBIANS[key]
 
 # Largest change of a point input per unit of its triangles' UVs, its corners' values as values and theirs as uvs: of
 # its derivative along the UVs, by its Frobenius norm, the 90th percentile over the triangles that have area in UV,
@@ -2452,7 +2455,7 @@ class Flex(bpy.types.RenderEngine):
         texels = [numpy.ones(4, 'f')]  # Linear floats after a white texel: the renderer loads no empty array
         # Instancer attributes the materials read by name, each instance's float4 of each after a row of zeros for those
         # without: its info names its first
-        IDS.clear()
+        IDS.clear(), JACOBIANS.clear()
         INSTANCER.clear(), INSTANCER.update((name, k) for k, name in enumerate(sorted({node.attribute_name for tree in
             trees if tree for node in tree.nodes if node.type == 'ATTRIBUTE' and node.attribute_type == 'INSTANCER'})))
         attributes = [numpy.zeros(4 * len(INSTANCER), 'f')]
