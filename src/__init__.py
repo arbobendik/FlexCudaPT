@@ -3767,9 +3767,9 @@ class Flex(bpy.types.RenderEngine):
                 self.lensing, mirrored)))
         self.requests.flush()
         # Launches, memory and the view's sums; none if the renderer stopped, which fails the render
-        answer = self.answers.read(12)
-        if len(answer) < 12: return self.stopped(answer)
-        launched, *self.memory = struct.unpack('<I2f', answer)
+        answer = self.answers.read(16)
+        if len(answer) < 16: return self.stopped(answer)
+        launched, *self.memory = struct.unpack('<I2f4x', answer)
         shown = settings[-2:]  # The output's size, DLSS's upscaled
         sums = mmap.mmap(self.shared.fileno(), 16 * shown[0] * shown[1], access=mmap.ACCESS_READ)
         return launched, numpy.frombuffer(sums, 'f').reshape(-1, shown[0], 4)[
