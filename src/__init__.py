@@ -364,19 +364,24 @@ def skied(expression, memo):  # The expression with each largest part a function
             else (expression[0], *parts)
     return memo['parts', id(expression)]
 
+TABLES = {}  # Of each node's original, its table, once an export
 def table(node):  # Colors of a wavelength, blackbody, ramp or curves node, RGB curves after the combined curve, or sky
-    if node.type == 'TEX_SKY': return node.texels() if isinstance(node, Folded) else sky(node) \
+    if (key := original(node)) in TABLES: return TABLES[key]
+    if node.type == 'TEX_SKY': colors = node.texels() if isinstance(node, Folded) else sky(node) \
         if node.sky_type == 'HOSEK_WILKIE' else scattered_sky(node.sun_elevation, node.sun_rotation, node.altitude,
         node.air_density, node.aerosol_density, node.ozone_density)
-    if node.type == 'WAVELENGTH': return [(*numpy.array(Color(xyz).from_xyz_d65_to_scene_linear()) / 2.52, 1)
+    elif node.type == 'WAVELENGTH': colors = [(*numpy.array(Color(xyz).from_xyz_d65_to_scene_linear()) / 2.52, 1)
         for xyz in CIE]
-    if node.type in ('BLACKBODY', 'PRINCIPLED_VOLUME'):
-        return [(*Color(xyz / xyz[1]).from_xyz_d65_to_scene_linear(), 1) for xyz in radiated()]
-    if node.type == 'VALTORGB': return [node.color_ramp.evaluate(i / 255) for i in range(256)]
-    mapping, curves = rebuilt(node.mapping), [*node.mapping.curves]
-    rgb = node.type == 'CURVE_RGB'
-    return [[*(mapping.evaluate(curve, mapping.evaluate(curves[3], x) if rgb else x) for curve in (curves * 3)[:3]), 1]
-        for x in numpy.linspace(*span(node), 256)]
+    elif node.type in ('BLACKBODY', 'PRINCIPLED_VOLUME'):
+        colors = [(*Color(xyz / xyz[1]).from_xyz_d65_to_scene_linear(), 1) for xyz in radiated()]
+    elif node.type == 'VALTORGB': colors = [node.color_ramp.evaluate(i / 255) for i in range(256)]
+    else:
+        mapping, curves = rebuilt(node.mapping), [*node.mapping.curves]
+        rgb = node.type == 'CURVE_RGB'
+        colors = [[*(mapping.evaluate(curve, mapping.evaluate(curves[3], x) if rgb else x) for curve in (curves * 3)[
+            :3]), 1] for x in numpy.linspace(*span(node), 256)]
+    TABLES[key] = colors
+    return colors
 
 def decode(srgb):  # sRGB to linear
     return numpy.where(srgb <= 0.04045, srgb / 12.92, ((srgb + 0.055) / 1.055) ** 2.4)
@@ -2455,7 +2460,7 @@ class Flex(bpy.types.RenderEngine):
         texels = [numpy.ones(4, 'f')]  # Linear floats after a white texel: the renderer loads no empty array
         # Instancer attributes the materials read by name, each instance's float4 of each after a row of zeros for those
         # without: its info names its first
-        IDS.clear(), JACOBIANS.clear()
+        IDS.clear(), JACOBIANS.clear(), TABLES.clear()
         INSTANCER.clear(), INSTANCER.update((name, k) for k, name in enumerate(sorted({node.attribute_name for tree in
             trees if tree for node in tree.nodes if node.type == 'ATTRIBUTE' and node.attribute_type == 'INSTANCER'})))
         attributes = [numpy.zeros(4 * len(INSTANCER), 'f')]
