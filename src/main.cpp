@@ -740,7 +740,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     (CUdeviceptr)scene.mean, (CUdeviceptr)scene.flow, (CUdeviceptr)scene.trust,
                     (CUdeviceptr)scene.seen, (CUdeviceptr)scene.previousSeen, (CUdeviceptr)scene.albedo,
                     (CUdeviceptr)scene.normal, (CUdeviceptr)scene.specular, (CUdeviceptr)scene.depth,
-                    (CUdeviceptr)scene.deferred}) release(array);
+                    (CUdeviceptr)scene.specularFlow, (CUdeviceptr)scene.deferred, (CUdeviceptr)scene.mirrors})
+                    release(array);
 #ifdef DLSS
                 if (view.settings.denoise == 3) dlssDestroy(upscaler), release(upscaled);
 #endif
@@ -758,6 +759,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     scene.albedo = zeros<float4>(pixels), scene.normal = zeros<float4>(pixels);
                     const size_t upscaling = request.view.settings.denoise == 3 ? pixels : 0; // DLSS's alone
                     scene.specular = zeros<float4>(upscaling), scene.depth = zeros<float>(upscaling);
+                    scene.specularFlow = zeros<float2>(upscaling), scene.mirrors = zeros<float4>(2 * upscaling);
                     scene.deferred = zeros<float4>(pixels);
 #ifdef DLSS
                     const View& set = request.view;
@@ -803,6 +805,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             for (CUdeviceptr guide : {(CUdeviceptr)scene.albedo, (CUdeviceptr)scene.normal,
                 (CUdeviceptr)scene.specular}) CHECK(cuMemsetD32(guide, 0, 4 * pixels));
             CHECK(cuMemsetD32((CUdeviceptr)scene.depth, 0, pixels));
+            CHECK(cuMemsetD32((CUdeviceptr)scene.specularFlow, 0, 2 * pixels));
             scene.jitter = dlssJitter(scene.frame / DLSS_SAMPLES % 256 + 1); // Halton's first 256, as of 1024 samples
         }
 #endif
@@ -882,6 +885,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (!history) { // The first of a sequence moves nowhere
                 CHECK(cuMemsetD32((CUdeviceptr)scene.flow, 0, 2 * pixels));
                 CHECK(cuMemsetD32((CUdeviceptr)scene.trust, 0, pixels));
+                if (view.settings.denoise == 3) CHECK(cuMemsetD32((CUdeviceptr)scene.specularFlow, 0, 2 * pixels));
             }
             const auto image = [&](CUdeviceptr data, unsigned bytes, OptixPixelFormat format) {
                 return OptixImage2D{data, view.width, view.height, view.width * bytes, bytes, format}; };
@@ -903,8 +907,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 sizes.stateSizeInBytes, &guide, &layer, 1, 0, 0, scratch, sizes.withoutOverlapScratchSizeInBytes));
 #ifdef DLSS
             else dlssRun(upscaler, {(CUdeviceptr)scene.mean, (CUdeviceptr)scene.depth, (CUdeviceptr)scene.albedo,
-                (CUdeviceptr)scene.specular, (CUdeviceptr)scene.normal, (CUdeviceptr)scene.flow}, scene.jitter,
-                result = upscaled, !history);
+                (CUdeviceptr)scene.specular, (CUdeviceptr)scene.normal, (CUdeviceptr)scene.flow,
+                (CUdeviceptr)scene.specularFlow}, scene.jitter, result = upscaled, !history);
 #endif
             // The frame denoised is the last one now
             std::swap(guides[0], guides[1]);
