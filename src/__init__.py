@@ -704,8 +704,10 @@ def texels_of(source, cache):  # An image's or table's texels as the export hold
     if (key := source.image if source.type in ('TEX_IMAGE', 'TEX_ENVIRONMENT') else source) not in cache:
         first, width, height, _ = texture(source, *(stores := cache[None] or ({}, [])))
         held = stores[1][numpy.searchsorted(numpy.cumsum([*map(len, stores[1])]) // 4, first, 'right')]
-        scale, linear = numpy.float32(1 / 255) if height >> 26 & 1 else 1, decode if height >> 29 & 1 else numpy.asarray
-        filtered = lambda c: numpy.concatenate((linear(c[..., :3] * scale), c[..., 3:] * scale), -1)  # RGBA8 as k / 255
+        scale = numpy.float32(1 / 255) if height >> 26 & 1 else 1
+        # RGBA8 as k / 255; from sRGB, a packed image's alone, each level decoded once and looked up
+        linear = decode(numpy.arange(256, dtype='u1') * scale).__getitem__ if height >> 29 & 1 else lambda c: c * scale
+        filtered = lambda c: numpy.concatenate((linear(c[..., :3]), c[..., 3:] * scale), -1)
         cache[key] = (held.view('u1') if height >> 26 & 1 else held)[:width * (height & 0xFFFFFF) * 4].reshape(
             height & 0xFFFFFF, width, 4), filtered
     return cache[key]
