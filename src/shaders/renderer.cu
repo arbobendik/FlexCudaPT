@@ -1251,10 +1251,10 @@ __device__ float retreat(const Scene& scene, Hit hit, float3 origin, float dista
 }
 __device__ Hit traverse(const Scene& scene, float3 origin, float3 direction, float far, float& distance,
     unsigned skip = NONE, float near = MARGIN, unsigned mask = 255 & ~LAMPED) {
-    const float back = skip == NONE ? 0 : near;
+    const float back = skip == NONE || skip > scene.count ? 0 : near;
     unsigned layer = __float_as_uint(-INFINITY);
     // Traverse only; hit data is read from the hit object below.
-    optixTraverse(scene.handle, origin - direction * back, direction, skip == NONE ? near : 0, far + back, 0.0f, mask,
+    optixTraverse(scene.handle, origin - direction * back, direction, back == 0 ? near : 0, far + back, 0.0f, mask,
         skip == NONE ? OPTIX_RAY_FLAG_DISABLE_ANYHIT : OPTIX_RAY_FLAG_NONE, 0, 1, 0, skip, layer);
     if (!optixHitObjectIsHit()) return {NONE};
     distance = optixHitObjectGetRayTmax() - back;
@@ -1285,9 +1285,21 @@ __device__ Hit nextLayer(const Scene& scene, float3 origin, float3 direction, fl
         make_float2(__uint_as_float(u), __uint_as_float(v))};
 }
 
+// Strands' and lamps' hit group record: the scene's instances, segments, points and lamps
+struct HitData { const Instance* instances; const unsigned* segments; const float4* points, * lamps; };
+// A lamp of the lamps' instance, met as the walk's rays meet it
+extern "C" __global__ void __intersection__lamp() {
+    const float4* lamp = ((const HitData*)optixGetSbtDataPointer())->lamps + 4 * optixGetPrimitiveIndex();
+    const float3 dir = optixGetWorldRayDirection(), a = make_float3(lamp[1].x, lamp[1].y, lamp[1].z);
+    const float3 n = cross(a, make_float3(lamp[2].x, lamp[2].y, lamp[2].z));
+    // A flat one before the face it lies on, by that much off it
+    const float before = lamp->w < 0 ? -lamp->w * length(n) / fmaxf(dot(dir, n), 1e-3f * length(n)) : 0;
+    const float t = rayLight({make_float3(lamp->x, lamp->y, lamp->z), 0, {}, 0, fmaxf(lamp->w, 0)}, lamp[1], lamp[2],
+        {optixGetWorldRayOrigin(), dir}, optixGetRayTmax() + before);
+    if (t < 4294967296.0f && t - before > optixGetRayTmin() && t - before < optixGetRayTmax())
+        optixReportIntersection(t - before, 0);
+}
 #ifdef EXTENDED
-// Strands' hit group record: the scene's instances, segments and points
-struct HitData { const Instance* instances; const unsigned* segments; const float4* points; };
 // Nearest hit before t past lo of a ray and a strand's segment from a to b: the union of their spheres and
 // tangent cone; uv its axis parameter and its normal's polar angles, 16 bits each
 __device__ bool strand(float3 o, float3 d, float4 a, float4 b, float lo, float& t, float2& uv) {
@@ -1337,7 +1349,8 @@ extern "C" __global__ void __anyhit__skip() {
         const Instance& instance = data.instances[optixGetInstanceIndex()];
         const unsigned* at = data.segments + 2 * (instance.first + optixGetPrimitiveIndex());
         const unsigned other = skip - instance.key;
-        if (other < instance.count && data.segments[2 * (instance.first + other) + 1] == at[1]
+        if (instance.world == STRANDS && other < instance.count
+            && data.segments[2 * (instance.first + other) + 1] == at[1]
             && data.segments[2 * (instance.first + other)] - at[0] + 1 <= 2) optixIgnoreIntersection();
     }
 #endif
