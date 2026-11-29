@@ -167,7 +167,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // op set compiles
     // ptx: a native tier's, compiled from source with the scene's programs, else the embedded PTX
     struct Tier {
-        Params params; OptixModule module; OptixProgramGroup groups[PASSES + 4]; OptixPipeline pipeline; bool quick;
+        Params params; OptixModule module; OptixProgramGroup groups[PASSES + 5]; OptixPipeline pipeline; bool quick;
         std::string ptx;
     };
     // SBT records carrying scene: first the anchor's, scene in the BVH, triangles and lights its reservoirs were last
@@ -178,12 +178,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     Record records[PASSES + 4]{};
     Record* const walk = records + PASSES + 1;
     const CUdeviceptr table = allocate(sizeof(records));
-    struct alignas(OPTIX_SBT_RECORD_ALIGNMENT) HitRecord { // The triangles', then the strands' with what their
-        char header[OPTIX_SBT_RECORD_HEADER_SIZE]; const Instance* instances; const unsigned* segments; // programs read
-        const float4* points;
-    } hit[2]{};
+    struct alignas(OPTIX_SBT_RECORD_ALIGNMENT) HitRecord { // The triangles', then the strands' and the lamps' with
+        char header[OPTIX_SBT_RECORD_HEADER_SIZE]; const Instance* instances; const unsigned* segments; // what their
+        const float4 *points, *lamps; // programs read
+    } hit[3]{};
     OptixShaderBindingTable sbt = {.hitgroupRecordBase = allocate(sizeof(hit)),
-        .hitgroupRecordStrideInBytes = sizeof(HitRecord), .hitgroupRecordCount = 2,
+        .hitgroupRecordStrideInBytes = sizeof(HitRecord), .hitgroupRecordCount = 3,
         .callablesRecordBase = table + (PASSES + 1) * sizeof(Record), .callablesRecordStrideInBytes = sizeof(Record),
         .callablesRecordCount = 3};
     // OptiX's compile tasks, taken by a worker on every core while any is given: the renderer's for its lifetime, never
@@ -276,13 +276,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         callable.callables.entryFunctionNameDC = "__direct_callable__first";
         CHECK(optixProgramGroupCreate(context, &callable, 1, &groupOptions, nullptr, nullptr,
             &tier.groups[PASSES + 2]));
+        skip.hitgroup.moduleIS = tier.module, skip.hitgroup.entryFunctionNameIS = "__intersection__lamp"; // Lamps met
+        CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr, &tier.groups[PASSES + 3]));
         const bool strands = tier.params.ops[CURVES >> 6] >> (CURVES & 63) & 1; // Their segments intersected as well
-        skip.hitgroup.moduleIS = tier.module, skip.hitgroup.entryFunctionNameIS = "__intersection__strand";
+        skip.hitgroup.entryFunctionNameIS = "__intersection__strand";
         if (strands) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
-            &tier.groups[PASSES + 3]));
-        OptixProgramGroup programs[PASSES + 4]; // Those made, in order
+            &tier.groups[PASSES + 4]));
+        OptixProgramGroup programs[PASSES + 5]; // Those made, in order
         unsigned made = 0;
-        for (unsigned k = 0; k < PASSES + 3 + strands; ++k) if (tier.groups[k]) programs[made++] = tier.groups[k];
+        for (unsigned k = 0; k < PASSES + 4 + strands; ++k) if (tier.groups[k]) programs[made++] = tier.groups[k];
         CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &tier.pipeline));
         OptixStackSizes sizes{}; // The walk's stack beside the passes', which OptiX's default leaves out
         for (unsigned k = 0; k < made; ++k) CHECK(optixUtilAccumulateStackSizes(programs[k], &sizes, tier.pipeline));
@@ -295,8 +297,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         CHECK(cuMemcpyHtoD(launch, &params, sizeof(params)));
         for (unsigned pass = 0; pass < PASSES; ++pass)
             if (tier.groups[pass]) CHECK(optixSbtRecordPackHeader(tier.groups[pass], &records[pass + 1]));
-        for (unsigned k = 0; k < 1 + (tier.params.ops[CURVES >> 6] >> (CURVES & 63) & 1); ++k)
-            CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 3 * k], &hit[k]));
+        CHECK(optixSbtRecordPackHeader(tier.groups[PASSES], &hit[0])); // Triangles, strands, lamps
+        if (tier.params.ops[CURVES >> 6] >> (CURVES & 63) & 1)
+            CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 4], &hit[1]));
+        CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 3], &hit[2]));
         CHECK(cuMemcpyHtoD(sbt.hitgroupRecordBase, hit, sizeof(hit)));
         for (unsigned k = 0; k < 3; ++k) CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 1 + !k], &walk[k]));
     };
@@ -537,7 +541,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     linking = std::async(std::launch::async, [&linked, tier = special] { linked(*tier); });
             }
             if (kind == SCENE) loadScene(context, scene, loaded); // The rest of a scene, as those compile
-            hit[1].instances = scene.instances, hit[1].segments = scene.segments, hit[1].points = scene.points;
+            hit[1].instances = hit[2].instances = scene.instances, hit[1].segments = scene.segments;
+            hit[1].points = scene.points, hit[2].lamps = scene.lamps;
             CHECK(cuMemcpyHtoD(sbt.hitgroupRecordBase, hit, sizeof(hit))); // The strands' program reads them, loaded
             if (another) {
                 std::unique_lock lock(workers.mutex); // Until its first task ran, which OptiX's cache holding it compiles

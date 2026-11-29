@@ -12,19 +12,6 @@ static __device__ unsigned fkBlueNoise(unsigned x, unsigned y, unsigned t) {
 }
 static __device__ unsigned fkBlueNoiseSize() { return params.noise ? params.noise : 512; }
 static __device__ Hit nativeHit(FKHit hit) { return {hit.triangle_index, hit.instance_index, hit.uv}; }
-// The nearest of hit, else a miss reaching max_len, and the lamps the ray meets, but the one it leaves and those hidden
-// from it when viewed: point lights to the walk, which passes through them, at their FK light numbers
-static __device__ FKHit lamped(FKRay ray, FKHit hit, float max_len, bool viewed, FKHit left = {}) {
-    const Scene& scene = hookScene();
-    for (unsigned k = 0; k < scene.lampCount; ++k) {
-        const float reach = hit.instance_index == NONE ? max_len : hit.distance;
-        const float t = rayLight(fcptLight(k), fcptLightShape(k, 0), fcptLightShape(k, 1), ray, reach);
-        const FKHit lamp = {make_float2(0, 0), k, 0, 1, t};
-        if (t < reach && !(left.is_point_light && left.instance_index == k)
-            && !(viewed && scene.materials[fcptLightSlot(lamp)].hidden)) hit = lamp;
-    }
-    return hit;
-}
 // A miss has no instance, as the walk tests it; every lamp but one left met. Off a surface, past its margin, as
 // traverse starts by default, skipping the face a straight pass leaves by, if it was reached past that margin; from no
 // margin, as from a medium's vertex, skipping the face it starts on, if any. Seen straight from the camera, hidden
@@ -33,17 +20,18 @@ static __device__ FKHit fcptTraverseInstanceBVH(FKRay ray, bool consider_point_l
     FKHit left, bool viewed) {
     const Scene& scene = hookScene();
     float distance = 0;
-    Hit hit = surface ? traverse(scene, ray.origin, ray.unit_direction, max_len, distance,
-        left.instance_index != NONE && !left.is_point_light && left.distance >= MARGIN ? key(scene, nativeHit(left))
-        : NONE) : traverse(scene, ray.origin, ray.unit_direction, max_len, distance,
-        left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, 0);
+    Hit hit = surface ? traverse(scene, ray.origin, ray.unit_direction, max_len, distance, left.is_point_light
+        ? fcptLightSlot(left) : left.instance_index != NONE && left.distance >= MARGIN ? key(scene, nativeHit(left))
+        : NONE, MARGIN, 255) : traverse(scene, ray.origin, ray.unit_direction, max_len, distance,
+        left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, 0, 255);
     for (bool first = true; viewed && hit.triangle != NONE && scene.materials[key(scene, hit)].hidden != 0;
         first = false) {
         if (first) distance = __uint_as_float(__float_as_uint(distance) - 1);
-        hit = nextLayer(scene, ray.origin, ray.unit_direction, max_len, distance, first ? NONE : key(scene, hit));
+        hit = nextLayer(scene, ray.origin, ray.unit_direction, max_len, distance, first ? NONE : key(scene, hit), 255);
     }
-    const FKHit met = {hit.uv, hit.triangle == NONE ? NONE : hit.instance, hit.triangle, 0, distance};
-    return lamped(ray, met, max_len, viewed, left);
+    const bool lamp = hit.triangle != NONE && scene.instances[hit.instance].world == LAMPS; // At its FK light number
+    return {hit.uv, hit.triangle == NONE ? NONE : lamp ? hit.triangle - scene.instances[hit.instance].first
+        : hit.instance, lamp ? 0 : hit.triangle, lamp, distance};
 }
 // Blocked, all zero; the medium's scattering passing reads none of. The vertex's ray: its incoming segment and cone
 // width
@@ -243,10 +231,20 @@ static __device__ void fcptWithReservoirHit(Reservoir* r, const FKHit* hit) { r-
 // Reuse-pass hooks: a pixel's domain is its seed's camera ray (pixelDomain); none off the image or on a miss
 // A lamp seen first, at its point, none along a blind ray, else within FK's POW32; to the renderer a miss
 static __device__ FKDomain fkDomain(const Domain& dom) {
+    const Scene& scene = hookScene();
+    const FKDomain own = {dom.x0, dom.x1, {dom.hit.uv, dom.hit.triangle == NONE ? NONE : dom.hit.instance,
+        dom.hit.triangle, 0, length(dom.x1 - dom.x0)}, dom.width, dom.spread};
+    const float reach = dom.hit.triangle != NONE ? own.hit.distance : dom.spread < 0 ? 0 : 4294967296.0f;
+    if (!scene.lampCount || !(reach > 0)) return own;
     const float3 dir = normalize(dom.x1 - dom.x0);
-    const FKHit hit = lamped({dom.x0, dir}, {dom.hit.uv, dom.hit.triangle == NONE ? NONE : dom.hit.instance,
-        dom.hit.triangle, 0, length(dom.x1 - dom.x0)}, dom.spread < 0 ? 0 : 4294967296.0f, true);
-    return {dom.x0, hit.is_point_light ? dom.x0 + hit.distance * dir : dom.x1, hit, dom.width, dom.spread};
+    float t = 0; // Its lamps alone, which pixelDomain passes, but those hidden from it, as the walk's traversal
+    Hit lamp = traverse(scene, dom.x0, dir, reach, t, NONE, 0, LAMPED);
+    for (bool first = true; lamp.triangle != NONE && scene.materials[key(scene, lamp)].hidden; first = false) {
+        if (first) t = __uint_as_float(__float_as_uint(t) - 1);
+        lamp = nextLayer(scene, dom.x0, dir, reach, t, first ? NONE : key(scene, lamp), LAMPED);
+    }
+    return lamp.triangle != NONE ? FKDomain{dom.x0, dom.x0 + t * dir,
+        {{}, lamp.triangle - scene.instances[lamp.instance].first, 0, 1, t}, dom.width, dom.spread} : own;
 }
 static __device__ Domain nativeDomain(const FKDomain& dom) {
     return {dom.x0, dom.x1, dom.hit.is_point_light ? Hit{NONE, NONE} : nativeHit(dom.hit), dom.width, dom.spread};
