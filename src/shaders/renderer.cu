@@ -1228,7 +1228,7 @@ struct Domain {
 // Rays start past near; leaving the skipped triangle, back by near, to keep triangles there
 constexpr float MARGIN = 1e-4f;  // A surface's, rays leaving it start past
 __device__ Hit traverse(const Scene& scene, float3 origin, float3 direction, float far, float& distance,
-    unsigned skip = NONE, float near = MARGIN, unsigned mask = 255) {
+    unsigned skip = NONE, float near = MARGIN, unsigned mask = 255 & ~LAMPED) {
     const float back = skip == NONE ? 0 : near;
     unsigned layer = __float_as_uint(-INFINITY);
     // Traverse only; hit data is read from the hit object below.
@@ -1244,7 +1244,7 @@ __device__ Hit traverse(const Scene& scene, float3 origin, float3 direction, flo
 
 // Next layer past the triangle after at distance at, by distance then index; at becomes its distance
 __device__ Hit nextLayer(const Scene& scene, float3 origin, float3 direction, float far, float& at, unsigned after,
-    unsigned mask = 255) {
+    unsigned mask = 255 & ~LAMPED) {
     unsigned layer = __float_as_uint(at), gather = __float_as_uint(INFINITY), index = NONE, u, v, instance;
     optixTraverse(scene.handle, origin, direction, at * (1 - 4.76837158203125e-7f), far, 0.0f, mask,
         OPTIX_RAY_FLAG_NONE, 0, 1, 0, after, layer, gather, index, u, v, instance);
