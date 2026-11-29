@@ -1172,6 +1172,12 @@ bool apart(Scene* scene, uint instance, uint number, uint other) {
 float candidate(Scene* scene, inout RayQuery<RAY_FLAG_NONE> query, uint skip, float t, inout float2 uv) {
     const uint instance = query.CandidateInstanceIndex(), primitive = query.CandidatePrimitiveIndex();
     if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) return query.CandidateTriangleRayT();
+    if (scene.instances[instance].world == LAMPS) { // A lamp, as the walk meets it
+        float4* lamp = scene.lamps + 4 * primitive;
+        const float s = rayLight({lamp[0].xyz, 0, float3(0), 0, lamp[0].w}, lamp[1], lamp[2],
+            FKRay(query.CandidateObjectRayOrigin(), query.CandidateObjectRayDirection()), t);
+        return s > query.RayTMin() && s < t ? s : -1;
+    }
     const uint point = scene.segments[2 * (scene.instances[instance].first + primitive)];
     return used(CURVES) && apart(scene, instance, scene.instances[instance].key + primitive, skip) && strand(
         query.CandidateObjectRayOrigin(), query.CandidateObjectRayDirection(), scene.points[point],
@@ -1182,12 +1188,12 @@ float candidate(Scene* scene, inout RayQuery<RAY_FLAG_NONE> query, uint skip, fl
 // Rays start past near; leaving the skipped triangle, back by near, to keep triangles there
 Hit traverse(Scene* scene, float3 origin, float3 direction, float far, inout float distance, uint skip = NONE,
     float near = 1e-4f, uint mask = 255 & ~LAMPED) {
-    const float back = skip == NONE ? 0 : near;
+    const float back = skip == NONE || skip > scene.count ? 0 : near;
     // Every candidate but the skipped triangle committed
     RayQuery<RAY_FLAG_NONE> query;
     query.TraceRayInline(RaytracingAccelerationStructure(scene.handle),
         skip == NONE ? RAY_FLAG_FORCE_OPAQUE : RAY_FLAG_NONE, mask,
-        RayDesc(origin - direction * back, skip == NONE ? near : 0, direction, far + back));
+        RayDesc(origin - direction * back, back == 0 ? near : 0, direction, far + back));
     float2 uv = float2(0, 0);
     while (query.Proceed()) {
         const float t = candidate(scene, query, skip, query.CommittedStatus() == COMMITTED_NOTHING ? far + back
@@ -1616,25 +1622,21 @@ FKSurface walkSurface(Scene* scene, Hit at, Surface surface, float3 position, ui
 static int2 initialPixel = int2(-1, -1); // The initial pass's invocation's own pixel, none in the other passes
 struct VkScene : IScene {
     Scene* scene;
-    // The nearest of hit, else a miss reaching max_len, and the lamps the ray meets, but the one it leaves and those
-    // hidden from it when viewed
-    FKHit lamped(FKRay ray, FKHit hit, float max_len, bool viewed, FKHit left = {}) {
-        for (uint k = 0; k < scene.lampCount; ++k) {
-            const float reach = hit.instance_index == NONE ? max_len : hit.distance;
-            const float t = rayLight(light(k), lightShape(k, 0), lightShape(k, 1), ray, reach);
-            const FKHit lamp = FKHit(float2(0), k, 0, 1, t);
-            if (t < reach && !(left.is_point_light != 0 && left.instance_index == k)
-                && !(viewed && scene.materials[lightSlot(lamp)].hidden != 0)) hit = lamp;
-        }
-        return hit;
-    }
     // The walk's domain of a renderer's domain, a miss of no instance; a lamp seen first at its point, none blind
     FKDomain fkDomain(Domain dom) {
+        const FKDomain own = FKDomain(dom.x0, dom.x1, FKHit(dom.hit.uv, dom.hit.triangle == NONE ? NONE
+            : dom.hit.instance, dom.hit.triangle, 0, length(dom.x1 - dom.x0)), dom.width, dom.spread, dom.raster);
+        const float reach = dom.hit.triangle != NONE ? own.hit.distance : dom.spread < 0 ? 0 : POW32;
+        if (scene.lampCount == 0 || !(reach > 0)) return own;
         const float3 dir = normalize(dom.x1 - dom.x0);
-        const FKHit hit = lamped(FKRay(dom.x0, dir), FKHit(dom.hit.uv, dom.hit.triangle == NONE ? NONE
-            : dom.hit.instance, dom.hit.triangle, 0, length(dom.x1 - dom.x0)), dom.spread < 0 ? 0 : POW32, true);
-        return FKDomain(dom.x0, hit.is_point_light != 0 ? dom.x0 + hit.distance * dir : dom.x1, hit, dom.width,
-            dom.spread, dom.raster);
+        float t = 0; // Its lamps alone, which pixelDomain passes, but those hidden from it, as the walk's traversal
+        Hit lamp = traverse(scene, dom.x0, dir, reach, t, NONE, 0, LAMPED);
+        for (bool first = true; lamp.triangle != NONE && scene.materials[key(scene, lamp)].hidden != 0; first = false) {
+            if (first) t = asfloat(asuint(t) - 1);
+            lamp = nextLayer(scene, dom.x0, dir, reach, t, first ? NONE : key(scene, lamp), LAMPED);
+        }
+        return lamp.triangle != NONE ? FKDomain(dom.x0, dom.x0 + t * dir, FKHit(float2(0),
+            lamp.triangle - scene.instances[lamp.instance].first, 0, 1, t), dom.width, dom.spread, dom.raster) : own;
     }
     // Nearest hit, from past a surface's margin or from a medium's vertex; from the camera past hidden layers; the
     // lamps but one left
@@ -1642,17 +1644,20 @@ struct VkScene : IScene {
         bool viewed) {
         float distance = 0;
         Hit hit = surface ? traverse(scene, ray.origin, ray.unit_direction, max_len, distance,
-            left.instance_index != NONE && left.is_point_light == 0 && left.distance >= MARGIN
-            ? key(scene, nativeHit(left)) : NONE)
+            left.is_point_light != 0 ? lightSlot(left) : left.instance_index != NONE && left.distance >= MARGIN
+            ? key(scene, nativeHit(left)) : NONE, MARGIN, 255)
             : traverse(scene, ray.origin, ray.unit_direction, max_len, distance,
-            left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, 0);
+            left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, 0, 255);
         for (bool first = true; viewed && hit.triangle != NONE && scene.materials[key(scene, hit)].hidden != 0;
             first = false) {
             if (first) distance = asfloat(asuint(distance) - 1);
-            hit = nextLayer(scene, ray.origin, ray.unit_direction, max_len, distance, first ? NONE : key(scene, hit));
+            hit = nextLayer(scene, ray.origin, ray.unit_direction, max_len, distance, first ? NONE : key(scene, hit),
+                255);
         }
-        const FKHit met = FKHit(hit.uv, hit.triangle == NONE ? NONE : hit.instance, hit.triangle, 0, distance);
-        return lamped(ray, met, max_len, viewed, left);
+        // At its FK number, where the scene has lamps
+        const bool lamp = used(LAMP) && hit.triangle != NONE && scene.instances[hit.instance].world == LAMPS;
+        return FKHit(hit.uv, hit.triangle == NONE ? NONE : lamp ? hit.triangle - scene.instances[hit.instance].first
+            : hit.instance, lamp ? 0 : hit.triangle, uint(lamp), distance);
     }
     // Transmittance toward the light, zero if blocked
     float3 shadowTransmittanceIn(FKRay ray, float l, float3 extinction, uint filling, uint random_state, uint depth,
@@ -1766,6 +1771,7 @@ struct VkScene : IScene {
     uint triangleOffset(uint instance_index) { return scene.instances[instance_index].first; }
     // A lamp's, by its program, as the world's
     float3 calculatePointLightContrib(uint index, float3 dir, uint depth, uint lobe, float length) {
+        if (!used(LAMP)) return float3(0, 0, 0); // None compiled where the scene has no lamp
         return environment(scene, dir, Ray(depth == 0, false, lobe, float(depth), length), 1 + index);
     }
     // The world along an escape's direction, shaded at bounce depth + 2 by lobe

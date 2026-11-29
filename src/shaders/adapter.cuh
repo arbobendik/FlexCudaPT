@@ -29,7 +29,8 @@ static __device__ FKHit fcptTraverseInstanceBVH(FKRay ray, bool consider_point_l
         if (first) distance = __uint_as_float(__float_as_uint(distance) - 1);
         hit = nextLayer(scene, ray.origin, ray.unit_direction, max_len, distance, first ? NONE : key(scene, hit), 255);
     }
-    const bool lamp = hit.triangle != NONE && scene.instances[hit.instance].world == LAMPS; // At its FK light number
+    // At its FK light number, where the scene has lamps
+    const bool lamp = used(LAMP) && hit.triangle != NONE && scene.instances[hit.instance].world == LAMPS;
     return {hit.uv, hit.triangle == NONE ? NONE : lamp ? hit.triangle - scene.instances[hit.instance].first
         : hit.instance, lamp ? 0 : hit.triangle, lamp, distance};
 }
@@ -227,6 +228,7 @@ static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 ori
 // hair code out; bound per scene where it is compiled
 static __device__ __forceinline__ bool fcptHairUsed() { return used(HAIR); }
 static __device__ __forceinline__ bool fcptDispersionUsed() { return used(DISPERSION); }
+static __device__ __forceinline__ bool fcptLampsUsed() { return used(LAMP); }  // Folding lamps out where none is
 // Whether the walk shades a light sample's emitter only once its shadow ray lets light through: on OptiX, where many
 // emitters each shaded before the test cost more than the test's branch
 static __device__ __forceinline__ constexpr bool fcptShadowFirst() { return true; }
@@ -321,7 +323,8 @@ static __device__ FKLight fcptLight(unsigned index) {
 static __device__ float4 fcptLightShape(unsigned index, unsigned row) { return hookScene().lamps[4 * index + 1 + row]; }
 static __device__ unsigned fcptTriangleOffset(unsigned instance) { return hookScene().instances[instance].first; }
 static __device__ __noinline__ float3 fcptCalculatePointLightContrib(unsigned index, float3 dir, unsigned depth,
-    unsigned lobe, float length) {  // A lamp's, by its program, as the world's, kept out of the walk's hit path
+    unsigned lobe, float length) {  // A lamp's, by its program, as the world's, kept out of the walk's hit path; none
+    if (!used(LAMP)) return make_float3(0, 0, 0); // compiled where the scene has no lamp
     return environment(hookScene(), dir, Ray{depth == 0, false, lobe, float(depth), length}, 1 + index);
 }
 // The world the renderer shades escapes by, along an escape's direction from FK's vertex b, the renderer's bounce
