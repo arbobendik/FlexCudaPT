@@ -448,6 +448,21 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         CHECK(cuTexObjectCreate(&scene.noiseTexture, &resource, &texture, nullptr));
         release((CUdeviceptr)scene.noise), scene.noise = nullptr;
     };
+#ifndef VK_VERSION_1_0
+    // Of params, the ops of a request's denoising, as the steps have them: its guides
+    const auto guided = [](Params params, unsigned denoise) {
+        params.ops[GUIDED >> 6] = params.ops[GUIDED >> 6] & ~(1ull << (GUIDED & 63))
+            | (unsigned long long)(denoise != 0) << (GUIDED & 63);
+        return params;
+    };
+    const auto unnative = [&] { // The native programs dropped, their helper ended, calls counted anew
+        if (helper) kill(helper, SIGKILL), waitpid(helper, nullptr, 0), helper = 0,
+            std::filesystem::remove_all(helping);
+        if (native && pipeline == native->pipeline) use(*special);
+        if (native) retiring.push_back(std::exchange(native, nullptr));
+        counted = 0, chosen = false;
+    };
+#endif
     // The scene's module of the op set next: another's its own, one still compiling taken back, the generic standing in
     // as it compiles, or without one awaited; meanwhile, what else changed loads as those compile
     const auto retier = [&](const Params& next, const auto& meanwhile) {
@@ -539,13 +554,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         std::erase_if(retiring, [&](Tier* tier) { return compiled(*tier) && (drop(tier), true); });
         if (kind != REQUEST) {
 #ifndef VK_VERSION_1_0
-            if (kind != UPDATE) { // New steps: native programs dropped, their helper ended, calls counted anew
-                if (helper) kill(helper, SIGKILL), waitpid(helper, nullptr, 0), helper = 0,
-                    std::filesystem::remove_all(helping);
-                if (native && pipeline == native->pipeline) use(*special);
-                if (native) retiring.push_back(std::exchange(native, nullptr));
-                counted = 0, chosen = false;
-            }
+            if (kind != UPDATE) unnative(); // New steps: native programs dropped, calls counted anew
 #endif
             const unsigned count = scene.count;
             kind == SCENE ? loadSteps(scene, loaded) : kind == UPDATE ? updateScene(context, scene, loaded)
@@ -665,6 +674,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             continue;
         }
         receive(&request, sizeof(request), 1);
+#ifndef VK_VERSION_1_0
+        // Another denoiser than the steps': its guides' module
+        if (const Params next = guided(special->params, request.view.settings.denoise);
+            std::memcmp(&next, &special->params, sizeof(next))) unnative(), retier(next, [] {});
+#endif
         if (request.view.settings.noise != scene.noiseSize) noised(request.view.settings.noise); // A size changed
         if (std::memcmp(&view, &request.view, sizeof(View))) {
             const Camera &last = anchorCamera, &next = request.view.camera;

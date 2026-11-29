@@ -120,7 +120,7 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'HAIR': lambda level: level, 'PHASE': lambda g: g, 'WORLD': None, 'GRID': None, 'VELVET': lambda v: v,
     'SKY': None, 'TOON': lambda toon: toon, 'SELECT': lambda c, a, b: numpy.where(c != 0, a, b), 'PANORAMA': None,
     'DISPERSION': lambda k: k, 'WORLD_PATH': None, 'TRIANGLE': None, 'NOISE_EXTRA': None,
-    'COAT': lambda coat: coat, 'LOOP': None, 'CARRIED': None, 'NEXT': None}
+    'COAT': lambda coat: coat, 'LOOP': None, 'CARRIED': None, 'NEXT': None, 'GUIDED': None}
 # Surface: expressions of its normal, albedo, metallic, roughness, emissive, transparency, ior, specular tint, specular
 # level, coverage, absorption, density, scattering color, translucent color, sheen color and roughness, and anisotropy,
 # its rotation and tangent, the last six of which a program carries only marked
@@ -2657,6 +2657,7 @@ class Flex(bpy.types.RenderEngine):
         # its first triangle of a material filling it
         self.box = 2 ** 32 - 1  # The instance of the world's box, none without a world volume
         self.panoramic = False  # Whether the scene's camera is panoramic, which a step tells the renderer
+        self.denoising = 0  # Its views' denoising (settings), whose guides steps tell the renderer to compile in
         self.custom, self.lensing = False, 0  # Of its custom camera: what its program holds; the program's first step
         self.shape = None  # Of the scene last piped: its steps' codes, rows' programs, opacity and emission, textures
         self.kept = {}  # Of the scene last piped, the rows a later export may take again, by their keys
@@ -3454,7 +3455,7 @@ class Flex(bpy.types.RenderEngine):
             and height >> 28 & 1 else (code, texel, width, height) for code, texel, width, height in ops + aside[0]]
         ops += [([*OPS].index(name), 0, 0, 0) for name, any in (('MEDIUM', varying),
             ('CURVES', sum(map(len, hairs))), ('WORLD', box), ('SKY', grid[0]), ('PANORAMA', panoramic),
-            ('WORLD_PATH', world_path)) if any]
+            ('WORLD_PATH', world_path), ('GUIDED', self.denoising)) if any]
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
             if self.varying or shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != \
                     self.hairs or any(  # textures, and hair tables,
@@ -3571,6 +3572,7 @@ class Flex(bpy.types.RenderEngine):
         self.update_progress(0)
         self.update_stats('', f'{scene.name} | Syncing scene')
         self.restart()
+        self.denoising = settings(scene, False, self.device, width, height)[5]
         self.start(depsgraph, scene.render.use_persistent_data or self.is_animation)  # Kept for a later render
         evaluated = scene.camera.evaluated_get(depsgraph)
         camera = (evaluated.matrix_world.normalized(),
@@ -3603,6 +3605,7 @@ class Flex(bpy.types.RenderEngine):
     def view_update(self, context, depsgraph):
         if reading(): return  # Of the IDs a grid's read makes, within the export reading it
         self.restart()
+        self.denoising = settings(depsgraph.scene, True, self.device, context.region.width, context.region.height)[5]
         self.start(depsgraph, True)  # A viewport's engine is kept
 
     def view_draw(self, context, depsgraph):  # Draws the viewport's view, after a few more samples while it lacks any
