@@ -440,7 +440,8 @@ def texture(source, textures, texels):
             mean = numpy.array([counts @ (decode(k) if srgb and i < 3 else k) for i, counts in
                 enumerate((red, green, blue, alphas))]) / (len(levels) // 4)
         else:
-            if srgb: pixels.reshape(-1, 4)[:, :3] = decode(pixels.reshape(-1, 4)[:, :3])
+            rgb = pixels.reshape(-1, 4)[:, :3]  # Decoded in parts in threads
+            if srgb: list(pool.map(lambda s: rgb.__setitem__(s, decode(rgb[s])), chunks(len(rgb))))
             if straight: pixels.reshape(-1, 4)[:, :3] *= pixels.reshape(-1, 4)[:, 3:]
             mean = pixels.reshape(-1, 4).mean(0)
         extension = key[1] if not ramp else 'EXTEND' if source.type == 'TEX_SKY' else 'REPEAT'  # A sky's poles apart
