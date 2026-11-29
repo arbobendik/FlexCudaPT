@@ -1229,10 +1229,10 @@ struct Domain {
 constexpr float MARGIN = 1e-4f;  // A surface's, rays leaving it start past
 __device__ Hit traverse(const Scene& scene, float3 origin, float3 direction, float far, float& distance,
     unsigned skip = NONE, float near = MARGIN, unsigned mask = 255 & ~LAMPED) {
-    const float back = skip == NONE ? 0 : near;
+    const float back = skip == NONE || skip > scene.count ? 0 : near;
     unsigned layer = __float_as_uint(-INFINITY);
     // Traverse only; hit data is read from the hit object below.
-    optixTraverse(scene.handle, origin - direction * back, direction, skip == NONE ? near : 0, far + back, 0.0f, mask,
+    optixTraverse(scene.handle, origin - direction * back, direction, back == 0 ? near : 0, far + back, 0.0f, mask,
         skip == NONE ? OPTIX_RAY_FLAG_DISABLE_ANYHIT : OPTIX_RAY_FLAG_NONE, 0, 1, 0, skip, layer);
     if (!optixHitObjectIsHit()) return {NONE};
     distance = optixHitObjectGetRayTmax() - back;
@@ -1257,9 +1257,16 @@ __device__ Hit nextLayer(const Scene& scene, float3 origin, float3 direction, fl
         make_float2(__uint_as_float(u), __uint_as_float(v))};
 }
 
+// Strands' and lamps' hit group record: the scene's instances, segments, points and lamps
+struct HitData { const Instance* instances; const unsigned* segments; const float4* points, * lamps; };
+// A lamp of the lamps' instance, met as the walk's rays meet it
+extern "C" __global__ void __intersection__lamp() {
+    const float4* lamp = ((const HitData*)optixGetSbtDataPointer())->lamps + 4 * optixGetPrimitiveIndex();
+    const float t = rayLight({make_float3(lamp->x, lamp->y, lamp->z), 0, {}, 0, lamp->w}, lamp[1], lamp[2],
+        {optixGetWorldRayOrigin(), optixGetWorldRayDirection()}, optixGetRayTmax());
+    if (t > optixGetRayTmin() && t < optixGetRayTmax()) optixReportIntersection(t, 0);
+}
 #ifdef EXTENDED
-// Strands' hit group record: the scene's instances, segments and points
-struct HitData { const Instance* instances; const unsigned* segments; const float4* points; };
 // Nearest hit before t past lo of a ray and a strand's segment from a to b: the union of their spheres and
 // tangent cone; uv its axis parameter and its normal's polar angles, 16 bits each
 __device__ bool strand(float3 o, float3 d, float4 a, float4 b, float lo, float& t, float2& uv) {
@@ -1309,7 +1316,8 @@ extern "C" __global__ void __anyhit__skip() {
         const Instance& instance = data.instances[optixGetInstanceIndex()];
         const unsigned* at = data.segments + 2 * (instance.first + optixGetPrimitiveIndex());
         const unsigned other = skip - instance.key;
-        if (other < instance.count && data.segments[2 * (instance.first + other) + 1] == at[1]
+        if (instance.world == STRANDS && other < instance.count
+            && data.segments[2 * (instance.first + other) + 1] == at[1]
             && data.segments[2 * (instance.first + other)] - at[0] + 1 <= 2) optixIgnoreIntersection();
     }
 #endif
