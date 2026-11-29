@@ -611,10 +611,12 @@ inline void loadScene(OptixDeviceContext context, Scene& scene, Loaded& loaded) 
     scene.instances = upload(instances), scene.instanceCount = instances.size();
     scene.materials = upload(loaded.materials);
     scene.lights = (LightNode*)allocate(0), scene.trails = (unsigned long long*)allocate(0);
-    std::vector<float4> texels(header.texels + header.baked), only(header.only); // Those only bakes read apart
-    receive(texels.data(), sizeof(float4), header.texels);
-    receive(only.data(), sizeof(float4), header.only);
-    scene.texels = (float4*)allocate(texels.size() * sizeof(float4), texels.data());
+    // The piped texels, those only bakes read apart, then the baked ones' room, zeroed on the device: none is piped
+    const std::vector<float4> texels = read<float4>(header.texels), only = read<float4>(header.only);
+    scene.texels = (float4*)allocate((texels.size() + header.baked) * sizeof(float4));
+    if (!texels.empty())
+        CHECK(cuMemcpyHtoD((CUdeviceptr)scene.texels, texels.data(), texels.size() * sizeof(float4)));
+    if (header.baked) CHECK(cuMemsetD32((CUdeviceptr)(scene.texels + texels.size()), 0, 4 * size_t(header.baked)));
     scene.bakeTexels = (float4*)allocate(only.size() * sizeof(float4), only.data());
     loaded.bakes = read<unsigned>(header.bakes);
     const std::vector<unsigned> shapes = read<unsigned>(2 * header.images); // Each image a texture, found by its index
