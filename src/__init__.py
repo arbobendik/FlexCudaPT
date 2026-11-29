@@ -772,11 +772,12 @@ def uv_domain(expression, uvs, need, cache, keys):  # Of a unit of the UV alone:
     if (key, 'lattice') not in cache: cache[key, 'lattice'] = image_lattice(expression, cache)  # Once an export
     if cache[key, 'lattice'] is None: return None
     noise, o, s, base, repeat = cache[key, 'lattice']
-    low, span = uvs.min(0), numpy.ptp(uvs, 0).clip(1e-6)
+    low, high = (numpy.array((f(uvs[:, 0]), f(uvs[:, 1]))) for f in (numpy.min, numpy.max))  # By column: a reduce
+    span = (high - low).clip(1e-6)  # over rows of two runs one row at a time
     if base is None: base = numpy.full(2, max(64, need))
     else:
         low = -o / s + numpy.floor((low + o / s) * base) / base  # The corner of a texel at or below its UVs
-        span = numpy.ones(2) if repeat else numpy.ceil((uvs.max(0) - low) * base).clip(1) / base
+        span = numpy.ones(2) if repeat else numpy.ceil((high - low) * base).clip(1) / base
     sized = lambda k: numpy.ceil(span * base * (k or 0) - 1e-6).astype(int)
     tried = [] if noise or key in cache else [k for k in range(1, 9, 2) if not (sized(k) > 4096).any()]
     # As measured for another object of it over the same domain
@@ -2553,8 +2554,9 @@ class Flex(bpy.types.RenderEngine):
                 current['made'] += [units[key]] * (key[0] is not None)  # its row the object's own unless repeating
                 return 'BAKED', point, units[key]
             t = current['uv'][:0 if domain else None] * size[0]  # Over UV space none: the bake pass takes every texel
-            low, high = (numpy.clip((f(1) + d) // 16, 0, size[0] // 16 - 1).astype(int) for f, d in ((t.min, -1),
-                (t.max, 1)))  # The 16 x 16 tiles of texels each triangle's UVs reach, a texel off its edges included
+            low, high = (numpy.clip((f(f(t[:, 0], t[:, 1]), t[:, 2]) + d) // 16, 0, size[0] // 16 - 1).astype(int)
+                for f, d in ((numpy.minimum, -1), (numpy.maximum, 1)))  # The 16 x 16 tiles of texels each triangle's
+            # UVs reach, a texel off its edges included; of its corners pairwise, as a reduce over three runs per row
             n = (high - low + 1).prod(1)
             k, j = numpy.arange(n.sum()) - numpy.repeat(n.cumsum() - n, n), numpy.repeat(numpy.arange(len(n)), n)
             width = high[j, 0] - low[j, 0] + 1
