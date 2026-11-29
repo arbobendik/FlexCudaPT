@@ -448,6 +448,44 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         CHECK(cuTexObjectCreate(&scene.noiseTexture, &resource, &texture, nullptr));
         release((CUdeviceptr)scene.noise), scene.noise = nullptr;
     };
+    // The scene's module of the op set next: another's its own, one still compiling taken back, the generic standing in
+    // as it compiles, or without one awaited; meanwhile, what else changed loads as those compile
+    const auto retier = [&](const Params& next, const auto& meanwhile) {
+        const bool another = !special || std::memcmp(&next, &special->params, sizeof(next));
+        Tier* last = nullptr; // The last op set's stand-in: dropped once replaced
+        bool early = false; // Its module compiled at once, as Vulkan's: its pipeline linked as the rest loads
+        if (another) { // Another op set
+            if (special) retiring.push_back(special);
+            const auto again = std::find_if(retiring.begin(), retiring.end(),
+                [&](const Tier* tier) { return !tier->quick && tier->ptx.empty()
+                    && !std::memcmp(&tier->params, &next, sizeof(next)); });
+            if (again != retiring.end()) special = *again, retiring.erase(again);
+            else special = new Tier{.params = next}, give(begin(*special)); // Its compile, to the workers
+            last = std::exchange(interim, nullptr);
+            if (tiered && !generic && !compiled(*special)) // Its module from the stand-in PTX, quicker, stands in:
+                interim = new Tier{.params = next, .quick = true}, give(begin(*interim)); // its tasks taken first
+            if ((early = compiled(*special) && !special->pipeline))
+                linking = std::async(std::launch::async, [&linked, tier = special] { linked(*tier); });
+        }
+        meanwhile();
+        if (another) {
+            std::unique_lock lock(workers.mutex); // Until its first task ran, which OptiX's cache holding it compiles
+            workers.changed.wait(lock, [&] { // in some 0.02 s, else in some 2 s, beside the stand-in's
+                OptixModuleCompileState state;
+                CHECK(optixModuleGetCompilationState(special->module, &state));
+                return state != OPTIX_MODULE_COMPILE_STATE_NOT_STARTED;
+            });
+            lock.unlock();
+            if (interim && compiled(*special)) retiring.push_back(std::exchange(interim, nullptr)); // Not needed
+            if (interim) finish(*interim), linked(*interim);
+            if (!generic && !interim) finish(*special);
+            if (early || (!compiled(*special) && generic)) linking.wait(); // Linked early, or standing in
+            if (compiled(*special) && !special->pipeline) linked(*special);
+            use(compiled(*special) ? *special : interim ? *interim : *generic);
+            if (last) drop(last);
+            flock(busy, compiled(*special) ? LOCK_UN : LOCK_SH); // Awaiting its own: the warm-up yields
+        }
+    };
     for (unsigned done = 0, launched, kind; receive(&kind, sizeof(kind), 1); std::fflush(stdout)) {
         // At a frame's start, every launch before it ended: the scene's module swapped in once compiled, its renders
         // a stand-in's to rounding; those of earlier op sets dropped once compiled
@@ -521,42 +559,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #endif
             Params next{};
             for (const Op& op : loaded.ops) next.ops[(op.code & CODE) >> 6] |= 1ull << (op.code & 63);
-            const bool another = !special || std::memcmp(&next, &special->params, sizeof(next));
-            Tier* last = nullptr; // The last op set's stand-in: dropped once replaced
-            bool early = false; // Its module compiled at once, as Vulkan's: its pipeline linked as the rest loads
-            if (another) { // Another op set: its own module, one still compiling taken back, the generic standing in
-                if (special) retiring.push_back(special); // as it compiles, or without one awaited
-                const auto again = std::find_if(retiring.begin(), retiring.end(),
-                    [&](const Tier* tier) { return !tier->quick && tier->ptx.empty()
-                        && !std::memcmp(&tier->params, &next, sizeof(next)); });
-                if (again != retiring.end()) special = *again, retiring.erase(again);
-                else special = new Tier{.params = next}, give(begin(*special)); // Its compile, to the workers
-                last = std::exchange(interim, nullptr);
-                if (tiered && !generic && !compiled(*special)) // Its module from the stand-in PTX, quicker, stands in:
-                    interim = new Tier{.params = next, .quick = true}, give(begin(*interim)); // its tasks taken first
-                if ((early = compiled(*special) && !special->pipeline))
-                    linking = std::async(std::launch::async, [&linked, tier = special] { linked(*tier); });
-            }
-            if (kind == SCENE) loadScene(context, scene, loaded); // The rest of a scene, as those compile
-            hit[1].instances = scene.instances, hit[1].segments = scene.segments, hit[1].points = scene.points;
-            CHECK(cuMemcpyHtoD(sbt.hitgroupRecordBase, hit, sizeof(hit))); // The strands' program reads them, loaded
-            if (another) {
-                std::unique_lock lock(workers.mutex); // Until its first task ran, which OptiX's cache holding it compiles
-                workers.changed.wait(lock, [&] { // in some 0.02 s, else in some 2 s, beside the stand-in's
-                    OptixModuleCompileState state;
-                    CHECK(optixModuleGetCompilationState(special->module, &state));
-                    return state != OPTIX_MODULE_COMPILE_STATE_NOT_STARTED;
-                });
-                lock.unlock();
-                if (interim && compiled(*special)) retiring.push_back(std::exchange(interim, nullptr)); // Not needed
-                if (interim) finish(*interim), linked(*interim);
-                if (!generic && !interim) finish(*special);
-                if (early || (!compiled(*special) && generic)) linking.wait(); // Linked early, or standing in
-                if (compiled(*special) && !special->pipeline) linked(*special);
-                use(compiled(*special) ? *special : interim ? *interim : *generic);
-                if (last) drop(last);
-                flock(busy, compiled(*special) ? LOCK_UN : LOCK_SH); // Awaiting its own: the warm-up yields
-            }
+            retier(next, [&] {
+                if (kind == SCENE) loadScene(context, scene, loaded); // The rest of a scene, as those compile
+                hit[1].instances = scene.instances, hit[1].segments = scene.segments, hit[1].points = scene.points;
+                CHECK(cuMemcpyHtoD(sbt.hitgroupRecordBase, hit, sizeof(hit))); // The strands' program reads them
+            });
             if (!scene.noiseSize) noised(512); // Its prepass, the first scene's: the default side, or a request's later
             for (unsigned bake : std::exchange(kind == SCENE ? loaded.bakes : loaded.rebakes, {})) { // A scene's, or
                 const Op& texture = loaded.ops[bake - 1]; // those new steps run again, once: numbered by its frame,
