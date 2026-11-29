@@ -57,6 +57,7 @@ struct Info { float location[3], color[4], index, random, axes[9]; uint attribut
 struct LightNode { float3 low, high, w; float phi, cos_theta_o; uint child, instance; uint8_t leaf; };
 // texspace: location and size of the mesh's texture space; majorant: its volume's largest extinction
 static const uint STRANDS = 2; // An instance's world flag of strands, in its object's space
+static const uint LAMPS = 3, LAMPED = 2; // The lamps' instance's world flag, a box each, and their visibility bit
 struct Instance { uint first, count, world; float matrix[12], adjugate[9]; Info info; float texspace[6], majorant;
     uint key; };
 static const uint NONE = ~0u;
@@ -1146,7 +1147,7 @@ float candidate(Scene* scene, inout RayQuery<RAY_FLAG_NONE> query, uint skip, fl
 // Nearest hit of a ray within far and its distance, NONE on a miss
 // Rays start past near; leaving the skipped triangle, back by near, to keep triangles there
 Hit traverse(Scene* scene, float3 origin, float3 direction, float far, inout float distance, uint skip = NONE,
-    float near = 1e-4f, uint mask = 255) {
+    float near = 1e-4f, uint mask = 255 & ~LAMPED) {
     const float back = skip == NONE ? 0 : near;
     // Every candidate but the skipped triangle committed
     RayQuery<RAY_FLAG_NONE> query;
@@ -1170,7 +1171,7 @@ Hit traverse(Scene* scene, float3 origin, float3 direction, float far, inout flo
 
 // Next layer past the triangle after at distance at, by distance then index; at becomes its distance
 Hit nextLayer(Scene* scene, float3 origin, float3 direction, float far, inout float at, uint after,
-    uint mask = 255) {
+    uint mask = 255 & ~LAMPED) {
     RayQuery<RAY_FLAG_NONE> query;
     query.TraceRayInline(RaytracingAccelerationStructure(scene.handle), RAY_FLAG_NONE, mask,
         RayDesc(origin, at * (1 - 4.76837158203125e-7f), direction, far));
