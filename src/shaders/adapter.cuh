@@ -151,7 +151,7 @@ static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 ori
     const FKSurface surface = walkSurface(scene, at, shade<true>(scene, at.instance, at.triangle, at.uv.x, at.uv.y,
         smoothNormal(scene, at), dir, Ray{depth == 0, false, lobe, float(depth), hit.distance, width}),
         hitPosition(scene, scene.vertices, at), random_state);
-    if (scene.guiding) guide(scene, surface, dir, depth);
+    if (used(GUIDED) && scene.guiding) guide(scene, surface, dir, depth);
     return surface;
 }
 // Whether hair is compiled in: the renderer's own switch, false in the PTX compiled without it, which folds the walk's
@@ -355,7 +355,8 @@ static __device__ float3 fcptMissed(int2 p, FKDomain dom, float scale) {
     if (dom.spread < 0) return make_float3(0, 0, 0);
     const Scene& scene = hookScene();
     const float3 dir = normalize(dom.x1 - dom.x0), seen = environment(scene, dir, {true, false, LOBE_NONE, 1, 0});
-    if (scene.guiding) blend(scene, pixelIndex(p), true, seen, make_float3(0, 0, 0)); // The world's albedo, as Cycles'
+    if (used(GUIDED) && scene.guiding) // The world's albedo, as Cycles'
+        blend(scene, pixelIndex(p), true, seen, make_float3(0, 0, 0));
     return seen / scene.settings.paths;
 }
 // Added to the pixel's sum: the initial pass's with its sample counted, the spatial pass's without; through a custom
