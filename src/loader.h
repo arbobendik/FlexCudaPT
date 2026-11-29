@@ -212,6 +212,13 @@ inline float3 place(const Instance& instance, float3 p) {
     return {row(0), row(1), row(2)};
 }
 
+// A lamp's bounds of its rows: its sphere's, or its area light's rectangle's
+inline OptixAabb lampBox(const float* row) {
+    const float3 c{row[0], row[1], row[2]}, e{row[3] + std::abs(row[4]) + std::abs(row[8]),
+        row[3] + std::abs(row[5]) + std::abs(row[9]), row[3] + std::abs(row[6]) + std::abs(row[10])};
+    return {c.x - e.x, c.y - e.y, c.z - e.z, c.x + e.x, c.y + e.y, c.z + e.z};
+}
+
 // Light BVH over the instances' emitting triangles, as leaves of their bounds, normal and power pi * emitted * area in
 // the world and over the lamps, else a leaf of no power, uploaded to the GPU with the trails to the triangles' leaves
 // by their numbers in the scene's order, then the lamps' (pbrt-v4's bit trails)
@@ -221,19 +228,19 @@ inline LightNode* loadLights(const std::vector<float3>& vertices, const std::vec
     for (unsigned i = 0; i < instances.size(); ++i) for (unsigned m = instances[i].first; m < instances[i].first +
         instances[i].count; ++m) {
         const unsigned t = instances[i].key + m - instances[i].first;
-        if (!(materials[t].emitted > 0) || instances[i].world == STRANDS) continue; // Strands sampled by no light
+        if (!(materials[t].emitted > 0) || instances[i].world >= STRANDS) continue; // Strands sampled by no light
         const float3 a = place(instances[i], vertices[3 * m]), b = place(instances[i], vertices[3 * m + 1]);
         const float3 c = place(instances[i], vertices[3 * m + 2]), n = cross(b - a, c - a);
         if (length(n) > 0)
             lights.push_back({lower(lower(a, b), c), upper(upper(a, b), c), n * (1 / length(n)),
                 float(M_PI) * materials[t].emitted * length(n) / 2, 1, m, i, true});
     }
-    for (unsigned k = 0; 4 * k < lamps.size(); ++k) { // A lamp's bounds: its sphere's, or its area light's rectangle's
+    for (unsigned k = 0; 4 * k < lamps.size(); ++k) {
         const float* row = &lamps[4 * k].x;
         if (!(row[11] > 0)) continue; // Of no power, sampled by no light
-        const float3 c{row[0], row[1], row[2]}, e{row[3] + std::abs(row[4]) + std::abs(row[8]),
-            row[3] + std::abs(row[5]) + std::abs(row[9]), row[3] + std::abs(row[6]) + std::abs(row[10])};
-        lights.push_back({c - e, c + e, {row[12], row[13], row[14]}, row[11], row[15],
+        const OptixAabb box = lampBox(row);
+        lights.push_back({{box.minX, box.minY, box.minZ}, {box.maxX, box.maxY, box.maxZ}, {row[12], row[13], row[14]},
+            row[11], row[15],
             unsigned(materials.size() - lamps.size() / 4) + k, k, row[3] > 0 ? 2 : 3 + (row[7] > 0)});
     }
     if (lights.empty()) lights.push_back({.leaf = true});
@@ -511,7 +518,7 @@ inline unsigned long long buildScene(OptixDeviceContext context, const float3* v
         for (auto& [first, mesh] : std::exchange(meshes, {})) release(mesh.temp), release(mesh.output);
     std::map<unsigned, unsigned> counts; // Of each mesh by first triangle its triangle count, of strands by first
     for (const Instance& instance : instances) // segment flagged in bit 31; a scene of no instance traces one of no
-        counts[instance.first | (instance.world == STRANDS) << 31] = instance.count; // triangles
+        counts[instance.first | (instance.world >= STRANDS) << 31] = instance.count; // triangles; lamps by boxes too
     if (instances.empty()) counts[0] = 0;
     for (auto [key, count] : counts) { // Strands by their segments' bounds
         const unsigned first = key & ~(1u << 31);
@@ -522,10 +529,11 @@ inline unsigned long long buildScene(OptixDeviceContext context, const float3* v
         0, 1, 0}, .visibilityMask = 255, .traversableHandle = meshes.begin()->second.handle});
     for (size_t i = 0; i < instances.size(); ++i) {
         std::copy_n(instances[i].matrix, 12, placed[i].transform);
-        placed[i].instanceId = instances[i].key, placed[i].visibilityMask = instances[i].count
-            && loaded.materials[instances[i].key].opaque & 2 ? 255 & ~SHADOWS : 255; // Hidden from shadows
-        placed[i].sbtOffset = instances[i].world == STRANDS; // Strands by their own hit group
-        placed[i].traversableHandle = meshes.at(instances[i].first | (instances[i].world == STRANDS) << 31).handle;
+        placed[i].instanceId = instances[i].key, placed[i].visibilityMask = instances[i].world == LAMPS ? LAMPED
+            : instances[i].count && loaded.materials[instances[i].key].opaque & 2 ? 255 & ~SHADOWS & ~LAMPED
+            : 255 & ~LAMPED; // Hidden from shadows; the lamps apart
+        placed[i].sbtOffset = instances[i].world >= STRANDS ? instances[i].world - 1 : 0; // Strands and lamps by theirs
+        placed[i].traversableHandle = meshes.at(instances[i].first | (instances[i].world >= STRANDS) << 31).handle;
     }
     return buildInstances(context, placed, top);
 }
@@ -608,7 +616,9 @@ inline void loadScene(OptixDeviceContext context, Scene& scene, Loaded& loaded) 
     struct { unsigned points, segments, strands; } hair; // Strands: their points, per segment its first point and
     receive(&hair, sizeof(hair), 1); // strand and its bounds, per strand its first point, count and random, its root's
     scene.points = upload(read<float4>(hair.points)), scene.segments = upload(read<unsigned>(2 * hair.segments));
-    loaded.bounds = (CUdeviceptr)upload(read<OptixAabb>(hair.segments)); // UV and color, per segment its material
+    std::vector<OptixAabb> bounds = read<OptixAabb>(hair.segments); // UV and color, per segment its material; then
+    for (unsigned k = 0; k < scene.lampCount; ++k) bounds.push_back(lampBox(&loaded.lamps[4 * k].x)); // the lamps'
+    loaded.bounds = (CUdeviceptr)upload(bounds);
     scene.strands = upload(read<float4>(3 * hair.strands));
     const std::vector<Material> strands = read<Material>(hair.segments);
     loaded.materials.clear();
@@ -620,6 +630,8 @@ inline void loadScene(OptixDeviceContext context, Scene& scene, Loaded& loaded) 
             std::copy_n(IDENTITY_ROWS, 12, instance.matrix), std::copy_n(IDENTITY_ADJUGATE, 9, instance.adjugate);
     }
     loaded.materials.insert(loaded.materials.end(), table.begin() + meshes, table.end());
+    if (scene.lampCount) instances.push_back({hair.segments, scene.lampCount, LAMPS, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
+        {1, 0, 0, 0, 1, 0, 0, 0, 1}, {}, {}, 0, unsigned(loaded.materials.size()) - scene.lampCount}); // Its rows'
     scene.instances = upload(instances), scene.instanceCount = instances.size();
     scene.materials = upload(loaded.materials);
     scene.lights = (LightNode*)allocate(0), scene.trails = (unsigned long long*)allocate(0);
@@ -731,8 +743,11 @@ inline void updateScene(OptixDeviceContext context, Scene& scene, Loaded& loaded
     unsigned lamps; // The lamps moved: each its number and rows, as a scene pipes them
     receive(&lamps, sizeof(lamps), 1);
     loaded.deformed |= lamps > 0; // Their last places gone, as a deformed mesh's, which temporal reuse needs
-    for (unsigned k = 0, j; k < lamps; ++k)
+    for (unsigned k = 0, j; k < lamps; ++k) {
         receive(&j, sizeof(j), 1), update(scene.lamps, 4 * j, 4, &loaded.lamps[4 * j]);
+        const OptixAabb box = lampBox(&loaded.lamps[4 * j].x); // Its box, refit with the rest
+        CHECK(cuMemcpyHtoD(loaded.bounds + (loaded.instances.back().first + j) * sizeof(OptixAabb), &box, sizeof(box)));
+    }
     scene.handle = buildScene(context, scene.vertices, loaded.instances, loaded.meshes, OPTIX_BUILD_OPERATION_UPDATE,
         loaded.top, loaded);
 }
