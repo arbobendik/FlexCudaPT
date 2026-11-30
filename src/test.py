@@ -5928,7 +5928,8 @@ assert drawn == ['custom_mode', 'custom_shader', 'object.camera_custom_update', 
 # a channel of albedo a returns F + (1 - F) t^2 a (1 - R) / (1 - t^2 a R), R the underside's diffuse reflectance. Each ring
 # within 3 SD of one image plus its mean's offset, as 16 independent renders (the sphere alone in a different cell of
 # an 8 x 2 canvas each) spread; the plain smooth dielectric reads the same offsets, 1.4% at the rim's ring, the facets'
-# and the pixels', not the coat's. The furnace reads 1 within 1e-3 (>3 SE over 64 samples with reciprocal coat exit)
+# and the pixels', not the coat's. The furnace reads 1 within 4 errors of its mean, that of its pixels' spread, less than
+# 1e-4 at 2048 samples: a coat that lets light out by its angle weighs each path by it, which spreads them
 scene = new('coat', sky=(1, 1, 1))
 scene.camera = add(bpy.data.cameras.new('coat'), (0, 0, 10))
 scene.camera.data.angle, scene.flex_restir, scene.flex_bounces = 2 * math.atan(0.12), False, 16
@@ -5958,9 +5959,12 @@ for low, high, rtol in ((0.9, 1, 0.045), (0.4, 0.6, 0.03), (0.15, 0.3, 0.045)):
 coat.inputs['Base Color'].default_value = (1, 1, 1, 1)
 angles = (numpy.arange(4096) + 0.5) / 4096 * math.pi / 2  # The underside's diffuse reflectance, by quadrature
 inner = (fresnel(numpy.cos(angles), 1 / 1.5) * numpy.sin(2 * angles)).sum() * math.pi / 2 / 4096
-furnace = render().mean(-1)[facing > 0.15].mean()
-print('COAT furnace', furnace, flush=True)
-assert abs(furnace - 1) < 1e-3, ('coat furnace', furnace)
+samples, scene.flex_samples = scene.flex_samples, 2048
+furnace = render().mean(-1)[facing > 0.15]
+error = furnace.std(ddof=1) / furnace.size ** 0.5
+print('COAT furnace', furnace.mean(), 'error', error, flush=True)
+assert error < 1e-4 and abs(furnace.mean() - 1) < 4 * error, ('coat furnace', furnace.mean(), error)
+scene.flex_samples = samples
 coat.inputs['Base Color'].default_value = (0.8, 0.2, 0.05, 1)
 coat.inputs['Coat Tint'].default_value = (0.9, 0.5, 0.3, 1)
 t = numpy.array((0.9, 0.5, 0.3))
