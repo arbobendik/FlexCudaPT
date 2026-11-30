@@ -4588,6 +4588,7 @@ closured()
 def textured():  # OSL texture()
     shown, osl = bpy.context.window.scene, opened('osl texture')
     bm = bmesh.new()
+    bm.loops.layers.uv.new()  # Its grid's UVs made, as calc_uvs fills a layer alone, so reads vary with them
     bmesh.ops.create_grid(bm, size=1, calc_uvs=True)
     bm.to_mesh(mesh := bpy.data.meshes.new('textured'))
     osl.collection.objects.link(bpy.data.objects.new('textured', mesh))
