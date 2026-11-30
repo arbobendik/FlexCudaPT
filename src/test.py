@@ -1435,6 +1435,44 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     links.new(checker.outputs['Color'], diffuse.inputs['Color'])
     assert abs(checked.mean() - flat.mean()) < 0.05 and checked.var() - flat.var() < 0.01, ('mips', preferences.device,
         checked.mean(), flat.mean(), checked.var() - flat.var())
+    # Through node-computed UVs, baked over the UVs: (s, 1 - t) and twice the UV by Separate and Combine XYZ filter as
+    # the UV does, by the scale of the math baked (emit()'s Jacobians of the export, none infinite, a level 0 read);
+    # the UV offset by another texture's read stays at level 0, and each renders the checker's mean
+    coords, other = nodes.new('ShaderNodeTexCoord'), nodes.new('ShaderNodeTexImage')
+    other.image = bpy.data.images.new('offset', 64, 64)
+    other.image.pixels.foreach_set(numpy.random.default_rng(1).random(64 * 64 * 4).astype('f'))
+    def scales():  # Of the export, the Jacobians along the UV at its middle, as emit() takes them
+        found, jacobian, shown = [], flex.jacobian, bpy.context.window.scene
+        def recorded(expression, by, around=0.5):
+            value = jacobian(expression, by, around)
+            if by == 'UV' and around == 0.5: found.append(round(float(value), 3))
+            return value
+        flex.jacobian, flex.JACOBIANS, bpy.context.window.scene = recorded, {}, mips
+        exported()
+        flex.jacobian, bpy.context.window.scene = jacobian, shown
+        return found
+    for kind in ('flipped', 'twice', 'offset'):
+        split, join, add = nodes.new('ShaderNodeSeparateXYZ'), nodes.new('ShaderNodeCombineXYZ'), nodes.new(
+            'ShaderNodeVectorMath')
+        links.new(coords.outputs['UV'], split.inputs[0])
+        for axis in 'XY':
+            step = nodes.new('ShaderNodeMath')
+            step.operation, step.inputs[0].default_value, step.inputs[1].default_value = ('SUBTRACT', 1, 0) \
+                if kind == 'flipped' and axis == 'Y' else ('MULTIPLY', 0, 2 if kind == 'twice' else 1)
+            links.new(split.outputs[axis], step.inputs[int(step.operation == 'SUBTRACT')])
+            links.new(step.outputs[0], join.inputs[axis])
+        add.operation, add.inputs[1].default_value = 'MULTIPLY_ADD', (0.1, 0.1, 0.1)
+        links.new(other.outputs['Color'], add.inputs[0])
+        links.new(join.outputs[0] if kind != 'offset' else coords.outputs['UV'], add.inputs[2])
+        links.new(join.outputs[0] if kind != 'offset' else add.outputs[0], checker.inputs['Vector'])
+        found, computed = scales(), far()
+        print('MIPS', kind, preferences.device, found, computed.mean(), flat.mean(), computed.var() - flat.var())
+        assert (math.inf in found) == (kind == 'offset') and {'flipped': 1, 'twice': 2}.get(kind, 1) in found and abs(
+            computed.mean() - flat.mean()) < 0.05, ('mips', kind, preferences.device, found, computed.mean(),
+            flat.mean())
+        for node in (split, join, add, *{link.from_node for link in join.inputs[0].links + join.inputs[1].links}):
+            nodes.remove(node)
+    nodes.remove(coords), nodes.remove(other)
 preferences.device = device
 
 # A volume varying from point to point: a pure absorber of density 2 at the top of its generated points and 0 at their
