@@ -120,7 +120,7 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'HAIR': lambda level: level, 'PHASE': lambda g: g, 'WORLD': None, 'GRID': None, 'VELVET': lambda v: v,
     'SKY': None, 'TOON': lambda toon: toon, 'SELECT': lambda c, a, b: numpy.where(c != 0, a, b), 'PANORAMA': None,
     'DISPERSION': lambda k: k, 'WORLD_PATH': None, 'TRIANGLE': None, 'NOISE_EXTRA': None,
-    'COAT': lambda coat: coat}
+    'COAT': lambda coat: coat, 'LOOP': None, 'CARRIED': None, 'NEXT': None}
 # Surface: expressions of its normal, albedo, metallic, roughness, emissive, transparency, ior, specular tint, specular
 # level, coverage, absorption, density, scattering color, translucent color, sheen color and roughness, and anisotropy,
 # its rotation and tangent, the last six of which a program carries only marked
@@ -856,6 +856,24 @@ def emit(expression, ops, textures, texels, alphas, uses, slots=None, shift=None
     if name == 'UNASSOCIATE':
         return emit(('DIVIDE', *operands) if operands[1][-1].key in alphas else operands[0], ops, textures, texels,
             alphas, uses, slots, shift, keys)
+    if name in ('LOOP', 'CARRIED'):  # ('LOOP', j, n, k, k first values, k bodies): the first values carried, the bodies
+        # run 1 to n times on their CARRIED values, ('CARRIED', i, tag), until carried 0's x is not 0; its value carried
+        # j. Refused: n under 1, k over SLOTS, j not under k, a loop in a body (the interpreters keep one loop's state),
+        # a tag another loop of the program has (its bodies' parts would be shared)
+        if name == 'LOOP':
+            tags = {e[2] for e in walked(operands[3 + operands[2]:]) if e[0] == 'CARRIED'}
+            if operands[1] < 1 or not 0 <= operands[0] < operands[2] <= SLOTS or any(e[0] == 'LOOP' for e in walked(
+                    operands[3:])) or any(keys.setdefault(('loop', tag), id(expression)) != id(expression)
+                    for tag in tags):
+                raise ValueError('Flex: a loop step of no run, too many or no such values, nested or of a shared tag')
+            for k, part in enumerate(operands[3:]):
+                emit(part, ops, textures, texels, alphas, uses, slots, shift, keys)
+                if k + 1 == operands[2]: ops.append(([*OPS].index('LOOP'), operands[1], operands[2], 0))
+            ops.append(([*OPS].index('NEXT'), 0, operands[2], 0))
+        ops.append(([*OPS].index('CARRIED'), operands[0], 0, 0))
+        if slots is None: uses[key] = [1, numpy.ones(3)]
+        elif uses[key][0] > 1: slots[key] = len(slots); ops[-1] = (*ops[-1], None, slots[key])
+        return numpy.ones(3)
     source = operands[-1] if name in READS else None
     payload = texture(operands.pop(), textures, texels) if name in (*READS, 'GRID') else (0, 0, 0, numpy.ones(4))
     if name == 'EQUIRECTANGULAR' and len(operands) > 1: payload = operands.pop(), 0, 0, numpy.ones(4)  # Its rows'
@@ -892,8 +910,28 @@ def fold(expression, memo=None):  # The expression with its operations on consta
     if id(expression) not in memo: memo[id(expression)] = folded(expression, memo)
     return memo[id(expression)]
 
+def walked(expressions):  # The steps of the expressions, each once
+    seen, pending = {}, [e for e in expressions if isinstance(e, tuple)]
+    while pending:
+        e = pending.pop()
+        if id(e) not in seen: seen[id(e)] = e; pending += [p for p in e[1:] if isinstance(p, tuple)]
+    return seen.values()
+
+def ran(j, n, k, *parts):  # A loop's value carried at its end, of constant first values run as the shader runs it
+    if n < 1: return None
+    carried = list(parts[:k])
+    put = lambda e, memo: e if not isinstance(e, tuple) else memo[id(e)] if id(e) in memo else memo.setdefault(id(e),
+        carried[e[1]] if e[0] == 'CARRIED' else (e[0], *(put(p, memo) for p in e[1:])))
+    for _ in range(int(n)):
+        carried = (lambda memo: [fold(put(part, memo)) for part in parts[k:]])({})
+        if any(isinstance(c, tuple) for c in carried): return None
+        if triple(carried[0])[0] != 0: break
+    return carried[j]
+
 def folded(expression, memo):
     name, *operands = (fold(part, memo) if isinstance(part, tuple) else part for part in expression)
+    if name == 'LOOP' and not any(isinstance(x, tuple) for x in operands[3:3 + operands[2]]) and (value := ran(
+            *operands)) is not None: return value
     if name not in ('UNASSOCIATE', 'SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET',
         'TOON', 'DISPERSION', 'COAT') and OPS[name] and not any(isinstance(x, tuple) for x in operands):
         return OPS[name](*(triple(operand) for operand in operands))
@@ -2852,6 +2890,10 @@ class Flex(bpy.types.RenderEngine):
                 slots.clear()
                 emitted = emit(surface, ops, textures, texels, alpha, uses, slots, keys=keyed)
                 last = {slot: k for k, op in enumerate(ops[first:], first) for slot in reads(op)}
+                ends = [k for k in range(first, len(ops)) if ops[k][0] == [*OPS].index('NEXT')]  # Each loop's: what it
+                for start, end in zip([k for k in range(first, len(ops)) if ops[k][0] == [*OPS].index('LOOP')], ends):
+                    last.update({s: end for s, k in last.items() if start < k < end})  # reads kept to its last run
+                carried = max([op[2] for op in ops[first:] if op[0] == [*OPS].index('LOOP')], default=0)
                 taken, renamed, stored, crowded = set(), {}, {}, set()
                 for k in range(first, len(ops)):
                     for slot in keeps(ops[k]):
@@ -2860,7 +2902,7 @@ class Flex(bpy.types.RenderEngine):
                     if len(taken) > len(crowded): crowded = {s for s in stored if last[s] >= k}
                     for slot in reads(ops[k]):
                         if last[slot] == k: taken.discard(renamed[slot])
-                if len(crowded) <= SLOTS:
+                if len(crowded) <= SLOTS - carried:  # The last slots its loops' carried values'
                     ops[first:] = [(code, renamed[op[0]], 0, 0) if code == load else (code | (op[3] is not None and
                         renamed[op[3]] << 8) | (op[4] is not None and KEEP | renamed[op[4]] << 13), *op[:3])
                         if len(op) > 3 else (code, *op) for code, *op in ops[first:]]
