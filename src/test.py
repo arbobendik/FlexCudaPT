@@ -5470,6 +5470,32 @@ def lensed():  # OSL camera scripts
         assert numpy.abs(returned - weighed).max() < 1e-6, ('osl camera return', preferences.device,
             numpy.abs(returned - weighed).max())
     preferences.device = 'OPTIX'
+    # In a viewport's camera view the custom camera draws as its render does, on OptiX and Vulkan: weighed by its
+    # throughput, its left half black and its right half the perspective's at half, which a plain view's draw is not
+    data.type, data.custom_mode, data.custom_shader = 'CUSTOM', 'INTERNAL', bpy.data.texts.new('viewed camera.osl')
+    data.custom_shader.write(template.replace('direction = normalize', 'throughput = P[0] < 0.5 ? 0 : 0.5;\n  '
+        'direction = normalize'))
+    halved = numpy.concatenate((numpy.zeros_like(perspective[:, :16]), perspective[:, 16:] / 2), 1)
+    data.cycles_custom['focal_length'], depsgraph = data.lens, bpy.context.evaluated_depsgraph_get()
+    view = types.SimpleNamespace(region=types.SimpleNamespace(width=32, height=32), region_data=types.SimpleNamespace(
+        view_matrix=lit.camera.matrix_world.inverted(), window_matrix=lit.camera.calc_matrix_camera(depsgraph, x=32,
+        y=32), view_perspective='CAMERA'), space_data=types.SimpleNamespace(camera=lit.camera, clip_end=1000))
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        engine, offscreen = Viewport(), gpu.types.GPUOffScreen(32, 32, format='RGBA32F')
+        with offscreen.bind():
+            gpu.matrix.load_matrix(Matrix.Identity(4))
+            gpu.matrix.load_projection_matrix(Matrix.Translation((-1, -1, 0)) @ Matrix.Diagonal((2 / 32, 2 / 32, 1, 1)))
+            engine.view_update(view, depsgraph)
+            engine.view_draw(view, depsgraph)
+            while engine.__dict__.pop('redraw', False): engine.view_draw(view, depsgraph)  # Until the sample limit
+            drawn = numpy.array(gpu.state.active_framebuffer_get().read_color(0, 0, 32, 32, 4, 0, 'FLOAT').to_list())
+        engine.requests.close()
+        print('VIEWPORT', preferences.device, numpy.abs(drawn[..., :3] - halved).mean(), numpy.abs(perspective
+            - halved).mean())  # Its error, and a plain view's
+        assert numpy.abs(drawn[..., :3] - halved).mean() < 0.01 and drawn[:, :16, :3].mean() < 0.01, (
+            'osl camera viewport', preferences.device, numpy.abs(drawn[..., :3] - halved).mean())
+    data.type = 'PERSP'
+    preferences.device = 'OPTIX'
     data.dof.use_dof, data.dof.focus_distance, data.dof.aperture_fstop, plane.location.z = True, 0.5, 0.5, 0.2
     lit.flex_samples = 64
     thin = render(lit, 32)
