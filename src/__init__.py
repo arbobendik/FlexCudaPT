@@ -3335,6 +3335,8 @@ class Flex(bpy.types.RenderEngine):
                 a, b = (numpy.array(instance.matrix_world.to_3x3().col[k]) * size[k] / 2 for k in (0, 1))
                 b *= math.copysign(1, instance.matrix_world.determinant())
                 ellipse = light.type == 'AREA' and light.shape in {'DISK', 'ELLIPSE'}
+                # Soft falloff: a point or spot light's disk facing the point lit, as Cycles', flagged as an ellipse is
+                soft = light.type in {'POINT', 'SPOT'} and light.use_soft_falloff
                 area = 4 * math.pi * radius ** 2 or numpy.linalg.norm(numpy.cross(a, b)) * (math.pi if ellipse else 4)
                 # Sun irradiance, else watts, by the exposure; unless normalized, by Cycles' area of the light as well:
                 # a sphere's, 4 of a point; a sun's of its angle, 1 of a parallel one; the area light's
@@ -3376,7 +3378,7 @@ class Flex(bpy.types.RenderEngine):
                 if moved and (light.type == 'SPOT' or light.type == 'AREA' and light.spread < math.pi):
                     return self.start(depsgraph, keeping)
                 lights += [(*(SUN_FAR * numpy.array(instance.matrix_world.to_3x3().col[2].normalized())
-                    if light.type == 'SUN' else instance.matrix_world.translation), radius), (*a, ellipse),
+                    if light.type == 'SUN' else instance.matrix_world.translation), radius), (*a, ellipse or soft),
                     (*b, math.pi * numpy.sum(triple(emit(unshaped, [], {}, [], (), {}))) * area),
                     (*-numpy.array(instance.matrix_world.to_3x3().col[2].normalized()),
                     math.cos(light.spot_size / 2) if light.type == 'SPOT' else 1 if light.type == 'AREA' else -1)]
