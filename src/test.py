@@ -4445,7 +4445,8 @@ branched()
 # the Geometry node's Position, Normal and Incoming turned in, time 0.5, getattribute as the Texture Coordinate and
 # Object Info nodes, transform as the Vector Transform node, backfacing() as the Geometry node's Backfacing, raytype()
 # as the Light Path node, luminance(), sincos(), round() and hypot() as the RGB to BW and Math nodes, a printf() as
-# nothing; a global, attribute or space Flex lacks is refused by name
+# nothing, NDC, the ray depth and a color attribute by name as the Texture Coordinate, Light Path and Attribute nodes; a
+# global, attribute or space Flex lacks is refused by name
 def globaled():  # OSL globals
     shown, osl = bpy.context.window.scene, opened('osl globals')
     bm = bmesh.new()
@@ -4482,8 +4483,10 @@ def globaled():  # OSL globals
             if isinstance(operand, bpy.types.NodeSocket): links.new(operand, socket)
             else: socket.default_value = operand
         return node.outputs[0]
-    path, gray, split = (nodes.new(kind) for kind in ('ShaderNodeLightPath', 'ShaderNodeRGBToBW',
-        'ShaderNodeSeparateXYZ'))
+    path, gray, split, read = (nodes.new(kind) for kind in ('ShaderNodeLightPath', 'ShaderNodeRGBToBW',
+        'ShaderNodeSeparateXYZ', 'ShaderNodeAttribute'))
+    mesh.color_attributes.new('Col', 'FLOAT_COLOR', 'POINT')
+    read.attribute_name = 'Col'
     links.new(geometry.outputs['Position'], gray.inputs[0])
     links.new(geometry.outputs['Position'], split.inputs[0])
     x, y = split.outputs['X'], split.outputs['Y']
@@ -4505,7 +4508,11 @@ def globaled():  # OSL globals
             ('float s, c; sincos(P[0], s, c); Color = s - c;', math('SUBTRACT', math('SINE', x), math('COSINE', x))),
             ('Color = round(P[0]);', math('MULTIPLY', math('SIGN', x), math('FLOOR', math('ADD', math('ABSOLUTE', x),
             0.5)))), ('Color = hypot(P[0], P[1]);', math('SQRT', math('ADD', math('MULTIPLY', x, x), math('MULTIPLY',
-            y, y)))), ('printf("%g", P[0]); Color = P;', geometry.outputs['Position'])):
+            y, y)))), ('printf("%g", P[0]); Color = P;', geometry.outputs['Position']),
+            ('getattribute("NDC", Color);', coordinates.outputs['Window']),
+            ('float d = 0; getattribute("path:ray_depth", d); Color = d;', path.outputs['Ray Depth']),
+            ('getattribute("Col", Color);', read.outputs['Color']),
+            ('float f = 0; getattribute("Col", f); Color = f;', read.outputs['Fac'])):
         assert scripted('    ' + body + '\n') == noded(socket), ('osl global', body)
     links.remove(light.inputs['Color'].links[0])
     light.inputs['Color'].default_value = (0.5, 0.5, 0.5, 1)

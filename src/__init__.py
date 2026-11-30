@@ -1562,9 +1562,11 @@ DEPTH = 200  # Steps a script's output may lie deep, the exporter's walks of exp
 GLOBALS = {'P': ('POSITION',), 'N': facing(('NORMAL',)), 'I': ('MULTIPLY', ('INCOMING',), -1), 'time': 0.5,
     'Ng': ('TRIANGLE', 0), 'u': ('DOT_PRODUCT', ('TRIANGLE', 1), numpy.eye(3)[0]), 'v': ('DOT_PRODUCT', ('TRIANGLE', 1),
     numpy.eye(3)[1]), 'dPdu': ('TRIANGLE', 2), 'dPdv': ('TRIANGLE', 3)}
-# Of getattribute, the attributes Flex exports by Cycles' names: the Texture Coordinate and Object Info nodes' outputs
+# Of getattribute, the attributes Flex exports by Cycles' names: the Texture Coordinate, Object Info and Light Path
+# nodes' outputs
 ATTRIBUTES = {'geom:generated': ('GENERATED',), 'geom:uv': ('UV',), **{f'object:{name}': ('OBJECT_INFO', k)
-    for name, k in (('location', 0), ('color', 1), ('alpha', 2), ('index', 3), ('random', 5))}}
+    for name, k in (('location', 0), ('color', 1), ('alpha', 2), ('index', 3), ('random', 5))}, 'NDC': ('WINDOW',),
+    'path:ray_length': ('LIGHT_PATH', 8), 'path:ray_depth': ('LIGHT_PATH', 9)}
 # Of a closure, the node drawing it: its type, its inputs by Blender's names, defaults and order, and its arguments'
 # inputs by name; the closure's weight its Color; a normal argument of N the node's own, unlinked
 SOCKETS_OF = {'EMISSION': (('Color', 'RGBA', 1), ('Strength', 'VALUE', 1)),
@@ -1811,9 +1813,14 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
                 read = image(stand, [point], 0)
                 values[args[0]] = ('DOT_PRODUCT', read, numpy.eye(3)[0]) if kinds[0] == 'float' else read
                 if 'alpha' in options: values[options['alpha']] = image(stand, [point], 1)
-            elif op == 'getattribute' and len(operands) == 2:  # Of the shading point, found at export: 1, else refused
-                if operands[0] not in attributes: refused(f"getattribute of '{operands[0]}'")
-                values[args[0]], values[args[2]] = 1, attributes[operands[0]]
+            elif op == 'getattribute' and len(operands) == 2:  # Of the shading point, found at export: 1, else refused;
+                # a mesh's color attribute of the name as the Attribute node reads it
+                colored = attributes is ATTRIBUTES and any(operands[0] in mesh.color_attributes
+                    for mesh in bpy.data.meshes)
+                if operands[0] not in attributes and not colored: refused(f"getattribute of '{operands[0]}'")
+                values[args[0]], values[args[2]] = 1, attributes[operands[0]] if operands[0] in attributes else (
+                    'VERTEX_COLOR',) if kinds[2] in TRIPLES else ('DOT_PRODUCT', ('VERTEX_COLOR',),
+                    numpy.full(3, 1 / 3))
             elif op in ('transform', 'transformv', 'transformn') and all(isinstance(o, str) for o in operands[:-1]):
                 spaces = [SPACES.get(o) or refused(f"the space '{o}'") for o in ('common', *operands[:-1])[-2:]]
                 values[args[0]] = vector_transform(types.SimpleNamespace(vector_type=('POINT', 'VECTOR', 'NORMAL')[
