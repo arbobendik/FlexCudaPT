@@ -4450,7 +4450,9 @@ branched()
 
 # A Script node's globals, attributes and spaces export as the nodes giving the same do, byte for byte: P, N and I as
 # the Geometry node's Position, Normal and Incoming turned in, time 0.5, getattribute as the Texture Coordinate and
-# Object Info nodes, transform as the Vector Transform node; a global, attribute or space Flex lacks is refused by name
+# Object Info nodes, transform as the Vector Transform node, backfacing() as the Geometry node's Backfacing, raytype()
+# as the Light Path node, luminance(), sincos(), round() and hypot() as the RGB to BW and Math nodes, a printf() as
+# nothing; a global, attribute or space Flex lacks is refused by name
 def globaled():  # OSL globals
     shown, osl = bpy.context.window.scene, opened('osl globals')
     bm = bmesh.new()
@@ -4480,6 +4482,18 @@ def globaled():  # OSL globals
     links.new(geometry.outputs['Incoming'], turned.inputs[0])
     moved.vector_type, moved.convert_from, moved.convert_to = 'POINT', 'WORLD', 'OBJECT'
     links.new(geometry.outputs['Position'], next(socket for socket in moved.inputs if socket.enabled))
+    def math(operation, *operands):  # A Math node of the operation on the sockets or values given, its output
+        node = nodes.new('ShaderNodeMath')
+        node.operation = operation
+        for socket, operand in zip(node.inputs, operands):
+            if isinstance(operand, bpy.types.NodeSocket): links.new(operand, socket)
+            else: socket.default_value = operand
+        return node.outputs[0]
+    path, gray, split = (nodes.new(kind) for kind in ('ShaderNodeLightPath', 'ShaderNodeRGBToBW',
+        'ShaderNodeSeparateXYZ'))
+    links.new(geometry.outputs['Position'], gray.inputs[0])
+    links.new(geometry.outputs['Position'], split.inputs[0])
+    x, y = split.outputs['X'], split.outputs['Y']
     spaced = {}  # A vector and a normal between two named spaces each
     for kind, source, target in (('VECTOR', 'OBJECT', 'CAMERA'), ('NORMAL', 'OBJECT', 'WORLD')):
         spaced[kind] = nodes.new('ShaderNodeVectorTransform')
@@ -4490,8 +4504,22 @@ def globaled():  # OSL globals
             coordinates.outputs['Generated']), ('getattribute("object:random", Color);', info.outputs['Random']),
             ('Color = transform("object", P);', moved.outputs['Vector']),
             ('Color = transform("object", "camera", vector(N));', spaced['VECTOR'].outputs['Vector']),
-            ('Color = transform("object", "world", N);', spaced['NORMAL'].outputs['Vector'])):
+            ('Color = transform("object", "world", N);', spaced['NORMAL'].outputs['Vector']),
+            ('Color = backfacing();', geometry.outputs['Backfacing']),
+            ('Color = raytype("camera");', path.outputs['Is Camera Ray']),
+            ('Color = raytype("refraction");', path.outputs['Is Transmission Ray']),
+            ('Color = luminance(color(P));', gray.outputs[0]),
+            ('float s, c; sincos(P[0], s, c); Color = s - c;', math('SUBTRACT', math('SINE', x), math('COSINE', x))),
+            ('Color = round(P[0]);', math('MULTIPLY', math('SIGN', x), math('ADD', math('FLOOR', math('ABSOLUTE', x)),
+            math('SUBTRACT', 1, math('LESS_THAN', math('SUBTRACT', math('ABSOLUTE', x), math('FLOOR', math('ABSOLUTE',
+            x))), 0.5))))), ('Color = hypot(P[0], P[1]);', math('SQRT', math('ADD', math('MULTIPLY', x, x),
+            math('MULTIPLY', y, y)))), ('printf("%g", P[0]); Color = P;', geometry.outputs['Position'])):
         assert scripted('    ' + body + '\n') == noded(socket), ('osl global', body)
+    # round() as C's roundf in the shader's floats: 0.49999997 to 0, though 0.49999997 + 0.5 is 1 as a float; 2.5 to 3
+    rounded = module['OSL']['round'](('POSITION',))
+    single = lambda e, p: numpy.float32(p) if e == ('POSITION',) else e if not isinstance(e, tuple) else module['OPS'][
+        e[0]](*(single(x, p) if isinstance(x, tuple) else numpy.float32(x) for x in e[1:]))
+    assert [single(rounded, p) for p in (0.49999997, 2.5, -2.5)] == [0, 3, -3], 'osl round'
     links.remove(light.inputs['Color'].links[0])
     light.inputs['Color'].default_value = (0.5, 0.5, 0.5, 1)
     assert scripted('    Color = time;\n') == exported().requests.getvalue(), 'osl time'
