@@ -4919,6 +4919,10 @@ def lensed():  # OSL camera scripts
     seen = through(template, focal_length=data.lens)
     assert numpy.ptp(perspective) > 0.1 and numpy.abs(seen - perspective).max() < 1e-4, ('osl camera',
         numpy.abs(seen - perspective).max())
+    preferences.device = 'VULKAN'  # And on Vulkan as OptiX's camera
+    seen = through(template, focal_length=data.lens)
+    preferences.device = 'OPTIX'
+    assert numpy.abs(seen - perspective).max() < 1e-4, ('osl camera on Vulkan', numpy.abs(seen - perspective).max())
     weighed = through(template.replace('direction = normalize', 'throughput = P[0] < 0.5 ? 0 : 0.5;\n  direction = '
         'normalize'), focal_length=data.lens)
     assert not weighed[:, :16].any() and numpy.abs(weighed[:, 16:] - perspective[:, 16:] / 2).max() < 1e-4, (
@@ -4930,14 +4934,16 @@ def lensed():  # OSL camera scripts
     data.dof.use_dof, data.dof.focus_distance, data.dof.aperture_fstop, plane.location.z = True, 0.5, 0.5, 0.2
     lit.flex_samples = 64
     thin = render(lit, 32)
-    focused = through(template.replace('  direction = normalize(vector(Pcam.x, Pcam.y, 1.0));', '''  direction =
+    focusing = template.replace('  direction = normalize(vector(Pcam.x, Pcam.y, 1.0));', '''  direction =
         normalize(vector(Pcam.x, Pcam.y, 1.0));
   float focus;
   getattribute("cam:focal_distance", focus);
   getattribute("cam:aperture_position", position);
-  direction = normalize(direction * focus / direction[2] - position);'''), focal_length=data.lens)
-    assert abs(focused.mean() / thin.mean() - 1) < 0.02 and numpy.abs(focused - thin).mean() < 0.02, (
-        'osl camera focus', focused.mean() / thin.mean(), numpy.abs(focused - thin).mean())
+  direction = normalize(direction * focus / direction[2] - position);''')
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        focused = through(focusing, focal_length=data.lens)
+        assert abs(focused.mean() / thin.mean() - 1) < 0.02 and numpy.abs(focused - thin).mean() < 0.02, (
+            'osl camera focus', preferences.device, focused.mean() / thin.mean(), numpy.abs(focused - thin).mean())
     preferences.device = was
     bpy.context.window.scene = shown
 lensed()
