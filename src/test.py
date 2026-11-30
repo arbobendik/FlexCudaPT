@@ -4446,8 +4446,8 @@ branched()
 # Object Info nodes, transform as the Vector Transform node, backfacing() as the Geometry node's Backfacing, raytype()
 # as the Light Path node, luminance(), sincos(), round() and hypot() as the RGB to BW and Math nodes, a printf() as
 # nothing, NDC, the ray depth and a color attribute by name as the Texture Coordinate, Light Path and Attribute nodes,
-# colors in HSV and HSL as the Combine and Separate Color nodes; a global, attribute or space Flex lacks is refused by
-# name
+# colors in HSV and HSL as the Combine and Separate Color nodes, ints per hit truncated as the Math node's Truncate,
+# their remainders as its Modulo, select() as an if; a global, attribute or space Flex lacks is refused by name
 def globaled():  # OSL globals
     shown, osl = bpy.context.window.scene, opened('osl globals')
     bm = bmesh.new()
@@ -4523,11 +4523,15 @@ def globaled():  # OSL globals
             ('float f = 0; getattribute("Col", f); Color = f;', read.outputs['Fac']),
             ('Color = color("hsv", P[0], 1, 1);', hsv.outputs[0]),
             ('Color = transformc("hsl", "rgb", color(P[0], P[1], P[2]));', hsl.outputs[0]),
-            ('color c = transformc("hsv", color(P)); Color = c[1];', separated.outputs[1])):
+            ('color c = transformc("hsv", color(P)); Color = c[1];', separated.outputs[1]),
+            ('int i = int(P[0] * 10); Color = i % 3;', math('MODULO', math('TRUNC', math('MULTIPLY', x, 10)), 3)),
+            ('Color = int(P[0] * 10) / 3;', math('TRUNC', math('DIVIDE', math('TRUNC', math('MULTIPLY', x, 10)), 3)))):
         assert scripted('    ' + body + '\n') == noded(socket), ('osl global', body)
     links.remove(light.inputs['Color'].links[0])
     light.inputs['Color'].default_value = (0.5, 0.5, 0.5, 1)
     assert scripted('    Color = time;\n') == exported().requests.getvalue(), 'osl time'
+    assert scripted('    Color = select(0.25, 0.75, P[0] > 0);\n') == scripted('    if (P[0] > 0) Color = 0.75; else '
+        'Color = 0.25;\n'), 'osl select'
     # A function returning per hit where the shader exits otherwise: after it, the shader goes on where it returned
     script = nodes.new('ShaderNodeScript')
     script.script = bpy.data.texts.new('left.osl')
