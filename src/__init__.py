@@ -1681,7 +1681,7 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
     # (none taken before it) and the values then, which the scope's end chooses there
     scopes = [[]]
     alive = lambda: functools.reduce(lambda a, e: ('MULTIPLY', a, ('SUBTRACT', 1, e[1])), sum(scopes, []), 1)
-    def left(kind, where, then):  # A return or exit taken per hit
+    def left(kind, where, then):  # A break, continue, return or exit taken per hit
         scopes[-1].append((kind, ('MULTIPLY', alive(), where), then))
     weighted = lambda closures, factor: [(n, a, factor if w is None else ('MULTIPLY', w, factor))
         for n, a, w in closures]
@@ -1709,26 +1709,34 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
                 taken = dict(values)
                 values.update(before)
                 otherwise = run(jumps[0], jumps[1])
-                if {end, otherwise} & {'break', 'continue'}:
-                    refused('break or continue under a condition that varies per hit')
                 if end: left(end, values[args[0]], taken)
                 if otherwise: left(otherwise, ('SUBTRACT', 1, values[args[0]]), dict(values))
-                if end and otherwise: return 'return' if 'return' in (end, otherwise) else 'exit'  # Leaving least
+                if end and otherwise:  # Each hit left: by the one leaving least, the others masked as taken
+                    return next(kind for kind in ('continue', 'break', 'return', 'exit') if kind in (end, otherwise))
                 if otherwise: values.update(taken)
                 for name, value in (() if end or otherwise else taken.items()):
                     if value is not values[name]: values[name] = chosen(values[args[0]], value, values[name])
             elif op in ('for', 'while', 'dowhile'):  # Init, then condition, body and step, the body first in dowhile's
                 run(at + 1, jumps[0])
+                scopes.append([])  # Its breaks per hit, chosen at its end, and each body's continues at the body's
+                end = None
                 for count in range(LOOPS + 1):
                     if op != 'dowhile' or count:
                         run(jumps[0], jumps[1])
                         if known(args[0]) is None: refused('loops whose count varies per hit')
                         if not known(args[0]): break
                         if count == LOOPS: refused(f'loops of more than {LOOPS} iterations')
+                    scopes.append([])
                     end = run(jumps[1], jumps[2])
-                    if end == 'break': break
-                    if end in ('return', 'exit'): return end
+                    entries = scopes.pop()
+                    ended([e for e in entries if e[0] == 'continue'])
+                    scopes[-1] += [e for e in entries if e[0] != 'continue']
+                    if end in ('break', 'return', 'exit'): break
                     run(jumps[2], jumps[3])
+                entries = scopes.pop()
+                ended([e for e in entries if e[0] == 'break'])
+                scopes[-1] += [e for e in entries if e[0] != 'break']
+                if end in ('return', 'exit'): return end
             elif op == 'functioncall':  # Its body, where it returns per hit chosen at its end; an exit kept on
                 scopes.append([])
                 end = run(at + 1, jumps[0])
