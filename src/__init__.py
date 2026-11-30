@@ -1583,7 +1583,16 @@ SOCKETS_OF = {'EMISSION': (('Color', 'RGBA', 1), ('Strength', 'VALUE', 1)),
         ('Thin Film Thickness', 'VALUE', 0), ('Thin Film IOR', 'VALUE', 1.33)),
     'BSDF_TRANSPARENT': (('Color', 'RGBA', 1),),
     'BSDF_SHEEN': (('Color', 'RGBA', 0.8), ('Roughness', 'VALUE', 0.5), ('Normal', 'VECTOR', 0)),
-    'BSDF_TOON': (('Color', 'RGBA', 0.8), ('Size', 'VALUE', 0.5), ('Smooth', 'VALUE', 0), ('Normal', 'VECTOR', 0))}
+    'BSDF_TOON': (('Color', 'RGBA', 0.8), ('Size', 'VALUE', 0.5), ('Smooth', 'VALUE', 0), ('Normal', 'VECTOR', 0)),
+    'BSDF_METALLIC': (('Base Color', 'RGBA', 0.8), ('Roughness', 'VALUE', 0.5), ('Anisotropy', 'VALUE', 0),
+        ('Rotation', 'VALUE', 0), ('Normal', 'VECTOR', 0), ('Tangent', 'VECTOR', 0)),
+    'SUBSURFACE_SCATTERING': (('Color', 'RGBA', 0.8), ('Scale', 'VALUE', 1), ('Radius', 'VECTOR', 1),
+        ('IOR', 'VALUE', 1.4), ('Roughness', 'VALUE', 1), ('Anisotropy', 'VALUE', 0), ('Normal', 'VECTOR', 0))}
+def conductance(n, k):  # A conductor's reflectance at normal incidence, by its complex IOR
+    k = 'MULTIPLY', k, k
+    return 'DIVIDE', ('ADD', ('MULTIPLY', ('SUBTRACT', n, 1), ('SUBTRACT', n, 1)), k), \
+        ('ADD', ('MULTIPLY', ('ADD', n, 1), ('ADD', n, 1)), k)
+BSSRDF = {'ior': 'IOR', 'anisotropy': 'Anisotropy', 'roughness': 'Roughness'}  # Of bssrdf's options, their inputs
 CLOSURES = {'emission': ('EMISSION', lambda a: {}), 'background': ('BACKGROUND', lambda a: {}),
     'diffuse': ('BSDF_DIFFUSE', lambda a: {'Normal': a[0]}),
     'oren_nayar': ('BSDF_DIFFUSE', lambda a: {'Normal': a[0], 'Roughness': a[1]}),
@@ -1598,13 +1607,26 @@ CLOSURES = {'emission': ('EMISSION', lambda a: {}), 'background': ('BACKGROUND',
     'ashikhmin_velvet': ('BSDF_SHEEN', lambda a: {'Normal': a[0], 'Roughness': a[1]}),
     **{f'{part}_toon': ('BSDF_TOON', lambda a: {'Normal': a[0], 'Size': a[1], 'Smooth': a[2]}) for part in ('diffuse',
         'glossy')},
+    # conductor_bsdf(N, U, alpha x and y, IOR, extinction, distribution) and microfacet_f82_tint(distribution, N, U,
+    # alpha x and y, F0, F82) by the Metallic BSDF of the F82 model, its Base Color the conductor's reflectance at
+    # normal incidence or F0, as Flex draws a physical conductor; bssrdf(method, N, radius, albedo, its options) and
+    # subsurface_bssrdf(N, albedo, radius, anisotropy) by the Subsurface Scattering node of scale 1
+    'conductor_bsdf': ('BSDF_METALLIC', lambda a: {'Normal': a[0], 'Roughness': ('POWER', a[2], 0.5),
+        'Base Color': conductance(a[4], a[5])}),
+    'microfacet_f82_tint': ('BSDF_METALLIC', lambda a: {'Normal': a[1], 'Roughness': ('POWER', a[3], 0.5),
+        'Base Color': a[5]}),
+    'bssrdf': ('SUBSURFACE_SCATTERING', lambda a: {'Normal': a[1], 'Radius': a[2], 'Color': a[3], 'Scale': 1,
+        **{BSSRDF[o]: v for o, v in zip(a[4::2], a[5::2])}}),
+    'subsurface_bssrdf': ('SUBSURFACE_SCATTERING', lambda a: {'Normal': a[0], 'Color': a[1], 'Radius': a[2],
+        'Anisotropy': a[3], 'Scale': 1}),
     # microfacet(distribution, N, U, alpha x and y, eta, refract): reflection, refraction or both by refract; Blender's
     # roughness the root of alpha
     'microfacet': (lambda a: ('BSDF_GLOSSY', 'BSDF_REFRACTION', 'BSDF_GLASS')[a[6]],
         lambda a: {'Normal': a[1], 'Roughness': ('POWER', a[3], 0.5), **({'IOR': a[5]} if a[6] else {})})}
 # Of a closure, its node's options other than a Multiscatter GGX distribution: the Sheen BSDF's and Toon BSDF's
 OPTIONS = {'ashikhmin_velvet': {'distribution': 'ASHIKHMIN'}, 'diffuse_toon': {'component': 'DIFFUSE'},
-    'glossy_toon': {'component': 'GLOSSY'}}
+    'glossy_toon': {'component': 'GLOSSY'}, 'conductor_bsdf': {'fresnel_type': 'F82'},
+    'microfacet_f82_tint': {'fresnel_type': 'F82'}}
 NODES['GIVEN'] = lambda node, inputs, index: node.value  # A closure's argument, as an input linked to its value
 def linked(source):  # A stand-in input linked to the output of a stand-in node
     taker = Default(source.outputs[0].name, source.outputs[0].type, None)
@@ -1616,8 +1638,9 @@ def surfaced(closures):  # Of a script's closure value, its weighted closures, t
     for name, operands, weight in closures:
         kind, named = CLOSURES[name]
         kind, given = kind(operands) if callable(kind) else kind, named(operands)
-        given['Color'] = given.get('Color', 1) if weight is None else ('MULTIPLY', given['Color'], weight) if (
-            'Color' in given) else weight  # None: unweighted
+        color = 'Base Color' if kind == 'BSDF_METALLIC' else 'Color'  # The input the weight tints
+        given[color] = given.get(color, 1) if weight is None else ('MULTIPLY', given[color], weight) if (
+            color in given) else weight  # None: unweighted
         node = types.SimpleNamespace(type=kind, mute=False, name=f'{name} closure', internal_links=[],
             **{'distribution': 'MULTI_GGX', **OPTIONS.get(name, {})},
             outputs=[Default('BSDF', 'SHADER', None)], inputs=Inputs(
@@ -1766,9 +1789,14 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
             elif op == 'closure':  # A closure of weight 1, its arguments as given; one Flex lacks refused by name
                 name, given = operands[0], operands[1:]
                 if name not in CLOSURES: refused(f'the closure {name}')
-                if name == 'microfacet' and (not isinstance(given[6], int) or given[3] is not given[4] and (isinstance(
-                        given[3], tuple) or isinstance(given[4], tuple) or numpy.any(given[3] != given[4]))):
+                isotropic = lambda x, y: x is y or not (isinstance(x, tuple) or isinstance(y, tuple) or numpy.any(
+                    x != y))
+                if name == 'microfacet' and (not isinstance(given[6], int) or not isotropic(given[3], given[4])):
                     refused('an anisotropic microfacet or one refracting per hit')
+                alpha = {'conductor_bsdf': 2, 'microfacet_f82_tint': 3}.get(name)  # Its first alpha's argument
+                if alpha and (not isotropic(*given[alpha:alpha + 2]) or len(given) > 7):
+                    refused(f'an anisotropic {name} or its options')
+                if name == 'bssrdf' and set(given[4::2]) - set(BSSRDF): refused(f'the bssrdf options {given[4::2]}')
                 if name == 'reflection' and len(given) > 1 and numpy.any(fold(given[1])): refused('a reflection by eta')
                 values[args[0]] = [(name, given, None)]
             elif op == 'mul' and 'closure color' in kinds:  # Its closures weighted by the factor
@@ -1934,10 +1962,7 @@ def resolve(socket, groups=()):
             if isinstance(source, str) else source for source in SHADERS.get(node.type, ('Color', 0, 1, 0, 0, 0, 1))
             + VOLUMES.get(node.type, (1, 0, 0)))
         if node.type == 'BSDF_METALLIC' and node.fresnel_type == 'PHYSICAL_CONDUCTOR':  # Its reflectance at normal
-            n, k = get('IOR'), get('Extinction')  # incidence, by its complex IOR
-            k = 'MULTIPLY', k, k
-            albedo = 'DIVIDE', ('ADD', ('MULTIPLY', ('SUBTRACT', n, 1), ('SUBTRACT', n, 1)), k), \
-                ('ADD', ('MULTIPLY', ('ADD', n, 1), ('ADD', n, 1)), k)
+            albedo = conductance(get('IOR'), get('Extinction'))  # incidence, by its complex IOR
         # Hair renders by Chiang's far field, which the loader bakes per material and Random Roughness level (HAIRS):
         # Huang's fitted onto it, its roughness both ways, its lobes' weights R, TT, TRT and the rest by its Reflection,
         # Transmission and Secondary Reflection, no coat, its aspect ratio round; Blender's old Hair BSDF as Chiang of
