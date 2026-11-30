@@ -5463,7 +5463,30 @@ def lensed():  # OSL camera scripts
         focused = through(focusing, focal_length=data.lens)
         assert abs(focused.mean() / thin.mean() - 1) < 0.02 and numpy.abs(focused - thin).mean() < 0.02, (
             'osl camera focus', preferences.device, focused.mean() / thin.mean(), numpy.abs(focused - thin).mean())
-    preferences.device = was
+    # Blender's cubemap template draws a cross of six faces, 4 x 3 of 16 pixels each: its front face sees as a
+    # perspective camera of 90 degrees does, the corners outside the cross black under a lit sky, on OptiX and Vulkan
+    data.dof.use_dof, plane.location.z, lit.flex_samples, data.angle = False, 0, 16, math.pi / 2
+    sky = lit.world.node_tree.nodes['Background'].inputs['Color']
+    dark, sky.default_value = tuple(sky.default_value), (0.2, 0.2, 0.2, 1)
+    lit.render.resolution_x = lit.render.resolution_y = 16
+    square = render(lit, 16)
+    lit.render.resolution_x, lit.render.resolution_y = 64, 48
+    for name in list(data.cycles_custom.keys()): del data.cycles_custom[name]
+    data.custom_shader = bpy.data.texts.load(os.path.join(bpy.utils.system_resource('SCRIPTS'), 'templates_osl',
+        'cubemap_camera.osl'), internal=True)
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        data.type, data.custom_mode = 'CUSTOM', 'INTERNAL'
+        bpy.ops.render.render(scene=lit.name, write_still=True)
+        crossed = numpy.array(bpy.data.images.load(lit.render.filepath).pixels).reshape(48, 64, 4)[..., :3]
+        data.type = 'PERSP'
+        cells = crossed.reshape(3, 16, 4, 16, 3).swapaxes(1, 2)  # Its 16 x 16 cells, rows up from the bottom
+        outside = [cells[t, s] for t in (0, 2) for s in (0, 2, 3)]  # Off the cross; the back face sees the sky
+        print('CUBEMAP', preferences.device, numpy.abs(cells[1, 1] - square).mean(), max(c.max() for c in outside),
+            cells[1, 3].mean())
+        assert numpy.ptp(square) > 0.1 and numpy.abs(cells[1, 1] - square).mean() < 0.02 and not any(
+            c.any() for c in outside) and abs(cells[1, 3].mean() - 0.2) < 0.02, ('osl cubemap camera',
+            preferences.device, numpy.abs(cells[1, 1] - square).mean(), cells[1, 3].mean())
+    sky.default_value, preferences.device = dark, was
     bpy.context.window.scene = shown
 lensed()
 # Under Flex a panorama's and a custom camera's settings, which Blender's lens panel draws for its own engine alone,
