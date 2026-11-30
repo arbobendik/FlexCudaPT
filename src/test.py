@@ -3047,6 +3047,7 @@ for height, power in ((2.5, 0.01), (0.5, 0)):
 # seen across the rim at 0.866 from the axis
 shell = add(bpy.data.lights.new('crossed shell', 'POINT'), (0, 0, 0.5))
 shell.data.shadow_soft_size, shell.data.energy, shell.visible_camera = 1, 100, False
+shell.data.use_soft_falloff = False  # A sphere lit from every way, not soft falloff's disk
 sun.energy, scene.flex_samples = 0, 1024
 scene.camera.location, scene.camera.data.ortho_scale = (1, 0, 1.6), 2
 radiance = 100 / (4 * math.pi ** 2)
