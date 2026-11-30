@@ -2242,26 +2242,34 @@ GRID_CELLS = 512 ** 3  # Most voxels of a volume's grid over its active index bo
 oversized = lambda volume, name, size: (size.prod() > GRID_CELLS or size[2] >= 4096) and (f"Flex: the grid '{name}' "
     f"of volume '{volume}' spans {size[0]} x {size[1]} x {size[2]} voxels; Flex renders at most {GRID_CELLS} over a "
     "grid's active box, fewer than 4096 deep")  # A grid step packs its depth in 12 bits
-def dense(read, volume, name):  # The voxels and tiles read, dense over their active index box, in the caller's thread
+GRID_STEPS = 1, 2, 4, 8  # Voxels a dense cell spans per axis, the fewest that fit; tiles span 8 or more, aligned
+# The voxels and tiles read, dense over their active index box, in the caller's thread; of a grid too wide, a step's
+# cube of voxels averaged per cell
+def dense(read, volume, name):
     index = numpy.column_stack((read['x'], read['y'], read['z']))
-    low, size = index.min(0), (index + read['extent'][:, None]).max(0) - index.min(0)
-    if message := oversized(volume, name, size): raise ValueError(message)
+    high = (index + read['extent'][:, None]).max(0)
+    span = lambda step: -(-high // step) - index.min(0) // step  # Cells over the active box, aligned to the step
+    step = next((step for step in GRID_STEPS if not oversized(volume, name, span(step))), None)
+    if not step: raise ValueError(oversized(volume, name, high - index.min(0)))
+    if step > 1: print(f"Flex: the grid '{name}' of volume '{volume}' renders averaged over {step}^3 voxels a cell")
+    low, size = index.min(0) // step * step, span(step)
     values = numpy.zeros((*size[::-1], *read['value'].shape[1:]), 'f')
-    one, (x, y, z) = read['extent'] == 1, (index - low).T
-    values[z[one], y[one], x[one]] = read['value'][one]  # Voxels at once, then tiles, whose voxels all hold its value
+    one, (x, y, z) = read['extent'] == 1, ((index - low) // step).T
+    if step == 1: values[z[one], y[one], x[one]] = read['value'][one]  # Voxels at once, then tiles, whose voxels all
+    else: numpy.add.at(values, (z[one], y[one], x[one]), read['value'][one] / step ** 3)  # hold its value
     for k in numpy.flatnonzero(~one):
-        e = read['extent'][k]
+        e = read['extent'][k] // step
         values[z[k]:z[k] + e, y[k]:y[k] + e, x[k]:x[k] + e] = read['value'][k]
-    return values.reshape(size.prod(), *read['value'].shape[1:]), low, size
+    return values.reshape(size.prod(), *read['value'].shape[1:]), low, size, step
 # index = matrix_object⁻¹ · p, voxel k centred at index k, dense cell k − low centred at (k − low + 0.5) / size
-# => point = (index − low + 0.5) / size
+# => point = (index − low + 0.5) / size; of cells a step of voxels wide, (index − low + 0.5) / (size · step)
 def volume_grid(ob, name, frame, lattices):
     if lattices.get((ob.name, name), (None,))[0] != frame:  # Read anew on another frame
         lattices[ob.name, name] = frame, dense(on_main(lambda: lattice(ob, name), f"the grids of volume '{ob.name}'"),
             ob.name, name)
-    values, low, size = lattices[ob.name, name][1]
+    values, low, size, step = lattices[ob.name, name][1]
     point = transform(ob.data.grids[name].matrix_object.inverted(), ('OBJECT',))
-    point = 'DIVIDE', ('ADD', ('SUBTRACT', point, low), 0.5), size
+    point = 'DIVIDE', ('ADD', ('SUBTRACT', point, low), 0.5), size * step
     return [Grid(channel, size.tolist(), point) for channel in values.reshape(len(values), -1).T]
 # The box of a volume's bounds as a mesh: 12 triangles' corners, flat normals, texture space, no UVs or colors
 def boxed(ob):
