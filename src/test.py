@@ -4454,8 +4454,8 @@ branched()
 # as the Light Path node, luminance(), sincos(), round() and hypot() as the RGB to BW and Math nodes, a printf() as
 # nothing, NDC, the ray depth and a color attribute by name as the Texture Coordinate, Light Path and Attribute nodes,
 # colors in HSV and HSL as the Combine and Separate Color nodes, ints per hit truncated as the Math node's Truncate,
-# their remainders as its Modulo, select() as an if, arrays element by element, read at an index per hit as by ifs; a
-# global, attribute or space Flex lacks is refused by name
+# their remainders as its Modulo, select() as an if, arrays element by element, read at an index per hit as by ifs, a
+# loop's breaks and continues per hit as Python's; a global, attribute or space Flex lacks is refused by name
 def globaled():  # OSL globals
     shown, osl = bpy.context.window.scene, opened('osl globals')
     bm = bmesh.new()
@@ -4574,6 +4574,24 @@ def globaled():  # OSL globals
         'Color = 0.25;\n'), 'osl select'
     assert scripted('    float a[3] = {0.25, 0.5, 0.75}; Color = a[int(P[0] * 3)];\n') == scripted('    int i = '
         'int(P[0] * 3); Color = 0.25; if (i > 0.5) Color = 0.5; if (i > 1.5) Color = 0.75;\n'), 'osl array per hit'
+    # A loop's breaks and continues per hit: its value at points of P as Python's loop takes it
+    script = nodes.new('ShaderNodeScript')
+    script.script = bpy.data.texts.new('broken.osl')
+    script.script.write('shader broken(output color Color = 0) {\n    float x = P[0];\n    for (int i = 0; i < 4; i++) '
+        '{\n        if (x > 0.5) break;\n        if (x < 0.1) continue;\n        x = x * 2;\n    }\n'
+        '    Color = x;\n}\n')
+    Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
+    module['PROGRAMS'].clear()  # Translated anew, not as a node removed at the same address was
+    color = module['translated'](script, [])['Color']
+    nodes.remove(script)
+    for p in (0.05, 0.2, 0.3, 0.6):
+        value = p
+        for i in range(4):
+            if value > 0.5: break
+            if value < 0.1: continue
+            value = value * 2
+        at = module['fold'](module['mapped'](color, lambda e: numpy.full(3, p) if e == ('POSITION',) else None, {}))
+        assert numpy.all(at == value), ('osl break per hit', p, at, value)
     # A function returning per hit where the shader exits otherwise: after it, the shader goes on where it returned
     script = nodes.new('ShaderNodeScript')
     script.script = bpy.data.texts.new('left.osl')
