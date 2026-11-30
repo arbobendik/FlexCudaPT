@@ -120,7 +120,8 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'HAIR': lambda level: level, 'PHASE': lambda g: g, 'WORLD': None, 'GRID': None, 'VELVET': lambda v: v,
     'SKY': None, 'TOON': lambda toon: toon, 'SELECT': lambda c, a, b: numpy.where(c != 0, a, b), 'PANORAMA': None,
     'DISPERSION': lambda k: k, 'WORLD_PATH': None, 'TRIANGLE': None, 'NOISE_EXTRA': None,
-    'COAT': lambda coat: coat, 'LOOP': None, 'CARRIED': None, 'NEXT': None, 'GUIDED': None, 'DLSS_GUIDED': None, 'FOOTPRINT': None}
+    'COAT': lambda coat: coat, 'LOOP': None, 'CARRIED': None, 'NEXT': None, 'GUIDED': None, 'DLSS_GUIDED': None, 'FOOTPRINT': None,
+    'LAMP': None}
 # Surface: expressions of its normal, albedo, metallic, roughness, emissive, transparency, ior, specular tint, specular
 # level, coverage, absorption, density, scattering color, translucent color, sheen color and roughness, and anisotropy,
 # its rotation and tangent, the last six of which a program carries only marked
@@ -3513,7 +3514,8 @@ class Flex(bpy.types.RenderEngine):
             and height >> 28 & 1 else (code, texel, width, height) for code, texel, width, height in ops + aside[0]]
         ops += [([*OPS].index(name), 0, 0, 0) for name, any in (('MEDIUM', varying),
             ('CURVES', sum(map(len, hairs))), ('WORLD', box), ('SKY', grid[0]), ('PANORAMA', panoramic),
-            ('WORLD_PATH', world_path), ('GUIDED', self.denoising), ('DLSS_GUIDED', self.denoising == 3)) if any]
+            ('WORLD_PATH', world_path), ('GUIDED', self.denoising), ('DLSS_GUIDED', self.denoising == 3),
+            ('LAMP', lights)) if any]
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
             if self.varying or shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != \
                     self.hairs or any(  # textures, and hair tables,

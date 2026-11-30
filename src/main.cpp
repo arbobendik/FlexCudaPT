@@ -292,8 +292,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         callable.callables.entryFunctionNameDC = "__direct_callable__first";
         CHECK(optixProgramGroupCreate(context, &callable, 1, &groupOptions, nullptr, nullptr,
             &tier.groups[PASSES + 2]));
-        skip.hitgroup.moduleIS = tier.module, skip.hitgroup.entryFunctionNameIS = "__intersection__lamp"; // Lamps met
-        CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr, &tier.groups[PASSES + 3]));
+        const bool lamped = tier.params.ops[LAMP >> 6] >> (LAMP & 63) & 1; // Lamps met, of a scene with lamps alone
+        skip.hitgroup.moduleIS = tier.module, skip.hitgroup.entryFunctionNameIS = "__intersection__lamp";
+        if (lamped) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
+            &tier.groups[PASSES + 3]));
         const bool strands = tier.params.ops[CURVES >> 6] >> (CURVES & 63) & 1; // Their segments intersected as well
         skip.hitgroup.entryFunctionNameIS = "__intersection__strand";
         if (strands) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
@@ -316,7 +318,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         CHECK(optixSbtRecordPackHeader(tier.groups[PASSES], &hit[0])); // Triangles, strands, lamps
         if (tier.params.ops[CURVES >> 6] >> (CURVES & 63) & 1)
             CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 4], &hit[1]));
-        CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 3], &hit[2]));
+        if (tier.params.ops[LAMP >> 6] >> (LAMP & 63) & 1)
+            CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 3], &hit[2]));
         CHECK(cuMemcpyHtoD(sbt.hitgroupRecordBase, hit, sizeof(hit)));
         for (unsigned k = 0; k < 3; ++k) CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 1 + !k], &walk[k]));
     };
