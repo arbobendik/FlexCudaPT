@@ -2106,6 +2106,38 @@ def volumed():  # Volume objects
     volume.modifiers.remove(displace)
     assert numpy.abs(moved - quarters(due)).max() > 0.05 and moved.max() < quarters(due).max(), ('volume displaced',
         moved, quarters(due))
+    # A .vdb's flame grid read as its density is: of a cube 0.25 dense, its flame 0.5, at 32^3 over [-1, 1]^3, a black
+    # Principled Volume emitting by Volume Info's flame passes exp(-0.25 x (2 + 2 / 31)), adding 0.5 / 0.25 of the rest
+    lit = bpy.data.node_groups.new('grid flame', 'GeometryNodeTree')
+    lit.interface.new_socket('Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    block, flame = lit.nodes.new('GeometryNodeVolumeCube'), lit.nodes.new('GeometryNodeVolumeCube')
+    for cube, c in ((block, 0.25), (flame, 0.5)):
+        for k in 'XYZ': cube.inputs['Resolution ' + k].default_value = 32
+        cube.inputs['Density'].default_value = c
+    got, store = lit.nodes.new('GeometryNodeGetNamedGrid'), lit.nodes.new('GeometryNodeStoreNamedGrid')
+    got.inputs['Name'].default_value, store.inputs['Name'].default_value = 'density', 'flame'
+    lit.links.new(flame.outputs[0], got.inputs['Volume'])
+    lit.links.new(block.outputs[0], store.inputs['Volume'])
+    lit.links.new(got.outputs['Grid'], store.inputs['Grid'])
+    lit.links.new(store.outputs[0], lit.nodes.new('NodeGroupOutput').inputs[0])
+    made.collection.objects.link(maker := bpy.data.objects.new('grid flame', bpy.data.volumes.new('grid flame')))
+    maker.modifiers.new('grid flame', 'NODES').node_group = lit
+    maker.evaluated_get(bpy.context.evaluated_depsgraph_get()).data.grids.save(
+        os.path.join(bpy.app.tempdir, 'grid flame.vdb'))
+    bpy.data.objects.remove(maker)
+    made.collection.objects.link(burnt := bpy.data.objects.new('grid burnt', bpy.data.volumes.new('grid burnt')))
+    burnt.data.filepath = os.path.join(bpy.app.tempdir, 'grid flame.vdb')
+    burnt.data.materials.append(glow := bpy.data.materials.new('grid burnt'))
+    glow.node_tree.nodes.remove(glow.node_tree.nodes['Principled BSDF'])
+    (black := glow.node_tree.nodes.new('ShaderNodeVolumePrincipled')).inputs['Color'].default_value = (0, 0, 0, 1)
+    glow.node_tree.links.new(glow.node_tree.nodes.new('ShaderNodeVolumeInfo').outputs['Flame'],
+        black.inputs['Emission Strength'])
+    glow.node_tree.links.new(black.outputs[0], glow.node_tree.nodes['Material Output'].inputs['Volume'])
+    volume.hide_render, passed = True, math.exp(-0.25 * (2 + 2 / 31))
+    seen = render(made, 16).mean(2)[4:12, 4:12].mean()
+    assert abs(seen - passed - 0.5 / 0.25 * (1 - passed)) < 0.03, ('grid flame', seen, passed + 2 * (1 - passed))
+    bpy.data.objects.remove(burnt)
+    volume.hide_render = False
     # Clipped at 1, Blender's most, the voxels below it empty: the density at the 32 voxel centres a side, zeroed under
     # 1, bilinear between them (constant in z), which reads apart from the field unclipped
     centre = numpy.linspace(-1, 1, 32)
