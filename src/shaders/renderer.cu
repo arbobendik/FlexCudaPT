@@ -1356,10 +1356,11 @@ __device__ float2 aperture(const Lens& lens, unsigned seed) {
 
 // Camera and primary hit of a pixel by its seed's jitter and lens point; on a miss x1 is one along the ray. A DLSS
 // frame's samples all at its offset from their centers
-__device__ Domain pixelDomain(const Scene& scene, VIEWING(camera), int pixel, uint3 size, unsigned seed) {
+__device__ Domain pixelDomain(const Scene& scene, VIEWING(camera), int pixel, uint3 size, unsigned seed,
+    float2 offset) {
     unsigned state = stream(seed, STREAM_JITTER);
     const bool dlss = used(DLSS_GUIDED) && scene.settings.denoise == 3;
-    const float2 jitter = dlss ? make_float2(0.5f - scene.jitter.x, 0.5f - scene.jitter.y)
+    const float2 jitter = dlss ? make_float2(0.5f - offset.x, 0.5f - offset.y)
         : drawPair(seed, NOISE_CAMERA_X);
     const float x = pixel % size.x + jitter.x;
     const float y = pixel / size.x + jitter.y;
@@ -1824,7 +1825,7 @@ extern "C" __global__ void __raygen__denoise() {
     const Scene& scene = *(Scene*)optixGetSbtDataPointer();
     const float4 sum = scene.accumulation[index];
     scene.mean[index] = make_float4(sum.x / sum.w, sum.y / sum.w, sum.z / sum.w, 1.0f);
-    const Domain dom = pixelDomain(scene, VIEW(scene.camera), index, size, index);
+    const Domain dom = pixelDomain(scene, VIEW(scene.camera), index, size, index, scene.jitter);
     const Camera& last = scene.denoisedCamera;
 #ifdef EXTENDED
     const Projection& lastProjection = scene.denoisedCameraProjection;

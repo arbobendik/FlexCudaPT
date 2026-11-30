@@ -381,6 +381,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     CUdeviceptr anchor = allocate(0), anchorTop = allocate(0);
     std::map<unsigned, Mesh> anchorMeshes;
     Camera anchorCamera{};
+    float2 anchorJitter{};
     Projection anchorProjection{};
     scene.anchorVertices = (float3*)allocate(0), scene.anchorNormals = (float3*)allocate(0);
     scene.anchorLights = (LightNode*)allocate(0), scene.anchorTrails = (unsigned long long*)allocate(0);
@@ -774,6 +775,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 CHECK(cuMemcpyDtoD((CUdeviceptr)scene.previous, anchor,
                     reservoirs * (sizeof(Reservoir) + sizeof(float))));
                 scene.previousCamera = anchorCamera, scene.previousCameraProjection = anchorProjection;
+                scene.previousJitter = anchorJitter;
             }
             view = request.view;
             if (scene.lensed) release((CUdeviceptr)scene.lensed); // A custom camera's throughput per pixel, none for
@@ -851,9 +853,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     sizeof(params), &sbt, view.width, view.height, depths[pass]));
             }
             scene.previousCamera = scene.camera, scene.previousCameraProjection = scene.cameraProjection;
+            scene.previousJitter = scene.jitter;
         }
         if (!reused && launched && done == samples && view.settings.restir) {
             CHECK(cuMemcpyDtoD(anchor, (CUdeviceptr)scene.previous, pixels * (sizeof(Reservoir) + sizeof(float))));
+            anchorJitter = scene.jitter;
             for (CUdeviceptr array : {(CUdeviceptr)scene.anchorVertices, (CUdeviceptr)scene.anchorNormals,
                 (CUdeviceptr)scene.anchorLights, (CUdeviceptr)scene.anchorTrails, (CUdeviceptr)anchorInstances})
                 release(array);
