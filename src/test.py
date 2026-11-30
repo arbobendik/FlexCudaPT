@@ -2,7 +2,7 @@
 # sky with Flex through a render border and checks the pixels, then draws the same view through the engine's viewport
 # methods and compares.
 import bpy, bmesh, bpy_extras.object_utils, gc, gpu, io, math, numpy, os, struct, subprocess, sys, threading, time, types
-import colorsys, weakref, zlib
+import colorsys, concurrent.futures, weakref, zlib
 from mathutils import Color, Matrix, Vector
 
 SIZE = 64
@@ -4455,7 +4455,8 @@ branched()
 # nothing, NDC, the ray depth and a color attribute by name as the Texture Coordinate, Light Path and Attribute nodes,
 # colors in HSV and HSL as the Combine and Separate Color nodes, ints per hit truncated as the Math node's Truncate,
 # their remainders as its Modulo, select() as an if, arrays element by element, read at an index per hit as by ifs, a
-# loop's breaks and continues per hit as Python's; a global, attribute or space Flex lacks is refused by name
+# loop's breaks and continues per hit as Python's, rotate() and matrices as OSL's; a global, attribute or space Flex
+# lacks is refused by name
 def globaled():  # OSL globals
     shown, osl = bpy.context.window.scene, opened('osl globals')
     bm = bmesh.new()
@@ -4554,6 +4555,14 @@ def globaled():  # OSL globals
     single = lambda e, p: numpy.float32(p) if e == ('POSITION',) else e if not isinstance(e, tuple) else module['OPS'][
         e[0]](*(single(x, p) if isinstance(x, tuple) else numpy.float32(x) for x in e[1:]))
     assert [single(rounded, p) for p in (0.49999997, 2.5, -2.5)] == [0, 3, -3], 'osl round'
+    # Matrices compared, which Flex lacks, refused by name, not raising on the way
+    (script := nodes.new('ShaderNodeScript')).script = bpy.data.texts.new('compared.osl')
+    script.script.write('shader compared(output color Color = 0) {\n    Color = matrix(P[0]) == matrix(1);\n}\n')
+    Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
+    module['PROGRAMS'].clear()  # Translated anew, not as a node removed at the same address was
+    refused = concurrent.futures.ThreadPoolExecutor(1).submit(module['translated'], script, []).exception()
+    nodes.remove(script)
+    assert 'the step eq' in str(refused), ('osl matrix compared', refused)
     # An int condition chooses closures by whether it is not 0, as OSL's if: at i = 2 the diffuse of weight 1, unlit;
     # so too where one branch set it a comparison's 0 or 1 and the hit took the other
     for chosen in ('', '    if (P[1] > 0.5) i = P[0] > 0.1;\n'):
@@ -4592,6 +4601,34 @@ def globaled():  # OSL globals
             value = value * 2
         at = module['fold'](module['mapped'](color, lambda e: numpy.full(3, p) if e == ('POSITION',) else None, {}))
         assert numpy.all(at == value), ('osl break per hit', p, at, value)
+    # A point turned by rotate(), by a matrix of OSL's, at points of P as Rodrigues' rotation turns it; a matrix's
+    # elements and a point it scales and moves, its w divided out
+    for body, turned in (('Color = rotate(P, 0.5, point(0, 0, 1), point(1, 2, 3));', True),
+            ('matrix m = matrix(2); m[3][1] = 0.5; Color = transform(m, P) + m[0][0];', False)):
+        script = nodes.new('ShaderNodeScript')
+        script.script = bpy.data.texts.new('turned.osl')
+        script.script.write('shader turned(output color Color = 0) {\n    ' + body + '\n}\n')
+        Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
+        module['PROGRAMS'].clear()  # Translated anew, not as a node removed at the same address was
+        color = module['translated'](script, [])['Color']
+        nodes.remove(script)
+        for p in ((0.3, -0.2, 0.7), (1.5, 0.25, -2)):
+            at = module['fold'](module['mapped'](color, lambda e: numpy.array(p) if e == ('POSITION',) else None, {}))
+            k, v = numpy.array((1, 2, 2)) / 3, numpy.array(p) - (0, 0, 1)
+            value = (v * numpy.cos(0.5) + numpy.cross(k, v) * numpy.sin(0.5) + k * (k @ v) * (1 - numpy.cos(0.5))
+                + (0, 0, 1)) if turned else (numpy.array(p) * 2 + (0, 0.5, 0)) / 2 + 2  # By w = 2 divided
+            assert numpy.allclose(at, value, rtol=0, atol=1e-6), ('osl matrix', body, p, at, value)
+    # A scene of an area light and a world volume exports, as their transforms are mathutils' Matrix's
+    osl.collection.objects.link(area := bpy.data.objects.new('globaled area', bpy.data.lights.new('globaled area',
+        'AREA')))
+    world, osl.world = osl.world, bpy.data.worlds.new('globaled volume')
+    osl.world.use_nodes = True
+    volumes = osl.world.node_tree
+    volumes.links.new(volumes.nodes.new('ShaderNodeVolumeScatter').outputs[0], volumes.nodes['World Output'].inputs[
+        'Volume'])
+    assert exported().requests.getvalue(), 'osl scene of an area light and a world volume'
+    osl.world = world
+    bpy.data.objects.remove(area)
     # A function returning per hit where the shader exits otherwise: after it, the shader goes on where it returned
     script = nodes.new('ShaderNodeScript')
     script.script = bpy.data.texts.new('left.osl')
