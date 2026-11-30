@@ -1575,7 +1575,8 @@ SOCKETS_OF = {'EMISSION': (('Color', 'RGBA', 1), ('Strength', 'VALUE', 1)),
         ('Rotation', 'VALUE', 0), ('IOR', 'VALUE', 1.5), ('Normal', 'VECTOR', 0), ('Tangent', 'VECTOR', 0),
         ('Thin Film Thickness', 'VALUE', 0), ('Thin Film IOR', 'VALUE', 1.33)),
     'BSDF_TRANSPARENT': (('Color', 'RGBA', 1),),
-    'BSDF_SHEEN': (('Color', 'RGBA', 0.8), ('Roughness', 'VALUE', 0.5), ('Normal', 'VECTOR', 0))}
+    'BSDF_SHEEN': (('Color', 'RGBA', 0.8), ('Roughness', 'VALUE', 0.5), ('Normal', 'VECTOR', 0)),
+    'BSDF_TOON': (('Color', 'RGBA', 0.8), ('Size', 'VALUE', 0.5), ('Smooth', 'VALUE', 0), ('Normal', 'VECTOR', 0))}
 CLOSURES = {'emission': ('EMISSION', lambda a: {}), 'background': ('BACKGROUND', lambda a: {}),
     'diffuse': ('BSDF_DIFFUSE', lambda a: {'Normal': a[0]}),
     'oren_nayar': ('BSDF_DIFFUSE', lambda a: {'Normal': a[0], 'Roughness': a[1]}),
@@ -1584,10 +1585,19 @@ CLOSURES = {'emission': ('EMISSION', lambda a: {}), 'background': ('BACKGROUND',
     'refraction': ('BSDF_REFRACTION', lambda a: {'Normal': a[0], 'IOR': a[1]}),
     'transparent': ('BSDF_TRANSPARENT', lambda a: {}),
     'sheen_bsdf': ('BSDF_SHEEN', lambda a: {'Normal': a[0], 'Color': a[1], 'Roughness': a[2]}),
+    'oren_nayar_diffuse_bsdf': ('BSDF_DIFFUSE', lambda a: {'Normal': a[0], 'Color': a[1], 'Roughness': a[2]}),
+    'translucent_bsdf': ('BSDF_TRANSLUCENT', lambda a: {'Normal': a[0], 'Color': a[1]}),
+    'transparent_bsdf': ('BSDF_TRANSPARENT', lambda a: {}), 'uniform_edf': ('EMISSION', lambda a: {'Color': a[0]}),
+    'ashikhmin_velvet': ('BSDF_SHEEN', lambda a: {'Normal': a[0], 'Roughness': a[1]}),
+    **{f'{part}_toon': ('BSDF_TOON', lambda a: {'Normal': a[0], 'Size': a[1], 'Smooth': a[2]}) for part in ('diffuse',
+        'glossy')},
     # microfacet(distribution, N, U, alpha x and y, eta, refract): reflection, refraction or both by refract; Blender's
     # roughness the root of alpha
     'microfacet': (lambda a: ('BSDF_GLOSSY', 'BSDF_REFRACTION', 'BSDF_GLASS')[a[6]],
         lambda a: {'Normal': a[1], 'Roughness': ('POWER', a[3], 0.5), **({'IOR': a[5]} if a[6] else {})})}
+# Of a closure, its node's options other than a Multiscatter GGX distribution: the Sheen BSDF's and Toon BSDF's
+OPTIONS = {'ashikhmin_velvet': {'distribution': 'ASHIKHMIN'}, 'diffuse_toon': {'component': 'DIFFUSE'},
+    'glossy_toon': {'component': 'GLOSSY'}}
 NODES['GIVEN'] = lambda node, inputs, index: node.value  # A closure's argument, as an input linked to its value
 def linked(source):  # A stand-in input linked to the output of a stand-in node
     taker = Default(source.outputs[0].name, source.outputs[0].type, None)
@@ -1602,7 +1612,8 @@ def surfaced(closures):  # Of a script's closure value, its weighted closures, t
         given['Color'] = given.get('Color', 1) if weight is None else ('MULTIPLY', given['Color'], weight) if (
             'Color' in given) else weight  # None: unweighted
         node = types.SimpleNamespace(type=kind, mute=False, name=f'{name} closure', internal_links=[],
-            distribution='MULTI_GGX', outputs=[Default('BSDF', 'SHADER', None)], inputs=Inputs(
+            **{'distribution': 'MULTI_GGX', **OPTIONS.get(name, {})},
+            outputs=[Default('BSDF', 'SHADER', None)], inputs=Inputs(
             Default(n, t, d) if n not in given or n == 'Normal' and given[n] is GLOBALS['N'] else linked(
             types.SimpleNamespace(type='GIVEN', mute=False, outputs=[Default(n, t, None)], inputs=Inputs(),
             value=given[n] if isinstance(given[n], tuple) else triple(given[n]))) for n, t, d in SOCKETS_OF[kind]))
