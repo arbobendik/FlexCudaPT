@@ -4445,8 +4445,9 @@ branched()
 # the Geometry node's Position, Normal and Incoming turned in, time 0.5, getattribute as the Texture Coordinate and
 # Object Info nodes, transform as the Vector Transform node, backfacing() as the Geometry node's Backfacing, raytype()
 # as the Light Path node, luminance(), sincos(), round() and hypot() as the RGB to BW and Math nodes, a printf() as
-# nothing, NDC, the ray depth and a color attribute by name as the Texture Coordinate, Light Path and Attribute nodes; a
-# global, attribute or space Flex lacks is refused by name
+# nothing, NDC, the ray depth and a color attribute by name as the Texture Coordinate, Light Path and Attribute nodes,
+# colors in HSV and HSL as the Combine and Separate Color nodes; a global, attribute or space Flex lacks is refused by
+# name
 def globaled():  # OSL globals
     shown, osl = bpy.context.window.scene, opened('osl globals')
     bm = bmesh.new()
@@ -4490,6 +4491,13 @@ def globaled():  # OSL globals
     links.new(geometry.outputs['Position'], gray.inputs[0])
     links.new(geometry.outputs['Position'], split.inputs[0])
     x, y = split.outputs['X'], split.outputs['Y']
+    hsv, hsl, separated = nodes.new('ShaderNodeCombineColor'), nodes.new('ShaderNodeCombineColor'), nodes.new(
+        'ShaderNodeSeparateColor')
+    hsv.mode, hsl.mode, separated.mode, hsv.inputs[1].default_value, hsv.inputs[2].default_value = 'HSV', 'HSL', \
+        'HSV', 1, 1
+    for socket, taker in ((x, hsv.inputs[0]), (x, hsl.inputs[0]), (y, hsl.inputs[1]), (split.outputs['Z'],
+            hsl.inputs[2]), (geometry.outputs['Position'], separated.inputs[0])):
+        links.new(socket, taker)
     spaced = {}  # A vector and a normal between two named spaces each
     for kind, source, target in (('VECTOR', 'OBJECT', 'CAMERA'), ('NORMAL', 'OBJECT', 'WORLD')):
         spaced[kind] = nodes.new('ShaderNodeVectorTransform')
@@ -4512,7 +4520,10 @@ def globaled():  # OSL globals
             ('getattribute("NDC", Color);', coordinates.outputs['Window']),
             ('float d = 0; getattribute("path:ray_depth", d); Color = d;', path.outputs['Ray Depth']),
             ('getattribute("Col", Color);', read.outputs['Color']),
-            ('float f = 0; getattribute("Col", f); Color = f;', read.outputs['Fac'])):
+            ('float f = 0; getattribute("Col", f); Color = f;', read.outputs['Fac']),
+            ('Color = color("hsv", P[0], 1, 1);', hsv.outputs[0]),
+            ('Color = transformc("hsl", "rgb", color(P[0], P[1], P[2]));', hsl.outputs[0]),
+            ('color c = transformc("hsv", color(P)); Color = c[1];', separated.outputs[1])):
         assert scripted('    ' + body + '\n') == noded(socket), ('osl global', body)
     links.remove(light.inputs['Color'].links[0])
     light.inputs['Color'].default_value = (0.5, 0.5, 0.5, 1)
