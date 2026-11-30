@@ -3371,6 +3371,37 @@ class DATA_PT_flex_light(bpy.types.Panel):  # A light's settings the engine read
                 and (name != 'temperature' or light.use_temperature): self.layout.prop(light, name)
         self.layout.prop(light, 'use_shadow', text='Cast Shadow')
 
+class DATA_PT_flex_lens(bpy.types.Panel):  # A panorama's or custom camera's settings, Blender's, which its lens panel
+    bl_label = 'Projection'  # draws for Cycles alone
+    bl_space_type = 'PROPERTIES'
+    bl_region_type = 'WINDOW'
+    bl_context = 'data'
+    bl_parent_id = 'DATA_PT_lens'
+
+    @classmethod
+    def poll(cls, context):
+        return context.engine == Flex.bl_idname and context.camera and context.camera.type in ('PANO', 'CUSTOM')
+
+    def draw(self, context):
+        camera = context.camera
+        self.layout.use_property_split = True
+        if camera.type == 'CUSTOM':  # Its script, internal or a file, its refresh and its parameters
+            self.layout.row().prop(camera, 'custom_mode', text=' ', expand=True)
+            row = self.layout.row(align=True)
+            row.prop(camera, 'custom_filepath' if camera.custom_mode == 'EXTERNAL' else 'custom_shader', text=' ')
+            row.operator('object.camera_custom_update', icon='FILE_REFRESH', text='')
+            for key in camera.cycles_custom.keys():
+                self.layout.prop(camera.cycles_custom, f'["{key}"]', text=bpy.path.display_name(key))
+            return
+        self.layout.prop(camera, 'panorama_type')
+        for name in {'FISHEYE_EQUIDISTANT': ('fisheye_fov',), 'FISHEYE_EQUISOLID': ('fisheye_lens', 'fisheye_fov'),
+                'EQUIRECTANGULAR': ('latitude_min', 'latitude_max', 'longitude_min', 'longitude_max'),
+                'FISHEYE_LENS_POLYNOMIAL': ('fisheye_fov', *(f'fisheye_polynomial_k{i}' for i in range(5))),
+                'CENTRAL_CYLINDRICAL': ('central_cylindrical_range_v_min', 'central_cylindrical_range_v_max',
+                'central_cylindrical_range_u_min', 'central_cylindrical_range_u_max', 'central_cylindrical_radius')
+                }.get(camera.panorama_type, ()):
+            self.layout.prop(camera, name)
+
 class OBJECT_PT_flex_visibility(bpy.types.Panel):  # An object's visibility the engine reads
     bl_label = 'Visibility'
     bl_space_type = 'PROPERTIES'
@@ -3482,8 +3513,8 @@ HANDLERS = ((bpy.app.handlers.render_init, persist), (bpy.app.handlers.render_pr
 WORLD_PROPERTIES = {'flex_sample_light': bpy.props.BoolProperty(name='Sample World Light', description='Sample the '
     'world toward its bright parts, as lights are; off, bounces alone reach it, faster where little of it is seen',
     default=True, update=lambda world, _: world.update_tag())}  # Its change an update of the world, exported anew
-CLASSES = (FlexPreferences, Flex, RENDER_PT_flex, RENDER_PT_flex_restir, DATA_PT_flex_light, OBJECT_PT_flex_visibility,
-    WORLD_PT_flex)
+CLASSES = (FlexPreferences, Flex, RENDER_PT_flex, RENDER_PT_flex_restir, DATA_PT_flex_light, DATA_PT_flex_lens,
+    OBJECT_PT_flex_visibility, WORLD_PT_flex)
 
 # Timer: once make install has replaced this build, has Blender unregister, reload and register the extension
 def reload():
