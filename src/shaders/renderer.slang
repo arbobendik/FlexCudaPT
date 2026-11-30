@@ -1647,6 +1647,7 @@ struct VkScene : IScene {
     [ForceInline] bool shadowFirst() { return false; }
     // Whether the world reads Light Path, its sky samples then asked per lobe
     [ForceInline] bool worldReadsPath() { return used(WORLD_PATH); }
+    bool flagsEscapes() { return false; } // No denoising guides on Vulkan
     // The surface at a path's hit
     FKSurface surfaceAtPath(FKHit hit, float3 origin, uint init_random_state, float width, uint layer, uint depth,
         uint lobe, float3 dir) {
@@ -1678,6 +1679,7 @@ struct VkScene : IScene {
             fcpt.Ray(ray.camera, false, ray.lobe, float(ray.depth), ray.length, ray.width), glow);
         return {medium.scatter, medium.extinction, medium.g};
     }
+    void scattered(float3 scatter, float3 extinction) {} // No denoising guides on Vulkan
     float3 hitPosition(FKHit hit) { return fcpt.hitPosition(scene, scene.vertices, nativeHit(hit)); }
     float3x3 worldTriangle(uint instance_index, uint triangle_index) {
         const Corners corner = corners(scene.vertices, scene.instances[instance_index], triangle_index);
