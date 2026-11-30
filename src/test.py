@@ -4488,6 +4488,19 @@ def globaled():  # OSL globals
     links.remove(light.inputs['Color'].links[0])
     light.inputs['Color'].default_value = (0.5, 0.5, 0.5, 1)
     assert scripted('    Color = time;\n') == exported().requests.getvalue(), 'osl time'
+    # A function returning per hit where the shader exits otherwise: after it, the shader goes on where it returned
+    script = nodes.new('ShaderNodeScript')
+    script.script = bpy.data.texts.new('left.osl')
+    script.script.write('void f(output color c, float x) {\n    if (x > 0.5) { c = 0.5; return; }\n'
+        '    else { c = 0.75; exit(); }\n}\nshader left(output color Color = 0) {\n    color c = 0;\n    f(c, P[0]);\n'
+        '    Color = c + 1;\n}\n')
+    Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
+    module['PROGRAMS'].clear()  # Translated anew, not as a node removed at the same address was
+    color = module['translated'](script, [])['Color']
+    nodes.remove(script)
+    for p, value in ((0.25, 0), (0.75, 1.5)):
+        at = module['fold'](module['mapped'](color, lambda e: numpy.full(3, p) if e == ('POSITION',) else None, {}))
+        assert numpy.all(at == value), ('osl return or exit', p, at, value)
     # What Flex lacks raises in the export, which Blender reports on stderr from a depsgraph handler and goes on from
     for body, named in (('Color = Ps;', 'the global Ps'), ('getattribute("geom:name", Color);',
             "getattribute of 'geom:name'"), ('Color = transform("raster", P);', "the space 'raster'")):
