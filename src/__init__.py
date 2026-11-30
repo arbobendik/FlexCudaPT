@@ -120,7 +120,7 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'HAIR': lambda level: level, 'PHASE': lambda g: g, 'WORLD': None, 'GRID': None, 'VELVET': lambda v: v,
     'SKY': None, 'TOON': lambda toon: toon, 'SELECT': lambda c, a, b: numpy.where(c != 0, a, b), 'PANORAMA': None,
     'DISPERSION': lambda k: k, 'WORLD_PATH': None, 'TRIANGLE': None, 'NOISE_EXTRA': None,
-    'COAT': lambda coat: coat}
+    'COAT': lambda coat: coat, 'LOOP': None, 'CARRIED': None, 'NEXT': None}
 # Surface: expressions of its normal, albedo, metallic, roughness, emissive, transparency, ior, specular tint, specular
 # level, coverage, absorption, density, scattering color, translucent color, sheen color and roughness, and anisotropy,
 # its rotation and tangent, the last six of which a program carries only marked
@@ -140,6 +140,9 @@ LIVE = (10, 11, 12, 19)
 # reflect nothing, and rays pass through a portal without a position or direction; any other shader is diffuse. The
 # Translucent BSDF's color, which its diffuse lobe transmits, is the surface's translucent color, and the Sheen BSDF's
 # color the surface's sheen color, over a black base.
+# Inputs of theirs counting within 0 and 1 alone, as Cycles', but the sheen's weight, which has no most
+SHARES = {'Alpha', 'Metallic', 'Roughness', 'Transmission Weight', 'Subsurface Weight', 'Sheen Weight',
+    'Sheen Roughness', 'Coat Weight', 'Coat Roughness'}
 SHADERS = {'BSDF_PRINCIPLED': ('Base Color', 'Metallic', 'Roughness', 'Emission Color', 'Emission Strength',
         'Transmission Weight', 'IOR'), 'BSDF_METALLIC': ('Base Color', 1, 'Roughness', 0, 0, 0, 1.5),
     'EEVEE_SPECULAR': ('Base Color', 0, 'Roughness', 'Emissive Color', 1, 'Transparency', 1.5),
@@ -499,6 +502,10 @@ AFFINE = {'ADD': lambda a, b: True, 'SUBTRACT': lambda a, b: True, 'MULTIPLY': l
     'DOT_PRODUCT': lambda a, b: not (a and b), 'DIVIDE': lambda a, b: not b, 'UNASSOCIATE': lambda color, alpha: True,
     'MULTIPLY_ADD': lambda a, b, c: not (a and b), 'ROTATE': lambda vector, axis, angle: not (axis or angle)}
 POINTS = ('GENERATED', 'UV')  # What units read: undeformed, so no motion bakes them again; the UV alone, over UV space
+# Steps reading what a Bump's shift moves (Shading.at()), and loops' carried values, which may: a height of none bends
+# no normal
+MOVED = ('UV', 'GENERATED', 'OBJECT', 'POSITION', 'VERTEX_COLOR', 'VERTEX_ALPHA', 'CAMERA_POINT', 'WINDOW', 'FOOTPRINT',
+    'CARRIED')
 READ_COSTS = {'IMAGE_LINEAR': 5, 'IMAGE_CUBIC': 17}  # Texel fetches of the reads a unit over UV space may take
 # Largest change of an expression of math on the point inputs per unit of one of them, as its derivative halfway along
 # all, the noises in it held (their frequencies count of their own); infinite unless it's a function of the inputs
@@ -875,6 +882,24 @@ def emit(expression, ops, textures, texels, alphas, uses, slots=None, shift=None
     if name == 'UNASSOCIATE':
         return emit(('DIVIDE', *operands) if operands[1][-1].key in alphas else operands[0], ops, textures, texels,
             alphas, uses, slots, shift, keys)
+    if name in ('LOOP', 'CARRIED'):  # ('LOOP', j, n, k, k first values, k bodies): the first values carried, the bodies
+        # run 1 to n times on their CARRIED values, ('CARRIED', i, tag), until carried 0's x is not 0; its value carried
+        # j. Refused: n under 1, k over SLOTS, j not under k, a loop in a body (the interpreters keep one loop's state),
+        # a tag another loop of the program has (its bodies' parts would be shared)
+        if name == 'LOOP':
+            tags = {e[2] for e in walked(operands[3 + operands[2]:]) if e[0] == 'CARRIED'}
+            if operands[1] < 1 or not 0 <= operands[0] < operands[2] <= SLOTS or any(e[0] == 'LOOP' for e in walked(
+                    operands[3:])) or any(keys.setdefault(('loop', tag), id(expression)) != id(expression)
+                    for tag in tags):
+                raise ValueError('Flex: a loop step of no run, too many or no such values, nested or of a shared tag')
+            for k, part in enumerate(operands[3:]):
+                emit(part, ops, textures, texels, alphas, uses, slots, shift, keys)
+                if k + 1 == operands[2]: ops.append(([*OPS].index('LOOP'), operands[1], operands[2], 0))
+            ops.append(([*OPS].index('NEXT'), 0, operands[2], 0))
+        ops.append(([*OPS].index('CARRIED'), operands[0], 0, 0))
+        if slots is None: uses[key] = [1, numpy.ones(3)]
+        elif uses[key][0] > 1: slots[key] = len(slots); ops[-1] = (*ops[-1], None, slots[key])
+        return numpy.ones(3)
     source = operands[-1] if name in READS else None
     payload = texture(operands.pop(), textures, texels) if name in (*READS, 'GRID') else (0, 0, 0, numpy.ones(4))
     if name == 'EQUIRECTANGULAR' and len(operands) > 1: payload = operands.pop(), 0, 0, numpy.ones(4)  # Its rows'
@@ -911,8 +936,28 @@ def fold(expression, memo=None):  # The expression with its operations on consta
     if id(expression) not in memo: memo[id(expression)] = folded(expression, memo)
     return memo[id(expression)]
 
+def walked(expressions):  # The steps of the expressions, each once
+    seen, pending = {}, [e for e in expressions if isinstance(e, tuple)]
+    while pending:
+        e = pending.pop()
+        if id(e) not in seen: seen[id(e)] = e; pending += [p for p in e[1:] if isinstance(p, tuple)]
+    return seen.values()
+
+def ran(j, n, k, *parts):  # A loop's value carried at its end, of constant first values run as the shader runs it
+    if n < 1: return None
+    carried = list(parts[:k])
+    put = lambda e, memo: e if not isinstance(e, tuple) else memo[id(e)] if id(e) in memo else memo.setdefault(id(e),
+        carried[e[1]] if e[0] == 'CARRIED' else (e[0], *(put(p, memo) for p in e[1:])))
+    for _ in range(int(n)):
+        carried = (lambda memo: [fold(put(part, memo)) for part in parts[k:]])({})
+        if any(isinstance(c, tuple) for c in carried): return None
+        if triple(carried[0])[0] != 0: break
+    return carried[j]
+
 def folded(expression, memo):
     name, *operands = (fold(part, memo) if isinstance(part, tuple) else part for part in expression)
+    if name == 'LOOP' and not any(isinstance(x, tuple) for x in operands[3:3 + operands[2]]) and (value := ran(
+            *operands)) is not None: return value
     if name not in ('UNASSOCIATE', 'SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET',
         'TOON', 'DISPERSION', 'COAT') and OPS[name] and not any(isinstance(x, tuple) for x in operands):
         return OPS[name](*(triple(operand) for operand in operands))
@@ -924,6 +969,8 @@ def folded(expression, memo):
     # A rotation by no angle, as a mapping's at its defaults; a product with zero, and zero divided, zero where
     # undefined as Blender's
     if name == 'ROTATE' and not isinstance(operands[2], tuple) and not numpy.any(operands[2]): return operands[0]
+    # A bump of a height its shifted points read the same: its normal, as op_BUMP bends it by no difference
+    if name == 'BUMP' and not any(e[0] in MOVED for e in walked(operands[1:4])): return operands[0]
     if name == 'MULTIPLY' and any(not isinstance(value, tuple) and not numpy.any(value) for value in operands) \
             or name == 'DIVIDE' and not isinstance(operands[0], tuple) and not numpy.any(operands[0]):
         return numpy.zeros(3)
@@ -1681,9 +1728,10 @@ CLOSURES = {'emission': ('EMISSION', lambda a: {}), 'background': ('BACKGROUND',
     'microfacet': (lambda a: ('BSDF_GLOSSY', 'BSDF_REFRACTION', 'BSDF_GLASS')[a[6]],
         lambda a: {'Normal': a[1], 'Roughness': ('POWER', a[3], 0.5), **({'IOR': a[5]} if a[6] else {})})}
 # Of a closure, its node's options other than a Multiscatter GGX distribution: the Sheen BSDF's and Toon BSDF's
-OPTIONS = {'ashikhmin_velvet': {'distribution': 'ASHIKHMIN'}, 'diffuse_toon': {'component': 'DIFFUSE'},
-    'glossy_toon': {'component': 'GLOSSY'}, 'conductor_bsdf': {'fresnel_type': 'F82'},
-    'microfacet_f82_tint': {'fresnel_type': 'F82'}, 'coefficients': {'phase': 'HENYEY_GREENSTEIN'}}
+OPTIONS = {'ashikhmin_velvet': {'distribution': 'ASHIKHMIN', 'sigma': True},  # Its Roughness a sigma, past 1 too
+    'diffuse_toon': {'component': 'DIFFUSE'}, 'glossy_toon': {'component': 'GLOSSY'},
+    'conductor_bsdf': {'fresnel_type': 'F82'}, 'microfacet_f82_tint': {'fresnel_type': 'F82'},
+    'coefficients': {'phase': 'HENYEY_GREENSTEIN'}}
 NODES['GIVEN'] = lambda node, inputs, index: node.value  # A closure's argument, as an input linked to its value
 def linked(source):  # A stand-in input linked to the output of a stand-in node
     taker = Default(source.outputs[0].name, source.outputs[0].type, None)
@@ -2057,6 +2105,25 @@ def animated(socket):  # Whether the socket's value is keyframed or driven, whic
     bag = data and data.action and anim_utils.action_get_channelbag_for_slot(data.action, data.action_slot)
     return bool(data and (data.drivers.find(path) or bag and bag.fcurves.find(path)))
 
+def floating(value):  # Whether it reads a float image, whose pixels its bounds take, too many to at each export
+    return any(isinstance(x, ImageRead) and x.node.image and x.node.image.is_float for e in walked([value])
+        for x in e[1:])
+
+def unit(socket, groups):  # Whether its value stays within 0 and 1, by the output linked, or by its bounds
+    link = fed(socket, groups)
+    node, name = (link.from_node, link.from_socket.name) if link and not link.from_node.mute else (None, '')
+    if node and (node.type == 'FRESNEL' or node.type == 'LAYER_WEIGHT' and not node.inputs['Normal'].is_linked or
+        (node.type, name[:3]) in (('NEW_GEOMETRY', 'Bac'), ('LIGHT_PATH', 'Is ')) or node.type == 'TEX_IMAGE' and
+        node.image and node.image.source == 'FILE' and node.image.file_format in ('PNG', 'JPEG') and not
+        node.image.is_dirty and node.image.colorspace_settings.name in ('sRGB', 'Non-Color')): return True
+    if node and node.type == 'MIX' and node.clamp_factor and node.data_type in ('FLOAT', 'RGBA') and node.blend_type \
+            == 'MIX':  # Between its two
+        return all(unit(input, groups) for input in node.inputs if input.enabled and input.name in 'AB')
+    value = fold(resolve(socket, groups))
+    if floating(value): return False
+    box = bounds(value, {}, {})
+    return box is not None and (box[0] >= 0).all() and (box[1] <= 1).all()
+
 def resolve(socket, groups=()):
     link = fed(socket, groups)
     if not link and socket.type == 'SHADER': return BLACK
@@ -2071,8 +2138,14 @@ def resolve(socket, groups=()):
     # An input an option hides reads as under the option showing it, the closest Flex renders: Subsurface Scattering's
     # IOR and roughness, which Christensen-Burley and Random Walk (Skin) hide, as Random Walk reads them
     hidden = ('IOR', 'Roughness') if node.type == 'SUBSURFACE_SCATTERING' else ()
-    get = lambda name, default=0: next(resolve(input, groups) for input in node.inputs if input.name == name) \
-        if name in node.inputs or name in hidden else default
+    def get(name, default=0):
+        if name not in node.inputs and name not in hidden: return default
+        input = next(input for input in node.inputs if input.name == name)
+        value = resolve(input, groups)
+        if name not in SHARES or hasattr(node, 'sigma') or not input.is_linked or unit(input, groups) or \
+                name != 'Alpha' and floating(value):
+            return value  # A float image's as it is, but an Alpha's: its limit would bake it anew, where it's plain
+        return fold(('MAXIMUM', 0, value) if name == 'Sheen Weight' else clamp(value))
     if node.type == 'GROUP_INPUT': value = resolve(groups[-1].inputs[index], groups[:-1])
     elif node.mute or not (node.type in NODES or node.type == 'GROUP' or output.type == 'SHADER'):
         value = ([resolve(passed.from_socket, groups) for passed in node.internal_links if passed.to_socket == output]
@@ -2082,7 +2155,9 @@ def resolve(socket, groups=()):
         value = resolve(inner.inputs[index], (*groups, node))
     elif node.type in NODES:
         inputs = [resolve(input, groups) for input in node.inputs if input.enabled]
-        if node.type == 'MIX_RGB' or node.type == 'MIX' and node.clamp_factor: inputs[0] = clamp(inputs[0])
+        # A shader mix's factor too, but one within 0 and 1
+        if node.type == 'MIX_RGB' or node.type == 'MIX' and node.clamp_factor or node.type == 'MIX_SHADER' and \
+                not unit(node.inputs[0], groups): inputs[0] = clamp(inputs[0])
         SIDE['groups'] = groups
         value = NODES[node.type](node, inputs, index)
         if node.type in ('MATH', 'MIX_RGB') and node.use_clamp or node.type == 'MIX' and node.clamp_result:
@@ -2384,6 +2459,8 @@ class Default:  # An input at its value, linked to nothing, as resolve() reads i
     links, is_output, enabled, id_data = (), False, True, types.SimpleNamespace(animation_data=None)
     def __init__(self, name, type, value): self.name, self.type, self.default_value = name, type, value
     def path_from_id(self, prop): return prop
+    @property
+    def is_linked(self): return bool(self.links)
 class Inputs(list):  # A node's inputs, by order and by name
     def __contains__(self, name): return any(input.name == name for input in self)
     def __getitem__(self, key): return next(i for i in self if i.name == key) if isinstance(key, str) else \
@@ -2928,6 +3005,10 @@ class Flex(bpy.types.RenderEngine):
                 slots.clear()
                 emitted = emit(surface, ops, textures, texels, alpha, uses, slots, keys=keyed)
                 last = {slot: k for k, op in enumerate(ops[first:], first) for slot in reads(op)}
+                ends = [k for k in range(first, len(ops)) if ops[k][0] == [*OPS].index('NEXT')]  # Each loop's: what it
+                for start, end in zip([k for k in range(first, len(ops)) if ops[k][0] == [*OPS].index('LOOP')], ends):
+                    last.update({s: end for s, k in last.items() if start < k < end})  # reads kept to its last run
+                carried = max([op[2] for op in ops[first:] if op[0] == [*OPS].index('LOOP')], default=0)
                 taken, renamed, stored, crowded = set(), {}, {}, set()
                 for k in range(first, len(ops)):
                     for slot in keeps(ops[k]):
@@ -2936,7 +3017,7 @@ class Flex(bpy.types.RenderEngine):
                     if len(taken) > len(crowded): crowded = {s for s in stored if last[s] >= k}
                     for slot in reads(ops[k]):
                         if last[slot] == k: taken.discard(renamed[slot])
-                if len(crowded) <= SLOTS:
+                if len(crowded) <= SLOTS - carried:  # The last slots its loops' carried values'
                     ops[first:] = [(code, renamed[op[0]], 0, 0) if code == load else (code | (op[3] is not None and
                         renamed[op[3]] << 8) | (op[4] is not None and KEEP | renamed[op[4]] << 13), *op[:3])
                         if len(op) > 3 else (code, *op) for code, *op in ops[first:]]
