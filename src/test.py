@@ -4775,7 +4775,8 @@ def closured():  # OSL closures
 closured()
 
 # A Script node's texture() of a file exports as the Image Texture node on the same file does, byte for byte: at the
-# point (s, 1 - t), OSL's interp and wrap as the node's interpolation and extension; other options refused by name
+# point (s, 1 - t), OSL's interp and wrap as the node's interpolation and extension, environment() as the Environment
+# Texture node; other options refused by name
 def textured():  # OSL texture()
     shown, osl = bpy.context.window.scene, opened('osl texture')
     bm = bmesh.new()
@@ -4820,6 +4821,36 @@ def textured():  # OSL texture()
         read.interpolation, read.extension = interpolation, extension
         links.new(read.outputs['Color'], light.inputs['Color'])
         assert exported().requests.getvalue() == piped, ('osl texture', options)
+    # environment() of the file as the Environment Texture node on it along the direction given turned to OSL's
+    # latlong lookup, y up: the node read at (z, x, y)
+    script = nodes.new('ShaderNodeScript')
+    script.script = bpy.data.texts.new('environed.osl')
+    script.script.write('shader environed(string File = "", output color Color = 0) {\n'
+        '    Color = environment(File, N, "interp", "linear");\n}\n')
+    Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
+    script.inputs['File'].default_value = path
+    links.new(script.outputs['Color'], light.inputs['Color'])
+    piped = exported().requests.getvalue()
+    # Its image read at OSL's latlong (u, v) of its direction d, as OpenImageIO's environment(), y up: 0.5 -
+    # atan2(d.x, d.z) / 2 pi and 0.5 + asin(d.y) / pi
+    module['PROGRAMS'].clear()  # Translated anew, not as a node removed at the same address was
+    found = lambda e: e if e[0] == 'EQUIRECTANGULAR' else next((f for x in e[1:] if isinstance(x, tuple) and (
+        f := found(x))), None)
+    at = found(module['translated'](script, [path])['Color'])
+    for d in ((0.6, 0.8, 0), (0, 0.6, 0.8), (-0.8, 0, 0.6)):
+        uv = module['fold'](module['mapped'](at, lambda e: numpy.array(d) if e == ('NORMAL',) else 0 if e == (
+            'BACKFACING',) else None, {}))
+        assert numpy.allclose(uv[:2], (0.5 - numpy.arctan2(d[0], d[2]) / (2 * numpy.pi), 0.5 + numpy.arcsin(d[1])
+            / numpy.pi)), ('osl environment latlong', d, uv)
+    nodes.remove(script)
+    around = nodes.new('ShaderNodeTexEnvironment')
+    around.image, around.interpolation = read.image, 'Linear'
+    split, turned = nodes.new('ShaderNodeSeparateXYZ'), nodes.new('ShaderNodeCombineXYZ')
+    links.new(nodes.new('ShaderNodeNewGeometry').outputs['Normal'], split.inputs[0])
+    for k, axis in enumerate('ZXY'): links.new(split.outputs[axis], turned.inputs[k])
+    links.new(turned.outputs[0], around.inputs['Vector'])
+    links.new(around.outputs['Color'], light.inputs['Color'])
+    assert exported().requests.getvalue() == piped, 'osl environment'
     # An option Flex lacks raises in the export, which Blender reports on stderr from a depsgraph handler
     reported, stderr, export = io.StringIO(), sys.stderr, lambda _, graph: exported(graph)
     bpy.app.handlers.depsgraph_update_post.append(export)
