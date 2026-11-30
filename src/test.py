@@ -5296,6 +5296,15 @@ def lensed():  # OSL camera scripts
     data = lit.camera.data
     perspective = render(lit, 32)
     template = open(os.path.join(bpy.utils.system_resource('SCRIPTS'), 'templates_osl', 'basic_camera.osl')).read()
+    # Its refresh compiles the script and makes its parameters, at their defaults, as Blender's own engine's does
+    data.type, data.custom_mode, data.custom_shader = 'CUSTOM', 'INTERNAL', bpy.data.texts.new('refreshed.osl')
+    data.custom_shader.write(template)
+    data.cycles_custom['stale'], data.cycles_custom['focal_length'] = 1, 'of another type'
+    with bpy.context.temp_override(object=lit.camera, active_object=lit.camera, camera=data):
+        bpy.ops.object.camera_custom_update()
+    assert dict(data.cycles_custom) == {'focal_length': 90} and data.custom_bytecode_hash, ('custom camera update',
+        dict(data.cycles_custom))
+    data.type, data.custom_bytecode, data.custom_bytecode_hash = 'PERSP', '', ''
     def through(body, **parameters):  # The image through a custom camera of the script and its parameters
         data.type, data.custom_mode = 'CUSTOM', 'INTERNAL'
         data.custom_shader = bpy.data.texts.new('osl camera.osl')
