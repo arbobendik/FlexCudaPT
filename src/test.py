@@ -4615,6 +4615,28 @@ def branched():  # A Script node's ifs and loops
     sys.stderr = stderr
     bpy.app.handlers.depsgraph_update_post.remove(export)
     assert 'a computation deeper than 200 steps' in reported.getvalue(), ('deep script', reported.getvalue())
+    # A loop step runs its bodies on its carried values at least once and at most n times, until the first's x is not 0:
+    # Newton's square root of 2 from 1, done once a step moves it under 1e-6, folds at export to sqrt 2; from a per-hit
+    # start it emits once, its first values, LOOP, its bodies once, NEXT and CARRIED, fewer steps than 5 unrolled take
+    x = ('CARRIED', 1, 'root')
+    step = ('MULTIPLY', ('ADD', x, ('DIVIDE', 2, x)), 0.5)
+    done = ('LESS_THAN', ('MAXIMUM', ('SUBTRACT', x, step), ('SUBTRACT', step, x)), 1e-6)
+    assert numpy.allclose(flex.fold(('LOOP', 1, 50, 2, 0, 1.0, done, step)), math.sqrt(2)), 'loop folded'
+    emitted = lambda e, ops, uses: (flex.emit(e, [], {}, [], set(), uses), flex.emit(e, ops, {}, [], set(), uses, {}),
+        [[*flex.OPS][op[0] & flex.CODE] for op in ops])[2]  # Counted, then emitted
+    codes, unrolled = emitted(('LOOP', 1, 50, 2, 0, ('POSITION',), done, step), [], {}), ('POSITION',)
+    for _ in range(5): unrolled = ('MULTIPLY', ('ADD', unrolled, ('DIVIDE', 2, unrolled)), 0.5)
+    assert codes[:4] == ['PUSH', 'POSITION', 'LOOP', 'CARRIED'] and codes[-2:] == ['NEXT', 'CARRIED'] and len(codes) \
+        < len(emitted(unrolled, [], {})), ('loop emitted', codes)
+    # As the interpreters run it: a done flag in y and z alone runs all n bodies; refused at export, not run otherwise,
+    # a loop of no run, one in another's body, two of one tag, one of more values than slots or of a value it lacks
+    count = ('CARRIED', 1, 'counting')
+    counted = lambda n, done, by=1: ('LOOP', 1, n, 2, 0, 0, done, ('ADD', count, by))
+    assert numpy.allclose(flex.fold(counted(5, numpy.array((0, 1, 1)))), 5), 'done by x alone'
+    refusal = lambda e: concurrent.futures.ThreadPoolExecutor(1).submit(flex.emit, e, [], {}, [], set(), {}).exception()
+    wide = ('LOOP', 1, 5, flex.SLOTS + 1, *[0] * (flex.SLOTS + 1), *[('ADD', count, 1)] * (flex.SLOTS + 1))
+    assert all(isinstance(refusal(e), ValueError) for e in (counted(0, 0), counted(5, 0, counted(2, 0)), ('ADD',
+        counted(3, 0), counted(4, 0, 2)), wide, ('LOOP', 2, 5, 2, 0, 0, 0, ('ADD', count, 1)))), 'loops refused'
     bpy.context.window.scene = shown
 branched()
 
