@@ -5347,6 +5347,21 @@ def lensed():  # OSL camera scripts
     preferences.device = was
     bpy.context.window.scene = shown
 lensed()
+# Under Flex a panorama's and a custom camera's settings, which Blender's lens panel draws for its own engine alone,
+# are drawn in its Projection sub-panel: the type's own fields, and the script, its refresh and its parameters
+drawn = []
+recorder = types.SimpleNamespace(use_property_split=False, prop=lambda data, name, **_: drawn.append(name),
+    operator=lambda name, **_: drawn.append(name))
+recorder.row = lambda **_: recorder
+lens = bpy.data.cameras.new('projection panel')
+lens.type, lens.panorama_type = 'PANO', 'FISHEYE_EQUISOLID'
+shown = types.SimpleNamespace(engine=flex.Flex.bl_idname, camera=lens)
+flex.DATA_PT_flex_lens.draw(types.SimpleNamespace(layout=recorder), shown)
+assert flex.DATA_PT_flex_lens.poll(shown) and drawn == ['panorama_type', 'fisheye_lens', 'fisheye_fov'], drawn
+drawn.clear()
+lens.type, lens.custom_mode, lens.cycles_custom['focal_length'] = 'CUSTOM', 'INTERNAL', 50.0
+flex.DATA_PT_flex_lens.draw(types.SimpleNamespace(layout=recorder), shown)
+assert drawn == ['custom_mode', 'custom_shader', 'object.camera_custom_update', '["focal_length"]'], drawn
 
 # A Principled coat of IOR 1.5, smooth, over a black base reflecting nothing of its own, on a sphere seen as the sheen
 # row sees its own under the white sky: at each view cosine it reflects the dielectric Fresnel there, each pixel over
