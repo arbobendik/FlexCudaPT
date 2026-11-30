@@ -17,6 +17,7 @@ struct Camera { float3 origin, x, y, z; Lens lens; };
 // A panorama: its number, 0 for none, its parameters (the range of directions over u and v, or a fisheye's) and the
 // shift of its window
 struct Projection { uint type; float range[8], shift[2]; };
+static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's first step in range[0], run per sample
 [UnscopedEnum] enum Code : uint { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY, DOT_PRODUCT,
     MAXIMUM, LOGARITHM, MULTIPLY_ADD, IMAGE_LINEAR, ALPHA_LINEAR, DIVIDE, SNAP, GENERATED, NOISE, IMAGE_CUBIC,
     ALPHA_CUBIC, POWER, EXPONENT, MINIMUM, LESS_THAN, FLOOR, MODULO, SINE, COSINE, TANGENT, ARCSINE, ARCCOSINE,
@@ -730,8 +731,9 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
             const float3 forward = normalize(cross(c.y, c.x));
             const float3 q = c.lens.ortho != 0 ? d - c.z : d * (dot(c.z, forward) / dot(d, forward)) - c.z; // On its
             // image plane
-            const float2 uv = code == WINDOW && PANORAMIC(scene.cameraProjection) ? unpanorama(scene.cameraProjection,
-                local(c, d)) : float2(dot(q, c.x) / dot(c.x, c.x) + 1, dot(q, c.y) / dot(c.y, c.y) + 1) / 2;
+            const float2 uv = code == WINDOW && PANORAMIC(scene.cameraProjection)
+                && scene.cameraProjection.type != CUSTOM_CAMERA ? unpanorama(scene.cameraProjection, local(c, d))
+                : float2(dot(q, c.x) / dot(c.x, c.x) + 1, dot(q, c.y) / dot(c.y, c.y) + 1) / 2;
             stack[top++] = code == CAMERA_POINT ? float3(dot(d, normalize(c.x)), dot(d, normalize(c.y)),
                 dot(d, forward)) : float3(uv, 0);
         } break;
@@ -1080,6 +1082,7 @@ Surface shade(Scene* scene, uint instance, uint triangle, float s, float t, floa
 // ReSTIR PT Enhanced (Lin, Kettunen and Wyman 2026), paths in primary sample space
 
 // Random streams besides the per vertex ones
+static const uint STREAM_JITTER = 192u; // A custom camera's uniforms, white
 static const uint STREAM_SELECT = 193u;
 
 // Camera and primary hit of a pixel
@@ -1336,8 +1339,21 @@ Domain pixelDomain(Scene* scene, Camera camera, Projection projection, int pixel
     float3 direction = camera.lens.ortho != 0 ? normalize(cross(camera.y, camera.x)) : normalize(plane);
     float3 origin = camera.lens.ortho != 0 ? camera.origin + plane : camera.origin;
     const float u = x / size.x + projection.shift[0], v = 1 - y / size.y + projection.shift[1];
-    if (PANORAMIC(projection)) direction = normalize(world(camera, panorama(projection, u, v)));
-    const bool blind = PANORAMIC(projection) && !panoramaSees(projection, u, v); // Off its circle or disc: black
+    const bool custom = PANORAMIC(projection) && projection.type == CUSTOM_CAMERA;
+    if (PANORAMIC(projection) && !custom) direction = normalize(world(camera, panorama(projection, u, v)));
+    bool blind = PANORAMIC(projection) && !custom && !panoramaSees(projection, u, v); // Off its circle or disc: black
+    if (custom) { // Its program's ray at the raster point u, v up from the bottom left and three uniforms, from its
+        // space (x right, y up, z forward) into the world's by the panorama frame's (x forward, y left, z up)
+        uint state = stream(seed, STREAM_JITTER);
+        const float3 sample = float3(random(state), random(state), random(state));
+        const Info info = {{0, 0, 0}, {0, 0, 0, 0}, 0, 0, {1, 0, 0, 0, 1, 0, 0, 0, 1}};
+        const Surface lens = shade(scene, uint(projection.range[0]), sample, float3x3(float3(0), float3(0), float3(0)),
+            Point(u, v, float3(0), float3(0), float4(0), float3(u, v, 0), 0, 0, NONE, 0), sample, false,
+            Ray(true, false, LOBE_NONE, 0, 0), info);
+        origin = camera.origin + world(camera, float3(lens.albedo.z, -lens.albedo.x, lens.albedo.y));
+        direction = normalize(world(camera, float3(lens.normal.z, -lens.normal.x, lens.normal.y)));
+        blind = all(lens.emissive == float3(0, 0, 0)) || !isfinite(dot(direction, direction));
+    }
     if (camera.lens.aperture > 0) {
         const float2 point = aperture(camera.lens, seed);
         const float3 offset = normalize(camera.x) * point.x + normalize(camera.y) * point.y;
@@ -1360,8 +1376,9 @@ Domain pixelDomain(Scene* scene, Camera camera, Projection projection, int pixel
     // A pixel's cone: from the lens a point spreading by the angle the pixel spans, orthographic a pixel wide
     const float across = 2 * length(camera.x) / size.x;
     return Domain(start, hit.triangle == NONE ? start + direction : hitPosition(scene, scene.vertices, hit),
-        hit, camera.lens.ortho != 0 ? across : 0, camera.lens.ortho != 0 ? 0 : blind ? -1 : PANORAMIC(projection)
-        ? spread(projection, u, v, 1.0f / size.x, 1.0f / size.y) : across / length(plane)); // Blind: -1
+        hit, camera.lens.ortho != 0 ? across : 0, camera.lens.ortho != 0 ? 0 : blind ? -1 : custom ? 1.0f / size.x
+        : PANORAMIC(projection) ? spread(projection, u, v, 1.0f / size.x, 1.0f / size.y) : across / length(plane));
+    // Blind: -1; a panorama's cone by its pixel's span, a custom camera's a radian's share of a pixel
 }
 
 // World: equirectangular texture along the direction
@@ -1933,6 +1950,7 @@ SampleBSDF sampleHair(Scene* scene, Surface surface, float3 in_dir, uint state) 
 // Pixel coordinates a camera sees a position at
 float2 project(Camera camera, Projection projection, float3 position, uint3 size) {
     const float3 d = position - camera.origin;
+    if (PANORAMIC(projection) && projection.type == CUSTOM_CAMERA) return float2(-1, -1); // None to reproject
     if (PANORAMIC(projection)) {
         const float2 uv = unpanorama(projection, local(camera, d));
         return float2((uv.x - projection.shift[0]) * size.x, (1 - uv.y + projection.shift[1]) * size.y);
