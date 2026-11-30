@@ -8039,26 +8039,42 @@ __device__ float geometryOffset(float3  t0_0, float3  t1_0, float3  t2_2, float3
     return clamp_0(dot_0(_S2157 * _S2164, uvw_0), 0.0f, _S2156 * 0.125f);
 }
 
+__device__ bool passesLight(float transmission_2, float3  translucent_1)
+{
+    bool _S2165 = transmission_2 > 0.0f;
+    bool _S2166;
+    if(_S2165)
+    {
+        _S2166 = true;
+    }
+    else
+    {
+        float _S2167 = rgb_to_greyscale(translucent_1);
+        _S2166 = _S2167 > 0.0f;
+    }
+    return _S2166;
+}
+
 __device__ Weights normalWeights(float3  in_dir_13, float3  n_16, BSDFMaterial material_29, float eta_i_10, float eta_o_9)
 {
-    float3  _S2165 = negate_0(in_dir_13);
-    float _S2166 = sign_0(dot_0(n_16, _S2165));
-    float3  _S2167 = n_16 * make_float3 (_S2166);
-    CoatFrame _S2168 = coatFrame(material_29, _S2167);
-    float3  _S2169 = make_float3 (0.0f);
-    bool _S2170 = (material_29.coat) > 0.0f;
-    float3  _S2171 = _slang_select(_S2170, _S2168.normal,_S2169);
-    AnisotropicFrame _S2172 = anisotropicFrame(material_29, _S2167);
-    SheenProfile _S2173 = sheenProfile(_S2165, _S2167, material_29);
-    float3  _S2174 = coatSeries(_S2168, material_29);
-    Weights _S2175 = lobeWeights(in_dir_13, _S2165, _S2167, _S2167, _S2171, _S2167, _S2171, _S2172, _S2173, _S2168, _S2174, material_29, eta_i_10, eta_o_9);
-    return _S2175;
+    float3  _S2168 = negate_0(in_dir_13);
+    float _S2169 = sign_0(dot_0(n_16, _S2168));
+    float3  _S2170 = n_16 * make_float3 (_S2169);
+    CoatFrame _S2171 = coatFrame(material_29, _S2170);
+    float3  _S2172 = make_float3 (0.0f);
+    bool _S2173 = (material_29.coat) > 0.0f;
+    float3  _S2174 = _slang_select(_S2173, _S2171.normal,_S2172);
+    AnisotropicFrame _S2175 = anisotropicFrame(material_29, _S2170);
+    SheenProfile _S2176 = sheenProfile(_S2168, _S2170, material_29);
+    float3  _S2177 = coatSeries(_S2171, material_29);
+    Weights _S2178 = lobeWeights(in_dir_13, _S2168, _S2170, _S2170, _S2174, _S2170, _S2174, _S2175, _S2176, _S2171, _S2177, material_29, eta_i_10, eta_o_9);
+    return _S2178;
 }
 
 __device__ float stratifiedWavelengthU(uint pixel_1, uint n_17, float u_4)
 {
-    uint _S2176 = wavelengthStratum(pixel_1, n_17);
-    return (float(_S2176) + u_4) / 128.0f;
+    uint _S2179 = wavelengthStratum(pixel_1, n_17);
+    return (float(_S2179) + u_4) / 128.0f;
 }
 
 __device__ float3  straightThrough(BSDFMaterial material_30)
@@ -8068,29 +8084,29 @@ __device__ float3  straightThrough(BSDFMaterial material_30)
 
 __device__ float hairRow(float3  in_dir_14, float3  t_14, float3  out_dir_3, uint p_14, float w_20, float alpha_9, uint nt_0)
 {
-    uint _S2177 = p_14 % 4U;
-    float _S2178 = w_20 * HAIR_WIDTHS_0[_S2177];
-    float _S2179 = (F32_asin((clamp_0(dot_0(out_dir_3, t_14), -1.0f, 1.0f)))) - (F32_asin((clamp_0(dot_0(in_dir_14, t_14), -1.0f, 1.0f)))) - HAIR_TILTS_0[_S2177] * alpha_9;
-    return ((F32_asinh((_S2179 / _S2178))) / (F32_asinh((3.14159274101257324f / _S2178))) + 1.0f) * 0.5f * float(nt_0);
+    uint _S2180 = p_14 % 4U;
+    float _S2181 = w_20 * HAIR_WIDTHS_0[_S2180];
+    float _S2182 = (F32_asin((clamp_0(dot_0(out_dir_3, t_14), -1.0f, 1.0f)))) - (F32_asin((clamp_0(dot_0(in_dir_14, t_14), -1.0f, 1.0f)))) - HAIR_TILTS_0[_S2180] * alpha_9;
+    return ((F32_asinh((_S2182 / _S2181))) / (F32_asinh((3.14159274101257324f / _S2181))) + 1.0f) * 0.5f * float(nt_0);
 }
 
 __device__ float hairColumn(float3  in_dir_15, float3  t_15, float3  out_dir_4, uint np_0)
 {
-    float3  _S2180 = worldToTangent(out_dir_4, t_15);
-    float3  _S2181 = worldToTangent(in_dir_15, t_15);
-    return (F32_frac((((F32_atan2((_S2180.z), (_S2180.x + 1.17549435082228751e-38f))) - (F32_atan2((- _S2181.z), (1.17549435082228751e-38f - _S2181.x)))) / 6.28318548202514648f + 0.5f))) * float(np_0);
+    float3  _S2183 = worldToTangent(out_dir_4, t_15);
+    float3  _S2184 = worldToTangent(in_dir_15, t_15);
+    return (F32_frac((((F32_atan2((_S2183.z), (_S2183.x + 1.17549435082228751e-38f))) - (F32_atan2((- _S2184.z), (1.17549435082228751e-38f - _S2184.x)))) / 6.28318548202514648f + 0.5f))) * float(np_0);
 }
 
 __device__ float3  hairDirection(float3  in_dir_16, float3  t_16, uint p_15, float row_0, float column_0, float w_21, float alpha_10, uint nt_1, uint np_1)
 {
-    float3  _S2182 = worldToTangent(in_dir_16, t_16);
-    uint _S2183 = p_15 % 4U;
-    float _S2184 = w_21 * HAIR_WIDTHS_0[_S2183];
-    float _S2185 = (F32_asin((clamp_0(dot_0(in_dir_16, t_16), -1.0f, 1.0f)))) + HAIR_TILTS_0[_S2183] * alpha_10 + _S2184 * (F32_sinh(((row_0 * 2.0f / float(nt_1) - 1.0f) * (F32_asinh((3.14159274101257324f / _S2184))))));
-    float _S2186 = column_0 * 2.0f * 3.14159274101257324f / float(np_1) - 3.14159274101257324f + (F32_atan2((- _S2182.z), (1.17549435082228751e-38f - _S2182.x)));
-    float _S2187 = (F32_cos((_S2185)));
-    float3  _S2188 = tangentToWorld(make_float3 (_S2187 * (F32_cos((_S2186))), (F32_sin((_S2185))), _S2187 * (F32_sin((_S2186)))), t_16);
-    return _S2188;
+    float3  _S2185 = worldToTangent(in_dir_16, t_16);
+    uint _S2186 = p_15 % 4U;
+    float _S2187 = w_21 * HAIR_WIDTHS_0[_S2186];
+    float _S2188 = (F32_asin((clamp_0(dot_0(in_dir_16, t_16), -1.0f, 1.0f)))) + HAIR_TILTS_0[_S2186] * alpha_10 + _S2187 * (F32_sinh(((row_0 * 2.0f / float(nt_1) - 1.0f) * (F32_asinh((3.14159274101257324f / _S2187))))));
+    float _S2189 = column_0 * 2.0f * 3.14159274101257324f / float(np_1) - 3.14159274101257324f + (F32_atan2((- _S2185.z), (1.17549435082228751e-38f - _S2185.x)));
+    float _S2190 = (F32_cos((_S2188)));
+    float3  _S2191 = tangentToWorld(make_float3 (_S2190 * (F32_cos((_S2189))), (F32_sin((_S2188))), _S2190 * (F32_sin((_S2189)))), t_16);
+    return _S2191;
 }
 
 __device__ float3  occluderTransmittance(float3  toward_1, float3  n_18, BSDFMaterial material_31, float coverage_1)
@@ -8098,20 +8114,20 @@ __device__ float3  occluderTransmittance(float3  toward_1, float3  n_18, BSDFMat
     float3  through_3;
     if((material_31.ior) == 1.0f)
     {
-        float3  _S2189 = straightThrough(material_31);
-        through_3 = _S2189;
+        float3  _S2192 = straightThrough(material_31);
+        through_3 = _S2192;
     }
     else
     {
         through_3 = make_float3 (0.0f);
     }
-    CoatFrame _S2190 = coatFrame(material_31, n_18);
-    bool _S2191 = (_S2190.ior) > 0.0f;
-    if(_S2191)
+    CoatFrame _S2193 = coatFrame(material_31, n_18);
+    bool _S2194 = (_S2193.ior) > 0.0f;
+    if(_S2194)
     {
-        float _S2192 = fresnel((F32_abs((dot_0(_S2190.normal, toward_1)))), 1.0f, _S2190.ior);
-        float3  _S2193 = mix_0(make_float3 (1.0f), make_float3 (1.0f - _S2192) * material_31.coat_tint, material_31.coat);
-        float3  through_4 = through_3 * _S2193;
+        float _S2195 = fresnel((F32_abs((dot_0(_S2193.normal, toward_1)))), 1.0f, _S2193.ior);
+        float3  _S2196 = mix_0(make_float3 (1.0f), make_float3 (1.0f - _S2195) * material_31.coat_tint, material_31.coat);
+        float3  through_4 = through_3 * _S2196;
         through_3 = through_4;
     }
     return through_3 * make_float3 (coverage_1) + make_float3 (1.0f - coverage_1);
@@ -8119,10 +8135,10 @@ __device__ float3  occluderTransmittance(float3  toward_1, float3  n_18, BSDFMat
 
 __device__ Shift walk_hook(Domain dom_9, Reservoir r_9, bool replay_3, float scale_5, Selection * sel_9)
 {
-    Domain _S2194 = dom_9;
-    Reservoir _S2195 = r_9;
-    Shift _S2196 = walk_0(&_S2194, &_S2195, replay_3, scale_5, sel_9);
-    return _S2196;
+    Domain _S2197 = dom_9;
+    Reservoir _S2198 = r_9;
+    Shift _S2199 = walk_0(&_S2197, &_S2198, replay_3, scale_5, sel_9);
+    return _S2199;
 }
 
 __device__ void restir_initial_hook(uint3  global_invocation_id_3)
@@ -8168,11 +8184,11 @@ __device__ uint noiseWhite(uint x_27, uint y_6, uint t_17, uint size_1)
         {
             break;
         }
-        uint _S2197 = size_1 - 1U;
-        uint _S2198 = (x_27 + size_1 / 2U) & _S2197;
-        bool _S2199 = i_28 < 2U;
-        uint _S2200 = _slang_select(_S2199, x_27,_S2198);
-        uint l_5 = _S2200;
+        uint _S2200 = size_1 - 1U;
+        uint _S2201 = (x_27 + size_1 / 2U) & _S2200;
+        bool _S2202 = i_28 < 2U;
+        uint _S2203 = _slang_select(_S2202, x_27,_S2201);
+        uint l_5 = _S2203;
         uint r_10 = y_6;
         uint k_4 = 0U;
         for(;;)
@@ -8184,91 +8200,91 @@ __device__ uint noiseWhite(uint x_27, uint y_6, uint t_17, uint size_1)
             {
                 break;
             }
-            uint _S2201 = hash(((r_10 ^ (t_17 << 16U)) ^ (k_4 << 28U)) ^ ((i_28 & 1U) << 31U));
-            uint _S2202 = l_5 ^ (_S2201 & _S2197);
+            uint _S2204 = hash(((r_10 ^ (t_17 << 16U)) ^ (k_4 << 28U)) ^ ((i_28 & 1U) << 31U));
+            uint _S2205 = l_5 ^ (_S2204 & _S2200);
             uint k_5 = k_4 + 1U;
             l_5 = r_10;
-            r_10 = _S2202;
+            r_10 = _S2205;
             k_4 = k_5;
         }
-        uint _S2203 = l_5 + r_10 * size_1;
-        uint _S2204 = size_1 * size_1;
-        uint _S2205;
-        if(_S2204 >= 65536U)
+        uint _S2206 = l_5 + r_10 * size_1;
+        uint _S2207 = size_1 * size_1;
+        uint _S2208;
+        if(_S2207 >= 65536U)
         {
-            uint _S2206 = _S2203 / (_S2204 / 65536U);
-            _S2205 = _S2206;
+            uint _S2209 = _S2206 / (_S2207 / 65536U);
+            _S2208 = _S2209;
         }
         else
         {
-            uint _S2207 = 65536U / _S2204;
-            _S2205 = _S2203 * _S2207;
+            uint _S2210 = 65536U / _S2207;
+            _S2208 = _S2206 * _S2210;
         }
-        ranks_0[i_28] = _S2205;
+        ranks_0[i_28] = _S2208;
         uint i_29 = i_28 + 1U;
         i_28 = i_29;
     }
-    bool _S2208 = (ranks_0[int(0)]) == 65535U;
-    bool _S2209;
-    if(_S2208)
+    bool _S2211 = (ranks_0[int(0)]) == 65535U;
+    bool _S2212;
+    if(_S2211)
     {
-        _S2209 = (ranks_0[int(1)]) == 65535U;
+        _S2212 = (ranks_0[int(1)]) == 65535U;
     }
     else
     {
-        _S2209 = false;
+        _S2212 = false;
     }
-    bool _S2210 = (ranks_0[int(2)]) == 65535U;
-    bool _S2211;
-    if(_S2210)
+    bool _S2213 = (ranks_0[int(2)]) == 65535U;
+    bool _S2214;
+    if(_S2213)
     {
-        _S2211 = (ranks_0[int(3)]) == 65535U;
-    }
-    else
-    {
-        _S2211 = false;
-    }
-    if(_S2209)
-    {
-        _S2209 = (ranks_0[int(3)]) != 65535U;
+        _S2214 = (ranks_0[int(3)]) == 65535U;
     }
     else
     {
-        _S2209 = false;
+        _S2214 = false;
     }
-    if(_S2209)
+    if(_S2212)
     {
-        _S2209 = true;
+        _S2212 = (ranks_0[int(3)]) != 65535U;
     }
     else
     {
-        if(_S2211)
+        _S2212 = false;
+    }
+    if(_S2212)
+    {
+        _S2212 = true;
+    }
+    else
+    {
+        if(_S2214)
         {
-            _S2209 = (ranks_0[int(1)]) != 65535U;
+            _S2212 = (ranks_0[int(1)]) != 65535U;
         }
         else
         {
-            _S2209 = false;
+            _S2212 = false;
         }
     }
-    uint _S2212 = ranks_0[int(0)];
-    uint _S2213 = ranks_0[int(1)];
-    uint _S2214 = ranks_0[int(3)];
-    uint _S2215 = _slang_select(_S2209, _S2214,_S2213);
-    return _S2212 | (_S2215 << 16U);
+    uint _S2215 = ranks_0[int(0)];
+    uint _S2216 = ranks_0[int(1)];
+    uint _S2217 = ranks_0[int(3)];
+    uint _S2218 = _slang_select(_S2212, _S2217,_S2216);
+    return _S2215 | (_S2218 << 16U);
 }
 
 __device__ uint3  noiseBlock(uint sweep_0, uint colour_0, uint block_0, uint size_2)
 {
-    uint _S2216 = hash(sweep_0 * 7919U + 1U);
-    uint _S2217 = size_2 / 16U;
-    uint _S2218 = block_0 % _S2217;
-    uint _S2219 = block_0 / _S2217;
-    uint _S2220 = _S2219 % _S2217;
-    uint _S2221 = block_0 / (_S2217 * _S2217);
-    uint3  _S2222 = make_uint3 (_S2218, _S2220, _S2221);
-    uint3  _S2223 = make_uint3 (colour_0 & 1U, (colour_0 >> 1U) & 1U, colour_0 >> 2U);
-    return _S2222 * make_uint3 (16U) + _S2223 * make_uint3 (8U) + make_uint3 (_S2216 & 7U, (_S2216 >> 3U) & 7U, (_S2216 >> 6U) & 7U);
+    uint _S2219 = hash(sweep_0 * 7919U + 1U);
+    uint _S2220 = size_2 / 16U;
+    uint _S2221 = block_0 % _S2220;
+    uint _S2222 = block_0 / _S2220;
+    uint _S2223 = _S2222 % _S2220;
+    uint _S2224 = block_0 / (_S2220 * _S2220);
+    uint3  _S2225 = make_uint3 (_S2221, _S2223, _S2224);
+    uint3  _S2226 = make_uint3 (colour_0 & 1U, (colour_0 >> 1U) & 1U, colour_0 >> 2U);
+    return _S2225 * make_uint3 (16U) + _S2226 * make_uint3 (8U) + make_uint3 (_S2219 & 7U, (_S2219 >> 3U) & 7U, (_S2219 >> 6U) & 7U);
 }
 
 #undef Matrix
