@@ -1849,20 +1849,24 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
                     at = lambda seed: fractal(('ADD', point, offset(seed, dims)[0]), ('ADD', w, offset(seed, dims)[1]))
                     values[args[0]] = ('WHITE_NOISE', point, vector(dims, int(color), w)) if NOISE_KINDS[kind] is None \
                         else vector(fractal(point, w), at(dims), at(dims + 1)) if color else fractal(point, w)
-            elif op == 'texture' and isinstance(operands[0], str):  # As an Image Texture node of the file and options
-                options = dict(zip(operands[3::2], args[5::2]))  # Each option's name and the variable holding its value
+            elif op in ('texture', 'environment') and isinstance(operands[0], str):  # As an Image Texture node of the
+                # file and options, an environment() as an Environment Texture node, equirectangular along its direction
+                at = 3 if op == 'texture' else 2  # Each option's name and the variable holding its value
+                options = dict(zip(operands[at::2], args[at + 2::2]))
                 named = {o: values[a] for o, a in options.items() if o != 'alpha'}
                 if set(options) - {'interp', 'wrap', 'alpha'} or not all(map(isinstance, named.values(), [str] * len(
                         named))) or named.get('interp', 'smartcubic') not in TEXTURE_INTERPOLATIONS or named.get('wrap',
                         'periodic') not in TEXTURE_WRAPS:
                     refused(f'texture options {options} other than a constant interp, wrap and alpha')
                 path = bpy.path.abspath(operands[0])
-                stand = types.SimpleNamespace(type='TEX_IMAGE', name=f'texture of {path}', projection='FLAT',
+                stand = types.SimpleNamespace(type='TEX_IMAGE' if op == 'texture' else 'TEX_ENVIRONMENT',
+                    name=f'{op} of {path}', projection='FLAT' if op == 'texture' else 'EQUIRECTANGULAR',
                     image=on_main(lambda: bpy.data.images.load(path, check_existing=True), f"the image '{path}'"),
                     projection_blend=0, inputs=[types.SimpleNamespace(is_linked=True)],
                     interpolation=TEXTURE_INTERPOLATIONS[named.get('interp', 'smartcubic')],
                     extension=TEXTURE_WRAPS[named.get('wrap', 'periodic')])
-                point = vector(operands[1], ('SUBTRACT', 1, operands[2]), 0)  # t down the image, as Cycles reads it
+                point = vector(operands[1], ('SUBTRACT', 1, operands[2]), 0) if op == 'texture' else operands[1]  # t
+                # down the image, as Cycles reads it
                 read = image(stand, [point], 0)
                 values[args[0]] = ('DOT_PRODUCT', read, numpy.eye(3)[0]) if kinds[0] == 'float' else read
                 if 'alpha' in options: values[options['alpha']] = image(stand, [point], 1)

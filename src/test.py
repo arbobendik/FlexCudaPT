@@ -4721,7 +4721,8 @@ def closured():  # OSL closures
 closured()
 
 # A Script node's texture() of a file exports as the Image Texture node on the same file does, byte for byte: at the
-# point (s, 1 - t), OSL's interp and wrap as the node's interpolation and extension; other options refused by name
+# point (s, 1 - t), OSL's interp and wrap as the node's interpolation and extension, environment() as the Environment
+# Texture node; other options refused by name
 def textured():  # OSL texture()
     shown, osl = bpy.context.window.scene, opened('osl texture')
     bm = bmesh.new()
@@ -4766,6 +4767,21 @@ def textured():  # OSL texture()
         read.interpolation, read.extension = interpolation, extension
         links.new(read.outputs['Color'], light.inputs['Color'])
         assert exported().requests.getvalue() == piped, ('osl texture', options)
+    # environment() of the file as the Environment Texture node on it along the direction given
+    script = nodes.new('ShaderNodeScript')
+    script.script = bpy.data.texts.new('environed.osl')
+    script.script.write('shader environed(string File = "", output color Color = 0) {\n'
+        '    Color = environment(File, N, "interp", "linear");\n}\n')
+    Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
+    script.inputs['File'].default_value = path
+    links.new(script.outputs['Color'], light.inputs['Color'])
+    piped = exported().requests.getvalue()
+    nodes.remove(script)
+    around = nodes.new('ShaderNodeTexEnvironment')
+    around.image, around.interpolation = read.image, 'Linear'
+    links.new(nodes.new('ShaderNodeNewGeometry').outputs['Normal'], around.inputs['Vector'])
+    links.new(around.outputs['Color'], light.inputs['Color'])
+    assert exported().requests.getvalue() == piped, 'osl environment'
     # An option Flex lacks raises in the export, which Blender reports on stderr from a depsgraph handler
     reported, stderr, export = io.StringIO(), sys.stderr, lambda _, graph: exported(graph)
     bpy.app.handlers.depsgraph_update_post.append(export)
