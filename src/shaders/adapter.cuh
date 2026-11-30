@@ -114,6 +114,8 @@ static __device__ __forceinline__ bool fcptDispersionUsed() { return used(DISPER
 static __device__ __forceinline__ constexpr bool fcptShadowFirst() { return true; }
 // Whether the world reads Light Path, so that a sky sample asks it as each lobe's ray at the next depth sees it
 static __device__ __forceinline__ bool fcptWorldReadsPath() { return used(WORLD_PATH); }
+// Whether the walk flags an escape's lobe, for denoising guides following escapes: none do
+static __device__ __forceinline__ constexpr bool fcptFlagsEscapes() { return false; }
 // A hair fiber's scattering, as the renderer's walk takes it: of its fiber along hair by its level, its color and the
 // specular tint, which are all the hair's BSDF reads of a surface
 static __device__ SampleBSDF fcptConnectHair(float3 hair, float3 albedo, float3 tint, float3 in_dir, float3 out_dir) {
