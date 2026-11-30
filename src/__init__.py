@@ -1736,6 +1736,16 @@ class Elements:  # An array's values, element by element
 class Entries(Elements):  # A matrix's 16 values, row by row: points are rows, by it from the right, as OSL's
     pass
 
+def depth(values):  # Of the values, the deepest step's depth from its deepest leaf, counted without recursion
+    deep, pending = {}, [value for value in values if isinstance(value, tuple)]
+    while pending:
+        waiting = [p for p in pending[-1][1:] if isinstance(p, tuple) and id(p) not in deep]
+        if waiting: pending += waiting
+        else:
+            e = pending.pop()
+            deep[id(e)] = 1 + max((deep[id(p)] for p in e[1:] if isinstance(p, tuple)), default=0)
+    return max(deep.values(), default=0)
+
 def translated(node, inputs, scope=None):  # Of a Script node, its outputs by name as expressions of its inputs: its
     # main code run on expressions in order, its globals and attributes those of the scope (else a shading point's);
     # what that cannot express is refused by name
@@ -1788,6 +1798,53 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
         for kind, where, then in entries:
             for name, value in then.items():
                 if value is not values[name]: values[name] = chosen(where, value, values[name])
+    def lowered(at, jumps, started, outer, count):  # A loop too deep unrolled as a LOOP step tagged by node and place:
+        # carried after 2 flags, stopped and returned, what it changes per hit that a body, later step or output reads,
+        # packed last, at most 3; its body run once, alike at 2 iterations; its breaks and returns per hit flagged
+        thens = [then for scope, before in zip(scopes, outer) for _, _, then in scope[len(before):]]  # Its exits'
+        final, tag = dict(values), f'{node.as_pointer()} {at}'
+        changed = [n for n in values if any(v[n] is not started[n] and not isinstance(v[n], int) for v in (values,
+            *thens))]
+        later = [n for n in changed if symbols[n][0] == 'oparam' or any(n in a for _, a, _ in steps[jumps[3] - first:])]
+        def built(names):  # Its bodies carrying the names, at iterations 0 and 1, else None
+            bodies = []
+            for k in (0, 1):
+                values.clear(), values.update(started)
+                scopes[:] = [list(scope) for scope in outer] + [[]]
+                for _ in range(k): run(jumps[0], jumps[1]), run(jumps[1], jumps[2]), run(jumps[2], jumps[3])
+                values.update({n: ('CARRIED', 2 + i, tag) for i, n in enumerate(names)})
+                scopes[-1] = []
+                run(jumps[0], jumps[1])
+                scopes.append([])
+                end = run(jumps[1], jumps[2])
+                inner = scopes.pop()
+                ended([e for e in inner if e[0] == 'continue'])
+                exits = [e for e in inner if e[0] != 'continue'] + scopes.pop()
+                if end or any(e[0] == 'exit' for e in exits): return
+                run(jumps[2], jumps[3])
+                new = {n: values[n] for n in names}
+                for _, where, then in exits: new = {n: ('SELECT', where, then[n], v) for n, v in new.items()}
+                taken = lambda kinds: functools.reduce(lambda a, e: ('MAXIMUM', a, e[1]), [e for e in exits
+                    if e[0] in kinds], ('CARRIED', 2 - len(kinds), tag))
+                kept = [('SELECT', ('CARRIED', 0, tag), ('CARRIED', 2 + i, tag), new[n]) for i, n in enumerate(names)]
+                outs = [taken(('return',))] * any(e[0] == 'return' for e in exits) + [kept[names.index(n)]
+                    for n in later]
+                bodies.append([taken(('break', 'return')), taken(('return',)), *kept, vector(*(outs + [0, 0, 0])[:3])])
+            return bodies if [*map(expression_key, bodies[0])] == [*map(expression_key, bodies[1])] else None
+        bodies = built(changed) if len(later) <= 2 and all(symbols[n][1] in ('float', 'int') for n in later) and not \
+            any(isinstance(final[n], (list, str, Elements)) for n in changed) else None
+        needed, reads = set(later), lambda b: {e[1] - 2 for e in walked([b]) if e[0] == 'CARRIED' and e[1] > 1}
+        while bodies and (more := set().union(*(reads(bodies[0][2 + changed.index(n)]) for n in needed), *map(reads,
+                bodies[0][:2])) - {changed.index(n) for n in needed}): needed |= {changed[i] for i in more}
+        names = [n for n in changed if n in needed]
+        bodies = bodies and built(names)
+        values.clear(), values.update(final)
+        scopes[:] = [list(scope) for scope in outer]
+        if not bodies or any(e[0] == 'LOOP' for e in walked(bodies[0])): return
+        loop = ('LOOP', 2 + len(names), count, 3 + len(names), 0, 0, *(started[n] for n in names), 0, *bodies[0])
+        returns = bodies[0][1][0] != 'CARRIED'  # Whether it returns per hit
+        values.update({n: ('DOT_PRODUCT', loop, numpy.eye(3)[i + returns]) for i, n in enumerate(later)})
+        if returns: left('return', ('DOT_PRODUCT', loop, numpy.eye(3)[0]), dict(values))
     def run(start, stop):  # Steps start to stop as OSL runs them: an if by its condition, loops unrolled; 'break',
         k = start  # 'continue', 'return' or 'exit' where one ends them early
         while k < stop:
@@ -1812,7 +1869,9 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
                 for name, value in (() if end or otherwise else taken.items()):
                     if value is not values[name]: values[name] = chosen(where, value, values[name])
             elif op in ('for', 'while', 'dowhile'):  # Init, then condition, body and step, the body first in dowhile's
+                outer = [list(scope) for scope in scopes]
                 run(at + 1, jumps[0])
+                started = dict(values)
                 scopes.append([])  # Its breaks per hit, chosen at its end, and each body's continues at the body's
                 end = None
                 for count in range(LOOPS + 1):
@@ -1832,6 +1891,8 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
                 ended([e for e in entries if e[0] == 'break'])
                 scopes[-1] += [e for e in entries if e[0] != 'break']
                 if end in ('return', 'exit'): return end
+                if op != 'dowhile' and not end and depth([v for n, v in values.items() if v is not started[n]]) > DEPTH:
+                    lowered(at, jumps, started, outer, count)
             elif op == 'functioncall':  # Its body, where it returns per hit chosen at its end; an exit kept on
                 scopes.append([])
                 end = run(at + 1, jumps[0])
@@ -2026,15 +2087,7 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
     ended(scopes[0])
     outputs = {name: surfaced(values[name]) if type == 'closure color' else values[name] if name in values else
         refused(f'{type} outputs') for name, (kind, type, _) in symbols.items() if kind == 'oparam'}
-    # Each step's depth from its deepest leaf, counted without recursion
-    deep, pending = {}, [value for value in outputs.values() if isinstance(value, tuple)]
-    while pending:
-        waiting = [p for p in pending[-1][1:] if isinstance(p, tuple) and id(p) not in deep]
-        if waiting: pending += waiting
-        else:
-            e = pending.pop()
-            deep[id(e)] = 1 + max((deep[id(p)] for p in e[1:] if isinstance(p, tuple)), default=0)
-    if max(deep.values(), default=0) > DEPTH: refused(f'a computation deeper than {DEPTH} steps')
+    if depth(outputs.values()) > DEPTH: refused(f'a computation deeper than {DEPTH} steps')
     return outputs
 NODES['SCRIPT'] = lambda node, inputs, index: translated(node, inputs)[node.outputs[index].identifier]
 

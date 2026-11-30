@@ -4587,7 +4587,8 @@ def branched():  # A Script node's ifs and loops
     # A loop that builds a computation deeper than the exporter takes is refused by name: its export raises in a
     # depsgraph handler, which Blender reports on stderr and goes on from
     nodes.remove(nodes['Script'])
-    lit('    for (int i = 0; i < 300; i++) Color += Fac * i;\n')
+    lit('    float s = 0; for (int i = 0; i < 300; i++) s += Fac * i;\n'
+        '    for (int i = 0; i < 300; i++) Color += Fac * i;\n')
     reported, stderr, export = io.StringIO(), sys.stderr, lambda _, graph: exported(graph)
     bpy.app.handlers.depsgraph_update_post.append(export)
     sys.stderr = reported
@@ -4595,6 +4596,21 @@ def branched():  # A Script node's ifs and loops
     sys.stderr = stderr
     bpy.app.handlers.depsgraph_update_post.remove(export)
     assert 'a computation deeper than 200 steps' in reported.getvalue(), ('deep script', reported.getvalue())
+    # Too deep unrolled, a loop exports as LOOP steps: two nodes of one Newton script, on Generated X and Y, each its
+    # own loop reading its own carried values; a value kept in a slot before it read in it, not kept over in it
+    nodes.remove(nodes['Script'])
+    lit('    float x = 1 + Fac, r = x;\n    for (int i = 0; i < 50; i++) { float s = (r + x / r) / 2;\n'
+        '        if (abs(s - r) < 1e-7) { r = s; break; } r = s; }\n    Color = r;\n')
+    (second := nodes.new('ShaderNodeScript')).script, added = nodes['Script'].script, nodes.new('ShaderNodeVectorMath')
+    Viewport.engine.update_script_node(types.SimpleNamespace(report=print), second)
+    for a, b in ((x.outputs['Y'], second.inputs[0]), (nodes['Script'].outputs[0], added.inputs[0]),
+            (second.outputs[0], added.inputs[1]), (added.outputs[0], light.inputs['Color'])): links.new(a, b)
+    w = numpy.frombuffer(exported().requests.getvalue(), 'u4')
+    ops = w[11:11 + 4 * w[2]].reshape(-1, 4); codes = [[*module['OPS']][c & 255] for c in ops[:, 0]]
+    kept, held = lambda a, b: {c >> 13 & 31 for c in ops[a:b, 0] if c >> 27 & 1}, lambda a, b: {t if o == 'LOAD' else
+        c >> 8 & 31 for (c, t, *_), o in zip(ops[a:b], codes[a:b]) if o == 'LOAD' or c >> 29 & 1}
+    assert len(spans := [(k, codes.index('NEXT', k)) for k, c in enumerate(codes) if c == 'LOOP']) >= 2 and all(
+        'CARRIED' in codes[a:b] and held(a, b) & kept(0, a) - kept(a, b) for a, b in spans), ('loop exported', codes)
     # A loop step runs its bodies on its carried values at least once and at most n times, until the first's x is not 0:
     # Newton's square root of 2 from 1, done once a step moves it under 1e-6, folds at export to sqrt 2; from a per-hit
     # start it emits once, its first values, LOOP, its bodies once, NEXT and CARRIED, fewer steps than 5 unrolled take
@@ -4617,6 +4633,20 @@ def branched():  # A Script node's ifs and loops
     wide = ('LOOP', 1, 5, flex.SLOTS + 1, *[0] * (flex.SLOTS + 1), *[('ADD', count, 1)] * (flex.SLOTS + 1))
     assert all(isinstance(refusal(e), ValueError) for e in (counted(0, 0), counted(5, 0, counted(2, 0)), ('ADD',
         counted(3, 0), counted(4, 0, 2)), wide, ('LOOP', 2, 5, 2, 0, 0, 0, ('ADD', count, 1)))), 'loops refused'
+    # advanced_camera's distortion, a Newton solve of 50 steps returning once converged, 200 steps deep unrolled,
+    # translates as LOOP steps: at fixed raster positions its direction and throughput fold as unrolled
+    lens = bpy.data.cameras.new('distorted')
+    lens.type, lens.custom_mode, lens.custom_filepath = 'CUSTOM', 'EXTERNAL', os.path.join(
+        bpy.utils.system_resource('SCRIPTS'), 'templates_osl', 'advanced_camera.osl')
+    lens.cycles_custom['do_distortion'], distorted = 1, bpy.data.objects.new('distorted', lens)
+    translated, flex.DEPTH = flex.lensed(distorted, 64, 48), 10 ** 9
+    unrolled, flex.DEPTH = flex.lensed(distorted, 64, 48), 200
+    at = lambda e, p, memo: e if not isinstance(e, tuple) else memo[id(e)] if id(e) in memo else memo.setdefault(
+        id(e), p if e == ('POSITION',) else (e[0], *(at(x, p, memo) for x in e[1:])))
+    for p in (numpy.array((0.1, 0.2, 0)), numpy.array((0.9, 0.7, 0))):
+        seen, due = ([flex.fold(at(s[k], p, {})) for k in (0, 4)] for s in (translated, unrolled))
+        assert flex.marks(translated[0], 'LOOP') and numpy.allclose(seen, due, atol=1e-5), ('distortion loop', p, seen,
+            due)
     bpy.context.window.scene = shown
 branched()
 
