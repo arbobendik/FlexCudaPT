@@ -17,12 +17,12 @@ static __device__ Hit nativeHit(FKHit hit) { return {hit.triangle_index, hit.ins
 // margin, as from a medium's vertex or past a lamp, skipping the face or lamp it starts on, if any. Seen straight from
 // the camera, hidden layers passed as pixelDomain passes them
 static __device__ FKHit fcptTraverseInstanceBVH(FKRay ray, bool consider_point_lights, float max_len, bool surface,
-    FKHit left, bool viewed) {
+    FKHit left, bool viewed, float gone) {
     const Scene& scene = hookScene();
     float distance = 0;
     Hit hit = traverse(scene, ray.origin, ray.unit_direction, max_len, distance, left.is_point_light
         ? fcptLightSlot(left) : left.instance_index != NONE && (!surface || left.distance >= MARGIN)
-        ? key(scene, nativeHit(left)) : NONE, surface && left.instance_index != NONE ? MARGIN : 0, 255);
+        ? key(scene, nativeHit(left)) : NONE, surface && left.instance_index != NONE ? MARGIN : 0, 255, gone);
     for (bool first = true; viewed && hit.triangle != NONE && scene.materials[key(scene, hit)].hidden != 0;
         first = false) {
         if (first) distance = __uint_as_float(__float_as_uint(distance) - 1);
