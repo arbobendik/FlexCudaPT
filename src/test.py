@@ -4528,8 +4528,9 @@ def globaled():  # OSL globals
 globaled()
 
 # A Script node's closures export as the nodes drawing them do, byte for byte: weighted by a color as their Color, the
-# microfacet by refract as the Glossy, Refraction or Glass BSDF of roughness alpha's root, a sum as the Add Shader; a
-# closure Flex lacks, a closure chosen per hit and an anisotropic microfacet are refused by name
+# microfacet by refract as the Glossy, Refraction or Glass BSDF of roughness alpha's root, a sum as the Add Shader,
+# closures chosen per hit as the Add Shader of them weighted by the condition and by 1 - it; a closure Flex lacks and an
+# anisotropic microfacet are refused by name
 def closured():  # OSL closures
     shown, osl = bpy.context.window.scene, opened('osl closures')
     bm = bmesh.new()
@@ -4570,9 +4571,20 @@ def closured():  # OSL closures
             ('BSDF = Tint * translucent(N);', noded('ShaderNodeBsdfTranslucent', Color=tint)),
             ('BSDF = Tint * diffuse(N) + emission();', summed.outputs[0])):
         assert scripted(body) == drawn(socket), ('osl closure', body)
+    position, x, holds, tinted, fails, chosen = (nodes.new(kind) for kind in ('ShaderNodeNewGeometry',
+        'ShaderNodeSeparateXYZ', 'ShaderNodeMath', 'ShaderNodeVectorMath', 'ShaderNodeMath', 'ShaderNodeAddShader'))
+    holds.operation, holds.inputs[1].default_value, tinted.operation, fails.operation = 'GREATER_THAN', 0, 'MULTIPLY', \
+        'SUBTRACT'
+    tinted.inputs[0].default_value, fails.inputs[0].default_value = tint[:3], 1
+    for socket, taker in ((position.outputs['Position'], x.inputs[0]), (x.outputs[0], holds.inputs[0]),
+            (holds.outputs[0], tinted.inputs[1]), (holds.outputs[0], fails.inputs[1]), (tinted.outputs[0],
+            (diffuse := noded('ShaderNodeBsdfDiffuse')).node.inputs['Color']), (fails.outputs[0], (emitted := noded(
+            'ShaderNodeEmission')).node.inputs['Color']), (diffuse, chosen.inputs[0]), (emitted, chosen.inputs[1])):
+        links.new(socket, taker)
+    assert scripted('if (P[0] > 0) BSDF = Tint * diffuse(N); else BSDF = emission();') == drawn(chosen.outputs[0]), \
+        'osl closures chosen per hit'
     # What Flex lacks raises in the export, which Blender reports on stderr from a depsgraph handler and goes on from
-    for body, named in (('BSDF = phong(N, 10);', 'the closure phong'), ('if (P[0] > 0) BSDF = diffuse(N); '
-            'else BSDF = emission();', 'closures chosen per hit'), ('BSDF = microfacet("ggx", N, vector(1, 0, 0), '
+    for body, named in (('BSDF = phong(N, 10);', 'the closure phong'), ('BSDF = microfacet("ggx", N, vector(1, 0, 0), '
             '0.1, 0.3, 1.5, 0);', 'an anisotropic microfacet')):
         reported, stderr, export = io.StringIO(), sys.stderr, lambda _, graph: exported(graph)
         bpy.app.handlers.depsgraph_update_post.append(export)
