@@ -3853,6 +3853,28 @@ for preferences.device, (kind, height) in ((d, row) for d in ('OPTIX', 'VULKAN')
     print('PANORAMA TURNED', preferences.device, kind, reused, frame.mean() / alone.mean())
     assert reused == 192 and abs(frame.mean() / alone.mean() - 1) < 0.01, ('turned panorama', preferences.device, kind,
         reused, frame.mean(), alone.mean())
+# Through a custom camera with ReSTIR on, as by default: Blender's basic template, its throughput blacking the left
+# half and halving the right, turned alike, renders the second frame at 192 samples within 1% of that frame alone and
+# of it without ReSTIR, the left black in each, on OptiX and Vulkan; its reservoirs restart, none reprojected
+data = scene.camera.data
+data.type, data.custom_mode, data.custom_shader = 'CUSTOM', 'INTERNAL', bpy.data.texts.new('reused camera.osl')
+data.custom_shader.write(open(os.path.join(bpy.utils.system_resource('SCRIPTS'), 'templates_osl', 'basic_camera.osl'))
+    .read().replace('direction = normalize', 'throughput = P[0] < 0.5 ? 0 : 0.5;\n  direction = normalize'))
+data.cycles_custom['focal_length'], scene.render.resolution_x, scene.render.resolution_y = 20.0, 64, 64
+still = lambda: (bpy.ops.render.render(scene=scene.name, write_still=True), numpy.array(bpy.data.images.load(
+    scene.render.filepath).pixels).reshape(64, 64, 4)[..., :3])[1]
+for preferences.device in ('OPTIX', 'VULKAN'):
+    scene.frame_set(1)
+    bpy.ops.render.render(animation=True, scene=scene.name)
+    frame = numpy.array(bpy.data.images.load(scene.render.frame_path(frame=2)).pixels).reshape(64, 64, 4)[..., :3]
+    reused = counts[-1]
+    scene.frame_set(2)
+    alone, scene.flex_restir = still(), False
+    plain, scene.flex_restir = still(), True
+    print('CUSTOM REUSED', preferences.device, reused, frame.mean() / alone.mean(), frame.mean() / plain.mean())
+    assert reused == 192 and not (frame[:, :32].any() or alone[:, :32].any() or plain[:, :32].any()) and alone.mean(
+        ) > 0.01 and abs(frame.mean() / alone.mean() - 1) < 0.01 and abs(frame.mean() / plain.mean() - 1) < 0.01, (
+        'custom camera reused', preferences.device, reused, frame.mean(), alone.mean(), plain.mean())
 preferences.device, flex.Flex.trace = device, trace
 # A panorama's Window coordinates are its u and v: under a world colored by them each pixel holds its own, on OptiX and
 # Vulkan
