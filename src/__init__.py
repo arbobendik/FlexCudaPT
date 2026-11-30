@@ -2521,6 +2521,23 @@ class Flex(bpy.types.RenderEngine):
                     if idname in ('NodeSocketVector', 'NodeSocketString') else int(v[0]) if idname == 'NodeSocketInt' \
                     else v[0]
 
+    def update_custom_camera(self, cam):  # A custom camera's bytecode, compiled anew, an internal one's kept as Cycles
+        # keeps it, and its parameters as Cycles makes them: each new one at its default, the others' values kept
+        if cam.custom_mode == 'INTERNAL' and not (cam.custom_shader and cam.custom_shader.as_string().strip()): return
+        cam.custom_bytecode = ''
+        text = oso(types.SimpleNamespace(bytecode='', mode=cam.custom_mode, filepath=cam.custom_filepath, id_data=cam,
+            script=cam.custom_shader, name=f'camera {cam.name}'))
+        if cam.custom_mode == 'INTERNAL': cam.custom_bytecode, cam.custom_bytecode_hash = text, \
+            hashlib.md5(text.encode()).hexdigest()
+        wanted = {name: (type, v) for name, (k, type, v) in program(text)[0].items() if k == 'param'
+            and type in SOCKETS and type != 'closure color'}
+        for name in [name for name in cam.cycles_custom.keys() if name not in wanted]: del cam.cycles_custom[name]
+        kind = lambda x: x.__class__ if isinstance(x, (str, int, float)) else len(x)  # One of another made anew
+        for name, (type, v) in wanted.items():
+            value = v if type == 'string' else int(v[0]) if type == 'int' else v[0] if type == 'float' else v
+            if name not in cam.cycles_custom or kind(cam.cycles_custom[name]) != kind(value):
+                cam.cycles_custom[name] = value
+
     def __init__(self, source):  # Blender calls it twice: with the engine it made, then with this instance itself
         super().__init__(source)
         if source is self: return
