@@ -1632,6 +1632,7 @@ struct VkScene : IScene {
     [ForceInline] bool shadowFirst() { return false; }
     // Whether the world reads Light Path, its sky samples then asked per lobe
     [ForceInline] bool worldReadsPath() { return used(WORLD_PATH); }
+    bool flagsEscapes() { return false; } // No denoising guides on Vulkan
     // The surface at a path's hit
     FKSurface surfaceAtPath(FKHit hit, float3 origin, uint init_random_state, float width, uint layer, uint depth,
         uint lobe, float3 dir) {
