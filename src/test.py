@@ -2105,6 +2105,14 @@ def volumed():  # Volume objects
     made.frame_set(1)
     bpy.data.objects.remove(played)
     volume.hide_render = False
+    # A Volume Displace modifier after the grid's geometry nodes moves its density, which the render reads: apart from
+    # the undisplaced, yet still absorbing, darker than its brightest quarter, as a dropped volume's 1 is not
+    displace = volume.modifiers.new('grid displace', 'VOLUME_DISPLACE')
+    displace.texture, displace.strength = bpy.data.textures.new('grid displace', 'BLEND'), 0.5
+    moved = quarters(render(made, 16).mean(2))
+    volume.modifiers.remove(displace)
+    assert numpy.abs(moved - quarters(due)).max() > 0.05 and moved.max() < quarters(due).max(), ('volume displaced',
+        moved, quarters(due))
     # Clipped at 1, Blender's most, the voxels below it empty: the density at the 32 voxel centres a side, zeroed under
     # 1, bilinear between them (constant in z), which reads apart from the field unclipped
     centre = numpy.linspace(-1, 1, 32)
