@@ -96,7 +96,7 @@ struct Scene {
     Projection cameraProjection, previousCameraProjection, denoisedCameraProjection;
     uint64_t* bakeTextures; // Each bake's texture, filtered by the hardware
     uint* calls; // OptiX's alone: shade()'s calls per program at the hot call sites
-    float3* lensed; // OptiX's alone: of a custom camera, per pixel its sample's throughput
+    float3* lensed; // Of a custom camera, per pixel its sample's throughput; none for other cameras
     uint* noise; uint noiseSize; // The blue-noise tensor, of noiseSize^2 x 32 rank pairs by layer and row,
     uint64_t noiseTexture; // while built; then as a layered texture of 32 layers
 };
@@ -1091,6 +1091,7 @@ struct Domain {
     float3 x1;
     Hit hit;
     float width, spread;
+    float3 throughput; // A custom camera's sample's, else one
 };
 
 // Nearest hit before t past lo of a ray and a strand's segment from a to b: the union of their spheres and
@@ -1342,6 +1343,7 @@ Domain pixelDomain(Scene* scene, Camera camera, Projection projection, int pixel
     const bool custom = PANORAMIC(projection) && projection.type == CUSTOM_CAMERA;
     if (PANORAMIC(projection) && !custom) direction = normalize(world(camera, panorama(projection, u, v)));
     bool blind = PANORAMIC(projection) && !custom && !panoramaSees(projection, u, v); // Off its circle or disc: black
+    float3 through = float3(1, 1, 1);
     if (custom) { // Its program's ray at the raster point u, v up from the bottom left and three uniforms, from its
         // space (x right, y up, z forward) into the world's by the panorama frame's (x forward, y left, z up)
         uint state = stream(seed, STREAM_JITTER);
@@ -1353,6 +1355,7 @@ Domain pixelDomain(Scene* scene, Camera camera, Projection projection, int pixel
         origin = camera.origin + world(camera, float3(lens.albedo.z, -lens.albedo.x, lens.albedo.y));
         direction = normalize(world(camera, float3(lens.normal.z, -lens.normal.x, lens.normal.y)));
         blind = all(lens.emissive == float3(0, 0, 0)) || !isfinite(dot(direction, direction));
+        through = lens.emissive;
     }
     if (camera.lens.aperture > 0) {
         const float2 point = aperture(camera.lens, seed);
@@ -1377,7 +1380,8 @@ Domain pixelDomain(Scene* scene, Camera camera, Projection projection, int pixel
     const float across = 2 * length(camera.x) / size.x;
     return Domain(start, hit.triangle == NONE ? start + direction : hitPosition(scene, scene.vertices, hit),
         hit, camera.lens.ortho != 0 ? across : 0, camera.lens.ortho != 0 ? 0 : blind ? -1 : custom ? 1.0f / size.x
-        : PANORAMIC(projection) ? spread(projection, u, v, 1.0f / size.x, 1.0f / size.y) : across / length(plane));
+        : PANORAMIC(projection) ? spread(projection, u, v, 1.0f / size.x, 1.0f / size.y) : across / length(plane),
+        through);
     // Blind: -1; a panorama's cone by its pixel's span, a custom camera's a radian's share of a pixel
 }
 
@@ -1573,6 +1577,7 @@ FKSurface walkSurface(Scene* scene, Hit at, Surface surface, float3 position, ui
         surface.coverage, enclosed, {filled.scatter, filled.extinction, filled.g},
         enclosed ? fills(scene, at.instance, at.triangle) : NONE, surface.hair};
 }
+static int2 initialPixel = int2(-1, -1); // The initial pass's invocation's own pixel, none in the other passes
 struct VkScene : IScene {
     Scene* scene;
     // Nearest hit, from past a surface's margin or from a medium's vertex; from the camera past hidden layers
@@ -1743,8 +1748,11 @@ struct VkScene : IScene {
     bool storedDomainInitial(int2 p, uint seed, out FKDomain dom) {
         dom = {};
         if (!onImage(p)) return false;
-        dom = fkDomain(pixelDomain(scene, scene.camera, scene.cameraProjection, index(p), uint3(renderSize(), 1),
-            seed));
+        const Domain own = pixelDomain(scene, scene.camera, scene.cameraProjection, index(p), uint3(renderSize(), 1),
+            seed);
+        // A custom camera's throughput of the pixel's own sample, by its own thread in the initial pass
+        if (scene.lensed != nullptr && all(p == initialPixel)) scene.lensed[index(p)] = own.throughput;
+        dom = fkDomain(own);
         return dom.hit.instance_index != NONE;
     }
     bool storedDomainTemporal(int2 p, uint seed, out FKDomain dom) { return storedDomainInitial(p, seed, dom); }
@@ -1833,8 +1841,12 @@ struct VkScene : IScene {
         if (dom.spread < 0) return float3(0, 0, 0);
         return environment(scene, normalize(dom.x1 - dom.x0), Ray(true, false, LOBE_NONE, 1, 0)) / scene.settings.paths;
     }
-    // Added to the pixel's sum: the initial pass's with its sample counted, the spatial pass's without
-    void addColor(int2 p, float4 color) { scene.accumulation[index(p)] += color; }
+    // Added to the pixel's sum: the initial pass's with its sample counted, the spatial pass's without; through a
+    // custom camera times the throughput of the pixel's own sample, stored by its own thread in the initial pass
+    void addColor(int2 p, float4 color) {
+        const float3 through = scene.lensed != nullptr ? scene.lensed[index(p)] : float3(1, 1, 1);
+        scene.accumulation[index(p)] += float4(color.xyz * through, color.w);
+    }
 };
 // The walk's domain of a renderer's domain, a miss of no instance
 FKDomain fkDomain(Domain dom) {
@@ -2108,7 +2120,7 @@ void run(uint3 thread, uint3 group, uint index) {
         return restir_duplicates(VkScene(scene), thread, thread - group * uint3(8, 8, 1), index);
     if (any(p >= size)) return;
     switch (launch.record.program) {
-        case PASS_INITIAL: restir_initial(VkScene(scene), thread); break;
+        case PASS_INITIAL: initialPixel = int2(thread.xy), restir_initial(VkScene(scene), thread); break;
         case PASS_SHIFT: restir_shift(VkScene(scene), uint3(group.xy, 0), index); break; // Jobs of the queue, 64 a bin
         case PASS_SPATIAL: restir_spatial(VkScene(scene), thread); break;
         case PASS_BAKE: if (used(BAKED)) bake(p, scene); break; // Only for scenes that bake
