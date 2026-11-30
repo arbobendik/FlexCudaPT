@@ -1545,7 +1545,8 @@ OSL = {**{name: (lambda op: lambda *a: (op, *a))(op) for name, op in LOWERED.ite
     'le': lambda a, b: ('SUBTRACT', 1, ('LESS_THAN', b, a)), 'ge': lambda a, b: ('SUBTRACT', 1, ('LESS_THAN', a, b)),
     'eq': lambda a, b: ('SUBTRACT', 1, ('ADD', ('LESS_THAN', a, b), ('LESS_THAN', b, a))),
     'neq': lambda a, b: ('ADD', ('LESS_THAN', a, b), ('LESS_THAN', b, a)), 'assign': lambda a: a,
-    'backfacing': lambda: ('BACKFACING',), 'luminance': lambda c: ('DOT_PRODUCT', c, WEIGHTS['RGBA']),
+    'select': lambda a, b, c: ('SELECT', c, b, a), 'backfacing': lambda: ('BACKFACING',),
+    'luminance': lambda c: ('DOT_PRODUCT', c, WEIGHTS['RGBA']),
     'round': lambda a: ('MULTIPLY', COMPOSITES['SIGN'](a), ('FLOOR', ('ADD', absolute(a), 0.5))),  # Half away from 0
     'hypot': lambda *a: COMPOSITES['SQRT'](functools.reduce(lambda s, x: ('ADD', s, ('MULTIPLY', x, x)), a[1:],
         ('MULTIPLY', a[0], a[0])))}
@@ -1729,10 +1730,10 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
                 if name not in values: refused(f"{symbols[name][1]} {name}" if symbols[name][0] != 'global' else
                     f"the global {name}")
             kinds, operands = [symbols[name][1] for name in args], [values[name] for name in args[1:]]
-            # Per-hit values made ints truncate and int arithmetic is C's, refused; a comparison's int, 0 or 1, a value
+            # Per-hit ints are values, whole where C's int steps truncate: a value made an int, a quotient and a
+            # remainder; a comparison's int, 0 or 1, a value; per hit, components and bits of ints refused
             per_hit = [k == 'int' and not isinstance(o, int) for k, o in zip(kinds[1:], operands)]
-            if op == 'assign' and kinds[0] == 'int' and not isinstance(operands[0], int) or any(per_hit) and op not in (
-                    'assign', 'lt', 'gt', 'le', 'ge', 'eq', 'neq'):
+            if any(per_hit) and op in ('compref', 'compassign', 'bitand', 'bitor', 'xor', 'compl', 'shl', 'shr'):
                 refused('int values')
             if op == 'compref': values[args[0]] = 'DOT_PRODUCT', operands[0], numpy.eye(3)[operands[1]]
             elif op == 'compassign':
@@ -1835,6 +1836,10 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
                 source, target = ('rgb', *operands[:-1])[-2:]
                 values[args[0]] = MODES[target.upper()][0](MODES[source.upper()][1](operands[-1]))
             elif 'string' in kinds: refused(f'strings in {op}')
+            elif kinds[0] == 'int' and op in ('assign', 'div', 'mod') and not all(isinstance(o, int) for o in operands):
+                value = {'assign': lambda a: a if kinds[1] == 'int' else COMPOSITES['TRUNC'](a), 'mod': lambda a, b:
+                    ('MODULO', a, b), 'div': lambda a, b: COMPOSITES['TRUNC'](('DIVIDE', a, b))}[op](*operands)
+                values[args[0]] = value if isinstance(fold(value), tuple) else int(numpy.ravel(fold(value))[0])
             elif op in INTS and operands and all(isinstance(o, int) for o in operands):
                 values[args[0]] = int(INTS[op](*operands))
             elif op in OSL and not (op in ('lt', 'gt', 'le', 'ge', 'eq', 'neq') and set(kinds[1:]) & set(TRIPLES)):
