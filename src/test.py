@@ -2,7 +2,7 @@
 # sky with Flex through a render border and checks the pixels, then draws the same view through the engine's viewport
 # methods and compares.
 import bpy, bmesh, bpy_extras.object_utils, gc, gpu, io, math, numpy, os, struct, subprocess, sys, threading, time, types
-import weakref, zlib
+import colorsys, weakref, zlib
 from mathutils import Color, Matrix, Vector
 
 SIZE = 64
@@ -4452,8 +4452,9 @@ branched()
 # the Geometry node's Position, Normal and Incoming turned in, time 0.5, getattribute as the Texture Coordinate and
 # Object Info nodes, transform as the Vector Transform node, backfacing() as the Geometry node's Backfacing, raytype()
 # as the Light Path node, luminance(), sincos(), round() and hypot() as the RGB to BW and Math nodes, a printf() as
-# nothing, NDC, the ray depth and a color attribute by name as the Texture Coordinate, Light Path and Attribute nodes; a
-# global, attribute or space Flex lacks is refused by name
+# nothing, NDC, the ray depth and a color attribute by name as the Texture Coordinate, Light Path and Attribute nodes,
+# colors in HSV and HSL as the Combine and Separate Color nodes; a global, attribute or space Flex lacks is refused by
+# name
 def globaled():  # OSL globals
     shown, osl = bpy.context.window.scene, opened('osl globals')
     bm = bmesh.new()
@@ -4497,6 +4498,13 @@ def globaled():  # OSL globals
     links.new(geometry.outputs['Position'], gray.inputs[0])
     links.new(geometry.outputs['Position'], split.inputs[0])
     x, y = split.outputs['X'], split.outputs['Y']
+    hsv, hsl, separated = nodes.new('ShaderNodeCombineColor'), nodes.new('ShaderNodeCombineColor'), nodes.new(
+        'ShaderNodeSeparateColor')
+    hsv.mode, hsl.mode, separated.mode, hsv.inputs[1].default_value, hsv.inputs[2].default_value = 'HSV', 'HSL', \
+        'HSV', 1, 1
+    for socket, taker in ((x, hsv.inputs[0]), (x, hsl.inputs[0]), (y, hsl.inputs[1]), (split.outputs['Z'],
+            hsl.inputs[2]), (geometry.outputs['Position'], separated.inputs[0])):
+        links.new(socket, taker)
     spaced = {}  # A vector and a normal between two named spaces each
     for kind, source, target in (('VECTOR', 'OBJECT', 'CAMERA'), ('NORMAL', 'OBJECT', 'WORLD')):
         spaced[kind] = nodes.new('ShaderNodeVectorTransform')
@@ -4520,8 +4528,21 @@ def globaled():  # OSL globals
             ('getattribute("NDC", Color);', coordinates.outputs['Window']),
             ('float d = 0; getattribute("path:ray_depth", d); Color = d;', path.outputs['Ray Depth']),
             ('getattribute("Col", Color);', read.outputs['Color']),
-            ('float f = 0; getattribute("Col", f); Color = f;', read.outputs['Fac'])):
+            ('float f = 0; getattribute("Col", f); Color = f;', read.outputs['Fac']),
+            ('color c = transformc("hsv", color(P)); Color = c[1];', separated.outputs[1])):
         assert scripted('    ' + body + '\n') == noded(socket), ('osl global', body)
+    # color() and transformc() of HSV and HSL as OSL's, its hue wrapped into [0, 1): a hue of 1.5 reads as 0.5
+    for body, due in (('color("hsv", P[0], 1, 1)', lambda p: colorsys.hsv_to_rgb(p[0] % 1, 1, 1)),
+            ('transformc("hsl", "rgb", color(P[0], P[1], P[2]))', lambda p: colorsys.hls_to_rgb(p[0] % 1, p[2], p[1]))):
+        (script := nodes.new('ShaderNodeScript')).script = bpy.data.texts.new('hue.osl')
+        script.script.write(f'shader hue(output color Color = 0) {{\n    Color = {body};\n}}\n')
+        Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
+        module['PROGRAMS'].clear()  # Translated anew, not as a node removed at the same address was
+        color = module['translated'](script, [])['Color']
+        nodes.remove(script)
+        for p in ((1.5, 0.8, 0.4), (0.25, 0.6, 0.5)):
+            at = module['fold'](module['mapped'](color, lambda e: numpy.array(p) if e == ('POSITION',) else None, {}))
+            assert numpy.allclose(at, due(p), atol=1e-6), ('osl hue', body, p, at, due(p))
     # round() as C's roundf in the shader's floats: 0.49999997 to 0, though 0.49999997 + 0.5 is 1 as a float; 2.5 to 3
     rounded = module['OSL']['round'](('POSITION',))
     single = lambda e, p: numpy.float32(p) if e == ('POSITION',) else e if not isinstance(e, tuple) else module['OPS'][
