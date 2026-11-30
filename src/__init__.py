@@ -1679,7 +1679,7 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
                     refused('break or continue under a condition that varies per hit')
                 if end: left(end, values[args[0]], taken)
                 if otherwise: left(otherwise, ('SUBTRACT', 1, values[args[0]]), dict(values))
-                if end and otherwise: return 'exit' if 'exit' in (end, otherwise) else 'return'
+                if end and otherwise: return 'return' if 'return' in (end, otherwise) else 'exit'  # Leaving least
                 if otherwise: values.update(taken)
                 for name, value in (() if end or otherwise else taken.items()):
                     if value is not values[name] and isinstance(value, list): refused('closures chosen per hit')
