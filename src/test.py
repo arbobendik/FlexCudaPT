@@ -792,26 +792,33 @@ def camera_render(**values):  # Image, bokeh variance and skew on each image axi
     variance = (centered ** 2 * weights).sum((1, 2))
     return pixels, variance, (centered ** 3 * weights).sum((1, 2)) / variance ** 1.5
 
-sharp, variance, _ = camera_render(use_dof=False)
-assert numpy.allclose(camera_render(use_dof=True, focus_distance=1)[0], sharp, atol=0.01), 'focus plane'
-_, spread, _ = camera_render(focus_distance=2)
-assert numpy.all(spread > 4 * variance), 'depth of field'
-_, stopped, _ = camera_render(aperture_fstop=2 * fstop)
-assert numpy.all((stopped / spread > 0.2) & (stopped / spread < 0.45)), 'f-stop'
-_, squeezed, _ = camera_render(aperture_fstop=fstop, aperture_ratio=2)
-assert squeezed[0] < spread[0] / 2 and abs(squeezed[1] / spread[1] - 1) < 0.1, 'aperture ratio'
-_, _, triangle = camera_render(aperture_ratio=1, aperture_blades=3)
-_, _, rotated = camera_render(aperture_rotation=math.pi / 2)
-assert abs(triangle[0]) > 0.3 and abs(triangle[1]) < 0.15, 'aperture blades'
-assert abs(rotated[1]) > 0.3 and abs(rotated[0]) < 0.15, 'aperture rotation'
-assert numpy.allclose(camera_render(focus_object=bpy.data.objects['textured'])[0], sharp, atol=0.01), 'focus object'
-# Orthographic, of radius 1 / (2 f-stop): at depth z a circle of radius r |z - F| / F, a disk's variance R^2 / 4 on each
-# axis; f-stop 1 and focus 2 blur the emitter 1 away by 0.25, 8 pixels at an ortho scale of 2 over 64
-scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 2
-_, flat, _ = camera_render(use_dof=False, focus_object=None, aperture_blades=0, aperture_rotation=0)
-_, blurred, _ = camera_render(use_dof=True, aperture_fstop=1, focus_distance=2)
-assert numpy.all(numpy.abs(2 * numpy.sqrt(blurred - flat) / 8 - 1) < 0.1), ('orthographic depth of field', flat, blurred)
-scene.camera.data.type = 'PERSP'
+devices = bpy.context.preferences.addons[flex.__name__].preferences  # On OptiX and Vulkan, each from the same lens
+for devices.device in ('OPTIX', 'VULKAN'):
+    dof.aperture_fstop = fstop
+    sharp, variance, _ = camera_render(use_dof=False)
+    assert numpy.allclose(camera_render(use_dof=True, focus_distance=1)[0], sharp, atol=0.01), ('focus plane',
+        devices.device)
+    _, spread, _ = camera_render(focus_distance=2)
+    assert numpy.all(spread > 4 * variance), ('depth of field', devices.device)
+    _, stopped, _ = camera_render(aperture_fstop=2 * fstop)
+    assert numpy.all((stopped / spread > 0.2) & (stopped / spread < 0.45)), ('f-stop', devices.device)
+    _, squeezed, _ = camera_render(aperture_fstop=fstop, aperture_ratio=2)
+    assert squeezed[0] < spread[0] / 2 and abs(squeezed[1] / spread[1] - 1) < 0.1, ('aperture ratio', devices.device)
+    _, _, triangle = camera_render(aperture_ratio=1, aperture_blades=3)
+    _, _, rotated = camera_render(aperture_rotation=math.pi / 2)
+    assert abs(triangle[0]) > 0.3 and abs(triangle[1]) < 0.15, ('aperture blades', devices.device)
+    assert abs(rotated[1]) > 0.3 and abs(rotated[0]) < 0.15, ('aperture rotation', devices.device)
+    assert numpy.allclose(camera_render(focus_object=bpy.data.objects['textured'])[0], sharp, atol=0.01), (
+        'focus object', devices.device)
+    # Orthographic, of radius 1 / (2 f-stop): at depth z a circle of radius r |z - F| / F, a disk's variance R^2 / 4
+    # on each axis; f-stop 1 and focus 2 blur the emitter 1 away by 0.25, 8 pixels at an ortho scale of 2 over 64
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 2
+    _, flat, _ = camera_render(use_dof=False, focus_object=None, aperture_blades=0, aperture_rotation=0)
+    _, blurred, _ = camera_render(use_dof=True, aperture_fstop=1, focus_distance=2)
+    assert numpy.all(numpy.abs(2 * numpy.sqrt(blurred - flat) / 8 - 1) < 0.1), ('orthographic depth of field',
+        devices.device, flat, blurred)
+    scene.camera.data.type = 'PERSP'
+devices.device = 'OPTIX'
 # Node regressions compared to Cycles through emission, independently of the engines' different BSDFs
 for ob in scene.objects: ob.hide_render = ob != scene.camera
 scene.camera.data.angle, scene.flex_samples, dof.use_dof = 0.1, 16, False
