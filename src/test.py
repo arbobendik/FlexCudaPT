@@ -4448,8 +4448,8 @@ branched()
 # nothing, NDC, the ray depth and a color attribute by name as the Texture Coordinate, Light Path and Attribute nodes,
 # colors in HSV and HSL as the Combine and Separate Color nodes, ints per hit truncated as the Math node's Truncate,
 # their remainders as its Modulo, select() as an if, arrays element by element, read at an index per hit as by ifs, a
-# loop's breaks and continues per hit as Python's, rotate() and matrices as OSL's; a global, attribute or space Flex
-# lacks is refused by name
+# loop's breaks and continues per hit as Python's, rotate() and matrices as OSL's, spline() as its bases'; a global,
+# attribute or space Flex lacks is refused by name
 def globaled():  # OSL globals
     shown, osl = bpy.context.window.scene, opened('osl globals')
     bm = bmesh.new()
@@ -4590,6 +4590,26 @@ def globaled():  # OSL globals
     assert exported().requests.getvalue(), 'osl scene of an area light and a world volume'
     osl.world = world
     bpy.data.objects.remove(area)
+    # spline() on knots at points of P: linear and constant ones as numpy's interpolation and steps between them,
+    # Catmull-Rom's through its knots by its cubic of the four around
+    knots = numpy.array((0, 0, 1, 0.5, 0.5, 2))
+    catmull = lambda q, t: 0.5 * (2 * q[1] + (q[2] - q[0]) * t + (2 * q[0] - 5 * q[1] + 4 * q[2] - q[3]) * t * t
+        + (3 * q[1] - q[0] - 3 * q[2] + q[3]) * t ** 3)
+    for basis, at in (('linear', lambda x: numpy.interp(x, (0, 1 / 3, 2 / 3, 1), knots[1:5])),
+            ('constant', lambda x: knots[1 + min(int(x * 3), 2)]),
+            ('catmull-rom', lambda x: catmull(knots[min(int(x * 3), 2):][:4], x * 3 - min(int(x * 3), 2)))):
+        script = nodes.new('ShaderNodeScript')
+        script.script = bpy.data.texts.new('splined.osl')
+        script.script.write('shader splined(output color Color = 0) {\n    float k[6] = {0, 0, 1, 0.5, 0.5, 2};\n'
+            f'    Color = spline("{basis}", P[0], k);\n}}\n')
+        Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
+        module['PROGRAMS'].clear()  # Translated anew, not as a node removed at the same address was
+        color = module['translated'](script, [])['Color']
+        nodes.remove(script)
+        for p in (0.1, 0.4, 0.5, 0.9, 1.2):  # Off its segments' ends, where float and double may differ
+            value = module['fold'](module['mapped'](color, lambda e: numpy.full(3, p) if e == ('POSITION',) else None,
+                {}))
+            assert numpy.allclose(value, at(min(p, 1)), rtol=0, atol=1e-6), ('osl spline', basis, p, value)
     # A function returning per hit where the shader exits otherwise: after it, the shader goes on where it returned
     script = nodes.new('ShaderNodeScript')
     script.script = bpy.data.texts.new('left.osl')
