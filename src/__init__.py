@@ -2693,8 +2693,8 @@ class Flex(bpy.types.RenderEngine):
         viewer = depsgraph.scene_eval.camera
         viewer, stands = vars(self).get('eye') or (viewer, viewer and viewer.matrix_world)
         panoramic = bool(viewer and viewer.type == 'CAMERA' and viewer.data.type in ('PANO', 'CUSTOM'))
-        if panoramic and device() == 'VULKAN':  # Its descent on Vulkan hangs NVIDIA's driver 620.70.06
-            raise ValueError('Flex: panoramic and custom cameras render on OptiX only, not on Vulkan')
+        if panoramic and viewer.data.type == 'CUSTOM' and device() == 'VULKAN':
+            raise ValueError('Flex: custom cameras render on OptiX only, not on Vulkan')
         # A custom camera's script, settings and image, which its program holds
         render = depsgraph.scene_eval.render
         resolution = [render.resolution_x * render.resolution_percentage // 100, render.resolution_y
