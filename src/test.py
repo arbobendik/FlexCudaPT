@@ -2138,6 +2138,37 @@ def volumed():  # Volume objects
     assert abs(seen - passed - 0.5 / 0.25 * (1 - passed)) < 0.03, ('grid flame', seen, passed + 2 * (1 - passed))
     bpy.data.objects.remove(burnt)
     volume.hide_render = False
+    # An integer grid read as float: of a cube at 32^3 over [-1, 1]^3, its density 1 at x < 0 and 2 at x > 0 stored as
+    # an integer grid, a black Principled Volume 0.25 dense by it passes exp(-0.25 x (2 + 2 / 31)) and its square
+    typed = bpy.data.node_groups.new('grid types', 'GeometryNodeTree')
+    typed.interface.new_socket('Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    block, axis, step = (typed.nodes.new(kind) for kind in ('GeometryNodeVolumeCube', 'ShaderNodeSeparateXYZ',
+        'ShaderNodeMath'))
+    for k in 'XYZ': block.inputs['Resolution ' + k].default_value = 32
+    typed.links.new(typed.nodes.new('GeometryNodeInputPosition').outputs[0], axis.inputs[0])
+    step.operation, step.inputs[1].default_value = 'GREATER_THAN', 0
+    typed.links.new(axis.outputs['X'], step.inputs[0])
+    (one := typed.nodes.new('ShaderNodeMath')).inputs[1].default_value = 1
+    typed.links.new(step.outputs[0], one.inputs[0]), typed.links.new(one.outputs[0], block.inputs['Density'])
+    got, store = typed.nodes.new('GeometryNodeGetNamedGrid'), typed.nodes.new('GeometryNodeStoreNamedGrid')
+    got.inputs['Name'].default_value, store.inputs['Name'].default_value, store.data_type = 'density', 'count', 'INT'
+    typed.links.new(block.outputs[0], got.inputs['Volume']), typed.links.new(block.outputs[0], store.inputs['Volume'])
+    typed.links.new(got.outputs['Grid'], store.inputs['Grid'])
+    typed.links.new(store.outputs[0], (assigned := typed.nodes.new('GeometryNodeSetMaterial')).inputs['Geometry'])
+    typed.links.new(assigned.outputs[0], typed.nodes.new('NodeGroupOutput').inputs[0])
+    assigned.inputs['Material'].default_value = counted = bpy.data.materials.new('grid types')
+    made.collection.objects.link(maker := bpy.data.objects.new('grid types', bpy.data.volumes.new('grid types')))
+    maker.modifiers.new('grid types', 'NODES').node_group = typed
+    counted.node_tree.nodes.remove(counted.node_tree.nodes['Principled BSDF'])
+    (black := counted.node_tree.nodes.new('ShaderNodeVolumePrincipled')).inputs['Color'].default_value = (0, 0, 0, 1)
+    black.inputs['Density Attribute'].default_value, black.inputs['Density'].default_value = 'count', 0.25
+    counted.node_tree.links.new(black.outputs[0], counted.node_tree.nodes['Material Output'].inputs['Volume'])
+    volume.hide_render, passed = True, math.exp(-0.25 * (2 + 2 / 31))
+    seen = render(made, 16).mean(2)
+    assert abs(seen[5:11, 5:7].mean() - passed) < 0.02 and abs(seen[5:11, 9:11].mean() - passed ** 2) < 0.02, (
+        'grid types', seen[5:11, 5:7].mean(), seen[5:11, 9:11].mean(), passed, passed ** 2)
+    bpy.data.objects.remove(maker)
+    volume.hide_render = False
     # Clipped at 1, Blender's most, the voxels below it empty: the density at the 32 voxel centres a side, zeroed under
     # 1, bilinear between them (constant in z), which reads apart from the field unclipped
     centre = numpy.linspace(-1, 1, 32)

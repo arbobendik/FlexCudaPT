@@ -2273,7 +2273,9 @@ def boxed(ob):
 def fluid(ob, frame, lattices):  # Of a gas domain or a volume object, its name, grids' names and how a grid is read
     if ob.type == 'VOLUME':
         ob.data.grids.load()
-        return {None: ob.name, 'names': [g.name for g in ob.data.grids if g.data_type in ('FLOAT', 'VECTOR_FLOAT')],
+        # Integer grids too, which Get Named Grid reads as float
+        return {None: ob.name, 'names': [g.name for g in ob.data.grids if g.data_type in ('FLOAT', 'VECTOR_FLOAT',
+            'INT')],
             'read': lambda name: volume_grid(ob, name, frame, lattices)}
     domain = next((m.domain_settings for m in ob.modifiers if m.type == 'FLUID' and m.fluid_type == 'DOMAIN'
         and m.domain_settings.domain_type == 'GAS'), None)
