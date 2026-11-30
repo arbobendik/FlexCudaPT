@@ -730,8 +730,10 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
             const float3 forward = normalize(cross(c.y, c.x));
             const float3 q = c.lens.ortho != 0 ? d - c.z : d * (dot(c.z, forward) / dot(d, forward)) - c.z; // On its
             // image plane
+            const float2 uv = code == WINDOW && PANORAMIC(scene.cameraProjection) ? unpanorama(scene.cameraProjection,
+                local(c, d)) : float2(dot(q, c.x) / dot(c.x, c.x) + 1, dot(q, c.y) / dot(c.y, c.y) + 1) / 2;
             stack[top++] = code == CAMERA_POINT ? float3(dot(d, normalize(c.x)), dot(d, normalize(c.y)),
-                dot(d, forward)) : float3(dot(q, c.x) / dot(c.x, c.x) + 1, dot(q, c.y) / dot(c.y, c.y) + 1, 0) / 2;
+                dot(d, forward)) : float3(uv, 0);
         } break;
         CASE(VERTEX_COLOR) stack[top++] = at.color.xyz; break;
         CASE(VERTEX_ALPHA) stack[top++] = float3(1, 1, 1) * at.color.w; break;
@@ -1283,6 +1285,43 @@ bool panoramaSees(Projection p, float u, float v) {
 float3 world(Camera c, float3 d) {
     return normalize(cross(c.y, c.x)) * d.x - normalize(c.x) * d.y + normalize(c.y) * d.z;
 }
+float3 local(Camera c, float3 d) {
+    return float3(dot(d, normalize(cross(c.y, c.x))), -dot(d, normalize(c.x)), dot(d, normalize(c.y)));
+}
+// Its window's u, v a direction is seen at, (-1, -1) for none
+float2 unpanorama(Projection p, float3 d) {
+    const float r[8] = p.range;
+    if (p.type == 2) {
+        if (d.x <= 0) return float2(-1, -1);
+        return float2(0.5f - atan(d.y / d.x) * 2 / PI, 0.5f + atan(d.z / d.x) * 2 / PI);
+    }
+    if (p.type == 3) {
+        const float3 n = normalize(d) + float3(1, 0, 0);
+        const float l = length(n);
+        if (l == 0) return float2(-1, -1);
+        return float2(0.5f - n.y / l / r[2], 0.5f + n.z / l / r[3]);
+    }
+    if (p.type >= 4 && p.type <= 6) {
+        const float theta = acos(min(max(d.x / length(d), -1.0f), 1.0f)), side = sqrt(d.y * d.y + d.z * d.z);
+        if (theta > (p.type == 6 ? r[7] : r[0]) / 2) return float2(-1, -1);
+        float radius = p.type == 4 ? 2 * theta / r[0] : p.type == 5 ? 2 * r[1] * sin(theta / 2)
+            : r[1] != 0 ? -theta / r[1] : 0;
+        if (p.type == 6) {
+            for (int i = 0; i < 8; ++i) {
+                const float slope = -(r[1] + radius * (2 * r[2] + radius * (3 * r[3] + radius * 4 * r[4])));
+                if (slope == 0) break;
+                radius -= (fisheyeAngle(p, radius) - theta) / slope;
+            }
+        }
+        const float2 f = fisheyeFrame(p);
+        const float s = side > 0 ? radius / side : 0;
+        return float2(0.5f - d.y * s / f.x, 0.5f + d.z * s / f.y);
+    }
+    const float phi = atan2(d.y, d.x);
+    if (p.type == 7) return float2((phi - r[0]) / (r[1] - r[0]),
+        (d.z / sqrt(d.x * d.x + d.y * d.y) - r[2]) / (r[3] - r[2]));
+    return float2((phi - r[1]) / r[0], (acos(d.z / length(d)) - r[3]) / r[2]);
+}
 float spread(Projection p, float u, float v, float du, float dv) {
     const float3 d = normalize(panorama(p, u, v));
     return max(length(normalize(panorama(p, u + du, v)) - d), length(normalize(panorama(p, u, v + dv)) - d));
@@ -1706,7 +1745,8 @@ struct VkScene : IScene {
         return replay ? walkDomain<true>(this, dom, r, scale, sel) : walkDomain<false>(this, dom, r, scale, sel);
     }
     float2 pixelOf(float3 position, bool previous) {
-        return project(previous ? scene.previousCamera : scene.camera, position, uint3(renderSize(), 1));
+        return previous ? project(scene.previousCamera, scene.previousCameraProjection, position,
+            uint3(renderSize(), 1)) : project(scene.camera, scene.cameraProjection, position, uint3(renderSize(), 1));
     }
     // The queue by the workgroup's counts in shared memory, FlexKernels' branch outside CUDA
     uint queueCountAdd(uint bin, uint jobs) {
@@ -1891,8 +1931,12 @@ SampleBSDF sampleHair(Scene* scene, Surface surface, float3 in_dir, uint state) 
     return sampled;
 }
 // Pixel coordinates a camera sees a position at
-float2 project(Camera camera, float3 position, uint3 size) {
+float2 project(Camera camera, Projection projection, float3 position, uint3 size) {
     const float3 d = position - camera.origin;
+    if (PANORAMIC(projection)) {
+        const float2 uv = unpanorama(projection, local(camera, d));
+        return float2((uv.x - projection.shift[0]) * size.x, (1 - uv.y + projection.shift[1]) * size.y);
+    }
     if (camera.lens.ortho != 0)
         return float2((1 + dot(d - camera.z, camera.x) / dot(camera.x, camera.x)) * 0.5f * size.x,
             (1 - dot(d - camera.z, camera.y) / dot(camera.y, camera.y)) * 0.5f * size.y);
@@ -2002,8 +2046,8 @@ void denoise(uint3 p, uint3 size, Scene* scene) {
     const uint seen = dom.hit.triangle == NONE ? NONE : key(scene, dom.hit);
     const float3 before = dom.hit.triangle == NONE ? last.origin + dom.x1 - dom.x0
         : hitPosition(scene, scene.previousVertices, dom.hit);
-    const float2 then = project(last, before, size);
-    scene.flow[index] = project(scene.camera, dom.x1, size) - then;
+    const float2 then = project(last, scene.denoisedCameraProjection, before, size);
+    scene.flow[index] = project(scene.camera, scene.cameraProjection, dom.x1, size) - then;
     const int x = int(floor(then.x)), y = int(floor(then.y));
     const float3 back = cross(last.x, last.y);
     scene.trust[index] = float(dot(back, before - last.origin) * dot(back, last.z) > 0.0f && x >= 0 && y >= 0
