@@ -2063,6 +2063,15 @@ def volumed():  # Volume objects
         seen = quarters(render(made, 16).mean(2))
         assert numpy.abs(seen - quarters(due)).max() < 0.02, ('volume grid', preferences.device, seen, quarters(due))
     preferences.device = device
+    # The same grid made by a mesh object's geometry nodes, their output a volume alone, renders as the volume object's
+    volume.hide_render = True
+    made.collection.objects.link(holder := bpy.data.objects.new('grid mesh', bpy.data.meshes.new('grid mesh')))
+    holder.rotation_euler.z, holder.scale.y = 0.5, 1.5
+    holder.modifiers.new('grid', 'NODES').node_group = tree
+    seen = quarters(render(made, 16).mean(2))
+    assert numpy.abs(seen - quarters(due)).max() < 0.02, ('volume of a mesh object', seen, quarters(due))
+    bpy.data.objects.remove(holder)
+    volume.hide_render = False
     # Clipped at 1, Blender's most, the voxels below it empty: the density at the 32 voxel centres a side, zeroed under
     # 1, bilinear between them (constant in z), which reads apart from the field unclipped
     centre = numpy.linspace(-1, 1, 32)
