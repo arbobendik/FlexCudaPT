@@ -1654,7 +1654,8 @@ struct VkScene : IScene {
             hit = nextLayer(scene, ray.origin, ray.unit_direction, max_len, distance, first ? NONE : key(scene, hit),
                 255);
         }
-        const bool lamp = hit.triangle != NONE && scene.instances[hit.instance].world == LAMPS; // At its FK number
+        // At its FK number, where the scene has lamps
+        const bool lamp = used(LAMP) && hit.triangle != NONE && scene.instances[hit.instance].world == LAMPS;
         return FKHit(hit.uv, hit.triangle == NONE ? NONE : lamp ? hit.triangle - scene.instances[hit.instance].first
             : hit.instance, lamp ? 0 : hit.triangle, uint(lamp), distance);
     }
@@ -1770,6 +1771,7 @@ struct VkScene : IScene {
     uint triangleOffset(uint instance_index) { return scene.instances[instance_index].first; }
     // A lamp's, by its program, as the world's
     float3 calculatePointLightContrib(uint index, float3 dir, uint depth, uint lobe, float length) {
+        if (!used(LAMP)) return float3(0, 0, 0); // None compiled where the scene has no lamp
         return environment(scene, dir, Ray(depth == 0, false, lobe, float(depth), length), 1 + index);
     }
     // The world along an escape's direction, shaded at bounce depth + 2 by lobe
