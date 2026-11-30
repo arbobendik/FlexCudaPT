@@ -1670,6 +1670,8 @@ RAYS = {'camera': 0, 'shadow': 1, 'diffuse': 2, 'glossy': 3, 'reflection': 5, 'r
 
 class Elements:  # An array's values, element by element
     def __init__(self, items): self.items = items
+class Entries(Elements):  # A matrix's 16 values, row by row: points are rows, by it from the right, as OSL's
+    pass
 
 def translated(node, inputs, scope=None):  # Of a Script node, its outputs by name as expressions of its inputs: its
     # main code run on expressions in order, its globals and attributes those of the scope (else a shading point's);
@@ -1691,6 +1693,8 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
         elif kind != 'global' and type in ('float', 'int', 'string', *TRIPLES):
             values[name] = v if type == 'string' else (int(v[0]) if v else 0) if type == 'int' else \
                 triple(numpy.array(v or [0.0])) if type in TRIPLES else (v[0] if v else 0.0)
+        elif kind != 'global' and type == 'matrix':  # Its 16 values, else 1 on its diagonal, else 0
+            values[name] = Entries(v if len(v) == 16 else [*numpy.eye(4).ravel() * (v[0] if v else 0)])
         elif kind != 'global' and type.split('[')[0] in ('float', 'int', *TRIPLES) and type.endswith(']') and type[
                 :-1].split('[')[1].isdigit():  # An array of a size, its elements as given, else 0
             base, size = type[:-1].split('[')
@@ -1710,7 +1714,7 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
         for n, a, w in closures]
     def chosen(where, value, otherwise):  # Value where the condition, 0 or 1, holds, else otherwise: closures weighted
         return weighted(value, where) + weighted(otherwise, ('SUBTRACT', 1, where)) if isinstance(value, list) else (
-            Elements([a if a is b else chosen(where, a, b) for a, b in zip(value.items, otherwise.items)])
+            type(value)([a if a is b else chosen(where, a, b) for a, b in zip(value.items, otherwise.items)])
             if isinstance(value, Elements) else ('SELECT', where, value, otherwise))  # by it and by 1 - it, as a Mix
         # Shader by it mixes them; arrays element by element
     def ended(entries):  # The scope's end: its values chosen where each was taken
@@ -1870,6 +1874,22 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
                 values[args[0]], values[args[2]] = 1, attributes[operands[0]] if operands[0] in attributes else (
                     'VERTEX_COLOR',) if kinds[2] in TRIPLES else ('DOT_PRODUCT', ('VERTEX_COLOR',),
                     numpy.full(3, 1 / 3))
+            elif (op == 'matrix' or op == 'assign' and kinds[0] == 'matrix' and not isinstance(operands[0], Entries)) \
+                    and not any(isinstance(o, str) for o in operands):  # Of 16 values, or 1 on its diagonal
+                values[args[0]] = Entries(operands if len(operands) == 16 else [operands[0] if k % 5 == 0 else 0.0
+                    for k in range(16)])
+            elif op in ('mxcompref', 'mxcompassign') and all(isinstance(o, int) for o in operands[
+                    op == 'mxcompref':][:2]):  # An element at a row and column known at export
+                if op == 'mxcompref': values[args[0]] = operands[0].items[4 * operands[1] + operands[2]]
+                else: values[args[0]] = Entries([operands[2] if k == 4 * operands[0] + operands[1] else e
+                    for k, e in enumerate(values[args[0]].items)])
+            elif op in ('transform', 'transformv') and isinstance(operands[0], Entries):  # A point, its w divided out,
+                m, p = operands[0].items, operands[1]  # or a vector by the matrix
+                row = lambda j: ('DOT_PRODUCT', p, vector(m[j], m[4 + j], m[8 + j]))
+                moved = [row(j) if op == 'transformv' else ('ADD', row(j), m[12 + j]) for j in range(3)]
+                w = 1 if op == 'transformv' else fold(('ADD', row(3), m[15]))
+                values[args[0]] = vector(*moved) if not isinstance(w, tuple) and numpy.all(w == 1) else (
+                    'DIVIDE', vector(*moved), w)
             elif op in ('transform', 'transformv', 'transformn') and all(isinstance(o, str) for o in operands[:-1]):
                 spaces = [SPACES.get(o) or refused(f"the space '{o}'") for o in ('common', *operands[:-1])[-2:]]
                 values[args[0]] = vector_transform(types.SimpleNamespace(vector_type=('POINT', 'VECTOR', 'NORMAL')[
