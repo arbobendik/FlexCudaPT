@@ -2065,6 +2065,35 @@ def volumed():  # Volume objects
     assert numpy.abs(seen - quarters(due)).max() < 0.02, ('volume of a mesh object', seen, quarters(due))
     bpy.data.objects.remove(holder)
     volume.hide_render = False
+    # A .vdb sequence, frames 1 and 2 a cube of density 0.25 and 0.5 at 32^3 over [-1, 1]^3, of a black Principled
+    # Volume: at each scene frame its own file, passing exp(-density x its depth of 2 + 2 / 31) straight down
+    volume.hide_render = True
+    step = bpy.data.node_groups.new('grid step', 'GeometryNodeTree')
+    step.interface.new_socket('Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    block = step.nodes.new('GeometryNodeVolumeCube')
+    for k in 'XYZ': block.inputs['Resolution ' + k].default_value = 32
+    step.links.new(block.outputs[0], step.nodes.new('NodeGroupOutput').inputs[0])
+    made.collection.objects.link(maker := bpy.data.objects.new('grid step', bpy.data.volumes.new('grid step')))
+    maker.modifiers.new('grid step', 'NODES').node_group = step
+    for k, c in ((1, 0.25), (2, 0.5)):
+        block.inputs['Density'].default_value = c
+        maker.evaluated_get(bpy.context.evaluated_depsgraph_get()).data.grids.save(
+            os.path.join(bpy.app.tempdir, f'grid step_{k:04}.vdb'))
+    bpy.data.objects.remove(maker)
+    made.collection.objects.link(played := bpy.data.objects.new('grid played', bpy.data.volumes.new('grid played')))
+    played.data.filepath = os.path.join(bpy.app.tempdir, 'grid step_0001.vdb')
+    played.data.is_sequence, played.data.frame_start, played.data.frame_duration = True, 1, 2
+    played.data.materials.append(dark := bpy.data.materials.new('grid played'))
+    dark.node_tree.nodes.remove(dark.node_tree.nodes['Principled BSDF'])
+    (black := dark.node_tree.nodes.new('ShaderNodeVolumePrincipled')).inputs['Color'].default_value = (0, 0, 0, 1)
+    dark.node_tree.links.new(black.outputs[0], dark.node_tree.nodes['Material Output'].inputs['Volume'])
+    for frame, c in ((1, 0.25), (2, 0.5)):
+        made.frame_set(frame)
+        seen = render(made, 16).mean(2)[4:12, 4:12].mean()
+        assert abs(seen - math.exp(-c * (2 + 2 / 31))) < 0.02, ('grid sequence', frame, seen)
+    made.frame_set(1)
+    bpy.data.objects.remove(played)
+    volume.hide_render = False
     # Clipped at 1, Blender's most, the voxels below it empty: the density at the 32 voxel centres a side, zeroed under
     # 1, bilinear between them (constant in z), which reads apart from the field unclipped
     centre = numpy.linspace(-1, 1, 32)
