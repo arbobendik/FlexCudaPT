@@ -2000,7 +2000,7 @@ def volumed():  # Volume objects
     left = lambda: [len(ids) for ids in (bpy.data.scenes, bpy.data.objects, bpy.data.volumes, bpy.data.meshes,
         bpy.data.node_groups, os.listdir(bpy.app.tempdir))]  # IDs and temporary files
     kept = left()
-    values, low, size = module['dense'](read(empty.evaluated_get(bpy.context.evaluated_depsgraph_get()), 'density'),
+    values, low, size, _ = module['dense'](read(empty.evaluated_get(bpy.context.evaluated_depsgraph_get()), 'density'),
         empty.name, 'density')
     assert values.tolist() == [0] and size.tolist() == [1, 1, 1] and left() == kept, ('empty grid', values, kept, left())
     bpy.data.objects.remove(empty)
@@ -2020,6 +2020,10 @@ def volumed():  # Volume objects
     index = numpy.column_stack((points['x'], points['y'], points['z']))
     message = module['oversized'](spread.name, 'density', (index + points['extent'][:, None]).max(0) - index.min(0))
     assert message and "'grid wide' spans 609 x 609 x 609 voxels" in message, ('wide grid', message)
+    # It renders at 2^3 voxels a cell, its density's mass kept: its cells' sum by 8 that of its voxels and tiles
+    values, low, size, step = module['dense'](points, spread.name, 'density')
+    assert step == 2 and size.max() <= 306 and numpy.isclose(values.sum(dtype='f8') * 8, (points['value']
+        * points['extent'] ** 3.0).sum(dtype='f8'), rtol=1e-4), ('wide grid averaged', step, size)
     bpy.data.objects.remove(spread)
     # A volume object no Volume output fills, of no material or of a surface's, exports as Principled Volume's defaults
     # fill it, byte for byte, its box's surface passing all light
