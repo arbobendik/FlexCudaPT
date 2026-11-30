@@ -4644,7 +4644,8 @@ globaled()
 
 # A Script node's closures export as the nodes drawing them do, byte for byte: weighted by a color as their Color, the
 # microfacet by refract as the Glossy, Refraction or Glass BSDF of roughness alpha's root, a conductor and F82 tint as
-# the Metallic BSDF, bssrdf and subsurface_bssrdf as the Subsurface Scattering node, a sum as the Add Shader,
+# the Metallic BSDF, bssrdf and subsurface_bssrdf as the Subsurface Scattering node, a medium's absorption and
+# scattering as the Volume Coefficients node, a sum as the Add Shader,
 # closures chosen per hit as the Add Shader of them weighted by the condition and by 1 - it; a closure Flex lacks and an
 # anisotropic microfacet are refused by name
 def closured():  # OSL closures
@@ -4709,6 +4710,24 @@ def closured():  # OSL closures
             'vector(1, 0.2, 0.1), Tint, "ior", 1.3, "roughness", 0.5);', noded('ShaderNodeSubsurfaceScattering',
             Color=tint, Scale=1, IOR=1.3, Roughness=0.5))):
         assert scripted(body) == drawn(socket), ('osl closure', body)
+    # A medium's absorption and Henyey-Greenstein scattering as one Volume Coefficients node of their weights
+    volume = nodes['Material Output'].inputs['Volume']
+    script = nodes.new('ShaderNodeScript')
+    script.script = bpy.data.texts.new('medium.osl')
+    script.script.write('shader medium(output closure color Volume = 0) {\n'
+        '    Volume = color(0.5, 0.25, 1) * absorption() + 2 * henyey_greenstein(0.3);\n}\n')
+    Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
+    links.new(script.outputs['Volume'], volume)
+    piped = exported().requests.getvalue()
+    nodes.remove(script)
+    medium = nodes.new('ShaderNodeVolumeCoefficients')
+    for name, value in (('Absorption Coefficients', (0.5, 0.25, 1)), ('Scatter Coefficients', (2, 2, 2)),
+            ('Anisotropy', 0.3), ('Emission Coefficients', (0, 0, 0))):
+        medium.inputs[name].default_value = value
+    links.new(medium.outputs[0], volume)
+    assert exported().requests.getvalue() == piped, 'osl medium'
+    nodes.remove(medium)
+    assert exported().requests.getvalue() != piped, 'osl medium exported'  # Not as without one
     position, x, holds, tinted, fails, chosen = (nodes.new(kind) for kind in ('ShaderNodeNewGeometry',
         'ShaderNodeSeparateXYZ', 'ShaderNodeMath', 'ShaderNodeVectorMath', 'ShaderNodeMath', 'ShaderNodeAddShader'))
     holds.operation, holds.inputs[1].default_value, tinted.operation, fails.operation = 'GREATER_THAN', 0, 'MULTIPLY', \
