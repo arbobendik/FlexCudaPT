@@ -1587,7 +1587,9 @@ SOCKETS_OF = {'EMISSION': (('Color', 'RGBA', 1), ('Strength', 'VALUE', 1)),
     'BSDF_METALLIC': (('Base Color', 'RGBA', 0.8), ('Roughness', 'VALUE', 0.5), ('Anisotropy', 'VALUE', 0),
         ('Rotation', 'VALUE', 0), ('Normal', 'VECTOR', 0), ('Tangent', 'VECTOR', 0)),
     'SUBSURFACE_SCATTERING': (('Color', 'RGBA', 0.8), ('Scale', 'VALUE', 1), ('Radius', 'VECTOR', 1),
-        ('IOR', 'VALUE', 1.4), ('Roughness', 'VALUE', 1), ('Anisotropy', 'VALUE', 0), ('Normal', 'VECTOR', 0))}
+        ('IOR', 'VALUE', 1.4), ('Roughness', 'VALUE', 1), ('Anisotropy', 'VALUE', 0), ('Normal', 'VECTOR', 0)),
+    'VOLUME_COEFFICIENTS': (('Absorption Coefficients', 'VECTOR', 0), ('Scatter Coefficients', 'VECTOR', 0),
+        ('Anisotropy', 'VALUE', 0), ('Emission Coefficients', 'VECTOR', 0))}
 def conductance(n, k):  # A conductor's reflectance at normal incidence, by its complex IOR
     k = 'MULTIPLY', k, k
     return 'DIVIDE', ('ADD', ('MULTIPLY', ('SUBTRACT', n, 1), ('SUBTRACT', n, 1)), k), \
@@ -1619,6 +1621,10 @@ CLOSURES = {'emission': ('EMISSION', lambda a: {}), 'background': ('BACKGROUND',
         **{BSSRDF[o]: v for o, v in zip(a[4::2], a[5::2])}}),
     'subsurface_bssrdf': ('SUBSURFACE_SCATTERING', lambda a: {'Normal': a[0], 'Color': a[1], 'Radius': a[2],
         'Anisotropy': a[3], 'Scale': 1}),
+    # absorption() and henyey_greenstein(g) of a medium together by one Volume Coefficients node, their weights
+    # summed as its coefficients per unit length
+    **dict.fromkeys(('absorption', 'henyey_greenstein', 'coefficients'), ('VOLUME_COEFFICIENTS', lambda a: {
+        'Absorption Coefficients': a[0], 'Scatter Coefficients': a[1], 'Anisotropy': a[2]})),
     # microfacet(distribution, N, U, alpha x and y, eta, refract): reflection, refraction or both by refract; Blender's
     # roughness the root of alpha
     'microfacet': (lambda a: ('BSDF_GLOSSY', 'BSDF_REFRACTION', 'BSDF_GLASS')[a[6]],
@@ -1626,7 +1632,7 @@ CLOSURES = {'emission': ('EMISSION', lambda a: {}), 'background': ('BACKGROUND',
 # Of a closure, its node's options other than a Multiscatter GGX distribution: the Sheen BSDF's and Toon BSDF's
 OPTIONS = {'ashikhmin_velvet': {'distribution': 'ASHIKHMIN'}, 'diffuse_toon': {'component': 'DIFFUSE'},
     'glossy_toon': {'component': 'GLOSSY'}, 'conductor_bsdf': {'fresnel_type': 'F82'},
-    'microfacet_f82_tint': {'fresnel_type': 'F82'}}
+    'microfacet_f82_tint': {'fresnel_type': 'F82'}, 'coefficients': {'phase': 'HENYEY_GREENSTEIN'}}
 NODES['GIVEN'] = lambda node, inputs, index: node.value  # A closure's argument, as an input linked to its value
 def linked(source):  # A stand-in input linked to the output of a stand-in node
     taker = Default(source.outputs[0].name, source.outputs[0].type, None)
@@ -1634,6 +1640,16 @@ def linked(source):  # A stand-in input linked to the output of a stand-in node
         from_node=source)]
     return taker
 def surfaced(closures):  # Of a script's closure value, its weighted closures, the surface the nodes drawing them make
+    media = [c for c in closures if c[0] in ('absorption', 'henyey_greenstein')]  # Where the first was, of one
+    if media:  # asymmetry
+        summed = lambda name: functools.reduce(lambda a, w: ('ADD', a, w), [1 if w is None else w for n, _, w in media
+            if n == name] or [0])
+        gs = [a[0] for n, a, _ in media if n == 'henyey_greenstein'] or [0]
+        if any(g is not gs[0] and (isinstance(g, tuple) or isinstance(gs[0], tuple) or numpy.any(g != gs[0]))
+                for g in gs): raise ValueError("Flex: a script's Henyey-Greenstein closures differ in asymmetry")
+        at = next(k for k, c in enumerate(closures) if c is media[0])
+        closures = [c for c in closures if all(c is not m for m in media)]
+        closures.insert(at, ('coefficients', (summed('absorption'), summed('henyey_greenstein'), gs[0]), None))
     surfaces = []
     for name, operands, weight in closures:
         kind, named = CLOSURES[name]
