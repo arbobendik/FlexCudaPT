@@ -26,7 +26,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     LIGHT_PATH, WHITE_NOISE, VORONOI, MAGIC, BRICK, OBJECT, VERTEX_COLOR, VERTEX_ALPHA,
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
-    TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT };
+    TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -688,7 +688,7 @@ struct Point {
 bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1) != 0; }
 #ifndef EXTENDED // Nor varying media, strands, panoramas, a hit's triangle and the rarer noises
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
-    && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && used(code))
+    && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && code < LOOP && used(code)) // Nor loops
 #endif
 #define PANORAMIC(projection) (used(PANORAMA) && projection.type != 0)
 #define CASE(code) case code: if (!used(code)) break;
@@ -704,12 +704,21 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
     bool backfacing, Ray ray, Info info, float material = 0) {
     Point at = point;
     float3 stack[STACK], saved[SLOTS];
-    int top = 0;
+    int top = 0, left = 0; // Runs its loop has left, from back: its values carried in the last slots, the first
+    Op* back = scene.ops + program; // not 0 when done
     for (Op* op = scene.ops + program; op.code != END; ++op) {
         const Code code = Code(uint(op.code) & CODE); switch (code) {
         CASE(PUSH) stack[top++] = op.value; break;
         CASE(STORE) saved[asuint(op.value.x)] = stack[top - 1]; break;
         CASE(LOAD) stack[top++] = saved[asuint(op.value.x)]; break;
+        CASE(LOOP) top -= int(asuint(op.value.y)); left = int(asuint(op.value.x)); back = op;
+            for (int i = 0; i < int(asuint(op.value.y)); ++i) saved[SLOTS - 1 - i] = stack[top + i];
+            break;
+        CASE(NEXT) top -= int(asuint(op.value.y));
+            for (int i = 0; i < int(asuint(op.value.y)); ++i) saved[SLOTS - 1 - i] = stack[top + i];
+            if (--left > 0 && saved[SLOTS - 1].x == 0) op = back;
+            break;
+        CASE(CARRIED) stack[top++] = saved[SLOTS - 1 - asuint(op.value.x)]; break;
         CASE(SPECULAR) break;
         CASE(TRANSLUCENT) break;
         CASE(SHEEN) break;

@@ -603,7 +603,7 @@ __device__ bool used(unsigned code) {
 #define PANORAMIC(camera) (used(PANORAMA) && camera##Projection.type != 0)
 #else // Nor varying media, strands, panoramas, a hit's triangle and the rarer noises
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
-    && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && used(code))
+    && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && code < LOOP && used(code)) // Nor loops
 #define STRAND(scene, i) false
 #define VIEW(camera) camera
 #define VIEWING(camera) const Camera& camera
@@ -932,10 +932,18 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
     if (HOT) atomicAdd(scene.calls + program, 1u);
 #endif
     float3 stack[STACK], *top = stack, saved[SLOTS];
+    int left = 0; const Op* back = nullptr; // Runs its loop has left, from back: its values in the last slots, 0 done
     for (const Op* op = scene.ops + program; op->code; ++op) { const unsigned code = op->code & CODE; switch (code) {
         CASE(PUSH) *top++ = op->value; break;
         CASE(STORE) saved[op->texel] = top[-1]; break;
         CASE(LOAD) *top++ = saved[op->texel]; break;
+        CASE(LOOP) top -= op->width, left = op->texel, back = op; // A loop's first carried values, then each run's
+            for (unsigned i = 0; i < op->width; ++i) saved[SLOTS - 1 - i] = top[i];
+            break;
+        CASE(NEXT) top -= op->width; for (unsigned i = 0; i < op->width; ++i) saved[SLOTS - 1 - i] = top[i];
+            if (--left > 0 && saved[SLOTS - 1].x == 0) op = back;
+            break;
+        CASE(CARRIED) *top++ = saved[SLOTS - 1 - op->texel]; break;
         CASE(SPECULAR) break;
         CASE(TRANSLUCENT) break;
         CASE(SHEEN) break;
