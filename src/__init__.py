@@ -1545,7 +1545,8 @@ OSL = {**{name: (lambda op: lambda *a: (op, *a))(op) for name, op in LOWERED.ite
     'le': lambda a, b: ('SUBTRACT', 1, ('LESS_THAN', b, a)), 'ge': lambda a, b: ('SUBTRACT', 1, ('LESS_THAN', a, b)),
     'eq': lambda a, b: ('SUBTRACT', 1, ('ADD', ('LESS_THAN', a, b), ('LESS_THAN', b, a))),
     'neq': lambda a, b: ('ADD', ('LESS_THAN', a, b), ('LESS_THAN', b, a)), 'assign': lambda a: a,
-    'backfacing': lambda: ('BACKFACING',), 'luminance': lambda c: ('DOT_PRODUCT', c, WEIGHTS['RGBA']),
+    'select': lambda a, b, c: ('SELECT', c, b, a), 'backfacing': lambda: ('BACKFACING',),
+    'luminance': lambda c: ('DOT_PRODUCT', c, WEIGHTS['RGBA']),
     'round': lambda a: (lambda m: ('MULTIPLY', COMPOSITES['SIGN'](a), ('ADD', ('FLOOR', m), ('SUBTRACT', 1, (
         'LESS_THAN', ('SUBTRACT', m, ('FLOOR', m)), 0.5)))))(absolute(a)),  # Half away from 0, its fraction tested
     # apart from its floor, as C's roundf: |x| + 0.5 rounds 0.49999997 up in a float
@@ -1669,6 +1670,7 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
     # Of an HSV or HSL color, its hue wrapped into [0, 1), as OSL's color() and transformc wrap it
     hue = lambda c, space: c if space == 'RGB' else ('SUBTRACT', c, vector(('FLOOR', ('DOT_PRODUCT', c,
         numpy.eye(3)[0])), 0, 0))
+    booleans = {}  # The values comparisons made, 0 or 1, by their identity, whichever names hold them
     def known(name):  # Whether a value fixed at export is not 0, None for one that varies per hit
         value = fold(values[name])
         return None if isinstance(value, tuple) else bool(numpy.any(value))
@@ -1697,19 +1699,20 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
                 end = run(at + 1, jumps[0]) if known(args[0]) else run(jumps[0], jumps[1])
                 if end: return end
             elif op == 'if':  # Both branches, what either changes chosen per hit by its condition; one that returns or
-                before = dict(values)  # exits left there, the other going on
+                before, c = dict(values), values[args[0]]  # exits left there, the other going on; a condition not a
+                where = c if id(c) in booleans else OSL['neq'](c, 0)  # comparison's 0 or 1 made one
                 end = run(at + 1, jumps[0])
                 taken = dict(values)
                 values.update(before)
                 otherwise = run(jumps[0], jumps[1])
                 if {end, otherwise} & {'break', 'continue'}:
                     refused('break or continue under a condition that varies per hit')
-                if end: left(end, values[args[0]], taken)
-                if otherwise: left(otherwise, ('SUBTRACT', 1, values[args[0]]), dict(values))
+                if end: left(end, where, taken)
+                if otherwise: left(otherwise, ('SUBTRACT', 1, where), dict(values))
                 if end and otherwise: return 'return' if 'return' in (end, otherwise) else 'exit'  # Leaving least
                 if otherwise: values.update(taken)
                 for name, value in (() if end or otherwise else taken.items()):
-                    if value is not values[name]: values[name] = chosen(values[args[0]], value, values[name])
+                    if value is not values[name]: values[name] = chosen(where, value, values[name])
             elif op in ('for', 'while', 'dowhile'):  # Init, then condition, body and step, the body first in dowhile's
                 run(at + 1, jumps[0])
                 for count in range(LOOPS + 1):
@@ -1734,10 +1737,10 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
                 if name not in values: refused(f"{symbols[name][1]} {name}" if symbols[name][0] != 'global' else
                     f"the global {name}")
             kinds, operands = [symbols[name][1] for name in args], [values[name] for name in args[1:]]
-            # Per-hit values made ints truncate and int arithmetic is C's, refused; a comparison's int, 0 or 1, a value
+            # Per-hit ints are values, whole where C's int steps truncate: a value made an int, a quotient and a
+            # remainder; a comparison's int, 0 or 1, a value; per hit, components and bits of ints refused
             per_hit = [k == 'int' and not isinstance(o, int) for k, o in zip(kinds[1:], operands)]
-            if op == 'assign' and kinds[0] == 'int' and not isinstance(operands[0], int) or any(per_hit) and op not in (
-                    'assign', 'lt', 'gt', 'le', 'ge', 'eq', 'neq'):
+            if any(per_hit) and op in ('compref', 'compassign', 'bitand', 'bitor', 'xor', 'compl', 'shl', 'shr'):
                 refused('int values')
             if op == 'compref': values[args[0]] = 'DOT_PRODUCT', operands[0], numpy.eye(3)[operands[1]]
             elif op == 'compassign':
@@ -1840,6 +1843,10 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
                 source, target = ('rgb', *operands[:-1])[-2:]
                 values[args[0]] = MODES[target.upper()][0](MODES[source.upper()][1](hue(operands[-1], source.upper())))
             elif 'string' in kinds: refused(f'strings in {op}')
+            elif kinds[0] == 'int' and op in ('assign', 'div', 'mod') and not all(isinstance(o, int) for o in operands):
+                value = {'assign': lambda a: a if kinds[1] == 'int' else COMPOSITES['TRUNC'](a), 'mod': lambda a, b:
+                    ('MODULO', a, b), 'div': lambda a, b: COMPOSITES['TRUNC'](('DIVIDE', a, b))}[op](*operands)
+                values[args[0]] = value if isinstance(fold(value), tuple) else int(numpy.ravel(fold(value))[0])
             elif op in INTS and operands and all(isinstance(o, int) for o in operands):
                 values[args[0]] = int(INTS[op](*operands))
             elif op in OSL and not (op in ('lt', 'gt', 'le', 'ge', 'eq', 'neq') and set(kinds[1:]) & set(TRIPLES)):
@@ -1847,6 +1854,7 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
             else: refused(f'the step {op}')
             if not isinstance(values[args[0]], list) and not any(isinstance(o, tuple) for o in operands):  # Constants
                 values[args[0]] = fold(values[args[0]])  # at once, so a loop of them grows no deeper
+            if op in ('lt', 'gt', 'le', 'ge', 'eq', 'neq'): booleans[id(values[args[0]])] = values[args[0]]
     run(first, first + len(steps))
     ended(scopes[0])
     outputs = {name: surfaced(values[name]) if type == 'closure color' else values[name] if name in values else

@@ -4453,8 +4453,8 @@ branched()
 # Object Info nodes, transform as the Vector Transform node, backfacing() as the Geometry node's Backfacing, raytype()
 # as the Light Path node, luminance(), sincos(), round() and hypot() as the RGB to BW and Math nodes, a printf() as
 # nothing, NDC, the ray depth and a color attribute by name as the Texture Coordinate, Light Path and Attribute nodes,
-# colors in HSV and HSL as the Combine and Separate Color nodes; a global, attribute or space Flex lacks is refused by
-# name
+# colors in HSV and HSL as the Combine and Separate Color nodes, ints per hit truncated as the Math node's Truncate,
+# their remainders as its Modulo, select() as an if; a global, attribute or space Flex lacks is refused by name
 def globaled():  # OSL globals
     shown, osl = bpy.context.window.scene, opened('osl globals')
     bm = bmesh.new()
@@ -4529,7 +4529,9 @@ def globaled():  # OSL globals
             ('float d = 0; getattribute("path:ray_depth", d); Color = d;', path.outputs['Ray Depth']),
             ('getattribute("Col", Color);', read.outputs['Color']),
             ('float f = 0; getattribute("Col", f); Color = f;', read.outputs['Fac']),
-            ('color c = transformc("hsv", color(P)); Color = c[1];', separated.outputs[1])):
+            ('color c = transformc("hsv", color(P)); Color = c[1];', separated.outputs[1]),
+            ('int i = int(P[0] * 10); Color = i % 3;', math('MODULO', math('TRUNC', math('MULTIPLY', x, 10)), 3)),
+            ('Color = int(P[0] * 10) / 3;', math('TRUNC', math('DIVIDE', math('TRUNC', math('MULTIPLY', x, 10)), 3)))):
         assert scripted('    ' + body + '\n') == noded(socket), ('osl global', body)
     # color() and transformc() of HSV and HSL as OSL's, its hue wrapped into [0, 1): a hue of 1.5 reads as 0.5
     for body, due in (('color("hsv", P[0], 1, 1)', lambda p: colorsys.hsv_to_rgb(p[0] % 1, 1, 1)),
@@ -4548,9 +4550,24 @@ def globaled():  # OSL globals
     single = lambda e, p: numpy.float32(p) if e == ('POSITION',) else e if not isinstance(e, tuple) else module['OPS'][
         e[0]](*(single(x, p) if isinstance(x, tuple) else numpy.float32(x) for x in e[1:]))
     assert [single(rounded, p) for p in (0.49999997, 2.5, -2.5)] == [0, 3, -3], 'osl round'
+    # An int condition chooses closures by whether it is not 0, as OSL's if: at i = 2 the diffuse of weight 1, unlit;
+    # so too where one branch set it a comparison's 0 or 1 and the hit took the other
+    for chosen in ('', '    if (P[1] > 0.5) i = P[0] > 0.1;\n'):
+        (script := nodes.new('ShaderNodeScript')).script = bpy.data.texts.new('picked.osl')
+        script.script.write('shader picked(output closure color BSDF = 0) {\n    int i = int(P[0] * 3);\n' + chosen
+            + '    if (i) BSDF = diffuse(N); else BSDF = emission();\n}\n')
+        Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
+        module['PROGRAMS'].clear()  # Translated anew, not as a node removed at the same address was
+        surface = module['translated'](script, [])['BSDF']
+        nodes.remove(script)
+        at = module['fold'](module['mapped'](surface, lambda e: numpy.array((0.7, 0.2, 0)) if e == ('POSITION',) else
+            None, {}))
+        assert numpy.allclose(at[1], 1) and numpy.allclose(at[4], 0), ('osl int condition', chosen, at[1], at[4])
     links.remove(light.inputs['Color'].links[0])
     light.inputs['Color'].default_value = (0.5, 0.5, 0.5, 1)
     assert scripted('    Color = time;\n') == exported().requests.getvalue(), 'osl time'
+    assert scripted('    Color = select(0.25, 0.75, P[0] > 0);\n') == scripted('    if (P[0] > 0) Color = 0.75; else '
+        'Color = 0.25;\n'), 'osl select'
     # A function returning per hit where the shader exits otherwise: after it, the shader goes on where it returned
     script = nodes.new('ShaderNodeScript')
     script.script = bpy.data.texts.new('left.osl')
