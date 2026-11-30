@@ -685,10 +685,11 @@ struct Point {
 [vk::constant_id(0)] const uint64_t OPS0 = 0xFFFFFFFFFFFFFFFFull;
 [vk::constant_id(1)] const uint64_t OPS1 = 0xFFFFFFFFFFFFFFFFull;
 bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1) != 0; }
-#ifndef EXTENDED // Nor varying media, strands, a hit's triangle and the rarer noises
+#ifndef EXTENDED // Nor varying media, strands, panoramas, a hit's triangle and the rarer noises
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
-    && code != TRIANGLE && code != NOISE_EXTRA && used(code))
+    && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && used(code))
 #endif
+#define PANORAMIC(projection) (used(PANORAMA) && projection.type != 0)
 #define CASE(code) case code: if (!used(code)) break;
 // An operation on a and b, each on the stack, the step's own value or read from a slot; the n on the stack replaced
 #define BINARY(name, result) CASE(name) { const uint c = uint(op.code); const bool own = (c & IMMEDIATE) != 0; \
@@ -1241,14 +1242,63 @@ float2 aperture(Lens lens, uint seed) {
     return float2((x * cos(angle) - y * sin(angle)) / lens.ratio, x * sin(angle) + y * cos(angle));
 }
 
+// A panorama's direction at u, v of its window, whether it sees there and a pixel's angle, as renderer.cu's
+float2 fisheyeFrame(Projection p) {
+    return p.type == 6 ? float2(p.range[5], p.range[6]) : float2(p.range[2], p.range[3]);
+}
+float fisheyeAngle(Projection p, float radius) {
+    const float r[8] = p.range;
+    if (p.type == 6) return -(r[0] + radius * (r[1] + radius * (r[2] + radius * (r[3] + radius * r[4]))));
+    return p.type == 4 ? radius * r[0] / 2 : 2 * asin(min(radius / (2 * r[1]), 1.0f));
+}
+float3 panorama(Projection p, float u, float v) {
+    const float r[8] = p.range;
+    if (p.type == 7) {
+        const float theta = r[0] + (r[1] - r[0]) * u;
+        return float3(cos(theta), sin(theta), r[2] + (r[3] - r[2]) * v);
+    }
+    if (p.type == 2) return float3(1, -tan((u - 0.5f) * PI / 2), tan((v - 0.5f) * PI / 2));
+    if (p.type == 3) {
+        const float x = (u - 0.5f) * r[2], y = (v - 0.5f) * r[3], c = sqrt(max(1 - x * x - y * y, 0.0f));
+        return float3(2 * c * c - 1, -2 * c * x, 2 * c * y);
+    }
+    if (p.type >= 4 && p.type <= 6) {
+        const float2 f = fisheyeFrame(p);
+        const float x = (u - 0.5f) * f.x, y = (v - 0.5f) * f.y, radius = sqrt(x * x + y * y);
+        const float theta = fisheyeAngle(p, radius), s = radius > 0 ? sin(theta) / radius : 0;
+        return float3(cos(theta), -x * s, y * s);
+    }
+    const float phi = r[0] * u + r[1], theta = r[2] * v + r[3];
+    return float3(sin(theta) * cos(phi), sin(theta) * sin(phi), cos(theta));
+}
+bool panoramaSees(Projection p, float u, float v) {
+    const float r[8] = p.range;
+    if (p.type == 3) return (u - 0.5f) * (u - 0.5f) * r[2] * r[2] + (v - 0.5f) * (v - 0.5f) * r[3] * r[3] <= 1;
+    if (p.type < 4 || p.type > 6) return true;
+    const float2 f = fisheyeFrame(p);
+    const float x = (u - 0.5f) * f.x, y = (v - 0.5f) * f.y, radius = sqrt(x * x + y * y);
+    if (p.type == 6) return fisheyeAngle(p, radius) <= r[7] / 2;
+    return p.type == 4 ? radius <= 1 : radius <= 2 * r[1] && 2 * asin(radius / (2 * r[1])) <= r[0] / 2;
+}
+float3 world(Camera c, float3 d) {
+    return normalize(cross(c.y, c.x)) * d.x - normalize(c.x) * d.y + normalize(c.y) * d.z;
+}
+float spread(Projection p, float u, float v, float du, float dv) {
+    const float3 d = normalize(panorama(p, u, v));
+    return max(length(normalize(panorama(p, u + du, v)) - d), length(normalize(panorama(p, u, v + dv)) - d));
+}
+
 // Camera and primary hit of a pixel by its seed's jitter and lens point; on a miss x1 is one along the ray
-Domain pixelDomain(Scene* scene, Camera camera, int pixel, uint3 size, uint seed) {
+Domain pixelDomain(Scene* scene, Camera camera, Projection projection, int pixel, uint3 size, uint seed) {
     const float2 jitter = drawPair(seed, NOISE_CAMERA_X);
     const float x = pixel % size.x + jitter.x;
     const float y = pixel / size.x + jitter.y;
     const float3 plane = camera.x * (2 * x / size.x - 1) + camera.y * (1 - 2 * y / size.y) + camera.z;
     float3 direction = camera.lens.ortho != 0 ? normalize(cross(camera.y, camera.x)) : normalize(plane);
     float3 origin = camera.lens.ortho != 0 ? camera.origin + plane : camera.origin;
+    const float u = x / size.x + projection.shift[0], v = 1 - y / size.y + projection.shift[1];
+    if (PANORAMIC(projection)) direction = normalize(world(camera, panorama(projection, u, v)));
+    const bool blind = PANORAMIC(projection) && !panoramaSees(projection, u, v); // Off its circle or disc: black
     if (camera.lens.aperture > 0) {
         const float2 point = aperture(camera.lens, seed);
         const float3 offset = normalize(camera.x) * point.x + normalize(camera.y) * point.y;
@@ -1256,9 +1306,10 @@ Domain pixelDomain(Scene* scene, Camera camera, int pixel, uint3 size, uint seed
         direction = normalize(direction * (camera.lens.focus / dot(direction, forward)) - offset);
         origin = origin + offset;
     }
-    const float along = dot(direction, normalize(cross(camera.y, camera.x))); // Clipped: from the near plane to the far
+    const float along = PANORAMIC(projection) ? 1 : dot(direction, normalize(cross(camera.y, camera.x))); // Clipped:
+    // from the near plane to the far, along a panorama's rays
     origin = origin + direction * (camera.lens.near / along);
-    float reach = (camera.lens.far - camera.lens.near) / along;
+    const float reach = blind ? 0 : (camera.lens.far - camera.lens.near) / along;
     const float3 start = origin;
     float at = 0;
     Hit hit = traverse(scene, origin, direction, reach, at);
@@ -1270,7 +1321,8 @@ Domain pixelDomain(Scene* scene, Camera camera, int pixel, uint3 size, uint seed
     // A pixel's cone: from the lens a point spreading by the angle the pixel spans, orthographic a pixel wide
     const float across = 2 * length(camera.x) / size.x;
     return Domain(start, hit.triangle == NONE ? start + direction : hitPosition(scene, scene.vertices, hit),
-        hit, camera.lens.ortho != 0 ? across : 0, camera.lens.ortho != 0 ? 0 : across / length(plane));
+        hit, camera.lens.ortho != 0 ? across : 0, camera.lens.ortho != 0 ? 0 : blind ? -1 : PANORAMIC(projection)
+        ? spread(projection, u, v, 1.0f / size.x, 1.0f / size.y) : across / length(plane)); // Blind: -1
 }
 
 // World: equirectangular texture along the direction
@@ -1625,7 +1677,8 @@ struct VkScene : IScene {
         return uint4(r.seed, r.path, asuint(r.w), asuint(r.c));
     }
     FKDomain previousDomain(int2 q, uint seed) {
-        return fkDomain(pixelDomain(previousScene(), scene.previousCamera, index(q), uint3(renderSize(), 1), seed));
+        return fkDomain(pixelDomain(previousScene(), scene.previousCamera, scene.previousCameraProjection,
+            index(q), uint3(renderSize(), 1), seed));
     }
     uint restirNeighbours() { return scene.settings.neighbors; }
     Reservoir loadReservoirPrevious(int2 q) { return scene.previous[index(q)]; }
@@ -1634,7 +1687,8 @@ struct VkScene : IScene {
     bool storedDomainInitial(int2 p, uint seed, out FKDomain dom) {
         dom = {};
         if (!onImage(p)) return false;
-        dom = fkDomain(pixelDomain(scene, scene.camera, index(p), uint3(renderSize(), 1), seed));
+        dom = fkDomain(pixelDomain(scene, scene.camera, scene.cameraProjection, index(p), uint3(renderSize(), 1),
+            seed));
         return dom.hit.instance_index != NONE;
     }
     bool storedDomainTemporal(int2 p, uint seed, out FKDomain dom) { return storedDomainInitial(p, seed, dom); }
@@ -1717,8 +1771,9 @@ struct VkScene : IScene {
     float3x3 invViewMatrix() { return float3x3(float3(0), float3(0), float3(0)); }
     void storeColor(int2 p, uint layer, float4 color) {}
     bool restirUsed() { return scene.settings.restir != 0; }
-    // The world seen along a path whose camera ray hits nothing, at its share of the pixel's paths
+    // The world seen along a path whose camera ray hits nothing, at its share of the pixel's paths; none blind
     float3 missed(int2 p, FKDomain dom, float scale) {
+        if (dom.spread < 0) return float3(0, 0, 0);
         return environment(scene, normalize(dom.x1 - dom.x0), Ray(true, false, LOBE_NONE, 1, 0)) / scene.settings.paths;
     }
     // Added to the pixel's sum: the initial pass's with its sample counted, the spatial pass's without
@@ -1942,7 +1997,7 @@ void denoise(uint3 p, uint3 size, Scene* scene) {
     const uint index = p.y * size.x + p.x;
     const float4 sum = scene.accumulation[index];
     scene.mean[index] = float4(sum.xyz / sum.w, 1.0f);
-    const Domain dom = pixelDomain(scene, scene.camera, index, size, index);
+    const Domain dom = pixelDomain(scene, scene.camera, scene.cameraProjection, index, size, index);
     const Camera last = scene.denoisedCamera;
     const uint seen = dom.hit.triangle == NONE ? NONE : key(scene, dom.hit);
     const float3 before = dom.hit.triangle == NONE ? last.origin + dom.x1 - dom.x0
