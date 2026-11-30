@@ -1654,12 +1654,15 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
     alive = lambda: functools.reduce(lambda a, e: ('MULTIPLY', a, ('SUBTRACT', 1, e[1])), sum(scopes, []), 1)
     def left(kind, where, then):  # A return or exit taken per hit
         scopes[-1].append((kind, ('MULTIPLY', alive(), where), then))
+    weighted = lambda closures, factor: [(n, a, factor if w is None else ('MULTIPLY', w, factor))
+        for n, a, w in closures]
+    def chosen(where, value, otherwise):  # Value where the condition, 0 or 1, holds, else otherwise: closures weighted
+        return weighted(value, where) + weighted(otherwise, ('SUBTRACT', 1, where)) if isinstance(value, list) else (
+            'SELECT', where, value, otherwise)  # by it and by 1 - it, as a Mix Shader by it mixes them
     def ended(entries):  # The scope's end: its values chosen where each was taken
         for kind, where, then in entries:
             for name, value in then.items():
-                if value is not values[name] and (isinstance(value, list) or isinstance(values[name], list)):
-                    refused('closures chosen per hit')
-                if value is not values[name]: values[name] = 'SELECT', where, value, values[name]
+                if value is not values[name]: values[name] = chosen(where, value, values[name])
     def run(start, stop):  # Steps start to stop as OSL runs them: an if by its condition, loops unrolled; 'break',
         k = start  # 'continue', 'return' or 'exit' where one ends them early
         while k < stop:
@@ -1682,8 +1685,7 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
                 if end and otherwise: return 'return' if 'return' in (end, otherwise) else 'exit'  # Leaving least
                 if otherwise: values.update(taken)
                 for name, value in (() if end or otherwise else taken.items()):
-                    if value is not values[name] and isinstance(value, list): refused('closures chosen per hit')
-                    if value is not values[name]: values[name] = 'SELECT', values[args[0]], value, values[name]
+                    if value is not values[name]: values[name] = chosen(values[args[0]], value, values[name])
             elif op in ('for', 'while', 'dowhile'):  # Init, then condition, body and step, the body first in dowhile's
                 run(at + 1, jumps[0])
                 for count in range(LOOPS + 1):
@@ -1731,7 +1733,7 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
                 values[args[0]] = [(name, given, None)]
             elif op == 'mul' and 'closure color' in kinds:  # Its closures weighted by the factor
                 closures, factor = operands if isinstance(operands[0], list) else operands[::-1]
-                values[args[0]] = [(n, a, factor if w is None else ('MULTIPLY', w, factor)) for n, a, w in closures]
+                values[args[0]] = weighted(closures, factor)
             elif op == 'add' and 'closure color' in kinds: values[args[0]] = operands[0] + operands[1]
             elif op == 'assign' and 'closure color' in kinds: values[args[0]] = operands[0]
             elif 'closure color' in kinds: refused(f'the step {op} on closures')
