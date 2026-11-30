@@ -3832,7 +3832,7 @@ preferences.device = device
 
 # An animation's frame reusing the last one's reservoirs reprojects them through its panorama: an equirectangular
 # camera, a fisheye equidistant, equisolid or lens polynomial one, a mirror ball (back-projected inside its circle) or
-# a cubemap face, turned 5 degrees between frames, renders the second within 1% of that frame alone, on OptiX
+# a cubemap face, turned 5 degrees between frames, renders the second within 1% of that frame alone, on OptiX and Vulkan
 scene = opened('turned panorama')
 scene.flex_samples, scene.flex_reuse_samples, scene.flex_reuse, scene.flex_denoise = 256, 192, True, False
 scene.frame_start, scene.frame_end = 1, 2
@@ -3846,9 +3846,9 @@ for bsdf, color in ((turned, (0.8, 0.1, 0.1, 1)), (ground, (0.8, 0.8, 0.8, 1))):
 add(bpy.data.lights.new('turned sun', 'SUN'), (0, 0, 0), (0.8, 0, 0.6)).data.energy = 3
 counts, trace = [], flex.Flex.trace
 flex.Flex.trace = lambda self, *args: (traced := trace(self, *args), counts.append(int(traced[1][0, 0, 3])))[0]
-preferences.device = 'OPTIX'
-for kind, height in (('EQUIRECTANGULAR', 32), ('FISHEYE_EQUIDISTANT', 64), ('FISHEYE_EQUISOLID', 64),
-        ('FISHEYE_LENS_POLYNOMIAL', 64), ('MIRRORBALL', 64), ('EQUIANGULAR_CUBEMAP_FACE', 64)):
+for preferences.device, (kind, height) in ((d, row) for d in ('OPTIX', 'VULKAN') for row in (('EQUIRECTANGULAR', 32),
+        ('FISHEYE_EQUIDISTANT', 64), ('FISHEYE_EQUISOLID', 64), ('FISHEYE_LENS_POLYNOMIAL', 64), ('MIRRORBALL', 64),
+        ('EQUIANGULAR_CUBEMAP_FACE', 64))):
     scene.camera.data.panorama_type, scene.render.resolution_x, scene.render.resolution_y = kind, 64, height
     scene.frame_set(1)
     bpy.ops.render.render(animation=True, scene=scene.name)
@@ -3857,10 +3857,45 @@ for kind, height in (('EQUIRECTANGULAR', 32), ('FISHEYE_EQUIDISTANT', 64), ('FIS
     scene.frame_set(2)
     bpy.ops.render.render(scene=scene.name, write_still=True)
     alone = numpy.array(bpy.data.images.load(scene.render.filepath).pixels).reshape(-1, 4)[:, :3]
-    print('PANORAMA TURNED', kind, reused, frame.mean() / alone.mean())
-    assert reused == 192 and abs(frame.mean() / alone.mean() - 1) < 0.01, ('turned panorama', kind, reused,
-        frame.mean(), alone.mean())
+    print('PANORAMA TURNED', preferences.device, kind, reused, frame.mean() / alone.mean())
+    assert reused == 192 and abs(frame.mean() / alone.mean() - 1) < 0.01, ('turned panorama', preferences.device, kind,
+        reused, frame.mean(), alone.mean())
 preferences.device, flex.Flex.trace = device, trace
+# Temporal reuse runs on the first frame of a viewport's or animation's view alone: a still image's samples accumulate
+# independently, its error at 16 samples half that at 4 as for independent samples (the chain of reuse it replaced
+# kept 0.7 of it), on OptiX and Vulkan
+scene = opened('accumulated')
+scene.flex_denoise, scene.render.resolution_x, scene.render.resolution_y = False, 64, 64
+scene.camera = add(bpy.data.cameras.new('accumulated'), (0, -4, 3), (0.93, 0, 0))
+scene.camera.data.lens = 20
+shape('accumulated cube', lambda bm: bmesh.ops.create_cube(bm, size=1), (0.8, 0, 0.5))
+shape('accumulated floor', lambda bm: bmesh.ops.create_grid(bm, size=3), (0, 0, 0))
+add(bpy.data.lights.new('accumulated sun', 'SUN'), (0, 0, 0), (0.8, 0, 0.6)).data.energy = 3
+def accumulated(samples):
+    scene.flex_samples = samples
+    bpy.ops.render.render(scene=scene.name, write_still=True)
+    return numpy.array(bpy.data.images.load(scene.render.filepath).pixels).reshape(64, 64, 4)[..., :3]
+for preferences.device in ('OPTIX', 'VULKAN'):
+    reference = accumulated(1024)
+    four, sixteen = (numpy.abs(accumulated(n) - reference).mean() for n in (4, 16))
+    print('ACCUMULATED', preferences.device, four, sixteen, sixteen / four)
+    assert sixteen / four < 0.6, ('accumulated independently', preferences.device, four, sixteen, sixteen / four)
+preferences.device = device
+# A panorama's Window coordinates are its u and v: under a world colored by them each pixel holds its own, on OptiX and
+# Vulkan
+scene = opened('panorama window', (1, 1, 1))
+scene.render.resolution_x, scene.render.resolution_y, scene.flex_samples = 64, 32, 64
+scene.camera = add(bpy.data.cameras.new('panorama window'), (0, 0, 0), (math.pi / 2, 0, 0))
+scene.camera.data.type, scene.camera.data.panorama_type = 'PANO', 'EQUIRECTANGULAR'
+nodes = scene.world.node_tree.nodes
+scene.world.node_tree.links.new(nodes.new('ShaderNodeTexCoord').outputs['Window'], nodes['Background'].inputs['Color'])
+window = numpy.stack(numpy.meshgrid((numpy.arange(64) + 0.5) / 64, (numpy.arange(32) + 0.5) / 32), -1)
+for preferences.device in ('OPTIX', 'VULKAN'):
+    bpy.ops.render.render(scene=scene.name, write_still=True)
+    error = numpy.abs(numpy.array(bpy.data.images.load(scene.render.filepath).pixels).reshape(32, 64, 4)[..., :2]
+        - window).mean()
+    assert error < 2e-3, ('panorama window', preferences.device, error)
+preferences.device = device
 
 # Flex offers Blender's shading nodes, shows the panels whose settings it reads, hides those it ignores, and draws its
 # own of what it reads of a light, of an object's visibility and of a world, each property one the export reads
