@@ -63,7 +63,8 @@ static __device__ FKSurface walkSurface(const Scene& scene, Hit at, const Surfac
     const float3 face = faceNormal(scene, at);
     const bool enclosed = encloses(scene, surface, at.instance);
     const bool hair = used(HAIR) && dot(surface.hair, surface.hair) > 0;  // Its fiber, which rays leave from the vertex
-    const bool passes = surface.transparency > 0 || used(TRANSLUCENT) && rgb_to_greyscale(surface.translucent) > 0;
+    const bool passes = passesLight(surface.transparency,
+        used(TRANSLUCENT) ? surface.translucent : make_float3(0, 0, 0));
     float offset = 0;
     if (lifts && !hair && !passes) offset = geometryOffsetAt(scene, at, face, position);
     return {surface.normal, face, offset, {surface.albedo,
