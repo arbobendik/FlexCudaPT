@@ -5995,8 +5995,8 @@ edges = sum(abs(numpy.gradient(reference.mean(2), axis=axis)) for axis in (0, 1)
 assert error[edges].mean() < 0.055, ('guided denoiser', error[edges].mean())
 # DLSS Ray Reconstruction where it runs: the checker's viewport of 8 samples at each Upscale Mode finite, its mean
 # within 10% of the undenoised one's (Ultra Performance traces 21 x 21: 5% off)
-def upscaled(denoise):  # The checker's viewport, denoised or not
-    guided.flex_samples, guided.flex_denoise, engine = 8, denoise, Viewport()
+def upscaled(denoise, samples=8):  # The checker's viewport, denoised or not
+    guided.flex_samples, guided.flex_denoise, engine = samples, denoise, Viewport()
     depsgraph = bpy.context.evaluated_depsgraph_get()
     view = types.SimpleNamespace(region=types.SimpleNamespace(width=SIZE, height=SIZE),
         region_data=types.SimpleNamespace(view_matrix=guided_camera.matrix_world.inverted(),
@@ -6018,7 +6018,27 @@ if flex.dlss == 0:
         frame = upscaled(True)
         assert numpy.isfinite(frame).all() and abs(frame.mean() / plain.mean() - 1) < 0.1, \
             ('DLSS', guided.flex_preview_denoising_upscale_quality, frame.mean(), plain.mean())
-    guided.flex_preview_denoiser = 'OPTIX'
+    # With ReSTIR too, over 16 DLSS frames of a still view of 1-pixel stripes whose edges pass the pixels' centers,
+    # each jitter step moving the samples across them: its reservoirs, shifted across each step, give DLSS's image
+    # without ReSTIR, its mean within 10% and its stripes' contrast within 0.1
+    guided.flex_preview_denoising_upscale_quality = 'NONE'
+    guided_camera.data.type, guided_camera.data.ortho_scale = 'ORTHO', 2
+    stripes = bpy.data.images.new('stripes', SIZE, 1, float_buffer=True)
+    stripes.pixels.foreach_set(numpy.repeat(numpy.arange(SIZE) % 2, 4).astype('f'))
+    reader = checker.node_tree.nodes.new('ShaderNodeTexImage')
+    reader.image, reader.interpolation, reader.extension = stripes, 'Closest', 'REPEAT'
+    shift = checker.node_tree.nodes.new('ShaderNodeMapping')  # By half a pixel: its edges at the centers
+    shift.inputs['Location'].default_value[0] = 0.5 / SIZE
+    checker.node_tree.links.new(checker.node_tree.nodes.new('ShaderNodeTexCoord').outputs['UV'], shift.inputs['Vector'])
+    checker.node_tree.links.new(shift.outputs['Vector'], reader.inputs['Vector'])
+    principled = checker.node_tree.nodes['Principled BSDF']
+    checker.node_tree.links.new(reader.outputs['Color'], principled.inputs['Base Color'])
+    seen = []
+    for guided.flex_restir in (False, True):
+        columns = upscaled(True, 64).mean(2)[SIZE // 4:3 * SIZE // 4].mean(0)
+        seen.append((columns.mean(), abs(columns[1::2] - columns[::2]).mean() / columns.mean()))
+    assert abs(seen[1][0] / seen[0][0] - 1) < 0.1 and abs(seen[1][1] - seen[0][1]) < 0.1, ('DLSS with ReSTIR', seen)
+    guided.flex_preview_denoiser, guided.flex_restir = 'OPTIX', False
 preferences.device = device
 
 # The blue-noise tensor of a size, every random number's: built once and stored, so a render building it and one
