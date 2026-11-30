@@ -3670,7 +3670,7 @@ def fisheye_row(kind, against=None, flip=False, width=64, height=64, **settings)
     if flip: color, sees, blind = color[:, ::-1], sees[:, ::-1], blind[:, ::-1]
     return abs(got - color)[sees].mean(), abs(got[blind]).max(initial=0), sees.sum(), blind.sum()
 # Positive controls, the panoramas #184 measured by a light's centroid, then the fisheyes at two settings each
-for kind, settings in (('EQUIRECTANGULAR', dict(longitude_min=-math.pi / 2, longitude_max=math.pi,
+PANORAMA_ROWS = (('EQUIRECTANGULAR', dict(longitude_min=-math.pi / 2, longitude_max=math.pi,
         latitude_min=-math.pi / 4, latitude_max=math.pi / 2)), ('CENTRAL_CYLINDRICAL', dict(
         central_cylindrical_range_u_min=-2, central_cylindrical_range_u_max=2, central_cylindrical_range_v_min=-0.5,
         central_cylindrical_range_v_max=1, central_cylindrical_radius=2)),
@@ -3687,10 +3687,13 @@ for kind, settings in (('EQUIRECTANGULAR', dict(longitude_min=-math.pi / 2, long
         ('MIRRORBALL', dict()), ('MIRRORBALL', dict(shift_x=0.05, shift_y=-0.04)),
         ('MIRRORBALL', dict(width=96, height=64)),  # An ellipse across the whole frame
         ('EQUIANGULAR_CUBEMAP_FACE', dict()), ('EQUIANGULAR_CUBEMAP_FACE', dict(shift_x=-0.06, shift_y=0.03)),
-        ('EQUIANGULAR_CUBEMAP_FACE', dict(width=96, height=64))):  # A right angle each way still
+        ('EQUIANGULAR_CUBEMAP_FACE', dict(width=96, height=64)))  # A right angle each way still
+for preferences.device, (kind, settings) in ((d, row) for d in ('OPTIX', 'VULKAN') for row in PANORAMA_ROWS):
     error, stray, sees, blind = fisheye_row(kind, **settings)
-    print('PANORAMA ROW', kind, settings, f'error {error:.2e} stray {stray:.2e} seeing {sees} blind {blind}')
-    assert error < 1e-3 and stray < 1e-6 and sees > 1000, ('panorama row', kind, settings, error, stray, sees)
+    print('PANORAMA ROW', preferences.device, kind, settings,
+        f'error {error:.2e} stray {stray:.2e} seeing {sees} blind {blind}')
+    assert error < 1e-3 and stray < 1e-6 and sees > 1000, ('panorama row', preferences.device, kind, settings, error,
+        stray, sees)
 # Negative control: an equidistant fisheye held to the equisolid's directions at the same field of view fails
 error, stray, *_ = fisheye_row('FISHEYE_EQUIDISTANT', 'FISHEYE_EQUISOLID', fisheye_fov=math.pi, fisheye_lens=10.5,
     sensor_width=36)
@@ -3706,16 +3709,6 @@ error, stray, *_ = fisheye_row('EQUIANGULAR_CUBEMAP_FACE', 'TANGENT_FACE')
 print('PANORAMA ROW negative tangent', f'error {error:.2e} stray {stray:.2e}')
 assert error > 1e-3, ('panorama tangent negative control', error, stray)
 preferences.device = device
-# On Vulkan a panoramic camera is refused by name: its export raises before a scene is piped, so nothing is traced
-preferences.device, traced, trace = 'VULKAN', [], flex.Flex.trace
-flex.Flex.trace = lambda self, *args: traced.append(True) or trace(self, *args)
-reported, stderr = io.StringIO(), sys.stderr
-sys.stderr = reported
-try: bpy.ops.render.render(scene=scene.name)
-except RuntimeError as error: print(error, file=reported)
-sys.stderr, flex.Flex.trace, preferences.device = stderr, trace, device
-assert 'Flex: panoramic cameras render on OptiX only, not on Vulkan' in reported.getvalue() and not traced, \
-    ('panorama on Vulkan', reported.getvalue()[-300:], traced)
 
 # An animation's frame reusing the last one's reservoirs reprojects them through its panorama: an equirectangular
 # camera, a fisheye equidistant, equisolid or lens polynomial one, a mirror ball (back-projected inside its circle) or
