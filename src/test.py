@@ -4625,7 +4625,8 @@ def globaled():  # OSL globals
 globaled()
 
 # A Script node's closures export as the nodes drawing them do, byte for byte: weighted by a color as their Color, the
-# microfacet by refract as the Glossy, Refraction or Glass BSDF of roughness alpha's root, a sum as the Add Shader,
+# microfacet by refract as the Glossy, Refraction or Glass BSDF of roughness alpha's root, a conductor and F82 tint as
+# the Metallic BSDF, bssrdf and subsurface_bssrdf as the Subsurface Scattering node, a sum as the Add Shader,
 # closures chosen per hit as the Add Shader of them weighted by the condition and by 1 - it; a closure Flex lacks and an
 # anisotropic microfacet are refused by name
 def closured():  # OSL closures
@@ -4659,6 +4660,9 @@ def closured():  # OSL closures
     def optioned(socket, **options):  # The node's output, the node's options set
         for name, value in options.items(): setattr(socket.node, name, value)
         return socket
+    physical = nodes.new('ShaderNodeBsdfMetallic')  # Its IOR and extinction shown by its model
+    physical.fresnel_type = 'PHYSICAL_CONDUCTOR'
+    physical.inputs['IOR'].default_value, physical.inputs['Extinction'].default_value = (0.2, 0.9, 1.1), (3, 2.5, 2)
     summed = nodes.new('ShaderNodeAddShader')
     links.new(noded('ShaderNodeBsdfDiffuse', Color=tint), summed.inputs[0])
     links.new(noded('ShaderNodeEmission'), summed.inputs[1])
@@ -4678,7 +4682,14 @@ def closured():  # OSL closures
             ('BSDF = Tint * ashikhmin_velvet(N, 0.3);', optioned(noded('ShaderNodeBsdfSheen', Color=tint,
             Roughness=0.3), distribution='ASHIKHMIN')),
             *((f'BSDF = Tint * {part}_toon(N, 0.3, 0.1);', optioned(noded('ShaderNodeBsdfToon', Color=tint, Size=0.3,
-            Smooth=0.1), component=part.upper())) for part in ('diffuse', 'glossy'))):
+            Smooth=0.1), component=part.upper())) for part in ('diffuse', 'glossy')),
+            ('BSDF = conductor_bsdf(N, vector(0), 0.25, 0.25, vector(0.2, 0.9, 1.1), vector(3, 2.5, 2), "ggx");',
+            physical.outputs[0]), ('BSDF = Tint * microfacet_f82_tint("ggx", N, vector(0), 0.25, 0.25, '
+            'color(1), color(1));', noded('ShaderNodeBsdfMetallic', **{'Base Color': tint})),
+            ('BSDF = Tint * subsurface_bssrdf(N, color(1), vector(1, 0.2, 0.1), 0);', noded(
+            'ShaderNodeSubsurfaceScattering', Color=tint, Scale=1)), ('BSDF = bssrdf("random_walk", N, '
+            'vector(1, 0.2, 0.1), Tint, "ior", 1.3, "roughness", 0.5);', noded('ShaderNodeSubsurfaceScattering',
+            Color=tint, Scale=1, IOR=1.3, Roughness=0.5))):
         assert scripted(body) == drawn(socket), ('osl closure', body)
     position, x, holds, tinted, fails, chosen = (nodes.new(kind) for kind in ('ShaderNodeNewGeometry',
         'ShaderNodeSeparateXYZ', 'ShaderNodeMath', 'ShaderNodeVectorMath', 'ShaderNodeMath', 'ShaderNodeAddShader'))
@@ -4708,6 +4719,16 @@ def closured():  # OSL closures
         bpy.app.handlers.depsgraph_update_post.remove(export)
         nodes.remove(script)
         assert named in reported.getvalue(), ('osl closure lacking', body, reported.getvalue())
+    # microfacet_f82_tint's F82 tint the surface's specular tint, as the Principled BSDF's tints its metal's edge
+    (script := nodes.new('ShaderNodeScript')).script = bpy.data.texts.new('tinted.osl')
+    script.script.write('shader tinted(output closure color BSDF = 0) {\n    BSDF = microfacet_f82_tint("ggx", N, '
+        'vector(0), 0.25, 0.25, color(0.8), color(0.1, 0.2, 0.9));\n}\n')
+    Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
+    module['PROGRAMS'].clear()  # Translated anew, not as a node removed at the same address was
+    tint = module['fold'](module['translated'](script, [])['BSDF'])[7]
+    nodes.remove(script)
+    assert isinstance(tint, tuple) and tint[0] == 'SPECULAR' and numpy.allclose(tint[1], (0.1, 0.2, 0.9)), (
+        'osl f82 tint', tint)
     bpy.context.window.scene = shown
 closured()
 
