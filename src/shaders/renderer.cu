@@ -1249,10 +1249,12 @@ __device__ float retreat(const Scene& scene, Hit hit, float3 origin, float dista
     if (!(size < 0 || scene.materials[key(scene, hit)].opaque & SOLID)) return 0;
     return fminf(RETREAT * (size != 0 ? fabsf(size) + 2.75f * distance : extent(origin) + distance), distance / 2);
 }
+// Gone: how far the ray came straight from the surface it left last, which a soft lamp's disk faces, told the lamps'
+// intersection as a layer before the start; not past a lamp hidden from the ray (nextLayer), where it faces the start
 __device__ Hit traverse(const Scene& scene, float3 origin, float3 direction, float far, float& distance,
-    unsigned skip = NONE, float near = MARGIN, unsigned mask = 255 & ~LAMPED) {
+    unsigned skip = NONE, float near = MARGIN, unsigned mask = 255 & ~LAMPED, float gone = 0) {
     const float back = skip == NONE || skip > scene.count ? 0 : near;
-    unsigned layer = __float_as_uint(-INFINITY);
+    unsigned layer = __float_as_uint(used(LAMP) && gone > back ? back - gone : -INFINITY);
     // Traverse only; hit data is read from the hit object below.
     optixTraverse(scene.handle, origin - direction * back, direction, back == 0 ? near : 0, far + back, 0.0f, mask,
         skip == NONE ? OPTIX_RAY_FLAG_DISABLE_ANYHIT : OPTIX_RAY_FLAG_NONE, 0, 1, 0, skip, layer);
@@ -1290,8 +1292,10 @@ struct HitData { const Instance* instances; const unsigned* segments; const floa
 // A lamp of the lamps' instance, met as the walk's rays meet it
 extern "C" __global__ void __intersection__lamp() {
     const float4* lamp = ((const HitData*)optixGetSbtDataPointer())->lamps + 4 * optixGetPrimitiveIndex();
+    const float layer = __uint_as_float(optixGetPayload_1()); // traverse()'s gone, below 0, or a layer of nextLayer()'s
     const float t = rayLight({make_float3(lamp->x, lamp->y, lamp->z), 0, {}, 0, lamp->w}, lamp[1], lamp[2],
-        {optixGetWorldRayOrigin(), optixGetWorldRayDirection()}, optixGetRayTmax());
+        {optixGetWorldRayOrigin(), optixGetWorldRayDirection()}, optixGetRayTmax(), layer < 0 && layer > -INFINITY
+        ? -layer : 0);
     if (t > optixGetRayTmin() && t < optixGetRayTmax()) optixReportIntersection(t, 0);
 }
 #ifdef EXTENDED
@@ -1350,7 +1354,7 @@ extern "C" __global__ void __anyhit__skip() {
     }
 #endif
     const float at = __uint_as_float(optixGetPayload_1());
-    if (at == -INFINITY) {
+    if (at < 0) { // traverse()'s
         if (triangle == skip) optixIgnoreIntersection();
         return;
     }
