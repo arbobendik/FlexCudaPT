@@ -1670,6 +1670,13 @@ SPACES = {'common': 'WORLD', 'world': 'WORLD', 'object': 'OBJECT', 'shader': 'OB
 # Of raytype(), the Light Path node's output of each ray type Flex tells apart, refraction its transmission
 RAYS = {'camera': 0, 'shadow': 1, 'diffuse': 2, 'glossy': 3, 'reflection': 5, 'refraction': 6}
 
+# Of spline(), each basis's step between segments and matrix, as OSL's (constant's none: the knot after its segment's)
+SPLINES = {'catmull-rom': (1, ((-1 / 2, 3 / 2, -3 / 2, 1 / 2), (1, -5 / 2, 2, -1 / 2), (-1 / 2, 0, 1 / 2, 0),
+    (0, 1, 0, 0))), 'bezier': (3, ((-1, 3, -3, 1), (3, -6, 3, 0), (-3, 3, 0, 0), (1, 0, 0, 0))),
+    'bspline': (1, ((-1 / 6, 3 / 6, -3 / 6, 1 / 6), (3 / 6, -1, 3 / 6, 0), (-3 / 6, 0, 3 / 6, 0),
+    (1 / 6, 4 / 6, 1 / 6, 0))),
+    'hermite': (2, ((2, 1, -2, 1), (-3, -2, 3, -1), (0, 1, 0, 0), (1, 0, 0, 0))),
+    'linear': (1, ((0, 0, 0, 0), (0, 0, 0, 0), (0, -1, 1, 0), (0, 1, 0, 0))), 'constant': (1, None)}
 class Elements:  # An array's values, element by element
     def __init__(self, items): self.items = items
 class Entries(Elements):  # A matrix's 16 values, row by row: points are rows, by it from the right, as OSL's
@@ -1924,6 +1931,18 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
             elif op == 'transformc' and all(o in ('rgb', 'hsv', 'hsl') for o in operands[:-1]):  # From RGB unless named
                 source, target = ('rgb', *operands[:-1])[-2:]
                 values[args[0]] = MODES[target.upper()][0](MODES[source.upper()][1](hue(operands[-1], source.upper())))
+            elif op == 'spline' and operands[0] in SPLINES and all(isinstance(o, int) for o in operands[2:-1]):
+                # Its segment's cubic at the value, as OSL's: of [0, 1] scaled to its segments, one per hit as by ifs
+                step, basis = SPLINES[operands[0]]
+                knots = operands[-1].items[:operands[2] if len(operands) > 3 else None]
+                if len(knots) < 4: refused('a spline of fewer than 4 knots')  # Of no segment, as OSL's take
+                count = (len(knots) - 4) // step + 1
+                x = ('MULTIPLY', clamp(operands[1]), count)
+                horner = lambda k: functools.reduce(lambda r, row: ('ADD', ('MULTIPLY', r, ('SUBTRACT', x, k)), row), [
+                    functools.reduce(lambda a, c: ('ADD', a, ('MULTIPLY', row[c], knots[k * step + c])), range(1, 4),
+                    ('MULTIPLY', row[0], knots[k * step])) for row in basis])
+                values[args[0]] = functools.reduce(lambda a, k: ('SELECT', ('LESS_THAN', x, k), a, knots[k + 1] if basis
+                    is None else horner(k)), range(1, count), knots[1] if basis is None else horner(0))
             elif 'string' in kinds: refused(f'strings in {op}')
             elif op == 'aref':  # Its element at the index, clamped as OSL's: at one per hit, the last at or below it
                 items, index = operands[0].items, operands[1]
