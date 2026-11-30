@@ -1544,7 +1544,13 @@ OSL = {**{name: (lambda op: lambda *a: (op, *a))(op) for name, op in LOWERED.ite
     'length': length, 'distance': COMPOSITES['DISTANCE'], 'normalize': normalize, 'gt': COMPOSITES['GREATER_THAN'],
     'le': lambda a, b: ('SUBTRACT', 1, ('LESS_THAN', b, a)), 'ge': lambda a, b: ('SUBTRACT', 1, ('LESS_THAN', a, b)),
     'eq': lambda a, b: ('SUBTRACT', 1, ('ADD', ('LESS_THAN', a, b), ('LESS_THAN', b, a))),
-    'neq': lambda a, b: ('ADD', ('LESS_THAN', a, b), ('LESS_THAN', b, a)), 'assign': lambda a: a}
+    'neq': lambda a, b: ('ADD', ('LESS_THAN', a, b), ('LESS_THAN', b, a)), 'assign': lambda a: a,
+    'backfacing': lambda: ('BACKFACING',), 'luminance': lambda c: ('DOT_PRODUCT', c, WEIGHTS['RGBA']),
+    'round': lambda a: (lambda m: ('MULTIPLY', COMPOSITES['SIGN'](a), ('ADD', ('FLOOR', m), ('SUBTRACT', 1, (
+        'LESS_THAN', ('SUBTRACT', m, ('FLOOR', m)), 0.5)))))(absolute(a)),  # Half away from 0, its fraction tested
+    # apart from its floor, as C's roundf: |x| + 0.5 rounds 0.49999997 up in a float
+    'hypot': lambda *a: COMPOSITES['SQRT'](functools.reduce(lambda s, x: ('ADD', s, ('MULTIPLY', x, x)), a[1:],
+        ('MULTIPLY', a[0], a[0])))}
 INTS = {'assign': lambda a: a, 'add': int.__add__, 'sub': int.__sub__, 'mul': int.__mul__, 'neg': int.__neg__,
     'div': lambda a, b: int(a / b) if b else 0, 'lt': int.__lt__, 'gt': int.__gt__, 'le': int.__le__, 'ge': int.__ge__,
     'eq': int.__eq__, 'neq': int.__ne__}  # On constants alone, as C's
@@ -1635,6 +1641,8 @@ GABOR_OPTIONS = {'anisotropic': 0, 'direction': numpy.array((1.0, 0, 0)), 'bandw
 TEXTURE_INTERPOLATIONS = {'linear': 'Linear', 'closest': 'Closest', 'cubic': 'Cubic', 'smartcubic': 'Smart'}
 TEXTURE_WRAPS = {'periodic': 'REPEAT', 'default': 'REPEAT', 'clamp': 'EXTEND', 'black': 'CLIP', 'mirror': 'MIRROR'}
 SPACES = {'common': 'WORLD', 'world': 'WORLD', 'object': 'OBJECT', 'shader': 'OBJECT', 'camera': 'CAMERA'}
+# Of raytype(), the Light Path node's output of each ray type Flex tells apart, refraction its transmission
+RAYS = {'camera': 0, 'shadow': 1, 'diffuse': 2, 'glossy': 3, 'reflection': 5, 'refraction': 6}
 
 def translated(node, inputs, scope=None):  # Of a Script node, its outputs by name as expressions of its inputs: its
     # main code run on expressions in order, its globals and attributes those of the scope (else a shading point's);
@@ -1813,6 +1821,10 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
                 values[args[0]] = vector_transform(types.SimpleNamespace(vector_type=('POINT', 'VECTOR', 'NORMAL')[
                     ('transform', 'transformv', 'transformn').index(op)], convert_from=spaces[0], convert_to=spaces[1]),
                     [operands[-1]], 0)
+            elif op == 'raytype' and operands[0] in RAYS: values[args[0]] = 'LIGHT_PATH', RAYS[operands[0]]
+            elif op in ('printf', 'warning', 'error'): continue  # Messages, which Flex prints none of
+            elif op == 'sincos':  # Its sine and cosine into its outputs
+                values[args[1]], values[args[2]] = ('SINE', values[args[0]]), ('COSINE', values[args[0]])
             elif 'string' in kinds: refused(f'strings in {op}')
             elif op in INTS and operands and all(isinstance(o, int) for o in operands):
                 values[args[0]] = int(INTS[op](*operands))
