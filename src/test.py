@@ -4559,6 +4559,9 @@ def closured():  # OSL closures
     def drawn(socket):  # The surface the node's output, its export's bytes
         links.new(socket, output)
         return exported().requests.getvalue()
+    def optioned(socket, **options):  # The node's output, the node's options set
+        for name, value in options.items(): setattr(socket.node, name, value)
+        return socket
     summed = nodes.new('ShaderNodeAddShader')
     links.new(noded('ShaderNodeBsdfDiffuse', Color=tint), summed.inputs[0])
     links.new(noded('ShaderNodeEmission'), summed.inputs[1])
@@ -4569,7 +4572,16 @@ def closured():  # OSL closures
             Color=tint, Roughness=0.5, IOR=1.45)), ('BSDF = Tint * emission();', noded('ShaderNodeEmission',
             Color=tint)), ('BSDF = transparent();', noded('ShaderNodeBsdfTransparent')),
             ('BSDF = Tint * translucent(N);', noded('ShaderNodeBsdfTranslucent', Color=tint)),
-            ('BSDF = Tint * diffuse(N) + emission();', summed.outputs[0])):
+            ('BSDF = Tint * diffuse(N) + emission();', summed.outputs[0]),
+            ('BSDF = oren_nayar_diffuse_bsdf(N, Tint, 0.5);', noded('ShaderNodeBsdfDiffuse', Color=tint,
+            Roughness=0.5)),
+            ('BSDF = translucent_bsdf(N, Tint);', noded('ShaderNodeBsdfTranslucent', Color=tint)),
+            ('BSDF = transparent_bsdf();', noded('ShaderNodeBsdfTransparent')),
+            ('BSDF = uniform_edf(Tint);', noded('ShaderNodeEmission', Color=tint)),
+            ('BSDF = Tint * ashikhmin_velvet(N, 0.3);', optioned(noded('ShaderNodeBsdfSheen', Color=tint,
+            Roughness=0.3), distribution='ASHIKHMIN')),
+            *((f'BSDF = Tint * {part}_toon(N, 0.3, 0.1);', optioned(noded('ShaderNodeBsdfToon', Color=tint, Size=0.3,
+            Smooth=0.1), component=part.upper())) for part in ('diffuse', 'glossy'))):
         assert scripted(body) == drawn(socket), ('osl closure', body)
     position, x, holds, tinted, fails, chosen = (nodes.new(kind) for kind in ('ShaderNodeNewGeometry',
         'ShaderNodeSeparateXYZ', 'ShaderNodeMath', 'ShaderNodeVectorMath', 'ShaderNodeMath', 'ShaderNodeAddShader'))
