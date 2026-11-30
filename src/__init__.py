@@ -1647,6 +1647,9 @@ SPACES = {'common': 'WORLD', 'world': 'WORLD', 'object': 'OBJECT', 'shader': 'OB
 # Of raytype(), the Light Path node's output of each ray type Flex tells apart, refraction its transmission
 RAYS = {'camera': 0, 'shadow': 1, 'diffuse': 2, 'glossy': 3, 'reflection': 5, 'refraction': 6}
 
+class Elements:  # An array's values, element by element
+    def __init__(self, items): self.items = items
+
 def translated(node, inputs, scope=None):  # Of a Script node, its outputs by name as expressions of its inputs: its
     # main code run on expressions in order, its globals and attributes those of the scope (else a shading point's);
     # what that cannot express is refused by name
@@ -1667,6 +1670,12 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
         elif kind != 'global' and type in ('float', 'int', 'string', *TRIPLES):
             values[name] = v if type == 'string' else (int(v[0]) if v else 0) if type == 'int' else \
                 triple(numpy.array(v or [0.0])) if type in TRIPLES else (v[0] if v else 0.0)
+        elif kind != 'global' and type.split('[')[0] in ('float', 'int', *TRIPLES) and type.endswith(']') and type[
+                :-1].split('[')[1].isdigit():  # An array of a size, its elements as given, else 0
+            base, size = type[:-1].split('[')
+            width = 3 if base in TRIPLES else 1
+            values[name] = Elements([triple(numpy.array(v[width * k:width * k + 3] or [0.0])) if base in TRIPLES
+                else (int(v[k]) if v else 0) if base == 'int' else (v[k] if v else 0.0) for k in range(int(size))])
     # Of an HSV or HSL color, its hue wrapped into [0, 1), as OSL's color() and transformc wrap it
     hue = lambda c, space: c if space == 'RGB' else ('SUBTRACT', c, vector(('FLOOR', ('DOT_PRODUCT', c,
         numpy.eye(3)[0])), 0, 0))
@@ -1684,7 +1693,9 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
         for n, a, w in closures]
     def chosen(where, value, otherwise):  # Value where the condition, 0 or 1, holds, else otherwise: closures weighted
         return weighted(value, where) + weighted(otherwise, ('SUBTRACT', 1, where)) if isinstance(value, list) else (
-            'SELECT', where, value, otherwise)  # by it and by 1 - it, as a Mix Shader by it mixes them
+            Elements([a if a is b else chosen(where, a, b) for a, b in zip(value.items, otherwise.items)])
+            if isinstance(value, Elements) else ('SELECT', where, value, otherwise))  # by it and by 1 - it, as a Mix
+        # Shader by it mixes them; arrays element by element
     def ended(entries):  # The scope's end: its values chosen where each was taken
         for kind, where, then in entries:
             for name, value in then.items():
@@ -1843,6 +1854,17 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
                 source, target = ('rgb', *operands[:-1])[-2:]
                 values[args[0]] = MODES[target.upper()][0](MODES[source.upper()][1](hue(operands[-1], source.upper())))
             elif 'string' in kinds: refused(f'strings in {op}')
+            elif op == 'aref':  # Its element at the index, clamped as OSL's: at one per hit, the last at or below it
+                items, index = operands[0].items, operands[1]
+                values[args[0]] = items[min(max(index, 0), len(items) - 1)] if isinstance(index, int) else \
+                    functools.reduce(lambda a, k: ('SELECT', ('LESS_THAN', k - 0.5, index), items[k], a),
+                    range(1, len(items)), items[0])
+            elif op == 'aassign':  # Its element at the index set: at one per hit, each where it is the element's
+                index, value = operands
+                values[args[0]] = Elements([value if k == index else e for k, e in enumerate(values[args[0]].items)]
+                    if isinstance(index, int) else [('SELECT', OSL['eq'](index, k), value, e)
+                    for k, e in enumerate(values[args[0]].items)])
+            elif op == 'arraylength': values[args[0]] = len(operands[0].items)
             elif kinds[0] == 'int' and op in ('assign', 'div', 'mod') and not all(isinstance(o, int) for o in operands):
                 value = {'assign': lambda a: a if kinds[1] == 'int' else COMPOSITES['TRUNC'](a), 'mod': lambda a, b:
                     ('MODULO', a, b), 'div': lambda a, b: COMPOSITES['TRUNC'](('DIVIDE', a, b))}[op](*operands)
