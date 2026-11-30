@@ -4558,9 +4558,11 @@ def globaled():  # OSL globals
         at = module['fold'](module['mapped'](color, lambda e: numpy.full(3, p) if e == ('POSITION',) else None, {}))
         assert numpy.all(at == value), ('osl break per hit', p, at, value)
     # A point turned by rotate(), by a matrix of OSL's, at points of P as Rodrigues' rotation turns it; a matrix's
-    # elements and a point it scales and moves, its w divided out
+    # elements and a point it scales and moves, its w divided out, matrices' products, quotients and negation
     for body, turned in (('Color = rotate(P, 0.5, point(0, 0, 1), point(1, 2, 3));', True),
-            ('matrix m = matrix(2); m[3][1] = 0.5; Color = transform(m, P) + m[0][0];', False)):
+            ('matrix m = matrix(2); m[3][1] = 0.5; Color = transform(m, P) + m[0][0];', False),
+            ('matrix a = matrix(1, 2, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.5, 0, 0, 1); matrix m = transpose(a) * a / 2; '
+            'Color = transform(-m, P);', None)):
         script = nodes.new('ShaderNodeScript')
         script.script = bpy.data.texts.new('turned.osl')
         script.script.write('shader turned(output color Color = 0) {\n    ' + body + '\n}\n')
@@ -4571,8 +4573,11 @@ def globaled():  # OSL globals
         for p in ((0.3, -0.2, 0.7), (1.5, 0.25, -2)):
             at = module['fold'](module['mapped'](color, lambda e: numpy.array(p) if e == ('POSITION',) else None, {}))
             k, v = numpy.array((1, 2, 2)) / 3, numpy.array(p) - (0, 0, 1)
+            a = numpy.array(((1, 2, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0.5, 0, 0, 1)))
+            q = numpy.r_[p, 1] @ -(a.T @ a / 2)  # Its matrices' products as numpy's
             value = (v * numpy.cos(0.5) + numpy.cross(k, v) * numpy.sin(0.5) + k * (k @ v) * (1 - numpy.cos(0.5))
-                + (0, 0, 1)) if turned else (numpy.array(p) * 2 + (0, 0.5, 0)) / 2 + 2  # By w = 2 divided
+                + (0, 0, 1)) if turned else (numpy.array(p) * 2 + (0, 0.5, 0)) / 2 + 2 if turned is False else \
+                q[:3] / q[3]  # By w = 2 divided
             assert numpy.allclose(at, value, rtol=0, atol=1e-6), ('osl matrix', body, p, at, value)
     # A scene of an area light and a world volume exports, as their transforms are mathutils' Matrix's
     osl.collection.objects.link(area := bpy.data.objects.new('globaled area', bpy.data.lights.new('globaled area',

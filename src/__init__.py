@@ -1883,6 +1883,15 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
                 if op == 'mxcompref': values[args[0]] = operands[0].items[4 * operands[1] + operands[2]]
                 else: values[args[0]] = Entries([operands[2] if k == 4 * operands[0] + operands[1] else e
                     for k, e in enumerate(values[args[0]].items)])
+            elif 'matrix' in kinds[1:] and op in ('mul', 'div', 'neg', 'transpose'):  # Its products, quotients by a
+                a, b = (*operands, None)[:2]  # value and the like, a matrix's product with one as matrices'; not by
+                if op == 'div' and isinstance(b, Entries) or op == 'div' and not isinstance(a, Entries):  # its inverse
+                    refused('a division by a matrix')
+                values[args[0]] = Entries([a.items[4 * (k % 4) + k // 4] for k in range(16)] if op == 'transpose' else [
+                    functools.reduce(lambda s, t: ('ADD', s, t), (('MULTIPLY', a.items[k // 4 * 4 + i], b.items[4 * i
+                    + k % 4]) for i in range(4))) for k in range(16)] if op == 'mul' and isinstance(a, Entries) and
+                    isinstance(b, Entries) else [OSL[op](*(o.items[k] if isinstance(o, Entries) else o
+                    for o in operands)) for k in range(16)])
             elif op in ('transform', 'transformv') and isinstance(operands[0], Entries):  # A point, its w divided out,
                 m, p = operands[0].items, operands[1]  # or a vector by the matrix
                 row = lambda j: ('DOT_PRODUCT', p, vector(m[j], m[4 + j], m[8 + j]))
