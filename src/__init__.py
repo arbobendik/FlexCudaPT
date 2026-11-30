@@ -1666,6 +1666,9 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
         elif kind != 'global' and type in ('float', 'int', 'string', *TRIPLES):
             values[name] = v if type == 'string' else (int(v[0]) if v else 0) if type == 'int' else \
                 triple(numpy.array(v or [0.0])) if type in TRIPLES else (v[0] if v else 0.0)
+    # Of an HSV or HSL color, its hue wrapped into [0, 1), as OSL's color() and transformc wrap it
+    hue = lambda c, space: c if space == 'RGB' else ('SUBTRACT', c, vector(('FLOOR', ('DOT_PRODUCT', c,
+        numpy.eye(3)[0])), 0, 0))
     def known(name):  # Whether a value fixed at export is not 0, None for one that varies per hit
         value = fold(values[name])
         return None if isinstance(value, tuple) else bool(numpy.any(value))
@@ -1740,10 +1743,11 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
             elif op == 'compassign':
                 e = numpy.eye(3)[operands[0]]
                 values[args[0]] = 'ADD', ('MULTIPLY', values[args[0]], 1 - e), ('MULTIPLY', operands[1], e)
-            elif op in ('construct', *TRIPLES) and kinds[0] in TRIPLES and all(o == 'rgb' for o in operands
-                    if isinstance(o, str)):  # Of 3 values or of 1, in RGB alone
-                parts = [o for o in operands if not isinstance(o, str)]
-                values[args[0]] = vector(*parts) if len(parts) == 3 else parts[0]
+            elif op in ('construct', *TRIPLES) and kinds[0] in TRIPLES and all(o == 'rgb' or kinds[0] == 'color'
+                    and o in ('hsv', 'hsl') for o in operands if isinstance(o, str)):  # Of 3 values or of 1, in RGB, a
+                parts = [o for o in operands if not isinstance(o, str)]  # color's in HSV or HSL too
+                space = next((o.upper() for o in operands if isinstance(o, str)), 'RGB')
+                values[args[0]] = MODES[space][1](hue(vector(*parts) if len(parts) == 3 else parts[0], space))
             elif op == 'closure':  # A closure of weight 1, its arguments as given; one Flex lacks refused by name
                 name, given = operands[0], operands[1:]
                 if name not in CLOSURES: refused(f'the closure {name}')
@@ -1832,6 +1836,9 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
             elif op in ('printf', 'warning', 'error'): continue  # Messages, which Flex prints none of
             elif op == 'sincos':  # Its sine and cosine into its outputs
                 values[args[1]], values[args[2]] = ('SINE', values[args[0]]), ('COSINE', values[args[0]])
+            elif op == 'transformc' and all(o in ('rgb', 'hsv', 'hsl') for o in operands[:-1]):  # From RGB unless named
+                source, target = ('rgb', *operands[:-1])[-2:]
+                values[args[0]] = MODES[target.upper()][0](MODES[source.upper()][1](hue(operands[-1], source.upper())))
             elif 'string' in kinds: refused(f'strings in {op}')
             elif op in INTS and operands and all(isinstance(o, int) for o in operands):
                 values[args[0]] = int(INTS[op](*operands))
