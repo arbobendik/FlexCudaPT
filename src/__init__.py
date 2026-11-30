@@ -2578,8 +2578,6 @@ class Flex(bpy.types.RenderEngine):
                 == 'VOLUME') for update in depsgraph.updates): lattices.clear()
         viewer = depsgraph.scene_eval.camera
         panoramic = bool(viewer and viewer.type == 'CAMERA' and viewer.data.type in ('PANO', 'CUSTOM'))
-        if panoramic and viewer.data.type == 'CUSTOM' and device() == 'VULKAN':
-            raise ValueError('Flex: custom cameras render on OptiX only, not on Vulkan')
         # A custom camera's script, settings and image, which its program holds
         render = depsgraph.scene_eval.render
         size = [render.resolution_x * render.resolution_percentage // 100, render.resolution_y
