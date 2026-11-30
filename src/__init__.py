@@ -878,10 +878,12 @@ def emit(expression, ops, textures, texels, alphas, uses, slots=None, shift=None
     payload = texture(operands.pop(), textures, texels) if name in (*READS, 'GRID') else (0, 0, 0, numpy.ones(4))
     if name == 'EQUIRECTANGULAR' and len(operands) > 1: payload = operands.pop(), 0, 0, numpy.ones(4)  # Its rows'
     # In bits 20 on of its width, log2 of how far its point moves per unit of the UVs in 64ths, by which its mip level
-    # follows the ray's cone; reads not by the UVs or not affine in them, and those of UNFILTERED attributes, at level 0
+    # follows the ray's cone; reads not by the UVs or not affine in them, and those of UNFILTERED attributes, at level
+    # 0; a point baked over the UVs as the math it bakes, a node-computed UV such as (s, 1 - t) filtered as the UV is
     if name in ('IMAGE_LINEAR', 'ALPHA_LINEAR') and slots is not None:
-        scale = 0 if getattr(source, 'unfiltered', False) or not math.isclose(*(jacobian(operands[0], 'UV', around)
-            for around in (0.25, 0.75)), rel_tol=1e-3) else jacobian(operands[0], 'UV')
+        point = mapped(operands[0], lambda e: getattr(e[2], 'source', None) if e[0] == 'BAKED' else None, {})
+        scale = 0 if getattr(source, 'unfiltered', False) or not math.isclose(*(jacobian(point, 'UV', around)
+            for around in (0.25, 0.75)), rel_tol=1e-3) else jacobian(point, 'UV')
         payload = (payload[0], payload[1] | (min(max(round(64 * math.log2(scale)), -2047), 2047) if 0 < scale < math.inf
             else -2048) % 4096 << 20, *payload[2:])
     own = next((k for k in (1, 0) if name in IMMEDIATES and not isinstance(operands[k], tuple)), None)  # Its constant
@@ -2855,6 +2857,7 @@ class Flex(bpy.types.RenderEngine):
             k, j = numpy.arange(n.sum()) - numpy.repeat(n.cumsum() - n, n), numpy.repeat(numpy.arange(len(n)), n)
             width = high[j, 0] - low[j, 0] + 1
             tiles = numpy.stack((current['triangles'][j], low[j, 0] + k % width, low[j, 1] + k // width, 0 * j), 1)
+            source = expression  # Over the UVs, as a read whose point it is sees through it to its mip level
             if domain:  # Over UV space the texels' own UVs, the bake pass baking texel by texel
                 expression = moved_to(expression, ('ADD', ('MULTIPLY', ('UV',), domain[1]), domain[0]), {})
             # In an update of values the last export's unit, its steps and value again unless its expression changed;
@@ -2862,6 +2865,7 @@ class Flex(bpy.types.RenderEngine):
             (ops, hints), outer = aside, (ops, hints)
             tile, last, units[key], steps, value = places[len(bakes)] if len(bakes) < len(places) else (
                 sum(map(len, texels)) // 4, None, Bake(), None, None)
+            units[key].source = source
             ops.append((0, tile, len(tiles), 0))
             tilings[tile] = tiles.astype('u4').view('f').ravel()  # Its own, though another's empty list starts there
             texels.append(tilings[tile])
