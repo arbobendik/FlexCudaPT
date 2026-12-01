@@ -429,15 +429,13 @@ def texture(source, textures, texels):
         levels = numpy.empty(len(pixels), 'u1')  # Rounded: read only where they are k / 255 exactly
         list(pool.map(lambda s: numpy.add(pixels[s] * 255, numpy.float32(0.5), out=levels[s], casting='unsafe'),
             chunks(len(pixels))))
-        red, green, blue, alphas = counted(levels)
         # Colors associated by alpha, as Cycles keeps them, in linear light: in RGBA8 exactly by alphas of 0 and 1
         # alone, a byte image's texels being k / 255 exactly
         packed = not ramp and (not image.is_float or numpy.array_equal(levels * (numpy.float32(1) / numpy.float32(
-            255)), pixels)) and not (straight and alphas[1:255].any())
+            255)), pixels)) and not (straight and ((levels[3::4] > 0) & (levels[3::4] < 255)).any())
         if packed:  # Its mean in linear light by the count of each level, decoding no texel
-            if straight and alphas[0]:
-                levels.reshape(-1, 4)[levels[3::4] == 0, :3] = 0
-                red, green, blue, alphas = counted(levels)
+            if straight: levels.reshape(-1, 4)[levels[3::4] == 0, :3] = 0
+            red, green, blue, alphas = counted(levels)
             k = numpy.arange(256) / 255
             mean = numpy.array([counts @ (decode(k) if srgb and i < 3 else k) for i, counts in
                 enumerate((red, green, blue, alphas))]) / (len(levels) // 4)
