@@ -1688,7 +1688,7 @@ __device__ SampleBSDF connectHair(const Scene& scene, const Surface& surface, fl
         y[p] = hairRow(in_dir, t, out_dir, p, record[0].x * (p == 0 ? record[0].y : 1), record[0].z, record[1].y);
     const float x = hairColumn(in_dir, t, out_dir, record[1].z);
     const float cosine = fmaxf(length(cross(out_dir, t)), BIAS); // cos theta, off 0 along the fiber by BIAS
-    const float3 tint = used(SPECULAR) ? surface.tint : make_float3(1, 1, 1); // The Specular Tint, R's
+    const float3 tint = used(SPECULAR) ? float3(surface.tint) : make_float3(1, 1, 1); // The Specular Tint, R's
     float near, far, unused, in_angle = asinf(fminf(fmaxf(dot(in_dir, t), -1.0f), 1.0f));
     const float3 f = hairSlice(scene, record, o, y, x, surface.albedo, tint, false, unused, in_angle) * (1 - (s - o))
         + hairSlice(scene, record, o + 1, y, x, surface.albedo, tint, false, unused, in_angle) * (s - o);
