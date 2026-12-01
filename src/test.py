@@ -1420,6 +1420,17 @@ def stored(image):  # The format the export stores the image in, as the material
     Viewport.engine.start(export, bpy.context.evaluated_depsgraph_get())
     return next(entry for key, entry in export.shape[2].items() if key == (image, read.extension))[2] >> 26 & 3
 assert [stored(image) for image in (sixteen, halves, floats)] == [3, 2, 0], '16-bit heights stored'
+# An image's pixels set or reloaded between exports are read anew, as texture() keeps what it made of an image across
+# exports while its pixels' digest holds: the heights' mean, then that of the pixels set, then the file's again
+def mean(image):  # Its linear mean as an export anew pipes it
+    read.image, export = image, types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)
+    Viewport.engine.start(export, bpy.context.evaluated_depsgraph_get())
+    return export.shape[2][image, read.extension][3]
+first = mean(sixteen)
+sixteen.pixels.foreach_set(numpy.ones(4 * size * size, 'f'))
+assert numpy.allclose(mean(sixteen), 1) and not numpy.allclose(first, 1), 'image set anew'
+sixteen.reload()
+assert numpy.array_equal(mean(sixteen), first), 'image reloaded anew'
 other = nodes.new('ShaderNodeTexImage')  # The halves under the Bump, then an edit swapping the two images' links: the
 other.image, read.image = halves, sixteen  # update starts anew, as an export anew keeps the heightmap floats
 links.new(other.outputs['Color'], bump.inputs['Height'])

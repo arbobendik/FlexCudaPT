@@ -420,7 +420,14 @@ def texture(source, textures, texels):
     if key not in textures:
         image = source if ramp else source.image
         pixels = numpy.array(table(source), 'f') if ramp else numpy.empty(len(image.pixels), 'f')
-        if not ramp: image.pixels.foreach_get(pixels)
+        if not ramp: image.pixels.foreach_get(pixels), UNREAD.discard(key)
+        # Read as before, of pixels of the same digest: what it made of them then, as IMAGES keeps it across exports
+        stamp = not ramp and (image.alpha_mode, image.colorspace_settings.name, image.is_float, tuple(image.size),
+            b''.join(pool.map(lambda s: hashlib.blake2b(pixels[s]).digest(), chunks(len(pixels)))))
+        if not ramp and IMAGES.get(key, (None,))[0] == stamp:
+            textures[key] = (sum(map(len, texels)) // 4, *IMAGES[key][1])
+            texels.append(IMAGES[key][2])
+            return textures[key]
         if not ramp and image.alpha_mode == 'NONE': pixels.reshape(-1, 4)[:, 3] = 1
         width, height = (pixels.shape[-2], pixels.size // 4 // pixels.shape[-2]) if ramp else image.size  # A sky's 2D
         pixels = pixels.ravel()
@@ -448,6 +455,7 @@ def texture(source, textures, texels):
         textures[key] = (sum(map(len, texels)) // 4, width, height | ('REPEAT', 'EXTEND', 'CLIP', 'MIRROR').index(
             extension) << 24 | packed << 26 | (packed and srgb) << 29, mean)
         texels.append(numpy.concatenate((levels, numpy.zeros(-len(levels) % 16, 'u1'))).view('f') if packed else pixels)
+        if not ramp: IMAGES[key] = stamp, textures[key][1:], texels[-1]
     return textures[key]
 
 class Key(tuple):  # An expression's key, of its parts' keys: equal keys made one by a table and each hashed once, as a
@@ -2326,6 +2334,9 @@ BLACKBODY_UNIT = 1e-6  # Blender's unit scale of a volume's Blackbody Intensity 
 HAIRS = {}  # Of each hair table, by its entry, its first level
 FOLDED = {}  # Of each sky's folded chain, by its expression's key, its table, until a full export
 SOURCES = {}  # Of each node's table, by its original, the evaluated node it was last read from
+IMAGES = {}  # Of each image texture() read, by its key, its pixels' stamp, entry but its first and texels, until a full
+# export reads it no more
+UNREAD = set()  # IMAGES' keys the full export running has not read yet
 MEDIA = {}  # Of each material shade() resolved, its volume's absorption, density, scattering color and emission
 GRIDS = {}  # Of the fluid domain shaded, its name and its grids by Cycles' attribute names
 media_key = lambda material: (material, GRIDS[None]) if GRIDS else material  # MEDIA's key, a domain's its own
@@ -2851,8 +2862,8 @@ class Flex(bpy.types.RenderEngine):
                 for slot in ob.material_slots], light)))
         ops, hints = [], {}  # Steps of all programs; the light power hint of each by its first
         aside, tilings = ([], {}), {}  # The bakes' steps and hints, apart, which the renderer frees once baked; tiles
-        HAIRS.clear(), PROGRAMS.clear(), shaded or (FOLDED.clear(), SOURCES.clear())  # An update keeps each folded
-        # chain's table, its key
+        HAIRS.clear(), PROGRAMS.clear(), shaded or (FOLDED.clear(), SOURCES.clear(), UNREAD.update(IMAGES))  # An
+        # update keeps each folded chain's table, its key
         textures = dict(self.shape[2]) if shaded else {}  # First texel, width, height and mean per image and ramp
         texels = [numpy.ones(4, 'f')]  # Linear floats after a white texel: the renderer loads no empty array
         # Instancer attributes the materials read by name, each instance's float4 of each after a row of zeros for those
@@ -3506,6 +3517,8 @@ class Flex(bpy.types.RenderEngine):
         self.lensing = program(lensed(viewer, *size))[1] if custom else 0  # The custom camera's, run per sample
         shape = [op[0] for op in ops + aside[0]], [(row[1], row[2], row[0] > 0, *row[3:]) for row in rows.values()], \
             textures
+        for key in UNREAD: del IMAGES[key]  # Images a full export reads no more
+        UNREAD.clear()
         if not shaded:  # The texels the materials' programs read first, then those only bakes read, flagged in bit 30;
             starts = numpy.cumsum([0, *map(len, texels)])[:-1] // 4  # the images they read apart, by their index,
             read = {texel for code, texel, _, height in ops if [*OPS][code & CODE] in (*READS, 'GRID')  # in 31
