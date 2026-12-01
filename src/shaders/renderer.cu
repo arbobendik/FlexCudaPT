@@ -1454,7 +1454,7 @@ __device__ Domain pixelDomain(const Scene& scene, VIEWING(camera), int pixel, ui
 }
 
 // World: equirectangular texture along the direction; world 1 on the lamps'
-__device__ float3 environment(const Scene& scene, float3 direction, const Ray& ray, unsigned world = 0) {
+__device__ __noinline__ float3 environment(const Scene& scene, float3 direction, Ray ray, unsigned world = 0) {
     const Point point = {0.5f - atan2f(direction.y, direction.x) / (2 * PI),
         0.5f + atan2f(direction.z, sqrtf(direction.x * direction.x + direction.y * direction.y)) / PI, direction,
         direction, make_float4(0, 0, 0, 0), direction, 0, 0, NONE};
@@ -1479,7 +1479,7 @@ __device__ bool encloses(const Scene& scene, const Surface& surface, unsigned in
     return surface.density > 0 || used(MEDIUM) && scene.instances[instance].majorant != 0;
 }
 // Coefficients of a varying medium at a point inside, by its material's volume there
-__device__ Medium inside(const Scene& scene, unsigned material, float3 p, float3 direction, const Ray& ray,
+__device__ Medium inside(const Scene& scene, unsigned material, float3 p, float3 direction, Ray ray,
     float3& glow) {
     const unsigned filled = owner(scene, material);
     const Instance& instance = scene.instances[filled];
@@ -1543,7 +1543,7 @@ __device__ float3 passing(const Scene& scene, Medium medium, unsigned material, 
 }
 
 // Medium entered leaving a volume: the world's inside its box, else none
-__device__ Medium outside(const Scene& scene, unsigned instance) {
+__device__ __noinline__ Medium outside(const Scene& scene, unsigned instance) {
     if (!used(WORLD) || scene.box == NONE || instance == scene.box) return Medium{};
     const unsigned first = scene.instances[scene.box].first;
     return volume(shade(scene, scene.box, first, 0, 0, cornerNormals(scene.normals, scene.instances[scene.box],
@@ -1662,9 +1662,10 @@ __device__ float3 hairSlice(const Scene& scene, const float4* record, float o, c
     }
     return f;
 }
-__device__ SampleBSDF connectHair(const Scene& scene, const Surface& surface, float3 in_dir, float3 out_dir) {
-    const float3 t = normalize(surface.hair);
-    const float4* record = scene.hairs + 3 * (unsigned(length(surface.hair) + 0.5f) - 1);
+__device__ SampleBSDF connectHair(const Scene& scene, float3 hair, float3 albedo, float3 spec, float3 in_dir,
+    float3 out_dir) {
+    const float3 t = normalize(hair);
+    const float4* record = scene.hairs + 3 * (unsigned(length(hair) + 0.5f) - 1);
     const float no = record[1].x, s = fminf(fmaxf((asinf(fminf(fmaxf(-dot(in_dir, t), -1.0f), 1.0f)) / PI + 0.5f)
         * (no - 1), 0), no - 1); // Its slices even in the viewer's angle from pole to pole
     const float o = fminf(floorf(s), no - 2);
@@ -1673,28 +1674,30 @@ __device__ SampleBSDF connectHair(const Scene& scene, const Surface& surface, fl
         y[p] = hairRow(in_dir, t, out_dir, p, record[0].x * (p == 0 ? record[0].y : 1), record[0].z, record[1].y);
     const float x = hairColumn(in_dir, t, out_dir, record[1].z);
     const float cosine = fmaxf(length(cross(out_dir, t)), BIAS); // cos theta, off 0 along the fiber by BIAS
-    const float3 tint = used(SPECULAR) ? surface.tint : make_float3(1, 1, 1); // The Specular Tint, R's
+    float3 tint = spec;
+    if (!used(SPECULAR)) tint = make_float3(1, 1, 1); // The Specular Tint, R's
     float near, far, unused, in_angle = asinf(fminf(fmaxf(dot(in_dir, t), -1.0f), 1.0f));
-    const float3 f = hairSlice(scene, record, o, y, x, surface.albedo, tint, false, unused, in_angle) * (1 - (s - o))
-        + hairSlice(scene, record, o + 1, y, x, surface.albedo, tint, false, unused, in_angle) * (s - o);
-    hairSlice(scene, record, o, y, x, surface.albedo, tint, true, near, in_angle), hairSlice(scene, record, o + 1, y, x,
-        surface.albedo, tint, true, far, in_angle);
+    const float3 f = hairSlice(scene, record, o, y, x, albedo, tint, false, unused, in_angle) * (1 - (s - o))
+        + hairSlice(scene, record, o + 1, y, x, albedo, tint, false, unused, in_angle) * (s - o);
+    hairSlice(scene, record, o, y, x, albedo, tint, true, near, in_angle), hairSlice(scene, record, o + 1, y, x,
+        albedo, tint, true, far, in_angle);
     const float density = near * (1 - (s - o)) + far * (s - o);
     return SampleBSDF{out_dir, density > 0 ? f / density : make_float3(0, 0, 0), 0, false, dot(out_dir, -in_dir)
         > dot(out_dir, t) * dot(-in_dir, t) ? LOBE_REFLECT : LOBE_REFRACT, density / cosine};
 }
-__device__ SampleBSDF sampleHair(const Scene& scene, const Surface& surface, float3 in_dir, unsigned state) {
-    const float3 t = normalize(surface.hair);
-    const float4* record = scene.hairs + 3 * (unsigned(length(surface.hair) + 0.5f) - 1);
+__device__ SampleBSDF sampleHair(const Scene& scene, float3 hair, float3 albedo, float3 tint, float3 in_dir,
+    unsigned state) {
+    const float3 t = normalize(hair);
+    const float4* record = scene.hairs + 3 * (unsigned(length(hair) + 0.5f) - 1);
     const float no = record[1].x, nt = record[1].y, np = record[1].z;
     const float s = fminf(fmaxf((asinf(fminf(fmaxf(-dot(in_dir, t), -1.0f), 1.0f)) / PI + 0.5f) * (no - 1), 0), no - 1);
     Random r = pcg(state);
     const float o = fminf(floorf(s), no - 2) + float(r.value < s - fminf(floorf(s), no - 2));
     const float4 all = record[2] * hairSums(scene, record, 0, nt + 0.5f, o + 0.5f);
+    const float rgb[3] = {albedo.x, albedo.y, albedo.z};
     float4 n[3], mass = make_float4(0, 0, 0, 0);
     for (unsigned k = 0; k < 3; ++k)
-        mass = mass + (n[k] = all * hairSums(scene, record, 1, np + 0.5f, o * 16 + __saturatef((&surface.albedo.x)[k])
-            * 15 + 0.5f));
+        mass = mass + (n[k] = all * hairSums(scene, record, 1, np + 0.5f, o * 16 + __saturatef(rgb[k]) * 15 + 0.5f));
     float q = (r = pcg(r.state)).value * (mass.x + mass.y + mass.z + mass.w);
     unsigned p = 0, k = 0;
     for (; p < 3 && q >= at(mass, p); ++p) q -= at(mass, p);
@@ -1709,10 +1712,10 @@ __device__ SampleBSDF sampleHair(const Scene& scene, const Surface& surface, flo
     float y = row + (row_q - s0) / fmaxf(at(hairSums(scene, record, 0, row + 1.5f, o + 0.5f), p) - s0, 1e-30f);
     r = pcg(r.state);
     r = pcg(r.state);
-    float x = hairSearch(scene, record, 1, o * 16 + __saturatef((&surface.albedo.x)[k]) * 15 + 0.5f, p, r.value
+    float x = hairSearch(scene, record, 1, o * 16 + __saturatef(rgb[k]) * 15 + 0.5f, p, r.value
         * at(n[k], p) / at(all, p), np);
     x += (r = pcg(r.state)).value;
-    SampleBSDF sampled = connectHair(scene, surface, in_dir, hairDirection(in_dir, t, p, y, x, record[0].x
+    SampleBSDF sampled = connectHair(scene, hair, albedo, tint, in_dir, hairDirection(in_dir, t, p, y, x, record[0].x
         * (p == 0 ? record[0].y : 1), record[0].z, nt, np));
     sampled.random_state = r.state;
     return sampled;

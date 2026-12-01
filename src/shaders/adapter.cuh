@@ -259,15 +259,11 @@ static __device__ __forceinline__ bool fcptFlagsEscapes() { return used(GUIDED);
 // A hair fiber's scattering, as the renderer's walk takes it: of its fiber along hair by its level, its color and the
 // specular tint, which are all the hair's BSDF reads of a surface
 static __device__ SampleBSDF fcptConnectHair(float3 hair, float3 albedo, float3 tint, float3 in_dir, float3 out_dir) {
-    Surface fiber{};
-    fiber.hair = hair, fiber.albedo = albedo, fiber.tint = tint;
-    return connectHair(hookScene(), fiber, in_dir, out_dir);
+    return connectHair(hookScene(), hair, albedo, tint, in_dir, out_dir);
 }
 static __device__ SampleBSDF fcptSampleHair(float3 hair, float3 albedo, float3 tint, float3 in_dir,
     unsigned random_state) {
-    Surface fiber{};
-    fiber.hair = hair, fiber.albedo = albedo, fiber.tint = tint;
-    return sampleHair(hookScene(), fiber, in_dir, random_state);
+    return sampleHair(hookScene(), hair, albedo, tint, in_dir, random_state);
 }
 static __device__ unsigned fcptLayers(FKHit hit) { return 1; }  // A material's one row
 // Its size: stored negative, it marks an extinction drawn exactly
