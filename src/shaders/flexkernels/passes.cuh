@@ -3219,11 +3219,13 @@ static __device__ bool wrongSide_0(bool is_inside_0, bool refracted_7, float3  d
     return (is_inside_0 == refracted_7) != ((dot_1(dir_0, geometry_n_1)) > 0.0f);
 }
 
-static __device__ __forceinline__ float3  skyLobes_0(float3  in_dir_12, float3  dir_1, FKSurface * surface_0, BSDFMaterial * material_25, float2  eta_1, bool is_inside_1, Facets * facets_2, float pdf_1, FixedArray<float3 , 6>  * terms_0, FixedArray<float, 6>  * pdfs_2)
+static __device__ __forceinline__ float3  skyLobes_0(float3  in_dir_12, float3  dir_1, float3  smooth_n_0, float3  geometry_n_2, BSDFMaterial * material_25, float2  eta_1, bool is_inside_1, Facets * facets_2, float pdf_1, FixedArray<float3 , 6>  * terms_0, uint * active_0)
 {
-    bool _S954 = wrongSide_0(is_inside_1, false, dir_1, surface_0->geometry_n);
-    BSDF(in_dir_12, dir_1, surface_0->smooth_n, *material_25, eta_1.x, eta_1.y, _S954, *facets_2, terms_0, pdfs_2);
+    bool _S954 = wrongSide_0(is_inside_1, false, dir_1, geometry_n_2);
+    FixedArray<float, 6>  pdfs_2;
+    BSDF(in_dir_12, dir_1, smooth_n_0, *material_25, eta_1.x, eta_1.y, _S954, *facets_2, terms_0, &pdfs_2);
     float3  _S955 = make_float3 (0.0f);
+    *active_0 = 0U;
     uint i_18 = 0U;
     float3  f_6 = _S955;
     for(;;)
@@ -3235,12 +3237,14 @@ static __device__ __forceinline__ float3  skyLobes_0(float3  in_dir_12, float3  
         {
             break;
         }
-        bool _S956 = ((*pdfs_2)[i_18]) > 0.0f;
+        bool _S956 = (pdfs_2[i_18]) > 0.0f;
         if(_S956)
         {
-            float3  _S957 = (*terms_0)[i_18] * make_float3 ((*pdfs_2)[i_18]) / make_float3 ((*pdfs_2)[i_18] + pdf_1);
+            float3  _S957 = (*terms_0)[i_18] * make_float3 (pdfs_2[i_18]) / make_float3 (pdfs_2[i_18] + pdf_1);
             (*terms_0)[i_18] = _S957;
             float3  f_7 = f_6 + (*terms_0)[i_18];
+            uint _S958 = (*active_0) | (1U << i_18);
+            *active_0 = _S958;
             f_6 = f_7;
         }
         uint i_19 = i_18 + 1U;
@@ -3249,14 +3253,13 @@ static __device__ __forceinline__ float3  skyLobes_0(float3  in_dir_12, float3  
     return f_6;
 }
 
-__device__ float3  skyBSDF(float3  in_dir_13, float3  dir_2, FKSurface surface_1, BSDFMaterial material_26, float2  eta_2, bool is_inside_2, Facets facets_3, float pdf_2)
+__device__ float3  skyBSDF(float3  in_dir_13, float3  dir_2, FKSurface surface_0, BSDFMaterial material_26, float2  eta_2, bool is_inside_2, Facets facets_3, float pdf_2)
 {
-    FKSurface _S958 = surface_1;
     BSDFMaterial _S959 = material_26;
     Facets _S960 = facets_3;
     FixedArray<float3 , 6>  terms_1;
-    FixedArray<float, 6>  pdfs_3;
-    float3  _S961 = skyLobes_0(in_dir_13, dir_2, &_S958, &_S959, eta_2, is_inside_2, &_S960, pdf_2, &terms_1, &pdfs_3);
+    uint active_1;
+    float3  _S961 = skyLobes_0(in_dir_13, dir_2, surface_0.smooth_n, surface_0.geometry_n, &_S959, eta_2, is_inside_2, &_S960, pdf_2, &terms_1, &active_1);
     return _S961;
 }
 
