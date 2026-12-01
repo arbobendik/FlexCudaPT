@@ -27,7 +27,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED };
+    DLSS_GUIDED, FOOTPRINT };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -35,7 +35,8 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
 // DISPERSION a transmission's IOR spread by wavelength; WORLD_PATH, which no program takes, a world that reads
 // Light Path; TRIANGLE of the hit's triangle its face normal, parameters or edges; NOISE_EXTRA periodic gradient,
 // simplex or sparse convolution noise;
-// COAT a coat's weight, roughness and IOR, its tint and normal following
+// COAT a coat's weight, roughness and IOR, its tint and normal following; FOOTPRINT the width of OSL's
+// derivatives at the hit, as Cycles' ray differentials
 struct Op { Code code; float3 value; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 static const uint CODE = 255;
@@ -693,7 +694,8 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
 #ifndef EXTENDED // Nor varying media, strands, panoramas, a hit's triangle and the rarer noises
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
     && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && code != LOOP && code != CARRIED && code != NEXT \
-    && used(code)) // Nor loops
+    && code != FOOTPRINT \
+    && used(code)) // Nor loops, nor a footprint
 #endif
 #define PANORAMIC(projection) (used(PANORAMA) && projection.type != 0)
 #define CASE(code) case code: if (!used(code)) break;
@@ -704,6 +706,20 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
     const float3 a = own && left ? op.value : from && first ? saved[c >> 8 & 31] : stack[p]; \
     const float3 b = own && !left ? op.value : from && !first ? saved[c >> 8 & 31] : stack[top - 1]; \
     top = p + 1; stack[top - 1] = result; } break;
+#ifdef EXTENDED
+// Width of OSL's derivatives at a hit, as Cycles' compact ray differentials: a camera ray's change over one pixel,
+// across and down, averaged, orthographic its pixel's, perspective its direction's times its length
+// dD = (|normalize(plane + dx) - D| + |normalize(plane + dy) - D|) / 2, plane = D |z|^2 / (D . z) => width = t dD;
+// a panorama's, a custom camera's, a shadow ray's or a bounce's its cone's, as the mips read it
+float footprint(Scene* scene, Ray ray, float3 position, bool world) { // The world's position its direction
+    const Camera c = scene.camera;
+    const float3 dx = 2 * c.x / float(scene.width), dy = 2 * c.y / float(scene.height); // Up, as Cycles' raster
+    if (!ray.camera || ray.shadow || world || scene.cameraProjection.type != 0) return ray.width;
+    if (c.lens.ortho != 0) return (length(dx) + length(dy)) / 2;
+    const float3 d = normalize(position - c.origin), plane = d * (dot(c.z, c.z) / dot(d, c.z));
+    return length(position - c.origin) * (length(normalize(plane + dx) - d) + length(normalize(plane + dy) - d)) / 2;
+}
+#endif
 // Surface the program resolves to at the point
 [noinline] Surface shade(Scene* scene, uint program, float3 normal, float3x3 tbn, Point point, float3 incoming,
     bool backfacing, Ray ray, Info info, float material = 0) {
@@ -771,6 +787,8 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
             stack[top - 1] = output == 0 ? normalize(vertex.face()) * (backfacing ? -1.0f : 1.0f) : output == 1
                 ? float3(point.s, point.t, 0) : output == 2 ? vertex[1] - vertex[0] : vertex[2] - vertex[0];
         } break;
+        CASE(FOOTPRINT) stack[top++] = float3(1, 1, 1) * footprint(scene, ray, at.position,
+            program == scene.materials[scene.count].program); break;
         CASE(NOISE_EXTRA) top -= 3;
             stack[top - 1] = float3(1, 1, 1) * noiseExtra(stack[top - 1], stack[top], stack[top + 1], stack[top + 2]);
             break;
