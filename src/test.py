@@ -3987,6 +3987,36 @@ for preferences.device in ('OPTIX', 'VULKAN'):
         - window).mean()
     assert error < 2e-3, ('panorama window', preferences.device, error)
 preferences.device = device
+# A custom camera's Window coordinates at its rays' first hits are its samples' raster points: Blender's basic template
+# mirrored, over a plane emitting them, each pixel holds its own (u, v), which a perspective's would mirror
+scene = opened('custom window', (0, 0, 0))
+scene.render.resolution_x = scene.render.resolution_y = 32
+scene.flex_samples, scene.flex_restir = 64, False
+scene.camera = add(bpy.data.cameras.new('custom window'), (0, 0, 0))
+mesh = bpy.data.meshes.new('custom window')
+bm = bmesh.new()
+bmesh.ops.create_grid(bm, size=10)
+bm.to_mesh(mesh)
+scene.collection.objects.link(screen := bpy.data.objects.new('custom window', mesh))
+screen.location.z = -1
+mesh.materials.append(material := bpy.data.materials.new('custom window'))
+nodes, links = material.node_tree.nodes, material.node_tree.links
+light = nodes.new('ShaderNodeEmission')
+links.new(nodes.new('ShaderNodeTexCoord').outputs['Window'], light.inputs['Color'])
+links.new(light.outputs[0], nodes['Material Output'].inputs['Surface'])
+data = scene.camera.data
+data.type, data.custom_mode, data.custom_shader = 'CUSTOM', 'INTERNAL', bpy.data.texts.new('mirrored camera.osl')
+data.custom_shader.write(open(os.path.join(bpy.utils.system_resource('SCRIPTS'), 'templates_osl', 'basic_camera.osl'))
+    .read().replace('vector(Pcam.x, Pcam.y', 'vector(-Pcam.x, Pcam.y'))
+data.cycles_custom['focal_length'] = 20.0
+window = numpy.stack(numpy.meshgrid((numpy.arange(32) + 0.5) / 32, (numpy.arange(32) + 0.5) / 32), -1)
+for preferences.device in ('OPTIX', 'VULKAN'):
+    bpy.ops.render.render(scene=scene.name, write_still=True)
+    seen = numpy.array(bpy.data.images.load(scene.render.filepath).pixels).reshape(32, 32, 4)[..., :2]
+    error, mirrored = numpy.abs(seen - window).mean(), numpy.abs(seen - window[:, ::-1]).mean()
+    print('CUSTOM WINDOW', preferences.device, error, mirrored)
+    assert error < 2e-3 < mirrored, ('custom window', preferences.device, error, mirrored)
+preferences.device = device
 
 # Flex offers Blender's shading nodes, shows the panels whose settings it reads, hides those it ignores, and draws its
 # own of what it reads of a light, of an object's visibility and of a world, each property one the export reads
