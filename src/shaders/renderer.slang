@@ -131,7 +131,8 @@ static const uint LOBE_TOON = 6u;  // The toon lobe, which Light Path reads as a
 static const float CONE_SHARE = 0.35355339;
 // Ray a surface or the world is shaded for: from the camera or a shadow ray, its lobe, bounce and length,
 // and its cone: its width where it hits and the mip level of the hit's UVs that width covers
-struct Ray { bool camera, shadow; uint lobe; float depth, length, width = 0, level = 0; };
+struct Ray { bool camera, shadow; uint lobe; float depth, length, width = 0, level = 0;
+    float2 raster = float2(-1, -1); }; // Its sample's raster point at a camera ray's first hit, (-1, -1) else
 float lightPath(Ray ray, int output) {
     switch (output) {
         case 0: return float(ray.camera);
@@ -746,7 +747,8 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
             // image plane
             const float2 uv = code == WINDOW && PANORAMIC(scene.cameraProjection)
                 && scene.cameraProjection.type != CUSTOM_CAMERA ? unpanorama(scene.cameraProjection, local(c, d))
-                : float2(dot(q, c.x) / dot(c.x, c.x) + 1, dot(q, c.y) / dot(c.y, c.y) + 1) / 2;
+                : code == WINDOW && PANORAMIC(scene.cameraProjection) && ray.raster.x >= 0 ? ray.raster // A custom
+                : float2(dot(q, c.x) / dot(c.x, c.x) + 1, dot(q, c.y) / dot(c.y, c.y) + 1) / 2; // camera's first hit
             stack[top++] = code == CAMERA_POINT ? float3(dot(d, normalize(c.x)), dot(d, normalize(c.y)),
                 dot(d, forward)) : float3(uv, 0);
         } break;
@@ -1104,6 +1106,7 @@ struct Domain {
     float3 x1;
     Hit hit;
     float width, spread;
+    float2 raster; // A custom camera's raster point of the sample, else (-1, -1)
     float3 throughput; // A custom camera's sample's, else one
 };
 
@@ -1394,7 +1397,7 @@ Domain pixelDomain(Scene* scene, Camera camera, Projection projection, int pixel
     return Domain(start, hit.triangle == NONE ? start + direction : hitPosition(scene, scene.vertices, hit),
         hit, camera.lens.ortho != 0 ? across : 0, camera.lens.ortho != 0 ? 0 : blind ? -1 : custom ? 1.0f / size.x
         : PANORAMIC(projection) ? spread(projection, u, v, 1.0f / size.x, 1.0f / size.y) : across / length(plane),
-        through);
+        custom ? float2(u, v) : float2(-1, -1), through);
     // Blind: -1; a panorama's cone by its pixel's span, a custom camera's a radian's share of a pixel
 }
 
@@ -1638,10 +1641,11 @@ struct VkScene : IScene {
     bool flagsEscapes() { return false; } // No denoising guides on Vulkan
     // The surface at a path's hit
     FKSurface surfaceAtPath(FKHit hit, float3 origin, uint init_random_state, float width, uint layer, uint depth,
-        uint lobe, float3 dir) {
+        uint lobe, float3 dir, float2 raster) {
         const Hit at = nativeHit(hit);
         return walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, smoothNormal(scene, at),
-            dir, Ray(depth == 0, false, lobe, float(depth), hit.distance, width)),
+            dir, Ray(depth == 0, false, lobe, float(depth), hit.distance, width, 0,
+            depth == 0 ? raster : float2(-1, -1))),
             hitPosition(scene, scene.vertices, at), init_random_state);
     }
     uint layers(FKHit hit) { return 1; }  // A material's one row
@@ -1866,7 +1870,7 @@ struct VkScene : IScene {
 // The walk's domain of a renderer's domain, a miss of no instance
 FKDomain fkDomain(Domain dom) {
     return FKDomain(dom.x0, dom.x1, FKHit(dom.hit.uv, dom.hit.triangle == NONE ? NONE : dom.hit.instance,
-        dom.hit.triangle, 0, length(dom.x1 - dom.x0)), dom.width, dom.spread);
+        dom.hit.triangle, 0, length(dom.x1 - dom.x0)), dom.width, dom.spread, dom.raster);
 }
 
 // Running sums of a hair table level's rows (image 0) or columns (1), RGBA by lobe, filtered at x and y
