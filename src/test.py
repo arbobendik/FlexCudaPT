@@ -4088,6 +4088,104 @@ for unsampled.world.flex_sample_light, sampled in ((True, (4, 2)), (False, (0, 0
     assert struct.unpack('<2I', piped[-8:]) == sampled and ([*flex.OPS].index('SKY') in codes) == (sampled[0] > 0), \
         ('world sampled', unsampled.world.flex_sample_light)
 
+# A material's Mix and Add Shaders keep their closures, each its surface and weight programs, which CLOSURES steps
+# starting its own program name with their count: Diffuse and Glossy mixed by 0.3 two of weights 0.7 and 0.3, by 0 one
+# (none named), added two of weight 1, mixed again with a third three, by a texture two of weights read per hit, and an
+# Emission mixed in none of its own; without mixes no step
+def closured(link):  # The plane's closures as piped: per CLOSURES step its weight program's pushed values, or None
+    shown, mixes, bm = bpy.context.window.scene, opened('closures'), bmesh.new()
+    bmesh.ops.create_grid(bm, size=0.5, calc_uvs=True)
+    bm.to_mesh(mesh := bpy.data.meshes.new('closured'))
+    mixes.collection.objects.link(bpy.data.objects.new('closured', mesh))
+    mesh.materials.append(material := bpy.data.materials.new('closured'))
+    nodes, links = material.node_tree.nodes, material.node_tree.links
+    nodes.remove(nodes['Principled BSDF'])
+    link(nodes, links, nodes['Material Output'].inputs['Surface'])
+    piped = exported().requests.getvalue()
+    bpy.context.window.scene = shown
+    ops = numpy.frombuffer(piped, '<u4', struct.unpack_from('<11I', piped)[2] * 4, 44).reshape(-1, 4)
+    marks = ops[ops[:, 0] & 255 == [*flex.OPS].index('CLOSURES')]
+    def weight(first):  # Its weight's constants, its program's pushes of one value in all three channels; None read
+        # per hit
+        pushes = [row[1:].view('<f4') for row in ops[first:] [:numpy.argmax(ops[first:, 0] == 0)]
+            if row[0] & 255 == [*flex.OPS].index('PUSH')]
+        steps = {row[0] & 255 for row in ops[first:][:numpy.argmax(ops[first:, 0] == 0)]}
+        return None if steps - {[*flex.OPS].index('PUSH'), [*flex.OPS].index('NORMAL')} else sorted({round(float(p[0]), 4) for p in pushes
+            if p[0] == p[1] == p[2]})
+    return [(int(mark[3]), weight(mark[2])) for mark in marks]
+def shaders(*kinds):  # New shader nodes of the kinds
+    return lambda nodes: [nodes.new(kind) for kind in kinds]
+def mixed(factor, *kinds):  # A Mix Shader of two shaders by the factor, a value or a linking function
+    def link(nodes, links, to):
+        mix, (a, b) = nodes.new('ShaderNodeMixShader'), shaders(*kinds)(nodes)
+        if callable(factor): factor(nodes, links, mix.inputs[0])
+        else: mix.inputs[0].default_value = factor
+        links.new(a.outputs[0], mix.inputs[1]), links.new(b.outputs[0], mix.inputs[2]), links.new(mix.outputs[0], to)
+        return mix
+    return link
+pair = 'ShaderNodeBsdfDiffuse', 'ShaderNodeBsdfGlossy'
+two = closured(mixed(0.3, *pair))
+assert [count for count, _ in two] == [2, 2] and 0.7 in two[0][1] and 0.3 in two[1][1], ('closures mixed', two)
+assert closured(mixed(0, *pair)) == [], ('closures one', closured(mixed(0, *pair)))
+def summed(nodes, links, to):
+    add, (a, b) = nodes.new('ShaderNodeAddShader'), shaders(*pair)(nodes)
+    links.new(a.outputs[0], add.inputs[0]), links.new(b.outputs[0], add.inputs[1]), links.new(add.outputs[0], to)
+added = closured(summed)
+assert [count for count, _ in added] == [2, 2] and all(1.0 in w for _, w in added), ('closures added', added)
+def nested(nodes, links, to):
+    outer, third = nodes.new('ShaderNodeMixShader'), nodes.new('ShaderNodeBsdfTranslucent')
+    outer.inputs[0].default_value = 0.5
+    mixed(0.3, *pair)(nodes, links, outer.inputs[1]), links.new(third.outputs[0], outer.inputs[2])
+    links.new(outer.outputs[0], to)
+three = closured(nested)
+assert [count for count, _ in three] == [3] * 3 and 0.35 in three[0][1] and 0.15 in three[1][1] \
+    and 0.5 in three[2][1], ('closures nested', three)
+textured = closured(mixed(lambda nodes, links, to: links.new(nodes.new('ShaderNodeTexCoord').outputs['Generated'],
+    to), *pair))
+assert [count for count, _ in textured] == [2, 2] and all(w is None for _, w in textured), ('closures per hit',
+    textured)
+assert closured(mixed(0.5, 'ShaderNodeBsdfDiffuse', 'ShaderNodeEmission')) == [], 'closures emission'
+assert closured(lambda nodes, links, to: links.new(nodes.new('ShaderNodeBsdfDiffuse').outputs[0], to)) == [], \
+    'closures none'
+
+# A Mix Shader's closures shade as Cycles sums them, not as one surface of their mixed attributes: a red Diffuse and a
+# smooth white Glossy mixed by 0.5, lit by a slanting sun and seen straight down, render half of each alone's light per
+# channel, green near none as the Glossy reflects the sun away; mixed attributes, half metallic with the diffuse
+# albedo (1, 0.5, 0.5), show green. On both backends, 16 pixels a side
+def mixshaded():
+    shown, lit, was = bpy.context.window.scene, opened('mix shaded', sky=(0, 0, 0)), preferences.device
+    lit.flex_restir, lit.flex_samples = False, 64
+    lit.render.resolution_x = lit.render.resolution_y = 16
+    lit.camera = bpy.data.objects.new('mix shaded camera', bpy.data.cameras.new('mix shaded camera'))
+    lit.collection.objects.link(lit.camera)
+    lit.camera.data.type, lit.camera.data.ortho_scale, lit.camera.location = 'ORTHO', 1, (0, 0, 5)
+    lit.collection.objects.link(sun := bpy.data.objects.new('mix shaded sun', bpy.data.lights.new('sun', 'SUN')))
+    sun.rotation_euler, sun.data.energy = (0.6, 0, 0), 3
+    bm = bmesh.new()
+    bmesh.ops.create_grid(bm, size=1, calc_uvs=True)
+    bm.to_mesh(mesh := bpy.data.meshes.new('mix shaded'))
+    lit.collection.objects.link(bpy.data.objects.new('mix shaded', mesh))
+    mesh.materials.append(material := bpy.data.materials.new('mix shaded'))
+    nodes, links = material.node_tree.nodes, material.node_tree.links
+    nodes.remove(nodes['Principled BSDF'])
+    diffuse, glossy, mix = (nodes.new(kind) for kind in ('ShaderNodeBsdfDiffuse', 'ShaderNodeBsdfGlossy',
+        'ShaderNodeMixShader'))
+    diffuse.inputs['Color'].default_value, glossy.inputs['Roughness'].default_value = (1, 0, 0, 1), 0.05
+    glossy.inputs['Color'].default_value = (1, 1, 1, 1)
+    links.new(diffuse.outputs[0], mix.inputs[1]), links.new(glossy.outputs[0], mix.inputs[2])
+    mix.inputs[0].default_value = 0.5
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        seen = {}
+        for name, shader in (('diffuse', diffuse), ('glossy', glossy), ('mix', mix)):
+            links.new(shader.outputs[0], nodes['Material Output'].inputs['Surface'])
+            seen[name] = render(lit, 16).mean((0, 1))
+        due = (seen['diffuse'] + seen['glossy']) / 2
+        assert numpy.isfinite(seen['mix']).all() and seen['diffuse'][0] > 0.1 and numpy.all(numpy.abs(seen['mix']
+            - due) < 0.01 + 0.03 * due), ('mix shaded', preferences.device, seen)
+    preferences.device = was
+    bpy.context.window.scene = shown
+mixshaded()
+
 # Camera rays start at the clip start: an emitter shows through a perspective camera past a black plane nearer than it.
 # And they start in the volume there, not the camera's: in an absorbing cube with the near plane below it, through
 # either camera, a floor shines unattenuated. And they end at the clip end: the emitter past it vanishes from either,
