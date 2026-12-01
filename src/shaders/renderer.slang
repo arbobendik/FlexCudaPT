@@ -27,7 +27,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP, DEEP };
+    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, DEEP };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -36,7 +36,8 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
 // Light Path; TRIANGLE of the hit's triangle its face normal, parameters or edges; NOISE_EXTRA periodic gradient,
 // simplex or sparse convolution noise;
 // COAT a coat's weight, roughness and IOR, its tint and normal following; FOOTPRINT the width of OSL's derivatives at
-// the hit, as Cycles' ray differentials; LAMP, which no program takes, a scene with lamps
+// the hit, as Cycles' ray differentials; LAMP, which no program takes, a scene with lamps; CLOSURES, one per closure at
+// the start of a material's program whose Mix and Add Shaders keep several, which shading passes
 struct Op { Code code; float3 value; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 static const uint CODE = 255;
@@ -76,6 +77,7 @@ static const uint PASS_INITIAL = 0, PASS_TEMPORAL_COUNT = 1, PASS_TEMPORAL_PREPA
 // Workgroups of a launch one high per row of them, the least count in x Vulkan guarantees, as FlexKernels' queue
 // decodes them and optix_stubs.h dispatches them
 static const uint ROW_GROUPS = 65535;
+struct ClosureSlot { Material material; float weight; }; // A closure of a hit: its material and its weight there
 struct Scene {
     float4* accumulation; uint64_t handle; float3* vertices; float3* normals; float3* generated; float3* objects;
     float2* uvs; float4* colors; float4* tangents; Instance* instances; float4* attributes; float* passes;
@@ -107,6 +109,7 @@ struct Scene {
     uint64_t noiseTexture; // while built; then as a layered texture of 32 layers
     float4* albedo; float4* normal; float4* specular; float* depth; // OptiX's alone: the denoisers' guides
     float2* specularFlow; float4* deferred; float4* mirrors; float2 jitter; float2 previousJitter; uint guiding;
+    ClosureSlot* closures; uint closureCount; // Per launched thread its hit's closures as shaded
 };
 // The images' textures, bindless: RGBA8 ones as their bytes, others as their floats' words
 [[vk::binding(0, 0)]] Texture2D<uint4> textures[];
