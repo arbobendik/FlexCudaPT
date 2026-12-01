@@ -229,15 +229,34 @@ static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 ori
         ray), hitPosition(scene, scene.vertices, at), random_state);
     const Op* table = scene.ops + scene.materials[key(scene, at)].program;
     if (used(CLOSURES) && (table->code & CODE) == CLOSURES) {
-        surface.closure_offset = closureSlots(), surface.closure_count = table->height;
-        for (unsigned k = 0; k < table->height; ++k)
-            scene.closures[surface.closure_offset + k] = {walkMaterial(shade(scene, at.instance, at.triangle, at.uv.x,
-                at.uv.y, n, dir, ray, false, table[k].texel)), shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y,
-                n, dir, ray, false, table[k].width).emissive.x};
+        surface.closure_count = table->height;
+        if (table->height > 2) {
+            surface.closure_offset = closureSlots();
+            for (unsigned k = 0; k < table->height; ++k)
+                scene.closures[surface.closure_offset + k] = {walkMaterial(shade(scene, at.instance, at.triangle, at.uv.x,
+                    at.uv.y, n, dir, ray, false, table[k].texel)), shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y,
+                    n, dir, ray, false, table[k].width).emissive.x};
+        }
     }
     if (used(GUIDED) && scene.guiding)
         guide(scene, surface, dir, hit.distance, depth, lobe, hitPosition(scene, scene.vertices, at));
     return surface;
+}
+static __device__ __forceinline__ bool fcptClosuresUsed() { return used(CLOSURES); }
+// Two-closure mix shaded straight into registers, skipping scene.closures[] global memory
+static __device__ __noinline__ ClosurePair fcptClosurePair(FKHit hit, float width, unsigned depth, unsigned lobe,
+    float3 dir, float2 raster) {
+    const Scene& scene = hookScene();
+    const Hit at = nativeHit(hit);
+    const float3 n = smoothNormal(scene, at);
+    float2 atRaster = make_float2(-1, -1);
+    if (depth == 0) atRaster = raster;
+    const Ray ray{depth == 0, false, lobe, float(depth), hit.distance, width, 0, atRaster};
+    const Op* table = scene.ops + scene.materials[key(scene, at)].program;
+    return {walkMaterial(shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir, ray, false, table[0].texel)),
+        walkMaterial(shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir, ray, false, table[1].texel)),
+        shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir, ray, false, table[0].width).emissive.x,
+        shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir, ray, false, table[1].width).emissive.x};
 }
 // Closure k of a hit and its weight, from the slots fcptSurfaceAtPath shaded them into, offset the first
 static __device__ BSDFMaterial fkClosureMaterial(unsigned offset, unsigned k) {

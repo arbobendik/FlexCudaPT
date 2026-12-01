@@ -110,6 +110,10 @@ static __device__ unsigned fcptQueuedShifts(unsigned index);
 static __device__ unsigned fkBlueNoise(unsigned x, unsigned y, unsigned t);
 static __device__ unsigned fkBlueNoiseSize();
 // A hit's closures, which FlexKernels' closure BSDFs read by these calls, closure k of the slots from offset on
+struct ClosurePair { BSDFMaterial a, b; float wa, wb; };
+static __device__ __forceinline__ bool fcptClosuresUsed();
+static __device__ __noinline__ ClosurePair fcptClosurePair(FKHit hit, float width, unsigned depth, unsigned lobe,
+    float3 dir, float2 raster);
 static __device__ BSDFMaterial fkClosureMaterial(unsigned offset, unsigned k);
 static __device__ float fkClosureWeight(unsigned offset, unsigned k);
 #ifdef PASS_KERNELS  // Or of the passes alone, FlexKernels' own kernels' (passes.cu)
