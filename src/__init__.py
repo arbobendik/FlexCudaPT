@@ -1566,6 +1566,55 @@ SOCKETS = {'float': 'NodeSocketFloat', 'int': 'NodeSocketInt', 'string': 'NodeSo
 # OSL's steps on values as the expressions the Math and Vector Math nodes make of the same operations, OSL's own where
 # it differs from theirs: mod floored, logarithms of base e by default and of FLT_MIN at most, smoothstep 1 from its
 # upper edge on
+# Derivative of an expression along the direction t at the hit, by each step's chain rule: of a constant or a value
+# constant over the triangle 0, of the position t, of a step constant between its jumps 0; steps without a rule refused.
+# A term of a zero derivative is left out, not kept as a step on a per-hit value (dot(P, 0)) that never folds. Each
+# shared part derived once and its derivative shared, by memo, as mapped and fold do: a program's DAG not a tree
+def derivative(e, t, refused, memo=None):
+    if not isinstance(e, tuple) or e[0] in ('TRIANGLE', 'FOOTPRINT', 'LESS_THAN', 'FLOOR'): return 0
+    memo = {} if memo is None else memo
+    if id(e) not in memo: memo[id(e)] = e, chain_rule(e, t, refused, memo)  # e kept, its id not reused
+    return memo[id(e)][1]
+
+def chain_rule(e, t, refused, memo):
+    d, op, a = lambda x: derivative(x, t, refused, memo), e[0], e[1:]
+    zero = lambda x: not isinstance(x, tuple) and not numpy.any(x)
+    add = lambda x, y: x if zero(y) else y if zero(x) else ('ADD', x, y)
+    sub = lambda x, y: x if zero(y) else ('SUBTRACT', 0, y) if zero(x) else ('SUBTRACT', x, y)
+    step = lambda op, x, y: 0 if zero(x) or zero(y) else (op, x, y)  # Of a zero factor 0
+    product = lambda a, b: add(step('MULTIPLY', d(a), b), step('MULTIPLY', a, d(b)))
+    rules = {'POSITION': lambda: t, 'ADD': lambda: add(d(a[0]), d(a[1])),
+        'SUBTRACT': lambda: sub(d(a[0]), d(a[1])), 'MULTIPLY': lambda: product(*a),
+        'MULTIPLY_ADD': lambda: add(product(a[0], a[1]), d(a[2])),
+        'DIVIDE': lambda: (lambda n: 0 if zero(n) else ('DIVIDE', n, ('MULTIPLY', a[1], a[1])))(
+            sub(step('MULTIPLY', d(a[0]), a[1]), step('MULTIPLY', a[0], d(a[1])))),
+        **{op: (lambda op: lambda: add(step(op, d(a[0]), a[1]), step(op, a[0], d(a[1]))))(op) for op in (
+            'DOT_PRODUCT', 'CROSS_PRODUCT')},
+        'SINE': lambda: step('MULTIPLY', ('COSINE', a[0]), d(a[0])),
+        'COSINE': lambda: step('MULTIPLY', ('SUBTRACT', 0, ('SINE', a[0])), d(a[0])),
+        'EXPONENT': lambda: step('MULTIPLY', e, d(a[0])),
+        'LOGARITHM': lambda: step('DIVIDE', d(a[0]), ('MULTIPLY', a[0], math.log(fold(a[1])))),
+        'POWER': lambda: step('MULTIPLY', ('MULTIPLY', a[1], ('POWER', a[0], ('SUBTRACT', a[1], 1))), d(a[0])),
+        'MAXIMUM': lambda: (lambda x, y: 0 if zero(x) and zero(y) else ('SELECT', ('LESS_THAN', a[0], a[1]), y, x))(
+            d(a[0]), d(a[1])),
+        'MINIMUM': lambda: (lambda x, y: 0 if zero(x) and zero(y) else ('SELECT', ('LESS_THAN', a[0], a[1]), x, y))(
+            d(a[0]), d(a[1])),
+        'MODULO': lambda: d(a[0]),
+        'SELECT': lambda: (lambda x, y: 0 if zero(x) and zero(y) else ('SELECT', a[0], x, y))(d(a[1]), d(a[2]))}
+    if op not in rules or op in ('POWER', 'LOGARITHM') and isinstance(fold(a[1]), tuple):  # Of a varying exponent or
+        refused(f'the derivative of {op}')  # base too
+    return rules[op]()
+# The footprint's frame at the hit, as Cycles' make_orthonormals of the face's normal toward the ray: a = (1, 1, 1) x N
+# unless N lies along (1, 1, 1), then (-1, 1, 1) x N, made unit, b = N x a => a x b = N
+FRAME = (lambda n: (lambda c: (lambda a: (a, ('CROSS_PRODUCT', n, a)))(normalize(('SELECT', ('DOT_PRODUCT', c, c), c,
+    ('CROSS_PRODUCT', numpy.array([-1.0, 1, 1]), n)))))(('CROSS_PRODUCT', numpy.ones(3), n)))(('TRIANGLE', 0))
+# OSL's derivatives as Cycles' compact ones, over the hit's footprint, of width w (FOOTPRINT) along FRAME's tangents:
+# Dx(e) = w D(e, t1), Dy(e) = w D(e, t2) => filterwidth(e) = sqrt(Dx(e)^2 + Dy(e)^2), area(p) = |Dx(p) x Dy(p)|;
+# of a zero D 0, no step
+DX, DY = ((lambda t: lambda e, d: (lambda g: g if isinstance(g, (int, float)) and g == 0 else ('MULTIPLY',
+    ('FOOTPRINT',), g))(d(e, t)))(t) for t in FRAME)
+DERIVED = {'Dx': DX, 'Dy': DY, 'filterwidth': lambda e, d: (lambda x, y: COMPOSITES['SQRT'](('ADD', ('MULTIPLY', x, x),
+    ('MULTIPLY', y, y))))(DX(e, d), DY(e, d)), 'area': lambda p, d: length(('CROSS_PRODUCT', DX(p, d), DY(p, d)))}
 LOWERED = {'add': 'ADD', 'sub': 'SUBTRACT', 'mul': 'MULTIPLY', 'div': 'DIVIDE', 'fmod': 'MODULO', 'min': 'MINIMUM',
     'max': 'MAXIMUM', 'floor': 'FLOOR', 'pow': 'POWER', 'exp': 'EXPONENT', 'sin': 'SINE', 'cos': 'COSINE',
     'tan': 'TANGENT', 'asin': 'ARCSINE', 'acos': 'ARCCOSINE', 'atan': 'ARCTANGENT', 'atan2': 'ARCTAN2', 'sinh': 'SINH',
@@ -2080,6 +2129,8 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
                 values[args[0]] = value if isinstance(fold(value), tuple) else int(numpy.ravel(fold(value))[0])
             elif op in INTS and operands and all(isinstance(o, int) for o in operands):
                 values[args[0]] = int(INTS[op](*operands))
+            elif op in DERIVED and len(operands) == 1:  # Over the hit's footprint, as OSL's derivatives
+                values[args[0]] = DERIVED[op](operands[0], lambda e, t: derivative(e, t, refused))
             elif op in OSL and not (op in ('lt', 'gt', 'le', 'ge', 'eq', 'neq') and set(kinds[1:]) & {*TRIPLES,
                     'matrix'}):
                 values[args[0]] = OSL[op](*operands)

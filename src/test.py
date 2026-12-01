@@ -2,7 +2,7 @@
 # sky with Flex through a render border and checks the pixels, then draws the same view through the engine's viewport
 # methods and compares.
 import bpy, bmesh, bpy_extras.object_utils, gc, gpu, io, math, numpy, os, struct, subprocess, sys, threading, time, types
-import colorsys, concurrent.futures, weakref, zlib
+import colorsys, concurrent.futures, functools, weakref, zlib
 from mathutils import Color, Matrix, Vector
 
 SIZE = 64
@@ -4637,6 +4637,32 @@ def scripted():  # OSL scripts
     assert exported().requests.getvalue() == piped, 'script as nodes'
     bpy.context.window.scene = shown
 scripted()
+# OSL's derivatives over a footprint of width 0.25 on a triangle whose u tangent lies along x: filterwidth(P[0]) the
+# width, area(P) its square
+footprint = {('FOOTPRINT',): numpy.full(3, 0.25), ('TRIANGLE', 0): numpy.array([0, 0, 1.0]),
+    ('TRIANGLE', 2): numpy.array([2.0, 0, 0]), ('TRIANGLE', 3): numpy.array([0.5, 3.0, 0])}
+derived = lambda name, e: module['fold'](module['mapped'](module['DERIVED'][name](e, lambda e, t: module['derivative'](
+    e, t, print)), lambda e: next((v for k, v in footprint.items() if e == k), None), {}))  # Not by hash: numpy
+# constants in the expression's steps
+width, area = derived('filterwidth', ('DOT_PRODUCT', ('POSITION',), numpy.eye(3)[0])), derived('area', ('POSITION',))
+assert numpy.allclose(width, 0.25) and numpy.allclose(area, 0.0625), ('footprint derivatives', width, area)
+# Of a part shared down 20 levels, x doubled each, derived once per level: 2^20 paths as a tree (12 s), Dx
+# 2^20 w / sqrt(2)
+shared_chain = functools.reduce(lambda e, _: ('ADD', e, e), range(20), ('DOT_PRODUCT', ('POSITION',), numpy.eye(3)[0]))
+timed = time.perf_counter(), derived('Dx', shared_chain)
+assert time.perf_counter() - timed[0] < 1 and numpy.allclose(timed[1], 2.0 ** 20 * 0.25 / math.sqrt(2)), (
+    'shared derivative',
+    time.perf_counter() - timed[0], timed[1])
+# Dx(P) and Dy(P) as Cycles' OSL renders them (Blender 5.3, measured on a face tilted 60 degrees about x, its normal
+# toward the camera (0, -0.866, 0.5)): the same seen as is, mirrored or from behind, whose triangles' edges differ
+tilted, up = numpy.array([0, -math.sin(math.pi / 3), 0.5]), numpy.array([0, 0.5, math.sin(math.pi / 3)])
+across = numpy.eye(3)[0]
+for name, edges in (('tilted', (2 * across, 0.3 * across + 1.5 * up)), ('mirrored', (-2 * across, -0.3 * across
+        + 1.5 * up)), ('back-facing', (0.3 * across + 1.5 * up, 2 * across))):
+    footprint.update({('TRIANGLE', 0): tilted, ('TRIANGLE', 2): edges[0], ('TRIANGLE', 3): edges[1]})
+    dx, dy = derived('Dx', ('POSITION',)) / 0.25, derived('Dy', ('POSITION',)) / 0.25
+    assert numpy.allclose(dx, (0.8069, -0.2953, -0.5116), atol=2e-4) and numpy.allclose(dy, (0.5907, 0.4034, 0.6988),
+        atol=2e-4), ('Cycles derivatives', name, dx, dy)
 
 # A Script node's ifs and loops. An if on a per-hit value chooses per channel between both branches' values by the
 # SELECT step, so a branch not taken that overflows leaves no NaN. Seen on an emitting square along its Generated X by
@@ -5274,7 +5300,8 @@ stepped()
 # A Script node's Ng, u, v, dPdu and dPdv are of the hit's triangle: on one triangle, turned and tilted, smooth with its
 # normals bent away from its face, seen straight down by an orthographic camera, its light the script's Color reads
 # Ng the face's normal toward the camera (not the bent N), u and v the pixel's place along its edges from vertex 0,
-# P = v0 + u (v1 - v0) + v (v2 - v0), and dPdu, dPdv those edges, all in the world
+# P = v0 + u (v1 - v0) + v (v2 - v0), and dPdu, dPdv those edges, all in the world; Dx, filterwidth and area over the
+# footprint of the hit's ray cone (the FOOTPRINT step), along the face
 def triangled():  # OSL triangle globals
     shown, lit, was = bpy.context.window.scene, opened('osl triangle', sky=(0, 0, 0)), preferences.device
     lit.flex_restir = False
@@ -5303,11 +5330,19 @@ def triangled():  # OSL triangle globals
     u, v = numpy.moveaxis(numpy.linalg.solve(edges, numpy.stack((x - world[0, 0], y - world[0, 1]), 0).reshape(2, -1))
         .reshape(2, SIZE, SIZE), 0, 0)
     inside = (u > 0.05) & (v > 0.05) & (u + v < 0.95)  # Off the edges by a pixel and more
+    t1 = numpy.cross(numpy.ones(3), face)  # Dx's tangent: Cycles' make_orthonormals of the face's normal toward the
+    t1 /= numpy.linalg.norm(t1)  # camera, a pixel w = 2 / SIZE wide: Dx(P) = w t1, filterwidth(P[0]) =
+    # w sqrt(1 - face_x^2) of P[0]'s gradient along the face, area(P) = w^2
     assert inside.sum() > 400, inside.sum()
     for body, due in (('Color = Ng * 0.5 + 0.5;', numpy.broadcast_to(face * 0.5 + 0.5, (SIZE, SIZE, 3))),
             ('Color = color(u, v, 0);', numpy.stack((u, v, 0 * u), -1)),
             ('Color = dPdu * 0.25 + 0.5;', numpy.broadcast_to((world[1] - world[0]) * 0.25 + 0.5, (SIZE, SIZE, 3))),
-            ('Color = dPdv * 0.25 + 0.5;', numpy.broadcast_to((world[2] - world[0]) * 0.25 + 0.5, (SIZE, SIZE, 3)))):
+            ('Color = dPdv * 0.25 + 0.5;', numpy.broadcast_to((world[2] - world[0]) * 0.25 + 0.5, (SIZE, SIZE, 3))),
+            ('Color = Dx(P) * SIZE / 4 + 0.5;'.replace('SIZE', str(SIZE)), numpy.broadcast_to(t1 * 0.5 + 0.5,
+                (SIZE, SIZE, 3))),
+            ('Color = filterwidth(P[0]) * SIZE / 2;'.replace('SIZE', str(SIZE)), numpy.broadcast_to(numpy.sqrt(1
+                - face[0] ** 2), (SIZE, SIZE, 3))),
+            ('Color = area(P) * SIZE * SIZE / 4;'.replace('SIZE', str(SIZE)), numpy.ones((SIZE, SIZE, 3)))):
         script = nodes.new('ShaderNodeScript')
         script.script = bpy.data.texts.new('triangled.osl')
         script.script.write('shader triangled(output color Color = 0) {\n    ' + body + '\n}\n')
