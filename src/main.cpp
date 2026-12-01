@@ -51,7 +51,7 @@ constexpr bool programmed(unsigned pass) {
         && pass != PASS_DUPLICATES;
 #endif
 }
-constexpr unsigned NATIVE_AFTER = 8; // Launches of the scene's steps whose calls choose its native programs
+constexpr unsigned NATIVE_AFTER = 1; // Launches of the scene's steps whose calls choose its native programs
 constexpr size_t PARAMS_SIZE = offsetof(Params, noise) + sizeof(unsigned); // An op set's bytes, without its padding
 
 // Kinds of what the extension pipes in
