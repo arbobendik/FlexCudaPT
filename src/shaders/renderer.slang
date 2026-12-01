@@ -1761,6 +1761,7 @@ struct VkScene : IScene {
     bool hairUsed() { return used(HAIR); }
     bool dispersionUsed() { return used(DISPERSION); }
     bool lampsUsed() { return used(LAMP); }
+    bool roughGlassUsed() { return true; }
     FKMedium cameraMedium(float3 direction, float distance, out uint filling) {
         const Medium medium = fcpt.cameraMedium(scene, direction, distance, filling);
         return {medium.scatter, medium.extinction, medium.g};
