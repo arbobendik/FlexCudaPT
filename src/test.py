@@ -5357,6 +5357,45 @@ def triangled():  # OSL triangle globals
     bpy.context.window.scene = shown
 triangled()
 
+# A Script node's Dx(P) and Dy(P) off a perspective camera's center are Cycles' (measured): of length the ray's change
+# of direction over one pixel, across and down, averaged, times its length, not its cone's width; under a 90 degree
+# lens over a plane 5 below the cone's is 10 / SIZE everywhere, Cycles' 0.82 of it at the corners
+def footprinted():  # OSL derivatives off a perspective camera's center
+    shown, lit, was = bpy.context.window.scene, opened('osl footprint', sky=(0, 0, 0)), preferences.device
+    lit.flex_restir = False
+    lit.camera = bpy.data.objects.new('osl footprint camera', bpy.data.cameras.new('osl footprint camera'))
+    lit.collection.objects.link(lit.camera)
+    lit.camera.data.lens, lit.camera.data.sensor_width, lit.camera.data.sensor_fit = 18, 36, 'HORIZONTAL'
+    lit.camera.location = (0, 0, 5)
+    mesh = bpy.data.meshes.new('osl footprint')
+    mesh.from_pydata([(-30, -30, 0), (30, -30, 0), (30, 30, 0), (-30, 30, 0)], [], [(0, 1, 2, 3)])
+    lit.collection.objects.link(bpy.data.objects.new('osl footprint', mesh))
+    mesh.materials.append(material := bpy.data.materials.new('osl footprint'))
+    nodes, links = material.node_tree.nodes, material.node_tree.links
+    light = nodes.new('ShaderNodeEmission')
+    links.new(light.outputs[0], nodes['Material Output'].inputs['Surface'])
+    script = nodes.new('ShaderNodeScript')
+    script.script = bpy.data.texts.new('footprinted.osl')
+    script.script.write('shader footprinted(output color Color = 0) {\n'
+        '    Color = color(length(Dx(P)), length(Dy(P)), 0) * 4;\n}\n')
+    Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
+    links.new(script.outputs['Color'], light.inputs['Color'])
+    f = (numpy.arange(SIZE) + 0.5) / SIZE * 2 - 1  # The image plane at 1 ahead, tan 45 degrees 1
+    x, y = numpy.meshgrid(f, f)  # Rows from the bottom, as render() gives them
+    plane = numpy.stack((x, y, numpy.ones_like(x)), -1)
+    unit = lambda v: v / numpy.linalg.norm(v, axis=-1, keepdims=True)
+    d = unit(plane)
+    width = 5 * numpy.linalg.norm(plane, axis=-1) * (numpy.linalg.norm(unit(plane + (2 / SIZE, 0, 0)) - d, axis=-1)
+        + numpy.linalg.norm(unit(plane + (0, 2 / SIZE, 0)) - d, axis=-1)) / 2  # Up: Cycles' raster from the bottom
+    assert width[-1, -1] / (10 / SIZE) < 0.85, width[-1, -1] * SIZE / 10  # Off the cone's by 18% at a corner
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        seen = render(lit)
+        assert numpy.abs(seen[..., :2] / (4 * width[..., None]) - 1).max() < 0.01, ('osl footprint', preferences.device,
+            numpy.abs(seen[..., :2] / (4 * width[..., None]) - 1).max())
+    preferences.device = was
+    bpy.context.window.scene = shown
+footprinted()
+
 # A Script node's noise() renders as Flex's own Noise or White Noise texture of the same point does: "perlin" (snoise)
 # as the Noise texture of no detail unnormalized, "uperlin" (noise) normalized, in 1 to 4 dimensions, "hash" as
 # the White Noise texture, "cell" as it of the point's floor, a periodic one of the point wrapped by the period, a color
