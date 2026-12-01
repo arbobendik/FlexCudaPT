@@ -217,12 +217,13 @@ static __device__ void scattered(const Scene& scene, float3 scatter, float3 exti
 }
 // The surface as the walk's loop shades a hit; the initial pass's own guiding the denoiser
 static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 origin, unsigned random_state, float width,
-    unsigned layer, unsigned depth, unsigned lobe, float3 dir) {
+    unsigned layer, unsigned depth, unsigned lobe, float3 dir, float2 raster) {
     const Scene& scene = hookScene();
     const Hit at = nativeHit(hit);
     const float3 position = hitPosition(scene, scene.vertices, at);
     const FKSurface surface = walkSurface(scene, at, shade<true>(scene, at.instance, at.triangle, at.uv.x, at.uv.y,
-        smoothNormal(scene, at), dir, Ray{depth == 0, false, lobe, float(depth), hit.distance, width}),
+        smoothNormal(scene, at), dir, Ray{depth == 0, false, lobe, float(depth), hit.distance, width, 0,
+        depth == 0 ? raster : make_float2(-1, -1)}),
         position, random_state, dir, hit.distance);
     if (used(GUIDED) && scene.guiding)
         guide(scene, surface, dir, hit.distance, depth, lobe, hitPosition(scene, scene.vertices, at));
@@ -336,10 +337,10 @@ static __device__ void fcptWithReservoirHit(Reservoir* r, const FKHit* hit) { r-
 // Reuse-pass hooks: a pixel's domain is its seed's camera ray (pixelDomain); none off the image or on a miss
 static __device__ FKDomain fkDomain(const Domain& dom) {
     return {dom.x0, dom.x1, {dom.hit.uv, dom.hit.triangle == NONE ? NONE : dom.hit.instance, dom.hit.triangle, 0,
-        length(dom.x1 - dom.x0)}, dom.width, dom.spread};
+        length(dom.x1 - dom.x0)}, dom.width, dom.spread, dom.raster};
 }
 static __device__ Domain nativeDomain(const FKDomain& dom) {
-    return {dom.x0, dom.x1, nativeHit(dom.hit), dom.width, dom.spread};
+    return {dom.x0, dom.x1, nativeHit(dom.hit), dom.width, dom.spread, dom.raster};
 }
 // The scene the previous frame traced: the anchor's on a view's first frame, which reuses its reservoirs
 static __device__ const Scene& previousScene() { return hookScene().frame == 0 ? *hookScene().anchor : hookScene(); }
