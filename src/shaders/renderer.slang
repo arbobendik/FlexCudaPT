@@ -1706,20 +1706,20 @@ struct VkScene : IScene {
         const float3 n = smoothNormal(scene, at);
         const Ray ray = Ray(depth == 0, false, lobe, float(depth), hit.distance, width, 0,
             depth == 0 ? raster : float2(-1, -1));
+        const float3 position = fcpt.hitPosition(scene, scene.vertices, at);
+        FKSurface surface = walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
+            ray), position, init_random_state, extent(position - dir * hit.distance) + hit.distance);
         const uint program = scene.materials[key(scene, at)].program;
         if (used(CLOSURES) && (scene.ops[program].code & CODE) == CLOSURES) {
-            const uint count = asuint(scene.ops[program].value.z);
-            for (uint k = 0; k < count; ++k) {
+            surface.closure_offset = closureFirst, surface.closure_count = asuint(scene.ops[program].value.z);
+            for (uint k = 0; k < surface.closure_count; ++k) {
                 const Op closure = scene.ops[program + k];
                 scene.closures[closureFirst + k] = {walkMaterial(shade(scene, at.instance, at.triangle, at.uv.x,
                     at.uv.y, n, dir, ray, false, asuint(closure.value.x))), shade(scene, at.instance, at.triangle,
                     at.uv.x, at.uv.y, n, dir, ray, false, asuint(closure.value.y)).emissive.x};
             }
         }
-        const float3 position = hitPosition(scene, scene.vertices, at);
-        return walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir, ray),
-            position, init_random_state,
-            extent(position - dir * hit.distance) + hit.distance);
+        return surface;
     }
     uint layers(FKHit hit) { return 1; }  // A material's one row
     // Its size: stored negative, it marks an extinction drawn exactly, which FlexKernels' track() reads by its sign
