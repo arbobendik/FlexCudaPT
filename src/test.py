@@ -4655,6 +4655,16 @@ def scripted():  # OSL scripts
     color = math('ADD', math('MULTIPLY', mixed, math('POWER', t, 2.2), True), math('SINE', x.outputs['X'], 0), True)
     links.new(color, nodes['Principled BSDF'].inputs['Base Color'])
     assert exported().requests.getvalue() == piped, 'script as nodes'
+    # calculatenormal(P) exports as Dx(P) x Dy(P) written out, byte for byte
+    def normal(text):  # The base color the script's Normal
+        nodes.remove(nodes['Script']) if 'Script' in nodes else None
+        (script := nodes.new('ShaderNodeScript')).script = bpy.data.texts.new('normal.osl')
+        script.script.write('shader calculated(output normal Normal = 0) {\n    Normal = ' + text + ';\n}\n')
+        Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
+        assert script.bytecode, ('normal compiled', text)
+        links.new(script.outputs['Normal'], nodes['Principled BSDF'].inputs['Base Color'])
+        return exported().requests.getvalue()
+    assert normal('calculatenormal(P)') == normal('cross(Dx(P), Dy(P))'), 'calculatenormal'
     bpy.context.window.scene = shown
 scripted()
 # OSL's derivatives over a footprint of width 0.25 on a triangle whose u tangent lies along x: filterwidth(P[0]) the
@@ -4666,6 +4676,8 @@ derived = lambda name, e: module['fold'](module['mapped'](module['DERIVED'][name
 # constants in the expression's steps
 width, area = derived('filterwidth', ('DOT_PRODUCT', ('POSITION',), numpy.eye(3)[0])), derived('area', ('POSITION',))
 assert numpy.allclose(width, 0.25) and numpy.allclose(area, 0.0625), ('footprint derivatives', width, area)
+# calculatenormal(P) along the face's normal toward the ray, of length the area: w^2 z
+assert numpy.allclose(normal := derived('calculatenormal', ('POSITION',)), (0, 0, 0.0625)), ('calculatenormal', normal)
 # Of a part shared down 20 levels, x doubled each, derived once per level: 2^20 paths as a tree (12 s), Dx
 # 2^20 w / sqrt(2)
 shared_chain = functools.reduce(lambda e, _: ('ADD', e, e), range(20), ('DOT_PRODUCT', ('POSITION',), numpy.eye(3)[0]))
@@ -4683,6 +4695,8 @@ for name, edges in (('tilted', (2 * across, 0.3 * across + 1.5 * up)), ('mirrore
     dx, dy = derived('Dx', ('POSITION',)) / 0.25, derived('Dy', ('POSITION',)) / 0.25
     assert numpy.allclose(dx, (0.8069, -0.2953, -0.5116), atol=2e-4) and numpy.allclose(dy, (0.5907, 0.4034, 0.6988),
         atol=2e-4), ('Cycles derivatives', name, dx, dy)
+    normal = derived('calculatenormal', ('POSITION',)) / 0.0625  # w^2 Ng toward the camera, as Cycles', whatever the
+    assert numpy.allclose(normal, tilted, atol=2e-4), ('Cycles calculatenormal', name, normal)  # winding
 
 # A Script node's ifs and loops. An if on a per-hit value chooses per channel between both branches' values by the
 # SELECT step, so a branch not taken that overflows leaves no NaN. Seen on an emitting square along its Generated X by
