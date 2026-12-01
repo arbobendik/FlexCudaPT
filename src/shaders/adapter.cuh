@@ -225,14 +225,16 @@ static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 ori
     const float3 n = smoothNormal(scene, at);
     const Ray ray{depth == 0, false, lobe, float(depth), hit.distance, width, 0,
         depth == 0 ? raster : make_float2(-1, -1)};
-    const FKSurface surface = walkSurface(scene, at, shade<true>(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n,
-        dir, ray), hitPosition(scene, scene.vertices, at), random_state);
+    FKSurface surface = walkSurface(scene, at, shade<true>(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
+        ray), hitPosition(scene, scene.vertices, at), random_state);
     const Op* table = scene.ops + scene.materials[key(scene, at)].program;
-    if (used(CLOSURES) && (table->code & CODE) == CLOSURES)
-        for (unsigned k = 0, first = closureSlots(); k < table->height; ++k)
-            scene.closures[first + k] = {walkMaterial(shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
-                ray, false, table[k].texel)), shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir, ray,
-                false, table[k].width).emissive.x};
+    if (used(CLOSURES) && (table->code & CODE) == CLOSURES) {
+        surface.closure_offset = closureSlots(), surface.closure_count = table->height;
+        for (unsigned k = 0; k < table->height; ++k)
+            scene.closures[surface.closure_offset + k] = {walkMaterial(shade(scene, at.instance, at.triangle, at.uv.x,
+                at.uv.y, n, dir, ray, false, table[k].texel)), shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y,
+                n, dir, ray, false, table[k].width).emissive.x};
+    }
     if (used(GUIDED) && scene.guiding)
         guide(scene, surface, dir, hit.distance, depth, lobe, hitPosition(scene, scene.vertices, at));
     return surface;
