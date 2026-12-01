@@ -62,11 +62,44 @@ constexpr unsigned QUEUE_HEADER = 3 + 2 * 40;
 // noise: the blue-noise tensor's side, launched, not bound
 struct Params { unsigned long long ops[2]; unsigned noise; };
 // What a material's program leaves on the stack, from the bottom
+#if defined(NATIVE) && defined(NATIVE_OPS0)
+constexpr unsigned long long NATIVE_OPS[2] = {NATIVE_OPS0, NATIVE_OPS1};
+#define HAS_OP(code) (NATIVE_OPS[(code) >> 6] >> ((code) & 63) & 1)
+template <bool, typename T, typename E> struct OptField { using type = T; };
+template <typename T, typename E> struct OptField<false, T, E> { using type = E; };
+template <int Tag, typename T, int Num = 0, int Den = 1> struct ConstV {
+    constexpr ConstV() = default; __device__ constexpr ConstV(T) {} __device__ ConstV& operator=(T) { return *this; }
+    __device__ constexpr operator T() const { return T(Num) / Den; }
+};
+template <int Tag, int X, int Y = X, int Z = X, int Den = 1> struct ConstF3 {
+    static constexpr float x = float(X) / Den, y = float(Y) / Den, z = float(Z) / Den;
+    constexpr ConstF3() = default; __device__ constexpr ConstF3(float3) {}
+    __device__ constexpr ConstF3(float, float, float) {}
+    template <int T, int A, int B, int C, int D> __device__ constexpr ConstF3(ConstF3<T, A, B, C, D>) {}
+    __device__ constexpr operator float3() const { return float3{x, y, z}; }
+    __device__ ConstF3& operator=(float3) { return *this; }
+#define C3OP(op) __device__ friend float3 operator op(ConstF3, float3 b) { return {x op b.x, y op b.y, z op b.z}; } \
+    __device__ friend float3 operator op(float3 a, ConstF3) { return {a.x op x, a.y op y, a.z op z}; }
+    C3OP(+) C3OP(-) C3OP(*) C3OP(/)
+#undef C3OP
+};
+#define OPT_V(op, T, t, ...) [[no_unique_address]] typename OptField<HAS_OP(op), T, ConstV<t, T, __VA_ARGS__>>::type
+#define OPT_F3(op, t, ...) [[no_unique_address]] typename OptField<HAS_OP(op), float3, ConstF3<t, __VA_ARGS__>>::type
+#define ONE_F3(t) [[no_unique_address]] ConstF3<t, 1>
+#else
+#define OPT_V(op, T, t, ...) T
+#define OPT_F3(op, t, ...) float3
+#define ONE_F3(t) float3
+#endif
 struct Surface {
-    float3 normal, albedo; float metallic, roughness; float3 emissive; float transparency, ior; float3 tint;
-    float level, coverage; float3 absorption; float density; float3 scatter, translucent, sheen; float sheen_roughness;
-    float anisotropy, anisotropic_rotation; float3 tangent, glow, hair; float phase, velvet; float3 toon;
-    float dispersion; float3 coat, coat_tint, coat_normal;
+    float3 normal, albedo; float metallic, roughness; float3 emissive; float transparency, ior;
+    OPT_F3(SPECULAR, 1, 1) tint; OPT_V(SPECULAR, float, 2, 1) level; float coverage; float3 absorption; float density;
+    float3 scatter; OPT_F3(TRANSLUCENT, 3, 0) translucent; OPT_F3(SHEEN, 4, 0) sheen;
+    OPT_V(SHEEN, float, 5, 1, 2) sheen_roughness; OPT_V(ANISOTROPIC, float, 6, 0) anisotropy;
+    OPT_V(ANISOTROPIC, float, 7, 0) anisotropic_rotation; OPT_F3(ANISOTROPIC, 8, 0) tangent;
+    OPT_F3(MEDIUM, 9, 0) glow; OPT_F3(HAIR, 10, 0) hair; OPT_V(PHASE, float, 11, 0) phase;
+    OPT_V(VELVET, float, 12, 0) velvet; OPT_F3(TOON, 13, 0) toon; OPT_V(DISPERSION, float, 14, 0) dispersion;
+    OPT_F3(COAT, 15, 0, 3, 150, 100) coat; OPT_F3(COAT, 16, 1) coat_tint; OPT_F3(COAT, 17, 0) coat_normal;
 };
 // FlexLight's Material, which the shared BSDF takes of a surface; the specular tint and level factor FlexKernels' BSDF
 // will read, the color of Blender's Translucent BSDF, the color and roughness of its sheen, and its anisotropy, the
@@ -74,11 +107,15 @@ struct Surface {
 // its dispersion, k = Scale / Abbe, none at 0; and its coat's weight, none at 0, roughness, IOR, tint and normal, the
 // shading normal at 0
 struct BSDFMaterial {
-    float3 albedo, emissive; float roughness, metallic, transmission, ior; float3 absorption, specular_tint{1, 1, 1};
-    float specular_level = 1; float3 translucent{0, 0, 0}, sheen{0, 0, 0}; float sheen_roughness = 0.5f;
-    float anisotropy = 0, anisotropic_rotation = 0; float3 tangent{0, 0, 0}; float velvet = 0; float3 toon{0, 0, 0};
-    float dispersion = 0, coat = 0, coat_roughness = 0.03f, coat_ior = 1.5f; float3 coat_tint{1, 1, 1},
-    coat_normal{0, 0, 0};
+    float3 albedo, emissive; float roughness, metallic, transmission, ior; ONE_F3(18) absorption;
+    OPT_F3(SPECULAR, 19, 1) specular_tint{1, 1, 1}; OPT_V(SPECULAR, float, 20, 1) specular_level = 1;
+    OPT_F3(TRANSLUCENT, 21, 0) translucent{0, 0, 0}; OPT_F3(SHEEN, 22, 0) sheen{0, 0, 0};
+    OPT_V(SHEEN, float, 23, 1, 2) sheen_roughness = 0.5f; OPT_V(ANISOTROPIC, float, 24, 0) anisotropy = 0;
+    OPT_V(ANISOTROPIC, float, 25, 0) anisotropic_rotation = 0; OPT_F3(ANISOTROPIC, 26, 0) tangent{0, 0, 0};
+    OPT_V(VELVET, float, 27, 0) velvet = 0; OPT_F3(TOON, 28, 0) toon{0, 0, 0};
+    OPT_V(DISPERSION, float, 29, 0) dispersion = 0; OPT_V(COAT, float, 30, 0) coat = 0;
+    OPT_V(COAT, float, 31, 3, 100) coat_roughness = 0.03f; OPT_V(COAT, float, 32, 3, 2) coat_ior = 1.5f;
+    OPT_F3(COAT, 33, 1) coat_tint{1, 1, 1}; OPT_F3(COAT, 34, 0) coat_normal{0, 0, 0};
 };
 // Initial light power hint, refined over each triangle by the lights pass; hidden surfaces let camera rays through.
 // Opaque ones block shadow rays whatever the point; bit 1 marks a surface they pass whole, its instance outside their
