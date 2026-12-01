@@ -170,7 +170,7 @@ static __device__ uint queuedShift_0(uint3  workgroup_id_0, uint local_invocatio
     uint start_0 = 0U;
     for(;;)
     {
-        if(bin_0 < 40U)
+        if(bin_0 < 8U)
         {
         }
         else
@@ -186,7 +186,7 @@ static __device__ uint queuedShift_0(uint3  workgroup_id_0, uint local_invocatio
             bool _S39 = _S38 < _S35;
             if(_S39)
             {
-                uint _S40 = (fcptQueuedShifts((83U + start_0 + _S38)));
+                uint _S40 = (fcptQueuedShifts((19U + start_0 + _S38)));
                 return _S40;
             }
             return 4294967295U;
