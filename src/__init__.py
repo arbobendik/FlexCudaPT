@@ -12,7 +12,7 @@ SUN_FAR = 1e9  # A sun's sphere's distance, of its angle: short of FK's POW32, i
 BOX_MARGIN = 0.01  # Of the world's box past what it holds: of their extent's diagonal, floored at 1
 SUN_MIN_ANGLE = 1e-4  # Blender's parallel sun of angle 0 as the smallest disk, which delivers the same irradiance
 SPREAD_ZERO = math.radians(5)  # An area light's spread of 0, a parallel beam no light sample meets, as 5 degrees
-VIEWPORT_SAMPLES = 4  # Per redraw
+VIEWPORT_SAMPLES = 2, 256  # Per redraw: the first after a change, doubled each redraw up to the last
 RENDER_SAMPLES = 64  # At most, per update of a final render
 SLOTS = 32  # Values a program keeps for reuse, as the shader's
 # Operations of two operands whose step takes a constant one as its own value, flagged IMMEDIATE, and LEFT if the first
@@ -2747,6 +2747,7 @@ class Flex(bpy.types.RenderEngine):
         super().__init__(source)
         if source is self: return
         self.visible = None  # Names of the instances the renderer was last started on, none before
+        self.viewed, self.samples = None, VIEWPORT_SAMPLES[0]  # The viewport's last view, and its next redraw's samples
         self.slots = {}  # First triangle, triangle count and key of each instance exported, by its index
         self.varying = set()  # Of those, the ones whose volume varies: their bounds, made where they are, made anew
         self.volumes = {}  # Of each instance exported filling a volume, by its index: its triangles' BVH in the world and
@@ -3710,6 +3711,7 @@ class Flex(bpy.types.RenderEngine):
     def view_update(self, context, depsgraph):
         if reading(): return  # Of the IDs a grid's read makes, within the export reading it
         self.restart()
+        self.samples = VIEWPORT_SAMPLES[0]
         self.denoising = settings(depsgraph.scene, True, self.device, context.region.width, context.region.height)[5]
         self.start(depsgraph, True)  # A viewport's engine is kept
 
@@ -3721,11 +3723,14 @@ class Flex(bpy.types.RenderEngine):
         # Traced below its size by DLSS's factor
         shown = settings(scene, True, self.device, region.width, region.height)
         factor = [*UPSCALES.values()][shown[7]]
+        view = context.region_data.view_matrix.copy(), context.region_data.window_matrix.copy(), region.width, region.height
+        if view != self.viewed: self.viewed, self.samples = view, VIEWPORT_SAMPLES[0]
         launched, sums = self.trace(max(1, int(region.width / factor)), max(1, int(region.height / factor)),
-            sampling(scene, True, True), VIEWPORT_SAMPLES, shown, context.region_data.view_matrix.inverted(),
+            sampling(scene, True, True), self.samples, shown, context.region_data.view_matrix.inverted(),
             context.region_data.window_matrix, camera.evaluated_get(depsgraph) if camera else None,
             context.space_data.clip_end)
         if launched:
+            self.samples = min(2 * self.samples, VIEWPORT_SAMPLES[1])
             pixels = (sums * (1 / sums[0, 0, 3])).ravel()
             self.texture = gpu.types.GPUTexture(sums.shape[1::-1], format='RGBA32F',
                 data=gpu.types.Buffer('FLOAT', len(pixels), pixels))
