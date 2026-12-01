@@ -28,7 +28,7 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP };
+    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera; PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen
 // of the Sheen BSDF's Ashikhmin distribution, TOON a toon lobe; SELECT, per channel, the second value where the first
@@ -38,7 +38,9 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
 // COAT a coat's weight, roughness and IOR, its tint and normal following; GUIDED, which no program takes, a denoiser
 // reading the guides (adapter.cuh's guide), its guides bound in alone where its view is denoised (a request switching
 // it recompiles); DLSS_GUIDED, which no program takes either, DLSS reading its own guides too; FOOTPRINT the width of
-// OSL's derivatives at the hit, as Cycles' ray differentials; LAMP, which no program takes, a scene with lamps
+// OSL's derivatives at the hit, as Cycles' ray differentials; LAMP, which no program takes, a scene with lamps;
+// CLOSURES, one per closure at the start of a material's program whose Mix and Add Shaders keep several, which shading
+// passes: its closure's surface program, its weight program and the closures' count
 struct Op { unsigned code; union { float3 value; struct { unsigned texel, width, height; }; }; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 constexpr unsigned CODE = 255, IMMEDIATE = 1u << 31, LEFT = 1u << 30;
@@ -83,6 +85,8 @@ struct BSDFMaterial {
 // mask, bit 2 a light whose shadow rays pass all. Light sampling shades the program of its emission alone.
 constexpr unsigned SHADOWS = 1; // Visibility bit of shadow rays, which instances hidden from them clear
 struct Material { float emitted; unsigned program, hidden, opaque, emission; };
+// A closure of a hit as the walk weighs it: its material and its weight there
+struct ClosureSlot { BSDFMaterial material; float weight; };
 // Of the object a triangle is of, as Cycles' object info node tells: its location, color, pass index and its random
 // number, then its axes, which with its location transform it into the world
 struct Info { float location[3], color[4], index, random, axes[9]; unsigned attributes; };
@@ -174,4 +178,6 @@ struct Scene {
     float4 *deferred, *mirrors; // The paths' feature throughput, DLSS's their first hits' (adapter.cuh's guide)
     float2 jitter, previousJitter; // A DLSS frame's offset from its pixels' centers, its samples', and the last frame's
     unsigned guiding; // Whether a pass sums the guides: the initial pass's, where denoised
+    ClosureSlot* closures; unsigned closureCount; // Per launched thread its hit's closures as shaded, of at most
+    // closureCount a material
 };

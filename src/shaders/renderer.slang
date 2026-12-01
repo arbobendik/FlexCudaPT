@@ -27,7 +27,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP };
+    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -36,7 +36,8 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
 // Light Path; TRIANGLE of the hit's triangle its face normal, parameters or edges; NOISE_EXTRA periodic gradient,
 // simplex or sparse convolution noise;
 // COAT a coat's weight, roughness and IOR, its tint and normal following; FOOTPRINT the width of OSL's derivatives at
-// the hit, as Cycles' ray differentials; LAMP, which no program takes, a scene with lamps
+// the hit, as Cycles' ray differentials; LAMP, which no program takes, a scene with lamps; CLOSURES, one per closure at
+// the start of a material's program whose Mix and Add Shaders keep several, which shading passes
 struct Op { Code code; float3 value; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 static const uint CODE = 255;
@@ -74,6 +75,7 @@ static const uint PASS_INITIAL = 0, PASS_TEMPORAL_COUNT = 1, PASS_TEMPORAL_PREPA
 // Workgroups of a launch one high per row of them, the least count in x Vulkan guarantees, as FlexKernels' queue
 // decodes them and optix_stubs.h dispatches them
 static const uint ROW_GROUPS = 65535;
+struct ClosureSlot { Material material; float weight; }; // A closure of a hit: its material and its weight there
 struct Scene {
     float4* accumulation; uint64_t handle; float3* vertices; float3* normals; float3* generated; float3* objects;
     float2* uvs; float4* colors; float4* tangents; Instance* instances; float4* attributes; float* passes;
@@ -105,6 +107,7 @@ struct Scene {
     uint64_t noiseTexture; // while built; then as a layered texture of 32 layers
     float4* albedo; float4* normal; float4* specular; float* depth; // OptiX's alone: the denoisers' guides
     float2* specularFlow; float4* deferred; float4* mirrors; float2 jitter; float2 previousJitter; uint guiding;
+    ClosureSlot* closures; uint closureCount; // Per launched thread its hit's closures as shaded
 };
 // The images' textures, bindless: RGBA8 ones as their bytes, others as their floats' words
 [[vk::binding(0, 0)]] Texture2D<uint4> textures[];
@@ -751,6 +754,7 @@ float footprint(Scene* scene, Ray ray, float3 position, bool world) { // The wor
         CASE(TOON) break;
         CASE(DISPERSION) break;
         CASE(COAT) break;
+        CASE(CLOSURES) break;
         CASE(HAIR) stack[top - 1] = normalize(transform(scene, tbn[0], 1, info)) * stack[top - 1].x; break; // Its fiber
         CASE(UV) stack[top++] = float3(at.u, at.v, 0); break;
         CASE(GENERATED) stack[top++] = at.generated; break;
@@ -1075,13 +1079,13 @@ Point shifted(Scene* scene, Point point, Ray ray, int axis) {
 }
 // Surface of an instance's triangle at its barycentrics
 Surface shade(Scene* scene, uint instance, uint triangle, float s, float t, float3 normal, float3 direction, Ray ray,
-    bool emission = false) {
+    bool emission = false, uint other = NONE) { // Or another program at the hit: a closure's
     if (used(CURVES) && scene.instances[instance].world == STRANDS) { // A strand's segment, its frame along its axis
         float3 n; // and normal
         const float3 o = strandPoint(scene, triangle, float2(s, t), n);
         const uint p = scene.segments[2 * triangle];
         const float3 along = normalize(scene.points[p + 1].xyz - scene.points[p].xyz);
-        uint program = emission ? scene.materials[key(scene, instance, triangle)].emission
+        uint program = other != NONE ? other : emission ? scene.materials[key(scene, instance, triangle)].emission
             : scene.materials[key(scene, instance, triangle)].program;
         float4* root = scene.strands + 3 * scene.segments[2 * triangle + 1]; // Its UV and color, and generated point
         const Instance placed = scene.instances[instance]; // by its emitter's texture space
@@ -1098,7 +1102,7 @@ Surface shade(Scene* scene, uint instance, uint triangle, float s, float t, floa
     const float3 b = objectNormal(scene, vertex.instance, normals[1]);
     const float3 c = objectNormal(scene, vertex.instance, normals[2]);
     const SceneMaterial material = scene.materials[key(scene, instance, triangle)];
-    uint program = emission ? material.emission : material.program;
+    uint program = other != NONE ? other : emission ? material.emission : material.program;
     // Footprint of the ray cone over the UVs
     // FOOTPRINT = width^2 / |cos| * UV_AREA / AREA, |cos| = |dot(face, direction)| / |face|
     // uv_cross = (uv[1] - uv[0]) x (uv[2] - uv[0]), UV_AREA / AREA = |uv_cross| / |face|
@@ -1599,9 +1603,8 @@ float geometryOffsetAt(Scene* scene, Hit at, float3 face, float3 position) {
         float3(1 - at.uv.x - at.uv.y, at.uv.x, at.uv.y), position);
 }
 // The surface as the walk takes it: unfaced, offset only where it lets no light through
-FKSurface walkSurface(Scene* scene, Hit at, Surface surface, float3 position, uint random_state) {
-    const float3 face = faceNormal(scene, at);
-    Material material = {surface.albedo, surface.emissive, surface.roughness, surface.metallic, surface.transparency,
+Material walkMaterial(Surface surface) {
+    return {surface.albedo, surface.emissive, surface.roughness, surface.metallic, surface.transparency,
         surface.ior, float3(1, 1, 1), used(SPECULAR) ? surface.tint : float3(1, 1, 1),
         used(SPECULAR) ? surface.level : 1, used(TRANSLUCENT) ? surface.translucent : float3(0, 0, 0),
         used(SHEEN) ? surface.sheen : float3(0, 0, 0), used(SHEEN) ? surface.sheen_roughness : 0.5f,
@@ -1610,6 +1613,10 @@ FKSurface walkSurface(Scene* scene, Hit at, Surface surface, float3 position, ui
         used(TOON) ? surface.toon : float3(0, 0, 0), used(DISPERSION) ? surface.dispersion : 0,
         used(COAT) ? surface.coat.x : 0, used(COAT) ? surface.coat.y : 0.03f, used(COAT) ? surface.coat.z : 1.5f,
         used(COAT) ? surface.coat_tint : float3(1, 1, 1), used(COAT) ? surface.coat_normal : float3(0, 0, 0)};
+}
+FKSurface walkSurface(Scene* scene, Hit at, Surface surface, float3 position, uint random_state) {
+    const float3 face = faceNormal(scene, at);
+    const Material material = walkMaterial(surface);
     const bool enclosed = encloses(scene, surface, at.instance);  // The medium it fills, only where it encloses one
     const Medium filled = enclosed ? volume(surface) : Medium(float3(0, 0, 0), float3(0, 0, 0));
     const bool hair = used(HAIR) && dot(surface.hair, surface.hair) > 0;  // Its fiber, which rays leave from the vertex
@@ -1620,6 +1627,7 @@ FKSurface walkSurface(Scene* scene, Hit at, Surface surface, float3 position, ui
         enclosed ? fills(scene, at.instance, at.triangle) : NONE, surface.hair};
 }
 static int2 initialPixel = int2(-1, -1); // The initial pass's invocation's own pixel, none in the other passes
+static uint closureFirst = 0; // The invocation's first closure slot: closureCount per launched thread
 struct VkScene : IScene {
     Scene* scene;
     // The walk's domain of a renderer's domain, a miss of no instance; a lamp seen first at its point, none blind
@@ -1693,13 +1701,25 @@ struct VkScene : IScene {
     // Whether the world reads Light Path, its sky samples then asked per lobe
     [ForceInline] bool worldReadsPath() { return used(WORLD_PATH); }
     bool flagsEscapes() { return false; } // No denoising guides on Vulkan
-    // The surface at a path's hit
+    // The surface at a path's hit; where its material keeps several closures, each one's material and weight shaded
+    // at the hit into the invocation's slots, which the walk reads through fkClosureMaterial and fkClosureWeight
     FKSurface surfaceAtPath(FKHit hit, float3 origin, uint init_random_state, float width, uint layer, uint depth,
         uint lobe, float3 dir, float2 raster) {
         const Hit at = nativeHit(hit);
-        return walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, smoothNormal(scene, at),
-            dir, Ray(depth == 0, false, lobe, float(depth), hit.distance, width, 0,
-            depth == 0 ? raster : float2(-1, -1))),
+        const float3 n = smoothNormal(scene, at);
+        const Ray ray = Ray(depth == 0, false, lobe, float(depth), hit.distance, width, 0,
+            depth == 0 ? raster : float2(-1, -1));
+        const uint program = scene.materials[key(scene, at)].program;
+        if (used(CLOSURES) && (scene.ops[program].code & CODE) == CLOSURES) {
+            const uint count = asuint(scene.ops[program].value.z);
+            for (uint k = 0; k < count; ++k) {
+                const Op closure = scene.ops[program + k];
+                scene.closures[closureFirst + k] = {walkMaterial(shade(scene, at.instance, at.triangle, at.uv.x,
+                    at.uv.y, n, dir, ray, false, asuint(closure.value.x))), shade(scene, at.instance, at.triangle,
+                    at.uv.x, at.uv.y, n, dir, ray, false, asuint(closure.value.y)).emissive.x};
+            }
+        }
+        return walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir, ray),
             hitPosition(scene, scene.vertices, at), init_random_state);
     }
     uint layers(FKHit hit) { return 1; }  // A material's one row
@@ -2186,6 +2206,7 @@ void runTemporal(uint3 thread, uint3 group, uint index) {
     const uint3 p = size.y == 1 && size.z == 1 ? uint3((group.y * ROW_GROUPS + group.x) * 64 + index, 0, 0) : thread;
     Scene* scene = &launch.record.scene;
     if (any(p >= size)) return;
+    closureFirst = ((p.z * size.y + p.y) * size.x + p.x) * scene.closureCount;
     if (launch.record.program == PASS_TEMPORAL_SHIFT) restir_temporal_shift(VkScene(scene), uint3(group.xy, 0), index);
     else restir_temporal(VkScene(scene), thread);
 }
@@ -2201,6 +2222,7 @@ void run(uint3 thread, uint3 group, uint index) {
     if (launch.record.program == PASS_DUPLICATES)
         return restir_duplicates(VkScene(scene), thread, thread - group * uint3(8, 8, 1), index);
     if (any(p >= size)) return;
+    closureFirst = ((p.z * size.y + p.y) * size.x + p.x) * scene.closureCount;
     switch (launch.record.program) {
         case PASS_INITIAL: initialPixel = int2(thread.xy), restir_initial(VkScene(scene), thread); break;
         case PASS_SHIFT: restir_shift(VkScene(scene), uint3(group.xy, 0), index); break; // Jobs of the queue, 64 a bin
@@ -2222,6 +2244,12 @@ export public uint fkBlueNoise(uint x, uint y, uint t) {
     return scene.noise != nullptr ? scene.noise[(uint64_t(t) * scene.noiseSize + y) * scene.noiseSize + x]
         : 0xFFFFFFFFu;
 }
+// FlexKernels' closure hooks: closure k of a hit and its weight, from the slots its surface shaded them into, offset
+// the first
+export public Material fkClosureMaterial(uint offset, uint k) {
+    return fcpt.launch.record.scene.closures[offset + k].material;
+}
+export public float fkClosureWeight(uint offset, uint k) { return fcpt.launch.record.scene.closures[offset + k].weight; }
 export public uint fkBlueNoiseSize() {
     const uint size = fcpt.launch.record.scene.noiseSize;
     return size != 0 ? size : 512;
