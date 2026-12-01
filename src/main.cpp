@@ -109,7 +109,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         if (!locked(std::string(argv[4]) + ".lock", 2) || std::filesystem::exists(argv[4]))
             return std::filesystem::remove_all(argv[2], absent), 0;
         holding = true;
-        if (const int failed = compileNative(argv[2], argv[3][0] == '1', argv[4])) return failed;
+        if (const int failed = compileNative(argv[2], argv[3][0] == '1', argv[4], argv[5], argv[6])) return failed;
         boundNative(std::filesystem::path(argv[4]).parent_path(), NATIVE_BYTES); // Its own set used last, so kept
         if (decided.exchange(true)) return 0; // Its renderer gone, not the survivor: no GPU context, no modules
         // Its PTX stored, one helper's GPU context at a time for the user, whoever its renderer and whatever its
@@ -637,9 +637,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             const std::vector<unsigned> programs = chooseNative(loaded.ops, calls);
             const bool exact = std::getenv("FLEX_NATIVE_EXACT"), rare = extended(special->params);
             const std::string text = generateNative(loaded.ops, programs, exact);
-            char key[17]; // Its source's, of this build and its options
+            std::string words[2] = {std::to_string(special->params.ops[0]),
+                std::to_string(special->params.ops[1])}; // Of its op set, which its module binds
+            char key[17]; // Its source's, of this build, its options and its op set
             std::snprintf(key, sizeof(key), "%016zx", std::hash<std::string>{}(text + char('0' + 2 * exact + rare)
-                + nativeBuild()));
+                + words[0] + ',' + words[1] + nativeBuild()));
             cached = cache + "/flex-native-" + key + ".ptx";
             char dir[] = "/tmp/flex-native-XXXXXX";
             if (!programs.empty() && std::filesystem::exists(cached)) adopt();
@@ -648,8 +650,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 FILE* file = std::fopen((helping + "/native.cuh").c_str(), "wb");
                 std::fwrite(text.data(), 1, text.size(), file), std::fclose(file);
                 char self[] = "/proc/self/exe", mode[] = "native", options[] = {char('0' + rare), 0};
-                std::string words[2] = {std::to_string(special->params.ops[0]),
-                    std::to_string(special->params.ops[1])}; // Of its op set, which its module binds
                 std::string parent = std::to_string(getpid()); // Which the helper ends with
                 char* args[] = {self, mode, dir, options, cached.data(), words[0].data(), words[1].data(),
                     parent.data(), nullptr};
