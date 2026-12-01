@@ -606,7 +606,8 @@ __device__ bool used(unsigned code) {
 #else // Nor varying media, strands, panoramas, a hit's triangle and the rarer noises
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
     && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && code != LOOP && code != CARRIED && code != NEXT \
-    && used(code)) // Nor loops
+    && code != FOOTPRINT \
+    && used(code)) // Nor loops, nor a footprint
 #define STRAND(scene, i) false
 #define VIEW(camera) camera
 #define VIEWING(camera) const Camera& camera
@@ -754,6 +755,20 @@ OP op_OBJECT_INFO(const Shading& x, float3 a) { // Its location, color, alpha, p
 }
 #ifdef EXTENDED
 OP op_TRIANGLE(const Shading& x, float3 a) { return triangled(x.scene, x.point, x.backfacing, int(a.x)); }
+// Width of OSL's derivatives at a hit, as Cycles' compact ray differentials: a camera ray's change over one pixel,
+// across and down, averaged, orthographic its pixel's, perspective its direction's times its length
+// dD = (|normalize(plane + dx) - D| + |normalize(plane + dy) - D|) / 2, plane = D |z|^2 / (D . z) => width = t dD;
+// a panorama's, a custom camera's, a shadow ray's or a bounce's its cone's, as the mips read it
+OP op_FOOTPRINT(const Shading& x) {
+    const Camera& c = x.scene.camera;
+    const float3 dx = 2 * c.x / float(x.scene.width), dy = 2 * c.y / float(x.scene.height); // Up, as Cycles'
+    if (!x.ray.camera || x.ray.shadow || x.program == x.scene.materials[x.scene.count].program // The world's: its
+        || x.scene.cameraProjection.type != 0) return make_float3(1, 1, 1) * x.ray.width; // position a direction
+    if (c.lens.ortho) return make_float3(1, 1, 1) * (length(dx) + length(dy)) / 2;
+    const float3 d = normalize(x.position - c.origin), plane = d * (dot(c.z, c.z) / dot(d, c.z));
+    return make_float3(1, 1, 1) * length(x.position - c.origin)
+        * (length(normalize(plane + dx) - d) + length(normalize(plane + dy) - d)) / 2;
+}
 OP op_NOISE_EXTRA(float3 a, float3 b, float3 c, float3 d) { return make_float3(1, 1, 1) * noiseExtra(a, b, c, d); }
 OP op_HAIR_INFO(const Shading& x, float3 a) { // Of the strand at the point, else none: whether one, its intercept, by
     const Scene& scene = x.scene; // its points from the root, or random
@@ -972,6 +987,7 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
         CASE(OBJECT_INFO) top[-1] = op_OBJECT_INFO(x, top[-1]); break;
 #ifdef EXTENDED
         CASE(TRIANGLE) top[-1] = op_TRIANGLE(x, top[-1]); break;
+        CASE(FOOTPRINT) *top++ = op_FOOTPRINT(x); break;
         CASE(NOISE_EXTRA) top -= 3; top[-1] = op_NOISE_EXTRA(top[-1], top[0], top[1], top[2]); break;
         CASE(HAIR_INFO) top[-1] = op_HAIR_INFO(x, top[-1]); break;
 #endif
