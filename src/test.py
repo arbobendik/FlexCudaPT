@@ -4729,6 +4729,18 @@ def branched():  # A Script node's ifs and loops
         seen, due = ([flex.fold(at(s[k], p, {})) for k in (0, 4)] for s in (translated, unrolled))
         assert flex.marks(translated[0], 'LOOP') and numpy.allclose(seen, due, atol=1e-5), ('distortion loop', p, seen,
             due)
+    # A loop reading its counter carries it: a float output summed by its quotient and product over 300 steps
+    # translates as LOOP steps, at fixed points as unrolled
+    (summed := nodes.new('ShaderNodeScript')).script = bpy.data.texts.new('summed.osl')
+    summed.script.write('shader summed(float Fac = 0.5, output float r = 0) {\n'
+        '    for (int i = 0; i < 300; i++) r += Fac * (i / 7 + i * 3);\n}\n')
+    Viewport.engine.update_script_node(types.SimpleNamespace(report=print), summed)
+    fac = [('DOT_PRODUCT', ('POSITION',), numpy.eye(3)[0])]
+    translated, flex.DEPTH = flex.translated(summed, fac)['r'], 10 ** 9
+    unrolled, flex.DEPTH = flex.translated(summed, fac)['r'], 200
+    seen, due = ([numpy.mean(flex.fold(at(r, numpy.array((x, 0.5, 0)), {}))) for x in (0.3, 0.9)] for r in (translated,
+        unrolled))
+    assert flex.marks(translated, 'LOOP') and numpy.allclose(seen, due), ('counter carried', seen, due)
     bpy.context.window.scene = shown
 branched()
 
