@@ -56,8 +56,8 @@ constexpr const char* PROGRAMS[] = {"__raygen__initial", "__raygen__temporal_cou
 enum Pass : unsigned { PASS_INITIAL, PASS_TEMPORAL_COUNT, PASS_TEMPORAL_PREPASS, PASS_TEMPORAL_SHIFT, PASS_TEMPORAL,
     PASS_COUNT, PASS_PREPASS, PASS_SHIFT, PASS_SPATIAL, PASS_DUPLICATES, PASS_BAKE, PASS_LIGHTS, PASS_DENOISE };
 static_assert(sizeof(PROGRAMS) / sizeof(*PROGRAMS) == PASS_DENOISE + 1, "a pass named per program");
-// The shift queue: dispatch size, jobs per bin and jobs written per bin of 40 bins, then the jobs
-constexpr unsigned QUEUE_HEADER = 3 + 2 * 40;
+// The shift queue: dispatch size, jobs per bin and jobs written per bin of SHIFT_BINS bins, then the jobs
+constexpr unsigned SHIFT_BINS = 8, QUEUE_HEADER = 3 + 2 * SHIFT_BINS;
 // Launch parameters, bound at compile time: per step code whether the scene's programs take it
 // noise: the blue-noise tensor's side, launched, not bound
 struct Params { unsigned long long ops[2]; unsigned noise; };

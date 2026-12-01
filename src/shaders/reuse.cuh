@@ -36,7 +36,7 @@ static __device__ unsigned fcptQueueCountAdd(unsigned bin, unsigned jobs) {
 }
 static __device__ unsigned fcptQueueCountLoad(unsigned bin) { return hookScene().queue[3 + bin]; }
 static __device__ unsigned fcptQueueCursorAdd(unsigned bin, unsigned jobs) {
-    return atomicAdd(hookScene().queue + 43 + bin, jobs);
+    return atomicAdd(hookScene().queue + 3 + SHIFT_BINS + bin, jobs);
 }
 static __device__ void fcptQueueJobStore(unsigned index, unsigned job) {
     hookScene().queue[QUEUE_HEADER + index] = job;

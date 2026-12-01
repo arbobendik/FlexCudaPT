@@ -67,7 +67,7 @@ static const uint NONE = ~0u;
 struct Hit { uint triangle, instance; float2 uv; };
 struct Settings { uint restir, decorrelation, neighbors, bounces, paths, denoise, noise, medium; };
 static const int PAIRING_SIZES[] = {254, 230, 210};
-static const uint QUEUE_HEADER = 3 + 2 * 40; // The shift queue's dispatch size, jobs per bin and jobs written per bin
+static const uint SHIFT_BINS = 8, QUEUE_HEADER = 3 + 2 * SHIFT_BINS; // The shift queue's dispatch size, jobs per bin and jobs written per bin
 // The passes by their indices in renderer.h's PROGRAMS
 static const uint PASS_INITIAL = 0, PASS_TEMPORAL_COUNT = 1, PASS_TEMPORAL_PREPASS = 2, PASS_TEMPORAL_SHIFT = 3,
     PASS_TEMPORAL = 4, PASS_COUNT = 5, PASS_PREPASS = 6, PASS_SHIFT = 7, PASS_SPATIAL = 8, PASS_DUPLICATES = 9,
@@ -1890,7 +1890,7 @@ struct VkScene : IScene {
     uint queueCountLoad(uint bin) { return scene.queue[3 + bin]; }
     uint queueCursorAdd(uint bin, uint jobs) {
         uint old;
-        InterlockedAdd(scene.queue[43 + bin], jobs, old);
+        InterlockedAdd(scene.queue[3 + SHIFT_BINS + bin], jobs, old);
         return old;
     }
     void queueJobStore(uint index, uint job) { scene.queue[QUEUE_HEADER + index] = job; }

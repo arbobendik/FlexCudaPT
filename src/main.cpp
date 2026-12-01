@@ -811,7 +811,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         const unsigned restir = scene.settings.restir;
         const unsigned depths[PASSES] = {1, restir, restir, restir, restir, restir, restir, restir, restir,
             restir * scene.settings.decorrelation, 0};
-        const unsigned jobs[] = {(2 * pixels + 63) / 64 * 64 + 64 * 40, (3 * pixels + 63) / 64 * 64 + 64 * 40};
+        const unsigned jobs[] = {(2 * pixels + 63) / 64 * 64 + 64 * SHIFT_BINS, (3 * pixels + 63) / 64 * 64 + 64 * SHIFT_BINS};
         scene.width = view.width, scene.height = view.height;
         // The closure slots of the largest launch's threads, each its scene's most closures
         const size_t threads = std::max(pixels * *std::max_element(depths, depths + PASSES), size_t(jobs[1]));
@@ -862,7 +862,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     continue;
                 }
                 if (pass == PASS_SHIFT) { // Only the queued jobs, in groups of 64 a bin each, by the count's tallies
-                    unsigned counts[40], groups = 0; // read back, as no OptiX launch takes its size from the device
+                    unsigned counts[SHIFT_BINS], groups = 0; // read back, as no OptiX launch takes its size from the device
                     CHECK(cuMemcpyDtoH(counts, (CUdeviceptr)(scene.queue + 3), sizeof(counts)));
                     for (const unsigned count : counts) groups += (count + 63) / 64;
                     if (groups) CHECK(optixLaunch(pipeline, nullptr, launch, sizeof(params), &sbt, groups * 64, 1, 1));
