@@ -65,7 +65,8 @@ constexpr float LIFT = 4 * 5.9604645e-8f, RETREAT = 4 * LIFT;
 constexpr float CONE_SHARE = 0.35355339f;
 // Ray a surface or the world is shaded for: from the camera or a shadow ray, its lobe, bounce and length,
 // and its cone: its width where it hits and the mip level of the hit's UVs that width covers
-struct Ray { bool camera, shadow; unsigned lobe; float depth, length, width, level; };
+struct Ray { bool camera, shadow; unsigned lobe; float depth, length, width, level; float2 raster = {-1, -1}; }; // Its
+// sample's raster point at a camera ray's first hit, (-1, -1) else
 __device__ float lightPath(const Ray& ray, int output) {
     switch (output) {
         case 0: return ray.camera;
@@ -800,6 +801,9 @@ OP op_CAMERA_POINT(const Shading& x, unsigned code) {
         const float2 uv = unpanorama(x.scene.cameraProjection, local(c, d));
         return make_float3(uv.x, uv.y, 0);
     }
+    // A custom camera's at a camera ray's first hit its sample's raster point; past it, as a perspective's
+    if (code == WINDOW && PANORAMIC(x.scene.camera) && x.ray.raster.x >= 0)
+        return make_float3(x.ray.raster.x, x.ray.raster.y, 0);
 #endif
     return code == CAMERA_POINT ? make_float3(dot(d, normalize(c.x)), dot(d, normalize(c.y)), dot(d, forward))
         : make_float3(dot(q, c.x) / dot(c.x, c.x) + 1, dot(q, c.y) / dot(c.y, c.y) + 1, 0) / 2;
@@ -1262,6 +1266,7 @@ struct Domain {
     float3 x1;
     Hit hit;
     float width, spread;
+    float2 raster; // A custom camera's raster point of the sample, else (-1, -1)
 #ifdef EXTENDED
     float3 throughput; // A custom camera's sample's, else one
 #endif
@@ -1525,13 +1530,12 @@ __device__ Domain pixelDomain(const Scene& scene, VIEWING(camera), int pixel, ui
     // A pixel's cone: from the lens a point spreading by the angle the pixel spans, orthographic a pixel wide
     const float across = 2 * length(camera.x) / size.x;
 #ifdef EXTENDED // A panorama's by its pixel's span, a custom camera's a radian's share of a pixel
-    return {start, end, hit,
-        camera.lens.ortho ? across : 0, camera.lens.ortho ? 0 : blind ? -1 : custom ? 1.0f / size.x // Blind: -1
-        : PANORAMIC(camera) ? spread(cameraProjection, u, v, 1.0f / size.x, 1.0f / size.y) : across / length(plane),
-        through};
+    return {start, end, hit, camera.lens.ortho ? across : 0, camera.lens.ortho ? 0 : blind ? -1 // Blind: -1
+        : custom ? 1.0f / size.x : PANORAMIC(camera) ? spread(cameraProjection, u, v, 1.0f / size.x, 1.0f / size.y)
+        : across / length(plane), custom ? make_float2(u, v) : make_float2(-1, -1), through};
 #else
-    return {start, end, hit,
-        camera.lens.ortho ? across : 0, camera.lens.ortho ? 0 : across / length(plane)};
+    return {start, end, hit, camera.lens.ortho ? across : 0, camera.lens.ortho ? 0 : across / length(plane),
+        make_float2(-1, -1)};
 #endif
 }
 
@@ -1762,7 +1766,7 @@ __device__ SampleBSDF sampleHair(const Scene& scene, const Surface& surface, flo
 #define WALK_CALLABLE(name, replay) extern "C" __device__ Shift name(const Domain* dom, const Reservoir* r, \
     float scale, Selection* sel) { \
     return walk_hook(FKDomain{dom->x0, dom->x1, {dom->hit.uv, dom->hit.instance, dom->hit.triangle, 0, \
-        length(dom->x1 - dom->x0)}, dom->width, dom->spread}, *r, replay, scale, sel); \
+        length(dom->x1 - dom->x0)}, dom->width, dom->spread, dom->raster}, *r, replay, scale, sel); \
 }
 WALK_CALLABLE(__direct_callable__first, false)
 WALK_CALLABLE(__direct_callable__walk, true)
