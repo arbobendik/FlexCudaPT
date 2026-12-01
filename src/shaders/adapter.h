@@ -9,6 +9,7 @@ struct FKMedium { float3 scatter, extinction; float g; };
 struct FKSurface {
     float3 smooth_n, geometry_n; float geometry_offset; BSDFMaterial material; bool skip; unsigned random_state;
     float coverage; bool encloses; FKMedium volume; unsigned fills; float3 hair;
+    unsigned closure_offset, closure_count; // Its closures' slots, which the walk shades by from two on
 };
 struct FKLight { float3 position; float is_area_light; float3 color; float intensity, variance; };
 static __device__ FKHit fcptTraverseInstanceBVH(FKRay ray, bool consider_point_lights, float max_len, bool surface,
@@ -108,12 +109,12 @@ static __device__ unsigned fcptQueuedShifts(unsigned index);
 // The blue-noise tensor's rank at texel (x, y) of layer t, white (0xFFFFFFFF) without one, and its side
 static __device__ unsigned fkBlueNoise(unsigned x, unsigned y, unsigned t);
 static __device__ unsigned fkBlueNoiseSize();
-#ifdef PASS_KERNELS  // Or of the passes alone, FlexKernels' own kernels' (passes.cu)
-#include "flexkernels/passes.cuh"
-#else
 // A hit's closures, which FlexKernels' closure BSDFs read by these calls, closure k of the slots from offset on
 static __device__ BSDFMaterial fkClosureMaterial(unsigned offset, unsigned k);
 static __device__ float fkClosureWeight(unsigned offset, unsigned k);
+#ifdef PASS_KERNELS  // Or of the passes alone, FlexKernels' own kernels' (passes.cu)
+#include "flexkernels/passes.cuh"
+#else
 #include "flexkernels/pathtracer.cuh"
 #endif
 // The walk's camera domain beside the renderer's own, which its pixels keep
