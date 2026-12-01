@@ -10,6 +10,9 @@ static __device__ const Scene& hookScene() { return *passScene; }
 static __device__ bool fcptStoredDomainTemporal(int2, unsigned, FKDomain*) { return false; }
 static __device__ unsigned fkBlueNoise(unsigned, unsigned, unsigned) { return 0xFFFFFFFFu; }
 static __device__ unsigned fkBlueNoiseSize() { return 512; }
+// Nor shade a surface, whose closures these would read
+static __device__ BSDFMaterial fkClosureMaterial(unsigned, unsigned) { return {}; }
+static __device__ float fkClosureWeight(unsigned, unsigned) { return 0; }
 static __device__ uint3 pixel() {
     return make_uint3(blockIdx.x * blockDim.x + threadIdx.x, blockIdx.y * blockDim.y + threadIdx.y, blockIdx.z);
 }
