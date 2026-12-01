@@ -19,8 +19,8 @@ struct FKHit { float2 uv; unsigned instance_index, triangle_index, is_point_ligh
 struct FKRay { float3 origin, unit_direction; };
 struct FKMedium { float3 scatter, extinction; float g; };
 struct FKSurface {
-    float3 smooth_n, geometry_n; float geometry_offset; BSDFMaterial material; bool skip; unsigned random_state;
-    float coverage; bool encloses; FKMedium volume; unsigned fills; OPT_F3(HAIR, 35, 0) hair;
+    float3 smooth_n, geometry_n; float geometry_offset; BSDFMaterial material; FALSE_B(38) skip; unsigned random_state;
+    float coverage; bool encloses; FKMedium volume; OPT_V(MEDIUM, unsigned, 39, -1) fills; OPT_F3(HAIR, 35, 0) hair;
     OPT_V(CLOSURES, unsigned, 36, 0) closure_offset; OPT_V(CLOSURES, unsigned, 37, 0) closure_count;
 };
 struct FKLight { float3 position; float is_area_light; float3 color; float intensity, variance; };
