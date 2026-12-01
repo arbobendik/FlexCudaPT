@@ -940,31 +940,32 @@ OP op_DIELECTRIC(float3 a, float3 b) { return make_float3(1, 1, 1) * fresnel(fab
     top = p + 1, top[-1] = op_##name(a, b); } break;
 #ifdef NATIVE // The scene's native programs, compiled with it (native.h)
 #include "native.cuh"
-#endif
-// Surface the program resolves to at the point; at a hot call site, counted, and a native program's own code if any
-template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& scene, unsigned program, float3 normal,
-    SlangMatrix<float, 3, 3> tbn, const Point& point, float3 incoming, bool backfacing, const Ray& ray,
-    const Info& info, float material = 0) {
-    Shading x{scene, program, normal, tbn, point, incoming, backfacing, ray, info, material};
-    x.at(point);
-#ifdef NATIVE // Counted no more once native
-    if (HOT) switch (program) { NATIVE_CASES }
+#define INTERPRET_INLINE __noinline__
 #else
-    if (HOT) atomicAdd(scene.calls + program, 1u);
+#define INTERPRET_INLINE SHADE_INLINE
 #endif
-    float3 stack[STACK], *top = stack, saved[SLOTS];
+#ifndef NATIVE_STACK
+#define NATIVE_STACK STACK
+#endif
+#ifndef NATIVE_SLOTS
+#define NATIVE_SLOTS SLOTS
+#endif
+// Interpreter fallback, isolated out of line in the native tier so native programs carry no local stack frame
+static __device__ INTERPRET_INLINE Surface interpret(Shading& x) {
+    const Scene& scene = x.scene;
+    float3 stack[NATIVE_STACK], *top = stack, saved[NATIVE_SLOTS];
     int left = 0; const Op* back = nullptr; // Runs its loop has left, from back: its values in the last slots, 0 done
-    for (const Op* op = scene.ops + program; op->code; ++op) { const unsigned code = op->code & CODE; switch (code) {
+    for (const Op* op = scene.ops + x.program; op->code; ++op) { const unsigned code = op->code & CODE; switch (code) {
         CASE(PUSH) *top++ = op->value; break;
         CASE(STORE) saved[op->texel] = top[-1]; break;
         CASE(LOAD) *top++ = saved[op->texel]; break;
         CASE(LOOP) top -= op->width, left = op->texel, back = op; // A loop's first carried values, then each run's
-            for (unsigned i = 0; i < op->width; ++i) saved[SLOTS - 1 - i] = top[i];
+            for (unsigned i = 0; i < op->width; ++i) saved[NATIVE_SLOTS - 1 - i] = top[i];
             break;
-        CASE(NEXT) top -= op->width; for (unsigned i = 0; i < op->width; ++i) saved[SLOTS - 1 - i] = top[i];
-            if (--left > 0 && saved[SLOTS - 1].x == 0) op = back;
+        CASE(NEXT) top -= op->width; for (unsigned i = 0; i < op->width; ++i) saved[NATIVE_SLOTS - 1 - i] = top[i];
+            if (--left > 0 && saved[NATIVE_SLOTS - 1].x == 0) op = back;
             break;
-        CASE(CARRIED) *top++ = saved[SLOTS - 1 - op->texel]; break;
+        CASE(CARRIED) *top++ = saved[NATIVE_SLOTS - 1 - op->texel]; break;
         CASE(SPECULAR) break;
         CASE(TRANSLUCENT) break;
         CASE(SHEEN) break;
@@ -1065,6 +1066,19 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
         used(COAT) && top - stack > 27 ? stack[25] : make_float3(0, 0.03f, 1.5f),
         used(COAT) && top - stack > 27 ? stack[26] : make_float3(1, 1, 1),
         used(COAT) && top - stack > 27 ? stack[27] : make_float3(0, 0, 0)};
+}
+// Surface the program resolves to at the point; at a hot call site, counted, and a native program's own code if any
+template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& scene, unsigned program, float3 normal,
+    SlangMatrix<float, 3, 3> tbn, const Point& point, float3 incoming, bool backfacing, const Ray& ray,
+    const Info& info, float material = 0) {
+    Shading x{scene, program, normal, tbn, point, incoming, backfacing, ray, info, material};
+    x.at(point);
+#ifdef NATIVE // Counted no more once native
+    if (HOT) switch (program) { NATIVE_CASES }
+#else
+    if (HOT) atomicAdd(scene.calls + program, 1u);
+#endif
+    return interpret(x);
 }
 // Object-space MikkTSpace frame interpolated at the triangle's barycentrics
 __device__ SlangMatrix<float, 3, 3> tangentSpace(const float4* p, float3 n, float s, float t) {

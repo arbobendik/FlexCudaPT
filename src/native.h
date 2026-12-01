@@ -137,9 +137,39 @@ inline std::string nativeProgram(const std::vector<Op>& ops, unsigned start, boo
     return text + "};\n}\n";
 }
 
+// Peak stack depth and saved-slot count of any program in ops, for sizing the fallback interpreter's local frame
+inline std::pair<unsigned, unsigned> nativeFrame(const std::vector<Op>& ops) {
+    unsigned maxStack = 13, maxSlot = 0, maxLoop = 0;
+    int depth = 0;
+    for (const Op& op : ops) {
+        const unsigned word = op.code, code = word & CODE;
+        if (!word) { depth = 0; continue; }
+        if (code == STORE || code == LOAD) maxSlot = std::max(maxSlot, op.texel + 1);
+        if (word & FROM) maxSlot = std::max(maxSlot, (word >> 8 & 31u) + 1);
+        if (word & KEEP) maxSlot = std::max(maxSlot, (word >> 13 & 31u) + 1);
+        if (code == LOOP || code == NEXT) { depth -= int(op.width), maxLoop = std::max(maxLoop, op.width); }
+        else if (code == CARRIED) { ++depth, maxLoop = std::max(maxLoop, op.texel + 1); }
+        else if (code == FOOTPRINT) ++depth;
+        else if (code == NOISE_EXTRA) depth -= 3;
+        else if (code == TRIANGLE || code == HAIR_INFO) {}
+        else if (const Emitter* e = std::find_if(std::begin(EMITTERS), std::end(EMITTERS),
+            [&](const Emitter& e) { return e.code == code; }); e != std::end(EMITTERS)) {
+            if (e->kind == 'p' || e->kind == 'l' || e->kind == 'c') ++depth;
+            else if (e->kind == 'H') --depth;
+            else if (e->kind == 'b') depth += int(bool(word & IMMEDIATE)) + int(bool(word & FROM)) - 1;
+            else if (e->kind == 'f' || e->kind == 'i') depth += 1 - e->pops;
+        } else ++depth;
+        if (depth < 0) depth = 0;
+        maxStack = std::max(maxStack, unsigned(depth));
+    }
+    return {std::clamp(maxStack, 13u, 64u), std::clamp(maxSlot + maxLoop, 1u, 32u)};
+}
+
 // The chosen programs' functions and shade()'s cases calling them, those without one left to the interpreter
 inline std::string generateNative(const std::vector<Op>& ops, const std::vector<unsigned>& chosen, bool loaded) {
-    std::string functions, cases = "#define NATIVE_CASES";
+    const auto [stack, slots] = nativeFrame(ops);
+    std::string functions = "#define NATIVE_STACK " + std::to_string(stack) + "\n#define NATIVE_SLOTS "
+        + std::to_string(slots) + "\n", cases = "#define NATIVE_CASES";
     for (const unsigned start : chosen)
         if (const std::string program = nativeProgram(ops, start, loaded); !program.empty())
             functions += program, cases += " case " + std::to_string(start) + ": return native"
