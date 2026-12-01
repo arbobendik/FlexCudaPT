@@ -1609,12 +1609,14 @@ def chain_rule(e, t, refused, memo):
 FRAME = (lambda n: (lambda c: (lambda a: (a, ('CROSS_PRODUCT', n, a)))(normalize(('SELECT', ('DOT_PRODUCT', c, c), c,
     ('CROSS_PRODUCT', numpy.array([-1.0, 1, 1]), n)))))(('CROSS_PRODUCT', numpy.ones(3), n)))(('TRIANGLE', 0))
 # OSL's derivatives as Cycles' compact ones, over the hit's footprint, of width w (FOOTPRINT) along FRAME's tangents:
-# Dx(e) = w D(e, t1), Dy(e) = w D(e, t2) => filterwidth(e) = sqrt(Dx(e)^2 + Dy(e)^2), area(p) = |Dx(p) x Dy(p)|;
-# of a zero D 0, no step
+# Dx(e) = w D(e, t1), Dy(e) = w D(e, t2) => filterwidth(e) = sqrt(Dx(e)^2 + Dy(e)^2), area(p) = |Dx(p) x Dy(p)|,
+# calculatenormal(p) = Dx(p) x Dy(p), of P w^2 N, the face's normal toward the ray, as Cycles'; of a zero D 0, no
+# step
 DX, DY = ((lambda t: lambda e, d: (lambda g: g if isinstance(g, (int, float)) and g == 0 else ('MULTIPLY',
     ('FOOTPRINT',), g))(d(e, t)))(t) for t in FRAME)
 DERIVED = {'Dx': DX, 'Dy': DY, 'filterwidth': lambda e, d: (lambda x, y: COMPOSITES['SQRT'](('ADD', ('MULTIPLY', x, x),
-    ('MULTIPLY', y, y))))(DX(e, d), DY(e, d)), 'area': lambda p, d: length(('CROSS_PRODUCT', DX(p, d), DY(p, d)))}
+    ('MULTIPLY', y, y))))(DX(e, d), DY(e, d)), 'area': lambda p, d: length(('CROSS_PRODUCT', DX(p, d), DY(p, d))),
+    'calculatenormal': lambda p, d: ('CROSS_PRODUCT', DX(p, d), DY(p, d))}
 LOWERED = {'add': 'ADD', 'sub': 'SUBTRACT', 'mul': 'MULTIPLY', 'div': 'DIVIDE', 'fmod': 'MODULO', 'min': 'MINIMUM',
     'max': 'MAXIMUM', 'floor': 'FLOOR', 'pow': 'POWER', 'exp': 'EXPONENT', 'sin': 'SINE', 'cos': 'COSINE',
     'tan': 'TANGENT', 'asin': 'ARCSINE', 'acos': 'ARCCOSINE', 'atan': 'ARCTANGENT', 'atan2': 'ARCTAN2', 'sinh': 'SINH',
