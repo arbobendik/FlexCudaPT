@@ -1580,13 +1580,13 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
         transmitted = transmitted * occluderTransmittance(toward, surface.normal, BSDFMaterial{
             .albedo = surface.albedo, .roughness = surface.roughness, .metallic = surface.metallic,
             .transmission = surface.transparency, .ior = surface.ior,
-            .anisotropy = used(ANISOTROPIC) ? surface.anisotropy : 0,
-            .anisotropic_rotation = used(ANISOTROPIC) ? surface.anisotropic_rotation : 0,
-            .tangent = used(ANISOTROPIC) ? surface.tangent : make_float3(0, 0, 0),
+            .anisotropy = used(ANISOTROPIC) ? float(surface.anisotropy) : 0.0f,
+            .anisotropic_rotation = used(ANISOTROPIC) ? float(surface.anisotropic_rotation) : 0.0f,
+            .tangent = used(ANISOTROPIC) ? float3(surface.tangent) : make_float3(0, 0, 0),
             .coat = used(COAT) ? surface.coat.x : 0, .coat_roughness = used(COAT) ? surface.coat.y : 0.03f,
             .coat_ior = used(COAT) ? surface.coat.z : 1.5f,
-            .coat_tint = used(COAT) ? surface.coat_tint : make_float3(1, 1, 1),
-            .coat_normal = used(COAT) ? surface.coat_normal : make_float3(0, 0, 0)}, surface.coverage);
+            .coat_tint = used(COAT) ? float3(surface.coat_tint) : make_float3(1, 1, 1),
+            .coat_normal = used(COAT) ? float3(surface.coat_normal) : make_float3(0, 0, 0)}, surface.coverage);
         if (encloses(scene, surface, hit.instance)) {
             const bool leaves = dot(faceNormal(scene, hit), toward) > 0;
             medium = leaves ? outside(scene, hit.instance) : volume(surface);
@@ -1673,7 +1673,7 @@ __device__ SampleBSDF connectHair(const Scene& scene, const Surface& surface, fl
         y[p] = hairRow(in_dir, t, out_dir, p, record[0].x * (p == 0 ? record[0].y : 1), record[0].z, record[1].y);
     const float x = hairColumn(in_dir, t, out_dir, record[1].z);
     const float cosine = fmaxf(length(cross(out_dir, t)), BIAS); // cos theta, off 0 along the fiber by BIAS
-    const float3 tint = used(SPECULAR) ? surface.tint : make_float3(1, 1, 1); // The Specular Tint, R's
+    const float3 tint = used(SPECULAR) ? float3(surface.tint) : make_float3(1, 1, 1); // The Specular Tint, R's
     float near, far, unused, in_angle = asinf(fminf(fmaxf(dot(in_dir, t), -1.0f), 1.0f));
     const float3 f = hairSlice(scene, record, o, y, x, surface.albedo, tint, false, unused, in_angle) * (1 - (s - o))
         + hairSlice(scene, record, o + 1, y, x, surface.albedo, tint, false, unused, in_angle) * (s - o);
