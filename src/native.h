@@ -181,7 +181,7 @@ inline std::string nativeBuild() {
 // then its module (main()). It outlives its renderer, so a scene ended before its compile finds both cached next time,
 // and exits once done. Extended as the scene's module is. Without NVRTC (libnvrtc beside it), none: the scene keeps
 // the interpreter.
-inline int compileNative(const char* dir, bool extended, const char* cached) {
+inline int compileNative(const char* dir, bool extended, const char* cached, const char* ops0, const char* ops1) {
     const std::string here = nativeDirectory();
     const auto read = [](const std::string& path) {
         std::string text;
@@ -211,9 +211,10 @@ inline int compileNative(const char* dir, bool extended, const char* cached) {
     const char* name = "native.cuh";
     void* program;
     if (source.empty() || create(&program, source.c_str(), "renderer.cu", 1, &header, &name)) return 1;
-    const std::string include = "-I" + here; // The Makefile's PTXFLAGS, the scene's own steps native
+    const std::string include = "-I" + here, define0 = "-DNATIVE_OPS0=" + std::string(ops0) + "ULL",
+        define1 = "-DNATIVE_OPS1=" + std::string(ops1) + "ULL"; // The Makefile's PTXFLAGS, the scene's steps native
     std::vector<const char*> options = {"-std=c++20", "-arch=compute_75", "--use_fast_math", "-rdc=true",
-        include.c_str(), "-DNATIVE", "-DINFINITY=__int_as_float(0x7f800000)"};
+        include.c_str(), "-DNATIVE", define0.c_str(), define1.c_str(), "-DINFINITY=__int_as_float(0x7f800000)"};
     if (extended) options.push_back("-DEXTENDED");
     if (std::getenv("FLEX_NATIVE_EXACT")) options.push_back("--fmad=false"); // An identity check's, as its build
     if (compile(program, options.size(), options.data())) return 1;

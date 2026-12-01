@@ -63,14 +63,21 @@ static __device__ float geometryOffsetAt(const Scene& scene, Hit at, float3 face
 // eighth of the face's shortest edge reaches on any thin closed mesh shaded smooth
 static __device__ BSDFMaterial walkMaterial(const Surface& surface) {
     return {surface.albedo, surface.emissive, surface.roughness, surface.metallic, surface.transparency, surface.ior,
-        make_float3(1, 1, 1), used(SPECULAR) ? surface.tint : make_float3(1, 1, 1), used(SPECULAR) ? surface.level : 1,
-        used(TRANSLUCENT) ? surface.translucent : make_float3(0, 0, 0),
-        used(SHEEN) ? surface.sheen : make_float3(0, 0, 0), used(SHEEN) ? surface.sheen_roughness : 0.5f,
-        used(ANISOTROPIC) ? surface.anisotropy : 0, used(ANISOTROPIC) ? surface.anisotropic_rotation : 0,
-        used(ANISOTROPIC) ? surface.tangent : make_float3(0, 0, 0), used(VELVET) ? surface.velvet : 0,
-        used(TOON) ? surface.toon : make_float3(0, 0, 0), used(DISPERSION) ? surface.dispersion : 0,
-        used(COAT) ? surface.coat.x : 0, used(COAT) ? surface.coat.y : 0.03f, used(COAT) ? surface.coat.z : 1.5f,
-        used(COAT) ? surface.coat_tint : make_float3(1, 1, 1), used(COAT) ? surface.coat_normal : make_float3(0, 0, 0)};
+        make_float3(1, 1, 1), used(SPECULAR) ? float3(surface.tint) : make_float3(1, 1, 1),
+        used(SPECULAR) ? float(surface.level) : 1.0f,
+        used(TRANSLUCENT) ? float3(surface.translucent) : make_float3(0, 0, 0),
+        used(SHEEN) ? float3(surface.sheen) : make_float3(0, 0, 0),
+        used(SHEEN) ? float(surface.sheen_roughness) : 0.5f,
+        used(ANISOTROPIC) ? float(surface.anisotropy) : 0.0f,
+        used(ANISOTROPIC) ? float(surface.anisotropic_rotation) : 0.0f,
+        used(ANISOTROPIC) ? float3(surface.tangent) : make_float3(0, 0, 0),
+        used(VELVET) ? float(surface.velvet) : 0.0f,
+        used(TOON) ? float3(surface.toon) : make_float3(0, 0, 0),
+        used(DISPERSION) ? float(surface.dispersion) : 0.0f,
+        used(COAT) ? float(surface.coat.x) : 0.0f, used(COAT) ? float(surface.coat.y) : 0.03f,
+        used(COAT) ? float(surface.coat.z) : 1.5f,
+        used(COAT) ? float3(surface.coat_tint) : make_float3(1, 1, 1),
+        used(COAT) ? float3(surface.coat_normal) : make_float3(0, 0, 0)};
 }
 static __device__ FKSurface walkSurface(const Scene& scene, Hit at, const Surface& surface, float3 position,
     unsigned random_state, bool lifts = true) { // A light sample's, which no ray leaves, not lifted
@@ -78,7 +85,7 @@ static __device__ FKSurface walkSurface(const Scene& scene, Hit at, const Surfac
     const bool enclosed = encloses(scene, surface, at.instance);
     const bool hair = used(HAIR) && dot(surface.hair, surface.hair) > 0;  // Its fiber, which rays leave from the vertex
     const bool passes = passesLight(surface.transparency,
-        used(TRANSLUCENT) ? surface.translucent : make_float3(0, 0, 0));
+        used(TRANSLUCENT) ? float3(surface.translucent) : make_float3(0, 0, 0));
     float offset = 0;
     if (lifts && !hair && !passes) offset = geometryOffsetAt(scene, at, face, position);
     return {surface.normal, face, offset, walkMaterial(surface), false, random_state, surface.coverage,

@@ -60,7 +60,8 @@ enum { SCENE, REQUEST, UPDATE, STEPS };
 int main(int, char** argv) { // Usage: renderer file parent < scenes, requests > an answer per request, sums in the file
 #ifndef VK_VERSION_1_0
     const bool nativeHelper = argv[1] && !std::strcmp(argv[1], "native"); // NVRTC first, without a context
-    if (nativeHelper) if (const int failed = compileNative(argv[2], argv[3][0] == '1', argv[4])) return failed;
+    if (nativeHelper)
+        if (const int failed = compileNative(argv[2], argv[3][0] == '1', argv[4], argv[5], argv[6])) return failed;
 #endif
     // CUDA + OptiX contexts
     CUcontext cuda;
@@ -563,9 +564,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             const std::vector<unsigned> programs = chooseNative(loaded.ops, calls);
             const bool exact = std::getenv("FLEX_NATIVE_EXACT"), rare = extended(special->params);
             const std::string text = generateNative(loaded.ops, programs, exact);
-            char key[17]; // Its source's, of this build and its options
+            std::string words[2] = {std::to_string(special->params.ops[0]),
+                std::to_string(special->params.ops[1])}; // Of its op set, which its module binds
+            char key[17]; // Its source's, of this build, its options and its op set
             std::snprintf(key, sizeof(key), "%016zx", std::hash<std::string>{}(text + char('0' + 2 * exact + rare)
-                + nativeBuild()));
+                + words[0] + ',' + words[1] + nativeBuild()));
             cached = cache + "/flex-native-" + key + ".ptx";
             char dir[] = "/tmp/flex-native-XXXXXX";
             if (!programs.empty() && std::filesystem::exists(cached)) adopt();
@@ -574,8 +577,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 FILE* file = std::fopen((helping + "/native.cuh").c_str(), "wb");
                 std::fwrite(text.data(), 1, text.size(), file), std::fclose(file);
                 char self[] = "/proc/self/exe", mode[] = "native", options[] = {char('0' + rare), 0};
-                std::string words[2] = {std::to_string(special->params.ops[0]),
-                    std::to_string(special->params.ops[1])}; // Of its op set, which its module binds
                 char* args[] = {self, mode, dir, options, cached.data(), words[0].data(), words[1].data(), nullptr};
                 if (posix_spawn(&helper, self, nullptr, nullptr, args, environ))
                     helper = 0, std::filesystem::remove_all(helping); // None started (this build replaced), none left
