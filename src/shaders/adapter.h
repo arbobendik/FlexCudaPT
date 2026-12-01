@@ -111,6 +111,9 @@ static __device__ unsigned fkBlueNoiseSize();
 #ifdef PASS_KERNELS  // Or of the passes alone, FlexKernels' own kernels' (passes.cu)
 #include "flexkernels/passes.cuh"
 #else
+// A hit's closures, which FlexKernels' closure BSDFs read by these calls, closure k of the slots from offset on
+static __device__ BSDFMaterial fkClosureMaterial(unsigned offset, unsigned k);
+static __device__ float fkClosureWeight(unsigned offset, unsigned k);
 #include "flexkernels/pathtracer.cuh"
 #endif
 // The walk's camera domain beside the renderer's own, which its pixels keep
