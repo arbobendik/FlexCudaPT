@@ -156,15 +156,48 @@ inline std::string nativeDirectory() {
     return std::string(self, slash ? slash - self : 0) + "/native";
 }
 
+// The device's compute architecture for NVRTC (or FLEX_NATIVE_ARCH), snapped to NVRTC's highest supported one
+inline int nativeDeviceArch() {
+    CUdevice dev = 0;
+    int major = 7, minor = 5;
+    if (!cuInit(0) && !cuDeviceGet(&dev, 0)
+        && !cuDeviceGetAttribute(&major, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, dev)
+        && !cuDeviceGetAttribute(&minor, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, dev))
+        return std::max(75, major * 10 + minor);
+    return 75;
+}
+inline std::string nativeArch(void* nvrtc = nullptr) {
+    if (const char* env = std::getenv("FLEX_NATIVE_ARCH"); env && *env) return env;
+    int target = nativeDeviceArch(), picked = 75;
+    if (nvrtc) {
+        using Num = int (*)(int*);
+        using List = int (*)(int*);
+        const auto num = (Num)dlsym(nvrtc, "nvrtcGetNumSupportedArchs");
+        const auto list = (List)dlsym(nvrtc, "nvrtcGetSupportedArchs");
+        int count = 0;
+        if (num && list && !num(&count) && count > 0) {
+            std::vector<int> archs(count);
+            if (!list(archs.data()))
+                for (const int a : archs) if (a <= target && a > picked) picked = a;
+            return "compute_" + std::to_string(picked);
+        }
+    }
+    return "compute_" + std::to_string(target);
+}
+inline int nativeMaxReg() {
+    const char* env = std::getenv("FLEX_MAXRREG");
+    return env ? std::max(0, std::atoi(env)) : 0;
+}
+
 // What a native PTX is compiled from besides its programs, which its place in the cache is keyed by too: the shipped
-// sources and headers, and NVRTC by its size
+// sources and headers, NVRTC by its size, and the target compute architecture
 inline std::string nativeBuild() {
     std::vector<std::filesystem::path> paths; // In order, so that the key is the same whatever the directory's
     std::error_code ignored;
     for (const auto& entry : std::filesystem::recursive_directory_iterator(nativeDirectory(), ignored))
         if (entry.is_regular_file()) paths.push_back(entry.path());
     std::sort(paths.begin(), paths.end());
-    std::string build;
+    std::string build = nativeArch() + "\n";
     for (const auto& path : paths) {
         build += std::to_string(std::filesystem::file_size(path, ignored)) + "\n";
         if (path.filename().string().find(".so") != std::string::npos) continue;
@@ -211,8 +244,8 @@ inline int compileNative(const char* dir, bool extended, const char* cached) {
     const char* name = "native.cuh";
     void* program;
     if (source.empty() || create(&program, source.c_str(), "renderer.cu", 1, &header, &name)) return 1;
-    const std::string include = "-I" + here; // The Makefile's PTXFLAGS, the scene's own steps native
-    std::vector<const char*> options = {"-std=c++20", "-arch=compute_75", "--use_fast_math", "-rdc=true",
+    const std::string include = "-I" + here, arch = "-arch=" + nativeArch(nvrtc);
+    std::vector<const char*> options = {"-std=c++20", arch.c_str(), "--use_fast_math", "-rdc=true",
         include.c_str(), "-DNATIVE", "-DINFINITY=__int_as_float(0x7f800000)"};
     if (extended) options.push_back("-DEXTENDED");
     if (std::getenv("FLEX_NATIVE_EXACT")) options.push_back("--fmad=false"); // An identity check's, as its build

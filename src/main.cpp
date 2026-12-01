@@ -88,7 +88,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         }
         const Params words{{std::strtoull(argv[5], nullptr, 10), std::strtoull(argv[6], nullptr, 10)}};
         const OptixModuleCompileBoundValueEntry bound{0, sizeof(words.ops), &words};
-        const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
+        const OptixModuleCompileOptions options{.maxRegisterCount = nativeMaxReg(), .boundValues = &bound,
+            .numBoundValues = 1};
         OptixModule module;
         OptixTask first;
         CHECK(optixModuleCreateWithTasks(context, &options, &compile, ptx.data(), ptx.size(), nullptr, nullptr, &module,
@@ -243,7 +244,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     };
     const auto begin = [&](Tier& tier) { // Its module created: its compile's first task
         const OptixModuleCompileBoundValueEntry bound{0, sizeof(tier.params.ops), &tier.params}; // Not the noise side
-        const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
+        const OptixModuleCompileOptions options{
+#ifndef VK_VERSION_1_0
+            .maxRegisterCount = nativeMaxReg(),
+#endif
+            .boundValues = &bound, .numBoundValues = 1};
         OptixTask first;
         const bool rare = extended(tier.params);
         const unsigned char* ptx[2][2] = {{build_shaders_ptx, build_standin_ptx}, {build_extended_ptx,
