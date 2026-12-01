@@ -28,7 +28,7 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, DEEP };
+    DLSS_GUIDED, FOOTPRINT, DEEP };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera; PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen
 // of the Sheen BSDF's Ashikhmin distribution, TOON a toon lobe; SELECT, per channel, the second value where the first
@@ -37,7 +37,8 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
 // periodic gradient, simplex or sparse convolution noise;
 // COAT a coat's weight, roughness and IOR, its tint and normal following; GUIDED, which no program takes, a denoiser
 // reading the guides (adapter.cuh's guide), its guides bound in alone where its view is denoised (a request switching
-// it recompiles); DLSS_GUIDED, which no program takes either, DLSS reading its own guides too; DEEP, which none takes, a scene whose programs need
+// it recompiles); DLSS_GUIDED, which no program takes either, DLSS reading its own guides too;
+// FOOTPRINT the width of OSL's derivatives at the hit, as Cycles' ray differentials; DEEP, which none takes, a scene whose programs need
 // more memory than its module's interpreter has
 struct Op { unsigned code; union { float3 value; struct { unsigned texel, width, height; }; }; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
