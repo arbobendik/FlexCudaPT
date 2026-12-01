@@ -11,15 +11,19 @@ static __device__ int4 fcptPairing(int2 texel, unsigned t) {
     const char2 delta = hookScene().pairing[t][texel.y * sizes[t] + texel.x];
     return make_int4(delta.x, delta.y, 0, 0);
 }
-static __device__ Reservoir fcptLoadReservoirTemporal(int2 p) { return hookScene().temporal[pixelIndex(p)]; }
+static __device__ Reservoir loadReservoir(const uint4* heads, const ReservoirTail* tails, unsigned i) {
+    const uint4 h = heads[i]; const ReservoirTail t = tails[i];
+    return {h.x, h.y, __uint_as_float(h.z), __uint_as_float(h.w), t.f, t.jac, t.rc, t.dir, t.radiance};
+}
+static __device__ Reservoir fcptLoadReservoirTemporal(int2 p) {
+    return loadReservoir(hookScene().temporalHead, hookScene().temporal, pixelIndex(p));
+}
 // A reservoir's layer 0 as the passes read it: seed, path, unbiased contribution weight, confidence
 static __device__ uint4 fcptReservoirPrevious(int2 q, unsigned layer) {
-    const Reservoir& r = hookScene().previous[pixelIndex(q)];
-    return make_uint4(r.seed, r.path, __float_as_uint(r.w), __float_as_uint(r.c));
+    return hookScene().previousHead[pixelIndex(q)];
 }
 static __device__ uint4 fcptReservoirTemporal(int2 q, unsigned layer) {
-    const Reservoir& r = hookScene().temporal[pixelIndex(q)];
-    return make_uint4(r.seed, r.path, __float_as_uint(r.w), __float_as_uint(r.c));
+    return hookScene().temporalHead[pixelIndex(q)];
 }
 static __device__ void fcptStoreDuplication(int2 p, uint4 value) {
     if (onImage(p)) hookScene().duplication[pixelIndex(p)] = __uint_as_float(value.x);
