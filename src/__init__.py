@@ -1833,6 +1833,8 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
                     for n in later]
                 bodies.append([taken(('break', 'return')), taken(('return',)), *kept, vector(*(outs + [0, 0, 0])[:3])])
             return bodies if [*map(expression_key, bodies[0])] == [*map(expression_key, bodies[1])] else None
+        # Its ints counting per iteration carried too, those its bodies read kept below, as a body reading its counter
+        changed += [n for n in values if isinstance(final[n], int) and final[n] != started[n]]  # varies by it
         bodies = built(changed) if len(later) <= 2 and all(symbols[n][1] in ('float', 'int') for n in later) and not \
             any(isinstance(final[n], (list, str, Elements)) for n in changed) else None
         needed, reads = set(later), lambda b: {e[1] - 2 for e in walked([b]) if e[0] == 'CARRIED' and e[1] > 1}
