@@ -381,6 +381,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     struct { unsigned samples, reuse; float distance, cosine; unsigned launches; View view; } request;
     bool reused = false;
     size_t pixels = 1, reservoirs = 1; // The view's pixels, and of them those with reservoirs: one without ReSTIR
+    size_t closureSlots = 0; // The closure slots allocated
     size_t shown = 1; // Its output's pixels, DLSS's upscaled
     float4* sums = (float4*)mmap(nullptr, sizeof(float4), PROT_WRITE, MAP_SHARED, shared, 0);
     loadView(scene, 1, 1); // For the first view to free like any later one's
@@ -598,6 +599,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #endif
             Params next{};
             for (const Op& op : loaded.ops) next.ops[(op.code & CODE) >> 6] |= 1ull << (op.code & 63);
+            scene.closureCount = 0; // The most closures a material keeps
+            for (const Op& op : std::span(loaded.ops.data(), loaded.rows))
+                if ((op.code & CODE) == CLOSURES) scene.closureCount = std::max(scene.closureCount, op.height);
             retier(next, [&] {
                 if (kind == SCENE) loadScene(context, scene, loaded); // The rest of a scene, as those compile
                 hit[1].instances = hit[2].instances = scene.instances, hit[1].segments = scene.segments;
@@ -809,6 +813,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             restir * scene.settings.decorrelation, 0};
         const unsigned jobs[] = {(2 * pixels + 63) / 64 * 64 + 64 * 40, (3 * pixels + 63) / 64 * 64 + 64 * 40};
         scene.width = view.width, scene.height = view.height;
+        // The closure slots of the largest launch's threads, each its scene's most closures
+        const size_t threads = std::max(pixels * *std::max_element(depths, depths + PASSES), size_t(jobs[1]));
+        if (scene.closureCount && threads * scene.closureCount > closureSlots) {
+            if (scene.closures) release((CUdeviceptr)scene.closures);
+            closureSlots = threads * scene.closureCount;
+            scene.closures = (ClosureSlot*)allocate(closureSlots * sizeof(ClosureSlot));
+        }
         scene.anchor = (const Scene*)(table + offsetof(Record, data));
         const unsigned samples = reused ? request.reuse : request.samples;
 #ifdef DLSS
