@@ -86,10 +86,12 @@ template <int Tag, int X, int Y = X, int Z = X, int Den = 1> struct ConstF3 {
 #define OPT_V(op, T, t, ...) [[no_unique_address]] typename OptField<HAS_OP(op), T, ConstV<t, T, __VA_ARGS__>>::type
 #define OPT_F3(op, t, ...) [[no_unique_address]] typename OptField<HAS_OP(op), float3, ConstF3<t, __VA_ARGS__>>::type
 #define ONE_F3(t) [[no_unique_address]] ConstF3<t, 1>
+#define FALSE_B(t) [[no_unique_address]] ConstV<t, bool, 0>
 #else
 #define OPT_V(op, T, t, ...) T
 #define OPT_F3(op, t, ...) float3
 #define ONE_F3(t) float3
+#define FALSE_B(t) bool
 #endif
 struct Surface {
     float3 normal, albedo; float metallic, roughness; float3 emissive; float transparency, ior;
@@ -157,6 +159,9 @@ struct Reservoir {
     // Direction leaving the reconnection vertex and the radiance arriving along it
     float3 dir, radiance;
 };
+// The 56-byte tail of a reservoir stored apart from its 16-byte header (seed, path, w, c)
+struct ReservoirTail { float3 f; float jac; Hit rc; float3 dir, radiance; };
+static_assert(sizeof(uint4) + sizeof(ReservoirTail) == sizeof(Reservoir), "split reservoir keeps size");
 // Integrand of a sample shifted into another pixel times the Jacobian determinant of the shift, and the latter
 struct Shift { float3 f; float jac; };
 // Of the scene: whether ReSTIR reuses paths, whether it lowers temporal reuse where samples repeat, which biases it, the
@@ -184,7 +189,8 @@ struct Scene {
     float4 *colors, *tangents; Instance* instances; float4* attributes; float* passes; unsigned instanceCount;
     unsigned box; // The instance of the world's box, NONE without
     Material* materials; LightNode* lights; unsigned long long* trails; Op* ops; float4* texels; unsigned count; Camera camera;
-    Reservoir *previous, *initial, *temporal; float* duplication; Shift* shifts; char2* pairing[3];
+    ReservoirTail *previous, *initial, *temporal; uint4 *previousHead, *initialHead, *temporalHead;
+    float* duplication; Shift* shifts; char2* pairing[3];
     unsigned frame; Camera previousCamera; Settings settings;
     float4* mean; float2* flow; float* trust; unsigned *seen, *previousSeen; float3* previousVertices;
     Camera denoisedCamera;

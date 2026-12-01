@@ -76,13 +76,16 @@ static const uint PASS_INITIAL = 0, PASS_TEMPORAL_COUNT = 1, PASS_TEMPORAL_PREPA
 // decodes them and optix_stubs.h dispatches them
 static const uint ROW_GROUPS = 65535;
 struct ClosureSlot { Material material; float weight; }; // A closure of a hit: its material and its weight there
+struct ReservoirTail { float3 f; float jac; uint4 rc; float3 dir, radiance; }; // Split from 16-byte header
 struct Scene {
     float4* accumulation; uint64_t handle; float3* vertices; float3* normals; float3* generated; float3* objects;
     float2* uvs; float4* colors; float4* tangents; Instance* instances; float4* attributes; float* passes;
     uint instanceCount;
     uint box; // The instance of the world's box, NONE without
     SceneMaterial* materials; LightNode* lights; uint64_t* trails; Op* ops; uint4* texels; uint count; Camera camera;
-    Reservoir* previous; Reservoir* initial; Reservoir* temporal; float* duplication; Shift* shifts; int8_t* pairing[3];
+    ReservoirTail* previous; ReservoirTail* initial; ReservoirTail* temporal;
+    uint4* previousHead; uint4* initialHead; uint4* temporalHead;
+    float* duplication; Shift* shifts; int8_t* pairing[3];
     uint frame; Camera previousCamera; Settings settings;
     float4* mean; float2* flow; float* trust; uint* seen; uint* previousSeen; float3* previousVertices;
     Camera denoisedCamera;
@@ -1841,18 +1844,24 @@ struct VkScene : IScene {
         return int4(delta[0], delta[1], 0, 0);
     }
     // A reservoir's layer 0 as the passes read it: seed, path, unbiased contribution weight, confidence
-    uint4 reservoirPrevious(int2 q, uint layer) {
-        const Reservoir r = scene.previous[index(q)];
-        return uint4(r.seed, r.path, asuint(r.w), asuint(r.c));
-    }
+    uint4 reservoirPrevious(int2 q, uint layer) { return scene.previousHead[index(q)]; }
     FKDomain previousDomain(int2 q, uint seed) {
         return fkDomain(pixelDomain(previousScene(), scene.previousCamera, scene.previousCameraProjection,
             index(q), uint3(renderSize(), 1), seed));
     }
     uint restirNeighbours() { return scene.settings.neighbors; }
-    Reservoir loadReservoirPrevious(int2 q) { return scene.previous[index(q)]; }
-    Reservoir loadReservoirInitial(int2 p) { return scene.initial[index(p)]; }
-    Reservoir loadReservoirTemporal(int2 p) { return scene.temporal[index(p)]; }
+    Reservoir loadReservoir(uint4* heads, ReservoirTail* tails, uint i) {
+        const uint4 h = heads[i];
+        const ReservoirTail t = tails[i];
+        return Reservoir(h.x, h.y, asfloat(h.z), asfloat(h.w), t.f, t.jac, t.rc, t.dir, t.radiance);
+    }
+    void storeReservoir(uint4* heads, ReservoirTail* tails, uint i, Reservoir r) {
+        heads[i] = uint4(r.seed, r.path, asuint(r.w), asuint(r.c));
+        tails[i] = ReservoirTail(r.f, r.jac, r.rc, r.dir, r.radiance);
+    }
+    Reservoir loadReservoirPrevious(int2 q) { return loadReservoir(scene.previousHead, scene.previous, index(q)); }
+    Reservoir loadReservoirInitial(int2 p) { return loadReservoir(scene.initialHead, scene.initial, index(p)); }
+    Reservoir loadReservoirTemporal(int2 p) { return loadReservoir(scene.temporalHead, scene.temporal, index(p)); }
     bool storedDomainInitial(int2 p, uint seed, out FKDomain dom) {
         dom = {};
         if (!onImage(p)) return false;
@@ -1907,10 +1916,14 @@ struct VkScene : IScene {
     uint restirDecorrelation() { return scene.settings.decorrelation; }
     // Without ReSTIR the scene holds one reservoir and the initial pass stores none
     void storeReservoirInitial(int2 p, Reservoir r, FKHit x1) {
-        if (onImage(p) && scene.settings.restir != 0) scene.initial[index(p)] = r;
+        if (onImage(p) && scene.settings.restir != 0) storeReservoir(scene.initialHead, scene.initial, index(p), r);
     }
-    void storeReservoirTemporal(int2 p, Reservoir r, FKHit x1) { if (onImage(p)) scene.temporal[index(p)] = r; }
-    void storeReservoirPrevious(int2 p, Reservoir r, FKHit x1) { if (onImage(p)) scene.previous[index(p)] = r; }
+    void storeReservoirTemporal(int2 p, Reservoir r, FKHit x1) {
+        if (onImage(p)) storeReservoir(scene.temporalHead, scene.temporal, index(p), r);
+    }
+    void storeReservoirPrevious(int2 p, Reservoir r, FKHit x1) {
+        if (onImage(p)) storeReservoir(scene.previousHead, scene.previous, index(p), r);
+    }
     // No layer stored beside the reservoir: its primary hit is drawn again from the sample's seed
     void storePreviousLayer(int2 p, uint layer, uint4 value) {}
     uint4 duplication(int2 q) { return uint4(asuint(scene.duplication[index(q)]), 0, 0, 0); }
@@ -1935,10 +1948,7 @@ struct VkScene : IScene {
         const int q = asint(scene.shifts[3 * index(p) + 2].f.x);
         return q < 0 ? int2(-1) : int2(q % int(scene.width), q / int(scene.width));
     }
-    uint4 reservoirTemporal(int2 q, uint layer) {
-        const Reservoir r = scene.temporal[index(q)];
-        return uint4(r.seed, r.path, asuint(r.w), asuint(r.c));
-    }
+    uint4 reservoirTemporal(int2 q, uint layer) { return scene.temporalHead[index(q)]; }
     // Temporal output, background and color store: no pass here calls them
     uint isTemporal() { return 0; }
     float3x3 invViewMatrix() { return float3x3(float3(0), float3(0), float3(0)); }
