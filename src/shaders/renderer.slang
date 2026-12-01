@@ -1726,6 +1726,7 @@ struct VkScene : IScene {
         const float3 n = smoothNormal(scene, at);
         const Ray ray = Ray(depth == 0, false, lobe, float(depth), hit.distance, width, 0,
             depth == 0 ? raster : float2(-1, -1));
+        const float3 position = fcpt.hitPosition(scene, scene.vertices, at);
         const uint program = scene.materials[key(scene, at)].program;
         uint first = 0, count = 0;
         // Its closures before its own surface, which closures shaded after it wrote over (closureWeight)
@@ -1739,7 +1740,8 @@ struct VkScene : IScene {
             }
         }
         FKSurface surface = walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
-            ray), hitPosition(scene, scene.vertices, at), init_random_state, dir, hit.distance);
+            ray), position, init_random_state, dir, hit.distance);
+        surface.closure_offset = first, surface.closure_count = count;
         return surface;
     }
     uint layers(FKHit hit) { return 1; }  // A material's one row
