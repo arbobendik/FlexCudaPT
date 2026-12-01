@@ -124,7 +124,7 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'SKY': None, 'TOON': lambda toon: toon, 'SELECT': lambda c, a, b: numpy.where(c != 0, a, b), 'PANORAMA': None,
     'DISPERSION': lambda k: k, 'WORLD_PATH': None, 'TRIANGLE': None, 'NOISE_EXTRA': None,
     'COAT': lambda coat: coat, 'LOOP': None, 'CARRIED': None, 'NEXT': None, 'GUIDED': None, 'DLSS_GUIDED': None, 'FOOTPRINT': None,
-    'LAMP': None}
+    'LAMP': None, 'CLOSURES': None}
 # Surface: expressions of its normal, albedo, metallic, roughness, emissive, transparency, ior, specular tint, specular
 # level, coverage, absorption, density, scattering color, translucent color, sheen color and roughness, and anisotropy,
 # its rotation and tangent, the last six of which a program carries only marked
@@ -2582,6 +2582,55 @@ def grid(name, kind):  # Of the domain or volume shaded, its grid of that name, 
     color = vector(*reads) if len(reads) == 3 else vector(*(('DIVIDE', read, reads[3]) for read in reads[:3]))
     alpha = reads[3] if len(reads) == 4 else 1
     return alpha if kind == 'alpha' else color if kind == 'color' else ('DOT_PRODUCT', color, numpy.full(3, 1 / 3))
+# A shader socket's closures as Cycles keeps them: each (its weight, its surface), a Mix Shader's sides weighed by
+# 1 - factor and factor, its factor clamped, an Add Shader's both kept; no shader, an emission and a holdout none, as
+# the surface's own emission stands
+def closures(socket, groups=(), weight=1):
+    link = fed(socket, groups)
+    if not link: return []
+    node, output = link.from_node, link.from_socket
+    if node.type == 'GROUP_INPUT':
+        return closures(groups[-1].inputs[[*node.outputs].index(output)], groups[:-1], weight)
+    if node.type == 'REROUTE': return closures(node.inputs[0], groups, weight)
+    if node.mute: return next((closures(passed.from_socket, groups, weight) for passed in node.internal_links
+        if passed.to_socket == output), [])
+    if node.type == 'GROUP':
+        inner = next(inner for inner in node.node_tree.nodes if inner.type == 'GROUP_OUTPUT' and inner.is_active_output)
+        return closures(inner.inputs[[*node.outputs].index(output)], (*groups, node), weight)
+    if node.type == 'MIX_SHADER':
+        factor = clamp(resolve(node.inputs[0], groups))
+        return [*closures(node.inputs[1], groups, ('MULTIPLY', weight, ('SUBTRACT', 1, factor))),
+            *closures(node.inputs[2], groups, ('MULTIPLY', weight, factor))]
+    if node.type == 'ADD_SHADER': return [*closures(node.inputs[0], groups, weight), *closures(node.inputs[1],
+        groups, weight)]
+    if node.type in ('EMISSION', 'HOLDOUT') or output.type != 'SHADER': return []  # A color emits it
+    return [(weight, resolve(socket, groups))]
+# Attributes a smooth Diffuse has as BLACK has them, light not linear in them or a lobe of its own
+UNEVEN = 2, 3, 6, 7, 8, 15, 16, 19, 21, 22, 24
+# Of those of any weight, several each with its Alpha a in its weight w, as Cycles weighs them: its surface covering
+# whole at w a, all beside one Transparent of the sum of w (1 - a); and each one's Alpha, which its colors associate by.
+# So one alone, an Emission or none having the rest of the weight, that transmits, as the row would transmit by the
+# weight's root too, or is of UNEVEN attributes, which the row would fade by the weight, beside a black Diffuse of that
+# rest where still alone; but by weights of 0 and 1 alone, a side each, the row does as well, and a subsurface keeps it,
+# whose light would meet the black Diffuse again on its way out, as does hair
+def weighed(closures):
+    some = lambda value: isinstance(value, list) or isinstance(fold(value), tuple) or numpy.any(fold(value))
+    has = lambda part, k: len(part) > k and part[k] is not None and some(part[k] if k > 18 else ('SUBTRACT', part[k],
+        BLACK[k]))
+    closures = [(weight, part, part[9]) for weight, part in closures if some(weight)]
+    lone = len(closures) == 1 and not some(closures[0][1][11]) and (some(closures[0][1][5]) or not has(closures[0][1],
+        20) and any(has(closures[0][1], k) for k in UNEVEN)) and any(
+        some(('MULTIPLY', side, ('SUBTRACT', 1, side))) for side in (moved_to(closures[0][0], side, {}, 'BACKFACING')
+        for side in (0, 1)))
+    if (lone or len(closures) > 1) and any(some(('SUBTRACT', 1, alpha)) for *_, alpha in closures):
+        clear = 0
+        for weight, _, alpha in closures: clear = 'ADD', clear, ('MULTIPLY', weight, ('SUBTRACT', 1, alpha))
+        closures = [closure for closure in (*((('MULTIPLY', weight, alpha), [*part[:9], 1, *part[10:]], alpha)
+            for weight, part, alpha in closures), (clear, [('NORMAL',), 1, 0, 0, 0, 1, *BLACK[6:]], 0))
+            if some(closure[0])]
+    if lone and len(closures) == 1: closures.append((('SUBTRACT', 1, closures[0][0]), BLACK, 1))
+    return closures
+
 # Whether resolve() resolves a material's Volume socket, where volume shaders emit; and the groups around the node it
 # makes the value of
 SIDE = {'volume': False, 'groups': ()}
@@ -2624,29 +2673,45 @@ def shade(material, program, filler=False):
     phase = filled and nonzero(filled[16]) and ('PHASE', filled[16])  # Its phase's asymmetry, marked, else none
     MEDIA[media_key(material)] = *volume, glow
     # Displacement as a Bump of its height along the normal, as Flex moves no geometry
+    displaced = lambda surface: surface
     if output and output.inputs['Displacement'].is_linked:
         height = 'DOT_PRODUCT', resolve(output.inputs['Displacement']), ('NORMAL',)
-        surface = moved_to(surface, ('BUMP', ('NORMAL',), height, *(('SHIFTED', ('SHIFT', k), height) for k in (1, 2)),
-            vector(1, 1, 0)), {}, 'NORMAL')
+        displaced = lambda surface: moved_to(surface, ('BUMP', ('NORMAL',), height, *(('SHIFTED', ('SHIFT', k),
+            height) for k in (1, 2)), vector(1, 1, 0)), {}, 'NORMAL')
+    surface = displaced(surface)
     if filling and (filler or not output.inputs['Surface'].is_linked): surface = [*BLACK[:9], 0, *BLACK[10:]]
-    # A coat over it drawn by FlexKernels' coat lobe: its weight, roughness and IOR marked, then its tint and normal;
-    # two coats mixed, one lobe of their values mixed
-    coat = surface[19] if len(surface) > 19 and surface[19] else None
-    # FlexLight's BSDF transmits apart from metallic reflection: its transmission is the share transmitted of the share
-    # not metallic, its ior that of the share not metallic
-    base = surface[:10]
-    metallic, share = base[2], base[5]
-    base[5] = 'DIVIDE', share, ('SUBTRACT', 1, metallic)
-    base[6] = 'ADD', 1, ('DIVIDE', ('SUBTRACT', base[6], 1), ('SUBTRACT', 1, metallic))
-    # It transmits the surface's translucent color diffusely and carries its sheen, anisotropy, hair and coat; filled
-    # by its volume's emission, its phase's asymmetry and its sheen's velvet mark. Its hair, phase, velvet, toon,
-    # dispersion and coat after the glow, as far as the last there
-    marked = [surface[20] if len(surface) > 20 else 0, phase or 0, *(surface[k] if len(surface) > k else 0
-        for k in (21, 22, 23)), *((('COAT', vector(coat[9], coat[3], coat[6])), coat[1], coat[0]) if coat else ())]
-    while marked and not marked[-1]: marked.pop()
-    attribute = [*base, *volume, *surface[13:19], glow, *marked]
+    def composed(surface):  # Its base and the attributes its program leaves
+        # A coat over it drawn by FlexKernels' coat lobe: its weight, roughness and IOR marked, then its tint and
+        # normal; two coats mixed, one lobe of their values mixed
+        coat = surface[19] if len(surface) > 19 and surface[19] else None
+        # FlexLight's BSDF transmits apart from metallic reflection: its transmission is the share transmitted of the
+        # share not metallic, its ior that of the share not metallic
+        base = surface[:10]
+        metallic, share = base[2], base[5]
+        base[5] = 'DIVIDE', share, ('SUBTRACT', 1, metallic)
+        base[6] = 'ADD', 1, ('DIVIDE', ('SUBTRACT', base[6], 1), ('SUBTRACT', 1, metallic))
+        # It transmits the surface's translucent color diffusely and carries its sheen, anisotropy, hair and coat;
+        # filled by its volume's emission, its phase's asymmetry and its sheen's velvet mark. Its hair, phase, velvet,
+        # toon, dispersion and coat after the glow, as far as the last there
+        marked = [surface[20] if len(surface) > 20 else 0, phase or 0, *(surface[k] if len(surface) > k else 0
+            for k in (21, 22, 23)), *((('COAT', vector(coat[9], coat[3], coat[6])), coat[1], coat[0]) if coat else ())]
+        while marked and not marked[-1]: marked.pop()
+        return base, [*base, *volume, *surface[13:19], glow, *marked]
+    base, attribute = composed(surface)
+    # Its closures, where its Mix and Add Shaders keep more than one of weight not 0: each one's surface and weight
+    # programs first, which the CLOSURES steps starting its own program name, with their count
+    mixed = weighed(closures(output.inputs['Surface']) if output and not filler else ())
+    prefix, shut = [], True  # Shut: every closure opaque, a shadow ray then passing none of the mix
+    for weight, part, alpha in mixed if len(mixed) > 1 else ():
+        parts = composed(displaced(part))[1]
+        reads = [*parts, alpha]
+        closure = program(program(parts, reads, emitted=False), reads, cut=False)
+        shut = shut and bool(closure[2] & 1)
+        prefix.append(([*OPS].index('CLOSURES'), closure[1], program([*BLACK[:4], weight, *BLACK[5:]])[1], len(mixed)))
+    whole = attribute[:]  # Covering whole, its closures' Alphas in their weights
+    if prefix and any(nonzero(fold(('SUBTRACT', 1, alpha))) for *_, alpha in mixed): whole[9] = 1
     # Cut first, so the bakes the cut makes come before the row
-    row = program(program(attribute, emitted=False), attribute, cut=False)
+    row = program(program(whole, attribute, emitted=False), attribute, cut=False, prefix=prefix, shut=shut)
     # Light sampling reads the emission alone, its colors associated as in the row's program
     return *row, program([*BLACK[:4], base[4], *BLACK[5:]], [*base, *volume])[1]
 
@@ -3102,8 +3167,9 @@ class Flex(bpy.types.RenderEngine):
                 return 'BUMP', *(bake(part, memo) for part in (normal, height, first, second, factors))
             return 'BUMP', bake(normal, memo), height, first, second, bake(factors, memo)
         # Counted, then emitted keeping what it uses again, its colors associated as in the surface reads, its units
-        def program(surface, reads=None, cut=not moved, emitted=True):  # baked, but in an update of moves: its bakes
-            # the last's; with emitted false only cut
+        def program(surface, reads=None, cut=not moved, emitted=True, prefix=(), shut=True):  # baked, but in an update
+            # of moves: its bakes the last's; with emitted false only cut; prefix the steps it starts with, shut where
+            # its closures are all opaque
             surface = [skied(attribute, memo) for memo in [{}] for attribute in surface]  # Skies' chains read once
             surface, alpha, uses, slots, keyed = fold(surface), set(alpha_reads(reads or surface)), {}, {}, {}
             derived.update(differentiated(surface))
@@ -3161,9 +3227,11 @@ class Flex(bpy.types.RenderEngine):
                     break
                 spilled = max(crowded, key=lambda s: last[s] - stored[s])
                 uses[next(key for key, slot in slots.items() if slot == spilled)][0] = 1
-            # Opaque where it covers and passes nothing whatever the point: coverage 1, and ior not 1 or transparency 0
+            ops[first:first] = prefix
+            # Opaque where it covers and passes nothing whatever the point: coverage 1, and ior not 1 or transparency 0;
+            # a mix where its closures each are, its row's blended ior passing for none of theirs
             scalar = lambda k: None if isinstance(surface[k], tuple) else numpy.float32(triple(surface[k])[0])
-            opaque = scalar(9) == 1 and (scalar(6) not in (None, 1) or scalar(5) == 0)
+            opaque = scalar(9) == 1 and (scalar(6) not in (None, 1) or scalar(5) == 0) and (not prefix or shut)
             hints[first] = max(emitted, 1e-6 if isinstance(surface[4], tuple) else 0)
             return hints[first], first, opaque
         rows = {None: program(GRAY)}  # Rows of the surface each material renders; an empty slot renders gray
