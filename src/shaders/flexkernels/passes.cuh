@@ -214,6 +214,7 @@ struct Domain
     FKHit hit;
     float width;
     float spread;
+    float2  raster;
 };
 
 struct ShiftJob
