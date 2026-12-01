@@ -3,13 +3,25 @@
 #define Matrix SlangMatrix
 #include "slang-cuda-prelude.h"
 #undef Matrix
+#if defined(NATIVE) && defined(NATIVE_OPS0)
+template <int T, int N, int D> static __device__ float _slang_select(bool c, ConstV<T, float, N, D> a, float b) {
+    return _slang_select(c, float(a), b);
+}
+template <int T, int N, int D> static __device__ float _slang_select(bool c, float a, ConstV<T, float, N, D> b) {
+    return _slang_select(c, a, float(b));
+}
+template <int T, int X, int Y, int Z, int D> static __device__ float3 _slang_select(bool c,
+    ConstF3<T, X, Y, Z, D> a, float3 b) { return _slang_select(c, float3(a), b); }
+template <int T, int X, int Y, int Z, int D> static __device__ float3 _slang_select(bool c, float3 a,
+    ConstF3<T, X, Y, Z, D> b) { return _slang_select(c, a, float3(b)); }
+#endif
 struct FKHit { float2 uv; unsigned instance_index, triangle_index, is_point_light; float distance; };
 struct FKRay { float3 origin, unit_direction; };
 struct FKMedium { float3 scatter, extinction; float g; };
 struct FKSurface {
     float3 smooth_n, geometry_n; float geometry_offset; BSDFMaterial material; bool skip; unsigned random_state;
-    float coverage; bool encloses; FKMedium volume; unsigned fills; float3 hair;
-    unsigned closure_offset, closure_count; // Its closures' slots, which the walk shades by from two on
+    float coverage; bool encloses; FKMedium volume; unsigned fills; OPT_F3(HAIR, 35, 0) hair;
+    OPT_V(CLOSURES, unsigned, 36, 0) closure_offset; OPT_V(CLOSURES, unsigned, 37, 0) closure_count;
 };
 struct FKLight { float3 position; float is_area_light; float3 color; float intensity, variance; };
 static __device__ FKHit fcptTraverseInstanceBVH(FKRay ray, bool consider_point_lights, float max_len, bool surface,
