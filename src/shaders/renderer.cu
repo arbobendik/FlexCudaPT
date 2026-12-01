@@ -974,6 +974,7 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
         CASE(TOON) break;
         CASE(DISPERSION) break;
         CASE(COAT) break;
+        CASE(CLOSURES) break;
         CASE(HAIR) top[-1] = op_HAIR(x, top[-1]); break;
         CASE(UV) *top++ = op_UV(x); break;
         CASE(GENERATED) *top++ = op_GENERATED(x); break;
@@ -1167,9 +1168,10 @@ __device__ Point shifted(const Scene& scene, const Point& point, const Ray& ray,
 }
 // Surface of an instance's triangle at its barycentrics; at a hot call site, as there
 template <bool HOT = false> __device__ __forceinline__ Surface shade(const Scene& scene, unsigned instance,
-    unsigned triangle, float s, float t, float3 normal, float3 direction, const Ray& ray, bool emission = false) {
+    unsigned triangle, float s, float t, float3 normal, float3 direction, const Ray& ray, bool emission = false,
+    unsigned other = NONE) { // Or another program at the hit: a closure's
     const Material& material = scene.materials[key(scene, instance, triangle)];
-    unsigned program = emission ? material.emission : material.program;
+    unsigned program = other != NONE ? other : emission ? material.emission : material.program;
 #ifdef EXTENDED
     if (STRAND(scene, instance)) { // A strand's segment, its frame along its axis and normal
         const Instance& placed = scene.instances[instance];

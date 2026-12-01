@@ -61,6 +61,17 @@ static __device__ float geometryOffsetAt(const Scene& scene, Hit at, float3 face
 // surface letting no light through by FlexLight's geometry offset; one transmitting or translucent, and a fiber, from
 // the hit: a start lifted along the smooth normal passes the far side of a shell thinner than the lift, which an
 // eighth of the face's shortest edge reaches on any thin closed mesh shaded smooth
+static __device__ BSDFMaterial walkMaterial(const Surface& surface) {
+    return {surface.albedo, surface.emissive, surface.roughness, surface.metallic, surface.transparency, surface.ior,
+        make_float3(1, 1, 1), used(SPECULAR) ? surface.tint : make_float3(1, 1, 1), used(SPECULAR) ? surface.level : 1,
+        used(TRANSLUCENT) ? surface.translucent : make_float3(0, 0, 0),
+        used(SHEEN) ? surface.sheen : make_float3(0, 0, 0), used(SHEEN) ? surface.sheen_roughness : 0.5f,
+        used(ANISOTROPIC) ? surface.anisotropy : 0, used(ANISOTROPIC) ? surface.anisotropic_rotation : 0,
+        used(ANISOTROPIC) ? surface.tangent : make_float3(0, 0, 0), used(VELVET) ? surface.velvet : 0,
+        used(TOON) ? surface.toon : make_float3(0, 0, 0), used(DISPERSION) ? surface.dispersion : 0,
+        used(COAT) ? surface.coat.x : 0, used(COAT) ? surface.coat.y : 0.03f, used(COAT) ? surface.coat.z : 1.5f,
+        used(COAT) ? surface.coat_tint : make_float3(1, 1, 1), used(COAT) ? surface.coat_normal : make_float3(0, 0, 0)};
+}
 static __device__ FKSurface walkSurface(const Scene& scene, Hit at, const Surface& surface, float3 position,
     unsigned random_state, bool lifts = true) { // A light sample's, which no ray leaves, not lifted
     const float3 face = faceNormal(scene, at);
@@ -70,19 +81,7 @@ static __device__ FKSurface walkSurface(const Scene& scene, Hit at, const Surfac
         used(TRANSLUCENT) ? surface.translucent : make_float3(0, 0, 0));
     float offset = 0;
     if (lifts && !hair && !passes) offset = geometryOffsetAt(scene, at, face, position);
-    return {surface.normal, face, offset, {surface.albedo,
-        surface.emissive,
-        surface.roughness, surface.metallic, surface.transparency, surface.ior, make_float3(1, 1, 1),
-        used(SPECULAR) ? surface.tint : make_float3(1, 1, 1), used(SPECULAR) ? surface.level : 1,
-        used(TRANSLUCENT) ? surface.translucent : make_float3(0, 0, 0),
-        used(SHEEN) ? surface.sheen : make_float3(0, 0, 0), used(SHEEN) ? surface.sheen_roughness : 0.5f,
-        used(ANISOTROPIC) ? surface.anisotropy : 0, used(ANISOTROPIC) ? surface.anisotropic_rotation : 0,
-        used(ANISOTROPIC) ? surface.tangent : make_float3(0, 0, 0), used(VELVET) ? surface.velvet : 0,
-        used(TOON) ? surface.toon : make_float3(0, 0, 0), used(DISPERSION) ? surface.dispersion : 0,
-        used(COAT) ? surface.coat.x : 0, used(COAT) ? surface.coat.y : 0.03f, used(COAT) ? surface.coat.z : 1.5f,
-        used(COAT) ? surface.coat_tint : make_float3(1, 1, 1),
-        used(COAT) ? surface.coat_normal : make_float3(0, 0, 0)}, false,
-        random_state, surface.coverage,
+    return {surface.normal, face, offset, walkMaterial(surface), false, random_state, surface.coverage,
         enclosed, enclosed ? FKMedium{volume(surface).scatter, volume(surface).extinction, volume(surface).g}
         : FKMedium{},
         enclosed ? fills(scene, at.instance, at.triangle) : NONE, surface.hair};
@@ -211,19 +210,38 @@ static __device__ void scattered(const Scene& scene, float3 scatter, float3 exti
         dlssBlend(scene, i, true, 0, make_float3(0, 0, 0), 0, make_float2(0, 0));
     path.w = 0;
 }
-// The surface as the walk's loop shades a hit; the initial pass's own guiding the denoiser
+// The thread's first closure slot: closureCount per launched thread, each launch's threads numbered from 0
+static __device__ unsigned closureSlots() {
+    const uint3 i = optixGetLaunchIndex(), n = optixGetLaunchDimensions();
+    return ((i.z * n.y + i.y) * n.x + i.x) * hookScene().closureCount;
+}
+// The surface as the walk's loop shades a hit; the initial pass's own guiding the denoiser. Where its material keeps
+// several closures, each one's material and weight shaded at the hit into the thread's slots, which the walk reads
+// through fkClosureMaterial and fkClosureWeight until the next hit's
 static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 origin, unsigned random_state, float width,
     unsigned layer, unsigned depth, unsigned lobe, float3 dir, float2 raster) {
     const Scene& scene = hookScene();
     const Hit at = nativeHit(hit);
-    const FKSurface surface = walkSurface(scene, at, shade<true>(scene, at.instance, at.triangle, at.uv.x, at.uv.y,
-        smoothNormal(scene, at), dir, Ray{depth == 0, false, lobe, float(depth), hit.distance, width, 0,
-        depth == 0 ? raster : make_float2(-1, -1)}),
-        hitPosition(scene, scene.vertices, at), random_state);
+    const float3 n = smoothNormal(scene, at);
+    const Ray ray{depth == 0, false, lobe, float(depth), hit.distance, width, 0,
+        depth == 0 ? raster : make_float2(-1, -1)};
+    const FKSurface surface = walkSurface(scene, at, shade<true>(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n,
+        dir, ray), hitPosition(scene, scene.vertices, at), random_state);
+    const Op* table = scene.ops + scene.materials[key(scene, at)].program;
+    if (used(CLOSURES) && (table->code & CODE) == CLOSURES)
+        for (unsigned k = 0, first = closureSlots(); k < table->height; ++k)
+            scene.closures[first + k] = {walkMaterial(shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
+                ray, false, table[k].texel)), shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir, ray,
+                false, table[k].width).emissive.x};
     if (used(GUIDED) && scene.guiding)
         guide(scene, surface, dir, hit.distance, depth, lobe, hitPosition(scene, scene.vertices, at));
     return surface;
 }
+// Closure k of a hit and its weight, from the slots fcptSurfaceAtPath shaded them into, offset the first
+static __device__ BSDFMaterial fkClosureMaterial(unsigned offset, unsigned k) {
+    return hookScene().closures[offset + k].material;
+}
+static __device__ float fkClosureWeight(unsigned offset, unsigned k) { return hookScene().closures[offset + k].weight; }
 // Whether hair is compiled in: the renderer's own switch, false in the PTX compiled without it, which folds the walk's
 // hair code out; bound per scene where it is compiled
 static __device__ __forceinline__ bool fcptHairUsed() { return used(HAIR); }
