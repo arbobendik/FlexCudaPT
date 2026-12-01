@@ -6978,6 +6978,14 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
                     }
                     if(_S1842)
                     {
+                        _S1843 = (_S1745.roughness) > 0.0f;
+                    }
+                    else
+                    {
+                        _S1843 = false;
+                    }
+                    if(_S1843)
+                    {
                         float _S1963 = _S1754.x;
                         float _S1964 = _S1754.y;
                         Facets _S1965 = drawFacets((&bsdf_sampled_0)->unit_direction, (&surface_12)->geometry_n, _S1745, (&bsdf_sampled_0)->random_state);
