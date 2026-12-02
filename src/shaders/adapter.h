@@ -29,10 +29,11 @@ static __device__ FKHit fcptTraverseInstanceBVH(FKRay ray, bool consider_point_l
 static __device__ __noinline__ float3 fcptShadowTransmittanceIn(FKRay ray, float l, float3 extinction, unsigned filling,
     unsigned random_state, unsigned depth, unsigned lobe, bool surface, float length, float width, FKHit left,
     FKHit light);
-static __device__ __noinline__ FKSurface fcptLightSurfaceAt(FKHit hit, float3 point, unsigned random_state, float3 dir,
-    unsigned depth, float length);
-static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 origin, unsigned random_state, float width,
-    unsigned layer, unsigned depth, unsigned lobe, float3 dir, float2 raster);
+// The two surface hooks inline into the walk, which calls them every bounce: their call boundary cost OptiX's trace
+static __device__ __forceinline__ FKSurface fcptLightSurfaceAt(FKHit hit, float3 point, unsigned random_state,
+    float3 dir, unsigned depth, float length);
+static __device__ __forceinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 origin, unsigned random_state,
+    float width, unsigned layer, unsigned depth, unsigned lobe, float3 dir, float2 raster);
 struct SampleBSDF;  // FlexKernels' sampled BSDF, which the hair hooks hand back
 static __device__ __forceinline__ bool fcptHairUsed();
 static __device__ __forceinline__ bool fcptDispersionUsed();

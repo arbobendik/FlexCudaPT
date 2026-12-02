@@ -96,8 +96,8 @@ static __device__ FKSurface walkSurface(const Scene& scene, Hit at, const Surfac
 // A light sample's emission as the renderer's light sampling shaded it: its emission program toward the triangle's
 // face, for no ray a bounce past the vertex sampling it, and its smooth normal; the shadow ray ends at the sampled
 // point itself, not lifted
-static __device__ __noinline__ FKSurface fcptLightSurfaceAt(FKHit hit, float3 point, unsigned random_state, float3 dir,
-    unsigned depth, float length) {
+static __device__ __forceinline__ FKSurface fcptLightSurfaceAt(FKHit hit, float3 point, unsigned random_state,
+    float3 dir, unsigned depth, float length) {
     const Scene& scene = hookScene();
     if (hit.is_point_light) {  // A lamp's, its emission alone
         FKSurface lamp{};
@@ -225,8 +225,8 @@ static __device__ unsigned closureSlots() {
 // The surface as the walk's loop shades a hit; the initial pass's own guiding the denoiser. Where its material keeps
 // several closures, each one's material and weight shaded at the hit into the thread's slots, which the walk reads
 // through fkClosureMaterial and fkClosureWeight until the next hit's
-static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 origin, unsigned random_state, float width,
-    unsigned layer, unsigned depth, unsigned lobe, float3 dir, float2 raster) {
+static __device__ __forceinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 origin, unsigned random_state,
+    float width, unsigned layer, unsigned depth, unsigned lobe, float3 dir, float2 raster) {
     const Scene& scene = hookScene();
     const Hit at = nativeHit(hit);
     const float3 n = smoothNormal(scene, at);
