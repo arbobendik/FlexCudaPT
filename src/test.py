@@ -1171,7 +1171,8 @@ plain = bpy.data.materials.new('plain')
 plain.node_tree.nodes.new('ShaderNodeTexImage').image = steps.image
 plain.node_tree.links.new(plain.node_tree.nodes['Image Texture'].outputs['Color'],
     plain.node_tree.nodes['Principled BSDF'].inputs['Base Color'])
-bpy.data.meshes['edge'].materials[0], exporter = plain, types.SimpleNamespace(visible=(), requests=io.BytesIO())
+bpy.data.meshes['edge'].materials[0], exporter = plain, types.SimpleNamespace(visible=(), requests=io.BytesIO(),
+    denoising=0)
 uvs.foreach_set('uv', uv)
 Viewport.engine.start(exporter, bpy.context.evaluated_depsgraph_get())
 assert not exporter.placed, 'plain images bake nothing'
@@ -1211,7 +1212,8 @@ assert numpy.percentile(numpy.abs(render() - baked).max(-1), 99) < 0.0018, 'bake
 # Once baked, what only bakes read is freed: the image the power reads through its bake alone isn't among the texels the
 # renderer keeps, but read live as well, as a base color, its 4 MiB of RGBA8 are
 def resident():  # The texels the export pipes for the renderer to keep once baked, in MiB, of the scene: those with
-    bpy.context.window.scene, exporter = scene, types.SimpleNamespace(visible=(), requests=io.BytesIO())  # the steps
+    bpy.context.window.scene, exporter = scene, types.SimpleNamespace(visible=(), requests=io.BytesIO(),
+        denoising=0)  # the steps
     scene.update_tag()  # Its settings as last set; and each image's apart, four RGBA8 texels a float4
     Viewport.engine.start(exporter, bpy.context.evaluated_depsgraph_get())
     images = sum(-(-width * (height & 0xFFFFFF) // (4 if height >> 26 & 1 else 1)) for key, (_, width, height, _) in
@@ -1220,7 +1222,7 @@ def resident():  # The texels the export pipes for the renderer to keep once bak
 module['BAKE_TOLERANCE'] = tolerance  # As the planner has it again
 # A mirrored image's bake, past its edge where the doubled UV reads its reflection, renders as its read live, all but 1%
 # of pixels within 0.0018 as above: main planned its bake from an extended read, so it didn't bake once repeating
-image.extension, exporter = 'MIRROR', types.SimpleNamespace(visible=(), requests=io.BytesIO())
+image.extension, exporter = 'MIRROR', types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)
 Viewport.engine.start(exporter, bpy.context.evaluated_depsgraph_get())
 assert [key[0] for _, key, *_ in exporter.placed] == [None], 'mirrored image bakes'
 baked, module['BAKE_TOLERANCE'] = render(), -1  # Every bake strays
@@ -1279,7 +1281,7 @@ assert struct.unpack('<I', steps[:4])[0] == flex.STEPS and first >> 31 and width
 # The image alone, scaled by an emission strength, only restates it: no unit bakes it again
 power.links.new(image.outputs['Color'], power.nodes['Principled BSDF'].inputs['Emission Color'])
 power.nodes['Principled BSDF'].inputs['Emission Strength'].default_value = 1.8
-module['BAKE_TOLERANCE'], exporter = tolerance, types.SimpleNamespace(visible=(), requests=io.BytesIO())
+module['BAKE_TOLERANCE'], exporter = tolerance, types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)
 Viewport.engine.start(exporter, bpy.context.evaluated_depsgraph_get())
 assert not exporter.placed, 'an image scaled bakes nothing'
 # A trivial tree, its image read at the UV into Transmission, which the export makes math of the image, bakes nothing
@@ -1355,7 +1357,7 @@ sine.operation, module['summarize'] = 'SINE', summarized
 sine_scaled = nodes.new('ShaderNodeMath')
 sine_scaled.operation, sine_scaled.inputs[1].default_value = 'MULTIPLY', 10
 links.new(axis.outputs['X'], sine_scaled.inputs[0]), links.new(sine_scaled.outputs[0], sine.inputs[0])
-exporter = types.SimpleNamespace(visible=(), requests=io.BytesIO())
+exporter = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)
 bpy.context.window.scene = bumped
 Viewport.engine.start(exporter, bpy.context.evaluated_depsgraph_get())
 assert len(bumps) == 2, 'bump gradient'  # Its height's and its gradient's
@@ -1413,14 +1415,15 @@ halves.pixels.foreach_set((numpy.rint(pixels * 1024) / 1024).clip(0, 1).astype('
 read = nodes.new('ShaderNodeTexImage')
 links.new(read.outputs['Color'], nodes['Principled BSDF'].inputs['Base Color'])
 def stored(image):  # The format the export stores the image in, as the materials read it
-    read.image, export = image, types.SimpleNamespace(visible=(), requests=io.BytesIO())  # Anew, not an update
+    read.image, export = image, types.SimpleNamespace(visible=(), requests=io.BytesIO(),
+        denoising=0)  # Anew, not an update
     Viewport.engine.start(export, bpy.context.evaluated_depsgraph_get())
     return next(entry for key, entry in export.shape[2].items() if key == (image, read.extension))[2] >> 26 & 3
 assert [stored(image) for image in (sixteen, halves, floats)] == [3, 2, 0], '16-bit heights stored'
 other = nodes.new('ShaderNodeTexImage')  # The halves under the Bump, then an edit swapping the two images' links: the
 other.image, read.image = halves, sixteen  # update starts anew, as an export anew keeps the heightmap floats
 links.new(other.outputs['Color'], bump.inputs['Height'])
-export = types.SimpleNamespace(visible=(), requests=io.BytesIO())
+export = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)
 # As the engine starts anew
 export.start = lambda depsgraph, keeping=False: Viewport.engine.start(export, depsgraph, keeping)
 Viewport.engine.start(export, bpy.context.evaluated_depsgraph_get())
@@ -3232,7 +3235,8 @@ for _ in range(20):
     last = mix.outputs[2]
 chain.id_data.links.new(last, chain.inputs['Base Color'])
 start = time.perf_counter()
-Viewport.engine.start(types.SimpleNamespace(visible=(), requests=io.BytesIO()), bpy.context.evaluated_depsgraph_get())
+Viewport.engine.start(types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0),
+    bpy.context.evaluated_depsgraph_get())
 assert time.perf_counter() - start < 1, 'shared expressions once'
 # An image read at a point of such a chain on the UV: measuring how fast the point moves along the UV, its parts
 # taken at a UV each once and shared still, its export takes linear time too
@@ -3249,7 +3253,8 @@ image.image = texture.image
 read.id_data.links.new(last, image.inputs['Vector'])
 read.id_data.links.new(image.outputs['Color'], read.inputs['Base Color'])
 start = time.perf_counter()
-Viewport.engine.start(types.SimpleNamespace(visible=(), requests=io.BytesIO()), bpy.context.evaluated_depsgraph_get())
+Viewport.engine.start(types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0),
+    bpy.context.evaluated_depsgraph_get())
 assert time.perf_counter() - start < 1, 'shared points once'
 
 # Classroom's schoolDesk_wood rebuilt: one image three times under mappings and curves, mixed by the object's random
@@ -3295,7 +3300,8 @@ link(mixes[1], overlay.inputs[6]), link(attribute.outputs['Color'], overlay.inpu
 link(mixes[1], bump.inputs['Strength']), link(overlay.outputs[2], diffuse.inputs['Color'])
 link(bump.outputs['Normal'], diffuse.inputs['Normal'])
 link(diffuse.outputs['BSDF'], tree.get_output_node('CYCLES').inputs['Surface'])
-Viewport.engine.start(types.SimpleNamespace(visible=(), requests=io.BytesIO()), bpy.context.evaluated_depsgraph_get())
+Viewport.engine.start(types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0),
+    bpy.context.evaluated_depsgraph_get())
 pixels = render()
 assert numpy.isfinite(pixels).all() and pixels.mean() > 0, 'values a program keeps for reuse'
 
