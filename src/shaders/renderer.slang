@@ -65,7 +65,12 @@ struct Instance { uint first, count, world; float matrix[12], adjugate[9]; Info 
     uint key; };
 static const uint NONE = ~0u;
 struct Hit { uint triangle, instance; float2 uv; };
-struct Settings { uint restir, decorrelation, neighbors, bounces, paths, denoise, noise, medium; };
+struct Settings {
+    uint restir, decorrelation, neighbors, bounces, paths, denoise, noise, diffuse, glossy, transmission, volume,
+        transparent;
+    float clampDirect, clampIndirect, filterGlossy;
+    uint caustics, medium;
+};
 static const int PAIRING_SIZES[] = {254, 230, 210};
 static const uint QUEUE_HEADER = 3 + 2 * 40; // The shift queue's dispatch size, jobs per bin and jobs written per bin
 // The passes by their indices in renderer.h's PROGRAMS
@@ -1816,6 +1821,16 @@ struct VkScene : IScene {
     uint2 environmentMapSize() { return uint2(2, 2); }
     float3 ambient() { return float3(0, 0, 0); }
     uint maxBounces() { return scene.settings.bounces; }
+    // The Cycles light paths past the bounces, as Blender holds them: the per-kind bounces in six bits each (diffuse,
+    // glossy, transmission, volume, transparent), the clamps, Filter Glossy and the caustics
+    uint bounceLimits() {
+        const Settings s = scene.settings;
+        return s.diffuse | s.glossy << 6 | s.transmission << 12 | s.volume << 18 | s.transparent << 24;
+    }
+    float clampDirect() { return scene.settings.clampDirect; }
+    float clampIndirect() { return scene.settings.clampIndirect; }
+    float filterGlossy() { return scene.settings.filterGlossy; }
+    uint caustics() { return scene.settings.caustics; }
     // A hair fiber's scattering by its fiber, color and specular tint
     SampleBSDF connectHair(float3 hair, float3 albedo, float3 tint, float3 in_dir, float3 out_dir) {
         Surface fiber = {};
