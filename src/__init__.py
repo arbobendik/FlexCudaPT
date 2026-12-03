@@ -2704,6 +2704,13 @@ def shade(material, program, filler=False):
     prefix, shut = [], True  # Shut: every closure opaque, a shadow ray then passing none of the mix
     for weight, part, alpha in mixed if len(mixed) > 1 else ():
         parts = composed(displaced(part))[1]
+        # Its normal not shaded: its slot keeps its material and weight, the walk bends it by the row's. Its other
+        # reads of a key its normal reads stay at level 0, as when they loaded the normal's
+        memo = {}
+        normal = {expression_key(e, memo) for e in walked(parts[:1]) if e[0] in READS}
+        for e in walked(parts[1:]):
+            if e[0] in READS and expression_key(e, memo) in normal: unfiltered(e, set())
+        parts[0] = ('NORMAL',)
         reads = [*parts, alpha]
         closure = program(program(parts, reads, emitted=False), reads, cut=False)
         shut = shut and bool(closure[2] & 1)
