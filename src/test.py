@@ -6687,3 +6687,90 @@ def blued():  # A sphere under the sky, through a lens out of focus: every draw,
                 cells, abs(means - references).max())
     bpy.context.window.scene, preferences.device = shown, device
 blued()
+
+# Cycles' light paths, ReSTIR off, on OptiX and Vulkan. Inside a smooth sphere of albedo a emitting 1 inward, the camera
+# at its center reads (1 - a^(n+2)) / (1 - a) for n bounces of the sphere's kind at most: the last one's light sample
+# or the emission met past it the last term
+def held(made, name, material, location, rotation=(0, 0, 0), make=lambda bm: bmesh.ops.create_grid(bm, size=1)):
+    data, bm = bpy.data.meshes.new(name), bmesh.new()  # An object of the material in the scene, a square of side 2
+    make(bm), bm.to_mesh(data), bm.free(), data.shade_smooth(), data.materials.append(material)
+    made.collection.objects.link(ob := bpy.data.objects.new(name, data))
+    ob.location, ob.rotation_euler = location, rotation
+def inward(bm):  # A sphere of radius 1 facing in
+    bmesh.ops.create_uvsphere(bm, u_segments=64, v_segments=32, radius=1)
+    bmesh.ops.reverse_faces(bm, faces=bm.faces)
+def bounded(name, node):  # The black world's scene inside a sphere of the shader node, half reflecting, emitting 1
+    made = new(name, 16, 1024, (0, 0, 0))
+    material, shader = surfaced(name, node)
+    shader.inputs['Color'].default_value, made.flex_restir = (0.5, 0.5, 0.5, 1), False
+    if 'Roughness' in shader.inputs: shader.inputs['Roughness'].default_value = 0  # A mirror
+    nodes, links = material.node_tree.nodes, material.node_tree.links
+    glow, added = nodes.new('ShaderNodeEmission'), nodes.new('ShaderNodeAddShader')
+    links.new(shader.outputs[0], added.inputs[0]), links.new(glow.outputs[0], added.inputs[1])
+    links.new(added.outputs[0], nodes['Material Output'].inputs['Surface'])
+    held(made, name, material, (0, 0, 0), make=inward)
+    made.camera = bpy.data.objects.new(name, bpy.data.cameras.new(name))
+    made.collection.objects.link(made.camera)
+    return made
+furnaces = [(kind, bounded(f'{kind} bounces', node)) for kind, node in (('diffuse', 'ShaderNodeBsdfDiffuse'),
+    ('glossy', 'ShaderNodeBsdfGlossy'))]
+# Half Lambert, half mirror, each of albedo a, without reflective caustics: the mirror dropped past a diffuse bounce,
+# L_D = 1 / (1 - a/2) past one and L = (1 + a/2 L_D) / (1 - a/2) = 16/9 at a = 0.5
+mixed = bounded('caustics', 'ShaderNodeBsdfDiffuse')
+tree = mixed.collection.objects['caustics'].data.materials[0].node_tree
+lobe, mix = tree.nodes.new('ShaderNodeBsdfGlossy'), tree.nodes.new('ShaderNodeMixShader')
+lobe.inputs['Color'].default_value, lobe.inputs['Roughness'].default_value = (0.5, 0.5, 0.5, 1), 0
+tree.links.new(tree.nodes['Diffuse BSDF'].outputs[0], mix.inputs[1]), tree.links.new(lobe.outputs[0], mix.inputs[2])
+tree.links.new(mix.outputs[0], tree.nodes['Add Shader'].inputs[0])
+mixed.cycles.caustics_reflective = False
+# Four Transparent BSDF sheets before an emitter: seen through them while 4 transparent bounces are allowed, not at 3.
+# Seen straight, an emitter of 10 reads the direct light clamp, the world too; past two mirrors, the indirect one
+def looking(name):  # The black world's scene, its orthographic camera looking down from height 1
+    made = new(name, 16, 16, (0, 0, 0))
+    made.camera = bpy.data.objects.new(name, bpy.data.cameras.new(name))
+    made.collection.objects.link(made.camera)
+    made.camera.location.z, made.camera.data.type, made.camera.data.ortho_scale = 1, 'ORTHO', 0.5
+    made.flex_restir = False
+    return made
+glow, emission = surfaced('ten', 'ShaderNodeEmission')
+emission.inputs['Strength'].default_value = 10
+sheets, facing, mirrored, bright = looking('sheets'), looking('facing'), looking('mirrored'), looking('bright')
+for k in range(4): held(sheets, f'sheet {k}', surfaced(f'sheet {k}', 'ShaderNodeBsdfTransparent')[0], (0, 0, -k))
+held(sheets, 'behind', glow, (0, 0, -4)), held(facing, 'glow', glow, (0, 0, 0))
+mirror, shiny = surfaced('mirror', 'ShaderNodeBsdfGlossy')
+shiny.inputs['Color'].default_value, shiny.inputs['Roughness'].default_value = (1, 1, 1, 1), 0
+held(mirrored, 'first', mirror, (0, 0, -1), (0, math.pi / 4, 0)), held(mirrored, 'second', mirror, (2, 0, -1),
+    (0, -math.pi / 4, 0)), held(mirrored, 'above', glow, (2, 0, 2), (math.pi, 0, 0))
+bright.world.node_tree.nodes['Background'].inputs['Color'].default_value = (10, 10, 10, 1)
+# A Lambert floor lit by a small lamp and, a caustic, its image in a mirror beside it: Filter Glossy roughens the mirror
+# past the floor's bounce, less noise at about the same light (Cycles the referee of its bias in ws4's gate)
+blurred = looking('filter glossy')
+blurred.camera.data.ortho_scale, blurred.flex_samples = 2, 64
+held(blurred, 'floor', surfaced('floor', 'ShaderNodeBsdfDiffuse')[0], (0, 0, 0))
+held(blurred, 'side mirror', mirror, (1.2, 0, 0.5), (0, -math.pi / 2, 0))  # Facing the floor
+lamp, lit = surfaced('lamp', 'ShaderNodeEmission')
+lit.inputs['Strength'].default_value = 2000
+held(blurred, 'lamp', lamp, (0.6, 0, 1.5), (math.pi, 0, 0), lambda bm: bmesh.ops.create_grid(bm, size=0.05))
+noise = lambda image: (image - image.reshape(4, 4, 4, 4, 3).mean((1, 3)).repeat(4, 0).repeat(4, 1)).std()
+for preferences.device in ('OPTIX', 'VULKAN'):
+    for kind, made in furnaces:
+        for n, total in ((0, 16), (1, 16), (2, 16), (3, 1)):
+            setattr(made.cycles, kind + '_bounces', n), setattr(made.cycles, 'max_bounces', total)
+            m, read = min(n, total), render(made, 16).mean()
+            assert abs(read / (2 - 0.5 ** (m + 1)) - 1) < 0.01, (f'{kind} bounces', preferences.device, n, total, read)
+    for T, expected in ((4, 10), (3, 0)):
+        sheets.cycles.transparent_max_bounces = T
+        assert numpy.allclose(render(sheets, 16), expected, atol=0.01), ('transparent bounces', preferences.device, T)
+    read = render(mixed, 16).mean()
+    assert abs(read / (16 / 9) - 1) < 0.01, ('reflective caustics off', preferences.device, read)
+    sharp = render(blurred, 16)
+    blurred.cycles.blur_glossy = 1
+    soft, blurred.cycles.blur_glossy = render(blurred, 16), 0
+    assert noise(soft) < 0.8 * noise(sharp) and abs(soft.mean() / sharp.mean() - 1) < 0.2, ('filter glossy',
+        preferences.device, noise(soft), noise(sharp), soft.mean(), sharp.mean())
+    for made, clamp, expected in ((facing, 'direct', 5.5), (bright, 'direct', 5.5), (mirrored, 'indirect', 3)):
+        for value, read in ((expected, expected), (0, 10)):
+            setattr(made.cycles, f'sample_clamp_{clamp}', value)
+            assert numpy.allclose(render(made, 16), read, atol=0.01), (f'{clamp} clamp', made.name, value,
+                preferences.device)
+preferences.device = 'OPTIX'
