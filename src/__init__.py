@@ -177,6 +177,10 @@ PANELS = (
     'RENDER_PT_output_color_management', 'RENDER_PT_simplify', 'RENDER_PT_simplify_render',
     'RENDER_PT_simplify_viewport',
     *(panel.__name__ for panel in CAMERA_PANELS if panel.__name__ != 'DATA_PT_camera_stereoscopy'))  # One view
+# Cycles' Light Paths panels, whose settings light_paths() reads: shown by their own sets of engines, as their base's
+# set is all of Cycles' panels'
+LIGHT_PATH_PANELS = ('CYCLES_RENDER_PT_light_paths', 'CYCLES_RENDER_PT_light_paths_max_bounces',
+    'CYCLES_RENDER_PT_light_paths_clamping', 'CYCLES_RENDER_PT_light_paths_caustics')
 SCENE, REQUEST, UPDATE, STEPS = range(4)  # Kinds of what the renderer is piped
 STRANDS = 2  # An instance's flag in place of whether in world space: of strands, in its object's space
 
@@ -3798,7 +3802,7 @@ class Sampling:  # Quality settings of the viewport or of renders, as Cycles' Sa
 
     def draw(self, context):
         self.layout.use_property_split = True
-        for name in ('samples', 'bounces', 'paths', 'noise_size'):
+        for name in ('samples', 'paths', 'noise_size'):
             self.layout.prop(context.scene, PREFIXES[self.viewport] + name)
         denoise = self.layout.row()
         denoise.active = device() == 'OPTIX'
@@ -3814,6 +3818,10 @@ class Sampling:  # Quality settings of the viewport or of renders, as Cycles' Sa
         elif context.scene.flex_preview_denoiser == 'DLSS':
             column.label(text='Requires NVIDIA GPU with compute capability 7.5 and NVIDIA driver version 620 or newer',
                 icon='INFO')
+
+def capped(self, context):  # Drawn below Cycles' Max Bounces: the most the walk takes
+    if context.engine == Flex.bl_idname:
+        self.layout.label(text=f'Flex traces at most {MAX_BOUNCES} bounces of each kind', icon='INFO')
 
 class RENDER_PT_flex_viewport(Sampling, bpy.types.Panel):
     bl_label = 'Viewport'
@@ -3941,8 +3949,6 @@ class RENDER_PT_flex_render_restir(ReSTIR, bpy.types.Panel):
 QUALITY = {
     'flex_samples': bpy.props.IntProperty(name='Max Samples', description='Paths traced per pixel',
         default=1024, min=1),
-    'flex_bounces': bpy.props.IntProperty(name='Max Bounces',
-        description='Bounces of a path after the surface the camera sees', default=16, min=0, max=16),
     'flex_paths': bpy.props.IntProperty(name='Paths per Sample',
         description='Paths traced per pixel and sample, the initial candidates of ReSTIR', default=1, min=1, max=32),
     'flex_noise_size': bpy.props.IntProperty(name='Noise Size', description='Side of the blue-noise tensor every '
@@ -4048,6 +4054,9 @@ def register():
     preferences = bpy.context.preferences.addons[__package__].preferences
     if runnable and preferences.device not in runnable: preferences.device = runnable[0]
     for name in PANELS: getattr(bpy.types, name).COMPAT_ENGINES.add(Flex.bl_idname)
+    for name in LIGHT_PATH_PANELS: setattr(getattr(bpy.types, name), 'COMPAT_ENGINES',
+        getattr(bpy.types, name).COMPAT_ENGINES | {Flex.bl_idname})
+    bpy.types.CYCLES_RENDER_PT_light_paths_max_bounces.append(capped)
     for handlers, handler in HANDLERS: handlers.append(handler)
 
 def unregister():
@@ -4055,6 +4064,9 @@ def unregister():
     bpy.app.timers.unregister(reload)
     for handlers, handler in HANDLERS: handlers.remove(handler)
     for name in PANELS: getattr(bpy.types, name).COMPAT_ENGINES.remove(Flex.bl_idname)
+    if hasattr(bpy.types, LIGHT_PATH_PANELS[0]):  # Gone with their sets where Cycles unregistered first, as on quitting
+        bpy.types.CYCLES_RENDER_PT_light_paths_max_bounces.remove(capped)
+        for name in LIGHT_PATH_PANELS: delattr(getattr(bpy.types, name), 'COMPAT_ENGINES')
     for cls in reversed(CLASSES): bpy.utils.unregister_class(cls)
     for name in PROPERTIES: delattr(bpy.types.Scene, name)
     for name in WORLD_PROPERTIES: delattr(bpy.types.World, name)
