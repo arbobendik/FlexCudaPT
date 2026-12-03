@@ -10,9 +10,15 @@ COLOR = (0.8, 0.2, 0.1)
 TEXELS = ((1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1))  # 2x2 texture, bottom row first
 SKY = (0.1, 0.2, 0.4)
 
+def lightpaths(scene):  # Cycles' light paths as Flex traced before reading them: 16 bounces of any kind, unclamped
+    c = scene.cycles
+    c.max_bounces, c.sample_clamp_indirect, c.blur_glossy = 16, 0, 0
+    for name in ('diffuse', 'glossy', 'transmission', 'volume', 'transparent_max'): setattr(c, name + '_bounces', 30)
+
 def new(name, size=SIZE, samples=256, sky=SKY):  # Scene Flex renders into an EXR, size x size pixels, under the sky
     scene = bpy.data.scenes.new(name)
     scene.render.engine = 'FLEX'
+    lightpaths(scene)
     scene.render.resolution_x = scene.render.resolution_y = size
     scene.flex_samples = samples
     scene.render.image_settings.file_format = 'OPEN_EXR'
@@ -316,6 +322,7 @@ with offscreen.bind():
     assert 0 < viewport.memory[0] <= viewport.memory[1], 'memory stats'
     while viewport.__dict__.pop('redraw', False): viewport.view_draw(context, depsgraph)  # Until the sample limit
     drawn = numpy.array(gpu.state.active_framebuffer_get().read_color(0, 0, SIZE, SIZE, 4, 0, 'FLOAT').to_list())
+    assert (viewport.texture.width, viewport.texture.height) == (SIZE, SIZE), 'viewport traced at its size, no DLSS'
 assert numpy.allclose(drawn[:56, :, :3], pixels[:56], rtol=0.05, atol=0.01), 'viewport'
 # Light sampling passes through the cutout and emission it reaches is not added again: the cutout changes no light
 bpy.data.objects['cutout'].hide_render = True
@@ -526,7 +533,7 @@ scene.flex_restir = False
 pixels = render()[:56]
 assert pixels.sum(2).min() > 0, 'textured light sampling'
 def mis_render(bounces, reuse):
-    scene.flex_bounces, scene.flex_restir = bounces, reuse
+    scene.cycles.max_bounces, scene.flex_restir = bounces, reuse
     return render()[:56]
 
 # MIS preserves the rough BSDF's energy and adds the smooth dielectric's delta reflection, with and without reuse.
@@ -534,7 +541,7 @@ bpy.data.objects['bright'].hide_render = True
 dim.id_data.links.remove(dim.inputs['Emission Color'].links[0])
 floor.inputs['IOR'].default_value = 1.5
 scene.flex_samples = 4096
-bounces = scene.flex_bounces
+bounces = scene.cycles.max_bounces
 for roughness in (0, 1):
     floor.inputs['Roughness'].default_value = roughness
     direct = mis_render(0, False)
@@ -680,7 +687,7 @@ metal = mis_render(0, False)
 cutout.inputs['Base Color'].default_value, cutout.inputs['Metallic'].default_value = (0.25, 0.25, 0.25, 1), 0
 assert metal.mean() > 0.05 and numpy.isclose(mis_render(0, False).mean(), metal.mean(), rtol=0.01), (
     'metallic straight transmission', metal.mean())
-scene.flex_bounces = bounces
+scene.cycles.max_bounces = bounces
 scene.flex_restir = True
 # Through a slab of white glass of IOR 1 and depth 0.5 under the white sky, a Volume Absorption of the color and density 1
 # passes its transmittance over unit distance, exp(color - 1), to the power of depth, as FlexLight's Beer's law
@@ -779,7 +786,7 @@ assert 0 < ratio[2] < ratio[1] < ratio[0] < 0.9, f'shadow absorption: {ratio}'
 for reuse in (False, True):
     pixels = mis_render(3, reuse)
     assert numpy.allclose(pixels.mean((0, 1)), direct.mean((0, 1)), rtol=0.01), 'MIS shadow absorption'
-scene.flex_bounces = bounces
+scene.cycles.max_bounces = bounces
 
 # Camera controls remain visible with Flex selected; a small emitter on black measures its lens's bokeh.
 context = types.SimpleNamespace(engine='FLEX', camera=scene.camera.data)
@@ -795,41 +802,49 @@ for kind in ('viewport', 'render'):
 module['quality'], split = quality, new('split')
 assert all(getattr(split, 'flex_preview_' + name[5:]) == getattr(split, name) for name in flex.QUALITY
     if name != 'flex_samples'), 'viewport defaults'
-split.flex_preview_bounces, split.flex_preview_samples = 0, 8
-assert flex.settings(split, True, 'OPTIX', 64, 64)[3] == 0 and \
-    flex.settings(split, False, 'OPTIX', 64, 64)[3] == 16 and flex.sampling(split, True, True)[0] == 8 and \
+split.flex_preview_paths, split.flex_preview_samples = 2, 8
+assert flex.settings(split, True, 'OPTIX', 64, 64)[4] == 2 and \
+    flex.settings(split, False, 'OPTIX', 64, 64)[4] == 1 and flex.sampling(split, True, True)[0] == 8 and \
     flex.sampling(split, False, False)[0] == 256, 'viewport settings'
 for viewport, prefix in ((True, 'flex_preview_'), (False, 'flex_')):
     flex.Sampling.draw(types.SimpleNamespace(layout=(layout := types.SimpleNamespace(drawn=[], row=lambda: layout,
         column=lambda: layout, prop=lambda _, name, **__: layout.drawn.append(name))), viewport=viewport),
         types.SimpleNamespace(scene=split))
-    assert layout.drawn == [prefix + name for name in ('samples', 'bounces', 'paths', 'noise_size', 'denoise')] + [
+    assert layout.drawn == [prefix + name for name in ('samples', 'paths', 'noise_size', 'denoise')] + [
         'flex_preview_denoiser'] * viewport, prefix
 # DLSS where the renderer has it: denoise level 3 at its Upscale Mode where it runs, from 32 x 32 on OptiX, else none
 if flex.dlss < 2:
     split.flex_preview_denoise, split.flex_preview_denoiser = True, 'DLSS'
     split.flex_preview_denoising_upscale_quality = 'PERFORMANCE'
     shown = flex.settings(split, True, 'OPTIX', 64, 32)
-    assert (shown[5], shown[7]) == ((3, 3) if flex.dlss == 0 else (0, 0)) and shown[-2:] == (64, 32) and not any(
+    assert (shown[5], shown[-3]) == ((3, 3) if flex.dlss == 0 else (0, 0)) and shown[-2:] == (64, 32) and not any(
         flex.settings(split, True, device, *size)[5] for device, size in (('OPTIX', (31, 64)), ('VULKAN', (64, 64)))), \
         ('DLSS settings', flex.dlss)
     split.flex_preview_denoiser = 'OPTIX'
 module['quality'] = lambda scene, viewport: quality(scene, False)
+# Cycles' light paths, the viewport's and renders' alike, as Blender holds them, each count at most the walk's; their
+# panels drawn for Flex
+untouched, lit = bpy.data.scenes.new('untouched'), new('lit')
+lit.cycles.diffuse_bounces, lit.cycles.sample_clamp_direct, lit.cycles.caustics_refractive = 40, 5.5, False
+assert flex.light_paths(untouched) == (12, 4, 4, 12, 0, 8, 0, 10, 1, 3) and flex.light_paths(lit) == (16, 30, 30, 30,
+    30, 30, 5.5, 0, 0, 1) and flex.settings(lit, True, 'VULKAN', 8, 8)[3:16] == (16, 1, 0, 512, 30, 30, 30, 30, 30,
+    5.5, 0, 0, 1) and all(getattr(bpy.types, name).poll(context) for name in flex.LIGHT_PATH_PANELS), 'light paths'
+bpy.data.scenes.remove(untouched)
 # A scene saved before the viewport's copies opens with them as the settings it was traced with
 saved, path = new('saved'), bpy.app.tempdir + 'saved.blend'
-saved.flex_bounces = 7
+saved.flex_paths = 7
 for name in flex.QUALITY: saved.property_unset('flex_preview_' + name[5:])
 bpy.data.libraries.write(path, {saved})
 assert not subprocess.run([bpy.app.binary_path, '-b', path, '--python-exit-code', '1', '--python-expr',
-    'import bpy, sys; sys.exit(bpy.data.scenes["saved"].flex_preview_bounces != 7)']).returncode, 'older copies'
+    'import bpy, sys; sys.exit(bpy.data.scenes["saved"].flex_preview_paths != 7)']).returncode, 'older copies'
 # One saved since keeps its viewport's own, its defaults too
 fresh, path = new('fresh'), bpy.app.tempdir + 'fresh.blend'
-fresh.flex_bounces = 7
+fresh.flex_paths = 7
 assert flex.kept in bpy.app.handlers.save_pre, 'copies kept on saving'
 flex.kept()
 bpy.data.libraries.write(path, {fresh})
 assert not subprocess.run([bpy.app.binary_path, '-b', path, '--python-exit-code', '1', '--python-expr',
-    'import bpy, sys; sys.exit(bpy.data.scenes["fresh"].flex_preview_bounces == 7)']).returncode, 'newer copies'
+    'import bpy, sys; sys.exit(bpy.data.scenes["fresh"].flex_preview_paths == 7)']).returncode, 'newer copies'
 for ob in scene.objects: ob.hide_render = ob != scene.camera
 scene.render.use_border = False
 scene.camera.data.angle, scene.flex_samples = math.pi / 2, 512
@@ -1348,6 +1363,7 @@ def summarized(expression, table, scales, depth=[0]):  # The top expressions sum
     return value
 bumped = bpy.data.scenes.new('bumped')
 bumped.render.engine, bumped.flex_samples = 'FLEX', 256
+lightpaths(bumped)
 bumped.render.resolution_x = bumped.render.resolution_y = 128
 bumped.render.image_settings.file_format, bumped.render.filepath = 'OPEN_EXR', bpy.app.tempdir + 'bumped.exr'
 bumped.world = bpy.data.worlds.new('dark')
@@ -1620,7 +1636,7 @@ bpy.context.window.scene = shown
 haze = new('haze')
 haze.flex_samples = 1024  # The bands within 2% at over 8 times their spread across rows
 haze.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
-haze.flex_bounces, haze.camera = 1, bpy.data.objects.new('haze camera', bpy.data.cameras.new('haze camera'))
+haze.cycles.max_bounces, haze.camera = 0, bpy.data.objects.new('haze camera', bpy.data.cameras.new('haze camera'))
 haze.collection.objects.link(haze.camera)
 haze.camera.data.type, haze.camera.data.ortho_scale, haze.camera.location = 'ORTHO', 2, (0, 0, 3)
 haze.collection.objects.link(cube := bpy.data.objects.new('haze', mesh.copy()))
@@ -1643,7 +1659,7 @@ preferences.device = device
 # lit and seen as before, matches itself under a majorant 4 above, of density 2 (Fac + 2 x - 2 x), within 2% at 64
 # samples, where 0.3 of its majorant leaves it 6% bright
 noisy = new('noisy')
-noisy.flex_samples, noisy.flex_bounces, noisy.camera = 64, 1, haze.camera
+noisy.flex_samples, noisy.cycles.max_bounces, noisy.camera = 64, 0, haze.camera
 noisy.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
 noisy.collection.objects.link(haze.camera)
 noisy.collection.objects.link(sun)
@@ -1692,15 +1708,15 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     for height in (20, 50):
         disk_object.location.z, behind.camera.location.z = height, height / 2
         behind.camera.data.ortho_scale, behind.camera.data.clip_end = height, height
-        for behind.flex_bounces in (0, 1):
+        for behind.cycles.max_bounces in (0, 1):
             bpy.ops.render.render(scene=behind.name, write_still=True)
             seen = numpy.array(bpy.data.images.load(behind.render.filepath).pixels)
             assert seen.reshape(-1, 4)[:, :3].max() == 0, ('behind an area light', preferences.device, height,
-                behind.flex_bounces, seen.reshape(-1, 4)[:, :3].mean())
+                behind.cycles.max_bounces, seen.reshape(-1, 4)[:, :3].mean())
     disk_object.rotation_euler, disk_object.location.z = (0, 0, 0), 2  # Facing down
     disk_light.energy = math.pi * math.pi * (4 + 0.25)
     behind.camera.location.z, behind.camera.data.ortho_scale, behind.camera.data.clip_end = 1, 0.05, 2
-    behind.flex_bounces = 0
+    behind.cycles.max_bounces = 0
     seen = render(behind).mean()
     assert abs(seen - 1) < 0.01, ('in front of an area light', preferences.device, seen)
     # Through a dim area light between them, facing up, the same, lights occluding none
@@ -1716,7 +1732,7 @@ preferences.device = device
 # 1e4, under an angle-0 sun of pi straight down and seen straight down, once, reads (1 - exp(-4e4)) / 8 = 1 / 8 by its
 # single scattering, the most from vertices within 1e-4 of the top face, whose shadow rays must leave it there
 dense = new('dense')
-dense.flex_bounces, dense.camera = 1, haze.camera
+dense.cycles.max_bounces, dense.camera = 0, haze.camera
 dense.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
 dense.collection.objects.link(haze.camera)
 dense.collection.objects.link(cube := bpy.data.objects.new('dense', mesh.copy()))
@@ -1730,10 +1746,10 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     assert abs(seen * 8 - 1) < 0.02, ('light leaving a dense medium', preferences.device, seen * 8)
 preferences.device = device
 # A fog of constant gray extinction, its free flights drawn exactly, renders as tracked: Principled Volume of density 1,
-# its color and its emission (0.5) of a noise mixing two colors, lit and seen as before over 2 bounces, matches its
+# its color and its emission (0.5) of a noise mixing two colors, lit and seen as before over 1 bounce, matches its
 # twin of density 1 + Fac - Fac, whose bound spreads so that it tracks under a majorant 2, within 2% on both backends
 exact = new('exact fog')
-exact.flex_samples, exact.flex_bounces, exact.camera = 256, 2, haze.camera
+exact.flex_samples, exact.cycles.max_bounces, exact.camera = 256, 1, haze.camera
 exact.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
 exact.collection.objects.link(haze.camera)
 exact.collection.objects.link(sun)
@@ -1761,7 +1777,7 @@ preferences.device = device
 # without bounces, reads exp(-1) in every pixel, where tracking reads 0 or 1; the export marks its majorant exact by
 # its sign, -1, and a density of the noise tracked, positive
 gray = new('gray fog')
-gray.flex_samples, gray.flex_bounces, gray.flex_restir, gray.flex_denoise = 1, 0, False, False
+gray.flex_samples, gray.cycles.max_bounces, gray.flex_restir, gray.flex_denoise = 1, 0, False, False
 gray.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
 for name, size, z in (('gray floor', 8, 0), ('gray fog', 4, 2.5)):
     data = bpy.data.meshes.new(name)
@@ -1834,7 +1850,7 @@ for preferences.device in ('OPTIX', 'VULKAN'):
 preferences.device = device
 def fogged(name, scale, size=16):  # A black world's scene, no bounces, its camera looking down inside a white scatterer
     made = new(name, size, 1024, (0, 0, 0))
-    made.flex_bounces, made.camera = 0, bpy.data.objects.new(name, bpy.data.cameras.new(name))
+    made.cycles.max_bounces, made.camera = 0, bpy.data.objects.new(name, bpy.data.cameras.new(name))
     made.collection.objects.link(made.camera)
     made.camera.data.type, made.camera.data.ortho_scale, made.camera.data.clip_start = 'ORTHO', 0.1, 0.01
     mesh = bpy.data.meshes.new(name)
@@ -2768,7 +2784,7 @@ for device in ('OPTIX', 'VULKAN'):
 # their spheres cross where two surfaces lie 1e-4 apart, which once held a ray between them forever, on both backends
 scene = new('hidden lights')
 scene.render.resolution_x, scene.render.resolution_y = 1280, 720
-scene.flex_samples, scene.flex_restir, scene.flex_neighbors, scene.flex_bounces = 64, True, 3, 16
+scene.flex_samples, scene.flex_restir, scene.flex_neighbors, scene.cycles.max_bounces = 64, True, 3, 16
 scene.camera = add(bpy.data.cameras.new('hidden lights'), (0, 0, 0))
 scene.camera.matrix_world = Matrix(((0.776316, 0.127446, 0.617326, 4.49636),
     (0.630344, -0.157011, -0.760272, -8.036633), (3.4e-05, 0.979339, -0.202225, 0.634935), (0, 0, 0, 1)))
@@ -2947,7 +2963,7 @@ walls.node_tree.links.new(walls.node_tree.nodes.new('ShaderNodeEmission').output
     walls.node_tree.nodes['Material Output'].inputs['Surface'])
 walls.node_tree.links.new(thick.outputs[0], walls.node_tree.nodes['Material Output'].inputs['Volume'])
 add(box, (0, 0, 0))
-scene.camera, scene.flex_bounces = add(bpy.data.cameras.new('phase furnace'), (0, 0, 0)), 64
+scene.camera, scene.cycles.max_bounces = add(bpy.data.cameras.new('phase furnace'), (0, 0, 0)), 64
 for device in ('OPTIX', 'VULKAN'):
     preferences.device = device
     for thick.inputs['Anisotropy'].default_value in (0.9, 1, -1):
@@ -4836,7 +4852,7 @@ preferences.device = 'OPTIX'
 # behind it, in the wedge between its face and its shading plane, reads exactly 0 at 256 samples under a black sky, on
 # both backends; the light moved in front lights it
 scene = opened('leak')
-scene.flex_bounces, scene.flex_denoise = 8, False
+scene.cycles.max_bounces, scene.flex_denoise = 8, False
 scene.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
 leak_white = bpy.data.materials.new('leak white')
 leak_white.node_tree.nodes['Principled BSDF'].inputs['Base Color'].default_value = (1, 1, 1, 1)
@@ -4898,7 +4914,7 @@ for seen, offset, roughness, scene.flex_samples in ((0, 0, 0.3, 256), (85, 2, 0.
     for device in ('OPTIX', 'VULKAN'):
         ways = []
         for bounces, world in ((16, 0), (0, 0), (16, 1)):  # Weighed, light sampling alone, bounces alone
-            scene.flex_bounces, background.default_value = bounces, (world,) * 3 + (1,)
+            scene.cycles.max_bounces, background.default_value = bounces, (world,) * 3 + (1,)
             bpy.data.objects['enclosure'].hide_render = bool(world)
             ways.append(render_on(device)[8:56, 28:36].mean())  # Within the strand's 0.2 of the view's 1
         assert max(abs(lit - 1) for lit in ways) < 0.01 and max(ways) - min(ways) < 0.01, \
@@ -4989,7 +5005,7 @@ def viewed(made, name, make, color, location, rotation):  # With a diffuse mesh,
 furnace = viewed(imaged('image furnace', numpy.ones((32, 64, 3))), 'image furnace',
     lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=64, v_segments=32, radius=1), (1, 1, 1), (0, -3, 0),
     (math.pi / 2, 0, 0))
-furnace.camera.data.ortho_scale, furnace.flex_bounces = 1.2, 64
+furnace.camera.data.ortho_scale, furnace.cycles.max_bounces = 1.2, 64
 hot = numpy.zeros((32, 64, 3))
 hot[32 - 1 - 8, 10] = 1000  # Rows from the bottom
 texel = viewed(imaged('hot texel', hot), 'hot texel', lambda bm: bmesh.ops.create_grid(bm, size=1), (0.5, 0.5, 0.5),
@@ -6139,7 +6155,7 @@ assert drawn == ['custom_mode', 'custom_shader', 'object.camera_custom_update', 
 # and the pixels', not the coat's. The furnace read exactly 1 in all 16, held by a float's resolution of the mean
 scene = new('coat', sky=(1, 1, 1))
 scene.camera = add(bpy.data.cameras.new('coat'), (0, 0, 10))
-scene.camera.data.angle, scene.flex_restir, scene.flex_bounces = 2 * math.atan(0.12), False, 16
+scene.camera.data.angle, scene.flex_restir, scene.cycles.max_bounces = 2 * math.atan(0.12), False, 16
 coat = shape('coat', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=128, v_segments=64, radius=1), (0, 0, 0))
 bpy.data.meshes['coat'].shade_smooth()
 for name, value in (('Base Color', (0, 0, 0, 1)), ('Specular IOR Level', 0), ('Coat Weight', 1), ('Coat IOR', 1.5),
@@ -6201,7 +6217,7 @@ for shown, read in (('clear sheet', (0.8, 0.4, 0.2)), ('clear box', (0.64, 0.16,
     for name in ('portal', 'clear sheet', 'clear box'): bpy.data.objects[name].hide_render = name != shown
     assert numpy.allclose(render().mean((0, 1)), read, rtol=0.01), shown
 bpy.data.objects['clear box'].hide_render = True
-bpy.data.objects['portal'].hide_render, scene.camera.location.z, scene.flex_bounces = True, 4, 16
+bpy.data.objects['portal'].hide_render, scene.camera.location.z, scene.cycles.max_bounces = True, 4, 16
 spheres = shape('refraction', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=64, v_segments=32, radius=1),
     (0, 0, 0)).id_data
 bpy.data.meshes['refraction'].shade_smooth()
@@ -6221,7 +6237,7 @@ assert numpy.array_equal(*renders) and 0.99 <= renders[0][24:40, 24:40].mean() <
 # 1024 samples; with it, whose reuse spreads a wavelength's color over neighbours, in luminance within 0.015, 4 SD
 scene = opened('dispersion', sky=(1, 1, 1))
 scene.camera = add(bpy.data.cameras.new('dispersion'), (0, 0, 4))
-scene.camera.data.angle, scene.flex_samples, scene.flex_bounces = 2 * math.atan(0.3), 1024, 16
+scene.camera.data.angle, scene.flex_samples, scene.cycles.max_bounces = 2 * math.atan(0.3), 1024, 16
 spread = shape('dispersive', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=64, v_segments=32, radius=1),
     (0, 0, 0))
 bpy.data.meshes['dispersive'].shade_smooth()
@@ -6257,7 +6273,7 @@ scene = opened('prism', sky=(0, 0, 0))
 scene.render.resolution_x = scene.render.resolution_y = 32
 scene.camera = add(bpy.data.cameras.new('prism'), (-3, 0, 0), (math.pi / 2, 0, -math.pi / 2))
 scene.camera.data.type, scene.camera.data.ortho_scale, scene.flex_samples = 'ORTHO', 0.2, 1024
-scene.flex_restir, scene.flex_bounces = False, 16
+scene.flex_restir, scene.cycles.max_bounces = False, 16
 turn, corners = math.asin(0.75) - math.pi / 6, [(0, 3 ** -0.5), (-0.5, -0.5 * 3 ** -0.5), (0.5, -0.5 * 3 ** -0.5)]
 def prismed(bm):  # Its x, z corners around the centroid, along y
     v = [bm.verts.new((x, y, z)) for y in (-1, 1) for x, z in corners]
