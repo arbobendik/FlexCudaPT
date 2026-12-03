@@ -376,6 +376,16 @@ static __device__ uint2 fcptEnvironmentCdfSize() {
 static __device__ uint2 fcptEnvironmentMapSize() { return make_uint2(2, 2); }
 static __device__ float3 fcptAmbient() { return make_float3(0, 0, 0); }
 static __device__ unsigned fcptMaxBounces() { return hookScene().settings.bounces; }
+// The Cycles light paths past the bounces, as Blender holds them: the per-kind bounces in six bits each (diffuse,
+// glossy, transmission, volume, transparent), the clamps, Filter Glossy and the caustics
+static __device__ unsigned fcptBounceLimits() {
+    const Settings& s = hookScene().settings;
+    return s.diffuse | s.glossy << 6 | s.transmission << 12 | s.volume << 18 | s.transparent << 24;
+}
+static __device__ float fcptClampDirect() { return hookScene().settings.clampDirect; }
+static __device__ float fcptClampIndirect() { return hookScene().settings.clampIndirect; }
+static __device__ float fcptFilterGlossy() { return hookScene().settings.filterGlossy; }
+static __device__ unsigned fcptCaustics() { return hookScene().settings.caustics; }
 static __device__ FKHit fcptReservoirHit(Reservoir r) { return {r.rc.uv, r.rc.instance, r.rc.triangle, 0, 0}; }
 static __device__ void fcptWithReservoirHit(Reservoir* r, const FKHit* hit) { r->rc = nativeHit(*hit); }
 // Reuse-pass hooks: a pixel's domain is its seed's camera ray (pixelDomain); none off the image or on a miss
