@@ -176,9 +176,13 @@ static_assert(sizeof(uint4) + sizeof(ReservoirTail) == sizeof(Reservoir), "split
 struct Shift { float3 f; float jac; };
 // Of the scene: whether ReSTIR reuses paths, whether it lowers temporal reuse where samples repeat, which biases it, the
 // spatial neighbors it reuses from, the bounces of a path after the camera's hit and the paths per pixel and sample,
-// its denoising (1 once, 2 every result, 3 by DLSS), the side of its blue-noise tensor, and a triangle of the volume
+// its denoising (1 once, 2 every result, 3 by DLSS), the side of its blue-noise tensor; its Cycles light paths, as
+// Blender holds them: the diffuse, glossy, transmission, volume and transparent bounces; and a triangle of the volume
 // the camera is in, or none
-struct Settings { unsigned restir, decorrelation, neighbors, bounces, paths, denoise, noise, medium; };
+struct Settings {
+    unsigned restir, decorrelation, neighbors, bounces, paths, denoise, noise, diffuse, glossy, transmission, volume,
+        transparent, medium;
+};
 // Reuse texture sizes, different per neighbor to avoid repeating patterns (Sec. 3.2)
 constexpr int PAIRING_SIZES[] = {254, 230, 210};
 // Per triangle of the meshes, in their own space: three vertices, normals, generated points, points in their object,
