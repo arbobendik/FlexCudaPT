@@ -6891,3 +6891,53 @@ def blued():  # A sphere under the sky, through a lens out of focus: every draw,
                 cells, abs(means - references).max())
     bpy.context.window.scene, preferences.device = shown, device
 blued()
+
+# Cycles' light paths, ReSTIR off, on OptiX and Vulkan. Inside a smooth sphere of albedo a emitting 1 inward, the camera
+# at its center reads (1 - a^(n+2)) / (1 - a) for n bounces of the sphere's kind at most: the last one's light sample
+# or the emission met past it the last term
+def held(made, name, material, location, rotation=(0, 0, 0), make=lambda bm: bmesh.ops.create_grid(bm, size=1)):
+    data, bm = bpy.data.meshes.new(name), bmesh.new()  # An object of the material in the scene, a square of side 2
+    make(bm), bm.to_mesh(data), bm.free(), data.shade_smooth(), data.materials.append(material)
+    made.collection.objects.link(ob := bpy.data.objects.new(name, data))
+    ob.location, ob.rotation_euler = location, rotation
+def inward(bm):  # A sphere of radius 1 facing in
+    bmesh.ops.create_uvsphere(bm, u_segments=64, v_segments=32, radius=1)
+    bmesh.ops.reverse_faces(bm, faces=bm.faces)
+def bounded(name, node):  # The black world's scene inside a sphere of the shader node, half reflecting, emitting 1
+    made = new(name, 16, 1024, (0, 0, 0))
+    material, shader = surfaced(name, node)
+    shader.inputs['Color'].default_value, made.flex_restir = (0.5, 0.5, 0.5, 1), False
+    if 'Roughness' in shader.inputs: shader.inputs['Roughness'].default_value = 0  # A mirror
+    nodes, links = material.node_tree.nodes, material.node_tree.links
+    glow, added = nodes.new('ShaderNodeEmission'), nodes.new('ShaderNodeAddShader')
+    links.new(shader.outputs[0], added.inputs[0]), links.new(glow.outputs[0], added.inputs[1])
+    links.new(added.outputs[0], nodes['Material Output'].inputs['Surface'])
+    held(made, name, material, (0, 0, 0), make=inward)
+    made.camera = bpy.data.objects.new(name, bpy.data.cameras.new(name))
+    made.collection.objects.link(made.camera)
+    return made
+furnaces = [(kind, bounded(f'{kind} bounces', node)) for kind, node in (('diffuse', 'ShaderNodeBsdfDiffuse'),
+    ('glossy', 'ShaderNodeBsdfGlossy'))]
+# Four Transparent BSDF sheets before an emitter: seen through them while 4 transparent bounces are allowed, not at 3.
+def looking(name):  # The black world's scene, its orthographic camera looking down from height 1
+    made = new(name, 16, 16, (0, 0, 0))
+    made.camera = bpy.data.objects.new(name, bpy.data.cameras.new(name))
+    made.collection.objects.link(made.camera)
+    made.camera.location.z, made.camera.data.type, made.camera.data.ortho_scale = 1, 'ORTHO', 0.5
+    made.flex_restir = False
+    return made
+glow, emission = surfaced('ten', 'ShaderNodeEmission')
+emission.inputs['Strength'].default_value = 10
+sheets = looking('sheets')
+for k in range(4): held(sheets, f'sheet {k}', surfaced(f'sheet {k}', 'ShaderNodeBsdfTransparent')[0], (0, 0, -k))
+held(sheets, 'behind', glow, (0, 0, -4))
+for preferences.device in ('OPTIX', 'VULKAN'):
+    for kind, made in furnaces:
+        for n, total in ((0, 16), (1, 16), (2, 16), (3, 1)):
+            setattr(made.cycles, kind + '_bounces', n), setattr(made.cycles, 'max_bounces', total)
+            m, read = min(n, total), render(made, 16).mean()
+            assert abs(read / (2 - 0.5 ** (m + 1)) - 1) < 0.01, (f'{kind} bounces', preferences.device, n, total, read)
+    for T, expected in ((4, 10), (3, 0)):
+        sheets.cycles.transparent_max_bounces = T
+        assert numpy.allclose(render(sheets, 16), expected, atol=0.01), ('transparent bounces', preferences.device, T)
+preferences.device = 'OPTIX'
