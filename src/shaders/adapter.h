@@ -71,6 +71,11 @@ static __device__ uint2 fcptEnvironmentCdfSize();
 static __device__ uint2 fcptEnvironmentMapSize();
 static __device__ float3 fcptAmbient();
 static __device__ unsigned fcptMaxBounces();
+static __device__ unsigned fcptBounceLimits();
+static __device__ float fcptClampDirect();
+static __device__ float fcptClampIndirect();
+static __device__ float fcptFilterGlossy();
+static __device__ unsigned fcptCaustics();
 static __device__ FKHit fcptReservoirHit(Reservoir r);
 static __device__ void fcptWithReservoirHit(Reservoir* r, const FKHit* hit);
 // The reuse passes' hooks (FK_RESTIR_PASSES), over the pixels the image's size spans
