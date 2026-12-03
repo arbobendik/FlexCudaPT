@@ -15,6 +15,7 @@ SPREAD_ZERO = math.radians(5)  # An area light's spread of 0, a parallel beam no
 VIEWPORT_SAMPLES = 4  # Per redraw
 RENDER_SAMPLES = 64  # At most, per update of a final render
 SLOTS = 32  # Values a program keeps for reuse, as the shader's
+MAX_BOUNCES = 30  # Of each kind a path takes at most: FlexKernels' LAST_VERTEX, past which no path goes
 # Operations of two operands whose step takes a constant one as its own value, flagged IMMEDIATE, and LEFT if the first
 IMMEDIATES = ('ADD', 'SUBTRACT', 'MULTIPLY', 'DOT_PRODUCT', 'MAXIMUM', 'LOGARITHM', 'DIVIDE', 'POWER', 'MINIMUM',
     'LESS_THAN', 'MODULO', 'ARCTAN2', 'CROSS_PRODUCT')
@@ -2601,6 +2602,15 @@ def inside(tree, point):
 def quality(scene, viewport): return types.SimpleNamespace(**{name[5:]: getattr(scene, PREFIXES[viewport] + name[5:])
     for name in QUALITY})
 
+# The scene's Cycles light paths, which the viewport and renders share, as Blender holds them: the bounces of a path,
+# then of its diffuse, glossy, transmission, volume and transparent ones, each at most MAX_BOUNCES; the direct and
+# indirect light clamps, Filter Glossy, and its reflective (1) and refractive (2) caustics
+def light_paths(scene):
+    c = scene.cycles
+    return (*(min(getattr(c, name), MAX_BOUNCES) for name in ('max_bounces', 'diffuse_bounces', 'glossy_bounces',
+        'transmission_bounces', 'volume_bounces', 'transparent_max_bounces')), c.sample_clamp_direct,
+        c.sample_clamp_indirect, c.blur_glossy, c.caustics_reflective | c.caustics_refractive << 1)
+
 # The scene's settings of the renderer, in its order, for an output of width x height, which denoises on OptiX alone;
 # the viewport denoises every result, with DLSS at its Upscale Mode where it runs, else not at all, as Cycles, which
 # DLSS does from 32 x 32
@@ -2608,8 +2618,9 @@ def settings(scene, viewport, device, width, height):
     q = quality(scene, viewport)
     chosen = viewport and scene.flex_preview_denoiser == 'DLSS'
     upscaled = chosen and not dlss and min(width, height) >= 32
-    return q.restir, q.decorrelation, q.neighbors, q.bounces, q.paths, (device == 'OPTIX') * q.denoise * (
-        0 if chosen and not upscaled else 1 + viewport + upscaled), 1 << q.noise_size.bit_length() - 1, \
+    bounces, *limits = light_paths(scene)
+    return q.restir, q.decorrelation, q.neighbors, bounces, q.paths, (device == 'OPTIX') * q.denoise * (
+        0 if chosen and not upscaled else 1 + viewport + upscaled), 1 << q.noise_size.bit_length() - 1, *limits, \
         [*UPSCALES].index(scene.flex_preview_denoising_upscale_quality) if upscaled else 0, width, height
 
 # The scene's samples of a view and of one reusing the last one's reservoirs, then the distance and the cosine of the
@@ -3692,9 +3703,9 @@ class Flex(bpy.types.RenderEngine):
         # Request on stdin: sampling, launches, size, settings, the volume the camera is in, the world's box, the
         # camera's origin and its ray direction per NDC x, per NDC y and at the center (orthographic: the rays'
         # offsets), then the thin lens and whether orthographic, the near and far planes' depths, and its panorama.
-        self.requests.write(struct.pack(f'<3I2f{5 + len(settings)}I20fI10f', REQUEST, *sampling, launches, width,
-            height, *settings[:7], medium, self.box, *settings[7:], *matrix.translation, *x, *y, *center, *lens(camera),
-            ortho, near, far, *panorama(camera, width, height, self.lensing)))
+        self.requests.write(struct.pack(f'<3I2f15I3f{len(settings) - 13}I20fI10f', REQUEST, *sampling, launches,
+            width, height, *settings[:16], medium, self.box, *settings[16:], *matrix.translation, *x, *y, *center,
+            *lens(camera), ortho, near, far, *panorama(camera, width, height, self.lensing)))
         self.requests.flush()
         # Launches, memory, the denoising run, the view's samples run regenerating and its sums; none if the renderer
         # stopped, which fails the render
@@ -3761,7 +3772,7 @@ class Flex(bpy.types.RenderEngine):
         camera = context.space_data.camera if context.region_data.view_perspective == 'CAMERA' else None
         # Traced below its size by DLSS's factor
         shown = settings(scene, True, self.device, region.width, region.height)
-        factor = [*UPSCALES.values()][shown[7]]
+        factor = [*UPSCALES.values()][shown[-3]]
         launched, sums = self.trace(max(1, int(region.width / factor)), max(1, int(region.height / factor)),
             sampling(scene, True, True), VIEWPORT_SAMPLES, shown, context.region_data.view_matrix.inverted(),
             context.region_data.window_matrix, camera.evaluated_get(depsgraph) if camera else None,
