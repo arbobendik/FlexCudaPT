@@ -2812,10 +2812,10 @@ class Flex(bpy.types.RenderEngine):
         panoramic = bool(viewer and viewer.type == 'CAMERA' and viewer.data.type in ('PANO', 'CUSTOM'))
         # A custom camera's script, settings and image, which its program holds
         render = depsgraph.scene_eval.render
-        size = [render.resolution_x * render.resolution_percentage // 100, render.resolution_y
+        resolution = [render.resolution_x * render.resolution_percentage // 100, render.resolution_y
             * render.resolution_percentage // 100]
         custom = panoramic and viewer.data.type == 'CUSTOM' and (*script(viewer.data), viewer.data.custom_mode,
-            repr(dict(viewer.data.cycles_custom)), *size,
+            repr(dict(viewer.data.cycles_custom)), *resolution,
             viewer.data.lens, viewer.data.sensor_width, viewer.data.sensor_height, viewer.data.sensor_fit,
             *(getattr(viewer.data.dof, k) for k in ('use_dof', 'focus_distance', 'aperture_fstop', 'aperture_ratio')))
         same = visible == self.visible and not references & changed and panoramic == self.panoramic \
@@ -3514,7 +3514,7 @@ class Flex(bpy.types.RenderEngine):
         world_path = grid[0] and any(marks(x, 'LIGHT_PATH') for x in surface)  # Its sky samples asked per lobe
         world = program(surface)
         materials += [[(*world[:2], 0, 0, world[1])], *lit]
-        self.lensing = program(lensed(viewer, *size))[1] if custom else 0  # The custom camera's, run per sample
+        self.lensing = program(lensed(viewer, *resolution))[1] if custom else 0  # The custom camera's, run per sample
         shape = [op[0] for op in ops + aside[0]], [(row[1], row[2], row[0] > 0, *row[3:]) for row in rows.values()], \
             textures
         if not shaded:  # The texels the materials' programs read first, then those only bakes read, flagged in bit 30;
