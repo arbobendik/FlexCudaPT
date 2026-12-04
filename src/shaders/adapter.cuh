@@ -379,7 +379,7 @@ static __device__ FKHit fcptReservoirHit(Reservoir r) { return {r.rc.uv, r.rc.in
 static __device__ void fcptWithReservoirHit(Reservoir* r, const FKHit* hit) { r->rc = nativeHit(*hit); }
 // Reuse-pass hooks: a pixel's domain is its seed's camera ray (pixelDomain); none off the image or on a miss
 // A lamp seen first, at its point, none along a blind ray, else within FK's POW32; to the renderer a miss
-static __device__ FKDomain fkDomain(const Domain& dom) {
+static __device__ __forceinline__ FKDomain fkDomain(const Domain& dom) {
     const Scene& scene = hookScene();
     const FKDomain own = {dom.x0, dom.x1, {dom.hit.uv, dom.hit.triangle == NONE ? NONE : dom.hit.instance,
         dom.hit.triangle, 0, length(dom.x1 - dom.x0)}, dom.width, dom.spread, dom.raster};
@@ -408,7 +408,7 @@ static __device__ bool fcptCurrentDomain(int2 p, FKDomain* dom) {
     dom->hit.instance_index = NONE;
     return onImage(p);
 }
-static __device__ bool fcptStoredDomainInitial(int2 p, unsigned seed, FKDomain* dom) {
+static __device__ __forceinline__ bool fcptStoredDomainInitial(int2 p, unsigned seed, FKDomain* dom) {
     if (used(GUIDED) && hookScene().guiding) // A path's guides start, its pixel's own
         hookScene().deferred[pixelIndex(p)] = make_float4(1, 1, 1, 1);
     if (!onImage(p)) return false;
@@ -425,7 +425,7 @@ static __device__ bool fcptStoredDomainInitial(int2 p, unsigned seed, FKDomain* 
 static __device__ bool fcptStoredDomainTemporal(int2 p, unsigned seed, FKDomain* dom) {
     return fcptStoredDomainInitial(p, seed, dom);
 }
-static __device__ FKDomain fcptPreviousDomain(int2 q, unsigned seed) {
+static __device__ __forceinline__ FKDomain fcptPreviousDomain(int2 q, unsigned seed) {
     return fkDomain(pixelDomain(previousScene(), VIEW(hookScene().previousCamera), pixelIndex(q), imageSize(), seed,
         hookScene().previousJitter));
 }
@@ -504,7 +504,7 @@ static __device__ int2 fcptLoadTemporalNeighbor(int2 p) {
 static __device__ bool fcptRestirUsed() { return hookScene().settings.restir; }
 // The world seen along a path whose camera ray hits nothing, at its share of the pixel's paths; none along a blind one
 // (spread -1), off a fisheye's circle
-static __device__ float3 fcptMissed(int2 p, FKDomain dom, float scale) {
+static __device__ __forceinline__ float3 fcptMissed(int2 p, FKDomain dom, float scale) {
     if (dom.spread < 0) return make_float3(0, 0, 0);
     const Scene& scene = hookScene();
     const float3 dir = normalize(dom.x1 - dom.x0), seen = environment(scene, dir, {true, false, LOBE_NONE, 1, 0});

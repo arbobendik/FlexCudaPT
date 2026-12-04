@@ -1157,7 +1157,7 @@ __device__ float3 strandPoint(const Scene& scene, unsigned segment, float2 uv, f
 }
 #endif
 // Along an edge only when a bump program asks for its height or position; the world's point stays fixed
-__device__ Point shifted(const Scene& scene, const Point& point, const Ray& ray, int axis) {
+__device__ __forceinline__ Point shifted(const Scene& scene, const Point& point, const Ray& ray, int axis) {
     if (point.triangle == NONE) return point;
     if (STRAND(scene, point.instance)) return point; // No bump along a strand
     const Corners vertex = corners(scene.vertices, scene.instances[point.instance], point.triangle);
@@ -1387,7 +1387,7 @@ __device__ float2 aperture(const Lens& lens, unsigned seed) {
 
 // Camera and primary hit of a pixel by its seed's jitter and lens point; on a miss x1 is one along the ray. A DLSS
 // frame's samples all at its offset from their centers
-__device__ Domain pixelDomain(const Scene& scene, VIEWING(camera), int pixel, uint3 size, unsigned seed,
+__device__ __forceinline__ Domain pixelDomain(const Scene& scene, VIEWING(camera), int pixel, uint3 size, unsigned seed,
     float2 offset) {
     unsigned state = stream(seed, STREAM_JITTER);
     const bool dlss = used(DLSS_GUIDED) && scene.settings.denoise == 3;
@@ -1454,7 +1454,8 @@ __device__ Domain pixelDomain(const Scene& scene, VIEWING(camera), int pixel, ui
 }
 
 // World: equirectangular texture along the direction; world 1 on the lamps'
-__device__ float3 environment(const Scene& scene, float3 direction, const Ray& ray, unsigned world = 0) {
+__device__ __forceinline__ float3 environment(const Scene& scene, float3 direction, const Ray& ray,
+    unsigned world = 0) {
     const Point point = {0.5f - atan2f(direction.y, direction.x) / (2 * PI),
         0.5f + atan2f(direction.z, sqrtf(direction.x * direction.x + direction.y * direction.y)) / PI, direction,
         direction, make_float4(0, 0, 0, 0), direction, 0, 0, NONE};
@@ -1479,8 +1480,8 @@ __device__ bool encloses(const Scene& scene, const Surface& surface, unsigned in
     return surface.density > 0 || used(MEDIUM) && scene.instances[instance].majorant != 0;
 }
 // Coefficients of a varying medium at a point inside, by its material's volume there
-__device__ Medium inside(const Scene& scene, unsigned material, float3 p, float3 direction, const Ray& ray,
-    float3& glow) {
+__device__ __forceinline__ Medium inside(const Scene& scene, unsigned material, float3 p, float3 direction,
+    const Ray& ray, float3& glow) {
     const unsigned filled = owner(scene, material);
     const Instance& instance = scene.instances[filled];
     const float* space = instance.texspace;
@@ -1635,9 +1636,9 @@ __device__ float2 hairPoles(const float4* record, unsigned p, float w, float a, 
     return make_float2(fminf(fmaxf((asinhf((-PI / 2 - tilt) / w) / a + 1) * nt / 2, 0), nt),
         fminf(fmaxf((asinhf((PI / 2 - tilt) / w) / a + 1) * nt / 2, 0), nt));
 }
-__device__ float3 hairSlice(const Scene& scene, const float4* record, float o, const float* y, float x, float3 u,
-    float3 tint, bool binned, float& density, float in_angle) { // Lobe R's tinted, an artistic extension: a
-    // tint <= 1 adds nothing
+__device__ __forceinline__ float3 hairSlice(const Scene& scene, const float4* record, float o, const float* y,
+    float x, float3 u, float3 tint, bool binned, float& density, float in_angle) { // Lobe R's tinted, an artistic
+    // extension: a tint <= 1 adds nothing
     const float nt = record[1].y, np = record[1].z, c = binned ? floorf(x) : x - 0.5f - np * floorf((x - 0.5f) / np);
     float4 n[3], total = make_float4(0, 0, 0, 0), all = total;
     for (unsigned k = 0; k < 3; ++k) {
@@ -1662,7 +1663,8 @@ __device__ float3 hairSlice(const Scene& scene, const float4* record, float o, c
     }
     return f;
 }
-__device__ SampleBSDF connectHair(const Scene& scene, const Surface& surface, float3 in_dir, float3 out_dir) {
+__device__ __forceinline__ SampleBSDF connectHair(const Scene& scene, const Surface& surface, float3 in_dir,
+    float3 out_dir) {
     const float3 t = normalize(surface.hair);
     const float4* record = scene.hairs + 3 * (unsigned(length(surface.hair) + 0.5f) - 1);
     const float no = record[1].x, s = fminf(fmaxf((asinf(fminf(fmaxf(-dot(in_dir, t), -1.0f), 1.0f)) / PI + 0.5f)

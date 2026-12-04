@@ -127,7 +127,21 @@ static __device__ float fkClosureWeight(unsigned offset, unsigned k);
 #ifdef PASS_KERNELS  // Or of the passes alone, FlexKernels' own kernels' (passes.cu)
 #include "flexkernels/passes.cuh"
 #else
+// Inlined however much code spends NVVM's module-wide inline budget, which otherwise leaves them called, beside
+// renderer.cu's and adapter.cuh's functions: its raygen hooks and lamp intersection, and after it the passes' bodies,
+// by the names Slang gives them (a name no longer generated declares a function nothing calls)
+__device__ __forceinline__ void restir_initial_hook(uint3 global_invocation_id);
+__device__ __forceinline__ void restir_temporal_hook(uint3 global_invocation_id);
+__device__ __forceinline__ void restir_temporal_shift_hook(uint3 workgroup_id, uint local_invocation_index);
+__device__ __forceinline__ void restir_shift_hook(uint3 workgroup_id, uint local_invocation_index);
+__device__ __forceinline__ void restir_spatial_hook(uint3 global_invocation_id);
+__device__ __forceinline__ float rayLight(FKLight light, float4 a_row, float4 b_row, FKRay ray, float max_len);
 #include "flexkernels/pathtracer.cuh"
+static __device__ __forceinline__ bool temporalJob_0(int2 p, int2 q, uint t, ShiftJob* job, bool target);
+static __device__ __forceinline__ int2 sampleNeighbor_0(int2 p, uint seed);
+static __device__ __forceinline__ void restir_initial_0(uint3 global_invocation_id);
+static __device__ __forceinline__ void restir_temporal_0(uint3 global_invocation_id);
+static __device__ __forceinline__ Shift temporalShiftAt_0(int2 p, int2 q, uint t);
 #endif
 // The walk's camera domain beside the renderer's own, which its pixels keep
 typedef Domain FKDomain;
