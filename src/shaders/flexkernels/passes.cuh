@@ -3324,24 +3324,107 @@ __device__ float3  skyBSDF(float3  in_dir_14, float3  dir_2, FKSurface surface_1
     return _S968;
 }
 
+__device__ uint counted(uint counts_0, uint kind_0)
+{
+    uint _S969 = 1U << kind_0;
+    uint _S970 = extractBits_0(counts_0, kind_0, 5U);
+    bool _S971 = _S970 < 31U;
+    uint _S972 = _slang_select(_S971, _S969,0U);
+    return counts_0 + _S972;
+}
+
+__device__ bool withinLimits(uint counts_1, uint limits_0)
+{
+    return (((limits_0 | 545392672U) - (counts_1 & 3749574623U)) & 545392672U) == 545392672U;
+}
+
+__device__ uint taken(uint counts_2, uint kind_1)
+{
+    uint _S973 = counted(counts_2 & 3749574623U, kind_1);
+    return _S973 | (32U << kind_1);
+}
+
+__device__ uint suffixBounces(uint counts_3, uint before_0, bool escaped_0)
+{
+    uint _S974 = (counts_3 & 545392672U) >> 5U;
+    uint _S975 = _slang_select(escaped_0, _S974,0U);
+    uint _S976 = (counts_3 & 3749574623U) - _S975 - before_0;
+    uint _S977 = extractBits_0(before_0, 24U, 5U);
+    uint _S978 = insertBits_0(_S976, _S977, 24U, 5U);
+    return _S978;
+}
+
+__device__ bool suffixWithin(uint counts_4, uint suffix_0, uint limits_1)
+{
+    uint _S979 = insertBits_0(suffix_0, 0U, 24U, 5U);
+    uint _S980 = (limits_1 | 545392672U) - (counts_4 & 3749574623U) - _S979;
+    uint _S981 = extractBits_0(counts_4, 24U, 5U);
+    uint _S982 = extractBits_0(suffix_0, 24U, 5U);
+    bool _S983 = _S981 == _S982;
+    bool _S984;
+    if(_S983)
+    {
+        _S984 = (_S980 & 545392672U) == 545392672U;
+    }
+    else
+    {
+        _S984 = false;
+    }
+    return _S984;
+}
+
+__device__ uint bounceKind(uint lobe_1, bool through_4)
+{
+    bool _S985 = lobe_1 == 0U;
+    bool _S986;
+    if(_S985)
+    {
+        _S986 = true;
+    }
+    else
+    {
+        _S986 = lobe_1 == 4U;
+    }
+    if(_S986)
+    {
+        _S986 = true;
+    }
+    else
+    {
+        _S986 = lobe_1 == 6U;
+    }
+    uint _S987 = _slang_select(_S986, 0U,6U);
+    bool _S988 = lobe_1 == 1U;
+    if(_S988)
+    {
+        _S986 = true;
+    }
+    else
+    {
+        _S986 = through_4;
+    }
+    uint _S989 = _slang_select(_S986, 12U,_S987);
+    return _S989;
+}
+
 __device__ uint noiseAddress(uint origin_0, uint bounce_0)
 {
-    uint2  _S969 = make_uint2 (origin_0 & 2047U, (origin_0 >> 11U) & 2047U);
-    uint _S970 = 64U + bounce_0 * 17U;
-    uint _S971 = (fkBlueNoiseSize());
-    uint2  _S972 = noiseOffset(_S970, _S971);
-    uint2  _S973 = (_S969 + _S972) & make_uint2 (2047U);
-    return ((_S973.x) | ((_S973.y) << 11U)) | ((origin_0 >> 22U) << 22U);
+    uint2  _S990 = make_uint2 (origin_0 & 2047U, (origin_0 >> 11U) & 2047U);
+    uint _S991 = 64U + bounce_0 * 17U;
+    uint _S992 = (fkBlueNoiseSize());
+    uint2  _S993 = noiseOffset(_S991, _S992);
+    uint2  _S994 = (_S990 + _S993) & make_uint2 (2047U);
+    return ((_S994.x) | ((_S994.y) << 11U)) | ((origin_0 >> 22U) << 22U);
 }
 
 __device__ uint noiseOrigin(uint2  p_9, uint k_8)
 {
-    uint _S974 = ((p_9.x) >> 11U) | (((p_9.y) >> 11U) << 4U);
-    uint _S975 = 8192U + (k_8 >> 10U) + (_S974 << 20U);
-    uint _S976 = (fkBlueNoiseSize());
-    uint2  _S977 = noiseOffset(_S975, _S976);
-    uint2  _S978 = (p_9 + _S977) & make_uint2 (2047U);
-    return ((_S978.x) | ((_S978.y) << 11U)) | ((k_8 & 1023U) << 22U);
+    uint _S995 = ((p_9.x) >> 11U) | (((p_9.y) >> 11U) << 4U);
+    uint _S996 = 8192U + (k_8 >> 10U) + (_S995 << 20U);
+    uint _S997 = (fkBlueNoiseSize());
+    uint2  _S998 = noiseOffset(_S996, _S997);
+    uint2  _S999 = (p_9 + _S998) & make_uint2 (2047U);
+    return ((_S999.x) | ((_S999.y) << 11U)) | ((k_8 & 1023U) << 22U);
 }
 
 __device__ void restir_count_hook(uint3  global_invocation_id_4, uint local_invocation_index_5)
@@ -3375,11 +3458,11 @@ __device__ uint noiseWhite(uint x_23, uint y_7, uint t_13, uint size_1)
         {
             break;
         }
-        uint _S979 = size_1 - 1U;
-        uint _S980 = (x_23 + size_1 / 2U) & _S979;
-        bool _S981 = i_21 < 2U;
-        uint _S982 = _slang_select(_S981, x_23,_S980);
-        uint l_3 = _S982;
+        uint _S1000 = size_1 - 1U;
+        uint _S1001 = (x_23 + size_1 / 2U) & _S1000;
+        bool _S1002 = i_21 < 2U;
+        uint _S1003 = _slang_select(_S1002, x_23,_S1001);
+        uint l_3 = _S1003;
         uint r_4 = y_7;
         uint k_9 = 0U;
         for(;;)
@@ -3391,91 +3474,91 @@ __device__ uint noiseWhite(uint x_23, uint y_7, uint t_13, uint size_1)
             {
                 break;
             }
-            uint _S983 = hash(((r_4 ^ (t_13 << 16U)) ^ (k_9 << 28U)) ^ ((i_21 & 1U) << 31U));
-            uint _S984 = l_3 ^ (_S983 & _S979);
+            uint _S1004 = hash(((r_4 ^ (t_13 << 16U)) ^ (k_9 << 28U)) ^ ((i_21 & 1U) << 31U));
+            uint _S1005 = l_3 ^ (_S1004 & _S1000);
             uint k_10 = k_9 + 1U;
             l_3 = r_4;
-            r_4 = _S984;
+            r_4 = _S1005;
             k_9 = k_10;
         }
-        uint _S985 = l_3 + r_4 * size_1;
-        uint _S986 = size_1 * size_1;
-        bool _S987 = _S986 >= 65536U;
-        if(_S987)
+        uint _S1006 = l_3 + r_4 * size_1;
+        uint _S1007 = size_1 * size_1;
+        bool _S1008 = _S1007 >= 65536U;
+        if(_S1008)
         {
-            uint _S988 = _S985 / (_S986 / 65536U);
-            ranks_0[i_21] = _S988;
+            uint _S1009 = _S1006 / (_S1007 / 65536U);
+            ranks_0[i_21] = _S1009;
         }
         else
         {
-            uint _S989 = 65536U / _S986;
-            uint _S990 = _S985 * _S989;
-            ranks_0[i_21] = _S990;
+            uint _S1010 = 65536U / _S1007;
+            uint _S1011 = _S1006 * _S1010;
+            ranks_0[i_21] = _S1011;
         }
         uint i_22 = i_21 + 1U;
         i_21 = i_22;
     }
-    bool _S991 = (ranks_0[int(0)]) == 65535U;
-    bool _S992;
-    if(_S991)
+    bool _S1012 = (ranks_0[int(0)]) == 65535U;
+    bool _S1013;
+    if(_S1012)
     {
-        _S992 = (ranks_0[int(1)]) == 65535U;
+        _S1013 = (ranks_0[int(1)]) == 65535U;
     }
     else
     {
-        _S992 = false;
+        _S1013 = false;
     }
-    bool _S993 = (ranks_0[int(2)]) == 65535U;
-    bool _S994;
-    if(_S993)
+    bool _S1014 = (ranks_0[int(2)]) == 65535U;
+    bool _S1015;
+    if(_S1014)
     {
-        _S994 = (ranks_0[int(3)]) == 65535U;
-    }
-    else
-    {
-        _S994 = false;
-    }
-    if(_S992)
-    {
-        _S992 = (ranks_0[int(3)]) != 65535U;
+        _S1015 = (ranks_0[int(3)]) == 65535U;
     }
     else
     {
-        _S992 = false;
+        _S1015 = false;
     }
-    if(_S992)
+    if(_S1013)
     {
-        _S992 = true;
+        _S1013 = (ranks_0[int(3)]) != 65535U;
     }
     else
     {
-        if(_S994)
+        _S1013 = false;
+    }
+    if(_S1013)
+    {
+        _S1013 = true;
+    }
+    else
+    {
+        if(_S1015)
         {
-            _S992 = (ranks_0[int(1)]) != 65535U;
+            _S1013 = (ranks_0[int(1)]) != 65535U;
         }
         else
         {
-            _S992 = false;
+            _S1013 = false;
         }
     }
-    uint _S995 = ranks_0[int(0)];
-    uint _S996 = ranks_0[int(1)];
-    uint _S997 = ranks_0[int(3)];
-    uint _S998 = _slang_select(_S992, _S997,_S996);
-    return _S995 | (_S998 << 16U);
+    uint _S1016 = ranks_0[int(0)];
+    uint _S1017 = ranks_0[int(1)];
+    uint _S1018 = ranks_0[int(3)];
+    uint _S1019 = _slang_select(_S1013, _S1018,_S1017);
+    return _S1016 | (_S1019 << 16U);
 }
 
 __device__ uint3  noiseBlock(uint sweep_0, uint colour_0, uint block_0, uint size_2)
 {
-    uint _S999 = hash(sweep_0 * 7919U + 1U);
-    uint _S1000 = size_2 / 16U;
-    uint _S1001 = block_0 % _S1000;
-    uint _S1002 = block_0 / _S1000;
-    uint _S1003 = _S1002 % _S1000;
-    uint _S1004 = block_0 / (_S1000 * _S1000);
-    uint3  _S1005 = make_uint3 (_S1001, _S1003, _S1004);
-    uint3  _S1006 = make_uint3 (colour_0 & 1U, (colour_0 >> 1U) & 1U, colour_0 >> 2U);
-    return _S1005 * make_uint3 (16U) + _S1006 * make_uint3 (8U) + make_uint3 (_S999 & 7U, (_S999 >> 3U) & 7U, (_S999 >> 6U) & 7U);
+    uint _S1020 = hash(sweep_0 * 7919U + 1U);
+    uint _S1021 = size_2 / 16U;
+    uint _S1022 = block_0 % _S1021;
+    uint _S1023 = block_0 / _S1021;
+    uint _S1024 = _S1023 % _S1021;
+    uint _S1025 = block_0 / (_S1021 * _S1021);
+    uint3  _S1026 = make_uint3 (_S1022, _S1024, _S1025);
+    uint3  _S1027 = make_uint3 (colour_0 & 1U, (colour_0 >> 1U) & 1U, colour_0 >> 2U);
+    return _S1026 * make_uint3 (16U) + _S1027 * make_uint3 (8U) + make_uint3 (_S1020 & 7U, (_S1020 >> 3U) & 7U, (_S1020 >> 6U) & 7U);
 }
 
 #undef Matrix
