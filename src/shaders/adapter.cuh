@@ -519,8 +519,8 @@ static __device__ int2 fcptLoadTemporalNeighbor(int2 p) {
     return q < 0 ? make_int2(-1, -1) : make_int2(q % int(hookScene().width), q / int(hookScene().width));
 }
 static __device__ bool fcptRestirUsed() { return hookScene().settings.restir; }
-// The world seen along a path whose camera ray hits nothing, at its share of the pixel's paths; none along a blind one
-// (spread -1), off a fisheye's circle
+// The world seen along a path whose camera ray hits nothing, clamped as direct light, at its share of the pixel's
+// paths; none along a blind one (spread -1), off a fisheye's circle
 static __device__ float3 fcptMissed(int2 p, FKDomain dom, float scale) {
     if (dom.spread < 0) return make_float3(0, 0, 0);
     const Scene& scene = hookScene();
@@ -531,7 +531,7 @@ static __device__ float3 fcptMissed(int2 p, FKDomain dom, float scale) {
         dlssBlend(scene, pixelIndex(p), scene.deferred[pixelIndex(p)].w == 1, 0, make_float3(0, 0, 0),
             scene.camera.lens.ortho ? scene.camera.lens.far - scene.camera.lens.near : scene.camera.lens.far
             / along(scene, dir), make_float2(0, 0));
-    return seen / scene.settings.paths;
+    return clampContribution(seen, scene.settings.clampDirect) / scene.settings.paths;
 }
 // Added to the pixel's sum: the initial pass's with its sample counted, the spatial pass's without; through a custom
 // camera times the throughput of the pixel's own sample, which its own thread stored as the initial pass drew it
