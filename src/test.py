@@ -240,8 +240,8 @@ def repiped(exporter, depsgraph):  # The exporter's scene piped anew from the de
 
 def updated(depsgraph, id, **flags):  # A depsgraph stand-in updating the id alone, moved, unless the flags given say
     return types.SimpleNamespace(scene_eval=depsgraph.scene_eval, object_instances=depsgraph.object_instances,
-        updates=[types.SimpleNamespace(id=id, **{'is_updated_geometry': False, 'is_updated_transform': True,
-        'is_updated_shading': False, **flags})])
+        scene=depsgraph.scene, mode=depsgraph.mode, updates=[types.SimpleNamespace(id=id,
+        **{'is_updated_geometry': False, 'is_updated_transform': True, 'is_updated_shading': False, **flags})])
 
 # EEVEE's specular shader resolves to a surface of its base color with a dielectric's specular reflection, not black
 specular = bpy.data.materials.new('specular').node_tree
@@ -1517,7 +1517,7 @@ for preferences.device in ('OPTIX', 'VULKAN'):
         flex.jacobian, bpy.context.window.scene = jacobian, shown
         return found
     for kind in ('flipped', 'twice', 'offset'):
-        split, join, add = nodes.new('ShaderNodeSeparateXYZ'), nodes.new('ShaderNodeCombineXYZ'), nodes.new(
+        split, join, summed = nodes.new('ShaderNodeSeparateXYZ'), nodes.new('ShaderNodeCombineXYZ'), nodes.new(
             'ShaderNodeVectorMath')
         links.new(coords.outputs['UV'], split.inputs[0])
         for axis in 'XY':
@@ -1526,16 +1526,16 @@ for preferences.device in ('OPTIX', 'VULKAN'):
                 if kind == 'flipped' and axis == 'Y' else ('MULTIPLY', 0, 2 if kind == 'twice' else 1)
             links.new(split.outputs[axis], step.inputs[int(step.operation == 'SUBTRACT')])
             links.new(step.outputs[0], join.inputs[axis])
-        add.operation, add.inputs[1].default_value = 'MULTIPLY_ADD', (0.1, 0.1, 0.1)
-        links.new(other.outputs['Color'], add.inputs[0])
-        links.new(join.outputs[0] if kind != 'offset' else coords.outputs['UV'], add.inputs[2])
-        links.new(join.outputs[0] if kind != 'offset' else add.outputs[0], checker.inputs['Vector'])
+        summed.operation, summed.inputs[1].default_value = 'MULTIPLY_ADD', (0.1, 0.1, 0.1)
+        links.new(other.outputs['Color'], summed.inputs[0])
+        links.new(join.outputs[0] if kind != 'offset' else coords.outputs['UV'], summed.inputs[2])
+        links.new(join.outputs[0] if kind != 'offset' else summed.outputs[0], checker.inputs['Vector'])
         found, computed = scales(), far()
         print('MIPS', kind, preferences.device, found, computed.mean(), flat.mean(), computed.var() - flat.var())
         assert (math.inf in found) == (kind == 'offset') and {'flipped': 1, 'twice': 2}.get(kind, 1) in found and abs(
             computed.mean() - flat.mean()) < 0.05, ('mips', kind, preferences.device, found, computed.mean(),
             flat.mean())
-        for node in (split, join, add, *{link.from_node for link in join.inputs[0].links + join.inputs[1].links}):
+        for node in (split, join, summed, *{link.from_node for link in join.inputs[0].links + join.inputs[1].links}):
             nodes.remove(node)
     nodes.remove(coords), nodes.remove(other)
 preferences.device = device
@@ -6098,6 +6098,7 @@ with tempfile.TemporaryDirectory() as cache:
         means = [frame.mean((0, 1)) for frame in first]  # Which a path flipped by rounding moves within 4 errors
         assert numpy.isfinite(first[1]).all() and first[1].max() > 0 and numpy.allclose(means[1], means[0], rtol=0.05,
             atol=0), ('generic module', means)
+    was, preferences.device = preferences.device, 'OPTIX'  # The OptiX stand-ins' own device, which no restart swaps
     tiered()
     # The cached generic module on content, a baked texture, an image world and a fog volume: a UI viewport's first
     # frame matches the headless one's mean within 4 errors, its spread measured from 8 more frames' 4-sample increments
@@ -6208,6 +6209,7 @@ with tempfile.TemporaryDirectory() as cache:
         assert (abs(first - means[0]) <= 4 * errors(means)).all() and first.max() > 0, ('generic switch', first,
             means[0], errors(means))
     contented()
+    preferences.device = was
 
 # The OptiX denoiser on the fog scene: its F12 finite and its mean within 4 errors of the undenoised 16-sample frame's,
 # the errors measured from a headless viewport's 4-sample increments, past the shift it was measured to make; then a
