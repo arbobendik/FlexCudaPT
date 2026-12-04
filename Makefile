@@ -40,7 +40,8 @@ build/renderer: src/main.cpp src/loader.h src/native.h src/dlss.h src/shaders/re
 PTXFLAGS = -std=c++20 -ptx -arch=compute_75 --use_fast_math -rdc=true -I$(OPTIX_PATH)/include -I$(SLANG_PATH)/include
 build/shaders.h: src/shaders/renderer.cu src/shaders/renderer.h src/shaders/adapter.h src/shaders/adapter.cuh \
 	src/shaders/reuse.cuh src/shaders/flexkernels/pathtracer.cuh src/shaders/noise.cu src/shaders/flexkernels/noise.cuh \
-	src/shaders/passes.cu src/shaders/flexkernels/passes.cuh $(SLANGC) $(OPTIX_PATH)/include/optix.h
+	src/shaders/passes.cu src/shaders/flexkernels/passes.cuh $(SLANGC) $(OPTIX_PATH)/include/optix.h tools/forced.py
+	python3 tools/forced.py src/shaders/adapter.h src/shaders/flexkernels/pathtracer.cuh
 	mkdir -p build
 	$(NVCC) $(PTXFLAGS) $< -o build/shaders.ptx
 	$(NVCC) $(PTXFLAGS) -DSTANDIN $< -o build/standin.ptx
