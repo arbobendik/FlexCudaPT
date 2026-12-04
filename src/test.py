@@ -1013,14 +1013,16 @@ slot = next(i for i, item in enumerate(depsgraph.object_instances)
     if item.is_instance and item.object.original == member)
 exporter.requests = io.BytesIO()  # Its transform where it is, as an update pipes it
 Viewport.engine.start(exporter, updated(depsgraph, instance))
-before = numpy.frombuffer(exporter.requests.getvalue(), 'f')[-21:-9].copy()  # Its transform's rows, before its adjugate
+# Its transform's 12 rows, before its 9 adjugate floats and the update's last word, the moved lamps' count (none)
+ROWS = slice(-21 - 1, -9 - 1)
+before = numpy.frombuffer(exporter.requests.getvalue(), 'f')[ROWS].copy()
 instance.location.x = 1
 bpy.context.view_layer.update()
 exporter.requests = io.BytesIO()
 Viewport.engine.start(exporter, updated(depsgraph, instance))
 assert tuple(numpy.frombuffer(exporter.requests.getvalue(), 'I', count=4)) == (flex.UPDATE, 1,
     *exporter.slots[slot][:2]), 'instancer update'
-after = numpy.frombuffer(exporter.requests.getvalue(), 'f')[-21:-9]
+after = numpy.frombuffer(exporter.requests.getvalue(), 'f')[ROWS]
 assert numpy.allclose(after - before, (0, 0, 0, 1) + (0,) * 8), 'instance motion'
 # Twisted, a mesh keeps the generated coordinates of its vertices undeformed, those of a final render, though this
 # depsgraph, evaluated for no render as the viewport's first, holds no orco layer
