@@ -2956,7 +2956,7 @@ def replayed():  # A kept engine's rows taken again
         material.node_tree.links.new(source.outputs['Color'], nodes['Principled BSDF'].inputs['Base Color'])
     principled = bpy.data.materials['replayed image'].node_tree.nodes['Principled BSDF']
     class Exporter:  # A kept engine without a renderer: its scene piped into its requests, exported anew by itself
-        start, visible, requests = Viewport.engine.start, (), None
+        start, visible, requests, denoising = Viewport.engine.start, (), None, 0  # Its views not denoised
     exporters = [Exporter(), Exporter()]
     def piped(change):  # After the change, what each exporter pipes, the second's last rows dropped; the first's shades
         exporters[1].kept, shades[:], first = {}, [], []
