@@ -81,7 +81,8 @@ static const uint PASS_INITIAL = 0, PASS_TEMPORAL_COUNT = 1, PASS_TEMPORAL_PREPA
 // decodes them and optix_stubs.h dispatches them
 static const uint ROW_GROUPS = 65535;
 struct ClosureSlot { Material material; float weight; }; // A closure of a hit: its material and its weight there
-struct ReservoirTail { float3 f; float jac; uint4 rc; float3 dir, radiance; }; // Split from 16-byte header
+// Split from 16-byte header
+struct ReservoirTail { float3 f; float jac; uint4 rc; float3 dir, radiance; uint bounces; };
 struct Scene {
     float4* accumulation; uint64_t handle; float3* vertices; float3* normals; float3* generated; float3* objects;
     float2* uvs; float4* colors; float4* tangents; Instance* instances; float4* attributes; float* passes;
@@ -1868,11 +1869,11 @@ struct VkScene : IScene {
     Reservoir loadReservoir(uint4* heads, ReservoirTail* tails, uint i) {
         const uint4 h = heads[i];
         const ReservoirTail t = tails[i];
-        return Reservoir(h.x, h.y, asfloat(h.z), asfloat(h.w), t.f, t.jac, t.rc, t.dir, t.radiance);
+        return Reservoir(h.x, h.y, asfloat(h.z), asfloat(h.w), t.f, t.jac, t.rc, t.dir, t.radiance, t.bounces);
     }
     void storeReservoir(uint4* heads, ReservoirTail* tails, uint i, Reservoir r) {
         heads[i] = uint4(r.seed, r.path, asuint(r.w), asuint(r.c));
-        tails[i] = ReservoirTail(r.f, r.jac, r.rc, r.dir, r.radiance);
+        tails[i] = ReservoirTail(r.f, r.jac, r.rc, r.dir, r.radiance, r.bounces);
     }
     Reservoir loadReservoirPrevious(int2 q) { return loadReservoir(scene.previousHead, scene.previous, index(q)); }
     Reservoir loadReservoirInitial(int2 p) { return loadReservoir(scene.initialHead, scene.initial, index(p)); }

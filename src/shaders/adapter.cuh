@@ -467,7 +467,7 @@ static __device__ unsigned fcptSamples() { return hookScene().settings.paths; }
 static __device__ unsigned fcptRestirDecorrelation() { return hookScene().settings.decorrelation; }
 static __device__ void storeReservoir(uint4* heads, ReservoirTail* tails, unsigned i, const Reservoir& r) {
     heads[i] = make_uint4(r.seed, r.path, __float_as_uint(r.w), __float_as_uint(r.c));
-    tails[i] = {r.f, r.jac, r.rc, r.dir, r.radiance};
+    tails[i] = {r.f, r.jac, r.rc, r.dir, r.radiance, r.bounces};
 }
 static __device__ Reservoir fcptLoadReservoirInitial(int2 p) {
     return loadReservoir(hookScene().initialHead, hookScene().initial, pixelIndex(p));

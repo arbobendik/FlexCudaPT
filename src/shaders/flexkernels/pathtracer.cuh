@@ -3665,12 +3665,22 @@ static __device__ uint insertBits_0(uint e_2, uint newbits_0, uint offset_2, uin
     return (e_2 & (~(_S1097 << offset_2))) | ((newbits_0 & _S1097) << offset_2);
 }
 
+__device__ uint suffixBounces(uint counts_0, uint before_0, bool escaped_0)
+{
+    uint _S1098 = (counts_0 & 545392672U) >> 5U;
+    uint _S1099 = _slang_select(escaped_0, _S1098,0U);
+    uint _S1100 = (counts_0 & 3749574623U) - _S1099 - before_0;
+    uint _S1101 = extractBits_0(before_0, 24U, 5U);
+    uint _S1102 = insertBits_0(_S1100, _S1101, 24U, 5U);
+    return _S1102;
+}
+
 __device__ Reservoir withEnd(Reservoir r_3, uint end_type_0, uint end_0, float3  f_7)
 {
     Reservoir candidate_0 = r_3;
-    uint _S1098 = insertBits_0(r_3.path, end_0, 0U, 5U);
-    uint _S1099 = insertBits_0(_S1098, end_type_0, 12U, 3U);
-    (&candidate_0)->path = _S1099;
+    uint _S1103 = insertBits_0(r_3.path, end_0, 0U, 5U);
+    uint _S1104 = insertBits_0(_S1103, end_type_0, 12U, 3U);
+    (&candidate_0)->path = _S1104;
     (&candidate_0)->f = f_7;
     return candidate_0;
 }
@@ -3696,139 +3706,141 @@ static __device__ float3  abs_0(float3  x_19)
 
 __device__ float resamplingTarget(float3  f_8)
 {
-    float _S1100 = rgb_to_greyscale(abs_0(f_8));
-    return _S1100;
+    float _S1105 = rgb_to_greyscale(abs_0(f_8));
+    return _S1105;
 }
 
 __device__ void offer(Selection * sel_2, Reservoir candidate_1, float3  weight_1)
 {
-    float _S1101 = resamplingTarget(weight_1);
-    bool _S1102 = _S1101 > 0.0f;
-    bool _S1103;
-    if(_S1102)
+    float _S1106 = resamplingTarget(weight_1);
+    bool _S1107 = _S1106 > 0.0f;
+    bool _S1108;
+    if(_S1107)
     {
-        _S1103 = _S1101 < 3.00000000549775576e+38f;
+        _S1108 = _S1106 < 3.00000000549775576e+38f;
     }
     else
     {
-        _S1103 = false;
+        _S1108 = false;
     }
-    bool _S1104 = !_S1103;
-    if(_S1104)
+    bool _S1109 = !_S1108;
+    if(_S1109)
     {
         return;
     }
-    bool _S1105 = sel_2->sums;
-    if(_S1105)
-    {
-        float3  _S1106 = sel_2->color + weight_1;
-        sel_2->color = _S1106;
-        return;
-    }
-    float _S1107 = sel_2->w_sum + _S1101;
-    sel_2->w_sum = _S1107;
-    float3  _S1108 = sel_2->color + weight_1;
-    sel_2->color = _S1108;
-    Random _S1109 = pcg(sel_2->random_state);
-    sel_2->random_state = _S1109.state;
-    bool _S1110 = (_S1109.value * sel_2->w_sum) <= _S1101;
+    bool _S1110 = sel_2->sums;
     if(_S1110)
+    {
+        float3  _S1111 = sel_2->color + weight_1;
+        sel_2->color = _S1111;
+        return;
+    }
+    float _S1112 = sel_2->w_sum + _S1106;
+    sel_2->w_sum = _S1112;
+    float3  _S1113 = sel_2->color + weight_1;
+    sel_2->color = _S1113;
+    Random _S1114 = pcg(sel_2->random_state);
+    sel_2->random_state = _S1114.state;
+    bool _S1115 = (_S1114.value * sel_2->w_sum) <= _S1106;
+    if(_S1115)
     {
         sel_2->r = candidate_1;
     }
     return;
 }
 
-static __device__ Shift escape_0(Reservoir * r_4, bool replay_1, uint stop_0, uint rc_0, uint end_1, uint end_type_1, float scale_3, uint strata_0, Reservoir * chain_0, float3  chain_throughput_0, uint b_4, FKRay * ray_2, float3  throughput_0, float density_4, Vertex * prev_0, NEEVertex * nee_vertex_0, float sky_pdf_0, float3  spectral_weight_0, float wavelength_6, Selection * sel_3)
+static __device__ Shift escape_0(Reservoir * r_4, bool replay_1, uint stop_0, uint rc_0, uint end_1, uint end_type_1, float scale_3, uint strata_0, Reservoir * chain_0, float3  chain_throughput_0, uint b_4, FKRay * ray_2, float3  throughput_0, float density_4, Vertex * prev_0, NEEVertex * nee_vertex_0, float sky_pdf_0, float3  spectral_weight_0, float wavelength_6, uint counts_1, Selection * sel_3)
 {
-    Shift _S1111 = Shift_x24init_0(make_float3 (0.0f), 0.0f);
-    bool _S1112 = !nee_vertex_0->none;
-    float _S1113 = _slang_select(_S1112, sky_pdf_0,0.0f);
-    float3  _S1114 = ray_2->unit_direction;
-    float _S1115 = escapeWeight_0(_S1113, ray_2->unit_direction);
-    uint _S1116 = prev_0->lobe;
-    bool _S1117 = (fcptFlagsEscapes());
-    float3  _S1118 = environment_0(_S1114, b_4, (prev_0->lobe) | _slang_select(_S1117, 8U,0U));
-    float3  _S1119 = pathColor(throughput_0 * _S1118, spectral_weight_0, wavelength_6);
+    Shift _S1116 = Shift_x24init_0(make_float3 (0.0f), 0.0f);
+    bool _S1117 = !nee_vertex_0->none;
+    float _S1118 = _slang_select(_S1117, sky_pdf_0,0.0f);
+    float3  _S1119 = ray_2->unit_direction;
+    float _S1120 = escapeWeight_0(_S1118, ray_2->unit_direction);
+    uint _S1121 = prev_0->lobe;
+    bool _S1122 = (fcptFlagsEscapes());
+    float3  _S1123 = environment_0(_S1119, b_4, (prev_0->lobe) | _slang_select(_S1122, 8U,0U));
+    float3  _S1124 = pathColor(throughput_0 * _S1123, spectral_weight_0, wavelength_6);
     if(replay_1)
     {
-        bool _S1120 = b_4 == stop_0;
-        bool _S1121;
-        if(_S1120)
+        bool _S1125 = b_4 == stop_0;
+        bool _S1126;
+        if(_S1125)
         {
-            _S1121 = rc_0 == 3U;
+            _S1126 = rc_0 == 3U;
         }
         else
         {
-            _S1121 = false;
+            _S1126 = false;
         }
-        if(_S1121)
+        if(_S1126)
         {
-            return Shift_x24init_0(_S1119 * make_float3 (_S1115) / make_float3 (r_4->jac), density_4 / r_4->jac);
+            return Shift_x24init_0(_S1124 * make_float3 (_S1120) / make_float3 (r_4->jac), density_4 / r_4->jac);
         }
-        bool _S1122 = rc_0 == 0U;
-        if(_S1122)
+        bool _S1127 = rc_0 == 0U;
+        if(_S1127)
         {
-            _S1121 = end_type_1 == 3U;
+            _S1126 = end_type_1 == 3U;
         }
         else
         {
-            _S1121 = false;
+            _S1126 = false;
         }
-        if(_S1121)
+        if(_S1126)
         {
-            _S1121 = b_4 == end_1;
+            _S1126 = b_4 == end_1;
         }
         else
         {
-            _S1121 = false;
+            _S1126 = false;
         }
-        if(_S1121)
+        if(_S1126)
         {
-            _S1121 = !prev_0->rough;
+            _S1126 = !prev_0->rough;
         }
         else
         {
-            _S1121 = false;
+            _S1126 = false;
         }
-        if(_S1121)
+        if(_S1126)
         {
-            return Shift_x24init_0(_S1119 * make_float3 (_S1115), 1.0f);
+            return Shift_x24init_0(_S1124 * make_float3 (_S1120), 1.0f);
         }
-        return _S1111;
+        return _S1116;
     }
     Reservoir candidate_2 = *chain_0;
-    uint _S1123 = chain_0->path;
-    uint _S1124 = extractBits_0(chain_0->path, 10U, 2U);
-    bool _S1125 = _S1124 == 1U;
-    if(_S1125)
+    uint _S1128 = chain_0->path;
+    uint _S1129 = extractBits_0(chain_0->path, 10U, 2U);
+    bool _S1130 = _S1129 == 1U;
+    if(_S1130)
     {
-        uint _S1126 = extractBits_0(_S1123, 5U, 5U);
-        bool _S1127 = _S1126 == b_4;
-        float _S1128 = _slang_select(_S1127, 1.0f,_S1115);
-        float3  _S1129 = safeDivide(_S1119 * make_float3 (_S1128), chain_throughput_0);
-        (&candidate_2)->radiance = _S1129;
+        uint _S1131 = extractBits_0(_S1128, 5U, 5U);
+        bool _S1132 = _S1131 == b_4;
+        float _S1133 = _slang_select(_S1132, 1.0f,_S1120);
+        float3  _S1134 = safeDivide(_S1124 * make_float3 (_S1133), chain_throughput_0);
+        (&candidate_2)->radiance = _S1134;
+        uint _S1135 = suffixBounces(counts_1, chain_0->bounces, true);
+        (&candidate_2)->bounces = _S1135;
     }
     else
     {
-        bool _S1130 = prev_0->rough;
-        if(_S1130)
+        bool _S1136 = prev_0->rough;
+        if(_S1136)
         {
-            uint _S1131 = insertBits_0(strata_0, b_4 + 1U, 5U, 5U);
-            uint _S1132 = insertBits_0(_S1131, 3U, 10U, 2U);
-            uint _S1133 = insertBits_0(_S1132, _S1116, 15U, 3U);
-            bool _S1134 = prev_0->inside;
-            uint _S1135 = _slang_select(_S1134, 1U,0U);
-            uint _S1136 = insertBits_0(_S1133, _S1135, 22U, 1U);
-            (&candidate_2)->path = _S1136;
+            uint _S1137 = insertBits_0(strata_0, b_4 + 1U, 5U, 5U);
+            uint _S1138 = insertBits_0(_S1137, 3U, 10U, 2U);
+            uint _S1139 = insertBits_0(_S1138, _S1121, 15U, 3U);
+            bool _S1140 = prev_0->inside;
+            uint _S1141 = _slang_select(_S1140, 1U,0U);
+            uint _S1142 = insertBits_0(_S1139, _S1141, 22U, 1U);
+            (&candidate_2)->path = _S1142;
             (&candidate_2)->jac = prev_0->pdf;
-            (&candidate_2)->dir = _S1114;
+            (&candidate_2)->dir = _S1119;
         }
     }
-    float3  _S1137 = _S1119 * make_float3 (_S1115);
-    Reservoir _S1138 = withEnd(candidate_2, 3U, b_4, _S1137);
-    offer(sel_3, _S1138, _S1137 * make_float3 (scale_3) / make_float3 (density_4));
-    return _S1111;
+    float3  _S1143 = _S1124 * make_float3 (_S1120);
+    Reservoir _S1144 = withEnd(candidate_2, 3U, b_4, _S1143);
+    offer(sel_3, _S1144, _S1143 * make_float3 (scale_3) / make_float3 (density_4));
+    return _S1116;
 }
 
 static __device__ float4  asfloat_0(uint4  x_20)
@@ -3853,10 +3865,10 @@ static __device__ float4  asfloat_0(uint4  x_20)
 __device__ void offerShifted(Selection * sel_4, Reservoir r_5, Shift shifted_0, float mis_0)
 {
     Reservoir candidate_3 = r_5;
-    float3  _S1139 = shifted_0.f / make_float3 (shifted_0.jac);
-    (&candidate_3)->f = _S1139;
-    float _S1140 = r_5.jac * shifted_0.jac;
-    (&candidate_3)->jac = _S1140;
+    float3  _S1145 = shifted_0.f / make_float3 (shifted_0.jac);
+    (&candidate_3)->f = _S1145;
+    float _S1146 = r_5.jac * shifted_0.jac;
+    (&candidate_3)->jac = _S1146;
     offer(sel_4, candidate_3, make_float3 (mis_0) * shifted_0.f * make_float3 (r_5.w));
     return;
 }
@@ -3864,11 +3876,11 @@ __device__ void offerShifted(Selection * sel_4, Reservoir r_5, Shift shifted_0, 
 __device__ Reservoir finalize(Selection sel_5, float c_2)
 {
     Reservoir r_6 = sel_5.r;
-    float _S1141 = resamplingTarget((&r_6)->f);
-    float _S1142 = sel_5.w_sum / _S1141;
-    bool _S1143 = _S1141 > 0.0f;
-    float _S1144 = _slang_select(_S1143, _S1142,0.0f);
-    (&r_6)->w = _S1144;
+    float _S1147 = resamplingTarget((&r_6)->f);
+    float _S1148 = sel_5.w_sum / _S1147;
+    bool _S1149 = _S1147 > 0.0f;
+    float _S1150 = _slang_select(_S1149, _S1148,0.0f);
+    (&r_6)->w = _S1150;
     (&r_6)->c = c_2;
     return r_6;
 }
@@ -3894,49 +3906,49 @@ static __device__ uint2  asuint_0(float2  x_21)
 
 static __device__ void restir_spatial_0(uint3  global_invocation_id_0)
 {
-    uint2  _S1145 = uint2 {global_invocation_id_0.x, global_invocation_id_0.y};
-    int2  _S1146 = make_int2 ((int)_S1145.x, (int)_S1145.y);
-    float3  _S1147 = make_float3 (0.0f);
-    float2  _S1148 = make_float2 (0.0f);
-    FKHit _S1149 = Hit_x24init_0(_S1148, 0U, 0U, 0U, 0.0f);
-    Domain _S1150 = Domain_x24init_0(_S1147, _S1147, &_S1149, 0.0f, 0.0f, _S1148);
-    Domain dom_5 = _S1150;
-    bool _S1151 = (fcptCurrentDomain((_S1146), (&dom_5)));
-    bool _S1152 = !_S1151;
-    if(_S1152)
+    uint2  _S1151 = uint2 {global_invocation_id_0.x, global_invocation_id_0.y};
+    int2  _S1152 = make_int2 ((int)_S1151.x, (int)_S1151.y);
+    float3  _S1153 = make_float3 (0.0f);
+    float2  _S1154 = make_float2 (0.0f);
+    FKHit _S1155 = Hit_x24init_0(_S1154, 0U, 0U, 0U, 0.0f);
+    Domain _S1156 = Domain_x24init_0(_S1153, _S1153, &_S1155, 0.0f, 0.0f, _S1154);
+    Domain dom_5 = _S1156;
+    bool _S1157 = (fcptCurrentDomain((_S1152), (&dom_5)));
+    bool _S1158 = !_S1157;
+    if(_S1158)
     {
-        Reservoir _S1153 = (Reservoir{});
-        fcptStoreReservoirPrevious((_S1146), (_S1153), ((&dom_5)->hit));
+        Reservoir _S1159 = (Reservoir{});
+        fcptStoreReservoirPrevious((_S1152), (_S1159), ((&dom_5)->hit));
         return;
     }
-    Reservoir _S1154 = (fcptLoadReservoirTemporal((_S1146)));
+    Reservoir _S1160 = (fcptLoadReservoirTemporal((_S1152)));
     FixedArray<int2 , 3>  partners_0;
     FixedArray<float, 3>  c_n_0;
     uint t_7 = 0U;
     uint domains_0 = 0U;
     float count_4 = 0.0f;
-    float c_sum_0 = _S1154.c;
+    float c_sum_0 = _S1160.c;
     for(;;)
     {
-        uint _S1155 = (fcptRestirNeighbours());
-        if(t_7 < _S1155)
+        uint _S1161 = (fcptRestirNeighbours());
+        if(t_7 < _S1161)
         {
         }
         else
         {
             break;
         }
-        int2  _S1156 = partner_0(_S1146, t_7);
-        partners_0[t_7] = _S1156;
-        Domain neighbor_0 = _S1150;
-        bool _S1157 = (fcptCurrentDomain((_S1156), (&neighbor_0)));
-        if(_S1157)
+        int2  _S1162 = partner_0(_S1152, t_7);
+        partners_0[t_7] = _S1162;
+        Domain neighbor_0 = _S1156;
+        bool _S1163 = (fcptCurrentDomain((_S1162), (&neighbor_0)));
+        if(_S1163)
         {
             uint domains_1 = domains_0 | (1U << t_7);
             float count_5 = count_4 + 1.0f;
-            uint4  _S1158 = (fcptReservoirTemporal((_S1156), (0U)));
-            float _S1159 = (U32_asfloat((_S1158.w)));
-            c_n_0[t_7] = _S1159;
+            uint4  _S1164 = (fcptReservoirTemporal((_S1162), (0U)));
+            float _S1165 = (U32_asfloat((_S1164.w)));
+            c_n_0[t_7] = _S1165;
             float c_sum_1 = c_sum_0 + c_n_0[t_7];
             domains_0 = domains_1;
             count_4 = count_5;
@@ -3945,85 +3957,85 @@ static __device__ void restir_spatial_0(uint3  global_invocation_id_0)
         uint t_8 = t_7 + 1U;
         t_7 = t_8;
     }
-    float _S1160 = _S1154.c / (F32_max((count_4), (1.0f)));
-    float _S1161 = resamplingTarget(_S1154.f);
-    bool _S1162 = count_4 == 0.0f;
-    float _S1163 = _slang_select(_S1162, 1.0f,0.0f);
-    Selection _S1164 = (Selection{});
-    Selection sel_6 = _S1164;
-    uint _S1165 = (fcptFrame());
-    uint _S1166 = hash(_S1165);
-    uint _S1167 = global_invocation_id_0.x;
-    uint2  _S1168 = (fcptRenderSize());
-    uint _S1169 = stream(_S1166, _S1167 + _S1168.x * global_invocation_id_0.y);
-    uint _S1170 = stream(_S1169, 195U);
-    (&sel_6)->random_state = _S1170;
+    float _S1166 = _S1160.c / (F32_max((count_4), (1.0f)));
+    float _S1167 = resamplingTarget(_S1160.f);
+    bool _S1168 = count_4 == 0.0f;
+    float _S1169 = _slang_select(_S1168, 1.0f,0.0f);
+    Selection _S1170 = (Selection{});
+    Selection sel_6 = _S1170;
+    uint _S1171 = (fcptFrame());
+    uint _S1172 = hash(_S1171);
+    uint _S1173 = global_invocation_id_0.x;
+    uint2  _S1174 = (fcptRenderSize());
+    uint _S1175 = stream(_S1172, _S1173 + _S1174.x * global_invocation_id_0.y);
+    uint _S1176 = stream(_S1175, 195U);
+    (&sel_6)->random_state = _S1176;
     t_7 = 0U;
-    float canonical_mis_0 = _S1163;
+    float canonical_mis_0 = _S1169;
     for(;;)
     {
-        uint _S1171 = (fcptRestirNeighbours());
-        if(t_7 < _S1171)
+        uint _S1177 = (fcptRestirNeighbours());
+        if(t_7 < _S1177)
         {
         }
         else
         {
             break;
         }
-        int2  _S1172 = partners_0[t_7];
-        bool _S1173 = ((domains_0 >> t_7) & 1U) != 0U;
-        if(_S1173)
+        int2  _S1178 = partners_0[t_7];
+        bool _S1179 = ((domains_0 >> t_7) & 1U) != 0U;
+        if(_S1179)
         {
-            float _S1174 = (c_n_0[t_7] + _S1160) / c_sum_0;
-            bool _S1175 = _S1161 > 0.0f;
+            float _S1180 = (c_n_0[t_7] + _S1166) / c_sum_0;
+            bool _S1181 = _S1167 > 0.0f;
             float canonical_mis_1;
-            if(_S1175)
+            if(_S1181)
             {
-                uint4  _S1176 = (fcptShiftData((_S1146), (t_7)));
-                float4  _S1177 = asfloat_0(_S1176);
-                float _S1178 = _S1174 * _S1160 * _S1161;
-                float _S1179 = _S1160 * _S1161;
-                float _S1180 = resamplingTarget(float3 {_S1177.x, _S1177.y, _S1177.z});
-                float canonical_mis_2 = canonical_mis_0 + _S1178 / (_S1179 + c_n_0[t_7] * _S1180);
+                uint4  _S1182 = (fcptShiftData((_S1152), (t_7)));
+                float4  _S1183 = asfloat_0(_S1182);
+                float _S1184 = _S1180 * _S1166 * _S1167;
+                float _S1185 = _S1166 * _S1167;
+                float _S1186 = resamplingTarget(float3 {_S1183.x, _S1183.y, _S1183.z});
+                float canonical_mis_2 = canonical_mis_0 + _S1184 / (_S1185 + c_n_0[t_7] * _S1186);
                 canonical_mis_1 = canonical_mis_2;
             }
             else
             {
                 canonical_mis_1 = canonical_mis_0;
             }
-            uint4  _S1181 = (fcptShiftData((_S1172), (t_7)));
-            float4  _S1182 = asfloat_0(_S1181);
-            float3  _S1183 = float3 {_S1182.x, _S1182.y, _S1182.z};
-            bool _S1184 = any_1(_S1183 != _S1147);
-            bool _S1185;
-            if(_S1184)
+            uint4  _S1187 = (fcptShiftData((_S1178), (t_7)));
+            float4  _S1188 = asfloat_0(_S1187);
+            float3  _S1189 = float3 {_S1188.x, _S1188.y, _S1188.z};
+            bool _S1190 = any_1(_S1189 != _S1153);
+            bool _S1191;
+            if(_S1190)
             {
-                _S1185 = (c_n_0[t_7]) > 0.0f;
+                _S1191 = (c_n_0[t_7]) > 0.0f;
             }
             else
             {
-                _S1185 = false;
+                _S1191 = false;
             }
-            if(_S1185)
+            if(_S1191)
             {
-                Reservoir _S1186 = (fcptLoadReservoirTemporal((_S1172)));
-                float _S1187 = resamplingTarget(_S1186.f);
-                Shift _S1188 = Shift_x24init_0(_S1183, _S1182.w);
-                float _S1189 = _S1174 * c_n_0[t_7] * _S1187;
-                float _S1190 = c_n_0[t_7] * _S1187;
-                float _S1191 = resamplingTarget(_S1183);
-                offerShifted(&sel_6, _S1186, _S1188, _S1189 / (_S1190 + _S1160 * _S1191));
+                Reservoir _S1192 = (fcptLoadReservoirTemporal((_S1178)));
+                float _S1193 = resamplingTarget(_S1192.f);
+                Shift _S1194 = Shift_x24init_0(_S1189, _S1188.w);
+                float _S1195 = _S1180 * c_n_0[t_7] * _S1193;
+                float _S1196 = c_n_0[t_7] * _S1193;
+                float _S1197 = resamplingTarget(_S1189);
+                offerShifted(&sel_6, _S1192, _S1194, _S1195 / (_S1196 + _S1166 * _S1197));
             }
             canonical_mis_0 = canonical_mis_1;
         }
         uint t_9 = t_7 + 1U;
         t_7 = t_9;
     }
-    offerShifted(&sel_6, _S1154, Shift_x24init_0(_S1154.f, 1.0f), canonical_mis_0);
-    Reservoir _S1192 = finalize(sel_6, c_sum_0);
-    fcptStoreReservoirPrevious((_S1146), (_S1192), ((&dom_5)->hit));
-    fcptStorePreviousLayer((_S1146), (5U), (make_uint4 (asuint_0((&(&dom_5)->hit)->uv).x, asuint_0((&(&dom_5)->hit)->uv).y, 0U, 0U)));
-    fcptAddColor((_S1146), (make_float4 ((&sel_6)->color.x, (&sel_6)->color.y, (&sel_6)->color.z, 0.0f)));
+    offerShifted(&sel_6, _S1160, Shift_x24init_0(_S1160.f, 1.0f), canonical_mis_0);
+    Reservoir _S1198 = finalize(sel_6, c_sum_0);
+    fcptStoreReservoirPrevious((_S1152), (_S1198), ((&dom_5)->hit));
+    fcptStorePreviousLayer((_S1152), (5U), (make_uint4 (asuint_0((&(&dom_5)->hit)->uv).x, asuint_0((&(&dom_5)->hit)->uv).y, 0U, 0U)));
+    fcptAddColor((_S1152), (make_float4 ((&sel_6)->color.x, (&sel_6)->color.y, (&sel_6)->color.z, 0.0f)));
     return;
 }
 
@@ -4048,46 +4060,46 @@ static __device__ uint3  asuint_1(float3  x_22)
 
 static __device__ void restir_shift_0(uint3  workgroup_id_1, uint local_invocation_index_1)
 {
-    uint _S1193 = queuedShift_0(workgroup_id_1, local_invocation_index_1);
-    bool _S1194 = _S1193 != 4294967295U;
-    if(_S1194)
+    uint _S1199 = queuedShift_0(workgroup_id_1, local_invocation_index_1);
+    bool _S1200 = _S1199 != 4294967295U;
+    if(_S1200)
     {
-        uint2  _S1195 = make_uint2 (_S1193, _S1193 >> 14U) & make_uint2 (16383U);
-        int2  _S1196 = make_int2 ((int)_S1195.x, (int)_S1195.y);
-        ShiftJob _S1197 = (ShiftJob{});
-        ShiftJob shift_job_0 = _S1197;
-        Shift _S1198 = Shift_x24init_0(make_float3 (0.0f), 0.0f);
-        uint _S1199 = _S1193 >> 28U;
-        bool _S1200 = spatialJob_0(_S1196, _S1199, &shift_job_0, true);
+        uint2  _S1201 = make_uint2 (_S1199, _S1199 >> 14U) & make_uint2 (16383U);
+        int2  _S1202 = make_int2 ((int)_S1201.x, (int)_S1201.y);
+        ShiftJob _S1203 = (ShiftJob{});
+        ShiftJob shift_job_0 = _S1203;
+        Shift _S1204 = Shift_x24init_0(make_float3 (0.0f), 0.0f);
+        uint _S1205 = _S1199 >> 28U;
+        bool _S1206 = spatialJob_0(_S1202, _S1205, &shift_job_0, true);
         Shift shifted_1;
-        if(_S1200)
+        if(_S1206)
         {
-            Domain _S1201 = (&shift_job_0)->dom;
-            Reservoir _S1202 = (&shift_job_0)->r;
-            Shift _S1203 = passShift_0(&_S1201, &_S1202);
-            shifted_1 = _S1203;
+            Domain _S1207 = (&shift_job_0)->dom;
+            Reservoir _S1208 = (&shift_job_0)->r;
+            Shift _S1209 = passShift_0(&_S1207, &_S1208);
+            shifted_1 = _S1209;
         }
         else
         {
-            shifted_1 = _S1198;
+            shifted_1 = _S1204;
         }
-        fcptStoreShiftData((_S1196), (_S1199), (make_uint4 (asuint_1(shifted_1.f).x, asuint_1(shifted_1.f).y, asuint_1(shifted_1.f).z, (F32_asuint((shifted_1.jac))))));
+        fcptStoreShiftData((_S1202), (_S1205), (make_uint4 (asuint_1(shifted_1.f).x, asuint_1(shifted_1.f).y, asuint_1(shifted_1.f).z, (F32_asuint((shifted_1.jac))))));
     }
     return;
 }
 
 static __device__ void restir_temporal_shift_0(uint3  workgroup_id_2, uint local_invocation_index_2)
 {
-    uint _S1204 = queuedShift_0(workgroup_id_2, local_invocation_index_2);
-    bool _S1205 = _S1204 != 4294967295U;
-    if(_S1205)
+    uint _S1210 = queuedShift_0(workgroup_id_2, local_invocation_index_2);
+    bool _S1211 = _S1210 != 4294967295U;
+    if(_S1211)
     {
-        uint2  _S1206 = make_uint2 (_S1204, _S1204 >> 14U) & make_uint2 (16383U);
-        int2  _S1207 = make_int2 ((int)_S1206.x, (int)_S1206.y);
-        int2  _S1208 = storedNeighbor_0(_S1207);
-        uint _S1209 = _S1204 >> 28U;
-        Shift _S1210 = temporalShiftAt_0(_S1207, _S1208, _S1209);
-        fcptStoreTemporalShift((_S1207), (_S1209), (make_uint4 (asuint_1(_S1210.f).x, asuint_1(_S1210.f).y, asuint_1(_S1210.f).z, (F32_asuint((_S1210.jac))))));
+        uint2  _S1212 = make_uint2 (_S1210, _S1210 >> 14U) & make_uint2 (16383U);
+        int2  _S1213 = make_int2 ((int)_S1212.x, (int)_S1212.y);
+        int2  _S1214 = storedNeighbor_0(_S1213);
+        uint _S1215 = _S1210 >> 28U;
+        Shift _S1216 = temporalShiftAt_0(_S1213, _S1214, _S1215);
+        fcptStoreTemporalShift((_S1213), (_S1215), (make_uint4 (asuint_1(_S1216.f).x, asuint_1(_S1216.f).y, asuint_1(_S1216.f).z, (F32_asuint((_S1216.jac))))));
     }
     return;
 }
@@ -4099,311 +4111,311 @@ static __device__ float interpolate_0(float a_9, float b_5, float t_10)
 
 static __device__ void restir_temporal_0(uint3  global_invocation_id_1)
 {
-    uint2  _S1211 = uint2 {global_invocation_id_1.x, global_invocation_id_1.y};
-    int2  _S1212 = make_int2 ((int)_S1211.x, (int)_S1211.y);
-    float3  _S1213 = make_float3 (0.0f);
-    float2  _S1214 = make_float2 (0.0f);
-    FKHit _S1215 = Hit_x24init_0(_S1214, 0U, 0U, 0U, 0.0f);
-    Domain _S1216 = Domain_x24init_0(_S1213, _S1213, &_S1215, 0.0f, 0.0f, _S1214);
-    Domain dom_6 = _S1216;
-    bool _S1217 = (fcptCurrentDomain((_S1212), (&dom_6)));
-    bool _S1218 = !_S1217;
-    if(_S1218)
+    uint2  _S1217 = uint2 {global_invocation_id_1.x, global_invocation_id_1.y};
+    int2  _S1218 = make_int2 ((int)_S1217.x, (int)_S1217.y);
+    float3  _S1219 = make_float3 (0.0f);
+    float2  _S1220 = make_float2 (0.0f);
+    FKHit _S1221 = Hit_x24init_0(_S1220, 0U, 0U, 0U, 0.0f);
+    Domain _S1222 = Domain_x24init_0(_S1219, _S1219, &_S1221, 0.0f, 0.0f, _S1220);
+    Domain dom_6 = _S1222;
+    bool _S1223 = (fcptCurrentDomain((_S1218), (&dom_6)));
+    bool _S1224 = !_S1223;
+    if(_S1224)
     {
-        Reservoir _S1219 = (Reservoir{});
-        fcptStoreReservoirTemporal((_S1212), (_S1219), ((&dom_6)->hit));
+        Reservoir _S1225 = (Reservoir{});
+        fcptStoreReservoirTemporal((_S1218), (_S1225), ((&dom_6)->hit));
         return;
     }
-    Reservoir _S1220 = (fcptLoadReservoirInitial((_S1212)));
-    bool _S1221 = (fcptTemporalQueued());
-    bool _S1222 = (fcptSceneUnchanged());
-    bool _S1223;
-    if(_S1222)
+    Reservoir _S1226 = (fcptLoadReservoirInitial((_S1218)));
+    bool _S1227 = (fcptTemporalQueued());
+    bool _S1228 = (fcptSceneUnchanged());
+    bool _S1229;
+    if(_S1228)
     {
-        _S1223 = true;
+        _S1229 = true;
     }
     else
     {
-        _S1223 = !_S1221;
+        _S1229 = !_S1227;
     }
     int2  q_3;
-    if(_S1223)
+    if(_S1229)
     {
-        int2  _S1224 = sampleNeighbor_0(_S1212, _S1220.seed);
-        q_3 = _S1224;
+        int2  _S1230 = sampleNeighbor_0(_S1218, _S1226.seed);
+        q_3 = _S1230;
     }
     else
     {
-        int2  _S1225 = storedNeighbor_0(_S1212);
-        q_3 = _S1225;
+        int2  _S1231 = storedNeighbor_0(_S1218);
+        q_3 = _S1231;
     }
-    bool _S1226 = (q_3.x) >= int(0);
+    bool _S1232 = (q_3.x) >= int(0);
     Reservoir r_7;
-    if(_S1226)
+    if(_S1232)
     {
-        Reservoir _S1227 = (fcptLoadReservoirPrevious((q_3)));
-        float _S1228 = (F32_min((_S1227.c), (20.0f)));
-        uint _S1229 = (fcptRestirDecorrelation());
-        bool _S1230 = _S1229 == 1U;
+        Reservoir _S1233 = (fcptLoadReservoirPrevious((q_3)));
+        float _S1234 = (F32_min((_S1233.c), (20.0f)));
+        uint _S1235 = (fcptRestirDecorrelation());
+        bool _S1236 = _S1235 == 1U;
         float c_t_0;
-        if(_S1230)
+        if(_S1236)
         {
-            uint4  _S1231 = (fcptDuplication((q_3)));
-            float _S1232 = (U32_asfloat((_S1231.x)));
-            float _S1233 = interpolate_0(20.0f, 1.0f, (F32_pow((_S1232), (0.10000000149011612f))));
-            float _S1234 = (F32_min((_S1227.c), (_S1233)));
+            uint4  _S1237 = (fcptDuplication((q_3)));
+            float _S1238 = (U32_asfloat((_S1237.x)));
+            float _S1239 = interpolate_0(20.0f, 1.0f, (F32_pow((_S1238), (0.10000000149011612f))));
+            float _S1240 = (F32_min((_S1233.c), (_S1239)));
+            c_t_0 = _S1240;
+        }
+        else
+        {
             c_t_0 = _S1234;
         }
-        else
+        bool _S1241 = (fcptSceneUnchanged());
+        float4  _S1242 = make_float4 (_S1233.f.x, _S1233.f.y, _S1233.f.z, 1.0f);
+        bool _S1243 = !_S1241;
+        if(_S1243)
         {
-            c_t_0 = _S1228;
-        }
-        bool _S1235 = (fcptSceneUnchanged());
-        float4  _S1236 = make_float4 (_S1227.f.x, _S1227.f.y, _S1227.f.z, 1.0f);
-        bool _S1237 = !_S1235;
-        if(_S1237)
-        {
-            _S1223 = _S1221;
+            _S1229 = _S1227;
         }
         else
         {
-            _S1223 = false;
+            _S1229 = false;
         }
         float4  to_current_0;
-        if(_S1223)
+        if(_S1229)
         {
-            uint4  _S1238 = (fcptTemporalShift((_S1212), (0U)));
-            float4  _S1239 = asfloat_0(_S1238);
-            to_current_0 = _S1239;
+            uint4  _S1244 = (fcptTemporalShift((_S1218), (0U)));
+            float4  _S1245 = asfloat_0(_S1244);
+            to_current_0 = _S1245;
         }
         else
         {
-            if(_S1237)
-            {
-                _S1223 = !_S1221;
-            }
-            else
-            {
-                _S1223 = false;
-            }
-            if(_S1223)
-            {
-                Shift _S1240 = temporalShiftAt_0(_S1212, q_3, 0U);
-                float4  _S1241 = make_float4 (_S1240.f.x, _S1240.f.y, _S1240.f.z, _S1240.jac);
-                to_current_0 = _S1241;
-            }
-            else
-            {
-                to_current_0 = _S1236;
-            }
-        }
-        Domain own_1 = _S1216;
-        if(_S1235)
-        {
-            _S1223 = true;
-        }
-        else
-        {
-            bool _S1242 = (fcptPreviousScenes());
-            bool _S1243 = !_S1242;
             if(_S1243)
             {
-                _S1223 = (_S1220.w) > 0.0f;
+                _S1229 = !_S1227;
             }
             else
             {
-                _S1223 = false;
+                _S1229 = false;
             }
-            if(_S1223)
+            if(_S1229)
             {
-                bool _S1244 = (fcptStoredDomainInitial((_S1212), (_S1220.seed), (&own_1)));
-                _S1223 = _S1244;
-            }
-            else
-            {
-                _S1223 = false;
-            }
-            if(_S1223)
-            {
-                Domain _S1245 = (fcptPreviousDomain((q_3), (_S1220.seed)));
-                Domain _S1246 = _S1245;
-                Domain _S1247 = own_1;
-                bool _S1248 = sameDomain_0(&_S1246, &_S1247);
-                _S1223 = _S1248;
+                Shift _S1246 = temporalShiftAt_0(_S1218, q_3, 0U);
+                float4  _S1247 = make_float4 (_S1246.f.x, _S1246.f.y, _S1246.f.z, _S1246.jac);
+                to_current_0 = _S1247;
             }
             else
             {
-                _S1223 = false;
+                to_current_0 = _S1242;
             }
         }
-        float4  _S1249 = make_float4 (_S1220.f.x, _S1220.f.y, _S1220.f.z, 1.0f);
-        bool _S1250 = !_S1223;
-        if(_S1250)
+        Domain own_1 = _S1222;
+        if(_S1241)
         {
-            _S1223 = _S1221;
+            _S1229 = true;
         }
         else
         {
-            _S1223 = false;
+            bool _S1248 = (fcptPreviousScenes());
+            bool _S1249 = !_S1248;
+            if(_S1249)
+            {
+                _S1229 = (_S1226.w) > 0.0f;
+            }
+            else
+            {
+                _S1229 = false;
+            }
+            if(_S1229)
+            {
+                bool _S1250 = (fcptStoredDomainInitial((_S1218), (_S1226.seed), (&own_1)));
+                _S1229 = _S1250;
+            }
+            else
+            {
+                _S1229 = false;
+            }
+            if(_S1229)
+            {
+                Domain _S1251 = (fcptPreviousDomain((q_3), (_S1226.seed)));
+                Domain _S1252 = _S1251;
+                Domain _S1253 = own_1;
+                bool _S1254 = sameDomain_0(&_S1252, &_S1253);
+                _S1229 = _S1254;
+            }
+            else
+            {
+                _S1229 = false;
+            }
+        }
+        float4  _S1255 = make_float4 (_S1226.f.x, _S1226.f.y, _S1226.f.z, 1.0f);
+        bool _S1256 = !_S1229;
+        if(_S1256)
+        {
+            _S1229 = _S1227;
+        }
+        else
+        {
+            _S1229 = false;
         }
         float4  to_previous_0;
-        if(_S1223)
+        if(_S1229)
         {
-            uint4  _S1251 = (fcptTemporalShift((_S1212), (1U)));
-            float4  _S1252 = asfloat_0(_S1251);
-            to_previous_0 = _S1252;
+            uint4  _S1257 = (fcptTemporalShift((_S1218), (1U)));
+            float4  _S1258 = asfloat_0(_S1257);
+            to_previous_0 = _S1258;
         }
         else
         {
-            if(_S1250)
+            if(_S1256)
             {
-                _S1223 = !_S1221;
+                _S1229 = !_S1227;
             }
             else
             {
-                _S1223 = false;
+                _S1229 = false;
             }
-            if(_S1223)
+            if(_S1229)
             {
-                Shift _S1253 = temporalShiftAt_0(_S1212, q_3, 1U);
-                float4  _S1254 = make_float4 (_S1253.f.x, _S1253.f.y, _S1253.f.z, _S1253.jac);
-                to_previous_0 = _S1254;
+                Shift _S1259 = temporalShiftAt_0(_S1218, q_3, 1U);
+                float4  _S1260 = make_float4 (_S1259.f.x, _S1259.f.y, _S1259.f.z, _S1259.jac);
+                to_previous_0 = _S1260;
             }
             else
             {
-                to_previous_0 = _S1249;
+                to_previous_0 = _S1255;
             }
         }
-        float _S1255 = resamplingTarget(_S1220.f);
-        float _S1256 = resamplingTarget(_S1227.f);
-        Selection _S1257 = (Selection{});
-        Selection sel_7 = _S1257;
-        uint _S1258 = (fcptFrame());
-        uint _S1259 = hash(_S1258);
-        uint _S1260 = global_invocation_id_1.x;
-        uint2  _S1261 = (fcptRenderSize());
-        uint _S1262 = stream(_S1259, _S1260 + _S1261.x * global_invocation_id_1.y);
-        uint _S1263 = stream(_S1262, 194U);
-        (&sel_7)->random_state = _S1263;
-        float _S1264 = _S1220.c * _S1255;
-        float4  _S1265 = to_previous_0;
-        float _S1266 = resamplingTarget(float3 {_S1265.x, _S1265.y, _S1265.z});
-        float _S1267 = _S1264 / (_S1264 + c_t_0 * _S1266);
-        float _S1268 = c_t_0 * _S1256;
-        float4  _S1269 = to_current_0;
-        float3  _S1270 = float3 {_S1269.x, _S1269.y, _S1269.z};
-        float _S1271 = resamplingTarget(_S1270);
-        float _S1272 = _S1268 / (_S1268 + _S1220.c * _S1271);
-        float2  _S1273 = make_float2 (_S1267, _S1272);
-        offerShifted(&sel_7, _S1220, Shift_x24init_0(_S1220.f, 1.0f), _S1267);
-        offerShifted(&sel_7, _S1227, Shift_x24init_0(_S1270, to_current_0.w), _S1272);
-        Reservoir _S1274 = finalize(sel_7, _S1220.c + c_t_0);
-        r_7 = _S1274;
+        float _S1261 = resamplingTarget(_S1226.f);
+        float _S1262 = resamplingTarget(_S1233.f);
+        Selection _S1263 = (Selection{});
+        Selection sel_7 = _S1263;
+        uint _S1264 = (fcptFrame());
+        uint _S1265 = hash(_S1264);
+        uint _S1266 = global_invocation_id_1.x;
+        uint2  _S1267 = (fcptRenderSize());
+        uint _S1268 = stream(_S1265, _S1266 + _S1267.x * global_invocation_id_1.y);
+        uint _S1269 = stream(_S1268, 194U);
+        (&sel_7)->random_state = _S1269;
+        float _S1270 = _S1226.c * _S1261;
+        float4  _S1271 = to_previous_0;
+        float _S1272 = resamplingTarget(float3 {_S1271.x, _S1271.y, _S1271.z});
+        float _S1273 = _S1270 / (_S1270 + c_t_0 * _S1272);
+        float _S1274 = c_t_0 * _S1262;
+        float4  _S1275 = to_current_0;
+        float3  _S1276 = float3 {_S1275.x, _S1275.y, _S1275.z};
+        float _S1277 = resamplingTarget(_S1276);
+        float _S1278 = _S1274 / (_S1274 + _S1226.c * _S1277);
+        float2  _S1279 = make_float2 (_S1273, _S1278);
+        offerShifted(&sel_7, _S1226, Shift_x24init_0(_S1226.f, 1.0f), _S1273);
+        offerShifted(&sel_7, _S1233, Shift_x24init_0(_S1276, to_current_0.w), _S1278);
+        Reservoir _S1280 = finalize(sel_7, _S1226.c + c_t_0);
+        r_7 = _S1280;
     }
     else
     {
-        r_7 = _S1220;
+        r_7 = _S1226;
     }
-    fcptStoreReservoirTemporal((_S1212), (r_7), ((&dom_6)->hit));
+    fcptStoreReservoirTemporal((_S1218), (r_7), ((&dom_6)->hit));
     return;
 }
 
 __device__ uint noiseOrigin(uint2  p_15, uint k_4)
 {
-    uint _S1275 = ((p_15.x) >> 11U) | (((p_15.y) >> 11U) << 4U);
-    uint _S1276 = 8192U + (k_4 >> 10U) + (_S1275 << 20U);
-    uint _S1277 = (fkBlueNoiseSize());
-    uint2  _S1278 = noiseOffset(_S1276, _S1277);
-    uint2  _S1279 = (p_15 + _S1278) & make_uint2 (2047U);
-    return ((_S1279.x) | ((_S1279.y) << 11U)) | ((k_4 & 1023U) << 22U);
+    uint _S1281 = ((p_15.x) >> 11U) | (((p_15.y) >> 11U) << 4U);
+    uint _S1282 = 8192U + (k_4 >> 10U) + (_S1281 << 20U);
+    uint _S1283 = (fkBlueNoiseSize());
+    uint2  _S1284 = noiseOffset(_S1282, _S1283);
+    uint2  _S1285 = (p_15 + _S1284) & make_uint2 (2047U);
+    return ((_S1285.x) | ((_S1285.y) << 11U)) | ((k_4 & 1023U) << 22U);
 }
 
 __device__ uint wavelengthStratum(uint pixel_0, uint n_10)
 {
-    uint _S1280 = stream(pixel_0, 512U);
-    return (_S1280 + n_10 * 2654435769U) >> 25U;
+    uint _S1286 = stream(pixel_0, 512U);
+    return (_S1286 + n_10 * 2654435769U) >> 25U;
 }
 
 static __device__ void restir_initial_0(uint3  global_invocation_id_2)
 {
-    uint2  _S1281 = uint2 {global_invocation_id_2.x, global_invocation_id_2.y};
-    int2  _S1282 = make_int2 ((int)_S1281.x, (int)_S1281.y);
-    float3  _S1283 = make_float3 (0.0f);
-    float2  _S1284 = make_float2 (0.0f);
-    FKHit _S1285 = Hit_x24init_0(_S1284, 0U, 0U, 0U, 0.0f);
-    Domain _S1286 = Domain_x24init_0(_S1283, _S1283, &_S1285, 0.0f, 0.0f, _S1284);
-    Domain dom_7 = _S1286;
-    bool _S1287 = (fcptCurrentDomain((_S1282), (&dom_7)));
-    bool _S1288 = !_S1287;
-    if(_S1288)
+    uint2  _S1287 = uint2 {global_invocation_id_2.x, global_invocation_id_2.y};
+    int2  _S1288 = make_int2 ((int)_S1287.x, (int)_S1287.y);
+    float3  _S1289 = make_float3 (0.0f);
+    float2  _S1290 = make_float2 (0.0f);
+    FKHit _S1291 = Hit_x24init_0(_S1290, 0U, 0U, 0U, 0.0f);
+    Domain _S1292 = Domain_x24init_0(_S1289, _S1289, &_S1291, 0.0f, 0.0f, _S1290);
+    Domain dom_7 = _S1292;
+    bool _S1293 = (fcptCurrentDomain((_S1288), (&dom_7)));
+    bool _S1294 = !_S1293;
+    if(_S1294)
     {
-        Reservoir _S1289 = (Reservoir{});
-        fcptStoreReservoirInitial((_S1282), (_S1289), ((&dom_7)->hit));
+        Reservoir _S1295 = (Reservoir{});
+        fcptStoreReservoirInitial((_S1288), (_S1295), ((&dom_7)->hit));
         return;
     }
-    uint _S1290 = global_invocation_id_2.x;
-    uint2  _S1291 = (fcptRenderSize());
-    uint _S1292 = _S1290 + _S1291.x * global_invocation_id_2.y;
-    uint _S1293 = (fcptFrame());
-    uint _S1294 = hash(_S1293);
-    uint _S1295 = stream(_S1294, _S1292);
-    Selection _S1296 = (Selection{});
-    Selection initial_0 = _S1296;
-    uint _S1297 = stream(_S1295, 193U);
-    (&initial_0)->random_state = _S1297;
-    bool _S1298 = (fcptRestirUsed());
-    bool _S1299 = !_S1298;
-    (&initial_0)->sums = _S1299;
-    uint _S1300 = stream(_S1295, 0U);
-    (&(&initial_0)->r)->seed = _S1300;
-    FKHit _S1301 = (&dom_7)->hit;
-    uint _S1302 = (fcptSamples());
-    float _S1303 = 1.0f / float(_S1302);
-    FKHit hit_2 = _S1301;
+    uint _S1296 = global_invocation_id_2.x;
+    uint2  _S1297 = (fcptRenderSize());
+    uint _S1298 = _S1296 + _S1297.x * global_invocation_id_2.y;
+    uint _S1299 = (fcptFrame());
+    uint _S1300 = hash(_S1299);
+    uint _S1301 = stream(_S1300, _S1298);
+    Selection _S1302 = (Selection{});
+    Selection initial_0 = _S1302;
+    uint _S1303 = stream(_S1301, 193U);
+    (&initial_0)->random_state = _S1303;
+    bool _S1304 = (fcptRestirUsed());
+    bool _S1305 = !_S1304;
+    (&initial_0)->sums = _S1305;
+    uint _S1306 = stream(_S1301, 0U);
+    (&(&initial_0)->r)->seed = _S1306;
+    FKHit _S1307 = (&dom_7)->hit;
+    uint _S1308 = (fcptSamples());
+    float _S1309 = 1.0f / float(_S1308);
+    FKHit hit_2 = _S1307;
     uint i_23 = 0U;
-    float3  seen_1 = _S1283;
+    float3  seen_1 = _S1289;
     for(;;)
     {
-        uint _S1304 = (fcptSamples());
-        if(i_23 < _S1304)
+        uint _S1310 = (fcptSamples());
+        if(i_23 < _S1310)
         {
         }
         else
         {
             break;
         }
-        Reservoir _S1305 = (Reservoir{});
-        Reservoir r_8 = _S1305;
-        uint _S1306 = (fcptFrame());
-        uint _S1307 = (fcptSamples());
-        uint _S1308 = _S1306 * _S1307 + i_23;
-        uint _S1309 = noiseOrigin(_S1281, _S1308);
-        (&r_8)->seed = _S1309;
-        uint _S1310 = insertBits_0(0U, 1U, 24U, 1U);
-        uint _S1311 = wavelengthStratum(_S1292, _S1308);
-        uint _S1312 = insertBits_0(_S1310, _S1311, 25U, 7U);
-        (&r_8)->path = _S1312;
+        Reservoir _S1311 = (Reservoir{});
+        Reservoir r_8 = _S1311;
+        uint _S1312 = (fcptFrame());
+        uint _S1313 = (fcptSamples());
+        uint _S1314 = _S1312 * _S1313 + i_23;
+        uint _S1315 = noiseOrigin(_S1287, _S1314);
+        (&r_8)->seed = _S1315;
+        uint _S1316 = insertBits_0(0U, 1U, 24U, 1U);
+        uint _S1317 = wavelengthStratum(_S1298, _S1314);
+        uint _S1318 = insertBits_0(_S1316, _S1317, 25U, 7U);
+        (&r_8)->path = _S1318;
         Domain path_0 = dom_7;
-        bool _S1313 = seedDomain_0(_S1282, (&r_8)->seed, &path_0);
-        bool _S1314 = !_S1313;
-        if(_S1314)
+        bool _S1319 = seedDomain_0(_S1288, (&r_8)->seed, &path_0);
+        bool _S1320 = !_S1319;
+        if(_S1320)
         {
-            float3  _S1315 = (fcptMissed((_S1282), (path_0), (_S1303)));
-            float3  seen_2 = seen_1 + _S1315;
+            float3  _S1321 = (fcptMissed((_S1288), (path_0), (_S1309)));
+            float3  seen_2 = seen_1 + _S1321;
             seen_1 = seen_2;
             uint i_24 = i_23 + 1U;
             i_23 = i_24;
             continue;
         }
-        Domain _S1316 = path_0;
-        Reservoir _S1317 = r_8;
-        Shift _S1318 = passWalk_0(&_S1316, &_S1317, false, _S1303, &initial_0);
-        bool _S1319 = ((&(&initial_0)->r)->seed) == ((&r_8)->seed);
+        Domain _S1322 = path_0;
+        Reservoir _S1323 = r_8;
+        Shift _S1324 = passWalk_0(&_S1322, &_S1323, false, _S1309, &initial_0);
+        bool _S1325 = ((&(&initial_0)->r)->seed) == ((&r_8)->seed);
         FKHit hit_3;
-        if(_S1319)
+        if(_S1325)
         {
-            FKHit _S1320 = (&path_0)->hit;
-            hit_3 = _S1320;
+            FKHit _S1326 = (&path_0)->hit;
+            hit_3 = _S1326;
         }
         else
         {
@@ -4413,47 +4425,52 @@ static __device__ void restir_initial_0(uint3  global_invocation_id_2)
         uint i_24 = i_23 + 1U;
         i_23 = i_24;
     }
-    uint _S1321 = (fcptSamples());
-    float3  seen_3 = seen_1 + (&initial_0)->glow / make_float3 (float(_S1321));
-    float3  _S1322 = seen_3 + (&initial_0)->color;
-    bool _S1323 = (&initial_0)->sums;
-    float3  _S1324 = _slang_select(_S1323, _S1322,seen_3);
-    fcptAddColor((_S1282), (make_float4 (_S1324.x, _S1324.y, _S1324.z, 1.0f)));
-    Reservoir _S1325 = finalize(initial_0, 1.0f);
-    fcptStoreReservoirInitial((_S1282), (_S1325), (hit_2));
+    uint _S1327 = (fcptSamples());
+    float3  seen_3 = seen_1 + (&initial_0)->glow / make_float3 (float(_S1327));
+    float3  _S1328 = seen_3 + (&initial_0)->color;
+    bool _S1329 = (&initial_0)->sums;
+    float3  _S1330 = _slang_select(_S1329, _S1328,seen_3);
+    fcptAddColor((_S1288), (make_float4 (_S1330.x, _S1330.y, _S1330.z, 1.0f)));
+    Reservoir _S1331 = finalize(initial_0, 1.0f);
+    fcptStoreReservoirInitial((_S1288), (_S1331), (hit_2));
     return;
 }
 
 static __device__ NEEVertex NEEVertex_x24init_0(bool none_0, float pdf_3, float3  origin_5, float3  smooth_n_4, float3  start_5)
 {
-    NEEVertex _S1326;
-    (&_S1326)->none = none_0;
-    (&_S1326)->pdf = pdf_3;
-    (&_S1326)->origin = origin_5;
-    (&_S1326)->smooth_n = smooth_n_4;
-    (&_S1326)->start = start_5;
-    return _S1326;
+    NEEVertex _S1332;
+    (&_S1332)->none = none_0;
+    (&_S1332)->pdf = pdf_3;
+    (&_S1332)->origin = origin_5;
+    (&_S1332)->smooth_n = smooth_n_4;
+    (&_S1332)->start = start_5;
+    return _S1332;
 }
 
 static __device__ Vertex Vertex_x24init_0(bool rough_0, uint lobe_1, float pdf_4, float cos_0, bool inside_0)
 {
-    Vertex _S1327;
-    (&_S1327)->rough = rough_0;
-    (&_S1327)->lobe = lobe_1;
-    (&_S1327)->pdf = pdf_4;
-    (&_S1327)->cos = cos_0;
-    (&_S1327)->inside = inside_0;
-    return _S1327;
+    Vertex _S1333;
+    (&_S1333)->rough = rough_0;
+    (&_S1333)->lobe = lobe_1;
+    (&_S1333)->pdf = pdf_4;
+    (&_S1333)->cos = cos_0;
+    (&_S1333)->inside = inside_0;
+    return _S1333;
 }
 
 __device__ uint noiseAddress(uint origin_6, uint bounce_0)
 {
-    uint2  _S1328 = make_uint2 (origin_6 & 2047U, (origin_6 >> 11U) & 2047U);
-    uint _S1329 = 64U + bounce_0 * 17U;
-    uint _S1330 = (fkBlueNoiseSize());
-    uint2  _S1331 = noiseOffset(_S1329, _S1330);
-    uint2  _S1332 = (_S1328 + _S1331) & make_uint2 (2047U);
-    return ((_S1332.x) | ((_S1332.y) << 11U)) | ((origin_6 >> 22U) << 22U);
+    uint2  _S1334 = make_uint2 (origin_6 & 2047U, (origin_6 >> 11U) & 2047U);
+    uint _S1335 = 64U + bounce_0 * 17U;
+    uint _S1336 = (fkBlueNoiseSize());
+    uint2  _S1337 = noiseOffset(_S1335, _S1336);
+    uint2  _S1338 = (_S1334 + _S1337) & make_uint2 (2047U);
+    return ((_S1338.x) | ((_S1338.y) << 11U)) | ((origin_6 >> 22U) << 22U);
+}
+
+__device__ bool withinLimits(uint counts_2, uint limits_0)
+{
+    return (((limits_0 | 545392672U) - (counts_2 & 3749574623U)) & 545392672U) == 545392672U;
 }
 
 static __device__ float3  exp_0(float3  x_23)
@@ -4477,48 +4494,48 @@ static __device__ float3  exp_0(float3  x_23)
 
 static __device__ float3  flightWeight_0(float3  scatter_0, float3  extinction_0, float distance_2, bool scatters_0)
 {
-    float3  _S1333 = exp_0(- scatter_0 * make_float3 (distance_2));
-    float3  _S1334 = make_float3 (3.0f) * exp_0(- extinction_0 * make_float3 (distance_2));
-    float3  _S1335 = _S1334 / make_float3 (_S1333.x + _S1333.y + _S1333.z);
-    float3  _S1336 = scatter_0 * _S1334 / make_float3 (dot_0(scatter_0, _S1333));
-    float3  _S1337 = _slang_select(scatters_0, _S1336,_S1335);
-    return _S1337;
+    float3  _S1339 = exp_0(- scatter_0 * make_float3 (distance_2));
+    float3  _S1340 = make_float3 (3.0f) * exp_0(- extinction_0 * make_float3 (distance_2));
+    float3  _S1341 = _S1340 / make_float3 (_S1339.x + _S1339.y + _S1339.z);
+    float3  _S1342 = scatter_0 * _S1340 / make_float3 (dot_0(scatter_0, _S1339));
+    float3  _S1343 = _slang_select(scatters_0, _S1342,_S1341);
+    return _S1343;
 }
 
 static __device__ uint arrivalLobe_0(uint b_6, uint prev_lobe_0)
 {
-    bool _S1338 = b_6 > 0U;
-    uint _S1339 = _slang_select(_S1338, prev_lobe_0,3U);
-    return _S1339;
+    bool _S1344 = b_6 > 0U;
+    uint _S1345 = _slang_select(_S1344, prev_lobe_0,3U);
+    return _S1345;
 }
 
 static __device__ ShadowContext ShadowContext_x24init_0(float3  extinction_behind_0, float3  extinction_front_0, uint2  fillings_0, float3  side_1, uint depth_3, uint lobe_2, bool surface_4, float length_2, float width_1, FKHit * own_2, bool fiber_0)
 {
-    ShadowContext _S1340;
-    (&_S1340)->extinction_behind = extinction_behind_0;
-    (&_S1340)->extinction_front = extinction_front_0;
-    (&_S1340)->fillings = fillings_0;
-    (&_S1340)->side = side_1;
-    (&_S1340)->depth = depth_3;
-    (&_S1340)->lobe = lobe_2;
-    (&_S1340)->surface = surface_4;
-    (&_S1340)->length = length_2;
-    (&_S1340)->width = width_1;
-    (&_S1340)->own = *own_2;
-    (&_S1340)->fiber = fiber_0;
-    return _S1340;
+    ShadowContext _S1346;
+    (&_S1346)->extinction_behind = extinction_behind_0;
+    (&_S1346)->extinction_front = extinction_front_0;
+    (&_S1346)->fillings = fillings_0;
+    (&_S1346)->side = side_1;
+    (&_S1346)->depth = depth_3;
+    (&_S1346)->lobe = lobe_2;
+    (&_S1346)->surface = surface_4;
+    (&_S1346)->length = length_2;
+    (&_S1346)->width = width_1;
+    (&_S1346)->own = *own_2;
+    (&_S1346)->fiber = fiber_0;
+    return _S1346;
 }
 
 static __device__ float phaseHG_0(float g_0, float mu_0)
 {
-    bool _S1341 = (F32_abs((g_0))) < 0.00100000004749745f;
-    if(_S1341)
+    bool _S1347 = (F32_abs((g_0))) < 0.00100000004749745f;
+    if(_S1347)
     {
         return 0.07957746833562851f;
     }
-    float _S1342 = g_0 * g_0;
-    float _S1343 = 1.0f + _S1342 - 2.0f * g_0 * mu_0;
-    return (1.0f - _S1342) * 0.25f * 0.31830987334251404f / (_S1343 * (F32_sqrt((_S1343))));
+    float _S1348 = g_0 * g_0;
+    float _S1349 = 1.0f + _S1348 - 2.0f * g_0 * mu_0;
+    return (1.0f - _S1348) * 0.25f * 0.31830987334251404f / (_S1349 * (F32_sqrt((_S1349))));
 }
 
 __device__ float survivalProbability(float3  throughput_1, float density_5)
@@ -4528,106 +4545,121 @@ __device__ float survivalProbability(float3  throughput_1, float density_5)
 
 static __device__ float3  isotropic_0(uint random_state_8)
 {
-    float2  _S1344 = drawPair(random_state_8, 11U);
-    float _S1345 = 1.0f - 2.0f * _S1344.x;
-    float _S1346 = (F32_sqrt(((F32_max((1.0f - _S1345 * _S1345), (0.0f))))));
-    float _S1347 = 6.28318548202514648f * _S1344.y;
-    return make_float3 (_S1346 * (F32_cos((_S1347))), _S1346 * (F32_sin((_S1347))), _S1345);
+    float2  _S1350 = drawPair(random_state_8, 11U);
+    float _S1351 = 1.0f - 2.0f * _S1350.x;
+    float _S1352 = (F32_sqrt(((F32_max((1.0f - _S1351 * _S1351), (0.0f))))));
+    float _S1353 = 6.28318548202514648f * _S1350.y;
+    return make_float3 (_S1352 * (F32_cos((_S1353))), _S1352 * (F32_sin((_S1353))), _S1351);
 }
 
 static __device__ float3  samplePhase_0(float g_1, float3  dir_12, uint random_state_9, float * pdf_5)
 {
-    bool _S1348 = (F32_abs((g_1))) < 0.00100000004749745f;
-    if(_S1348)
+    bool _S1354 = (F32_abs((g_1))) < 0.00100000004749745f;
+    if(_S1354)
     {
         *pdf_5 = 0.07957746833562851f;
-        float3  _S1349 = isotropic_0(random_state_9);
-        return _S1349;
+        float3  _S1355 = isotropic_0(random_state_9);
+        return _S1355;
     }
-    float2  _S1350 = drawPair(random_state_9, 11U);
-    float _S1351 = g_1 * g_1;
-    float _S1352 = 2.0f * g_1;
-    float _S1353 = (1.0f - _S1351) / (1.0f - g_1 + _S1352 * _S1350.x);
-    float _S1354 = clamp_0((1.0f + _S1351 - _S1353 * _S1353) / _S1352, -1.0f, 1.0f);
-    float _S1355 = (F32_sqrt(((F32_max((1.0f - _S1354 * _S1354), (0.0f))))));
-    float _S1356 = 6.28318548202514648f * _S1350.y;
-    float _S1357 = phaseHG_0(g_1, _S1354);
-    *pdf_5 = _S1357;
-    float3  _S1358 = tangentToWorld(make_float3 (_S1355 * (F32_cos((_S1356))), _S1354, _S1355 * (F32_sin((_S1356)))), dir_12);
-    float3  _S1359 = ((((_S1358)) * make_float3(rnorm3df(((_S1358)).x, ((_S1358)).y, ((_S1358)).z))));
-    return _S1359;
+    float2  _S1356 = drawPair(random_state_9, 11U);
+    float _S1357 = g_1 * g_1;
+    float _S1358 = 2.0f * g_1;
+    float _S1359 = (1.0f - _S1357) / (1.0f - g_1 + _S1358 * _S1356.x);
+    float _S1360 = clamp_0((1.0f + _S1357 - _S1359 * _S1359) / _S1358, -1.0f, 1.0f);
+    float _S1361 = (F32_sqrt(((F32_max((1.0f - _S1360 * _S1360), (0.0f))))));
+    float _S1362 = 6.28318548202514648f * _S1356.y;
+    float _S1363 = phaseHG_0(g_1, _S1360);
+    *pdf_5 = _S1363;
+    float3  _S1364 = tangentToWorld(make_float3 (_S1361 * (F32_cos((_S1362))), _S1360, _S1361 * (F32_sin((_S1362)))), dir_12);
+    float3  _S1365 = ((((_S1364)) * make_float3(rnorm3df(((_S1364)).x, ((_S1364)).y, ((_S1364)).z))));
+    return _S1365;
+}
+
+__device__ uint counted(uint counts_3, uint kind_0)
+{
+    uint _S1366 = 1U << kind_0;
+    uint _S1367 = extractBits_0(counts_3, kind_0, 5U);
+    bool _S1368 = _S1367 < 31U;
+    uint _S1369 = _slang_select(_S1368, _S1366,0U);
+    return counts_3 + _S1369;
+}
+
+__device__ uint taken(uint counts_4, uint kind_1)
+{
+    uint _S1370 = counted(counts_4 & 3749574623U, kind_1);
+    return _S1370 | (32U << kind_1);
 }
 
 static __device__ BSDFMaterial Material_x24init_0(float3  albedo_1, float3  emissive_1, float roughness_0, float metallic_0, float transmission_0, float ior_1, float3  absorption_0, float3  specular_tint_0, float specular_level_0, float3  translucent_0, float3  sheen_2, float sheen_roughness_0, float anisotropy_0, float anisotropic_rotation_0, float3  tangent_2, float velvet_0, float3  toon_2, float dispersion_0, float coat_3, float coat_roughness_0, float coat_ior_0, float3  coat_tint_0, float3  coat_normal_0)
 {
-    BSDFMaterial _S1360;
-    (&_S1360)->albedo = albedo_1;
-    (&_S1360)->emissive = emissive_1;
-    (&_S1360)->roughness = roughness_0;
-    (&_S1360)->metallic = metallic_0;
-    (&_S1360)->transmission = transmission_0;
-    (&_S1360)->ior = ior_1;
-    (&_S1360)->absorption = absorption_0;
-    (&_S1360)->specular_tint = specular_tint_0;
-    (&_S1360)->specular_level = specular_level_0;
-    (&_S1360)->translucent = translucent_0;
-    (&_S1360)->sheen = sheen_2;
-    (&_S1360)->sheen_roughness = sheen_roughness_0;
-    (&_S1360)->anisotropy = anisotropy_0;
-    (&_S1360)->anisotropic_rotation = anisotropic_rotation_0;
-    (&_S1360)->tangent = tangent_2;
-    (&_S1360)->velvet = velvet_0;
-    (&_S1360)->toon = toon_2;
-    (&_S1360)->dispersion = dispersion_0;
-    (&_S1360)->coat = coat_3;
-    (&_S1360)->coat_roughness = coat_roughness_0;
-    (&_S1360)->coat_ior = coat_ior_0;
-    (&_S1360)->coat_tint = coat_tint_0;
-    (&_S1360)->coat_normal = coat_normal_0;
-    return _S1360;
+    BSDFMaterial _S1371;
+    (&_S1371)->albedo = albedo_1;
+    (&_S1371)->emissive = emissive_1;
+    (&_S1371)->roughness = roughness_0;
+    (&_S1371)->metallic = metallic_0;
+    (&_S1371)->transmission = transmission_0;
+    (&_S1371)->ior = ior_1;
+    (&_S1371)->absorption = absorption_0;
+    (&_S1371)->specular_tint = specular_tint_0;
+    (&_S1371)->specular_level = specular_level_0;
+    (&_S1371)->translucent = translucent_0;
+    (&_S1371)->sheen = sheen_2;
+    (&_S1371)->sheen_roughness = sheen_roughness_0;
+    (&_S1371)->anisotropy = anisotropy_0;
+    (&_S1371)->anisotropic_rotation = anisotropic_rotation_0;
+    (&_S1371)->tangent = tangent_2;
+    (&_S1371)->velvet = velvet_0;
+    (&_S1371)->toon = toon_2;
+    (&_S1371)->dispersion = dispersion_0;
+    (&_S1371)->coat = coat_3;
+    (&_S1371)->coat_roughness = coat_roughness_0;
+    (&_S1371)->coat_ior = coat_ior_0;
+    (&_S1371)->coat_tint = coat_tint_0;
+    (&_S1371)->coat_normal = coat_normal_0;
+    return _S1371;
 }
 
 static __device__ FKMedium Medium_x24init_0(float3  scatter_1, float3  extinction_1, float g_2)
 {
-    FKMedium _S1361;
-    (&_S1361)->scatter = scatter_1;
-    (&_S1361)->extinction = extinction_1;
-    (&_S1361)->g = g_2;
-    return _S1361;
+    FKMedium _S1372;
+    (&_S1372)->scatter = scatter_1;
+    (&_S1372)->extinction = extinction_1;
+    (&_S1372)->g = g_2;
+    return _S1372;
 }
 
 static __device__ FKSurface Surface_x24init_0(float3  smooth_n_5, float3  geometry_n_3, float geometry_offset_2, BSDFMaterial * material_16, bool skip_0, uint random_state_10, float coverage_0, bool encloses_0, FKMedium * volume_0, uint fills_0, float3  hair_0, uint closure_offset_0, uint closure_count_0)
 {
-    FKSurface _S1362;
-    (&_S1362)->smooth_n = smooth_n_5;
-    (&_S1362)->geometry_n = geometry_n_3;
-    (&_S1362)->geometry_offset = geometry_offset_2;
-    (&_S1362)->material = *material_16;
-    (&_S1362)->skip = skip_0;
-    (&_S1362)->random_state = random_state_10;
-    (&_S1362)->coverage = coverage_0;
-    (&_S1362)->encloses = encloses_0;
-    (&_S1362)->volume = *volume_0;
-    (&_S1362)->fills = fills_0;
-    (&_S1362)->hair = hair_0;
-    (&_S1362)->closure_offset = closure_offset_0;
-    (&_S1362)->closure_count = closure_count_0;
-    return _S1362;
+    FKSurface _S1373;
+    (&_S1373)->smooth_n = smooth_n_5;
+    (&_S1373)->geometry_n = geometry_n_3;
+    (&_S1373)->geometry_offset = geometry_offset_2;
+    (&_S1373)->material = *material_16;
+    (&_S1373)->skip = skip_0;
+    (&_S1373)->random_state = random_state_10;
+    (&_S1373)->coverage = coverage_0;
+    (&_S1373)->encloses = encloses_0;
+    (&_S1373)->volume = *volume_0;
+    (&_S1373)->fills = fills_0;
+    (&_S1373)->hair = hair_0;
+    (&_S1373)->closure_offset = closure_offset_0;
+    (&_S1373)->closure_count = closure_count_0;
+    return _S1373;
 }
 
 static __device__ FKSurface uncovered_0(FKSurface * surface_5, float u_1)
 {
-    float _S1363 = surface_5->coverage;
-    bool _S1364 = u_1 < _S1363;
-    if(_S1364)
+    float _S1374 = surface_5->coverage;
+    bool _S1375 = u_1 < _S1374;
+    if(_S1375)
     {
         return *surface_5;
     }
-    float3  _S1365 = make_float3 (0.0f);
-    float3  _S1366 = make_float3 (1.0f);
-    BSDFMaterial _S1367 = Material_x24init_0(_S1365, _S1365, 0.0f, 0.0f, 0.0f, 0.0f, _S1365, _S1366, 1.0f, _S1365, _S1365, 0.5f, 0.0f, 0.0f, _S1365, 0.0f, _S1365, 0.0f, 0.0f, 0.02999999932944775f, 1.5f, _S1366, _S1365);
-    BSDFMaterial material_17 = _S1367;
-    (&material_17)->albedo = _S1366;
+    float3  _S1376 = make_float3 (0.0f);
+    float3  _S1377 = make_float3 (1.0f);
+    BSDFMaterial _S1378 = Material_x24init_0(_S1376, _S1376, 0.0f, 0.0f, 0.0f, 0.0f, _S1376, _S1377, 1.0f, _S1376, _S1376, 0.5f, 0.0f, 0.0f, _S1376, 0.0f, _S1376, 0.0f, 0.0f, 0.02999999932944775f, 1.5f, _S1377, _S1376);
+    BSDFMaterial material_17 = _S1378;
+    (&material_17)->albedo = _S1377;
     (&material_17)->emissive = (&surface_5->material)->emissive;
     (&material_17)->transmission = 1.0f;
     (&material_17)->ior = 1.0f;
@@ -4639,18 +4671,18 @@ static __device__ FKSurface uncovered_0(FKSurface * surface_5, float u_1)
 
 __device__ float facingSign(float transmission_1, float3  face_0, float3  direction_0)
 {
-    bool _S1368 = transmission_1 > 0.0f;
-    bool _S1369;
-    if(_S1368)
+    bool _S1379 = transmission_1 > 0.0f;
+    bool _S1380;
+    if(_S1379)
     {
-        _S1369 = true;
+        _S1380 = true;
     }
     else
     {
-        _S1369 = (dot_0(face_0, direction_0)) < 0.0f;
+        _S1380 = (dot_0(face_0, direction_0)) < 0.0f;
     }
-    float _S1370 = _slang_select(_S1369, 1.0f,-1.0f);
-    return _S1370;
+    float _S1381 = _slang_select(_S1380, 1.0f,-1.0f);
+    return _S1381;
 }
 
 static __device__ bool arrivesBehind_0(float3  dir_13, float3  n_11)
@@ -4660,13 +4692,13 @@ static __device__ bool arrivesBehind_0(float3  dir_13, float3  n_11)
 
 static __device__ FKSurface facingRay_0(FKSurface * surface_6, float3  dir_14)
 {
-    float3  _S1371 = surface_6->geometry_n;
-    float _S1372 = facingSign((&surface_6->material)->transmission, surface_6->geometry_n, dir_14);
+    float3  _S1382 = surface_6->geometry_n;
+    float _S1383 = facingSign((&surface_6->material)->transmission, surface_6->geometry_n, dir_14);
     FKSurface faced_0 = *surface_6;
-    float3  _S1373 = surface_6->smooth_n * make_float3 (_S1372);
-    (&faced_0)->smooth_n = _S1373;
-    float3  _S1374 = _S1371 * make_float3 (_S1372);
-    (&faced_0)->geometry_n = _S1374;
+    float3  _S1384 = surface_6->smooth_n * make_float3 (_S1383);
+    (&faced_0)->smooth_n = _S1384;
+    float3  _S1385 = _S1382 * make_float3 (_S1383);
+    (&faced_0)->geometry_n = _S1385;
     return faced_0;
 }
 
@@ -4691,23 +4723,23 @@ static __device__ float3  log_0(float3  x_24)
 
 __device__ float3  beerLambert(float distance_3, float3  absorption_1)
 {
-    float3  _S1375 = max_0(absorption_1, make_float3 (0.0000152587890625f));
-    return exp_0(make_float3 (distance_3) * log_0(_S1375));
+    float3  _S1386 = max_0(absorption_1, make_float3 (0.0000152587890625f));
+    return exp_0(make_float3 (distance_3) * log_0(_S1386));
 }
 
 __device__ bool dispersive(BSDFMaterial material_18)
 {
-    bool _S1376 = (material_18.dispersion) > 0.0f;
-    bool _S1377;
-    if(_S1376)
+    bool _S1387 = (material_18.dispersion) > 0.0f;
+    bool _S1388;
+    if(_S1387)
     {
-        _S1377 = (material_18.ior) != 1.0f;
+        _S1388 = (material_18.ior) != 1.0f;
     }
     else
     {
-        _S1377 = false;
+        _S1388 = false;
     }
-    return _S1377;
+    return _S1388;
 }
 
 __device__ static const FixedArray<float, 81>  WAVELENGTH_CDF_0 = { {
@@ -4726,21 +4758,21 @@ __device__ float2  sampleWavelength(float u_2)
         {
             break;
         }
-        uint _S1378 = (low_1 + high_1 + 1U) / 2U;
-        bool _S1379 = (WAVELENGTH_CDF_0[_S1378]) <= u_2;
-        if(_S1379)
+        uint _S1389 = (low_1 + high_1 + 1U) / 2U;
+        bool _S1390 = (WAVELENGTH_CDF_0[_S1389]) <= u_2;
+        if(_S1390)
         {
-            low_1 = _S1378;
+            low_1 = _S1389;
         }
         else
         {
-            uint _S1380 = _S1378 - 1U;
-            high_1 = _S1380;
+            uint _S1391 = _S1389 - 1U;
+            high_1 = _S1391;
         }
     }
-    uint _S1381 = low_1;
-    float _S1382 = WAVELENGTH_CDF_0[low_1 + 1U] - WAVELENGTH_CDF_0[low_1];
-    return make_float2 (0.37999999523162842f + 0.00499999988824129f * (float(low_1) + (u_2 - WAVELENGTH_CDF_0[_S1381]) / _S1382), _S1382 / 0.00499999988824129f);
+    uint _S1392 = low_1;
+    float _S1393 = WAVELENGTH_CDF_0[low_1 + 1U] - WAVELENGTH_CDF_0[low_1];
+    return make_float2 (0.37999999523162842f + 0.00499999988824129f * (float(low_1) + (u_2 - WAVELENGTH_CDF_0[_S1392]) / _S1393), _S1393 / 0.00499999988824129f);
 }
 
 __device__ static const FixedArray<float, 243>  WAVELENGTH_WEIGHTS_0 = { {
@@ -4748,69 +4780,69 @@ __device__ static const FixedArray<float, 243>  WAVELENGTH_WEIGHTS_0 = { {
 } };
 __device__ float3  wavelengthWeights(float wavelength_7)
 {
-    float _S1383 = clamp_0((wavelength_7 - 0.37999999523162842f) / 0.00499999988824129f, 0.0f, 80.0f);
-    uint _S1384 = (U32_min((uint(_S1383)), (79U)));
-    uint _S1385 = 3U * _S1384;
-    float3  _S1386 = make_float3 (WAVELENGTH_WEIGHTS_0[_S1385], WAVELENGTH_WEIGHTS_0[_S1385 + 1U], WAVELENGTH_WEIGHTS_0[_S1385 + 2U]);
-    float3  _S1387 = make_float3 (WAVELENGTH_WEIGHTS_0[_S1385 + 3U], WAVELENGTH_WEIGHTS_0[_S1385 + 4U], WAVELENGTH_WEIGHTS_0[_S1385 + 5U]);
-    return _S1386 + (_S1387 - _S1386) * make_float3 (_S1383 - float(_S1384));
+    float _S1394 = clamp_0((wavelength_7 - 0.37999999523162842f) / 0.00499999988824129f, 0.0f, 80.0f);
+    uint _S1395 = (U32_min((uint(_S1394)), (79U)));
+    uint _S1396 = 3U * _S1395;
+    float3  _S1397 = make_float3 (WAVELENGTH_WEIGHTS_0[_S1396], WAVELENGTH_WEIGHTS_0[_S1396 + 1U], WAVELENGTH_WEIGHTS_0[_S1396 + 2U]);
+    float3  _S1398 = make_float3 (WAVELENGTH_WEIGHTS_0[_S1396 + 3U], WAVELENGTH_WEIGHTS_0[_S1396 + 4U], WAVELENGTH_WEIGHTS_0[_S1396 + 5U]);
+    return _S1397 + (_S1398 - _S1397) * make_float3 (_S1394 - float(_S1395));
 }
 
 static __device__ bool isTranslucent_0(BSDFMaterial * material_19)
 {
-    float _S1388 = rgb_to_greyscale(material_19->translucent);
-    return _S1388 > 0.0f;
+    float _S1399 = rgb_to_greyscale(material_19->translucent);
+    return _S1399 > 0.0f;
 }
 
 __device__ float dispersedIor(float ior_2, float dispersion_1, float wavelength_8)
 {
-    bool _S1389 = !(dispersion_1 > 0.0f);
-    if(_S1389)
+    bool _S1400 = !(dispersion_1 > 0.0f);
+    if(_S1400)
     {
         return ior_2;
     }
-    float _S1390 = (ior_2 - 1.0f) * dispersion_1 / 1.90962409973144531f;
-    return ior_2 + _S1390 * (1.0f / (wavelength_8 * wavelength_8) - 2.89662933349609375f);
+    float _S1401 = (ior_2 - 1.0f) * dispersion_1 / 1.90962409973144531f;
+    return ior_2 + _S1401 * (1.0f / (wavelength_8 * wavelength_8) - 2.89662933349609375f);
 }
 
 __device__ float2  vertexEta(BSDFMaterial material_20, float n_dot_v_0)
 {
-    bool _S1391 = n_dot_v_0 < 0.0f;
-    float _S1392 = _slang_select(_S1391, material_20.ior,1.0f);
-    float _S1393 = _slang_select(_S1391, 1.0f,material_20.ior);
-    return make_float2 (_S1392, _S1393);
+    bool _S1402 = n_dot_v_0 < 0.0f;
+    float _S1403 = _slang_select(_S1402, material_20.ior,1.0f);
+    float _S1404 = _slang_select(_S1402, 1.0f,material_20.ior);
+    return make_float2 (_S1403, _S1404);
 }
 
 __device__ float2  wavelengthEta(BSDFMaterial material_21, float n_dot_v_1, float wavelength_9)
 {
     BSDFMaterial refractive_0 = material_21;
-    bool _S1394 = wavelength_9 > 0.0f;
-    if(_S1394)
+    bool _S1405 = wavelength_9 > 0.0f;
+    if(_S1405)
     {
-        float _S1395 = dispersedIor(material_21.ior, material_21.dispersion, wavelength_9);
-        (&refractive_0)->ior = _S1395;
+        float _S1406 = dispersedIor(material_21.ior, material_21.dispersion, wavelength_9);
+        (&refractive_0)->ior = _S1406;
     }
-    float2  _S1396 = vertexEta(refractive_0, n_dot_v_1);
-    return _S1396;
+    float2  _S1407 = vertexEta(refractive_0, n_dot_v_1);
+    return _S1407;
 }
 
 __device__ bool neeDecision(BSDFMaterial material_22, float n_dot_v_2, float eta_i_6, float eta_o_5)
 {
-    float _S1397 = fresnel((F32_abs((n_dot_v_2))), eta_i_6, eta_o_5);
-    float3  _S1398 = mix_0(make_float3 (_S1397), material_22.albedo, material_22.metallic);
-    float _S1399 = rgb_to_greyscale(_S1398);
-    float _S1400 = (F32_max(((1.0f - _S1399) * (1.0f - material_22.metallic) * (1.0f - material_22.transmission)), (0.0f)));
-    bool _S1401 = _S1400 > 0.03999999910593033f;
-    bool _S1402;
-    if(_S1401)
+    float _S1408 = fresnel((F32_abs((n_dot_v_2))), eta_i_6, eta_o_5);
+    float3  _S1409 = mix_0(make_float3 (_S1408), material_22.albedo, material_22.metallic);
+    float _S1410 = rgb_to_greyscale(_S1409);
+    float _S1411 = (F32_max(((1.0f - _S1410) * (1.0f - material_22.metallic) * (1.0f - material_22.transmission)), (0.0f)));
+    bool _S1412 = _S1411 > 0.03999999910593033f;
+    bool _S1413;
+    if(_S1412)
     {
-        _S1402 = true;
+        _S1413 = true;
     }
     else
     {
-        _S1402 = (material_22.roughness) > 0.10000000149011612f;
+        _S1413 = (material_22.roughness) > 0.10000000149011612f;
     }
-    return _S1402;
+    return _S1413;
 }
 
 __device__ bool closuresNEE(uint offset_3, uint count_6, float wavelength_10, float n_dot_v_3, float eta_i_7, float eta_o_6)
@@ -4832,10 +4864,10 @@ __device__ bool closuresNEE(uint offset_3, uint count_6, float wavelength_10, fl
         }
         else
         {
-            BSDFMaterial _S1403 = (fkClosureMaterial((offset_3), (k_5)));
-            BSDFMaterial _S1404 = pathMaterial(_S1403, wavelength_10);
-            bool _S1405 = neeDecision(_S1404, n_dot_v_3, eta_i_7, eta_o_6);
-            nee_0 = _S1405;
+            BSDFMaterial _S1414 = (fkClosureMaterial((offset_3), (k_5)));
+            BSDFMaterial _S1415 = pathMaterial(_S1414, wavelength_10);
+            bool _S1416 = neeDecision(_S1415, n_dot_v_3, eta_i_7, eta_o_6);
+            nee_0 = _S1416;
         }
         uint k_6 = k_5 + 1U;
         k_5 = k_6;
@@ -4853,26 +4885,26 @@ struct MediumSides
 
 static __device__ MediumSides MediumSides_x24init_0(FKMedium * behind_1, FKMedium * front_0, uint2  fillings_1, float3  face_1)
 {
-    MediumSides _S1406;
-    (&_S1406)->behind = *behind_1;
-    (&_S1406)->front = *front_0;
-    (&_S1406)->fillings = fillings_1;
-    (&_S1406)->face = face_1;
-    return _S1406;
+    MediumSides _S1417;
+    (&_S1417)->behind = *behind_1;
+    (&_S1417)->front = *front_0;
+    (&_S1417)->fillings = fillings_1;
+    (&_S1417)->face = face_1;
+    return _S1417;
 }
 
 static __device__ MediumSides mediumSides_0(FKSurface * surface_7, FKMedium * medium_0, uint filling_0, float3  dir_15, FKMedium * outside_0)
 {
-    float3  _S1407 = surface_7->geometry_n;
-    MediumSides _S1408 = MediumSides_x24init_0(medium_0, medium_0, make_uint2 (filling_0), surface_7->geometry_n);
-    MediumSides sides_0 = _S1408;
-    bool _S1409 = surface_7->encloses;
-    if(_S1409)
+    float3  _S1418 = surface_7->geometry_n;
+    MediumSides _S1419 = MediumSides_x24init_0(medium_0, medium_0, make_uint2 (filling_0), surface_7->geometry_n);
+    MediumSides sides_0 = _S1419;
+    bool _S1420 = surface_7->encloses;
+    if(_S1420)
     {
         (&sides_0)->behind = surface_7->volume;
         *&((&(&sides_0)->fillings)->x) = surface_7->fills;
-        bool _S1410 = (dot_0(dir_15, _S1407)) > 0.0f;
-        if(_S1410)
+        bool _S1421 = (dot_0(dir_15, _S1418)) > 0.0f;
+        if(_S1421)
         {
             (&sides_0)->front = *outside_0;
             *&((&(&sides_0)->fillings)->y) = 4294967295U;
@@ -4883,57 +4915,57 @@ static __device__ MediumSides mediumSides_0(FKSurface * surface_7, FKMedium * me
 
 static __device__ ShadowContext shadowContext_0(FKSurface * surface_8, bool turned_0, float3  extinction_2, uint filling_1, float3  dir_16, uint depth_4, uint lobe_3, float length_3, float width_2, FKHit * own_3, bool fiber_1, FKMedium * outside_1)
 {
-    float3  _S1411 = surface_8->geometry_n;
-    ShadowContext _S1412 = ShadowContext_x24init_0(extinction_2, extinction_2, make_uint2 (filling_1), surface_8->geometry_n, depth_4, lobe_3, true, length_3, width_2, own_3, fiber_1);
-    bool _S1413 = surface_8->encloses;
+    float3  _S1422 = surface_8->geometry_n;
+    ShadowContext _S1423 = ShadowContext_x24init_0(extinction_2, extinction_2, make_uint2 (filling_1), surface_8->geometry_n, depth_4, lobe_3, true, length_3, width_2, own_3, fiber_1);
+    bool _S1424 = surface_8->encloses;
     ShadowContext context_4;
-    if(_S1413)
+    if(_S1424)
     {
         FKSurface faced_1 = *surface_8;
-        float3  _S1414 = - _S1411;
-        float3  _S1415 = _slang_select(turned_0, _S1414,_S1411);
-        (&faced_1)->geometry_n = _S1415;
-        FKMedium _S1416 = Medium_x24init_0(make_float3 (0.0f), extinction_2, 0.0f);
-        FKSurface _S1417 = faced_1;
-        FKMedium _S1418 = _S1416;
-        MediumSides _S1419 = mediumSides_0(&_S1417, &_S1418, filling_1, dir_16, outside_1);
-        ShadowContext _S1420 = ShadowContext_x24init_0(_S1419.behind.extinction, _S1419.front.extinction, _S1419.fillings, _S1411, depth_4, lobe_3, true, length_3, width_2, own_3, fiber_1);
+        float3  _S1425 = - _S1422;
+        float3  _S1426 = _slang_select(turned_0, _S1425,_S1422);
+        (&faced_1)->geometry_n = _S1426;
+        FKMedium _S1427 = Medium_x24init_0(make_float3 (0.0f), extinction_2, 0.0f);
+        FKSurface _S1428 = faced_1;
+        FKMedium _S1429 = _S1427;
+        MediumSides _S1430 = mediumSides_0(&_S1428, &_S1429, filling_1, dir_16, outside_1);
+        ShadowContext _S1431 = ShadowContext_x24init_0(_S1430.behind.extinction, _S1430.front.extinction, _S1430.fillings, _S1422, depth_4, lobe_3, true, length_3, width_2, own_3, fiber_1);
         if(turned_0)
         {
-            uint2  _S1421 = _S1419.fillings;
-            ShadowContext _S1422 = ShadowContext_x24init_0(_S1419.front.extinction, _S1419.behind.extinction, uint2 {_S1421.y, _S1421.x}, _S1411, depth_4, lobe_3, true, length_3, width_2, own_3, fiber_1);
-            context_4 = _S1422;
+            uint2  _S1432 = _S1430.fillings;
+            ShadowContext _S1433 = ShadowContext_x24init_0(_S1430.front.extinction, _S1430.behind.extinction, uint2 {_S1432.y, _S1432.x}, _S1422, depth_4, lobe_3, true, length_3, width_2, own_3, fiber_1);
+            context_4 = _S1433;
         }
         else
         {
-            context_4 = _S1420;
+            context_4 = _S1431;
         }
     }
     else
     {
-        context_4 = _S1412;
+        context_4 = _S1423;
     }
     return context_4;
 }
 
 __device__ __noinline__ float3  closuresBSDF(float3  in_dir_8, float3  out_dir_2, float3  n_12, uint offset_4, uint count_7, float wavelength_11, float eta_i_8, float eta_o_7, bool refracted_6, uint random_state_11, float * density_6)
 {
-    float3  _S1423;
+    float3  _S1434;
     uint i_27;
     FixedArray<float3 , 6>  terms_4;
     FixedArray<float, 6>  pdfs_5;
     for(;;)
     {
-        float3  _S1424 = make_float3 (0.0f);
-        _S1423 = _S1424;
-        FixedArray<float3 , 6>  _S1425 = { { _S1424, _S1424, _S1424, _S1424, _S1424, _S1424 } };
-        terms_4[int(0)] = _S1424;
-        terms_4[int(1)] = _S1424;
-        terms_4[int(2)] = _S1424;
-        terms_4[int(3)] = _S1424;
-        terms_4[int(4)] = _S1424;
-        terms_4[int(5)] = _S1424;
-        FixedArray<float, 6>  _S1426 = { { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f } };
+        float3  _S1435 = make_float3 (0.0f);
+        _S1434 = _S1435;
+        FixedArray<float3 , 6>  _S1436 = { { _S1435, _S1435, _S1435, _S1435, _S1435, _S1435 } };
+        terms_4[int(0)] = _S1435;
+        terms_4[int(1)] = _S1435;
+        terms_4[int(2)] = _S1435;
+        terms_4[int(3)] = _S1435;
+        terms_4[int(4)] = _S1435;
+        terms_4[int(5)] = _S1435;
+        FixedArray<float, 6>  _S1437 = { { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f } };
         pdfs_5[int(0)] = 0.0f;
         pdfs_5[int(1)] = 0.0f;
         pdfs_5[int(2)] = 0.0f;
@@ -4952,14 +4984,14 @@ __device__ __noinline__ float3  closuresBSDF(float3  in_dir_8, float3  out_dir_2
             {
                 break;
             }
-            float _S1427 = (fkClosureWeight((offset_4), (k_7)));
-            float total_3 = total_2 + _S1427;
+            float _S1438 = (fkClosureWeight((offset_4), (k_7)));
+            float total_3 = total_2 + _S1438;
             uint k_8 = k_7 + 1U;
             k_7 = k_8;
             total_2 = total_3;
         }
-        bool _S1428 = !(total_2 > 0.0f);
-        if(_S1428)
+        bool _S1439 = !(total_2 > 0.0f);
+        if(_S1439)
         {
             break;
         }
@@ -4973,13 +5005,13 @@ __device__ __noinline__ float3  closuresBSDF(float3  in_dir_8, float3  out_dir_2
             {
                 break;
             }
-            BSDFMaterial _S1429 = (fkClosureMaterial((offset_4), (k_7)));
-            BSDFMaterial _S1430 = pathMaterial(_S1429, wavelength_11);
-            Facets _S1431 = drawFacets(in_dir_8, n_12, _S1430, random_state_11);
+            BSDFMaterial _S1440 = (fkClosureMaterial((offset_4), (k_7)));
+            BSDFMaterial _S1441 = pathMaterial(_S1440, wavelength_11);
+            Facets _S1442 = drawFacets(in_dir_8, n_12, _S1441, random_state_11);
             FixedArray<float3 , 6>  throughputs_2;
             FixedArray<float, 6>  lp_1;
-            BSDF(in_dir_8, out_dir_2, n_12, _S1430, eta_i_8, eta_o_7, refracted_6, _S1431, &throughputs_2, &lp_1);
-            float _S1432 = (fkClosureWeight((offset_4), (k_7)));
+            BSDF(in_dir_8, out_dir_2, n_12, _S1441, eta_i_8, eta_o_7, refracted_6, _S1442, &throughputs_2, &lp_1);
+            float _S1443 = (fkClosureWeight((offset_4), (k_7)));
             i_27 = 0U;
             for(;;)
             {
@@ -4990,16 +5022,16 @@ __device__ __noinline__ float3  closuresBSDF(float3  in_dir_8, float3  out_dir_2
                 {
                     break;
                 }
-                bool _S1433 = (lp_1[i_27]) > 0.0f;
-                if(_S1433)
+                bool _S1444 = (lp_1[i_27]) > 0.0f;
+                if(_S1444)
                 {
-                    float3  _S1434 = terms_4[i_27] + make_float3 (_S1432) * throughputs_2[i_27] * make_float3 (lp_1[i_27]);
-                    terms_4[i_27] = _S1434;
-                    float _S1435 = _S1432 / total_2 * lp_1[i_27];
-                    float _S1436 = pdfs_5[i_27] + _S1435;
-                    pdfs_5[i_27] = _S1436;
-                    float _S1437 = *density_6 + _S1435;
-                    *density_6 = _S1437;
+                    float3  _S1445 = terms_4[i_27] + make_float3 (_S1443) * throughputs_2[i_27] * make_float3 (lp_1[i_27]);
+                    terms_4[i_27] = _S1445;
+                    float _S1446 = _S1443 / total_2 * lp_1[i_27];
+                    float _S1447 = pdfs_5[i_27] + _S1446;
+                    pdfs_5[i_27] = _S1447;
+                    float _S1448 = *density_6 + _S1446;
+                    *density_6 = _S1448;
                 }
                 else
                 {
@@ -5013,7 +5045,7 @@ __device__ __noinline__ float3  closuresBSDF(float3  in_dir_8, float3  out_dir_2
         break;
     }
     i_27 = 0U;
-    float3  f_9 = _S1423;
+    float3  f_9 = _S1434;
     for(;;)
     {
         if(i_27 < 6U)
@@ -5033,45 +5065,45 @@ __device__ __noinline__ float3  closuresBSDF(float3  in_dir_8, float3  out_dir_2
 
 static __device__ float3  closuresLight_0(float3  in_dir_9, TreeSample * light_2, FKSurface * surface_9, float wavelength_12, float2  eta_3, bool competing_1)
 {
-    float3  _S1438 = light_2->dir;
-    bool _S1439 = (dot_0(surface_9->geometry_n, - in_dir_9) * dot_0(surface_9->geometry_n, light_2->dir)) <= 0.0f;
+    float3  _S1449 = light_2->dir;
+    bool _S1450 = (dot_0(surface_9->geometry_n, - in_dir_9) * dot_0(surface_9->geometry_n, light_2->dir)) <= 0.0f;
     float density_7;
-    float3  _S1440 = closuresBSDF(in_dir_9, _S1438, surface_9->smooth_n, surface_9->closure_offset, surface_9->closure_count, wavelength_12, eta_3.x, eta_3.y, _S1439, surface_9->random_state, &density_7);
-    bool _S1441;
+    float3  _S1451 = closuresBSDF(in_dir_9, _S1449, surface_9->smooth_n, surface_9->closure_offset, surface_9->closure_count, wavelength_12, eta_3.x, eta_3.y, _S1450, surface_9->random_state, &density_7);
+    bool _S1452;
     if(competing_1)
     {
-        _S1441 = (light_2->density) != 0.0f;
+        _S1452 = (light_2->density) != 0.0f;
     }
     else
     {
-        _S1441 = false;
+        _S1452 = false;
     }
-    float3  _S1442 = _S1440 * light_2->radiance;
-    float _S1443 = light_2->density * light_2->density;
-    float _S1444 = _S1443 / (_S1443 + density_7 * density_7);
-    float _S1445 = _slang_select(_S1441, _S1444,1.0f);
-    return _S1442 * make_float3 (_S1445);
+    float3  _S1453 = _S1451 * light_2->radiance;
+    float _S1454 = light_2->density * light_2->density;
+    float _S1455 = _S1454 / (_S1454 + density_7 * density_7);
+    float _S1456 = _slang_select(_S1452, _S1455,1.0f);
+    return _S1453 * make_float3 (_S1456);
 }
 
 static __device__ __forceinline__ float3  lightBSDF_0(float3  in_dir_10, TreeSample * light_3, float3  smooth_n_6, float3  geometry_n_4, BSDFMaterial * material_23, float eta_i_9, float eta_o_8, bool competing_2, Facets * facets_3)
 {
-    float3  _S1446 = light_3->dir;
-    bool _S1447 = (dot_0(geometry_n_4, - in_dir_10) * dot_0(geometry_n_4, light_3->dir)) <= 0.0f;
+    float3  _S1457 = light_3->dir;
+    bool _S1458 = (dot_0(geometry_n_4, - in_dir_10) * dot_0(geometry_n_4, light_3->dir)) <= 0.0f;
     FixedArray<float3 , 6>  throughputs_3;
     FixedArray<float, 6>  pdfs_6;
-    BSDF(in_dir_10, _S1446, smooth_n_6, *material_23, eta_i_9, eta_o_8, _S1447, *facets_3, &throughputs_3, &pdfs_6);
-    bool _S1448;
+    BSDF(in_dir_10, _S1457, smooth_n_6, *material_23, eta_i_9, eta_o_8, _S1458, *facets_3, &throughputs_3, &pdfs_6);
+    bool _S1459;
     if(competing_2)
     {
-        _S1448 = (light_3->density) != 0.0f;
+        _S1459 = (light_3->density) != 0.0f;
     }
     else
     {
-        _S1448 = false;
+        _S1459 = false;
     }
-    float3  _S1449 = make_float3 (0.0f);
+    float3  _S1460 = make_float3 (0.0f);
     uint i_30 = 0U;
-    float3  f_11 = _S1449;
+    float3  f_11 = _S1460;
     for(;;)
     {
         if(i_30 < 6U)
@@ -5081,15 +5113,15 @@ static __device__ __forceinline__ float3  lightBSDF_0(float3  in_dir_10, TreeSam
         {
             break;
         }
-        bool _S1450 = (pdfs_6[i_30]) > 0.0f;
-        if(_S1450)
+        bool _S1461 = (pdfs_6[i_30]) > 0.0f;
+        if(_S1461)
         {
             float3  f_12;
-            if(_S1448)
+            if(_S1459)
             {
-                float _S1451 = light_3->density;
-                float _S1452 = pdfs_6[i_30] / light_3->density;
-                float3  f_13 = f_11 + throughputs_3[i_30] * make_float3 (pdfs_6[i_30]) / make_float3 (_S1451 * (1.0f + _S1452 * _S1452));
+                float _S1462 = light_3->density;
+                float _S1463 = pdfs_6[i_30] / light_3->density;
+                float3  f_13 = f_11 + throughputs_3[i_30] * make_float3 (pdfs_6[i_30]) / make_float3 (_S1462 * (1.0f + _S1463 * _S1463));
                 f_12 = f_13;
             }
             else
@@ -5102,33 +5134,33 @@ static __device__ __forceinline__ float3  lightBSDF_0(float3  in_dir_10, TreeSam
         uint i_31 = i_30 + 1U;
         i_30 = i_31;
     }
-    float3  _S1453 = f_11 * light_3->radiance;
-    float3  _S1454 = _S1453 * make_float3 (light_3->density);
-    float3  _S1455 = _slang_select(_S1448, _S1454,_S1453);
-    return _S1455;
+    float3  _S1464 = f_11 * light_3->radiance;
+    float3  _S1465 = _S1464 * make_float3 (light_3->density);
+    float3  _S1466 = _slang_select(_S1459, _S1465,_S1464);
+    return _S1466;
 }
 
 __device__ float3  skyBSDF(float3  in_dir_11, float3  dir_17, FKSurface surface_10, BSDFMaterial material_24, float2  eta_4, bool is_inside_5, Facets facets_4, float pdf_6)
 {
-    FKSurface _S1456 = surface_10;
-    BSDFMaterial _S1457 = material_24;
-    Facets _S1458 = facets_4;
+    FKSurface _S1467 = surface_10;
+    BSDFMaterial _S1468 = material_24;
+    Facets _S1469 = facets_4;
     FixedArray<float3 , 6>  terms_5;
     FixedArray<float, 6>  pdfs_7;
-    float3  _S1459 = skyLobes_0(in_dir_11, dir_17, &_S1456, &_S1457, eta_4, is_inside_5, &_S1458, pdf_6, &terms_5, &pdfs_7);
-    return _S1459;
+    float3  _S1470 = skyLobes_0(in_dir_11, dir_17, &_S1467, &_S1468, eta_4, is_inside_5, &_S1469, pdf_6, &terms_5, &pdfs_7);
+    return _S1470;
 }
 
 static __device__ SampleBSDF SampleBSDF_x24init_0(float3  unit_direction_1, float3  throughput_2, uint random_state_12, bool refracted_7, uint lobe_4, float pdf_7)
 {
-    SampleBSDF _S1460;
-    (&_S1460)->unit_direction = unit_direction_1;
-    (&_S1460)->throughput = throughput_2;
-    (&_S1460)->random_state = random_state_12;
-    (&_S1460)->refracted = refracted_7;
-    (&_S1460)->lobe = lobe_4;
-    (&_S1460)->pdf = pdf_7;
-    return _S1460;
+    SampleBSDF _S1471;
+    (&_S1471)->unit_direction = unit_direction_1;
+    (&_S1471)->throughput = throughput_2;
+    (&_S1471)->random_state = random_state_12;
+    (&_S1471)->refracted = refracted_7;
+    (&_S1471)->lobe = lobe_4;
+    (&_S1471)->pdf = pdf_7;
+    return _S1471;
 }
 
 struct ClosurePick_0
@@ -5140,11 +5172,11 @@ struct ClosurePick_0
 
 static __device__ ClosurePick_0 ClosurePick_x24init_0(BSDFMaterial * material_26, Facets * facets_6, float total_5)
 {
-    ClosurePick_0 _S1461;
-    (&_S1461)->material_25 = *material_26;
-    (&_S1461)->facets_5 = *facets_6;
-    (&_S1461)->total_4 = total_5;
-    return _S1461;
+    ClosurePick_0 _S1472;
+    (&_S1472)->material_25 = *material_26;
+    (&_S1472)->facets_5 = *facets_6;
+    (&_S1472)->total_4 = total_5;
+    return _S1472;
 }
 
 static __device__ __noinline__ ClosurePick_0 closuresPick_0(float3  in_dir_12, float3  smooth_n_7, uint offset_5, uint count_8, float wavelength_13, uint random_state_13)
@@ -5160,123 +5192,123 @@ static __device__ __noinline__ ClosurePick_0 closuresPick_0(float3  in_dir_12, f
         {
             break;
         }
-        float _S1462 = (fkClosureWeight((offset_5), (k_10)));
-        float total_7 = total_6 + _S1462;
+        float _S1473 = (fkClosureWeight((offset_5), (k_10)));
+        float total_7 = total_6 + _S1473;
         uint k_11 = k_10 + 1U;
         k_10 = k_11;
         total_6 = total_7;
     }
-    float3  _S1463 = make_float3 (0.0f);
-    float3  _S1464 = make_float3 (1.0f);
-    Facets _S1465 = Facets_x24init_0(_S1463, _S1463);
-    BSDFMaterial _S1466 = Material_x24init_0(_S1463, _S1463, 0.0f, 0.0f, 0.0f, 0.0f, _S1463, _S1464, 1.0f, _S1463, _S1463, 0.5f, 0.0f, 0.0f, _S1463, 0.0f, _S1463, 0.0f, 0.0f, 0.02999999932944775f, 1.5f, _S1464, _S1463);
-    Facets _S1467 = _S1465;
-    ClosurePick_0 _S1468 = ClosurePick_x24init_0(&_S1466, &_S1467, 0.0f);
-    ClosurePick_0 picked_0 = _S1468;
+    float3  _S1474 = make_float3 (0.0f);
+    float3  _S1475 = make_float3 (1.0f);
+    Facets _S1476 = Facets_x24init_0(_S1474, _S1474);
+    BSDFMaterial _S1477 = Material_x24init_0(_S1474, _S1474, 0.0f, 0.0f, 0.0f, 0.0f, _S1474, _S1475, 1.0f, _S1474, _S1474, 0.5f, 0.0f, 0.0f, _S1474, 0.0f, _S1474, 0.0f, 0.0f, 0.02999999932944775f, 1.5f, _S1475, _S1474);
+    Facets _S1478 = _S1476;
+    ClosurePick_0 _S1479 = ClosurePick_x24init_0(&_S1477, &_S1478, 0.0f);
+    ClosurePick_0 picked_0 = _S1479;
     (&picked_0)->total_4 = total_6;
-    bool _S1469 = !(total_6 > 0.0f);
-    if(_S1469)
+    bool _S1480 = !(total_6 > 0.0f);
+    if(_S1480)
     {
         return picked_0;
     }
-    Random _S1470 = draw(random_state_13, 2147483650U);
-    float _S1471 = _S1470.value * total_6;
+    Random _S1481 = draw(random_state_13, 2147483650U);
+    float _S1482 = _S1481.value * total_6;
     uint pick_2 = 0U;
-    float u_3 = _S1471;
+    float u_3 = _S1482;
     for(;;)
     {
-        uint _S1472 = pick_2 + 1U;
-        if(_S1472 < count_8)
+        uint _S1483 = pick_2 + 1U;
+        if(_S1483 < count_8)
         {
         }
         else
         {
             break;
         }
-        float _S1473 = (fkClosureWeight((offset_5), (pick_2)));
-        bool _S1474 = !(u_3 >= _S1473);
-        if(_S1474)
+        float _S1484 = (fkClosureWeight((offset_5), (pick_2)));
+        bool _S1485 = !(u_3 >= _S1484);
+        if(_S1485)
         {
             break;
         }
-        float u_4 = u_3 - _S1473;
-        pick_2 = _S1472;
+        float u_4 = u_3 - _S1484;
+        pick_2 = _S1483;
         u_3 = u_4;
     }
-    BSDFMaterial _S1475 = (fkClosureMaterial((offset_5), (pick_2)));
-    BSDFMaterial _S1476 = pathMaterial(_S1475, wavelength_13);
-    (&picked_0)->material_25 = _S1476;
-    Facets _S1477 = drawFacets(in_dir_12, smooth_n_7, (&picked_0)->material_25, random_state_13);
-    (&picked_0)->facets_5 = _S1477;
+    BSDFMaterial _S1486 = (fkClosureMaterial((offset_5), (pick_2)));
+    BSDFMaterial _S1487 = pathMaterial(_S1486, wavelength_13);
+    (&picked_0)->material_25 = _S1487;
+    Facets _S1488 = drawFacets(in_dir_12, smooth_n_7, (&picked_0)->material_25, random_state_13);
+    (&picked_0)->facets_5 = _S1488;
     return picked_0;
 }
 
 __device__ __forceinline__ SampleBSDF sheenVelvetSample(float3  v_10, float3  n_i_11, float n_i_dot_v_3, BSDFMaterial material_27, Weights w_14, uint random_state_14)
 {
-    float2  _S1478 = drawPair(random_state_14, 3U);
-    float _S1479 = _S1478.x;
-    float _S1480 = (F32_sqrt(((F32_max((0.0f), (1.0f - _S1479 * _S1479))))));
-    float _S1481 = 6.28318548202514648f * _S1478.y;
-    float3  _S1482 = tangentToWorld(make_float3 (_S1480 * (F32_cos((_S1481))), _S1479, _S1480 * (F32_sin((_S1481)))), n_i_11);
-    float3  _S1483 = _S1482 + v_10;
-    float3  _S1484 = ((((_S1483)) * make_float3(rnorm3df(((_S1483)).x, ((_S1483)).y, ((_S1483)).z))));
-    float3  _S1485 = sheenVelvetBSDF(_S1482, v_10, _S1484, n_i_11, material_27, w_14);
-    float _S1486 = sheenVelvetPDF(_S1479, n_i_dot_v_3, w_14);
-    return SampleBSDF_x24init_0(_S1482, _S1485, random_state_14, false, 4U, _S1486);
+    float2  _S1489 = drawPair(random_state_14, 3U);
+    float _S1490 = _S1489.x;
+    float _S1491 = (F32_sqrt(((F32_max((0.0f), (1.0f - _S1490 * _S1490))))));
+    float _S1492 = 6.28318548202514648f * _S1489.y;
+    float3  _S1493 = tangentToWorld(make_float3 (_S1491 * (F32_cos((_S1492))), _S1490, _S1491 * (F32_sin((_S1492)))), n_i_11);
+    float3  _S1494 = _S1493 + v_10;
+    float3  _S1495 = ((((_S1494)) * make_float3(rnorm3df(((_S1494)).x, ((_S1494)).y, ((_S1494)).z))));
+    float3  _S1496 = sheenVelvetBSDF(_S1493, v_10, _S1495, n_i_11, material_27, w_14);
+    float _S1497 = sheenVelvetPDF(_S1490, n_i_dot_v_3, w_14);
+    return SampleBSDF_x24init_0(_S1493, _S1496, random_state_14, false, 4U, _S1497);
 }
 
 __device__ __forceinline__ SampleBSDF coatSample(float3  in_dir_13, float3  v_11, float3  coat_h_4, CoatFrame coat_frame_5, Weights w_15, uint random_state_15)
 {
-    float3  _S1487 = reflect_0(in_dir_13, coat_h_4);
-    float3  _S1488 = ((((_S1487)) * make_float3(rnorm3df(((_S1487)).x, ((_S1487)).y, ((_S1487)).z))));
-    float3  _S1489 = coatBSDF(w_15);
-    float _S1490 = coatPDF(v_11, coat_h_4, coat_frame_5, w_15);
-    return SampleBSDF_x24init_0(_S1488, _S1489, random_state_15, false, 5U, _S1490);
+    float3  _S1498 = reflect_0(in_dir_13, coat_h_4);
+    float3  _S1499 = ((((_S1498)) * make_float3(rnorm3df(((_S1498)).x, ((_S1498)).y, ((_S1498)).z))));
+    float3  _S1500 = coatBSDF(w_15);
+    float _S1501 = coatPDF(v_11, coat_h_4, coat_frame_5, w_15);
+    return SampleBSDF_x24init_0(_S1499, _S1500, random_state_15, false, 5U, _S1501);
 }
 
 __device__ float3  sampleCosWeightedHemisphere(float random_1_0, float random_2_0)
 {
-    float _S1491 = (F32_sqrt((random_1_0)));
-    float _S1492 = 6.28318548202514648f * random_2_0;
-    float _S1493 = _S1491 * (F32_cos((_S1492)));
-    float _S1494 = _S1491 * (F32_sin((_S1492)));
-    float _S1495 = (F32_sqrt(((F32_max((0.0f), (1.0f - _S1493 * _S1493 - _S1494 * _S1494))))));
-    return make_float3 (_S1493, _S1495, _S1494);
+    float _S1502 = (F32_sqrt((random_1_0)));
+    float _S1503 = 6.28318548202514648f * random_2_0;
+    float _S1504 = _S1502 * (F32_cos((_S1503)));
+    float _S1505 = _S1502 * (F32_sin((_S1503)));
+    float _S1506 = (F32_sqrt(((F32_max((0.0f), (1.0f - _S1504 * _S1504 - _S1505 * _S1505))))));
+    return make_float3 (_S1504, _S1506, _S1505);
 }
 
 __device__ __forceinline__ SampleBSDF diffuseSample(float u_5, float3  n_i_12, float n_i_dot_v_4, BSDFMaterial material_28, Weights w_16, uint random_state_16)
 {
-    float2  _S1496 = drawPair(random_state_16, 3U);
-    float3  _S1497 = sampleCosWeightedHemisphere(_S1496.x, _S1496.y);
-    bool _S1498 = u_5 < (w_16.p_diffuse * w_16.translucent_share);
-    float _S1499 = _S1497.y;
-    float _S1500 = - _S1499;
-    float _S1501 = _slang_select(_S1498, _S1500,_S1499);
-    float3  _S1502 = tangentToWorld(make_float3 (_S1497.x, _S1501, _S1497.z), n_i_12);
-    float3  _S1503 = diffuseBSDF(_S1502, n_i_12, material_28, w_16);
-    float _S1504 = diffusePDF(_S1501, n_i_dot_v_4, material_28, w_16);
-    return SampleBSDF_x24init_0(_S1502, _S1503, random_state_16, _S1498, 0U, _S1504);
+    float2  _S1507 = drawPair(random_state_16, 3U);
+    float3  _S1508 = sampleCosWeightedHemisphere(_S1507.x, _S1507.y);
+    bool _S1509 = u_5 < (w_16.p_diffuse * w_16.translucent_share);
+    float _S1510 = _S1508.y;
+    float _S1511 = - _S1510;
+    float _S1512 = _slang_select(_S1509, _S1511,_S1510);
+    float3  _S1513 = tangentToWorld(make_float3 (_S1508.x, _S1512, _S1508.z), n_i_12);
+    float3  _S1514 = diffuseBSDF(_S1513, n_i_12, material_28, w_16);
+    float _S1515 = diffusePDF(_S1512, n_i_dot_v_4, material_28, w_16);
+    return SampleBSDF_x24init_0(_S1513, _S1514, random_state_16, _S1509, 0U, _S1515);
 }
 
 __device__ __forceinline__ SampleBSDF toonSample(float3  n_i_13, ToonProfile profile_3, Weights w_17, uint random_state_17)
 {
-    float2  _S1505 = drawPair(random_state_17, 3U);
-    float _S1506 = _S1505.x * profile_3.norm / 6.28318548202514648f;
+    float2  _S1516 = drawPair(random_state_17, 3U);
+    float _S1517 = _S1516.x * profile_3.norm / 6.28318548202514648f;
     float core_0;
     if(profile_3.glossy)
     {
-        float _S1507 = (F32_acos((clamp_0(1.0f - _S1506, -1.0f, 1.0f))));
-        core_0 = _S1507;
+        float _S1518 = (F32_acos((clamp_0(1.0f - _S1517, -1.0f, 1.0f))));
+        core_0 = _S1518;
     }
     else
     {
-        float _S1508 = (F32_asin(((F32_min(((F32_sqrt((2.0f * _S1506)))), (1.0f))))));
-        core_0 = _S1508;
+        float _S1519 = (F32_asin(((F32_min(((F32_sqrt((2.0f * _S1517)))), (1.0f))))));
+        core_0 = _S1519;
     }
-    float _S1509 = (profile_3.a + profile_3.b) / 2.0f;
-    bool _S1510 = core_0 < (profile_3.a);
-    float _S1511 = _slang_select(_S1510, core_0,_S1509);
-    float t_11 = _S1511;
+    float _S1520 = (profile_3.a + profile_3.b) / 2.0f;
+    bool _S1521 = core_0 < (profile_3.a);
+    float _S1522 = _slang_select(_S1521, core_0,_S1520);
+    float t_11 = _S1522;
     int k_12 = int(0);
     for(;;)
     {
@@ -5287,108 +5319,108 @@ __device__ __forceinline__ SampleBSDF toonSample(float3  n_i_13, ToonProfile pro
         {
             break;
         }
-        float _S1512 = toonP(t_11, profile_3.a, profile_3.s);
-        float _S1513 = _S1512 * (F32_sin((t_11)));
-        float _S1514 = (F32_cos((t_11)));
-        float _S1515 = _slang_select(profile_3.glossy, 1.0f,_S1514);
-        float _S1516 = _S1513 * _S1515;
-        float _S1517 = toonIntegral(t_11, profile_3.a, profile_3.s, profile_3.glossy);
-        float _S1518 = (_S1517 - _S1506) / _S1516;
-        bool _S1519 = _S1516 > 0.0f;
-        float _S1520 = _slang_select(_S1519, _S1518,0.0f);
-        float _S1521 = clamp_0(t_11 - _S1520, 0.0f, profile_3.b);
+        float _S1523 = toonP(t_11, profile_3.a, profile_3.s);
+        float _S1524 = _S1523 * (F32_sin((t_11)));
+        float _S1525 = (F32_cos((t_11)));
+        float _S1526 = _slang_select(profile_3.glossy, 1.0f,_S1525);
+        float _S1527 = _S1524 * _S1526;
+        float _S1528 = toonIntegral(t_11, profile_3.a, profile_3.s, profile_3.glossy);
+        float _S1529 = (_S1528 - _S1517) / _S1527;
+        bool _S1530 = _S1527 > 0.0f;
+        float _S1531 = _slang_select(_S1530, _S1529,0.0f);
+        float _S1532 = clamp_0(t_11 - _S1531, 0.0f, profile_3.b);
         int k_13 = k_12 + int(1);
-        t_11 = _S1521;
+        t_11 = _S1532;
         k_12 = k_13;
     }
-    float _S1522 = 6.28318548202514648f * _S1505.y;
-    float _S1523 = (F32_sin((t_11)));
-    float3  _S1524 = tangentToWorld(make_float3 (_S1523 * (F32_cos((_S1522))), (F32_cos((t_11))), _S1523 * (F32_sin((_S1522)))), profile_3.axis);
-    float3  _S1525 = toonBSDF(_S1524, n_i_13, profile_3, w_17);
-    bool _S1526 = (dot_0(n_i_13, _S1524)) < 0.0f;
-    float _S1527 = toonPDF(_S1524, n_i_13, profile_3, w_17);
-    return SampleBSDF_x24init_0(_S1524, _S1525, random_state_17, _S1526, 6U, _S1527);
+    float _S1533 = 6.28318548202514648f * _S1516.y;
+    float _S1534 = (F32_sin((t_11)));
+    float3  _S1535 = tangentToWorld(make_float3 (_S1534 * (F32_cos((_S1533))), (F32_cos((t_11))), _S1534 * (F32_sin((_S1533)))), profile_3.axis);
+    float3  _S1536 = toonBSDF(_S1535, n_i_13, profile_3, w_17);
+    bool _S1537 = (dot_0(n_i_13, _S1535)) < 0.0f;
+    float _S1538 = toonPDF(_S1535, n_i_13, profile_3, w_17);
+    return SampleBSDF_x24init_0(_S1535, _S1536, random_state_17, _S1537, 6U, _S1538);
 }
 
 __device__ __forceinline__ SampleBSDF refractSample(float3  ggx_n_2, float3  n_i_14, float alpha_7, AnisotropicFrame frame_5, BSDFMaterial material_29, Weights w_18, float pdf_h_2, float eta_i_10, float eta_o_9, uint random_state_18)
 {
-    float _S1528 = maskingG1(w_18.refracted, n_i_14, -1.0f, alpha_7, frame_5);
-    float3  _S1529 = refractBSDF(_S1528, material_29, w_18);
-    float _S1530 = refractPDF(dot_0(w_18.refracted, ggx_n_2), pdf_h_2, w_18, eta_i_10, eta_o_9);
-    return SampleBSDF_x24init_0(w_18.refracted, _S1529, random_state_18, true, 1U, _S1530);
+    float _S1539 = maskingG1(w_18.refracted, n_i_14, -1.0f, alpha_7, frame_5);
+    float3  _S1540 = refractBSDF(_S1539, material_29, w_18);
+    float _S1541 = refractPDF(dot_0(w_18.refracted, ggx_n_2), pdf_h_2, w_18, eta_i_10, eta_o_9);
+    return SampleBSDF_x24init_0(w_18.refracted, _S1540, random_state_18, true, 1U, _S1541);
 }
 
 __device__ __forceinline__ SampleBSDF reflectSample(float3  in_dir_14, float3  ggx_n_3, float3  n_i_15, float alpha_8, AnisotropicFrame frame_6, Weights w_19, float pdf_h_3, uint random_state_19)
 {
-    float3  _S1531 = reflect_0(in_dir_14, ggx_n_3);
-    float3  _S1532 = ((((_S1531)) * make_float3(rnorm3df(((_S1531)).x, ((_S1531)).y, ((_S1531)).z))));
-    float _S1533 = maskingG1(_S1532, n_i_15, 1.0f, alpha_8, frame_6);
-    float3  _S1534 = reflectBSDF(_S1533, w_19);
-    float _S1535 = reflectPDF(pdf_h_3, w_19);
-    return SampleBSDF_x24init_0(_S1532, _S1534, random_state_19, false, 2U, _S1535);
+    float3  _S1542 = reflect_0(in_dir_14, ggx_n_3);
+    float3  _S1543 = ((((_S1542)) * make_float3(rnorm3df(((_S1542)).x, ((_S1542)).y, ((_S1542)).z))));
+    float _S1544 = maskingG1(_S1543, n_i_15, 1.0f, alpha_8, frame_6);
+    float3  _S1545 = reflectBSDF(_S1544, w_19);
+    float _S1546 = reflectPDF(pdf_h_3, w_19);
+    return SampleBSDF_x24init_0(_S1543, _S1545, random_state_19, false, 2U, _S1546);
 }
 
 __device__ __forceinline__ SampleBSDF sampleBSDF(float3  in_dir_15, float3  n_13, BSDFMaterial material_30, float eta_i_11, float eta_o_10, Facets facets_7, uint random_init_0, float2  screen_space_0)
 {
-    float3  _S1536 = negate_0(in_dir_15);
-    float _S1537 = dot_0(n_13, _S1536);
-    float _S1538 = sign_0(_S1537);
-    float3  n_i_16 = n_13 * make_float3 (_S1538);
-    float _S1539 = (F32_abs((_S1537)));
-    float _S1540 = material_30.roughness;
-    float _S1541 = _S1540 * _S1540;
-    AnisotropicFrame _S1542 = anisotropicFrame(material_30, n_i_16);
-    SheenProfile _S1543 = sheenProfile(_S1536, n_i_16, material_30);
-    CoatFrame _S1544 = coatFrame(material_30, n_i_16);
-    float3  _S1545 = coatSeries(_S1544, material_30);
-    Weights _S1546 = lobeWeights(in_dir_15, _S1536, n_i_16, facets_7.h, facets_7.coat_h, facets_7.h, facets_7.coat_h, _S1542, _S1543, _S1544, _S1545, material_30, eta_i_11, eta_o_10);
-    Random _S1547 = draw(random_init_0, 2U);
-    bool _S1548 = (_S1547.value) < (_S1546.p_sheen_velvet);
-    if(_S1548)
+    float3  _S1547 = negate_0(in_dir_15);
+    float _S1548 = dot_0(n_13, _S1547);
+    float _S1549 = sign_0(_S1548);
+    float3  n_i_16 = n_13 * make_float3 (_S1549);
+    float _S1550 = (F32_abs((_S1548)));
+    float _S1551 = material_30.roughness;
+    float _S1552 = _S1551 * _S1551;
+    AnisotropicFrame _S1553 = anisotropicFrame(material_30, n_i_16);
+    SheenProfile _S1554 = sheenProfile(_S1547, n_i_16, material_30);
+    CoatFrame _S1555 = coatFrame(material_30, n_i_16);
+    float3  _S1556 = coatSeries(_S1555, material_30);
+    Weights _S1557 = lobeWeights(in_dir_15, _S1547, n_i_16, facets_7.h, facets_7.coat_h, facets_7.h, facets_7.coat_h, _S1553, _S1554, _S1555, _S1556, material_30, eta_i_11, eta_o_10);
+    Random _S1558 = draw(random_init_0, 2U);
+    bool _S1559 = (_S1558.value) < (_S1557.p_sheen_velvet);
+    if(_S1559)
     {
-        SampleBSDF _S1549 = sheenVelvetSample(_S1536, n_i_16, _S1539, material_30, _S1546, _S1547.state);
-        return _S1549;
+        SampleBSDF _S1560 = sheenVelvetSample(_S1547, n_i_16, _S1550, material_30, _S1557, _S1558.state);
+        return _S1560;
     }
-    float _S1550 = _S1547.value - _S1546.p_sheen_velvet;
-    bool _S1551 = _S1550 < (_S1546.p_coat);
-    if(_S1551)
+    float _S1561 = _S1558.value - _S1557.p_sheen_velvet;
+    bool _S1562 = _S1561 < (_S1557.p_coat);
+    if(_S1562)
     {
-        SampleBSDF _S1552 = coatSample(in_dir_15, _S1536, facets_7.coat_h, _S1544, _S1546, _S1547.state);
-        return _S1552;
+        SampleBSDF _S1563 = coatSample(in_dir_15, _S1547, facets_7.coat_h, _S1555, _S1557, _S1558.state);
+        return _S1563;
     }
-    float _S1553 = _S1550 - _S1546.p_coat;
-    bool _S1554 = _S1553 < (_S1546.p_diffuse);
-    if(_S1554)
+    float _S1564 = _S1561 - _S1557.p_coat;
+    bool _S1565 = _S1564 < (_S1557.p_diffuse);
+    if(_S1565)
     {
-        SampleBSDF _S1555 = diffuseSample(_S1553, n_i_16, _S1539, material_30, _S1546, _S1547.state);
-        return _S1555;
+        SampleBSDF _S1566 = diffuseSample(_S1564, n_i_16, _S1550, material_30, _S1557, _S1558.state);
+        return _S1566;
     }
-    bool _S1556 = _S1553 < (_S1546.p_diffuse + _S1546.p_toon);
-    if(_S1556)
+    bool _S1567 = _S1564 < (_S1557.p_diffuse + _S1557.p_toon);
+    if(_S1567)
     {
-        ToonProfile _S1557 = toonProfile(_S1536, n_i_16, material_30);
-        SampleBSDF _S1558 = toonSample(n_i_16, _S1557, _S1546, _S1547.state);
-        return _S1558;
+        ToonProfile _S1568 = toonProfile(_S1547, n_i_16, material_30);
+        SampleBSDF _S1569 = toonSample(n_i_16, _S1568, _S1557, _S1558.state);
+        return _S1569;
     }
-    float _S1559 = vndfPDF(_S1536, facets_7.h, n_i_16, _S1539, _S1541, _S1542, _S1546.v_dot_h);
-    bool _S1560 = (_S1553 - _S1546.p_toon) < (_S1546.p_diffuse + _S1546.p_refract);
-    if(_S1560)
+    float _S1570 = vndfPDF(_S1547, facets_7.h, n_i_16, _S1550, _S1552, _S1553, _S1557.v_dot_h);
+    bool _S1571 = (_S1564 - _S1557.p_toon) < (_S1557.p_diffuse + _S1557.p_refract);
+    if(_S1571)
     {
-        SampleBSDF _S1561 = refractSample(facets_7.h, n_i_16, _S1541, _S1542, material_30, _S1546, _S1559, eta_i_11, eta_o_10, _S1547.state);
-        return _S1561;
+        SampleBSDF _S1572 = refractSample(facets_7.h, n_i_16, _S1552, _S1553, material_30, _S1557, _S1570, eta_i_11, eta_o_10, _S1558.state);
+        return _S1572;
     }
-    SampleBSDF _S1562 = reflectSample(in_dir_15, facets_7.h, n_i_16, _S1541, _S1542, _S1546, _S1559, _S1547.state);
-    return _S1562;
+    SampleBSDF _S1573 = reflectSample(in_dir_15, facets_7.h, n_i_16, _S1552, _S1553, _S1557, _S1570, _S1558.state);
+    return _S1573;
 }
 
 __device__ __forceinline__ float3  refractedHalf(float3  in_dir_16, float3  out_dir_3, float3  n_14, float eta_i_12, float eta_o_11)
 {
-    float3  _S1563 = negate_0(in_dir_16);
-    float3  _S1564 = negate_0(make_float3 (eta_i_12) * _S1563 + make_float3 (eta_o_11) * out_dir_3);
-    float3  _S1565 = ((((_S1564)) * make_float3(rnorm3df(((_S1564)).x, ((_S1564)).y, ((_S1564)).z))));
-    float _S1566 = sign_0(dot_0(n_14, _S1563));
-    float _S1567 = sign_0(dot_0(_S1564, n_14 * make_float3 (_S1566)));
-    return _S1565 * make_float3 (_S1567);
+    float3  _S1574 = negate_0(in_dir_16);
+    float3  _S1575 = negate_0(make_float3 (eta_i_12) * _S1574 + make_float3 (eta_o_11) * out_dir_3);
+    float3  _S1576 = ((((_S1575)) * make_float3(rnorm3df(((_S1575)).x, ((_S1575)).y, ((_S1575)).z))));
+    float _S1577 = sign_0(dot_0(n_14, _S1574));
+    float _S1578 = sign_0(dot_0(_S1575, n_14 * make_float3 (_S1577)));
+    return _S1576 * make_float3 (_S1578);
 }
 
 static __device__ __noinline__ float closuresDensity_0(float3  in_dir_17, float3  out_dir_4, float3  n_15, uint offset_6, uint count_9, float wavelength_14, float eta_i_13, float eta_o_12, bool refracted_8, uint random_state_20)
@@ -5398,15 +5430,15 @@ static __device__ __noinline__ float closuresDensity_0(float3  in_dir_17, float3
     FixedArray<float, 6>  pdfs_8;
     for(;;)
     {
-        float3  _S1568 = make_float3 (0.0f);
-        FixedArray<float3 , 6>  _S1569 = { { _S1568, _S1568, _S1568, _S1568, _S1568, _S1568 } };
-        terms_6[int(0)] = _S1568;
-        terms_6[int(1)] = _S1568;
-        terms_6[int(2)] = _S1568;
-        terms_6[int(3)] = _S1568;
-        terms_6[int(4)] = _S1568;
-        terms_6[int(5)] = _S1568;
-        FixedArray<float, 6>  _S1570 = { { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f } };
+        float3  _S1579 = make_float3 (0.0f);
+        FixedArray<float3 , 6>  _S1580 = { { _S1579, _S1579, _S1579, _S1579, _S1579, _S1579 } };
+        terms_6[int(0)] = _S1579;
+        terms_6[int(1)] = _S1579;
+        terms_6[int(2)] = _S1579;
+        terms_6[int(3)] = _S1579;
+        terms_6[int(4)] = _S1579;
+        terms_6[int(5)] = _S1579;
+        FixedArray<float, 6>  _S1581 = { { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f } };
         pdfs_8[int(0)] = 0.0f;
         pdfs_8[int(1)] = 0.0f;
         pdfs_8[int(2)] = 0.0f;
@@ -5424,14 +5456,14 @@ static __device__ __noinline__ float closuresDensity_0(float3  in_dir_17, float3
             {
                 break;
             }
-            float _S1571 = (fkClosureWeight((offset_6), (k_14)));
-            float total_9 = total_8 + _S1571;
+            float _S1582 = (fkClosureWeight((offset_6), (k_14)));
+            float total_9 = total_8 + _S1582;
             uint k_15 = k_14 + 1U;
             k_14 = k_15;
             total_8 = total_9;
         }
-        bool _S1572 = !(total_8 > 0.0f);
-        if(_S1572)
+        bool _S1583 = !(total_8 > 0.0f);
+        if(_S1583)
         {
             density_8 = 0.0f;
             break;
@@ -5447,13 +5479,13 @@ static __device__ __noinline__ float closuresDensity_0(float3  in_dir_17, float3
             {
                 break;
             }
-            BSDFMaterial _S1573 = (fkClosureMaterial((offset_6), (k_14)));
-            BSDFMaterial _S1574 = pathMaterial(_S1573, wavelength_14);
-            Facets _S1575 = drawFacets(in_dir_17, n_15, _S1574, random_state_20);
+            BSDFMaterial _S1584 = (fkClosureMaterial((offset_6), (k_14)));
+            BSDFMaterial _S1585 = pathMaterial(_S1584, wavelength_14);
+            Facets _S1586 = drawFacets(in_dir_17, n_15, _S1585, random_state_20);
             FixedArray<float3 , 6>  throughputs_4;
             FixedArray<float, 6>  lp_2;
-            BSDF(in_dir_17, out_dir_4, n_15, _S1574, eta_i_13, eta_o_12, refracted_8, _S1575, &throughputs_4, &lp_2);
-            float _S1576 = (fkClosureWeight((offset_6), (k_14)));
+            BSDF(in_dir_17, out_dir_4, n_15, _S1585, eta_i_13, eta_o_12, refracted_8, _S1586, &throughputs_4, &lp_2);
+            float _S1587 = (fkClosureWeight((offset_6), (k_14)));
             uint i_32 = 0U;
             density_8 = density_9;
             for(;;)
@@ -5465,15 +5497,15 @@ static __device__ __noinline__ float closuresDensity_0(float3  in_dir_17, float3
                 {
                     break;
                 }
-                bool _S1577 = (lp_2[i_32]) > 0.0f;
-                if(_S1577)
+                bool _S1588 = (lp_2[i_32]) > 0.0f;
+                if(_S1588)
                 {
-                    float3  _S1578 = terms_6[i_32] + make_float3 (_S1576) * throughputs_4[i_32] * make_float3 (lp_2[i_32]);
-                    terms_6[i_32] = _S1578;
-                    float _S1579 = _S1576 / total_8 * lp_2[i_32];
-                    float _S1580 = pdfs_8[i_32] + _S1579;
-                    pdfs_8[i_32] = _S1580;
-                    float density_10 = density_8 + _S1579;
+                    float3  _S1589 = terms_6[i_32] + make_float3 (_S1587) * throughputs_4[i_32] * make_float3 (lp_2[i_32]);
+                    terms_6[i_32] = _S1589;
+                    float _S1590 = _S1587 / total_8 * lp_2[i_32];
+                    float _S1591 = pdfs_8[i_32] + _S1590;
+                    pdfs_8[i_32] = _S1591;
+                    float density_10 = density_8 + _S1590;
                     density_8 = density_10;
                 }
                 else
@@ -5492,6 +5524,59 @@ static __device__ __noinline__ float closuresDensity_0(float3  in_dir_17, float3
     return density_8;
 }
 
+__device__ bool suffixWithin(uint counts_5, uint suffix_0, uint limits_1)
+{
+    uint _S1592 = insertBits_0(suffix_0, 0U, 24U, 5U);
+    uint _S1593 = (limits_1 | 545392672U) - (counts_5 & 3749574623U) - _S1592;
+    uint _S1594 = extractBits_0(counts_5, 24U, 5U);
+    uint _S1595 = extractBits_0(suffix_0, 24U, 5U);
+    bool _S1596 = _S1594 == _S1595;
+    bool _S1597;
+    if(_S1596)
+    {
+        _S1597 = (_S1593 & 545392672U) == 545392672U;
+    }
+    else
+    {
+        _S1597 = false;
+    }
+    return _S1597;
+}
+
+__device__ uint bounceKind(uint lobe_5, bool through_3)
+{
+    bool _S1598 = lobe_5 == 0U;
+    bool _S1599;
+    if(_S1598)
+    {
+        _S1599 = true;
+    }
+    else
+    {
+        _S1599 = lobe_5 == 4U;
+    }
+    if(_S1599)
+    {
+        _S1599 = true;
+    }
+    else
+    {
+        _S1599 = lobe_5 == 6U;
+    }
+    uint _S1600 = _slang_select(_S1599, 0U,6U);
+    bool _S1601 = lobe_5 == 1U;
+    if(_S1601)
+    {
+        _S1599 = true;
+    }
+    else
+    {
+        _S1599 = through_3;
+    }
+    uint _S1602 = _slang_select(_S1599, 12U,_S1600);
+    return _S1602;
+}
+
 static __device__ bool boundsVolume_0(FKSurface * surface_11)
 {
     return surface_11->encloses;
@@ -5502,13 +5587,15 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
     bool passed_0;
     bool collides_0;
     bool turned_1;
-    bool is_inside_6;
-    bool viewed_0;
-    bool _S1581;
-    bool _S1582;
-    bool _S1583;
     uint b_7;
+    uint counts_6;
     uint last_b_0;
+    bool is_inside_6;
+    bool layered_0;
+    bool viewed_0;
+    bool _S1603;
+    bool _S1604;
+    bool _S1605;
     float3  spectral_weight_1;
     float3  throughput_3;
     float3  chain_throughput_1;
@@ -5518,8 +5605,9 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
     float sky_pdf_1;
     float wavelength_15;
     float threshold_0;
-    int _S1584;
+    int _S1606;
     Shift ended_0;
+    uint counts_7;
     float density_12;
     float spread_2;
     float width_4;
@@ -5527,66 +5615,79 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
     uint b_8;
     float spread_3;
     float width_5;
-    float3  _S1585 = make_float3 (0.0f);
-    Shift _S1586 = Shift_x24init_0(_S1585, 0.0f);
-    uint _S1587 = r_9->path;
-    uint _S1588 = extractBits_0(r_9->path, 0U, 5U);
-    uint _S1589 = extractBits_0(_S1587, 5U, 5U);
-    uint _S1590 = extractBits_0(_S1587, 10U, 2U);
-    uint _S1591 = extractBits_0(_S1587, 12U, 3U);
-    uint _S1592 = _S1589 - 1U;
-    bool _S1593 = _S1591 == 3U;
-    uint _S1594 = _slang_select(_S1593, 1U,0U);
-    uint _S1595 = _S1588 + _S1594;
-    bool _S1596 = _S1590 == 0U;
-    uint _S1597 = _slang_select(_S1596, _S1595,_S1592);
-    FKHit _S1598 = (fcptReservoirHit((*r_9)));
-    float3  _S1599 = dom_8->x0;
-    float3  _S1600 = dom_8->x1 - dom_8->x0;
-    float3  _S1601 = ((((_S1600)) * make_float3(rnorm3df(((_S1600)).x, ((_S1600)).y, ((_S1600)).z))));
-    FKRay _S1602 = Ray_x24init_0(dom_8->x1, _S1601);
-    FKRay ray_3 = _S1602;
+    float3  _S1607 = make_float3 (0.0f);
+    Shift _S1608 = Shift_x24init_0(_S1607, 0.0f);
+    uint _S1609 = r_9->path;
+    uint _S1610 = extractBits_0(r_9->path, 0U, 5U);
+    uint _S1611 = extractBits_0(_S1609, 5U, 5U);
+    uint _S1612 = extractBits_0(_S1609, 10U, 2U);
+    uint _S1613 = extractBits_0(_S1609, 12U, 3U);
+    uint _S1614 = _S1611 - 1U;
+    bool _S1615 = _S1613 == 3U;
+    uint _S1616 = _slang_select(_S1615, 1U,0U);
+    uint _S1617 = _S1610 + _S1616;
+    bool _S1618 = _S1612 == 0U;
+    uint _S1619 = _slang_select(_S1618, _S1617,_S1614);
+    FKHit _S1620 = (fcptReservoirHit((*r_9)));
+    float3  _S1621 = dom_8->x0;
+    float3  _S1622 = dom_8->x1 - dom_8->x0;
+    float3  _S1623 = ((((_S1622)) * make_float3(rnorm3df(((_S1622)).x, ((_S1622)).y, ((_S1622)).z))));
+    FKRay _S1624 = Ray_x24init_0(dom_8->x1, _S1623);
+    FKRay ray_3 = _S1624;
     FKHit hit_4 = dom_8->hit;
-    float3  scatter_in_0 = _S1585;
+    float3  scatter_in_0 = _S1607;
     float3  throughput_4 = make_float3 (1.0f);
     float3  weight_2 = throughput_4;
-    float3  glowed_0 = _S1585;
-    float3  extinction_in_0 = _S1585;
+    float3  glowed_0 = _S1607;
+    float3  extinction_in_0 = _S1607;
     float g_in_0 = 0.0f;
     uint filling_2 = 4294967295U;
-    float _S1603 = dom_8->spread;
-    float _S1604 = dom_8->width;
-    float _S1605 = length_0(_S1600);
-    NEEVertex _S1606 = NEEVertex_x24init_0(true, 0.0f, _S1585, _S1585, _S1585);
-    NEEVertex nee_vertex_1 = _S1606;
-    Vertex _S1607 = Vertex_x24init_0(false, 0U, 0.0f, 0.0f, false);
-    Vertex prev_1 = _S1607;
-    Reservoir _S1608 = (Reservoir{});
-    Reservoir chain_1 = _S1608;
-    uint _S1609 = r_9->seed;
+    float _S1625 = dom_8->spread;
+    float _S1626 = dom_8->width;
+    float _S1627 = length_0(_S1622);
+    NEEVertex _S1628 = NEEVertex_x24init_0(true, 0.0f, _S1607, _S1607, _S1607);
+    NEEVertex nee_vertex_1 = _S1628;
+    Vertex _S1629 = Vertex_x24init_0(false, 0U, 0.0f, 0.0f, false);
+    Vertex prev_1 = _S1629;
+    Reservoir _S1630 = (Reservoir{});
+    Reservoir chain_1 = _S1630;
+    uint _S1631 = r_9->seed;
     (&chain_1)->seed = r_9->seed;
-    uint _S1610 = extractBits_0(_S1587, 24U, 8U);
-    uint _S1611 = insertBits_0(0U, _S1610, 24U, 8U);
-    (&chain_1)->path = _S1611;
-    uint _S1612 = (fcptMaxBounces());
-    (&ray_3)->origin = _S1599;
-    (&hit_4)->distance = _S1605;
-    FKMedium _S1613 = (fcptCameraMedium(((&ray_3)->unit_direction), ((&hit_4)->distance), (&filling_2)));
-    uint _S1614 = filling_2;
-    bool _S1615 = (fcptVaryingUsed());
-    uint _S1616 = _slang_select(_S1615, _S1614,4294967295U);
-    filling_2 = _S1616;
-    scatter_in_0 = _S1613.scatter;
-    extinction_in_0 = _S1613.extinction;
-    g_in_0 = _S1613.g;
-    Reservoir _S1617 = chain_1;
-    uint _S1618 = filling_2;
+    uint _S1632 = extractBits_0(_S1609, 24U, 8U);
+    uint _S1633 = insertBits_0(0U, _S1632, 24U, 8U);
+    (&chain_1)->path = _S1633;
+    uint _S1634 = (fcptMaxBounces());
+    uint _S1635 = (fcptBounceLimits());
+    uint _S1636 = extractBits_0(_S1635, 24U, 5U);
+    bool _S1637 = _S1636 > 0U;
+    uint limits_2;
+    if(_S1637)
+    {
+        uint limits_3 = _S1635 - 16777216U;
+        limits_2 = limits_3;
+    }
+    else
+    {
+        limits_2 = _S1635;
+    }
+    (&ray_3)->origin = _S1621;
+    (&hit_4)->distance = _S1627;
+    FKMedium _S1638 = (fcptCameraMedium(((&ray_3)->unit_direction), ((&hit_4)->distance), (&filling_2)));
+    uint _S1639 = filling_2;
+    bool _S1640 = (fcptVaryingUsed());
+    uint _S1641 = _slang_select(_S1640, _S1639,4294967295U);
+    filling_2 = _S1641;
+    scatter_in_0 = _S1638.scatter;
+    extinction_in_0 = _S1638.extinction;
+    g_in_0 = _S1638.g;
+    Reservoir _S1642 = chain_1;
+    uint _S1643 = filling_2;
     for(;;)
     {
-        bool _S1619 = (fcptVaryingUsed());
-        if(_S1619)
+        bool _S1644 = (fcptVaryingUsed());
+        if(_S1644)
         {
-            passed_0 = _S1618 != 4294967295U;
+            passed_0 = _S1643 != 4294967295U;
         }
         else
         {
@@ -5594,18 +5695,18 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
         }
         if(passed_0)
         {
-            float _S1620 = (fcptMajorant((_S1618)));
-            bool _S1621 = _S1620 > 0.0f;
-            collides_0 = _S1621;
+            float _S1645 = (fcptMajorant((_S1643)));
+            bool _S1646 = _S1645 > 0.0f;
+            collides_0 = _S1646;
         }
         else
         {
-            bool _S1622 = any_1(scatter_in_0 > make_float3 (0.0f));
-            collides_0 = _S1622;
+            bool _S1647 = any_1(scatter_in_0 > make_float3 (0.0f));
+            collides_0 = _S1647;
         }
         if(replay_2)
         {
-            turned_1 = 4294967295U == _S1597;
+            turned_1 = 4294967295U == _S1619;
         }
         else
         {
@@ -5613,7 +5714,7 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
         }
         if(turned_1)
         {
-            turned_1 = _S1590 == 1U;
+            turned_1 = _S1612 == 1U;
         }
         else
         {
@@ -5629,18 +5730,19 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
         }
         if(turned_1)
         {
-            ended_0 = _S1586;
+            ended_0 = _S1608;
+            counts_6 = 0U;
             sky_pdf_1 = 0.0f;
-            spread_1 = _S1603;
-            width_3 = _S1604;
+            spread_1 = _S1625;
+            width_3 = _S1626;
             density_11 = 1.0f;
             throughput_3 = throughput_4;
             b_7 = 4294967295U;
             passed_0 = true;
             break;
         }
-        bool _S1623 = (&prev_1)->rough;
-        if(_S1623)
+        bool _S1648 = (&prev_1)->rough;
+        if(_S1648)
         {
             turned_1 = !collides_0;
         }
@@ -5649,15 +5751,16 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
             turned_1 = false;
         }
         (&prev_1)->rough = turned_1;
-        uint _S1624 = stream(_S1609, 384U);
-        uint tracking_0 = _S1624;
+        uint _S1649 = stream(_S1631, 384U);
+        uint tracking_0 = _S1649;
         weight_2 = throughput_4;
-        glowed_0 = _S1585;
+        glowed_0 = _S1607;
         b_7 = 4294967295U;
         spectral_weight_1 = throughput_4;
         density_11 = 1.0f;
-        spread_1 = _S1603;
-        width_3 = _S1604;
+        counts_6 = 0U;
+        spread_1 = _S1625;
+        width_3 = _S1626;
         sky_pdf_1 = 0.0f;
         for(;;)
         {
@@ -5666,42 +5769,42 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
             }
             else
             {
-                _S1584 = int(1);
+                _S1606 = int(1);
                 break;
             }
-            float _S1625 = (&hit_4)->distance;
+            float _S1650 = (&hit_4)->distance;
             if(passed_0)
             {
-                float3  _S1626 = (&ray_3)->origin;
-                float3  _S1627 = (&ray_3)->unit_direction;
-                float _S1628 = (&hit_4)->distance;
-                bool _S1629 = b_7 == 4294967295U;
-                uint _S1630 = _slang_select(_S1629, 0U,b_7);
-                uint _S1631 = (&prev_1)->lobe;
-                uint _S1632 = _slang_select(_S1629, 3U,_S1631);
-                float _S1633 = (fcptTrackMedium((_S1618), (_S1626), (_S1627), (_S1628), (&tracking_0), (&weight_2), (&glowed_0), (&scatter_in_0), (&extinction_in_0), (&g_in_0), (_S1630), (_S1632), (_S1629)));
-                wavelength_15 = _S1633;
+                float3  _S1651 = (&ray_3)->origin;
+                float3  _S1652 = (&ray_3)->unit_direction;
+                float _S1653 = (&hit_4)->distance;
+                bool _S1654 = b_7 == 4294967295U;
+                uint _S1655 = _slang_select(_S1654, 0U,b_7);
+                uint _S1656 = (&prev_1)->lobe;
+                uint _S1657 = _slang_select(_S1654, 3U,_S1656);
+                float _S1658 = (fcptTrackMedium((_S1643), (_S1651), (_S1652), (_S1653), (&tracking_0), (&weight_2), (&glowed_0), (&scatter_in_0), (&extinction_in_0), (&g_in_0), (_S1655), (_S1657), (_S1654)));
+                wavelength_15 = _S1658;
             }
             else
             {
                 if(collides_0)
                 {
-                    uint _S1634 = noiseAddress(_S1609, b_7);
-                    Random _S1635 = draw(_S1634, 10U);
-                    float _S1636 = 3.0f * _S1635.value;
-                    uint _S1637 = (U32_min((uint(_S1636)), (2U)));
-                    float _S1638 = - (F32_log((1.0f - (_S1636 - float(_S1637))))) / *_slang_vector_get_element_ptr(&scatter_in_0, _S1637);
-                    wavelength_15 = _S1638;
+                    uint _S1659 = noiseAddress(_S1631, b_7);
+                    Random _S1660 = draw(_S1659, 10U);
+                    float _S1661 = 3.0f * _S1660.value;
+                    uint _S1662 = (U32_min((uint(_S1661)), (2U)));
+                    float _S1663 = - (F32_log((1.0f - (_S1661 - float(_S1662))))) / *_slang_vector_get_element_ptr(&scatter_in_0, _S1662);
+                    wavelength_15 = _S1663;
                 }
                 else
                 {
-                    wavelength_15 = _S1625;
+                    wavelength_15 = _S1650;
                 }
             }
-            bool _S1639 = !(wavelength_15 < ((&hit_4)->distance));
-            if(_S1639)
+            bool _S1664 = !(wavelength_15 < ((&hit_4)->distance));
+            if(_S1664)
             {
-                _S1584 = int(1);
+                _S1606 = int(1);
                 break;
             }
             fcptScattered((scatter_in_0), (extinction_in_0));
@@ -5715,7 +5818,7 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
             }
             if(turned_1)
             {
-                is_inside_6 = (b_7 + 1U) <= _S1612;
+                is_inside_6 = (b_7 + 1U) <= _S1634;
             }
             else
             {
@@ -5723,57 +5826,66 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
             }
             if(is_inside_6)
             {
-                float3  _S1640 = pathColor(spectral_weight_1 * glowed_0, throughput_4, 0.0f);
-                float3  _S1641 = _S1640 / make_float3 (density_11);
-                float3  _S1642 = sel_8->glow + _S1641;
-                sel_8->glow = _S1642;
+                float3  _S1665 = pathColor(spectral_weight_1 * glowed_0, throughput_4, 0.0f);
+                float3  _S1666 = _S1665 / make_float3 (density_11);
+                float3  _S1667 = sel_8->glow + _S1666;
+                sel_8->glow = _S1667;
             }
             else
             {
             }
-            glowed_0 = _S1585;
+            glowed_0 = _S1607;
             uint b_9 = b_7 + 1U;
-            bool _S1643 = b_9 > _S1612;
-            if(_S1643)
+            bool _S1668 = b_9 > _S1634;
+            if(_S1668)
             {
-                _S1584 = int(0);
-                ended_0 = _S1586;
+                layered_0 = true;
+            }
+            else
+            {
+                bool _S1669 = withinLimits(counts_6, limits_2);
+                layered_0 = !_S1669;
+            }
+            if(layered_0)
+            {
+                _S1606 = int(0);
+                ended_0 = _S1608;
                 wavelength_15 = spread_1;
                 threshold_0 = width_3;
                 throughput_3 = spectral_weight_1;
                 last_b_0 = b_9;
                 break;
             }
-            float3  _S1644 = (&ray_3)->origin + make_float3 (wavelength_15) * (&ray_3)->unit_direction;
-            (&ray_3)->origin = _S1644;
-            bool _S1645 = !passed_0;
-            if(_S1645)
+            float3  _S1670 = (&ray_3)->origin + make_float3 (wavelength_15) * (&ray_3)->unit_direction;
+            (&ray_3)->origin = _S1670;
+            bool _S1671 = !passed_0;
+            if(_S1671)
             {
-                float3  _S1646 = flightWeight_0(scatter_in_0, extinction_in_0, wavelength_15, true);
-                float3  _S1647 = spectral_weight_1 * _S1646;
-                throughput_3 = _S1647;
+                float3  _S1672 = flightWeight_0(scatter_in_0, extinction_in_0, wavelength_15, true);
+                float3  _S1673 = spectral_weight_1 * _S1672;
+                throughput_3 = _S1673;
             }
             else
             {
-                float3  _S1648 = spectral_weight_1 * weight_2;
-                throughput_3 = _S1648;
+                float3  _S1674 = spectral_weight_1 * weight_2;
+                throughput_3 = _S1674;
             }
-            uint _S1649 = stream(_S1609, b_9 + 320U);
-            tracking_0 = _S1649;
+            uint _S1675 = stream(_S1631, b_9 + 320U);
+            tracking_0 = _S1675;
             weight_2 = throughput_4;
             float width_6 = width_3 + spread_1 * wavelength_15;
-            float _S1650 = spread_1 + 3.14159274101257324f;
-            bool _S1651 = !replay_2;
-            if(_S1651)
+            float _S1676 = spread_1 + 3.14159274101257324f;
+            bool _S1677 = !replay_2;
+            if(_S1677)
             {
                 viewed_0 = true;
             }
             else
             {
-                bool _S1652 = b_9 == _S1597;
-                if(_S1652)
+                bool _S1678 = b_9 == _S1619;
+                if(_S1678)
                 {
-                    viewed_0 = _S1645;
+                    viewed_0 = _S1671;
                 }
                 else
                 {
@@ -5782,55 +5894,55 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
             }
             if(viewed_0)
             {
-                float3  _S1653 = (&ray_3)->origin;
-                float3  _S1654 = (&ray_3)->unit_direction;
-                float3  _S1655 = (&ray_3)->unit_direction;
-                uint _S1656 = noiseAddress(_S1609, b_9);
-                float3  _S1657 = extinction_in_0;
-                float3  _S1658 = extinction_in_0;
-                uint2  _S1659 = make_uint2 (_S1618);
-                float3  _S1660 = (&ray_3)->unit_direction;
-                uint _S1661 = arrivalLobe_0(b_9, (&prev_1)->lobe);
-                FKHit _S1662 = Hit_x24init_0(make_float2 (0.0f), 4294967295U, 0U, 0U, 0.0f);
-                FKHit _S1663 = _S1662;
-                ShadowContext _S1664 = ShadowContext_x24init_0(_S1657, _S1658, _S1659, _S1660, b_9, _S1661, false, wavelength_15, width_6, &_S1663, false);
-                ShadowContext _S1665 = _S1664;
-                TreeSample _S1666 = sampleLightTree_0(_S1653, _S1654, _S1655, 0.0f, true, _S1656, &_S1665);
-                float _S1667 = phaseHG_0(g_in_0, dot_0((&ray_3)->unit_direction, _S1666.dir));
-                bool _S1668 = b_9 < _S1612;
-                if(_S1668)
+                float3  _S1679 = (&ray_3)->origin;
+                float3  _S1680 = (&ray_3)->unit_direction;
+                float3  _S1681 = (&ray_3)->unit_direction;
+                uint _S1682 = noiseAddress(_S1631, b_9);
+                float3  _S1683 = extinction_in_0;
+                float3  _S1684 = extinction_in_0;
+                uint2  _S1685 = make_uint2 (_S1643);
+                float3  _S1686 = (&ray_3)->unit_direction;
+                uint _S1687 = arrivalLobe_0(b_9, (&prev_1)->lobe);
+                FKHit _S1688 = Hit_x24init_0(make_float2 (0.0f), 4294967295U, 0U, 0U, 0.0f);
+                FKHit _S1689 = _S1688;
+                ShadowContext _S1690 = ShadowContext_x24init_0(_S1683, _S1684, _S1685, _S1686, b_9, _S1687, false, wavelength_15, width_6, &_S1689, false);
+                ShadowContext _S1691 = _S1690;
+                TreeSample _S1692 = sampleLightTree_0(_S1679, _S1680, _S1681, 0.0f, true, _S1682, &_S1691);
+                float _S1693 = phaseHG_0(g_in_0, dot_0((&ray_3)->unit_direction, _S1692.dir));
+                bool _S1694 = b_9 < _S1634;
+                if(_S1694)
                 {
-                    _S1581 = (_S1666.density) > 0.0f;
+                    _S1603 = (_S1692.density) > 0.0f;
                 }
                 else
                 {
-                    _S1581 = false;
+                    _S1603 = false;
                 }
-                float _S1669 = _slang_select(_S1581, _S1667,0.0f);
-                float3  _S1670 = throughput_3 * _S1666.radiance;
-                float _S1671 = powerHeuristic(_S1666.density, _S1669);
-                float3  _S1672 = pathColor(_S1670 * make_float3 (_S1667 * _S1671), throughput_4, 0.0f);
-                chain_throughput_1 = _S1672;
+                float _S1695 = _slang_select(_S1603, _S1693,0.0f);
+                float3  _S1696 = throughput_3 * _S1692.radiance;
+                float _S1697 = powerHeuristic(_S1692.density, _S1695);
+                float3  _S1698 = pathColor(_S1696 * make_float3 (_S1693 * _S1697), throughput_4, 0.0f);
+                chain_throughput_1 = _S1698;
             }
             else
             {
-                chain_throughput_1 = _S1585;
+                chain_throughput_1 = _S1607;
             }
             if(replay_2)
             {
-                _S1581 = b_9 == _S1597;
+                _S1603 = b_9 == _S1619;
             }
             else
             {
-                _S1581 = false;
+                _S1603 = false;
             }
-            if(_S1581)
+            if(_S1603)
             {
-                bool _S1673 = _S1590 == 2U;
-                if(_S1673)
+                bool _S1699 = _S1612 == 2U;
+                if(_S1699)
                 {
-                    float _S1674 = resamplingTarget(chain_throughput_1);
-                    passed_0 = _S1674 > 0.0f;
+                    float _S1700 = resamplingTarget(chain_throughput_1);
+                    passed_0 = _S1700 > 0.0f;
                 }
                 else
                 {
@@ -5838,113 +5950,117 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
                 }
                 if(passed_0)
                 {
-                    Shift _S1675 = Shift_x24init_0(chain_throughput_1, 1.0f);
-                    _S1584 = int(0);
-                    ended_0 = _S1675;
-                    wavelength_15 = _S1650;
+                    Shift _S1701 = Shift_x24init_0(chain_throughput_1, 1.0f);
+                    _S1606 = int(0);
+                    ended_0 = _S1701;
+                    wavelength_15 = _S1676;
                     threshold_0 = width_6;
                     last_b_0 = b_9;
                     break;
                 }
-                _S1584 = int(0);
-                ended_0 = _S1586;
-                wavelength_15 = _S1650;
+                _S1606 = int(0);
+                ended_0 = _S1608;
+                wavelength_15 = _S1676;
                 threshold_0 = width_6;
                 last_b_0 = b_9;
                 break;
             }
             if(replay_2)
             {
-                _S1582 = b_9 >= _S1612;
+                _S1604 = b_9 >= _S1634;
             }
             else
             {
-                _S1582 = false;
+                _S1604 = false;
             }
-            if(_S1582)
+            if(_S1604)
             {
-                _S1584 = int(0);
-                ended_0 = _S1586;
-                wavelength_15 = _S1650;
+                _S1606 = int(0);
+                ended_0 = _S1608;
+                wavelength_15 = _S1676;
                 threshold_0 = width_6;
                 last_b_0 = b_9;
                 break;
             }
-            if(_S1651)
+            if(_S1677)
             {
-                Reservoir candidate_4 = _S1617;
-                uint _S1676 = extractBits_0(_S1617.path, 24U, 8U);
-                uint _S1677 = insertBits_0(0U, _S1676, 24U, 8U);
-                uint _S1678 = extractBits_0(_S1617.path, 10U, 2U);
-                bool _S1679 = _S1678 == 1U;
-                if(_S1679)
+                Reservoir candidate_4 = _S1642;
+                uint _S1702 = extractBits_0(_S1642.path, 24U, 8U);
+                uint _S1703 = insertBits_0(0U, _S1702, 24U, 8U);
+                uint _S1704 = extractBits_0(_S1642.path, 10U, 2U);
+                bool _S1705 = _S1704 == 1U;
+                if(_S1705)
                 {
-                    float3  _S1680 = safeDivide(chain_throughput_1, _S1585);
-                    (&candidate_4)->radiance = _S1680;
+                    float3  _S1706 = safeDivide(chain_throughput_1, _S1607);
+                    (&candidate_4)->radiance = _S1706;
+                    uint _S1707 = suffixBounces(counts_6, _S1642.bounces, false);
+                    (&candidate_4)->bounces = _S1707;
                 }
                 else
                 {
-                    uint _S1681 = insertBits_0(_S1677, b_9 + 1U, 5U, 5U);
-                    uint _S1682 = insertBits_0(_S1681, 2U, 10U, 2U);
-                    (&candidate_4)->path = _S1682;
+                    uint _S1708 = insertBits_0(_S1703, b_9 + 1U, 5U, 5U);
+                    uint _S1709 = insertBits_0(_S1708, 2U, 10U, 2U);
+                    (&candidate_4)->path = _S1709;
                 }
-                Reservoir _S1683 = withEnd(candidate_4, 0U, b_9, chain_throughput_1);
-                offer(sel_8, _S1683, chain_throughput_1 * make_float3 (scale_4) / make_float3 (density_11));
-                float _S1684 = survivalProbability(abs_0(throughput_3), density_11);
-                bool _S1685 = b_9 >= _S1612;
-                if(_S1685)
+                Reservoir _S1710 = withEnd(candidate_4, 0U, b_9, chain_throughput_1);
+                offer(sel_8, _S1710, chain_throughput_1 * make_float3 (scale_4) / make_float3 (density_11));
+                float _S1711 = survivalProbability(abs_0(throughput_3), density_11);
+                bool _S1712 = b_9 >= _S1634;
+                if(_S1712)
                 {
-                    _S1583 = true;
+                    _S1605 = true;
                 }
                 else
                 {
-                    bool _S1686 = _S1684 < 1.0f;
-                    if(_S1686)
+                    bool _S1713 = _S1711 < 1.0f;
+                    if(_S1713)
                     {
-                        uint _S1687 = noiseAddress(_S1609, b_9);
-                        Random _S1688 = draw(_S1687, 8U);
-                        _S1583 = _S1684 < (_S1688.value);
+                        uint _S1714 = noiseAddress(_S1631, b_9);
+                        Random _S1715 = draw(_S1714, 8U);
+                        _S1605 = _S1711 < (_S1715.value);
                     }
                     else
                     {
-                        _S1583 = false;
+                        _S1605 = false;
                     }
                 }
-                if(_S1583)
+                if(_S1605)
                 {
-                    _S1584 = int(0);
-                    ended_0 = _S1586;
-                    wavelength_15 = _S1650;
+                    _S1606 = int(0);
+                    ended_0 = _S1608;
+                    wavelength_15 = _S1676;
                     threshold_0 = width_6;
                     last_b_0 = b_9;
                     break;
                 }
-                float _S1689 = density_11 * _S1684;
-                density_11 = _S1689;
+                float _S1716 = density_11 * _S1711;
+                density_11 = _S1716;
             }
             else
             {
             }
             float phase_pdf_0 = 0.0f;
-            uint _S1690 = noiseAddress(_S1609, b_9);
-            float3  _S1691 = samplePhase_0(g_in_0, (&ray_3)->unit_direction, _S1690, &phase_pdf_0);
-            (&ray_3)->unit_direction = _S1691;
-            NEEVertex _S1692 = NEEVertex_x24init_0(false, phase_pdf_0, (&ray_3)->origin, _S1585, (&ray_3)->origin);
-            nee_vertex_1 = _S1692;
-            Vertex _S1693 = Vertex_x24init_0(false, 0U, 0.0f, 1.0f, false);
-            prev_1 = _S1693;
-            float _S1694 = (&prev_1)->pdf;
-            FKRay _S1695 = ray_3;
-            FKHit _S1696 = Hit_x24init_0(make_float2 (0.0f), 4294967295U, 0U, 0U, 0.0f);
-            FKHit _S1697 = (fcptTraverseInstanceBVH((_S1695), (true), (4.294967296e+09f), (false), (_S1696), (false)));
-            hit_4 = _S1697;
+            uint _S1717 = noiseAddress(_S1631, b_9);
+            float3  _S1718 = samplePhase_0(g_in_0, (&ray_3)->unit_direction, _S1717, &phase_pdf_0);
+            (&ray_3)->unit_direction = _S1718;
+            uint _S1719 = taken(counts_6, 18U);
+            NEEVertex _S1720 = NEEVertex_x24init_0(false, phase_pdf_0, (&ray_3)->origin, _S1607, (&ray_3)->origin);
+            nee_vertex_1 = _S1720;
+            Vertex _S1721 = Vertex_x24init_0(false, 0U, 0.0f, 1.0f, false);
+            prev_1 = _S1721;
+            float _S1722 = (&prev_1)->pdf;
+            FKRay _S1723 = ray_3;
+            FKHit _S1724 = Hit_x24init_0(make_float2 (0.0f), 4294967295U, 0U, 0U, 0.0f);
+            FKHit _S1725 = (fcptTraverseInstanceBVH((_S1723), (true), (4.294967296e+09f), (false), (_S1724), (false)));
+            hit_4 = _S1725;
             b_7 = b_9;
             spectral_weight_1 = throughput_3;
-            spread_1 = _S1650;
+            counts_6 = _S1719;
+            spread_1 = _S1676;
             width_3 = width_6;
-            sky_pdf_1 = _S1694;
+            sky_pdf_1 = _S1722;
         }
-        if(_S1584 != int(1))
+        if(_S1606 != int(1))
         {
             spread_1 = wavelength_15;
             width_3 = threshold_0;
@@ -5952,7 +6068,7 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
             passed_0 = true;
             break;
         }
-        ended_0 = _S1586;
+        ended_0 = _S1608;
         throughput_3 = spectral_weight_1;
         passed_0 = false;
         break;
@@ -5961,29 +6077,29 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
     {
         return ended_0;
     }
-    bool _S1698 = b_7 == 4294967295U;
-    bool _S1699 = ((&hit_4)->instance_index) == 4294967295U;
-    if(_S1699)
+    bool _S1726 = b_7 == 4294967295U;
+    bool _S1727 = ((&hit_4)->instance_index) == 4294967295U;
+    if(_S1727)
     {
-        Reservoir _S1700 = chain_1;
-        FKRay _S1701 = ray_3;
-        Vertex _S1702 = prev_1;
-        NEEVertex _S1703 = nee_vertex_1;
-        Shift _S1704 = escape_0(r_9, replay_2, _S1597, _S1590, _S1588, _S1591, scale_4, _S1611, &_S1700, _S1585, b_7, &_S1701, throughput_3, density_11, &_S1702, &_S1703, sky_pdf_1, throughput_4, 0.0f, sel_8);
-        return _S1704;
+        Reservoir _S1728 = chain_1;
+        FKRay _S1729 = ray_3;
+        Vertex _S1730 = prev_1;
+        NEEVertex _S1731 = nee_vertex_1;
+        Shift _S1732 = escape_0(r_9, replay_2, _S1619, _S1612, _S1610, _S1613, scale_4, _S1633, &_S1728, _S1607, b_7, &_S1729, throughput_3, density_11, &_S1730, &_S1731, sky_pdf_1, throughput_4, 0.0f, counts_6, sel_8);
+        return _S1732;
     }
-    FKHit _S1705 = hit_4;
-    uint _S1706 = filling_2;
-    float3  _S1707 = scatter_in_0;
-    float3  _S1708 = extinction_in_0;
-    float3  _S1709 = weight_2;
-    float3  _S1710 = glowed_0;
-    float3  _S1711 = (&ray_3)->origin + make_float3 (_S1705.distance) * (&ray_3)->unit_direction;
-    (&ray_3)->origin = _S1711;
-    bool _S1712 = (fcptVaryingUsed());
-    if(_S1712)
+    FKHit _S1733 = hit_4;
+    uint _S1734 = filling_2;
+    float3  _S1735 = scatter_in_0;
+    float3  _S1736 = extinction_in_0;
+    float3  _S1737 = weight_2;
+    float3  _S1738 = glowed_0;
+    float3  _S1739 = (&ray_3)->origin + make_float3 (_S1733.distance) * (&ray_3)->unit_direction;
+    (&ray_3)->origin = _S1739;
+    bool _S1740 = (fcptVaryingUsed());
+    if(_S1740)
     {
-        passed_0 = _S1706 != 4294967295U;
+        passed_0 = _S1734 != 4294967295U;
     }
     else
     {
@@ -5991,39 +6107,39 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
     }
     if(passed_0)
     {
-        bool _S1713 = !replay_2;
-        if(_S1713)
+        bool _S1741 = !replay_2;
+        if(_S1741)
         {
-            float3  _S1714 = pathColor(throughput_3 * _S1710, throughput_4, 0.0f);
-            float3  _S1715 = _S1714 / make_float3 (density_11);
-            float3  _S1716 = sel_8->glow + _S1715;
-            sel_8->glow = _S1716;
+            float3  _S1742 = pathColor(throughput_3 * _S1738, throughput_4, 0.0f);
+            float3  _S1743 = _S1742 / make_float3 (density_11);
+            float3  _S1744 = sel_8->glow + _S1743;
+            sel_8->glow = _S1744;
         }
         else
         {
         }
-        float3  _S1717 = throughput_3 * _S1709;
-        throughput_3 = _S1717;
+        float3  _S1745 = throughput_3 * _S1737;
+        throughput_3 = _S1745;
     }
     else
     {
-        bool _S1718 = any_1(_S1708 > _S1585);
-        if(_S1718)
+        bool _S1746 = any_1(_S1736 > _S1607);
+        if(_S1746)
         {
-            float3  _S1719 = flightWeight_0(_S1707, _S1708, _S1705.distance, false);
-            float3  _S1720 = throughput_3 * _S1719;
-            throughput_3 = _S1720;
+            float3  _S1747 = flightWeight_0(_S1735, _S1736, _S1733.distance, false);
+            float3  _S1748 = throughput_3 * _S1747;
+            throughput_3 = _S1748;
         }
         else
         {
         }
     }
-    float width_7 = width_3 + spread_1 * _S1705.distance;
-    float2  _S1721 = dom_8->raster;
-    uint _S1722 = b_7 + 1U;
-    float2  raster_1 = _S1721;
-    b_7 = _S1722;
-    last_b_0 = _S1612;
+    float width_7 = width_3 + spread_1 * _S1733.distance;
+    float2  _S1749 = dom_8->raster;
+    uint _S1750 = b_7 + 1U;
+    float2  raster_1 = _S1749;
+    b_7 = _S1750;
+    last_b_0 = _S1634;
     uint layer_1 = 0U;
     width_3 = width_7;
     passed_0 = false;
@@ -6031,15 +6147,16 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
     threshold_0 = 0.0f;
     turned_1 = false;
     is_inside_6 = false;
+    layered_0 = false;
     spectral_weight_1 = throughput_4;
-    chain_throughput_1 = _S1585;
-    float3  reconnection_0 = _S1585;
-    viewed_0 = _S1698;
+    chain_throughput_1 = _S1607;
+    float3  reconnection_0 = _S1607;
+    viewed_0 = _S1726;
     for(;;)
     {
-        float2  _S1723 = make_float2 (-1.0f);
-        bool _S1724 = (fcptLampsUsed());
-        if(_S1724)
+        float2  _S1751 = make_float2 (-1.0f);
+        bool _S1752 = (fcptLampsUsed());
+        if(_S1752)
         {
             collides_0 = ((&hit_4)->is_point_light) == 1U;
         }
@@ -6049,120 +6166,120 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
         }
         if(replay_2)
         {
-            _S1581 = b_7 == _S1588;
+            _S1603 = b_7 == _S1610;
         }
         else
         {
-            _S1581 = false;
+            _S1603 = false;
         }
-        if(_S1581)
+        if(_S1603)
         {
-            bool _S1725 = _S1591 == 4U;
-            uint _S1726 = _slang_select(_S1725, 1U,0U);
-            uint _S1727 = _S1588 + _S1726;
-            bool _S1728 = _S1591 == 1U;
-            if(_S1728)
+            bool _S1753 = _S1613 == 4U;
+            uint _S1754 = _slang_select(_S1753, 1U,0U);
+            uint _S1755 = _S1610 + _S1754;
+            bool _S1756 = _S1613 == 1U;
+            if(_S1756)
             {
-                _S1582 = true;
+                _S1604 = true;
             }
             else
             {
-                _S1582 = _S1591 == 2U;
+                _S1604 = _S1613 == 2U;
             }
-            uint _S1729 = _slang_select(_S1582, 1U,0U);
-            _S1582 = _S1727 > (last_b_0 + _S1729);
+            uint _S1757 = _slang_select(_S1604, 1U,0U);
+            _S1604 = _S1755 > (last_b_0 + _S1757);
         }
         else
         {
-            _S1582 = false;
+            _S1604 = false;
         }
-        if(_S1582)
+        if(_S1604)
         {
-            return _S1586;
+            return _S1608;
         }
         if(replay_2)
         {
-            _S1583 = _S1590 == 1U;
+            _S1605 = _S1612 == 1U;
         }
         else
         {
-            _S1583 = false;
+            _S1605 = false;
         }
-        bool _S1730;
-        if(_S1583)
+        bool _S1758;
+        if(_S1605)
         {
-            _S1730 = b_7 == _S1589;
+            _S1758 = b_7 == _S1611;
         }
         else
         {
-            _S1730 = false;
+            _S1758 = false;
         }
-        bool _S1731;
-        if(_S1730)
+        bool _S1759;
+        if(_S1758)
         {
-            bool _S1732 = ((&hit_4)->instance_index) != (_S1598.instance_index);
-            if(_S1732)
+            bool _S1760 = ((&hit_4)->instance_index) != (_S1620.instance_index);
+            if(_S1760)
             {
-                _S1731 = true;
+                _S1759 = true;
             }
             else
             {
-                _S1731 = ((&hit_4)->triangle_index) != (_S1598.triangle_index);
+                _S1759 = ((&hit_4)->triangle_index) != (_S1620.triangle_index);
             }
         }
         else
         {
-            _S1731 = false;
+            _S1759 = false;
         }
-        if(_S1731)
+        if(_S1759)
         {
-            return _S1586;
+            return _S1608;
         }
-        FKMedium _S1733 = Medium_x24init_0(_S1585, _S1585, 0.0f);
-        BSDFMaterial _S1734 = Material_x24init_0(_S1585, _S1585, 0.0f, 0.0f, 0.0f, 0.0f, _S1585, throughput_4, 1.0f, _S1585, _S1585, 0.5f, 0.0f, 0.0f, _S1585, 0.0f, _S1585, 0.0f, 0.0f, 0.02999999932944775f, 1.5f, throughput_4, _S1585);
-        FKMedium _S1735 = _S1733;
-        FKSurface _S1736 = Surface_x24init_0(_S1585, _S1585, 0.0f, &_S1734, false, 0U, 1.0f, false, &_S1735, 4294967295U, _S1585, 0U, 0U);
-        FKSurface surface_12 = _S1736;
-        bool _S1737 = !collides_0;
+        FKMedium _S1761 = Medium_x24init_0(_S1607, _S1607, 0.0f);
+        BSDFMaterial _S1762 = Material_x24init_0(_S1607, _S1607, 0.0f, 0.0f, 0.0f, 0.0f, _S1607, throughput_4, 1.0f, _S1607, _S1607, 0.5f, 0.0f, 0.0f, _S1607, 0.0f, _S1607, 0.0f, 0.0f, 0.02999999932944775f, 1.5f, throughput_4, _S1607);
+        FKMedium _S1763 = _S1761;
+        FKSurface _S1764 = Surface_x24init_0(_S1607, _S1607, 0.0f, &_S1762, false, 0U, 1.0f, false, &_S1763, 4294967295U, _S1607, 0U, 0U);
+        FKSurface surface_12 = _S1764;
+        bool _S1765 = !collides_0;
         bool scatter_2;
         bool is_inside_7;
         float3  throughput_5;
         float3  front_n_0;
         float geometry_density_0;
-        if(_S1737)
+        if(_S1765)
         {
-            uint _S1738 = noiseAddress(_S1609, b_7);
-            uint _S1739 = arrivalLobe_0(b_7, (&prev_1)->lobe);
-            FKSurface _S1740 = (fcptSurfaceAtPath((hit_4), ((&ray_3)->origin), (_S1738), (width_3), (layer_1), (b_7), (_S1739), ((&ray_3)->unit_direction), (raster_1)));
-            surface_12 = _S1740;
-            float3  _S1741 = (&(&surface_12)->material)->emissive;
-            float3  _S1742 = _slang_select(passed_0, _S1585,_S1741);
-            (&(&surface_12)->material)->emissive = _S1742;
-            uint _S1743 = noiseAddress(_S1609, b_7);
-            Random _S1744 = draw(_S1743, 9U);
-            FKSurface _S1745 = surface_12;
-            FKSurface _S1746 = uncovered_0(&_S1745, _S1744.value);
-            surface_12 = _S1746;
-            float3  _S1747 = (&surface_12)->smooth_n;
-            float _S1748 = facingSign((&(&surface_12)->material)->transmission, (&surface_12)->geometry_n, (&ray_3)->unit_direction);
-            bool _S1749 = _S1748 < 0.0f;
-            bool _S1750 = ((&(&surface_12)->material)->transmission) > 0.0f;
-            if(_S1750)
+            uint _S1766 = noiseAddress(_S1631, b_7);
+            uint _S1767 = arrivalLobe_0(b_7, (&prev_1)->lobe);
+            FKSurface _S1768 = (fcptSurfaceAtPath((hit_4), ((&ray_3)->origin), (_S1766), (width_3), (layer_1), (b_7), (_S1767), ((&ray_3)->unit_direction), (raster_1)));
+            surface_12 = _S1768;
+            float3  _S1769 = (&(&surface_12)->material)->emissive;
+            float3  _S1770 = _slang_select(passed_0, _S1607,_S1769);
+            (&(&surface_12)->material)->emissive = _S1770;
+            uint _S1771 = noiseAddress(_S1631, b_7);
+            Random _S1772 = draw(_S1771, 9U);
+            FKSurface _S1773 = surface_12;
+            FKSurface _S1774 = uncovered_0(&_S1773, _S1772.value);
+            surface_12 = _S1774;
+            float3  _S1775 = (&surface_12)->smooth_n;
+            float _S1776 = facingSign((&(&surface_12)->material)->transmission, (&surface_12)->geometry_n, (&ray_3)->unit_direction);
+            bool _S1777 = _S1776 < 0.0f;
+            bool _S1778 = ((&(&surface_12)->material)->transmission) > 0.0f;
+            if(_S1778)
             {
-                bool _S1751 = arrivesBehind_0((&ray_3)->unit_direction, (&surface_12)->geometry_n);
-                scatter_2 = _S1751;
+                bool _S1779 = arrivesBehind_0((&ray_3)->unit_direction, (&surface_12)->geometry_n);
+                scatter_2 = _S1779;
             }
             else
             {
                 scatter_2 = false;
             }
-            FKSurface _S1752 = surface_12;
-            FKSurface _S1753 = facingRay_0(&_S1752, (&ray_3)->unit_direction);
-            surface_12 = _S1753;
+            FKSurface _S1780 = surface_12;
+            FKSurface _S1781 = facingRay_0(&_S1780, (&ray_3)->unit_direction);
+            surface_12 = _S1781;
             if(passed_0)
             {
-                bool _S1754 = arrivesBehind_0((&ray_3)->unit_direction, (&surface_12)->geometry_n);
-                is_inside_7 = _S1754;
+                bool _S1782 = arrivesBehind_0((&ray_3)->unit_direction, (&surface_12)->geometry_n);
+                is_inside_7 = _S1782;
             }
             else
             {
@@ -6170,309 +6287,140 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
             }
             if(is_inside_7)
             {
-                float _S1755 = (&hit_4)->distance;
-                float3  _S1756 = (&(&surface_12)->material)->absorption;
-                float _S1757 = upsample((&(&surface_12)->material)->absorption, wavelength_15);
-                float3  _S1758 = make_float3 (_S1757);
-                bool _S1759 = wavelength_15 > 0.0f;
-                float3  _S1760 = _slang_select(_S1759, _S1758,_S1756);
-                float3  _S1761 = beerLambert(_S1755, _S1760);
-                float3  _S1762 = throughput_3 * _S1761;
-                throughput_5 = _S1762;
+                float _S1783 = (&hit_4)->distance;
+                float3  _S1784 = (&(&surface_12)->material)->absorption;
+                float _S1785 = upsample((&(&surface_12)->material)->absorption, wavelength_15);
+                float3  _S1786 = make_float3 (_S1785);
+                bool _S1787 = wavelength_15 > 0.0f;
+                float3  _S1788 = _slang_select(_S1787, _S1786,_S1784);
+                float3  _S1789 = beerLambert(_S1783, _S1788);
+                float3  _S1790 = throughput_3 * _S1789;
+                throughput_5 = _S1790;
             }
             else
             {
                 throughput_5 = throughput_3;
             }
-            bool _S1763 = !(&surface_12)->skip;
+            bool _S1791 = !(&surface_12)->skip;
             float geometry_density_1 = (F32_abs((dot_0((&surface_12)->geometry_n, (&ray_3)->unit_direction)))) / ((&hit_4)->distance * (&hit_4)->distance);
-            bool _S1764 = b_7 == _S1722;
-            if(_S1764)
+            bool _S1792 = b_7 == _S1750;
+            if(_S1792)
             {
-                float _S1765 = 0.00251327408477664f / geometry_density_1;
-                geometry_density_0 = _S1765;
+                float _S1793 = 0.00251327408477664f / geometry_density_1;
+                geometry_density_0 = _S1793;
             }
             else
             {
                 geometry_density_0 = threshold_0;
             }
-            float _S1766 = geometry_density_0;
-            scatter_2 = _S1763;
+            float _S1794 = geometry_density_0;
+            scatter_2 = _S1791;
             geometry_density_0 = geometry_density_1;
-            threshold_0 = _S1766;
-            front_n_0 = _S1747;
-            turned_1 = _S1749;
+            threshold_0 = _S1794;
+            front_n_0 = _S1775;
+            turned_1 = _S1777;
         }
         else
         {
             scatter_2 = false;
             geometry_density_0 = 0.0f;
             throughput_5 = throughput_3;
-            front_n_0 = _S1585;
+            front_n_0 = _S1607;
             is_inside_7 = is_inside_6;
         }
-        bool _S1767;
+        bool _S1795;
         if(scatter_2)
         {
-            _S1767 = (&prev_1)->rough;
+            _S1795 = (&prev_1)->rough;
         }
         else
         {
-            _S1767 = false;
+            _S1795 = false;
         }
-        bool _S1768;
-        if(_S1767)
+        bool _S1796;
+        if(_S1795)
         {
-            _S1768 = ((&prev_1)->pdf * geometry_density_0 * threshold_0) <= 1.0f;
-        }
-        else
-        {
-            _S1768 = false;
-        }
-        bool _S1769;
-        if(_S1768)
-        {
-            uint _S1770 = (fcptMaxBounces());
-            _S1769 = last_b_0 == _S1770;
+            _S1796 = ((&prev_1)->pdf * geometry_density_0 * threshold_0) <= 1.0f;
         }
         else
         {
-            _S1769 = false;
+            _S1796 = false;
         }
-        float _S1771 = dot_0((&surface_12)->smooth_n, - (&ray_3)->unit_direction);
-        bool _S1772 = (fcptDispersionUsed());
-        bool _S1773;
-        if(_S1772)
+        bool _S1797;
+        if(_S1796)
         {
-            _S1773 = wavelength_15 == 0.0f;
+            _S1797 = !layered_0;
         }
         else
         {
-            _S1773 = false;
+            _S1797 = false;
         }
-        bool _S1774;
-        if(_S1773)
+        float _S1798 = dot_0((&surface_12)->smooth_n, - (&ray_3)->unit_direction);
+        bool _S1799 = (fcptDispersionUsed());
+        bool _S1800;
+        if(_S1799)
         {
-            _S1774 = scatter_2;
-        }
-        else
-        {
-            _S1774 = false;
-        }
-        bool _S1775;
-        if(_S1774)
-        {
-            bool _S1776 = dispersive((&surface_12)->material);
-            _S1775 = _S1776;
+            _S1800 = wavelength_15 == 0.0f;
         }
         else
         {
-            _S1775 = false;
+            _S1800 = false;
+        }
+        bool _S1801;
+        if(_S1800)
+        {
+            _S1801 = scatter_2;
+        }
+        else
+        {
+            _S1801 = false;
+        }
+        bool _S1802;
+        if(_S1801)
+        {
+            bool _S1803 = dispersive((&surface_12)->material);
+            _S1802 = _S1803;
+        }
+        else
+        {
+            _S1802 = false;
         }
         float3  throughput_6;
-        if(_S1775)
+        if(_S1802)
         {
-            uint _S1777 = stream(_S1609, 512U);
-            Random _S1778 = pcg(_S1777);
-            uint _S1779 = extractBits_0(_S1587, 25U, 7U);
-            float _S1780 = (float(_S1779) + _S1778.value) / 128.0f;
-            uint _S1781 = extractBits_0(_S1587, 24U, 1U);
-            bool _S1782 = _S1781 == 1U;
-            float _S1783 = _slang_select(_S1782, _S1780,_S1778.value);
-            float2  _S1784 = sampleWavelength(_S1783);
-            float wavelength_16 = _S1784.x;
-            float3  _S1785 = wavelengthWeights(wavelength_16);
-            float3  _S1786 = _S1785 / make_float3 (_S1784.y);
-            float _S1787 = upsample(throughput_5, wavelength_16);
-            float3  _S1788 = make_float3 (_S1787);
-            float _S1789 = upsample(scatter_in_0, wavelength_16);
-            float3  _S1790 = make_float3 (_S1789);
-            scatter_in_0 = _S1790;
-            float _S1791 = upsample(extinction_in_0, wavelength_16);
-            float3  _S1792 = make_float3 (_S1791);
-            extinction_in_0 = _S1792;
+            uint _S1804 = stream(_S1631, 512U);
+            Random _S1805 = pcg(_S1804);
+            uint _S1806 = extractBits_0(_S1609, 25U, 7U);
+            float _S1807 = (float(_S1806) + _S1805.value) / 128.0f;
+            uint _S1808 = extractBits_0(_S1609, 24U, 1U);
+            bool _S1809 = _S1808 == 1U;
+            float _S1810 = _slang_select(_S1809, _S1807,_S1805.value);
+            float2  _S1811 = sampleWavelength(_S1810);
+            float wavelength_16 = _S1811.x;
+            float3  _S1812 = wavelengthWeights(wavelength_16);
+            float3  _S1813 = _S1812 / make_float3 (_S1811.y);
+            float _S1814 = upsample(throughput_5, wavelength_16);
+            float3  _S1815 = make_float3 (_S1814);
+            float _S1816 = upsample(scatter_in_0, wavelength_16);
+            float3  _S1817 = make_float3 (_S1816);
+            scatter_in_0 = _S1817;
+            float _S1818 = upsample(extinction_in_0, wavelength_16);
+            float3  _S1819 = make_float3 (_S1818);
+            extinction_in_0 = _S1819;
             wavelength_15 = wavelength_16;
-            throughput_6 = _S1788;
-            spectral_weight_1 = _S1786;
+            throughput_6 = _S1815;
+            spectral_weight_1 = _S1813;
         }
         else
         {
             throughput_6 = throughput_5;
         }
         BSDFMaterial material_31 = pathMaterial((&surface_12)->material, wavelength_15);
-        bool _S1793 = (fcptHairUsed());
-        bool _S1794;
-        if(_S1793)
-        {
-            _S1794 = (dot_0((&surface_12)->hair, (&surface_12)->hair)) > 0.0f;
-        }
-        else
-        {
-            _S1794 = false;
-        }
-        bool _S1795;
-        if(_S1794)
-        {
-            _S1795 = true;
-        }
-        else
-        {
-            BSDFMaterial _S1796 = material_31;
-            bool _S1797 = isTranslucent_0(&_S1796);
-            _S1795 = _S1797;
-        }
-        bool _S1798;
-        if(_S1795)
-        {
-            _S1798 = true;
-        }
-        else
-        {
-            bool _S1799 = (material_31.transmission) > 0.0f;
-            if(_S1799)
-            {
-                uint _S1800 = (fcptLayers((hit_4)));
-                _S1798 = _S1800 == 1U;
-            }
-            else
-            {
-                _S1798 = false;
-            }
-        }
-        float2  _S1801 = wavelengthEta(material_31, _S1771, wavelength_15);
-        Facets facets_8;
-        if(_S1794)
-        {
-            Facets _S1802 = Facets_x24init_0(_S1585, _S1585);
-            facets_8 = _S1802;
-        }
-        else
-        {
-            Facets _S1803 = drawFacets((&ray_3)->unit_direction, (&surface_12)->smooth_n, material_31, (&surface_12)->random_state);
-            facets_8 = _S1803;
-        }
-        bool _S1804 = ((&surface_12)->closure_count) >= 2U;
-        bool nee_1;
-        if(scatter_2)
-        {
-            nee_1 = b_7 <= last_b_0;
-        }
-        else
-        {
-            nee_1 = false;
-        }
-        bool _S1805;
-        if(nee_1)
-        {
-            _S1805 = _S1804;
-        }
-        else
-        {
-            _S1805 = false;
-        }
-        bool nee_2;
-        if(_S1805)
-        {
-            bool _S1806 = closuresNEE((&surface_12)->closure_offset, (&surface_12)->closure_count, wavelength_15, _S1771, _S1801.x, _S1801.y);
-            nee_2 = _S1806;
-        }
-        else
-        {
-            if(nee_1)
-            {
-                bool _S1807 = neeDecision(material_31, _S1771, _S1801.x, _S1801.y);
-                nee_2 = _S1807;
-            }
-            else
-            {
-                nee_2 = nee_1;
-            }
-        }
-        bool _S1808;
-        if(passed_0)
-        {
-            _S1808 = true;
-        }
-        else
-        {
-            _S1808 = layer_1 != 0U;
-        }
-        bool nee_3;
-        if(_S1808)
-        {
-            nee_3 = false;
-        }
-        else
-        {
-            nee_3 = nee_2;
-        }
-        float3  _S1809 = emitted_0(material_31.emissive, (&ray_3)->unit_direction, front_n_0);
-        float3  emission_0;
-        if(collides_0)
-        {
-            uint _S1810 = arrivalLobe_0(b_7, (&prev_1)->lobe);
-            float3  _S1811 = (fcptCalculatePointLightContrib(((&hit_4)->instance_index), ((&ray_3)->unit_direction), (b_7), (_S1810), ((&hit_4)->distance)));
-            emission_0 = _S1811;
-        }
-        else
-        {
-            emission_0 = _S1809;
-        }
-        bool _S1812 = !replay_2;
-        bool _S1813;
-        if(_S1812)
-        {
-            _S1813 = true;
-        }
-        else
-        {
-            _S1813 = b_7 >= _S1597;
-        }
-        bool _S1814;
-        if(_S1813)
-        {
-            float _S1815 = rgb_to_greyscale(emission_0);
-            _S1814 = _S1815 > 0.0f;
-        }
-        else
-        {
-            _S1814 = false;
-        }
-        float3  emission_1;
-        if(_S1814)
-        {
-            NEEVertex _S1816 = nee_vertex_1;
-            FKHit _S1817 = hit_4;
-            float _S1818 = emissionWeight_0(&_S1816, &_S1817, (&ray_3)->origin);
-            float3  emission_2 = emission_0 * make_float3 (_S1818);
-            emission_1 = emission_2;
-        }
-        else
-        {
-            emission_1 = emission_0;
-        }
-        bool _S1819;
-        if(replay_2)
-        {
-            _S1819 = _S1590 == 1U;
-        }
-        else
-        {
-            _S1819 = false;
-        }
-        bool _S1820;
-        if(_S1819)
-        {
-            _S1820 = b_7 > _S1589;
-        }
-        else
-        {
-            _S1820 = false;
-        }
+        bool _S1820 = (fcptHairUsed());
         bool _S1821;
         if(_S1820)
         {
-            _S1821 = b_7 == _S1588;
+            _S1821 = (dot_0((&surface_12)->hair, (&surface_12)->hair)) > 0.0f;
         }
         else
         {
@@ -6481,287 +6429,487 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
         bool _S1822;
         if(_S1821)
         {
-            bool _S1823 = _S1591 == 1U;
-            if(_S1823)
+            _S1822 = true;
+        }
+        else
+        {
+            BSDFMaterial _S1823 = material_31;
+            bool _S1824 = isTranslucent_0(&_S1823);
+            _S1822 = _S1824;
+        }
+        bool _S1825;
+        if(_S1822)
+        {
+            _S1825 = true;
+        }
+        else
+        {
+            bool _S1826 = (material_31.transmission) > 0.0f;
+            if(_S1826)
             {
-                _S1822 = true;
+                uint _S1827 = (fcptLayers((hit_4)));
+                _S1825 = _S1827 == 1U;
             }
             else
             {
-                _S1822 = _S1591 == 2U;
+                _S1825 = false;
             }
+        }
+        float2  _S1828 = wavelengthEta(material_31, _S1798, wavelength_15);
+        Facets facets_8;
+        if(_S1821)
+        {
+            Facets _S1829 = Facets_x24init_0(_S1607, _S1607);
+            facets_8 = _S1829;
         }
         else
         {
-            _S1822 = false;
+            Facets _S1830 = drawFacets((&ray_3)->unit_direction, (&surface_12)->smooth_n, material_31, (&surface_12)->random_state);
+            facets_8 = _S1830;
         }
-        if(_S1822)
+        bool _S1831 = ((&surface_12)->closure_count) >= 2U;
+        bool _S1832 = b_7 <= last_b_0;
+        bool _S1833;
+        if(_S1832)
         {
-            bool _S1824 = collides_0 != (_S1591 == 2U);
-            if(_S1824)
-            {
-                return _S1586;
-            }
-            float3  _S1825 = pathColor(throughput_6 * emission_1, spectral_weight_1, wavelength_15);
-            return Shift_x24init_0(_S1825 / make_float3 (r_9->jac), density_11 / r_9->jac);
-        }
-        uint _S1826 = extractBits_0((&chain_1)->path, 10U, 2U);
-        bool _S1827 = _S1826 == 1U;
-        Reservoir here_0 = chain_1;
-        uint _S1828 = insertBits_0(_S1611, b_7, 5U, 5U);
-        uint _S1829 = insertBits_0(_S1828, 1U, 10U, 2U);
-        uint _S1830 = insertBits_0(_S1829, (&prev_1)->lobe, 15U, 3U);
-        bool _S1831 = (&prev_1)->inside;
-        uint _S1832 = _slang_select(_S1831, 1U,0U);
-        uint _S1833 = insertBits_0(_S1830, _S1832, 22U, 1U);
-        (&here_0)->path = _S1833;
-        uint _S1834 = (&here_0)->path;
-        bool _S1835 = wavelength_15 > 0.0f;
-        uint _S1836 = _slang_select(_S1835, 1U,0U);
-        uint _S1837 = insertBits_0(_S1834, _S1836, 23U, 1U);
-        (&here_0)->path = _S1837;
-        float _S1838 = (&prev_1)->pdf * geometry_density_0;
-        (&here_0)->jac = _S1838;
-        fcptWithReservoirHit((&here_0), (&hit_4));
-        bool _S1839;
-        if(replay_2)
-        {
-            _S1839 = _S1590 == 1U;
+            bool _S1834 = withinLimits(counts_6, limits_2);
+            _S1833 = _S1834;
         }
         else
         {
-            _S1839 = false;
+            _S1833 = false;
+        }
+        bool _S1835 = !_S1833;
+        bool _S1836;
+        if(_S1835)
+        {
+            _S1836 = b_7 < 30U;
+        }
+        else
+        {
+            _S1836 = false;
+        }
+        bool _S1837;
+        if(_S1836)
+        {
+            uint _S1838 = extractBits_0(counts_6, 24U, 5U);
+            uint _S1839 = extractBits_0(limits_2, 24U, 5U);
+            _S1837 = _S1838 <= _S1839;
+        }
+        else
+        {
+            _S1837 = false;
+        }
+        bool nee_1;
+        if(scatter_2)
+        {
+            nee_1 = _S1833;
+        }
+        else
+        {
+            nee_1 = false;
         }
         bool _S1840;
-        if(_S1839)
+        if(nee_1)
         {
-            _S1840 = b_7 == _S1589;
+            _S1840 = _S1831;
         }
         else
         {
             _S1840 = false;
         }
-        bool _S1841 = b_7 == _S1597;
-        bool _S1842;
-        if(_S1841)
+        bool nee_2;
+        if(_S1840)
         {
-            bool _S1843 = !scatter_2;
-            if(_S1843)
+            bool _S1841 = closuresNEE((&surface_12)->closure_offset, (&surface_12)->closure_count, wavelength_15, _S1798, _S1828.x, _S1828.y);
+            nee_2 = _S1841;
+        }
+        else
+        {
+            if(nee_1)
             {
-                _S1842 = true;
+                bool _S1842 = neeDecision(material_31, _S1798, _S1828.x, _S1828.y);
+                nee_2 = _S1842;
             }
             else
             {
-                bool _S1844 = _S1590 != 1U;
-                if(_S1844)
-                {
-                    _S1842 = _S1590 != 3U;
-                }
-                else
-                {
-                    _S1842 = false;
-                }
+                nee_2 = nee_1;
             }
         }
-        else
+        bool _S1843;
+        if(passed_0)
         {
-            _S1842 = false;
-        }
-        bool _S1845;
-        if(_S1842)
-        {
-            _S1845 = _S1590 == 2U;
+            _S1843 = true;
         }
         else
         {
-            _S1845 = false;
+            _S1843 = layer_1 != 0U;
         }
-        bool _S1846;
-        if(_S1845)
+        bool nee_3;
+        if(_S1843)
         {
-            _S1846 = !_S1769;
+            nee_3 = false;
         }
         else
         {
-            _S1846 = false;
+            nee_3 = nee_2;
         }
-        bool _S1847;
-        if(_S1846)
+        float3  _S1844 = emitted_0(material_31.emissive, (&ray_3)->unit_direction, front_n_0);
+        float3  emission_0;
+        if(collides_0)
         {
-            _S1847 = _S1591 != 4U;
+            uint _S1845 = arrivalLobe_0(b_7, (&prev_1)->lobe);
+            float3  _S1846 = (fcptCalculatePointLightContrib(((&hit_4)->instance_index), ((&ray_3)->unit_direction), (b_7), (_S1845), ((&hit_4)->distance)));
+            emission_0 = _S1846;
         }
         else
         {
-            _S1847 = false;
+            emission_0 = _S1844;
         }
-        bool _S1848 = _S1589 == _S1588;
+        bool _S1847 = !replay_2;
+        bool _S1848;
+        if(_S1847)
+        {
+            _S1848 = true;
+        }
+        else
+        {
+            _S1848 = b_7 >= _S1619;
+        }
         bool _S1849;
         if(_S1848)
         {
-            _S1849 = _S1591 == 0U;
+            float _S1850 = rgb_to_greyscale(emission_0);
+            _S1849 = _S1850 > 0.0f;
         }
         else
         {
             _S1849 = false;
         }
-        bool _S1850;
+        float3  emission_1;
         if(_S1849)
         {
-            _S1850 = ((&hit_4)->instance_index) == (_S1598.instance_index);
+            NEEVertex _S1851 = nee_vertex_1;
+            FKHit _S1852 = hit_4;
+            float _S1853 = emissionWeight_0(&_S1851, &_S1852, (&ray_3)->origin);
+            float3  emission_2 = emission_0 * make_float3 (_S1853);
+            emission_1 = emission_2;
         }
         else
         {
-            _S1850 = false;
+            emission_1 = emission_0;
         }
-        bool _S1851;
-        if(_S1850)
-        {
-            _S1851 = ((&hit_4)->triangle_index) == (_S1598.triangle_index);
-        }
-        else
-        {
-            _S1851 = false;
-        }
-        bool _S1852;
-        if(_S1851)
-        {
-            _S1852 = _S1769;
-        }
-        else
-        {
-            _S1852 = false;
-        }
-        bool _S1853 = _slang_select(_S1840, _S1852,_S1847);
         bool _S1854;
-        if(nee_3)
+        if(replay_2)
         {
-            _S1854 = _slang_select(replay_2, _S1853,scatter_2);
+            _S1854 = _S1612 == 1U;
         }
         else
         {
             _S1854 = false;
         }
-        TreeSample _S1855 = TreeSample_x24init_0(_S1585, _S1585, 0.0f, 0U);
-        uint2  _S1856 = make_uint2 (0U);
-        float2  _S1857 = make_float2 (0.0f);
-        FKHit _S1858 = Hit_x24init_0(_S1857, 4294967295U, 0U, 0U, 0.0f);
-        FKHit _S1859 = _S1858;
-        ShadowContext _S1860 = ShadowContext_x24init_0(_S1585, _S1585, _S1856, _S1585, 0U, 0U, false, 0.0f, 0.0f, &_S1859, false);
-        bool _S1861;
-        if(nee_3)
-        {
-            _S1861 = _S1813;
-        }
-        else
-        {
-            _S1861 = false;
-        }
-        ShadowContext context_5;
-        if(_S1861)
-        {
-            uint _S1862 = arrivalLobe_0(b_7, (&prev_1)->lobe);
-            FKMedium _S1863 = (fcptOutsideMedium((hit_4)));
-            FKSurface _S1864 = surface_12;
-            FKHit _S1865 = hit_4;
-            FKMedium _S1866 = _S1863;
-            ShadowContext _S1867 = shadowContext_0(&_S1864, turned_1, extinction_in_0, filling_2, (&ray_3)->unit_direction, b_7, _S1862, (&hit_4)->distance, width_3, &_S1865, _S1794, &_S1866);
-            context_5 = _S1867;
-        }
-        else
-        {
-            context_5 = _S1860;
-        }
-        float3  lit_0;
-        TreeSample light_4;
+        bool _S1855;
         if(_S1854)
         {
-            float3  light_n_0 = (&surface_12)->smooth_n;
-            float3  _S1868 = _slang_select(_S1794, _S1585,light_n_0);
-            uint _S1869 = noiseAddress(_S1609, b_7);
-            ShadowContext _S1870 = context_5;
-            TreeSample _S1871 = sampleLightTree_0((&ray_3)->origin, _S1868, (&surface_12)->geometry_n, (&surface_12)->geometry_offset, _S1798, _S1869, &_S1870);
-            bool _S1872 = any_1((_S1871.radiance) != _S1585);
-            if(_S1872)
+            _S1855 = b_7 > _S1611;
+        }
+        else
+        {
+            _S1855 = false;
+        }
+        bool _S1856;
+        if(_S1855)
+        {
+            _S1856 = b_7 == _S1610;
+        }
+        else
+        {
+            _S1856 = false;
+        }
+        bool _S1857;
+        if(_S1856)
+        {
+            bool _S1858 = _S1613 == 1U;
+            if(_S1858)
             {
-                bool _S1873 = b_7 < last_b_0;
-                if(_S1794)
+                _S1857 = true;
+            }
+            else
+            {
+                _S1857 = _S1613 == 2U;
+            }
+        }
+        else
+        {
+            _S1857 = false;
+        }
+        if(_S1857)
+        {
+            bool _S1859 = collides_0 != (_S1613 == 2U);
+            if(_S1859)
+            {
+                return _S1608;
+            }
+            float3  _S1860 = pathColor(throughput_6 * emission_1, spectral_weight_1, wavelength_15);
+            return Shift_x24init_0(_S1860 / make_float3 (r_9->jac), density_11 / r_9->jac);
+        }
+        uint _S1861 = extractBits_0((&chain_1)->path, 10U, 2U);
+        bool _S1862 = _S1861 == 1U;
+        Reservoir here_0 = chain_1;
+        uint _S1863 = insertBits_0(_S1633, b_7, 5U, 5U);
+        uint _S1864 = insertBits_0(_S1863, 1U, 10U, 2U);
+        uint _S1865 = insertBits_0(_S1864, (&prev_1)->lobe, 15U, 3U);
+        bool _S1866 = (&prev_1)->inside;
+        uint _S1867 = _slang_select(_S1866, 1U,0U);
+        uint _S1868 = insertBits_0(_S1865, _S1867, 22U, 1U);
+        (&here_0)->path = _S1868;
+        uint _S1869 = (&here_0)->path;
+        bool _S1870 = wavelength_15 > 0.0f;
+        uint _S1871 = _slang_select(_S1870, 1U,0U);
+        uint _S1872 = insertBits_0(_S1869, _S1871, 23U, 1U);
+        (&here_0)->path = _S1872;
+        float _S1873 = (&prev_1)->pdf * geometry_density_0;
+        (&here_0)->jac = _S1873;
+        fcptWithReservoirHit((&here_0), (&hit_4));
+        bool _S1874;
+        if(replay_2)
+        {
+            _S1874 = _S1612 == 1U;
+        }
+        else
+        {
+            _S1874 = false;
+        }
+        bool _S1875;
+        if(_S1874)
+        {
+            _S1875 = b_7 == _S1611;
+        }
+        else
+        {
+            _S1875 = false;
+        }
+        bool _S1876 = b_7 == _S1619;
+        bool _S1877;
+        if(_S1876)
+        {
+            bool _S1878 = !scatter_2;
+            if(_S1878)
+            {
+                _S1877 = true;
+            }
+            else
+            {
+                bool _S1879 = _S1612 != 1U;
+                if(_S1879)
                 {
-                    FKSurface _S1874 = surface_12;
-                    TreeSample _S1875 = _S1871;
-                    float3  _S1876 = hairLight_0(&_S1874, (&ray_3)->unit_direction, &_S1875, _S1873);
-                    lit_0 = _S1876;
+                    _S1877 = _S1612 != 3U;
                 }
                 else
                 {
-                    if(_S1804)
+                    _S1877 = false;
+                }
+            }
+        }
+        else
+        {
+            _S1877 = false;
+        }
+        bool _S1880;
+        if(_S1877)
+        {
+            _S1880 = _S1612 == 2U;
+        }
+        else
+        {
+            _S1880 = false;
+        }
+        bool _S1881;
+        if(_S1880)
+        {
+            _S1881 = !_S1797;
+        }
+        else
+        {
+            _S1881 = false;
+        }
+        bool _S1882;
+        if(_S1881)
+        {
+            _S1882 = _S1613 != 4U;
+        }
+        else
+        {
+            _S1882 = false;
+        }
+        bool _S1883 = _S1611 == _S1610;
+        bool _S1884;
+        if(_S1883)
+        {
+            _S1884 = _S1613 == 0U;
+        }
+        else
+        {
+            _S1884 = false;
+        }
+        bool _S1885;
+        if(_S1884)
+        {
+            _S1885 = ((&hit_4)->instance_index) == (_S1620.instance_index);
+        }
+        else
+        {
+            _S1885 = false;
+        }
+        bool _S1886;
+        if(_S1885)
+        {
+            _S1886 = ((&hit_4)->triangle_index) == (_S1620.triangle_index);
+        }
+        else
+        {
+            _S1886 = false;
+        }
+        bool _S1887;
+        if(_S1886)
+        {
+            _S1887 = _S1797;
+        }
+        else
+        {
+            _S1887 = false;
+        }
+        bool _S1888 = _slang_select(_S1875, _S1887,_S1882);
+        bool _S1889;
+        if(nee_3)
+        {
+            _S1889 = _slang_select(replay_2, _S1888,scatter_2);
+        }
+        else
+        {
+            _S1889 = false;
+        }
+        TreeSample _S1890 = TreeSample_x24init_0(_S1607, _S1607, 0.0f, 0U);
+        uint2  _S1891 = make_uint2 (0U);
+        float2  _S1892 = make_float2 (0.0f);
+        FKHit _S1893 = Hit_x24init_0(_S1892, 4294967295U, 0U, 0U, 0.0f);
+        FKHit _S1894 = _S1893;
+        ShadowContext _S1895 = ShadowContext_x24init_0(_S1607, _S1607, _S1891, _S1607, 0U, 0U, false, 0.0f, 0.0f, &_S1894, false);
+        bool _S1896;
+        if(nee_3)
+        {
+            _S1896 = _S1848;
+        }
+        else
+        {
+            _S1896 = false;
+        }
+        ShadowContext context_5;
+        if(_S1896)
+        {
+            uint _S1897 = arrivalLobe_0(b_7, (&prev_1)->lobe);
+            FKMedium _S1898 = (fcptOutsideMedium((hit_4)));
+            FKSurface _S1899 = surface_12;
+            FKHit _S1900 = hit_4;
+            FKMedium _S1901 = _S1898;
+            ShadowContext _S1902 = shadowContext_0(&_S1899, turned_1, extinction_in_0, filling_2, (&ray_3)->unit_direction, b_7, _S1897, (&hit_4)->distance, width_3, &_S1900, _S1821, &_S1901);
+            context_5 = _S1902;
+        }
+        else
+        {
+            context_5 = _S1895;
+        }
+        float3  lit_0;
+        TreeSample light_4;
+        if(_S1889)
+        {
+            float3  light_n_0 = (&surface_12)->smooth_n;
+            float3  _S1903 = _slang_select(_S1821, _S1607,light_n_0);
+            uint _S1904 = noiseAddress(_S1631, b_7);
+            ShadowContext _S1905 = context_5;
+            TreeSample _S1906 = sampleLightTree_0((&ray_3)->origin, _S1903, (&surface_12)->geometry_n, (&surface_12)->geometry_offset, _S1825, _S1904, &_S1905);
+            bool _S1907 = any_1((_S1906.radiance) != _S1607);
+            if(_S1907)
+            {
+                bool _S1908 = b_7 < last_b_0;
+                if(_S1821)
+                {
+                    FKSurface _S1909 = surface_12;
+                    TreeSample _S1910 = _S1906;
+                    float3  _S1911 = hairLight_0(&_S1909, (&ray_3)->unit_direction, &_S1910, _S1908);
+                    lit_0 = _S1911;
+                }
+                else
+                {
+                    if(_S1831)
                     {
-                        TreeSample _S1877 = _S1871;
-                        FKSurface _S1878 = surface_12;
-                        float3  _S1879 = closuresLight_0((&ray_3)->unit_direction, &_S1877, &_S1878, wavelength_15, _S1801, _S1873);
-                        lit_0 = _S1879;
+                        TreeSample _S1912 = _S1906;
+                        FKSurface _S1913 = surface_12;
+                        float3  _S1914 = closuresLight_0((&ray_3)->unit_direction, &_S1912, &_S1913, wavelength_15, _S1828, _S1908);
+                        lit_0 = _S1914;
                     }
                     else
                     {
-                        float _S1880 = _S1801.x;
-                        float _S1881 = _S1801.y;
-                        TreeSample _S1882 = _S1871;
-                        BSDFMaterial _S1883 = material_31;
-                        Facets _S1884 = facets_8;
-                        float3  _S1885 = lightBSDF_0((&ray_3)->unit_direction, &_S1882, (&surface_12)->smooth_n, (&surface_12)->geometry_n, &_S1883, _S1880, _S1881, _S1873, &_S1884);
-                        lit_0 = _S1885;
+                        float _S1915 = _S1828.x;
+                        float _S1916 = _S1828.y;
+                        TreeSample _S1917 = _S1906;
+                        BSDFMaterial _S1918 = material_31;
+                        Facets _S1919 = facets_8;
+                        float3  _S1920 = lightBSDF_0((&ray_3)->unit_direction, &_S1917, (&surface_12)->smooth_n, (&surface_12)->geometry_n, &_S1918, _S1915, _S1916, _S1908, &_S1919);
+                        lit_0 = _S1920;
                     }
                 }
             }
             else
             {
-                lit_0 = _S1585;
+                lit_0 = _S1607;
             }
-            light_4 = _S1871;
+            light_4 = _S1906;
         }
         else
         {
-            light_4 = _S1855;
-            lit_0 = _S1585;
+            light_4 = _S1890;
+            lit_0 = _S1607;
         }
-        bool _S1886;
+        bool _S1921;
         bool passes_0;
         bool viewed_1;
         bool refracted_9;
-        bool _S1887;
-        bool _S1888;
+        bool _S1922;
+        bool _S1923;
         float3  throughput_7;
         float density_13;
-        if(_S1840)
+        if(_S1875)
         {
-            bool _S1889 = !_S1769;
-            if(_S1889)
+            bool _S1924 = !_S1797;
+            if(_S1924)
             {
-                return _S1586;
+                return _S1608;
             }
-            uint _S1890 = extractBits_0(_S1587, 23U, 1U);
-            bool _S1891 = _S1835 != (_S1890 == 1U);
-            if(_S1891)
+            uint _S1925 = extractBits_0(_S1609, 23U, 1U);
+            bool _S1926 = _S1870 != (_S1925 == 1U);
+            if(_S1926)
             {
-                return _S1586;
+                return _S1608;
             }
             float3  throughput_8 = throughput_6 * make_float3 (geometry_density_0);
             float density_14 = density_11 * geometry_density_0;
-            if(_S1848)
+            if(_S1883)
             {
-                _S1886 = _S1591 == 1U;
+                _S1921 = _S1613 == 1U;
             }
             else
             {
-                _S1886 = false;
+                _S1921 = false;
             }
-            if(_S1886)
+            if(_S1921)
             {
-                float3  _S1892 = pathColor(throughput_8 * emission_1, spectral_weight_1, wavelength_15);
-                return Shift_x24init_0(_S1892 / make_float3 (r_9->jac), density_14 / r_9->jac);
+                float3  _S1927 = pathColor(throughput_8 * emission_1, spectral_weight_1, wavelength_15);
+                return Shift_x24init_0(_S1927 / make_float3 (r_9->jac), density_14 / r_9->jac);
             }
-            if(_S1848)
+            if(_S1883)
             {
-                passes_0 = _S1591 == 0U;
+                passes_0 = _S1613 == 0U;
             }
             else
             {
@@ -6769,26 +6917,26 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
             }
             if(passes_0)
             {
-                bool _S1893 = !nee_3;
-                if(_S1893)
+                bool _S1928 = !nee_3;
+                if(_S1928)
                 {
                     passed_0 = true;
                 }
                 else
                 {
-                    float _S1894 = rgb_to_greyscale(light_4.radiance);
-                    passed_0 = !(_S1894 > 0.0f);
+                    float _S1929 = rgb_to_greyscale(light_4.radiance);
+                    passed_0 = !(_S1929 > 0.0f);
                 }
                 if(passed_0)
                 {
-                    return _S1586;
+                    return _S1608;
                 }
-                float3  _S1895 = pathColor(throughput_8 * lit_0, spectral_weight_1, wavelength_15);
-                return Shift_x24init_0(_S1895 / make_float3 (r_9->jac), density_14 / r_9->jac);
+                float3  _S1930 = pathColor(throughput_8 * lit_0, spectral_weight_1, wavelength_15);
+                return Shift_x24init_0(_S1930 / make_float3 (r_9->jac), density_14 / r_9->jac);
             }
-            if(_S1848)
+            if(_S1883)
             {
-                viewed_1 = _S1591 == 4U;
+                viewed_1 = _S1613 == 4U;
             }
             else
             {
@@ -6796,53 +6944,53 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
             }
             if(viewed_1)
             {
-                bool _S1896 = !nee_3;
-                if(_S1896)
+                bool _S1931 = !nee_3;
+                if(_S1931)
                 {
-                    return _S1586;
+                    return _S1608;
                 }
-                if(_S1794)
+                if(_S1821)
                 {
-                    Facets _S1897 = drawFacets((&ray_3)->unit_direction, (&surface_12)->smooth_n, material_31, (&surface_12)->random_state);
-                    facets_8 = _S1897;
+                    Facets _S1932 = drawFacets((&ray_3)->unit_direction, (&surface_12)->smooth_n, material_31, (&surface_12)->random_state);
+                    facets_8 = _S1932;
                 }
-                if(_S1804)
+                if(_S1831)
                 {
-                    float _S1898 = _S1801.x;
-                    float _S1899 = _S1801.y;
-                    float _S1900 = environmentPdf_0(r_9->dir);
-                    float3  _S1901 = closuresSky_0((&ray_3)->unit_direction, r_9->dir, (&surface_12)->smooth_n, (&surface_12)->geometry_n, (&surface_12)->closure_offset, (&surface_12)->closure_count, wavelength_15, _S1898, _S1899, is_inside_7, (&surface_12)->random_state, _S1900, b_7 + 1U);
-                    float3  _S1902 = pathColor(throughput_8 * (_S1901 * r_9->radiance), spectral_weight_1, wavelength_15);
-                    return Shift_x24init_0(_S1902 / make_float3 (r_9->jac), density_14 / r_9->jac);
+                    float _S1933 = _S1828.x;
+                    float _S1934 = _S1828.y;
+                    float _S1935 = environmentPdf_0(r_9->dir);
+                    float3  _S1936 = closuresSky_0((&ray_3)->unit_direction, r_9->dir, (&surface_12)->smooth_n, (&surface_12)->geometry_n, (&surface_12)->closure_offset, (&surface_12)->closure_count, wavelength_15, _S1933, _S1934, is_inside_7, (&surface_12)->random_state, _S1935, b_7 + 1U);
+                    float3  _S1937 = pathColor(throughput_8 * (_S1936 * r_9->radiance), spectral_weight_1, wavelength_15);
+                    return Shift_x24init_0(_S1937 / make_float3 (r_9->jac), density_14 / r_9->jac);
                 }
-                bool _S1903 = (fcptWorldReadsPath());
-                if(_S1903)
+                bool _S1938 = (fcptWorldReadsPath());
+                if(_S1938)
                 {
-                    float3  _S1904 = r_9->dir;
-                    float _S1905 = environmentPdf_0(r_9->dir);
-                    FKSurface _S1906 = surface_12;
-                    BSDFMaterial _S1907 = material_31;
-                    Facets _S1908 = facets_8;
+                    float3  _S1939 = r_9->dir;
+                    float _S1940 = environmentPdf_0(r_9->dir);
+                    FKSurface _S1941 = surface_12;
+                    BSDFMaterial _S1942 = material_31;
+                    Facets _S1943 = facets_8;
                     FixedArray<float3 , 6>  terms_7;
                     FixedArray<float, 6>  pdfs_9;
-                    float3  _S1909 = skyLobes_0((&ray_3)->unit_direction, _S1904, &_S1906, &_S1907, _S1801, is_inside_7, &_S1908, _S1905, &terms_7, &pdfs_9);
-                    uint _S1910 = b_7 + 1U;
-                    FixedArray<float3 , 6>  _S1911 = terms_7;
-                    FixedArray<float, 6>  _S1912 = pdfs_9;
-                    float3  _S1913 = skyColor_0(_S1904, &_S1911, &_S1912, _S1910);
-                    float3  _S1914 = pathColor(throughput_8 * (_S1913 * r_9->radiance), spectral_weight_1, wavelength_15);
-                    return Shift_x24init_0(_S1914 / make_float3 (r_9->jac), density_14 / r_9->jac);
+                    float3  _S1944 = skyLobes_0((&ray_3)->unit_direction, _S1939, &_S1941, &_S1942, _S1828, is_inside_7, &_S1943, _S1940, &terms_7, &pdfs_9);
+                    uint _S1945 = b_7 + 1U;
+                    FixedArray<float3 , 6>  _S1946 = terms_7;
+                    FixedArray<float, 6>  _S1947 = pdfs_9;
+                    float3  _S1948 = skyColor_0(_S1939, &_S1946, &_S1947, _S1945);
+                    float3  _S1949 = pathColor(throughput_8 * (_S1948 * r_9->radiance), spectral_weight_1, wavelength_15);
+                    return Shift_x24init_0(_S1949 / make_float3 (r_9->jac), density_14 / r_9->jac);
                 }
-                float _S1915 = environmentPdf_0(r_9->dir);
-                float3  _S1916 = skyBSDF((&ray_3)->unit_direction, r_9->dir, surface_12, material_31, _S1801, is_inside_7, facets_8, _S1915);
-                float3  _S1917 = pathColor(throughput_8 * _S1916 * r_9->radiance, spectral_weight_1, wavelength_15);
-                return Shift_x24init_0(_S1917 / make_float3 (r_9->jac), density_14 / r_9->jac);
+                float _S1950 = environmentPdf_0(r_9->dir);
+                float3  _S1951 = skyBSDF((&ray_3)->unit_direction, r_9->dir, surface_12, material_31, _S1828, is_inside_7, facets_8, _S1950);
+                float3  _S1952 = pathColor(throughput_8 * _S1951 * r_9->radiance, spectral_weight_1, wavelength_15);
+                return Shift_x24init_0(_S1952 / make_float3 (r_9->jac), density_14 / r_9->jac);
             }
-            uint _S1918 = extractBits_0(_S1587, 21U, 1U);
-            bool _S1919 = nee_3 != (_S1918 == 1U);
-            if(_S1919)
+            uint _S1953 = extractBits_0(_S1609, 21U, 1U);
+            bool _S1954 = nee_3 != (_S1953 == 1U);
+            if(_S1954)
             {
-                return _S1586;
+                return _S1608;
             }
             throughput_7 = throughput_8;
             density_13 = density_14;
@@ -6851,25 +6999,25 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
         {
             if(replay_2)
             {
-                _S1886 = _S1841;
+                _S1921 = _S1876;
             }
             else
             {
-                _S1886 = false;
+                _S1921 = false;
             }
-            if(_S1886)
+            if(_S1921)
             {
-                bool _S1920 = !scatter_2;
-                if(_S1920)
+                bool _S1955 = !scatter_2;
+                if(_S1955)
                 {
                     passes_0 = true;
                 }
                 else
                 {
-                    bool _S1921 = _S1590 != 1U;
-                    if(_S1921)
+                    bool _S1956 = _S1612 != 1U;
+                    if(_S1956)
                     {
-                        passes_0 = _S1590 != 3U;
+                        passes_0 = _S1612 != 3U;
                     }
                     else
                     {
@@ -6883,8 +7031,8 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
             }
             if(passes_0)
             {
-                bool _S1922 = _S1590 == 2U;
-                if(_S1922)
+                bool _S1957 = _S1612 == 2U;
+                if(_S1957)
                 {
                     passed_0 = nee_3;
                 }
@@ -6894,7 +7042,7 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
                 }
                 if(passed_0)
                 {
-                    passed_0 = !_S1769;
+                    passed_0 = !_S1797;
                 }
                 else
                 {
@@ -6902,7 +7050,7 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
                 }
                 if(passed_0)
                 {
-                    passed_0 = _S1591 == 4U;
+                    passed_0 = _S1613 == 4U;
                 }
                 else
                 {
@@ -6910,20 +7058,20 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
                 }
                 if(passed_0)
                 {
-                    if(_S1794)
+                    if(_S1821)
                     {
-                        return _S1586;
+                        return _S1608;
                     }
-                    uint _S1923 = noiseAddress(_S1609, b_7);
-                    FKRay _S1924 = ray_3;
-                    FKSurface _S1925 = surface_12;
-                    Facets _S1926 = facets_8;
-                    ShadowContext _S1927 = context_5;
-                    SkySample _S1928 = sampleSky_0(&_S1924, &_S1925, wavelength_15, _S1801, is_inside_7, _S1923, &_S1926, &_S1927);
-                    float3  _S1929 = pathColor(throughput_6 * _S1928.color, spectral_weight_1, wavelength_15);
-                    return Shift_x24init_0(_S1929, 1.0f);
+                    uint _S1958 = noiseAddress(_S1631, b_7);
+                    FKRay _S1959 = ray_3;
+                    FKSurface _S1960 = surface_12;
+                    Facets _S1961 = facets_8;
+                    ShadowContext _S1962 = context_5;
+                    SkySample _S1963 = sampleSky_0(&_S1959, &_S1960, wavelength_15, _S1828, is_inside_7, _S1958, &_S1961, &_S1962);
+                    float3  _S1964 = pathColor(throughput_6 * _S1963.color, spectral_weight_1, wavelength_15);
+                    return Shift_x24init_0(_S1964, 1.0f);
                 }
-                if(_S1922)
+                if(_S1957)
                 {
                     passed_0 = nee_3;
                 }
@@ -6933,7 +7081,7 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
                 }
                 if(passed_0)
                 {
-                    passed_0 = !_S1769;
+                    passed_0 = !_S1797;
                 }
                 else
                 {
@@ -6941,18 +7089,18 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
                 }
                 if(passed_0)
                 {
-                    float _S1930 = rgb_to_greyscale(light_4.radiance);
-                    bool _S1931 = !(_S1930 > 0.0f);
-                    if(_S1931)
+                    float _S1965 = rgb_to_greyscale(light_4.radiance);
+                    bool _S1966 = !(_S1965 > 0.0f);
+                    if(_S1966)
                     {
-                        return _S1586;
+                        return _S1608;
                     }
-                    float3  _S1932 = pathColor(throughput_6 * lit_0, spectral_weight_1, wavelength_15);
-                    return Shift_x24init_0(_S1932, 1.0f);
+                    float3  _S1967 = pathColor(throughput_6 * lit_0, spectral_weight_1, wavelength_15);
+                    return Shift_x24init_0(_S1967, 1.0f);
                 }
-                if(_S1596)
+                if(_S1618)
                 {
-                    passed_0 = _S1591 == 2U;
+                    passed_0 = _S1613 == 2U;
                 }
                 else
                 {
@@ -6968,12 +7116,12 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
                 }
                 if(passed_0)
                 {
-                    float3  _S1933 = pathColor(throughput_6 * emission_1, spectral_weight_1, wavelength_15);
-                    return Shift_x24init_0(_S1933, 1.0f);
+                    float3  _S1968 = pathColor(throughput_6 * emission_1, spectral_weight_1, wavelength_15);
+                    return Shift_x24init_0(_S1968, 1.0f);
                 }
-                if(_S1596)
+                if(_S1618)
                 {
-                    passed_0 = _S1591 == 1U;
+                    passed_0 = _S1613 == 1U;
                 }
                 else
                 {
@@ -6989,7 +7137,7 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
                 }
                 if(passed_0)
                 {
-                    passed_0 = !_S1769;
+                    passed_0 = !_S1797;
                 }
                 else
                 {
@@ -6997,14 +7145,14 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
                 }
                 if(passed_0)
                 {
-                    float3  _S1934 = pathColor(throughput_6 * emission_1, spectral_weight_1, wavelength_15);
-                    return Shift_x24init_0(_S1934, 1.0f);
+                    float3  _S1969 = pathColor(throughput_6 * emission_1, spectral_weight_1, wavelength_15);
+                    return Shift_x24init_0(_S1969, 1.0f);
                 }
-                return _S1586;
+                return _S1608;
             }
             else
             {
-                if(_S1812)
+                if(_S1847)
                 {
                     viewed_1 = scatter_2;
                 }
@@ -7014,64 +7162,66 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
                 }
                 if(viewed_1)
                 {
-                    bool _S1935 = b_7 > 0U;
-                    if(_S1935)
+                    bool _S1970 = b_7 > 0U;
+                    if(_S1970)
                     {
                         Reservoir candidate_5 = chain_1;
-                        if(_S1827)
+                        if(_S1862)
                         {
-                            float3  _S1936 = safeDivide(throughput_6 * emission_1, chain_throughput_1);
-                            (&candidate_5)->radiance = _S1936;
+                            float3  _S1971 = safeDivide(throughput_6 * emission_1, chain_throughput_1);
+                            (&candidate_5)->radiance = _S1971;
                         }
                         else
                         {
-                            if(_S1769)
+                            if(_S1797)
                             {
                                 candidate_5 = here_0;
                             }
                         }
-                        float3  _S1937 = pathColor(throughput_6 * emission_1, spectral_weight_1, wavelength_15);
-                        Reservoir _S1938 = withEnd(candidate_5, 1U, b_7, _S1937);
-                        offer(sel_8, _S1938, _S1937 * make_float3 (scale_4) / make_float3 (density_11));
+                        float3  _S1972 = pathColor(throughput_6 * emission_1, spectral_weight_1, wavelength_15);
+                        Reservoir _S1973 = withEnd(candidate_5, 1U, b_7, _S1972);
+                        offer(sel_8, _S1973, _S1972 * make_float3 (scale_4) / make_float3 (density_11));
                     }
                     else
                     {
-                        float3  _S1939 = pathColor(throughput_6 * emission_1, spectral_weight_1, wavelength_15);
-                        float3  _S1940 = sel_8->glow + _S1939;
-                        sel_8->glow = _S1940;
+                        float3  _S1974 = pathColor(throughput_6 * emission_1, spectral_weight_1, wavelength_15);
+                        float3  _S1975 = sel_8->glow + _S1974;
+                        sel_8->glow = _S1975;
                     }
                     if(nee_3)
                     {
-                        float3  _S1941 = pathColor(throughput_6 * lit_0, spectral_weight_1, wavelength_15);
+                        float3  _S1976 = pathColor(throughput_6 * lit_0, spectral_weight_1, wavelength_15);
                         Reservoir candidate_6 = chain_1;
-                        if(_S1827)
+                        if(_S1862)
                         {
-                            float3  _S1942 = safeDivide(_S1941, chain_throughput_1);
-                            (&candidate_6)->radiance = _S1942;
+                            float3  _S1977 = safeDivide(_S1976, chain_throughput_1);
+                            (&candidate_6)->radiance = _S1977;
+                            uint _S1978 = suffixBounces(counts_6, (&chain_1)->bounces, false);
+                            (&candidate_6)->bounces = _S1978;
                         }
                         else
                         {
-                            if(_S1769)
+                            if(_S1797)
                             {
                                 candidate_6 = here_0;
-                                uint _S1943 = insertBits_0((&candidate_6)->path, 1U, 21U, 1U);
-                                (&candidate_6)->path = _S1943;
+                                uint _S1979 = insertBits_0((&candidate_6)->path, 1U, 21U, 1U);
+                                (&candidate_6)->path = _S1979;
                                 (&candidate_6)->dir = light_4.dir;
                                 (&candidate_6)->radiance = light_4.radiance;
                             }
                             else
                             {
-                                uint _S1944 = insertBits_0(_S1611, b_7 + 1U, 5U, 5U);
-                                uint _S1945 = insertBits_0(_S1944, 2U, 10U, 2U);
-                                (&candidate_6)->path = _S1945;
+                                uint _S1980 = insertBits_0(_S1633, b_7 + 1U, 5U, 5U);
+                                uint _S1981 = insertBits_0(_S1980, 2U, 10U, 2U);
+                                (&candidate_6)->path = _S1981;
                             }
                         }
-                        Reservoir _S1946 = withEnd(candidate_6, 0U, b_7, _S1941);
-                        offer(sel_8, _S1946, _S1941 * make_float3 (scale_4) / make_float3 (density_11));
+                        Reservoir _S1982 = withEnd(candidate_6, 0U, b_7, _S1976);
+                        offer(sel_8, _S1982, _S1976 * make_float3 (scale_4) / make_float3 (density_11));
                     }
                     if(nee_3)
                     {
-                        refracted_9 = !_S1794;
+                        refracted_9 = !_S1821;
                     }
                     else
                     {
@@ -7079,55 +7229,57 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
                     }
                     if(refracted_9)
                     {
-                        bool _S1947 = environmentMapped_0();
-                        _S1887 = _S1947;
+                        bool _S1983 = environmentMapped_0();
+                        _S1922 = _S1983;
                     }
                     else
                     {
-                        _S1887 = false;
+                        _S1922 = false;
                     }
-                    if(_S1887)
+                    if(_S1922)
                     {
-                        _S1888 = b_7 < last_b_0;
+                        _S1923 = b_7 < last_b_0;
                     }
                     else
                     {
-                        _S1888 = false;
+                        _S1923 = false;
                     }
-                    if(_S1888)
+                    if(_S1923)
                     {
-                        uint _S1948 = noiseAddress(_S1609, b_7);
-                        FKRay _S1949 = ray_3;
-                        FKSurface _S1950 = surface_12;
-                        Facets _S1951 = facets_8;
-                        ShadowContext _S1952 = context_5;
-                        SkySample _S1953 = sampleSky_0(&_S1949, &_S1950, wavelength_15, _S1801, is_inside_7, _S1948, &_S1951, &_S1952);
-                        float3  _S1954 = pathColor(throughput_6 * _S1953.color, spectral_weight_1, wavelength_15);
+                        uint _S1984 = noiseAddress(_S1631, b_7);
+                        FKRay _S1985 = ray_3;
+                        FKSurface _S1986 = surface_12;
+                        Facets _S1987 = facets_8;
+                        ShadowContext _S1988 = context_5;
+                        SkySample _S1989 = sampleSky_0(&_S1985, &_S1986, wavelength_15, _S1828, is_inside_7, _S1984, &_S1987, &_S1988);
+                        float3  _S1990 = pathColor(throughput_6 * _S1989.color, spectral_weight_1, wavelength_15);
                         Reservoir candidate_7 = chain_1;
-                        if(_S1827)
+                        if(_S1862)
                         {
-                            float3  _S1955 = safeDivide(_S1954, chain_throughput_1);
-                            (&candidate_7)->radiance = _S1955;
+                            float3  _S1991 = safeDivide(_S1990, chain_throughput_1);
+                            (&candidate_7)->radiance = _S1991;
+                            uint _S1992 = suffixBounces(counts_6, (&chain_1)->bounces, false);
+                            (&candidate_7)->bounces = _S1992;
                         }
                         else
                         {
-                            if(_S1769)
+                            if(_S1797)
                             {
                                 candidate_7 = here_0;
-                                uint _S1956 = insertBits_0((&candidate_7)->path, 1U, 21U, 1U);
-                                (&candidate_7)->path = _S1956;
-                                (&candidate_7)->dir = _S1953.dir;
-                                (&candidate_7)->radiance = _S1953.radiance;
+                                uint _S1993 = insertBits_0((&candidate_7)->path, 1U, 21U, 1U);
+                                (&candidate_7)->path = _S1993;
+                                (&candidate_7)->dir = _S1989.dir;
+                                (&candidate_7)->radiance = _S1989.radiance;
                             }
                             else
                             {
-                                uint _S1957 = insertBits_0(_S1611, b_7 + 1U, 5U, 5U);
-                                uint _S1958 = insertBits_0(_S1957, 2U, 10U, 2U);
-                                (&candidate_7)->path = _S1958;
+                                uint _S1994 = insertBits_0(_S1633, b_7 + 1U, 5U, 5U);
+                                uint _S1995 = insertBits_0(_S1994, 2U, 10U, 2U);
+                                (&candidate_7)->path = _S1995;
                             }
                         }
-                        Reservoir _S1959 = withEnd(candidate_7, 4U, b_7, _S1954);
-                        offer(sel_8, _S1959, _S1954 * make_float3 (scale_4) / make_float3 (density_11));
+                        Reservoir _S1996 = withEnd(candidate_7, 4U, b_7, _S1990);
+                        offer(sel_8, _S1996, _S1990 * make_float3 (scale_4) / make_float3 (density_11));
                     }
                 }
             }
@@ -7136,39 +7288,50 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
         }
         if(scatter_2)
         {
-            _S1886 = b_7 <= last_b_0;
+            if(_S1833)
+            {
+                _S1921 = true;
+            }
+            else
+            {
+                _S1921 = _S1837;
+            }
         }
         else
         {
-            _S1886 = false;
+            _S1921 = false;
         }
+        uint counts_8;
+        uint counts_9;
         bool wrong_side_0;
-        bool _S1960;
-        bool _S1961;
-        bool _S1962;
-        bool _S1963;
+        bool _S1997;
+        bool last_0;
+        bool _S1998;
+        bool _S1999;
         bool straight_0;
-        bool _S1964;
-        bool _S1965;
-        bool _S1966;
-        bool _S1967;
-        bool _S1968;
-        bool _S1969;
-        bool _S1970;
-        bool _S1971;
-        bool _S1972;
+        bool _S2000;
+        bool _S2001;
+        bool _S2002;
+        bool _S2003;
+        bool _S2004;
+        bool _S2005;
+        bool _S2006;
+        bool _S2007;
+        bool _S2008;
+        bool _S2009;
+        bool _S2010;
         bool collides_1;
-        bool _S1973;
-        bool _S1974;
-        bool _S1975;
-        bool _S1976;
-        bool _S1977;
-        bool _S1978;
-        bool _S1979;
-        bool _S1980;
-        bool _S1981;
-        bool _S1982;
-        uint b_10;
+        bool _S2011;
+        bool _S2012;
+        bool _S2013;
+        bool _S2014;
+        bool _S2015;
+        bool _S2016;
+        bool _S2017;
+        bool _S2018;
+        bool _S2019;
+        bool _S2020;
+        bool _S2021;
         float3  throughput_9;
         float3  f_15;
         float3  throughput_10;
@@ -7177,26 +7340,26 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
         float spread_4;
         float density_15;
         float density_16;
-        if(_S1886)
+        if(_S1921)
         {
             if(replay_2)
             {
-                passes_0 = _S1841;
+                passes_0 = _S1876;
             }
             else
             {
                 passes_0 = false;
             }
-            uint _S1983 = extractBits_0(_S1587, 15U, 3U);
-            uint _S1984 = extractBits_0(_S1587, 18U, 3U);
-            uint _S1985 = _slang_select(_S1840, _S1984,_S1983);
-            float3  _S1986 = r_9->dir;
-            bool refracted_10 = _S1985 == 1U;
-            SampleBSDF _S1987 = SampleBSDF_x24init_0(_S1585, _S1585, 0U, false, 0U, 0.0f);
-            SampleBSDF lobe_5 = _S1987;
-            if(_S1804)
+            uint _S2022 = extractBits_0(_S1609, 15U, 3U);
+            uint _S2023 = extractBits_0(_S1609, 18U, 3U);
+            uint _S2024 = _slang_select(_S1875, _S2023,_S2022);
+            float3  _S2025 = r_9->dir;
+            bool refracted_10 = _S2024 == 1U;
+            SampleBSDF _S2026 = SampleBSDF_x24init_0(_S1607, _S1607, 0U, false, 0U, 0.0f);
+            SampleBSDF lobe_6 = _S2026;
+            if(_S1831)
             {
-                viewed_1 = !_S1794;
+                viewed_1 = !_S1821;
             }
             else
             {
@@ -7206,19 +7369,19 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
             BSDFMaterial material_32;
             if(viewed_1)
             {
-                ClosurePick_0 _S1988 = closuresPick_0((&ray_3)->unit_direction, (&surface_12)->smooth_n, (&surface_12)->closure_offset, (&surface_12)->closure_count, wavelength_15, (&surface_12)->random_state);
-                bool _S1989 = (_S1988.total_4) > 0.0f;
-                if(_S1989)
+                ClosurePick_0 _S2027 = closuresPick_0((&ray_3)->unit_direction, (&surface_12)->smooth_n, (&surface_12)->closure_offset, (&surface_12)->closure_count, wavelength_15, (&surface_12)->random_state);
+                bool _S2028 = (_S2027.total_4) > 0.0f;
+                if(_S2028)
                 {
-                    material_32 = _S1988.material_25;
-                    facets_9 = _S1988.facets_5;
+                    material_32 = _S2027.material_25;
+                    facets_9 = _S2027.facets_5;
                 }
                 else
                 {
                     material_32 = material_31;
                     facets_9 = facets_8;
                 }
-                sky_pdf_3 = _S1988.total_4;
+                sky_pdf_3 = _S2027.total_4;
             }
             else
             {
@@ -7228,17 +7391,17 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
             }
             if(passes_0)
             {
-                uint _S1990 = extractBits_0(_S1587, 22U, 1U);
-                bool _S1991 = is_inside_7 != (_S1990 == 1U);
-                if(_S1991)
+                uint _S2029 = extractBits_0(_S1609, 22U, 1U);
+                bool _S2030 = is_inside_7 != (_S2029 == 1U);
+                if(_S2030)
                 {
-                    return _S1586;
+                    return _S1608;
                 }
-                bool _S1992 = _S1590 == 1U;
-                if(_S1992)
+                bool _S2031 = _S1612 == 1U;
+                if(_S2031)
                 {
-                    float3  _S1993 = (fcptHitPosition((_S1598)));
-                    throughput_9 = _S1993;
+                    float3  _S2032 = (fcptHitPosition((_S1620)));
+                    throughput_9 = _S2032;
                 }
                 else
                 {
@@ -7250,11 +7413,11 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
                 }
                 else
                 {
-                    BSDFMaterial _S1994 = material_32;
-                    bool _S1995 = isTranslucent_0(&_S1994);
-                    if(_S1995)
+                    BSDFMaterial _S2033 = material_32;
+                    bool _S2034 = isTranslucent_0(&_S2033);
+                    if(_S2034)
                     {
-                        refracted_9 = _S1985 == 0U;
+                        refracted_9 = _S2024 == 0U;
                     }
                     else
                     {
@@ -7262,61 +7425,61 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
                     }
                     if(refracted_9)
                     {
-                        float3  _S1996 = (&surface_12)->smooth_n;
-                        float3  _S1997 = throughput_9 - (&ray_3)->origin;
-                        float3  _S1998 = _slang_select(_S1992, _S1997,_S1986);
-                        _S1887 = (dot_0(_S1996, _S1998) * _S1771) < 0.0f;
+                        float3  _S2035 = (&surface_12)->smooth_n;
+                        float3  _S2036 = throughput_9 - (&ray_3)->origin;
+                        float3  _S2037 = _slang_select(_S2031, _S2036,_S2025);
+                        _S1922 = (dot_0(_S2035, _S2037) * _S1798) < 0.0f;
                     }
                     else
                     {
-                        _S1887 = false;
+                        _S1922 = false;
                     }
-                    refracted_9 = _S1887;
+                    refracted_9 = _S1922;
                 }
-                if(_S1992)
+                if(_S2031)
                 {
-                    float3  _S1999 = (&ray_3)->origin;
-                    float _S2000 = (&surface_12)->geometry_offset;
-                    float3  _S2001 = (&surface_12)->smooth_n;
-                    float3  _S2002 = - (&surface_12)->smooth_n;
-                    bool _S2003 = is_inside_7 != refracted_9;
-                    float3  _S2004 = _slang_select(_S2003, _S2002,_S2001);
-                    float3  _S2005 = throughput_9 - (_S1999 + make_float3 (_S2000) * _S2004);
-                    float3  _S2006 = ((((_S2005)) * make_float3(rnorm3df(((_S2005)).x, ((_S2005)).y, ((_S2005)).z))));
-                    f_15 = _S2006;
+                    float3  _S2038 = (&ray_3)->origin;
+                    float _S2039 = (&surface_12)->geometry_offset;
+                    float3  _S2040 = (&surface_12)->smooth_n;
+                    float3  _S2041 = - (&surface_12)->smooth_n;
+                    bool _S2042 = is_inside_7 != refracted_9;
+                    float3  _S2043 = _slang_select(_S2042, _S2041,_S2040);
+                    float3  _S2044 = throughput_9 - (_S2038 + make_float3 (_S2039) * _S2043);
+                    float3  _S2045 = ((((_S2044)) * make_float3(rnorm3df(((_S2044)).x, ((_S2044)).y, ((_S2044)).z))));
+                    f_15 = _S2045;
                 }
                 else
                 {
-                    f_15 = _S1986;
+                    f_15 = _S2025;
                 }
-                bool _S2007 = !_S1794;
-                if(_S2007)
+                bool _S2046 = !_S1821;
+                if(_S2046)
                 {
-                    bool _S2008 = wrongSide_0(is_inside_7, refracted_9, f_15, (&surface_12)->geometry_n);
-                    _S1887 = _S2008;
+                    bool _S2047 = wrongSide_0(is_inside_7, refracted_9, f_15, (&surface_12)->geometry_n);
+                    _S1922 = _S2047;
                 }
                 else
                 {
-                    _S1887 = false;
+                    _S1922 = false;
                 }
-                if(_S1887)
+                if(_S1922)
                 {
-                    return _S1586;
+                    return _S1608;
                 }
-                float3  _S2009 = throughput_9;
+                float3  _S2048 = throughput_9;
                 throughput_9 = f_15;
-                b_10 = _S1985;
+                counts_8 = _S2024;
                 wrong_side_0 = false;
-                f_15 = _S2009;
+                f_15 = _S2048;
             }
             else
             {
-                bool _S2010 = !_S1840;
-                if(_S2010)
+                bool _S2049 = !_S1875;
+                if(_S2049)
                 {
-                    if(_S1804)
+                    if(_S1831)
                     {
-                        refracted_9 = !_S1794;
+                        refracted_9 = !_S1821;
                     }
                     else
                     {
@@ -7324,52 +7487,52 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
                     }
                     if(refracted_9)
                     {
-                        _S1887 = !(sky_pdf_3 > 0.0f);
+                        _S1922 = !(sky_pdf_3 > 0.0f);
                     }
                     else
                     {
-                        _S1887 = false;
+                        _S1922 = false;
                     }
-                    if(_S1887)
+                    if(_S1922)
                     {
                         if(replay_2)
                         {
-                            return _S1586;
+                            return _S1608;
                         }
                         break;
                     }
                     SampleBSDF bsdf_sampled_0;
-                    if(_S1794)
+                    if(_S1821)
                     {
-                        SampleBSDF _S2011 = (fcptSampleHair(((&surface_12)->hair), (material_32.albedo), (material_32.specular_tint), ((&ray_3)->unit_direction), ((&surface_12)->random_state)));
-                        bsdf_sampled_0 = _S2011;
+                        SampleBSDF _S2050 = (fcptSampleHair(((&surface_12)->hair), (material_32.albedo), (material_32.specular_tint), ((&ray_3)->unit_direction), ((&surface_12)->random_state)));
+                        bsdf_sampled_0 = _S2050;
                     }
                     else
                     {
-                        SampleBSDF _S2012 = sampleBSDF((&ray_3)->unit_direction, (&surface_12)->smooth_n, material_32, _S1801.x, _S1801.y, facets_9, (&surface_12)->random_state, _S1857);
-                        bsdf_sampled_0 = _S2012;
+                        SampleBSDF _S2051 = sampleBSDF((&ray_3)->unit_direction, (&surface_12)->smooth_n, material_32, _S1828.x, _S1828.y, facets_9, (&surface_12)->random_state, _S1892);
+                        bsdf_sampled_0 = _S2051;
                     }
-                    if(_S1794)
+                    if(_S1821)
                     {
-                        _S1888 = !(((&bsdf_sampled_0)->pdf) > 0.0f);
+                        _S1923 = !(((&bsdf_sampled_0)->pdf) > 0.0f);
                     }
                     else
                     {
-                        _S1888 = false;
+                        _S1923 = false;
                     }
-                    if(_S1888)
+                    if(_S1923)
                     {
                         if(replay_2)
                         {
-                            return _S1586;
+                            return _S1608;
                         }
                         break;
                     }
-                    bool _S2013 = !_S1794;
-                    if(_S2013)
+                    bool _S2052 = !_S1821;
+                    if(_S2052)
                     {
-                        bool _S2014 = wrongSide_0(is_inside_7, (&bsdf_sampled_0)->refracted, (&bsdf_sampled_0)->unit_direction, (&surface_12)->geometry_n);
-                        wrong_side_0 = _S2014;
+                        bool _S2053 = wrongSide_0(is_inside_7, (&bsdf_sampled_0)->refracted, (&bsdf_sampled_0)->unit_direction, (&surface_12)->geometry_n);
+                        wrong_side_0 = _S2053;
                     }
                     else
                     {
@@ -7377,67 +7540,67 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
                     }
                     if(wrong_side_0)
                     {
-                        _S1960 = (material_32.transmission) > 0.0f;
+                        _S1997 = (material_32.transmission) > 0.0f;
                     }
                     else
                     {
-                        _S1960 = false;
+                        _S1997 = false;
                     }
-                    if(_S1960)
+                    if(_S1997)
                     {
-                        _S1961 = (material_32.roughness) > 0.0f;
+                        last_0 = (material_32.roughness) > 0.0f;
                     }
                     else
                     {
-                        _S1961 = false;
+                        last_0 = false;
                     }
-                    if(_S1961)
+                    if(last_0)
                     {
-                        float _S2015 = _S1801.x;
-                        float _S2016 = _S1801.y;
-                        Facets _S2017 = drawFacets((&bsdf_sampled_0)->unit_direction, (&surface_12)->geometry_n, material_32, (&bsdf_sampled_0)->random_state);
-                        SampleBSDF _S2018 = sampleBSDF((&bsdf_sampled_0)->unit_direction, (&surface_12)->geometry_n, material_32, _S2015, _S2016, _S2017, (&bsdf_sampled_0)->random_state, _S1857);
-                        (&bsdf_sampled_0)->unit_direction = _S2018.unit_direction;
-                        (&bsdf_sampled_0)->refracted = _S2018.refracted;
-                        (&bsdf_sampled_0)->throughput = _S2018.throughput;
-                        (&bsdf_sampled_0)->lobe = _S2018.lobe;
+                        float _S2054 = _S1828.x;
+                        float _S2055 = _S1828.y;
+                        Facets _S2056 = drawFacets((&bsdf_sampled_0)->unit_direction, (&surface_12)->geometry_n, material_32, (&bsdf_sampled_0)->random_state);
+                        SampleBSDF _S2057 = sampleBSDF((&bsdf_sampled_0)->unit_direction, (&surface_12)->geometry_n, material_32, _S2054, _S2055, _S2056, (&bsdf_sampled_0)->random_state, _S1892);
+                        (&bsdf_sampled_0)->unit_direction = _S2057.unit_direction;
+                        (&bsdf_sampled_0)->refracted = _S2057.refracted;
+                        (&bsdf_sampled_0)->throughput = _S2057.throughput;
+                        (&bsdf_sampled_0)->lobe = _S2057.lobe;
                     }
                     else
                     {
                         if(wrong_side_0)
                         {
-                            float3  _S2019 = (&bsdf_sampled_0)->unit_direction - make_float3 (2.0f * dot_0((&bsdf_sampled_0)->unit_direction, (&surface_12)->geometry_n)) * (&surface_12)->geometry_n;
-                            (&bsdf_sampled_0)->unit_direction = _S2019;
+                            float3  _S2058 = (&bsdf_sampled_0)->unit_direction - make_float3 (2.0f * dot_0((&bsdf_sampled_0)->unit_direction, (&surface_12)->geometry_n)) * (&surface_12)->geometry_n;
+                            (&bsdf_sampled_0)->unit_direction = _S2058;
                         }
                     }
-                    if(_S1804)
+                    if(_S1831)
                     {
-                        _S1962 = _S2013;
+                        _S1998 = _S2052;
                     }
                     else
                     {
-                        _S1962 = false;
+                        _S1998 = false;
                     }
-                    if(_S1962)
+                    if(_S1998)
                     {
-                        float3  _S2020 = (&bsdf_sampled_0)->throughput * make_float3 (sky_pdf_3);
-                        (&bsdf_sampled_0)->throughput = _S2020;
+                        float3  _S2059 = (&bsdf_sampled_0)->throughput * make_float3 (sky_pdf_3);
+                        (&bsdf_sampled_0)->throughput = _S2059;
                     }
-                    uint _S2021 = (&bsdf_sampled_0)->lobe;
-                    float3  _S2022 = (&bsdf_sampled_0)->unit_direction;
-                    bool _S2023 = (&bsdf_sampled_0)->refracted;
-                    lobe_5 = bsdf_sampled_0;
-                    float _S2024 = (&bsdf_sampled_0)->pdf;
-                    float _S2025 = _slang_select(wrong_side_0, 0.0f,_S2024);
-                    (&lobe_5)->pdf = _S2025;
-                    throughput_9 = _S2022;
-                    b_10 = _S2021;
-                    refracted_9 = _S2023;
+                    uint _S2060 = (&bsdf_sampled_0)->lobe;
+                    float3  _S2061 = (&bsdf_sampled_0)->unit_direction;
+                    bool _S2062 = (&bsdf_sampled_0)->refracted;
+                    lobe_6 = bsdf_sampled_0;
+                    float _S2063 = (&bsdf_sampled_0)->pdf;
+                    float _S2064 = _slang_select(wrong_side_0, 0.0f,_S2063);
+                    (&lobe_6)->pdf = _S2064;
+                    throughput_9 = _S2061;
+                    counts_8 = _S2060;
+                    refracted_9 = _S2062;
                 }
                 else
                 {
-                    throughput_9 = _S1986;
-                    b_10 = _S1985;
+                    throughput_9 = _S2025;
+                    counts_8 = _S2024;
                     wrong_side_0 = false;
                     refracted_9 = refracted_10;
                 }
@@ -7445,123 +7608,123 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
             }
             if(passes_0)
             {
-                _S1887 = true;
+                _S1922 = true;
             }
             else
             {
-                _S1887 = _S1840;
+                _S1922 = _S1875;
             }
             float3  chain_throughput_2;
-            if(_S1887)
+            if(_S1922)
             {
-                if(_S1794)
+                if(_S1821)
                 {
-                    SampleBSDF _S2026 = (fcptConnectHair(((&surface_12)->hair), (material_32.albedo), (material_32.specular_tint), ((&ray_3)->unit_direction), (throughput_9)));
-                    lobe_5 = _S2026;
+                    SampleBSDF _S2065 = (fcptConnectHair(((&surface_12)->hair), (material_32.albedo), (material_32.specular_tint), ((&ray_3)->unit_direction), (throughput_9)));
+                    lobe_6 = _S2065;
                 }
                 else
                 {
-                    bool _S2027 = !_S1804;
-                    if(_S2027)
+                    bool _S2066 = !_S1831;
+                    if(_S2066)
                     {
-                        _S1888 = true;
+                        _S1923 = true;
                     }
                     else
                     {
-                        _S1888 = sky_pdf_3 > 0.0f;
+                        _S1923 = sky_pdf_3 > 0.0f;
                     }
-                    if(_S1888)
+                    if(_S1923)
                     {
-                        float3  _S2028 = (&ray_3)->unit_direction;
-                        float3  _S2029 = negate_0(_S2028);
-                        float _S2030 = sign_0(_S1771);
-                        float3  _S2031 = (&surface_12)->smooth_n * make_float3 (_S2030);
-                        float _S2032 = dot_0(_S2031, throughput_9);
-                        float _S2033 = material_32.roughness;
-                        float _S2034 = _S2033 * _S2033;
-                        AnisotropicFrame _S2035 = anisotropicFrame(material_32, _S2031);
-                        SheenProfile _S2036 = sheenProfile(_S2029, _S2031, material_32);
-                        CoatFrame _S2037 = coatFrame(material_32, _S2031);
-                        float3  _S2038 = coatSeries(_S2037, material_32);
-                        float3  _S2039 = reflectedHalf(_S2028, throughput_9);
-                        bool _S2040 = b_10 == 1U;
-                        if(_S2040)
+                        float3  _S2067 = (&ray_3)->unit_direction;
+                        float3  _S2068 = negate_0(_S2067);
+                        float _S2069 = sign_0(_S1798);
+                        float3  _S2070 = (&surface_12)->smooth_n * make_float3 (_S2069);
+                        float _S2071 = dot_0(_S2070, throughput_9);
+                        float _S2072 = material_32.roughness;
+                        float _S2073 = _S2072 * _S2072;
+                        AnisotropicFrame _S2074 = anisotropicFrame(material_32, _S2070);
+                        SheenProfile _S2075 = sheenProfile(_S2068, _S2070, material_32);
+                        CoatFrame _S2076 = coatFrame(material_32, _S2070);
+                        float3  _S2077 = coatSeries(_S2076, material_32);
+                        float3  _S2078 = reflectedHalf(_S2067, throughput_9);
+                        bool _S2079 = counts_8 == 1U;
+                        if(_S2079)
                         {
-                            float3  _S2041 = refractedHalf(_S2028, throughput_9, (&surface_12)->smooth_n, _S1801.x, _S1801.y);
-                            throughput_10 = _S2041;
+                            float3  _S2080 = refractedHalf(_S2067, throughput_9, (&surface_12)->smooth_n, _S1828.x, _S1828.y);
+                            throughput_10 = _S2080;
                         }
                         else
                         {
-                            throughput_10 = _S2039;
+                            throughput_10 = _S2078;
                         }
-                        Facets _S2042 = facets_9;
-                        float3  _S2043 = facets_9.coat_h;
-                        bool _S2044 = (dot_0(_S2043, _S2043)) > 0.0f;
-                        float3  _S2045 = _slang_select(_S2044, _S2039,_S1585);
-                        float _S2046 = _S1801.x;
-                        float _S2047 = _S1801.y;
-                        Weights _S2048 = lobeWeights(_S2028, _S2029, _S2031, facets_9.h, _S2042.coat_h, throughput_10, _S2045, _S2035, _S2036, _S2037, _S2038, material_32, _S2046, _S2047);
-                        switch(b_10)
+                        Facets _S2081 = facets_9;
+                        float3  _S2082 = facets_9.coat_h;
+                        bool _S2083 = (dot_0(_S2082, _S2082)) > 0.0f;
+                        float3  _S2084 = _slang_select(_S2083, _S2078,_S1607);
+                        float _S2085 = _S1828.x;
+                        float _S2086 = _S1828.y;
+                        Weights _S2087 = lobeWeights(_S2067, _S2068, _S2070, facets_9.h, _S2081.coat_h, throughput_10, _S2084, _S2074, _S2075, _S2076, _S2077, material_32, _S2085, _S2086);
+                        switch(counts_8)
                         {
                         case 0U:
                             {
-                                float _S2049 = diffusePDF(_S2032, (F32_abs((_S1771))), material_32, _S2048);
-                                float3  _S2050 = diffuseBSDF(throughput_9, _S2031, material_32, _S2048);
-                                spread_4 = _S2049;
-                                throughput_11 = _S2050;
+                                float _S2088 = diffusePDF(_S2071, (F32_abs((_S1798))), material_32, _S2087);
+                                float3  _S2089 = diffuseBSDF(throughput_9, _S2070, material_32, _S2087);
+                                spread_4 = _S2088;
+                                throughput_11 = _S2089;
                                 break;
                             }
                         case 1U:
                             {
-                                float _S2051 = dot_0(throughput_9, throughput_10);
-                                float _S2052 = vndfPDF(_S2029, throughput_10, _S2031, (F32_abs((_S1771))), _S2034, _S2035, _S2048.v_dot_h);
-                                float _S2053 = refractPDF(_S2051, _S2052, _S2048, _S2046, _S2047);
-                                float _S2054 = maskingG1(throughput_9, _S2031, -1.0f, _S2034, _S2035);
-                                float3  _S2055 = refractBSDF(_S2054, material_32, _S2048);
-                                spread_4 = _S2053;
-                                throughput_11 = _S2055;
+                                float _S2090 = dot_0(throughput_9, throughput_10);
+                                float _S2091 = vndfPDF(_S2068, throughput_10, _S2070, (F32_abs((_S1798))), _S2073, _S2074, _S2087.v_dot_h);
+                                float _S2092 = refractPDF(_S2090, _S2091, _S2087, _S2085, _S2086);
+                                float _S2093 = maskingG1(throughput_9, _S2070, -1.0f, _S2073, _S2074);
+                                float3  _S2094 = refractBSDF(_S2093, material_32, _S2087);
+                                spread_4 = _S2092;
+                                throughput_11 = _S2094;
                                 break;
                             }
                         case 4U:
                             {
-                                float _S2056 = sheenVelvetPDF(_S2032, (F32_abs((_S1771))), _S2048);
-                                float3  _S2057 = sheenVelvetBSDF(throughput_9, _S2029, _S2039, _S2031, material_32, _S2048);
-                                spread_4 = _S2056;
-                                throughput_11 = _S2057;
+                                float _S2095 = sheenVelvetPDF(_S2071, (F32_abs((_S1798))), _S2087);
+                                float3  _S2096 = sheenVelvetBSDF(throughput_9, _S2068, _S2078, _S2070, material_32, _S2087);
+                                spread_4 = _S2095;
+                                throughput_11 = _S2096;
                                 break;
                             }
                         case 5U:
                             {
-                                float _S2058 = coatPDF(_S2029, _S2045, _S2037, _S2048);
-                                float3  _S2059 = coatBSDF(_S2048);
-                                spread_4 = _S2058;
-                                throughput_11 = _S2059;
+                                float _S2097 = coatPDF(_S2068, _S2084, _S2076, _S2087);
+                                float3  _S2098 = coatBSDF(_S2087);
+                                spread_4 = _S2097;
+                                throughput_11 = _S2098;
                                 break;
                             }
                         case 6U:
                             {
-                                ToonProfile _S2060 = toonProfile(_S2029, _S2031, material_32);
-                                float _S2061 = toonPDF(throughput_9, _S2031, _S2060, _S2048);
-                                float3  _S2062 = toonBSDF(throughput_9, _S2031, _S2060, _S2048);
-                                spread_4 = _S2061;
-                                throughput_11 = _S2062;
+                                ToonProfile _S2099 = toonProfile(_S2068, _S2070, material_32);
+                                float _S2100 = toonPDF(throughput_9, _S2070, _S2099, _S2087);
+                                float3  _S2101 = toonBSDF(throughput_9, _S2070, _S2099, _S2087);
+                                spread_4 = _S2100;
+                                throughput_11 = _S2101;
                                 break;
                             }
                         default:
                             {
-                                float _S2063 = vndfPDF(_S2029, throughput_10, _S2031, (F32_abs((_S1771))), _S2034, _S2035, _S2048.v_dot_h);
-                                float _S2064 = reflectPDF(_S2063, _S2048);
-                                float _S2065 = maskingG1(throughput_9, _S2031, 1.0f, _S2034, _S2035);
-                                float3  _S2066 = reflectBSDF(_S2065, _S2048);
-                                spread_4 = _S2064;
-                                throughput_11 = _S2066;
+                                float _S2102 = vndfPDF(_S2068, throughput_10, _S2070, (F32_abs((_S1798))), _S2073, _S2074, _S2087.v_dot_h);
+                                float _S2103 = reflectPDF(_S2102, _S2087);
+                                float _S2104 = maskingG1(throughput_9, _S2070, 1.0f, _S2073, _S2074);
+                                float3  _S2105 = reflectBSDF(_S2104, _S2087);
+                                spread_4 = _S2103;
+                                throughput_11 = _S2105;
                                 break;
                             }
                         }
-                        bool _S2067 = spread_4 > 0.0f;
-                        if(_S2067)
+                        bool _S2106 = spread_4 > 0.0f;
+                        if(_S2106)
                         {
-                            if(_S1804)
+                            if(_S1831)
                             {
                                 float3  lobe_throughput_0 = throughput_11 * make_float3 (sky_pdf_3);
                                 chain_throughput_2 = lobe_throughput_0;
@@ -7570,75 +7733,75 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
                             {
                                 chain_throughput_2 = throughput_11;
                             }
-                            SampleBSDF _S2068 = SampleBSDF_x24init_0(throughput_9, chain_throughput_2, (&surface_12)->random_state, _S2040, b_10, spread_4);
-                            lobe_5 = _S2068;
+                            SampleBSDF _S2107 = SampleBSDF_x24init_0(throughput_9, chain_throughput_2, (&surface_12)->random_state, _S2079, counts_8, spread_4);
+                            lobe_6 = _S2107;
                         }
                     }
                 }
             }
-            bool _S2069 = b_10 == 0U;
-            if(_S2069)
+            bool _S2108 = counts_8 == 0U;
+            if(_S2108)
             {
-                _S1888 = true;
+                _S1923 = true;
             }
             else
             {
-                _S1888 = b_10 == 4U;
+                _S1923 = counts_8 == 4U;
             }
-            if(_S1888)
+            if(_S1923)
             {
-                _S1960 = true;
-            }
-            else
-            {
-                _S1960 = b_10 == 6U;
-            }
-            BSDFMaterial _S2070 = material_32;
-            BSDFMaterial _S2071 = material_32;
-            bool _S2072 = b_10 == 5U;
-            float _S2073 = _slang_select(_S2072, _S2071.coat_roughness,_S2070.roughness);
-            bool _S2074 = !_S1794;
-            if(_S2074)
-            {
-                _S1961 = !_S1960;
+                _S1997 = true;
             }
             else
             {
-                _S1961 = false;
+                _S1997 = counts_8 == 6U;
             }
-            if(_S1961)
+            BSDFMaterial _S2109 = material_32;
+            BSDFMaterial _S2110 = material_32;
+            bool _S2111 = counts_8 == 5U;
+            float _S2112 = _slang_select(_S2111, _S2110.coat_roughness,_S2109.roughness);
+            bool _S2113 = !_S1821;
+            if(_S2113)
             {
-                bool _S2075 = _S2073 == 0.0f;
-                if(_S2075)
+                last_0 = !_S1997;
+            }
+            else
+            {
+                last_0 = false;
+            }
+            if(last_0)
+            {
+                bool _S2114 = _S2112 == 0.0f;
+                if(_S2114)
                 {
-                    _S1962 = true;
+                    _S1998 = true;
                 }
                 else
                 {
-                    bool _S2076 = b_10 == 1U;
-                    if(_S2076)
+                    bool _S2115 = counts_8 == 1U;
+                    if(_S2115)
                     {
-                        _S1962 = (_S1801.x) == (_S1801.y);
+                        _S1998 = (_S1828.x) == (_S1828.y);
                     }
                     else
                     {
-                        _S1962 = false;
+                        _S1998 = false;
                     }
                 }
             }
             else
             {
-                _S1962 = false;
+                _S1998 = false;
             }
-            if(_S2074)
+            if(_S2113)
             {
-                _S1963 = b_10 == 1U;
+                _S1999 = counts_8 == 1U;
             }
             else
             {
-                _S1963 = false;
+                _S1999 = false;
             }
-            if(_S1963)
+            if(_S1999)
             {
                 straight_0 = (material_32.ior) == 1.0f;
             }
@@ -7648,99 +7811,123 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
             }
             if(viewed_0)
             {
-                _S1964 = _S2074;
+                _S2000 = _S2113;
             }
             else
             {
-                _S1964 = false;
+                _S2000 = false;
             }
-            if(_S1964)
+            if(_S2000)
             {
-                _S1965 = b_10 == 1U;
-            }
-            else
-            {
-                _S1965 = false;
-            }
-            if(_S1965)
-            {
-                _S1966 = (_S1801.x) == (_S1801.y);
+                _S2001 = counts_8 == 1U;
             }
             else
             {
-                _S1966 = false;
+                _S2001 = false;
             }
-            BSDFMaterial _S2077 = material_32;
-            bool _S2078 = isTranslucent_0(&_S2077);
-            if(_S2078)
+            if(_S2001)
             {
-                _S1967 = _S2069;
+                _S2002 = (_S1828.x) == (_S1828.y);
             }
             else
             {
-                _S1967 = false;
+                _S2002 = false;
             }
-            if(_S1967)
+            if(_S1835)
             {
-                _S1968 = (dot_0(throughput_9, (&surface_12)->geometry_n)) < 0.0f;
+                _S2003 = !straight_0;
             }
             else
             {
-                _S1968 = false;
+                _S2003 = false;
             }
-            bool _S2079 = ((&lobe_5)->pdf) > 0.0f;
-            if(_S2079)
+            if(_S2003)
             {
-                if(_S1960)
+                if(replay_2)
                 {
-                    _S1969 = true;
+                    return _S1608;
+                }
+                break;
+            }
+            BSDFMaterial _S2116 = material_32;
+            bool _S2117 = isTranslucent_0(&_S2116);
+            if(_S2117)
+            {
+                _S2004 = _S2108;
+            }
+            else
+            {
+                _S2004 = false;
+            }
+            if(_S2004)
+            {
+                _S2005 = (dot_0(throughput_9, (&surface_12)->geometry_n)) < 0.0f;
+            }
+            else
+            {
+                _S2005 = false;
+            }
+            bool _S2118 = ((&lobe_6)->pdf) > 0.0f;
+            if(_S2118)
+            {
+                if(_S1997)
+                {
+                    _S2006 = true;
                 }
                 else
                 {
-                    _S1969 = ((&lobe_5)->pdf * (&prev_1)->cos / ((&hit_4)->distance * (&hit_4)->distance) * threshold_0) <= 1.0f;
+                    _S2006 = ((&lobe_6)->pdf * (&prev_1)->cos / ((&hit_4)->distance * (&hit_4)->distance) * threshold_0) <= 1.0f;
                 }
             }
             else
             {
-                _S1969 = false;
+                _S2006 = false;
             }
-            bool _S2080 = ((&lobe_5)->pdf) > 0.0f;
-            if(_S2080)
+            bool _S2119 = ((&lobe_6)->pdf) > 0.0f;
+            if(_S2119)
             {
-                if(_S1960)
+                if(_S1997)
                 {
-                    _S1970 = true;
+                    _S2007 = true;
                 }
                 else
                 {
-                    _S1970 = _S2073 >= 0.20000000298023224f;
+                    _S2007 = _S2112 >= 0.20000000298023224f;
                 }
             }
             else
             {
-                _S1970 = false;
+                _S2007 = false;
             }
-            bool _S2081 = _S1591 == 1U;
-            if(_S2081)
+            bool _S2120 = _S1613 == 1U;
+            if(_S2120)
             {
-                _S1971 = true;
+                _S2008 = true;
             }
             else
             {
-                _S1971 = _S1591 == 2U;
+                _S2008 = _S1613 == 2U;
             }
-            bool _S2082 = environmentMapped_0();
+            bool _S2121 = environmentMapped_0();
             if(nee_3)
             {
-                _S1972 = !_S1962;
+                _S2009 = !_S1998;
             }
             else
             {
-                _S1972 = false;
+                _S2009 = false;
             }
-            if(_S1972)
+            if(_S2009)
             {
-                collides_1 = !wrong_side_0;
+                _S2010 = !wrong_side_0;
+            }
+            else
+            {
+                _S2010 = false;
+            }
+            if(_S2010)
+            {
+                collides_1 = ((&lobe_6)->pdf) > 0.0f;
             }
             else
             {
@@ -7748,237 +7935,229 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
             }
             if(collides_1)
             {
-                _S1973 = ((&lobe_5)->pdf) > 0.0f;
-            }
-            else
-            {
-                _S1973 = false;
-            }
-            if(_S1973)
-            {
-                if(_S1840)
+                if(_S1875)
                 {
-                    _S1974 = _S1969;
+                    _S2011 = _S2006;
                 }
                 else
                 {
-                    _S1974 = false;
+                    _S2011 = false;
                 }
-                if(_S1974)
+                if(_S2011)
                 {
-                    if(_S1971)
+                    if(_S2008)
                     {
-                        _S1975 = true;
+                        _S2012 = true;
                     }
                     else
                     {
-                        if(_S1848)
+                        if(_S1883)
                         {
-                            _S1975 = _S1593;
+                            _S2012 = _S1615;
                         }
                         else
                         {
-                            _S1975 = false;
+                            _S2012 = false;
                         }
-                        if(_S1975)
+                        if(_S2012)
                         {
-                            _S1976 = _S2082;
+                            _S2013 = _S2121;
                         }
                         else
                         {
-                            _S1976 = false;
+                            _S2013 = false;
                         }
-                        _S1975 = _S1976;
+                        _S2012 = _S2013;
                     }
                 }
                 else
                 {
-                    _S1975 = false;
+                    _S2012 = false;
                 }
-                if(_S1975)
+                if(_S2012)
                 {
-                    _S1976 = true;
+                    _S2013 = true;
                 }
                 else
                 {
-                    bool _S2083 = !_S1840;
-                    if(_S2083)
+                    bool _S2122 = !_S1875;
+                    if(_S2122)
                     {
-                        _S1976 = b_7 < last_b_0;
+                        _S2013 = b_7 < last_b_0;
                     }
                     else
                     {
-                        _S1976 = false;
+                        _S2013 = false;
                     }
-                    if(_S1976)
+                    if(_S2013)
                     {
-                        bool _S2084 = !passes_0;
-                        if(_S2084)
+                        bool _S2123 = !passes_0;
+                        if(_S2123)
                         {
-                            _S1977 = true;
+                            _S2014 = true;
                         }
                         else
                         {
-                            if(_S1970)
+                            if(_S2007)
                             {
-                                if(_S1971)
+                                if(_S2008)
                                 {
-                                    _S1977 = true;
+                                    _S2014 = true;
                                 }
                                 else
                                 {
-                                    bool _S2085 = _S1590 == 3U;
-                                    if(_S2085)
+                                    bool _S2124 = _S1612 == 3U;
+                                    if(_S2124)
                                     {
-                                        _S1977 = _S2082;
+                                        _S2014 = _S2121;
                                     }
                                     else
                                     {
-                                        _S1977 = false;
+                                        _S2014 = false;
                                     }
                                 }
                             }
                             else
                             {
-                                _S1977 = false;
+                                _S2014 = false;
                             }
                         }
                     }
                     else
                     {
-                        _S1977 = false;
+                        _S2014 = false;
                     }
-                    _S1976 = _S1977;
+                    _S2013 = _S2014;
                 }
-                _S1974 = _S1976;
+                _S2011 = _S2013;
             }
             else
             {
-                _S1974 = false;
+                _S2011 = false;
             }
-            float _S2086 = (&lobe_5)->pdf;
-            if(_S1804)
+            float _S2125 = (&lobe_6)->pdf;
+            if(_S1831)
             {
-                _S1975 = _S2074;
+                _S2012 = _S2113;
             }
             else
             {
-                _S1975 = false;
+                _S2012 = false;
             }
-            if(_S1975)
+            if(_S2012)
             {
-                _S1976 = _S1974;
+                _S2013 = _S2011;
             }
             else
             {
-                _S1976 = false;
+                _S2013 = false;
             }
-            if(_S1976)
+            if(_S2013)
             {
                 if(refracted_9)
                 {
-                    _S1977 = true;
+                    _S2014 = true;
                 }
                 else
                 {
-                    BSDFMaterial _S2087 = material_32;
-                    bool _S2088 = isTranslucent_0(&_S2087);
-                    if(_S2088)
+                    BSDFMaterial _S2126 = material_32;
+                    bool _S2127 = isTranslucent_0(&_S2126);
+                    if(_S2127)
                     {
-                        _S1977 = _S2069;
+                        _S2014 = _S2108;
                     }
                     else
                     {
-                        _S1977 = false;
+                        _S2014 = false;
                     }
-                    if(_S1977)
+                    if(_S2014)
                     {
-                        _S1978 = (dot_0((&surface_12)->smooth_n, throughput_9) * _S1771) < 0.0f;
+                        _S2015 = (dot_0((&surface_12)->smooth_n, throughput_9) * _S1798) < 0.0f;
                     }
                     else
                     {
-                        _S1978 = false;
+                        _S2015 = false;
                     }
-                    _S1977 = _S1978;
+                    _S2014 = _S2015;
                 }
-                float _S2089 = closuresDensity_0((&ray_3)->unit_direction, throughput_9, (&surface_12)->smooth_n, (&surface_12)->closure_offset, (&surface_12)->closure_count, wavelength_15, _S1801.x, _S1801.y, _S1977, (&surface_12)->random_state);
-                spread_4 = _S2089;
+                float _S2128 = closuresDensity_0((&ray_3)->unit_direction, throughput_9, (&surface_12)->smooth_n, (&surface_12)->closure_offset, (&surface_12)->closure_count, wavelength_15, _S1828.x, _S1828.y, _S2014, (&surface_12)->random_state);
+                spread_4 = _S2128;
             }
             else
             {
-                spread_4 = _S2086;
+                spread_4 = _S2125;
             }
             if(nee_3)
             {
-                _S1977 = !_S1962;
+                _S2014 = !_S1998;
             }
             else
             {
-                _S1977 = false;
+                _S2014 = false;
             }
-            if(_S1977)
+            if(_S2014)
             {
-                _S1978 = !wrong_side_0;
-            }
-            else
-            {
-                _S1978 = false;
-            }
-            if(_S1978)
-            {
-                float3  _S2090 = (&surface_12)->smooth_n;
-                float3  _S2091 = - (&surface_12)->smooth_n;
-                float3  _S2092 = _slang_select(_S1968, _S2091,_S2090);
-                float3  _S2093 = (&ray_3)->origin;
-                float3  _S2094 = (&surface_12)->smooth_n;
-                float3  _S2095 = _slang_select(_S1798, _S1585,_S2094);
-                NEEVertex _S2096 = NEEVertex_x24init_0(false, spread_4, _S2093, _S2095, (&ray_3)->origin + make_float3 ((&surface_12)->geometry_offset) * _S2092);
-                nee_vertex_1 = _S2096;
+                _S2015 = !wrong_side_0;
             }
             else
             {
-                if(_S1794)
+                _S2015 = false;
+            }
+            if(_S2015)
+            {
+                float3  _S2129 = (&surface_12)->smooth_n;
+                float3  _S2130 = - (&surface_12)->smooth_n;
+                float3  _S2131 = _slang_select(_S2005, _S2130,_S2129);
+                float3  _S2132 = (&ray_3)->origin;
+                float3  _S2133 = (&surface_12)->smooth_n;
+                float3  _S2134 = _slang_select(_S1825, _S1607,_S2133);
+                NEEVertex _S2135 = NEEVertex_x24init_0(false, spread_4, _S2132, _S2134, (&ray_3)->origin + make_float3 ((&surface_12)->geometry_offset) * _S2131);
+                nee_vertex_1 = _S2135;
+            }
+            else
+            {
+                if(_S1821)
                 {
-                    _S1979 = true;
+                    _S2016 = true;
                 }
                 else
                 {
-                    _S1979 = b_10 != 1U;
+                    _S2016 = counts_8 != 1U;
                 }
-                if(_S1979)
+                if(_S2016)
                 {
-                    _S1980 = true;
+                    _S2017 = true;
                 }
                 else
                 {
-                    _S1980 = (_S1801.x) != (_S1801.y);
+                    _S2017 = (_S1828.x) != (_S1828.y);
                 }
-                if(_S1980)
+                if(_S2017)
                 {
                     (&nee_vertex_1)->none = true;
                 }
             }
-            if(_S1840)
+            if(_S1875)
             {
-                bool _S2097 = !_S1969;
-                if(_S2097)
+                bool _S2136 = !_S2006;
+                if(_S2136)
                 {
-                    return _S1586;
+                    return _S1608;
                 }
-                bool _S2098 = _S1591 != 1U;
-                if(_S2098)
+                bool _S2137 = _S1613 != 1U;
+                if(_S2137)
                 {
-                    _S1979 = _S1591 != 2U;
+                    _S2016 = _S1613 != 2U;
                 }
                 else
                 {
-                    _S1979 = false;
+                    _S2016 = false;
                 }
-                if(_S1979)
+                if(_S2016)
                 {
-                    if(_S1848)
+                    if(_S1883)
                     {
-                        passed_0 = _S1593;
+                        passed_0 = _S1615;
                     }
                     else
                     {
@@ -7986,254 +8165,288 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
                     }
                     if(passed_0)
                     {
-                        float _S2099 = _slang_select(nee_3, spread_4,0.0f);
-                        float _S2100 = escapeWeight_0(_S2099, _S1986);
-                        density_15 = _S2100;
+                        float _S2138 = _slang_select(nee_3, spread_4,0.0f);
+                        float _S2139 = escapeWeight_0(_S2138, _S2025);
+                        density_15 = _S2139;
                     }
                     else
                     {
                         density_15 = 1.0f;
                     }
-                    return Shift_x24init_0(throughput_7 * ((&lobe_5)->throughput * make_float3 ((&lobe_5)->pdf)) * r_9->radiance * make_float3 (density_15) / make_float3 (r_9->jac), density_13 * (&lobe_5)->pdf / r_9->jac);
+                    bool _S2140 = _S1611 < _S1610;
+                    if(_S2140)
+                    {
+                        bool _S2141 = suffixWithin(counts_6, r_9->bounces, limits_2);
+                        passed_0 = !_S2141;
+                    }
+                    else
+                    {
+                        passed_0 = false;
+                    }
+                    if(passed_0)
+                    {
+                        return _S1608;
+                    }
+                    return Shift_x24init_0(throughput_7 * ((&lobe_6)->throughput * make_float3 ((&lobe_6)->pdf)) * r_9->radiance * make_float3 (density_15) / make_float3 (r_9->jac), density_13 * (&lobe_6)->pdf / r_9->jac);
                 }
-                float3  _S2101 = throughput_7 * make_float3 ((&lobe_5)->pdf);
-                float _S2102 = density_13 * (&lobe_5)->pdf;
-                throughput_10 = _S2101;
-                density_15 = _S2102;
+                float3  _S2142 = throughput_7 * make_float3 ((&lobe_6)->pdf);
+                float _S2143 = density_13 * (&lobe_6)->pdf;
+                throughput_10 = _S2142;
+                density_15 = _S2143;
             }
             else
             {
                 throughput_10 = throughput_7;
                 density_15 = density_13;
             }
-            uint _S2103 = (fcptLayers((hit_4)));
-            bool _S2104 = _S2103 > 1U;
-            if(_S2104)
+            uint _S2144 = (fcptLayers((hit_4)));
+            bool _S2145 = _S2144 > 1U;
+            if(_S2145)
             {
-                _S1979 = (b_10 == 1U) != passed_0;
+                _S2016 = (counts_8 == 1U) != passed_0;
             }
             else
             {
-                _S1979 = false;
+                _S2016 = false;
             }
             if(passes_0)
             {
-                _S1980 = _S1979;
+                _S2017 = _S2016;
             }
             else
             {
-                _S1980 = false;
+                _S2017 = false;
             }
-            if(_S1980)
+            if(_S2017)
             {
-                return _S1586;
+                return _S1608;
             }
             if(replay_2)
             {
-                _S1981 = b_7 <= _S1597;
+                _S2018 = b_7 <= _S1619;
             }
             else
             {
-                _S1981 = false;
+                _S2018 = false;
             }
-            if(_S1981)
+            if(_S2018)
             {
-                _S1982 = _S1769;
-            }
-            else
-            {
-                _S1982 = false;
-            }
-            bool _S2105;
-            if(_S1982)
-            {
-                _S2105 = _S1969;
+                _S2019 = _S1797;
             }
             else
             {
-                _S2105 = false;
+                _S2019 = false;
             }
-            bool _S2106;
-            if(_S2105)
+            if(_S2019)
             {
-                _S2106 = true;
+                _S2020 = _S2006;
+            }
+            else
+            {
+                _S2020 = false;
+            }
+            if(_S2020)
+            {
+                _S2021 = true;
             }
             else
             {
                 if(passes_0)
                 {
-                    _S2106 = !_S1970;
+                    _S2021 = !_S2007;
                 }
                 else
                 {
-                    _S2106 = false;
+                    _S2021 = false;
                 }
             }
-            if(_S2106)
+            if(_S2021)
             {
-                return _S1586;
+                return _S1608;
             }
             if(passes_0)
             {
-                float3  _S2107 = throughput_10 * ((&lobe_5)->throughput * make_float3 ((&lobe_5)->pdf));
-                float _S2108 = (&lobe_5)->pdf;
-                throughput_11 = _S2107;
-                density_16 = _S2108;
+                float3  _S2146 = throughput_10 * ((&lobe_6)->throughput * make_float3 ((&lobe_6)->pdf));
+                float _S2147 = (&lobe_6)->pdf;
+                throughput_11 = _S2146;
+                density_16 = _S2147;
             }
             else
             {
-                float3  _S2109 = throughput_10 * max_0((&lobe_5)->throughput, _S1585);
-                throughput_11 = _S2109;
+                float3  _S2148 = throughput_10 * max_0((&lobe_6)->throughput, _S1607);
+                throughput_11 = _S2148;
                 density_16 = density_15;
             }
-            bool _S2110;
-            if(_S1812)
+            bool _S2149;
+            if(_S1847)
             {
-                _S2110 = !_S1827;
+                _S2149 = !_S1862;
             }
             else
             {
-                _S2110 = false;
+                _S2149 = false;
             }
-            bool _S2111;
-            if(_S2110)
+            bool _S2150;
+            if(_S2149)
             {
-                _S2111 = _S1769;
+                _S2150 = _S1797;
             }
             else
             {
-                _S2111 = false;
+                _S2150 = false;
             }
-            bool _S2112;
-            if(_S2111)
+            bool _S2151;
+            if(_S2150)
             {
-                _S2112 = _S1969;
+                _S2151 = _S2006;
             }
             else
             {
-                _S2112 = false;
+                _S2151 = false;
             }
-            if(_S2112)
+            if(_S2151)
             {
                 chain_1 = here_0;
-                uint _S2113 = insertBits_0((&chain_1)->path, b_10, 18U, 3U);
-                uint _S2114 = _slang_select(nee_3, 1U,0U);
-                uint _S2115 = insertBits_0(_S2113, _S2114, 21U, 1U);
-                (&chain_1)->path = _S2115;
-                float _S2116 = (&chain_1)->jac * (&lobe_5)->pdf;
-                (&chain_1)->jac = _S2116;
+                uint _S2152 = insertBits_0((&chain_1)->path, counts_8, 18U, 3U);
+                uint _S2153 = _slang_select(nee_3, 1U,0U);
+                uint _S2154 = insertBits_0(_S2152, _S2153, 21U, 1U);
+                (&chain_1)->path = _S2154;
+                float _S2155 = (&chain_1)->jac * (&lobe_6)->pdf;
+                (&chain_1)->jac = _S2155;
                 (&chain_1)->dir = throughput_9;
+                uint _S2156 = counts_6 & 3749574623U;
+                (&chain_1)->bounces = _S2156;
                 chain_throughput_2 = throughput_11;
             }
             else
             {
                 chain_throughput_2 = chain_throughput_1;
             }
-            Vertex _S2117 = Vertex_x24init_0(_S1970, b_10, (&lobe_5)->pdf, (F32_abs((dot_0((&surface_12)->geometry_n, throughput_9)))), is_inside_7);
-            prev_1 = _S2117;
-            bool _S2118 = b_10 == 1U;
-            bool _S2119;
-            if(_S2118)
+            Vertex _S2157 = Vertex_x24init_0(_S2007, counts_8, (&lobe_6)->pdf, (F32_abs((dot_0((&surface_12)->geometry_n, throughput_9)))), is_inside_7);
+            prev_1 = _S2157;
+            bool _S2158 = !straight_0;
+            bool _S2159;
+            if(_S2158)
             {
-                _S2119 = (_S1801.x) == (_S1801.y);
+                _S2159 = !_S2016;
             }
             else
             {
-                _S2119 = false;
+                _S2159 = false;
             }
-            float sky_pdf_4 = _slang_select(_S2119, sky_pdf_1,spread_4);
-            float _S2120 = _slang_select(_S1794, 0.0f,sky_pdf_4);
-            float _S2121 = (F32_min((2.0f * (F32_sqrt((1.0f / (3.14159274101257324f * (&lobe_5)->pdf))))), (3.14159274101257324f)));
-            bool _S2122 = !_S1962;
-            float _S2123 = _slang_select(_S2122, _S2121,0.0f);
-            float _S2124 = spread_1 + _S2123;
-            bool _S2125;
+            if(_S2159)
+            {
+                uint _S2160 = bounceKind(counts_8, _S2005);
+                uint _S2161 = taken(counts_6, _S2160);
+                counts_9 = _S2161;
+            }
+            else
+            {
+                counts_9 = counts_6;
+            }
+            bool _S2162 = counts_8 == 1U;
+            bool _S2163;
+            if(_S2162)
+            {
+                _S2163 = (_S1828.x) == (_S1828.y);
+            }
+            else
+            {
+                _S2163 = false;
+            }
+            float sky_pdf_4 = _slang_select(_S2163, sky_pdf_1,spread_4);
+            float _S2164 = _slang_select(_S1821, 0.0f,sky_pdf_4);
+            float _S2165 = (F32_min((2.0f * (F32_sqrt((1.0f / (3.14159274101257324f * (&lobe_6)->pdf))))), (3.14159274101257324f)));
+            bool _S2166 = !_S1998;
+            float _S2167 = _slang_select(_S2166, _S2165,0.0f);
+            float _S2168 = spread_1 + _S2167;
+            bool _S2169;
             if(refracted_9)
             {
-                _S2125 = !_S1968;
+                _S2169 = !_S2005;
             }
             else
             {
-                _S2125 = false;
+                _S2169 = false;
             }
             bool is_inside_8;
-            if(_S2125)
+            if(_S2169)
             {
-                bool _S2126 = !is_inside_7;
-                is_inside_8 = _S2126;
+                bool _S2170 = !is_inside_7;
+                is_inside_8 = _S2170;
             }
             else
             {
                 is_inside_8 = is_inside_7;
             }
-            FKSurface _S2127 = surface_12;
-            bool _S2128 = boundsVolume_0(&_S2127);
-            bool _S2129;
-            if(_S2128)
+            FKSurface _S2171 = surface_12;
+            bool _S2172 = boundsVolume_0(&_S2171);
+            bool _S2173;
+            if(_S2172)
             {
-                _S2129 = !_S1979;
+                _S2173 = !_S2016;
             }
             else
             {
-                _S2129 = false;
+                _S2173 = false;
             }
-            if(_S2129)
+            if(_S2173)
             {
                 FKSurface faced_2 = surface_12;
-                float3  _S2130 = (&surface_12)->geometry_n;
-                float3  _S2131 = - (&surface_12)->geometry_n;
-                float3  _S2132 = _slang_select(turned_1, _S2131,_S2130);
-                (&faced_2)->geometry_n = _S2132;
-                FKMedium _S2133 = Medium_x24init_0(scatter_in_0, extinction_in_0, g_in_0);
-                FKMedium _S2134 = (fcptOutsideMedium((hit_4)));
-                FKSurface _S2135 = faced_2;
-                FKMedium _S2136 = _S2133;
-                FKMedium _S2137 = _S2134;
-                MediumSides _S2138 = mediumSides_0(&_S2135, &_S2136, filling_2, (&ray_3)->unit_direction, &_S2137);
-                bool _S2139 = ((dot_0(throughput_9, (&surface_12)->geometry_n)) > 0.0f) == ((dot_0((&surface_12)->geometry_n, (&faced_2)->geometry_n)) > 0.0f);
-                float3  _S2140 = _slang_select(_S2139, _S2138.front.scatter,_S2138.behind.scatter);
-                scatter_in_0 = _S2140;
-                float3  _S2141 = scatter_in_0;
-                float _S2142 = upsample(scatter_in_0, wavelength_15);
-                float3  _S2143 = make_float3 (_S2142);
-                float3  _S2144 = _slang_select(_S1835, _S2143,_S2141);
-                scatter_in_0 = _S2144;
-                float3  _S2145 = _slang_select(_S2139, _S2138.front.extinction,_S2138.behind.extinction);
-                extinction_in_0 = _S2145;
-                float3  _S2146 = extinction_in_0;
-                float _S2147 = upsample(extinction_in_0, wavelength_15);
-                float3  _S2148 = make_float3 (_S2147);
-                float3  _S2149 = _slang_select(_S1835, _S2148,_S2146);
-                extinction_in_0 = _S2149;
-                float _S2150 = _slang_select(_S2139, _S2138.front.g,_S2138.behind.g);
-                g_in_0 = _S2150;
-                uint _S2151 = _S2138.fillings.x;
-                uint _S2152 = _S2138.fillings.y;
-                uint _S2153 = _slang_select(_S2139, _S2152,_S2151);
-                bool _S2154 = (fcptVaryingUsed());
-                uint _S2155 = _slang_select(_S2154, _S2153,4294967295U);
-                filling_2 = _S2155;
+                float3  _S2174 = (&surface_12)->geometry_n;
+                float3  _S2175 = - (&surface_12)->geometry_n;
+                float3  _S2176 = _slang_select(turned_1, _S2175,_S2174);
+                (&faced_2)->geometry_n = _S2176;
+                FKMedium _S2177 = Medium_x24init_0(scatter_in_0, extinction_in_0, g_in_0);
+                FKMedium _S2178 = (fcptOutsideMedium((hit_4)));
+                FKSurface _S2179 = faced_2;
+                FKMedium _S2180 = _S2177;
+                FKMedium _S2181 = _S2178;
+                MediumSides _S2182 = mediumSides_0(&_S2179, &_S2180, filling_2, (&ray_3)->unit_direction, &_S2181);
+                bool _S2183 = ((dot_0(throughput_9, (&surface_12)->geometry_n)) > 0.0f) == ((dot_0((&surface_12)->geometry_n, (&faced_2)->geometry_n)) > 0.0f);
+                float3  _S2184 = _slang_select(_S2183, _S2182.front.scatter,_S2182.behind.scatter);
+                scatter_in_0 = _S2184;
+                float3  _S2185 = scatter_in_0;
+                float _S2186 = upsample(scatter_in_0, wavelength_15);
+                float3  _S2187 = make_float3 (_S2186);
+                float3  _S2188 = _slang_select(_S1870, _S2187,_S2185);
+                scatter_in_0 = _S2188;
+                float3  _S2189 = _slang_select(_S2183, _S2182.front.extinction,_S2182.behind.extinction);
+                extinction_in_0 = _S2189;
+                float3  _S2190 = extinction_in_0;
+                float _S2191 = upsample(extinction_in_0, wavelength_15);
+                float3  _S2192 = make_float3 (_S2191);
+                float3  _S2193 = _slang_select(_S1870, _S2192,_S2190);
+                extinction_in_0 = _S2193;
+                float _S2194 = _slang_select(_S2183, _S2182.front.g,_S2182.behind.g);
+                g_in_0 = _S2194;
+                uint _S2195 = _S2182.fillings.x;
+                uint _S2196 = _S2182.fillings.y;
+                uint _S2197 = _slang_select(_S2183, _S2196,_S2195);
+                bool _S2198 = (fcptVaryingUsed());
+                uint _S2199 = _slang_select(_S2198, _S2197,4294967295U);
+                filling_2 = _S2199;
             }
             (&ray_3)->unit_direction = throughput_9;
-            bool _S2156 = !_S1979;
-            if(_S2156)
+            bool _S2200 = !_S2016;
+            if(_S2200)
             {
-                float _S2157 = (&surface_12)->geometry_offset;
-                float _S2158 = _slang_select(straight_0, 0.0f,_S2157);
-                float3  _S2159 = (&surface_12)->smooth_n;
-                float3  _S2160 = - (&surface_12)->smooth_n;
-                bool _S2161 = is_inside_8 != _S1968;
-                float3  _S2162 = _slang_select(_S2161, _S2160,_S2159);
-                float3  _S2163 = (&ray_3)->origin + make_float3 (_S2158) * _S2162;
-                (&ray_3)->origin = _S2163;
+                float _S2201 = (&surface_12)->geometry_offset;
+                float _S2202 = _slang_select(straight_0, 0.0f,_S2201);
+                float3  _S2203 = (&surface_12)->smooth_n;
+                float3  _S2204 = - (&surface_12)->smooth_n;
+                bool _S2205 = is_inside_8 != _S2005;
+                float3  _S2206 = _slang_select(_S2205, _S2204,_S2203);
+                float3  _S2207 = (&ray_3)->origin + make_float3 (_S2202) * _S2206;
+                (&ray_3)->origin = _S2207;
             }
-            passes_0 = _S1979;
+            passes_0 = _S2016;
             throughput_10 = throughput_11;
             chain_throughput_1 = chain_throughput_2;
             density_15 = density_16;
-            viewed_1 = _S1966;
-            sky_pdf_3 = _S2120;
-            spread_4 = _S2124;
+            viewed_1 = _S2002;
+            sky_pdf_3 = _S2164;
+            spread_4 = _S2168;
             reconnection_0 = f_15;
             is_inside_6 = is_inside_8;
         }
@@ -8243,6 +8456,7 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
             (&prev_1)->pdf = 0.0f;
             straight_0 = false;
             passes_0 = false;
+            counts_9 = counts_6;
             throughput_10 = throughput_7;
             density_15 = density_13;
             viewed_1 = viewed_0;
@@ -8250,8 +8464,8 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
             spread_4 = spread_1;
             is_inside_6 = is_inside_7;
         }
-        bool _S2164 = !scatter_2;
-        if(_S2164)
+        bool _S2208 = !scatter_2;
+        if(_S2208)
         {
             refracted_9 = true;
         }
@@ -8261,126 +8475,152 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
         }
         if(refracted_9)
         {
-            _S1887 = true;
+            _S1922 = true;
         }
         else
         {
-            _S1887 = passes_0;
+            _S1922 = passes_0;
         }
-        if(_S1887)
+        if(_S1922)
         {
-            _S1888 = last_b_0 < 30U;
+            _S1923 = last_b_0 < 30U;
         }
         else
         {
-            _S1888 = false;
+            _S1923 = false;
         }
-        if(_S1888)
+        if(_S1923)
         {
             uint last_b_1 = last_b_0 + 1U;
             last_b_0 = last_b_1;
         }
-        bool _S2165 = b_7 >= last_b_0;
-        if(_S2165)
+        if(_S2208)
+        {
+            wrong_side_0 = true;
+        }
+        else
+        {
+            wrong_side_0 = straight_0;
+        }
+        if(wrong_side_0)
+        {
+            uint _S2209 = counted(counts_9, 24U);
+            counts_8 = _S2209;
+        }
+        else
+        {
+            counts_8 = counts_9;
+        }
+        if(layered_0)
+        {
+            layered_0 = true;
+        }
+        else
+        {
+            layered_0 = passes_0;
+        }
+        bool _S2210 = b_7 >= last_b_0;
+        if(_S2210)
         {
             if(nee_3)
             {
-                wrong_side_0 = true;
+                _S1997 = true;
             }
             else
             {
-                wrong_side_0 = _S2164;
+                _S1997 = _S2208;
             }
-            if(wrong_side_0)
-            {
-                _S1960 = true;
-            }
-            else
-            {
-                _S1960 = b_7 > last_b_0;
-            }
-            wrong_side_0 = _S1960;
         }
         else
         {
-            wrong_side_0 = false;
+            _S1997 = false;
+        }
+        if(_S1835)
+        {
+            bool _S2211 = !_S1837;
+            last_0 = _S2211;
+        }
+        else
+        {
+            last_0 = _S1997;
         }
         if(replay_2)
         {
-            _S1960 = wrong_side_0;
+            _S1998 = last_0;
         }
         else
         {
-            _S1960 = false;
+            _S1998 = false;
         }
-        if(_S1960)
+        if(_S1998)
         {
-            return _S1586;
+            return _S1608;
         }
-        if(_S1812)
+        if(_S1847)
         {
             if(collides_0)
             {
-                float3  _S2166 = pathColor(throughput_10 * emission_1, spectral_weight_1, wavelength_15);
+                float3  _S2212 = pathColor(throughput_10 * emission_1, spectral_weight_1, wavelength_15);
                 Reservoir candidate_8 = chain_1;
-                uint _S2167 = extractBits_0((&chain_1)->path, 10U, 2U);
-                bool _S2168 = _S2167 == 1U;
-                if(_S2168)
+                uint _S2213 = extractBits_0((&chain_1)->path, 10U, 2U);
+                bool _S2214 = _S2213 == 1U;
+                if(_S2214)
                 {
-                    float3  _S2169 = safeDivide(_S2166, chain_throughput_1);
-                    (&candidate_8)->radiance = _S2169;
+                    float3  _S2215 = safeDivide(_S2212, chain_throughput_1);
+                    (&candidate_8)->radiance = _S2215;
                 }
-                Reservoir _S2170 = withEnd(candidate_8, 2U, b_7, _S2166);
-                offer(sel_8, _S2170, _S2166 * make_float3 (scale_4) / make_float3 (density_15));
+                Reservoir _S2216 = withEnd(candidate_8, 2U, b_7, _S2212);
+                offer(sel_8, _S2216, _S2212 * make_float3 (scale_4) / make_float3 (density_15));
             }
             if(collides_0)
             {
-                _S1961 = true;
+                _S1999 = true;
             }
             else
             {
-                _S1961 = scatter_2;
+                _S1999 = scatter_2;
             }
-            if(_S1961)
+            if(_S1999)
             {
-                float _S2171 = survivalProbability(abs_0(throughput_10), density_15);
-                density_16 = _S2171;
+                float _S2217 = survivalProbability(abs_0(throughput_10), density_15);
+                density_16 = _S2217;
             }
             else
             {
                 density_16 = 1.0f;
             }
-            if(wrong_side_0)
+            if(last_0)
             {
-                _S1962 = true;
+                _S2000 = true;
             }
             else
             {
-                bool _S2172 = density_16 < 1.0f;
-                if(_S2172)
+                bool _S2218 = density_16 < 1.0f;
+                if(_S2218)
                 {
-                    uint _S2173 = noiseAddress(_S1609, b_7);
-                    Random _S2174 = draw(_S2173, 8U);
-                    _S1962 = density_16 < (_S2174.value);
+                    uint _S2219 = noiseAddress(_S1631, b_7);
+                    Random _S2220 = draw(_S2219, 8U);
+                    _S2000 = density_16 < (_S2220.value);
                 }
                 else
                 {
-                    _S1962 = false;
+                    _S2000 = false;
                 }
             }
-            if(_S1962)
+            if(_S2000)
             {
                 break;
             }
-            float _S2175 = density_15 * density_16;
-            density_16 = _S2175;
+            float _S2221 = density_15 * density_16;
+            density_16 = _S2221;
         }
         else
         {
             density_16 = density_15;
         }
-        uint _S2176 = layer_1 ^ 1U;
-        uint _S2177 = _slang_select(passes_0, _S2176,0U);
+        uint _S2222 = layer_1 ^ 1U;
+        uint _S2223 = _slang_select(passes_0, _S2222,0U);
+        uint b_10;
         if(passes_0)
         {
             (&prev_1)->rough = false;
@@ -8388,204 +8628,207 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
             b_10 = b_7;
             viewed_0 = viewed_1;
             throughput_3 = throughput_10;
+            counts_6 = counts_8;
             density_11 = density_16;
             sky_pdf_1 = sky_pdf_3;
             spread_1 = spread_4;
-            uint _S2178 = b_10 + 1U;
-            raster_1 = _S1723;
-            b_7 = _S2178;
-            layer_1 = _S2177;
+            uint _S2224 = b_10 + 1U;
+            raster_1 = _S1751;
+            b_7 = _S2224;
+            layer_1 = _S2223;
             passed_0 = passes_0;
             continue;
         }
         if(straight_0)
         {
-            _S1961 = true;
+            _S1999 = true;
         }
         else
         {
-            _S1961 = _S1794;
+            _S1999 = _S1821;
         }
-        if(_S1961)
+        if(_S1999)
         {
-            _S1962 = true;
+            _S2000 = true;
         }
         else
         {
-            _S1962 = collides_0;
+            _S2000 = collides_0;
         }
-        bool _S2179 = !_S1962;
-        if(_S2179)
+        bool _S2225 = !_S2000;
+        if(_S2225)
         {
-            hit_4 = _S1858;
+            hit_4 = _S1893;
         }
-        FKRay _S2180 = ray_3;
-        float _S2181 = distance_1(reconnection_0, (&ray_3)->origin) * 1.0010000467300415f;
+        FKRay _S2226 = ray_3;
+        float _S2227 = distance_1(reconnection_0, (&ray_3)->origin) * 1.0010000467300415f;
         if(replay_2)
         {
-            _S1963 = _S1841;
+            _S2001 = _S1876;
         }
         else
         {
-            _S1963 = false;
+            _S2001 = false;
         }
-        if(_S1963)
+        if(_S2001)
         {
-            _S1964 = _S1590 == 1U;
+            _S2002 = _S1612 == 1U;
         }
         else
         {
-            _S1964 = false;
+            _S2002 = false;
         }
-        float _S2182 = _slang_select(_S1964, _S2181,4.294967296e+09f);
-        FKHit _S2183 = (fcptTraverseInstanceBVH((_S2180), (_S1737), (_S2182), (!_S1794), (hit_4), (viewed_1)));
-        hit_4 = _S2183;
+        float _S2228 = _slang_select(_S2002, _S2227,4.294967296e+09f);
+        FKHit _S2229 = (fcptTraverseInstanceBVH((_S2226), (_S1765), (_S2228), (!_S1821), (hit_4), (viewed_1)));
+        hit_4 = _S2229;
         if(replay_2)
         {
-            _S1965 = _S1841;
+            _S2003 = _S1876;
         }
         else
         {
-            _S1965 = false;
+            _S2003 = false;
         }
-        if(_S1965)
+        if(_S2003)
         {
-            _S1966 = _S1590 == 1U;
-        }
-        else
-        {
-            _S1966 = false;
-        }
-        if(_S1966)
-        {
-            _S1967 = ((&hit_4)->instance_index) == (_S1598.instance_index);
+            _S2004 = _S1612 == 1U;
         }
         else
         {
-            _S1967 = false;
+            _S2004 = false;
         }
-        if(_S1967)
+        if(_S2004)
         {
-            _S1968 = ((&hit_4)->triangle_index) == (_S1598.triangle_index);
+            _S2005 = ((&hit_4)->instance_index) == (_S1620.instance_index);
         }
         else
         {
-            _S1968 = false;
+            _S2005 = false;
         }
-        if(_S1968)
+        if(_S2005)
         {
-            (&hit_4)->uv = _S1598.uv;
-            float _S2184 = distance_1(reconnection_0, (&ray_3)->origin);
-            (&hit_4)->distance = _S2184;
+            _S2006 = ((&hit_4)->triangle_index) == (_S1620.triangle_index);
+        }
+        else
+        {
+            _S2006 = false;
+        }
+        if(_S2006)
+        {
+            (&hit_4)->uv = _S1620.uv;
+            float _S2230 = distance_1(reconnection_0, (&ray_3)->origin);
+            (&hit_4)->distance = _S2230;
         }
         if(replay_2)
         {
-            _S1969 = _S1841;
+            _S2007 = _S1876;
         }
         else
         {
-            _S1969 = false;
+            _S2007 = false;
         }
-        if(_S1969)
+        if(_S2007)
         {
-            _S1970 = _S1590 == 3U;
+            _S2008 = _S1612 == 3U;
         }
         else
         {
-            _S1970 = false;
+            _S2008 = false;
         }
-        if(_S1970)
+        if(_S2008)
         {
-            _S1971 = ((&hit_4)->instance_index) != 4294967295U;
+            _S2009 = ((&hit_4)->instance_index) != 4294967295U;
         }
         else
         {
-            _S1971 = false;
+            _S2009 = false;
         }
-        if(_S1971)
+        if(_S2009)
         {
-            return _S1586;
+            return _S1608;
         }
-        Reservoir _S2185 = chain_1;
-        uint _S2186 = filling_2;
+        Reservoir _S2231 = chain_1;
+        uint _S2232 = filling_2;
         for(;;)
         {
-            bool _S2187 = (fcptVaryingUsed());
-            if(_S2187)
+            bool _S2233 = (fcptVaryingUsed());
+            if(_S2233)
             {
-                _S1972 = _S2186 != 4294967295U;
+                _S2010 = _S2232 != 4294967295U;
             }
             else
             {
-                _S1972 = false;
+                _S2010 = false;
             }
-            if(_S1972)
+            if(_S2010)
             {
-                float _S2188 = (fcptMajorant((_S2186)));
-                bool _S2189 = _S2188 > 0.0f;
-                collides_1 = _S2189;
+                float _S2234 = (fcptMajorant((_S2232)));
+                bool _S2235 = _S2234 > 0.0f;
+                collides_1 = _S2235;
             }
             else
             {
-                bool _S2190 = any_1(scatter_in_0 > make_float3 (0.0f));
-                collides_1 = _S2190;
+                bool _S2236 = any_1(scatter_in_0 > make_float3 (0.0f));
+                collides_1 = _S2236;
             }
             if(replay_2)
             {
-                _S1973 = _S1841;
+                _S2011 = _S1876;
             }
             else
             {
-                _S1973 = false;
+                _S2011 = false;
             }
-            if(_S1973)
+            if(_S2011)
             {
-                _S1974 = _S1590 == 1U;
-            }
-            else
-            {
-                _S1974 = false;
-            }
-            if(_S1974)
-            {
-                _S1975 = collides_1;
+                _S2012 = _S1612 == 1U;
             }
             else
             {
-                _S1975 = false;
+                _S2012 = false;
             }
-            if(_S1975)
+            if(_S2012)
             {
-                ended_0 = _S1586;
+                _S2013 = collides_1;
+            }
+            else
+            {
+                _S2013 = false;
+            }
+            if(_S2013)
+            {
+                ended_0 = _S1608;
+                counts_7 = counts_8;
                 sky_pdf_2 = sky_pdf_3;
                 spread_2 = spread_4;
                 width_4 = width_3;
                 density_12 = density_16;
                 throughput_9 = throughput_10;
                 b_10 = b_7;
-                _S1976 = true;
+                _S2014 = true;
                 break;
             }
-            bool _S2191 = (&prev_1)->rough;
-            if(_S2191)
+            bool _S2237 = (&prev_1)->rough;
+            if(_S2237)
             {
-                _S1976 = !collides_1;
+                _S2014 = !collides_1;
             }
             else
             {
-                _S1976 = false;
+                _S2014 = false;
             }
-            (&prev_1)->rough = _S1976;
-            uint _S2192 = b_7 + 320U;
-            bool _S2193 = b_7 == 4294967295U;
-            uint _S2194 = _slang_select(_S2193, 384U,_S2192);
-            uint _S2195 = stream(_S1609, _S2194);
-            uint tracking_1 = _S2195;
+            (&prev_1)->rough = _S2014;
+            uint _S2238 = b_7 + 320U;
+            bool _S2239 = b_7 == 4294967295U;
+            uint _S2240 = _slang_select(_S2239, 384U,_S2238);
+            uint _S2241 = stream(_S1631, _S2240);
+            uint tracking_1 = _S2241;
             weight_2 = throughput_4;
-            glowed_0 = _S1585;
+            glowed_0 = _S1607;
             b_10 = b_7;
             throughput_11 = throughput_10;
             density_12 = density_16;
+            counts_7 = counts_8;
             spread_2 = spread_4;
             width_4 = width_3;
             sky_pdf_2 = sky_pdf_3;
@@ -8596,320 +8839,333 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
                 }
                 else
                 {
-                    _S1584 = int(2);
+                    _S1606 = int(2);
                     break;
                 }
-                float _S2196 = (&hit_4)->distance;
-                if(_S1972)
+                float _S2242 = (&hit_4)->distance;
+                if(_S2010)
                 {
-                    float3  _S2197 = (&ray_3)->origin;
-                    float3  _S2198 = (&ray_3)->unit_direction;
-                    float _S2199 = (&hit_4)->distance;
-                    bool _S2200 = b_10 == 4294967295U;
-                    uint _S2201 = _slang_select(_S2200, 0U,b_10);
-                    uint _S2202 = (&prev_1)->lobe;
-                    uint _S2203 = _slang_select(_S2200, 3U,_S2202);
-                    float _S2204 = (fcptTrackMedium((_S2186), (_S2197), (_S2198), (_S2199), (&tracking_1), (&weight_2), (&glowed_0), (&scatter_in_0), (&extinction_in_0), (&g_in_0), (_S2201), (_S2203), (_S2200)));
-                    spread_3 = _S2204;
+                    float3  _S2243 = (&ray_3)->origin;
+                    float3  _S2244 = (&ray_3)->unit_direction;
+                    float _S2245 = (&hit_4)->distance;
+                    bool _S2246 = b_10 == 4294967295U;
+                    uint _S2247 = _slang_select(_S2246, 0U,b_10);
+                    uint _S2248 = (&prev_1)->lobe;
+                    uint _S2249 = _slang_select(_S2246, 3U,_S2248);
+                    float _S2250 = (fcptTrackMedium((_S2232), (_S2243), (_S2244), (_S2245), (&tracking_1), (&weight_2), (&glowed_0), (&scatter_in_0), (&extinction_in_0), (&g_in_0), (_S2247), (_S2249), (_S2246)));
+                    spread_3 = _S2250;
                 }
                 else
                 {
                     if(collides_1)
                     {
-                        uint _S2205 = noiseAddress(_S1609, b_10);
-                        Random _S2206 = draw(_S2205, 10U);
-                        float _S2207 = 3.0f * _S2206.value;
-                        uint _S2208 = (U32_min((uint(_S2207)), (2U)));
-                        float _S2209 = - (F32_log((1.0f - (_S2207 - float(_S2208))))) / *_slang_vector_get_element_ptr(&scatter_in_0, _S2208);
-                        spread_3 = _S2209;
+                        uint _S2251 = noiseAddress(_S1631, b_10);
+                        Random _S2252 = draw(_S2251, 10U);
+                        float _S2253 = 3.0f * _S2252.value;
+                        uint _S2254 = (U32_min((uint(_S2253)), (2U)));
+                        float _S2255 = - (F32_log((1.0f - (_S2253 - float(_S2254))))) / *_slang_vector_get_element_ptr(&scatter_in_0, _S2254);
+                        spread_3 = _S2255;
                     }
                     else
                     {
-                        spread_3 = _S2196;
+                        spread_3 = _S2242;
                     }
                 }
-                bool _S2210 = !(spread_3 < ((&hit_4)->distance));
-                if(_S2210)
+                bool _S2256 = !(spread_3 < ((&hit_4)->distance));
+                if(_S2256)
                 {
-                    _S1584 = int(2);
+                    _S1606 = int(2);
                     break;
                 }
                 fcptScattered((scatter_in_0), (extinction_in_0));
-                if(_S1972)
+                if(_S2010)
                 {
-                    _S1977 = _S1812;
+                    _S2015 = _S1847;
                 }
                 else
                 {
-                    _S1977 = false;
+                    _S2015 = false;
                 }
-                if(_S1977)
+                if(_S2015)
                 {
-                    _S1978 = (b_10 + 1U) <= last_b_0;
+                    _S2016 = (b_10 + 1U) <= last_b_0;
                 }
                 else
                 {
-                    _S1978 = false;
+                    _S2016 = false;
                 }
-                if(_S1978)
+                if(_S2016)
                 {
-                    float3  _S2211 = pathColor(throughput_11 * glowed_0, spectral_weight_1, wavelength_15);
-                    float3  _S2212 = _S2211 / make_float3 (density_12);
-                    float3  _S2213 = sel_8->glow + _S2212;
-                    sel_8->glow = _S2213;
+                    float3  _S2257 = pathColor(throughput_11 * glowed_0, spectral_weight_1, wavelength_15);
+                    float3  _S2258 = _S2257 / make_float3 (density_12);
+                    float3  _S2259 = sel_8->glow + _S2258;
+                    sel_8->glow = _S2259;
                 }
                 else
                 {
                 }
-                glowed_0 = _S1585;
+                glowed_0 = _S1607;
                 uint b_11 = b_10 + 1U;
-                bool _S2214 = b_11 > last_b_0;
-                if(_S2214)
+                bool _S2260 = b_11 > last_b_0;
+                if(_S2260)
                 {
-                    _S1584 = int(1);
-                    ended_0 = _S1586;
+                    _S2017 = true;
+                }
+                else
+                {
+                    bool _S2261 = withinLimits(counts_7, limits_2);
+                    _S2017 = !_S2261;
+                }
+                if(_S2017)
+                {
+                    _S1606 = int(1);
+                    ended_0 = _S1608;
                     spread_3 = spread_2;
                     width_5 = width_4;
                     throughput_9 = throughput_11;
                     b_8 = b_11;
                     break;
                 }
-                float3  _S2215 = (&ray_3)->origin + make_float3 (spread_3) * (&ray_3)->unit_direction;
-                (&ray_3)->origin = _S2215;
-                bool _S2216 = !_S1972;
-                if(_S2216)
+                float3  _S2262 = (&ray_3)->origin + make_float3 (spread_3) * (&ray_3)->unit_direction;
+                (&ray_3)->origin = _S2262;
+                bool _S2263 = !_S2010;
+                if(_S2263)
                 {
-                    float3  _S2217 = flightWeight_0(scatter_in_0, extinction_in_0, spread_3, true);
-                    float3  _S2218 = throughput_11 * _S2217;
-                    throughput_9 = _S2218;
+                    float3  _S2264 = flightWeight_0(scatter_in_0, extinction_in_0, spread_3, true);
+                    float3  _S2265 = throughput_11 * _S2264;
+                    throughput_9 = _S2265;
                 }
                 else
                 {
-                    if(_S1835)
+                    if(_S1870)
                     {
-                        float _S2219 = upsample(weight_2, wavelength_15);
-                        float3  _S2220 = throughput_11 * make_float3 (_S2219);
-                        throughput_9 = _S2220;
+                        float _S2266 = upsample(weight_2, wavelength_15);
+                        float3  _S2267 = throughput_11 * make_float3 (_S2266);
+                        throughput_9 = _S2267;
                     }
                     else
                     {
-                        float3  _S2221 = throughput_11 * weight_2;
-                        throughput_9 = _S2221;
+                        float3  _S2268 = throughput_11 * weight_2;
+                        throughput_9 = _S2268;
                     }
                 }
-                uint _S2222 = stream(_S1609, b_11 + 320U);
-                tracking_1 = _S2222;
+                uint _S2269 = stream(_S1631, b_11 + 320U);
+                tracking_1 = _S2269;
                 weight_2 = throughput_4;
                 float width_8 = width_4 + spread_2 * spread_3;
-                float _S2223 = spread_2 + 3.14159274101257324f;
-                if(_S1812)
+                float _S2270 = spread_2 + 3.14159274101257324f;
+                if(_S1847)
                 {
-                    _S1979 = true;
+                    _S2018 = true;
                 }
                 else
                 {
-                    bool _S2224 = b_11 == _S1597;
-                    if(_S2224)
+                    bool _S2271 = b_11 == _S1619;
+                    if(_S2271)
                     {
-                        _S1979 = _S2216;
+                        _S2018 = _S2263;
                     }
                     else
                     {
-                        _S1979 = false;
+                        _S2018 = false;
                     }
                 }
-                if(_S1979)
+                if(_S2018)
                 {
-                    float3  _S2225 = (&ray_3)->origin;
-                    float3  _S2226 = (&ray_3)->unit_direction;
-                    float3  _S2227 = (&ray_3)->unit_direction;
-                    uint _S2228 = noiseAddress(_S1609, b_11);
-                    float3  _S2229 = extinction_in_0;
-                    float3  _S2230 = extinction_in_0;
-                    uint2  _S2231 = make_uint2 (_S2186);
-                    float3  _S2232 = (&ray_3)->unit_direction;
-                    uint _S2233 = arrivalLobe_0(b_11, (&prev_1)->lobe);
-                    FKHit _S2234 = _S1858;
-                    ShadowContext _S2235 = ShadowContext_x24init_0(_S2229, _S2230, _S2231, _S2232, b_11, _S2233, false, spread_3, width_8, &_S2234, false);
-                    ShadowContext _S2236 = _S2235;
-                    TreeSample _S2237 = sampleLightTree_0(_S2225, _S2226, _S2227, 0.0f, true, _S2228, &_S2236);
-                    float _S2238 = phaseHG_0(g_in_0, dot_0((&ray_3)->unit_direction, _S2237.dir));
-                    bool _S2239 = b_11 < last_b_0;
-                    if(_S2239)
+                    float3  _S2272 = (&ray_3)->origin;
+                    float3  _S2273 = (&ray_3)->unit_direction;
+                    float3  _S2274 = (&ray_3)->unit_direction;
+                    uint _S2275 = noiseAddress(_S1631, b_11);
+                    float3  _S2276 = extinction_in_0;
+                    float3  _S2277 = extinction_in_0;
+                    uint2  _S2278 = make_uint2 (_S2232);
+                    float3  _S2279 = (&ray_3)->unit_direction;
+                    uint _S2280 = arrivalLobe_0(b_11, (&prev_1)->lobe);
+                    FKHit _S2281 = _S1893;
+                    ShadowContext _S2282 = ShadowContext_x24init_0(_S2276, _S2277, _S2278, _S2279, b_11, _S2280, false, spread_3, width_8, &_S2281, false);
+                    ShadowContext _S2283 = _S2282;
+                    TreeSample _S2284 = sampleLightTree_0(_S2272, _S2273, _S2274, 0.0f, true, _S2275, &_S2283);
+                    float _S2285 = phaseHG_0(g_in_0, dot_0((&ray_3)->unit_direction, _S2284.dir));
+                    bool _S2286 = b_11 < last_b_0;
+                    if(_S2286)
                     {
-                        _S1980 = (_S2237.density) > 0.0f;
+                        _S2019 = (_S2284.density) > 0.0f;
                     }
                     else
                     {
-                        _S1980 = false;
+                        _S2019 = false;
                     }
-                    float _S2240 = _slang_select(_S1980, _S2238,0.0f);
-                    float3  _S2241 = throughput_9 * _S2237.radiance;
-                    float _S2242 = powerHeuristic(_S2237.density, _S2240);
-                    float3  _S2243 = pathColor(_S2241 * make_float3 (_S2238 * _S2242), spectral_weight_1, wavelength_15);
-                    f_15 = _S2243;
+                    float _S2287 = _slang_select(_S2019, _S2285,0.0f);
+                    float3  _S2288 = throughput_9 * _S2284.radiance;
+                    float _S2289 = powerHeuristic(_S2284.density, _S2287);
+                    float3  _S2290 = pathColor(_S2288 * make_float3 (_S2285 * _S2289), spectral_weight_1, wavelength_15);
+                    f_15 = _S2290;
                 }
                 else
                 {
-                    f_15 = _S1585;
+                    f_15 = _S1607;
                 }
                 if(replay_2)
                 {
-                    _S1980 = b_11 == _S1597;
+                    _S2019 = b_11 == _S1619;
                 }
                 else
                 {
-                    _S1980 = false;
+                    _S2019 = false;
                 }
-                if(_S1980)
+                if(_S2019)
                 {
-                    bool _S2244 = _S1590 == 2U;
-                    if(_S2244)
+                    bool _S2291 = _S1612 == 2U;
+                    if(_S2291)
                     {
-                        float _S2245 = resamplingTarget(f_15);
-                        _S1981 = _S2245 > 0.0f;
+                        float _S2292 = resamplingTarget(f_15);
+                        _S2020 = _S2292 > 0.0f;
                     }
                     else
                     {
-                        _S1981 = false;
+                        _S2020 = false;
                     }
-                    if(_S1981)
+                    if(_S2020)
                     {
-                        Shift _S2246 = Shift_x24init_0(f_15, 1.0f);
-                        _S1584 = int(1);
-                        ended_0 = _S2246;
-                        spread_3 = _S2223;
+                        Shift _S2293 = Shift_x24init_0(f_15, 1.0f);
+                        _S1606 = int(1);
+                        ended_0 = _S2293;
+                        spread_3 = _S2270;
                         width_5 = width_8;
                         b_8 = b_11;
                         break;
                     }
-                    _S1584 = int(1);
-                    ended_0 = _S1586;
-                    spread_3 = _S2223;
+                    _S1606 = int(1);
+                    ended_0 = _S1608;
+                    spread_3 = _S2270;
                     width_5 = width_8;
                     b_8 = b_11;
                     break;
                 }
                 if(replay_2)
                 {
-                    _S1981 = b_11 >= last_b_0;
+                    _S2020 = b_11 >= last_b_0;
                 }
                 else
                 {
-                    _S1981 = false;
+                    _S2020 = false;
                 }
-                if(_S1981)
+                if(_S2020)
                 {
-                    _S1584 = int(1);
-                    ended_0 = _S1586;
-                    spread_3 = _S2223;
+                    _S1606 = int(1);
+                    ended_0 = _S1608;
+                    spread_3 = _S2270;
                     width_5 = width_8;
                     b_8 = b_11;
                     break;
                 }
-                if(_S1812)
+                if(_S1847)
                 {
-                    Reservoir candidate_9 = _S2185;
-                    uint _S2247 = extractBits_0(_S2185.path, 24U, 8U);
-                    uint _S2248 = insertBits_0(0U, _S2247, 24U, 8U);
-                    uint _S2249 = extractBits_0(_S2185.path, 10U, 2U);
-                    bool _S2250 = _S2249 == 1U;
-                    if(_S2250)
+                    Reservoir candidate_9 = _S2231;
+                    uint _S2294 = extractBits_0(_S2231.path, 24U, 8U);
+                    uint _S2295 = insertBits_0(0U, _S2294, 24U, 8U);
+                    uint _S2296 = extractBits_0(_S2231.path, 10U, 2U);
+                    bool _S2297 = _S2296 == 1U;
+                    if(_S2297)
                     {
-                        float3  _S2251 = safeDivide(f_15, chain_throughput_1);
-                        (&candidate_9)->radiance = _S2251;
+                        float3  _S2298 = safeDivide(f_15, chain_throughput_1);
+                        (&candidate_9)->radiance = _S2298;
+                        uint _S2299 = suffixBounces(counts_7, _S2231.bounces, false);
+                        (&candidate_9)->bounces = _S2299;
                     }
                     else
                     {
-                        uint _S2252 = insertBits_0(_S2248, b_11 + 1U, 5U, 5U);
-                        uint _S2253 = insertBits_0(_S2252, 2U, 10U, 2U);
-                        (&candidate_9)->path = _S2253;
+                        uint _S2300 = insertBits_0(_S2295, b_11 + 1U, 5U, 5U);
+                        uint _S2301 = insertBits_0(_S2300, 2U, 10U, 2U);
+                        (&candidate_9)->path = _S2301;
                     }
-                    Reservoir _S2254 = withEnd(candidate_9, 0U, b_11, f_15);
-                    offer(sel_8, _S2254, f_15 * make_float3 (scale_4) / make_float3 (density_12));
-                    float _S2255 = survivalProbability(abs_0(throughput_9), density_12);
-                    bool _S2256 = b_11 >= last_b_0;
-                    if(_S2256)
+                    Reservoir _S2302 = withEnd(candidate_9, 0U, b_11, f_15);
+                    offer(sel_8, _S2302, f_15 * make_float3 (scale_4) / make_float3 (density_12));
+                    float _S2303 = survivalProbability(abs_0(throughput_9), density_12);
+                    bool _S2304 = b_11 >= last_b_0;
+                    if(_S2304)
                     {
-                        _S1982 = true;
+                        _S2021 = true;
                     }
                     else
                     {
-                        bool _S2257 = _S2255 < 1.0f;
-                        if(_S2257)
+                        bool _S2305 = _S2303 < 1.0f;
+                        if(_S2305)
                         {
-                            uint _S2258 = noiseAddress(_S1609, b_11);
-                            Random _S2259 = draw(_S2258, 8U);
-                            _S1982 = _S2255 < (_S2259.value);
+                            uint _S2306 = noiseAddress(_S1631, b_11);
+                            Random _S2307 = draw(_S2306, 8U);
+                            _S2021 = _S2303 < (_S2307.value);
                         }
                         else
                         {
-                            _S1982 = false;
+                            _S2021 = false;
                         }
                     }
-                    if(_S1982)
+                    if(_S2021)
                     {
-                        _S1584 = int(1);
-                        ended_0 = _S1586;
-                        spread_3 = _S2223;
+                        _S1606 = int(1);
+                        ended_0 = _S1608;
+                        spread_3 = _S2270;
                         width_5 = width_8;
                         b_8 = b_11;
                         break;
                     }
-                    float _S2260 = density_12 * _S2255;
-                    density_12 = _S2260;
+                    float _S2308 = density_12 * _S2303;
+                    density_12 = _S2308;
                 }
                 else
                 {
                 }
                 float phase_pdf_1 = 0.0f;
-                uint _S2261 = noiseAddress(_S1609, b_11);
-                float3  _S2262 = samplePhase_0(g_in_0, (&ray_3)->unit_direction, _S2261, &phase_pdf_1);
-                (&ray_3)->unit_direction = _S2262;
-                NEEVertex _S2263 = NEEVertex_x24init_0(false, phase_pdf_1, (&ray_3)->origin, _S1585, (&ray_3)->origin);
-                nee_vertex_1 = _S2263;
-                Vertex _S2264 = Vertex_x24init_0(false, 0U, 0.0f, 1.0f, is_inside_6);
-                prev_1 = _S2264;
-                float _S2265 = (&prev_1)->pdf;
-                FKRay _S2266 = ray_3;
-                FKHit _S2267 = (fcptTraverseInstanceBVH((_S2266), (true), (4.294967296e+09f), (false), (_S1858), (false)));
-                hit_4 = _S2267;
+                uint _S2309 = noiseAddress(_S1631, b_11);
+                float3  _S2310 = samplePhase_0(g_in_0, (&ray_3)->unit_direction, _S2309, &phase_pdf_1);
+                (&ray_3)->unit_direction = _S2310;
+                uint _S2311 = taken(counts_7, 18U);
+                NEEVertex _S2312 = NEEVertex_x24init_0(false, phase_pdf_1, (&ray_3)->origin, _S1607, (&ray_3)->origin);
+                nee_vertex_1 = _S2312;
+                Vertex _S2313 = Vertex_x24init_0(false, 0U, 0.0f, 1.0f, is_inside_6);
+                prev_1 = _S2313;
+                float _S2314 = (&prev_1)->pdf;
+                FKRay _S2315 = ray_3;
+                FKHit _S2316 = (fcptTraverseInstanceBVH((_S2315), (true), (4.294967296e+09f), (false), (_S1893), (false)));
+                hit_4 = _S2316;
                 b_10 = b_11;
                 throughput_11 = throughput_9;
-                spread_2 = _S2223;
+                counts_7 = _S2311;
+                spread_2 = _S2270;
                 width_4 = width_8;
-                sky_pdf_2 = _S2265;
+                sky_pdf_2 = _S2314;
             }
-            if(_S1584 != int(2))
+            if(_S1606 != int(2))
             {
                 spread_2 = spread_3;
                 width_4 = width_5;
                 b_10 = b_8;
-                _S1976 = true;
+                _S2014 = true;
                 break;
             }
-            ended_0 = _S1586;
+            ended_0 = _S1608;
             throughput_9 = throughput_11;
-            _S1976 = false;
+            _S2014 = false;
             break;
         }
-        if(_S1976)
+        if(_S2014)
         {
             return ended_0;
         }
         if(viewed_1)
         {
-            _S1977 = b_10 == b_7;
+            _S2015 = b_10 == b_7;
         }
         else
         {
-            _S1977 = false;
+            _S2015 = false;
         }
-        bool _S2268 = ((&hit_4)->instance_index) == 4294967295U;
-        if(_S2268)
+        bool _S2317 = ((&hit_4)->instance_index) == 4294967295U;
+        if(_S2317)
         {
-            bool _S2269 = b_10 >= last_b_0;
-            if(_S2269)
+            bool _S2318 = b_10 >= last_b_0;
+            if(_S2318)
             {
                 passed_0 = !straight_0;
             }
@@ -8919,77 +9175,78 @@ static __device__ Shift walk_0(Domain * dom_8, Reservoir * r_9, bool replay_2, f
             }
             if(passed_0)
             {
-                return _S1586;
+                return _S1608;
             }
-            Reservoir _S2270 = chain_1;
-            FKRay _S2271 = ray_3;
-            Vertex _S2272 = prev_1;
-            NEEVertex _S2273 = nee_vertex_1;
-            Shift _S2274 = escape_0(r_9, replay_2, _S1597, _S1590, _S1588, _S1591, scale_4, _S1611, &_S2270, chain_throughput_1, b_10, &_S2271, throughput_9, density_12, &_S2272, &_S2273, sky_pdf_2, spectral_weight_1, wavelength_15, sel_8);
-            return _S2274;
+            Reservoir _S2319 = chain_1;
+            FKRay _S2320 = ray_3;
+            Vertex _S2321 = prev_1;
+            NEEVertex _S2322 = nee_vertex_1;
+            Shift _S2323 = escape_0(r_9, replay_2, _S1619, _S1612, _S1610, _S1613, scale_4, _S1633, &_S2319, chain_throughput_1, b_10, &_S2320, throughput_9, density_12, &_S2321, &_S2322, sky_pdf_2, spectral_weight_1, wavelength_15, counts_7, sel_8);
+            return _S2323;
         }
-        FKHit _S2275 = hit_4;
-        uint _S2276 = filling_2;
-        float3  _S2277 = scatter_in_0;
-        float3  _S2278 = extinction_in_0;
-        float3  _S2279 = weight_2;
-        float3  _S2280 = glowed_0;
-        bool _S2281 = b_10 >= last_b_0;
-        float3  _S2282 = _slang_select(_S2281, _S1585,_S2280);
-        float3  _S2283 = (&ray_3)->origin + make_float3 (_S2275.distance) * (&ray_3)->unit_direction;
-        (&ray_3)->origin = _S2283;
-        bool _S2284 = (fcptVaryingUsed());
-        if(_S2284)
+        FKHit _S2324 = hit_4;
+        uint _S2325 = filling_2;
+        float3  _S2326 = scatter_in_0;
+        float3  _S2327 = extinction_in_0;
+        float3  _S2328 = weight_2;
+        float3  _S2329 = glowed_0;
+        bool _S2330 = b_10 >= last_b_0;
+        float3  _S2331 = _slang_select(_S2330, _S1607,_S2329);
+        float3  _S2332 = (&ray_3)->origin + make_float3 (_S2324.distance) * (&ray_3)->unit_direction;
+        (&ray_3)->origin = _S2332;
+        bool _S2333 = (fcptVaryingUsed());
+        if(_S2333)
         {
-            _S1978 = _S2276 != 4294967295U;
+            _S2016 = _S2325 != 4294967295U;
         }
         else
         {
-            _S1978 = false;
+            _S2016 = false;
         }
-        if(_S1978)
+        if(_S2016)
         {
-            if(_S1812)
+            if(_S1847)
             {
-                float3  _S2285 = pathColor(throughput_9 * _S2282, spectral_weight_1, wavelength_15);
-                float3  _S2286 = _S2285 / make_float3 (density_12);
-                float3  _S2287 = sel_8->glow + _S2286;
-                sel_8->glow = _S2287;
+                float3  _S2334 = pathColor(throughput_9 * _S2331, spectral_weight_1, wavelength_15);
+                float3  _S2335 = _S2334 / make_float3 (density_12);
+                float3  _S2336 = sel_8->glow + _S2335;
+                sel_8->glow = _S2336;
             }
             else
             {
             }
-            float3  _S2288 = throughput_9 * _S2279;
-            throughput_11 = _S2288;
+            float3  _S2337 = throughput_9 * _S2328;
+            throughput_11 = _S2337;
         }
         else
         {
-            bool _S2289 = any_1(_S2278 > _S1585);
-            if(_S2289)
+            bool _S2338 = any_1(_S2327 > _S1607);
+            if(_S2338)
             {
-                float3  _S2290 = flightWeight_0(_S2277, _S2278, _S2275.distance, false);
-                float3  _S2291 = throughput_9 * _S2290;
-                throughput_11 = _S2291;
+                float3  _S2339 = flightWeight_0(_S2326, _S2327, _S2324.distance, false);
+                float3  _S2340 = throughput_9 * _S2339;
+                throughput_11 = _S2340;
             }
             else
             {
                 throughput_11 = throughput_9;
             }
         }
-        float width_9 = width_4 + spread_2 * _S2275.distance;
-        viewed_0 = _S1977;
+        float width_9 = width_4 + spread_2 * _S2324.distance;
+        viewed_0 = _S2015;
         width_3 = width_9;
         throughput_3 = throughput_11;
+        counts_6 = counts_7;
         density_11 = density_12;
         sky_pdf_1 = sky_pdf_2;
         spread_1 = spread_2;
-        uint _S2178 = b_10 + 1U;
-        raster_1 = _S1723;
-        b_7 = _S2178;
-        layer_1 = _S2177;
+        uint _S2224 = b_10 + 1U;
+        raster_1 = _S1751;
+        b_7 = _S2224;
+        layer_1 = _S2223;
         passed_0 = passes_0;
     }
-    return _S1586;
+    return _S1608;
 }
 
 __device__ static const FixedArray<float, 4>  HAIR_TILTS_0 = { {
@@ -9038,11 +9295,11 @@ static __device__ float3  acos_0(float3  x_26)
 
 __device__ Random normal_distribution(uint state_4)
 {
-    Random _S2292 = pcg(state_4);
-    Random _S2293 = pcg(_S2292.state);
-    float _S2294 = 6.28318548202514648f * _S2292.value;
-    float _S2295 = (F32_sqrt((-2.0f * clamp_0((F32_log((_S2293.value))), -8.388607e+06f, 0.0f))));
-    return Random_x24init_0(_S2293.state, _S2295 * (F32_cos((_S2294))));
+    Random _S2341 = pcg(state_4);
+    Random _S2342 = pcg(_S2341.state);
+    float _S2343 = 6.28318548202514648f * _S2341.value;
+    float _S2344 = (F32_sqrt((-2.0f * clamp_0((F32_log((_S2342.value))), -8.388607e+06f, 0.0f))));
+    return Random_x24init_0(_S2342.state, _S2344 * (F32_cos((_S2343))));
 }
 
 struct RandomSphere
@@ -9053,80 +9310,80 @@ struct RandomSphere
 
 static __device__ RandomSphere RandomSphere_x24init_0(uint state_5, float3  value_2)
 {
-    RandomSphere _S2296;
-    (&_S2296)->state = state_5;
-    (&_S2296)->value = value_2;
-    return _S2296;
+    RandomSphere _S2345;
+    (&_S2345)->state = state_5;
+    (&_S2345)->value = value_2;
+    return _S2345;
 }
 
 __device__ RandomSphere random_sphere(uint state_6)
 {
-    Random _S2297 = normal_distribution(state_6);
-    Random _S2298 = normal_distribution(_S2297.state);
-    Random _S2299 = normal_distribution(_S2298.state);
-    float3  _S2300 = make_float3 (_S2297.value, _S2298.value, _S2299.value);
-    float3  _S2301 = ((((_S2300)) * make_float3(rnorm3df(((_S2300)).x, ((_S2300)).y, ((_S2300)).z))));
-    return RandomSphere_x24init_0(_S2299.state, _S2301);
+    Random _S2346 = normal_distribution(state_6);
+    Random _S2347 = normal_distribution(_S2346.state);
+    Random _S2348 = normal_distribution(_S2347.state);
+    float3  _S2349 = make_float3 (_S2346.value, _S2347.value, _S2348.value);
+    float3  _S2350 = ((((_S2349)) * make_float3(rnorm3df(((_S2349)).x, ((_S2349)).y, ((_S2349)).z))));
+    return RandomSphere_x24init_0(_S2348.state, _S2350);
 }
 
 __device__ float3  worldToTangent(float3  v_12, float3  n_16)
 {
     float3  a_10 = make_float3 (0.0f, 1.0f, 0.0f);
-    bool _S2302 = (F32_abs((dot_0(n_16, a_10)))) > 0.9999847412109375f;
+    bool _S2351 = (F32_abs((dot_0(n_16, a_10)))) > 0.9999847412109375f;
     float3  a_11;
-    if(_S2302)
+    if(_S2351)
     {
-        float3  _S2303 = make_float3 (1.0f, 0.0f, 0.0f);
-        a_11 = _S2303;
+        float3  _S2352 = make_float3 (1.0f, 0.0f, 0.0f);
+        a_11 = _S2352;
     }
     else
     {
         a_11 = a_10;
     }
-    float3  _S2304 = cross_0(n_16, a_11);
-    float3  _S2305 = ((((_S2304)) * make_float3(rnorm3df(((_S2304)).x, ((_S2304)).y, ((_S2304)).z))));
-    float3  _S2306 = cross_0(n_16, _S2305);
-    return make_float3 (dot_0(v_12, _S2305), dot_0(v_12, n_16), dot_0(v_12, _S2306));
+    float3  _S2353 = cross_0(n_16, a_11);
+    float3  _S2354 = ((((_S2353)) * make_float3(rnorm3df(((_S2353)).x, ((_S2353)).y, ((_S2353)).z))));
+    float3  _S2355 = cross_0(n_16, _S2354);
+    return make_float3 (dot_0(v_12, _S2354), dot_0(v_12, n_16), dot_0(v_12, _S2355));
 }
 
 __device__ Matrix<float, 3, 3>  normalMapTBN(float3  p0_0, float3  p1_0, float3  p2_0, float2  uv0_0, float2  uv1_0, float2  uv2_0, float3  n_17)
 {
     float3  t_12;
-    float3  _S2307 = p1_0 - p0_0;
-    float3  _S2308 = p2_0 - p0_0;
-    float2  _S2309 = uv1_0 - uv0_0;
-    float2  _S2310 = uv2_0 - uv0_0;
-    float _S2311 = _S2309.x;
-    float _S2312 = _S2310.y;
-    float _S2313 = _S2309.y;
-    float _S2314 = _S2310.x;
-    float _S2315 = _S2311 * _S2312 - _S2313 * _S2314;
-    float _S2316 = 1.0f / _S2315;
-    float3  t_13 = (_S2307 * make_float3 (_S2312) - _S2308 * make_float3 (_S2313)) * make_float3 (_S2316);
-    float3  _S2317 = (_S2308 * make_float3 (_S2311) - _S2307 * make_float3 (_S2314)) * make_float3 (_S2316);
+    float3  _S2356 = p1_0 - p0_0;
+    float3  _S2357 = p2_0 - p0_0;
+    float2  _S2358 = uv1_0 - uv0_0;
+    float2  _S2359 = uv2_0 - uv0_0;
+    float _S2360 = _S2358.x;
+    float _S2361 = _S2359.y;
+    float _S2362 = _S2358.y;
+    float _S2363 = _S2359.x;
+    float _S2364 = _S2360 * _S2361 - _S2362 * _S2363;
+    float _S2365 = 1.0f / _S2364;
+    float3  t_13 = (_S2356 * make_float3 (_S2361) - _S2357 * make_float3 (_S2362)) * make_float3 (_S2365);
+    float3  _S2366 = (_S2357 * make_float3 (_S2360) - _S2356 * make_float3 (_S2363)) * make_float3 (_S2365);
     for(;;)
     {
-        float3  _S2318 = t_13 - n_17 * make_float3 (dot_0(n_17, t_13));
-        bool _S2319 = (dot_0(_S2318, _S2318)) > 0.0f;
-        if(_S2319)
+        float3  _S2367 = t_13 - n_17 * make_float3 (dot_0(n_17, t_13));
+        bool _S2368 = (dot_0(_S2367, _S2367)) > 0.0f;
+        if(_S2368)
         {
-            float3  _S2320 = ((((_S2318)) * make_float3(rnorm3df(((_S2318)).x, ((_S2318)).y, ((_S2318)).z))));
-            t_12 = _S2320;
+            float3  _S2369 = ((((_S2367)) * make_float3(rnorm3df(((_S2367)).x, ((_S2367)).y, ((_S2367)).z))));
+            t_12 = _S2369;
             break;
         }
-        float3  _S2321 = tangentToWorld(make_float3 (1.0f, 0.0f, 0.0f), n_17);
-        float3  _S2322 = ((((_S2321)) * make_float3(rnorm3df(((_S2321)).x, ((_S2321)).y, ((_S2321)).z))));
-        t_12 = _S2322;
+        float3  _S2370 = tangentToWorld(make_float3 (1.0f, 0.0f, 0.0f), n_17);
+        float3  _S2371 = ((((_S2370)) * make_float3(rnorm3df(((_S2370)).x, ((_S2370)).y, ((_S2370)).z))));
+        t_12 = _S2371;
         break;
     }
-    bool _S2323 = (dot_0(cross_0(n_17, t_12), _S2317)) > 0.0f;
-    if(_S2323)
+    bool _S2372 = (dot_0(cross_0(n_17, t_12), _S2366)) > 0.0f;
+    if(_S2372)
     {
-        float3  _S2324 = negate_0(t_12);
-        t_12 = _S2324;
+        float3  _S2373 = negate_0(t_12);
+        t_12 = _S2373;
     }
-    float3  _S2325 = cross_0(n_17, t_12);
-    return makeMatrix<float, 3, 3> (t_12, _S2325, n_17);
+    float3  _S2374 = cross_0(n_17, t_12);
+    return makeMatrix<float, 3, 3> (t_12, _S2374, n_17);
 }
 
 __device__ float3  tangentToWorldNormalMap(float3  v_13, Matrix<float, 3, 3>  tbn_0)
@@ -9136,57 +9393,57 @@ __device__ float3  tangentToWorldNormalMap(float3  v_13, Matrix<float, 3, 3>  tb
 
 __device__ float geometryOffset(float3  t0_0, float3  t1_0, float3  t2_2, float3  n0_0, float3  n1_0, float3  n2_0, float3  geometry_n_5, float3  uvw_0, float3  position_1)
 {
-    float3  _S2326 = t1_0 - t0_0;
-    float3  _S2327 = t2_2 - t0_0;
-    float3  _S2328 = t2_2 - t1_0;
-    float _S2329 = (F32_min((length_0(_S2326)), ((F32_min((length_0(_S2327)), (length_0(_S2328)))))));
-    float3  _S2330 = make_float3 (distance_1(position_1, t0_0), distance_1(position_1, t1_0), distance_1(position_1, t2_2));
-    float3  _S2331 = ((((n0_0)) * make_float3(rnorm3df(((n0_0)).x, ((n0_0)).y, ((n0_0)).z))));
-    float _S2332 = dot_0(geometry_n_5, _S2331);
-    float3  _S2333 = ((((n1_0)) * make_float3(rnorm3df(((n1_0)).x, ((n1_0)).y, ((n1_0)).z))));
-    float _S2334 = dot_0(geometry_n_5, _S2333);
-    float3  _S2335 = ((((n2_0)) * make_float3(rnorm3df(((n2_0)).x, ((n2_0)).y, ((n2_0)).z))));
-    float3  _S2336 = acos_0(min_1(abs_0(make_float3 (_S2332, _S2334, dot_0(geometry_n_5, _S2335))), make_float3 (1.0f)));
-    float3  _S2337 = clamp_1(tan_0(_S2336), make_float3 (0.0f), make_float3 (0.78539818525314331f));
-    return clamp_0(dot_0(_S2330 * _S2337, uvw_0), 0.0f, _S2329 * 0.125f);
+    float3  _S2375 = t1_0 - t0_0;
+    float3  _S2376 = t2_2 - t0_0;
+    float3  _S2377 = t2_2 - t1_0;
+    float _S2378 = (F32_min((length_0(_S2375)), ((F32_min((length_0(_S2376)), (length_0(_S2377)))))));
+    float3  _S2379 = make_float3 (distance_1(position_1, t0_0), distance_1(position_1, t1_0), distance_1(position_1, t2_2));
+    float3  _S2380 = ((((n0_0)) * make_float3(rnorm3df(((n0_0)).x, ((n0_0)).y, ((n0_0)).z))));
+    float _S2381 = dot_0(geometry_n_5, _S2380);
+    float3  _S2382 = ((((n1_0)) * make_float3(rnorm3df(((n1_0)).x, ((n1_0)).y, ((n1_0)).z))));
+    float _S2383 = dot_0(geometry_n_5, _S2382);
+    float3  _S2384 = ((((n2_0)) * make_float3(rnorm3df(((n2_0)).x, ((n2_0)).y, ((n2_0)).z))));
+    float3  _S2385 = acos_0(min_1(abs_0(make_float3 (_S2381, _S2383, dot_0(geometry_n_5, _S2384))), make_float3 (1.0f)));
+    float3  _S2386 = clamp_1(tan_0(_S2385), make_float3 (0.0f), make_float3 (0.78539818525314331f));
+    return clamp_0(dot_0(_S2379 * _S2386, uvw_0), 0.0f, _S2378 * 0.125f);
 }
 
 __device__ bool passesLight(float transmission_2, float3  translucent_1)
 {
-    bool _S2338 = transmission_2 > 0.0f;
-    bool _S2339;
-    if(_S2338)
+    bool _S2387 = transmission_2 > 0.0f;
+    bool _S2388;
+    if(_S2387)
     {
-        _S2339 = true;
+        _S2388 = true;
     }
     else
     {
-        float _S2340 = rgb_to_greyscale(translucent_1);
-        _S2339 = _S2340 > 0.0f;
+        float _S2389 = rgb_to_greyscale(translucent_1);
+        _S2388 = _S2389 > 0.0f;
     }
-    return _S2339;
+    return _S2388;
 }
 
 __device__ Weights normalWeights(float3  in_dir_18, float3  n_18, BSDFMaterial material_33, float eta_i_14, float eta_o_13)
 {
-    float3  _S2341 = negate_0(in_dir_18);
-    float _S2342 = sign_0(dot_0(n_18, _S2341));
-    float3  _S2343 = n_18 * make_float3 (_S2342);
-    CoatFrame _S2344 = coatFrame(material_33, _S2343);
-    float3  _S2345 = make_float3 (0.0f);
-    bool _S2346 = (material_33.coat) > 0.0f;
-    float3  _S2347 = _slang_select(_S2346, _S2344.normal,_S2345);
-    AnisotropicFrame _S2348 = anisotropicFrame(material_33, _S2343);
-    SheenProfile _S2349 = sheenProfile(_S2341, _S2343, material_33);
-    float3  _S2350 = coatSeries(_S2344, material_33);
-    Weights _S2351 = lobeWeights(in_dir_18, _S2341, _S2343, _S2343, _S2347, _S2343, _S2347, _S2348, _S2349, _S2344, _S2350, material_33, eta_i_14, eta_o_13);
-    return _S2351;
+    float3  _S2390 = negate_0(in_dir_18);
+    float _S2391 = sign_0(dot_0(n_18, _S2390));
+    float3  _S2392 = n_18 * make_float3 (_S2391);
+    CoatFrame _S2393 = coatFrame(material_33, _S2392);
+    float3  _S2394 = make_float3 (0.0f);
+    bool _S2395 = (material_33.coat) > 0.0f;
+    float3  _S2396 = _slang_select(_S2395, _S2393.normal,_S2394);
+    AnisotropicFrame _S2397 = anisotropicFrame(material_33, _S2392);
+    SheenProfile _S2398 = sheenProfile(_S2390, _S2392, material_33);
+    float3  _S2399 = coatSeries(_S2393, material_33);
+    Weights _S2400 = lobeWeights(in_dir_18, _S2390, _S2392, _S2392, _S2396, _S2392, _S2396, _S2397, _S2398, _S2393, _S2399, material_33, eta_i_14, eta_o_13);
+    return _S2400;
 }
 
 __device__ float stratifiedWavelengthU(uint pixel_1, uint n_19, float u_6)
 {
-    uint _S2352 = wavelengthStratum(pixel_1, n_19);
-    return (float(_S2352) + u_6) / 128.0f;
+    uint _S2401 = wavelengthStratum(pixel_1, n_19);
+    return (float(_S2401) + u_6) / 128.0f;
 }
 
 __device__ float3  straightThrough(BSDFMaterial material_34)
@@ -9196,86 +9453,86 @@ __device__ float3  straightThrough(BSDFMaterial material_34)
 
 __device__ float hairRow(float3  in_dir_19, float3  t_14, float3  out_dir_5, uint p_16, float w_20, float alpha_9, uint nt_0)
 {
-    uint _S2353 = p_16 % 4U;
-    float _S2354 = w_20 * HAIR_WIDTHS_0[_S2353];
-    float _S2355 = (F32_asin((clamp_0(dot_0(out_dir_5, t_14), -1.0f, 1.0f)))) - (F32_asin((clamp_0(dot_0(in_dir_19, t_14), -1.0f, 1.0f)))) - HAIR_TILTS_0[_S2353] * alpha_9;
-    return ((F32_asinh((_S2355 / _S2354))) / (F32_asinh((3.14159274101257324f / _S2354))) + 1.0f) * 0.5f * float(nt_0);
+    uint _S2402 = p_16 % 4U;
+    float _S2403 = w_20 * HAIR_WIDTHS_0[_S2402];
+    float _S2404 = (F32_asin((clamp_0(dot_0(out_dir_5, t_14), -1.0f, 1.0f)))) - (F32_asin((clamp_0(dot_0(in_dir_19, t_14), -1.0f, 1.0f)))) - HAIR_TILTS_0[_S2402] * alpha_9;
+    return ((F32_asinh((_S2404 / _S2403))) / (F32_asinh((3.14159274101257324f / _S2403))) + 1.0f) * 0.5f * float(nt_0);
 }
 
 __device__ float hairColumn(float3  in_dir_20, float3  t_15, float3  out_dir_6, uint np_0)
 {
-    float3  _S2356 = worldToTangent(out_dir_6, t_15);
-    float3  _S2357 = worldToTangent(in_dir_20, t_15);
-    return (F32_frac((((F32_atan2((_S2356.z), (_S2356.x + 1.17549435082228751e-38f))) - (F32_atan2((- _S2357.z), (1.17549435082228751e-38f - _S2357.x)))) / 6.28318548202514648f + 0.5f))) * float(np_0);
+    float3  _S2405 = worldToTangent(out_dir_6, t_15);
+    float3  _S2406 = worldToTangent(in_dir_20, t_15);
+    return (F32_frac((((F32_atan2((_S2405.z), (_S2405.x + 1.17549435082228751e-38f))) - (F32_atan2((- _S2406.z), (1.17549435082228751e-38f - _S2406.x)))) / 6.28318548202514648f + 0.5f))) * float(np_0);
 }
 
 __device__ float3  hairDirection(float3  in_dir_21, float3  t_16, uint p_17, float row_0, float column_0, float w_21, float alpha_10, uint nt_1, uint np_1)
 {
-    float3  _S2358 = worldToTangent(in_dir_21, t_16);
-    uint _S2359 = p_17 % 4U;
-    float _S2360 = w_21 * HAIR_WIDTHS_0[_S2359];
-    float _S2361 = (F32_asin((clamp_0(dot_0(in_dir_21, t_16), -1.0f, 1.0f)))) + HAIR_TILTS_0[_S2359] * alpha_10 + _S2360 * (F32_sinh(((row_0 * 2.0f / float(nt_1) - 1.0f) * (F32_asinh((3.14159274101257324f / _S2360))))));
-    float _S2362 = column_0 * 2.0f * 3.14159274101257324f / float(np_1) - 3.14159274101257324f + (F32_atan2((- _S2358.z), (1.17549435082228751e-38f - _S2358.x)));
-    float _S2363 = (F32_cos((_S2361)));
-    float3  _S2364 = tangentToWorld(make_float3 (_S2363 * (F32_cos((_S2362))), (F32_sin((_S2361))), _S2363 * (F32_sin((_S2362)))), t_16);
-    return _S2364;
+    float3  _S2407 = worldToTangent(in_dir_21, t_16);
+    uint _S2408 = p_17 % 4U;
+    float _S2409 = w_21 * HAIR_WIDTHS_0[_S2408];
+    float _S2410 = (F32_asin((clamp_0(dot_0(in_dir_21, t_16), -1.0f, 1.0f)))) + HAIR_TILTS_0[_S2408] * alpha_10 + _S2409 * (F32_sinh(((row_0 * 2.0f / float(nt_1) - 1.0f) * (F32_asinh((3.14159274101257324f / _S2409))))));
+    float _S2411 = column_0 * 2.0f * 3.14159274101257324f / float(np_1) - 3.14159274101257324f + (F32_atan2((- _S2407.z), (1.17549435082228751e-38f - _S2407.x)));
+    float _S2412 = (F32_cos((_S2410)));
+    float3  _S2413 = tangentToWorld(make_float3 (_S2412 * (F32_cos((_S2411))), (F32_sin((_S2410))), _S2412 * (F32_sin((_S2411)))), t_16);
+    return _S2413;
 }
 
 __device__ float3  occluderTransmittance(float3  toward_1, float3  n_20, BSDFMaterial material_35, float coverage_1)
 {
-    float3  _S2365 = make_float3 (0.0f);
-    bool _S2366 = (material_35.ior) == 1.0f;
-    float3  through_3;
-    if(_S2366)
+    float3  _S2414 = make_float3 (0.0f);
+    bool _S2415 = (material_35.ior) == 1.0f;
+    float3  through_4;
+    if(_S2415)
     {
-        float3  _S2367 = straightThrough(material_35);
-        through_3 = _S2367;
+        float3  _S2416 = straightThrough(material_35);
+        through_4 = _S2416;
     }
     else
     {
-        through_3 = _S2365;
+        through_4 = _S2414;
     }
-    CoatFrame _S2368 = coatFrame(material_35, n_20);
-    bool _S2369 = (_S2368.ior) > 0.0f;
-    if(_S2369)
+    CoatFrame _S2417 = coatFrame(material_35, n_20);
+    bool _S2418 = (_S2417.ior) > 0.0f;
+    if(_S2418)
     {
-        float _S2370 = fresnel((F32_abs((dot_0(_S2368.normal, toward_1)))), 1.0f, _S2368.ior);
-        float3  _S2371 = mix_0(make_float3 (1.0f), make_float3 (1.0f - _S2370) * material_35.coat_tint, material_35.coat);
-        float3  through_4 = through_3 * _S2371;
-        through_3 = through_4;
+        float _S2419 = fresnel((F32_abs((dot_0(_S2417.normal, toward_1)))), 1.0f, _S2417.ior);
+        float3  _S2420 = mix_0(make_float3 (1.0f), make_float3 (1.0f - _S2419) * material_35.coat_tint, material_35.coat);
+        float3  through_5 = through_4 * _S2420;
+        through_4 = through_5;
     }
-    return through_3 * make_float3 (coverage_1) + make_float3 (1.0f - coverage_1);
+    return through_4 * make_float3 (coverage_1) + make_float3 (1.0f - coverage_1);
 }
 
 __device__ SampleBSDF sampleClosures(float3  in_dir_22, float3  n_21, uint offset_7, uint count_10, float wavelength_17, float eta_i_15, float eta_o_14, uint random_init_1)
 {
-    ClosurePick_0 _S2372 = closuresPick_0(in_dir_22, n_21, offset_7, count_10, wavelength_17, random_init_1);
-    float3  _S2373 = make_float3 (0.0f);
-    SampleBSDF _S2374 = SampleBSDF_x24init_0(_S2373, _S2373, 0U, false, 0U, 0.0f);
-    SampleBSDF sample_1 = _S2374;
-    bool _S2375 = !((_S2372.total_4) > 0.0f);
-    if(_S2375)
+    ClosurePick_0 _S2421 = closuresPick_0(in_dir_22, n_21, offset_7, count_10, wavelength_17, random_init_1);
+    float3  _S2422 = make_float3 (0.0f);
+    SampleBSDF _S2423 = SampleBSDF_x24init_0(_S2422, _S2422, 0U, false, 0U, 0.0f);
+    SampleBSDF sample_1 = _S2423;
+    bool _S2424 = !((_S2421.total_4) > 0.0f);
+    if(_S2424)
     {
         return sample_1;
     }
-    SampleBSDF _S2376 = sampleBSDF(in_dir_22, n_21, _S2372.material_25, eta_i_15, eta_o_14, _S2372.facets_5, random_init_1, make_float2 (0.0f));
-    sample_1 = _S2376;
-    float3  _S2377 = (&sample_1)->throughput * make_float3 (_S2372.total_4);
-    (&sample_1)->throughput = _S2377;
-    bool _S2378 = count_10 > 1U;
-    bool _S2379;
-    if(_S2378)
+    SampleBSDF _S2425 = sampleBSDF(in_dir_22, n_21, _S2421.material_25, eta_i_15, eta_o_14, _S2421.facets_5, random_init_1, make_float2 (0.0f));
+    sample_1 = _S2425;
+    float3  _S2426 = (&sample_1)->throughput * make_float3 (_S2421.total_4);
+    (&sample_1)->throughput = _S2426;
+    bool _S2427 = count_10 > 1U;
+    bool _S2428;
+    if(_S2427)
     {
-        _S2379 = ((&sample_1)->pdf) > 0.0f;
+        _S2428 = ((&sample_1)->pdf) > 0.0f;
     }
     else
     {
-        _S2379 = false;
+        _S2428 = false;
     }
-    if(_S2379)
+    if(_S2428)
     {
         float density_17;
-        float3  _S2380 = closuresBSDF(in_dir_22, (&sample_1)->unit_direction, n_21, offset_7, count_10, wavelength_17, eta_i_15, eta_o_14, (&sample_1)->refracted, random_init_1, &density_17);
+        float3  _S2429 = closuresBSDF(in_dir_22, (&sample_1)->unit_direction, n_21, offset_7, count_10, wavelength_17, eta_i_15, eta_o_14, (&sample_1)->refracted, random_init_1, &density_17);
         (&sample_1)->pdf = density_17;
     }
     return sample_1;
@@ -9284,81 +9541,81 @@ __device__ SampleBSDF sampleClosures(float3  in_dir_22, float3  n_21, uint offse
 __device__ float rayLight(FKLight light_5, float4  a_row_0, float4  b_row_0, FKRay ray_4, float max_len_1)
 {
     float3  a_12 = float3 {a_row_0.x, a_row_0.y, a_row_0.z};
-    float3  _S2381 = float3 {b_row_0.x, b_row_0.y, b_row_0.z};
-    bool _S2382 = !((dot_0(a_12, a_12)) > 0.0f);
-    bool _S2383;
-    if(_S2382)
+    float3  _S2430 = float3 {b_row_0.x, b_row_0.y, b_row_0.z};
+    bool _S2431 = !((dot_0(a_12, a_12)) > 0.0f);
+    bool _S2432;
+    if(_S2431)
     {
-        _S2383 = (a_row_0.w) > 0.0f;
+        _S2432 = (a_row_0.w) > 0.0f;
     }
     else
     {
-        _S2383 = false;
+        _S2432 = false;
     }
     float3  a_13;
     float3  b_12;
-    if(_S2383)
+    if(_S2432)
     {
-        Matrix<float, 3, 3>  _S2384 = softDisk(light_5.position, light_5.variance, ray_4.origin);
-        float3  _S2385 = _S2384.rows[int(1)] - _S2384.rows[int(0)];
-        float3  _S2386 = _S2384.rows[int(2)] - _S2384.rows[int(0)];
-        a_13 = _S2385;
-        b_12 = _S2386;
+        Matrix<float, 3, 3>  _S2433 = softDisk(light_5.position, light_5.variance, ray_4.origin);
+        float3  _S2434 = _S2433.rows[int(1)] - _S2433.rows[int(0)];
+        float3  _S2435 = _S2433.rows[int(2)] - _S2433.rows[int(0)];
+        a_13 = _S2434;
+        b_12 = _S2435;
     }
     else
     {
         a_13 = a_12;
-        b_12 = _S2381;
+        b_12 = _S2430;
     }
-    float _S2387 = dot_0(a_13, a_13);
-    bool _S2388 = !(_S2387 > 0.0f);
-    if(_S2388)
+    float _S2436 = dot_0(a_13, a_13);
+    bool _S2437 = !(_S2436 > 0.0f);
+    if(_S2437)
     {
-        FKRay _S2389 = ray_4;
-        float _S2390 = raySphere_0(light_5.position, light_5.variance, &_S2389, max_len_1);
-        return _S2390;
+        FKRay _S2438 = ray_4;
+        float _S2439 = raySphere_0(light_5.position, light_5.variance, &_S2438, max_len_1);
+        return _S2439;
     }
-    float3  _S2391 = cross_0(a_13, b_12);
-    float _S2392 = dot_0(ray_4.unit_direction, _S2391);
-    bool _S2393 = !(_S2392 > 0.0f);
-    if(_S2393)
+    float3  _S2440 = cross_0(a_13, b_12);
+    float _S2441 = dot_0(ray_4.unit_direction, _S2440);
+    bool _S2442 = !(_S2441 > 0.0f);
+    if(_S2442)
     {
         return 4.294967296e+09f;
     }
-    float _S2394 = dot_0(light_5.position - ray_4.origin, _S2391) / _S2392;
-    bool _S2395 = _S2394 > 0.0000152587890625f;
-    if(_S2395)
+    float _S2443 = dot_0(light_5.position - ray_4.origin, _S2440) / _S2441;
+    bool _S2444 = _S2443 > 0.0000152587890625f;
+    if(_S2444)
     {
-        _S2383 = _S2394 < max_len_1;
+        _S2432 = _S2443 < max_len_1;
     }
     else
     {
-        _S2383 = false;
+        _S2432 = false;
     }
-    bool _S2396 = !_S2383;
-    if(_S2396)
+    bool _S2445 = !_S2432;
+    if(_S2445)
     {
         return 4.294967296e+09f;
     }
-    float3  _S2397 = ray_4.origin + make_float3 (_S2394) * ray_4.unit_direction - light_5.position;
-    float _S2398 = dot_0(_S2397, a_13) / _S2387;
-    float _S2399 = dot_0(_S2397, b_12) / dot_0(b_12, b_12);
-    float2  _S2400 = make_float2 (_S2398, _S2399);
-    float _S2401 = (F32_max((_S2398 * _S2398), (_S2399 * _S2399)));
-    float _S2402 = dot_1(_S2400, _S2400);
-    bool _S2403 = (a_row_0.w) > 0.0f;
-    float _S2404 = _slang_select(_S2403, _S2402,_S2401);
-    bool _S2405 = _S2404 <= 1.0f;
-    float _S2406 = _slang_select(_S2405, _S2394,4.294967296e+09f);
-    return _S2406;
+    float3  _S2446 = ray_4.origin + make_float3 (_S2443) * ray_4.unit_direction - light_5.position;
+    float _S2447 = dot_0(_S2446, a_13) / _S2436;
+    float _S2448 = dot_0(_S2446, b_12) / dot_0(b_12, b_12);
+    float2  _S2449 = make_float2 (_S2447, _S2448);
+    float _S2450 = (F32_max((_S2447 * _S2447), (_S2448 * _S2448)));
+    float _S2451 = dot_1(_S2449, _S2449);
+    bool _S2452 = (a_row_0.w) > 0.0f;
+    float _S2453 = _slang_select(_S2452, _S2451,_S2450);
+    bool _S2454 = _S2453 <= 1.0f;
+    float _S2455 = _slang_select(_S2454, _S2443,4.294967296e+09f);
+    return _S2455;
 }
 
 __device__ Shift walk_hook(Domain dom_9, Reservoir r_10, bool replay_3, float scale_5, Selection * sel_9)
 {
-    Domain _S2407 = dom_9;
-    Reservoir _S2408 = r_10;
-    Shift _S2409 = walk_0(&_S2407, &_S2408, replay_3, scale_5, sel_9);
-    return _S2409;
+    Domain _S2456 = dom_9;
+    Reservoir _S2457 = r_10;
+    Shift _S2458 = walk_0(&_S2456, &_S2457, replay_3, scale_5, sel_9);
+    return _S2458;
 }
 
 __device__ void restir_initial_hook(uint3  global_invocation_id_3)
@@ -9404,11 +9661,11 @@ __device__ uint noiseWhite(uint x_27, uint y_6, uint t_17, uint size_1)
         {
             break;
         }
-        uint _S2410 = size_1 - 1U;
-        uint _S2411 = (x_27 + size_1 / 2U) & _S2410;
-        bool _S2412 = i_36 < 2U;
-        uint _S2413 = _slang_select(_S2412, x_27,_S2411);
-        uint l_5 = _S2413;
+        uint _S2459 = size_1 - 1U;
+        uint _S2460 = (x_27 + size_1 / 2U) & _S2459;
+        bool _S2461 = i_36 < 2U;
+        uint _S2462 = _slang_select(_S2461, x_27,_S2460);
+        uint l_5 = _S2462;
         uint r_11 = y_6;
         uint k_17 = 0U;
         for(;;)
@@ -9420,91 +9677,91 @@ __device__ uint noiseWhite(uint x_27, uint y_6, uint t_17, uint size_1)
             {
                 break;
             }
-            uint _S2414 = hash(((r_11 ^ (t_17 << 16U)) ^ (k_17 << 28U)) ^ ((i_36 & 1U) << 31U));
-            uint _S2415 = l_5 ^ (_S2414 & _S2410);
+            uint _S2463 = hash(((r_11 ^ (t_17 << 16U)) ^ (k_17 << 28U)) ^ ((i_36 & 1U) << 31U));
+            uint _S2464 = l_5 ^ (_S2463 & _S2459);
             uint k_18 = k_17 + 1U;
             l_5 = r_11;
-            r_11 = _S2415;
+            r_11 = _S2464;
             k_17 = k_18;
         }
-        uint _S2416 = l_5 + r_11 * size_1;
-        uint _S2417 = size_1 * size_1;
-        bool _S2418 = _S2417 >= 65536U;
-        if(_S2418)
+        uint _S2465 = l_5 + r_11 * size_1;
+        uint _S2466 = size_1 * size_1;
+        bool _S2467 = _S2466 >= 65536U;
+        if(_S2467)
         {
-            uint _S2419 = _S2416 / (_S2417 / 65536U);
-            ranks_0[i_36] = _S2419;
+            uint _S2468 = _S2465 / (_S2466 / 65536U);
+            ranks_0[i_36] = _S2468;
         }
         else
         {
-            uint _S2420 = 65536U / _S2417;
-            uint _S2421 = _S2416 * _S2420;
-            ranks_0[i_36] = _S2421;
+            uint _S2469 = 65536U / _S2466;
+            uint _S2470 = _S2465 * _S2469;
+            ranks_0[i_36] = _S2470;
         }
         uint i_37 = i_36 + 1U;
         i_36 = i_37;
     }
-    bool _S2422 = (ranks_0[int(0)]) == 65535U;
-    bool _S2423;
-    if(_S2422)
+    bool _S2471 = (ranks_0[int(0)]) == 65535U;
+    bool _S2472;
+    if(_S2471)
     {
-        _S2423 = (ranks_0[int(1)]) == 65535U;
+        _S2472 = (ranks_0[int(1)]) == 65535U;
     }
     else
     {
-        _S2423 = false;
+        _S2472 = false;
     }
-    bool _S2424 = (ranks_0[int(2)]) == 65535U;
-    bool _S2425;
-    if(_S2424)
+    bool _S2473 = (ranks_0[int(2)]) == 65535U;
+    bool _S2474;
+    if(_S2473)
     {
-        _S2425 = (ranks_0[int(3)]) == 65535U;
-    }
-    else
-    {
-        _S2425 = false;
-    }
-    if(_S2423)
-    {
-        _S2423 = (ranks_0[int(3)]) != 65535U;
+        _S2474 = (ranks_0[int(3)]) == 65535U;
     }
     else
     {
-        _S2423 = false;
+        _S2474 = false;
     }
-    if(_S2423)
+    if(_S2472)
     {
-        _S2423 = true;
+        _S2472 = (ranks_0[int(3)]) != 65535U;
     }
     else
     {
-        if(_S2425)
+        _S2472 = false;
+    }
+    if(_S2472)
+    {
+        _S2472 = true;
+    }
+    else
+    {
+        if(_S2474)
         {
-            _S2423 = (ranks_0[int(1)]) != 65535U;
+            _S2472 = (ranks_0[int(1)]) != 65535U;
         }
         else
         {
-            _S2423 = false;
+            _S2472 = false;
         }
     }
-    uint _S2426 = ranks_0[int(0)];
-    uint _S2427 = ranks_0[int(1)];
-    uint _S2428 = ranks_0[int(3)];
-    uint _S2429 = _slang_select(_S2423, _S2428,_S2427);
-    return _S2426 | (_S2429 << 16U);
+    uint _S2475 = ranks_0[int(0)];
+    uint _S2476 = ranks_0[int(1)];
+    uint _S2477 = ranks_0[int(3)];
+    uint _S2478 = _slang_select(_S2472, _S2477,_S2476);
+    return _S2475 | (_S2478 << 16U);
 }
 
 __device__ uint3  noiseBlock(uint sweep_0, uint colour_0, uint block_0, uint size_2)
 {
-    uint _S2430 = hash(sweep_0 * 7919U + 1U);
-    uint _S2431 = size_2 / 16U;
-    uint _S2432 = block_0 % _S2431;
-    uint _S2433 = block_0 / _S2431;
-    uint _S2434 = _S2433 % _S2431;
-    uint _S2435 = block_0 / (_S2431 * _S2431);
-    uint3  _S2436 = make_uint3 (_S2432, _S2434, _S2435);
-    uint3  _S2437 = make_uint3 (colour_0 & 1U, (colour_0 >> 1U) & 1U, colour_0 >> 2U);
-    return _S2436 * make_uint3 (16U) + _S2437 * make_uint3 (8U) + make_uint3 (_S2430 & 7U, (_S2430 >> 3U) & 7U, (_S2430 >> 6U) & 7U);
+    uint _S2479 = hash(sweep_0 * 7919U + 1U);
+    uint _S2480 = size_2 / 16U;
+    uint _S2481 = block_0 % _S2480;
+    uint _S2482 = block_0 / _S2480;
+    uint _S2483 = _S2482 % _S2480;
+    uint _S2484 = block_0 / (_S2480 * _S2480);
+    uint3  _S2485 = make_uint3 (_S2481, _S2483, _S2484);
+    uint3  _S2486 = make_uint3 (colour_0 & 1U, (colour_0 >> 1U) & 1U, colour_0 >> 2U);
+    return _S2485 * make_uint3 (16U) + _S2486 * make_uint3 (8U) + make_uint3 (_S2479 & 7U, (_S2479 >> 3U) & 7U, (_S2479 >> 6U) & 7U);
 }
 
 #undef Matrix

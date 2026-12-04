@@ -158,9 +158,11 @@ struct Reservoir {
     Hit rc;
     // Direction leaving the reconnection vertex and the radiance arriving along it
     float3 dir, radiance;
+    // Bounces of each kind of the path past the reconnection vertex, as fcptBounceLimits() packs them
+    unsigned bounces;
 };
-// The 56-byte tail of a reservoir stored apart from its 16-byte header (seed, path, w, c)
-struct ReservoirTail { float3 f; float jac; Hit rc; float3 dir, radiance; };
+// The 60-byte tail of a reservoir stored apart from its 16-byte header (seed, path, w, c)
+struct ReservoirTail { float3 f; float jac; Hit rc; float3 dir, radiance; unsigned bounces; };
 static_assert(sizeof(uint4) + sizeof(ReservoirTail) == sizeof(Reservoir), "split reservoir keeps size");
 // Integrand of a sample shifted into another pixel times the Jacobian determinant of the shift, and the latter
 struct Shift { float3 f; float jac; };

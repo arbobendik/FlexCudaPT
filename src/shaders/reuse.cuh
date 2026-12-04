@@ -13,7 +13,7 @@ static __device__ int4 fcptPairing(int2 texel, unsigned t) {
 }
 static __device__ Reservoir loadReservoir(const uint4* heads, const ReservoirTail* tails, unsigned i) {
     const uint4 h = heads[i]; const ReservoirTail t = tails[i];
-    return {h.x, h.y, __uint_as_float(h.z), __uint_as_float(h.w), t.f, t.jac, t.rc, t.dir, t.radiance};
+    return {h.x, h.y, __uint_as_float(h.z), __uint_as_float(h.w), t.f, t.jac, t.rc, t.dir, t.radiance, t.bounces};
 }
 static __device__ Reservoir fcptLoadReservoirTemporal(int2 p) {
     return loadReservoir(hookScene().temporalHead, hookScene().temporal, pixelIndex(p));
