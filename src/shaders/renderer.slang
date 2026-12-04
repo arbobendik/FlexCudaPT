@@ -1970,10 +1970,12 @@ struct VkScene : IScene {
     float3x3 invViewMatrix() { return float3x3(float3(0), float3(0), float3(0)); }
     void storeColor(int2 p, uint layer, float4 color) {}
     bool restirUsed() { return scene.settings.restir != 0; }
-    // The world seen along a path whose camera ray hits nothing, at its share of the pixel's paths; none blind
+    // The world seen along a path whose camera ray hits nothing, clamped as direct light, at its share of the pixel's
+    // paths; none blind
     float3 missed(int2 p, FKDomain dom, float scale) {
         if (dom.spread < 0) return float3(0, 0, 0);
-        return environment(scene, normalize(dom.x1 - dom.x0), Ray(true, false, LOBE_NONE, 1, 0)) / scene.settings.paths;
+        return clampContribution(environment(scene, normalize(dom.x1 - dom.x0), Ray(true, false, LOBE_NONE, 1, 0)),
+            scene.settings.clampDirect) / scene.settings.paths;
     }
     // Added to the pixel's sum: the initial pass's with its sample counted, the spatial pass's without; through a
     // custom camera times the throughput of the pixel's own sample, stored by its own thread in the initial pass
