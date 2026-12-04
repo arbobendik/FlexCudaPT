@@ -51,7 +51,9 @@ def extract(path, names):  # The named functions of a source, each from its line
     return '\n'.join(out)
 NAMES = ['uint rotate', 'uint jenkins', 'float fade', 'float wrapped', 'float dfade', 'noiseGradient', 'fbmGradient',
     'float3 fractalGradient']
-CU = ('#include <cmath>\n#define __device__\n#define __noinline__\nstruct float3 { float x, y, z; };\n'
+CU = ('#include <cmath>\n#include <cstring>\n#define __device__\n#define __noinline__\n'
+    'struct float3 { float x, y, z; };\n'
+    'float __int_as_float(int i) { float f; memcpy(&f, &i, 4); return f; }\n'
     'struct float4 { float x, y, z, w; };\nfloat3 make_float3(float x, float y, float z) { return {x, y, z}; }\n'
     'float4 make_float4(float x, float y, float z, float w) { return {x, y, z, w}; }\n'
     '#define OP(o) float3 operator o(float3 a, float3 b) { return {a.x o b.x, a.y o b.y, a.z o b.z}; }\n'

@@ -454,25 +454,41 @@ __device__ __noinline__ float fractal(float3 p, float3 params, float3 extra, flo
     }
 }
 __device__ float dfade(float t) { return 30 * t * t * (t - 1) * (t - 1); }
-// noise()'s 3D value in w, its gradient in x, y, z: corners' terms s . f, of the hashed signed axes s, weighed by
-// w = fade(f + 1) toward the corner, 1 - fade(f) away from it, per axis
+// noise()'s 3D value in w, its gradient in x, y, z: corners' terms s . f, of the hashed signed axes s, weighed per
+// axis by fade(t) toward the corner and 1 - fade(t) away from it, t the point in its cell; along each row of x, the
+// terms' blend and their difference, whose weights' derivatives fade'(t) carry
 __device__ float4 noiseGradient(float3 p) {
     p = make_float3(wrapped(p.x), wrapped(p.y), wrapped(p.z));
-    const float3 low = make_float3(floorf(p.x), floorf(p.y), floorf(p.z)), one = make_float3(1, 1, 1);
-    float4 n = make_float4(0, 0, 0, 0);
-    for (unsigned corner = 0; corner < 8; ++corner) {
-        const float3 d = make_float3(corner & 1, corner >> 1 & 1, corner >> 2), f = p - low - d, t = f + d;
-        const unsigned h = jenkins(3, int(low.x) + int(d.x), int(low.y) + int(d.y), int(low.z) + int(d.z)) & 15;
-        // u on x below 8, else y; v on y below 4, on x at 12 and 14, else z; negated by bits 0 and 1
-        const float3 s = make_float3(h < 8, h >= 8, 0) * float(1 - int(h & 1) * 2)
-            + make_float3(h == 12 || h == 14, h < 4, h >= 4 && h != 12 && h != 14) * float(1 - int(h & 2));
-        const float3 w = make_float3(fade(t.x), fade(t.y), fade(t.z)) * (d * 2 - one) + (one - d);
-        const float3 dw = make_float3(dfade(t.x), dfade(t.y), dfade(t.z)) * (d * 2 - one);
-        const float term = dot(s, f), weight = w.x * w.y * w.z;
-        const float3 g = make_float3(dw.x * w.y * w.z, w.x * dw.y * w.z, w.x * w.y * dw.z) * term + s * weight;
-        n = make_float4(n.x + g.x, n.y + g.y, n.z + g.z, n.w + weight * term);
+    const float3 low = make_float3(floorf(p.x), floorf(p.y), floorf(p.z)), t = p - low;
+    const float wx[2] = {1 - fade(t.x), fade(t.x)}, wy[2] = {1 - fade(t.y), fade(t.y)};
+    const float wz[2] = {1 - fade(t.z), fade(t.z)};
+    const float dy[2] = {-dfade(t.y), dfade(t.y)}, dz[2] = {-dfade(t.z), dfade(t.z)};
+    float value = 0, across = 0;
+    float3 gradient = make_float3(0, 0, 0);
+#pragma unroll
+    for (int z = 0; z < 2; ++z) {
+#pragma unroll
+        for (int y = 0; y < 2; ++y) {
+            float terms[2];
+#pragma unroll
+            for (int x = 0; x < 2; ++x) {
+                const unsigned h = jenkins(3, int(low.x) + x, int(low.y) + y, int(low.z) + z) & 15;
+                // u on x below 8, else y; v on y below 4, on x at 12 and 14, else z; negated by bits 0 and 1; as masks
+                const int su = 0x3F800000 | int(h & 1) << 31, sv = 0x3F800000 | int(h & 2) << 30;
+                const int vx = -int(h == 12 || h == 14), vy = -int(h < 4);
+                const float3 s = make_float3(__int_as_float(su & -int(h < 8)) + __int_as_float(sv & vx),
+                    __int_as_float(su & -int(h >= 8)) + __int_as_float(sv & vy), __int_as_float(sv & ~(vx | vy)));
+                terms[x] = dot(s, t - make_float3(x, y, z));
+                gradient = gradient + s * (wx[x] * wy[y] * wz[z]);
+            }
+            const float row = wx[0] * terms[0] + wx[1] * terms[1];
+            value += wy[y] * wz[z] * row;
+            across += wy[y] * wz[z] * (terms[1] - terms[0]);
+            gradient = gradient + make_float3(0, dy[y] * wz[z], wy[y] * dz[z]) * row;
+        }
     }
-    return n * 0.9820f;
+    gradient.x += dfade(t.x) * across;
+    return make_float4(gradient.x, gradient.y, gradient.z, value) * 0.9820f;
 }
 // fractal()'s fBm of sum and gradient g over maxamp: 0.5 sum / maxamp + 0.5 of type 0, sum of type 1
 __device__ float4 fbmGradient(float sum, float3 g, float maxamp, float type) {
