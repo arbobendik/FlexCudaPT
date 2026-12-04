@@ -1126,8 +1126,8 @@ exporter = exported()
 exporter.start, exporter.requests = lambda depsgraph: Viewport.engine.start(exporter, depsgraph), io.BytesIO()
 edge.inputs['Roughness'].default_value += 0.1
 Viewport.engine.start(exporter, types.SimpleNamespace(scene_eval=depsgraph.scene_eval,
-    object_instances=bpy.context.evaluated_depsgraph_get().object_instances, updates=[types.SimpleNamespace(id=material,
-    is_updated_geometry=False, is_updated_transform=False)]))
+    object_instances=bpy.context.evaluated_depsgraph_get().object_instances, scene=depsgraph.scene, mode=depsgraph.mode,
+    updates=[types.SimpleNamespace(id=material, is_updated_geometry=False, is_updated_transform=False)]))
 assert numpy.frombuffer(exporter.requests.getvalue(), 'I', count=1)[0] == flex.STEPS, 'linked duplicate updates steps'
 edge.inputs['Roughness'].default_value -= 0.1
 bpy.data.objects.remove(twin)
@@ -2089,7 +2089,7 @@ def volumed():  # Volume objects
         change(), bpy.context.view_layer.update(), bpy.app.handlers.depsgraph_update_post.remove(handler)
         depsgraph = bpy.context.evaluated_depsgraph_get()
         return types.SimpleNamespace(scene_eval=depsgraph.scene_eval, object_instances=depsgraph.object_instances,
-            updates=updates)
+            scene=depsgraph.scene, mode=depsgraph.mode, updates=updates)
     # The viewport's export reads a grid once: not again for the updates its read makes, nor once its volume moved,
     # but once its geometry changed
     reads, read = [], module['lattice']
@@ -2697,8 +2697,8 @@ def churned(material):  # Of a value edited in the material after Blender copied
     material.node_tree.nodes['Principled BSDF'].inputs['Roughness'].default_value += 0.1
     depsgraph = bpy.context.evaluated_depsgraph_get()
     Viewport.engine.start(exporter, types.SimpleNamespace(scene_eval=depsgraph.scene_eval,
-        object_instances=depsgraph.object_instances, updates=[types.SimpleNamespace(id=material,
-        is_updated_geometry=False, is_updated_transform=False)]))
+        object_instances=depsgraph.object_instances, scene=depsgraph.scene, mode=depsgraph.mode,
+        updates=[types.SimpleNamespace(id=material, is_updated_geometry=False, is_updated_transform=False)]))
     for group in [group for group in bpy.data.node_groups if group.name.startswith('churn')]:
         bpy.data.node_groups.remove(group)
     return numpy.frombuffer(exporter.requests.getvalue(), 'I', count=1)[0]
@@ -2754,7 +2754,8 @@ for device in ('OPTIX', 'VULKAN'):
     roughness.default_value = 0.6
     depsgraph = bpy.context.evaluated_depsgraph_get()
     edit = types.SimpleNamespace(scene_eval=depsgraph.scene_eval, object_instances=depsgraph.object_instances,
-        updates=[types.SimpleNamespace(id=material, is_updated_geometry=False, is_updated_transform=False)])
+        scene=depsgraph.scene, mode=depsgraph.mode, updates=[types.SimpleNamespace(id=material,
+        is_updated_geometry=False, is_updated_transform=False)])
     assert numpy.allclose(watched(sky_drawn, kept, edit), sky_drawn(Viewport(), depsgraph), atol=2e-3), \
         ('kept sky viewport', device)
 
