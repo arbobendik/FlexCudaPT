@@ -3697,7 +3697,11 @@ for animate, expected in ((lambda: (keys(bpy.data.objects['moving'], 'location',
     frames = [numpy.array(bpy.data.images.load(scene.render.frame_path(frame=frame)).pixels).reshape(SIZE, SIZE,
         4)[..., :3] for frame in (1, 2)]
     assert kinds == [flex.SCENE, expected] and len({engine() for engine in engines}) == 1, f'frames kept {expected}'
-    assert all(map(numpy.array_equal, frames, fresh)), f'frames as exported anew {expected}'
+    # Each frame as exported anew to rounding: either render may run the native tier from a request boundary on, as its
+    # compile ends, which differs from the special by fmad's rounding alone, a path at a sampling threshold rarely
+    # diverging; under 0.5% of the pixels off by more than 1e-3
+    assert all(numpy.mean(numpy.abs(frame - alone) > 1e-3) < 0.005 for frame, alone in zip(frames, fresh)), \
+        f'frames as exported anew {expected}'
     with bpy.data.libraries.load(bpy.app.tempdir + 'during.blend') as (_, saved): saved.scenes = [scene.name]
     assert during == [False] * 2 and not any(s.render.use_persistent_data for s in (scene, saved.scenes[0])), \
         f'user persistent data {expected}'
