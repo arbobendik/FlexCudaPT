@@ -27,7 +27,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES };
+    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, NOISE_D };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -552,6 +552,47 @@ float noise(float3 p, float w, int dims) {
             return value;
     }
 }
+float dfade(float t) { return 30 * t * t * (t - 1) * (t - 1); }
+// noise()'s 3D value in w, its gradient in x, y, z: corners' terms s . f, of the hashed signed axes s, weighed by
+// w = fade(f + 1) toward the corner, 1 - fade(f) away from it, per axis
+float4 noiseGradient(float3 p) {
+    p = float3(wrapped(p.x), wrapped(p.y), wrapped(p.z));
+    const float3 low = floor(p);
+    float4 n = float4(0, 0, 0, 0);
+    for (uint corner = 0; corner < 8; ++corner) {
+        const float3 d = float3(corner & 1, corner >> 1 & 1, corner >> 2), f = p - low - d, t = f + d;
+        const uint h = jenkins(3, uint(int(low.x + d.x)), uint(int(low.y + d.y)), uint(int(low.z + d.z))) & 15;
+        // u on x below 8, else y; v on y below 4, on x at 12 and 14, else z; negated by bits 0 and 1
+        const float3 s = float3(float(h < 8), float(h >= 8), 0) * float(1 - int(h & 1) * 2)
+            + float3(float(h == 12 || h == 14), float(h < 4), float(h >= 4 && h != 12 && h != 14)) * (1 - int(h & 2));
+        const float3 w = float3(fade(t.x), fade(t.y), fade(t.z)) * (d * 2 - 1) + (1 - d);
+        const float3 dw = float3(dfade(t.x), dfade(t.y), dfade(t.z)) * (d * 2 - 1);
+        const float term = dot(s, f), weight = w.x * w.y * w.z;
+        n += float4(float3(dw.x * w.y * w.z, w.x * dw.y * w.z, w.x * w.y * dw.z) * term + s * weight, weight * term);
+    }
+    return n * 0.9820f;
+}
+// fractal()'s fBm of sum and gradient g over maxamp: 0.5 sum / maxamp + 0.5 of type 0, sum of type 1
+float4 fbmGradient(float sum, float3 g, float maxamp, float type) {
+    return float4(g * (type + (1 - type) * 0.5f / maxamp), type * sum + (1 - type) * (0.5f * sum / maxamp + 0.5f));
+}
+// fractal()'s 3D fBm of extra.z 0 or 1 at p, and its gradient's dot products with dpx and dpy
+[noinline] float3 fractalGradient(float3 p, float3 params, float3 extra, float3 dpx, float3 dpy) {
+    const float detail = min(max(params.x, 0), 15), roughness = max(params.y, 0), rmd = detail - floor(detail);
+    float scale = 1, amp = 1, maxamp = 0, sum = 0;
+    float3 g = float3(0, 0, 0);
+    for (int i = 0; i <= int(detail); ++i, maxamp += amp, amp *= roughness, scale *= params.z) {
+        const float4 n = noiseGradient(p * scale);
+        sum += n.w * amp;
+        g += n.xyz * (amp * scale);
+    }
+    float4 fbm = fbmGradient(sum, g, maxamp, extra.z);
+    if (rmd != 0) {
+        const float4 n = noiseGradient(p * scale);
+        fbm = mix(fbm, fbmGradient(sum + n.w * amp, g + n.xyz * (amp * scale), maxamp + amp, extra.z), rmd);
+    }
+    return float3(fbm.w, dot(fbm.xyz, dpx), dot(fbm.xyz, dpy));
+}
 #ifdef EXTENDED
 // The lattice coordinate x wrapped into [0, n), n = floor(period) where n >= 1: x - n floor(x / n) = (x % n + n) % n
 int tiled(int x, float period) { const int n = int(floor(period)); return n >= 1 ? (x % n + n) % n : x; }
@@ -936,6 +977,10 @@ float footprint(Scene* scene, Ray ray, float3 position, bool world) { // The wor
         CASE(NOISE) top -= 3;
             stack[top - 1] = float3(1, 1, 1) * fractal(stack[top - 1], stack[top], stack[top + 1], stack[top + 2].x,
                 int(stack[top + 2].y));
+            break;
+        CASE(NOISE_D) top -= 4;
+            stack[top - 1] = fractalGradient(stack[top - 1], stack[top], stack[top + 1], stack[top + 2],
+                stack[top + 3]);
             break;
         BINARY(POWER, power(a, b))
         CASE(EXPONENT) stack[top - 1] = exp(stack[top - 1]); break;

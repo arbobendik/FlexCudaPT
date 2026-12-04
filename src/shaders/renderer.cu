@@ -453,6 +453,50 @@ __device__ __noinline__ float fractal(float3 p, float3 params, float3 extra, flo
             return value;
     }
 }
+__device__ float dfade(float t) { return 30 * t * t * (t - 1) * (t - 1); }
+// noise()'s 3D value in w, its gradient in x, y, z: corners' terms s . f, of the hashed signed axes s, weighed by
+// w = fade(f + 1) toward the corner, 1 - fade(f) away from it, per axis
+__device__ float4 noiseGradient(float3 p) {
+    p = make_float3(wrapped(p.x), wrapped(p.y), wrapped(p.z));
+    const float3 low = make_float3(floorf(p.x), floorf(p.y), floorf(p.z)), one = make_float3(1, 1, 1);
+    float4 n = make_float4(0, 0, 0, 0);
+    for (unsigned corner = 0; corner < 8; ++corner) {
+        const float3 d = make_float3(corner & 1, corner >> 1 & 1, corner >> 2), f = p - low - d, t = f + d;
+        const unsigned h = jenkins(3, int(low.x) + int(d.x), int(low.y) + int(d.y), int(low.z) + int(d.z)) & 15;
+        // u on x below 8, else y; v on y below 4, on x at 12 and 14, else z; negated by bits 0 and 1
+        const float3 s = make_float3(h < 8, h >= 8, 0) * float(1 - int(h & 1) * 2)
+            + make_float3(h == 12 || h == 14, h < 4, h >= 4 && h != 12 && h != 14) * float(1 - int(h & 2));
+        const float3 w = make_float3(fade(t.x), fade(t.y), fade(t.z)) * (d * 2 - one) + (one - d);
+        const float3 dw = make_float3(dfade(t.x), dfade(t.y), dfade(t.z)) * (d * 2 - one);
+        const float term = dot(s, f), weight = w.x * w.y * w.z;
+        const float3 g = make_float3(dw.x * w.y * w.z, w.x * dw.y * w.z, w.x * w.y * dw.z) * term + s * weight;
+        n = make_float4(n.x + g.x, n.y + g.y, n.z + g.z, n.w + weight * term);
+    }
+    return n * 0.9820f;
+}
+// fractal()'s fBm of sum and gradient g over maxamp: 0.5 sum / maxamp + 0.5 of type 0, sum of type 1
+__device__ float4 fbmGradient(float sum, float3 g, float maxamp, float type) {
+    const float3 scaled = g * (type + (1 - type) * 0.5f / maxamp);
+    return make_float4(scaled.x, scaled.y, scaled.z, type * sum + (1 - type) * (0.5f * sum / maxamp + 0.5f));
+}
+// fractal()'s 3D fBm of extra.z 0 or 1 at p, and its gradient's dot products with dpx and dpy
+__device__ __noinline__ float3 fractalGradient(float3 p, float3 params, float3 extra, float3 dpx, float3 dpy) {
+    const float detail = fminf(fmaxf(params.x, 0), 15), roughness = fmaxf(params.y, 0), rmd = detail - floorf(detail);
+    float scale = 1, amp = 1, maxamp = 0, sum = 0;
+    float3 g = make_float3(0, 0, 0);
+    for (int i = 0; i <= int(detail); ++i, maxamp += amp, amp *= roughness, scale *= params.z) {
+        const float4 n = noiseGradient(p * scale);
+        sum += n.w * amp;
+        g = g + make_float3(n.x, n.y, n.z) * (amp * scale);
+    }
+    float4 fbm = fbmGradient(sum, g, maxamp, extra.z);
+    if (rmd != 0) {
+        const float4 n = noiseGradient(p * scale);
+        fbm = mix(fbm, fbmGradient(sum + n.w * amp, g + make_float3(n.x, n.y, n.z) * (amp * scale), maxamp + amp,
+            extra.z), rmd);
+    }
+    return make_float3(fbm.w, dot(make_float3(fbm.x, fbm.y, fbm.z), dpx), dot(make_float3(fbm.x, fbm.y, fbm.z), dpy));
+}
 #ifdef EXTENDED
 // The lattice coordinate x wrapped into [0, n), n = floor(period) where n >= 1: x - n floor(x / n) = (x % n + n) % n
 __device__ int tiled(int x, float period) { const int n = int(floorf(period)); return n >= 1 ? (x % n + n) % n : x; }
@@ -891,6 +935,7 @@ OP op_MAGIC(float3 a, float3 b) { return magic(a, b); }
 OP op_VORONOI(float3 a, float3 b, float3 c, float3 d, float3 e) { return fractalVoronoi(a, b, c, d, e); }
 OP op_WHITE_NOISE(float3 a, float3 b) { return white(a, int(b.x), b.y != 0, b.z); }
 OP op_NOISE(float3 a, float3 b, float3 c, float3 d) { return make_float3(1, 1, 1) * fractal(a, b, c, d.x, d.y); }
+OP op_NOISE_D(float3 a, float3 b, float3 c, float3 d, float3 e) { return fractalGradient(a, b, c, d, e); }
 OP op_POWER(float3 a, float3 b) { return each(a, b, power); }
 OP op_EXPONENT(float3 a) { return each(a, [](float a) { return expf(a); }); }
 OP op_MINIMUM(float3 a, float3 b) { return each(a, b, [](float a, float b) { return fminf(a, b); }); }
@@ -1024,6 +1069,7 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
         CASE(VORONOI) top -= 4; top[-1] = op_VORONOI(top[-1], top[0], top[1], top[2], top[3]); break;
         CASE(WHITE_NOISE) --top; top[-1] = op_WHITE_NOISE(top[-1], *top); break;
         CASE(NOISE) top -= 3; top[-1] = op_NOISE(top[-1], top[0], top[1], top[2]); break;
+        CASE(NOISE_D) top -= 4; top[-1] = op_NOISE_D(top[-1], top[0], top[1], top[2], top[3]); break;
         BINARY(POWER)
         CASE(EXPONENT) top[-1] = op_EXPONENT(top[-1]); break;
         BINARY(MINIMUM)
