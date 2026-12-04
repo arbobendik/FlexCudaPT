@@ -11,12 +11,14 @@ static __device__ int4 fcptPairing(int2 texel, unsigned t) {
     const char2 delta = hookScene().pairing[t][texel.y * sizes[t] + texel.x];
     return make_int4(delta.x, delta.y, 0, 0);
 }
-static __device__ Reservoir loadReservoir(const uint4* heads, const ReservoirTail* tails, unsigned i) {
+static __device__ Reservoir loadReservoir(const uint4* heads, const ReservoirTail* tails, const unsigned* bounces,
+    unsigned i) {
     const uint4 h = heads[i]; const ReservoirTail t = tails[i];
-    return {h.x, h.y, __uint_as_float(h.z), __uint_as_float(h.w), t.f, t.jac, t.rc, t.dir, t.radiance, t.bounces};
+    return {h.x, h.y, __uint_as_float(h.z), __uint_as_float(h.w), t.f, t.jac, t.rc, t.dir, t.radiance, bounces[i]};
 }
 static __device__ Reservoir fcptLoadReservoirTemporal(int2 p) {
-    return loadReservoir(hookScene().temporalHead, hookScene().temporal, pixelIndex(p));
+    const Scene& scene = hookScene();
+    return loadReservoir(scene.temporalHead, scene.temporal, scene.temporalBounces, pixelIndex(p));
 }
 // A reservoir's layer 0 as the passes read it: seed, path, unbiased contribution weight, confidence
 static __device__ uint4 fcptReservoirPrevious(int2 q, unsigned layer) {

@@ -161,9 +161,12 @@ struct Reservoir {
     // Bounces of each kind of the path past the reconnection vertex, as fcptBounceLimits() packs them
     unsigned bounces;
 };
-// The 60-byte tail of a reservoir stored apart from its 16-byte header (seed, path, w, c)
-struct ReservoirTail { float3 f; float jac; Hit rc; float3 dir, radiance; unsigned bounces; };
-static_assert(sizeof(uint4) + sizeof(ReservoirTail) == sizeof(Reservoir), "split reservoir keeps size");
+// The 56-byte tail of a reservoir stored apart from its 16-byte header (seed, path, w, c) and its bounces, which would
+// pad it to 64
+struct ReservoirTail { float3 f; float jac; Hit rc; float3 dir, radiance; };
+static_assert(sizeof(ReservoirTail) == 56, "a tail of no padding");
+// A stored reservoir's bytes: its header, tail and bounces
+constexpr unsigned long long RESERVOIR_BYTES = sizeof(uint4) + sizeof(ReservoirTail) + sizeof(unsigned);
 // Integrand of a sample shifted into another pixel times the Jacobian determinant of the shift, and the latter
 struct Shift { float3 f; float jac; };
 // Of the scene: whether ReSTIR reuses paths, whether it lowers temporal reuse where samples repeat, which biases it, the
@@ -199,6 +202,7 @@ struct Scene {
     unsigned box; // The instance of the world's box, NONE without
     Material* materials; LightNode* lights; unsigned long long* trails; Op* ops; float4* texels; unsigned count; Camera camera;
     ReservoirTail *previous, *initial, *temporal; uint4 *previousHead, *initialHead, *temporalHead;
+    unsigned *previousBounces, *initialBounces, *temporalBounces;
     float* duplication; Shift* shifts; char2* pairing[3];
     unsigned frame; Camera previousCamera; Settings settings;
     float4* mean; float2* flow; float* trust; unsigned *seen, *previousSeen; float3* previousVertices;
