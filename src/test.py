@@ -5921,6 +5921,17 @@ gate = portal.nodes.new('ShaderNodeBsdfRayPortal')
 gate.inputs['Color'].default_value = (0.8, 0.4, 0.2, 1)
 portal.links.new(gate.outputs[0], portal.get_output_node('CYCLES').inputs['Surface'])
 assert numpy.allclose(render().mean((0, 1)), (0.8, 0.4, 0.2), rtol=0.01), 'ray portal'
+# A Transparent BSDF tints by its color once per hit, as Cycles: a sheet of it reads that color, a closed box of it,
+# crossed twice, the color squared
+for name, create, z in (('clear sheet', lambda bm: bmesh.ops.create_grid(bm, size=1), 0),
+        ('clear box', lambda bm: bmesh.ops.create_cube(bm, size=1), -0.75)):
+    tree = shape(name, create, (0, 0, z)).id_data
+    (clear := tree.nodes.new('ShaderNodeBsdfTransparent')).inputs['Color'].default_value = (0.8, 0.4, 0.2, 1)
+    tree.links.new(clear.outputs[0], tree.get_output_node('CYCLES').inputs['Surface'])
+for shown, read in (('clear sheet', (0.8, 0.4, 0.2)), ('clear box', (0.64, 0.16, 0.04))):
+    for name in ('portal', 'clear sheet', 'clear box'): bpy.data.objects[name].hide_render = name != shown
+    assert numpy.allclose(render().mean((0, 1)), read, rtol=0.01), shown
+bpy.data.objects['clear box'].hide_render = True
 bpy.data.objects['portal'].hide_render, scene.camera.location.z, scene.flex_bounces = True, 4, 16
 spheres = shape('refraction', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=64, v_segments=32, radius=1),
     (0, 0, 0)).id_data
