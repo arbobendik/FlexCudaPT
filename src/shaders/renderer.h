@@ -214,6 +214,7 @@ struct Scene {
     float4* lamps; unsigned lampCount; // Per point, spot or area light, whose material follows the world's, its center
     // and radius, a flat one's below 0 how far off its face rays meet it, FK's shape rows, the second's w its power,
     // and the axis it shines along and its cone's cosine
+    unsigned lampsSeen; // How many of them the camera sees: none, and camera rays look for no lamp
     unsigned* queue; // The shift queue
     const Scene* anchor; // The anchor's scene, in its record
     unsigned width, height; // The image's size, which shift passes launched over their queue need
