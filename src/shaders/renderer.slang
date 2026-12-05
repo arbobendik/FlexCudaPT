@@ -111,6 +111,7 @@ struct Scene {
     float4* albedo; float4* normal; float4* specular; float* depth; // OptiX's alone: the denoisers' guides
     float2* specularFlow; float4* deferred; float4* mirrors; float2 jitter; float2 previousJitter; uint guiding;
     ClosureSlot* closures; uint closureCount; // Per launched thread its hit's closures as shaded
+    uint items; float4* regenerated; // Path regeneration's, which runs on OptiX alone
 };
 // The images' textures, bindless: RGBA8 ones as their bytes, others as their floats' words
 [[vk::binding(0, 0)]] Texture2D<uint4> textures[];
@@ -1965,6 +1966,11 @@ struct VkScene : IScene {
         const float3 through = scene.lensed != nullptr ? scene.lensed[index(p)] : float3(1, 1, 1);
         scene.accumulation[index(p)] += float4(color.xyz * through, color.w);
     }
+    // No path regeneration here
+    bool regenerates() { return false; }
+    uint takeItem() { return UINT_MAX; }
+    void storePathColor(uint item, float4 color) {}
+    Shift walkRegenCallable(FKDomain dom, Reservoir r, float scale, inout Selection sel) { return Shift(float3(0), 0); }
 };
 
 // Running sums of a hair table level's rows (image 0) or columns (1), RGBA by lobe, filtered at x and y

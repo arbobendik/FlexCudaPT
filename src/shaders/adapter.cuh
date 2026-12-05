@@ -16,8 +16,9 @@ static __device__ Hit nativeHit(FKHit hit) { return {hit.triangle_index, hit.ins
 // traverse starts by default, skipping the face a straight pass leaves by, if it was reached past that margin; from no
 // margin, as from a medium's vertex, skipping the face it starts on, if any. Seen straight from the camera, hidden
 // layers passed as pixelDomain passes them
-static __device__ FKHit fcptTraverseInstanceBVH(FKRay ray, bool consider_point_lights, float max_len, bool surface,
-    FKHit left, bool viewed) {
+// Inlined as the one walk had it, whose caller it was alone, beside the regenerating walk's calls
+static __device__ __forceinline__ FKHit fcptTraverseInstanceBVH(FKRay ray, bool consider_point_lights, float max_len,
+    bool surface, FKHit left, bool viewed) {
     const Scene& scene = hookScene();
     float distance = 0;
     Hit hit = surface ? traverse(scene, ray.origin, ray.unit_direction, max_len, distance, left.is_point_light
@@ -446,6 +447,11 @@ static __device__ Shift fcptWalk(FKDomain dom, Reservoir r, bool replay, float s
     const Domain native = nativeDomain(dom);
     return optixDirectCall<Shift>(replay ? 1 : 0, &native, &r, scale, sel);
 }
+// A regenerating launch's first walks, by the walk's instance that regenerates
+static __device__ Shift fcptWalkRegen(FKDomain dom, Reservoir r, float scale, Selection* sel) {
+    const Domain native = nativeDomain(dom);
+    return optixDirectCall<Shift>(0, &native, &r, scale, sel); // Its pipeline's one callable
+}
 static __device__ Shift fcptShiftPrevious(FKDomain dom, Reservoir r) {
     // Nothing to shift, or nothing seen there
     if (r.w <= 0.0f || dom.hit.instance_index == NONE) return Shift{make_float3(0, 0, 0), 0};
@@ -527,3 +533,11 @@ static __device__ void fcptAddColor(int2 p, float4 color) {
     sum = make_float4(sum.x + color.x, sum.y + color.y, sum.z + color.z, sum.w + color.w);
 }
 static __device__ unsigned fcptQueuedShifts(unsigned index) { return hookScene().queue[index]; }
+// Path regeneration: a launch's items, each thread's own pixel's the first, the next taken by the queue's first word,
+// which counts from the pixels; each item's colour stored for the gather kernel to add in sample order
+static __device__ bool fcptRegenerates() { return hookScene().items != 0; }
+static __device__ unsigned fcptTakeItem() {
+    const unsigned item = atomicAdd(hookScene().queue, 1u);
+    return item < hookScene().items ? item : NONE;
+}
+static __device__ void fcptStorePathColor(unsigned item, float4 color) { hookScene().regenerated[item] = color; }

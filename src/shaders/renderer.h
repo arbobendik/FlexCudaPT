@@ -58,6 +58,8 @@ enum Pass : unsigned { PASS_INITIAL, PASS_TEMPORAL_COUNT, PASS_TEMPORAL_PREPASS,
 static_assert(sizeof(PROGRAMS) / sizeof(*PROGRAMS) == PASS_DENOISE + 1, "a pass named per program");
 // The shift queue: dispatch size, jobs per bin and jobs written per bin of 40 bins, then the jobs
 constexpr unsigned QUEUE_HEADER = 3 + 2 * 40;
+// Path regeneration's samples per launch at most: a walk whose path ends takes the next of their paths
+constexpr unsigned REGENERATED = 4;
 // Launch parameters, bound at compile time: per step code whether the scene's programs take it
 // noise: the blue-noise tensor's side, launched, not bound
 struct Params { unsigned long long ops[2]; unsigned noise; };
@@ -223,4 +225,7 @@ struct Scene {
     unsigned guiding; // Whether a pass sums the guides: the initial pass's, where denoised
     ClosureSlot* closures; unsigned closureCount; // Per launched thread its hit's closures as shaded, of at most
     // closureCount a material
+    unsigned items; float4* regenerated; // Path regeneration's items, none where a launch regenerates none, and colour
+    // per item, a launch's sample times the pixels plus the pixel: in closureCount's padding and the record's, so that
+    // the records keep their size and every field its place
 };
