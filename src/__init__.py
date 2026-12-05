@@ -2808,7 +2808,11 @@ class Flex(bpy.types.RenderEngine):
     # visibility, those of their slots and a light's radiance, and its axes if it shapes its light by them.
     # keeping: whether a later export of this engine may take this one's rows again, as a kept engine's
     def start(self, depsgraph, keeping=False):
-        visible = [instance.object.name for instance in depsgraph.object_instances]
+        # Each instance by its object's name, and each object's looks, its camera and shadow visibility and its slots'
+        # materials, which an update of moves or of the steps alone keeps as last piped: any of them changed, all anew
+        objects = [instance.object for instance in depsgraph.object_instances]
+        visible = [ob.name for ob in objects], {ob.name: (ob.visible_camera, ob.visible_shadow, *(slot.material
+            and slot.material.name for slot in ob.material_slots)) for ob in {ob.name: ob for ob in objects}.values()}
         trees = (*bpy.data.node_groups, *(material.node_tree for material in (*bpy.data.materials, *bpy.data.worlds)))
         references = {node.object.name for tree in trees if tree for node in tree.nodes
             if node.type == 'TEX_COORD' and node.object}

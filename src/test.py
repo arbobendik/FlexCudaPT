@@ -3716,6 +3716,31 @@ flex.Flex.start = start
 gc.collect()
 assert scene.render.use_persistent_data and engines[0](), 'user persistent data kept'
 scene.render.use_persistent_data = False
+# A kept engine's F12 renders what an engine anew does after the edits Blender hands it at once: a material's value and
+# another object's camera visibility together, and a lamp's camera visibility alone
+scene = opened('kept')
+scene.camera = add(bpy.data.cameras.new('kept'), (0, 0, 2))
+scene.flex_samples, scene.flex_denoise, scene.render.use_persistent_data = 16, False, True
+floor = plane('kept floor', 0, 0, 2)
+plane('kept cover', -0.3, -0.3, 0.6)
+bpy.data.objects['kept cover'].location.z = 0.3
+add(bpy.data.lights.new('kept sun', 'SUN'), (0, 0, 0)).data.energy = 3
+lamp = add(bpy.data.lights.new('kept lamp', 'AREA'), (0.4, 0.4, 0.5), (math.pi, 0, 0))  # Facing the camera
+lamp.data.size, lamp.data.energy = 0.5, 10
+def anew():  # The F12 an engine anew renders, the kept one let go
+    scene.render.use_persistent_data = False
+    rendered = render()
+    scene.render.use_persistent_data = True
+    return rendered
+for name, edit in (('values and visibility', lambda: (setattr(floor.inputs['Base Color'], 'default_value',
+        (0.2, 0.6, 0.3, 1)), setattr(bpy.data.objects['kept cover'], 'visible_camera', False))),
+        ('lamp hidden', lambda: setattr(lamp, 'visible_camera', False))):
+    render()  # The engine kept for the edit
+    edit()
+    kept = render()
+    # To rounding: the kept engine may run the native tier, which differs from the special by fmad's rounding alone
+    assert numpy.mean(numpy.abs(kept - anew()) > 1e-3) < 0.005, ('kept export', name)
+scene.render.use_persistent_data = False
 
 # An animation's frame reusing the last frame's reservoirs reuses them against the scene they were traced in, its mean
 # within 1% of the same frame rendered alone at 256 samples: after a cube moved, reusing them at 192 samples, the
