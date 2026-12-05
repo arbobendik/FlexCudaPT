@@ -131,7 +131,11 @@ static __device__ float fkClosureWeight(unsigned offset, unsigned k);
 #ifdef PASS_KERNELS  // Or of the passes alone, FlexKernels' own kernels' (passes.cu)
 #include "flexkernels/passes.cuh"
 #else
+#ifdef REGEN_MODULE // The regenerating walk and initial pass alone, a module of their own
+#include "flexkernels/regen.cuh"
+#else
 #include "flexkernels/pathtracer.cuh"
+#endif
 #endif
 // The walk's camera domain beside the renderer's own, which its pixels keep
 typedef Domain FKDomain;
