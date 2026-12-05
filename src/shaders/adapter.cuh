@@ -450,7 +450,7 @@ static __device__ Shift fcptWalk(FKDomain dom, Reservoir r, bool replay, float s
 // A regenerating launch's first walks, by the walk's instance that regenerates
 static __device__ Shift fcptWalkRegen(FKDomain dom, Reservoir r, float scale, Selection* sel) {
     const Domain native = nativeDomain(dom);
-    return optixDirectCall<Shift>(3, &native, &r, scale, sel);
+    return optixDirectCall<Shift>(0, &native, &r, scale, sel); // Its pipeline's one callable
 }
 static __device__ Shift fcptShiftPrevious(FKDomain dom, Reservoir r) {
     // Nothing to shift, or nothing seen there
