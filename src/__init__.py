@@ -2830,16 +2830,22 @@ class Flex(bpy.types.RenderEngine):
             and custom == self.custom
         if same and all(isinstance(update.id, (bpy.types.Scene, bpy.types.Camera))
                 or getattr(update.id, 'type', '') == 'CAMERA' for update in depsgraph.updates): return
-        moved = same and all(isinstance(update.id, (bpy.types.Scene, bpy.types.Camera, bpy.types.Object,
-            bpy.types.Action)) for update in depsgraph.updates) and changed
-        # Materials' values alone changed, as an animated one's by frame: the steps go anew, while they keep their shape
-        # Blender 5.3 also flags an object's geometry where only a value of its material changed: not geometry where
-        # the object has no modifiers and its data changed in its shading alone
-        data = {update.id.original: update.is_updated_geometry for update in depsgraph.updates}
         # A camera that moved or changed changes no step, as each request carries it, unless the world's box holds its
         # near plane: neither its object nor its data geometry
         camera = lambda update: (isinstance(update.id, bpy.types.Camera)
             or getattr(update.id, 'type', '') == 'CAMERA') and self.box == 2 ** 32 - 1
+        # Of other data, what changed in its shading alone, as an Action's evaluation tags its users' at every frame:
+        # steps the update of moves pipes after it
+        retags = [update for update in depsgraph.updates if not isinstance(update.id, (bpy.types.Scene,
+            bpy.types.Camera, bpy.types.Object, bpy.types.Action, bpy.types.Image)) and not update.is_updated_geometry
+            and not update.is_updated_transform]
+        moved = same and all(isinstance(update.id, (bpy.types.Scene, bpy.types.Camera, bpy.types.Object,
+            bpy.types.Action)) or update in retags for update in depsgraph.updates) and (not retags
+            or any(update.is_updated_transform and not camera(update) for update in depsgraph.updates)) and changed
+        # Materials' values alone changed, as an animated one's by frame: the steps go anew, while they keep their shape
+        # Blender 5.3 also flags an object's geometry where only a value of its material changed: not geometry where
+        # the object has no modifiers and its data changed in its shading alone
+        data = {update.id.original: update.is_updated_geometry for update in depsgraph.updates}
         geometric = lambda update: update.is_updated_geometry and not camera(update) and not (
             isinstance(update.id, bpy.types.Object) and not update.id.modifiers
             and data.get(getattr(update.id.data, 'original', None)) is False)
@@ -3512,6 +3518,8 @@ class Flex(bpy.types.RenderEngine):
                 *(struct.pack('<I', j) + numpy.array(rows, 'f').tobytes() for j, rows in moves.items())))
             for j, rows in moves.items(): self.lights[4 * j:4 * j + 4] = rows
             self.visible = visible
+            if retags: self.start(types.SimpleNamespace(scene_eval=depsgraph.scene_eval, scene=depsgraph.scene,
+                mode=depsgraph.mode, object_instances=depsgraph.object_instances, updates=retags), keeping)
             return
         if shaded and lights != self.lights: return self.start(depsgraph, keeping)  # Lights anew
         world = scene.world and scene.world.node_tree.get_output_node('CYCLES')
