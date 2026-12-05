@@ -800,6 +800,11 @@ for viewport, prefix in ((True, 'flex_preview_'), (False, 'flex_')):
     assert layout.drawn == [prefix + name for name in ('samples', 'bounces', 'paths', 'noise_size', 'denoise')] + [
         'flex_preview_denoiser'] * viewport, prefix
 # DLSS where the renderer has it: denoise level 3 at its Upscale Mode where it runs, from 32 x 32 on OptiX, else none
+# The probes register runs at once answer as run one after another: which backends' devices run, and DLSS
+probed = lambda *command: subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL).returncode
+assert flex.runnable == tuple(key for key, suffix in flex.BACKENDS if not probed(flex.BINARY + suffix)) \
+    and flex.dlss == (probed(flex.BINARY, 'dlss'), 2)['OPTIX' not in flex.runnable], ('register probes', flex.dlss)
 if flex.dlss < 2:
     split.flex_preview_denoise, split.flex_preview_denoiser = True, 'DLSS'
     split.flex_preview_denoising_upscale_quality = 'PERFORMANCE'
