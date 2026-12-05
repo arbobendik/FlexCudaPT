@@ -366,6 +366,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     std::string helping, cached; // Its directory, of the programs' source and the PTX; the PTX's in OptiX's cache
     unsigned counted = 0; // Launches since the steps changed
     bool chosen = false; // Whether their programs were chosen since, none or some
+    std::vector<unsigned> programs; // Those chosen, whose native tier new steps keep where its source is the same
     std::vector<Tier*> retiring; // Those of earlier op sets, compiling still or awaiting their end
     // Each request accumulates up to launches more samples of its view, samples at most, and is answered with the
     // number launched, MiB used and peak, the denoising run, the sums in the shared file if any were. A new view starts
@@ -494,6 +495,19 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         if (native) retiring.push_back(std::exchange(native, nullptr));
         counted = 0, chosen = false;
     };
+    // Of the steps loaded, the native source of the programs given and its PTX's place in the cache, keyed by the
+    // source, this build, its options and its op set; and the place of the steps' last choice, keyed by the steps
+    const auto nativeKey = [&](const std::vector<unsigned>& chosen) {
+        const bool exact = std::getenv("FLEX_NATIVE_EXACT"), rare = extended(special->params);
+        const std::string text = generateNative(loaded.ops, chosen, exact), options = char('0' + 2 * exact + rare)
+            + std::to_string(special->params.ops[0]) + ',' + std::to_string(special->params.ops[1]) + nativeBuild();
+        const std::string ops((const char*)loaded.ops.data(), loaded.rows * sizeof(Op));
+        char key[17], steps[17];
+        std::snprintf(key, sizeof(key), "%016zx", std::hash<std::string>{}(text + options));
+        std::snprintf(steps, sizeof(steps), "%016zx", std::hash<std::string>{}(ops + options));
+        return std::array<std::string, 3>{text, cache + "/flex-native-" + key + ".ptx",
+            cache + "/flex-native-" + steps + ".choice"};
+    };
 #endif
     // The scene's module of the op set next: another's its own, one still compiling taken back, the generic standing in
     // as it compiles, or without one awaited; meanwhile, what else changed loads as those compile
@@ -561,15 +575,14 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             chosen = true;
             std::vector<unsigned> calls(loaded.rows); // Chosen by their calls so far
             CHECK(cuMemcpyDtoH(calls.data(), (CUdeviceptr)scene.calls, calls.size() * sizeof(unsigned)));
-            const std::vector<unsigned> programs = chooseNative(loaded.ops, calls);
-            const bool exact = std::getenv("FLEX_NATIVE_EXACT"), rare = extended(special->params);
-            const std::string text = generateNative(loaded.ops, programs, exact);
+            programs = chooseNative(loaded.ops, calls);
+            const bool rare = extended(special->params);
             std::string words[2] = {std::to_string(special->params.ops[0]),
                 std::to_string(special->params.ops[1])}; // Of its op set, which its module binds
-            char key[17]; // Its source's, of this build, its options and its op set
-            std::snprintf(key, sizeof(key), "%016zx", std::hash<std::string>{}(text + char('0' + 2 * exact + rare)
-                + words[0] + ',' + words[1] + nativeBuild()));
-            cached = cache + "/flex-native-" + key + ".ptx";
+            const auto [text, ptx, choice] = nativeKey(programs);
+            cached = ptx;
+            if (FILE* file = std::fopen(choice.c_str(), "wb")) // The choice beside, for the steps' next renderer
+                std::fwrite(programs.data(), sizeof(unsigned), programs.size(), file), std::fclose(file);
             char dir[] = "/tmp/flex-native-XXXXXX";
             if (!programs.empty() && std::filesystem::exists(cached)) adopt();
             else if (!programs.empty() && mkdtemp(dir)) { // Else compiled by the helper
@@ -586,7 +599,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         std::erase_if(retiring, [&](Tier* tier) { return compiled(*tier) && (drop(tier), true); });
         if (kind != REQUEST) {
 #ifndef VK_VERSION_1_0
-            if (kind != UPDATE) unnative(); // New steps: native programs dropped, calls counted anew
+            // New steps: native programs dropped, calls counted anew, the tier and a compile of it set aside for the
+            // steps' own
+            Tier* kept = nullptr;
+            pid_t compiling = 0;
+            if (kind != UPDATE && native) kept = std::exchange(native, nullptr);
+            if (kind != UPDATE && helper) compiling = std::exchange(helper, 0);
+            const std::string keptPtx = cached, compilingDir = helping;
+            if (kept && pipeline == kept->pipeline) use(*special);
+            if (kind != UPDATE) unnative();
 #endif
             const unsigned count = scene.count;
             kind == SCENE ? loadSteps(scene, loaded) : kind == UPDATE ? updateScene(context, scene, loaded)
@@ -609,6 +630,25 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 hit[1].points = scene.points, hit[2].lamps = scene.lamps;
                 CHECK(cuMemcpyHtoD(sbt.hitgroupRecordBase, hit, sizeof(hit))); // The strands' program reads them, loaded
             });
+#ifndef VK_VERSION_1_0
+            // Its native programs from the first launch: the tier kept where the new steps make its source the same
+            // (their programs and the op set alike), else the cached PTX of the steps' last choice; the next launches
+            // take it once compiled. A shifted call distribution keeps the old choice, a choice of these steps' own
+            if (kind != UPDATE && special) {
+                if ((kept || compiling) && nativeKey(programs)[1] == keptPtx) {
+                    native = std::exchange(kept, nullptr), helper = std::exchange(compiling, 0), helping = compilingDir;
+                    cached = keptPtx, chosen = true;
+                } else if (FILE* file = std::fopen(nativeKey({})[2].c_str(), "rb")) {
+                    std::vector<unsigned> last(loaded.rows);
+                    last.resize(std::fread(last.data(), sizeof(unsigned), last.size(), file)), std::fclose(file);
+                    if (!last.empty() && std::filesystem::exists(cached = nativeKey(last)[1]))
+                        programs = last, chosen = true, adopt();
+                }
+            }
+            if (kept) retiring.push_back(kept); // Another source: compiled anew, as before
+            if (compiling) kill(compiling, SIGKILL), waitpid(compiling, nullptr, 0),
+                std::filesystem::remove_all(compilingDir);
+#endif
             if (!scene.noiseSize) noised(512); // Its prepass, the first scene's: the default side, or a request's later
             for (unsigned bake : std::exchange(kind == SCENE ? loaded.bakes : loaded.rebakes, {})) { // A scene's, or
                 const Op& texture = loaded.ops[bake - 1]; // those new steps run again, once: numbered by its frame,
