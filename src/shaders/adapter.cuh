@@ -527,7 +527,11 @@ static __device__ void fcptAddColor(int2 p, float4 color) {
     sum = make_float4(sum.x + color.x, sum.y + color.y, sum.z + color.z, sum.w + color.w);
 }
 static __device__ unsigned fcptQueuedShifts(unsigned index) { return hookScene().queue[index]; }
-// Path regeneration: none yet
-static __device__ bool fcptRegenerates() { return false; }
-static __device__ unsigned fcptTakeItem() { return NONE; }
-static __device__ void fcptStorePathColor(unsigned, float4) {}
+// Path regeneration: a launch's items, each thread's own pixel's the first, the next taken by the queue's first word,
+// which counts from the pixels; each item's colour stored for the gather kernel to add in sample order
+static __device__ bool fcptRegenerates() { return hookScene().items != 0; }
+static __device__ unsigned fcptTakeItem() {
+    const unsigned item = atomicAdd(hookScene().queue, 1u);
+    return item < hookScene().items ? item : NONE;
+}
+static __device__ void fcptStorePathColor(unsigned item, float4 color) { hookScene().regenerated[item] = color; }
