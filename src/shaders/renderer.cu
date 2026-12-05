@@ -1727,6 +1727,11 @@ static __device__ FKDomain fkDomain(const Domain& dom);
 }
 WALK_CALLABLE(__direct_callable__first, false)
 WALK_CALLABLE(__direct_callable__walk, true)
+// A regenerating launch's first walks, which take its further paths: the walk's instance that regenerates, apart
+extern "C" __device__ Shift __direct_callable__regen(const Domain* dom, const Reservoir* r, float scale,
+    Selection* sel) {
+    return walk_regen_hook(fkDomain(*dom), *r, scale, sel);
+}
 
 // Pixel coordinates a camera sees a position at
 __device__ float2 project(VIEWING(camera), float3 position, uint3 size) {
@@ -1845,6 +1850,8 @@ extern "C" __global__ void __raygen__lights() {
 
 // Initial candidates: path trees of the pixel's primary hits, and the radiance seen right there
 extern "C" __global__ void __raygen__initial() { restir_initial_hook(optixGetLaunchIndex()); }
+// A regenerating launch's initial pass, which takes its further paths
+extern "C" __global__ void __raygen__regen() { restir_initial_regen_hook(optixGetLaunchIndex()); }
 
 // Denoiser input of the pixel and the motion of what it sees since the last denoised frame; its guides the means of its
 // paths' (guide in adapter.cuh), the normal the world's for OptiX; for DLSS, as Cycles' filter_guiding_preprocess_to_
