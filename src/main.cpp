@@ -81,21 +81,34 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #ifndef VK_VERSION_1_0
     if (nativeHelper) { // Its module of the PTX cached, as the renderer compiles it for the op set's words given, so
         // OptiX's disk cache holds it once the helper ends
-        std::string ptx;
-        if (FILE* file = std::fopen(argv[4], "rb")) {
-            char buffer[1 << 16];
-            for (size_t n; (n = std::fread(buffer, 1, sizeof(buffer), file));) ptx.append(buffer, n);
-            std::fclose(file);
-        }
+        const auto read = [](const std::string& path) {
+            std::string ptx;
+            if (FILE* file = std::fopen(path.c_str(), "rb")) {
+                char buffer[1 << 16];
+                for (size_t n; (n = std::fread(buffer, 1, sizeof(buffer), file));) ptx.append(buffer, n);
+                std::fclose(file);
+            }
+            return ptx;
+        };
+        // Beside it, compiled by the same threads so that all are cached as it ends: its regenerating half's, and the
+        // scene's module's regenerating module's of the PTX built in, whose compile a renderer ending first leaves out
+        const bool rare = argv[3][0] == '1';
+        const std::string ptxs[3] = {read(argv[4]), read(argv[4] + std::string(".regen")), std::string(
+            (const char*)(rare ? build_extended_regen_ptx : build_regen_ptx), rare ? build_extended_regen_ptx_len
+            : build_regen_ptx_len)};
         const Params words{{std::strtoull(argv[5], nullptr, 10), std::strtoull(argv[6], nullptr, 10)}};
         const OptixModuleCompileBoundValueEntry bound{0, sizeof(words.ops), &words};
         const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
-        OptixModule module;
-        OptixTask first;
-        CHECK(optixModuleCreateWithTasks(context, &options, &compile, ptx.data(), ptx.size(), nullptr, nullptr, &module,
-            &first));
-        // Its compile's tasks on every core, as the renderer's workers run them: each task run leaves more for the rest
-        std::vector<OptixTask> tasks{first};
+        OptixModule modules[3]{};
+        // Their compiles' tasks on every core, as the renderer's workers run them: each task run leaves more for the
+        // rest
+        std::vector<OptixTask> tasks;
+        for (unsigned k = 0; k < 3; ++k) if (!ptxs[k].empty()) {
+            OptixTask first;
+            CHECK(optixModuleCreateWithTasks(context, &options, &compile, ptxs[k].data(), ptxs[k].size(), nullptr,
+                nullptr, &modules[k], &first));
+            tasks.push_back(first);
+        }
         std::mutex mutex;
         std::condition_variable changed;
         unsigned running = 0;
@@ -114,7 +127,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             }
         });
         for (std::thread& thread : threads) thread.join();
-        CHECK(optixModuleDestroy(module));
+        for (OptixModule module : modules) if (module) CHECK(optixModuleDestroy(module));
         CHECK(optixDeviceContextDestroy(context));
         CHECK(cuCtxDestroy(cuda));
         return 0;
@@ -292,10 +305,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         OptixTask first;
         CHECK(optixModuleCreateWithTasks(context, &options, &compile, ptx, length, nullptr, nullptr, &tier.regenModule,
             &first));
-        OptixTask more[16]; // Its first task run here: OptiX's cache holding the module, it is compiled then, in some
-        unsigned count = 0; // 0.02 s, so that the launch regenerates at once; else its tasks follow on the workers
-        CHECK(optixTaskExecute(first, more, std::size(more), &count));
-        for (unsigned k = 0; k < count; ++k) give(more[k]);
+        // Off the launch's path: its launches regenerate once it compiled, at once where OptiX's cache holds it, as
+        // the native helper leaves the native tier's
+        give(first);
     };
 #endif
     const auto start = [&](Tier& tier) { // Its compile's first task run here: OptiX's cache holding the module, it is
