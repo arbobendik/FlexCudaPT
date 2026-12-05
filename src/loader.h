@@ -128,6 +128,7 @@ inline LightNode merge(const LightNode& a, const LightNode& b) {
     if (a.phi == 0) return b;
     if (b.phi == 0) return a;
     LightNode node{lower(a.low, b.low), upper(a.high, b.high), a.w, a.phi + b.phi, a.cos_theta_o};
+    node.facing = a.facing && b.facing; // One-sided where all its emitters are, by its cone alone
     const float pi = M_PI, theta_a = std::acos(a.cos_theta_o), theta_b = std::acos(b.cos_theta_o);
     const float theta_d = std::acos(std::clamp(dot(a.w, b.w), -1.0f, 1.0f));
     if (std::min(theta_d + theta_b, pi) <= theta_a) return node;
@@ -245,7 +246,8 @@ inline LightNode* loadLights(const std::vector<float3>& vertices, const std::vec
         lights.push_back({{box.minX, box.minY, box.minZ}, {box.maxX, box.maxY, box.maxZ}, {row[12], row[13], row[14]},
             row[11], row[15],
             unsigned(materials.size() - lamps.size() / 4) + k, k,
-            row[3] > 0 ? 2 + 3 * (row[7] > 0) : 3 + (row[7] > 0)}); // A soft sphere's 5
+            row[3] > 0 ? 2 + 3 * (row[7] > 0) : 3 + (row[7] > 0), // A soft sphere's 5
+            (unsigned char)(row[15] >= 1 ? 2 : 1)}); // Lit in front alone, an area light's behind its plane none
     }
     if (lights.empty()) lights.push_back({.leaf = true});
     buildLights(nodes, lights, 0, lights.size());
