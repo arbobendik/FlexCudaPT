@@ -6460,9 +6460,13 @@ for preferences.device in ('OPTIX', 'VULKAN'):
                 preferences.device)
 preferences.device = 'OPTIX'
 
-# A lamp lights vertices up to its light max bounces alone, as Cycles': an area lamp facing down under a ceiling lights
-# the floor straight and the ceiling only by the floor's bounce; capped at 0 the ceiling reads black and the floor still
-# lit, capped at 1 the ceiling as uncapped (one bounce the scene's most), on OptiX and Vulkan
+# A lamp samples light at vertices up to its light max bounces alone, as Cycles': an area lamp facing down under a
+# ceiling lights the floor straight and the ceiling only by the floor's bounce. The floor seen through a Transparent
+# pane is lit as without it, a transparent pass no bounce (CPU Cycles: 4.14976, 4.14980); capped at 1 the ceiling as
+# uncapped (one bounce the scene's most). Capped at 0 the ceiling keeps the lamp's hits off the floor, MIS-weighted, as
+# Cycles' 0.00310 of 1.09448, where the walk goes on past the floor (bounces 2); at a last vertex (bounces 1) none: one
+# samples light at weight 1 and traces no BSDF ray, so a capped lamp's hit share there is lost (Cycles' 0.00310).
+# On OptiX and Vulkan
 made = new('lamp bounces', sky=(0, 0, 0))
 made.cycles.max_bounces = made.cycles.diffuse_bounces = 1
 made.camera = bpy.data.objects.new('lamp bounces', bpy.data.cameras.new('lamp bounces'))
@@ -6477,14 +6481,35 @@ for name, z, turned in (('lamp floor', 0, 0), ('lamp ceiling', 2, math.pi)):
     ob.location.z, ob.rotation_euler.x = z, turned
 made.collection.objects.link(lamp := bpy.data.objects.new('lamp bounces', bpy.data.lights.new('lamp bounces', 'AREA')))
 lamp.location.z, lamp.data.size, lamp.data.energy, lamp.visible_camera = 1.9, 1, 200, False
+bm = bmesh.new()
+bmesh.ops.create_grid(bm, size=3)
+bm.to_mesh(mesh := bpy.data.meshes.new('lamp pane')), bm.free()
+mesh.materials.append(pane := bpy.data.materials.new('lamp pane'))
+pane.use_nodes = True
+pane.node_tree.nodes.remove(pane.node_tree.nodes['Principled BSDF'])
+pane.node_tree.links.new(pane.node_tree.nodes.new('ShaderNodeBsdfTransparent').outputs[0],
+    pane.node_tree.nodes['Material Output'].inputs['Surface'])
+made.collection.objects.link(glass := bpy.data.objects.new('lamp pane', mesh))
+glass.location.z = 0.5
 for preferences.device in ('OPTIX', 'VULKAN'):
     seen = {}
     for bounces in (0, 1, 1024):
         lamp.data.cycles.max_bounces = bounces
-        made.camera.rotation_euler.x = math.pi  # Up, at the ceiling
+        made.camera.rotation_euler.x, glass.hide_render = math.pi, True  # Up, at the ceiling
         ceiling = render(made, SIZE).mean()
         made.camera.rotation_euler.x = 0  # Down, at the floor
-        seen[bounces] = ceiling, render(made, SIZE).mean()
-    assert seen[0][0] == 0 and seen[0][1] > 0 and seen[1][0] > 0 \
+        floor = render(made, SIZE).mean()
+        glass.hide_render = False  # Through the pane
+        seen[bounces] = ceiling, floor, render(made, SIZE).mean()
+    assert 0 <= seen[0][0] <= 0.00310 / 1.09448 * seen[1024][0] * 1.3 and seen[0][1] > 0 \
+        and abs(seen[0][2] - seen[0][1]) < 0.02 * seen[0][1] and seen[1][0] > 0 \
         and abs(seen[1][0] - seen[1024][0]) < 0.05 * seen[1024][0], ('lamp bounces', preferences.device, seen)
+    made.cycles.max_bounces = made.cycles.diffuse_bounces = 2  # The walk past the floor: the capped lamp's hit counts
+    lamp.data.cycles.max_bounces = 0
+    made.camera.rotation_euler.x, glass.hide_render = math.pi, True
+    past = render(made, SIZE).mean()
+    lamp.data.cycles.max_bounces = 1024
+    whole = render(made, SIZE).mean()
+    made.cycles.max_bounces = made.cycles.diffuse_bounces = 1
+    assert 0 < past and abs(past / whole - 0.00310 / 1.09448) < 0.3 * 0.00310 / 1.09448, ('lamp hits', past, whole)
 preferences.device = 'OPTIX'

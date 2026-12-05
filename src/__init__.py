@@ -3170,8 +3170,10 @@ class Flex(bpy.types.RenderEngine):
         # Opaque in bit 0; hidden from shadows in bit 1, an object's or a light's casting none, which bit 2 marks too;
         # one filling a volume in bit 3 instead, its faces met by shadow rays, which pass it and its medium whole
         dark = lambda ob: ob.type == 'LIGHT' and not ob.data.use_shadow
-        def bounded(rows, light):  # A lamp's Cycles max bounces in its flags' bits 4 on, as bounces + 1 (0: unlimited)
-            bounces = getattr(getattr(light, 'cycles', None), 'max_bounces', 1024)
+        def bounded(rows, light):  # A lamp's Cycles max bounces in its flags' bits 4 on, as bounces + 1 (0: unlimited);
+            # a sky's sun the world's, as Cycles' background light (bl-light.cpp:137)
+            owner = scene.world if isinstance(light, types.SimpleNamespace) else light
+            bounces = getattr(getattr(owner, 'cycles', None), 'max_bounces', 1024)
             rows[:, 3] = rows[:, 3].astype(int) | (min(bounces, 254) + 1) << 4
             return rows
         tabled = lambda shades, ob, filling=False: numpy.array([(*row[:2], not ob.visible_camera, 8 if filling
