@@ -3755,6 +3755,36 @@ floor.inputs['Base Color'].default_value = (0.6, 0.3, 0.2, 1)
 bpy.context.view_layer.update()
 bpy.app.handlers.depsgraph_update_post.remove(run)
 assert moving.requests.getvalue()[:4] == struct.pack('<I', flex.STEPS), 'camera with a value'
+# At the frame last exported, what an animation re-tags with its values as they were pipes nothing once its values are
+# known; at a frame where the animated value differs, the steps
+animated = floor.inputs['Base Color']
+animated.default_value = (0.8, 0.2, 0.1, 1)
+animated.keyframe_insert('default_value', frame=1)
+animated.default_value = (0.1, 0.6, 0.2, 1)
+animated.keyframe_insert('default_value', frame=2)
+scene.frame_set(1)
+def retagged(frame):  # What the kept export pipes for the scene evaluated at the frame
+    moving.requests = io.BytesIO()
+    bpy.app.handlers.frame_change_post.append(run)
+    scene.frame_set(frame)
+    bpy.app.handlers.frame_change_post.remove(run)
+    return moving.requests.getvalue()[:4]
+retagged(1)  # Its values known
+assert retagged(1) == b'' and retagged(2) == struct.pack('<I', flex.STEPS), 'animation re-tagged'
+# But a user's edit at that frame of what an export reads besides input values pipes the steps: a node's setting,
+# mapping or muting, a node or link added, an image swapped
+reader = floor.id_data.nodes.new('ShaderNodeTexImage')
+for name, change in (('link', lambda: floor.id_data.links.new(reader.outputs['Color'], floor.inputs['Emission Color'])),
+        ('setting', lambda: setattr(reader, 'interpolation', 'Closest')), ('mapping', lambda: setattr(
+        reader.texture_mapping, 'translation', (0.1, 0, 0))), ('muted', lambda: setattr(reader, 'mute', True)),
+        ('image', lambda: setattr(reader, 'image', bpy.data.images.new('edited', 4, 4)))):
+    retagged(2)  # Its values known
+    moving.requests = io.BytesIO()
+    bpy.app.handlers.depsgraph_update_post.append(run)
+    change(), bpy.context.view_layer.update()
+    bpy.app.handlers.depsgraph_update_post.remove(run)
+    assert moving.requests.getvalue(), ('edited at the frame', name)
+floor.id_data.animation_data_clear()
 scene = fogged('kept fog', (3, 3, 1), 64)
 scene.camera.location.z, scene.render.use_persistent_data, scene.flex_restir = 0.5, True, False
 scene.collection.objects.link(lamp := bpy.data.objects.new('kept fog', bpy.data.lights.new('kept fog', 'AREA')))

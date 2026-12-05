@@ -2720,6 +2720,27 @@ def lensed(camera, width, height):
     surface[0], surface[1], surface[4] = outputs['direction'], outputs['position'], outputs['throughput']
     return surface
 
+def printed(id):  # What an export reads of an ID animation may re-tag: a node tree's nodes, their settings, mappings
+    # and input values, and its links, a material's of its tree; an object's color and pass index; none of another
+    if isinstance(id, bpy.types.Object): return tuple(id.color), id.pass_index
+    tree = getattr(id, 'node_tree', id)
+    if not isinstance(id, (bpy.types.Material, bpy.types.ShaderNodeTree)) or not tree: return None
+    mappings = lambda node: (getattr(node, 'texture_mapping', None), getattr(node, 'color_mapping', None))
+    # An image by its file's time too, which a reload after the file changed reports by its material alone
+    filed = lambda image: image and os.path.isfile(path := bpy.path.abspath(image.filepath)) and os.path.getmtime(path)
+    return [(node.name, node.bl_idname, *(str(getattr(node, p.identifier)) for p in node.bl_rna.properties
+        if p.identifier not in UNPRINTED), *(str(getattr(mapping, p.identifier)) for mapping in mappings(node)
+        if mapping for p in mapping.bl_rna.properties), filed(getattr(node, 'image', None)),
+        *(numpy.array(socket.default_value).tolist() for socket in node.inputs if hasattr(socket, 'default_value')))
+        for node in tree.nodes] + [(
+        link.from_node.name, link.from_socket.identifier, link.to_node.name, link.to_socket.identifier, link.is_muted)
+        for link in tree.links]
+UNPRINTED = {'location', 'location_absolute', 'width', 'height', 'dimensions', 'select', 'show_options', 'show_preview',
+    'hide', 'rna_type', 'inputs', 'outputs', 'internal_links', 'parent', 'bl_idname', 'bl_label', 'name', 'label',
+    'color', 'use_custom_color', 'show_texture', 'warning_propagation', 'texture_mapping', 'color_mapping'}  # Of no
+# export: a node's place and looks in the editor; its mappings printed by their fields
+printing = lambda update: (type(update.id).__name__, update.id.original.as_pointer())  # An ID's place among printed
+
 class Flex(bpy.types.RenderEngine):
     bl_idname = 'FLEX'
     bl_label = 'Flex'
@@ -2820,7 +2841,26 @@ class Flex(bpy.types.RenderEngine):
         trees = (*bpy.data.node_groups, *(material.node_tree for material in (*bpy.data.materials, *bpy.data.worlds)))
         references = {node.object.name for tree in trees if tree for node in tree.nodes
             if node.type == 'TEX_COORD' and node.object}
-        changed = {update.id.name for update in depsgraph.updates}
+        # Materials' values alone changed, as an animated one's by frame: the steps go anew, while they keep their shape
+        # Blender 5.3 also flags an object's geometry where only a value of its material changed: not geometry where
+        # the object has no modifiers and its data changed in its shading alone
+        data = {update.id.original: update.is_updated_geometry for update in depsgraph.updates}
+        # A camera that moved or changed changes no step, as each request carries it, unless the world's box holds its
+        # near plane: neither its object nor its data geometry
+        camera = lambda update: (isinstance(update.id, bpy.types.Camera)
+            or getattr(update.id, 'type', '') == 'CAMERA') and self.box == 2 ** 32 - 1
+        geometric = lambda update: update.is_updated_geometry and not camera(update) and not (
+            isinstance(update.id, bpy.types.Object) and not update.id.modifiers
+            and data.get(getattr(update.id.data, 'original', None)) is False)
+        # At the frame last exported, Blender re-tags what its animation drives though its values are as they were: an
+        # Action, a mesh or a material's node tree shaded alone, a material whose node values and an object whose color
+        # and pass index are as last exported change nothing the export reads (their looks compared with the instances)
+        frame, prints = depsgraph.scene_eval.frame_current, vars(self).setdefault('prints', {})
+        retagged = lambda update: isinstance(update.id, bpy.types.Action) or frame == vars(self).get('frame') and not (
+            geometric(update) or update.is_updated_transform) and (isinstance(update.id, bpy.types.Mesh)
+            or printed(update.id.original) is not None and prints.get(printing(update)) == printed(update.id.original))
+        updates = [update for update in depsgraph.updates if not retagged(update)]
+        changed = {update.id.name for update in updates}
         # Kept: each volume grid read and its frame; read anew on another frame or once a volume's geometry changed
         lattices = vars(self).setdefault('lattices', {})
         if any(update.is_updated_geometry and (isinstance(update.id, bpy.types.Volume) or getattr(update.id, 'type', '')
@@ -2838,23 +2878,15 @@ class Flex(bpy.types.RenderEngine):
         same = visible == self.visible and not references & changed and panoramic == self.panoramic \
             and custom == self.custom
         if same and all(isinstance(update.id, (bpy.types.Scene, bpy.types.Camera))
-                or getattr(update.id, 'type', '') == 'CAMERA' for update in depsgraph.updates): return
+                or getattr(update.id, 'type', '') == 'CAMERA' for update in updates): return
         moved = same and all(isinstance(update.id, (bpy.types.Scene, bpy.types.Camera, bpy.types.Object,
-            bpy.types.Action)) for update in depsgraph.updates) and changed
-        # Materials' values alone changed, as an animated one's by frame: the steps go anew, while they keep their shape
-        # Blender 5.3 also flags an object's geometry where only a value of its material changed: not geometry where
-        # the object has no modifiers and its data changed in its shading alone
-        data = {update.id.original: update.is_updated_geometry for update in depsgraph.updates}
-        # A camera that moved or changed changes no step, as each request carries it, unless the world's box holds its
-        # near plane: neither its object nor its data geometry
-        camera = lambda update: (isinstance(update.id, bpy.types.Camera)
-            or getattr(update.id, 'type', '') == 'CAMERA') and self.box == 2 ** 32 - 1
-        geometric = lambda update: update.is_updated_geometry and not camera(update) and not (
-            isinstance(update.id, bpy.types.Object) and not update.id.modifiers
-            and data.get(getattr(update.id.data, 'original', None)) is False)
-        shaded = same and self.shape and len(depsgraph.updates) and not moved and all(not (geometric(update)
+            bpy.types.Action)) for update in updates) and changed
+        shaded = same and self.shape and len(updates) and not moved and all(not (geometric(update)
             or update.is_updated_transform and not camera(update) or isinstance(update.id, bpy.types.Image))
-            for update in depsgraph.updates)
+            for update in updates)
+        self.frame = frame  # Of this export, at which the values below are taken
+        prints.update({printing(update): printed(update.id.original) for update in depsgraph.updates
+            if printed(update.id.original) is not None})
         self.visible = None  # Until piped: an export that raises exports anew next
         self.panoramic, self.custom = panoramic, custom
         scene = depsgraph.scene_eval
