@@ -4023,12 +4023,13 @@ def register():
     for binary in (BINARY, BINARY + '-vulkan'): os.chmod(binary, 0o755)  # Extension installs drop the executable bit
     global pool  # Images' per-texel work, in numpy calls freeing the GIL, until unregistered
     pool = concurrent.futures.ThreadPoolExecutor(os.cpu_count())
-    global runnable  # Started without a file, a renderer exits once its device is up, failing without one
-    runnable = tuple(key for key, suffix in BACKENDS if not subprocess.run((BINARY + suffix,),
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode)
-    global dlss
-    dlss = subprocess.run((BINARY, 'dlss'), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL).returncode if 'OPTIX' in runnable else 2
+    # Started without a file, a renderer exits once its device is up, failing without one; with dlss, whether it runs
+    # DLSS Ray Reconstruction, 2 if built without: all three at once, DLSS's answer taken where OptiX runs
+    probes = [subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for command in [(BINARY + suffix,) for _, suffix in BACKENDS] + [(BINARY, 'dlss')]]
+    global runnable, dlss
+    runnable = tuple(key for (key, _), probe in zip(BACKENDS, probes) if not probe.wait())
+    dlss = (probes[-1].wait(), 2)['OPTIX' not in runnable]
     if 'OPTIX' in runnable and not bpy.app.background:  # Interactive Blender warms OptiX's disk cache with the generic
         subprocess.Popen((BINARY, 'warm', str(os.getpid())), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             start_new_session=True)  # module, once per release, a renderer of its own ending with Blender
