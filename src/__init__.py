@@ -2808,10 +2808,13 @@ class Flex(bpy.types.RenderEngine):
     # visibility, those of their slots and a light's radiance, and its axes if it shapes its light by them.
     # keeping: whether a later export of this engine may take this one's rows again, as a kept engine's
     def start(self, depsgraph, keeping=False):
-        # Each instance by its object's name, and each object's looks, its camera and shadow visibility and its slots'
-        # materials, which an update of moves or of the steps alone keeps as last piped: any of them changed, all anew
+        # Each instance by its object's name, and each object's looks, its camera and shadow visibility, pass index,
+        # color, instancing and parent and its slots' materials, which an update of moves or of the steps alone keeps
+        # as last piped: any of them changed, all anew
         objects = [instance.object for instance in depsgraph.object_instances]
-        visible = [ob.name for ob in objects], {ob.name: (ob.visible_camera, ob.visible_shadow, *(slot.material
+        visible = [ob.name for ob in objects], {ob.name: (ob.visible_camera, ob.visible_shadow, ob.pass_index,
+            *ob.color, ob.instance_type, ob.show_instancer_for_render, ob.parent and ob.parent.name,
+            ob.instance_collection and tuple(ob.instance_collection.instance_offset), *(slot.material
             and slot.material.name for slot in ob.material_slots)) for ob in {ob.name: ob for ob in objects}.values()}
         trees = (*bpy.data.node_groups, *(material.node_tree for material in (*bpy.data.materials, *bpy.data.worlds)))
         references = {node.object.name for tree in trees if tree for node in tree.nodes
@@ -2835,6 +2838,12 @@ class Flex(bpy.types.RenderEngine):
             and custom == self.custom
         if same and all(isinstance(update.id, (bpy.types.Scene, bpy.types.Camera))
                 or getattr(update.id, 'type', '') == 'CAMERA' for update in depsgraph.updates): return
+        # An ID added or removed rebuilds Blender's relations, which tags the scene, its collections and every object,
+        # their shading alone: where what the export reads of each object is as last piped, nothing to pipe either
+        if visible == self.visible and panoramic == self.panoramic and custom == self.custom and all(isinstance(
+                update.id, (bpy.types.Scene, bpy.types.Collection)) or isinstance(update.id, bpy.types.Object)
+                and not (update.is_updated_geometry or update.is_updated_transform) for update in depsgraph.updates):
+            return
         moved = same and all(isinstance(update.id, (bpy.types.Scene, bpy.types.Camera, bpy.types.Object,
             bpy.types.Action)) for update in depsgraph.updates) and changed
         # Materials' values alone changed, as an animated one's by frame: the steps go anew, while they keep their shape

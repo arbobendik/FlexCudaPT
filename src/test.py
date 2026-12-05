@@ -3742,6 +3742,25 @@ for name, edit in (('values and visibility', lambda: (setattr(floor.inputs['Base
     # To rounding: the kept engine may run the native tier, which differs from the special by fmad's rounding alone
     assert numpy.mean(numpy.abs(kept - anew()) > 1e-3) < 0.005, ('kept export', name)
 scene.render.use_persistent_data = False
+# An ID added or removed rebuilds Blender's relations, which tags the scene, its collections and every object: a kept
+# export pipes nothing for it, but its scene anew where an object's color, pass index, camera visibility or slot
+# material changed with it
+relations = exported()
+relations.start = lambda depsgraph, keeping=False: Viewport.engine.start(relations, depsgraph, keeping)
+def piped(change):  # The kind the kept export pipes for the change and an ID removed, as Blender reports them
+    relations.requests, removed = io.BytesIO(), bpy.data.images.new('relations', 4, 4)
+    run = lambda _, graph: Viewport.engine.start(relations, graph, True)
+    bpy.app.handlers.depsgraph_update_post.append(run)
+    change(), bpy.data.images.remove(removed), bpy.context.view_layer.update()
+    bpy.app.handlers.depsgraph_update_post.remove(run)
+    return relations.requests.getvalue()[:4]
+assert piped(lambda: None) == b'', 'relations rebuilt'
+cover = bpy.data.objects['kept cover']
+for name, change in (('color', lambda: setattr(cover, 'color', (0.5, 0.2, 0.1, 1))),
+        ('pass index', lambda: setattr(cover, 'pass_index', 3)),
+        ('camera visibility', lambda: setattr(cover, 'visible_camera', not cover.visible_camera)),
+        ('slot material', lambda: setattr(cover.material_slots[0], 'material', bpy.data.materials['kept floor']))):
+    assert piped(change) != b'', ('relations rebuilt and changed', name)
 
 # An animation's frame reusing the last frame's reservoirs reuses them against the scene they were traced in, its mean
 # within 1% of the same frame rendered alone at 256 samples: after a cube moved, reusing them at 192 samples, the
