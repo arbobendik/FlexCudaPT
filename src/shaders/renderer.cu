@@ -1006,6 +1006,16 @@ OP op_DIELECTRIC(float3 a, float3 b) { return make_float3(1, 1, 1) * fresnel(fab
 #include "native.cuh"
 #endif
 // Surface the program resolves to at the point; at a hot call site, counted, and a native program's own code if any
+#if defined(NATIVE) && defined(REGEN_MODULE) // The interpreter once for all of a regenerating program's call sites: of
+#define INTERPRETER_APART // the materials without native code, a hundredth of the hot calls
+#endif
+#ifdef INTERPRETER_APART
+__device__ __noinline__ Surface interpreted(const Scene& scene, unsigned program, float3 normal,
+    SlangMatrix<float, 3, 3> tbn, Point point, float3 incoming, bool backfacing, Ray ray, Info info, // Its own copies
+    float material) {
+    Shading x{scene, program, normal, tbn, point, incoming, backfacing, ray, info, material};
+    x.at(point);
+#else
 template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& scene, unsigned program, float3 normal,
     SlangMatrix<float, 3, 3> tbn, const Point& point, float3 incoming, bool backfacing, const Ray& ray,
     const Info& info, float material = 0) {
@@ -1015,6 +1025,7 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
     if (HOT) switch (program) { NATIVE_CASES }
 #else
     if (HOT) atomicAdd(scene.calls + program, 1u);
+#endif
 #endif
     float3 stack[STACK], *top = stack, saved[SLOTS];
     int left = 0; const Op* back = nullptr; // Runs its loop has left, from back: its values in the last slots, 0 done
@@ -1130,6 +1141,16 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
         used(COAT) && top - stack > 27 ? stack[26] : make_float3(1, 1, 1),
         used(COAT) && top - stack > 27 ? stack[27] : make_float3(0, 0, 0)};
 }
+#ifdef INTERPRETER_APART // Counted no more once native
+template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& scene, unsigned program,
+    float3 normal, SlangMatrix<float, 3, 3> tbn, const Point& point, float3 incoming, bool backfacing, const Ray& ray,
+    const Info& info, float material = 0) {
+    Shading x{scene, program, normal, tbn, point, incoming, backfacing, ray, info, material};
+    x.at(point);
+    if (HOT) switch (program) { NATIVE_CASES }
+    return interpreted(scene, program, normal, tbn, point, incoming, backfacing, ray, info, material);
+}
+#endif
 // Object-space MikkTSpace frame interpolated at the triangle's barycentrics
 __device__ SlangMatrix<float, 3, 3> tangentSpace(const float4* p, float3 n, float s, float t) {
     const float3 a = make_float3(p[0].x, p[0].y, p[0].z), b = make_float3(p[1].x, p[1].y, p[1].z);
@@ -1823,8 +1844,10 @@ static __device__ FKDomain fkDomain(const Domain& dom);
     float scale, Selection* sel) { \
     return walk_hook(fkDomain(*dom), *r, replay, scale, sel); \
 }
+#ifndef REGEN_MODULE
 WALK_CALLABLE(__direct_callable__first, false)
 WALK_CALLABLE(__direct_callable__walk, true)
+#endif
 
 // Pixel coordinates a camera sees a position at
 __device__ float2 project(VIEWING(camera), float3 position, uint3 size) {
@@ -1848,6 +1871,7 @@ __device__ float2 project(VIEWING(camera), float3 position, uint3 size) {
         (1 - dot(cross(camera.x, d), camera.z) / depth) * 0.5f * size.y);
 }
 
+#ifndef REGEN_MODULE // Every raygen but the regenerating one
 // A texel of the bake the frame numbers, its top bit the pass: the albedo the program's surface takes there
 // Tiles of 16 x 16 texels over a triangle's UVs: owned by one triangle in the first pass, padding baked
 // texels in the second
@@ -1998,6 +2022,15 @@ extern "C" __global__ void __raygen__shift() { // From the job its record's item
     restir_shift_hook(make_uint3(i / 64, 0, 0), i % 64);
 }
 extern "C" __global__ void __raygen__spatial() { restir_spatial_hook(optixGetLaunchIndex()); }
+#else
+// A regenerating launch's initial pass, which takes its further paths, and its first walks, the walk's instance that
+// regenerates: the regenerating module's alone
+extern "C" __global__ void __raygen__regen() { restir_initial_regen_hook(optixGetLaunchIndex()); }
+extern "C" __device__ Shift __direct_callable__regen(const Domain* dom, const Reservoir* r, float scale,
+    Selection* sel) {
+    return walk_regen_hook(fkDomain(*dom), *r, scale, sel);
+}
+#endif
 
 // Fraction of the 17 x 17 neighborhood sharing each pixel's sample (Sec. 5): a kernel of passes.cu's, no program
 #include "adapter.cuh"
