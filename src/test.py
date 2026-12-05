@@ -3758,7 +3758,8 @@ edits = (('material value', lambda: setattr(tinted.inputs['Base Color'], 'defaul
     ('resolution', lambda: (setattr(scene.render, 'resolution_x', SIZE // 2), setattr(scene.render, 'resolution_y',
     SIZE // 2))))
 for name, edit in edits:
-    render(None, scene.render.resolution_x)  # The engine kept for the edit
+    render(None, scene.render.resolution_x)  # The engine kept for the edit, its rows too, which later exports take
+    assert made[-1]().kept, ('persistent F12 rows kept', name)
     edit()
     persisted = render(None, scene.render.resolution_x)
     assert not scene.render.use_persistent_data and made[-2]() is made[-1]() is not None, ('persistent F12 kept', name)
