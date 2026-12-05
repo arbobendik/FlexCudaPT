@@ -101,6 +101,7 @@ struct Scene {
     uint environmentWidth, environmentHeight; // The grid the world bakes over, none where the same every way
     float2* environmentCdf; uint cdfWidth, cdfHeight; // Its luminance CDF, its marginal in the last column
     float4* lamps; uint lampCount; // Per point, spot or area light its rows, as renderer.h lists them
+    uint lampsSeen; // How many of them the camera sees: none, and camera rays look for no lamp
     uint* queue; // The shift queue
     Scene* anchor; // The anchor's scene, in its record
     uint width, height; // The image's size, which shift passes launched over their queue need
@@ -1634,7 +1635,7 @@ struct VkScene : IScene {
         const FKDomain own = FKDomain(dom.x0, dom.x1, FKHit(dom.hit.uv, dom.hit.triangle == NONE ? NONE
             : dom.hit.instance, dom.hit.triangle, 0, length(dom.x1 - dom.x0)), dom.width, dom.spread, dom.raster);
         const float reach = dom.hit.triangle != NONE ? own.hit.distance : dom.spread < 0 ? 0 : POW32;
-        if (scene.lampCount == 0 || !(reach > 0)) return own;
+        if (scene.lampsSeen == 0 || !(reach > 0)) return own;
         const float3 dir = normalize(dom.x1 - dom.x0);
         float t = 0; // Its lamps alone, which pixelDomain passes, but those hidden from it, as the walk's traversal
         Hit lamp = traverse(scene, dom.x0, dir, reach, t, NONE, 0, LAMPED);
