@@ -608,6 +608,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 char buffer[1 << 16];
                 for (size_t n; (n = std::fread(buffer, 1, sizeof(buffer), file));) native->ptx.append(buffer, n);
                 std::fclose(file), give(begin(*native));
+                if (FILE* half = std::fopen((cached + ".regen").c_str(), "rb")) { // Its regenerating half
+                    for (size_t n; (n = std::fread(buffer, 1, sizeof(buffer), half));)
+                        native->regenPtx.append(buffer, n);
+                    std::fclose(half);
+                }
             }
         };
         int status;

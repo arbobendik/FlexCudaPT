@@ -9,6 +9,7 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <thread>
 #include <vector>
 #include <dlfcn.h>
 #include <unistd.h>
@@ -180,7 +181,8 @@ inline std::string nativeBuild() {
 // NVRTC into the cache's file, written whole under a name of its own first, so another renderer may read it at once;
 // then its module (main()). It outlives its renderer, so a scene ended before its compile finds both cached next time,
 // and exits once done. Extended as the scene's module is. Without NVRTC (libnvrtc beside it), none: the scene keeps
-// the interpreter.
+// the interpreter. The regenerating module's half (REGEN_MODULE) beside it on a thread of its own, cached first under
+// the name's .regen, none where it fails
 inline int compileNative(const char* dir, bool extended, const char* cached, const char* ops0, const char* ops1) {
     const std::string here = nativeDirectory();
     const auto read = [](const std::string& path) {
@@ -209,23 +211,37 @@ inline int compileNative(const char* dir, bool extended, const char* cached, con
     const auto get = (Get)dlsym(nvrtc, "nvrtcGetPTX");
     const char* header = cases.c_str();
     const char* name = "native.cuh";
-    void* program;
-    if (source.empty() || create(&program, source.c_str(), "renderer.cu", 1, &header, &name)) return 1;
+    if (source.empty()) return 1;
     const std::string include = "-I" + here, define0 = "-DNATIVE_OPS0=" + std::string(ops0) + "ULL",
         define1 = "-DNATIVE_OPS1=" + std::string(ops1) + "ULL"; // The Makefile's PTXFLAGS, the scene's steps native
     std::vector<const char*> options = {"-std=c++20", "-arch=compute_75", "--use_fast_math", "-rdc=true",
         include.c_str(), "-DNATIVE", define0.c_str(), define1.c_str(), "-DINFINITY=__int_as_float(0x7f800000)"};
     if (extended) options.push_back("-DEXTENDED");
     if (std::getenv("FLEX_NATIVE_EXACT")) options.push_back("--fmad=false"); // An identity check's, as its build
-    if (compile(program, options.size(), options.data())) return 1;
-    size_t bytes;
-    size(program, &bytes);
-    std::string ptx(bytes, 0);
-    get(program, ptx.data());
-    const std::string partial = std::string(cached) + "." + std::to_string(getpid());
-    FILE* file = std::fopen(partial.c_str(), "wb");
-    const bool whole = file && std::fwrite(ptx.data(), 1, bytes - 1, file) == bytes - 1;
-    if (!file || std::fclose(file) || !whole || std::rename(partial.c_str(), cached))
-        return std::remove(partial.c_str()), 1;
-    return 0;
+    const auto half = [&](bool regen) { // Its PTX, empty where it fails
+        std::vector<const char*> these = options;
+        if (regen) these.push_back("-DREGEN_MODULE");
+        void* program;
+        size_t bytes = 0;
+        if (create(&program, source.c_str(), "renderer.cu", 1, &header, &name)) return std::string();
+        if (compile(program, these.size(), these.data()) || size(program, &bytes) || !bytes) return std::string();
+        std::string ptx(bytes, 0);
+        get(program, ptx.data());
+        return ptx;
+    };
+    const auto store = [&](const std::string& ptx, const std::string& path) {
+        const std::string partial = path + "." + std::to_string(getpid());
+        FILE* file = std::fopen(partial.c_str(), "wb");
+        const bool whole = file && std::fwrite(ptx.data(), 1, ptx.size() - 1, file) == ptx.size() - 1;
+        if (!file || std::fclose(file) || !whole || std::rename(partial.c_str(), path.c_str()))
+            return std::remove(partial.c_str()), false;
+        return true;
+    };
+    std::string regen;
+    std::thread beside([&] { regen = half(true); });
+    const std::string ptx = half(false);
+    beside.join();
+    if (ptx.empty()) return 1;
+    if (!regen.empty()) store(regen, std::string(cached) + ".regen");
+    return store(ptx, cached) ? 0 : 1;
 }
