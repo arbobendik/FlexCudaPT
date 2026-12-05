@@ -130,6 +130,7 @@ assert all('Remaining:' in message and 'samples/s' in message for message in pro
 # With persistent data the engine keeps its scene between renders, which still take Flex's settings as since changed
 # alone: raising the samples renders what a render without persistent data does
 shot = lambda: bpy.ops.render.render(scene=scene.name, write_still=True) and bpy.data.images.load(scene.render.filepath)
+scene.render.use_persistent_data = False  # The engine Flex's Persistent Data kept let go: the row's starts anew
 scene.render.use_persistent_data, samples, scene.flex_samples = True, scene.flex_samples, 1
 render()
 scene.flex_samples = 2
@@ -798,7 +799,7 @@ for viewport, prefix in ((True, 'flex_preview_'), (False, 'flex_')):
         column=lambda: layout, prop=lambda _, name, **__: layout.drawn.append(name))), viewport=viewport),
         types.SimpleNamespace(scene=split))
     assert layout.drawn == [prefix + name for name in ('samples', 'bounces', 'paths', 'noise_size', 'denoise')] + [
-        'flex_preview_denoiser'] * viewport, prefix
+        'flex_preview_denoiser'] * viewport + ['flex_persistent'] * (not viewport), prefix
 # DLSS where the renderer has it: denoise level 3 at its Upscale Mode where it runs, from 32 x 32 on OptiX, else none
 if flex.dlss < 2:
     split.flex_preview_denoise, split.flex_preview_denoiser = True, 'DLSS'
@@ -3667,9 +3668,10 @@ assert numpy.isfinite(pixels).all() and numpy.isclose(pixels.mean(), albedo, rto
 # Flex keeps its scene between an animation's frames, each reaching the renderer as an update of what changed and
 # rendering exactly as a fresh export of it does: in three jobs of two frames, as Blender updates whatever is animated
 # every frame, two objects' moves, a material's value, then a deformation, a light's change and objects removed and
-# added. The user's persistent data reads as it was, during the job too, so saved files never hold Flex's; the engine
-# is let go once a job is done or cancelled; and a user's own persistent data stays on
+# added. With Flex's Persistent Data off, the user's persistent data reads as it was, during the job too, so saved
+# files never hold Flex's; the engine is let go once a job is done or cancelled; and a user's own one stays on
 scene = opened('frames')
+scene.flex_persistent = False
 scene.camera = add(bpy.data.cameras.new('frames'), (0, 0, 2))
 scene.flex_samples, scene.flex_restir, scene.flex_denoise = 16, False, False  # No reservoirs carried between frames
 scene.frame_start, scene.frame_end = 1, 2
@@ -3740,6 +3742,47 @@ for animate, expected in ((lambda: (keys(bpy.data.objects['moving'], 'location',
 flex.persist(scene)
 for handler in bpy.app.handlers.render_cancel: handler(scene)
 assert not scene.render.use_persistent_data and flex.release in bpy.app.handlers.render_cancel, 'cancel restores'
+# Flex's Persistent Data, on by default, keeps the engine from one F12 to the next: after each edit users make, the kept
+# engine renders what a fresh one does, the user's persistent data as it was after the job, so no file saves Flex's
+scene.flex_persistent, made = True, []
+def making(self, depsgraph, keeping=False): made.append(weakref.ref(self)), start(self, depsgraph, keeping)
+flex.Flex.start = making
+checker = tinted.id_data.nodes.new('ShaderNodeTexChecker')
+edits = (('material value', lambda: setattr(tinted.inputs['Base Color'], 'default_value', (0.2, 0.7, 0.3, 1))),
+    ('material link', lambda: tinted.id_data.links.new(checker.outputs['Color'], tinted.inputs['Base Color'])),
+    ('object move', lambda: setattr(bpy.data.objects['moving'], 'location', (-0.4, 0.4, 0))),
+    ('light', lambda: (setattr(lamp.data, 'energy', 30), setattr(lamp.data, 'color', (1, 0.8, 0.6)))),
+    ('samples', lambda: setattr(scene, 'flex_samples', 8)),
+    ('camera move', lambda: setattr(scene.camera, 'location', (0.1, 0, 2))),
+    ('object added', lambda: plane('added', 0, -0.2, 0.3)), ('frame', lambda: scene.frame_set(2)),
+    ('resolution', lambda: (setattr(scene.render, 'resolution_x', SIZE // 2), setattr(scene.render, 'resolution_y',
+    SIZE // 2))))
+for name, edit in edits:
+    render(None, scene.render.resolution_x)  # The engine kept for the edit
+    edit()
+    persisted = render(None, scene.render.resolution_x)
+    assert not scene.render.use_persistent_data and made[-2]() is made[-1]() is not None, ('persistent F12 kept', name)
+    scene.flex_persistent = False  # Off, which lets the kept engine go: an F12 anew
+    fresh = render(None, scene.render.resolution_x)
+    scene.flex_persistent = True
+    # As rendered anew to rounding: the kept engine may run the native tier, which differs from the special by fmad's
+    # rounding alone, a path at a sampling threshold rarely diverging; under 0.5% of the values off by more than 1e-3
+    assert numpy.mean(numpy.abs(persisted - fresh) > 1e-3) < 0.005, f'persistent F12 {name}'
+# One kept engine, as Blender keeps one: another scene's F12 lets this one's go, its renderer's GPU memory back, the
+# user's own persistent data on or not
+other = new('other kept', samples=16)
+other.camera = bpy.data.objects.new('other kept', bpy.data.cameras.new('other kept'))
+other.collection.objects.link(other.camera)
+for own in (False, True):
+    scene.render.use_persistent_data = own
+    render(None, scene.render.resolution_x)
+    mine = made[-1]
+    render(other)
+    gc.collect()
+    assert mine() is None, ('one kept engine', own)
+scene.render.use_persistent_data = False
+flex.Flex.start = start
+scene.render.resolution_x = scene.render.resolution_y = SIZE
 scene.render.use_persistent_data, engines[:], flex.Flex.start = True, [], tapped
 render()
 flex.Flex.start = start
