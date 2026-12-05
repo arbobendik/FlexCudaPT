@@ -125,7 +125,7 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'SKY': None, 'TOON': lambda toon: toon, 'SELECT': lambda c, a, b: numpy.where(c != 0, a, b), 'PANORAMA': None,
     'DISPERSION': lambda k: k, 'WORLD_PATH': None, 'TRIANGLE': None, 'NOISE_EXTRA': None,
     'COAT': lambda coat: coat, 'LOOP': None, 'CARRIED': None, 'NEXT': None, 'GUIDED': None, 'DLSS_GUIDED': None, 'FOOTPRINT': None,
-    'LAMP': None, 'CLOSURES': None, 'DEEP': None}
+    'LAMP': None, 'CLOSURES': None, 'CAMERA_MEDIUM': None, 'DEEP': None}
 # Surface: expressions of its normal, albedo, metallic, roughness, emissive, transparency, ior, specular tint, specular
 # level, coverage, absorption, density, scattering color, translucent color, sheen color and roughness, and anisotropy,
 # its rotation and tangent, the last six of which a program carries only marked
@@ -3007,6 +3007,7 @@ class Flex(bpy.types.RenderEngine):
         # unit's place (first texel of tiles, key, texture, program's hint and steps, value); texels piped before bakes
         self.texture = None  # The viewport's view as last traced
         self.memory = (0, 0)  # Renderer allocations: used and peak in MiB
+        self.regenerated = 0  # The view's samples the renderer ran in regenerating launches, as last answered
         self.following = None  # The frame after the last one rendered, which reuses its reservoirs in an animation
         self.shared = open(os.memfd_create('flex'), 'rb', 0)  # In memory file the renderer leaves its sums in
         self.spawn()
@@ -3872,7 +3873,7 @@ class Flex(bpy.types.RenderEngine):
         ops += [([*OPS].index(name), 0, 0, 0) for name, any in (('MEDIUM', sole),
             ('CURVES', strands), ('WORLD', box), ('SKY', grid[0]), ('PANORAMA', panoramic),
             ('WORLD_PATH', world_path), ('GUIDED', self.denoising), ('DLSS_GUIDED', self.denoising == 3),
-            ('LAMP', lights), ('DEEP', deep(ops))) if any]
+            ('LAMP', lights), ('CAMERA_MEDIUM', media or box), ('DEEP', deep(ops))) if any]
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
             if self.varying or shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != \
                     self.hairs or any(  # textures, and hair tables,
@@ -3986,10 +3987,11 @@ class Flex(bpy.types.RenderEngine):
             blades, rotation, ratio, ortho, near, far, *panorama(camera, width, height,
                 self.lensing, mirrored)))
         self.requests.flush()
-        # Launches, memory, the denoising run and the view's sums; none if the renderer stopped, which fails the render
-        answer = self.answers.read(16)
-        if len(answer) < 16: return self.stopped(answer)
-        launched, *self.memory, denoised = struct.unpack('<I2fI', answer)
+        # Launches, memory, the denoising run, the view's samples run regenerating and its sums; none if the renderer
+        # stopped, which fails the render
+        answer = self.answers.read(20)
+        if len(answer) < 20: return self.stopped(answer)
+        launched, *self.memory, denoised, self.regenerated = struct.unpack('<I2fII', answer)
         shown = settings[-2:]  # The output's size, DLSS's upscaled; the traced where the renderer could not start DLSS,
         if denoised != settings[5]:  # which it then ran none of
             global dlss
