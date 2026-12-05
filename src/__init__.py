@@ -2836,10 +2836,13 @@ class Flex(bpy.types.RenderEngine):
         # Blender 5.3 also flags an object's geometry where only a value of its material changed: not geometry where
         # the object has no modifiers and its data changed in its shading alone
         data = {update.id.original: update.is_updated_geometry for update in depsgraph.updates}
-        geometric = lambda update: update.is_updated_geometry and not (isinstance(update.id, bpy.types.Object)
-            and not update.id.modifiers and data.get(getattr(update.id.data, 'original', None)) is False)
-        # A camera that moved changes no step, as each request carries it, unless the world's box holds its near plane
-        camera = lambda update: getattr(update.id, 'type', '') == 'CAMERA' and self.box == 2 ** 32 - 1
+        # A camera that moved or changed changes no step, as each request carries it, unless the world's box holds its
+        # near plane: neither its object nor its data geometry
+        camera = lambda update: (isinstance(update.id, bpy.types.Camera)
+            or getattr(update.id, 'type', '') == 'CAMERA') and self.box == 2 ** 32 - 1
+        geometric = lambda update: update.is_updated_geometry and not camera(update) and not (
+            isinstance(update.id, bpy.types.Object) and not update.id.modifiers
+            and data.get(getattr(update.id.data, 'original', None)) is False)
         shaded = same and self.shape and len(depsgraph.updates) and not moved and all(not (geometric(update)
             or update.is_updated_transform and not camera(update) or isinstance(update.id, bpy.types.Image))
             for update in depsgraph.updates)
