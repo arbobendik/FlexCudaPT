@@ -183,7 +183,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // op set compiles
     // ptx: a native tier's, compiled from source with the scene's programs, else the embedded PTX
     struct Tier {
-        Params params; OptixModule module; OptixProgramGroup groups[PASSES + 7]; OptixPipeline pipeline, regen;
+        Params params; OptixModule module; OptixProgramGroup groups[PASSES + 10]; OptixPipeline pipeline, regen;
         bool quick;
         std::string ptx;
         OptixModule regenModule; std::string regenPtx; // Its regenerating raygen's and walk's, of the native PTX's half
@@ -200,11 +200,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     struct alignas(OPTIX_SBT_RECORD_ALIGNMENT) HitRecord { // The triangles', then the strands' and the lamps' with
         char header[OPTIX_SBT_RECORD_HEADER_SIZE]; const Instance* instances; const unsigned* segments; // what their
         const float4 *points, *lamps; // programs read
-    } hit[3]{};
+    } hit[3]{}, regenHit[3]{}; // regenHit: regenerating launches', of their module's hit programs
     OptixShaderBindingTable sbt = {.hitgroupRecordBase = allocate(sizeof(hit)),
         .hitgroupRecordStrideInBytes = sizeof(HitRecord), .hitgroupRecordCount = 3,
         .callablesRecordBase = table + (PASSES + 1) * sizeof(Record), .callablesRecordStrideInBytes = sizeof(Record),
         .callablesRecordCount = 3};
+    const CUdeviceptr regenHitBase = allocate(sizeof(regenHit));
     // OptiX's compile tasks, taken by a worker on every core while any is given: the renderer's for its lifetime, never
     // freed, as its workers wait on it to the end
     struct Workers {
@@ -350,7 +351,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #ifndef VK_VERSION_1_0
     // Regenerating launches' own pipeline, linked on the tier's first regenerating launch alone, as linking it moves
     // the code of the tier's other launches: their programs, the regenerating initial pass's and walk's beside
-    const auto regenLinked = [&](Tier& tier) {
+    const auto regenLinked = [&](Tier& tier) { // All of its module's, whose symbols another module's would duplicate
         OptixProgramGroupDesc callable{.kind = OPTIX_PROGRAM_GROUP_KIND_CALLABLES,
             .callables = {.moduleDC = tier.regenModule, .entryFunctionNameDC = "__direct_callable__regen"}};
         CHECK(optixProgramGroupCreate(context, &callable, 1, &groupOptions, nullptr, nullptr,
@@ -358,9 +359,18 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         OptixProgramGroupDesc regen{.kind = OPTIX_PROGRAM_GROUP_KIND_RAYGEN,
             .raygen = {tier.regenModule, "__raygen__regen"}};
         CHECK(optixProgramGroupCreate(context, &regen, 1, &groupOptions, nullptr, nullptr, &tier.groups[PASSES + 6]));
-        OptixProgramGroup programs[PASSES + 7];
+        OptixProgramGroupDesc skip{.kind = OPTIX_PROGRAM_GROUP_KIND_HITGROUP,
+            .hitgroup = {.moduleAH = tier.regenModule, .entryFunctionNameAH = "__anyhit__skip"}};
+        CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr, &tier.groups[PASSES + 7]));
+        skip.hitgroup.moduleIS = tier.regenModule, skip.hitgroup.entryFunctionNameIS = "__intersection__lamp";
+        if (tier.groups[PASSES + 3]) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
+            &tier.groups[PASSES + 8]));
+        skip.hitgroup.entryFunctionNameIS = "__intersection__strand";
+        if (tier.groups[PASSES + 4]) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
+            &tier.groups[PASSES + 9]));
+        OptixProgramGroup programs[5];
         unsigned made = 0;
-        for (unsigned k = 0; k < PASSES + 7; ++k) if (tier.groups[k]) programs[made++] = tier.groups[k];
+        for (unsigned k = PASSES + 5; k < PASSES + 10; ++k) if (tier.groups[k]) programs[made++] = tier.groups[k];
         CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &tier.regen));
         stacked(tier.regen, programs, made);
         CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 5], &walk[3]));
@@ -956,8 +966,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 sbt.raygenRecord = table + (pass + 1) * sizeof(Record);
 #ifndef VK_VERSION_1_0
                 if (pass == PASS_INITIAL && scene.items) { // Regenerating, by its own pipeline, raygen and walk
-                    OptixShaderBindingTable own = sbt;
-                    own.raygenRecord = table + (PASSES + 5) * sizeof(Record), own.callablesRecordCount = 4;
+                    std::copy(hit, hit + 3, regenHit); // Its hit programs' headers, the data the scene's
+                    CHECK(optixSbtRecordPackHeader(current->groups[PASSES + 7], &regenHit[0]));
+                    for (unsigned k = 1; k < 3; ++k) // The strands', the lamps'
+                        if (current->groups[PASSES + 10 - k])
+                            CHECK(optixSbtRecordPackHeader(current->groups[PASSES + 10 - k], &regenHit[k]));
+                    CHECK(cuMemcpyHtoD(regenHitBase, regenHit, sizeof(regenHit)));
+                    OptixShaderBindingTable own = sbt; // Its walk the one callable
+                    own.raygenRecord = table + (PASSES + 5) * sizeof(Record), own.hitgroupRecordBase = regenHitBase;
+                    own.callablesRecordBase = table + (PASSES + 4) * sizeof(Record), own.callablesRecordCount = 1;
                     CHECK(optixLaunch(current->regen, nullptr, launch, sizeof(params), &own, view.width, view.height,
                         1));
                     continue;
