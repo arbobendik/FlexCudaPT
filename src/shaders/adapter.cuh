@@ -16,8 +16,9 @@ static __device__ Hit nativeHit(FKHit hit) { return {hit.triangle_index, hit.ins
 // traverse starts by default, skipping the face a straight pass leaves by, if it was reached past that margin; from no
 // margin, as from a medium's vertex, skipping the face it starts on, if any. Seen straight from the camera, hidden
 // layers passed as pixelDomain passes them
-static __device__ FKHit fcptTraverseInstanceBVH(FKRay ray, bool consider_point_lights, float max_len, bool surface,
-    FKHit left, bool viewed) {
+// Inlined as the one walk had it, whose caller it was alone, beside the regenerating walk's calls
+static __device__ __forceinline__ FKHit fcptTraverseInstanceBVH(FKRay ray, bool consider_point_lights, float max_len,
+    bool surface, FKHit left, bool viewed) {
     const Scene& scene = hookScene();
     float distance = 0;
     Hit hit = surface ? traverse(scene, ray.origin, ray.unit_direction, max_len, distance, left.is_point_light
