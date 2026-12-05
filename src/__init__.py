@@ -2684,13 +2684,14 @@ def lens(camera):  # Its thin lens: radius in scene units, focus depth, blades, 
 def script(data):  # What a custom camera runs: its bytecode, else its text or file
     return data.custom_bytecode_hash or data.custom_shader and data.custom_shader.as_string(), data.custom_filepath
 
+thin = lambda camera: types.SimpleNamespace(type='CAMERA', data=types.SimpleNamespace(type='PERSP',  # A custom
+    dof=camera.data.dof, lens=camera.data.lens), matrix_world=camera.matrix_world)  # camera's as a thin lens
 def lensed(camera, width, height):
     data = camera.data
     across = data.sensor_fit == 'HORIZONTAL' or data.sensor_fit == 'AUTO' and width >= height
     fit = data.sensor_height if data.sensor_fit == 'VERTICAL' else data.sensor_width
     frame = (fit, fit * height / width) if across else (fit * width / height, fit)
-    radius, focus, _, _, ratio = lens(types.SimpleNamespace(type='CAMERA', data=types.SimpleNamespace(type='PERSP',
-        dof=data.dof, lens=data.lens), matrix_world=camera.matrix_world))
+    radius, focus, _, _, ratio = lens(thin(camera))
     focus = focus if data.dof.use_dof else data.dof.focus_distance
     sample = ('INCOMING',)
     r, angle = ('POWER', ('DOT_PRODUCT', sample, numpy.eye(3)[0]), 0.5), ('MULTIPLY', ('DOT_PRODUCT', sample,
@@ -2826,15 +2827,16 @@ class Flex(bpy.types.RenderEngine):
         custom = panoramic and viewer.data.type == 'CUSTOM' and (*script(viewer.data), viewer.data.custom_mode,
             repr(dict(viewer.data.cycles_custom)), *resolution,
             viewer.data.lens, viewer.data.sensor_width, viewer.data.sensor_height, viewer.data.sensor_fit,
-            *(getattr(viewer.data.dof, k) for k in ('use_dof', 'focus_distance', 'aperture_fstop', 'aperture_ratio')))
+            *(getattr(viewer.data.dof, k) for k in ('use_dof', 'focus_distance', 'aperture_fstop', 'aperture_ratio')),
+            lens(thin(viewer))[1])  # Its focus object's depth too, which moves with it and with the camera
         same = visible == self.visible and not references & changed and panoramic == self.panoramic \
             and custom == self.custom
-        if same and all(isinstance(update.id, (bpy.types.Scene, bpy.types.Camera))
-                or getattr(update.id, 'type', '') == 'CAMERA' for update in depsgraph.updates): return
         # A camera that moved or changed changes no step, as each request carries it, unless the world's box holds its
         # near plane: neither its object nor its data geometry
         camera = lambda update: (isinstance(update.id, bpy.types.Camera)
             or getattr(update.id, 'type', '') == 'CAMERA') and self.box == 2 ** 32 - 1
+        if same and all(isinstance(update.id, bpy.types.Scene) or camera(update) for update in depsgraph.updates):
+            return
         # Of other data, what changed in its shading alone, as an Action's evaluation tags its users' at every frame:
         # steps the update of moves pipes after it
         retags = [update for update in depsgraph.updates if not isinstance(update.id, (bpy.types.Scene,
