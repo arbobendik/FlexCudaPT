@@ -183,7 +183,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // op set compiles
     // ptx: a native tier's, compiled from source with the scene's programs, else the embedded PTX
     struct Tier {
-        Params params; OptixModule module; OptixProgramGroup groups[PASSES + 5]; OptixPipeline pipeline; bool quick;
+        Params params; OptixModule module; OptixProgramGroup groups[PASSES + 7]; OptixPipeline pipeline; bool quick;
         std::string ptx;
     };
     // SBT records carrying scene: first the anchor's, scene in the BVH, triangles and lights its reservoirs were last
@@ -191,7 +191,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     struct alignas(OPTIX_SBT_RECORD_ALIGNMENT) Record { char header[OPTIX_SBT_RECORD_HEADER_SIZE]; Scene data; };
     // after them the walk's three, holding the scene its hooks read: the first pass's, the pass's; then the shift's,
     // the pass's and the anchor's, uploaded with them
-    Record records[PASSES + 4]{};
+    Record records[PASSES + 6]{}; // The last a regenerating launch's initial pass's
     Record* const walk = records + PASSES + 1;
     const CUdeviceptr table = allocate(sizeof(records));
     struct alignas(OPTIX_SBT_RECORD_ALIGNMENT) HitRecord { // The triangles', then the strands' and the lamps' with
@@ -201,7 +201,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     OptixShaderBindingTable sbt = {.hitgroupRecordBase = allocate(sizeof(hit)),
         .hitgroupRecordStrideInBytes = sizeof(HitRecord), .hitgroupRecordCount = 3,
         .callablesRecordBase = table + (PASSES + 1) * sizeof(Record), .callablesRecordStrideInBytes = sizeof(Record),
-        .callablesRecordCount = 3};
+        .callablesRecordCount = 4};
     // OptiX's compile tasks, taken by a worker on every core while any is given: the renderer's for its lifetime, never
     // freed, as its workers wait on it to the end
     struct Workers {
@@ -294,6 +294,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         callable.callables.entryFunctionNameDC = "__direct_callable__first";
         CHECK(optixProgramGroupCreate(context, &callable, 1, &groupOptions, nullptr, nullptr,
             &tier.groups[PASSES + 2]));
+        callable.callables.entryFunctionNameDC = "__direct_callable__regen"; // A regenerating launch's first walks
+        CHECK(optixProgramGroupCreate(context, &callable, 1, &groupOptions, nullptr, nullptr,
+            &tier.groups[PASSES + 5]));
+        OptixProgramGroupDesc regen{.kind = OPTIX_PROGRAM_GROUP_KIND_RAYGEN,
+            .raygen = {tier.module, "__raygen__regen"}};
+        CHECK(optixProgramGroupCreate(context, &regen, 1, &groupOptions, nullptr, nullptr, &tier.groups[PASSES + 6]));
         const bool lamped = tier.params.ops[LAMP >> 6] >> (LAMP & 63) & 1; // Lamps met, of a scene with lamps alone
         skip.hitgroup.moduleIS = tier.module, skip.hitgroup.entryFunctionNameIS = "__intersection__lamp";
         if (lamped) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
@@ -302,9 +308,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         skip.hitgroup.entryFunctionNameIS = "__intersection__strand";
         if (strands) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
             &tier.groups[PASSES + 4]));
-        OptixProgramGroup programs[PASSES + 5]; // Those made, in order
+        OptixProgramGroup programs[PASSES + 7]; // Those made, in order
         unsigned made = 0;
         for (unsigned k = 0; k < PASSES + 4 + strands; ++k) if (tier.groups[k]) programs[made++] = tier.groups[k];
+        programs[made++] = tier.groups[PASSES + 5], programs[made++] = tier.groups[PASSES + 6];
         CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &tier.pipeline));
         OptixStackSizes sizes{}; // The walk's stack beside the passes', which OptiX's default leaves out
         for (unsigned k = 0; k < made; ++k) CHECK(optixUtilAccumulateStackSizes(programs[k], &sizes, tier.pipeline));
@@ -324,6 +331,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 3], &hit[2]));
         CHECK(cuMemcpyHtoD(sbt.hitgroupRecordBase, hit, sizeof(hit)));
         for (unsigned k = 0; k < 3; ++k) CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 1 + !k], &walk[k]));
+        CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 5], &walk[3]));
+        CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 6], &records[PASSES + 5]));
     };
     const auto drop = [&](Tier* tier) {
         if (tier->pipeline) {
@@ -863,7 +872,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             anchored.handle = scene.anchorHandle, anchored.vertices = scene.anchorVertices;
             anchored.normals = scene.anchorNormals, anchored.lights = scene.anchorLights;
             anchored.trails = scene.anchorTrails, anchored.instances = anchorInstances;
-            walk[0].data = walk[1].data = framed, walk[2].data = anchored;
+            walk[0].data = walk[1].data = walk[3].data = records[PASSES + 5].data = framed, walk[2].data = anchored;
             // The initial pass's own paths, its raygen's and its walk's, sum the denoiser's guides
             records[PASS_INITIAL + 1].data.guiding = walk[0].data.guiding = view.settings.denoise != 0;
             CHECK(cuMemcpyHtoD(table, records, sizeof(records)));
@@ -876,6 +885,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 if (pass == PASS_TEMPORAL_COUNT || pass == PASS_COUNT)
                     CHECK(cuMemsetD32((CUdeviceptr)scene.queue, 0, QUEUE_HEADER));
                 sbt.raygenRecord = table + (pass + 1) * sizeof(Record);
+                if (pass == PASS_INITIAL && scene.items) sbt.raygenRecord = table + (PASSES + 5) * sizeof(Record);
 #ifndef VK_VERSION_1_0
                 if (kernels[pass]) { // In workgroups of 8 x 8 pixels
                     CHECK(cuLaunchKernel(kernels[pass], (view.width + 7) / 8, (view.height + 7) / 8, depths[pass], 8,

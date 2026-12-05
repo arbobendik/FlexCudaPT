@@ -84,6 +84,7 @@ static __device__ float2 fcptPixelOf(float3 position, bool previous);
 static __device__ bool fcptSceneUnchanged();
 static __device__ bool fcptPreviousScenes();
 static __device__ Shift fcptWalk(Domain dom, Reservoir r, bool replay, float scale, Selection* sel);
+static __device__ Shift fcptWalkRegen(Domain dom, Reservoir r, float scale, Selection* sel);
 static __device__ Shift fcptShiftPrevious(Domain dom, Reservoir r);
 static __device__ uint2 fcptRenderSize();
 static __device__ unsigned fcptFrame();
