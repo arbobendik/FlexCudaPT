@@ -30,6 +30,7 @@ inline std::vector<unsigned> chooseNative(const std::vector<Op>& ops, const std:
         if (covered >= 0.99 * total) break;
         chosen.push_back(start), covered += cost;
     }
+    std::sort(chosen.begin(), chosen.end()); // By first step: a set its calls rank otherwise keys the same source
     return chosen;
 }
 
