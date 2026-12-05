@@ -1965,6 +1965,10 @@ struct VkScene : IScene {
         const float3 through = scene.lensed != nullptr ? scene.lensed[index(p)] : float3(1, 1, 1);
         scene.accumulation[index(p)] += float4(color.xyz * through, color.w);
     }
+    // No path regeneration here
+    bool regenerates() { return false; }
+    uint takeItem() { return UINT_MAX; }
+    void storePathColor(uint item, float4 color) {}
 };
 
 // Running sums of a hair table level's rows (image 0) or columns (1), RGBA by lobe, filtered at x and y
