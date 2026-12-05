@@ -6356,3 +6356,34 @@ def blued():  # A sphere under the sky, through a lens out of focus: every draw,
                 cells, abs(means - references).max())
     bpy.context.window.scene, preferences.device = shown, device
 blued()
+
+# A renderer keeps its native programs over new steps whose source of them stays the same, and adopts the cached PTX
+# of steps it chose for before from their first launch; it chooses anew where their source changed, never rendering
+# with another's programs. With a native cache of its own on OptiX, whose tier this is: an F12 anew renders the last's
+# to rounding and adds no choice; a kept engine's F12 after an edit of a material no ray meets keeps its programs, its
+# image the same to rounding and no choice added; after an edit of the one seen, it chooses anew, rendering as an F12
+# anew does
+with tempfile.TemporaryDirectory() as natives:
+    cache_was, os.environ['OPTIX_CACHE_PATH'], preferences.device = os.environ.get('OPTIX_CACHE_PATH'), natives, 'OPTIX'
+    scene = opened('natives', (0, 0, 0))
+    scene.camera = add(bpy.data.cameras.new('natives'), (0, 0, 2))
+    scene.flex_samples, scene.flex_denoise, scene.flex_restir = 64, False, False
+    seen, unseen = plane('natives seen', 0, 0, 2), plane('natives unseen', 0, 0, 2)
+    bpy.data.objects['natives unseen'].location.z = -1  # Under the floor, which hides it from every ray
+    add(bpy.data.lights.new('natives', 'SUN'), (0, 0, 0)).data.energy = 3
+    choices = lambda: sorted(name for name in os.listdir(natives) if name.endswith('.choice'))
+    close = lambda a, b: numpy.mean(numpy.abs(a - b) > 1e-3) < 0.005
+    first = render()
+    chosen = choices()
+    assert chosen and close(render(), first) and choices() == chosen, ('natives anew', chosen, choices())
+    scene.render.use_persistent_data = True
+    render()  # The engine kept
+    unseen.inputs['Base Color'].default_value = (0.1, 0.2, 0.9, 1)
+    assert close(render(), first) and choices() == chosen, ('natives kept', chosen, choices())
+    seen.inputs['Base Color'].default_value = (0.2, 0.6, 0.3, 1)
+    edited = render()
+    scene.render.use_persistent_data = False
+    assert close(edited, render()) and len(choices()) > len(chosen), ('natives chosen anew', chosen, choices())
+    preferences.device = device
+    if cache_was is None: del os.environ['OPTIX_CACHE_PATH']
+    else: os.environ['OPTIX_CACHE_PATH'] = cache_was
