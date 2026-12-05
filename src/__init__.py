@@ -3706,6 +3706,7 @@ class Flex(bpy.types.RenderEngine):
         height = self.resolution_y
         self.update_progress(0)
         self.update_stats('', f'{scene.name} | Syncing scene')
+        restore(scene.original)
         self.restart()
         self.denoising = settings(scene, False, self.device, width, height)[5]
         self.start(depsgraph, scene.render.use_persistent_data or self.is_animation)  # Kept for a later render
@@ -3804,7 +3805,9 @@ class Sampling:  # Quality settings of the viewport or of renders, as Cycles' Sa
         denoise = self.layout.row()
         denoise.active = device() == 'OPTIX'
         denoise.prop(context.scene, PREFIXES[self.viewport] + 'denoise')
-        if not self.viewport: return
+        if not self.viewport:
+            self.layout.prop(context.scene, 'flex_persistent')
+            return
         column = self.layout.column()  # The viewport's denoiser; DLSS's Upscale Mode, or where it lacks it, its needs
         column.active = device() == 'OPTIX' and context.scene.flex_preview_denoise
         chosen = column.row()
@@ -3974,6 +3977,8 @@ PROPERTIES = {prefix + name[5:]: prop.function(**prop.keywords) for prefix in PR
 DENOISERS = (('OPTIX', 'OptiX', 'Use the OptiX AI denoiser with GPU acceleration, only available on NVIDIA GPUs'),
     ('DLSS', 'DLSS', 'Use NVIDIA DLSS Ray Reconstruction'))
 UPSCALES = {'NONE': 1, 'QUALITY': 1 / 0.66666667, 'BALANCED': 1 / 0.58, 'PERFORMANCE': 2, 'ULTRA_PERFORMANCE': 3}
+def unkept(scene, _):  # Persistent Data off: the kept engine let go, the user's own flag unchanged; None, as an update
+    if not (scene.flex_persistent or scene.render.use_persistent_data): scene.render.use_persistent_data = False
 PROPERTIES |= {'flex_preview_denoiser': bpy.props.EnumProperty(name='Viewport Denoiser', description='Denoise the '
     'image after each preview update with the selected denoiser', items=lambda _, __: DENOISERS[:1 + (dlss < 2)]),
     'flex_preview_denoising_upscale_quality': bpy.props.EnumProperty(name='Viewport Denoising Upscale Quality',
@@ -3982,11 +3987,16 @@ PROPERTIES |= {'flex_preview_denoiser': bpy.props.EnumProperty(name='Viewport De
     ('QUALITY', 'Quality', 'Offers higher image quality than balanced mode'),
     ('BALANCED', 'Balanced', 'Offers both optimized performance and image quality'),
     ('PERFORMANCE', 'Performance', 'Offers a higher performance boost than balanced mode'),
-    ('ULTRA_PERFORMANCE', 'Ultra Performance', 'Offers the highest performance boost')))}
+    ('ULTRA_PERFORMANCE', 'Ultra Performance', 'Offers the highest performance boost'))),
+    'flex_persistent': bpy.props.BoolProperty(name='Persistent Data', description='Keep the renderer and its scene '
+    'from one render to the next, which then starts at once; holds the renderer\'s GPU memory between renders',
+    default=True, update=unkept)}
 # Flex keeps its scene from one frame of an animation to the next: Blender keeps an engine and its depsgraph for a job's
 # frames only with persistent data, which a Flex render sets as the job starts, for Blender's copy of the settings, and
-# gives the user's value back before the first frame, so no file ever saves it; the job done, setting the user's off
-# again frees the engine and its renderer, as Blender does when it is switched off
+# gives the user's value back as its engine renders the first frame, so no file ever saves it (set off before, it would
+# free the engine kept from the last render); the job done, setting the user's off again frees the engine and its
+# renderer, as Blender does when it is switched off, unless Flex's Persistent Data, on by default, keeps them for the
+# next render. Blender keeps one scene's: another scene's render lets it go
 users = {}  # The user's persistent data of each scene whose Flex render set it, until its first frame
 @bpy.app.handlers.persistent
 def persist(scene, *_):
@@ -3998,7 +4008,7 @@ def restore(scene, *_):
 @bpy.app.handlers.persistent
 def release(scene, *_):  # Only once the job is done: setting it off frees the depsgraph a job's frames keep
     restore(scene)
-    if scene.render.engine == Flex.bl_idname and not scene.render.use_persistent_data:
+    if scene.render.engine == Flex.bl_idname and not (scene.render.use_persistent_data or scene.flex_persistent):
         scene.render.use_persistent_data = False
 @bpy.app.handlers.persistent
 def copied(*_):  # A scene saved before the viewport's copies: each of them as the setting it copies, as it was traced
@@ -4012,9 +4022,8 @@ def kept(*_):  # The viewport's copies saved set, defaults too, so that copied()
     for scene in bpy.data.scenes:
         if scene.render.engine == Flex.bl_idname or any(scene.is_property_set(name) for name in QUALITY):
             for name in QUALITY: setattr(scene, PREFIXES[1] + name[5:], getattr(scene, PREFIXES[1] + name[5:]))
-HANDLERS = ((bpy.app.handlers.render_init, persist), (bpy.app.handlers.render_pre, restore),
-    (bpy.app.handlers.render_complete, release), (bpy.app.handlers.render_cancel, release),
-    (bpy.app.handlers.load_post, copied), (bpy.app.handlers.save_pre, kept))
+HANDLERS = ((bpy.app.handlers.render_init, persist), (bpy.app.handlers.render_complete, release),
+    (bpy.app.handlers.render_cancel, release), (bpy.app.handlers.load_post, copied), (bpy.app.handlers.save_pre, kept))
 # A world's: whether its light is sampled toward its bright parts, as lights are, where it varies by direction
 WORLD_PROPERTIES = {'flex_sample_light': bpy.props.BoolProperty(name='Sample World Light', description='Sample the '
     'world toward its bright parts, as lights are; off, bounces alone reach it, faster where little of it is seen',
