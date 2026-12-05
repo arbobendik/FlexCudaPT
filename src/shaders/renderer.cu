@@ -1725,8 +1725,10 @@ static __device__ FKDomain fkDomain(const Domain& dom);
     float scale, Selection* sel) { \
     return walk_hook(fkDomain(*dom), *r, replay, scale, sel); \
 }
+#ifndef REGEN_MODULE
 WALK_CALLABLE(__direct_callable__first, false)
 WALK_CALLABLE(__direct_callable__walk, true)
+#endif
 
 // Pixel coordinates a camera sees a position at
 __device__ float2 project(VIEWING(camera), float3 position, uint3 size) {
@@ -1750,6 +1752,7 @@ __device__ float2 project(VIEWING(camera), float3 position, uint3 size) {
         (1 - dot(cross(camera.x, d), camera.z) / depth) * 0.5f * size.y);
 }
 
+#ifndef REGEN_MODULE // Every raygen but the regenerating one
 // A texel of the bake the frame numbers, its top bit the pass: the albedo the program's surface takes there
 // Tiles of 16 x 16 texels over a triangle's UVs: owned by one triangle in the first pass, padding baked
 // texels in the second
@@ -1899,6 +1902,15 @@ extern "C" __global__ void __raygen__shift() {
     restir_shift_hook(make_uint3(i / 64, 0, 0), i % 64);
 }
 extern "C" __global__ void __raygen__spatial() { restir_spatial_hook(optixGetLaunchIndex()); }
+#else
+// A regenerating launch's initial pass, which takes its further paths, and its first walks, the walk's instance that
+// regenerates: the regenerating module's alone
+extern "C" __global__ void __raygen__regen() { restir_initial_regen_hook(optixGetLaunchIndex()); }
+extern "C" __device__ Shift __direct_callable__regen(const Domain* dom, const Reservoir* r, float scale,
+    Selection* sel) {
+    return walk_regen_hook(fkDomain(*dom), *r, scale, sel);
+}
+#endif
 
 // Fraction of the 17 x 17 neighborhood sharing each pixel's sample (Sec. 5): a kernel of passes.cu's, no program
 #include "adapter.cuh"

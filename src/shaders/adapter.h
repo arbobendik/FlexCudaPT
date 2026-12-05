@@ -84,6 +84,7 @@ static __device__ float2 fcptPixelOf(float3 position, bool previous);
 static __device__ bool fcptSceneUnchanged();
 static __device__ bool fcptPreviousScenes();
 static __device__ Shift fcptWalk(Domain dom, Reservoir r, bool replay, float scale, Selection* sel);
+static __device__ Shift fcptWalkRegen(Domain dom, Reservoir r, float scale, Selection* sel);
 static __device__ Shift fcptShiftPrevious(Domain dom, Reservoir r);
 static __device__ uint2 fcptRenderSize();
 static __device__ unsigned fcptFrame();
@@ -130,7 +131,11 @@ static __device__ float fkClosureWeight(unsigned offset, unsigned k);
 #ifdef PASS_KERNELS  // Or of the passes alone, FlexKernels' own kernels' (passes.cu)
 #include "flexkernels/passes.cuh"
 #else
+#ifdef REGEN_MODULE // The regenerating walk and initial pass alone, a module of their own
+#include "flexkernels/regen.cuh"
+#else
 #include "flexkernels/pathtracer.cuh"
+#endif
 #endif
 // The walk's camera domain beside the renderer's own, which its pixels keep
 typedef Domain FKDomain;
