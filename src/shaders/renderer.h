@@ -225,6 +225,7 @@ struct Scene {
     unsigned guiding; // Whether a pass sums the guides: the initial pass's, where denoised
     ClosureSlot* closures; unsigned closureCount; // Per launched thread its hit's closures as shaded, of at most
     // closureCount a material
-    float4* regenerated; unsigned items; // Path regeneration's colour per item, a launch's sample times the pixels plus
-    // the pixel, and its items, none where it runs no regeneration
+    unsigned items; float4* regenerated; // Path regeneration's items, none where a launch regenerates none, and colour
+    // per item, a launch's sample times the pixels plus the pixel: in closureCount's padding and the record's, so that
+    // the records keep their size and every field its place
 };
