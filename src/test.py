@@ -6376,3 +6376,27 @@ def blued():  # A sphere under the sky, through a lens out of focus: every draw,
                 cells, abs(means - references).max())
     bpy.context.window.scene, preferences.device = shown, device
 blued()
+
+# A lamp casting no shadow lights through what lies between it and a point, its light sampled whole: a floor of albedo
+# 0.5 under a 4 x 4 m area lamp of 50 W 1 m up, facing down, behind a black slab at 0.6 m, reads the unoccluded
+# 0.5 / pi E, E its radiance 50 / (pi 16) over the lamp's cosines and distances; one bounce, so its light sample has a
+# BSDF sample to weigh against, which the slab blocks. Casting shadows, the slab leaves the floor black
+scene = opened('shadowless', (0, 0, 0))
+scene.flex_bounces, scene.flex_denoise, scene.flex_samples, scene.flex_restir = 1, False, 256, False
+scene.camera = add(bpy.data.cameras.new('shadowless'), (0, 0, 0.5))
+scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 0.2
+plane('shadowless floor', 0, 0, 4).inputs['Base Color'].default_value = (0.5, 0.5, 0.5, 1)
+plane('shadowless slab', 0, 0, 6).inputs['Base Color'].default_value = (0, 0, 0, 1)
+bpy.data.objects['shadowless slab'].location.z = 0.6
+shadowless = add(bpy.data.lights.new('shadowless', 'AREA'), (0, 0, 1))
+shadowless.data.size, shadowless.data.energy = 4, 50
+grid = (numpy.arange(400) + 0.5) / 400 * 4 - 2
+unoccluded = 0.5 / math.pi * 50 / (math.pi * 16) * (1 / (grid[:, None] ** 2 + grid ** 2 + 1) ** 2).sum() \
+    * (4 / 400) ** 2
+for preferences.device in ('OPTIX', 'VULKAN'):
+    for shadow, due in ((False, unoccluded), (True, 0)):
+        shadowless.data.use_shadow = shadow
+        seen = render().mean()
+        print('SHADOWLESS', preferences.device, shadow, seen, due, seen / unoccluded)
+        assert abs(seen - due) < 0.02 * unoccluded, ('shadowless lamp', preferences.device, shadow, seen, due)
+preferences.device = device
