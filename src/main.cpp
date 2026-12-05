@@ -645,25 +645,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 hit[1].points = scene.points, hit[2].lamps = scene.lamps;
                 CHECK(cuMemcpyHtoD(sbt.hitgroupRecordBase, hit, sizeof(hit))); // The strands' program reads them, loaded
             });
-#ifndef VK_VERSION_1_0
-            // Its native programs from the first launch: the tier kept where the new steps make its source the same
-            // (their programs and the op set alike), else the cached PTX of the steps' last choice; the next launches
-            // take it once compiled. A shifted call distribution keeps the old choice, a choice of these steps' own
-            if (kind != UPDATE && special) {
-                if ((kept || compiling) && starting(programs) && nativeKey(programs)[1] == keptPtx) {
-                    native = std::exchange(kept, nullptr), helper = std::exchange(compiling, 0), helping = compilingDir;
-                    cached = keptPtx, chosen = true;
-                } else if (FILE* file = std::fopen(nativeKey({})[2].c_str(), "rb")) {
-                    std::vector<unsigned> last(loaded.rows);
-                    last.resize(std::fread(last.data(), sizeof(unsigned), last.size(), file)), std::fclose(file);
-                    if (!last.empty() && starting(last) && std::filesystem::exists(cached = nativeKey(last)[1]))
-                        programs = last, chosen = true, adopt();
-                }
-            }
-            if (kept) retiring.push_back(kept); // Another source: compiled anew, as before
-            if (compiling) kill(compiling, SIGKILL), waitpid(compiling, nullptr, 0),
-                std::filesystem::remove_all(compilingDir);
-#endif
             if (!scene.noiseSize) noised(512); // Its prepass, the first scene's: the default side, or a request's later
             for (unsigned bake : std::exchange(kind == SCENE ? loaded.bakes : loaded.rebakes, {})) { // A scene's, or
                 const Op& texture = loaded.ops[bake - 1]; // those new steps run again, once: numbered by its frame,
@@ -720,6 +701,26 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     objects.data());
                 CHECK(cuMemcpyHtoD((CUdeviceptr)scene.ops, loaded.ops.data(), loaded.rows * sizeof(Op)));
             }
+#ifndef VK_VERSION_1_0
+            // Its native programs from the first launch: the tier kept where the new steps make its source the same
+            // (their programs and the op set alike), else the cached PTX of the steps' last choice; the next launches
+            // take it once compiled. A shifted call distribution keeps the old choice, a choice of these steps' own.
+            // Keyed once the bakes' readers are marked, as the choice keyed them
+            if (kind != UPDATE && special) {
+                if ((kept || compiling) && starting(programs) && nativeKey(programs)[1] == keptPtx) {
+                    native = std::exchange(kept, nullptr), helper = std::exchange(compiling, 0), helping = compilingDir;
+                    cached = keptPtx, chosen = true;
+                } else if (FILE* file = std::fopen(nativeKey({})[2].c_str(), "rb")) {
+                    std::vector<unsigned> last(loaded.rows);
+                    last.resize(std::fread(last.data(), sizeof(unsigned), last.size(), file)), std::fclose(file);
+                    if (!last.empty() && starting(last) && std::filesystem::exists(cached = nativeKey(last)[1]))
+                        programs = last, chosen = true, adopt();
+                }
+            }
+            if (kept) retiring.push_back(kept); // Another source: compiled anew, as before
+            if (compiling) kill(compiling, SIGKILL), waitpid(compiling, nullptr, 0),
+                std::filesystem::remove_all(compilingDir);
+#endif
             std::vector<Material> materials = loaded.materials;
             if (scene.count) {
                 CHECK(cuMemcpyHtoD((CUdeviceptr)scene.materials, materials.data(), materials.size() * sizeof(Material)));

@@ -6516,3 +6516,29 @@ with tempfile.TemporaryDirectory() as natives:
     preferences.device = device
     if cache_was is None: del os.environ['OPTIX_CACHE_PATH']
     else: os.environ['OPTIX_CACHE_PATH'] = cache_was
+# And so where a chosen program reads a bake, whose readers' steps the renderer marks as it loads them: a kept engine's
+# F12 after an edit no ray meets keeps the programs it chose, choosing none for the steps edited
+with tempfile.TemporaryDirectory() as natives:
+    cache_was, os.environ['OPTIX_CACHE_PATH'], preferences.device = os.environ.get('OPTIX_CACHE_PATH'), natives, 'OPTIX'
+    scene = opened('baked natives', (0, 0, 0))
+    scene.camera = add(bpy.data.cameras.new('baked natives'), (0, 0, 2))
+    scene.flex_samples, scene.flex_denoise, scene.flex_restir = 64, False, False
+    seen, unseen = plane('baked seen', 0, 0, 2), plane('baked unseen', 0, 0, 2)
+    bpy.data.objects['baked unseen'].location.z = -1
+    noise = seen.id_data.nodes.new('ShaderNodeTexNoise')  # Baked over the plane's UVs, as the noise row's
+    noise.inputs['Scale'].default_value = 50
+    seen.id_data.links.new(noise.outputs['Color'], seen.inputs['Base Color'])
+    add(bpy.data.lights.new('baked natives', 'SUN'), (0, 0, 0)).data.energy = 3
+    scene.render.use_persistent_data = True
+    render()
+    for _ in range(300):  # The helper's PTX
+        if any(name.endswith('.ptx') for name in os.listdir(natives)): break
+        time.sleep(1)
+    choices = lambda: sorted(name for name in os.listdir(natives) if name.endswith('.choice'))
+    chosen = choices()
+    unseen.inputs['Base Color'].default_value = (0.1, 0.2, 0.9, 1)
+    render()
+    assert chosen and choices() == chosen, ('natives kept over a bake', chosen, choices())
+    scene.render.use_persistent_data, preferences.device = False, device
+    if cache_was is None: del os.environ['OPTIX_CACHE_PATH']
+    else: os.environ['OPTIX_CACHE_PATH'] = cache_was
