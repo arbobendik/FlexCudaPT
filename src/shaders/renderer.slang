@@ -1970,6 +1970,7 @@ struct VkScene : IScene {
     bool regenerates() { return false; }
     uint takeItem() { return UINT_MAX; }
     void storePathColor(uint item, float4 color) {}
+    Shift walkRegenCallable(FKDomain dom, Reservoir r, float scale, inout Selection sel) { return Shift(float3(0), 0); }
 };
 
 // Running sums of a hair table level's rows (image 0) or columns (1), RGBA by lobe, filtered at x and y
