@@ -366,6 +366,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     pid_t helper = 0;
     std::string helping, cached; // Its directory, of the programs' source and the PTX; the PTX's in OptiX's cache
     unsigned counted = 0; // Launches since the steps changed
+    unsigned regenerated = 0; // The view's samples run in regenerating launches
     bool chosen = false; // Whether their programs were chosen since, none or some
     std::vector<Tier*> retiring; // Those of earlier op sets, compiling still or awaiting their end
     // Each request accumulates up to launches more samples of its view, samples at most, and is answered with the
@@ -383,6 +384,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     struct { unsigned samples, reuse; float distance, cosine; unsigned launches; View view; } request;
     bool reused = false;
     size_t pixels = 1, reservoirs = 1; // The view's pixels, and of them those with reservoirs: one without ReSTIR
+    bool regenerating = false; // Whether the view's launches run path regeneration
     size_t closureSlots = 0; // The closure slots allocated
     size_t shown = 1; // Its output's pixels, DLSS's upscaled
     float4* sums = (float4*)mmap(nullptr, sizeof(float4), PROT_WRITE, MAP_SHARED, shared, 0);
@@ -423,6 +425,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     CUdeviceptr passScene;
     const CUdeviceptr held = table + (PASS_COUNT + 1) * sizeof(Record) + offsetof(Record, data);
     CHECK(cuModuleGetGlobal(&passScene, nullptr, passModule, "passScene"));
+    CHECK(cuMemcpyHtoD(passScene, &held, sizeof(held)));
+    CUmodule gatherModule; // Path regeneration's gather, of the same record's scene
+    CUfunction gather;
+    CHECK(cuModuleLoadData(&gatherModule, build_gather_ptx));
+    CHECK(cuModuleGetFunction(&gather, gatherModule, "gather"));
+    CHECK(cuModuleGetGlobal(&passScene, nullptr, gatherModule, "gatherScene"));
     CHECK(cuMemcpyHtoD(passScene, &held, sizeof(held)));
 #endif
     const std::string addon = std::filesystem::canonical("/proc/self/exe").parent_path(); // Its shipped tensor
@@ -802,8 +810,16 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (scene.lensed) release((CUdeviceptr)scene.lensed); // A custom camera's throughput per pixel, none for
             // other cameras
             scene.lensed = view.projection.type == CUSTOM_CAMERA ? zeros<float3>(pixels) : nullptr;
+            // Path regeneration where each path adds its own colour alone: without ReSTIR, at one path per pixel, not
+            // denoised, through a camera in no medium and not a custom one, on OptiX
+            if (scene.regenerated) release((CUdeviceptr)scene.regenerated);
+#ifndef VK_VERSION_1_0
+            regenerating = !view.settings.restir && view.settings.paths == 1 && !view.settings.denoise
+                && !scene.lensed && view.settings.medium == NONE;
+#endif
+            scene.regenerated = nullptr; // Allocated once a launch of the view regenerates
             history = history && reused;
-            done = scene.frame = 0; // Random numbers repeat per view
+            done = scene.frame = regenerated = 0; // Random numbers repeat per view
             scene.camera = view.camera, scene.cameraProjection = view.projection;
             scene.settings = view.settings, scene.box = view.box;
             CHECK(cuMemsetD32((CUdeviceptr)scene.accumulation, 0, 4 * pixels));
@@ -841,7 +857,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             scene.jitter = dlssJitter(scene.frame / DLSS_SAMPLES % 256 + 1); // Halton's first 256, as of 1024 samples
         }
 #endif
-        for (launched = 0; launched < request.launches && done < samples; ++launched, ++done, ++scene.frame) {
+        // Samples launched: regenerating, up to REGENERATED a launch, each a frame
+        launched = 0;
+        for (unsigned batch = 1; launched < request.launches && done < samples; launched += batch, done += batch,
+            scene.frame += batch) {
+            batch = 1;
+            if (regenerating) batch = std::min({REGENERATED, request.launches - launched, samples - done});
+            scene.items = batch > 1 ? batch * unsigned(pixels) : 0;
+            regenerated += batch > 1 ? batch : 0;
+            if (scene.items && !scene.regenerated) scene.regenerated = zeros<float4>(REGENERATED * pixels);
             // Temporal reuse on the first frame of a view reusing the last one's alone: a still's frames, and every
             // view's later ones, accumulate one image, whose samples it would only replay, so their spatial round reads
             // the initial reservoirs as its temporal ones, the records' pointer naming them
@@ -858,6 +882,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // The initial pass's own paths, its raygen's and its walk's, sum the denoiser's guides
             records[PASS_INITIAL + 1].data.guiding = walk[0].data.guiding = view.settings.denoise != 0;
             CHECK(cuMemcpyHtoD(table, records, sizeof(records)));
+            // Regenerating, the items past each thread's own pixel's are taken from the queue's first word on
+            if (scene.items) CHECK(cuMemsetD32((CUdeviceptr)scene.queue, unsigned(pixels), 1));
             // A view's later frames keep its camera and scene, where the temporal round's queue finds no job: only a
             // view's first frame launches its count, queue and queued shifts, where the round queues them
             for (unsigned pass = 0; pass < PASSES; ++pass) if (depths[pass] && (QUEUED_TEMPORAL && temporal
@@ -883,6 +909,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     sizeof(params), &sbt, jobs[pass == PASS_SHIFT], 1, 1) : optixLaunch(pipeline, nullptr, launch,
                     sizeof(params), &sbt, view.width, view.height, depths[pass]));
             }
+#ifndef VK_VERSION_1_0
+            if (scene.items) CHECK(cuLaunchKernel(gather, (unsigned(pixels) + 255) / 256, 1, 1, 256, 1, 1, 0, nullptr,
+                nullptr, nullptr));
+#endif
             scene.previousCamera = scene.camera, scene.previousCameraProjection = scene.cameraProjection;
             scene.previousJitter = scene.jitter;
         }
@@ -905,6 +935,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         const float memory[] = {float(memory_used) / (1024 * 1024), float(memory_peak) / (1024 * 1024)};
         std::fwrite(memory, sizeof(memory), 1, stdout);
         std::fwrite(&view.settings.denoise, sizeof(view.settings.denoise), 1, stdout);
+        std::fwrite(&regenerated, sizeof(regenerated), 1, stdout); // Then the view's samples run regenerating
         if (!launched) continue;
         // Raw linear sums with the sample count in w, rows top to bottom, denoised if so set: once the view has its
         // samples, or every time at a denoise level above 1, continuing the sequence of the frame last denoised if the
