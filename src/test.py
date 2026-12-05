@@ -3717,8 +3717,9 @@ gc.collect()
 assert scene.render.use_persistent_data and engines[0](), 'user persistent data kept'
 scene.render.use_persistent_data = False
 # A kept engine's F12 renders what an engine anew does after the edits Blender hands it at once: a material's value and
-# another object's camera visibility together, and fewer samples than it last traced; and a lamp hidden from the camera
-# in fog, which it sees through the fog until hidden, unlike the lamp seen
+# another object's camera visibility together, fewer samples than it last traced, and the camera moved and its lens
+# changed with a value; and a lamp hidden from the camera in fog, which it sees through the fog until hidden, unlike the
+# lamp seen
 scene = opened('kept')
 scene.camera = add(bpy.data.cameras.new('kept'), (0, 0, 2))
 scene.flex_samples, scene.flex_denoise, scene.render.use_persistent_data = 16, False, True
@@ -3733,13 +3734,27 @@ def anew():  # The F12 an engine anew renders, the kept one let go
     return rendered
 for name, edit in (('values and visibility', lambda: (setattr(floor.inputs['Base Color'], 'default_value',
         (0.2, 0.6, 0.3, 1)), setattr(bpy.data.objects['kept cover'], 'visible_camera', False))),
-        ('fewer samples', lambda: setattr(scene, 'flex_samples', 8))):
+        ('fewer samples', lambda: setattr(scene, 'flex_samples', 8)),
+        ('camera and a value', lambda: (setattr(scene.camera, 'location', (0.05, 0, 2)),
+        setattr(scene.camera.data, 'lens', scene.camera.data.lens + 2),
+        setattr(floor.inputs['Base Color'], 'default_value', (0.3, 0.6, 0.2, 1))))):
     render()  # The engine kept for the edit
     edit()
     kept = render()
     # To rounding: the kept engine may run the native tier, which differs from the special by fmad's rounding alone
     assert numpy.mean(numpy.abs(kept - anew()) > 1e-3) < 0.005, ('kept export', name)
 scene.render.use_persistent_data = False
+# A camera moved, its lens changed with it, adds no step to a value edited in the same update: a kept export pipes the
+# steps, not the scene
+moving = exported()
+moving.start = lambda depsgraph, keeping=False: Viewport.engine.start(moving, depsgraph, keeping)
+moving.requests, run = io.BytesIO(), lambda _, graph: Viewport.engine.start(moving, graph, True)
+bpy.app.handlers.depsgraph_update_post.append(run)
+scene.camera.location.x, scene.camera.data.lens = 0.1, scene.camera.data.lens + 1
+floor.inputs['Base Color'].default_value = (0.6, 0.3, 0.2, 1)
+bpy.context.view_layer.update()
+bpy.app.handlers.depsgraph_update_post.remove(run)
+assert moving.requests.getvalue()[:4] == struct.pack('<I', flex.STEPS), 'camera with a value'
 scene = fogged('kept fog', (3, 3, 1), 64)
 scene.camera.location.z, scene.render.use_persistent_data, scene.flex_restir = 0.5, True, False
 scene.collection.objects.link(lamp := bpy.data.objects.new('kept fog', bpy.data.lights.new('kept fog', 'AREA')))
