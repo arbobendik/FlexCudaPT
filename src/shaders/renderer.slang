@@ -1780,6 +1780,12 @@ struct VkScene : IScene {
         return hit.is_point_light != 0 ? scene.count + 1 + hit.instance_index
             : used(CURVES) && scene.instances[hit.instance_index].world == STRANDS ? NONE : key(scene, nativeHit(hit));
     }
+    // Whether the light casts no shadow (bit 2 of its material's flags, as shadow rays toward it take it): its light
+    // sample takes all of its light, its hits after a light sample nothing
+    bool lightShadowless(FKHit hit) {
+        const uint slot = lightSlot(hit);
+        return slot != NONE && (scene.materials[slot].opaque & 4) != 0;
+    }
     uint4 lightTrail(uint j) {
         const uint64_t trail = scene.trails[j];
         return uint4(uint(trail), uint(trail >> 32), 0, 0);

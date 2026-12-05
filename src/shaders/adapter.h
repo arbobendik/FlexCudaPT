@@ -58,6 +58,7 @@ static __device__ LightNode fcptLightBounds(unsigned n);
 static __device__ uint4 fcptLightNode(unsigned n);
 static __device__ unsigned fcptLightSecond(unsigned n);
 static __device__ unsigned fcptLightSlot(FKHit hit);
+static __device__ bool fcptLightShadowless(FKHit hit);
 static __device__ uint4 fcptLightTrail(unsigned j);
 static __device__ bool fcptSlotLeaf(unsigned n, unsigned j);
 static __device__ FKLight fcptLight(unsigned index);

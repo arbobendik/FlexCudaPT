@@ -332,6 +332,12 @@ static __device__ unsigned fcptLightSlot(FKHit hit) {
     return hit.is_point_light ? hookScene().count + 1 + hit.instance_index
         : STRAND(hookScene(), hit.instance_index) ? NONE : key(hookScene(), nativeHit(hit));
 }
+// Whether the light casts no shadow (bit 2 of its material's flags, as shadow rays toward it take it): its light
+// sample takes all of its light, its hits after a light sample nothing
+static __device__ bool fcptLightShadowless(FKHit hit) {
+    const unsigned slot = fcptLightSlot(hit);
+    return slot != NONE && hookScene().materials[slot].opaque & 4;
+}
 static __device__ uint4 fcptLightTrail(unsigned j) {
     const unsigned long long trail = hookScene().trails[j];
     return make_uint4(unsigned(trail), unsigned(trail >> 32), 0, 0);
