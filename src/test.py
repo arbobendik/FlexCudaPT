@@ -6450,3 +6450,27 @@ def blued():  # A sphere under the sky, through a lens out of focus: every draw,
                 cells, abs(means - references).max())
     bpy.context.window.scene, preferences.device = shown, device
 blued()
+
+# The native programs chosen key their source by their set, not by the order their calls rank them in: of two planes
+# side by side, each the larger share of the view in turn, an F12 anew of the second share adopts the PTX the first's
+# choice compiled, compiling none of its own (with a native cache of its own on OptiX)
+with tempfile.TemporaryDirectory() as natives:
+    cache_was, os.environ['OPTIX_CACHE_PATH'], preferences.device = os.environ.get('OPTIX_CACHE_PATH'), natives, 'OPTIX'
+    scene = opened('ranked natives', (0, 0, 0))
+    scene.camera = add(bpy.data.cameras.new('ranked natives'), (0, 0, 2))
+    scene.flex_samples, scene.flex_denoise, scene.flex_restir = 64, False, False
+    plane('ranked left', -0.5).inputs['Base Color'].default_value = (0.8, 0.3, 0.2, 1)
+    plane('ranked right', 0.5).inputs['Base Color'].default_value = (0.2, 0.3, 0.8, 1)
+    add(bpy.data.lights.new('ranked natives', 'SUN'), (0, 0, 0)).data.energy = 3
+    helping = lambda: not subprocess.run(('pgrep', '-f', '^/proc/self/exe native'), capture_output=True).returncode
+    compiled = lambda: sorted(name for name in os.listdir(natives) if name.endswith('.ptx'))
+    for shift in (-0.2, 0.2):  # The left plane seen most, then the right
+        scene.camera.data.shift_x = shift
+        render()
+        for _ in range(300):  # Its helper's PTX, if it compiles one
+            if compiled() and not helping(): break
+            time.sleep(1)
+    assert len(compiled()) == 1, ('natives ranked otherwise', compiled())
+    preferences.device = device
+    if cache_was is None: del os.environ['OPTIX_CACHE_PATH']
+    else: os.environ['OPTIX_CACHE_PATH'] = cache_was
