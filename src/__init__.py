@@ -3720,7 +3720,8 @@ class Flex(bpy.types.RenderEngine):
         restore(scene.original)
         self.restart()
         self.denoising = settings(scene, False, self.device, width, height)[5]
-        self.start(depsgraph, scene.render.use_persistent_data or self.is_animation)  # Kept for a later render
+        keeping = scene.render.use_persistent_data or scene.original.flex_persistent or self.is_animation
+        self.start(depsgraph, keeping)  # Kept for a later render: the user's flag, given back, or Flex's
         evaluated = scene.camera.evaluated_get(depsgraph)
         camera = (evaluated.matrix_world.normalized(),
             evaluated.calc_matrix_camera(depsgraph, x=scene.render.resolution_x, y=scene.render.resolution_y), evaluated)
