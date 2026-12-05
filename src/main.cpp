@@ -721,9 +721,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             std::memcmp(&next, &special->params, PARAMS_SIZE)) unnative(), retier(next, [] {});
 #endif
         if (request.view.settings.noise != scene.noiseSize) noised(request.view.settings.noise); // A size changed
-        if (std::memcmp(&view, &request.view, sizeof(View))) {
+        // Fewer samples than the view has done, as a kept engine's later render asks, against the limit the view runs
+        // to (a reused one's its reuse samples, which may pass the samples): the view anew, not persisted
+        const bool fewer = done > (reused ? request.reuse : request.samples);
+        if (fewer || std::memcmp(&view, &request.view, sizeof(View))) {
             const Camera &last = anchorCamera, &next = request.view.camera;
-            reused = !stale && length(next.origin - last.origin) <= request.distance
+            reused = !fewer && !stale && length(next.origin - last.origin) <= request.distance
                 && dot(next.z, last.z) >= request.cosine * length(next.z) * length(last.z)
                 && !std::memcmp(&next.lens, &last.lens, sizeof(Lens))
                 && !std::memcmp(&request.view.projection, &anchorProjection, sizeof(Projection));
