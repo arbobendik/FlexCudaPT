@@ -4808,7 +4808,7 @@ __device__ bool neeDecision(BSDFMaterial material_22, float n_dot_v_2, float eta
     }
     else
     {
-        _S1402 = (material_22.roughness) > 0.10000000149011612f;
+        _S1402 = (material_22.roughness) > 0.0f;
     }
     return _S1402;
 }
