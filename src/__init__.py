@@ -3170,6 +3170,10 @@ class Flex(bpy.types.RenderEngine):
         # Opaque in bit 0; hidden from shadows in bit 1, an object's or a light's casting none, which bit 2 marks too;
         # one filling a volume in bit 3 instead, its faces met by shadow rays, which pass it and its medium whole
         dark = lambda ob: ob.type == 'LIGHT' and not ob.data.use_shadow
+        def bounded(rows, light):  # A lamp's Cycles max bounces in its flags' bits 4 on, as bounces + 1 (0: unlimited)
+            bounces = getattr(getattr(light, 'cycles', None), 'max_bounces', 1024)
+            rows[:, 3] = rows[:, 3].astype(int) | (min(bounces, 254) + 1) << 4
+            return rows
         tabled = lambda shades, ob, filling=False: numpy.array([(*row[:2], not ob.visible_camera, 8 if filling
             else 2 | dark(ob) << 2 if not ob.visible_shadow or dark(ob) else row[2], row[3] if len(row) > 3 else row[1])
             for row in shades])  # Per slot a material
@@ -3452,7 +3456,7 @@ class Flex(bpy.types.RenderEngine):
                     (*-numpy.array(instance.matrix_world.to_3x3().col[2].normalized()),
                     math.cos(light.spot_size / 2) if light.type == 'SPOT' else 1 if light.type == 'AREA' else -1)]
                 named.append((ob.name_full, *instance.persistent_id))
-                if not moved: lit.append(tabled([program([*BLACK[:4], emission, *BLACK[5:]])], ob))
+                if not moved: lit.append(bounded(tabled([program([*BLACK[:4], emission, *BLACK[5:]])], ob), light))
                 continue
             passes = numpy.array([slot.material and slot.material.pass_index or 0 for slot in ob.material_slots] or [0])
             world = ob.type == 'LIGHT' or i in volumes  # In world space: a light or filling a volume, kept apart

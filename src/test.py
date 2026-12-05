@@ -6459,3 +6459,32 @@ for preferences.device in ('OPTIX', 'VULKAN'):
             assert numpy.allclose(render(made, 16), read, atol=0.01), (f'{clamp} clamp', made.name, value,
                 preferences.device)
 preferences.device = 'OPTIX'
+
+# A lamp lights vertices up to its light max bounces alone, as Cycles': an area lamp facing down under a ceiling lights
+# the floor straight and the ceiling only by the floor's bounce; capped at 0 the ceiling reads black and the floor still
+# lit, capped at 1 the ceiling as uncapped (one bounce the scene's most), on OptiX and Vulkan
+made = new('lamp bounces', sky=(0, 0, 0))
+made.cycles.max_bounces = made.cycles.diffuse_bounces = 1
+made.camera = bpy.data.objects.new('lamp bounces', bpy.data.cameras.new('lamp bounces'))
+made.collection.objects.link(made.camera)
+made.camera.location = (0, 0, 1)
+for name, z, turned in (('lamp floor', 0, 0), ('lamp ceiling', 2, math.pi)):
+    bm = bmesh.new()
+    bmesh.ops.create_grid(bm, size=3)
+    bm.to_mesh(mesh := bpy.data.meshes.new(name)), bm.free()
+    mesh.materials.append(bpy.data.materials.new(name))
+    made.collection.objects.link(ob := bpy.data.objects.new(name, mesh))
+    ob.location.z, ob.rotation_euler.x = z, turned
+made.collection.objects.link(lamp := bpy.data.objects.new('lamp bounces', bpy.data.lights.new('lamp bounces', 'AREA')))
+lamp.location.z, lamp.data.size, lamp.data.energy, lamp.visible_camera = 1.9, 1, 200, False
+for preferences.device in ('OPTIX', 'VULKAN'):
+    seen = {}
+    for bounces in (0, 1, 1024):
+        lamp.data.cycles.max_bounces = bounces
+        made.camera.rotation_euler.x = math.pi  # Up, at the ceiling
+        ceiling = render(made, SIZE).mean()
+        made.camera.rotation_euler.x = 0  # Down, at the floor
+        seen[bounces] = ceiling, render(made, SIZE).mean()
+    assert seen[0][0] == 0 and seen[0][1] > 0 and seen[1][0] > 0 \
+        and abs(seen[1][0] - seen[1024][0]) < 0.05 * seen[1024][0], ('lamp bounces', preferences.device, seen)
+preferences.device = 'OPTIX'
