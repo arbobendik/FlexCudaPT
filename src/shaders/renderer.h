@@ -28,7 +28,7 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, DEEP };
+    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, CAMERA_MEDIUM, DEEP };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera; PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen
 // of the Sheen BSDF's Ashikhmin distribution, TOON a toon lobe; SELECT, per channel, the second value where the first
@@ -40,7 +40,8 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
 // it recompiles); DLSS_GUIDED, which no program takes either, DLSS reading its own guides too; FOOTPRINT the width of
 // OSL's derivatives at the hit, as Cycles' ray differentials; LAMP, which no program takes, a scene with lamps;
 // CLOSURES, one per closure at the start of a material's program whose Mix and Add Shaders keep several, which shading
-// passes: its closure's surface program, its weight program and the closures' count; DEEP, which none takes, a scene whose programs need
+// passes: its closure's surface program, its weight program and the closures' count; CAMERA_MEDIUM, which no program
+// takes, a scene with a volume or a world volume the camera may start in; DEEP, which none takes, a scene whose programs need
 // more memory than its module's interpreter has
 struct Op { unsigned code; union { float3 value; struct { unsigned texel, width, height; }; }; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
@@ -59,6 +60,8 @@ enum Pass : unsigned { PASS_INITIAL, PASS_TEMPORAL_COUNT, PASS_TEMPORAL_PREPASS,
 static_assert(sizeof(PROGRAMS) / sizeof(*PROGRAMS) == PASS_DENOISE + 1, "a pass named per program");
 // The shift queue: dispatch size, jobs per bin and jobs written per bin of 40 bins, then the jobs
 constexpr unsigned QUEUE_HEADER = 3 + 2 * 40;
+// Path regeneration's samples per launch at most: a walk whose path ends takes the next of their paths
+constexpr unsigned REGENERATED = 4;
 // Launch parameters, bound at compile time: per step code whether the scene's programs take it
 // noise: the blue-noise tensor's side, launched, not bound
 struct Params { unsigned long long ops[2]; unsigned noise; };
@@ -232,4 +235,7 @@ struct Scene {
     unsigned guiding; // Whether a pass sums the guides: the initial pass's, where denoised
     ClosureSlot* closures; unsigned closureCount; // Per launched thread its hit's closures as shaded, of at most
     // closureCount a material
+    unsigned items; float4* regenerated; // Path regeneration's items, none where a launch regenerates none, and colour
+    // per item, a launch's sample times the pixels plus the pixel: in closureCount's padding and the record's, so that
+    // the records keep their size and every field its place
 };
