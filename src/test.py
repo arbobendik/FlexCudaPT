@@ -2994,7 +2994,7 @@ with offscreen.bind():
 assert numpy.allclose(drawn[..., :3].mean((0, 1)), 1, atol=0.01), ('exported anew', drawn[..., :3].mean((0, 1)))
 
 # A camera that moved changes no step, as each request carries it: with a value changed, the update Blender reports
-# pipes the steps; with an object parented to it, moved too, the whole scene, as an export anew pipes it; alone, nothing
+# pipes the steps; with an object parented to it, moved too, the moves, then the steps; alone, nothing
 def cameraed():  # A moved camera's updates
     shown, moving = bpy.context.window.scene, opened('moved camera')
     moving.camera = bpy.data.objects.new('moved camera', bpy.data.cameras.new('moved camera'))
@@ -3009,24 +3009,24 @@ def cameraed():  # A moved camera's updates
         meshes[-1].parent, meshes[-1].location.z = parent, -2 if parent else 0
     for ob in (moving.camera, *meshes): moving.collection.objects.link(ob)
     color = meshes[0].data.materials[0].node_tree.nodes['Principled BSDF'].inputs['Base Color']
-    exporter = exported()
-    def piped():  # The kind and bytes start() pipes on the updates Blender reports
+    exporter, kinds = exported(), []
+    exporter.start = lambda depsgraph, keeping=False: Viewport.engine.start(exporter, depsgraph, keeping)
+    def piped():  # The kind start() pipes first on the updates Blender reports, each message's kind in kinds
         run = lambda _, graph: Viewport.engine.start(exporter, graph)
-        exporter.requests = io.BytesIO()
+        kinds[:], exporter.requests = [], types.SimpleNamespace(writelines=lambda parts: kinds.append(struct.unpack(
+            '<I', (parts := [*parts])[0][:4])[0]))
         bpy.app.handlers.depsgraph_update_post.append(run)
         bpy.context.view_layer.update()
         bpy.app.handlers.depsgraph_update_post.remove(run)
-        data = exporter.requests.getvalue()
-        return struct.unpack('<I', data[:4])[0] if data else None, data
+        return kinds[0] if kinds else None
     moving.camera.location.x, color.default_value = 0.5, (0.2, 0.4, 0.6, 1)
-    kind, data = piped()
-    assert kind == flex.SCENE and data == exported().requests.getvalue(), ('camera and child moved', kind)
+    assert piped() == flex.UPDATE and kinds == [flex.UPDATE, flex.STEPS], ('camera and child moved', kinds)
     meshes[1].parent = None
     piped()
     moving.camera.location.x, color.default_value = 1, (0.6, 0.4, 0.2, 1)
-    assert piped()[0] == flex.STEPS, 'camera moved, a value changed'
+    assert piped() == flex.STEPS, 'camera moved, a value changed'
     moving.camera.location.x = 1.5
-    assert piped()[0] is None, 'camera moved alone'
+    assert piped() is None, 'camera moved alone'
     bpy.context.window.scene = shown
 cameraed()
 
@@ -3893,6 +3893,34 @@ for name, edit in (('values and visibility', lambda: (setattr(floor.inputs['Base
     kept = render()
     # To rounding: the kept engine may run the native tier, which differs from the special by fmad's rounding alone
     assert numpy.mean(numpy.abs(kept - anew()) > 1e-3) < 0.005, ('kept export', name)
+scene.render.use_persistent_data = False
+# A camera moved, its lens changed with it, adds no step to a value edited in the same update: a kept export pipes the
+# steps, not the scene
+moving = exported()
+moving.start = lambda depsgraph, keeping=False: Viewport.engine.start(moving, depsgraph, keeping)
+moving.requests, run = io.BytesIO(), lambda _, graph: Viewport.engine.start(moving, graph, True)
+bpy.app.handlers.depsgraph_update_post.append(run)
+scene.camera.location.x, scene.camera.data.lens = 0.1, scene.camera.data.lens + 1
+floor.inputs['Base Color'].default_value = (0.6, 0.3, 0.2, 1)
+bpy.context.view_layer.update()
+bpy.app.handlers.depsgraph_update_post.remove(run)
+assert moving.requests.getvalue()[:4] == struct.pack('<I', flex.STEPS), 'camera with a value'
+# An object moved where an Action re-tags another's material at the frame, as each F12 evaluates it, with a value
+# edited beside it: a kept engine's F12 pipes the moves, then the steps, no scene, and renders as an F12 anew
+paint = bpy.data.objects['kept cover'].active_material.node_tree.nodes['Principled BSDF'].inputs['Base Color']
+for frame, color in ((1, (0.8, 0.2, 0.1, 1)), (2, (0.1, 0.6, 0.2, 1))):
+    paint.default_value = color
+    paint.keyframe_insert('default_value', frame=frame)
+scene.frame_set(1)
+scene.render.use_persistent_data, flex.Flex.start = True, tapped
+render()  # The engine kept, the Action its own
+kinds[:] = []
+bpy.data.objects['kept cover'].location.x, floor.inputs['Roughness'].default_value = -0.2, 0.3
+moved = render()
+flex.Flex.start = start
+assert kinds[:2] == [flex.UPDATE, flex.STEPS] and flex.SCENE not in kinds and numpy.mean(numpy.abs(moved - anew())
+    > 1e-3) < 0.005, ('kept move', kinds)
+paint.id_data.animation_data_clear()
 scene.render.use_persistent_data = False
 scene = fogged('kept fog', (3, 3, 1), 64)
 scene.camera.location.z, scene.render.use_persistent_data, scene.flex_restir = 0.5, True, False

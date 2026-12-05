@@ -2972,6 +2972,7 @@ class Flex(bpy.types.RenderEngine):
         super().__init__(source)
         if source is self: return
         self.visible = None  # Names of the instances the renderer was last started on, none before
+        self.tints = {}  # Of each object the renderer was last started on, its color and pass index
         self.slots = {}  # First triangle, triangle count and key of each instance exported, by its index
         self.varying = set()  # Of those, the ones whose volume varies: their bounds, made where they are, made anew
         self.volumes = {}  # Of each instance exported filling a volume, by its index: its triangles' BVH in the world and
@@ -3031,11 +3032,17 @@ class Flex(bpy.types.RenderEngine):
         # materials, which an update of moves or of the steps alone keeps as last piped: any of them changed, all anew.
         # Read as the instances are iterated, past which an instance's object is not valid
         visible = [], {}
+        tints = {}  # Each object's color and pass index, which its info tells: another, piped with it as if it moved
         for instance in depsgraph.object_instances:
             ob = instance.object
             visible[0].append(ob.name)
-            if ob.name not in visible[1]: visible[1][ob.name] = (ob.visible_camera, ob.visible_shadow, *(slot.material
-                and slot.material.name for slot in ob.material_slots))
+            if ob.name not in visible[1]:  # Its materials' pass indices, whether renders hide it or its instancer and a
+                # lamp's shadow too, whose animation Blender reports as a change of shading alone
+                slots = [slot.material for slot in ob.material_slots]
+                visible[1][ob.name] = (ob.visible_camera, ob.visible_shadow, *(m and m.name for m in slots), *(m and
+                    m.pass_index for m in slots), ob.hide_render, ob.show_instancer_for_render, ob.type == 'LIGHT'
+                    and ob.data.use_shadow)
+                tints[ob.name] = *ob.color, ob.pass_index
         trees = (*bpy.data.node_groups, *(material.node_tree for material in (*bpy.data.materials, *bpy.data.worlds)))
         references = {node.object.name for tree in trees if tree for node in tree.nodes
             if node.type == 'TEX_COORD' and node.object}
@@ -3063,23 +3070,29 @@ class Flex(bpy.types.RenderEngine):
                 or getattr(update.id, 'type', '') == 'CAMERA' for update in depsgraph.updates) and (
                 self.box == 2 ** 32 - 1 or not vars(self).get('eye')): return
         near = viewer and viewer.type == 'CAMERA' and stands @ Vector((0, 0, -viewer.data.clip_start))
-        moved = same and all(isinstance(update.id, (bpy.types.Scene, bpy.types.Camera, bpy.types.Object,
-            bpy.types.Action)) for update in depsgraph.updates) and changed
-        # Materials' values alone changed, as an animated one's by frame: the steps go anew, while they keep their shape
-        # Blender 5.3 also flags an object's geometry where only a value of its material changed: not geometry where
-        # the object has no modifiers and its data changed in its shading alone
-        data = {update.id.original: update.is_updated_geometry for update in depsgraph.updates}
         # A camera that moved or changed changes no step, as each request carries it, unless the world's box holds its
         # near plane: neither its object nor its data geometry
         camera = lambda update: (isinstance(update.id, bpy.types.Camera)
             or getattr(update.id, 'type', '') == 'CAMERA') and self.box == 2 ** 32 - 1
+        # Of other data, what changed in its shading alone, as an Action's evaluation tags its users' at every frame:
+        # steps the update of moves pipes after it
+        retags = [update for update in depsgraph.updates if not isinstance(update.id, (bpy.types.Scene,
+            bpy.types.Camera, bpy.types.Object, bpy.types.Action, bpy.types.Image)) and not update.is_updated_geometry
+            and not update.is_updated_transform]
+        moved = same and all(isinstance(update.id, (bpy.types.Scene, bpy.types.Camera, bpy.types.Object,
+            bpy.types.Action)) or update in retags for update in depsgraph.updates) and (not retags or tints != self.tints
+            or any(update.is_updated_transform and not camera(update) for update in depsgraph.updates)) and changed
+        # Materials' values alone changed, as an animated one's by frame: the steps go anew, while they keep their shape
+        # Blender 5.3 also flags an object's geometry where only a value of its material changed: not geometry where
+        # the object has no modifiers and its data changed in its shading alone
+        data = {update.id.original: update.is_updated_geometry for update in depsgraph.updates}
         geometric = lambda update: update.is_updated_geometry and not camera(update) and not (
             isinstance(update.id, bpy.types.Object) and not update.id.modifiers
             and data.get(getattr(update.id.data, 'original', None)) is False)
         shaded = same and self.shape and len(depsgraph.updates) and not moved and all(not (geometric(update)
             or update.is_updated_transform and not camera(update) or isinstance(update.id, bpy.types.Image))
             for update in depsgraph.updates)
-        self.visible = None  # Until piped: an export that raises exports anew next
+        self.visible, self.tints = None, tints  # Until piped: an export that raises exports anew next
         tagged = {update.id.original for update in depsgraph.updates if isinstance(update.id, bpy.types.Material)}
         self.panoramic, self.custom, self.upended = panoramic, custom, mirrored
         MIRRORED[0] = mirrored
@@ -3773,6 +3786,8 @@ class Flex(bpy.types.RenderEngine):
                 *(struct.pack('<I', j) + numpy.array(rows, 'f').tobytes() for j, rows in moves.items())))
             for j, rows in moves.items(): self.lights[4 * j:4 * j + 4] = rows
             self.visible = visible
+            if retags: self.start(types.SimpleNamespace(scene_eval=depsgraph.scene_eval, scene=depsgraph.scene,
+                mode=depsgraph.mode, object_instances=depsgraph.object_instances, updates=retags), keeping)
             return
         if shaded and lights != self.lights: return self.start(depsgraph, keeping)  # Lights anew
         world = scene.world and scene.world.node_tree.get_output_node('CYCLES')
