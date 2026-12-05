@@ -178,7 +178,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // Link pipeline, no recursion
     OptixPipelineLinkOptions link{.maxTraceDepth = 1};
     OptixPipeline pipeline = nullptr; // That launches take: none until then
-    OptixPipeline regenPipeline = nullptr; // That regenerating launches take, beside it
     // A module compiled for an op set, bound in its params, with its programs and pipeline once linked
     // quick: from the stand-in PTX, its shading not inlined, quicker to compile, to stand in while the module of its
     // op set compiles
@@ -278,6 +277,14 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         std::unique_lock lock(workers.mutex);
         workers.changed.wait(lock, [&] { return compiled(tier); });
     };
+    // The walk's stack beside the passes', which OptiX's default leaves out
+    const auto stacked = [&](OptixPipeline pipeline, const OptixProgramGroup* programs, unsigned made) {
+        OptixStackSizes sizes{};
+        for (unsigned k = 0; k < made; ++k) CHECK(optixUtilAccumulateStackSizes(programs[k], &sizes, pipeline));
+        unsigned traversal, state, continuation;
+        CHECK(optixUtilComputeStackSizes(&sizes, 1, 0, 1, &traversal, &state, &continuation));
+        CHECK(optixPipelineSetStackSize(pipeline, traversal, state, continuation, 2));
+    };
     const auto linked = [&](Tier& tier) { // Its programs and pipeline
         for (unsigned pass = 0; pass < PASSES; ++pass) {
             OptixProgramGroupDesc desc{.kind = OPTIX_PROGRAM_GROUP_KIND_RAYGEN,
@@ -307,31 +314,32 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         OptixProgramGroup programs[PASSES + 7]; // Those made, in order
         unsigned made = 0;
         for (unsigned k = 0; k < PASSES + 4 + strands; ++k) if (tier.groups[k]) programs[made++] = tier.groups[k];
-        const auto stacked = [&](OptixPipeline pipeline) { // The walk's stack beside the passes', which OptiX's
-            OptixStackSizes sizes{}; // default leaves out
-            for (unsigned k = 0; k < made; ++k) CHECK(optixUtilAccumulateStackSizes(programs[k], &sizes, pipeline));
-            unsigned traversal, state, continuation;
-            CHECK(optixUtilComputeStackSizes(&sizes, 1, 0, 1, &traversal, &state, &continuation));
-            CHECK(optixPipelineSetStackSize(pipeline, traversal, state, continuation, 2));
-        };
         CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &tier.pipeline));
-        stacked(tier.pipeline);
+        stacked(tier.pipeline, programs, made);
+    };
 #ifndef VK_VERSION_1_0
-        // Regenerating launches' own pipeline: these programs, their initial pass's and their walk's beside
-        callable.callables.entryFunctionNameDC = "__direct_callable__regen";
+    // Regenerating launches' own pipeline, linked on the tier's first regenerating launch alone, as linking it moves
+    // the code of the tier's other launches: their programs, the regenerating initial pass's and walk's beside
+    const auto regenLinked = [&](Tier& tier) {
+        OptixProgramGroupDesc callable{.kind = OPTIX_PROGRAM_GROUP_KIND_CALLABLES,
+            .callables = {.moduleDC = tier.module, .entryFunctionNameDC = "__direct_callable__regen"}};
         CHECK(optixProgramGroupCreate(context, &callable, 1, &groupOptions, nullptr, nullptr,
             &tier.groups[PASSES + 5]));
         OptixProgramGroupDesc regen{.kind = OPTIX_PROGRAM_GROUP_KIND_RAYGEN,
             .raygen = {tier.module, "__raygen__regen"}};
         CHECK(optixProgramGroupCreate(context, &regen, 1, &groupOptions, nullptr, nullptr, &tier.groups[PASSES + 6]));
-        programs[made++] = tier.groups[PASSES + 5], programs[made++] = tier.groups[PASSES + 6];
+        OptixProgramGroup programs[PASSES + 7];
+        unsigned made = 0;
+        for (unsigned k = 0; k < PASSES + 7; ++k) if (tier.groups[k]) programs[made++] = tier.groups[k];
         CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &tier.regen));
-        stacked(tier.regen);
-#endif
+        stacked(tier.regen, programs, made);
+        CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 5], &walk[3]));
+        CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 6], &records[PASSES + 5]));
     };
-    const auto use = [&](const Tier& tier) { // Launches take it from here on: its params and its programs' headers
-        params = tier.params, params.noise = scene.noiseSize, pipeline = tier.pipeline,
-            regenPipeline = tier.regen;
+#endif
+    Tier* current = nullptr; // The tier launches take
+    const auto use = [&](Tier& tier) { // Launches take it from here on: its params and its programs' headers
+        params = tier.params, params.noise = scene.noiseSize, pipeline = tier.pipeline, current = &tier;
         CHECK(cuMemcpyHtoD(launch, &params, sizeof(params)));
         for (unsigned pass = 0; pass < PASSES; ++pass)
             if (tier.groups[pass]) CHECK(optixSbtRecordPackHeader(tier.groups[pass], &records[pass + 1]));
@@ -342,10 +350,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 3], &hit[2]));
         CHECK(cuMemcpyHtoD(sbt.hitgroupRecordBase, hit, sizeof(hit)));
         for (unsigned k = 0; k < 3; ++k) CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 1 + !k], &walk[k]));
-#ifndef VK_VERSION_1_0
-        CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 5], &walk[3]));
-        CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 6], &records[PASSES + 5]));
-#endif
+        if (tier.regen) CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 5], &walk[3]));
+        if (tier.regen) CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 6], &records[PASSES + 5]));
     };
     const auto drop = [&](Tier* tier) {
         if (tier->pipeline) {
@@ -875,6 +881,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (regenerating) batch = std::min({REGENERATED, request.launches - launched, samples - done});
             scene.items = batch > 1 ? batch * unsigned(pixels) : 0;
             if (scene.items && !scene.regenerated) scene.regenerated = zeros<float4>(REGENERATED * pixels);
+#ifndef VK_VERSION_1_0
+            if (scene.items && !current->regen) regenLinked(*current);
+#endif
             // Temporal reuse on the first frame of a view reusing the last one's alone: a still's frames, and every
             // view's later ones, accumulate one image, whose samples it would only replay, so their spatial round reads
             // the initial reservoirs as its temporal ones, the records' pointer naming them
@@ -904,7 +913,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 if (pass == PASS_INITIAL && scene.items) { // Regenerating, by its own pipeline, raygen and walk
                     OptixShaderBindingTable own = sbt;
                     own.raygenRecord = table + (PASSES + 5) * sizeof(Record), own.callablesRecordCount = 4;
-                    CHECK(optixLaunch(regenPipeline, nullptr, launch, sizeof(params), &own, view.width, view.height,
+                    CHECK(optixLaunch(current->regen, nullptr, launch, sizeof(params), &own, view.width, view.height,
                         1));
                     continue;
                 }
