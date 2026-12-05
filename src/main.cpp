@@ -832,7 +832,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             regenerating = !view.settings.restir && view.settings.paths == 1 && !view.settings.denoise
                 && !scene.lensed && view.settings.medium == NONE;
 #endif
-            scene.regenerated = regenerating ? zeros<float4>(REGENERATED * pixels) : nullptr;
+            scene.regenerated = nullptr; // Allocated once a launch of the view regenerates
             history = history && reused;
             done = scene.frame = 0; // Random numbers repeat per view
             scene.camera = view.camera, scene.cameraProjection = view.projection;
@@ -877,6 +877,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             batch = 1;
             if (regenerating) batch = std::min({REGENERATED, request.launches - launched, samples - done});
             scene.items = batch > 1 ? batch * unsigned(pixels) : 0;
+            if (scene.items && !scene.regenerated) scene.regenerated = zeros<float4>(REGENERATED * pixels);
             // Temporal reuse on the first frame of a view reusing the last one's alone: a still's frames, and every
             // view's later ones, accumulate one image, whose samples it would only replay, so their spatial round reads
             // the initial reservoirs as its temporal ones, the records' pointer naming them
