@@ -6474,3 +6474,71 @@ with tempfile.TemporaryDirectory() as natives:
     preferences.device = device
     if cache_was is None: del os.environ['OPTIX_CACHE_PATH']
     else: os.environ['OPTIX_CACHE_PATH'] = cache_was
+
+# A renderer keeps its native programs over new steps whose source of them stays the same, and adopts the cached PTX
+# of steps it chose for before from their first launch; it chooses anew where their source changed, never rendering
+# with another's programs. With a native cache of its own on OptiX, whose tier this is: an F12 anew renders the last's
+# to rounding and adds no choice; a kept engine's F12 after an edit of a material no ray meets keeps its programs, its
+# image the same to rounding and no choice added; after an edit of the one seen, it chooses anew, rendering as an F12
+# anew does; and a scene of fewer rows to a kept engine renders as one anew, the programs it kept made no source of them
+with tempfile.TemporaryDirectory() as natives:
+    cache_was, os.environ['OPTIX_CACHE_PATH'], preferences.device = os.environ.get('OPTIX_CACHE_PATH'), natives, 'OPTIX'
+    scene = opened('natives', (0, 0, 0))
+    scene.camera = add(bpy.data.cameras.new('natives'), (0, 0, 2))
+    scene.flex_samples, scene.flex_denoise, scene.flex_restir = 64, False, False
+    seen, unseen = plane('natives seen', 0, 0, 2), plane('natives unseen', 0, 0, 2)
+    bpy.data.objects['natives unseen'].location.z = -1  # Under the floor, which hides it from every ray
+    add(bpy.data.lights.new('natives', 'SUN'), (0, 0, 0)).data.energy = 3
+    choices = lambda: sorted(name for name in os.listdir(natives) if name.endswith('.choice'))
+    close = lambda a, b: numpy.mean(numpy.abs(a - b) > 1e-3) < 0.005
+    first = render()
+    chosen = choices()
+    for _ in range(300):  # The helper's PTX, which the F12 anew adopts, its choice written no more
+        if any(name.endswith('.ptx') for name in os.listdir(natives)): break
+        time.sleep(1)
+    written = os.stat(os.path.join(natives, chosen[0])).st_mtime_ns
+    assert chosen and close(render(), first) and choices() == chosen and written == os.stat(
+        os.path.join(natives, chosen[0])).st_mtime_ns, ('natives anew', chosen, choices())
+    scene.render.use_persistent_data = True
+    render()  # The engine kept
+    unseen.inputs['Base Color'].default_value = (0.1, 0.2, 0.9, 1)
+    assert close(render(), first) and choices() == chosen, ('natives kept', chosen, choices())
+    seen.inputs['Base Color'].default_value = (0.2, 0.6, 0.3, 1)
+    edited = render()
+    scene.render.use_persistent_data = False
+    assert close(edited, render()) and len(choices()) > len(chosen), ('natives chosen anew', chosen, choices())
+    scene.render.use_persistent_data = True
+    render()  # Kept, its programs those of the scene's two materials
+    bpy.data.objects.remove(bpy.data.objects['natives unseen'])
+    fewer = render()
+    scene.render.use_persistent_data = False
+    assert close(fewer, render()), 'natives over fewer rows'
+    preferences.device = device
+    if cache_was is None: del os.environ['OPTIX_CACHE_PATH']
+    else: os.environ['OPTIX_CACHE_PATH'] = cache_was
+# And so where a chosen program reads a bake, whose readers' steps the renderer marks as it loads them: a kept engine's
+# F12 after an edit no ray meets keeps the programs it chose, choosing none for the steps edited
+with tempfile.TemporaryDirectory() as natives:
+    cache_was, os.environ['OPTIX_CACHE_PATH'], preferences.device = os.environ.get('OPTIX_CACHE_PATH'), natives, 'OPTIX'
+    scene = opened('baked natives', (0, 0, 0))
+    scene.camera = add(bpy.data.cameras.new('baked natives'), (0, 0, 2))
+    scene.flex_samples, scene.flex_denoise, scene.flex_restir = 64, False, False
+    seen, unseen = plane('baked seen', 0, 0, 2), plane('baked unseen', 0, 0, 2)
+    bpy.data.objects['baked unseen'].location.z = -1
+    noise = seen.id_data.nodes.new('ShaderNodeTexNoise')  # Baked over the plane's UVs, as the noise row's
+    noise.inputs['Scale'].default_value = 50
+    seen.id_data.links.new(noise.outputs['Color'], seen.inputs['Base Color'])
+    add(bpy.data.lights.new('baked natives', 'SUN'), (0, 0, 0)).data.energy = 3
+    scene.render.use_persistent_data = True
+    render()
+    for _ in range(300):  # The helper's PTX
+        if any(name.endswith('.ptx') for name in os.listdir(natives)): break
+        time.sleep(1)
+    choices = lambda: sorted(name for name in os.listdir(natives) if name.endswith('.choice'))
+    chosen = choices()
+    unseen.inputs['Base Color'].default_value = (0.1, 0.2, 0.9, 1)
+    render()
+    assert chosen and choices() == chosen, ('natives kept over a bake', chosen, choices())
+    scene.render.use_persistent_data, preferences.device = False, device
+    if cache_was is None: del os.environ['OPTIX_CACHE_PATH']
+    else: os.environ['OPTIX_CACHE_PATH'] = cache_was
