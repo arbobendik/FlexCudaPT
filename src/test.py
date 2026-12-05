@@ -3937,6 +3937,38 @@ assert kinds[:2] == [flex.UPDATE, flex.STEPS] and flex.SCENE not in kinds and nu
     > 1e-3) < 0.005, ('kept move', kinds)
 paint.id_data.animation_data_clear()
 scene.render.use_persistent_data = False
+# But a camera whose near plane the world's box holds, which moves with it, and a custom camera's focus object, whose
+# depth its program holds, change what a kept export pipes: the scene anew
+scene = opened('boxed near plane')
+scene.camera = add(bpy.data.cameras.new('boxed near plane'), (0, 0, 2))
+plane('boxed floor', 0)
+haze = scene.world.node_tree.nodes.new('ShaderNodeVolumeAbsorption')
+scene.world.node_tree.links.new(haze.outputs[0], scene.world.node_tree.nodes['World Output'].inputs['Volume'])
+osl = open(os.path.join(bpy.utils.system_resource('SCRIPTS'), 'templates_osl', 'basic_camera.osl')).read()
+focus = bpy.data.objects.new('focus', None)
+scene.collection.objects.link(focus)
+def piped(edit):  # What a kept export pipes for the edit
+    kept = exported()
+    kept.start = lambda depsgraph, keeping=False: Viewport.engine.start(kept, depsgraph, keeping)
+    kept.requests, run = io.BytesIO(), lambda _, graph: Viewport.engine.start(kept, graph, True)
+    bpy.app.handlers.depsgraph_update_post.append(run)
+    edit()
+    bpy.context.view_layer.update()
+    bpy.app.handlers.depsgraph_update_post.remove(run)
+    return kept.requests.getvalue()[:4]
+assert piped(lambda: setattr(scene.camera.data, 'clip_start', 0.5)) == struct.pack('<I', flex.SCENE), 'boxed near plane'
+# A move leaving the box as it is, its near plane's center within what else the box holds, pipes nothing; one taking
+# that center past it, the scene anew
+plane('boxed ceiling', 0)
+bpy.data.objects['boxed ceiling'].location.z = 4
+assert piped(lambda: setattr(scene.camera, 'location', (0.1, 0, 2))) == b'', 'boxed camera within'
+assert piped(lambda: setattr(scene.camera, 'location', (0, 0, 5))) == struct.pack('<I', flex.SCENE), 'boxed camera past'
+scene.world.node_tree.links.remove(haze.outputs[0].links[0])
+data = scene.camera.data
+data.type, data.custom_mode, data.custom_shader = 'CUSTOM', 'INTERNAL', bpy.data.texts.new('focused camera.osl')
+data.custom_shader.write(osl)
+data.dof.use_dof, data.dof.focus_object = True, focus
+assert piped(lambda: setattr(focus, 'location', (0, 0, -1))) == struct.pack('<I', flex.SCENE), 'custom camera focus'
 scene = fogged('kept fog', (3, 3, 1), 64)
 scene.camera.location.z, scene.render.use_persistent_data, scene.flex_restir = 0.5, True, False
 scene.collection.objects.link(lamp := bpy.data.objects.new('kept fog', bpy.data.lights.new('kept fog', 'AREA')))
