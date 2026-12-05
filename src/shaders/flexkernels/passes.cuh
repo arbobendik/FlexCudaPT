@@ -2911,6 +2911,7 @@ struct Selection
     uint random_state;
     float3  glow;
     bool sums;
+    uint item;
 };
 
 __device__ void offer(Selection * sel_0, Reservoir candidate_0, float3  weight_1)

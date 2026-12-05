@@ -527,3 +527,7 @@ static __device__ void fcptAddColor(int2 p, float4 color) {
     sum = make_float4(sum.x + color.x, sum.y + color.y, sum.z + color.z, sum.w + color.w);
 }
 static __device__ unsigned fcptQueuedShifts(unsigned index) { return hookScene().queue[index]; }
+// Path regeneration: none yet
+static __device__ bool fcptRegenerates() { return false; }
+static __device__ unsigned fcptTakeItem() { return NONE; }
+static __device__ void fcptStorePathColor(unsigned, float4) {}
