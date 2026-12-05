@@ -3755,6 +3755,23 @@ floor.inputs['Base Color'].default_value = (0.6, 0.3, 0.2, 1)
 bpy.context.view_layer.update()
 bpy.app.handlers.depsgraph_update_post.remove(run)
 assert moving.requests.getvalue()[:4] == struct.pack('<I', flex.STEPS), 'camera with a value'
+# An object moved where an Action re-tags another's material at the frame, as each F12 evaluates it, with a value
+# edited beside it: a kept engine's F12 pipes the moves, then the steps, no scene, and renders as an F12 anew
+paint = bpy.data.objects['kept cover'].active_material.node_tree.nodes['Principled BSDF'].inputs['Base Color']
+for frame, color in ((1, (0.8, 0.2, 0.1, 1)), (2, (0.1, 0.6, 0.2, 1))):
+    paint.default_value = color
+    paint.keyframe_insert('default_value', frame=frame)
+scene.frame_set(1)
+scene.render.use_persistent_data, flex.Flex.start = True, tapped
+render()  # The engine kept, the Action its own
+kinds[:] = []
+bpy.data.objects['kept cover'].location.x, floor.inputs['Roughness'].default_value = -0.2, 0.3
+moved = render()
+flex.Flex.start = start
+assert kinds[:2] == [flex.UPDATE, flex.STEPS] and flex.SCENE not in kinds and numpy.mean(numpy.abs(moved - anew())
+    > 1e-3) < 0.005, ('kept move', kinds)
+paint.id_data.animation_data_clear()
+scene.render.use_persistent_data = False
 scene = fogged('kept fog', (3, 3, 1), 64)
 scene.camera.location.z, scene.render.use_persistent_data, scene.flex_restir = 0.5, True, False
 scene.collection.objects.link(lamp := bpy.data.objects.new('kept fog', bpy.data.lights.new('kept fog', 'AREA')))
