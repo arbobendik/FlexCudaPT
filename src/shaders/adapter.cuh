@@ -332,6 +332,12 @@ static __device__ unsigned fcptLightSlot(FKHit hit) {
     return hit.is_point_light ? hookScene().count + 1 + hit.instance_index
         : STRAND(hookScene(), hit.instance_index) ? NONE : key(hookScene(), nativeHit(hit));
 }
+// A light's bounces, Cycles' light max bounces, in bits 4 on of its material's flags as bounces + 1; none: unlimited
+static __device__ unsigned fcptLightBounces(FKHit hit) {
+    const unsigned slot = fcptLightSlot(hit);
+    if (slot == NONE || !(hookScene().materials[slot].opaque >> 4 & 255)) return ~0u;
+    return (hookScene().materials[slot].opaque >> 4 & 255) - 1;
+}
 static __device__ uint4 fcptLightTrail(unsigned j) {
     const unsigned long long trail = hookScene().trails[j];
     return make_uint4(unsigned(trail), unsigned(trail >> 32), 0, 0);

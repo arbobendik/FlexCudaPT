@@ -1787,6 +1787,13 @@ struct VkScene : IScene {
         return hit.is_point_light != 0 ? scene.count + 1 + hit.instance_index
             : used(CURVES) && scene.instances[hit.instance_index].world == STRANDS ? NONE : key(scene, nativeHit(hit));
     }
+    // A light's bounces, Cycles' light max bounces, in bits 4 on of its material's flags as bounces + 1; none:
+    // unlimited
+    uint lightBounces(FKHit hit) {
+        const uint slot = lightSlot(hit);
+        if (slot == NONE || ((scene.materials[slot].opaque >> 4) & 255) == 0) return ~0u;
+        return ((scene.materials[slot].opaque >> 4) & 255) - 1;
+    }
     uint4 lightTrail(uint j) {
         const uint64_t trail = scene.trails[j];
         return uint4(uint(trail), uint(trail >> 32), 0, 0);
