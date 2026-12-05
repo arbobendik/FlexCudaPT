@@ -638,6 +638,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                         native->regenPtx.append(buffer, n);
                     std::fclose(half);
                 }
+                // Its regenerating module begun beside its own, so that a regenerating view's launches regenerate as
+                // the native tier takes over, not a module's compile later
+                if (regenerating) beginRegen(*native);
             }
         };
         int status;
