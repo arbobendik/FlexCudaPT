@@ -3867,8 +3867,9 @@ gc.collect()
 assert scene.render.use_persistent_data and engines[0](), 'user persistent data kept'
 scene.render.use_persistent_data = False
 # A kept engine's F12 renders what an engine anew does after the edits Blender hands it at once: a material's value and
-# another object's camera visibility together, and fewer samples than it last traced; and a lamp hidden from the camera
-# in fog, which it sees through the fog until hidden, unlike the lamp seen
+# another object's camera visibility together, fewer samples than it last traced, and the camera moved and its lens
+# changed with a value; and a lamp hidden from the camera in fog, which it sees through the fog until hidden, unlike the
+# lamp seen
 scene = opened('kept')
 scene.camera = add(bpy.data.cameras.new('kept'), (0, 0, 2))
 scene.flex_samples, scene.flex_denoise, scene.render.use_persistent_data = 16, False, True
@@ -3883,7 +3884,10 @@ def anew():  # The F12 an engine anew renders, the kept one let go
     return rendered
 for name, edit in (('values and visibility', lambda: (setattr(floor.inputs['Base Color'], 'default_value',
         (0.2, 0.6, 0.3, 1)), setattr(bpy.data.objects['kept cover'], 'visible_camera', False))),
-        ('fewer samples', lambda: setattr(scene, 'flex_samples', 8))):
+        ('fewer samples', lambda: setattr(scene, 'flex_samples', 8)),
+        ('camera and a value', lambda: (setattr(scene.camera, 'location', (0.05, 0, 2)),
+        setattr(scene.camera.data, 'lens', scene.camera.data.lens + 2),
+        setattr(floor.inputs['Base Color'], 'default_value', (0.3, 0.6, 0.2, 1))))):
     render()  # The engine kept for the edit
     edit()
     kept = render()
@@ -3951,6 +3955,14 @@ for kept, animate in ((True, lambda: (setattr(bpy.data.objects['shown'], 'hide_r
         alone = render()
         assert abs(frame.mean() / alone.mean() - 1) < 0.01, ('reused frame as alone', kept, preferences.device,
             frame.mean(), alone.mean())
+scene.flex_samples = 128  # Reuse Samples above Samples: the reused frame traces its 192, not started over past 128
+for preferences.device in ('OPTIX', 'VULKAN'):
+    for animated in bpy.data.objects: animated.animation_data_clear()
+    bpy.data.objects['shown'].hide_render, bpy.data.objects['hidden'].hide_render = True, False
+    keys(bpy.data.objects['hidden'], 'location', (-0.8, 0, 0.5), (0.8, 0, 0.5))
+    counts[:] = []
+    bpy.ops.render.render(animation=True, scene=scene.name)
+    assert counts[-1] == 192, ('reused past the samples', preferences.device, counts)
 flex.Flex.trace, preferences.device = trace, device
 
 # An orthographic view projects in parallel: two unit squares, one 3 units further, cover alike (64 / 3)^2 pixels in a
