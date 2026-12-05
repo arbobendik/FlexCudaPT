@@ -281,7 +281,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     };
 #ifndef VK_VERSION_1_0
     // Its regenerating module, the regenerating raygen and walk alone beside its own, of the same bound values, so
-    // that no other launch's code moves: its compile to the workers
+    // that no other launch's code moves
     const auto beginRegen = [&](Tier& tier) {
         const OptixModuleCompileBoundValueEntry bound{0, sizeof(tier.params.ops), &tier.params};
         const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
@@ -291,7 +291,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         OptixTask first;
         CHECK(optixModuleCreateWithTasks(context, &options, &compile, ptx, length, nullptr, nullptr, &tier.regenModule,
             &first));
-        give(first);
+        OptixTask more[16]; // Its first task run here: OptiX's cache holding the module, it is compiled then, in some
+        unsigned count = 0; // 0.02 s, so that the launch regenerates at once; else its tasks follow on the workers
+        CHECK(optixTaskExecute(first, more, std::size(more), &count));
+        for (unsigned k = 0; k < count; ++k) give(more[k]);
     };
 #endif
     const auto start = [&](Tier& tier) { // Its compile's first task run here: OptiX's cache holding the module, it is
