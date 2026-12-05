@@ -186,6 +186,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         Params params; OptixModule module; OptixProgramGroup groups[PASSES + 7]; OptixPipeline pipeline, regen;
         bool quick;
         std::string ptx;
+        OptixModule regenModule; std::string regenPtx; // Its regenerating raygen's and walk's, of the native PTX's half
+
     };
     // SBT records carrying scene: first the anchor's, scene in the BVH, triangles and lights its reservoirs were last
     // traced in, which a view's first temporal pass reprojects into, then one per pass
@@ -267,6 +269,31 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         workers.tasks.push_back(task);
         workers.changed.notify_all();
     };
+    const auto compiledModule = [&](OptixModule module) {
+        OptixModuleCompileState state;
+        CHECK(optixModuleGetCompilationState(module, &state));
+        return state == OPTIX_MODULE_COMPILE_STATE_COMPLETED;
+    };
+    const auto settled = [&](OptixModule module) { // Compiled, or none begun
+        OptixModuleCompileState state = OPTIX_MODULE_COMPILE_STATE_COMPLETED;
+        if (module) CHECK(optixModuleGetCompilationState(module, &state));
+        return state == OPTIX_MODULE_COMPILE_STATE_COMPLETED || state == OPTIX_MODULE_COMPILE_STATE_FAILED;
+    };
+#ifndef VK_VERSION_1_0
+    // Its regenerating module, the regenerating raygen and walk alone beside its own, of the same bound values, so
+    // that no other launch's code moves: its compile to the workers
+    const auto beginRegen = [&](Tier& tier) {
+        const OptixModuleCompileBoundValueEntry bound{0, sizeof(tier.params.ops), &tier.params};
+        const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
+        const bool rare = extended(tier.params), own = !tier.regenPtx.empty();
+        const char* ptx = own ? tier.regenPtx.data() : (const char*)(rare ? build_extended_regen_ptx : build_regen_ptx);
+        const size_t length = own ? tier.regenPtx.size() : rare ? build_extended_regen_ptx_len : build_regen_ptx_len;
+        OptixTask first;
+        CHECK(optixModuleCreateWithTasks(context, &options, &compile, ptx, length, nullptr, nullptr, &tier.regenModule,
+            &first));
+        give(first);
+    };
+#endif
     const auto start = [&](Tier& tier) { // Its compile's first task run here: OptiX's cache holding the module, it is
         OptixTask more[16]; // compiled then (in some 0.02 s), else the tasks it leaves follow
         unsigned count = 0;
@@ -322,11 +349,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // the code of the tier's other launches: their programs, the regenerating initial pass's and walk's beside
     const auto regenLinked = [&](Tier& tier) {
         OptixProgramGroupDesc callable{.kind = OPTIX_PROGRAM_GROUP_KIND_CALLABLES,
-            .callables = {.moduleDC = tier.module, .entryFunctionNameDC = "__direct_callable__regen"}};
+            .callables = {.moduleDC = tier.regenModule, .entryFunctionNameDC = "__direct_callable__regen"}};
         CHECK(optixProgramGroupCreate(context, &callable, 1, &groupOptions, nullptr, nullptr,
             &tier.groups[PASSES + 5]));
         OptixProgramGroupDesc regen{.kind = OPTIX_PROGRAM_GROUP_KIND_RAYGEN,
-            .raygen = {tier.module, "__raygen__regen"}};
+            .raygen = {tier.regenModule, "__raygen__regen"}};
         CHECK(optixProgramGroupCreate(context, &regen, 1, &groupOptions, nullptr, nullptr, &tier.groups[PASSES + 6]));
         OptixProgramGroup programs[PASSES + 7];
         unsigned made = 0;
@@ -360,6 +387,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             for (OptixProgramGroup group : tier->groups) if (group) CHECK(optixProgramGroupDestroy(group));
         }
         CHECK(optixModuleDestroy(tier->module));
+        if (tier->regenModule) CHECK(optixModuleDestroy(tier->regenModule));
         delete tier;
     };
     // The generic module, every op compiled in: bound to no scene, compiled once per release by the warm-up Blender
@@ -615,7 +643,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             }
         }
 #endif
-        std::erase_if(retiring, [&](Tier* tier) { return compiled(*tier) && (drop(tier), true); });
+        std::erase_if(retiring, [&](Tier* tier) {
+            return compiled(*tier) && settled(tier->regenModule) && (drop(tier), true); });
         if (kind != REQUEST) {
 #ifndef VK_VERSION_1_0
             if (kind != UPDATE) unnative(); // New steps: native programs dropped, calls counted anew
@@ -881,7 +910,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         for (unsigned batch = 1; launched < request.launches && done < samples; launched += batch, done += batch,
             scene.frame += batch) {
             batch = 1;
-            if (regenerating) batch = std::min({REGENERATED, request.launches - launched, samples - done});
+#ifndef VK_VERSION_1_0
+            // Regenerating once the tier's regenerating module compiled, begun at the view's first launch on the tier
+            if (regenerating && !current->quick && !current->regenModule) beginRegen(*current);
+            if (regenerating && current->regenModule && compiledModule(current->regenModule))
+                batch = std::min({REGENERATED, request.launches - launched, samples - done});
+#endif
             scene.items = batch > 1 ? batch * unsigned(pixels) : 0;
             if (scene.items && !scene.regenerated) scene.regenerated = zeros<float4>(REGENERATED * pixels);
 #ifndef VK_VERSION_1_0
