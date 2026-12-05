@@ -640,7 +640,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 }
                 // Its regenerating module begun beside its own, so that a regenerating view's launches regenerate as
                 // the native tier takes over, not a module's compile later
-                if (regenerating) beginRegen(*native);
+                if (regenerating && !native->regenPtx.empty()) beginRegen(*native);
             }
         };
         int status;
@@ -942,7 +942,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             batch = 1;
 #ifndef VK_VERSION_1_0
             // Regenerating once the tier's regenerating module compiled, begun at the view's first launch on the tier
-            if (regenerating && !current->quick && !current->regenModule) beginRegen(*current);
+            // Not on the generic or a stand-in, nor on a native tier without its own regenerating half (adopted before
+            // that half was stored): its regenerated samples would run another tier's code than its others
+            if (regenerating && (current == special || (current == native && !native->regenPtx.empty()))
+                && !current->regenModule) beginRegen(*current);
             if (regenerating && current->regenModule && compiledModule(current->regenModule))
                 batch = std::min({REGENERATED, request.launches - launched, samples - done});
 #endif
