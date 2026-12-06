@@ -26,6 +26,7 @@
 #include <span>
 #include <signal.h>
 #include <sys/wait.h>
+#include <sys/prctl.h>
 #ifndef VK_VERSION_1_0
 #include "native.h"
 #endif
@@ -60,8 +61,13 @@ enum { SCENE, REQUEST, UPDATE, STEPS };
 int main(int, char** argv) { // Usage: renderer file parent < scenes, requests > an answer per request, sums in the file
 #ifndef VK_VERSION_1_0
     const bool nativeHelper = argv[1] && !std::strcmp(argv[1], "native"); // NVRTC first, without a context
-    if (nativeHelper)
+    if (nativeHelper) {
+        // Ended with its renderer however that ends, its input's end (loader.h's _Exit) included: killed as the
+        // renderer, which spawns it from its main thread, exits, or now where it already has (its pid in argv[7])
+        prctl(PR_SET_PDEATHSIG, SIGKILL);
+        if (getppid() != std::atoi(argv[7])) return 0;
         if (const int failed = compileNative(argv[2], argv[3][0] == '1', argv[4], argv[5], argv[6])) return failed;
+    }
 #endif
     // CUDA + OptiX contexts
     CUcontext cuda;
@@ -675,7 +681,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 FILE* file = std::fopen((helping + "/native.cuh").c_str(), "wb");
                 std::fwrite(text.data(), 1, text.size(), file), std::fclose(file);
                 char self[] = "/proc/self/exe", mode[] = "native", options[] = {char('0' + rare), 0};
-                char* args[] = {self, mode, dir, options, cached.data(), words[0].data(), words[1].data(), nullptr};
+                std::string parent = std::to_string(getpid()); // Which the helper ends with
+                char* args[] = {self, mode, dir, options, cached.data(), words[0].data(), words[1].data(),
+                    parent.data(), nullptr};
                 if (posix_spawn(&helper, self, nullptr, nullptr, args, environ))
                     helper = 0, std::filesystem::remove_all(helping); // None started (this build replaced), none left
             }
