@@ -1987,6 +1987,57 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     assert abs(reused - seen[True].mean()) < 0.002, ('hidden light in fog ReSTIR', preferences.device, reused,
         seen[True].mean())
 preferences.device = device
+
+# Path regeneration: an F12 at ReSTIR off, one path, not denoised, on OptiX launches up to 4 samples at once once its
+# tier's regenerating module compiled (main.cpp's regenerating), which a view's first F12 may end before: so the view is
+# rendered anew (another view between) until the renderer answers that most samples regenerated. Then each item walks
+# its pixel's sample from the seeds and code a launch of one sample does, the gather adding the items' colours in sample
+# order with that launch's adds: its image is bit for bit that of the view rendered at one launch per request, which
+# never regenerates, on the same tier, which references before and after it, equal, show (else the tier changed: again)
+def placed(made, *names):  # Copies of the test scene's sheets and light into the scene, as that one began: in their places
+    # and shown, which its rows since hide, seen by a camera of its own; returned
+    for name in names:
+        made.collection.objects.link(ob := bpy.data.objects[name].copy())
+        ob.hide_render, ob.rotation_euler, ob.scale = False, (0, 0, 0), (1, 1, 1)
+        ob.location = {'colored': (-0.5, 0, 0), 'textured': (0.5, 0, 0), 'light': (0, 0, 2)}[name]
+    made.camera = bpy.data.objects.new(made.name, bpy.data.cameras.new(made.name))
+    made.camera.location, made.camera.data.angle = (0, 0, 1), math.pi / 2
+    made.collection.objects.link(made.camera)
+    return made.camera
+regen = new('regenerated', 32, 64)
+regen.flex_restir, regen.flex_denoise, regen.flex_paths = False, False, 1
+regen.render.use_persistent_data = True  # Its camera's shift restored after each view
+placed(regen, 'colored', 'textured', 'light')
+trace, answered, shift, single = flex.Flex.trace, [], regen.camera.data.shift_x, [False]
+def traced(self, width, height, sampling, launches, *rest, **named):  # A request as many of one launch where single
+    runs = [trace(self, width, height, sampling, 1 if single[0] else launches, *rest, **named)
+        for _ in range(max(launches, 1) if single[0] else 1)]
+    answered.append((self.regenerated, int(runs[-1][1][0, 0, 3])))  # Samples regenerated, accumulated
+    return sum(run[0] for run in runs), runs[-1][1]
+def view(one):  # The view anew, its image and last answer
+    regen.camera.data.shift_x = shift + 1e-6
+    render(regen, 32)
+    regen.camera.data.shift_x, single[0], STATS[:] = shift, one, []
+    bpy.app.handlers.render_stats.append(stats)
+    image = render(regen, 32)
+    bpy.app.handlers.render_stats.remove(stats)
+    single[0] = False
+    return image, answered[-1]
+preferences.device, flex.Flex.trace, began = 'OPTIX', traced, time.time()
+while view(False)[1][0] <= 32 and time.time() - began < 120: pass
+for _ in range(5):
+    before, (again, regenerated), said = view(True), view(False), [m for m in STATS if ' | Sample ' in m]
+    if numpy.array_equal(before[0], (after := view(True))[0]): break
+flex.Flex.trace, regen.render.use_persistent_data, preferences.device = trace, False, device
+assert before[1][0] == after[1][0] == 0 and regenerated[0] > 32, ('regenerated samples', before[1], regenerated,
+    after[1])
+assert steps[0] == 1 and steps[-1] == 64 and all(0 < step <= 64 for step in numpy.diff([0, *steps])) and len(
+    steps) <= 10 and all('Remaining:' in m and 'samples/s' in m for m in said), (
+    'regenerated progress', steps)
+assert regenerated[1] == 64 and numpy.array_equal(before[0], after[0]), ('regenerated tier', regenerated)
+assert numpy.ptp(again, (0, 1)).min() > 1, ('sheets seen by the regenerating launch', numpy.ptp(again, (0, 1)))
+assert numpy.array_equal(again, before[0]), ('regenerated image', float(numpy.abs(again - before[0]).max()))
+
 # A smoke simulation's domain, turned and stretched, of a pure absorber of density 20 times its density grid, seen
 # straight down against a white sky: each quarter of the view passes exp(-20 x the grid's integral down it), the grid
 # read linearly over the box its evaluated mesh spans, as the CPU reads it here; its smoke over its inflow, the grid x
