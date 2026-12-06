@@ -64,7 +64,7 @@ constexpr unsigned QUEUE_HEADER = 3 + 2 * 40;
 constexpr unsigned REGENERATED = 4;
 // Launch parameters, bound at compile time: per step code whether the scene's programs take it
 // noise: the blue-noise tensor's side, launched, not bound
-struct Params { unsigned long long ops[2]; unsigned noise; };
+struct Params { unsigned long long ops[2]; unsigned noise, restir; };
 // What a material's program leaves on the stack, from the bottom
 #if defined(NATIVE) && defined(NATIVE_OPS0)
 constexpr unsigned long long NATIVE_OPS[2] = {NATIVE_OPS0, NATIVE_OPS1};
