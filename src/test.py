@@ -6510,6 +6510,36 @@ with tempfile.TemporaryDirectory() as natives:
     if cache_was is None: del os.environ['OPTIX_CACHE_PATH']
     else: os.environ['OPTIX_CACHE_PATH'] = cache_was
 
+# A native helper holds none of its renderer's descriptors, which one outliving it would keep open, their readers
+# waiting on it (Blender on its answers, a caller on Blender's output): each helper of a fresh cache, its renderer kept,
+# reads /dev/null, writes /dev/null and logs to the cache's flex-helper.log, sharing no pipe, socket or memfd with it
+with tempfile.TemporaryDirectory() as natives:
+    cache_was, os.environ['OPTIX_CACHE_PATH'], preferences.device = os.environ.get('OPTIX_CACHE_PATH'), natives, 'OPTIX'
+    scene = opened('helper pipes', (0, 0, 0))
+    scene.camera = add(bpy.data.cameras.new('helper pipes'), (0, 0, 2))
+    scene.flex_samples, scene.flex_denoise, scene.flex_restir = 64, False, False
+    scene.render.use_persistent_data = True  # Its helper compiling as its renderer lives
+    plane('helper pipes', 0, 0, 2)
+    add(bpy.data.lights.new('helper pipes', 'SUN'), (0, 0, 0)).data.energy = 3
+    render()
+    leads = [lead for pid in subprocess.run(('pgrep', '-f', natives), capture_output=True, text=True).stdout.split()
+        if len(lead := subprocess.run(['readlink'] + [f'/proc/{pid}/fd/{fd}' for fd in range(3)], capture_output=True,
+        text=True).stdout.split()) == 3]  # Where each helper's stdin, stdout and stderr lead, its cache in its PTX's
+    # path; none of one ended meanwhile
+    links = lambda pid: set(subprocess.run(('sh', '-c', f'readlink /proc/{pid}/fd/*'), capture_output=True,
+        text=True).stdout.split())
+    parent = lambda pid: subprocess.run(('ps', '-o', 'ppid=', '-p', pid), capture_output=True, text=True).stdout.strip()
+    shared = [links(pid) & {link for link in links(parent(pid)) if link.startswith(('pipe:', 'socket:', '/memfd:'))}
+        for pid in subprocess.run(('pgrep', '-f', natives), capture_output=True, text=True).stdout.split()]
+    assert leads and all(lead == ['/dev/null', '/dev/null', os.path.join(natives, 'flex-helper.log')]
+        for lead in leads) and not any(shared), ('helper pipes', leads, shared)
+    for _ in range(300):  # Its PTX stored, the helper's work done before its cache goes
+        if any(name.endswith('.ptx') for name in os.listdir(natives)): break
+        time.sleep(1)
+    scene.render.use_persistent_data, preferences.device = False, device
+    if cache_was is None: del os.environ['OPTIX_CACHE_PATH']
+    else: os.environ['OPTIX_CACHE_PATH'] = cache_was
+
 # The OptiX denoiser on the fog scene: its F12 finite and its mean within 4 errors of the undenoised 16-sample frame's,
 # the errors measured from a headless viewport's 4-sample increments, past the shift it was measured to make; then a
 # viewport's draw, a camera nudge within the jump distance and a second draw, both finite
