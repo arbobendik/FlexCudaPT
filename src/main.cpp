@@ -973,8 +973,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             restir * scene.settings.decorrelation, 0};
         const unsigned jobs[] = {(2 * pixels + 63) / 64 * 64 + 64 * 40, (3 * pixels + 63) / 64 * 64 + 64 * 40};
         scene.width = view.width, scene.height = view.height;
-        // The closure slots of the largest launch's threads, each its scene's most closures
-        const size_t threads = std::max(pixels * *std::max_element(depths, depths + PASSES), size_t(jobs[1]));
+        // The closure slots of the largest launch's threads, each its scene's most closures: the queued shifts' jobs
+        // only where ReSTIR runs them, else a pixel's thread, the regenerating launch's too (width x height x 1)
+        const size_t threads = std::max(pixels * *std::max_element(depths, depths + PASSES),
+            jobs[1] * size_t(restir != 0));
         if (scene.closureCount && threads * scene.closureCount > closureSlots) {
             if (scene.closures) release((CUdeviceptr)scene.closures);
             closureSlots = threads * scene.closureCount;
