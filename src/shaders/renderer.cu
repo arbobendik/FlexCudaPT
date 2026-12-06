@@ -1725,7 +1725,7 @@ static __device__ FKDomain fkDomain(const Domain& dom);
     float scale, Selection* sel) { \
     return walk_hook(fkDomain(*dom), *r, replay, scale, sel); \
 }
-#ifndef REGEN_MODULE
+#if !defined(REGEN_MODULE) && !defined(WAVE_MODULE)
 WALK_CALLABLE(__direct_callable__first, false)
 WALK_CALLABLE(__direct_callable__walk, true)
 #endif
@@ -1752,7 +1752,7 @@ __device__ float2 project(VIEWING(camera), float3 position, uint3 size) {
         (1 - dot(cross(camera.x, d), camera.z) / depth) * 0.5f * size.y);
 }
 
-#ifndef REGEN_MODULE // Every raygen but the regenerating one
+#if !defined(REGEN_MODULE) && !defined(WAVE_MODULE) // Every raygen but the regenerating and wave ones
 // A texel of the bake the frame numbers, its top bit the pass: the albedo the program's surface takes there
 // Tiles of 16 x 16 texels over a triangle's UVs: owned by one triangle in the first pass, padding baked
 // texels in the second
@@ -1902,6 +1902,19 @@ extern "C" __global__ void __raygen__shift() {
     restir_shift_hook(make_uint3(i / 64, 0, 0), i % 64);
 }
 extern "C" __global__ void __raygen__spatial() { restir_spatial_hook(optixGetLaunchIndex()); }
+#elif defined(WAVE_MODULE) // The wave module: its raygen and the walk's callable, wave_hook inside it
+// A wave of wavefront path regeneration, 1-D: thread t walks path t from its pixel's start (the sample's first wave) or
+// path wavePerm[t] from its stored state, up to the loop head of vertex waveStop, where it stores its state and key;
+// the walk in a direct callable, as the regular walk is, its record holding the same scene as the raygen's
+extern "C" __device__ void __direct_callable__wave(unsigned path, unsigned resume, unsigned stop) {
+    wave_hook(path, resume != 0, stop);
+}
+extern "C" __global__ void __raygen__wave() {
+    const Scene& scene = *(const Scene*)optixGetSbtDataPointer();
+    const unsigned t = optixGetLaunchIndex().x;
+    optixDirectCall<void, unsigned, unsigned, unsigned>(0, scene.waveResume ? scene.wavePerm[t] : t,
+        scene.waveResume != 0, scene.waveStop);
+}
 #else
 // A regenerating launch's initial pass, which takes its further paths, and its first walks, the walk's instance that
 // regenerates: the regenerating module's alone
