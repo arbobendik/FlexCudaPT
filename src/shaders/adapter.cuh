@@ -544,7 +544,28 @@ static __device__ void fcptAddColor(int2 p, float4 color) {
     sum = make_float4(sum.x + color.x, sum.y + color.y, sum.z + color.z, sum.w + color.w);
 }
 static __device__ unsigned fcptQueuedShifts(unsigned index) { return hookScene().queue[index]; }
-// Path regeneration: none yet
-static __device__ bool fcptRegenerates() { return false; }
-static __device__ unsigned fcptTakeItem() { return NONE; }
-static __device__ void fcptStorePathColor(unsigned, float4) {}
+// Path regeneration: a launch's items, each thread's own pixel's the first, the next taken by the queue's first word,
+// which counts from the pixels; each item's colour stored for the gather kernel to add in sample order
+static __device__ bool fcptRegenerates() { return hookScene().items != 0; }
+static __device__ unsigned fcptTakeItem() {
+    const unsigned item = atomicAdd(hookScene().queue, 1u);
+    return item < hookScene().items ? item : NONE;
+}
+static __device__ void fcptStorePathColor(unsigned item, float4 color) { hookScene().regenerated[item] = color; }
+#ifdef WAVE_MODULE
+// A wave path's state, at its index in states of the walk's own size, and its key, alone where the path ended
+template <class T> static __device__ void fcptWaveSave(unsigned path, const T& state, unsigned key) {
+    static_assert(sizeof(T) == WAVE_STATE_BYTES && alignof(T) <= 16, "a wave path's state the buffer's stride exactly");
+    if (key != WAVE_ENDED) ((T*)hookScene().waveState)[path] = state;
+    hookScene().waveKeys[path] = key;
+}
+template <class T> static __device__ void fcptWaveLoad(unsigned path, T* state) {
+    *state = ((const T*)hookScene().waveState)[path];
+}
+// The hit's material's program (its first row), the last key for a miss (the path escapes at its next vertex)
+static __device__ unsigned fcptWaveKey(FKHit hit) {
+    const unsigned n = hookScene().waveKeyCount;
+    return hit.instance_index == NONE ? n - 1 : min(hookScene().materials[hit.is_point_light // A lamp's material's slot
+        ? hookScene().count + 1 + hit.instance_index : key(hookScene(), nativeHit(hit))].program, n - 2);
+}
+#endif
