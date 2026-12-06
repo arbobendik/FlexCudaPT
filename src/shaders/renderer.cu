@@ -1906,6 +1906,15 @@ extern "C" __global__ void __raygen__spatial() { restir_spatial_hook(optixGetLau
 // A regenerating launch's initial pass, which takes its further paths, and its first walks, the walk's instance that
 // regenerates: the regenerating module's alone
 extern "C" __global__ void __raygen__regen() { restir_initial_regen_hook(optixGetLaunchIndex()); }
+// A wave of wavefront path regeneration, 1-D: thread t walks path t from its pixel's start (the sample's first wave) or
+// path wavePerm[t] from its stored state, up to the loop head of vertex waveStop, where it stores its state and key
+extern "C" __global__ void __raygen__wave() {
+#ifdef FK_WAVE
+    const Scene& scene = *(const Scene*)optixGetSbtDataPointer();
+    const unsigned t = optixGetLaunchIndex().x;
+    wave_hook(scene.waveResume ? scene.wavePerm[t] : t, scene.waveResume != 0, scene.waveStop);
+#endif
+}
 extern "C" __device__ Shift __direct_callable__regen(const Domain* dom, const Reservoir* r, float scale,
     Selection* sel) {
     return walk_regen_hook(fkDomain(*dom), *r, scale, sel);
