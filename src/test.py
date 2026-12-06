@@ -1924,6 +1924,69 @@ assert steps[0] == 1 and steps[-1] == 64 and all(0 < step <= 64 for step in nump
 assert regenerated[1] == 64 and numpy.array_equal(before[0], after[0]), ('regenerated tier', regenerated)
 assert numpy.array_equal(again, before[0]), ('regenerated image', float(numpy.abs(again - before[0]).max()))
 
+# The wave switch (main.cpp's trial) where regeneration runs: FLEX_WAVE unset, a view's first samples time a wave and
+# regenerating launches, the faster kept; off never waves; 8 always; the renderer answers the samples it waved and the
+# wave modules it began. Either way a pixel's sample walks as one launch of it does: forced waves render the view bit
+# for bit as forced regeneration, each kept until settled (every sample of its kind, its tier as the render before).
+# None waves outside regeneration's guards (ReSTIR, two paths, denoising, Vulkan), nor where the waves' state can't fit
+# (FLEX_WAVE_FREE caps the free MiB, a 6 GB card at 4K), nor in a render too short for the trial, which begins no wave
+# module; a kept view's decision holds from one F12 to the next. One renderer per setting: each kept (Persistent
+# Data), so its native programs compile once
+waves = new('waves', 32, 64)
+waves.flex_restir, waves.flex_denoise, waves.flex_paths, waves.camera = False, False, 1, scene.camera
+for name in ('camera', 'colored', 'textured', 'light'): waves.collection.objects.link(bpy.data.objects[name])
+answers, untapped = [], flex.Flex.trace
+def counted(self, *args, **named):  # Each answer's samples regenerated and waved, and the wave modules begun
+    result = untapped(self, *args, **named)
+    answers.append((self.regenerated, self.waved, self.wave_modules))
+    return result
+def spawned(value, **environment):  # The kept renderer let go; the next F12's started under FLEX_WAVE (None: unset)
+    waves.render.use_persistent_data = False
+    for name in ('FLEX_WAVE', 'FLEX_WAVE_FREE'): os.environ.pop(name, None)
+    if value is not None: os.environ['FLEX_WAVE'] = value
+    os.environ.update(environment)
+    waves.render.use_persistent_data = True
+def settled(value, kind):  # Kept F12s until every sample is of the kind (1 waved, 0 regenerated) and the tier holds
+    spawned(value)
+    last, began = None, time.time()
+    while time.time() - began < 180:
+        image = render(waves, 32)
+        if answers[-1][kind] == 64 and last is not None and numpy.array_equal(image, last): break
+        last = image
+    return image, answers[-1]
+preferences.device, flex.Flex.trace = 'OPTIX', counted
+inwaves, regenerating = settled('8', 1), settled('off', 0)
+assert inwaves[1][1] == 64 and regenerating[1][1] == 0 and inwaves[1][2] >= 1, ('forced waves', inwaves[1],
+    regenerating[1])
+assert numpy.array_equal(inwaves[0], regenerating[0]), ('waves image', float(numpy.abs(inwaves[0] -
+    regenerating[0]).max()))
+spawned('8')
+guarded = []
+for name, setting, reset in (('flex_restir', True, False), ('flex_paths', 2, 1), ('flex_denoise', True, False)):
+    setattr(waves, name, setting), render(waves, 32), setattr(waves, name, reset)
+    guarded.append(answers[-1][1])
+preferences.device = 'VULKAN'
+render(waves, 32)
+guarded.append(answers[-1][1])
+preferences.device = 'OPTIX'
+spawned('8', FLEX_WAVE_FREE='1')
+render(waves, 32)
+assert guarded == [0, 0, 0, 0] and answers[-1][1] == 0, ('waves guarded', guarded, answers[-1])
+spawned(None)
+waves.flex_samples = 4
+render(waves, 32)
+short = answers[-1]
+waves.flex_samples, waves.flex_restir = 64, True
+render(waves, 32)
+waves.flex_restir = False
+assert short[1] == answers[-1][1] == 0 and short[2] == answers[-1][2] == 0, ('no trial, no wave module', short,
+    answers[-1])
+kept = [render(waves, 32) is not None and answers[-1][1] for _ in range(4)]
+spawned('off')
+waves.render.use_persistent_data, flex.Flex.trace, preferences.device = False, untapped, device
+os.environ.pop('FLEX_WAVE', None)
+assert kept[-1] == kept[-2] and kept[-1] in (0, 64), ('a kept decision', kept)
+
 # A smoke simulation's domain, turned and stretched, of a pure absorber of density 20 times its density grid, seen
 # straight down against a white sky: each quarter of the view passes exp(-20 x the grid's integral down it), the grid
 # read linearly over the box its evaluated mesh spans, as the CPU reads it here; its smoke over its inflow, the grid x
