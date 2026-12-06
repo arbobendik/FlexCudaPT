@@ -255,6 +255,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         bool quick;
         std::string ptx;
         OptixModule regenModule; std::string regenPtx; // Its regenerating raygen's and walk's, of the native PTX's half
+        // Its wave module, raygen and walk (the native PTX's .wave half on a native tier), its programs (raygen, hits,
+        // lamps, strands) and pipeline: begun only when a view's switch asks for waves; failed: no waves on it
+        OptixModule waveModule; OptixProgramGroup waveGroups[5]; OptixPipeline wavePipeline; std::string wavePtx;
+        bool waveFailed;
         std::string cached; // A native tier's PTX in the cache, which keys its programs, options and op set
 
     };
@@ -444,6 +448,56 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 5], &walk[3]));
         CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 6], &records[PASSES + 5]));
     };
+    // The wave module, begun once a view's switch asks for waves, off the launch's path as the regenerating one: from
+    // the embedded wave PTX on the special tier, the native PTX's .wave half on a native one, none without it
+    const auto beginWave = [&](Tier& tier) {
+        if (tier.waveModule || tier.waveFailed) return;
+        const bool native = !tier.ptx.empty(), rare = extended(tier.params);
+        const char* ptx = native ? tier.wavePtx.data() : (const char*)(rare ? build_extended_wave_ptx : build_wave_ptx);
+        const size_t length = native ? tier.wavePtx.size() : rare ? build_extended_wave_ptx_len : build_wave_ptx_len;
+        const OptixModuleCompileBoundValueEntry bound{0, sizeof(tier.params.ops), &tier.params};
+        const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
+        OptixTask first;
+        if (!length || optixModuleCreateWithTasks(context, &options, &compile, ptx, length, nullptr, nullptr,
+            &tier.waveModule, &first)) {
+            tier.waveFailed = true, tier.waveModule = nullptr;
+            return;
+        }
+        give(first);
+    };
+    // Whether a wave launch can run on the tier: its module compiled, its programs and pipeline then linked once
+    const auto waveReady = [&](Tier& tier) {
+        if (!tier.waveModule || tier.waveFailed) return false;
+        OptixModuleCompileState state;
+        CHECK(optixModuleGetCompilationState(tier.waveModule, &state));
+        if (state == OPTIX_MODULE_COMPILE_STATE_FAILED || state == OPTIX_MODULE_COMPILE_STATE_IMPENDING_FAILURE) {
+            tier.waveFailed = true;
+            return false;
+        }
+        if (state != OPTIX_MODULE_COMPILE_STATE_COMPLETED) return false;
+        if (tier.wavePipeline) return true;
+        OptixProgramGroupDesc wave{.kind = OPTIX_PROGRAM_GROUP_KIND_RAYGEN,
+            .raygen = {tier.waveModule, "__raygen__wave"}};
+        CHECK(optixProgramGroupCreate(context, &wave, 1, &groupOptions, nullptr, nullptr, &tier.waveGroups[0]));
+        OptixProgramGroupDesc skip{.kind = OPTIX_PROGRAM_GROUP_KIND_HITGROUP,
+            .hitgroup = {.moduleAH = tier.waveModule, .entryFunctionNameAH = "__anyhit__skip"}};
+        CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr, &tier.waveGroups[1]));
+        skip.hitgroup.moduleIS = tier.waveModule, skip.hitgroup.entryFunctionNameIS = "__intersection__lamp";
+        if (tier.groups[PASSES + 3]) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
+            &tier.waveGroups[2]));
+        skip.hitgroup.entryFunctionNameIS = "__intersection__strand";
+        if (tier.groups[PASSES + 4]) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
+            &tier.waveGroups[3]));
+        OptixProgramGroupDesc walked{.kind = OPTIX_PROGRAM_GROUP_KIND_CALLABLES, // The walk's callable
+            .callables = {.moduleDC = tier.waveModule, .entryFunctionNameDC = "__direct_callable__wave"}};
+        CHECK(optixProgramGroupCreate(context, &walked, 1, &groupOptions, nullptr, nullptr, &tier.waveGroups[4]));
+        OptixProgramGroup programs[5];
+        unsigned made = 0;
+        for (OptixProgramGroup group : tier.waveGroups) if (group) programs[made++] = group;
+        CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &tier.wavePipeline));
+        stacked(tier.wavePipeline, programs, made);
+        return true;
+    };
 #endif
     Tier* current = nullptr; // The tier launches take
     const auto use = [&](Tier& tier) { // Launches take it from here on: its params and its programs' headers
@@ -465,10 +519,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         if (tier->pipeline) {
             CHECK(optixPipelineDestroy(tier->pipeline));
             if (tier->regen) CHECK(optixPipelineDestroy(tier->regen));
+            if (tier->wavePipeline) CHECK(optixPipelineDestroy(tier->wavePipeline));
+            for (OptixProgramGroup group : tier->waveGroups) if (group) CHECK(optixProgramGroupDestroy(group));
             for (OptixProgramGroup group : tier->groups) if (group) CHECK(optixProgramGroupDestroy(group));
         }
         CHECK(optixModuleDestroy(tier->module));
         if (tier->regenModule) CHECK(optixModuleDestroy(tier->regenModule));
+        if (tier->waveModule) CHECK(optixModuleDestroy(tier->waveModule));
         delete tier;
     };
     // The generic module, every op compiled in: bound to no scene, compiled once per release by the warm-up Blender
@@ -764,7 +821,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         }
 #endif
         std::erase_if(retiring, [&](Tier* tier) {
-            return compiled(*tier) && settled(tier->regenModule) && (drop(tier), true); });
+            return compiled(*tier) && settled(tier->regenModule) && settled(tier->waveModule) && (drop(tier), true); });
         if (kind != REQUEST) {
 #ifndef VK_VERSION_1_0
             if (kind != UPDATE) unnative(); // New steps: native programs dropped, calls counted anew
