@@ -229,4 +229,12 @@ struct Scene {
     unsigned items; float4* regenerated; // Path regeneration's items, none where a launch regenerates none, and colour
     // per item, a launch's sample times the pixels plus the pixel: in closureCount's padding and the record's, so that
     // the records keep their size and every field its place
+#ifndef VK_VERSION_1_0
+    // Wavefront path regeneration (OptiX): each path's state where its walk suspended and the key it suspended with,
+    // WAVE_ENDED once it ended; the order a resuming launch takes them in, the vertex its walks suspend at (WAVE_ENDED:
+    // none), whether it resumes, and the keys' count (material slots, then a miss bucket)
+    unsigned char* waveState; unsigned* waveKeys; unsigned* wavePerm; unsigned waveStop, waveResume, waveKeyCount;
+#endif
 };
+// A wave path's state at most (the walk's WaveState, checked where it is stored), and the key of a path that ended
+constexpr unsigned WAVE_STATE_BYTES = 768, WAVE_ENDED = 0xFFFFFFFFu;
