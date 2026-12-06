@@ -505,8 +505,9 @@ READ_COSTS = {'IMAGE_LINEAR': 5, 'IMAGE_CUBIC': 17}  # Texel fetches of the read
 # Largest change of an expression of math on the point inputs per unit of one of them, as its derivative halfway along
 # all, the noises in it held (their frequencies count of their own); infinite unless it's a function of the inputs
 JACOBIANS = {}  # Of each expression's key, input and point, its Jacobian's norm, once an export
+KEYS = {}  # Expressions' keys an export makes one, which their uses then compare by identity, not part by part
 def jacobian(expression, input, around=0.5):
-    if (key := (expression_key(expression), input, around)) in JACOBIANS: return JACOBIANS[key]
+    if (key := (expression_key(expression, KEYS), input, around)) in JACOBIANS: return JACOBIANS[key]
     at = lambda value: lambda e: value if e == (input,) else numpy.full(3, 0.5) if len(e) == 1 and e[0] in POINTS \
         or e[0] == 'NOISE' else None  # The expression at the value, as fold() takes it
     values = [fold(mapped(expression, at(numpy.full(3, around) + 1e-3 * step), {}))
@@ -565,7 +566,7 @@ def summarize(expression, table, scales):
     parts = [summarize(operand, table, scales) for operand in operands]
     read, sub = name in READS and isinstance(operands[-1], ImageRead), parts[:-1] if name in READS else parts
     node, kind = read and operands[-1].node, name.replace('ALPHA', 'IMAGE')
-    reads = {(kind, expression_key(operands[0]), tuple(node.image.size), getattr(node, 'extension', 'REPEAT'))} \
+    reads = {(kind, expression_key(operands[0], KEYS), tuple(node.image.size), getattr(node, 'extension', 'REPEAT'))} \
         if read else set().union(*(part[0] for part in sub))
     flags = [part[1] for part in sub]
     affine = read or (None if None in flags else any(flags) and (name in AFFINE and AFFINE[name](*flags) or None))
@@ -2894,7 +2895,7 @@ class Flex(bpy.types.RenderEngine):
         texels = [numpy.ones(4, 'f')]  # Linear floats after a white texel: the renderer loads no empty array
         # Instancer attributes the materials read by name, each instance's float4 of each after a row of zeros for those
         # without: its info names its first
-        IDS.clear(), JACOBIANS.clear(), TABLES.clear()
+        IDS.clear(), JACOBIANS.clear(), TABLES.clear(), KEYS.clear()
         INSTANCER.clear(), INSTANCER.update((name, k) for k, name in enumerate(sorted({node.attribute_name for tree in
             trees if tree for node in tree.nodes if node.type == 'ATTRIBUTE' and node.attribute_type == 'INSTANCER'})))
         attributes = [numpy.zeros(4 * len(INSTANCER), 'f')]
