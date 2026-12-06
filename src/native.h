@@ -221,9 +221,9 @@ inline int compileNative(const char* dir, bool extended, const char* cached, con
         include.c_str(), "-DNATIVE", define0.c_str(), define1.c_str(), "-DINFINITY=__int_as_float(0x7f800000)"};
     if (extended) options.push_back("-DEXTENDED");
     if (std::getenv("FLEX_NATIVE_EXACT")) options.push_back("--fmad=false"); // An identity check's, as its build
-    const auto half = [&](bool regen) { // Its PTX, empty where it fails
-        std::vector<const char*> these = options;
-        if (regen) these.push_back("-DREGEN_MODULE");
+    const auto half = [&](const char* module) { // Its PTX, of the module's define given (none: the scene's), empty
+        std::vector<const char*> these = options; // where it fails
+        if (module) these.push_back(module);
         void* program;
         size_t bytes = 0;
         if (create(&program, source.c_str(), "renderer.cu", 1, &header, &name)) return std::string();
@@ -241,14 +241,15 @@ inline int compileNative(const char* dir, bool extended, const char* cached, con
             return std::remove(partial.c_str()), false;
         return true;
     };
-    std::string regen;
-    std::thread beside([&] { regen = half(true); });
-    const std::string ptx = half(false);
-    beside.join();
+    std::string regen, wave; // The regenerating and the wavefront modules' halves, each on a thread of its own
+    std::thread beside([&] { regen = half("-DREGEN_MODULE"); }), waves([&] { wave = half("-DWAVE_MODULE"); });
+    const std::string ptx = half(nullptr);
+    beside.join(), waves.join();
     dlclose(nvrtc);
     for (void* builtins : loaded) dlclose(builtins);
     malloc_trim(0); // The compiles' freed heap given back
     if (ptx.empty()) return 1;
     if (!regen.empty()) store(regen, std::string(cached) + ".regen");
+    if (!wave.empty()) store(wave, std::string(cached) + ".wave"); // Compiled by a renderer alone, as it wants waves
     return store(ptx, cached) ? 0 : 1;
 }
