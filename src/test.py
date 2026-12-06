@@ -2041,6 +2041,117 @@ assert regenerated[1] == 64 and numpy.array_equal(before[0], after[0]), ('regene
 assert numpy.ptp(again, (0, 1)).min() > 1, ('sheets seen by the regenerating launch', numpy.ptp(again, (0, 1)))
 assert numpy.array_equal(again, before[0]), ('regenerated image', float(numpy.abs(again - before[0]).max()))
 
+# The wave switch (main.cpp's trial) where regeneration runs: FLEX_WAVE unset, a view's first samples time a wave and
+# regenerating launches, the faster kept; off never waves; 8 always; the renderer answers the samples it waved and the
+# wave modules it began. Either way a pixel's sample walks as one launch of it does: forced waves render the view bit
+# for bit as forced regeneration, each kept until settled (every sample of its kind, its tier as the render before),
+# each settling F12 a view anew (a kept view's F12 would only answer the samples it has): the compared view rendered
+# after one from an aside camera, at most 60 pairs in 180 s, any F12 that launched nothing failing.
+# None waves outside regeneration's guards (ReSTIR, two paths, denoising, Vulkan), nor where the waves' state can't fit
+# (FLEX_WAVE_FREE caps the free MiB, a 6 GB card at 4K), nor in a render too short for the trial, which begins no wave
+# module; a kept view's decision holds from one F12 to the next. One renderer per setting: each kept (Persistent
+# Data), so its native programs compile once
+waves = new('waves', 32, 64)
+waves.flex_restir, waves.flex_denoise, waves.flex_paths = False, False, 1
+compared = placed(waves, 'colored', 'textured', 'light')
+aside = bpy.data.objects.new('aside', compared.data)  # The camera an F12 between two of the compared view takes
+aside.location = 0.25, 0, 1
+waves.collection.objects.link(aside)
+answers, untapped = [], flex.Flex.trace
+def counted(self, *args, **named):  # Each answer's samples regenerated and waved, the wave modules begun, launches
+    result = untapped(self, *args, **named)
+    answers.append((self.regenerated, self.waved, self.wave_modules, result[0]))
+    return result
+def spawned(value, **environment):  # The kept renderer let go; the next F12's started under FLEX_WAVE (None: unset)
+    waves.render.use_persistent_data = False
+    for name in ('FLEX_WAVE', 'FLEX_WAVE_FREE'): os.environ.pop(name, None)
+    if value is not None: os.environ['FLEX_WAVE'] = value
+    os.environ.update(environment)
+    waves.render.use_persistent_data = True
+def fresh():  # An F12 of the compared view anew, after one from the aside camera: its image and first answer's index
+    waves.camera = aside
+    render(waves, 32)
+    waves.camera, first = compared, len(answers)
+    return render(waves, 32), first
+def settled(value, kind):  # Kept F12s until every sample is of the kind (1 waved, 0 regenerated, but for those
+    # run alone, a request of one launch, which never regenerate) and the tier holds
+    spawned(value)
+    last, began = None, time.time()
+    for pair in range(60):
+        image, first = fresh()
+        launched = sum(answer[3] for answer in answers[first:])
+        alone = sum(answer[3] == 1 for answer in answers[first:])  # The ramp's first requests, its others regenerating
+        assert all(answer[3] == 1 for answer in answers[first:first + alone]) and alone < 64, ('single launches',
+            value, [answer[3] for answer in answers[first:]])
+        print(f'waves settling FLEX_WAVE={value} F12 {pair}: launches {launched}, (regenerated, waved, wave modules) '
+              f'{answers[-1][:3]}', flush=True)
+        assert launched > 0, ('a settling F12 launched nothing', value, answers[-1])
+        if answers[-1][kind] == 64 - (kind == 0) * alone and last is not None and numpy.array_equal(image, last):
+            return image, answers[-1]
+        if time.time() - began > 180: break
+        last = image
+        time.sleep(2)
+    raise AssertionError(('waves not settled', value, kind, answers[-1]))
+preferences.device, flex.Flex.trace = 'OPTIX', counted
+inwaves, regenerating = settled('8', 1), settled('off', 0)
+assert inwaves[1][1] == 64 and regenerating[1][1] == 0 and inwaves[1][2] >= 1, ('forced waves', inwaves[1],
+    regenerating[1])
+assert numpy.ptp(regenerating[0], (0, 1)).min() > 1, ('sheets seen in waves', numpy.ptp(regenerating[0], (0, 1)))
+assert numpy.array_equal(inwaves[0], regenerating[0]), ('waves image', float(numpy.abs(inwaves[0] -
+    regenerating[0]).max()))
+spawned('8')
+guarded = []
+for name, setting, reset in (('flex_restir', True, False), ('flex_paths', 2, 1), ('flex_denoise', True, False)):
+    setattr(waves, name, setting), render(waves, 32), setattr(waves, name, reset)
+    guarded.append(answers[-1][1])
+preferences.device = 'VULKAN'
+render(waves, 32)
+guarded.append(answers[-1][1])
+preferences.device = 'OPTIX'
+spawned('8', FLEX_WAVE_FREE='1')
+render(waves, 32)
+assert guarded == [0, 0, 0, 0] and answers[-1][1] == 0, ('waves guarded', guarded, answers[-1])
+spawned(None)
+waves.flex_samples = 4
+render(waves, 32)
+short = answers[-1]
+waves.flex_samples, waves.flex_restir = 64, True
+render(waves, 32)
+waves.flex_restir = False
+assert short[1] == answers[-1][1] == 0 and short[2] == answers[-1][2] == 0, ('no trial, no wave module', short,
+    answers[-1])
+kept = [(sum(answer[3] for answer in answers[fresh()[1]:]), answers[-1][1]) for _ in range(4)]  # Views anew
+spawned('off')
+waves.render.use_persistent_data, flex.Flex.trace, preferences.device = False, untapped, device
+os.environ.pop('FLEX_WAVE', None)
+assert all(launched for launched, _ in kept) and kept[-1][1] == kept[-2][1] and kept[-1][1] in (0, 64), (
+    'a kept decision', kept)
+# Lamps a path's next vertex hits in waves, more lamps than instances: their sort key the lamp's material slot, not a
+# triangle's read at the lamp's index (past the scene's instances); forced waves render the view as forced regeneration,
+# each of its samples waved
+lamped = new('lamped', 16, 16)
+lamped.flex_restir, lamped.flex_denoise = False, False
+compared = placed(lamped, 'colored')
+for k in range(64):
+    lamp = bpy.data.objects.new(f'lamp{k}', bpy.data.lights.new(f'lamp{k}', 'POINT'))
+    lamp.data.shadow_soft_size, lamp.location = 0.05, (-0.9 + k % 8 * 0.25, -0.9 + k // 8 * 0.25, 0.5)
+    lamped.collection.objects.link(lamp)
+lamped.collection.objects.link(aside)
+preferences.device, flex.Flex.trace, lit = 'OPTIX', counted, []
+os.environ['FLEX_WAVE'], lamped.render.use_persistent_data, began = '8', True, time.time()
+for _ in range(60):
+    lamped.camera = aside; render(lamped, 16); lamped.camera = compared
+    image = render(lamped, 16)
+    if answers[-1][1] == 16 or time.time() - began > 180: break
+    time.sleep(2)
+lit.append((image, answers[-1][1]))
+lamped.render.use_persistent_data, os.environ['FLEX_WAVE'] = False, 'off'
+lit.append((render(lamped, 16), answers[-1][1]))
+os.environ.pop('FLEX_WAVE', None)
+flex.Flex.trace, preferences.device = untapped, device
+assert lit[0][1] == 16 and numpy.array_equal(lit[0][0], lit[1][0]), ('lamps in waves', lit[0][1],
+    float(numpy.abs(lit[0][0] - lit[1][0]).max()))
+
 # A smoke simulation's domain, turned and stretched, of a pure absorber of density 20 times its density grid, seen
 # straight down against a white sky: each quarter of the view passes exp(-20 x the grid's integral down it), the grid
 # read linearly over the box its evaluated mesh spans, as the CPU reads it here; its smoke over its inflow, the grid x
