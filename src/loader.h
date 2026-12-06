@@ -276,6 +276,7 @@ struct Loaded { std::vector<CUdeviceptr> arrays; std::vector<float3> vertices; s
     std::vector<std::tuple<CUtexObject, CUtexObject, CUmipmappedArray, size_t>> textures;
     std::vector<HairTable> tables; std::vector<float4> hairs; std::future<void> baking; // Hair tables, as they bake
     std::vector<float4> lamps; // The lamps' rows, which the light tree bounds
+    size_t piped{}, baked{}; bool shrunk{}; // The piped texels, the bakes' room past them, and whether it was let go
     bool deformed{}; // Whether an update since last asked changed a mesh in its own space, not only moved its instances
     struct { unsigned count, ops, texels, baked, bakes, rows, only, triangles, instances, images; } header; }; // Its counts
 
@@ -647,6 +648,7 @@ inline void loadScene(OptixDeviceContext context, Scene& scene, Loaded& loaded) 
     // The piped texels, those only bakes read apart, then the baked ones' room, zeroed on the device: none is piped
     const std::vector<float4> texels = read<float4>(header.texels), only = read<float4>(header.only);
     scene.texels = (float4*)allocate((texels.size() + header.baked) * sizeof(float4));
+    loaded.piped = texels.size(), loaded.baked = header.baked, loaded.shrunk = false;
     if (!texels.empty())
         CHECK(cuMemcpyHtoD((CUdeviceptr)scene.texels, texels.data(), texels.size() * sizeof(float4)));
     if (header.baked) CHECK(cuMemsetD32((CUdeviceptr)(scene.texels + texels.size()), 0, 4 * size_t(header.baked)));

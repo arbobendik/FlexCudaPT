@@ -28,8 +28,9 @@ enum { CU_AD_FORMAT_UNSIGNED_INT8 = 0x01, CU_AD_FORMAT_UNSIGNED_INT16 = 0x02, CU
     CU_TR_FILTER_MODE_POINT = 0, CU_TR_FILTER_MODE_LINEAR = 1, CU_TRSF_READ_AS_INTEGER = 1,
     CU_TRSF_NORMALIZED_COORDINATES = 2, CU_TRSF_SRGB = 0x10, CUDA_ARRAY3D_LAYERED = 1 };
 struct CUDA_ARRAY3D_DESCRIPTOR { size_t Width, Height, Depth; int Format; unsigned NumChannels, Flags; };
-struct CUDA_MEMCPY2D { int srcMemoryType; const void* srcHost; CUdeviceptr srcDevice; size_t srcPitch;
-    int dstMemoryType; CUarray dstArray; size_t WidthInBytes, Height; };
+struct CUDA_MEMCPY2D { int srcMemoryType; const void* srcHost; CUdeviceptr srcDevice; CUarray srcArray;
+    size_t srcPitch; int dstMemoryType; CUdeviceptr dstDevice; CUarray dstArray; size_t dstPitch, WidthInBytes,
+    Height; };
 struct CUDA_MEMCPY3D { int srcMemoryType; CUdeviceptr srcDevice; size_t srcPitch, srcHeight; int dstMemoryType;
     CUarray dstArray; size_t WidthInBytes, Height, Depth; };
 struct CUDA_RESOURCE_DESC { int resType; union { struct { CUarray hArray; } array;
@@ -301,6 +302,7 @@ inline CUresult cuMemcpyDtoH(void* dst, CUdeviceptr src, size_t bytes) {
 }
 
 inline CUresult cuMemcpyDtoD(CUdeviceptr dst, CUdeviceptr src, size_t bytes) {
+    if (!bytes) return 0; // No copy of none, which Vulkan forbids
     const auto [to, toOffset] = find(dst);
     const auto [from, fromOffset] = find(src);
     const VkBufferCopy region{fromOffset, toOffset, bytes};
@@ -332,7 +334,8 @@ inline CUresult cuMipmappedArrayCreate(CUmipmappedArray* array, const CUDA_ARRAY
         : VK_FORMAT_R8G8B8A8_UINT,
         .extent = (*array)->extent, .mipLevels = levels, .arrayLayers = (*array)->layers,
         .samples = VK_SAMPLE_COUNT_1_BIT,
-        .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
+        .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+        | VK_IMAGE_USAGE_TRANSFER_SRC_BIT}; // Read back too, as bakes into their room
     if (VkResult result = vkCreateImage(vulkan.device, &info, nullptr, &(*array)->image)) return result;
     VkMemoryRequirements requirements;
     vkGetImageMemoryRequirements(vulkan.device, (*array)->image, &requirements);
@@ -374,6 +377,21 @@ inline void layout(VkCommandBuffer commands, VkImage image, VkImageLayout from, 
 // Of host rows into an array's image, as loader.h pipes them, of no gaps: through the staging buffer a run of rows at a
 // time, for the shaders to read; or of a device array's rows, as bakes are, at once
 inline CUresult cuMemcpy2D(const CUDA_MEMCPY2D* copy) {
+    if (copy->srcMemoryType == CU_MEMORYTYPE_ARRAY && copy->dstMemoryType == CU_MEMORYTYPE_DEVICE) { // Back to a
+        const CUarray array = copy->srcArray; // device array's rows, as a bake's into its room
+        const auto [to, offset] = find(copy->dstDevice);
+        return run([&](VkCommandBuffer commands) {
+            layout(commands, array->image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, array->level);
+            const VkBufferImageCopy region{.bufferOffset = offset,
+                .bufferRowLength = uint32_t(copy->dstPitch / (copy->WidthInBytes / array->extent.width)),
+                .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, array->level, 0, 1},
+                .imageExtent = {array->extent.width, uint32_t(copy->Height), 1}};
+            vkCmdCopyImageToBuffer(commands, array->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to.buffer, 1, &region);
+            layout(commands, array->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, array->level);
+        });
+    }
     const CUarray array = copy->dstArray;
     if (copy->srcMemoryType == CU_MEMORYTYPE_DEVICE) {
         const auto [from, offset] = find(copy->srcDevice);
