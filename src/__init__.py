@@ -2762,6 +2762,7 @@ class Flex(bpy.types.RenderEngine):
         self.volumes = {}  # Of each instance exported filling a volume, by its index: its triangles' BVH in the world and
         # its first triangle of a material filling it
         self.box = 2 ** 32 - 1  # The instance of the world's box, none without a world volume
+        self.held = None  # Of the world's box: what it holds but the camera, and its extent
         self.panoramic = False  # Whether the scene's camera is panoramic, which a step tells the renderer
         self.denoising = 0  # Its views' denoising (settings), whose guides steps tell the renderer to compile in
         self.custom, self.lensing = False, 0  # Of its custom camera: what its program holds; the program's first step
@@ -2831,10 +2832,13 @@ class Flex(bpy.types.RenderEngine):
             lens(thin(viewer))[1])  # Its focus object's depth too, which moves with it and with the camera
         same = visible == self.visible and not references & changed and panoramic == self.panoramic \
             and custom == self.custom
-        # A camera that moved or changed changes no step, as each request carries it, unless the world's box holds its
-        # near plane: neither its object nor its data geometry
+        # A camera that moved or changed changes no step, as each request carries it, unless it changed the world's box,
+        # which holds its near plane's center: neither its object nor its data geometry
+        near = viewer and viewer.type == 'CAMERA' and viewer.matrix_world @ Vector((0, 0, -viewer.data.clip_start))
+        unmoved = lambda: bool(self.held and near) and all(map(numpy.array_equal, (numpy.minimum(self.held[0], near),
+            numpy.maximum(self.held[1], near)), self.held[2:]))  # The box as exported, the center where it is now
         camera = lambda update: (isinstance(update.id, bpy.types.Camera)
-            or getattr(update.id, 'type', '') == 'CAMERA') and self.box == 2 ** 32 - 1
+            or getattr(update.id, 'type', '') == 'CAMERA') and (self.box == 2 ** 32 - 1 or unmoved())
         if same and all(isinstance(update.id, bpy.types.Scene) or camera(update) for update in depsgraph.updates):
             return
         # Of other data, what changed in its shading alone, as an Action's evaluation tags its users' at every frame:
@@ -3628,6 +3632,11 @@ class Flex(bpy.types.RenderEngine):
         firsts = numpy.cumsum([0] + [count for _, count, _ in slots])
         self.slots = {i: (int(first), count, key) for (i, count, key), first in zip(slots, firsts)}
         self.volumes, self.varying, self.box = volumes, varying, len(slots) - 1 if box else 2 ** 32 - 1
+        # Of the box, the extent of what it holds but the camera's near plane's center, and its own (both before its
+        # margin): a camera that moves that center within the first leaves the box as it is
+        rest = numpy.reshape(corners[bool(box and scene.camera):], (-1, 3))
+        self.held = box and (numpy.min(rest, 0, initial=numpy.inf), numpy.max(rest, 0, initial=-numpy.inf),
+            numpy.min(corners, 0), numpy.max(corners, 0))
         self.cuts, self.placed, self.piped = cuts, placed, piped
         materials = numpy.concatenate(materials)
         # Scene on stdin: triangle, step, texel, baked texel and bake counts, the steps of the materials' programs and

@@ -3822,6 +3822,12 @@ def piped(edit):  # What a kept export pipes for the edit
     bpy.app.handlers.depsgraph_update_post.remove(run)
     return kept.requests.getvalue()[:4]
 assert piped(lambda: setattr(scene.camera.data, 'clip_start', 0.5)) == struct.pack('<I', flex.SCENE), 'boxed near plane'
+# A move leaving the box as it is, its near plane's center within what else the box holds, pipes nothing; one taking
+# that center past it, the scene anew
+plane('boxed ceiling', 0)
+bpy.data.objects['boxed ceiling'].location.z = 4
+assert piped(lambda: setattr(scene.camera, 'location', (0.1, 0, 2))) == b'', 'boxed camera within'
+assert piped(lambda: setattr(scene.camera, 'location', (0, 0, 5))) == struct.pack('<I', flex.SCENE), 'boxed camera past'
 scene.world.node_tree.links.remove(haze.outputs[0].links[0])
 data = scene.camera.data
 data.type, data.custom_mode, data.custom_shader = 'CUSTOM', 'INTERNAL', bpy.data.texts.new('focused camera.osl')
