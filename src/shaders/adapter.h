@@ -131,7 +131,15 @@ static __device__ float fkClosureWeight(unsigned offset, unsigned k);
 #ifdef PASS_KERNELS  // Or of the passes alone, FlexKernels' own kernels' (passes.cu)
 #include "flexkernels/passes.cuh"
 #else
-#ifdef REGEN_MODULE // The regenerating walk and initial pass alone, a module of their own
+#ifdef WAVE_MODULE // A wave path's state and key stored where its walk suspends, its state loaded where it resumes,
+// and a hit's key, which waves are sorted by (adapter.cuh): the wave module's alone
+template <class T> static __device__ void fcptWaveSave(unsigned path, const T& state, unsigned key);
+template <class T> static __device__ void fcptWaveLoad(unsigned path, T* state);
+static __device__ unsigned fcptWaveKey(FKHit hit);
+#endif
+#ifdef WAVE_MODULE // The wave walk alone, a module of its own, compiled only when a view's switch asks for waves
+#include "flexkernels/wave.cuh"
+#elif defined(REGEN_MODULE) // The regenerating walk and initial pass alone, a module of their own
 #include "flexkernels/regen.cuh"
 #else
 #include "flexkernels/pathtracer.cuh"
