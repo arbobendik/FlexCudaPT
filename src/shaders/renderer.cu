@@ -941,17 +941,11 @@ OP op_DIELECTRIC(float3 a, float3 b) { return make_float3(1, 1, 1) * fresnel(fab
 #ifdef NATIVE // The scene's native programs, compiled with it (native.h)
 #include "native.cuh"
 #endif
-// Surface the program resolves to at the point; at a hot call site, counted, and a native program's own code if any
-template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& scene, unsigned program, float3 normal,
-    SlangMatrix<float, 3, 3> tbn, const Point& point, float3 incoming, bool backfacing, const Ray& ray,
-    const Info& info, float material = 0) {
-    Shading x{scene, program, normal, tbn, point, incoming, backfacing, ray, info, material};
-    x.at(point);
-#ifdef NATIVE // Counted no more once native
-    if (HOT) switch (program) { NATIVE_CASES }
-#else
-    if (HOT) atomicAdd(scene.calls + program, 1u);
-#endif
+// A program the interpreter runs, step by step, in a call of its own: its stack and kept values in this frame alone,
+// not in each copy of shade() inlined at its callers, whose sum OptiX reserves for every thread, and which a native
+// program, run as code of its own, never needs
+__device__ __noinline__ Surface interpreted(Shading& x, unsigned program) {
+    const Scene& scene = x.scene;
     float3 stack[STACK], *top = stack, saved[SLOTS];
     int left = 0; const Op* back = nullptr; // Runs its loop has left, from back: its values in the last slots, 0 done
     for (const Op* op = scene.ops + program; op->code; ++op) { const unsigned code = op->code & CODE; switch (code) {
@@ -1065,6 +1059,19 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
         used(COAT) && top - stack > 27 ? stack[25] : make_float3(0, 0.03f, 1.5f),
         used(COAT) && top - stack > 27 ? stack[26] : make_float3(1, 1, 1),
         used(COAT) && top - stack > 27 ? stack[27] : make_float3(0, 0, 0)};
+}
+// Surface the program resolves to at the point; at a hot call site, counted, and a native program's own code if any
+template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& scene, unsigned program, float3 normal,
+    SlangMatrix<float, 3, 3> tbn, const Point& point, float3 incoming, bool backfacing, const Ray& ray,
+    const Info& info, float material = 0) {
+    Shading x{scene, program, normal, tbn, point, incoming, backfacing, ray, info, material};
+    x.at(point);
+#ifdef NATIVE // Counted no more once native
+    if (HOT) switch (program) { NATIVE_CASES }
+#else
+    if (HOT) atomicAdd(scene.calls + program, 1u);
+#endif
+    return interpreted(x, program);
 }
 // Object-space MikkTSpace frame interpolated at the triangle's barycentrics
 __device__ SlangMatrix<float, 3, 3> tangentSpace(const float4* p, float3 n, float s, float t) {
