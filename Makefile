@@ -21,13 +21,15 @@ build/bluenoise: tools/bluenoise.cpp src/shaders/flexkernels/noise.cpp
 
 # What the native programs' helper compiles with NVRTC, which it ships: the renderer's source and the headers it reads
 build/native: src/shaders/renderer.cu src/shaders/renderer.h src/shaders/adapter.h src/shaders/adapter.cuh \
-	src/shaders/reuse.cuh src/shaders/flexkernels/pathtracer.cuh src/shaders/flexkernels/regen.cuh
+	src/shaders/reuse.cuh src/shaders/flexkernels/pathtracer.cuh src/shaders/flexkernels/regen.cuh \
+	src/shaders/flexkernels/wave.cuh
 	rm -rf $@ && mkdir -p $@/flexkernels
-	cp $(filter-out %pathtracer.cuh %regen.cuh,$^) $(SLANG_PATH)/include/slang-cuda-prelude.h \
+	cp $(filter-out %pathtracer.cuh %regen.cuh %wave.cuh,$^) $(SLANG_PATH)/include/slang-cuda-prelude.h \
 		$(CUDA_PATH)/include/cuda_fp16.h \
 		$(CUDA_PATH)/include/cuda_fp16.hpp $@
 	cp -r $(OPTIX_PATH)/include/* $@
-	cp src/shaders/flexkernels/pathtracer.cuh src/shaders/flexkernels/regen.cuh $@/flexkernels
+	cp src/shaders/flexkernels/pathtracer.cuh src/shaders/flexkernels/regen.cuh src/shaders/flexkernels/wave.cuh \
+		$@/flexkernels
 	cp -L $(CUDA_PATH)/lib64/libnvrtc.so.13 $(CUDA_PATH)/lib64/libnvrtc-builtins.so.13.? $@
 
 # With DLSS where the DLSS SDK's headers are given, as Blender builds it, its runtime the driver's
@@ -41,6 +43,7 @@ build/renderer: src/main.cpp src/loader.h src/native.h src/dlss.h src/sortpaths.
 PTXFLAGS = -std=c++20 -ptx -arch=compute_75 --use_fast_math -rdc=true -I$(OPTIX_PATH)/include -I$(SLANG_PATH)/include
 build/shaders.h: src/shaders/renderer.cu src/shaders/renderer.h src/shaders/adapter.h src/shaders/adapter.cuh \
 	src/shaders/reuse.cuh src/shaders/flexkernels/pathtracer.cuh src/shaders/flexkernels/regen.cuh src/shaders/noise.cu \
+	src/shaders/flexkernels/wave.cuh \
 	src/shaders/flexkernels/noise.cuh \
 	src/shaders/passes.cu src/shaders/flexkernels/passes.cuh src/shaders/gather.cu src/shaders/sortpaths.cu $(SLANGC) \
 	$(OPTIX_PATH)/include/optix.h
@@ -52,6 +55,9 @@ build/shaders.h: src/shaders/renderer.cu src/shaders/renderer.h src/shaders/adap
 	# The regenerating raygen and walk alone, a module of their own beside each tier's
 	$(NVCC) $(PTXFLAGS) -DREGEN_MODULE $< -o build/regen.ptx
 	$(NVCC) $(PTXFLAGS) -DEXTENDED -DREGEN_MODULE $< -o build/extended_regen.ptx
+	# The wave raygen and walk alone, a module of its own, compiled by a renderer only when a view's switch asks
+	$(NVCC) $(PTXFLAGS) -DWAVE_MODULE $< -o build/wave.ptx
+	$(NVCC) $(PTXFLAGS) -DEXTENDED -DWAVE_MODULE $< -o build/extended_wave.ptx
 	$(NVCC) $(PTXFLAGS) src/shaders/noise.cu -o build/noise.ptx && printf '\0' >> build/noise.ptx
 	# The reuse passes' own kernels, whole: none of the header's functions they leave uncalled
 	$(NVCC) $(filter-out -rdc=true,$(PTXFLAGS)) src/shaders/passes.cu -o build/passes.ptx \
@@ -72,6 +78,8 @@ build/shaders.h: src/shaders/renderer.cu src/shaders/renderer.h src/shaders/adap
 	xxd -i build/extended_standin.ptx >> $@
 	xxd -i build/regen.ptx >> $@
 	xxd -i build/extended_regen.ptx >> $@
+	xxd -i build/wave.ptx >> $@
+	xxd -i build/extended_wave.ptx >> $@
 
 # The same host on Vulkan, which src/vulkan stands in for CUDA and OptiX on
 build/renderer-vulkan: src/main.cpp src/loader.h src/shaders/renderer.h src/vulkan/cuda.h src/vulkan/optix_stubs.h \
