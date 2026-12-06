@@ -1883,6 +1883,30 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     assert abs(reused - seen[True].mean()) < 0.002, ('hidden light in fog ReSTIR', preferences.device, reused,
         seen[True].mean())
 preferences.device = device
+
+# Path regeneration: an F12 at ReSTIR off, one path, not denoised, on OptiX launches up to 4 samples at once (main.cpp,
+# where regenerating is set). Its progress keeps the header's contract, its accumulation counts every sample, and its
+# image estimates the same view's ReSTIR render: their means within 3 standard errors of their difference
+regen = new('regenerated', 32, 64)
+regen.flex_restir, regen.flex_denoise, regen.flex_paths, regen.camera = False, False, 1, scene.camera
+for name in ('camera', 'colored', 'textured', 'light'): regen.collection.objects.link(bpy.data.objects[name])
+preferences.device, STATS[:], regenerated, trace = 'OPTIX', [], [], flex.Flex.trace
+flex.Flex.trace = lambda self, *args: (traced := trace(self, *args), regenerated.append(int(traced[1][0, 0, 3])))[0]
+bpy.app.handlers.render_stats.append(stats)
+off = render(regen, 32)
+bpy.app.handlers.render_stats.remove(stats)
+flex.Flex.trace = trace
+steps = [int(message.split('Sample ')[1].split('/')[0]) for message in STATS if ' | Sample ' in message]
+assert steps[0] == 1 and steps[-1] == 64 and all(0 < step <= 64 for step in numpy.diff([0, *steps])) and len(
+    steps) <= 10 and all('Remaining:' in m and 'samples/s' in m for m in STATS if ' | Sample ' in m), (
+    'regenerated progress', steps)
+assert regenerated and regenerated[-1] == 64, ('regenerated samples', regenerated)
+regen.flex_restir = True
+on = render(regen, 32)
+error = math.hypot(off.mean(2).std(), on.mean(2).std()) / 32
+assert abs(off.mean() - on.mean()) < 3 * error, ('regenerated estimate', off.mean(), on.mean(), error)
+preferences.device = device
+
 # A smoke simulation's domain, turned and stretched, of a pure absorber of density 20 times its density grid, seen
 # straight down against a white sky: each quarter of the view passes exp(-20 x the grid's integral down it), the grid
 # read linearly over the box its evaluated mesh spans, as the CPU reads it here; its smoke over its inflow, the grid x
