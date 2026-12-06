@@ -541,3 +541,20 @@ static __device__ unsigned fcptTakeItem() {
     return item < hookScene().items ? item : NONE;
 }
 static __device__ void fcptStorePathColor(unsigned item, float4 color) { hookScene().regenerated[item] = color; }
+#ifdef WAVE_MODULE
+// A wave path's state, at its index in states of the walk's own size, and its key, alone where the path ended
+template <class T> static __device__ void fcptWaveSave(unsigned path, const T& state, unsigned key) {
+    static_assert(sizeof(T) == WAVE_STATE_BYTES && alignof(T) <= 16, "a wave path's state the buffer's stride exactly");
+    if (key != WAVE_ENDED) ((T*)hookScene().waveState)[path] = state;
+    hookScene().waveKeys[path] = key;
+}
+template <class T> static __device__ void fcptWaveLoad(unsigned path, T* state) {
+    *state = ((const T*)hookScene().waveState)[path];
+}
+// The hit's material's program (its first row), the last key for a miss (the path escapes at its next vertex)
+static __device__ unsigned fcptWaveKey(FKHit hit) {
+    const unsigned n = hookScene().waveKeyCount;
+    return hit.instance_index == NONE ? n - 1
+        : min(hookScene().materials[key(hookScene(), nativeHit(hit))].program, n - 2);
+}
+#endif
