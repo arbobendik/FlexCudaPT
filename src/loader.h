@@ -67,13 +67,16 @@ template <typename T> T* zeros(size_t count) {
 // Per pixel arrays of a view
 inline void loadView(Scene& scene, size_t pixels, size_t reservoirs) {
     scene.accumulation = zeros<float4>(pixels);
-    scene.previousHead = (uint4*)zeros<char>(reservoirs * (sizeof(Reservoir) + sizeof(float)));
+    scene.previousHead = (uint4*)zeros<char>(reservoirs * (RESERVOIR_BYTES + sizeof(float)));
     scene.previous = (ReservoirTail*)(scene.previousHead + reservoirs);
-    scene.initialHead = (uint4*)zeros<char>(reservoirs * sizeof(Reservoir));
+    scene.previousBounces = (unsigned*)(scene.previous + reservoirs);
+    scene.initialHead = (uint4*)zeros<char>(reservoirs * RESERVOIR_BYTES);
     scene.initial = (ReservoirTail*)(scene.initialHead + reservoirs);
-    scene.temporalHead = (uint4*)zeros<char>(reservoirs * sizeof(Reservoir));
+    scene.initialBounces = (unsigned*)(scene.initial + reservoirs);
+    scene.temporalHead = (uint4*)zeros<char>(reservoirs * RESERVOIR_BYTES);
     scene.temporal = (ReservoirTail*)(scene.temporalHead + reservoirs);
-    scene.duplication = (float*)(scene.previous + reservoirs); // After the reservoirs, as the anchor keeps them
+    scene.temporalBounces = (unsigned*)(scene.temporal + reservoirs);
+    scene.duplication = (float*)(scene.previousBounces + reservoirs); // After the reservoirs, as the anchor keeps them
     scene.shifts = zeros<Shift>(3 * reservoirs);
     scene.queue = zeros<unsigned>(QUEUE_HEADER + (3 * reservoirs + 63) / 64 * 64 + 64 * 40); // Its jobs, padded per bin
 }
