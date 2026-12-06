@@ -12,6 +12,7 @@
 #include <thread>
 #include <vector>
 #include <dlfcn.h>
+#include <malloc.h>
 #include <unistd.h>
 
 // The programs worth native code: by shade()'s calls at the hot call sites times their length, the fewest covering 99 %
@@ -196,9 +197,10 @@ inline int compileNative(const char* dir, bool extended, const char* cached, con
     };
     const std::string source = read(here + "/renderer.cu"), cases = read(std::string(dir) + "/native.cuh");
     std::filesystem::remove_all(dir); // Read, so removed on any outcome
+    std::vector<void*> loaded; // Unloaded as it returns, with what NVRTC held, so that a helper waiting on holds little
     for (const auto& entry : std::filesystem::directory_iterator(here)) // Its builtins first, which it opens by name
         if (entry.path().filename().string().starts_with("libnvrtc-builtins.so"))
-            dlopen(entry.path().c_str(), RTLD_NOW | RTLD_GLOBAL);
+            if (void* builtins = dlopen(entry.path().c_str(), RTLD_NOW | RTLD_GLOBAL)) loaded.push_back(builtins);
     void* nvrtc = dlopen((here + "/libnvrtc.so.13").c_str(), RTLD_NOW);
     if (!nvrtc) return 1;
     using Create = int (*)(void**, const char*, const char*, int, const char* const*, const char* const*);
@@ -209,6 +211,7 @@ inline int compileNative(const char* dir, bool extended, const char* cached, con
     const auto compile = (Compile)dlsym(nvrtc, "nvrtcCompileProgram");
     const auto size = (Size)dlsym(nvrtc, "nvrtcGetPTXSize");
     const auto get = (Get)dlsym(nvrtc, "nvrtcGetPTX");
+    const auto destroy = (int (*)(void**))dlsym(nvrtc, "nvrtcDestroyProgram");
     const char* header = cases.c_str();
     const char* name = "native.cuh";
     if (source.empty()) return 1;
@@ -224,9 +227,10 @@ inline int compileNative(const char* dir, bool extended, const char* cached, con
         void* program;
         size_t bytes = 0;
         if (create(&program, source.c_str(), "renderer.cu", 1, &header, &name)) return std::string();
-        if (compile(program, these.size(), these.data()) || size(program, &bytes) || !bytes) return std::string();
-        std::string ptx(bytes, 0);
-        get(program, ptx.data());
+        std::string ptx;
+        if (!compile(program, these.size(), these.data()) && !size(program, &bytes) && bytes)
+            ptx.resize(bytes), get(program, ptx.data());
+        destroy(&program);
         return ptx;
     };
     const auto store = [&](const std::string& ptx, const std::string& path) {
@@ -241,6 +245,9 @@ inline int compileNative(const char* dir, bool extended, const char* cached, con
     std::thread beside([&] { regen = half("-DREGEN_MODULE"); }), waves([&] { wave = half("-DWAVE_MODULE"); });
     const std::string ptx = half(nullptr);
     beside.join(), waves.join();
+    dlclose(nvrtc);
+    for (void* builtins : loaded) dlclose(builtins);
+    malloc_trim(0); // The compiles' freed heap given back
     if (ptx.empty()) return 1;
     if (!regen.empty()) store(regen, std::string(cached) + ".regen");
     if (!wave.empty()) store(wave, std::string(cached) + ".wave"); // Compiled by a renderer alone, as it wants waves
