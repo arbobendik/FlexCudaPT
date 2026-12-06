@@ -410,6 +410,12 @@ coated.inputs['Coat Weight'].default_value = 0.5
 for shader in (nodes.new('ShaderNodeMixShader'), nodes.new('ShaderNodeAddShader')):
     links.new(diffuse.outputs[0], shader.inputs[-2]), links.new(coated.outputs[0], shader.inputs[-1])
     assert numpy.allclose(surface_of(shader)[19][9], 0.25), ('coat mixed', shader.type)
+# An Emission added to a smooth mirror leaves it the mirror, its metal and roughness, as in Cycles: main averaged them
+glossy, glow, summed = (nodes.new(name) for name in ('ShaderNodeBsdfGlossy', 'ShaderNodeEmission',
+    'ShaderNodeAddShader'))
+glossy.inputs['Roughness'].default_value = 0
+links.new(glossy.outputs[0], summed.inputs[0]), links.new(glow.outputs[0], summed.inputs[1])
+assert [numpy.mean(x) for x in surface_of(summed)[2:4]] == [1, 0], 'added emission keeps the mirror'
 pixels = render()
 red, green, blue = pixels[18:46, 2:30].mean((0, 1))
 assert green > 50 * max(red, blue), 'specular tint'
