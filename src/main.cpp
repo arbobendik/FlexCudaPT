@@ -774,6 +774,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 CHECK(cuMemcpyDtoH(materials.data(), (CUdeviceptr)scene.materials, materials.size() * sizeof(Material)));
             }
             if (kind == SCENE) scene.environmentCdf = {}, scene.cdfWidth = scene.cdfHeight = 0; // Freed with its arrays
+            if (kind == SCENE) scene.distribution = {}, scene.shares = {};
             if (kind != UPDATE && scene.environmentWidth) { // The world over its grid, 64 rows a launch, and its CDF
                 const unsigned width = scene.environmentWidth, height = scene.environmentHeight;
                 LuminanceCDF luminance{width, height};
@@ -798,7 +799,16 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 scene.environmentCdf = (float2*)next, scene.cdfWidth = luminance.w + 1, scene.cdfHeight = luminance.h;
             }
             unsigned long long* trails;
-            LightNode* const lights = loadLights(loaded.vertices, loaded.instances, materials, loaded.lamps, trails);
+            float2* distribution;
+            unsigned distributionCount;
+            float* shares;
+            LightNode* const lights = loadLights(loaded.vertices, loaded.instances, materials, loaded.lamps, trails,
+                distribution, distributionCount, shares);
+            for (auto [old, next] : {std::pair{(CUdeviceptr)scene.distribution, (CUdeviceptr)distribution},
+                    {(CUdeviceptr)scene.shares, (CUdeviceptr)shares}}) // Freed with its arrays, as the CDF above
+                if (old) std::replace(loaded.arrays.begin(), loaded.arrays.end(), old, next), release(old);
+                else loaded.arrays.push_back(next);
+            scene.distribution = distribution, scene.distributionCount = distributionCount, scene.shares = shares;
             std::replace(loaded.arrays.begin(), loaded.arrays.end(), (CUdeviceptr)scene.lights, (CUdeviceptr)lights);
             std::replace(loaded.arrays.begin(), loaded.arrays.end(), (CUdeviceptr)scene.trails, (CUdeviceptr)trails);
             release((CUdeviceptr)scene.lights), release((CUdeviceptr)scene.trails);

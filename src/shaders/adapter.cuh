@@ -333,6 +333,18 @@ static __device__ unsigned fcptLightSlot(FKHit hit) {
     return hit.is_point_light ? hookScene().count + 1 + hit.instance_index
         : STRAND(hookScene(), hit.instance_index) ? NONE : key(hookScene(), nativeHit(hit));
 }
+// Cycles' light distribution, which a scene with its light tree off picks lights by (loader.h's)
+static __device__ bool fcptLightTreeOff() { return hookScene().settings.lightTreeOff != 0; }
+static __device__ unsigned fcptDistributionCount() { return hookScene().distributionCount; }
+static __device__ float fcptDistributionCdf(unsigned i) { return hookScene().distribution[i].x; }
+static __device__ unsigned fcptDistributionSlot(unsigned i) { return __float_as_uint(hookScene().distribution[i].y); }
+static __device__ float fcptDistributionShare(unsigned j) { return hookScene().shares[j]; }
+// Whether the light casts no shadow (bit 2 of its material's flags, as shadow rays toward it take it): its light
+// sample takes all of its light, its hits after a light sample nothing
+static __device__ bool fcptLightShadowless(FKHit hit) {
+    const unsigned slot = fcptLightSlot(hit);
+    return slot != NONE && hookScene().materials[slot].opaque & 4;
+}
 static __device__ uint4 fcptLightTrail(unsigned j) {
     const unsigned long long trail = hookScene().trails[j];
     return make_uint4(unsigned(trail), unsigned(trail >> 32), 0, 0);

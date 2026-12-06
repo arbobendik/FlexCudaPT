@@ -131,6 +131,7 @@ inline LightNode merge(const LightNode& a, const LightNode& b) {
     if (a.phi == 0) return b;
     if (b.phi == 0) return a;
     LightNode node{lower(a.low, b.low), upper(a.high, b.high), a.w, a.phi + b.phi, a.cos_theta_o};
+    node.facing = a.facing && b.facing; // One-sided where all its emitters are, by its cone alone
     const float pi = M_PI, theta_a = std::acos(a.cos_theta_o), theta_b = std::acos(b.cos_theta_o);
     const float theta_d = std::acos(std::clamp(dot(a.w, b.w), -1.0f, 1.0f));
     if (std::min(theta_d + theta_b, pi) <= theta_a) return node;
@@ -228,9 +229,15 @@ inline OptixAabb lampBox(const float* row) {
 // Light BVH over the instances' emitting triangles, as leaves of their bounds, normal and power pi * emitted * area in
 // the world and over the lamps, else a leaf of no power, uploaded to the GPU with the trails to the triangles' leaves
 // by their numbers in the scene's order, then the lamps' (pbrt-v4's bit trails)
+// Cycles' light distribution beside it, which a scene with its light tree off samples (Cycles' kernel/light: lamps at
+// one constant probability each, an emissive triangle at its area times one; the halves measured on its CPU device,
+// fire/cyclesdist*.py: lamps uniform over 0.5, triangles by area over the other 0.5, either all where the other has
+// none): its CDF, x the share up to and with an entry, y its slot's bits, and per slot its share
 inline LightNode* loadLights(const std::vector<float3>& vertices, const std::vector<Instance>& instances,
-    const std::vector<Material>& materials, const std::vector<float4>& lamps, unsigned long long*& trails) {
+    const std::vector<Material>& materials, const std::vector<float4>& lamps, unsigned long long*& trails,
+    float2*& distribution, unsigned& distributionCount, float*& shares) {
     std::vector<LightNode> lights, nodes;
+    std::vector<std::pair<float, unsigned>> areas, lit; // Emissive triangles' areas and slots, lamps' slots
     for (unsigned i = 0; i < instances.size(); ++i) for (unsigned m = instances[i].first; m < instances[i].first +
         instances[i].count; ++m) {
         const unsigned t = instances[i].key + m - instances[i].first;
@@ -239,17 +246,33 @@ inline LightNode* loadLights(const std::vector<float3>& vertices, const std::vec
         const float3 c = place(instances[i], vertices[3 * m + 2]), n = cross(b - a, c - a);
         if (length(n) > 0)
             lights.push_back({lower(lower(a, b), c), upper(upper(a, b), c), n * (1 / length(n)),
-                float(M_PI) * materials[t].emitted * length(n) / 2, 1, m, i, true});
+                float(M_PI) * materials[t].emitted * length(n) / 2, 1, m, i, true}),
+                areas.push_back({length(n) / 2, t});
     }
     for (unsigned k = 0; 4 * k < lamps.size(); ++k) {
         const float* row = &lamps[4 * k].x;
         if (!(row[11] > 0)) continue; // Of no power, sampled by no light
         const OptixAabb box = lampBox(row);
+        lit.push_back({1, unsigned(materials.size() - lamps.size() / 4) + k});
         lights.push_back({{box.minX, box.minY, box.minZ}, {box.maxX, box.maxY, box.maxZ}, {row[12], row[13], row[14]},
             row[11], row[15],
             unsigned(materials.size() - lamps.size() / 4) + k, k,
-            row[3] > 0 ? 2 + 3 * (row[7] > 0) : 3 + (row[7] > 0)}); // A soft sphere's 5
+            row[3] > 0 ? 2 + 3 * (row[7] > 0) : 3 + (row[7] > 0), // A soft sphere's 5
+            (unsigned char)(row[15] >= 1 ? 2 : 1)}); // Lit in front alone, an area light's behind its plane none
     }
+    std::vector<float2> cdf;
+    std::vector<float> share(materials.size());
+    double area = 0, sum = 0;
+    for (const auto& [a, t] : areas) area += a;
+    for (int half = 0; half < 2; ++half) for (const auto& [a, t] : half ? lit : areas) { // Triangles, then lamps
+        const double p = (half ? 1.0 / lit.size() : a / area) * (areas.empty() || lit.empty() ? 1 : 0.5);
+        sum += p, share[t] = float(p);
+        unsigned bits = t;
+        cdf.push_back({float(sum), *(float*)&bits});
+    }
+    if (!cdf.empty()) cdf.back().x = 1; // Rounding never leaves a pick past the last
+    distribution = (float2*)allocate(cdf.size() * sizeof(float2), cdf.data()), distributionCount = cdf.size();
+    shares = (float*)allocate(share.size() * sizeof(float), share.data());
     if (lights.empty()) lights.push_back({.leaf = true});
     buildLights(nodes, lights, 0, lights.size());
     std::vector<unsigned long long> trail(nodes.size()), leaves(materials.size());

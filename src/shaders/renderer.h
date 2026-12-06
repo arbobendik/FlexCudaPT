@@ -135,7 +135,7 @@ struct Info { float location[3], color[4], index, random, axes[9]; unsigned attr
 // their points, their power and the cone of their normals around w. A leaf holds triangle child of the instance, an
 // interior node is followed by its first child, child is its second. A lamp's leaf, 2, 3, 4 or 5 of a sphere,
 // rectangle, ellipse or soft sphere's disk, holds its slot as child and its FK light number as instance.
-struct LightNode { float3 low, high, w; float phi, cos_theta_o; unsigned child, instance; unsigned char leaf; };
+struct LightNode { float3 low, high, w; float phi, cos_theta_o; unsigned child, instance; unsigned char leaf, facing; };
 // Per instance of a mesh: its first triangle and count, whether its mesh is in world space, its transform's rows, the
 // adjugate turning its normals, its object's info and its first triangle in the scene's order
 // Of an instance filling a volume: its mesh's texture space (location and size), by which a point inside has its
@@ -182,6 +182,7 @@ struct Settings {
         transparent;
     float clampDirect, clampIndirect, filterGlossy;
     unsigned caustics, medium;
+    unsigned lightTreeOff; // Cycles' light tree off: lights picked by its light distribution, else by the light BVH
 };
 // Reuse texture sizes, different per neighbor to avoid repeating patterns (Sec. 3.2)
 constexpr int PAIRING_SIZES[] = {254, 230, 210};
@@ -242,4 +243,5 @@ struct Scene {
     unsigned items; float4* regenerated; // Path regeneration's items, none where a launch regenerates none, and colour
     // per item, a launch's sample times the pixels plus the pixel: in closureCount's padding and the record's, so that
     // the records keep their size and every field its place
+    float2* distribution; unsigned distributionCount; float* shares; // Cycles' light distribution (loader.h's)
 };

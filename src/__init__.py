@@ -2608,12 +2608,14 @@ def quality(scene, viewport): return types.SimpleNamespace(**{name[5:]: getattr(
 
 # The scene's Cycles light paths, which the viewport and renders share, as Blender holds them: the bounces of a path,
 # then of its diffuse, glossy, transmission, volume and transparent ones, each at most MAX_BOUNCES; the direct and
-# indirect light clamps, Filter Glossy, and its reflective (1) and refractive (2) caustics
+# indirect light clamps, Filter Glossy, its reflective (1) and refractive (2) caustics, and whether its light tree
+# is off
 def light_paths(scene):
     c = scene.cycles
     return (*(min(getattr(c, name), MAX_BOUNCES) for name in ('max_bounces', 'diffuse_bounces', 'glossy_bounces',
         'transmission_bounces', 'volume_bounces', 'transparent_max_bounces')), c.sample_clamp_direct,
-        c.sample_clamp_indirect, c.blur_glossy, c.caustics_reflective | c.caustics_refractive << 1)
+        c.sample_clamp_indirect, c.blur_glossy, c.caustics_reflective | c.caustics_refractive << 1,
+        not c.use_light_tree)
 
 # The scene's settings of the renderer, in its order, for an output of width x height, which denoises on OptiX alone;
 # the viewport denoises every result, with DLSS at its Upscale Mode where it runs, else not at all, as Cycles, which
@@ -3697,7 +3699,8 @@ class Flex(bpy.types.RenderEngine):
         # camera's origin and its ray direction per NDC x, per NDC y and at the center (orthographic: the rays'
         # offsets), then the thin lens and whether orthographic, the near and far planes' depths, and its panorama.
         self.requests.write(struct.pack(f'<3I2f15I3f{len(settings) - 13}I20fI10f', REQUEST, *sampling, launches,
-            width, height, *settings[:16], medium, self.box, *settings[16:], *matrix.translation, *x, *y, *center,
+            width, height, *settings[:16], medium, settings[16], self.box, *settings[17:], *matrix.translation, *x, *y,
+            *center,
             *lens(camera), ortho, near, far, *panorama(camera, width, height, self.lensing)))
         self.requests.flush()
         # Launches, memory, the denoising run, the view's samples run regenerating and its sums; none if the renderer

@@ -57,7 +57,7 @@ struct Surface {
 static const uint SHADOWS = 1; // Visibility bit of shadow rays, which instances hidden from them clear
 struct SceneMaterial { float emitted; uint program, hidden, opaque, emission; };
 struct Info { float location[3], color[4], index, random, axes[9]; uint attributes; };
-struct LightNode { float3 low, high, w; float phi, cos_theta_o; uint child, instance; uint8_t leaf; };
+struct LightNode { float3 low, high, w; float phi, cos_theta_o; uint child, instance; uint8_t leaf, facing; };
 // texspace: location and size of the mesh's texture space; majorant: its volume's largest extinction
 static const uint STRANDS = 2; // An instance's world flag of strands, in its object's space
 static const uint LAMPS = 3, LAMPED = 2; // The lamps' instance's world flag, a box each, and their visibility bit
@@ -70,6 +70,7 @@ struct Settings {
         transparent;
     float clampDirect, clampIndirect, filterGlossy;
     uint caustics, medium;
+    uint lightTreeOff;
 };
 static const int PAIRING_SIZES[] = {254, 230, 210};
 static const uint QUEUE_HEADER = 3 + 2 * 40; // The shift queue's dispatch size, jobs per bin and jobs written per bin
@@ -118,6 +119,8 @@ struct Scene {
     float4* albedo; float4* normal; float4* specular; float* depth; // OptiX's alone: the denoisers' guides
     float2* specularFlow; float4* deferred; float4* mirrors; float2 jitter; float2 previousJitter; uint guiding;
     ClosureSlot* closures; uint closureCount; // Per launched thread its hit's closures as shaded
+    uint items; float4* regenerated; // OptiX's path regeneration (renderer.h's), here for the fields after it
+    float2* distribution; uint distributionCount; float* shares; // Cycles' light distribution (loader.h's)
 };
 // The images' textures, bindless: RGBA8 ones as their bytes, others as their floats' words
 [[vk::binding(0, 0)]] Texture2D<uint4> textures[];
@@ -1774,7 +1777,7 @@ struct VkScene : IScene {
     // light number; the first child next
     LightBounds lightBounds(uint n) {
         const LightNode node = scene.lights[n];
-        return {node.low, node.high, node.w, node.phi, node.cos_theta_o};
+        return {node.low, node.high, node.w, node.phi, node.cos_theta_o, node.facing};
     }
     uint4 lightNode(uint n) {
         const LightNode node = scene.lights[n];
@@ -1786,6 +1789,17 @@ struct VkScene : IScene {
     uint lightSlot(FKHit hit) {
         return hit.is_point_light != 0 ? scene.count + 1 + hit.instance_index
             : used(CURVES) && scene.instances[hit.instance_index].world == STRANDS ? NONE : key(scene, nativeHit(hit));
+    }
+    bool lightTreeOff() { return scene.settings.lightTreeOff != 0; }
+    uint distributionCount() { return scene.distributionCount; }
+    float distributionCdf(uint i) { return scene.distribution[i].x; }
+    uint distributionSlot(uint i) { return asuint(scene.distribution[i].y); }
+    float distributionShare(uint j) { return scene.shares[j]; }
+    // Whether the light casts no shadow (bit 2 of its material's flags, as shadow rays toward it take it): its light
+    // sample takes all of its light, its hits after a light sample nothing
+    bool lightShadowless(FKHit hit) {
+        const uint slot = lightSlot(hit);
+        return slot != NONE && (scene.materials[slot].opaque & 4) != 0;
     }
     uint4 lightTrail(uint j) {
         const uint64_t trail = scene.trails[j];
