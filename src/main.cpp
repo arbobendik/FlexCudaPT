@@ -212,18 +212,18 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     struct alignas(OPTIX_SBT_RECORD_ALIGNMENT) Record { char header[OPTIX_SBT_RECORD_HEADER_SIZE]; Scene data; };
     // after them the walk's three, holding the scene its hooks read: the first pass's, the pass's; then the shift's,
     // the pass's and the anchor's, uploaded with them
-    Record records[PASSES + 6]{}; // The last a regenerating launch's initial pass's
+    Record records[PASSES + 8]{}; // Then a regenerating launch's initial pass's, its waves', and their walk's
     Record* const walk = records + PASSES + 1;
     const CUdeviceptr table = allocate(sizeof(records));
     struct alignas(OPTIX_SBT_RECORD_ALIGNMENT) HitRecord { // The triangles', then the strands' and the lamps' with
         char header[OPTIX_SBT_RECORD_HEADER_SIZE]; const Instance* instances; const unsigned* segments; // what their
         const float4 *points, *lamps; // programs read
-    } hit[3]{}, regenHit[3]{}; // regenHit: regenerating launches', of their module's hit programs
+    } hit[3]{}, regenHit[3]{}, waveHit[3]{}; // regenHit, waveHit: regenerating and wave launches', of their module's
     OptixShaderBindingTable sbt = {.hitgroupRecordBase = allocate(sizeof(hit)),
         .hitgroupRecordStrideInBytes = sizeof(HitRecord), .hitgroupRecordCount = 3,
         .callablesRecordBase = table + (PASSES + 1) * sizeof(Record), .callablesRecordStrideInBytes = sizeof(Record),
         .callablesRecordCount = 3};
-    const CUdeviceptr regenHitBase = allocate(sizeof(regenHit));
+    const CUdeviceptr regenHitBase = allocate(sizeof(regenHit)), waveHitBase = allocate(sizeof(waveHit));
     // OptiX's compile tasks, taken by a worker on every core while any is given: the renderer's for its lifetime, never
     // freed, as its workers wait on it to the end
     struct Workers {
@@ -232,6 +232,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     };
     Workers& workers = *new Workers{};
     // OptiX's disk cache, by the user's name, where a renderer awaiting its own compile holds busy shared
+    // Wavefront path regeneration, where a view regenerates (FLEX_WAVE=N): a sample's paths walk in waves of the
+    // regenerating module, wave k's walks suspending at vertex k + 1 for k < N and the last's walking to their ends
+    // (N = 0: one wave), the live paths sorted by their keys between waves, or compacted in index order under
+    // FLEX_WAVE_NOSORT (movement without sorting); unset: regenerating launches as before
+    const char* waveEnv = std::getenv("FLEX_WAVE");
+    const int waveDepth = waveEnv ? std::atoi(waveEnv) : -1;
+    const bool waveSort = !std::getenv("FLEX_WAVE_NOSORT");
     const char* cacheDirectory = std::getenv("OPTIX_CACHE_PATH");
     const std::string cache = cacheDirectory ? std::string(cacheDirectory)
         : "/var/tmp/OptixCache_" + std::string(getpwuid(getuid())->pw_name);
@@ -579,6 +586,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     CHECK(cuModuleGetFunction(&sorts[2], sortModule, "sortScatter"));
     CHECK(cuModuleGetFunction(&sorts[3], sortModule, "compactCount"));
     CHECK(cuModuleGetFunction(&sorts[4], sortModule, "compactScatter"));
+    CUdeviceptr waveCounts = 0, waveLive = allocate(sizeof(unsigned)); // The sort's counts and its live paths' count
+    size_t waveCountsSize = 0;
 #endif
     const std::string addon = std::filesystem::canonical("/proc/self/exe").parent_path(); // Its shipped tensor
     // The blue-noise tensor of a side: stored by the user, else shipped with the add-on, else generated once by
@@ -831,6 +840,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 CHECK(cuMemcpyHtoD((CUdeviceptr)scene.ops, loaded.ops.data(), loaded.rows * sizeof(Op)));
             }
             std::vector<Material> materials = loaded.materials;
+#ifndef VK_VERSION_1_0
+            scene.waveKeyCount = loaded.rows + 2; // Waves' keys: the programs' first rows, then a miss bucket
+#endif
             if (scene.count) {
                 CHECK(cuMemcpyHtoD((CUdeviceptr)scene.materials, materials.data(), materials.size() * sizeof(Material)));
                 records[PASSES - 1].data = scene;
@@ -972,6 +984,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 && !scene.lensed && view.settings.medium == NONE;
 #endif
             scene.regenerated = nullptr; // Allocated once a launch of the view regenerates
+#ifndef VK_VERSION_1_0
+            for (CUdeviceptr wave : {(CUdeviceptr)scene.waveState, (CUdeviceptr)scene.waveKeys,
+                (CUdeviceptr)scene.wavePerm})
+                if (wave) release(wave);
+            const bool waves = regenerating && waveDepth >= 0; // A path's state, its key and the resume order a pixel
+            scene.waveState = waves ? (unsigned char*)allocate(pixels * WAVE_STATE_BYTES) : nullptr;
+            scene.waveKeys = waves ? (unsigned*)allocate(pixels * sizeof(unsigned)) : nullptr;
+            scene.wavePerm = waves ? (unsigned*)allocate(pixels * sizeof(unsigned)) : nullptr;
+#endif
             history = history && reused;
             done = scene.frame = regenerated = 0; // Random numbers repeat per view
             scene.camera = view.camera, scene.cameraProjection = view.projection;
@@ -1014,14 +1035,19 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         for (unsigned batch = 1; launched < request.launches && done < samples; launched += batch, done += batch,
             scene.frame += batch) {
             batch = 1;
+            [[maybe_unused]] bool waving = false; // This sample's paths in waves, of the tier's wave module
 #ifndef VK_VERSION_1_0
             // Regenerating once the tier's regenerating module compiled, begun at the view's first launch on the tier
             // Not on the generic or a stand-in, nor on a native tier without its own regenerating half (adopted before
             // that half was stored): its regenerated samples would run another tier's code than its others
             if (regenerating && (current == special || (current == native && !native->regenPtx.empty()))
                 && !current->regenModule) beginRegen(*current);
+            // Waves (FLEX_WAVE) where the view regenerates, once its tier's wave module compiled: begun then, the view
+            // regenerating meanwhile
+            if (regenerating && current->regenModule && compiledModule(current->regenModule) && waveDepth >= 0)
+                beginWave(*current), waving = waveReady(*current);
             if (regenerating && current->regenModule && compiledModule(current->regenModule))
-                batch = std::min({REGENERATED, request.launches - launched, samples - done});
+                batch = waving ? 1u : std::min({REGENERATED, request.launches - launched, samples - done});
 #endif
             scene.items = batch > 1 ? batch * unsigned(pixels) : 0;
             regenerated += batch > 1 ? batch : 0;
@@ -1055,6 +1081,40 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     CHECK(cuMemsetD32((CUdeviceptr)scene.queue, 0, QUEUE_HEADER));
                 sbt.raygenRecord = table + (pass + 1) * sizeof(Record);
 #ifndef VK_VERSION_1_0
+                if (pass == PASS_INITIAL && waving) { // In waves of the tier's wave module, by its own pipeline
+                    std::copy(hit, hit + 3, waveHit); // Its hit programs' headers, the data the scene's
+                    CHECK(optixSbtRecordPackHeader(current->waveGroups[1], &waveHit[0]));
+                    for (unsigned k = 1; k < 3; ++k) // The strands', the lamps'
+                        if (current->waveGroups[4 - k])
+                            CHECK(optixSbtRecordPackHeader(current->waveGroups[4 - k], &waveHit[k]));
+                    CHECK(cuMemcpyHtoD(waveHitBase, waveHit, sizeof(waveHit)));
+                    Record& wave = records[PASSES + 6], & walked = records[PASSES + 7];
+                    wave.data = records[PASSES + 5].data;
+                    CHECK(optixSbtRecordPackHeader(current->waveGroups[0], &wave));
+                    CHECK(optixSbtRecordPackHeader(current->waveGroups[4], &walked));
+                    OptixShaderBindingTable own = sbt; // One callable, the walk's, its record next
+                    own.raygenRecord = table + (PASSES + 6) * sizeof(Record), own.hitgroupRecordBase = waveHitBase;
+                    own.callablesRecordBase = table + (PASSES + 7) * sizeof(Record), own.callablesRecordCount = 1;
+                    CHECK(cuMemsetD32((CUdeviceptr)scene.waveKeys, WAVE_ENDED, pixels));
+                    const size_t countsSize = std::max<size_t>(scene.waveKeyCount, (pixels + 255) / 256) + 1;
+                    if (waveCountsSize < countsSize) {
+                        if (waveCounts) release(waveCounts);
+                        waveCounts = allocate((waveCountsSize = countsSize) * sizeof(unsigned));
+                    }
+                    for (unsigned k = 0, n = unsigned(pixels); n; ++k) {
+                        wave.data.waveStop = k < unsigned(waveDepth) ? k + 1 : WAVE_ENDED, wave.data.waveResume = k;
+                        walked.data = wave.data; // Both records, adjacent, at once
+                        CHECK(cuMemcpyHtoD(own.raygenRecord, &wave, 2 * sizeof(Record)));
+                        CHECK(optixLaunch(current->wavePipeline, nullptr, launch, sizeof(params), &own, n, 1, 1));
+                        if (wave.data.waveStop == WAVE_ENDED) break;
+                        if (waveSort) sortPaths(sorts[0], sorts[1], sorts[2], (CUdeviceptr)scene.waveKeys,
+                            unsigned(pixels), scene.waveKeyCount, waveCounts, (CUdeviceptr)scene.wavePerm, waveLive);
+                        else compactPaths(sorts[3], sorts[1], sorts[4], (CUdeviceptr)scene.waveKeys,
+                            unsigned(pixels), waveCounts, (CUdeviceptr)scene.wavePerm, waveLive);
+                        CHECK(cuMemcpyDtoH(&n, waveLive, sizeof(unsigned)));
+                    }
+                    continue;
+                }
                 if (pass == PASS_INITIAL && scene.items) { // Regenerating, by its own pipeline, raygen and walk
                     std::copy(hit, hit + 3, regenHit); // Its hit programs' headers, the data the scene's
                     CHECK(optixSbtRecordPackHeader(current->groups[PASSES + 7], &regenHit[0]));
