@@ -447,6 +447,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     pid_t helper = 0;
     std::string helping, cached; // Its directory, of the programs' source and the PTX; the PTX's in OptiX's cache
     unsigned counted = 0; // Launches since the steps changed
+    unsigned regenerated = 0; // The view's samples run in regenerating launches
     bool chosen = false; // Whether their programs were chosen since, none or some
     std::vector<Tier*> retiring; // Those of earlier op sets, compiling still or awaiting their end
     // Each request accumulates up to launches more samples of its view, samples at most, and is answered with the
@@ -902,7 +903,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #endif
             scene.regenerated = nullptr; // Allocated once a launch of the view regenerates
             history = history && reused;
-            done = scene.frame = 0; // Random numbers repeat per view
+            done = scene.frame = regenerated = 0; // Random numbers repeat per view
             scene.camera = view.camera, scene.cameraProjection = view.projection;
             scene.settings = view.settings, scene.box = view.box;
             CHECK(cuMemsetD32((CUdeviceptr)scene.accumulation, 0, 4 * pixels));
@@ -953,6 +954,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 batch = std::min({REGENERATED, request.launches - launched, samples - done});
 #endif
             scene.items = batch > 1 ? batch * unsigned(pixels) : 0;
+            regenerated += batch > 1 ? batch : 0;
             if (scene.items && !scene.regenerated) scene.regenerated = zeros<float4>(REGENERATED * pixels);
 #ifndef VK_VERSION_1_0
             if (scene.items && !current->regen) regenLinked(*current);
@@ -1040,6 +1042,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         const float memory[] = {float(memory_used) / (1024 * 1024), float(memory_peak) / (1024 * 1024)};
         std::fwrite(memory, sizeof(memory), 1, stdout);
         std::fwrite(&view.settings.denoise, sizeof(view.settings.denoise), 1, stdout);
+        std::fwrite(&regenerated, sizeof(regenerated), 1, stdout); // Then the view's samples run regenerating
         if (!launched) continue;
         // Raw linear sums with the sample count in w, rows top to bottom, denoised if so set: once the view has its
         // samples, or every time at a denoise level above 1, continuing the sequence of the frame last denoised if the

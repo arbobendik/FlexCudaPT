@@ -2770,6 +2770,7 @@ class Flex(bpy.types.RenderEngine):
         # unit's place (first texel of tiles, key, texture, program's hint and steps, value); texels piped before bakes
         self.texture = None  # The viewport's view as last traced
         self.memory = (0, 0)  # Renderer allocations: used and peak in MiB
+        self.regenerated = 0  # The view's samples the renderer ran in regenerating launches, as last answered
         self.following = None  # The frame after the last one rendered, which reuses its reservoirs in an animation
         self.shared = open(os.memfd_create('flex'), 'rb', 0)  # In memory file the renderer leaves its sums in
         self.spawn()
@@ -3676,10 +3677,11 @@ class Flex(bpy.types.RenderEngine):
             height, *settings[:7], medium, self.box, *settings[7:], *matrix.translation, *x, *y, *center, *lens(camera),
             ortho, near, far, *panorama(camera, width, height, self.lensing)))
         self.requests.flush()
-        # Launches, memory, the denoising run and the view's sums; none if the renderer stopped, which fails the render
-        answer = self.answers.read(16)
-        if len(answer) < 16: return self.report({'ERROR'}, 'Flex: the renderer stopped') or (0, None)
-        launched, *self.memory, denoised = struct.unpack('<I2fI', answer)
+        # Launches, memory, the denoising run, the view's samples run regenerating and its sums; none if the renderer
+        # stopped, which fails the render
+        answer = self.answers.read(20)
+        if len(answer) < 20: return self.report({'ERROR'}, 'Flex: the renderer stopped') or (0, None)
+        launched, *self.memory, denoised, self.regenerated = struct.unpack('<I2fII', answer)
         shown = settings[-2:]  # The output's size, DLSS's upscaled; the traced where the renderer could not start DLSS,
         if denoised != settings[5]:  # which it then ran none of
             global dlss
