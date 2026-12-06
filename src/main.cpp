@@ -60,8 +60,24 @@ enum { SCENE, REQUEST, UPDATE, STEPS };
 int main(int, char** argv) { // Usage: renderer file parent < scenes, requests > an answer per request, sums in the file
 #ifndef VK_VERSION_1_0
     const bool nativeHelper = argv[1] && !std::strcmp(argv[1], "native"); // NVRTC first, without a context
-    if (nativeHelper)
+    if (nativeHelper) {
+        // One helper per op set on the machine: another one compiling the same key, this one leaves it at once
+        const int key = open((std::string(argv[4]) + ".lock").c_str(), O_CREAT | O_RDWR, 0644);
+        if (key < 0 || flock(key, LOCK_EX | LOCK_NB)) {
+            std::error_code absent;
+            return std::filesystem::remove_all(argv[2], absent), 0;
+        }
         if (const int failed = compileNative(argv[2], argv[3][0] == '1', argv[4], argv[5], argv[6])) return failed;
+        // Its PTX stored, one helper's GPU context at a time on the machine, whoever its renderer, as orphans outlive
+        // theirs: it waits here holding no GPU memory, at most 10 minutes (a hung holder), then leaves the modules to
+        // the renderers. The kernel releases both locks as a helper ends, however it ends
+        const int gpu = open((std::filesystem::path(argv[4]).parent_path() / "flex-helper.lock").c_str(),
+            O_CREAT | O_RDWR, 0644);
+        for (unsigned waited = 0; gpu < 0 || flock(gpu, LOCK_EX | LOCK_NB); ++waited) {
+            if (gpu < 0 || waited == 600) return 0;
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+        }
+    }
 #endif
     // CUDA + OptiX contexts
     CUcontext cuda;
@@ -654,6 +670,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // however it ran
             if (WIFEXITED(status) && !WEXITSTATUS(status)) adopt();
         }
+        // Its helper gone with no PTX, another helper compiling the same op set: adopted as that one stores it
+        if (chosen && !helper && !native && !cached.empty() && std::filesystem::exists(cached)) adopt();
         if (native && pipeline == special->pipeline && compiled(*native)) linked(*native), use(*native);
         if (!chosen && counted >= NATIVE_AFTER && special && pipeline == special->pipeline) {
             chosen = true;
