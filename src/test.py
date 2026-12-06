@@ -6904,6 +6904,57 @@ def deep_sums():
                 preferences.device)
     scene, bpy.context.window.scene, preferences.device = kept, kept, device
 deep_sums()
+# A renderer keeps its native tier over new steps whose source of its programs stays the same, taking it again rather
+# than adopting the cached PTX anew; it chooses anew where their source changed, never rendering with another's
+# programs. With a native cache of its own on OptiX: an F12 anew renders the last's to rounding and stores no PTX; a
+# kept engine's F12 after an edit of a material no ray meets renders the same to rounding, opening neither cached half
+# (inotify's IN_OPEN on each); after an edit of the one seen, it chooses anew, rendering as an F12 anew does; and a
+# scene of fewer rows to a kept engine renders as one anew, the programs it kept made no source of them
+import ctypes, select
+with tempfile.TemporaryDirectory() as natives:
+    cache_was, os.environ['OPTIX_CACHE_PATH'], preferences.device = os.environ.get('OPTIX_CACHE_PATH'), natives, 'OPTIX'
+    scene = opened('natives', (0, 0, 0))
+    scene.camera = add(bpy.data.cameras.new('natives'), (0, 0, 2))
+    scene.flex_samples, scene.flex_denoise, scene.flex_restir = 64, False, False
+    seen, unseen = plane('natives seen', 0, 0, 2), plane('natives unseen', 0, 0, 2)
+    bpy.data.objects['natives unseen'].location.z = -1  # Under the floor, which hides it from every ray
+    add(bpy.data.lights.new('natives', 'SUN'), (0, 0, 0)).data.energy = 3
+    choices = lambda: sorted(name for name in os.listdir(natives) if name.endswith('.ptx'))
+    close = lambda a, b: numpy.mean(numpy.abs(a - b) > 1e-3) < 0.005
+    def stored(known):  # The helpers' PTX once one more than those known is stored
+        for _ in range(300):
+            if len(choices()) > len(known): break
+            time.sleep(1)
+        return choices()
+    first = render()
+    chosen = stored([])
+    written = os.stat(os.path.join(natives, chosen[0])).st_mtime_ns
+    assert chosen and close(render(), first) and choices() == chosen and written == os.stat(
+        os.path.join(natives, chosen[0])).st_mtime_ns, ('natives anew', chosen, choices())
+    scene.render.use_persistent_data = True
+    render()  # The engine kept
+    libc, unseen.inputs['Base Color'].default_value = ctypes.CDLL(None, use_errno=True), (0.1, 0.2, 0.9, 1)
+    watch = libc.inotify_init1(os.O_NONBLOCK)  # Its cached halves' opens, which only a tier adopted anew makes
+    assert watch >= 0 and all(libc.inotify_add_watch(watch, os.path.join(natives, chosen[0] + suffix).encode(),
+        0x20) >= 0 for suffix in ('', '.regen')), ('natives watched', ctypes.get_errno())  # IN_OPEN
+    kept = render()
+    opens = os.read(watch, 4096) if select.select([watch], [], [], 0)[0] else b''
+    os.close(watch)
+    assert close(kept, first) and choices() == chosen and not opens, ('natives kept', chosen, choices(), opens)
+    seen.id_data.links.new(seen.id_data.nodes.new('ShaderNodeTexChecker').outputs['Color'], seen.inputs['Base Color'])
+    edited = render()
+    scene.render.use_persistent_data = False
+    assert close(edited, render()) and len(stored(chosen)) > len(chosen), ('natives chosen anew', chosen, choices())
+    scene.render.use_persistent_data = True
+    render()  # Kept, its programs those of the scene's two materials
+    bpy.data.objects.remove(bpy.data.objects['natives unseen'])
+    fewer = render()
+    scene.render.use_persistent_data = False
+    assert close(fewer, render()), 'natives over fewer rows'
+    preferences.device = device
+    if cache_was is None: del os.environ['OPTIX_CACHE_PATH']
+    else: os.environ['OPTIX_CACHE_PATH'] = cache_was
+
 # A native helper holds none of its renderer's descriptors, which one outliving it would keep open, their readers
 # waiting on it (Blender on its answers, a caller on Blender's output): each helper of a fresh cache, its renderer kept,
 # reads /dev/null, writes /dev/null and logs to the cache's flex-helper.log, sharing no pipe, socket or memfd with it
