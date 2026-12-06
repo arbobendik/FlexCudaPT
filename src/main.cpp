@@ -62,22 +62,35 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #ifndef VK_VERSION_1_0
     const bool nativeHelper = argv[1] && !std::strcmp(argv[1], "native"); // NVRTC first, without a context
     if (nativeHelper) {
-        // One helper per op set on the machine: another one compiling the same key, this one leaves it at once
-        const int key = open((std::string(argv[4]) + ".lock").c_str(), O_CREAT | O_RDWR, 0644);
-        if (key < 0 || flock(key, LOCK_EX | LOCK_NB)) {
+        // An exclusive lock on path, waited for polling each second up to FLEX_HELPER_WAIT seconds (600; a hung
+        // holder) times scale: whether taken. The kernel releases it as its holder ends, however it ends
+        const unsigned wait = std::getenv("FLEX_HELPER_WAIT") ? std::atoi(std::getenv("FLEX_HELPER_WAIT")) : 600;
+        const auto locked = [wait](const std::string& path, unsigned scale) {
+            const int file = open(path.c_str(), O_CREAT | O_RDWR, 0644);
+            for (unsigned waited = 0; file >= 0 && flock(file, LOCK_EX | LOCK_NB); ++waited) {
+                if (waited >= wait * scale) return false;
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+            }
+            return file >= 0;
+        };
+        // One helper per op set: another one compiling the same key, this one waits for it to end, then leaves if it
+        // stored the PTX, else (killed first, as on new steps) compiles it itself
+        if (!locked(std::string(argv[4]) + ".lock", 2) || std::filesystem::exists(argv[4])) {
             std::error_code absent;
             return std::filesystem::remove_all(argv[2], absent), 0;
         }
         if (const int failed = compileNative(argv[2], argv[3][0] == '1', argv[4], argv[5], argv[6])) return failed;
-        // Its PTX stored, one helper's GPU context at a time on the machine, whoever its renderer, as orphans outlive
-        // theirs: it waits here holding no GPU memory, at most 10 minutes (a hung holder), then leaves the modules to
-        // the renderers. The kernel releases both locks as a helper ends, however it ends
-        const int gpu = open((std::filesystem::path(argv[4]).parent_path() / "flex-helper.lock").c_str(),
-            O_CREAT | O_RDWR, 0644);
-        for (unsigned waited = 0; gpu < 0 || flock(gpu, LOCK_EX | LOCK_NB); ++waited) {
-            if (gpu < 0 || waited == 600) return 0;
-            std::this_thread::sleep_for(std::chrono::seconds(1));
-        }
+        // Its PTX stored, one helper's GPU context at a time for the user, whoever its renderer and whatever its
+        // cache, as orphans outlive theirs: by a lock of the user's runtime directory (its cache root without one),
+        // which every Blender of the user shares. It waits holding no GPU memory, and leaves the modules to the
+        // renderers if the wait runs out
+        const char* runtime = std::getenv("XDG_RUNTIME_DIR");
+        std::error_code absent;
+        std::filesystem::path shared = runtime && std::filesystem::is_directory(runtime, absent) ? runtime
+            : std::getenv("XDG_CACHE_HOME") ? std::getenv("XDG_CACHE_HOME")
+            : std::filesystem::path(std::getenv("HOME") ? std::getenv("HOME") : ".") / ".cache";
+        std::filesystem::create_directories(shared, absent);
+        if (!locked(shared / "flex-helper.lock", 1)) return 0;
     }
 #endif
     // CUDA + OptiX contexts
