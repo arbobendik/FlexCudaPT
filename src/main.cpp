@@ -260,6 +260,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         bool quick;
         std::string ptx;
         OptixModule regenModule; std::string regenPtx; // Its regenerating raygen's and walk's, of the native PTX's half
+        std::string cached; // A native tier's PTX in the cache, which keys its programs, options and op set
         // Its wave module, raygen and walk (the native PTX's .wave half on a native tier), its programs (raygen, hits,
         // lamps, strands) and pipeline: begun only when a view's switch asks for waves; failed: no waves on it
         OptixModule waveModule; OptixProgramGroup waveGroups[5]; OptixPipeline wavePipeline; std::string wavePtx;
@@ -584,6 +585,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     bool unfit = false; // Whether the view's waves' state didn't fit the device's free memory: it regenerates
     bool chosen = false; // Whether their programs were chosen since, none or some
     std::vector<Tier*> retiring; // Those of earlier op sets, compiling still or awaiting their end
+    // The native tier set aside as new steps came, its modules and pipelines kept: taken again as the steps' native
+    // tier where its PTX is theirs, not compiled anew
+    Tier* kept = nullptr;
     // Each request accumulates up to launches more samples of its view, samples at most, and is answered with the
     // number launched, MiB used and peak, the denoising run, the sums in the shared file if any were. A new view starts
     // over: it persists the last one if it has its size and settings and its camera did not jump, move farther than
@@ -731,7 +735,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         if (helper) kill(helper, SIGKILL), waitpid(helper, nullptr, 0), helper = 0,
             std::filesystem::remove_all(helping);
         if (native && pipeline == native->pipeline) use(*special);
-        if (native) retiring.push_back(std::exchange(native, nullptr));
+        if (native) {
+            if (kept) retiring.push_back(kept);
+            kept = std::exchange(native, nullptr);
+        }
         counted = 0, chosen = false;
     };
 #endif
@@ -783,8 +790,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         }
 #ifndef VK_VERSION_1_0
         const auto adopt = [&] { // The PTX cached, compiled as the special's module
+            if (kept && kept->cached == cached) { // Kept from earlier steps: taken again, its modules as they are
+                native = std::exchange(kept, nullptr);
+                if (regenerating && !native->regenPtx.empty() && !native->regenModule) beginRegen(*native);
+                return;
+            }
             if (FILE* file = std::fopen(cached.c_str(), "rb")) {
-                native = new Tier{.params = special->params};
+                native = new Tier{.params = special->params, .cached = cached};
                 char buffer[1 << 16];
                 for (size_t n; (n = std::fread(buffer, 1, sizeof(buffer), file));) native->ptx.append(buffer, n);
                 std::fclose(file), give(begin(*native));
@@ -811,7 +823,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         }
         // Its helper gone with no PTX, another helper compiling the same op set: adopted as that one stores it
         if (chosen && !helper && !native && !cached.empty() && std::filesystem::exists(cached)) adopt();
-        if (native && pipeline == special->pipeline && compiled(*native)) linked(*native), use(*native);
+        if (native && pipeline == special->pipeline && compiled(*native)) { // Linked once, a kept tier already
+            if (!native->pipeline) linked(*native);
+            use(*native);
+        }
         if (!chosen && counted >= NATIVE_AFTER && special && pipeline == special->pipeline) {
             chosen = true;
             std::vector<unsigned> calls(loaded.rows); // Chosen by their calls so far
