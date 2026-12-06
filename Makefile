@@ -42,7 +42,8 @@ PTXFLAGS = -std=c++20 -ptx -arch=compute_75 --use_fast_math -rdc=true -I$(OPTIX_
 build/shaders.h: src/shaders/renderer.cu src/shaders/renderer.h src/shaders/adapter.h src/shaders/adapter.cuh \
 	src/shaders/reuse.cuh src/shaders/flexkernels/pathtracer.cuh src/shaders/flexkernels/regen.cuh src/shaders/noise.cu \
 	src/shaders/flexkernels/noise.cuh \
-	src/shaders/passes.cu src/shaders/flexkernels/passes.cuh $(SLANGC) $(OPTIX_PATH)/include/optix.h
+	src/shaders/passes.cu src/shaders/flexkernels/passes.cuh src/shaders/gather.cu $(SLANGC) \
+	$(OPTIX_PATH)/include/optix.h
 	mkdir -p build
 	$(NVCC) $(PTXFLAGS) $< -o build/shaders.ptx
 	$(NVCC) $(PTXFLAGS) -DSTANDIN $< -o build/standin.ptx
@@ -55,9 +56,13 @@ build/shaders.h: src/shaders/renderer.cu src/shaders/renderer.h src/shaders/adap
 	# The reuse passes' own kernels, whole: none of the header's functions they leave uncalled
 	$(NVCC) $(filter-out -rdc=true,$(PTXFLAGS)) src/shaders/passes.cu -o build/passes.ptx \
 		&& printf '\0' >> build/passes.ptx
+	# Path regeneration's gather, a module of its own
+	$(NVCC) $(filter-out -rdc=true,$(PTXFLAGS)) src/shaders/gather.cu -o build/gather.ptx \
+		&& printf '\0' >> build/gather.ptx
 	xxd -i build/shaders.ptx > $@
 	xxd -i build/noise.ptx >> $@
 	xxd -i build/passes.ptx >> $@
+	xxd -i build/gather.ptx >> $@
 	xxd -i build/standin.ptx >> $@
 	xxd -i build/extended.ptx >> $@
 	xxd -i build/extended_standin.ptx >> $@

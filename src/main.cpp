@@ -503,11 +503,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     CHECK(cuModuleGetFunction(&kernels[PASS_COUNT], passModule, "count"));
     CHECK(cuModuleGetFunction(&kernels[PASS_PREPASS], passModule, "prepass"));
     CHECK(cuModuleGetFunction(&kernels[PASS_DUPLICATES], passModule, "duplicates"));
-    CUfunction gather;
-    CHECK(cuModuleGetFunction(&gather, passModule, "gather"));
     CUdeviceptr passScene;
     const CUdeviceptr held = table + (PASS_COUNT + 1) * sizeof(Record) + offsetof(Record, data);
     CHECK(cuModuleGetGlobal(&passScene, nullptr, passModule, "passScene"));
+    CHECK(cuMemcpyHtoD(passScene, &held, sizeof(held)));
+    CUmodule gatherModule; // Path regeneration's gather, of the same record's scene
+    CUfunction gather;
+    CHECK(cuModuleLoadData(&gatherModule, build_gather_ptx));
+    CHECK(cuModuleGetFunction(&gather, gatherModule, "gather"));
+    CHECK(cuModuleGetGlobal(&passScene, nullptr, gatherModule, "gatherScene"));
     CHECK(cuMemcpyHtoD(passScene, &held, sizeof(held)));
 #endif
     const std::string addon = std::filesystem::canonical("/proc/self/exe").parent_path(); // Its shipped tensor
