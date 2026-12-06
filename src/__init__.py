@@ -1003,9 +1003,12 @@ def mix(a, b, factor):  # Expression of a fading into b, surfaces attribute by a
         return hairy([None if x is None else mix(x, y, factor) for x, y in zip(a, b)], a, b, 1 - f, f)
     return 'ADD', ('MULTIPLY', a, ('SUBTRACT', 1, factor)), ('MULTIPLY', b, factor)
 
-def added(a, b):  # Of an add shader: two surfaces summed, attribute by attribute where they add, else averaged
-    a, b = coated(a, b)
-    return hairy([None if x is None else mix(x, y, 0.5) if k in (2, 3, 7, 8, 10, 12, *range(15, 20)) else
+def added(a, b):  # Of an add shader: two surfaces summed, attribute by attribute where they add, else averaged, but
+    # a surface reflecting and passing nothing (no albedo, transmission, translucency or sheen, IOR 1: an Emission's)
+    a, b = coated(a, b)  # takes the other's attributes whole
+    bare = [all(not nonzero(fold(x[k])) for k in (1, 5, 13, 14)) and numpy.all(fold(x[6]) == 1) for x in (a, b)]
+    kept = lambda x, y: y if bare == [True, False] else x if bare == [False, True] else mix(x, y, 0.5)
+    return hairy([None if x is None else kept(x, y) if k in (2, 3, 7, 8, 10, 12, *range(15, 20)) else
         ('SUBTRACT', ('ADD', x, y), 1) if k in (6, 9) else ('ADD', x, y) for k, (x, y) in enumerate(zip(a, b))],
         a, b, 1, 1)
 
