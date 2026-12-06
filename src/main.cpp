@@ -63,6 +63,16 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #ifndef VK_VERSION_1_0
     const bool nativeHelper = argv[1] && !std::strcmp(argv[1], "native"); // NVRTC first, without a context
     if (nativeHelper) {
+        // None of its renderer's descriptors, which one outliving it would hold open, their readers waiting on it
+        // (Blender on its answers, a caller on Blender's output): stdin and stdout /dev/null, stderr a log in the cache
+        std::vector<int> inherited;
+        for (const auto& entry : std::filesystem::directory_iterator("/proc/self/fd"))
+            if (const int fd = std::atoi(entry.path().filename().c_str()); fd > 2) inherited.push_back(fd);
+        for (const int fd : inherited) close(fd);
+        const int none = open("/dev/null", O_RDWR), log = open((std::filesystem::path(argv[4]).parent_path()
+            / "flex-helper.log").c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+        dup2(none, 0), dup2(none, 1), dup2(log >= 0 ? log : none, 2);
+        for (const int fd : {none, log}) if (fd > 2) close(fd); // Opened onto a free standard descriptor: kept there
         // The directory every Blender of the user shares: its runtime directory, its cache root without one
         const char* runtime = std::getenv("XDG_RUNTIME_DIR");
         std::error_code absent;
