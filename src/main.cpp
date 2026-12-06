@@ -937,6 +937,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             scene.waveState = waves ? (unsigned char*)allocate(pixels * WAVE_STATE_BYTES) : nullptr;
             scene.waveKeys = waves ? (unsigned*)allocate(pixels * sizeof(unsigned)) : nullptr;
             scene.wavePerm = waves ? (unsigned*)allocate(pixels * sizeof(unsigned)) : nullptr;
+            if (waves) std::fprintf(stderr, "WAVE state %zu MiB, keys and order %zu MiB\n", pixels * WAVE_STATE_BYTES >> 20,
+                pixels * 2 * sizeof(unsigned) >> 20);
 #endif
             history = history && reused;
             done = scene.frame = regenerated = 0; // Random numbers repeat per view

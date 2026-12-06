@@ -544,7 +544,7 @@ static __device__ void fcptStorePathColor(unsigned item, float4 color) { hookSce
 #ifdef REGEN_MODULE
 // A wave path's state, at its index in states of the walk's own size, and its key, alone where the path ended
 template <class T> static __device__ void fcptWaveSave(unsigned path, const T& state, unsigned key) {
-    static_assert(sizeof(T) <= WAVE_STATE_BYTES, "a wave path's state within the buffer's share of it");
+    static_assert(sizeof(T) == WAVE_STATE_BYTES && alignof(T) <= 16, "a wave path's state the buffer's stride exactly");
     if (key != WAVE_ENDED) ((T*)hookScene().waveState)[path] = state;
     hookScene().waveKeys[path] = key;
 }

@@ -236,5 +236,5 @@ struct Scene {
     unsigned char* waveState; unsigned* waveKeys; unsigned* wavePerm; unsigned waveStop, waveResume, waveKeyCount;
 #endif
 };
-// A wave path's state at most (the walk's WaveState, checked where it is stored), and the key of a path that ended
-constexpr unsigned WAVE_STATE_BYTES = 768, WAVE_ENDED = 0xFFFFFFFFu;
+// A wave path's state, the walk's WaveState exactly (checked where it is stored), and the key of a path that ended
+constexpr unsigned WAVE_STATE_BYTES = 400, WAVE_ENDED = 0xFFFFFFFFu;
