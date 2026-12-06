@@ -718,6 +718,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                         native->regenPtx.append(buffer, n);
                     std::fclose(half);
                 }
+                if (FILE* half = std::fopen((cached + ".wave").c_str(), "rb")) { // Its wavefront half, which a trial
+                    for (size_t n; (n = std::fread(buffer, 1, sizeof(buffer), half));) // compiles as it wants waves
+                        native->wavePtx.append(buffer, n);
+                    std::fclose(half);
+                }
                 // Its regenerating module begun beside its own, so that a regenerating view's launches regenerate as
                 // the native tier takes over, not a module's compile later
                 if (regenerating && !native->regenPtx.empty()) beginRegen(*native);
