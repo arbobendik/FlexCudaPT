@@ -26,6 +26,7 @@
 #include <span>
 #include <signal.h>
 #include <sys/wait.h>
+#include <atomic>
 #ifndef VK_VERSION_1_0
 #include "native.h"
 #include "sortpaths.h"
@@ -62,8 +63,65 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     serving = argv[1] && std::atoi(argv[1]); // Given the file, no probe nor helper
 #ifndef VK_VERSION_1_0
     const bool nativeHelper = argv[1] && !std::strcmp(argv[1], "native"); // NVRTC first, without a context
-    if (nativeHelper)
+    if (nativeHelper) {
+        // None of its renderer's descriptors, which one outliving it would hold open, their readers waiting on it
+        // (Blender on its answers, a caller on Blender's output): stdin and stdout /dev/null, stderr a log in the cache
+        std::vector<int> inherited;
+        for (const auto& entry : std::filesystem::directory_iterator("/proc/self/fd"))
+            if (const int fd = std::atoi(entry.path().filename().c_str()); fd > 2) inherited.push_back(fd);
+        for (const int fd : inherited) close(fd);
+        const int none = open("/dev/null", O_RDWR), log = open((std::filesystem::path(argv[4]).parent_path()
+            / "flex-helper.log").c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+        dup2(none, 0), dup2(none, 1), dup2(log >= 0 ? log : none, 2);
+        for (const int fd : {none, log}) if (fd > 2) close(fd); // Opened onto a free standard descriptor: kept there
+        // The directory every Blender of the user shares: its runtime directory, its cache root without one
+        const char* runtime = std::getenv("XDG_RUNTIME_DIR");
+        std::error_code absent;
+        const std::filesystem::path shared = runtime && std::filesystem::is_directory(runtime, absent) ? runtime
+            : std::getenv("XDG_CACHE_HOME") ? std::getenv("XDG_CACHE_HOME")
+            : std::filesystem::path(std::getenv("HOME") ? std::getenv("HOME") : ".") / ".cache";
+        std::filesystem::create_directories(shared, absent);
+        // Ended with its renderer (pid argv[7]), looked for each second, but for one helper of the user, which may
+        // outlive its renderer to finish the op set it holds: the survivor, by a lock taken without waiting as its
+        // renderer ends. One waiting for another of its op set, or finding the survivor taken, leaves, its partial
+        // PTX (store()'s, named by its pid) removed first; one finding it taken while compiling stores its PTX first
+        static std::atomic<bool> holding = false, decided = false; // Its op set's lock; its end or modules chosen, once
+        std::thread([parent = std::atoi(argv[7]), cached = std::string(argv[4]),
+                survivor = (shared / "flex-helper-survivor.lock").string()] {
+            for (;; std::this_thread::sleep_for(std::chrono::seconds(1))) {
+                if (getppid() == parent) continue;
+                const int file = holding ? open(survivor.c_str(), O_CREAT | O_RDWR, 0644) : -1;
+                if (file >= 0 && !flock(file, LOCK_EX | LOCK_NB)) return; // The survivor: on to its end
+                if (file >= 0) close(file); // Not the survivor: the lock's descriptor not kept
+                if (holding && !decided.exchange(true)) return; // Compiling: its PTX stored, then no more
+                const std::string pid = "." + std::to_string(getpid());
+                for (const char* half : {"", ".regen", ".wave"}) std::remove((cached + half + pid).c_str());
+                std::_Exit(0);
+            }
+        }).detach();
+        // An exclusive lock on path, waited for polling each second up to FLEX_HELPER_WAIT seconds (600; a hung
+        // holder) times scale: whether taken. The kernel releases it as its holder ends, however it ends
+        const unsigned wait = std::getenv("FLEX_HELPER_WAIT") ? std::atoi(std::getenv("FLEX_HELPER_WAIT")) : 600;
+        const auto locked = [wait](const std::string& path, unsigned scale) {
+            const int file = open(path.c_str(), O_CREAT | O_RDWR, 0644);
+            for (unsigned waited = 0; file >= 0 && flock(file, LOCK_EX | LOCK_NB); ++waited) {
+                if (waited >= wait * scale) return false;
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+            }
+            return file >= 0;
+        };
+        // One helper per op set: another one compiling the same key, this one waits for it to end, then leaves if it
+        // stored the PTX, else (killed first, as on new steps) compiles it itself
+        if (!locked(std::string(argv[4]) + ".lock", 2) || std::filesystem::exists(argv[4]))
+            return std::filesystem::remove_all(argv[2], absent), 0;
+        holding = true;
         if (const int failed = compileNative(argv[2], argv[3][0] == '1', argv[4], argv[5], argv[6])) return failed;
+        if (decided.exchange(true)) return 0; // Its renderer gone, not the survivor: no GPU context, no modules
+        // Its PTX stored, one helper's GPU context at a time for the user, whoever its renderer and whatever its
+        // cache, the survivor among them: by a lock of the shared directory. It waits holding no GPU memory, and
+        // leaves the modules to the renderers if the wait runs out
+        if (!locked(shared / "flex-helper.lock", 1)) return 0;
+    }
 #endif
     // CUDA + OptiX contexts
     CUcontext cuda;
@@ -767,6 +825,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // however it ran
             if (WIFEXITED(status) && !WEXITSTATUS(status)) adopt();
         }
+        // Its helper gone with no PTX, another helper compiling the same op set: adopted as that one stores it
+        if (chosen && !helper && !native && !cached.empty() && std::filesystem::exists(cached)) adopt();
         if (native && pipeline == special->pipeline && compiled(*native)) linked(*native), use(*native);
         if (!chosen && counted >= NATIVE_AFTER && special && pipeline == special->pipeline) {
             chosen = true;
@@ -788,7 +848,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 FILE* file = std::fopen((helping + "/native.cuh").c_str(), "wb");
                 std::fwrite(text.data(), 1, text.size(), file), std::fclose(file);
                 char self[] = "/proc/self/exe", mode[] = "native", options[] = {char('0' + rare), 0};
-                char* args[] = {self, mode, dir, options, cached.data(), words[0].data(), words[1].data(), nullptr};
+                std::string parent = std::to_string(getpid()); // Which the helper ends with
+                char* args[] = {self, mode, dir, options, cached.data(), words[0].data(), words[1].data(),
+                    parent.data(), nullptr};
                 if (posix_spawn(&helper, self, nullptr, nullptr, args, environ))
                     helper = 0, std::filesystem::remove_all(helping); // None started (this build replaced), none left
             }
