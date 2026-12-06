@@ -34,7 +34,7 @@ build/native: src/shaders/renderer.cu src/shaders/renderer.h src/shaders/adapter
 ifdef DLSS_SDK_ROOT
 build/renderer: CPPFLAGS += -DDLSS -I$(DLSS_SDK_ROOT)/include
 endif
-build/renderer: src/main.cpp src/loader.h src/native.h src/dlss.h src/shaders/renderer.h build/shaders.h
+build/renderer: src/main.cpp src/loader.h src/native.h src/dlss.h src/sortpaths.h src/shaders/renderer.h build/shaders.h
 	$(CXX) $(CPPFLAGS) -Ibuild $(CXXFLAGS) -ffp-contract=off $< -o $@ $(LDLIBS)
 
 # The walk's CUDA reads Slang's prelude from the Slang it pins

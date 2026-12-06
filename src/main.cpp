@@ -29,6 +29,7 @@
 #include <atomic>
 #ifndef VK_VERSION_1_0
 #include "native.h"
+#include "sortpaths.h"
 #endif
 #ifdef DLSS
 #include "dlss.h"
@@ -571,6 +572,14 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     CHECK(cuModuleGetFunction(&gather, gatherModule, "gather"));
     CHECK(cuModuleGetGlobal(&passScene, nullptr, gatherModule, "gatherScene"));
     CHECK(cuMemcpyHtoD(passScene, &held, sizeof(held)));
+    CUmodule sortModule; // The paths' sort between a wavefront's launches: its count, scan and scatter, then its
+    [[maybe_unused]] CUfunction sorts[5]; // control's compaction in index order: its count and scatter (sortpaths.h)
+    CHECK(cuModuleLoadData(&sortModule, build_sortpaths_ptx));
+    CHECK(cuModuleGetFunction(&sorts[0], sortModule, "sortCount"));
+    CHECK(cuModuleGetFunction(&sorts[1], sortModule, "sortScan"));
+    CHECK(cuModuleGetFunction(&sorts[2], sortModule, "sortScatter"));
+    CHECK(cuModuleGetFunction(&sorts[3], sortModule, "compactCount"));
+    CHECK(cuModuleGetFunction(&sorts[4], sortModule, "compactScatter"));
 #endif
     const std::string addon = std::filesystem::canonical("/proc/self/exe").parent_path(); // Its shipped tensor
     // The blue-noise tensor of a side: stored by the user, else shipped with the add-on, else generated once by
