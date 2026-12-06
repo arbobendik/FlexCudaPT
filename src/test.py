@@ -1887,8 +1887,9 @@ preferences.device = device
 # Path regeneration: an F12 at ReSTIR off, one path, not denoised, on OptiX launches up to 4 samples at once once its
 # tier's regenerating module compiled (main.cpp's regenerating), which a view's first F12 may end before: so the view is
 # rendered again on the kept engine until the renderer answers that most of its samples regenerated. That F12 keeps the
-# header's progress contract, its accumulation counts every sample, and its image is the first F12's, the samples and
-# their seeds the same, to the rounding apart of the tiers each ran on
+# header's progress contract, its accumulation counts every sample, and its image is the first F12's bit for bit: each
+# item walks its pixel's sample from the seeds and code a launch of one sample does, and the gather adds the items'
+# colours to each pixel in sample order with the adds such a launch makes
 regen = new('regenerated', 32, 64)
 regen.flex_restir, regen.flex_denoise, regen.flex_paths, regen.camera = False, False, 1, scene.camera
 regen.render.use_persistent_data = True
@@ -1896,22 +1897,23 @@ for name in ('camera', 'colored', 'textured', 'light'): regen.collection.objects
 preferences.device, answered, trace = 'OPTIX', [], flex.Flex.trace  # Per trace: samples regenerating, accumulated
 flex.Flex.trace = lambda self, *args: (traced := trace(self, *args), answered.append((self.regenerated, int(
     traced[1][0, 0, 3]))))[0]
-first, began = render(regen, 32), time.time()
-while time.time() - began < 120:
-    STATS[:] = []
+first, began, shift = render(regen, 32), time.time(), regen.camera.data.shift_x
+while time.time() - began < 120:  # Another view between, so that the view's F12 starts over
+    regen.camera.data.shift_x = shift + 1e-6
+    render(regen, 32)
+    regen.camera.data.shift_x, STATS[:] = shift, []
     bpy.app.handlers.render_stats.append(stats)
     again = render(regen, 32)
     bpy.app.handlers.render_stats.remove(stats)
     if answered[-1][0] > 32: break
 flex.Flex.trace, regen.render.use_persistent_data, preferences.device = trace, False, device
 steps = [int(message.split('Sample ')[1].split('/')[0]) for message in STATS if ' | Sample ' in message]
-print('REGENROW', answered, steps, float(numpy.abs(again - first).max()), float(numpy.abs(again - first).mean()))
 assert answered[-1][0] > 32, ('regenerated samples', answered)
 assert steps[0] == 1 and steps[-1] == 64 and all(0 < step <= 64 for step in numpy.diff([0, *steps])) and len(
     steps) <= 10 and all('Remaining:' in m and 'samples/s' in m for m in STATS if ' | Sample ' in m), (
     'regenerated progress', steps)
 assert answered[-1][1] == 64, ('regenerated accumulation', answered[-1])
-assert numpy.abs(again - first).max() < 1e-3, ('regenerated image', float(numpy.abs(again - first).max()))
+assert numpy.array_equal(again, first), ('regenerated image', float(numpy.abs(again - first).max()))
 
 # A smoke simulation's domain, turned and stretched, of a pure absorber of density 20 times its density grid, seen
 # straight down against a white sky: each quarter of the view passes exp(-20 x the grid's integral down it), the grid
