@@ -2929,7 +2929,7 @@ with offscreen.bind():
 assert numpy.allclose(drawn[..., :3].mean((0, 1)), 1, atol=0.01), ('exported anew', drawn[..., :3].mean((0, 1)))
 
 # A camera that moved changes no step, as each request carries it: with a value changed, the update Blender reports
-# pipes the steps; with an object parented to it, moved too, the whole scene, as an export anew pipes it; alone, nothing
+# pipes the steps; with an object parented to it, moved too, the moves, then the steps; alone, nothing
 def cameraed():  # A moved camera's updates
     shown, moving = bpy.context.window.scene, opened('moved camera')
     moving.camera = bpy.data.objects.new('moved camera', bpy.data.cameras.new('moved camera'))
@@ -2944,24 +2944,24 @@ def cameraed():  # A moved camera's updates
         meshes[-1].parent, meshes[-1].location.z = parent, -2 if parent else 0
     for ob in (moving.camera, *meshes): moving.collection.objects.link(ob)
     color = meshes[0].data.materials[0].node_tree.nodes['Principled BSDF'].inputs['Base Color']
-    exporter = exported()
-    def piped():  # The kind and bytes start() pipes on the updates Blender reports
+    exporter, kinds = exported(), []
+    exporter.start = lambda depsgraph, keeping=False: Viewport.engine.start(exporter, depsgraph, keeping)
+    def piped():  # The kind start() pipes first on the updates Blender reports, each message's kind in kinds
         run = lambda _, graph: Viewport.engine.start(exporter, graph)
-        exporter.requests = io.BytesIO()
+        kinds[:], exporter.requests = [], types.SimpleNamespace(writelines=lambda parts: kinds.append(struct.unpack(
+            '<I', (parts := [*parts])[0][:4])[0]))
         bpy.app.handlers.depsgraph_update_post.append(run)
         bpy.context.view_layer.update()
         bpy.app.handlers.depsgraph_update_post.remove(run)
-        data = exporter.requests.getvalue()
-        return struct.unpack('<I', data[:4])[0] if data else None, data
+        return kinds[0] if kinds else None
     moving.camera.location.x, color.default_value = 0.5, (0.2, 0.4, 0.6, 1)
-    kind, data = piped()
-    assert kind == flex.SCENE and data == exported().requests.getvalue(), ('camera and child moved', kind)
+    assert piped() == flex.UPDATE and kinds == [flex.UPDATE, flex.STEPS], ('camera and child moved', kinds)
     meshes[1].parent = None
     piped()
     moving.camera.location.x, color.default_value = 1, (0.6, 0.4, 0.2, 1)
-    assert piped()[0] == flex.STEPS, 'camera moved, a value changed'
+    assert piped() == flex.STEPS, 'camera moved, a value changed'
     moving.camera.location.x = 1.5
-    assert piped()[0] is None, 'camera moved alone'
+    assert piped() is None, 'camera moved alone'
     bpy.context.window.scene = shown
 cameraed()
 
