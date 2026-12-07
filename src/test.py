@@ -1927,7 +1927,9 @@ assert numpy.array_equal(again, before[0]), ('regenerated image', float(numpy.ab
 # The wave switch (main.cpp's trial) where regeneration runs: FLEX_WAVE unset, a view's first samples time a wave and
 # regenerating launches, the faster kept; off never waves; 8 always; the renderer answers the samples it waved and the
 # wave modules it began. Either way a pixel's sample walks as one launch of it does: forced waves render the view bit
-# for bit as forced regeneration, each kept until settled (every sample of its kind, its tier as the render before).
+# for bit as forced regeneration, each kept until settled (every sample of its kind, its tier as the render before),
+# each settling F12 a view anew (a kept view's F12 would only answer the samples it has): the compared view rendered
+# after one from an aside camera, at most 60 pairs in 180 s, any F12 that launched nothing failing.
 # None waves outside regeneration's guards (ReSTIR, two paths, denoising, Vulkan), nor where the waves' state can't fit
 # (FLEX_WAVE_FREE caps the free MiB, a 6 GB card at 4K), nor in a render too short for the trial, which begins no wave
 # module; a kept view's decision holds from one F12 to the next. One renderer per setting: each kept (Persistent
@@ -1935,10 +1937,13 @@ assert numpy.array_equal(again, before[0]), ('regenerated image', float(numpy.ab
 waves = new('waves', 32, 64)
 waves.flex_restir, waves.flex_denoise, waves.flex_paths, waves.camera = False, False, 1, scene.camera
 for name in ('camera', 'colored', 'textured', 'light'): waves.collection.objects.link(bpy.data.objects[name])
+aside = bpy.data.objects.new('aside', scene.camera.data)  # The camera an F12 between two of the compared view takes
+aside.matrix_world = Matrix.Translation((0.25, 0, 0)) @ scene.camera.matrix_world
+waves.collection.objects.link(aside)
 answers, untapped = [], flex.Flex.trace
-def counted(self, *args, **named):  # Each answer's samples regenerated and waved, and the wave modules begun
+def counted(self, *args, **named):  # Each answer's samples regenerated and waved, the wave modules begun, launches
     result = untapped(self, *args, **named)
-    answers.append((self.regenerated, self.waved, self.wave_modules))
+    answers.append((self.regenerated, self.waved, self.wave_modules, result[0]))
     return result
 def spawned(value, **environment):  # The kept renderer let go; the next F12's started under FLEX_WAVE (None: unset)
     waves.render.use_persistent_data = False
@@ -1949,11 +1954,20 @@ def spawned(value, **environment):  # The kept renderer let go; the next F12's s
 def settled(value, kind):  # Kept F12s until every sample is of the kind (1 waved, 0 regenerated) and the tier holds
     spawned(value)
     last, began = None, time.time()
-    while time.time() - began < 180:
+    for pair in range(60):
+        waves.camera = aside
+        render(waves, 32)
+        waves.camera, first = scene.camera, len(answers)
         image = render(waves, 32)
-        if answers[-1][kind] == 64 and last is not None and numpy.array_equal(image, last): break
+        launched = sum(answer[3] for answer in answers[first:])
+        print(f'waves settling FLEX_WAVE={value} F12 {pair}: launches {launched}, (regenerated, waved, wave modules) '
+              f'{answers[-1][:3]}', flush=True)
+        assert launched > 0, ('a settling F12 launched nothing', value, answers[-1])
+        if answers[-1][kind] == 64 and last is not None and numpy.array_equal(image, last): return image, answers[-1]
+        if time.time() - began > 180: break
         last = image
-    return image, answers[-1]
+        time.sleep(2)
+    raise AssertionError(('waves not settled', value, kind, answers[-1]))
 preferences.device, flex.Flex.trace = 'OPTIX', counted
 inwaves, regenerating = settled('8', 1), settled('off', 0)
 assert inwaves[1][1] == 64 and regenerating[1][1] == 0 and inwaves[1][2] >= 1, ('forced waves', inwaves[1],
