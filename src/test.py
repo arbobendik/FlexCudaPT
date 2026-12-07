@@ -1301,6 +1301,65 @@ steps = exporter.requests.getvalue()
 count = struct.unpack('<2I', steps[:8])[1]
 first, width = struct.unpack('<2I', steps[8 + 16 * count:16 + 16 * count])
 assert struct.unpack('<I', steps[:4])[0] == flex.STEPS and first >> 31 and width * 16 >= 4 << 20, 'rebake after freeing'
+# Once its textures hold the bakes, the renderer lets their room go, and a kept viewport's engine, piped steps alone
+# by an edit of the material's value, draws as a viewport anew, bit for bit at two samples: steps that bake nothing
+# again keep the textures; steps that bake one again beside another bring the room back, the other's texels copied
+# from its texture, on both backends
+previews = scene.flex_preview_samples, scene.flex_preview_denoise, scene.flex_preview_restir
+scene.flex_preview_samples, scene.flex_preview_denoise, scene.flex_preview_restir = 2, False, False
+def view_of(viewport, update):  # The viewport's draw of the camera's view to its sample limit once updated as given
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    view = types.SimpleNamespace(region=region, region_data=types.SimpleNamespace(view_matrix=scene.camera
+        .matrix_world.inverted(), window_matrix=scene.camera.calc_matrix_camera(depsgraph, x=SIZE, y=SIZE),
+        view_perspective='CAMERA'), space_data=types.SimpleNamespace(camera=scene.camera, clip_end=1000))
+    with offscreen.bind():
+        gpu.matrix.load_matrix(Matrix.Identity(4))
+        gpu.matrix.load_projection_matrix(Matrix.Translation((-1, -1, 0)) @ Matrix.Diagonal((2 / SIZE, 2 / SIZE, 1, 1)))
+        viewport.view_update(view, update)
+        viewport.view_draw(view, depsgraph)
+        while viewport.__dict__.pop('redraw', False): viewport.view_draw(view, depsgraph)
+        return numpy.array(gpu.state.active_framebuffer_get().read_color(0, 0, SIZE, SIZE, 4, 0, 'FLOAT').to_list())
+def edited(target):  # The material's value edited, as Blender's editors tag it: an update of it alone
+    target.update_tag()
+    return updated(bpy.context.evaluated_depsgraph_get(), target, is_updated_transform=False)
+view_of(held := Viewport(), bpy.context.evaluated_depsgraph_get())
+# Steps, no bake again: its base color (its emission strength would change the lights, which pipe the scene anew)
+power.nodes['Principled BSDF'].inputs['Base Color'].default_value = (0.05, 0.05, 0.05, 1)
+kept = view_of(held, edited(material))
+assert numpy.array_equal(kept, view_of(Viewport(), bpy.context.evaluated_depsgraph_get())), 'bakes kept over steps'
+other = material.copy()
+other.node_tree.nodes['Math'].inputs[1].default_value = 3  # A bake of its own
+plane('beside', 0.025, 0, 0.05)
+bpy.data.objects['beside'].location.z, bpy.data.meshes['beside'].materials[0] = 0.01, other
+for device, power_of in (('OPTIX', 2.4), ('VULKAN', 2)):
+    devices.device = device
+    view_of(held := Viewport(), bpy.context.evaluated_depsgraph_get())
+    exponent.inputs[1].default_value = power_of  # Steps baking the power again, the other's kept in its texture
+    kept = view_of(held, edited(material))
+    assert numpy.array_equal(kept, view_of(Viewport(), bpy.context.evaluated_depsgraph_get())), \
+        ('bakes restored over a rebake', device)
+bpy.data.objects.remove(bpy.data.objects['beside'])
+# Procedural-only bake (no image textures) on Vulkan: its room freed once baked, kept over steps, and restored on rebake
+procedural = bpy.data.materials.new('procedural')
+pn, pl = procedural.node_tree.nodes, procedural.node_tree.links
+pnoise = pn.new('ShaderNodeTexNoise')
+pnoise.noise_dimensions, pnoise.inputs['Scale'].default_value = '4D', 10
+pn['Principled BSDF'].inputs['Base Color'].default_value = (0, 0, 0, 1)
+pn['Principled BSDF'].inputs['Emission Strength'].default_value = 1
+pl.new(pnoise.outputs['Color'], pn['Principled BSDF'].inputs['Emission Color'])
+bpy.data.meshes['edge'].materials[0] = procedural
+view_of(held := Viewport(), bpy.context.evaluated_depsgraph_get())
+pn['Principled BSDF'].inputs['Base Color'].default_value = (0.05, 0.05, 0.05, 1)
+kept = view_of(held, edited(procedural))
+assert numpy.array_equal(kept, view_of(Viewport(), bpy.context.evaluated_depsgraph_get())), 'procedural bake kept'
+pnoise.inputs['W'].default_value = 1
+kept = view_of(held, edited(procedural))
+assert numpy.array_equal(kept, view_of(Viewport(), bpy.context.evaluated_depsgraph_get())), 'procedural bake restored'
+bpy.data.meshes['edge'].materials[0] = material
+bpy.data.materials.remove(procedural)
+devices.device = 'OPTIX'
+scene.flex_preview_samples, scene.flex_preview_denoise, scene.flex_preview_restir = previews
+power.nodes['Principled BSDF'].inputs['Base Color'].default_value = (0, 0, 0, 1)
 # The image alone, scaled by an emission strength, only restates it: no unit bakes it again
 power.links.new(image.outputs['Color'], power.nodes['Principled BSDF'].inputs['Emission Color'])
 power.nodes['Principled BSDF'].inputs['Emission Strength'].default_value = 1.8
