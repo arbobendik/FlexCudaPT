@@ -512,8 +512,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         return true;
     };
 #endif
+#ifndef VK_VERSION_1_0
+    CUstream tailStream = nullptr; // A sample's last wave's own stream, and whether one ran unread: what writes the
+    bool tailPending = false; // params or the scene's arrays in place waits for it first
+#endif
     Tier* current = nullptr; // The tier launches take
     const auto use = [&](Tier& tier) { // Launches take it from here on: its params and its programs' headers
+#ifndef VK_VERSION_1_0
+        if (tailPending) CHECK(cuStreamSynchronize(tailStream));
+#endif
         params = tier.params, params.noise = scene.noiseSize, pipeline = tier.pipeline, current = &tier;
         CHECK(cuMemcpyHtoD(launch, &params, sizeof(params)));
         for (unsigned pass = 0; pass < PASSES; ++pass)
@@ -653,6 +660,31 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     CHECK(cuModuleGetFunction(&sorts[3], sortModule, "compactCount"));
     CHECK(cuModuleGetFunction(&sorts[4], sortModule, "compactScatter"));
     CUdeviceptr waveCounts = 0, waveLive = allocate(sizeof(unsigned)); // The sort's counts and its live paths' count
+    // A sample's last, unbounded wave on a stream of its own, overlapping the next sample's waves: its paths' states,
+    // keys and order aside (their slots the next sample's). Each waved sample's colours are summed in one of two side
+    // images, one add a path, and added to the image once its last wave ended: before the next sample's are, a
+    // regenerating sample's or the image read, so the image sums as samples walked one at a time do, bit for bit
+    CUfunction copyStates, addColors;
+    CHECK(cuModuleGetFunction(&copyStates, sortModule, "copyStates"));
+    CHECK(cuModuleGetFunction(&addColors, sortModule, "addColors"));
+    CUevent tailReady, tailDone;
+    CUdeviceptr tailState = 0, tailKeys = 0, tailOrder = 0, tailTable = 0, sides[2] = {};
+    size_t tailPixels = 0;
+    unsigned side = 0; // The side image the next waved sample sums in; the other the pending one's
+    const auto tailFlush = [&](float4* image) { // The last wave ended, its colours in the image
+        if (!tailPending) return;
+        CHECK(cuStreamSynchronize(tailStream));
+        unsigned count = unsigned(tailPixels);
+        void* added[] = {&image, &sides[side ^ 1], &count};
+        CHECK(cuLaunchKernel(addColors, (count + 255) / 256, 1, 1, 256, 1, 1, 0, nullptr, added, nullptr));
+        tailPending = false;
+    };
+    const auto tailRelease = [&] { // Its buffers let go as the waves' are, a running last wave ended first
+        if (tailStream) CHECK(cuStreamSynchronize(tailStream));
+        for (CUdeviceptr* old : {&tailState, &tailKeys, &tailOrder, &sides[0], &sides[1]})
+            if (*old) release(*old), *old = 0;
+        tailPixels = 0, tailPending = false;
+    };
     size_t waveCountsSize = 0;
     // The switch's trial: its tier and view size, samples timed (waves, regenerating, waves, regenerating), its choice
     struct { Tier* tier; unsigned width, height, step; float ms[4]; bool waves, warm; } trial{}; // warm: its waves
@@ -665,6 +697,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // The blue-noise tensor of a side: stored by the user, else shipped with the add-on, else generated once by
     // FlexKernels' own kernels, before any frame, and stored; then read as a layered texture
     const auto noised = [&](unsigned size) {
+#ifndef VK_VERSION_1_0
+        if (tailPending) CHECK(cuStreamSynchronize(tailStream)); // A last wave reading the params and noise ends first
+#endif
         const size_t texels = size_t(size) * size * 32, bytes = texels * sizeof(unsigned);
         if (scene.noiseTexture) { CHECK(cuTexObjectDestroy(scene.noiseTexture)); CHECK(cuArrayDestroy(noiseArray)); }
         if (scene.noise) release((CUdeviceptr)scene.noise);
@@ -852,6 +887,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             return compiled(*tier) && settled(tier->regenModule) && settled(tier->waveModule) && (drop(tier), true); });
         if (kind != REQUEST) {
 #ifndef VK_VERSION_1_0
+            if (tailPending) CHECK(cuStreamSynchronize(tailStream)); // Arrays rewritten in place: its reads first
             if (kind != UPDATE) unnative(), trial = {}; // New steps: native programs dropped, calls counted anew, the
             // switch's trial run again
 #endif
@@ -1087,6 +1123,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             done = scene.frame = regenerated = waved = 0, unfit = false; // Random numbers repeat per view
             scene.camera = view.camera, scene.cameraProjection = view.projection;
             scene.settings = view.settings, scene.box = view.box;
+#ifndef VK_VERSION_1_0
+            tailRelease(); // A view anew: the last wave's colours of the one before dropped
+#endif
             CHECK(cuMemsetD32((CUdeviceptr)scene.accumulation, 0, 4 * pixels));
             if (view.settings.denoise) for (CUdeviceptr guide : {(CUdeviceptr)scene.albedo, (CUdeviceptr)scene.normal})
                 CHECK(cuMemsetD32(guide, 0, 4 * pixels));
@@ -1114,6 +1153,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         const unsigned samples = reused ? request.reuse : request.samples;
 #ifdef DLSS
         if (view.settings.denoise == 3) { // A DLSS frame of each request: its samples alone, at its offset
+#ifndef VK_VERSION_1_0
+            if (tailPending) { // A view anew: the last wave's colours of the one before dropped
+                CHECK(cuStreamSynchronize(tailStream));
+                CHECK(cuMemsetD32(sides[side ^ 1], 0, 4 * tailPixels));
+                tailPending = false;
+            }
+#endif
             CHECK(cuMemsetD32((CUdeviceptr)scene.accumulation, 0, 4 * pixels));
             for (CUdeviceptr guide : {(CUdeviceptr)scene.albedo, (CUdeviceptr)scene.normal,
                 (CUdeviceptr)scene.specular}) CHECK(cuMemsetD32(guide, 0, 4 * pixels));
@@ -1162,6 +1208,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 scene.waveKeys = (unsigned*)allocate(pixels * sizeof(unsigned)),
                 scene.wavePerm = (unsigned*)allocate(pixels * sizeof(unsigned));
             waved += waving;
+            if (!waving) tailFlush(scene.accumulation); // A waved sample's colours in before a regenerating one's
             if (timing) CHECK(cuEventRecord(trialFrom, nullptr));
 #endif
             scene.items = batch > 1 ? batch * unsigned(pixels) : 0;
@@ -1216,8 +1263,45 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                         if (waveCounts) release(waveCounts);
                         waveCounts = allocate((waveCountsSize = countsSize) * sizeof(unsigned));
                     }
+                    if (tailPixels != pixels) {
+                        tailRelease();
+                        tailState = allocate(pixels * WAVE_STATE_BYTES), tailKeys = allocate(pixels * 4);
+                        tailOrder = allocate(pixels * 4);
+                        for (CUdeviceptr& colors : sides) colors = allocate(pixels * sizeof(float4));
+                        for (CUdeviceptr colors : sides) CHECK(cuMemsetD32(colors, 0, 4 * pixels));
+                        if (!tailStream) {
+                            CHECK(cuStreamCreate(&tailStream, CU_STREAM_NON_BLOCKING));
+                            CHECK(cuEventCreate(&tailReady, CU_EVENT_DISABLE_TIMING));
+                            CHECK(cuEventCreate(&tailDone, CU_EVENT_DISABLE_TIMING));
+                            tailTable = allocate(2 * sizeof(Record));
+                        }
+                        tailPixels = pixels;
+                    }
+                    wave.data.accumulation = (float4*)sides[side]; // Its colours aside until its last wave ended
+                    bool tailed = false;
                     for (unsigned k = 0, n = unsigned(pixels); n; ++k) {
                         wave.data.waveStop = k < unsigned(waveStops) ? k + 1 : WAVE_ENDED, wave.data.waveResume = k;
+                        if (wave.data.waveStop == WAVE_ENDED) { // The last wave on the tail's stream
+                            tailFlush(scene.accumulation);
+                            unsigned words = WAVE_STATE_BYTES / 16, count = n * words;
+                            void* copied[] = {&scene.wavePerm, &n, &scene.waveState, &tailState, &tailOrder, &words};
+                            CHECK(cuLaunchKernel(copyStates, (count + 255) / 256, 1, 1, 256, 1, 1, 0, nullptr, copied,
+                                nullptr));
+                            walked.data = wave.data;
+                            Record tail[2] = {wave, walked};
+                            for (Record& record : tail)
+                                record.data.waveState = (unsigned char*)tailState,
+                                record.data.waveKeys = (unsigned*)tailKeys, record.data.wavePerm = (unsigned*)tailOrder;
+                            CHECK(cuMemcpyHtoD(tailTable, tail, sizeof(tail)));
+                            CHECK(cuEventRecord(tailReady, nullptr));
+                            CHECK(cuStreamWaitEvent(tailStream, tailReady, 0));
+                            OptixShaderBindingTable aside = own;
+                            aside.raygenRecord = tailTable, aside.callablesRecordBase = tailTable + sizeof(Record);
+                            CHECK(optixLaunch(current->wavePipeline, tailStream, launch, sizeof(params), &aside, n, 1,
+                                1));
+                            tailPending = tailed = true;
+                            break;
+                        }
                         walked.data = wave.data; // Both records, adjacent, at once
                         CHECK(cuMemcpyHtoD(own.raygenRecord, &wave, 2 * sizeof(Record)));
                         CHECK(optixLaunch(current->wavePipeline, nullptr, launch, sizeof(params), &own, n, 1, 1));
@@ -1228,6 +1312,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                             unsigned(pixels), waveCounts, (CUdeviceptr)scene.wavePerm, waveLive);
                         CHECK(cuMemcpyDtoH(&n, waveLive, sizeof(unsigned)));
                     }
+                    if (!tailed) tailFlush(scene.accumulation), tailPending = true; // All ended before the last wave
+                    side ^= 1;
                     continue;
                 }
                 if (pass == PASS_INITIAL && scene.items) { // Regenerating, by its own pipeline, raygen and walk
@@ -1264,13 +1350,17 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #ifndef VK_VERSION_1_0
             if (scene.items) CHECK(cuLaunchKernel(gather, (unsigned(pixels) + 255) / 256, 1, 1, 256, 1, 1, 0, nullptr,
                 nullptr, nullptr));
-            if (timing) { // The frame's GPU time a sample; after four, the choice: waves where 3 % faster
+            if (timing) { // The frame's GPU time a sample, its last wave's included; after four, the choice: waves
+                if (tailPending) CHECK(cuEventRecord(tailDone, tailStream)); // where 3 % faster
+                if (tailPending) CHECK(cuStreamWaitEvent(nullptr, tailDone, 0));
                 CHECK(cuEventRecord(trialTo, nullptr));
                 CHECK(cuEventSynchronize(trialTo));
                 CHECK(cuEventElapsedTime(&trial.ms[trial.step], trialFrom, trialTo));
                 trial.ms[trial.step++] /= batch;
                 trial.waves = trial.ms[0] + trial.ms[2] < 0.97f * (trial.ms[1] + trial.ms[3]);
                 if (trial.step == 4 && !trial.waves) // Regenerating launches': the waves' state let go
+                    tailFlush(scene.accumulation), tailRelease();
+                if (trial.step == 4 && !trial.waves)
                     for (CUdeviceptr wave : {(CUdeviceptr)scene.waveState, (CUdeviceptr)scene.waveKeys,
                         (CUdeviceptr)scene.wavePerm}) if (wave) release(wave);
                 if (trial.step == 4 && !trial.waves)
@@ -1306,6 +1396,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         // Raw linear sums with the sample count in w, rows top to bottom, denoised if so set: once the view has its
         // samples, or every time at a denoise level above 1, continuing the sequence of the frame last denoised if the
         // view reused its reservoirs
+#ifndef VK_VERSION_1_0
+        tailFlush(scene.accumulation); // The last wave's colours in before the image is read
+#endif
         CUdeviceptr result = (CUdeviceptr)scene.accumulation;
         const bool denoise = view.settings.denoise && (done == samples || view.settings.denoise > 1);
         if (denoise) {

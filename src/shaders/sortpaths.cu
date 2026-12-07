@@ -68,3 +68,19 @@ extern "C" __global__ void compactScatter(const unsigned* keys, unsigned n, cons
     for (unsigned k = 0; k < threadIdx.x / 32; ++k) place += warps[k];
     if (alive) perm[place] = i;
 }
+// A sample's last wave on a stream of its own: its live paths' states copied aside at their own slots, one thread a
+// 16-byte word, and their order; then its colours, summed aside, added to the image and cleared
+extern "C" __global__ void copyStates(const unsigned* perm, unsigned n, const uint4* from, uint4* to, unsigned* order,
+    unsigned words) {
+    const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n * words) return;
+    const unsigned t = i / words, word = i % words, path = perm[t];
+    to[size_t(path) * words + word] = from[size_t(path) * words + word];
+    if (word == 0) order[t] = path;
+}
+extern "C" __global__ void addColors(float4* to, float4* from, unsigned n) {
+    const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const float4 a = to[i], b = from[i];
+    to[i] = make_float4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w), from[i] = make_float4(0, 0, 0, 0);
+}
