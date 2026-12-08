@@ -554,7 +554,7 @@ template <class T> static __device__ void fcptWaveLoad(unsigned path, T* state) 
 // The hit's material's program (its first row), the last key for a miss (the path escapes at its next vertex)
 static __device__ unsigned fcptWaveKey(FKHit hit) {
     const unsigned n = hookScene().waveKeyCount;
-    return hit.instance_index == NONE ? n - 1
-        : min(hookScene().materials[key(hookScene(), nativeHit(hit))].program, n - 2);
+    return hit.instance_index == NONE ? n - 1 : min(hookScene().materials[hit.is_point_light // A lamp's material's slot
+        ? hookScene().count + 1 + hit.instance_index : key(hookScene(), nativeHit(hit))].program, n - 2);
 }
 #endif

@@ -2008,6 +2008,31 @@ waves.render.use_persistent_data, flex.Flex.trace, preferences.device = False, u
 os.environ.pop('FLEX_WAVE', None)
 assert all(launched for launched, _ in kept) and kept[-1][1] == kept[-2][1] and kept[-1][1] in (0, 64), (
     'a kept decision', kept)
+# Lamps a path's next vertex hits in waves, more lamps than instances: their sort key the lamp's material slot, not a
+# triangle's read at the lamp's index (past the scene's instances); forced waves render the view as forced regeneration,
+# each of its samples waved
+lamped = new('lamped', 16, 16)
+lamped.flex_restir, lamped.flex_denoise, lamped.camera = False, False, scene.camera
+for k in range(64):
+    lamp = bpy.data.objects.new(f'lamp{k}', bpy.data.lights.new(f'lamp{k}', 'POINT'))
+    lamp.data.shadow_soft_size, lamp.location = 0.05, (-0.9 + k % 8 * 0.25, -0.9 + k // 8 * 0.25, 0.5)
+    lamped.collection.objects.link(lamp)
+lamped.collection.objects.link(bpy.data.objects['colored'])
+lamped.collection.objects.link(aside)
+preferences.device, flex.Flex.trace, lit = 'OPTIX', counted, []
+os.environ['FLEX_WAVE'], lamped.render.use_persistent_data, began = '8', True, time.time()
+for _ in range(60):
+    lamped.camera = aside; render(lamped, 16); lamped.camera = scene.camera
+    image = render(lamped, 16)
+    if answers[-1][1] == 16 or time.time() - began > 180: break
+    time.sleep(2)
+lit.append((image, answers[-1][1]))
+lamped.render.use_persistent_data, os.environ['FLEX_WAVE'] = False, 'off'
+lit.append((render(lamped, 16), answers[-1][1]))
+os.environ.pop('FLEX_WAVE', None)
+flex.Flex.trace, preferences.device = untapped, device
+assert lit[0][1] == 16 and numpy.array_equal(lit[0][0], lit[1][0]), ('lamps in waves', lit[0][1],
+    float(numpy.abs(lit[0][0] - lit[1][0]).max()))
 
 # A smoke simulation's domain, turned and stretched, of a pure absorber of density 20 times its density grid, seen
 # straight down against a white sky: each quarter of the view passes exp(-20 x the grid's integral down it), the grid
