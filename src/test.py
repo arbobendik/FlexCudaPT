@@ -6829,3 +6829,75 @@ for preferences.device in ('OPTIX', 'VULKAN'):
             assert numpy.allclose(render(made, 16), read, atol=0.01), (f'{clamp} clamp', made.name, value,
                 preferences.device)
 preferences.device = 'OPTIX'
+# The kinds the rows above leave: four Refraction BSDF sheets of index 1.0001 before the emitter, seen through while 3
+# transmission bounces are allowed, not at 2 (Cycles: 9.96, 9.96, 0; Flex: 10, 10, 0 at 4, 3, 2; near 1 so Flex's
+# dielectric export has negligible reflection while non-unity so both count transmission); a floor under a wide pane of
+# 1.0001, lit by a white world through it alone, dark without refractive caustics; an emitter seen through scattering fog,
+# in-scattering gone at 0 volume bounces
+panes, under, fogged = looking('panes'), looking('under pane'), looking('fogged')
+clear, refracting = surfaced('clear', 'ShaderNodeBsdfRefraction')
+refracting.inputs['Color'].default_value, refracting.inputs['Roughness'].default_value = (1, 1, 1, 1), 0
+refracting.inputs['IOR'].default_value = 1.0001
+for k in range(4): held(panes, f'pane {k}', clear, (0, 0, -k))
+held(panes, 'behind', glow, (0, 0, -4))
+held(under, 'floor', surfaced('under floor', 'ShaderNodeBsdfDiffuse')[0], (0, 0, -1))
+held(under, 'pane', clear, (0, 0, -0.5), make=lambda bm: bmesh.ops.create_grid(bm, size=10))
+under.world.node_tree.nodes['Background'].inputs['Color'].default_value = (1, 1, 1, 1)
+fog = bpy.data.materials.new('fog')
+fog.use_nodes = True
+fog.node_tree.nodes.remove(fog.node_tree.nodes['Principled BSDF'])
+scatter = fog.node_tree.nodes.new('ShaderNodeVolumeScatter')
+fog.node_tree.links.new(scatter.outputs[0], fog.node_tree.nodes['Material Output'].inputs['Volume'])
+held(fogged, 'fog', fog, (0, 0, -0.5), make=lambda bm: bmesh.ops.create_cube(bm, size=1))
+held(fogged, 'behind', glow, (0, 0, -2), make=lambda bm: bmesh.ops.create_grid(bm, size=10))
+for preferences.device in ('OPTIX', 'VULKAN'):
+    for T, expected in ((4, 10), (3, 10), (2, 0)):
+        panes.cycles.transmission_bounces = T
+        assert numpy.allclose(render(panes, 16), expected, atol=0.01), ('transmission bounces', preferences.device, T)
+    lit = {}
+    for on in (True, False):
+        under.cycles.caustics_refractive = on
+        lit[on] = render(under, 16).mean()
+    assert lit[True] > 0.2 and lit[False] < 0.01, ('refractive caustics', preferences.device, lit)
+    seen = {}
+    for V in (0, 4):
+        fogged.cycles.volume_bounces = V
+        seen[V] = render(fogged, 16).mean()
+    assert seen[4] > 1.02 * seen[0], ('volume bounces', preferences.device, seen)
+preferences.device = 'OPTIX'
+# Waves forced on a furnace of 1 diffuse bounce: each kept engine's F12 of the view after one from beside, settled once
+# every sample runs in waves (regenerating, but for the ramp's single launches), its image bit for bit regeneration's
+furnace = furnaces[0][1]
+furnace.cycles.diffuse_bounces, furnace.cycles.max_bounces, furnace.flex_samples = 1, 16, 64
+furnace.flex_denoise, furnace.flex_paths, view = False, 1, furnace.camera
+beside = bpy.data.objects.new('beside', view.data)
+beside.matrix_world = Matrix.Translation((0.25, 0, 0)) @ view.matrix_world
+furnace.collection.objects.link(beside)
+trace, waved_answers, settled_images = flex.Flex.trace, [], {}
+def answered(self, *args, **named):  # Each answer's samples regenerated and waved, and its launches
+    result = trace(self, *args, **named)
+    waved_answers.append((self.regenerated, self.waved, result[0]))
+    return result
+flex.Flex.trace = answered
+for value, kind in (('8', 1), ('off', 0)):
+    os.environ['FLEX_WAVE'] = value
+    furnace.render.use_persistent_data = False
+    furnace.render.use_persistent_data = True
+    for _ in range(30):
+        furnace.camera = beside
+        render(furnace, 16)
+        furnace.camera, first = view, len(waved_answers)
+        image = render(furnace, 16)
+        alone = sum(answer[2] == 1 for answer in waved_answers[first:])
+        if waved_answers[-1][kind] == 64 - (kind == 0) * alone and numpy.array_equal(image,
+                settled_images.get(value)):
+            break
+        settled_images[value] = image
+        time.sleep(2)
+    else:
+        raise AssertionError(('waves under light paths settled', value, waved_answers[-1]))
+os.environ.pop('FLEX_WAVE', None)
+furnace.render.use_persistent_data, flex.Flex.trace = False, trace
+waved, regenerated = settled_images['8'], settled_images['off']
+assert numpy.array_equal(waved, regenerated) and abs(regenerated.mean() / (2 - 0.5 ** 2) - 1) < 0.01, (
+    'waves under light paths', float(numpy.abs(waved - regenerated).max()), float(regenerated.mean()))
