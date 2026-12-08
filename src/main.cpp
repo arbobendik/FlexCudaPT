@@ -1017,7 +1017,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 CHECK(ftruncate(shared, shown * sizeof(float4)));
                 sums = (float4*)mmap(nullptr, shown * sizeof(float4), PROT_WRITE, MAP_SHARED, shared, 0);
                 CHECK(sums == MAP_FAILED);
-                anchor = (CUdeviceptr)zeros<char>(reservoirs * (sizeof(Reservoir) + sizeof(float)));
+                anchor = (CUdeviceptr)zeros<char>(reservoirs * (RESERVOIR_BYTES + sizeof(float)));
                 anchorCamera = request.view.camera, anchorProjection = request.view.projection;
                 if (!request.view.settings.restir) { // Without ReSTIR no anchor's scene, as before the first view
                     for (CUdeviceptr array : {(CUdeviceptr)scene.anchorVertices, (CUdeviceptr)scene.anchorNormals,
@@ -1065,7 +1065,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 }
             } else {
                 CHECK(cuMemcpyDtoD((CUdeviceptr)scene.previousHead, anchor,
-                    reservoirs * (sizeof(Reservoir) + sizeof(float))));
+                    reservoirs * (RESERVOIR_BYTES + sizeof(float))));
                 scene.previousCamera = anchorCamera, scene.previousCameraProjection = anchorProjection;
                 scene.previousJitter = anchorJitter;
             }
@@ -1179,8 +1179,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // the initial reservoirs as its temporal ones, the records' pointer naming them
             const bool temporal = scene.frame == 0 && reused;
             Scene framed = scene;
-            if (temporal) framed.temporal = scene.temporal, framed.temporalHead = scene.temporalHead;
-            else framed.temporal = scene.initial, framed.temporalHead = scene.initialHead;
+            if (temporal) framed.temporal = scene.temporal, framed.temporalHead = scene.temporalHead,
+                framed.temporalBounces = scene.temporalBounces;
+            else framed.temporal = scene.initial, framed.temporalHead = scene.initialHead,
+                framed.temporalBounces = scene.initialBounces;
             for (Record& record : records) record.data = framed;
             Scene& anchored = records[0].data;
             anchored.handle = scene.anchorHandle, anchored.vertices = scene.anchorVertices;
@@ -1285,7 +1287,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             scene.previousJitter = scene.jitter;
         }
         if (!reused && launched && done == samples && view.settings.restir) {
-            CHECK(cuMemcpyDtoD(anchor, (CUdeviceptr)scene.previousHead, pixels * (sizeof(Reservoir) + sizeof(float))));
+            CHECK(cuMemcpyDtoD(anchor, (CUdeviceptr)scene.previousHead, pixels * (RESERVOIR_BYTES + sizeof(float))));
             anchorJitter = scene.jitter;
             for (CUdeviceptr array : {(CUdeviceptr)scene.anchorVertices, (CUdeviceptr)scene.anchorNormals,
                 (CUdeviceptr)scene.anchorLights, (CUdeviceptr)scene.anchorTrails, (CUdeviceptr)anchorInstances})
