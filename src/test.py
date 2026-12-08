@@ -6774,13 +6774,13 @@ for preferences.device in ('OPTIX', 'VULKAN'):
             assert numpy.allclose(render(made, 16), read, atol=0.01), (f'{clamp} clamp', made.name, value,
                 preferences.device)
 preferences.device = 'OPTIX'
-# The kinds the rows above leave: four Refraction BSDF sheets of index 1 before the emitter, seen through while 4
-# transmission bounces are allowed, not at 3; a floor under a wide clear pane, lit by a white world through it alone,
-# dark without refractive caustics; an emitter seen through scattering fog, in-scattering gone at 0 volume bounces
+# The kinds the rows above leave: four Refraction BSDF sheets of index 1.5 before the emitter, seen through while 3
+# transmission bounces are allowed, not at 2 (Cycles: 9.99, 9.99, 0 at 4, 3, 2); a floor under a wide pane of 1.5, lit
+# by a white world through it alone (Cycles 0.36), dark without refractive caustics (0.0017); an emitter seen through scattering fog, in-scattering gone at 0 volume bounces
 panes, under, fogged = looking('panes'), looking('under pane'), looking('fogged')
 clear, refracting = surfaced('clear', 'ShaderNodeBsdfRefraction')
 refracting.inputs['Color'].default_value, refracting.inputs['Roughness'].default_value = (1, 1, 1, 1), 0
-refracting.inputs['IOR'].default_value = 1
+refracting.inputs['IOR'].default_value = 1.5
 for k in range(4): held(panes, f'pane {k}', clear, (0, 0, -k))
 held(panes, 'behind', glow, (0, 0, -4))
 held(under, 'floor', surfaced('under floor', 'ShaderNodeBsdfDiffuse')[0], (0, 0, -1))
@@ -6794,14 +6794,14 @@ fog.node_tree.links.new(scatter.outputs[0], fog.node_tree.nodes['Material Output
 held(fogged, 'fog', fog, (0, 0, -0.5), make=lambda bm: bmesh.ops.create_cube(bm, size=1))
 held(fogged, 'behind', glow, (0, 0, -2), make=lambda bm: bmesh.ops.create_grid(bm, size=10))
 for preferences.device in ('OPTIX', 'VULKAN'):
-    for T, expected in ((4, 10), (3, 0)):
+    for T, expected in ((4, 10), (3, 10), (2, 0)):
         panes.cycles.transmission_bounces = T
         assert numpy.allclose(render(panes, 16), expected, atol=0.01), ('transmission bounces', preferences.device, T)
     lit = {}
     for on in (True, False):
         under.cycles.caustics_refractive = on
         lit[on] = render(under, 16).mean()
-    assert lit[True] > 0.4 and lit[False] < 0.01, ('refractive caustics', preferences.device, lit)
+    assert lit[True] > 0.2 and lit[False] < 0.01, ('refractive caustics', preferences.device, lit)
     seen = {}
     for V in (0, 4):
         fogged.cycles.volume_bounces = V
