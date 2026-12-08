@@ -1951,15 +1951,17 @@ def spawned(value, **environment):  # The kept renderer let go; the next F12's s
     if value is not None: os.environ['FLEX_WAVE'] = value
     os.environ.update(environment)
     waves.render.use_persistent_data = True
+def fresh():  # An F12 of the compared view anew, after one from the aside camera: its image and first answer's index
+    waves.camera = aside
+    render(waves, 32)
+    waves.camera, first = scene.camera, len(answers)
+    return render(waves, 32), first
 def settled(value, kind):  # Kept F12s until every sample is of the kind (1 waved, 0 regenerated, but for those
     # run alone, a request of one launch, which never regenerate) and the tier holds
     spawned(value)
     last, began = None, time.time()
     for pair in range(60):
-        waves.camera = aside
-        render(waves, 32)
-        waves.camera, first = scene.camera, len(answers)
-        image = render(waves, 32)
+        image, first = fresh()
         launched = sum(answer[3] for answer in answers[first:])
         alone = sum(answer[3] == 1 for answer in answers[first:])  # The ramp's first requests, its others regenerating
         assert all(answer[3] == 1 for answer in answers[first:first + alone]) and alone < 64, ('single launches',
@@ -2000,11 +2002,12 @@ render(waves, 32)
 waves.flex_restir = False
 assert short[1] == answers[-1][1] == 0 and short[2] == answers[-1][2] == 0, ('no trial, no wave module', short,
     answers[-1])
-kept = [render(waves, 32) is not None and answers[-1][1] for _ in range(4)]
+kept = [(sum(answer[3] for answer in answers[fresh()[1]:]), answers[-1][1]) for _ in range(4)]  # Views anew
 spawned('off')
 waves.render.use_persistent_data, flex.Flex.trace, preferences.device = False, untapped, device
 os.environ.pop('FLEX_WAVE', None)
-assert kept[-1] == kept[-2] and kept[-1] in (0, 64), ('a kept decision', kept)
+assert all(launched for launched, _ in kept) and kept[-1][1] == kept[-2][1] and kept[-1][1] in (0, 64), (
+    'a kept decision', kept)
 
 # A smoke simulation's domain, turned and stretched, of a pure absorber of density 20 times its density grid, seen
 # straight down against a white sky: each quarter of the view passes exp(-20 x the grid's integral down it), the grid
