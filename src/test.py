@@ -1951,7 +1951,8 @@ def spawned(value, **environment):  # The kept renderer let go; the next F12's s
     if value is not None: os.environ['FLEX_WAVE'] = value
     os.environ.update(environment)
     waves.render.use_persistent_data = True
-def settled(value, kind):  # Kept F12s until every sample is of the kind (1 waved, 0 regenerated) and the tier holds
+def settled(value, kind):  # Kept F12s until every sample is of the kind (1 waved, 0 regenerated, but for those
+    # run alone, a request of one launch, which never regenerate) and the tier holds
     spawned(value)
     last, began = None, time.time()
     for pair in range(60):
@@ -1960,10 +1961,14 @@ def settled(value, kind):  # Kept F12s until every sample is of the kind (1 wave
         waves.camera, first = scene.camera, len(answers)
         image = render(waves, 32)
         launched = sum(answer[3] for answer in answers[first:])
+        alone = sum(answer[3] == 1 for answer in answers[first:])  # The ramp's first requests, its others regenerating
+        assert all(answer[3] == 1 for answer in answers[first:first + alone]) and alone < 64, ('single launches',
+            value, [answer[3] for answer in answers[first:]])
         print(f'waves settling FLEX_WAVE={value} F12 {pair}: launches {launched}, (regenerated, waved, wave modules) '
               f'{answers[-1][:3]}', flush=True)
         assert launched > 0, ('a settling F12 launched nothing', value, answers[-1])
-        if answers[-1][kind] == 64 and last is not None and numpy.array_equal(image, last): return image, answers[-1]
+        if answers[-1][kind] == 64 - (kind == 0) * alone and last is not None and numpy.array_equal(image, last):
+            return image, answers[-1]
         if time.time() - began > 180: break
         last = image
         time.sleep(2)
