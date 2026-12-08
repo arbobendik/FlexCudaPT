@@ -471,26 +471,33 @@ static __device__ Shift fcptShiftPrevious(FKDomain dom, Reservoir r) {
 }
 static __device__ unsigned fcptSamples() { return hookScene().settings.paths; }
 static __device__ unsigned fcptRestirDecorrelation() { return hookScene().settings.decorrelation; }
-static __device__ void storeReservoir(uint4* heads, ReservoirTail* tails, unsigned i, const Reservoir& r) {
+static __device__ void storeReservoir(uint4* heads, ReservoirTail* tails, unsigned* bounces, unsigned i,
+    const Reservoir& r) {
     heads[i] = make_uint4(r.seed, r.path, __float_as_uint(r.w), __float_as_uint(r.c));
     tails[i] = {r.f, r.jac, r.rc, r.dir, r.radiance};
+    bounces[i] = r.bounces;
 }
 static __device__ Reservoir fcptLoadReservoirInitial(int2 p) {
-    return loadReservoir(hookScene().initialHead, hookScene().initial, pixelIndex(p));
+    const Scene& scene = hookScene();
+    return loadReservoir(scene.initialHead, scene.initial, scene.initialBounces, pixelIndex(p));
 }
 static __device__ Reservoir fcptLoadReservoirPrevious(int2 q) {
-    return loadReservoir(hookScene().previousHead, hookScene().previous, pixelIndex(q));
+    const Scene& scene = hookScene();
+    return loadReservoir(scene.previousHead, scene.previous, scene.previousBounces, pixelIndex(q));
 }
 // Without ReSTIR the scene holds one reservoir and the initial pass stores none
 static __device__ void fcptStoreReservoirInitial(int2 p, Reservoir r, FKHit x1) {
-    if (onImage(p) && hookScene().settings.restir)
-        storeReservoir(hookScene().initialHead, hookScene().initial, pixelIndex(p), r);
+    const Scene& scene = hookScene();
+    if (onImage(p) && scene.settings.restir)
+        storeReservoir(scene.initialHead, scene.initial, scene.initialBounces, pixelIndex(p), r);
 }
 static __device__ void fcptStoreReservoirTemporal(int2 p, Reservoir r, FKHit x1) {
-    if (onImage(p)) storeReservoir(hookScene().temporalHead, hookScene().temporal, pixelIndex(p), r);
+    const Scene& scene = hookScene();
+    if (onImage(p)) storeReservoir(scene.temporalHead, scene.temporal, scene.temporalBounces, pixelIndex(p), r);
 }
 static __device__ void fcptStoreReservoirPrevious(int2 p, Reservoir r, FKHit x1) {
-    if (onImage(p)) storeReservoir(hookScene().previousHead, hookScene().previous, pixelIndex(p), r);
+    const Scene& scene = hookScene();
+    if (onImage(p)) storeReservoir(scene.previousHead, scene.previous, scene.previousBounces, pixelIndex(p), r);
 }
 // No layer stored beside the reservoir: its primary hit is drawn again from the sample's seed
 static __device__ void fcptStorePreviousLayer(int2 p, unsigned layer, uint4 value) {}
@@ -518,8 +525,8 @@ static __device__ int2 fcptLoadTemporalNeighbor(int2 p) {
     return q < 0 ? make_int2(-1, -1) : make_int2(q % int(hookScene().width), q / int(hookScene().width));
 }
 static __device__ bool fcptRestirUsed() { return hookScene().settings.restir; }
-// The world seen along a path whose camera ray hits nothing, at its share of the pixel's paths; none along a blind one
-// (spread -1), off a fisheye's circle
+// The world seen along a path whose camera ray hits nothing, clamped as direct light, at its share of the pixel's
+// paths; none along a blind one (spread -1), off a fisheye's circle
 static __device__ float3 fcptMissed(int2 p, FKDomain dom, float scale) {
     if (dom.spread < 0) return make_float3(0, 0, 0);
     const Scene& scene = hookScene();
@@ -530,7 +537,7 @@ static __device__ float3 fcptMissed(int2 p, FKDomain dom, float scale) {
         dlssBlend(scene, pixelIndex(p), scene.deferred[pixelIndex(p)].w == 1, 0, make_float3(0, 0, 0),
             scene.camera.lens.ortho ? scene.camera.lens.far - scene.camera.lens.near : scene.camera.lens.far
             / along(scene, dir), make_float2(0, 0));
-    return seen / scene.settings.paths;
+    return clampContribution(seen, scene.settings.clampDirect) / scene.settings.paths;
 }
 // Added to the pixel's sum: the initial pass's with its sample counted, the spatial pass's without; through a custom
 // camera times the throughput of the pixel's own sample, which its own thread stored as the initial pass drew it
