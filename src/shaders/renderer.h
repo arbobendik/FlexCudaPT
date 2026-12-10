@@ -255,4 +255,4 @@ struct Scene {
 #endif
 };
 // A wave path's state, the walk's WaveState exactly (checked where it is stored), and the key of a path that ended
-constexpr unsigned WAVE_STATE_BYTES = 416, WAVE_ENDED = 0xFFFFFFFFu;
+constexpr unsigned WAVE_STATE_BYTES = 552, WAVE_ENDED = 0xFFFFFFFFu;
