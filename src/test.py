@@ -2011,7 +2011,7 @@ assert numpy.array_equal(again, before[0]), ('regenerated image', float(numpy.ab
 # for bit as forced regeneration, each kept until settled (every sample of its kind, its tier as the render before),
 # each settling F12 a view anew (a kept view's F12 would only answer the samples it has): the compared view rendered
 # after one from an aside camera, at most 60 pairs in 180 s, any F12 that launched nothing failing.
-# None waves outside regeneration's guards (ReSTIR, two paths, denoising, Vulkan), nor where the waves' state can't fit
+# None waves outside the wave guards (two paths, denoising, Vulkan), nor where the waves' state can't fit
 # (FLEX_WAVE_FREE caps the free MiB, a 6 GB card at 4K), nor in a render too short for the trial, which begins no wave
 # module; a kept view's decision holds from one F12 to the next. One renderer per setting: each kept (Persistent
 # Data), so its native programs compile once
@@ -2037,8 +2037,8 @@ def fresh():  # An F12 of the compared view anew, after one from the aside camer
     render(waves, 32)
     waves.camera, first = scene.camera, len(answers)
     return render(waves, 32), first
-def settled(value, kind):  # Kept F12s until every sample is of the kind (1 waved, 0 regenerated, but for those
-    # run alone, a request of one launch, which never regenerate) and the tier holds
+def settled(value, kind):  # Kept F12s until every sample is of the kind (1 waved, 0 regenerated, None megakernel, but
+    # for those run alone, a request of one launch, which never regenerate) and the tier holds
     spawned(value)
     last, began = None, time.time()
     for pair in range(60):
@@ -2050,7 +2050,8 @@ def settled(value, kind):  # Kept F12s until every sample is of the kind (1 wave
         print(f'waves settling FLEX_WAVE={value} F12 {pair}: launches {launched}, (regenerated, waved, wave modules) '
               f'{answers[-1][:3]}', flush=True)
         assert launched > 0, ('a settling F12 launched nothing', value, answers[-1])
-        if answers[-1][kind] == 64 - (kind == 0) * alone and last is not None and numpy.array_equal(image, last):
+        matched = answers[-1][1] == 0 if kind is None else answers[-1][kind] == 64 - (kind == 0) * alone
+        if matched and last is not None and numpy.array_equal(image, last):
             return image, answers[-1]
         if time.time() - began > 180: break
         last = image
@@ -2062,9 +2063,17 @@ assert inwaves[1][1] == 64 and regenerating[1][1] == 0 and inwaves[1][2] >= 1, (
     regenerating[1])
 assert numpy.array_equal(inwaves[0], regenerating[0]), ('waves image', float(numpy.abs(inwaves[0] -
     regenerating[0]).max()))
+# ReSTIR initial pass in material-sorted waves: forced waves match the megakernel (FLEX_WAVE=off) bit for bit
+waves.flex_restir = True
+restir_waved, restir_mega = settled('8', 1), settled('off', None)
+waves.flex_restir = False
+assert restir_waved[1][1] == 64 and restir_waved[1][0] == 0 and restir_waved[1][2] >= 1 and restir_mega[1][1] == 0, (
+    'restir waves', restir_waved[1], restir_mega[1])
+assert numpy.array_equal(restir_waved[0], restir_mega[0]), ('restir waves image', float(numpy.abs(restir_waved[0] -
+    restir_mega[0]).max()))
 spawned('8')
 guarded = []
-for name, setting, reset in (('flex_restir', True, False), ('flex_paths', 2, 1), ('flex_denoise', True, False)):
+for name, setting, reset in (('flex_paths', 2, 1), ('flex_denoise', True, False)):
     setattr(waves, name, setting), render(waves, 32), setattr(waves, name, reset)
     guarded.append(answers[-1][1])
 preferences.device = 'VULKAN'
@@ -2073,14 +2082,14 @@ guarded.append(answers[-1][1])
 preferences.device = 'OPTIX'
 spawned('8', FLEX_WAVE_FREE='1')
 render(waves, 32)
-assert guarded == [0, 0, 0, 0] and answers[-1][1] == 0, ('waves guarded', guarded, answers[-1])
+assert guarded == [0, 0, 0] and answers[-1][1] == 0, ('waves guarded', guarded, answers[-1])
 spawned(None)
 waves.flex_samples = 4
 render(waves, 32)
 short = answers[-1]
-waves.flex_samples, waves.flex_restir = 64, True
+waves.flex_samples, waves.flex_paths = 64, 2
 render(waves, 32)
-waves.flex_restir = False
+waves.flex_paths = 1
 assert short[1] == answers[-1][1] == 0 and short[2] == answers[-1][2] == 0, ('no trial, no wave module', short,
     answers[-1])
 kept = [(sum(answer[3] for answer in answers[fresh()[1]:]), answers[-1][1]) for _ in range(4)]  # Views anew
