@@ -623,7 +623,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     struct { unsigned samples, reuse; float distance, cosine; unsigned launches; View view; } request;
     bool reused = false;
     size_t pixels = 1, reservoirs = 1; // The view's pixels, and of them those with reservoirs: one without ReSTIR
-    bool regenerating = false; // Whether the view's launches run path regeneration
+    bool regenerating = false, waveEligible = false; // Whether the view's launches regenerate or can wave
     size_t closureSlots = 0; // The closure slots allocated
     size_t shown = 1; // Its output's pixels, DLSS's upscaled
     float4* sums = (float4*)mmap(nullptr, sizeof(float4), PROT_WRITE, MAP_SHARED, shared, 0);
@@ -682,7 +682,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     CUdeviceptr waveCounts = 0, waveLive = allocate(sizeof(unsigned)); // The sort's counts and its live paths' count
     size_t waveCountsSize = 0;
     // The switch's trial: its tier and view size, samples timed (waves, regenerating, waves, regenerating), its choice
-    struct { Tier* tier; unsigned width, height, step; float ms[4]; bool waves, warm; } trial{}; // warm: its waves
+    struct { Tier* tier; unsigned width, height, restir, step; float ms[4]; bool waves, warm; } trial{}; // warm: its waves
     // launched once, untimed, so no timed sample holds their first launch's cost
     CUevent trialFrom, trialTo;
     CHECK(cuEventCreate(&trialFrom, 0));
@@ -1126,8 +1126,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // denoised, not through a custom camera, on OptiX
             if (scene.regenerated) release((CUdeviceptr)scene.regenerated);
 #ifndef VK_VERSION_1_0
-            regenerating = !view.settings.restir && view.settings.paths == 1 && !view.settings.denoise
-                && !scene.lensed;
+            waveEligible = view.settings.paths == 1 && !view.settings.denoise && !scene.lensed;
+            regenerating = waveEligible && !view.settings.restir;
 #endif
             scene.regenerated = nullptr; // Allocated once a launch of the view regenerates
 #ifndef VK_VERSION_1_0
@@ -1198,12 +1198,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // native; the view regenerating meanwhile. The switch's trial: waves, regenerating launches, waves,
             // regenerating launches, each sample timed, then the faster
             const bool compiledRegen = regenerating && current->regenModule && compiledModule(current->regenModule);
-            const bool ready = waveAuto && compiledRegen && (current == special || current == native) && (trial.warm
+            const bool canWave = compiledRegen || (waveEligible && restir && (current == special || (current == native && !native->wavePtx.empty())));
+            const bool ready = waveAuto && canWave && (current == special || current == native) && (trial.warm
                 || samples - done >= 12); // Asked only with the samples for it: a wave, two of each, four at a time
-            if (ready && (trial.tier != current || trial.width != view.width || trial.height != view.height))
-                trial = {current, view.width, view.height};
-            if (compiledRegen && (waveDepth >= 0 || ready)) beginWave(*current, restir);
-            const bool waveable = compiledRegen && (waveDepth >= 0 || ready) && waveReady(*current, restir);
+            if (ready && (trial.tier != current || trial.width != view.width || trial.height != view.height || trial.restir != restir))
+                trial = {current, view.width, view.height, restir};
+            if (canWave && (waveDepth >= 0 || ready)) beginWave(*current, restir);
+            const bool waveable = canWave && (waveDepth >= 0 || ready) && waveReady(*current, restir);
             bool timing = waveable && ready && trial.step < 4;
             waving = waveable && (waveDepth >= 0 || (ready && trial.step == 4 && trial.waves));
             if (timing) waving = trial.step % 2 == 0;
@@ -1214,7 +1215,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (waving && !scene.waveState && !unfit && free < need) unfit = true;
             if (unfit) waving = timing = false;
             if (compiledRegen && !waving) batch = std::min({REGENERATED, request.launches - launched, samples - done});
-            timing = timing && (waving || batch > 1); // A regenerating arm timed only where it regenerates: the
+            timing = timing && (waving || batch > 1 || restir); // A regenerating arm timed only where it regenerates: the
             // viewport's single launches and a render's last samples run, their trial step waiting
             if (timing && waving && !trial.warm) timing = false, trial.warm = true; // The waves' first, untimed
             if (waving && !scene.waveState) scene.waveState = (unsigned char*)allocate(pixels * WAVE_STATE_BYTES),
@@ -1283,7 +1284,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                         wave.data.waveStop = k < unsigned(waveStops) ? k + 1 : WAVE_ENDED, wave.data.waveResume = k;
                         walked.data = wave.data; // Both records, adjacent, at once
                         CHECK(cuMemcpyHtoD(own.raygenRecord, &wave, 2 * sizeof(Record)));
-                        CHECK(launchFitting(w.pipeline, nullptr, launch, sizeof(params), &own, n, 1, 1));
+                        CHECK(launchFitting(w.pipeline, nullptr, launch, sizeof(params), &own,
+                            k ? n : view.width, k ? 1 : view.height, 1));
                         if (wave.data.waveStop == WAVE_ENDED) break;
                         if (waveSort) sortPaths(sorts[0], sorts[1], sorts[2], (CUdeviceptr)scene.waveKeys,
                             unsigned(pixels), scene.waveKeyCount, waveCounts, (CUdeviceptr)scene.wavePerm, waveLive);
