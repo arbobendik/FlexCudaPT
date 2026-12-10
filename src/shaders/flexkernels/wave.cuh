@@ -3287,42 +3287,48 @@ __device__ float3  clampContribution(float3  color_4, float clamp_2)
 
 __device__ void offer(Selection * sel_0, Reservoir candidate_1, float3  weight_1)
 {
-    float _S1006 = resamplingTarget(weight_1);
-    bool _S1007 = _S1006 > 0.0f;
-    bool _S1008;
-    if(_S1007)
+    float w_14 = resamplingTarget(weight_1);
+    bool _S1006 = w_14 > 0.0f;
+    bool _S1007;
+    if(_S1006)
     {
-        _S1008 = _S1006 < 3.00000000549775576e+38f;
+        _S1007 = w_14 < 3.00000000549775576e+38f;
     }
     else
     {
-        _S1008 = false;
+        _S1007 = false;
     }
-    bool _S1009 = !_S1008;
-    if(_S1009)
+    bool _S1008 = !_S1007;
+    if(_S1008)
     {
         return;
     }
-    uint _S1010 = extractBits_0(candidate_1.bounces, 30U, 1U);
-    bool _S1011 = _S1010 == 1U;
-    float _S1012 = sel_0->clamps.y;
-    float _S1013 = sel_0->clamps.x;
-    float _S1014 = _slang_select(_S1011, _S1013,_S1012);
-    float3  clamped_0 = clampContribution(weight_1, _S1014);
-    bool _S1015 = sel_0->sums;
-    if(_S1015)
+    uint _S1009 = extractBits_0(candidate_1.bounces, 30U, 1U);
+    bool _S1010 = _S1009 == 1U;
+    float _S1011 = sel_0->clamps.y;
+    float _S1012 = sel_0->clamps.x;
+    float _S1013 = _slang_select(_S1010, _S1012,_S1011);
+    float3  clamped_0 = clampContribution(weight_1, _S1013);
+    bool _S1014 = sel_0->sums;
+    if(_S1014)
     {
-        float3  _S1016 = sel_0->color + clamped_0;
-        sel_0->color = _S1016;
+        float3  _S1015 = sel_0->color + clamped_0;
+        sel_0->color = _S1015;
         return;
     }
-    float _S1017 = sel_0->w_sum + _S1006;
+    float w_15 = resamplingTarget(clamped_0);
+    bool _S1016 = !(w_15 > 0.0f);
+    if(_S1016)
+    {
+        return;
+    }
+    float _S1017 = sel_0->w_sum + w_15;
     sel_0->w_sum = _S1017;
     float3  _S1018 = sel_0->color + clamped_0;
     sel_0->color = _S1018;
     Random _S1019 = pcg(sel_0->random_state);
     sel_0->random_state = _S1019.state;
-    bool _S1020 = (_S1019.value * sel_0->w_sum) <= _S1006;
+    bool _S1020 = (_S1019.value * sel_0->w_sum) <= w_15;
     if(_S1020)
     {
         sel_0->r = candidate_1;
@@ -4317,7 +4323,7 @@ static __device__ __noinline__ ClosurePick_0 closuresPick_0(float3  in_dir_11, f
     return picked_0;
 }
 
-__device__ __forceinline__ SampleBSDF sheenVelvetSample(float3  v_10, float3  n_i_11, float n_i_dot_v_3, BSDFMaterial material_28, Weights w_14, uint random_state_14)
+__device__ __forceinline__ SampleBSDF sheenVelvetSample(float3  v_10, float3  n_i_11, float n_i_dot_v_3, BSDFMaterial material_28, Weights w_16, uint random_state_14)
 {
     float2  _S1217 = drawPair(random_state_14, 3U);
     float _S1218 = _S1217.x;
@@ -4326,17 +4332,17 @@ __device__ __forceinline__ SampleBSDF sheenVelvetSample(float3  v_10, float3  n_
     float3  _S1221 = tangentToWorld(make_float3 (_S1219 * (F32_cos((_S1220))), _S1218, _S1219 * (F32_sin((_S1220)))), n_i_11);
     float3  _S1222 = _S1221 + v_10;
     float3  _S1223 = ((((_S1222)) * make_float3(rnorm3df(((_S1222)).x, ((_S1222)).y, ((_S1222)).z))));
-    float3  _S1224 = sheenVelvetBSDF(_S1221, v_10, _S1223, n_i_11, material_28, w_14);
-    float _S1225 = sheenVelvetPDF(_S1218, n_i_dot_v_3, w_14);
+    float3  _S1224 = sheenVelvetBSDF(_S1221, v_10, _S1223, n_i_11, material_28, w_16);
+    float _S1225 = sheenVelvetPDF(_S1218, n_i_dot_v_3, w_16);
     return SampleBSDF_x24init_0(_S1221, _S1224, random_state_14, false, 4U, _S1225);
 }
 
-__device__ __forceinline__ SampleBSDF coatSample(float3  in_dir_12, float3  v_11, float3  coat_h_4, CoatFrame coat_frame_5, Weights w_15, uint random_state_15)
+__device__ __forceinline__ SampleBSDF coatSample(float3  in_dir_12, float3  v_11, float3  coat_h_4, CoatFrame coat_frame_5, Weights w_17, uint random_state_15)
 {
     float3  _S1226 = reflect_0(in_dir_12, coat_h_4);
     float3  _S1227 = ((((_S1226)) * make_float3(rnorm3df(((_S1226)).x, ((_S1226)).y, ((_S1226)).z))));
-    float3  _S1228 = coatBSDF(w_15);
-    float _S1229 = coatPDF(v_11, coat_h_4, coat_frame_5, w_15);
+    float3  _S1228 = coatBSDF(w_17);
+    float _S1229 = coatPDF(v_11, coat_h_4, coat_frame_5, w_17);
     return SampleBSDF_x24init_0(_S1227, _S1228, random_state_15, false, 5U, _S1229);
 }
 
@@ -4350,21 +4356,21 @@ __device__ float3  sampleCosWeightedHemisphere(float random_1_0, float random_2_
     return make_float3 (_S1232, _S1234, _S1233);
 }
 
-__device__ __forceinline__ SampleBSDF diffuseSample(float u_5, float3  n_i_12, float n_i_dot_v_4, BSDFMaterial material_29, Weights w_16, uint random_state_16)
+__device__ __forceinline__ SampleBSDF diffuseSample(float u_5, float3  n_i_12, float n_i_dot_v_4, BSDFMaterial material_29, Weights w_18, uint random_state_16)
 {
     float2  _S1235 = drawPair(random_state_16, 3U);
     float3  _S1236 = sampleCosWeightedHemisphere(_S1235.x, _S1235.y);
-    bool _S1237 = u_5 < (w_16.p_diffuse * w_16.translucent_share);
+    bool _S1237 = u_5 < (w_18.p_diffuse * w_18.translucent_share);
     float _S1238 = _S1236.y;
     float _S1239 = - _S1238;
     float _S1240 = _slang_select(_S1237, _S1239,_S1238);
     float3  _S1241 = tangentToWorld(make_float3 (_S1236.x, _S1240, _S1236.z), n_i_12);
-    float3  _S1242 = diffuseBSDF(_S1241, n_i_12, material_29, w_16);
-    float _S1243 = diffusePDF(_S1240, n_i_dot_v_4, material_29, w_16);
+    float3  _S1242 = diffuseBSDF(_S1241, n_i_12, material_29, w_18);
+    float _S1243 = diffusePDF(_S1240, n_i_dot_v_4, material_29, w_18);
     return SampleBSDF_x24init_0(_S1241, _S1242, random_state_16, _S1237, 0U, _S1243);
 }
 
-__device__ __forceinline__ SampleBSDF toonSample(float3  n_i_13, ToonProfile profile_3, Weights w_17, uint random_state_17)
+__device__ __forceinline__ SampleBSDF toonSample(float3  n_i_13, ToonProfile profile_3, Weights w_19, uint random_state_17)
 {
     float2  _S1244 = drawPair(random_state_17, 3U);
     float _S1245 = _S1244.x * profile_3.norm / 6.28318548202514648f;
@@ -4410,27 +4416,27 @@ __device__ __forceinline__ SampleBSDF toonSample(float3  n_i_13, ToonProfile pro
     float _S1261 = 6.28318548202514648f * _S1244.y;
     float _S1262 = (F32_sin((t_3)));
     float3  _S1263 = tangentToWorld(make_float3 (_S1262 * (F32_cos((_S1261))), (F32_cos((t_3))), _S1262 * (F32_sin((_S1261)))), profile_3.axis);
-    float3  _S1264 = toonBSDF(_S1263, n_i_13, profile_3, w_17);
+    float3  _S1264 = toonBSDF(_S1263, n_i_13, profile_3, w_19);
     bool _S1265 = (dot_0(n_i_13, _S1263)) < 0.0f;
-    float _S1266 = toonPDF(_S1263, n_i_13, profile_3, w_17);
+    float _S1266 = toonPDF(_S1263, n_i_13, profile_3, w_19);
     return SampleBSDF_x24init_0(_S1263, _S1264, random_state_17, _S1265, 6U, _S1266);
 }
 
-__device__ __forceinline__ SampleBSDF refractSample(float3  ggx_n_2, float3  n_i_14, float alpha_7, AnisotropicFrame frame_5, BSDFMaterial material_30, Weights w_18, float pdf_h_2, float eta_i_10, float eta_o_9, uint random_state_18)
+__device__ __forceinline__ SampleBSDF refractSample(float3  ggx_n_2, float3  n_i_14, float alpha_7, AnisotropicFrame frame_5, BSDFMaterial material_30, Weights w_20, float pdf_h_2, float eta_i_10, float eta_o_9, uint random_state_18)
 {
-    float _S1267 = maskingG1(w_18.refracted, n_i_14, -1.0f, alpha_7, frame_5);
-    float3  _S1268 = refractBSDF(_S1267, material_30, w_18);
-    float _S1269 = refractPDF(dot_0(w_18.refracted, ggx_n_2), pdf_h_2, w_18, eta_i_10, eta_o_9);
-    return SampleBSDF_x24init_0(w_18.refracted, _S1268, random_state_18, true, 1U, _S1269);
+    float _S1267 = maskingG1(w_20.refracted, n_i_14, -1.0f, alpha_7, frame_5);
+    float3  _S1268 = refractBSDF(_S1267, material_30, w_20);
+    float _S1269 = refractPDF(dot_0(w_20.refracted, ggx_n_2), pdf_h_2, w_20, eta_i_10, eta_o_9);
+    return SampleBSDF_x24init_0(w_20.refracted, _S1268, random_state_18, true, 1U, _S1269);
 }
 
-__device__ __forceinline__ SampleBSDF reflectSample(float3  in_dir_13, float3  ggx_n_3, float3  n_i_15, float alpha_8, AnisotropicFrame frame_6, Weights w_19, float pdf_h_3, uint random_state_19)
+__device__ __forceinline__ SampleBSDF reflectSample(float3  in_dir_13, float3  ggx_n_3, float3  n_i_15, float alpha_8, AnisotropicFrame frame_6, Weights w_21, float pdf_h_3, uint random_state_19)
 {
     float3  _S1270 = reflect_0(in_dir_13, ggx_n_3);
     float3  _S1271 = ((((_S1270)) * make_float3(rnorm3df(((_S1270)).x, ((_S1270)).y, ((_S1270)).z))));
     float _S1272 = maskingG1(_S1271, n_i_15, 1.0f, alpha_8, frame_6);
-    float3  _S1273 = reflectBSDF(_S1272, w_19);
-    float _S1274 = reflectPDF(pdf_h_3, w_19);
+    float3  _S1273 = reflectBSDF(_S1272, w_21);
+    float _S1274 = reflectPDF(pdf_h_3, w_21);
     return SampleBSDF_x24init_0(_S1271, _S1273, random_state_19, false, 2U, _S1274);
 }
 
@@ -8647,11 +8653,11 @@ static __device__ Domain Domain_x24init_0(float3  x0_0, float3  x1_0, FKHit * hi
 
 static __device__ WaveState_0 noWave_0()
 {
-    WaveState_0 w_20;
-    (&w_20)->stop_1 = 4294967295U;
-    (&w_20)->resume_0 = false;
-    (&w_20)->suspended_0 = false;
-    return w_20;
+    WaveState_0 w_22;
+    (&w_22)->stop_1 = 4294967295U;
+    (&w_22)->resume_0 = false;
+    (&w_22)->suspended_0 = false;
+    return w_22;
 }
 
 __device__ uint noiseOrigin(uint2  p_8, uint k_16)
@@ -8961,10 +8967,10 @@ __device__ float3  straightThrough(BSDFMaterial material_35)
     return make_float3 (material_35.transmission * (1.0f - material_35.metallic)) * sqrt_0(material_35.albedo);
 }
 
-__device__ float hairRow(float3  in_dir_18, float3  t_6, float3  out_dir_5, uint p_9, float w_21, float alpha_9, uint nt_0)
+__device__ float hairRow(float3  in_dir_18, float3  t_6, float3  out_dir_5, uint p_9, float w_23, float alpha_9, uint nt_0)
 {
     uint _S2258 = p_9 % 4U;
-    float _S2259 = w_21 * HAIR_WIDTHS_0[_S2258];
+    float _S2259 = w_23 * HAIR_WIDTHS_0[_S2258];
     float _S2260 = (F32_asin((clamp_0(dot_0(out_dir_5, t_6), -1.0f, 1.0f)))) - (F32_asin((clamp_0(dot_0(in_dir_18, t_6), -1.0f, 1.0f)))) - HAIR_TILTS_0[_S2258] * alpha_9;
     return ((F32_asinh((_S2260 / _S2259))) / (F32_asinh((3.14159274101257324f / _S2259))) + 1.0f) * 0.5f * float(nt_0);
 }
@@ -8976,11 +8982,11 @@ __device__ float hairColumn(float3  in_dir_19, float3  t_7, float3  out_dir_6, u
     return (F32_frac((((F32_atan2((_S2261.z), (_S2261.x + 1.17549435082228751e-38f))) - (F32_atan2((- _S2262.z), (1.17549435082228751e-38f - _S2262.x)))) / 6.28318548202514648f + 0.5f))) * float(np_0);
 }
 
-__device__ float3  hairDirection(float3  in_dir_20, float3  t_8, uint p_10, float row_0, float column_0, float w_22, float alpha_10, uint nt_1, uint np_1)
+__device__ float3  hairDirection(float3  in_dir_20, float3  t_8, uint p_10, float row_0, float column_0, float w_24, float alpha_10, uint nt_1, uint np_1)
 {
     float3  _S2263 = worldToTangent(in_dir_20, t_8);
     uint _S2264 = p_10 % 4U;
-    float _S2265 = w_22 * HAIR_WIDTHS_0[_S2264];
+    float _S2265 = w_24 * HAIR_WIDTHS_0[_S2264];
     float _S2266 = (F32_asin((clamp_0(dot_0(in_dir_20, t_8), -1.0f, 1.0f)))) + HAIR_TILTS_0[_S2264] * alpha_10 + _S2265 * (F32_sinh(((row_0 * 2.0f / float(nt_1) - 1.0f) * (F32_asinh((3.14159274101257324f / _S2265))))));
     float _S2267 = column_0 * 2.0f * 3.14159274101257324f / float(np_1) - 3.14159274101257324f + (F32_atan2((- _S2263.z), (1.17549435082228751e-38f - _S2263.x)));
     float _S2268 = (F32_cos((_S2266)));

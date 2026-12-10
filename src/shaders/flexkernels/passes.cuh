@@ -2982,42 +2982,48 @@ struct Selection
 
 __device__ void offer(Selection * sel_0, Reservoir candidate_0, float3  weight_1)
 {
-    float _S853 = resamplingTarget(weight_1);
-    bool _S854 = _S853 > 0.0f;
-    bool _S855;
-    if(_S854)
+    float w_17 = resamplingTarget(weight_1);
+    bool _S853 = w_17 > 0.0f;
+    bool _S854;
+    if(_S853)
     {
-        _S855 = _S853 < 3.00000000549775576e+38f;
+        _S854 = w_17 < 3.00000000549775576e+38f;
     }
     else
     {
-        _S855 = false;
+        _S854 = false;
     }
-    bool _S856 = !_S855;
-    if(_S856)
+    bool _S855 = !_S854;
+    if(_S855)
     {
         return;
     }
-    uint _S857 = extractBits_0(candidate_0.bounces, 30U, 1U);
-    bool _S858 = _S857 == 1U;
-    float _S859 = sel_0->clamps.y;
-    float _S860 = sel_0->clamps.x;
-    float _S861 = _slang_select(_S858, _S860,_S859);
-    float3  clamped_0 = clampContribution(weight_1, _S861);
-    bool _S862 = sel_0->sums;
-    if(_S862)
+    uint _S856 = extractBits_0(candidate_0.bounces, 30U, 1U);
+    bool _S857 = _S856 == 1U;
+    float _S858 = sel_0->clamps.y;
+    float _S859 = sel_0->clamps.x;
+    float _S860 = _slang_select(_S857, _S859,_S858);
+    float3  clamped_0 = clampContribution(weight_1, _S860);
+    bool _S861 = sel_0->sums;
+    if(_S861)
     {
-        float3  _S863 = sel_0->color + clamped_0;
-        sel_0->color = _S863;
+        float3  _S862 = sel_0->color + clamped_0;
+        sel_0->color = _S862;
         return;
     }
-    float _S864 = sel_0->w_sum + _S853;
+    float w_18 = resamplingTarget(clamped_0);
+    bool _S863 = !(w_18 > 0.0f);
+    if(_S863)
+    {
+        return;
+    }
+    float _S864 = sel_0->w_sum + w_18;
     sel_0->w_sum = _S864;
     float3  _S865 = sel_0->color + clamped_0;
     sel_0->color = _S865;
     Random _S866 = pcg(sel_0->random_state);
     sel_0->random_state = _S866.state;
-    bool _S867 = (_S866.value * sel_0->w_sum) <= _S853;
+    bool _S867 = (_S866.value * sel_0->w_sum) <= w_18;
     if(_S867)
     {
         sel_0->r = candidate_0;
