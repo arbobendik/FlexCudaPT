@@ -1911,7 +1911,8 @@ extern "C" __device__ void __direct_callable__wave(unsigned path, unsigned resum
 }
 extern "C" __global__ void __raygen__wave() {
     const Scene& scene = *(const Scene*)optixGetSbtDataPointer();
-    const unsigned t = optixGetLaunchIndex().x;
+    const uint3 idx = optixGetLaunchIndex();
+    const unsigned t = idx.y * optixGetLaunchDimensions().x + idx.x;
     optixDirectCall<void, unsigned, unsigned, unsigned>(0, scene.waveResume ? scene.wavePerm[t] : t,
         scene.waveResume != 0, scene.waveStop);
 }
