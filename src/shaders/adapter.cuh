@@ -233,15 +233,21 @@ static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 ori
     const float3 n = smoothNormal(scene, at);
     const Ray ray{depth == 0, false, lobe, float(depth), hit.distance, width, 0,
         depth == 0 ? raster : make_float2(-1, -1)};
-    FKSurface surface = walkSurface(scene, at, shade<true>(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
-        ray), hitPosition(scene, scene.vertices, at), random_state);
-    const Op* table = scene.ops + scene.materials[key(scene, at)].program;
-    if (used(CLOSURES) && (table->code & CODE) == CLOSURES) {
-        surface.closure_offset = closureSlots(), surface.closure_count = table->height;
-        for (unsigned k = 0; k < table->height; ++k)
-            scene.closures[surface.closure_offset + k] = {walkMaterial(shade(scene, at.instance, at.triangle, at.uv.x,
-                at.uv.y, n, dir, ray, false, table[k].texel)), shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y,
-                n, dir, ray, false, table[k].width).emissive.x};
+    const unsigned root = scene.materials[key(scene, at)].program;
+    const Op* table = scene.ops + root;
+    const unsigned closures = used(CLOSURES) && (table->code & CODE) == CLOSURES ? table->height : 0;
+    const unsigned offset = closures ? closureSlots() : 0;
+    const HitFrame f = hitFrame(scene, at.instance, at.triangle, at.uv.x, at.uv.y, dir, ray);
+    FKSurface surface;
+    for (unsigned step = 0; step <= 2 * closures; ++step) {
+        const unsigned program = step == 0 ? root : step <= closures ? table[step - 1].texel
+            : table[step - 1 - closures].width;
+        const Surface shaded = shade<true>(scene, program, n, f.tbn, f.point, -dir, f.backfacing, f.cone, f.info,
+            f.material);
+        if (step == 0) surface = walkSurface(scene, at, shaded, hitPosition(scene, scene.vertices, at), random_state),
+            surface.closure_offset = offset, surface.closure_count = closures;
+        else if (step <= closures) scene.closures[offset + step - 1].material = walkMaterial(shaded);
+        else scene.closures[offset + step - 1 - closures].weight = shaded.emissive.x;
     }
     if (used(GUIDED) && scene.guiding)
         guide(scene, surface, dir, hit.distance, depth, lobe, hitPosition(scene, scene.vertices, at));
