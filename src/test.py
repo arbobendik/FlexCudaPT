@@ -3276,6 +3276,37 @@ for device in ('OPTIX', 'VULKAN'):
     preferences.device = device
     assert render().mean() < 0.01, ('shadowless seen', device)
 bpy.data.objects.remove(roof), bpy.data.objects.remove(glow)  # The sun alone again, as the shells below take it
+# A lamp casting no shadow lights the floor under a black roof as without it, whichever way its light is met from: the
+# BSDF rays the roof blocks count nothing and the light samples all (a Cast Shadow lamp's roof leaves the floor dark)
+sun.energy = 0
+(lamp := add(bpy.data.lights.new('shadowless lamp', 'AREA'), (0, 0, 2.5))).data.shape = 'DISK'
+lamp.data.size, lamp.data.energy, lamp.data.use_shadow, scene.flex_samples = 200, math.pi ** 2 * 100 ** 2, False, 128
+for device in ('OPTIX', 'VULKAN'):
+    preferences.device = device
+    open_sky = render().mean()
+    plane('lamp roof', 0, size=300).inputs['Base Color'].default_value = (0, 0, 0, 1)
+    bpy.data.objects['lamp roof'].location.z = 1.5
+    for lamp.data.use_shadow, due in ((False, open_sky), (True, 0)):
+        assert numpy.isclose(render().mean(), due, rtol=0.01, atol=0.01), ('shadowless lamp', lamp.data.use_shadow,
+            device)
+    bpy.data.objects.remove(bpy.data.objects['lamp roof'])
+# Met by a specular chain, which light sampling does not reach, it keeps all its light: seen in a mirror floor, and
+# straight through a sheet of smooth glass looking up
+floor.inputs['Metallic'].default_value, floor.inputs['Roughness'].default_value = 1, 0
+for device in ('OPTIX', 'VULKAN'):
+    preferences.device = device
+    assert numpy.isclose(render().mean(), 1, rtol=0.02), ('shadowless lamp in a mirror', device)
+floor.inputs['Metallic'].default_value, floor.inputs['Roughness'].default_value = 0, 1
+(glass := plane('lamp glass', 0, size=300)).inputs['Transmission Weight'].default_value = 1
+glass.inputs['Roughness'].default_value = 0
+bpy.data.objects['lamp glass'].location.z, scene.camera.rotation_euler.x = 1.5, math.pi
+for device in ('OPTIX', 'VULKAN'):
+    preferences.device = device
+    assert numpy.isclose(render().mean(), 1, rtol=0.02), ('shadowless lamp through glass', device)
+scene.camera.rotation_euler.x = 0
+bpy.data.objects.remove(bpy.data.objects['lamp glass'])
+bpy.data.objects.remove(lamp)
+sun.energy, scene.flex_samples = math.pi, 64
 # A sphere light occludes nothing, as Cycles' lights: the sun reaches the floor through a camera-hidden point light of
 # radius 1 centered 2.5 over it, whose own 0.01 W adds 0.01 / (4 pi^2 2.5^2) there, and through one of no power
 # centered 0.5 over it, which the floor and the camera lie within; the floor holds one, as before, on both backends

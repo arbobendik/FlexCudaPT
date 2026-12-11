@@ -1779,7 +1779,8 @@ struct VkScene : IScene {
     uint4 lightNode(uint n) {
         const LightNode node = scene.lights[n];
         return uint4(min(uint(node.leaf), 2), node.instance,
-            node.leaf >= 2 ? 0 : node.child - scene.instances[node.instance].first, max(uint(node.leaf), 2) - 2);
+            node.leaf >= 2 ? node.leaf >> 3 : node.child - scene.instances[node.instance].first,
+            max(uint(node.leaf) & 7, 2) - 2);
     }
     uint lightSecond(uint n) { return scene.lights[n].child; }
     // A light's slot, its triangle's number or a lamp's material's; none of a strand
