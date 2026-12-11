@@ -246,8 +246,9 @@ struct Scene {
     // Wavefront path regeneration (OptiX): each path's state where its walk suspended and the key it suspended with,
     // WAVE_ENDED once it ended; the order a resuming launch takes them in, the vertex its walks suspend at (WAVE_ENDED:
     // none), whether it resumes, and the keys' count (material slots, then a miss bucket)
-    unsigned char* waveState; unsigned* waveKeys; unsigned* wavePerm; unsigned waveStop, waveResume, waveKeyCount;
+    unsigned char *waveState, *waveSelect; unsigned* waveKeys; unsigned* wavePerm; unsigned waveStop, waveResume, waveKeyCount;
 #endif
 };
-// A wave path's state, the walk's WaveState exactly (checked where it is stored), and the key of a path that ended
-constexpr unsigned WAVE_STATE_BYTES = 560, WAVE_ENDED = 0xFFFFFFFFu;
+// A wave path's state, the walk's WaveState exactly (checked where it is stored), its ReSTIR selection's, the walk's
+// WaveSelect exactly, kept apart where ReSTIR runs, and the key of a path that ended
+constexpr unsigned WAVE_STATE_BYTES = 424, WAVE_SELECT_BYTES = 136, WAVE_ENDED = 0xFFFFFFFFu;

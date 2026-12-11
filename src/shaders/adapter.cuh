@@ -568,6 +568,14 @@ template <class T> static __device__ void fcptWaveSave(unsigned path, const T& s
 template <class T> static __device__ void fcptWaveLoad(unsigned path, T* state) {
     *state = ((const T*)hookScene().waveState)[path];
 }
+// A suspended path's ReSTIR selection, at its index in selections of the walk's own size, where ReSTIR runs
+template <class T> static __device__ void fcptWaveSelectSave(unsigned path, const T& selection) {
+    static_assert(sizeof(T) == WAVE_SELECT_BYTES && alignof(T) <= 16, "a wave path's selection the buffer's stride exactly");
+    ((T*)hookScene().waveSelect)[path] = selection;
+}
+template <class T> static __device__ void fcptWaveSelectLoad(unsigned path, T* selection) {
+    *selection = ((const T*)hookScene().waveSelect)[path];
+}
 // The hit's material's program (its first row), the last key for a miss (the path escapes at its next vertex)
 static __device__ unsigned fcptWaveKey(FKHit hit) {
     const unsigned n = hookScene().waveKeyCount;
