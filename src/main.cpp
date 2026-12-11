@@ -53,6 +53,8 @@ constexpr bool programmed(unsigned pass) {
         && pass != PASS_DUPLICATES;
 #endif
 }
+// Frames a persisting view without reservoirs of its own runs first, to fill them: their colours dropped
+constexpr unsigned WARMUP = 4;
 constexpr unsigned NATIVE_AFTER = 8; // Launches of the scene's steps whose calls choose its native programs
 constexpr size_t PARAMS_SIZE = offsetof(Params, noise) + sizeof(unsigned); // An op set's bytes, without its padding
 
@@ -1166,9 +1168,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #endif
         // Samples launched: regenerating, up to REGENERATED a launch, each a frame
         launched = 0;
-        for (unsigned batch = 1; launched < request.launches && done < samples; launched += batch, done += batch,
-            scene.sample += batch, scene.frame += batch) {
+        bool warm = false; // Whether this frame fills the reservoirs, counting as none of the samples
+        for (unsigned batch = 1; launched < request.launches && done < samples; launched += !warm * batch,
+            done += !warm * batch, scene.sample += batch, scene.frame += batch) {
             batch = 1;
+            warm = persist && !reused && scene.sample < WARMUP;
             [[maybe_unused]] bool waving = false; // This sample's paths in waves, of the tier's wave module
 #ifndef VK_VERSION_1_0
             // Regenerating once the tier's regenerating module compiled, begun at the view's first launch on the tier
@@ -1204,7 +1208,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (waving && !scene.waveState) scene.waveState = (unsigned char*)allocate(pixels * WAVE_STATE_BYTES),
                 scene.waveKeys = (unsigned*)allocate(pixels * sizeof(unsigned)),
                 scene.wavePerm = (unsigned*)allocate(pixels * sizeof(unsigned));
-            waved += waving;
+            waved += waving && !warm;
             if (timing) CHECK(cuEventRecord(trialFrom, nullptr));
 #endif
             scene.items = batch > 1 ? batch * unsigned(pixels) : 0;
@@ -1218,7 +1222,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // reads the initial reservoirs as its temporal ones, the records' pointer naming them
             const bool reproject = scene.sample == 0 && reused;
             const bool temporal = reproject || (persist && (reused || scene.sample > 0));
-            temporals += temporal && restir; // Where its pass launches
+            temporals += temporal && restir && !warm; // Where its pass launches
             Scene framed = scene;
             if (temporal) framed.temporal = scene.temporal, framed.temporalHead = scene.temporalHead,
                 framed.temporalBounces = scene.temporalBounces;
@@ -1327,6 +1331,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #endif
             scene.previousCamera = scene.camera, scene.previousCameraProjection = scene.cameraProjection;
             scene.previousJitter = scene.jitter;
+            if (warm) CHECK(cuMemsetD32((CUdeviceptr)scene.accumulation, 0, 4 * pixels));
         }
         // On a persisting view each frame, whose reservoirs and camera the next frame reprojects from
         if ((!reused || persist) && launched && done == samples && view.settings.restir) {
