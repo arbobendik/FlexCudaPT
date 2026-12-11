@@ -206,7 +206,7 @@ struct Scene {
     ReservoirTail *previous, *initial, *temporal; uint4 *previousHead, *initialHead, *temporalHead;
     unsigned *previousBounces, *initialBounces, *temporalBounces;
     float* duplication; Shift* shifts; char2* pairing[3];
-    unsigned frame; Camera previousCamera; Settings settings;
+    unsigned frame, sample; Camera previousCamera; Settings settings; // Random numbers, run on over frames; samples
     float4* mean; float2* flow; float* trust; unsigned *seen, *previousSeen; float3* previousVertices;
     Camera denoisedCamera;
     unsigned long long anchorHandle; float3 *anchorVertices, *anchorNormals; LightNode* anchorLights;

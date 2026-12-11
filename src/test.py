@@ -4077,8 +4077,9 @@ for bsdf, color in ((shown, (0.8, 0.1, 0.1, 1)), (floor, (0.8, 0.8, 0.8, 1)), (h
     bsdf.inputs['Base Color'].default_value, bsdf.inputs['Roughness'].default_value = color, 1
 sun = add(bpy.data.lights.new('reused sun', 'SUN'), (0, 0, 0), (0.8, 0, 0.6))
 sun.data.angle, sun.data.energy = 0.05, 3
-counts, trace, device = [], flex.Flex.trace, preferences.device  # The samples each trace of the frames has
-flex.Flex.trace = lambda self, *args: (traced := trace(self, *args), counts.append(int(traced[1][0, 0, 3])))[0]
+counts, reusing, trace, device = [], [], flex.Flex.trace, preferences.device  # The samples of each trace of the frames
+flex.Flex.trace = lambda self, *args: (traced := trace(self, *args), counts.append(int(traced[1][0, 0, 3])),
+    reusing.append(self.temporals))[0]  # And those that reused reservoirs: all of an animation's, none of a still's
 for kept, animate in ((True, lambda: (setattr(bpy.data.objects['shown'], 'hide_render', True), keys(
         bpy.data.objects['hidden'], 'location', (-0.8, 0, 0.5), (0.8, 0, 0.5)))), (False, lambda: (keys(
         bpy.data.objects['shown'], 'hide_render', True, False), keys(bpy.data.objects['hidden'], 'hide_render', False,
@@ -4091,8 +4092,10 @@ for kept, animate in ((True, lambda: (setattr(bpy.data.objects['shown'], 'hide_r
         frame = numpy.array(bpy.data.images.load(scene.render.frame_path(frame=2)).pixels).reshape(SIZE, SIZE, 4)[
             ..., :3]
         assert counts[-1] == (192 if kept else 256), ('reused frame', kept, preferences.device, counts)
+        assert reusing[-1] == counts[-1], ('reservoirs persist', kept, preferences.device, reusing[-1], counts[-1])
         scene.frame_set(2)
         alone = render()
+        assert reusing[-1] == 0, ('a still reuses none', kept, preferences.device, reusing[-1])
         assert abs(frame.mean() / alone.mean() - 1) < 0.01, ('reused frame as alone', kept, preferences.device,
             frame.mean(), alone.mean())
 scene.flex_samples = 128  # Reuse Samples above Samples: the reused frame traces its 192, not started over past 128
@@ -4103,6 +4106,25 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     counts[:] = []
     bpy.ops.render.render(animation=True, scene=scene.name)
     assert counts[-1] == 192, ('reused past the samples', preferences.device, counts)
+# A camera focusing on what it follows moves its focus plane a little each frame: the frame still reuses the last one's
+# reservoirs, its mean within 1% of the same frame alone, as one whose camera stays
+scene.flex_samples, lens = 256, scene.camera.data
+lens.dof.use_dof, lens.dof.aperture_fstop = True, 8
+for preferences.device in ('OPTIX', 'VULKAN'):
+    for animated in (*bpy.data.objects, lens): animated.animation_data_clear()
+    bpy.data.objects['shown'].hide_render, bpy.data.objects['hidden'].hide_render = True, False
+    keys(bpy.data.objects['hidden'], 'location', (-0.8, 0, 0.5), (0.8, 0, 0.5))
+    keys(lens.dof, 'focus_distance', 5.0, 5.01)
+    counts[:] = []
+    bpy.ops.render.render(animation=True, scene=scene.name)
+    frame = numpy.array(bpy.data.images.load(scene.render.frame_path(frame=2)).pixels).reshape(SIZE, SIZE, 4)[..., :3]
+    assert counts[-1] == 192 and reusing[-1] == 192, ('reused with a moving focus plane', preferences.device, counts,
+        reusing)
+    scene.frame_set(2)
+    alone = render()
+    assert abs(frame.mean() / alone.mean() - 1) < 0.01, ('focus plane moved as alone', preferences.device,
+        frame.mean(), alone.mean())
+lens.dof.use_dof = False
 flex.Flex.trace, preferences.device = trace, device
 
 # An orthographic view projects in parallel: two unit squares, one 3 units further, cover alike (64 / 3)^2 pixels in a
