@@ -10,9 +10,9 @@ COLOR = (0.8, 0.2, 0.1)
 TEXELS = ((1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1))  # 2x2 texture, bottom row first
 SKY = (0.1, 0.2, 0.4)
 
-def lightpaths(scene):  # Cycles' light paths as Flex traced before reading them: 16 bounces of any kind, unclamped
+def lightpaths(scene):  # Cycles' light paths as Flex traced before reading them: 16 bounces of any kind
     c = scene.cycles
-    c.max_bounces, c.sample_clamp_indirect, c.blur_glossy = 16, 0, 0
+    c.max_bounces, c.blur_glossy = 16, 0
     for name in ('diffuse', 'glossy', 'transmission', 'volume', 'transparent_max'): setattr(c, name + '_bounces', 30)
 
 def new(name, size=SIZE, samples=256, sky=SKY):  # Scene Flex renders into an EXR, size x size pixels, under the sky
@@ -826,9 +826,9 @@ module['quality'] = lambda scene, viewport: quality(scene, False)
 # panels drawn for Flex
 untouched, lit = bpy.data.scenes.new('untouched'), new('lit')
 lit.cycles.diffuse_bounces, lit.cycles.sample_clamp_direct, lit.cycles.caustics_refractive = 40, 5.5, False
-assert flex.light_paths(untouched) == (12, 4, 4, 12, 0, 8, 0, 10, 1, 3) and flex.light_paths(lit) == (16, 30, 30, 30,
-    30, 30, 5.5, 0, 0, 1) and flex.settings(lit, True, 'VULKAN', 8, 8)[3:16] == (16, 1, 0, 512, 30, 30, 30, 30, 30,
-    5.5, 0, 0, 1) and all(getattr(bpy.types, name).poll(context) for name in flex.LIGHT_PATH_PANELS), 'light paths'
+assert flex.light_paths(untouched) == (12, 4, 4, 12, 0, 8, 0, 0, 1, 3) and flex.light_paths(lit) == (16, 30, 30, 30,
+    30, 30, 0, 0, 0, 1) and flex.settings(lit, True, 'VULKAN', 8, 8)[3:16] == (16, 1, 0, 512, 30, 30, 30, 30, 30,
+    0, 0, 0, 1) and all(getattr(bpy.types, name).poll(context) for name in flex.LIGHT_PATH_PANELS), 'light paths'
 bpy.data.scenes.remove(untouched)
 # A scene saved before the viewport's copies opens with them as the settings it was traced with
 saved, path = new('saved'), bpy.app.tempdir + 'saved.blend'
@@ -6847,7 +6847,7 @@ tree.links.new(tree.nodes['Diffuse BSDF'].outputs[0], mix.inputs[1]), tree.links
 tree.links.new(mix.outputs[0], tree.nodes['Add Shader'].inputs[0])
 mixed.cycles.caustics_reflective = False
 # Four Transparent BSDF sheets before an emitter: seen through them while 4 transparent bounces are allowed, not at 3.
-# Seen straight, an emitter of 10 reads the direct light clamp, the world too; past two mirrors, the indirect one
+# Seen straight, an emitter of 10 reads 10 whatever Cycles' clamps are, the world too, as past two mirrors
 def looking(name):  # The black world's scene, its orthographic camera looking down from height 1
     made = new(name, 16, 16, (0, 0, 0))
     made.camera = bpy.data.objects.new(name, bpy.data.cameras.new(name))
@@ -6891,11 +6891,9 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     soft, blurred.cycles.blur_glossy = render(blurred, 16), 0
     assert noise(soft) < 0.8 * noise(sharp) and abs(soft.mean() / sharp.mean() - 1) < 0.2, ('filter glossy',
         preferences.device, noise(soft), noise(sharp), soft.mean(), sharp.mean())
-    for made, clamp, expected in ((facing, 'direct', 5.5), (bright, 'direct', 5.5), (mirrored, 'indirect', 3)):
-        for value, read in ((expected, expected), (0, 10)):
-            setattr(made.cycles, f'sample_clamp_{clamp}', value)
-            assert numpy.allclose(render(made, 16), read, atol=0.01), (f'{clamp} clamp', made.name, value,
-                preferences.device)
+    for made in (facing, bright, mirrored):  # Flex clamps no sample: with Cycles' clamps set, 10 passes unchanged
+        made.cycles.sample_clamp_direct, made.cycles.sample_clamp_indirect = 5.5, 3
+        assert numpy.allclose(render(made, 16), 10, atol=0.01), ('no clamp', made.name, preferences.device)
 preferences.device = 'OPTIX'
 # The kinds the rows above leave: four Refraction BSDF sheets of index 1.0001 before the emitter, seen through while 3
 # transmission bounces are allowed, not at 2 (Cycles: 9.96, 9.96, 0; Flex: 10, 10, 0 at 4, 3, 2; near 1 so Flex's
