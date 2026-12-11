@@ -3476,11 +3476,6 @@ struct WaveState_0
     bool layered_0;
     float min_pdf_0;
     bool diffused_0;
-    Reservoir sel_r_0;
-    float sel_w_sum_0;
-    uint sel_random_state_0;
-    FKHit dom_hit_0;
-    FKHit path_hit_0;
     uint stop_1;
     bool resume_0;
     bool suspended_0;
@@ -8659,6 +8654,15 @@ static __device__ WaveState_0 noWave_0()
     return w_20;
 }
 
+struct WaveSelect_0
+{
+    Reservoir sel_r_0;
+    float sel_w_sum_0;
+    uint sel_random_state_0;
+    FKHit dom_hit_0;
+    FKHit path_hit_0;
+};
+
 __device__ uint noiseOrigin(uint2  p_8, uint k_16)
 {
     uint _S2151 = ((p_8.x) >> 11U) | (((p_8.y) >> 11U) << 4U);
@@ -8717,6 +8721,7 @@ static __device__ void wave_1(uint path_0, bool resume_1, uint stop_2)
     Domain dom_1 = _S2181;
     WaveState_0 _S2182 = noWave_0();
     WaveState_0 wave_2 = _S2182;
+    WaveSelect_0 kept_0;
     if(resume_1)
     {
         fcptWaveLoad((path_0), (&wave_2));
@@ -8727,9 +8732,10 @@ static __device__ void wave_1(uint path_0, bool resume_1, uint stop_2)
         bool _S2183 = !(&sel_4)->sums;
         if(_S2183)
         {
-            (&sel_4)->r = (&wave_2)->sel_r_0;
-            (&sel_4)->w_sum = (&wave_2)->sel_w_sum_0;
-            (&sel_4)->random_state = (&wave_2)->sel_random_state_0;
+            fcptWaveSelectLoad((path_0), (&kept_0));
+            (&sel_4)->r = (&kept_0)->sel_r_0;
+            (&sel_4)->w_sum = (&kept_0)->sel_w_sum_0;
+            (&sel_4)->random_state = (&kept_0)->sel_random_state_0;
         }
     }
     else
@@ -8754,7 +8760,7 @@ static __device__ void wave_1(uint path_0, bool resume_1, uint stop_2)
         (&sel_4)->random_state = _S2191;
         uint _S2192 = stream(_S2190, 0U);
         (&(&sel_4)->r)->seed = _S2192;
-        (&wave_2)->dom_hit_0 = (&dom_1)->hit;
+        (&kept_0)->dom_hit_0 = (&dom_1)->hit;
         uint _S2193 = (fcptFrame());
         uint _S2194 = (fcptSamples());
         uint _S2195 = _S2193 * _S2194;
@@ -8775,12 +8781,12 @@ static __device__ void wave_1(uint path_0, bool resume_1, uint stop_2)
             if(_S2204)
             {
                 Reservoir _S2205 = finalize(sel_4, 1.0f);
-                fcptStoreReservoirInitial((_S2166), (_S2205), ((&wave_2)->dom_hit_0));
+                fcptStoreReservoirInitial((_S2166), (_S2205), ((&kept_0)->dom_hit_0));
             }
             fcptWaveSave((path_0), (wave_2), (4294967295U));
             return;
         }
-        (&wave_2)->path_hit_0 = (&dom_1)->hit;
+        (&kept_0)->path_hit_0 = (&dom_1)->hit;
     }
     uint _S2206 = _slang_select(resume_1, (U32_max((stop_2), ((&wave_2)->b_4 + 1U))),stop_2);
     (&wave_2)->stop_1 = _S2206;
@@ -8799,9 +8805,10 @@ static __device__ void wave_1(uint path_0, bool resume_1, uint stop_2)
         bool _S2211 = !(&sel_4)->sums;
         if(_S2211)
         {
-            (&wave_2)->sel_r_0 = (&sel_4)->r;
-            (&wave_2)->sel_w_sum_0 = (&sel_4)->w_sum;
-            (&wave_2)->sel_random_state_0 = (&sel_4)->random_state;
+            (&kept_0)->sel_r_0 = (&sel_4)->r;
+            (&kept_0)->sel_w_sum_0 = (&sel_4)->w_sum;
+            (&kept_0)->sel_random_state_0 = (&sel_4)->random_state;
+            fcptWaveSelectSave((path_0), (kept_0));
         }
         uint _S2212 = (fcptWaveKey(((&wave_2)->hit_1)));
         fcptWaveSave((path_0), (wave_2), (_S2212));
@@ -8816,12 +8823,12 @@ static __device__ void wave_1(uint path_0, bool resume_1, uint stop_2)
     bool _S2218 = !(&sel_4)->sums;
     if(_S2218)
     {
-        FKHit _S2219 = (&wave_2)->dom_hit_0;
+        FKHit _S2219 = (&kept_0)->dom_hit_0;
         bool _S2220 = ((&(&sel_4)->r)->seed) == ((&r_4)->seed);
         FKHit hit_4;
         if(_S2220)
         {
-            FKHit _S2221 = (&wave_2)->path_hit_0;
+            FKHit _S2221 = (&kept_0)->path_hit_0;
             hit_4 = _S2221;
         }
         else
