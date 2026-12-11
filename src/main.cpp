@@ -1033,9 +1033,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         const bool fewer = done > (reused ? request.reuse : request.samples);
         if (fewer || std::memcmp(&view, &request.view, sizeof(View))) {
             const Camera &last = anchorCamera, &next = request.view.camera;
+            // The lens differs in its focus plane alone, by no more than the camera moves, as a camera focusing on what
+            // it follows does: the shift replays a sample through the lens of each camera
             reused = !fewer && !stale && length(next.origin - last.origin) <= request.distance
                 && dot(next.z, last.z) >= request.cosine * length(next.z) * length(last.z)
-                && !std::memcmp(&next.lens, &last.lens, sizeof(Lens))
+                && !std::memcmp(&next.lens, &last.lens, offsetof(Lens, focus))
+                && !std::memcmp(&next.lens.blades, &last.lens.blades, sizeof(Lens) - offsetof(Lens, blades))
+                && std::fabs(next.lens.focus - last.lens.focus) <= request.distance
                 && !std::memcmp(&request.view.projection, &anchorProjection, sizeof(Projection));
             if (!reused || std::memcmp(&view, &request.view, offsetof(View, camera))) {
                 reused = false;
@@ -1324,9 +1328,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             scene.previousCamera = scene.camera, scene.previousCameraProjection = scene.cameraProjection;
             scene.previousJitter = scene.jitter;
         }
-        if (!reused && launched && done == samples && view.settings.restir) {
+        // On a persisting view each frame, whose reservoirs and camera the next frame reprojects from
+        if ((!reused || persist) && launched && done == samples && view.settings.restir) {
             CHECK(cuMemcpyDtoD(anchor, (CUdeviceptr)scene.previousHead, pixels * (RESERVOIR_BYTES + sizeof(float))));
-            anchorJitter = scene.jitter;
+            anchorCamera = view.camera, anchorJitter = scene.jitter;
             for (CUdeviceptr array : {(CUdeviceptr)scene.anchorVertices, (CUdeviceptr)scene.anchorNormals,
                 (CUdeviceptr)scene.anchorLights, (CUdeviceptr)scene.anchorTrails, (CUdeviceptr)anchorInstances})
                 release(array);
