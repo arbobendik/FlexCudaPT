@@ -2850,11 +2850,11 @@ FALLBACKS = ('hair, Light Path and Light Falloff nodes, objects hidden', 'from t
 
 # The scene's samples of a view and of one reusing the last one's reservoirs, then the distance and the cosine of the
 # angle its camera moves and turns at most from the last one's to reuse them and continue its denoised sequence; a view
-# following none jumps
-def sampling(scene, viewport, follows):
+# following none jumps, and whether the view is a frame of an animation reusing samples, whose reservoirs persist
+def sampling(scene, viewport, follows, animating=False):
     q = quality(scene, viewport)
     return q.samples, q.reuse_samples if q.restir and q.reuse else q.samples, q.jump_distance if follows else -1, \
-        math.cos(q.jump_angle)
+        math.cos(q.jump_angle), animating and q.reuse
 
 PANORAMAS = ('EQUIRECTANGULAR', 'EQUIANGULAR_CUBEMAP_FACE', 'MIRRORBALL', 'FISHEYE_EQUIDISTANT', 'FISHEYE_EQUISOLID',
     'FISHEYE_LENS_POLYNOMIAL', 'CENTRAL_CYLINDRICAL')  # Blender's panoramas, numbered from 1 in the renderer
@@ -4045,7 +4045,7 @@ class Flex(bpy.types.RenderEngine):
         # it traces bidirectionally, the camera's origin and its ray direction per NDC x, per NDC y and at the center
         # (orthographic: the rays' offsets), then the thin lens and whether orthographic, the near and far planes'
         # depths, and its panorama.
-        self.requests.write(struct.pack(f'<3I2f{6 + len(settings)}I20fI10f', REQUEST, *sampling, launches,
+        self.requests.write(struct.pack(f'<3I2f{7 + len(settings)}I20fI10f', REQUEST, *sampling, launches,
             width, height, *settings[:12], medium, alone, settings[12], self.box, *settings[13:], *matrix.translation,
             *x, *y, *center, *lens(camera), ortho, near, far, *panorama(camera, width, height, self.lensing)))
         self.requests.flush()
@@ -4091,8 +4091,8 @@ class Flex(bpy.types.RenderEngine):
         count = 0  # Shown none yet: a view that already has its samples is shown once
         pixels = numpy.empty((result.resolution_y, result.resolution_x, 4), 'f')  # Each batch's scaled into
         asked = not self.test_break()
-        if asked: self.ask(width, height, sampling(scene, False, follows), 1, settings(scene, False, self.device,
-            width, height), *camera)
+        if asked: self.ask(width, height, sampling(scene, False, follows, self.is_animation), 1, settings(scene, False,
+            self.device, width, height), *camera)
         while asked:
             launched, sums = self.answer(width, height, settings(scene, False, self.device, width, height))
             if sums is None or count and not launched: break
@@ -4102,8 +4102,8 @@ class Flex(bpy.types.RenderEngine):
             # The next batch asked for before this one is shown, the renderer tracing it meanwhile into the sums,
             # read already
             asked = not self.test_break()
-            if asked: self.ask(width, height, sampling(scene, False, follows), min(count, RENDER_SAMPLES),
-                settings(scene, False, self.device, width, height), *camera)
+            if asked: self.ask(width, height, sampling(scene, False, follows, self.is_animation),
+                min(count, RENDER_SAMPLES), settings(scene, False, self.device, width, height), *camera)
             result.layers[0].passes['Combined'].rect.foreach_set(pixels.ravel())
             self.update_result(result)
             self.update_progress(count / scene.flex_samples)
