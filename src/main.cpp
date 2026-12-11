@@ -53,6 +53,8 @@ constexpr bool programmed(unsigned pass) {
         && pass != PASS_DUPLICATES;
 #endif
 }
+// Frames a persisting view without reservoirs of its own runs first, to fill them: their colours dropped
+constexpr unsigned WARMUP = 4;
 constexpr unsigned NATIVE_AFTER = 8; // Launches of the scene's steps whose calls choose its native programs
 constexpr unsigned NATIVE_WAIT = 500; // ms a frame awaits a cached native tier's modules
 constexpr size_t PARAMS_SIZE = offsetof(Params, noise) + sizeof(unsigned); // An op set's bytes, without its padding
@@ -1263,9 +1265,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #endif
         // Samples launched: regenerating, up to REGENERATED a launch, each a frame
         launched = 0;
-        for (unsigned batch = 1; launched < request.launches && done < samples; launched += batch, done += batch,
-            scene.sample += batch, scene.frame += batch) {
+        bool warm = false; // Whether this frame fills the reservoirs, counting as none of the samples
+        for (unsigned batch = 1; launched < request.launches && done < samples; launched += !warm * batch,
+            done += !warm * batch, scene.sample += batch, scene.frame += batch) {
             batch = 1;
+            warm = persist && !reused && scene.sample < WARMUP;
             [[maybe_unused]] bool waving = false; // This sample's paths in waves, of the tier's wave module
 #ifndef VK_VERSION_1_0
             // Regenerating once the tier's regenerating module compiled, begun at the view's first launch on the tier
@@ -1313,7 +1317,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 scene.wavePerm = (unsigned*)allocate(pixels * sizeof(unsigned));
             if (waving && restir && !scene.waveRestir)
                 scene.waveRestir = (unsigned char*)allocate(pixels * WAVE_RESTIR_BYTES);
-            waved += waving;
+            waved += waving && !warm;
             if (timing) CHECK(cuEventRecord(trialFrom, nullptr));
 #endif
             scene.items = batch > 1 ? batch * unsigned(pixels) : 0;
@@ -1335,7 +1339,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // reads the initial reservoirs as its temporal ones, the records' pointer naming them
             const bool reproject = scene.sample == 0 && reused;
             const bool temporal = reproject || (persist && (reused || scene.sample > 0));
-            temporals += temporal && restir; // Where its pass launches
+            temporals += temporal && restir && !warm; // Where its pass launches
             if (view.bidirectional && !sphered) { // The sphere about the scene, and the light paths' starts by the
                 // power each sends into it: the sky's PI R^2 PI L, the sun's PI R^2 E at irradiance E = power / (4
                 // PI d^2) (its sphere's at distance d), the tree's emitters' phi; the sun the brightest lamp of a
@@ -1387,10 +1391,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             walk[0].data = walk[1].data = walk[3].data = records[RECORD_REGEN_WALK].data
                 = records[RECORD_REGEN_SMS].data = records[RECORD_REGEN_RAYGEN].data = framed, walk[2].data = anchored;
             // The initial pass's own paths, its raygen's, its walk's and their SMS callable's, sum the denoiser's
-            // guides
+            // guides, but a warm-up's, whose colours are dropped too
             records[PASS_INITIAL + 1].data.guiding = walk[0].data.guiding = walk[3].data.guiding
                 = records[RECORD_REGEN_WALK].data.guiding = records[RECORD_REGEN_SMS].data.guiding
-                = records[RECORD_REGEN_RAYGEN].data.guiding = view.settings.denoise != 0;
+                = records[RECORD_REGEN_RAYGEN].data.guiding = view.settings.denoise != 0 && !warm;
             const bool bidirectional = view.bidirectional && bidirectionalModule(*current);
             if (bidirectional) { // Its module's raygen on the scene of the frame
                 records[RECORD_BIDIRECTIONAL].data = framed;
@@ -1513,6 +1517,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #endif
             scene.previousCamera = scene.camera, scene.previousCameraProjection = scene.cameraProjection;
             scene.previousJitter = scene.jitter;
+            if (warm) CHECK(cuMemsetD32((CUdeviceptr)scene.accumulation, 0, 4 * pixels));
         }
         // On a persisting view each frame, whose reservoirs and camera the next frame reprojects from
         if ((!reused || persist) && launched && done == samples && view.settings.restir) {
