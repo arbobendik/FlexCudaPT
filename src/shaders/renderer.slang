@@ -69,7 +69,8 @@ struct Settings {
     uint restir, decorrelation, neighbors, bounces, paths, denoise, noise, diffuse, glossy, transmission, volume,
         transparent;
     float clampDirect, clampIndirect, filterGlossy;
-    uint caustics, medium;
+    uint caustics, medium, filter;
+    float filterWidth;
 };
 static const int PAIRING_SIZES[] = {254, 230, 210};
 static const uint QUEUE_HEADER = 3 + 2 * 40; // The shift queue's dispatch size, jobs per bin and jobs written per bin
@@ -1387,11 +1388,19 @@ float spread(Projection p, float u, float v, float du, float dv) {
     return max(length(normalize(panorama(p, u + du, v)) - d), length(normalize(panorama(p, u, v + dv)) - d));
 }
 
+// A jitter u in [0, 1) placed in its pixel by the Pixel Filter's inverse CDF, as renderer.cu's pixelFilter
+float pixelFilter(Settings s, float u) {
+    const float a = s.filter == 1 ? 1.801882f : 1.113712f, l = s.filter == 1 ? 0.067891f : 0.220221f;
+    const float b = s.filter == 1 ? 0.190199f : -0.153444f;
+    const float end = s.filter == 1 ? 1.5f : 1.0f, o = a * (pow(u, l) - pow(1 - u, l)) + b * (u - 0.5f);
+    return s.filter == 0 ? u : 0.5f + s.filterWidth * min(max(o, -end), end); // Within the filter's ends
+}
+
 // Camera and primary hit of a pixel by its seed's jitter and lens point; on a miss x1 is one along the ray
 Domain pixelDomain(Scene* scene, Camera camera, Projection projection, int pixel, uint3 size, uint seed) {
     const float2 jitter = drawPair(seed, NOISE_CAMERA_X);
-    const float x = pixel % size.x + jitter.x;
-    const float y = pixel / size.x + jitter.y;
+    const float x = pixel % size.x + pixelFilter(scene.settings, jitter.x);
+    const float y = pixel / size.x + pixelFilter(scene.settings, jitter.y);
     const float3 plane = camera.x * (2 * x / size.x - 1) + camera.y * (1 - 2 * y / size.y) + camera.z;
     float3 direction = camera.lens.ortho != 0 ? normalize(cross(camera.y, camera.x)) : normalize(plane);
     float3 origin = camera.lens.ortho != 0 ? camera.origin + plane : camera.origin;

@@ -175,13 +175,14 @@ struct Shift { float3 f; float jac; };
 // spatial neighbors it reuses from, the bounces of a path after the camera's hit and the paths per pixel and sample,
 // its denoising (1 once, 2 every result, 3 by DLSS), the side of its blue-noise tensor; its Cycles light paths, as
 // Blender holds them: the diffuse, glossy, transmission, volume and transparent bounces, the direct and indirect light
-// clamps (0 none), Filter Glossy, and the reflective (1) and refractive (2) caustics; and a triangle of the volume the
-// camera is in, or none
+// clamps (0 none), Filter Glossy, and the reflective (1) and refractive (2) caustics; a triangle of the volume the
+// camera is in, or none; and Blender's Pixel Filter: box (0), Gaussian (1) or Blackman-Harris (2), and its width
 struct Settings {
     unsigned restir, decorrelation, neighbors, bounces, paths, denoise, noise, diffuse, glossy, transmission, volume,
         transparent;
     float clampDirect, clampIndirect, filterGlossy;
-    unsigned caustics, medium;
+    unsigned caustics, medium, filter;
+    float filterWidth;
 };
 // Reuse texture sizes, different per neighbor to avoid repeating patterns (Sec. 3.2)
 constexpr int PAIRING_SIZES[] = {254, 230, 210};

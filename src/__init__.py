@@ -2625,8 +2625,10 @@ def settings(scene, viewport, device, width, height):
     chosen = viewport and scene.flex_preview_denoiser == 'DLSS'
     upscaled = chosen and not dlss and min(width, height) >= 32
     bounces, *limits = light_paths(scene)
+    kind = ('BOX', 'GAUSSIAN', 'BLACKMAN_HARRIS').index(scene.cycles.pixel_filter_type)  # Pixel Filter, a box 1 wide
     return q.restir, q.decorrelation, q.neighbors, bounces, q.paths, (device == 'OPTIX') * q.denoise * (
-        0 if chosen and not upscaled else 1 + viewport + upscaled), 1 << q.noise_size.bit_length() - 1, *limits, \
+        0 if chosen and not upscaled else 1 + viewport + upscaled), 1 << q.noise_size.bit_length() - 1, *limits, kind, \
+        scene.cycles.filter_width if kind else 1.0, \
         [*UPSCALES].index(scene.flex_preview_denoising_upscale_quality) if upscaled else 0, width, height
 
 # The scene's samples of a view and of one reusing the last one's reservoirs, then the distance and the cosine of the
@@ -3708,12 +3710,13 @@ class Flex(bpy.types.RenderEngine):
         # odd number of times, its first triangle of a material filling it, or none
         medium = next((self.slots[i][0] + first for i, (tree, first) in self.volumes.items()
             if inside(tree, matrix.translation - back * near)), 2 ** 32 - 1)
-        # Request on stdin: sampling, launches, size, settings, the volume the camera is in, the world's box, the
-        # camera's origin and its ray direction per NDC x, per NDC y and at the center (orthographic: the rays'
-        # offsets), then the thin lens and whether orthographic, the near and far planes' depths, and its panorama.
-        self.requests.write(struct.pack(f'<3I2f15I3f{len(settings) - 13}I20fI10f', REQUEST, *sampling, launches,
-            width, height, *settings[:16], medium, self.box, *settings[16:], *matrix.translation, *x, *y, *center,
-            *lens(camera), ortho, near, far, *panorama(camera, width, height, self.lensing)))
+        # Request on stdin: sampling, launches, size, settings, the volume the camera is in, the Pixel Filter's type and
+        # width, the world's box, the camera's origin and its ray direction per NDC x, per NDC y and at the center
+        # (orthographic: the rays' offsets), then the thin lens and whether orthographic, the near and far planes'
+        # depths, and its panorama.
+        self.requests.write(struct.pack(f'<3I2f15I3f3If{len(settings) - 17}I20fI10f', REQUEST, *sampling, launches,
+            width, height, *settings[:16], medium, *settings[16:18], self.box, *settings[18:], *matrix.translation,
+            *x, *y, *center, *lens(camera), ortho, near, far, *panorama(camera, width, height, self.lensing)))
         self.requests.flush()
         # Launches, memory, the denoising run, the view's samples run regenerating, those in waves, the wave modules
         # begun and its sums; none if the renderer stopped, which fails the render
