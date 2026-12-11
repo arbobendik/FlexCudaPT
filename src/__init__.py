@@ -2631,11 +2631,11 @@ def settings(scene, viewport, device, width, height):
 
 # The scene's samples of a view and of one reusing the last one's reservoirs, then the distance and the cosine of the
 # angle its camera moves and turns at most from the last one's to reuse them and continue its denoised sequence; a view
-# following none jumps
-def sampling(scene, viewport, follows):
+# following none jumps, and whether the view is a frame of an animation, whose reservoirs persist
+def sampling(scene, viewport, follows, animating=False):
     q = quality(scene, viewport)
     return q.samples, q.reuse_samples if q.restir and q.reuse else q.samples, q.jump_distance if follows else -1, \
-        math.cos(q.jump_angle)
+        math.cos(q.jump_angle), animating
 
 PANORAMAS = ('EQUIRECTANGULAR', 'EQUIANGULAR_CUBEMAP_FACE', 'MIRRORBALL', 'FISHEYE_EQUIDISTANT', 'FISHEYE_EQUISOLID',
     'FISHEYE_LENS_POLYNOMIAL', 'CENTRAL_CYLINDRICAL')  # Blender's panoramas, numbered from 1 in the renderer
@@ -3711,7 +3711,7 @@ class Flex(bpy.types.RenderEngine):
         # Request on stdin: sampling, launches, size, settings, the volume the camera is in, the world's box, the
         # camera's origin and its ray direction per NDC x, per NDC y and at the center (orthographic: the rays'
         # offsets), then the thin lens and whether orthographic, the near and far planes' depths, and its panorama.
-        self.requests.write(struct.pack(f'<3I2f15I3f{len(settings) - 13}I20fI10f', REQUEST, *sampling, launches,
+        self.requests.write(struct.pack(f'<3I2f16I3f{len(settings) - 13}I20fI10f', REQUEST, *sampling, launches,
             width, height, *settings[:16], medium, self.box, *settings[16:], *matrix.translation, *x, *y, *center,
             *lens(camera), ortho, near, far, *panorama(camera, width, height, self.lensing)))
         self.requests.flush()
@@ -3752,8 +3752,8 @@ class Flex(bpy.types.RenderEngine):
         started = time.perf_counter()
         count = 0  # Shown none yet: a view that already has its samples is shown once
         while not self.test_break():
-            launched, sums = self.trace(width, height, sampling(scene, False, follows), min(count or 1, RENDER_SAMPLES),
-                settings(scene, False, self.device, width, height), *camera)
+            launched, sums = self.trace(width, height, sampling(scene, False, follows, self.is_animation),
+                min(count or 1, RENDER_SAMPLES), settings(scene, False, self.device, width, height), *camera)
             if sums is None or count and not launched: break
             count = int(sums[0, 0, 3])
             pixels = sums[y:y + result.resolution_y, x:x + result.resolution_x] * (1 / count)

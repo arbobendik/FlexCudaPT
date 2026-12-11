@@ -599,7 +599,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         unsigned width, height; Settings settings; unsigned box, upscale, outputWidth, outputHeight; Camera camera;
         Projection projection;
     } view{};
-    struct { unsigned samples, reuse; float distance, cosine; unsigned launches; View view; } request;
+    struct { unsigned samples, reuse; float distance, cosine; unsigned persist, launches; View view; } request;
     bool reused = false;
     size_t pixels = 1, reservoirs = 1; // The view's pixels, and of them those with reservoirs: one without ReSTIR
     bool regenerating = false, waveEligible = false; // Whether the view's launches regenerate or can wave
