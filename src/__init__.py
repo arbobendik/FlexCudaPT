@@ -179,8 +179,7 @@ PANELS = (
     *(panel.__name__ for panel in CAMERA_PANELS if panel.__name__ != 'DATA_PT_camera_stereoscopy'))  # One view
 # Cycles' Light Paths panels, whose settings light_paths() reads: shown by their own sets of engines, as their base's
 # set is all of Cycles' panels'
-LIGHT_PATH_PANELS = ('CYCLES_RENDER_PT_light_paths', 'CYCLES_RENDER_PT_light_paths_max_bounces',
-    'CYCLES_RENDER_PT_light_paths_caustics')
+LIGHT_PATH_PANELS = ('CYCLES_RENDER_PT_light_paths', 'CYCLES_RENDER_PT_light_paths_max_bounces')
 SCENE, REQUEST, UPDATE, STEPS = range(4)  # Kinds of what the renderer is piped
 STRANDS = 2  # An instance's flag in place of whether in world space: of strands, in its object's space
 
@@ -2610,12 +2609,12 @@ def quality(scene, viewport): return types.SimpleNamespace(**{name[5:]: getattr(
 
 # The scene's Cycles light paths, which the viewport and renders share, as Blender holds them: the bounces of a path,
 # then of its diffuse, glossy, transmission, volume and transparent ones, each at most MAX_BOUNCES; no light clamps,
-# Flex clamps no sample, whatever Cycles' are set to; Filter Glossy, and its reflective (1) and refractive (2) caustics
+# no Filter Glossy and both caustics (1 reflective, 2 refractive): Flex clamps, blurs and drops no sample, whatever
+# Cycles' are set to
 def light_paths(scene):
     c = scene.cycles
     return (*(min(getattr(c, name), MAX_BOUNCES) for name in ('max_bounces', 'diffuse_bounces', 'glossy_bounces',
-        'transmission_bounces', 'volume_bounces', 'transparent_max_bounces')), 0, 0, c.blur_glossy,
-        c.caustics_reflective | c.caustics_refractive << 1)
+        'transmission_bounces', 'volume_bounces', 'transparent_max_bounces')), 0, 0, 0, 3)
 
 # The scene's settings of the renderer, in its order, for an output of width x height, which denoises on OptiX alone;
 # the viewport denoises every result, with DLSS at its Upscale Mode where it runs, else not at all, as Cycles, which

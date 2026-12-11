@@ -12,7 +12,7 @@ SKY = (0.1, 0.2, 0.4)
 
 def lightpaths(scene):  # Cycles' light paths as Flex traced before reading them: 16 bounces of any kind
     c = scene.cycles
-    c.max_bounces, c.blur_glossy = 16, 0
+    c.max_bounces = 16
     for name in ('diffuse', 'glossy', 'transmission', 'volume', 'transparent_max'): setattr(c, name + '_bounces', 30)
 
 def new(name, size=SIZE, samples=256, sky=SKY):  # Scene Flex renders into an EXR, size x size pixels, under the sky
@@ -826,9 +826,9 @@ module['quality'] = lambda scene, viewport: quality(scene, False)
 # panels drawn for Flex
 untouched, lit = bpy.data.scenes.new('untouched'), new('lit')
 lit.cycles.diffuse_bounces, lit.cycles.sample_clamp_direct, lit.cycles.caustics_refractive = 40, 5.5, False
-assert flex.light_paths(untouched) == (12, 4, 4, 12, 0, 8, 0, 0, 1, 3) and flex.light_paths(lit) == (16, 30, 30, 30,
-    30, 30, 0, 0, 0, 1) and flex.settings(lit, True, 'VULKAN', 8, 8)[3:16] == (16, 1, 0, 512, 30, 30, 30, 30, 30,
-    0, 0, 0, 1) and all(getattr(bpy.types, name).poll(context) for name in flex.LIGHT_PATH_PANELS), 'light paths'
+assert flex.light_paths(untouched) == (12, 4, 4, 12, 0, 8, 0, 0, 0, 3) and flex.light_paths(lit) == (16, 30, 30, 30,
+    30, 30, 0, 0, 0, 3) and flex.settings(lit, True, 'VULKAN', 8, 8)[3:16] == (16, 1, 0, 512, 30, 30, 30, 30, 30,
+    0, 0, 0, 3) and all(getattr(bpy.types, name).poll(context) for name in flex.LIGHT_PATH_PANELS), 'light paths'
 bpy.data.scenes.remove(untouched)
 # A scene saved before the viewport's copies opens with them as the settings it was traced with
 saved, path = new('saved'), bpy.app.tempdir + 'saved.blend'
@@ -6837,8 +6837,8 @@ def bounded(name, node):  # The black world's scene inside a sphere of the shade
     return made
 furnaces = [(kind, bounded(f'{kind} bounces', node)) for kind, node in (('diffuse', 'ShaderNodeBsdfDiffuse'),
     ('glossy', 'ShaderNodeBsdfGlossy'))]
-# Half Lambert, half mirror, each of albedo a, without reflective caustics: the mirror dropped past a diffuse bounce,
-# L_D = 1 / (1 - a/2) past one and L = (1 + a/2 L_D) / (1 - a/2) = 16/9 at a = 0.5
+# Half Lambert, half mirror, each of albedo a, Cycles' reflective caustics off, which Flex ignores: the mirror kept past
+# a diffuse bounce, L = 1 / (1 - a) = 2 at a = 0.5, less 0.5^17 past 16 bounces
 mixed = bounded('caustics', 'ShaderNodeBsdfDiffuse')
 tree = mixed.collection.objects['caustics'].data.materials[0].node_tree
 lobe, mix = tree.nodes.new('ShaderNodeBsdfGlossy'), tree.nodes.new('ShaderNodeMixShader')
@@ -6865,8 +6865,8 @@ shiny.inputs['Color'].default_value, shiny.inputs['Roughness'].default_value = (
 held(mirrored, 'first', mirror, (0, 0, -1), (0, math.pi / 4, 0)), held(mirrored, 'second', mirror, (2, 0, -1),
     (0, -math.pi / 4, 0)), held(mirrored, 'above', glow, (2, 0, 2), (math.pi, 0, 0))
 bright.world.node_tree.nodes['Background'].inputs['Color'].default_value = (10, 10, 10, 1)
-# A Lambert floor lit by a small lamp and, a caustic, its image in a mirror beside it: Filter Glossy roughens the mirror
-# past the floor's bounce, less noise at about the same light (Cycles the referee of its bias in ws4's gate)
+# A Lambert floor lit by a small lamp and, a caustic, its image in a mirror beside it: Cycles' Filter Glossy, which Flex
+# ignores, leaves the mirror sharp past the floor's bounce, as noisy and as bright as without it
 blurred = looking('filter glossy')
 blurred.camera.data.ortho_scale, blurred.flex_samples = 2, 64
 held(blurred, 'floor', surfaced('floor', 'ShaderNodeBsdfDiffuse')[0], (0, 0, 0))
@@ -6885,12 +6885,13 @@ for preferences.device in ('OPTIX', 'VULKAN'):
         sheets.cycles.transparent_max_bounces = T
         assert numpy.allclose(render(sheets, 16), expected, atol=0.01), ('transparent bounces', preferences.device, T)
     read = render(mixed, 16).mean()
-    assert abs(read / (16 / 9) - 1) < 0.01, ('reflective caustics off', preferences.device, read)
+    assert abs(read / (2 - 0.5 ** 17) - 1) < 0.01, ('reflective caustics kept', preferences.device, read)
+    blurred.cycles.blur_glossy = 0
     sharp = render(blurred, 16)
-    blurred.cycles.blur_glossy = 1
-    soft, blurred.cycles.blur_glossy = render(blurred, 16), 0
-    assert noise(soft) < 0.8 * noise(sharp) and abs(soft.mean() / sharp.mean() - 1) < 0.2, ('filter glossy',
-        preferences.device, noise(soft), noise(sharp), soft.mean(), sharp.mean())
+    blurred.cycles.blur_glossy = 1  # Ignored: as noisy and as bright as without it
+    soft = render(blurred, 16)
+    assert abs(noise(soft) / noise(sharp) - 1) < 0.1 and abs(soft.mean() / sharp.mean() - 1) < 0.02, (
+        'no filter glossy', preferences.device, noise(soft), noise(sharp), soft.mean(), sharp.mean())
     for made in (facing, bright, mirrored):  # Flex clamps no sample: with Cycles' clamps set, 10 passes unchanged
         made.cycles.sample_clamp_direct, made.cycles.sample_clamp_indirect = 5.5, 3
         assert numpy.allclose(render(made, 16), 10, atol=0.01), ('no clamp', made.name, preferences.device)
@@ -6898,8 +6899,8 @@ preferences.device = 'OPTIX'
 # The kinds the rows above leave: four Refraction BSDF sheets of index 1.0001 before the emitter, seen through while 3
 # transmission bounces are allowed, not at 2 (Cycles: 9.96, 9.96, 0; Flex: 10, 10, 0 at 4, 3, 2; near 1 so Flex's
 # dielectric export has negligible reflection while non-unity so both count transmission); a floor under a wide pane of
-# 1.0001, lit by a white world through it alone, dark without refractive caustics; an emitter seen through scattering fog,
-# in-scattering gone at 0 volume bounces
+# 1.0001, lit by a white world through it alone, lit too with Cycles' refractive caustics off, which Flex ignores; an
+# emitter seen through scattering fog, in-scattering gone at 0 volume bounces
 panes, under, fogged = looking('panes'), looking('under pane'), looking('fogged')
 clear, refracting = surfaced('clear', 'ShaderNodeBsdfRefraction')
 refracting.inputs['Color'].default_value, refracting.inputs['Roughness'].default_value = (1, 1, 1, 1), 0
@@ -6924,7 +6925,8 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     for on in (True, False):
         under.cycles.caustics_refractive = on
         lit[on] = render(under, 16).mean()
-    assert lit[True] > 0.2 and lit[False] < 0.01, ('refractive caustics', preferences.device, lit)
+    assert lit[True] > 0.2 and abs(lit[False] / lit[True] - 1) < 0.02, ('refractive caustics kept', preferences.device,
+        lit)
     seen = {}
     for V in (0, 4):
         fogged.cycles.volume_bounces = V
