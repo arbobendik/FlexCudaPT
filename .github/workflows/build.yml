@@ -24,6 +24,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - run: git submodule update --init --depth 1 flexkernels  # Not agentic, which is private
+      - run: ci/pin-rides.sh "${{ github.event.pull_request.base.sha || github.event.before }}" "$GITHUB_SHA"
       - name: Install the CUDA compiler and headers, NVRTC, which the add-on ships, and Vulkan's
         run: |
           wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
