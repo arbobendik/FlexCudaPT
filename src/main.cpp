@@ -299,6 +299,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // in a view's first samples and keeps the faster (waves WAVE_AUTO_DEPTH deep); off: regenerating launches alone
     const char* waveEnv = std::getenv("FLEX_WAVE");
     constexpr int WAVE_AUTO_DEPTH = 8;
+    constexpr unsigned WAVE_TAIL = 32768; // Live paths under which the next wave is the last, walking each to its end
     const bool waveAuto = !waveEnv, waveOff = waveEnv && !std::strcmp(waveEnv, "off");
     int waveDepth = -1, waveStops = WAVE_AUTO_DEPTH; // Waves forced at their depth, or none; the depth waves run at
     if (waveEnv && !waveOff) waveDepth = waveStops = std::atoi(waveEnv);
@@ -1261,7 +1262,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                         waveCounts = allocate((waveCountsSize = countsSize) * sizeof(unsigned));
                     }
                     for (unsigned k = 0, n = unsigned(pixels); n; ++k) {
-                        wave.data.waveStop = k < unsigned(waveStops) ? k + 1 : WAVE_ENDED, wave.data.waveResume = k;
+                        wave.data.waveStop = k < unsigned(waveStops) && (!k || n >= WAVE_TAIL) ? k + 1 : WAVE_ENDED,
+                            wave.data.waveResume = k; // The first wave always suspends
                         walked.data = wave.data; // Both records, adjacent, at once
                         CHECK(cuMemcpyHtoD(own.raygenRecord, &wave, 2 * sizeof(Record)));
                         CHECK(optixLaunch(current->wavePipeline, nullptr, launch, sizeof(params), &own,
