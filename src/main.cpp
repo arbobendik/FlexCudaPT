@@ -1194,6 +1194,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // that half was stored): its regenerated samples would run another tier's code than its others
             if (regenerating && (current == special || (current == native && !native->regenPtx.empty()))
                 && !current->regenModule) beginRegen(*current);
+            // Its wave module begun beside it, so the switch finds waves compiled when it first asks for them
+            if (regenerating && !waveOff && (waveDepth >= 0 || trial.warm || samples - done >= 12)
+                && (current == special || (current == native && !native->wavePtx.empty())))
+                beginWave(*current, restir);
             // Waves where the view regenerates, forced (FLEX_WAVE=N) or as the switch chose (unset), once the tier's
             // wave module compiled: begun when forced, or when the switch asks, on a tier final for now, special or
             // native; the view regenerating meanwhile. The switch's trial: waves, regenerating launches, waves,
