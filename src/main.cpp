@@ -299,6 +299,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     const char* waveEnv = std::getenv("FLEX_WAVE");
     constexpr int WAVE_AUTO_DEPTH = 8;
     constexpr unsigned WAVE_TAIL = 32768; // Live paths under which the next wave is the last, walking each to its end
+    constexpr unsigned WAVE_REGISTERS = 192; // The wave module's registers a thread: less of the walk's state spills
     const bool waveAuto = !waveEnv, waveOff = waveEnv && !std::strcmp(waveEnv, "off");
     int waveDepth = -1, waveStops = WAVE_AUTO_DEPTH; // Waves forced at their depth, or none; the depth waves run at
     if (waveEnv && !waveOff) waveDepth = waveStops = std::atoi(waveEnv);
@@ -474,7 +475,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         const char* ptx = native ? tier.wavePtx.data() : (const char*)(rare ? build_extended_wave_ptx : build_wave_ptx);
         const size_t length = native ? tier.wavePtx.size() : rare ? build_extended_wave_ptx_len : build_wave_ptx_len;
         const OptixModuleCompileBoundValueEntry bound{0, sizeof(tier.params.ops), &tier.params};
-        const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
+        const OptixModuleCompileOptions options{.maxRegisterCount = WAVE_REGISTERS, .boundValues = &bound,
+            .numBoundValues = 1};
         OptixTask first;
         if (!length || optixModuleCreateWithTasks(context, &options, &compile, ptx, length, nullptr, nullptr,
             &tier.waveModule, &first)) {
