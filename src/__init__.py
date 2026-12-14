@@ -644,8 +644,9 @@ def bounds(expression, boxes, memo):
     elif name in ('MAXIMUM', 'MINIMUM'):
         pick = numpy.maximum if name == 'MAXIMUM' else numpy.minimum
         box = pick(parts[0][0], parts[1][0]), pick(parts[0][1], parts[1][1])
-    elif name == 'POWER': box = (parts[0][0] ** parts[1][0], parts[0][1] ** parts[1][0]) \
-        if (parts[0][0] >= 0).all() and (parts[1][0] == parts[1][1]).all() and (parts[1][0] >= 0).all() else None
+    elif name == 'POWER': box = tuple(numpy.sort((parts[0][0] ** parts[1][0], parts[0][1] ** parts[1][0]), 0)) \
+        if (parts[0][0] >= 0).all() and (parts[1][0] == parts[1][1]).all() and ((parts[1][0] >= 0) | (parts[0][0] > 0)
+        ).all() else None  # Monotone in a base above 0 by a constant exponent, so between its ends' powers
     elif name == 'NOISE':  # The renderer's: a blend of its corners' gradients by weights of sum 1, so within the
         # largest a corner's gradient reaches (8 at 1D, 1 + 2 at 2D, 2 at 3D, 3 at 4D, offsets within 1) by its scale;
         # normalized fractal Brownian motion within half of that about 0.5, unnormalized by its octaves' amplitudes
