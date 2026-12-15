@@ -411,7 +411,7 @@ static __device__ Domain nativeDomain(const FKDomain& dom) {
         dom.raster};
 }
 // The scene the previous frame traced: the anchor's on a view's first frame, which reuses its reservoirs
-static __device__ const Scene& previousScene() { return hookScene().frame == 0 ? *hookScene().anchor : hookScene(); }
+static __device__ const Scene& previousScene() { return hookScene().sample == 0 ? *hookScene().anchor : hookScene(); }
 static __device__ uint3 imageSize() { return make_uint3(hookScene().width, hookScene().height, 1); }
 // Every pixel on the image is current, a miss keeping its confidence; the passes draw its domain from the seed
 static __device__ bool fcptCurrentDomain(int2 p, FKDomain* dom) {
@@ -448,7 +448,7 @@ static __device__ float2 fcptPixelOf(float3 position, bool previous) {
 // anchor's, whose scene it shifts into
 static __device__ bool fcptSceneUnchanged() { // A view's later frames, but where a DLSS frame's jitter stepped
     const Scene& scene = hookScene();
-    return scene.frame > 0 && !(used(DLSS_GUIDED) && (scene.jitter.x != scene.previousJitter.x
+    return scene.sample > 0 && !(used(DLSS_GUIDED) && (scene.jitter.x != scene.previousJitter.x
         || scene.jitter.y != scene.previousJitter.y));
 }
 static __device__ bool fcptPreviousScenes() { return true; }
@@ -467,7 +467,7 @@ static __device__ Shift fcptShiftPrevious(FKDomain dom, Reservoir r) {
     if (r.w <= 0.0f || dom.hit.instance_index == NONE) return Shift{make_float3(0, 0, 0), 0};
     const Domain native = nativeDomain(dom);
     Selection sel{};
-    return optixDirectCall<Shift>(hookScene().frame == 0 ? 2 : 1, &native, &r, 0.0f, &sel);
+    return optixDirectCall<Shift>(hookScene().sample == 0 ? 2 : 1, &native, &r, 0.0f, &sel);
 }
 static __device__ unsigned fcptSamples() { return hookScene().settings.paths; }
 static __device__ unsigned fcptRestirDecorrelation() { return hookScene().settings.decorrelation; }

@@ -53,6 +53,8 @@ constexpr bool programmed(unsigned pass) {
         && pass != PASS_DUPLICATES;
 #endif
 }
+// Frames a persisting view without reservoirs of its own runs first, to fill them: their colours dropped
+constexpr unsigned WARMUP = 4;
 constexpr unsigned NATIVE_AFTER = 8; // Launches of the scene's steps whose calls choose its native programs
 constexpr size_t PARAMS_SIZE = offsetof(Params, noise) + sizeof(unsigned); // An op set's bytes, without its padding
 
@@ -580,7 +582,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     std::string helping, cached; // Its directory, of the programs' source and the PTX; the PTX's in OptiX's cache
     unsigned counted = 0; // Launches since the steps changed
     unsigned regenerated = 0; // The view's samples run in regenerating launches
-    unsigned waved = 0; // The view's samples run in waves
+    unsigned waved = 0, temporals = 0; // The view's samples run in waves, and those that reuse reservoirs
     bool unfit = false; // Whether the view's waves' state didn't fit the device's free memory: it regenerates
     bool chosen = false; // Whether their programs were chosen since, none or some
     std::vector<Tier*> retiring; // Those of earlier op sets, compiling still or awaiting their end
@@ -599,7 +601,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         unsigned width, height; Settings settings; unsigned box, upscale, outputWidth, outputHeight; Camera camera;
         Projection projection;
     } view{};
-    struct { unsigned samples, reuse; float distance, cosine; unsigned launches; View view; } request;
+    struct { unsigned samples, reuse; float distance, cosine; unsigned persist, launches; View view; } request;
     bool reused = false;
     size_t pixels = 1, reservoirs = 1; // The view's pixels, and of them those with reservoirs: one without ReSTIR
     bool regenerating = false, waveEligible = false; // Whether the view's launches regenerate or can wave
@@ -1015,6 +1017,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             continue;
         }
         receive(&request, sizeof(request), 1);
+        // Whether its reservoirs run on from sample to sample, over an animation's frames
+        const bool persist = request.persist && request.view.settings.restir;
 #ifdef DLSS
         if (!ngx && request.view.settings.denoise == 3) // Undenoised at its traced size, as the answer tells
             request.view.settings.denoise = 0, request.view.outputWidth = request.view.width,
@@ -1031,9 +1035,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         const bool fewer = done > (reused ? request.reuse : request.samples);
         if (fewer || std::memcmp(&view, &request.view, sizeof(View))) {
             const Camera &last = anchorCamera, &next = request.view.camera;
+            // The lens differs in its focus plane alone, by no more than the camera moves, as a camera focusing on what
+            // it follows does: the shift replays a sample through the lens of each camera
             reused = !fewer && !stale && length(next.origin - last.origin) <= request.distance
                 && dot(next.z, last.z) >= request.cosine * length(next.z) * length(last.z)
-                && !std::memcmp(&next.lens, &last.lens, sizeof(Lens))
+                && !std::memcmp(&next.lens, &last.lens, offsetof(Lens, focus))
+                && !std::memcmp(&next.lens.blades, &last.lens.blades, sizeof(Lens) - offsetof(Lens, blades))
+                && std::fabs(next.lens.focus - last.lens.focus) <= request.distance
                 && !std::memcmp(&request.view.projection, &anchorProjection, sizeof(Projection));
             if (!reused || std::memcmp(&view, &request.view, offsetof(View, camera))) {
                 reused = false;
@@ -1119,7 +1127,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             scene.waveState = nullptr, scene.waveKeys = scene.wavePerm = nullptr; // Allocated by a sample in waves
 #endif
             history = history && reused;
-            done = scene.frame = regenerated = waved = 0, unfit = false; // Random numbers repeat per view
+            done = scene.sample = regenerated = waved = temporals = 0, unfit = false;
+            if (!(persist && reused)) scene.frame = 0; // Random numbers repeat per view, run on where they persist
             scene.camera = view.camera, scene.cameraProjection = view.projection;
             scene.settings = view.settings, scene.box = view.box;
             CHECK(cuMemsetD32((CUdeviceptr)scene.accumulation, 0, 4 * pixels));
@@ -1159,9 +1168,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #endif
         // Samples launched: regenerating, up to REGENERATED a launch, each a frame
         launched = 0;
-        for (unsigned batch = 1; launched < request.launches && done < samples; launched += batch, done += batch,
-            scene.frame += batch) {
+        bool warm = false; // Whether this frame fills the reservoirs, counting as none of the samples
+        for (unsigned batch = 1; launched < request.launches && done < samples; launched += !warm * batch,
+            done += !warm * batch, scene.sample += batch, scene.frame += batch) {
             batch = 1;
+            warm = persist && !reused && scene.sample < WARMUP;
             [[maybe_unused]] bool waving = false; // This sample's paths in waves, of the tier's wave module
 #ifndef VK_VERSION_1_0
             // Regenerating once the tier's regenerating module compiled, begun at the view's first launch on the tier
@@ -1197,7 +1208,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (waving && !scene.waveState) scene.waveState = (unsigned char*)allocate(pixels * WAVE_STATE_BYTES),
                 scene.waveKeys = (unsigned*)allocate(pixels * sizeof(unsigned)),
                 scene.wavePerm = (unsigned*)allocate(pixels * sizeof(unsigned));
-            waved += waving;
+            waved += waving && !warm;
             if (timing) CHECK(cuEventRecord(trialFrom, nullptr));
 #endif
             scene.items = batch > 1 ? batch * unsigned(pixels) : 0;
@@ -1206,10 +1217,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #ifndef VK_VERSION_1_0
             if (scene.items && !current->regen) regenLinked(*current);
 #endif
-            // Temporal reuse on the first frame of a view reusing the last one's alone: a still's frames, and every
-            // view's later ones, accumulate one image, whose samples it would only replay, so their spatial round reads
-            // the initial reservoirs as its temporal ones, the records' pointer naming them
-            const bool temporal = scene.frame == 0 && reused;
+            // Temporal reuse on the first sample of a view reusing the last one's, and on every sample of a persisting
+            // view with reservoirs of its own; a still's samples, one image, would only replay, so their spatial round
+            // reads the initial reservoirs as its temporal ones, the records' pointer naming them
+            const bool reproject = scene.sample == 0 && reused;
+            const bool temporal = reproject || (persist && (reused || scene.sample > 0));
+            temporals += temporal && restir && !warm; // Where its pass launches
             Scene framed = scene;
             if (temporal) framed.temporal = scene.temporal, framed.temporalHead = scene.temporalHead,
                 framed.temporalBounces = scene.temporalBounces;
@@ -1228,7 +1241,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (scene.items) CHECK(cuMemsetD32((CUdeviceptr)scene.queue, unsigned(pixels), 1));
             // A view's later frames keep its camera and scene, where the temporal round's queue finds no job: only a
             // view's first frame launches its count, queue and queued shifts, where the round queues them
-            for (unsigned pass = 0; pass < PASSES; ++pass) if (depths[pass] && (QUEUED_TEMPORAL && temporal
+            for (unsigned pass = 0; pass < PASSES; ++pass) if (depths[pass] && (QUEUED_TEMPORAL && reproject
                 || pass < PASS_TEMPORAL_COUNT || pass > PASS_TEMPORAL_SHIFT) && (pass != PASS_TEMPORAL || temporal)) {
                 if (pass == PASS_TEMPORAL_COUNT || pass == PASS_COUNT)
                     CHECK(cuMemsetD32((CUdeviceptr)scene.queue, 0, QUEUE_HEADER));
@@ -1318,10 +1331,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #endif
             scene.previousCamera = scene.camera, scene.previousCameraProjection = scene.cameraProjection;
             scene.previousJitter = scene.jitter;
+            if (warm) CHECK(cuMemsetD32((CUdeviceptr)scene.accumulation, 0, 4 * pixels));
         }
-        if (!reused && launched && done == samples && view.settings.restir) {
+        // On a persisting view each frame, whose reservoirs and camera the next frame reprojects from
+        if ((!reused || persist) && launched && done == samples && view.settings.restir) {
             CHECK(cuMemcpyDtoD(anchor, (CUdeviceptr)scene.previousHead, pixels * (RESERVOIR_BYTES + sizeof(float))));
-            anchorJitter = scene.jitter;
+            anchorCamera = view.camera, anchorJitter = scene.jitter;
             for (CUdeviceptr array : {(CUdeviceptr)scene.anchorVertices, (CUdeviceptr)scene.anchorNormals,
                 (CUdeviceptr)scene.anchorLights, (CUdeviceptr)scene.anchorTrails, (CUdeviceptr)anchorInstances})
                 release(array);
@@ -1341,6 +1356,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         std::fwrite(&regenerated, sizeof(regenerated), 1, stdout); // Then the view's samples run regenerating
         std::fwrite(&waved, sizeof(waved), 1, stdout); // And those in waves, and the wave modules begun
         std::fwrite(&waveModules, sizeof(waveModules), 1, stdout);
+        std::fwrite(&temporals, sizeof(temporals), 1, stdout); // And those that reuse reservoirs
         if (!launched) continue;
         // Raw linear sums with the sample count in w, rows top to bottom, denoised if so set: once the view has its
         // samples, or every time at a denoise level above 1, continuing the sequence of the frame last denoised if the

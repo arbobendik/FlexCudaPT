@@ -93,7 +93,7 @@ struct Scene {
     uint4* previousHead; uint4* initialHead; uint4* temporalHead;
     uint* previousBounces; uint* initialBounces; uint* temporalBounces;
     float* duplication; Shift* shifts; int8_t* pairing[3];
-    uint frame; Camera previousCamera; Settings settings;
+    uint frame, sample; Camera previousCamera; Settings settings;
     float4* mean; float2* flow; float* trust; uint* seen; uint* previousSeen; float3* previousVertices;
     Camera denoisedCamera;
     uint64_t anchorHandle; float3* anchorVertices; float3* anchorNormals; LightNode* anchorLights;
@@ -1848,7 +1848,7 @@ struct VkScene : IScene {
     uint index(int2 p) { return p.y * scene.width + p.x; }
     bool onImage(int2 p) { return all(p >= int2(0)) && p.x < int(scene.width) && p.y < int(scene.height); }
     // The scene the previous frame traced: the anchor's on a view's first frame, which reuses its reservoirs
-    Scene* previousScene() { return scene.frame == 0 ? scene.anchor : scene; }
+    Scene* previousScene() { return scene.sample == 0 ? scene.anchor : scene; }
     uint2 renderSize() { return uint2(scene.width, scene.height); }
     uint frame() { return scene.frame; }
     // Camera matrices the passes ask for, unused: pixelOf draws each camera ray
@@ -1899,7 +1899,7 @@ struct VkScene : IScene {
     bool storedDomainTemporal(int2 p, uint seed, out FKDomain dom) { return storedDomainInitial(p, seed, dom); }
     // Within a view the camera and the scene stay, so every sample keeps its domain; a view's first frame reuses the
     // anchor's, whose scene it shifts into
-    bool sceneUnchanged() { return scene.frame > 0; }
+    bool sceneUnchanged() { return scene.sample > 0; }
     bool previousScenes() { return true; }
     Shift shiftPrevious(FKDomain dom, Reservoir r) {
         Selection sel = {};
