@@ -252,7 +252,8 @@ struct Scene {
     // WAVE_ENDED once it ended; the order a resuming launch takes them in, the vertex its walks suspend at (WAVE_ENDED:
     // none), whether it resumes, and the keys' count (material slots, then a miss bucket)
     unsigned char* waveState; unsigned* waveKeys; unsigned* wavePerm; unsigned waveStop, waveResume, waveKeyCount;
+    unsigned char* waveRestir; // ReSTIR's part of a wave path's state, stored apart where ReSTIR is on
 #endif
 };
 // A wave path's state, the walk's WaveState exactly (checked where it is stored), and the key of a path that ended
-constexpr unsigned WAVE_STATE_BYTES = 552, WAVE_ENDED = 0xFFFFFFFFu;
+constexpr unsigned WAVE_STATE_BYTES = 256, WAVE_RESTIR_BYTES = 240, WAVE_ENDED = 0xFFFFFFFFu;
