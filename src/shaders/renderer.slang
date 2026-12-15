@@ -1497,6 +1497,8 @@ Medium enclosing(Scene* scene, uint instance) {
 //    => weight * (majorant - at.extinction) / (majorant - mean)
 // passing: mean = 0, ratio tracking; absorbing alone: at.extinction - at.scatter
 // glowed += weight * glow / majorant at each tentative collision
+// Of a volume alone enclosed, the enclosing medium added at every point; scattering, the one of the two scattering
+// by its mean scatter's share of the mean, weight * its scatter / its share (expected: weight * at.scatter / mean), its g
 float track(Scene* scene, inout Medium medium, uint material, float3 origin, float3 direction, float distance,
     inout uint state, inout float3 weight, inout float3 glowed, Ray ray, bool passing = false, bool absorbing = false) {
     const float stored = scene.instances[owner(scene, material)].majorant, majorant = abs(stored);
@@ -1514,15 +1516,23 @@ float track(Scene* scene, inout Medium medium, uint material, float3 origin, flo
         glowed = glowed + weight * glow / majorant, weight = weight * at.scatter / majorant, medium = at;
         return along;
     }
+    const uint filled = owner(scene, material);
+    const Medium outer = scene.instances[filled].parent >> 31 && scene.instances[filled].parent != NONE
+        ? enclosing(scene, filled) : NO_MEDIUM;
     for (float along = 0;;) {
         along -= log(1 - random(state)) / majorant;
         if (!(along < distance)) return along;
         float3 glow;
-        const Medium at = inside(scene, material, origin + direction * along, direction, ray, glow);
+        Medium at = inside(scene, material, origin + direction * along, direction, ray, glow);
+        at.scatter = at.scatter + outer.scatter, at.extinction = at.extinction + outer.extinction;
         glowed = glowed + weight * glow / majorant;
         const float mean = passing ? 0 : (at.scatter.x + at.scatter.y + at.scatter.z) / 3;
         if (random(state) * majorant < mean) {
-            weight = weight * at.scatter / mean, medium = at;
+            const float share = (outer.scatter.x + outer.scatter.y + outer.scatter.z) / 3;
+            const bool enclosed = random(state) * mean < share;
+            weight = weight * (enclosed ? outer.scatter : at.scatter - outer.scatter) / (enclosed ? share
+                : mean - share), medium = at;
+            medium.g = enclosed ? outer.g : at.g;
             return along;
         }
         weight = weight * (float3(1, 1, 1) * majorant - at.extinction + (absorbing ? at.scatter : float3(0, 0, 0)))
