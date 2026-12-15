@@ -3669,8 +3669,10 @@ class Flex(bpy.types.RenderEngine):
             counts[1], sum(map(len, columns[0])), len(instances), counts[2]), numpy.array(ops, 'I'),
             struct.pack('<I', len(HAIRS)), numpy.array([*HAIRS], 'f'),
             *(part for first, count, world, values in instances for part in (numpy.array((first, count, world), 'I'),
-            values)), *(numpy.concatenate(column, dtype='f') for column in columns),
-            struct.pack('<I', len(lights) // 4), numpy.array(lights, 'f'),
+            values))))
+        for column in columns:  # Each mesh's part as read, let go once written: no copy of all the triangles at once
+            while column: self.requests.write(numpy.ascontiguousarray(column.pop(0), 'f'))
+        self.requests.writelines((struct.pack('<I', len(lights) // 4), numpy.array(lights, 'f'),
             numpy.hstack((materials[:, :1].astype('f').view('I'), materials[:, 1:].astype('I'))),
             struct.pack('<3I', sum(map(len, points)), sum(map(len, segments)), sum(map(len, hairs))), *points,
             *segments, *bounds, *roots, *(
