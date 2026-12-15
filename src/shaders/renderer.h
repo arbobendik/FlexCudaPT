@@ -139,11 +139,12 @@ struct LightNode { float3 low, high, w; float phi, cos_theta_o; unsigned child, 
 // Per instance of a mesh: its first triangle and count, whether its mesh is in world space, its transform's rows, the
 // adjugate turning its normals, its object's info and its first triangle in the scene's order
 // Of an instance filling a volume: its mesh's texture space (location and size), by which a point inside has its
-// generated point, and the largest extinction its volume reaches, 0 unless it varies from point to point
+// generated point, and the largest extinction its volume reaches, 0 unless it varies from point to point; the
+// instance of the constant medium enclosing it, whose medium adds to its own, NONE without
 constexpr unsigned STRANDS = 2; // An instance's world flag of strands, in its object's space
 constexpr unsigned LAMPS = 3, LAMPED = 2; // The lamps' instance's world flag, a box each, and their visibility bit
 struct Instance { unsigned first, count, world; float matrix[12], adjugate[9]; Info info; float texspace[6], majorant;
-    unsigned key; };
+    unsigned parent, key; };
 // Point of a triangle of an instance at its barycentrics, triangle NONE for no point
 constexpr unsigned NONE = ~0u;
 struct Hit { unsigned triangle, instance; float2 uv; };

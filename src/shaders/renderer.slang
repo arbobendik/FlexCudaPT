@@ -58,11 +58,12 @@ static const uint SHADOWS = 1; // Visibility bit of shadow rays, which instances
 struct SceneMaterial { float emitted; uint program, hidden, opaque, emission; };
 struct Info { float location[3], color[4], index, random, axes[9]; uint attributes; };
 struct LightNode { float3 low, high, w; float phi, cos_theta_o; uint child, instance; uint8_t leaf; };
-// texspace: location and size of the mesh's texture space; majorant: its volume's largest extinction
+// texspace: location and size of the mesh's texture space; majorant: its volume's largest extinction; parent: the
+// instance of the constant medium enclosing it, NONE without
 static const uint STRANDS = 2; // An instance's world flag of strands, in its object's space
 static const uint LAMPS = 3, LAMPED = 2; // The lamps' instance's world flag, a box each, and their visibility bit
 struct Instance { uint first, count, world; float matrix[12], adjugate[9]; Info info; float texspace[6], majorant;
-    uint key; };
+    uint parent, key; };
 static const uint NONE = ~0u;
 struct Hit { uint triangle, instance; float2 uv; };
 struct Settings {
@@ -1480,6 +1481,14 @@ Medium inside(Scene* scene, uint material, float3 p, float3 direction, Ray ray, 
     glow = surface.glow;
     return volume(surface);
 }
+// Of an instance enclosed in a constant medium, that medium, shaded at its instance's first triangle; else none
+Medium enclosing(Scene* scene, uint instance) {
+    const uint parent = scene.instances[instance].parent & 0x7FFFFFFFu;  // Bit 31: added to the instance's own
+    if (!used(MEDIUM) || scene.instances[instance].parent == NONE) return NO_MEDIUM;
+    const uint first = scene.instances[parent].first;
+    return volume(shade(scene, parent, first, 0, 0, cornerNormals(scene.normals, scene.instances[parent], first)[0],
+        float3(0, 0, 1), Ray(false, false, LOBE_NONE, 0.0f, 0.0f)));
+}
 // Spectral tracking under the majorant, next real scattering, past distance for none
 // PDF(along) = majorant * exp(-majorant * along) => along -= log(1 - u) / majorant
 // P_scatter = mean / majorant, P_null = (majorant - mean) / majorant
@@ -1538,8 +1547,9 @@ float3 passing(Scene* scene, Medium medium, uint material, float3 origin, float3
     return passed;
 }
 
-// Medium entered leaving a volume: the world's inside its box, else none
+// Medium entered leaving a volume: the one enclosing it, else the world's inside its box, else none
 Medium outside(Scene* scene, uint instance) {
+    if (used(MEDIUM) && scene.instances[instance].parent != NONE) return enclosing(scene, instance);
     if (!used(WORLD) || scene.box == NONE || instance == scene.box) return NO_MEDIUM;
     const uint first = scene.instances[scene.box].first;
     return volume(shade(scene, scene.box, first, 0, 0, cornerNormals(scene.normals, scene.instances[scene.box],

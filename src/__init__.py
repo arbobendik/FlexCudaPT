@@ -704,6 +704,11 @@ def medium(material, boxes):
     if numpy.all(box[0] == box[1]) and numpy.ptp(box[1]) == 0 and box[1][0] > 0: return -float(box[1][0])
     least = GLOW_COLLISIONS / numpy.linalg.norm(boxes['POSITION'][1] - boxes['POSITION'][0]) if nonzero(glow) else 0
     return max(float(box[1].max()), least, 0.0)
+def extinction(material, boxes):  # Of the volume of a material filling an instance, its largest extinction inside the
+    # boxes and whether it is a constant, None where no rule bounds it
+    absorption, density, scatter, _ = MEDIA.get(media_key(material), (0, 0, 0, 0))
+    box = bounds(('MULTIPLY', fold(('SUBTRACT', ('ADD', scatter, 1), absorption)), fold(density)), boxes, {})
+    return box and (float(box[1].max()), bool(numpy.all(box[0] == box[1])))
 
 BAKE_TOLERANCE = 2 ** -9  # Most a bake over UV space strays from shading live: a fifth of its test's seed floor (0.011)
 
@@ -2599,6 +2604,9 @@ def device(): return bpy.context.preferences.addons[__package__].preferences.dev
 
 # Whether the point lies in the closed mesh of the BVH: a ray up from it crosses it an odd number of times, stepping a
 # float's precision past each crossing
+def holders(volumes, extents, center, size):  # Of the volumes, those larger, of a constant medium, holding the point
+    return [j for j, (_, larger, held, _) in extents.items() if larger > size and held and held[1]
+        and inside(volumes[j][0], center)]
 def inside(tree, point):
     crossings = 0
     while (hit := tree.ray_cast(point, (0, 0, 1)))[0] is not None:
@@ -2777,6 +2785,7 @@ class Flex(bpy.types.RenderEngine):
         self.visible = None  # Names of the instances the renderer was last started on, none before
         self.slots = {}  # First triangle, triangle count and key of each instance exported, by its index
         self.varying = set()  # Of those, the ones whose volume varies: their bounds, made where they are, made anew
+        self.parents = {}  # Of each volume enclosed in a constant medium, the instance of that medium
         self.volumes = {}  # Of each instance exported filling a volume, by its index: its triangles' BVH in the world and
         # its first triangle of a material filling it
         self.box = 2 ** 32 - 1  # The instance of the world's box, none without a world volume
@@ -2900,8 +2909,8 @@ class Flex(bpy.types.RenderEngine):
             instances.append((*entry, numpy.concatenate((numpy.array(matrix, 'f')[:3].ravel(),
                 numpy.array(matrix.to_3x3().adjugated(), 'f').ravel(), [*matrix.translation, *ob.color,
                 ob.pass_index, random, *numpy.array(matrix.to_3x3()).T.ravel()],
-                numpy.array([attributed(instance)], 'u4').view('f'), numpy.array((*media[0], media[1]), 'f')),
-                dtype='f')))
+                numpy.array([attributed(instance)], 'u4').view('f'), numpy.array((*media[0], media[1]), 'f'),
+                numpy.array([2 ** 32 - 1], 'u4').view('f')), dtype='f')))  # No enclosing volume's, as yet
             slots.append((i, entry[1], (ob.visible_camera, [slot.material and slot.material.name
                 for slot in ob.material_slots], light)))
         ops, hints = [], {}  # Steps of all programs; the light power hint of each by its first
@@ -3182,6 +3191,8 @@ class Flex(bpy.types.RenderEngine):
                 rows[key or keyed(*context)] = record
             return rows
         slots, volumes = [], {}  # Index, triangle count and key of each instance exported; BVHs of those filling volumes
+        extents = {}  # Of those, the center and size of their box, their largest extinction, whether constant, and
+        # whether of a volume alone, no surface displacing what encloses it
         varying = set()  # Those whose volume varies, bounded inside where they are: moved, exported anew
         cuts = {}  # What each material of each object was cut over
         members = functools.cache(lambda collection: {name for ob in collection.all_objects for name in (ob.name, *(
@@ -3496,6 +3507,13 @@ class Flex(bpy.types.RenderEngine):
                     numpy.maximum(*spaced))}) for k in sorted(set(index.tolist())) if k < len(slotted(ob))
                     and (slotted(ob)[k].material or ob.type == 'VOLUME')]
                 exact = kinds and kinds[0] < 0 and kinds.count(kinds[0]) == len(kinds)  # As all its volumes are, alike
+                own = [extinction(slotted(ob)[k].material, {}) for k in sorted(set(index.tolist()))
+                    if k < len(slotted(ob)) and slotted(ob)[k].material]
+                low, high = positions.reshape(-1, 3).min(0), positions.reshape(-1, 3).max(0)
+                extents[i] = (low + high) / 2, float(numpy.prod(high - low)), (max(e for e, _ in own), all(
+                    c for _, c in own)) if own and None not in own else None, ob.type == 'VOLUME' or not any(
+                    (out := slot.material and slot.material.node_tree.get_output_node('CYCLES')) and out.inputs[
+                    'Surface'].is_linked for slot in slotted(ob))  # Center, size, constant extinction, no surface
                 media = (*space[0], *space[1]), kinds[0] if exact else max([0, *map(abs, kinds)])
                 if media[1]: varying.add(i)
             GRIDS.clear()
@@ -3603,11 +3621,23 @@ class Flex(bpy.types.RenderEngine):
                 for first, entry, side in zip(starts, texels, apart) if side == 2]  # texels to a float4
             texels = [entry for entry, side in zip(texels, apart) if not side] + [
                 entry for entry, side in zip(texels, apart) if side == 1]
+        # Of each volume, the innermost other, larger and of a constant medium, holding its box's center: leaving it
+        # the volume enters it, not the world's; of a volume alone, which no surface bounds to displace it, that medium
+        # adds to its own, which the renderer tracks so under the two's largest extinctions summed
+        index, parents = {i: k for k, (i, *_) in enumerate(slots)}, {}
+        for i, (center, size, _, overlaps) in extents.items():
+            values = instances[index[i]][3]
+            holding = holders(volumes, extents, center, size) if values[-2] or extents[i][2] else []  # Its own bounded
+            if not holding: continue
+            parents[i] = parent = min(holding, key=lambda j: extents[j][1])
+            values[-1:] = numpy.array([index[parent] | overlaps << 31], 'u4').view('f')  # Bit 31: adds to it
+            if overlaps: values[-2] = (abs(values[-2]) or extents[i][2][0]) + extents[parent][2][0]
+            varying.update((i,) * overlaps)
         piped, rows = self.piped if shaded else counts[0], len(ops)
         bakes, again = [k + rows for k in bakes], [k + rows for k in again]  # The bakes' steps after the materials'
         ops = [(code, texel + piped, width, height & ~(1 << 28)) if (code == 0 or [*OPS][code & CODE] in READS)
             and height >> 28 & 1 else (code, texel, width, height) for code, texel, width, height in ops + aside[0]]
-        ops += [([*OPS].index(name), 0, 0, 0) for name, any in (('MEDIUM', varying),
+        ops += [([*OPS].index(name), 0, 0, 0) for name, any in (('MEDIUM', varying or parents),
             ('CURVES', sum(map(len, hairs))), ('WORLD', box), ('SKY', grid[0]), ('PANORAMA', panoramic),
             ('WORLD_PATH', world_path), ('GUIDED', self.denoising), ('DLSS_GUIDED', self.denoising == 3),
             ('LAMP', lights)) if any]
@@ -3652,6 +3682,7 @@ class Flex(bpy.types.RenderEngine):
         firsts = numpy.cumsum([0] + [count for _, count, _ in slots])
         self.slots = {i: (int(first), count, key) for (i, count, key), first in zip(slots, firsts)}
         self.volumes, self.varying, self.box = volumes, varying, len(slots) - 1 if box else 2 ** 32 - 1
+        self.parents = parents
         # Of the box, the extent of what it holds but the camera's near plane's center, and its own (both before its
         # margin): a camera that moves that center within the first leaves the box as it is
         rest = numpy.reshape(corners[bool(box and scene.camera):], (-1, 3))
@@ -3709,8 +3740,9 @@ class Flex(bpy.types.RenderEngine):
             else (projection[2][3] / (projection[2][2] - 1), camera.data.clip_end if camera else clip_end))
         # The volume the rays start in: of an instance filling one that a ray up from the near plane's center leaves an
         # odd number of times, its first triangle of a material filling it, or none
-        medium = next((self.slots[i][0] + first for i, (tree, first) in self.volumes.items()
-            if inside(tree, matrix.translation - back * near)), 2 ** 32 - 1)
+        held = [i for i, (tree, _) in self.volumes.items() if inside(tree, matrix.translation - back * near)]
+        medium = next((self.slots[i][0] + self.volumes[i][1] for i in held
+            if not any(self.parents.get(j) == i for j in held)), 2 ** 32 - 1)  # The innermost
         # Request on stdin: sampling, launches, size, settings, the volume the camera is in, the world's box, the
         # camera's origin and its ray direction per NDC x, per NDC y and at the center (orthographic: the rays'
         # offsets), then the thin lens and whether orthographic, the near and far planes' depths, and its panorama.
