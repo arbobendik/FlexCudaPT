@@ -1525,25 +1525,60 @@ __device__ float track(const Scene& scene, Medium& medium, unsigned material, fl
         const Medium at = inside(scene, material, origin + direction * along, direction, ray, glow);
         return glowed = glowed + weight * glow / majorant, weight = weight * at.scatter / majorant, medium = at, along;
     }
-    const unsigned filled = owner(scene, material);
-    const Medium outer = scene.instances[filled].parent >> 31 && scene.instances[filled].parent != NONE
-        ? enclosing(scene, filled) : Medium{};
-    for (float along = 0;;) {
-        along -= logf(1 - random(state)) / majorant;
-        if (!(along < distance)) return along;
+    // Of a volume with majorant cells, each cell's own bound (ever above its extinction there, 0 where none) along the
+    // ray's walk through them (Amanatides-Woo), the whole's past them; a free flight's optical depth carried across
+    const unsigned held = owner(scene, material);
+    const Instance& filled = scene.instances[held];
+    // Of a volume alone enclosed, the enclosing medium added at every point and to its cells' bounds
+    const Medium outer = filled.parent >> 31 && filled.parent != NONE ? enclosing(scene, held) : Medium{};
+    const float above = fmaxf(outer.extinction.x, fmaxf(outer.extinction.y, outer.extinction.z));
+    const float* cells = filled.cells != NONE ? scene.cells + filled.cells : nullptr;
+    int cell[3] = {0, 0, 0}, step[3];
+    float next[3], delta[3];
+    if (cells) { // The ray in cell units, its generated points from its object's, as inside() takes them
+        const float* space = filled.texspace;
+        const auto cellOf = [&](float3 p) {
+            const float3 o = transform(scene, p, 3, filled.info);
+            const float g[3] = {(o.x - space[0]) / (2 * space[3]) + 0.5f, (o.y - space[1]) / (2 * space[4]) + 0.5f,
+                (o.z - space[2]) / (2 * space[5]) + 0.5f};
+            return make_float3((g[0] - cells[0]) / (cells[3] - cells[0]) * MAJORANT_CELLS, (g[1] - cells[1]) / (cells[4]
+                - cells[1]) * MAJORANT_CELLS, (g[2] - cells[2]) / (cells[5] - cells[2]) * MAJORANT_CELLS);
+        };
+        const float3 c0 = cellOf(origin), c1 = cellOf(origin + direction);
+        const float c[3] = {c0.x, c0.y, c0.z}, d[3] = {c1.x - c0.x, c1.y - c0.y, c1.z - c0.z};
+        for (int k = 0; k < 3; ++k)
+            cell[k] = min(max(int(floorf(c[k])), 0), int(MAJORANT_CELLS) - 1), step[k] = d[k] > 0 ? 1 : -1,
+            delta[k] = d[k] != 0 ? fabsf(1 / d[k]) : INFINITY,
+            next[k] = d[k] != 0 ? (cell[k] + (d[k] > 0) - c[k]) / d[k] : INFINITY;
+    }
+    for (float along = 0, depth = -logf(1 - random(state));;) {
+        const bool within = cells && cell[0] >= 0 && cell[0] < int(MAJORANT_CELLS) && cell[1] >= 0
+            && cell[1] < int(MAJORANT_CELLS) && cell[2] >= 0 && cell[2] < int(MAJORANT_CELLS);
+        const float bound = within ? cells[6 + (cell[2] * MAJORANT_CELLS + cell[1]) * MAJORANT_CELLS + cell[0]] + above
+            : majorant;
+        const int axis = next[0] < next[1] ? (next[0] < next[2] ? 0 : 2) : next[1] < next[2] ? 1 : 2;
+        const float end = within ? fminf(fmaxf(next[axis], along), distance) : distance;
+        if (!(bound * (end - along) > depth)) { // Through the cell without a collision
+            depth -= bound * (end - along), along = end;
+            if (!(along < distance)) return along;
+            cell[axis] += step[axis], next[axis] += delta[axis];
+            continue;
+        }
+        along += depth / bound;
         float3 glow;
         Medium at = inside(scene, material, origin + direction * along, direction, ray, glow);
         at.scatter = at.scatter + outer.scatter, at.extinction = at.extinction + outer.extinction;
-        glowed = glowed + weight * glow / majorant;
+        glowed = glowed + weight * glow / bound;
         const float mean = passing ? 0 : (at.scatter.x + at.scatter.y + at.scatter.z) / 3;
-        if (random(state) * majorant < mean) {
+        if (random(state) * bound < mean) {
             const float share = (outer.scatter.x + outer.scatter.y + outer.scatter.z) / 3;
             const bool enclosed = random(state) * mean < share;
             return weight = weight * (enclosed ? outer.scatter : at.scatter - outer.scatter) / (enclosed ? share
                 : mean - share), medium = {at.scatter, at.extinction, enclosed ? outer.g : at.g}, along;
         }
-        weight = weight * (make_float3(1, 1, 1) * majorant - at.extinction + (absorbing ? at.scatter
-            : make_float3(0, 0, 0))) / (majorant - mean);
+        weight = weight * (make_float3(1, 1, 1) * bound - at.extinction + (absorbing ? at.scatter
+            : make_float3(0, 0, 0))) / (bound - mean);
+        depth = -logf(1 - random(state)); // A null collision's next free flight, as the whole's drew it
     }
 }
 // T = exp(-extinction * (to - from)), absorbing alone exp(-(extinction - scatter) * (to - from))

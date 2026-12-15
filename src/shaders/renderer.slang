@@ -63,7 +63,7 @@ struct LightNode { float3 low, high, w; float phi, cos_theta_o; uint child, inst
 static const uint STRANDS = 2; // An instance's world flag of strands, in its object's space
 static const uint LAMPS = 3, LAMPED = 2; // The lamps' instance's world flag, a box each, and their visibility bit
 struct Instance { uint first, count, world; float matrix[12], adjugate[9]; Info info; float texspace[6], majorant;
-    uint parent, key; };
+    uint parent, cells, key; }; // cells: its majorant cells, which the Vulkan walk does not read (it tracks under majorant)
 static const uint NONE = ~0u;
 struct Hit { uint triangle, instance; float2 uv; };
 struct Settings {
@@ -106,6 +106,7 @@ struct Scene {
     float4* hairs; // Per level of a hair table
     uint environmentWidth, environmentHeight; // The grid the world bakes over, none where the same every way
     float2* environmentCdf; uint cdfWidth, cdfHeight; // Its luminance CDF, its marginal in the last column
+    float* cells; // renderer.h's majorant cells, unread here
     float4* lamps; uint lampCount; // Per point, spot or area light its rows, as renderer.h lists them
     uint* queue; // The shift queue
     Scene* anchor; // The anchor's scene, in its record
