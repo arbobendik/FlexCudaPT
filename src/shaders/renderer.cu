@@ -1493,6 +1493,14 @@ __device__ Medium inside(const Scene& scene, unsigned material, float3 p, float3
     glow = surface.glow;
     return volume(surface);
 }
+// Of an instance enclosed in a constant medium, that medium, shaded at its instance's first triangle; else none
+__device__ Medium enclosing(const Scene& scene, unsigned instance) {
+    const unsigned parent = scene.instances[instance].parent & 0x7FFFFFFFu;  // Bit 31: added to the instance's own
+    if (!used(MEDIUM) || scene.instances[instance].parent == NONE) return Medium{};
+    const unsigned first = scene.instances[parent].first;
+    return volume(shade(scene, parent, first, 0, 0, cornerNormals(scene.normals, scene.instances[parent], first)[0],
+        make_float3(0, 0, 1), Ray{false, false, LOBE_NONE, 0.0f, 0.0f}));
+}
 // Spectral tracking under the majorant, next real scattering, past distance for none
 // PDF(along) = majorant * exp(-majorant * along) => along -= log(1 - u) / majorant
 // P_scatter = mean / majorant, P_null = (majorant - mean) / majorant
@@ -1542,8 +1550,9 @@ __device__ float3 passing(const Scene& scene, Medium medium, unsigned material, 
     return passed;
 }
 
-// Medium entered leaving a volume: the world's inside its box, else none
+// Medium entered leaving a volume: the one enclosing it, else the world's inside its box, else none
 __device__ Medium outside(const Scene& scene, unsigned instance) {
+    if (used(MEDIUM) && scene.instances[instance].parent != NONE) return enclosing(scene, instance);
     if (!used(WORLD) || scene.box == NONE || instance == scene.box) return Medium{};
     const unsigned first = scene.instances[scene.box].first;
     return volume(shade(scene, scene.box, first, 0, 0, cornerNormals(scene.normals, scene.instances[scene.box],
