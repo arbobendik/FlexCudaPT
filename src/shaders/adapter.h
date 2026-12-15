@@ -140,6 +140,8 @@ static __device__ float fkClosureWeight(unsigned offset, unsigned k);
 // and a hit's key, which waves are sorted by (adapter.cuh): the wave module's alone
 template <class T> static __device__ void fcptWaveSave(unsigned path, const T& state, unsigned key);
 template <class T> static __device__ void fcptWaveLoad(unsigned path, T* state);
+template <class T> static __device__ void fcptWaveSaveRestir(unsigned path, const T& state);
+template <class T> static __device__ void fcptWaveLoadRestir(unsigned path, T* state);
 static __device__ unsigned fcptWaveKey(FKHit hit);
 #endif
 #ifdef WAVE_MODULE // The wave walk alone, a module of its own, compiled only when a view's switch asks for waves
