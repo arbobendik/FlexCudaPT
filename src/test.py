@@ -4051,12 +4051,17 @@ def keys(owner, name, *values):  # Its value at the job's two frames
         setattr(owner, name, value)
         owner.keyframe_insert(name, frame=frame)
 kinds, engines, start = [], [], flex.Flex.start  # The kind of each message an export pipes, and the engines exporting
-def tapped(self, depsgraph, keeping=False):
-    pipe, engines[len(engines):] = self.requests, [weakref.ref(self)]
-    self.requests = types.SimpleNamespace(writelines=lambda parts: (kinds.append(struct.unpack('<I', (parts := [
-        *parts])[0][:4])[0]), pipe.writelines(parts)))
-    start(self, depsgraph, keeping)
-    self.requests = pipe
+def tapped(self, depsgraph, *rest):
+    before, sent = self.requests, []
+    pipe = getattr(before, 'pipe', before)  # Its own, past this stand-in, where an export starts itself anew
+    engines.append(weakref.ref(self))
+    def writelines(parts):  # An export's first tells its kind, a scene's others go on with it
+        parts = [*parts]
+        if not sent: kinds.append(struct.unpack('<I', parts[0][:4])[0])
+        sent.append(len(parts)), pipe.writelines(parts)
+    self.requests = types.SimpleNamespace(pipe=pipe, write=pipe.write, writelines=writelines)
+    start(self, depsgraph, *rest)
+    self.requests = before
 during = []  # The flag as each frame renders, and a file saved then
 def saving(scene, *_): during.append(scene.render.use_persistent_data), bpy.data.libraries.write(
     bpy.app.tempdir + 'during.blend', {scene})
