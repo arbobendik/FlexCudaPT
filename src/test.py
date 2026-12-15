@@ -11,8 +11,8 @@ TEXELS = ((1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1))  # 2x2 texture, bottom row
 SKY = (0.1, 0.2, 0.4)
 
 def lightpaths(scene):  # Cycles' light paths as Flex traced before reading them: 16 bounces of any kind, unclamped
-    c = scene.cycles
-    c.max_bounces, c.sample_clamp_indirect, c.blur_glossy = 16, 0, 0
+    c = scene.cycles  # And its Pixel Filter: a box
+    c.max_bounces, c.sample_clamp_indirect, c.blur_glossy, c.pixel_filter_type = 16, 0, 0, 'BOX'
     for name in ('diffuse', 'glossy', 'transmission', 'volume', 'transparent_max'): setattr(c, name + '_bounces', 30)
 
 def new(name, size=SIZE, samples=256, sky=SKY):  # Scene Flex renders into an EXR, size x size pixels, under the sky
@@ -4138,6 +4138,25 @@ with offscreen.bind():
 drawn = lit(drawn)
 assert all(abs(n - area) < 0.1 * area for n in drawn[:2]) and drawn[2] > 0.5 * (0.4 * SIZE / 3) ** 2, \
     f'ortho viewport {drawn}'
+
+# Blender's Pixel Filter: a lit half plane's edge seen straight down a quarter pixel left of a column's center lights
+# the columns about it by the filter's CDF at their centers: a box 1 wide (1, 0.25, 0); a Gaussian of width 1.5,
+# deviation 0.375 px, and a Blackman-Harris of width 1.5 over 3 px
+scene = opened('pixel filter', (0, 0, 0))
+scene.camera = add(bpy.data.cameras.new('pixel filter'), (0, 0, 1))
+scene.camera.data.type, scene.camera.data.ortho_scale, scene.flex_restir = 'ORTHO', 2, False
+half = plane('half', -2 + 0.25 / 32, 0, 4)  # Pixels 1/32 wide
+half.inputs['Base Color'].default_value, half.inputs['Emission Strength'].default_value = (0, 0, 0, 1), 1
+cdf = lambda t: (0.35875 * t - 0.48829 * math.sin(2 * math.pi * t) / (2 * math.pi) + 0.14128 * math.sin(4 * math.pi
+    * t) / (4 * math.pi) - 0.01168 * math.sin(6 * math.pi * t) / (6 * math.pi)) / 0.35875  # Over the window as 0 to 1
+gauss = lambda x: 0.5 + 0.5 * math.erf(x / 0.375 / math.sqrt(2))
+for preferences.device in ('OPTIX', 'VULKAN'):
+    for kind, width, expected in (('BOX', 1, (1, 0.25, 0)), ('GAUSSIAN', 1.5, tuple(gauss(x) for x in (0.75, -0.25,
+            -1.25))), ('BLACKMAN_HARRIS', 1.5, tuple(cdf(0.5 + x / 3) for x in (0.75, -0.25, -1.25)))):
+        scene.cycles.pixel_filter_type, scene.cycles.filter_width = kind, width
+        profile = render()[..., 0].mean(0)[SIZE // 2 - 1:SIZE // 2 + 2]  # The columns left of, on and right of the edge
+        assert numpy.allclose(profile, expected, atol=0.015), ('pixel filter', kind, preferences.device, profile)
+preferences.device = device
 
 # A panoramic camera sees each direction at its u and v: a sphere of radius 0.5 glowing 10 units off, its light's
 # centroid within half a pixel of its center's, the white world 1 elsewhere, on OptiX. Equirectangular, u and v

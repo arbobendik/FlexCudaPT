@@ -1385,14 +1385,26 @@ __device__ float2 aperture(const Lens& lens, unsigned seed) {
     return make_float2((x * cosf(angle) - y * sinf(angle)) / lens.ratio, x * sinf(angle) + y * cosf(angle));
 }
 
+// A jitter u in [0, 1) placed in its pixel by the inverse CDF of Blender's Pixel Filter per axis, each sample of
+// weight 1: a box 1 wide whatever its width, as u; a Gaussian of deviation width / 4, a Blackman-Harris over twice the
+// width, each by the closed form a (u^l - (1 - u)^l) + b (u - 1/2) fitted to its inverse CDF, within 0.007 width (a
+// Gaussian's last 1e-6 of u within 0.014)
+__device__ float pixelFilter(const Settings& s, float u) {
+    const float a = s.filter == 1 ? 1.801882f : 1.113712f, l = s.filter == 1 ? 0.067891f : 0.220221f;
+    const float b = s.filter == 1 ? 0.190199f : -0.153444f;
+    const float end = s.filter == 1 ? 1.5f : 1.0f, o = a * (powf(u, l) - powf(1 - u, l)) + b * (u - 0.5f);
+    return s.filter == 0 ? u : 0.5f + s.filterWidth * fminf(fmaxf(o, -end), end); // Within the filter's ends
+}
+
 // Camera and primary hit of a pixel by its seed's jitter and lens point; on a miss x1 is one along the ray. A DLSS
 // frame's samples all at its offset from their centers
 __device__ Domain pixelDomain(const Scene& scene, VIEWING(camera), int pixel, uint3 size, unsigned seed,
     float2 offset) {
     unsigned state = stream(seed, STREAM_JITTER);
     const bool dlss = used(DLSS_GUIDED) && scene.settings.denoise == 3;
+    const float2 raw = drawPair(seed, NOISE_CAMERA_X);
     const float2 jitter = dlss ? make_float2(0.5f - offset.x, 0.5f - offset.y)
-        : drawPair(seed, NOISE_CAMERA_X);
+        : make_float2(pixelFilter(scene.settings, raw.x), pixelFilter(scene.settings, raw.y));
     const float x = pixel % size.x + jitter.x;
     const float y = pixel / size.x + jitter.y;
     const float3 plane = camera.x * (2 * x / size.x - 1) + camera.y * (1 - 2 * y / size.y) + camera.z;
