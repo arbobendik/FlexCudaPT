@@ -248,7 +248,8 @@ inline LightNode* loadLights(const std::vector<float3>& vertices, const std::vec
         lights.push_back({{box.minX, box.minY, box.minZ}, {box.maxX, box.maxY, box.maxZ}, {row[12], row[13], row[14]},
             row[11], row[15],
             unsigned(materials.size() - lamps.size() / 4) + k, k,
-            row[3] > 0 ? 2 + 3 * (row[7] > 0) : 3 + (row[7] > 0)}); // A soft sphere's 5
+            (row[3] > 0 ? 2 + 3 * (row[7] > 0) : 3 + (row[7] > 0)) // A soft sphere's 5, bit 3 a lamp casting no shadow
+                + 8 * ((materials[materials.size() - lamps.size() / 4 + k].opaque & 4) != 0)});
     }
     if (lights.empty()) lights.push_back({.leaf = true});
     buildLights(nodes, lights, 0, lights.size());

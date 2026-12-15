@@ -324,7 +324,8 @@ static __device__ LightNode fcptLightBounds(unsigned n) { return hookScene().lig
 static __device__ uint4 fcptLightNode(unsigned n) {
     const LightNode& node = hookScene().lights[n];
     return make_uint4(min(node.leaf, 2), node.instance,
-        node.leaf >= 2 ? 0 : node.child - hookScene().instances[node.instance].first, max(node.leaf, 2) - 2);
+        node.leaf >= 2 ? node.leaf >> 3 : node.child - hookScene().instances[node.instance].first,
+        max(node.leaf & 7, 2) - 2);
 }
 static __device__ unsigned fcptLightSecond(unsigned n) { return hookScene().lights[n].child; }
 // A light's slot, its triangle's number or a lamp's material's, whose trail of 64 bits is x low and y high; none of a
