@@ -1166,12 +1166,10 @@ __device__ Point shifted(const Scene& scene, const Point& point, const Ray& ray,
         axis == 1 ? point.s + step / length(vertex[1] - vertex[0]) : point.s,
         axis == 2 ? point.t + step / length(vertex[2] - vertex[0]) : point.t);
 }
-// Surface of an instance's triangle at its barycentrics; at a hot call site, as there
-template <bool HOT = false> __device__ __forceinline__ Surface shade(const Scene& scene, unsigned instance,
-    unsigned triangle, float s, float t, float3 normal, float3 direction, const Ray& ray, bool emission = false,
-    unsigned other = NONE) { // Or another program at the hit: a closure's
-    const Material& material = scene.materials[key(scene, instance, triangle)];
-    unsigned program = other != NONE ? other : emission ? material.emission : material.program;
+// Surface frame of an instance's triangle or strand segment at its barycentrics, shared across a hit's closures
+struct HitFrame { SlangMatrix<float, 3, 3> tbn; Point point; bool backfacing; Ray cone; Info info; float material; };
+__device__ __forceinline__ HitFrame hitFrame(const Scene& scene, unsigned instance, unsigned triangle,
+    float s, float t, float3 direction, const Ray& ray) {
 #ifdef EXTENDED
     if (STRAND(scene, instance)) { // A strand's segment, its frame along its axis and normal
         const Instance& placed = scene.instances[instance];
@@ -1179,15 +1177,14 @@ template <bool HOT = false> __device__ __forceinline__ Surface shade(const Scene
         const float3 o = strandPoint(scene, triangle, make_float2(s, t), n, along);
         const float4* root = scene.strands + 3 * scene.segments[2 * triangle + 1]; // Its UV and color, and generated
         const float* space = placed.texspace; // point by its emitter's texture space
-        return shade<HOT>(scene, program, normal, makeMatrix<float, 3, 3>(along, cross(n, along), n), Point{root[1].x,
-            root[1].y, make_float3((o.x - space[0]) / (2 * space[3]) + 0.5f, (o.y - space[1]) / (2 * space[4]) + 0.5f,
-            (o.z - space[2]) / (2 * space[5]) + 0.5f), o, root[2], place(placed, o), s, t, triangle, instance},
-            -direction, false, ray, placed.info);
+        return {makeMatrix<float, 3, 3>(along, cross(n, along), n), Point{root[1].x, root[1].y,
+            make_float3((o.x - space[0]) / (2 * space[3]) + 0.5f, (o.y - space[1]) / (2 * space[4]) + 0.5f,
+                (o.z - space[2]) / (2 * space[5]) + 0.5f), o, root[2], place(placed, o), s, t, triangle, instance},
+            false, ray, placed.info, 0};
     }
 #endif
     const Corners vertex = corners(scene.vertices, scene.instances[instance], triangle);
     const float3* normals = scene.normals + 3 * triangle;
-    const Info& object = scene.instances[instance].info;
     const float3 a = objectNormal(scene, vertex.instance, normals[0]);
     const float3 b = objectNormal(scene, vertex.instance, normals[1]);
     const float3 c = objectNormal(scene, vertex.instance, normals[2]);
@@ -1200,10 +1197,18 @@ template <bool HOT = false> __device__ __forceinline__ Surface shade(const Scene
     Ray cone = ray;
     cone.level = log2f(ray.width * CONE_SHARE * sqrtf(fabsf(((uv[1].x - uv[0].x) * (uv[2].y - uv[0].y)
         - (uv[2].x - uv[0].x) * (uv[1].y - uv[0].y)) / dot(face, direction))));
-    return shade<HOT>(scene, program, normal,
-        tangentSpace(scene.tangents + 3 * triangle, normalize(a + (b - a) * s + (c - a) * t), s, t),
-        at(scene, instance, triangle, s, t), -direction,
-        dot(vertex.face(), direction) > 0, cone, object, scene.passes[triangle]);
+    return {tangentSpace(scene.tangents + 3 * triangle, normalize(a + (b - a) * s + (c - a) * t), s, t),
+        at(scene, instance, triangle, s, t), dot(vertex.face(), direction) > 0, cone,
+        scene.instances[instance].info, scene.passes[triangle]};
+}
+// Surface of an instance's triangle at its barycentrics; at a hot call site, as there
+template <bool HOT = false> __device__ __forceinline__ Surface shade(const Scene& scene, unsigned instance,
+    unsigned triangle, float s, float t, float3 normal, float3 direction, const Ray& ray, bool emission = false,
+    unsigned other = NONE) { // Or another program at the hit: a closure's
+    const Material& material = scene.materials[key(scene, instance, triangle)];
+    const unsigned program = other != NONE ? other : emission ? material.emission : material.program;
+    const HitFrame f = hitFrame(scene, instance, triangle, s, t, direction, ray);
+    return shade<HOT>(scene, program, normal, f.tbn, f.point, -direction, f.backfacing, f.cone, f.info, f.material);
 }
 
 // ReSTIR PT Enhanced (Lin, Kettunen and Wyman 2026), paths in primary sample space
