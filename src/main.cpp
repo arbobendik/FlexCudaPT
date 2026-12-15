@@ -1117,9 +1117,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             scene.regenerated = nullptr; // Allocated once a launch of the view regenerates
 #ifndef VK_VERSION_1_0
             for (CUdeviceptr wave : {(CUdeviceptr)scene.waveState, (CUdeviceptr)scene.waveKeys,
-                (CUdeviceptr)scene.wavePerm})
+                (CUdeviceptr)scene.wavePerm, (CUdeviceptr)scene.waveRestir})
                 if (wave) release(wave);
-            scene.waveState = nullptr, scene.waveKeys = scene.wavePerm = nullptr; // Allocated by a sample in waves
+            scene.waveState = scene.waveRestir = nullptr, scene.waveKeys = scene.wavePerm = nullptr; // By a wave sample
 #endif
             history = history && reused;
             done = scene.frame = regenerated = waved = 0, unfit = false; // Random numbers repeat per view
@@ -1191,10 +1191,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             waving = waveable && (waveDepth >= 0 || (ready && trial.step == 4 && trial.waves));
             if (timing) waving = trial.step % 2 == 0;
             size_t free = 0, total; // The waves' state, where it doesn't fit (FLEX_WAVE_FREE: a test's cap in MiB),
-            if (waving && !scene.waveState && !unfit) CHECK(cuMemGetInfo(&free, &total)); // regenerating, as main
+            const bool fresh = !scene.waveState || (restir && !scene.waveRestir); // A buffer still to allocate
+            if (waving && fresh && !unfit) CHECK(cuMemGetInfo(&free, &total)); // regenerating, as main
             if (const char* cap = std::getenv("FLEX_WAVE_FREE")) free = std::min(free, size_t(std::atoll(cap)) << 20);
-            const size_t need = pixels * (WAVE_STATE_BYTES + 2 * sizeof(unsigned)) + (size_t(256) << 20);
-            if (waving && !scene.waveState && !unfit && free < need) unfit = true;
+            const size_t need = pixels * ((scene.waveState ? 0 : WAVE_STATE_BYTES + 2 * sizeof(unsigned))
+                + (restir && !scene.waveRestir ? WAVE_RESTIR_BYTES : 0)) + (size_t(256) << 20);
+            if (waving && fresh && !unfit && free < need) unfit = true;
             if (unfit) waving = timing = false;
             if (compiledRegen && !waving) batch = std::min({REGENERATED, request.launches - launched, samples - done});
             timing = timing && (waving || batch > 1 || restir); // A regenerating arm timed only where it regenerates: the
@@ -1203,6 +1205,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (waving && !scene.waveState) scene.waveState = (unsigned char*)allocate(pixels * WAVE_STATE_BYTES),
                 scene.waveKeys = (unsigned*)allocate(pixels * sizeof(unsigned)),
                 scene.wavePerm = (unsigned*)allocate(pixels * sizeof(unsigned));
+            if (waving && restir && !scene.waveRestir)
+                scene.waveRestir = (unsigned char*)allocate(pixels * WAVE_RESTIR_BYTES);
             waved += waving;
             if (timing) CHECK(cuEventRecord(trialFrom, nullptr));
 #endif
@@ -1318,9 +1322,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 trial.waves = trial.ms[0] + trial.ms[2] < 0.97f * (trial.ms[1] + trial.ms[3]);
                 if (trial.step == 4 && !trial.waves) // Regenerating launches': the waves' state let go
                     for (CUdeviceptr wave : {(CUdeviceptr)scene.waveState, (CUdeviceptr)scene.waveKeys,
-                        (CUdeviceptr)scene.wavePerm}) if (wave) release(wave);
+                        (CUdeviceptr)scene.wavePerm, (CUdeviceptr)scene.waveRestir}) if (wave) release(wave);
                 if (trial.step == 4 && !trial.waves)
-                    scene.waveState = nullptr, scene.waveKeys = scene.wavePerm = nullptr;
+                    scene.waveState = scene.waveRestir = nullptr, scene.waveKeys = scene.wavePerm = nullptr;
             }
 #endif
             scene.previousCamera = scene.camera, scene.previousCameraProjection = scene.cameraProjection;
