@@ -3775,6 +3775,10 @@ class Flex(bpy.types.RenderEngine):
                 if media[1] > 0:  # Varying: its majorant cells
                     media = *media, sum(map(len, majorants))
                     majorants.append(majorant_cells(filling, boxes, instance.matrix_world))
+                elif all(alone):  # A constant volume alone: its box's cells alike, which bound where it adds
+                    media = *media, sum(map(len, majorants))
+                    majorants.append(numpy.concatenate((*boxes['GENERATED'], numpy.full(MAJORANT_CELLS ** 3,
+                        abs(media[1]))), dtype='f'))
                 if media[1]: varying.add(i)
             GRIDS.clear()
             record(i, instance, ob, entry, ob.type == 'LIGHT' and (f'{radiance:.4g}', isinstance(shaped, tuple)
@@ -3890,7 +3894,7 @@ class Flex(bpy.types.RenderEngine):
         bakes, again = [k + rows for k in bakes], [k + rows for k in again]  # The bakes' steps after the materials'
         ops = [(code, texel + piped, width, height & ~(1 << 28)) if (code == 0 or [*OPS][code & CODE] in READS)
             and height >> 28 & 1 else (code, texel, width, height) for code, texel, width, height in ops + aside[0]]
-        if not shaded: self.meshed = bool(varying), sum(map(len, hairs)), bool(volumes)
+        if not shaded: self.meshed = bool(varying or lone), sum(map(len, hairs)), bool(volumes)
         sole, strands, media = self.meshed  # Steps alone read no mesh: as in the scene last piped
         ops += [([*OPS].index(name), 0, 0, 0) for name, any in (('MEDIUM', sole),
             ('CURVES', strands), ('WORLD', box), ('SKY', grid[0]), ('PANORAMA', panoramic),
