@@ -1361,8 +1361,8 @@ struct VkScene : IScene {
             hitPosition(scene, scene.vertices, at), init_random_state);
     }
     uint layers(FKHit hit) { return scene.materials[key(scene, nativeHit(hit))].layers; }
-    // Its size: stored negative, it marks an extinction drawn exactly
-    float majorant(uint filling) { return abs(scene.instances[owner(scene, filling)].majorant); }
+    // Its size: stored negative, it marks an extinction drawn exactly, which FlexKernels' track() reads by its sign
+    float majorant(uint filling) { return scene.instances[owner(scene, filling)].majorant; }
     // Whether varying media are compiled in
     bool varyingUsed() { return used(MEDIUM); }
     // Whether hair is compiled in
@@ -1371,14 +1371,11 @@ struct VkScene : IScene {
         const Medium medium = fcpt.cameraMedium(scene, direction, distance, filling);
         return {medium.scatter, medium.extinction};
     }
-    float trackMedium(uint filling, float3 origin, float3 dir, float distance, inout uint random_state,
-        inout float3 weight, inout float3 glowed, inout float3 scatter, inout float3 extinction, uint depth, uint lobe,
-        bool camera) {
-        Medium medium = Medium(scatter, extinction);
-        const float along = track(scene, medium, filling, origin, dir, distance, random_state, weight, glowed,
-            Ray(camera, false, lobe, float(depth), distance));
-        scatter = medium.scatter, extinction = medium.extinction;
-        return along;
+    // Coefficients of a varying medium at a point inside: the renderer's inside(), behind FlexKernels' track()
+    FKMedium mediumAt(uint filling, float3 p, float3 dir, MediumRay ray, out float3 glow) {
+        const Medium medium = fcpt.inside(scene, filling, p, dir,
+            fcpt.Ray(ray.camera, false, ray.lobe, float(ray.depth), ray.length, ray.width), glow);
+        return {medium.scatter, medium.extinction};
     }
     float3 hitPosition(FKHit hit) { return fcpt.hitPosition(scene, scene.vertices, nativeHit(hit)); }
     float3x3 worldTriangle(uint instance_index, uint triangle_index) {
