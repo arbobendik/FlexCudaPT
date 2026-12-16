@@ -2793,8 +2793,11 @@ def device():  # The chosen backend where it runs, else OptiX where it runs, els
 
 # Whether the point lies in the closed mesh of the BVH: a ray up from it crosses it an odd number of times, stepping a
 # float's precision past each crossing
-def holding(tree, i, centers):  # Whether the mesh holds another volume's box center
-    return any(j != i and inside(tree, center) for j, (center, _) in centers.items())
+def holding(tree, i, centers):  # Whether the mesh holds the box center of another, smaller volume
+    return any(j != i and size < centers[i][2] and inside(tree, center) for j, (center, _, size) in centers.items())
+def parent_of(i, centers, volumes, lone):  # The innermost larger volume of its kind holding its box's center, or None
+    return min((j for j, (_, _, size) in centers.items() if size > centers[i][2] and (j in lone) == (i in lone)
+        and inside(volumes[j][0], centers[i][0])), key=lambda j: centers[j][2], default=None)
 def shelled(tree, triangles, slots):  # Of each triangle, whether most of 32 of its slot's, evenly spaced, are enclosed
     # (a slot covering both shells takes its majority's side)
     inner = numpy.zeros(len(triangles), bool)
@@ -2997,6 +3000,7 @@ class Flex(bpy.types.RenderEngine):
         self.slots = {}  # First triangle, triangle count and key of each instance exported, by its index
         self.varying = set()  # Of those, the ones whose volume varies: their bounds, made where they are, made anew
         self.alone = set()  # Of those, the volumes alone, which the camera's second slot may start in
+        self.parents = {}  # Of each volume, the innermost larger one of its kind holding it
         self.volumes = {}  # Of each instance exported filling a volume, by its index: its triangles' BVH in the world and
         # its first triangle of a material filling it
         self.box = 2 ** 32 - 1  # The instance of the world's box, none without a world volume
@@ -3130,8 +3134,8 @@ class Flex(bpy.types.RenderEngine):
                 adjugate(matrix).ravel(), [*matrix.translation, *ob.color,
                 ob.pass_index, random, *numpy.array(matrix.to_3x3()).T.ravel()],
                 numpy.array([attributed(instance)], 'u4').view('f'), numpy.array((*media[0], media[1]), 'f'),
-                numpy.array([media[2] if len(media) > 2 else 2 ** 32 - 1], 'u4').view('f')),
-                dtype='f')))
+                numpy.array([media[2] if len(media) > 2 else 2 ** 32 - 1, 2 ** 32 - 1], 'u4').view('f')),
+                dtype='f')))  # No parent as yet
             slots.append((i, entry[1], (ob.visible_camera, [slot.material and slot.material.name
                 for slot in ob.material_slots], light)))
         ops, hints = [], {}  # Steps of all programs; the light power hint of each by its first
@@ -3749,7 +3753,7 @@ class Flex(bpy.types.RenderEngine):
                 materials[-1][:, 3] += 16 * numpy.array(alone)[numpy.minimum(index, len(alone) - 1)]  # Bits unset as yet
                 lone.update((i,) * all(alone)), blocks.update({i: materials[-1]})
                 low, high = positions.reshape(-1, 3).min(0), positions.reshape(-1, 3).max(0)
-                centers[i] = (low + high) / 2, ob.type == 'VOLUME'
+                centers[i] = (low + high) / 2, ob.type == 'VOLUME', float(numpy.prod(high - low))
                 # Of one a surface bounds, its inner shell's faces, bit 32, by material slot: past most of 32 of the
                 # slot's faces, every axis meets the same mesh again (a cavity it encloses), which leaving through them
                 # enters, none; its other faces enter the medium enclosing it. Judged per slot by majority: a slot
@@ -3935,6 +3939,11 @@ class Flex(bpy.types.RenderEngine):
             lone.discard(i), numpy.subtract(blocks[i][:, 3], 16, blocks[i][:, 3],
                 where=blocks[i][:, 3] % 32 >= 16)
         self.alone = lone
+        # Of each volume, the innermost larger other of its kind (alone or not) holding its box's center: its parent,
+        # the key of its first triangle filling one, which leaving the volume enters
+        self.parents = {i: parent for i in centers if (parent := parent_of(i, centers, volumes, lone)) is not None}
+        for i, parent in self.parents.items():
+            instances[index[i]][3][-1:] = numpy.array([self.slots[parent][0] + volumes[parent][1]], 'u4').view('f')
         # Of the box, the extent of what it holds but the camera's near plane's center, and its own (both before its
         # margin): a camera that moves that center within the first leaves the box as it is
         rest = numpy.reshape(corners[bool(box and scene.camera):], (-1, 3))
@@ -4001,6 +4010,7 @@ class Flex(bpy.types.RenderEngine):
         # The volume the rays start in: of an instance filling one that a ray up from the near plane's center leaves an
         # odd number of times, its first triangle of a material filling it, or none
         held = [(i, first) for i, (tree, first) in self.volumes.items() if inside(tree, matrix.translation - back * near)]
+        held = [(i, first) for i, first in held if not any(self.parents.get(j) == i for j, _ in held)]  # Innermost
         medium = next((self.slots[i][0] + first for i, first in held if i not in self.alone), 2 ** 32 - 1)
         alone = next((self.slots[i][0] + first for i, first in held if i in self.alone), 2 ** 32 - 1)  # Its own slot
         # Request on stdin: sampling, launches, size, settings, the volume the camera is in, the world's box, the
