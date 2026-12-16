@@ -302,7 +302,12 @@ static __device__ SampleBSDF fcptSampleHair(float3 hair, float3 albedo, float3 t
 static __device__ unsigned fcptLayers(FKHit hit) { return 1; }  // A material's one row
 // Its size: stored negative, it marks an extinction drawn exactly, which FlexKernels' track() reads by its sign
 static __device__ float fcptMajorant(unsigned filling) {
-    return hookScene().instances[owner(hookScene(), filling)].majorant;
+    const float stored = hookScene().instances[owner(hookScene(), filling)].majorant;
+    if (stored != 0) return stored;
+    float3 glow;  // A constant volume alone's, keyed for its slot: its extinction anywhere, exact (negative)
+    const Medium medium = inside(hookScene(), filling, make_float3(0, 0, 0), make_float3(0, 0, 1),
+        Ray{false, false, LOBE_NONE, 0.0f, 0.0f}, glow);
+    return -fmaxf(medium.extinction.x, fmaxf(medium.extinction.y, medium.extinction.z));
 }
 // A varying medium's point in units of its majorant cells, its generated point's over their box, w their count per
 // axis, 0 for none (a volume constant or none); a cell's bound
