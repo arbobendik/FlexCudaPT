@@ -296,6 +296,21 @@ static __device__ unsigned fcptLayers(FKHit hit) { return 1; }  // A material's 
 static __device__ float fcptMajorant(unsigned filling) {
     return hookScene().instances[owner(hookScene(), filling)].majorant;
 }
+// A varying medium's point in units of its majorant cells, its generated point's over their box, w their count per
+// axis, 0 for none (a volume constant or none); a cell's bound
+static __device__ float4 fcptMajorantCells(unsigned filling, float3 p) {
+    const Scene& scene = hookScene();
+    const Instance& filled = scene.instances[owner(scene, filling)];
+    if (filled.cells == NONE) return make_float4(0, 0, 0, 0);
+    const float *cells = scene.cells + filled.cells, *space = filled.texspace, n = MAJORANT_CELLS;
+    const float3 o = transform(scene, p, 3, filled.info);
+    return make_float4(((o.x - space[0]) / (2 * space[3]) + 0.5f - cells[0]) / (cells[3] - cells[0]) * n,
+        ((o.y - space[1]) / (2 * space[4]) + 0.5f - cells[1]) / (cells[4] - cells[1]) * n,
+        ((o.z - space[2]) / (2 * space[5]) + 0.5f - cells[2]) / (cells[5] - cells[2]) * n, n);
+}
+static __device__ float fcptMajorantCell(unsigned filling, unsigned cell) {
+    return hookScene().cells[hookScene().instances[owner(hookScene(), filling)].cells + 6 + cell];
+}
 // Whether varying media are compiled in: the renderer's own constant, which folds the walk's code for them
 static __device__ __forceinline__ bool fcptVaryingUsed() { return used(MEDIUM); }
 // The medium a ray leaving a volume through the face of hit enters
