@@ -1483,9 +1483,10 @@ Medium volume(Surface surface) {
     return Medium(surface.scatter * surface.density,
         (surface.scatter + float3(1, 1, 1) - surface.absorption) * surface.density, surface.phase);
 }
-// Of the volume behind a face of an instance's triangle: of one varying, its material's key, else NONE
+// Of the volume behind a face of an instance's triangle: of one varying or alone (bit 16), its material's key, else NONE
 uint fills(Scene* scene, uint instance, uint triangle) {
-    return used(MEDIUM) && scene.instances[instance].majorant != 0 ? key(scene, instance, triangle) : NONE;
+    return used(MEDIUM) && (scene.instances[instance].majorant != 0
+        || (scene.materials[key(scene, instance, triangle)].opaque & 16) != 0) ? key(scene, instance, triangle) : NONE;
 }
 // Whether a face bounds a volume: shaded dense, or always of a varying one
 bool encloses(Scene* scene, Surface surface, uint instance) {
@@ -1762,7 +1763,14 @@ struct VkScene : IScene {
     }
     uint layers(FKHit hit) { return 1; }  // A material's one row
     // Its size: stored negative, it marks an extinction drawn exactly, which FlexKernels' track() reads by its sign
-    float majorant(uint filling) { return scene.instances[owner(scene, filling)].majorant; }
+    float majorant(uint filling) {
+        const float stored = scene.instances[owner(scene, filling)].majorant;
+        if (stored != 0) return stored;
+        float3 glow;  // A constant volume alone's, keyed for its slot: its extinction anywhere, exact (negative)
+        const Medium medium = fcpt.inside(scene, filling, float3(0, 0, 0), float3(0, 0, 1),
+            Ray(false, false, LOBE_NONE, 0.0f, 0.0f), glow);
+        return -max(medium.extinction.x, max(medium.extinction.y, medium.extinction.z));
+    }
     // A varying medium's point in units of its majorant cells, w their count per axis, 0 for none; a cell's bound
     float4 majorantCells(uint filling, float3 p) {
         const Instance filled = scene.instances[owner(scene, filling)];
