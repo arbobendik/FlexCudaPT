@@ -1095,8 +1095,8 @@ def generated_of(piped, i):  # Generated coordinates of the mesh entry of instan
     header, k = numpy.frombuffer(piped, 'I', count=11), [*exporter.slots].index(i)
     instances = 44 + 16 * header[2]  # After the header and the steps, four words each, and the hair tables
     instances += tables(piped, instances)
-    first, count = numpy.frombuffer(piped, 'I', count=2, offset=instances + 200 * k)
-    return numpy.frombuffer(piped, 'f', count=9 * count, offset=instances + 200 * header[9] + 36 * (2 * header[8]
+    first, count = numpy.frombuffer(piped, 'I', count=2, offset=instances + 204 * k)
+    return numpy.frombuffer(piped, 'f', count=9 * count, offset=instances + 204 * header[9] + 36 * (2 * header[8]
         + first)).reshape(-1, 3)
 generated = generated_of(exporter.requests.getvalue(), next(i for i, item in enumerate(depsgraph.object_instances)
     if item.object.original == twisted))
@@ -3608,7 +3608,7 @@ exporter = exported()
 piped = exporter.requests.getvalue()
 header = numpy.frombuffer(piped, 'I', count=11)  # Mesh triangles, past the steps, instances and four columns before UVs
 assert numpy.all(numpy.frombuffer(piped, 'f', count=6 * header[8], offset=44 + 16 * header[2]
-    + tables(piped, 44 + 16 * header[2]) + 200 * header[9]
+    + tables(piped, 44 + 16 * header[2]) + 204 * header[9]
     + 36 * 4 * header[8])
     == 0.25), 'render uv map'
 
@@ -4096,12 +4096,17 @@ def keys(owner, name, *values):  # Its value at the job's two frames
         setattr(owner, name, value)
         owner.keyframe_insert(name, frame=frame)
 kinds, engines, start = [], [], flex.Flex.start  # The kind of each message an export pipes, and the engines exporting
-def tapped(self, depsgraph, keeping=False):
-    pipe, engines[len(engines):] = self.requests, [weakref.ref(self)]
-    self.requests = types.SimpleNamespace(writelines=lambda parts: (kinds.append(struct.unpack('<I', (parts := [
-        *parts])[0][:4])[0]), pipe.writelines(parts)))
-    start(self, depsgraph, keeping)
-    self.requests = pipe
+def tapped(self, depsgraph, *rest):
+    before, sent = self.requests, []
+    pipe = getattr(before, 'pipe', before)  # Its own, past this stand-in, where an export starts itself anew
+    engines.append(weakref.ref(self))
+    def writelines(parts):  # An export's first tells its kind, a scene's others go on with it
+        parts = [*parts]
+        if not sent: kinds.append(struct.unpack('<I', parts[0][:4])[0])
+        sent.append(len(parts)), pipe.writelines(parts)
+    self.requests = types.SimpleNamespace(pipe=pipe, write=pipe.write, writelines=writelines)
+    start(self, depsgraph, *rest)
+    self.requests = before
 during = []  # The flag as each frame renders, and a file saved then
 def saving(scene, *_): during.append(scene.render.use_persistent_data), bpy.data.libraries.write(
     bpy.app.tempdir + 'during.blend', {scene})
