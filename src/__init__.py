@@ -640,7 +640,21 @@ def bounds(expression, boxes, memo):
         box = operands[0][2].straight  # A premultiplied grid over its alpha: a blend of its straight values, or 0
     elif name == 'ADD': box = parts[0][0] + parts[1][0], parts[0][1] + parts[1][1]
     elif name == 'SUBTRACT': box = parts[0][0] - parts[1][1], parts[0][1] - parts[1][0]
-    elif name == 'MULTIPLY': box = product(*parts)
+    elif name == 'MULTIPLY':  # Its factors; e times max(e, c)^a of the same e (c > 0, a >= -1 constants) rising in e,
+        # so bounded as that one function of e's box, not as two factors apart (a density's d^a scaling of its d)
+        flat = lambda e: flat(e[1]) + flat(e[2]) if isinstance(e, tuple) and e[0] == 'MULTIPLY' else [e]
+        factors, box = flat(expression), (numpy.ones(3), numpy.ones(3))
+        keys = [expression_key(f) for f in factors]  # Of the factors not yet bounded; the same expression built
+        # apart (two reads of one grid) of one key
+        for i, f in enumerate(factors):
+            match f:
+                case ('POWER', ('MAXIMUM', e, c), a) if keys[i] is not None and expression_key(e) in keys and \
+                        tuple not in map(type, (c, a)) and (triple(c) > 0).all() and (triple(a) >= -1).all() and \
+                        (around := bounds(e, boxes, memo)) is not None:
+                    keys[i] = keys[keys.index(expression_key(e))] = None
+                    box = product(box, [numpy.maximum(x, triple(c)) ** triple(a) * x for x in around])
+        for b in (bounds(f, boxes, memo) for f, k in zip(factors, keys) if k is not None):
+            box = None if box is None or b is None else product(box, b)
     elif name in ('MAXIMUM', 'MINIMUM'):
         pick = numpy.maximum if name == 'MAXIMUM' else numpy.minimum
         box = pick(parts[0][0], parts[1][0]), pick(parts[0][1], parts[1][1])
