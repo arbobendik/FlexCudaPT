@@ -261,10 +261,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         std::string ptx;
         OptixModule regenModule; std::string regenPtx; // Its regenerating raygen's and walk's, of the native PTX's half
         std::string cached; // A native tier's PTX in the cache, which keys its programs, options and op set
-        // Its wave module, raygen and walk (the native PTX's .wave half on a native tier), its programs (raygen, hits,
-        // lamps, strands) and pipeline: begun only when a view's switch asks for waves; failed: no waves on it
-        OptixModule waveModule; OptixProgramGroup waveGroups[5]; OptixPipeline wavePipeline; std::string wavePtx;
-        bool waveFailed;
+        struct Wave { OptixModule module; OptixProgramGroup groups[5]; OptixPipeline pipeline; bool failed; };
+        Wave waves[2]; std::string wavePtx; // One wave module per ReSTIR mode (off/on, bound in params.restir)
 
     };
     // SBT records carrying scene: first the anchor's, scene in the BVH, triangles and lights its reservoirs were last
@@ -469,54 +467,57 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     };
     // The wave module, begun once a view's switch asks for waves, off the launch's path as the regenerating one: from
     // the embedded wave PTX on the special tier, the native PTX's .wave half on a native one, none without it
-    const auto beginWave = [&](Tier& tier) {
-        if (tier.waveModule || tier.waveFailed) return;
+    const auto beginWave = [&](Tier& tier, bool restir) {
+        Tier::Wave& w = tier.waves[restir];
+        if (w.module || w.failed) return;
         const bool native = !tier.ptx.empty(), rare = extended(tier.params);
         ++waveModules;
         const char* ptx = native ? tier.wavePtx.data() : (const char*)(rare ? build_extended_wave_ptx : build_wave_ptx);
         const size_t length = native ? tier.wavePtx.size() : rare ? build_extended_wave_ptx_len : build_wave_ptx_len;
-        const OptixModuleCompileBoundValueEntry bound{0, sizeof(tier.params.ops), &tier.params};
-        const OptixModuleCompileOptions options{.maxRegisterCount = WAVE_REGISTERS, .boundValues = &bound,
-            .numBoundValues = 1};
+        const unsigned mode = restir;
+        const OptixModuleCompileBoundValueEntry bound[] = {{0, sizeof(tier.params.ops), &tier.params},
+            {offsetof(Params, restir), sizeof(mode), &mode}};
+        const OptixModuleCompileOptions options{.maxRegisterCount = WAVE_REGISTERS, .boundValues = bound,
+            .numBoundValues = 2};
         OptixTask first;
         if (!length || optixModuleCreateWithTasks(context, &options, &compile, ptx, length, nullptr, nullptr,
-            &tier.waveModule, &first)) {
-            tier.waveFailed = true, tier.waveModule = nullptr;
+            &w.module, &first)) {
+            w.failed = true, w.module = nullptr;
             return;
         }
         give(first);
     };
     // Whether a wave launch can run on the tier: its module compiled, its programs and pipeline then linked once
-    const auto waveReady = [&](Tier& tier) {
-        if (!tier.waveModule || tier.waveFailed) return false;
+    const auto waveReady = [&](Tier& tier, bool restir) {
+        Tier::Wave& w = tier.waves[restir];
+        if (!w.module || w.failed) return false;
         OptixModuleCompileState state;
-        CHECK(optixModuleGetCompilationState(tier.waveModule, &state));
+        CHECK(optixModuleGetCompilationState(w.module, &state));
         if (state == OPTIX_MODULE_COMPILE_STATE_FAILED || state == OPTIX_MODULE_COMPILE_STATE_IMPENDING_FAILURE) {
-            tier.waveFailed = true;
+            w.failed = true;
             return false;
         }
         if (state != OPTIX_MODULE_COMPILE_STATE_COMPLETED) return false;
-        if (tier.wavePipeline) return true;
-        OptixProgramGroupDesc wave{.kind = OPTIX_PROGRAM_GROUP_KIND_RAYGEN,
-            .raygen = {tier.waveModule, "__raygen__wave"}};
-        CHECK(optixProgramGroupCreate(context, &wave, 1, &groupOptions, nullptr, nullptr, &tier.waveGroups[0]));
+        if (w.pipeline) return true;
+        OptixProgramGroupDesc wave{.kind = OPTIX_PROGRAM_GROUP_KIND_RAYGEN, .raygen = {w.module, "__raygen__wave"}};
+        CHECK(optixProgramGroupCreate(context, &wave, 1, &groupOptions, nullptr, nullptr, &w.groups[0]));
         OptixProgramGroupDesc skip{.kind = OPTIX_PROGRAM_GROUP_KIND_HITGROUP,
-            .hitgroup = {.moduleAH = tier.waveModule, .entryFunctionNameAH = "__anyhit__skip"}};
-        CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr, &tier.waveGroups[1]));
-        skip.hitgroup.moduleIS = tier.waveModule, skip.hitgroup.entryFunctionNameIS = "__intersection__lamp";
+            .hitgroup = {.moduleAH = w.module, .entryFunctionNameAH = "__anyhit__skip"}};
+        CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr, &w.groups[1]));
+        skip.hitgroup.moduleIS = w.module, skip.hitgroup.entryFunctionNameIS = "__intersection__lamp";
         if (tier.groups[PASSES + 3]) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
-            &tier.waveGroups[2]));
+            &w.groups[2]));
         skip.hitgroup.entryFunctionNameIS = "__intersection__strand";
         if (tier.groups[PASSES + 4]) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
-            &tier.waveGroups[3]));
+            &w.groups[3]));
         OptixProgramGroupDesc walked{.kind = OPTIX_PROGRAM_GROUP_KIND_CALLABLES, // The walk's callable
-            .callables = {.moduleDC = tier.waveModule, .entryFunctionNameDC = "__direct_callable__wave"}};
-        CHECK(optixProgramGroupCreate(context, &walked, 1, &groupOptions, nullptr, nullptr, &tier.waveGroups[4]));
+            .callables = {.moduleDC = w.module, .entryFunctionNameDC = "__direct_callable__wave"}};
+        CHECK(optixProgramGroupCreate(context, &walked, 1, &groupOptions, nullptr, nullptr, &w.groups[4]));
         OptixProgramGroup programs[5];
         unsigned made = 0;
-        for (OptixProgramGroup group : tier.waveGroups) if (group) programs[made++] = group;
-        CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &tier.wavePipeline));
-        stacked(tier.wavePipeline, programs, made);
+        for (OptixProgramGroup group : w.groups) if (group) programs[made++] = group;
+        CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &w.pipeline));
+        stacked(w.pipeline, programs, made);
         return true;
     };
 #endif
@@ -540,13 +541,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         if (tier->pipeline) {
             CHECK(optixPipelineDestroy(tier->pipeline));
             if (tier->regen) CHECK(optixPipelineDestroy(tier->regen));
-            if (tier->wavePipeline) CHECK(optixPipelineDestroy(tier->wavePipeline));
-            for (OptixProgramGroup group : tier->waveGroups) if (group) CHECK(optixProgramGroupDestroy(group));
+            for (Tier::Wave& w : tier->waves) {
+                if (w.pipeline) CHECK(optixPipelineDestroy(w.pipeline));
+                for (OptixProgramGroup group : w.groups) if (group) CHECK(optixProgramGroupDestroy(group));
+            }
             for (OptixProgramGroup group : tier->groups) if (group) CHECK(optixProgramGroupDestroy(group));
         }
         CHECK(optixModuleDestroy(tier->module));
         if (tier->regenModule) CHECK(optixModuleDestroy(tier->regenModule));
-        if (tier->waveModule) CHECK(optixModuleDestroy(tier->waveModule));
+        for (Tier::Wave& w : tier->waves) if (w.module) CHECK(optixModuleDestroy(w.module));
         delete tier;
     };
     // The generic module, every op compiled in: bound to no scene, compiled once per release by the warm-up Blender
@@ -859,7 +862,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         }
 #endif
         std::erase_if(retiring, [&](Tier* tier) {
-            return compiled(*tier) && settled(tier->regenModule) && settled(tier->waveModule) && (drop(tier), true); });
+            return compiled(*tier) && settled(tier->regenModule) && settled(tier->waves[0].module)
+                && settled(tier->waves[1].module) && (drop(tier), true); });
         if (kind != REQUEST) {
 #ifndef VK_VERSION_1_0
             if (kind != UPDATE) unnative(), trial = {}; // New steps: native programs dropped, calls counted anew, the
@@ -1178,7 +1182,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // Its wave module begun beside it, so the switch finds waves compiled when it first asks for them
             if (regenerating && !waveOff && (waveDepth >= 0 || trial.warm || samples - done >= 12)
                 && (current == special || (current == native && !native->wavePtx.empty())))
-                beginWave(*current);
+                beginWave(*current, restir);
             // Waves where the view regenerates, forced (FLEX_WAVE=N) or as the switch chose (unset), once the tier's
             // wave module compiled: begun when forced, or when the switch asks, on a tier final for now, special or
             // native; the view regenerating meanwhile. The switch's trial: waves, regenerating launches, waves,
@@ -1189,8 +1193,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 || samples - done >= 12); // Asked only with the samples for it: a wave, two of each, four at a time
             if (ready && (trial.tier != current || trial.width != view.width || trial.height != view.height || trial.restir != restir))
                 trial = {current, view.width, view.height, restir};
-            if (canWave && (waveDepth >= 0 || ready)) beginWave(*current);
-            const bool waveable = canWave && (waveDepth >= 0 || ready) && waveReady(*current);
+            if (canWave && (waveDepth >= 0 || ready)) beginWave(*current, restir);
+            const bool waveable = canWave && (waveDepth >= 0 || ready) && waveReady(*current, restir);
             bool timing = waveable && ready && trial.step < 4;
             waving = waveable && (waveDepth >= 0 || (ready && trial.step == 4 && trial.waves));
             if (timing) waving = trial.step % 2 == 0;
@@ -1249,16 +1253,18 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 sbt.raygenRecord = table + (pass + 1) * sizeof(Record);
 #ifndef VK_VERSION_1_0
                 if (pass == PASS_INITIAL && waving) { // In waves of the tier's wave module, by its own pipeline
+                    const Tier::Wave& w = current->waves[restir];
+                    if (params.restir != unsigned(restir)) { params.restir = restir;
+                        CHECK(cuMemcpyHtoD(launch, &params, sizeof(params))); }
                     std::copy(hit, hit + 3, waveHit); // Its hit programs' headers, the data the scene's
-                    CHECK(optixSbtRecordPackHeader(current->waveGroups[1], &waveHit[0]));
+                    CHECK(optixSbtRecordPackHeader(w.groups[1], &waveHit[0]));
                     for (unsigned k = 1; k < 3; ++k) // The strands', the lamps'
-                        if (current->waveGroups[4 - k])
-                            CHECK(optixSbtRecordPackHeader(current->waveGroups[4 - k], &waveHit[k]));
+                        if (w.groups[4 - k]) CHECK(optixSbtRecordPackHeader(w.groups[4 - k], &waveHit[k]));
                     CHECK(cuMemcpyHtoD(waveHitBase, waveHit, sizeof(waveHit)));
                     Record& wave = records[PASSES + 6], & walked = records[PASSES + 7];
                     wave.data = records[PASSES + 5].data;
-                    CHECK(optixSbtRecordPackHeader(current->waveGroups[0], &wave));
-                    CHECK(optixSbtRecordPackHeader(current->waveGroups[4], &walked));
+                    CHECK(optixSbtRecordPackHeader(w.groups[0], &wave));
+                    CHECK(optixSbtRecordPackHeader(w.groups[4], &walked));
                     OptixShaderBindingTable own = sbt; // One callable, the walk's, its record next
                     own.raygenRecord = table + (PASSES + 6) * sizeof(Record), own.hitgroupRecordBase = waveHitBase;
                     own.callablesRecordBase = table + (PASSES + 7) * sizeof(Record), own.callablesRecordCount = 1;
@@ -1273,7 +1279,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                             wave.data.waveResume = k; // The first wave always suspends
                         walked.data = wave.data; // Both records, adjacent, at once
                         CHECK(cuMemcpyHtoD(own.raygenRecord, &wave, 2 * sizeof(Record)));
-                        CHECK(optixLaunch(current->wavePipeline, nullptr, launch, sizeof(params), &own,
+                        CHECK(optixLaunch(w.pipeline, nullptr, launch, sizeof(params), &own,
                             k ? n : view.width, k ? 1 : view.height, 1));
                         if (wave.data.waveStop == WAVE_ENDED) break;
                         if (waveSort) sortPaths(sorts[0], sorts[1], sorts[2], (CUdeviceptr)scene.waveKeys,
