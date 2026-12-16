@@ -22,11 +22,12 @@ struct FKSurface {
     float3 smooth_n, geometry_n; float geometry_offset; BSDFMaterial material; FALSE_B(38) skip; unsigned random_state;
     float coverage; bool encloses; FKMedium volume; OPT_V(MEDIUM, unsigned, 39, -1) fills; OPT_F3(HAIR, 35, 0) hair;
     OPT_V(CLOSURES, unsigned, 36, 0) closure_offset; OPT_V(CLOSURES, unsigned, 37, 0) closure_count;
+    bool alone;  // Of a volume alone, no surface around it: its faces change the ray's second slot alone
 };
 struct FKLight { float3 position; float is_area_light; float3 color; float intensity, variance; };
 static __device__ FKHit fcptTraverseInstanceBVH(FKRay ray, bool consider_point_lights, float max_len, bool surface,
     FKHit left, bool viewed, float gone);
-static __device__ __noinline__ float3 fcptShadowTransmittanceIn(FKRay ray, float l, float3 extinction, unsigned filling,
+static __device__ __noinline__ float3 fcptShadowTransmittanceIn(FKRay ray, float l, float3 extinction, uint2 filling,
     unsigned random_state, unsigned depth, unsigned lobe, bool surface, float length, float width, FKHit left,
     FKHit light);
 static __device__ __noinline__ FKSurface fcptLightSurfaceAt(FKHit hit, float3 point, unsigned random_state, float3 dir,
@@ -53,7 +54,8 @@ static __device__ float4 fcptMajorantCells(unsigned filling, float3 p);
 static __device__ float fcptMajorantCell(unsigned filling, unsigned cell);
 static __device__ __forceinline__ bool fcptVaryingUsed();
 static __device__ FKMedium fcptOutsideMedium(FKHit hit);
-static __device__ __noinline__ FKMedium fcptCameraMedium(float3 direction, float distance, unsigned* filling);
+static __device__ unsigned fcptOutsideAlone(FKHit hit);
+static __device__ __noinline__ FKMedium fcptCameraMedium(float3 direction, float distance, uint2* filling);
 struct MediumRay;  // FlexKernels' path a varying medium is shaded for, which mediumAt takes
 static __device__ __noinline__ FKMedium fcptMediumAt(unsigned filling, float3 p, float3 dir, MediumRay ray, float3* glow);
 static __device__ void fcptScattered(float3 scatter, float3 extinction);
