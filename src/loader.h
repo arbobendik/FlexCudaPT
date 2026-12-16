@@ -746,6 +746,8 @@ inline void loadScene(OptixDeviceContext context, Scene& scene, Loaded& loaded) 
     scene.passes = upload(read<float>(meshes)); // Per triangle of the meshes its material's pass index, then its
     receive(&scene.lampCount, sizeof(unsigned), 1); // material, the world's and the lamps'
     loaded.lamps = read<float4>(4 * scene.lampCount), scene.lamps = upload(loaded.lamps);
+    unsigned cells; // The varying volumes' majorant cells
+    receive(&cells, sizeof(unsigned), 1), scene.cells = upload(read<float>(cells));
     const std::vector<Material> table = read<Material>(meshes + 1 + scene.lampCount);
     scene.lampsSeen = unsigned(std::count_if(table.end() - scene.lampCount, table.end(), [](const Material& m) {
         return !m.hidden; }));
@@ -767,7 +769,8 @@ inline void loadScene(OptixDeviceContext context, Scene& scene, Loaded& loaded) 
     }
     loaded.materials.insert(loaded.materials.end(), table.begin() + meshes, table.end());
     if (scene.lampCount) instances.push_back({hair.segments, scene.lampCount, LAMPS, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
-        {1, 0, 0, 0, 1, 0, 0, 0, 1}, {}, {}, 0, unsigned(loaded.materials.size()) - scene.lampCount}); // Its rows'
+        {1, 0, 0, 0, 1, 0, 0, 0, 1}, {}, {}, 0, /* cells */ NONE, /* key */ unsigned(loaded.materials.size())
+        - scene.lampCount}); // Its rows'
     scene.instances = upload(instances), scene.instanceCount = instances.size();
     scene.materials = upload(loaded.materials);
     scene.lights = (LightNode*)allocate(0), scene.trails = (unsigned long long*)allocate(0);
@@ -804,6 +807,7 @@ inline void loadScene(OptixDeviceContext context, Scene& scene, Loaded& loaded) 
     loaded.arrays = {(CUdeviceptr)scene.normals, (CUdeviceptr)scene.generated, (CUdeviceptr)scene.objects,
         (CUdeviceptr)scene.uvs, (CUdeviceptr)scene.colors, (CUdeviceptr)scene.tangents, (CUdeviceptr)scene.instances,
         (CUdeviceptr)scene.passes, (CUdeviceptr)scene.materials, (CUdeviceptr)scene.lights, (CUdeviceptr)scene.trails,
+        (CUdeviceptr)scene.cells,
         (CUdeviceptr)scene.ops, (CUdeviceptr)scene.texels, (CUdeviceptr)scene.images, (CUdeviceptr)scene.attributes,
         (CUdeviceptr)scene.points, (CUdeviceptr)scene.segments, loaded.bounds, (CUdeviceptr)scene.strands,
         (CUdeviceptr)scene.hairs, (CUdeviceptr)scene.lamps};
