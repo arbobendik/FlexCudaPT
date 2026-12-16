@@ -145,9 +145,10 @@ struct LightNode { float3 low, high, w; float phi, cos_theta_o; unsigned child, 
 // generated point, and the largest extinction its volume reaches, 0 unless it varies from point to point
 constexpr unsigned STRANDS = 2; // An instance's world flag of strands, in its object's space
 constexpr unsigned LAMPS = 3, LAMPED = 2; // The lamps' instance's world flag, a box each, and their visibility bit
-// cells: the first of its majorant cells in the scene's, NONE for none (a volume constant or none)
+// cells: the first of its majorant cells in the scene's, NONE for none (a volume constant or none); parent: the key
+// of the innermost volume of its kind (alone or not) holding its box's center, which leaving it enters, NONE for none
 struct Instance { unsigned first, count, world; float matrix[12], adjugate[9]; Info info; float texspace[6], majorant;
-    unsigned cells, key; };
+    unsigned cells, parent, key; };
 constexpr unsigned MAJORANT_CELLS = 16; // Per axis over a varying volume's generated box, after that box's corners
 // Point of a triangle of an instance at its barycentrics, triangle NONE for no point
 constexpr unsigned NONE = ~0u;
