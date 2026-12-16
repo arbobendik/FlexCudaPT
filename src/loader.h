@@ -764,8 +764,8 @@ inline void loadScene(OptixDeviceContext context, Scene& scene, Loaded& loaded) 
     }
     loaded.materials.insert(loaded.materials.end(), table.begin() + meshes, table.end());
     if (scene.lampCount) instances.push_back({hair.segments, scene.lampCount, LAMPS, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
-        {1, 0, 0, 0, 1, 0, 0, 0, 1}, {}, {}, 0, /* cells */ NONE, /* key */ unsigned(loaded.materials.size())
-        - scene.lampCount}); // Its rows'
+        {1, 0, 0, 0, 1, 0, 0, 0, 1}, {}, {}, 0, /* cells */ NONE, /* parent */ NONE, /* key */
+        unsigned(loaded.materials.size()) - scene.lampCount}); // Its rows'
     scene.instances = upload(instances), scene.instanceCount = instances.size();
     scene.materials = upload(loaded.materials);
     scene.lights = (LightNode*)allocate(0), scene.trails = (unsigned long long*)allocate(0);
