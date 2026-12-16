@@ -1,7 +1,7 @@
 # Blender render engine: exports the scene as world-space triangles and path traces it with the bundled OptiX binary.
 import addon_utils, bpy, bmesh, concurrent.futures, functools, gpu, math, mmap, numpy, os, struct, subprocess, tempfile
 import hashlib, operator, time, types, _cycles
-import sys, threading
+import ctypes, gc, sys, threading
 from gpu_extras.presets import draw_texture_2d
 from mathutils import Color, Matrix, Vector
 from mathutils.bvhtree import BVHTree
@@ -3415,6 +3415,7 @@ class Flex(bpy.types.RenderEngine):
                     bmesh.ops.triangulate(bm, faces=[face for face in bm.faces if len(face.verts) > 4],
                         ngon_method='EAR_CLIP')
                     bm.to_mesh(mesh)
+                    bm.free()
                 loops, index = (numpy.empty(n * len(mesh.loop_triangles), 'i') for n in (3, 1))
                 co, vertex = numpy.empty(3 * len(mesh.vertices), 'f'), numpy.empty(len(mesh.loops), 'i')
                 normal, uv = numpy.empty(3 * len(mesh.loops), 'f'), numpy.zeros(2 * len(mesh.loops), 'f')
@@ -3453,16 +3454,16 @@ class Flex(bpy.types.RenderEngine):
                     color = values[vertex] if attribute.domain == 'POINT' else values
                 ob.to_mesh_clear()
             if ob.type != 'LIGHT':
-                positions = transformed(co.reshape(-1, 3)[vertex[loops]], instance.matrix_world).reshape(-1, 3, 3)
+                point = co.reshape(-1, 3)[vertex[loops]].reshape(-1, 3, 3)
                 if (filled := numpy.flatnonzero(numpy.isin(index, [k for k, slot in enumerate(slotted(ob)) if ob.type
                         == 'VOLUME' or slot.material and (output := slot.material.node_tree.get_output_node('CYCLES'))
                         and output.inputs['Volume'].is_linked]))).size:
+                    positions = transformed(point.reshape(-1, 3), instance.matrix_world).reshape(-1, 3, 3)
+                    normals = turned(normal.reshape(-1, 3)[loops], instance.matrix_world)
                     volumes[i] = BVHTree.FromPolygons(positions.reshape(-1, 3).tolist(),
                         numpy.arange(3 * len(positions)).reshape(-1, 3).tolist()), int(filled[0])
-                normals = turned(normal.reshape(-1, 3)[loops], instance.matrix_world)
                 uv = uv.reshape(-1, 2)[loops].reshape(-1, 3, 2)
                 orco = orco[vertex[loops]].reshape(-1, 3, 3)
-                point = co.reshape(-1, 3)[vertex[loops]].reshape(-1, 3, 3)
                 color = color[loops].reshape(-1, 3, 4)
                 SEALING['closed'] = sealing
                 GRIDS.clear()
@@ -3605,6 +3606,7 @@ class Flex(bpy.types.RenderEngine):
             cube.normal_update()
             positions = numpy.array([[vertex.co for vertex in face.verts] for face in cube.faces], 'f')
             normals = numpy.array([[face.normal] * 3 for face in cube.faces], 'f')
+            cube.free()
             entry, index = (sum(map(len, columns[0])), len(positions), True), numpy.zeros(len(positions), 'i')
             for column, array in zip(columns, (positions, normals, (positions - low) / (high - low), positions,
                 *(numpy.zeros((len(positions), 3, n), 'f') for n in (2, 4, 4)), index)): column.append(array)
@@ -3790,6 +3792,13 @@ class Flex(bpy.types.RenderEngine):
             numpy.array([shape for _, shape in images], 'I'), *(entry for entry, _ in images),
             struct.pack('<I', len(attributes) * len(INSTANCER)), *attributes, struct.pack('<2I', *grid)))
         self.visible, self.kept, self.lights, self.named = visible, recorded(at) if keeping else {}, lights, named
+        # Return export's temporary buffers to the OS before the renderer compiles shaders beside Blender
+        del columns, materials, texels, images, majorants
+        if bpy.app.background:
+            for image in bpy.data.images: image.buffers_free()
+        gc.collect()
+        if os.name == 'posix' and hasattr(proc := ctypes.CDLL(None), 'scalable_allocation_command'):
+            proc.scalable_allocation_command(0, None)
 
     # Samples launched, then radiance sums and sample count per pixel, rows bottom to top, after up to launches more
     # samples, at most the first of sampling's samples or, reusing the last view's reservoirs, the second, of the view
