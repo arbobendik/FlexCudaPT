@@ -305,7 +305,7 @@ static __device__ float fcptMajorantCell(unsigned filling, unsigned cell) {
     return hookScene().cells[hookScene().instances[owner(hookScene(), filling)].cells + 6 + cell];
 }
 // Whether varying media are compiled in: the renderer's own constant, which folds the walk's code for them
-static __device__ bool fcptVaryingUsed() { return used(MEDIUM); }
+static __device__ __forceinline__ bool fcptVaryingUsed() { return used(MEDIUM); }
 // The medium a ray leaving a volume through the face of hit enters
 static __device__ FKMedium fcptOutsideMedium(FKHit hit) {
     const Medium medium = outside(hookScene(), nativeHit(hit), fcptHitPosition(hit));
@@ -318,7 +318,7 @@ static __device__ __noinline__ FKMedium fcptCameraMedium(float3 direction, float
     return {medium.scatter, medium.extinction, medium.g};
 }
 // Coefficients of a varying medium at a point inside: the renderer's inside(), behind FlexKernels' track()
-static __device__ FKMedium fcptMediumAt(unsigned filling, float3 p, float3 dir, MediumRay ray, float3* glow) {
+static __device__ __noinline__ FKMedium fcptMediumAt(unsigned filling, float3 p, float3 dir, MediumRay ray, float3* glow) {
     const Medium medium = inside(hookScene(), filling, p, dir, Ray{ray.camera, false, ray.lobe, float(ray.depth),
         ray.length, ray.width}, *glow);
     return {medium.scatter, medium.extinction, medium.g};
