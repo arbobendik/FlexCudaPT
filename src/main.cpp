@@ -1119,10 +1119,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // other cameras
             scene.lensed = view.projection.type == CUSTOM_CAMERA ? zeros<float3>(pixels) : nullptr;
             // Path regeneration where each path adds its own colour alone: without ReSTIR, at one path per pixel, not
-            // denoised, through a camera in no medium and not a custom one, on OptiX
+            // DLSS, through a camera in no medium and not a custom one, on OptiX
             if (scene.regenerated) release((CUdeviceptr)scene.regenerated);
 #ifndef VK_VERSION_1_0
-            waveEligible = view.settings.paths == 1 && !view.settings.denoise && !scene.lensed && view.settings.medium == NONE;
+            for (CUdeviceptr array : {(CUdeviceptr)scene.regenAlbedo, (CUdeviceptr)scene.regenNormal})
+                if (array) release(array);
+            scene.regenAlbedo = scene.regenNormal = nullptr;
+            waveEligible = view.settings.paths == 1 && view.settings.denoise < 3 && !scene.lensed && view.settings.medium == NONE;
             regenerating = waveEligible && !view.settings.restir;
 #endif
             scene.regenerated = nullptr; // Allocated once a launch of the view regenerates
@@ -1226,6 +1229,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             regenerated += batch > 1 ? batch : 0;
             if (scene.items && !scene.regenerated) scene.regenerated = zeros<float4>(REGENERATED * pixels);
 #ifndef VK_VERSION_1_0
+            if (scene.items && view.settings.denoise && !scene.regenAlbedo)
+                scene.regenAlbedo = zeros<float4>(pixels), scene.regenNormal = zeros<float4>(pixels);
             if (scene.items && !current->regen) regenLinked(*current);
 #endif
             // Temporal reuse on the first frame of a view reusing the last one's alone: a still's frames, and every
@@ -1244,10 +1249,16 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             anchored.trails = scene.anchorTrails, anchored.instances = anchorInstances;
             walk[0].data = walk[1].data = walk[3].data = records[PASSES + 5].data = framed, walk[2].data = anchored;
             // The initial pass's own paths, its raygen's and its walk's, sum the denoiser's guides
-            records[PASS_INITIAL + 1].data.guiding = walk[0].data.guiding = view.settings.denoise != 0;
+            records[PASS_INITIAL + 1].data.guiding = walk[0].data.guiding = walk[3].data.guiding
+                = records[PASSES + 5].data.guiding = view.settings.denoise != 0;
             CHECK(cuMemcpyHtoD(table, records, sizeof(records)));
             // Regenerating, the items past each thread's own pixel's are taken from the queue's first word on
             if (scene.items) CHECK(cuMemsetD32((CUdeviceptr)scene.queue, unsigned(pixels), 1));
+#ifndef VK_VERSION_1_0
+            if (scene.items && scene.regenAlbedo)
+                for (CUdeviceptr guide : {(CUdeviceptr)scene.regenAlbedo, (CUdeviceptr)scene.regenNormal})
+                    CHECK(cuMemsetD32(guide, 0, 4 * pixels));
+#endif
             // A view's later frames keep its camera and scene, where the temporal round's queue finds no job: only a
             // view's first frame launches its count, queue and queued shifts, where the round queues them
             for (unsigned pass = 0; pass < PASSES; ++pass) if (depths[pass] && (QUEUED_TEMPORAL && temporal
