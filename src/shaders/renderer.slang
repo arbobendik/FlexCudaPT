@@ -61,8 +61,9 @@ struct LightNode { float3 low, high, w; float phi, cos_theta_o; uint child, inst
 // texspace: location and size of the mesh's texture space; majorant: its volume's largest extinction
 static const uint STRANDS = 2; // An instance's world flag of strands, in its object's space
 static const uint LAMPS = 3, LAMPED = 2; // The lamps' instance's world flag, a box each, and their visibility bit
+// parent: the key of the innermost volume of its kind holding its box's center, which leaving it enters, NONE for none
 struct Instance { uint first, count, world; float matrix[12], adjugate[9]; Info info; float texspace[6], majorant;
-    uint cells, key; };
+    uint cells, parent, key; };
 static const uint MAJORANT_CELLS = 16; // Per axis over a varying volume's generated box, after that box's corners
 static const uint NONE = ~0u;
 struct Hit { uint triangle, instance; float2 uv; };
@@ -1479,8 +1480,15 @@ bool encloses(Scene* scene, Surface surface, uint instance) {
     glow = surface.glow;
     return volume(surface);
 }
-// Medium entered leaving a volume: the world's inside its box, else none
-Medium outside(Scene* scene, uint instance) {
+// Medium entered leaving a volume through the face of hit at p: none through its inner shell (bit 32), a cavity it
+// encloses; else its parent's at p; else the world's inside its box, else none. A parent is taken constant, its
+// value at p, until the path's next face
+Medium outside(Scene* scene, Hit hit, float3 p) {
+    const uint instance = hit.instance, parent = scene.instances[instance].parent;
+    float3 glow;
+    if (used(MEDIUM) && (scene.materials[key(scene, hit)].opaque & 32) != 0) return NO_MEDIUM;
+    if (used(MEDIUM) && parent != NONE)
+        return inside(scene, parent, p, float3(0, 0, 1), Ray(false, false, LOBE_NONE, 0.0f, 0.0f), glow);
     if (!used(WORLD) || scene.box == NONE || instance == scene.box) return NO_MEDIUM;
     const uint first = scene.instances[scene.box].first;
     return volume(shade(scene, scene.box, first, 0, 0, cornerNormals(scene.normals, scene.instances[scene.box],
@@ -1509,7 +1517,8 @@ Medium outside(Scene* scene, uint instance) {
             transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g},
                 filling, from, toward, before, at, state,
                 MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
-            if ((opaque & 8) == 0) filling.y = leaves ? NONE : fills(scene, hit.instance, hit.triangle);
+            if ((opaque & 8) == 0)
+                filling.y = leaves ? scene.instances[hit.instance].parent : fills(scene, hit.instance, hit.triangle);
             continue;
         }
         if ((opaque & 8) != 0) {  // A volume hidden from shadows: its faces and medium pass them whole
@@ -1517,7 +1526,7 @@ Medium outside(Scene* scene, uint instance) {
                 transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g},
                     filling, from, toward, before, at, state,
                     MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
-            medium = leaves ? outside(scene, hit.instance) : NO_MEDIUM, filling.x = NONE;
+            medium = leaves ? outside(scene, hit, from + toward * at) : NO_MEDIUM, filling.x = NONE;
             continue;
         }
         transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g}, filling,
@@ -1532,7 +1541,7 @@ Medium outside(Scene* scene, uint instance) {
             used(COAT) ? surface.coat.z : 1.5f, used(COAT) ? surface.coat_tint : float3(1),
             used(COAT) ? surface.coat_normal : float3(0)), surface.coverage);
         if (encloses(scene, surface, hit.instance)) {
-            medium = leaves ? outside(scene, hit.instance) : volume(surface);
+            medium = leaves ? outside(scene, hit, from + toward * at) : volume(surface);
             filling.x = leaves ? NONE : fills(scene, hit.instance, hit.triangle);
         }
         if (rgb_to_greyscale(transmitted) <= 0)
@@ -1710,15 +1719,15 @@ struct VkScene : IScene {
     bool varyingUsed() { return used(MEDIUM); }
     // The medium a ray leaving a volume through the face of hit enters
     FKMedium outsideMedium(FKHit hit) {
-        const Medium medium = outside(scene, hit.instance_index);
+        const Medium medium = outside(scene, nativeHit(hit), hitPosition(scene, scene.vertices, nativeHit(hit)));
         return {medium.scatter, medium.extinction, medium.g};
     }
     // Whether hair is compiled in
     bool hairUsed() { return used(HAIR); }
     bool dispersionUsed() { return used(DISPERSION); }
     bool lampsUsed() { return used(LAMP); }
-    // The volume alone a ray leaving one alone through the face of hit enters: none
-    uint outsideAlone(FKHit hit) { return NONE; }
+    // The volume alone a ray leaving one alone through the face of hit enters: its parent's, NONE for none
+    uint outsideAlone(FKHit hit) { return scene.instances[hit.instance_index].parent; }
     FKMedium cameraMedium(float3 direction, float distance, out uint2 filling) {
         const Medium medium = fcpt.cameraMedium(scene, direction, distance, filling);
         return {medium.scatter, medium.extinction, medium.g};
