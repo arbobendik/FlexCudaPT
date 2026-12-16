@@ -65,7 +65,8 @@ struct LightNode { float3 low, high, w; float phi, cos_theta_o; uint child, inst
 static const uint STRANDS = 2; // An instance's world flag of strands, in its object's space
 static const uint LAMPS = 3, LAMPED = 2; // The lamps' instance's world flag, a box each, and their visibility bit
 struct Instance { uint first, count, world; float matrix[12], adjugate[9]; Info info; float texspace[6], majorant;
-    uint key; float size; };
+    uint cells, key; float size; };
+static const uint MAJORANT_CELLS = 16; // Per axis over a varying volume's generated box, after that box's corners
 static const uint NONE = ~0u;
 struct Hit { uint triangle, instance; float2 uv; };
 struct Settings {
@@ -106,6 +107,7 @@ struct Scene {
     float4* hairs; // Per level of a hair table
     uint environmentWidth, environmentHeight; // The grid the world bakes over, none where the same every way
     float2* environmentCdf; uint cdfWidth, cdfHeight; // Its luminance CDF, its marginal in the last column
+    float* cells; // The varying volumes' majorant cells, as renderer.h lists them
     float4* lamps; uint lampCount; // Per point, spot or area light its rows, as renderer.h lists them
     uint lampsSeen; // How many of them the camera sees: none, and camera rays look for no lamp
     uint* queue; // The shift queue
@@ -867,19 +869,27 @@ float footprint(Scene* scene, Ray ray, float3 position, bool world) { // The wor
             }
             stack[top - 1] = mix(mix(c[0], c[1], x - i), mix(c[2], c[3], x - i), y - j);
         } break;
-        CASE(GRID) { // A grid's voxels, halves eight to a texel, read linearly at its point in [0, 1], faces extended
+        CASE(GRID) { // A grid's voxels, halves eight to a texel, read linearly at its point in [0, 1], 0 past it
             const int n[3] = {int(asuint(op.value.y)), int(asuint(op.value.z) & 0xFFFF), int(asuint(op.value.z) >> 16)};
             const float3 g = stack[top - 1];
             const float x = g.x * n[0] - 0.5f, y = g.y * n[1] - 0.5f, z = g.z * n[2] - 0.5f;
             const int i = int(floor(x)), j = int(floor(y)), k = int(floor(z));
+            // Per axis: the two neighbours' indices, clamped for a safe read (a displaced point may lie far past the
+            // grid), and their weights, 0 for one past it
+            const int ix[2] = {min(max(i, 0), n[0] - 1), min(max(i + 1, 0), n[0] - 1)};
+            const float wx[2] = {float(uint(i) < uint(n[0])) * (1 - (x - i)),
+                float(uint(i + 1) < uint(n[0])) * (x - i)};
+            const int iy[2] = {min(max(j, 0), n[1] - 1), min(max(j + 1, 0), n[1] - 1)};
+            const float wy[2] = {float(uint(j) < uint(n[1])) * (1 - (y - j)),
+                float(uint(j + 1) < uint(n[1])) * (y - j)};
+            const int iz[2] = {min(max(k, 0), n[2] - 1), min(max(k + 1, 0), n[2] - 1)};
+            const float wz[2] = {float(uint(k) < uint(n[2])) * (1 - (z - k)),
+                float(uint(k + 1) < uint(n[2])) * (z - k)};
             float c = 0;
             for (int m = 0; m < 8; ++m) {
-                const int a = min(max(i + (m & 1), 0), n[0] - 1), b = min(max(j + (m >> 1 & 1), 0), n[1] - 1);
-                const int d = min(max(k + (m >> 2), 0), n[2] - 1);
-                const uint t = uint((d * n[1] + b) * n[0] + a);
+                const uint t = uint((iz[m >> 2] * n[1] + iy[m >> 1 & 1]) * n[0] + ix[m & 1]);
                 const uint word = scene.texels[asuint(op.value.x) + t / 8][t / 2 % 4];
-                c += ((m & 1) != 0 ? x - i : 1 - (x - i)) * ((m & 2) != 0 ? y - j : 1 - (y - j))
-                    * ((m & 4) != 0 ? z - k : 1 - (z - k)) * f16tof32(t % 2 == 0 ? word : word >> 16);
+                c += wx[m & 1] * wy[m >> 1 & 1] * wz[m >> 2] * f16tof32(t % 2 == 0 ? word : word >> 16);
             }
             stack[top - 1] = float3(c, c, c);
         } break;
@@ -1763,6 +1773,20 @@ struct VkScene : IScene {
     uint layers(FKHit hit) { return 1; }  // A material's one row
     // Its size: stored negative, it marks an extinction drawn exactly, which FlexKernels' track() reads by its sign
     float majorant(uint filling) { return scene.instances[owner(scene, filling)].majorant; }
+    // A varying medium's point in units of its majorant cells, w their count per axis, 0 for none; a cell's bound
+    float4 majorantCells(uint filling, float3 p) {
+        const Instance filled = scene.instances[owner(scene, filling)];
+        if (filled.cells == NONE) return float4(0);
+        const float3 o = transform(scene, p, 3, filled.info), low = float3(scene.cells[filled.cells],
+            scene.cells[filled.cells + 1], scene.cells[filled.cells + 2]), high = float3(scene.cells[filled.cells + 3],
+            scene.cells[filled.cells + 4], scene.cells[filled.cells + 5]);
+        const float3 g = (o - float3(filled.texspace[0], filled.texspace[1], filled.texspace[2])) / (2 * float3(
+            filled.texspace[3], filled.texspace[4], filled.texspace[5])) + 0.5f;
+        return float4((g - low) / (high - low) * MAJORANT_CELLS, MAJORANT_CELLS);
+    }
+    float majorantCell(uint filling, uint cell) {
+        return scene.cells[scene.instances[owner(scene, filling)].cells + 6 + cell];
+    }
     // Whether varying media are compiled in
     bool varyingUsed() { return used(MEDIUM); }
     // The medium a ray leaving a volume through the face of hit enters
