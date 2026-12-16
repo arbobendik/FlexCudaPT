@@ -1469,9 +1469,10 @@ __device__ Medium volume(const Surface& surface) {
     return {surface.scatter * surface.density,
         (surface.scatter + make_float3(1, 1, 1) - surface.absorption) * surface.density, surface.phase};
 }
-// Of the volume behind a face of an instance's triangle: of one varying, its material's key, else NONE
+// Of the volume behind a face of an instance's triangle: of one varying or alone (bit 16), its material's key, else NONE
 __device__ unsigned fills(const Scene& scene, unsigned instance, unsigned triangle) {
-    return used(MEDIUM) && scene.instances[instance].majorant != 0 ? key(scene, instance, triangle) : NONE;
+    return used(MEDIUM) && (scene.instances[instance].majorant != 0
+        || scene.materials[key(scene, instance, triangle)].opaque & 16) ? key(scene, instance, triangle) : NONE;
 }
 // Whether a face bounds a volume: shaded dense, or always of a varying one
 __device__ bool encloses(const Scene& scene, const Surface& surface, unsigned instance) {
