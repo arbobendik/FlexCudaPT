@@ -62,7 +62,8 @@ struct LightNode { float3 low, high, w; float phi, cos_theta_o; uint child, inst
 static const uint STRANDS = 2; // An instance's world flag of strands, in its object's space
 static const uint LAMPS = 3, LAMPED = 2; // The lamps' instance's world flag, a box each, and their visibility bit
 struct Instance { uint first, count, world; float matrix[12], adjugate[9]; Info info; float texspace[6], majorant;
-    uint key; };
+    uint cells, key; };
+static const uint MAJORANT_CELLS = 16; // Per axis over a varying volume's generated box, after that box's corners
 static const uint NONE = ~0u;
 struct Hit { uint triangle, instance; float2 uv; };
 struct Settings {
@@ -103,6 +104,7 @@ struct Scene {
     float4* hairs; // Per level of a hair table
     uint environmentWidth, environmentHeight; // The grid the world bakes over, none where the same every way
     float2* environmentCdf; uint cdfWidth, cdfHeight; // Its luminance CDF, its marginal in the last column
+    float* cells; // The varying volumes' majorant cells, as renderer.h lists them
     float4* lamps; uint lampCount; // Per point, spot or area light its rows, as renderer.h lists them
     uint* queue; // The shift queue
     Scene* anchor; // The anchor's scene, in its record
@@ -1679,6 +1681,20 @@ struct VkScene : IScene {
     uint layers(FKHit hit) { return 1; }  // A material's one row
     // Its size: stored negative, it marks an extinction drawn exactly, which FlexKernels' track() reads by its sign
     float majorant(uint filling) { return scene.instances[owner(scene, filling)].majorant; }
+    // A varying medium's point in units of its majorant cells, w their count per axis, 0 for none; a cell's bound
+    float4 majorantCells(uint filling, float3 p) {
+        const Instance filled = scene.instances[owner(scene, filling)];
+        if (filled.cells == NONE) return float4(0);
+        const float3 o = transform(scene, p, 3, filled.info), low = float3(scene.cells[filled.cells],
+            scene.cells[filled.cells + 1], scene.cells[filled.cells + 2]), high = float3(scene.cells[filled.cells + 3],
+            scene.cells[filled.cells + 4], scene.cells[filled.cells + 5]);
+        const float3 g = (o - float3(filled.texspace[0], filled.texspace[1], filled.texspace[2])) / (2 * float3(
+            filled.texspace[3], filled.texspace[4], filled.texspace[5])) + 0.5f;
+        return float4((g - low) / (high - low) * MAJORANT_CELLS, MAJORANT_CELLS);
+    }
+    float majorantCell(uint filling, uint cell) {
+        return scene.cells[scene.instances[owner(scene, filling)].cells + 6 + cell];
+    }
     // Whether varying media are compiled in
     bool varyingUsed() { return used(MEDIUM); }
     // The medium a ray leaving a volume through the face of hit enters
