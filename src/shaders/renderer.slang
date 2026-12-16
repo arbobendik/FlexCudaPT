@@ -1469,7 +1469,7 @@ bool encloses(Scene* scene, Surface surface, uint instance) {
     return surface.density > 0 || used(MEDIUM) && scene.instances[instance].majorant != 0;
 }
 // Coefficients of a varying medium at a point inside, by its material's volume there
-Medium inside(Scene* scene, uint material, float3 p, float3 direction, Ray ray, out float3 glow) {
+[noinline] Medium inside(Scene* scene, uint material, float3 p, float3 direction, Ray ray, out float3 glow) {
     const uint filled = owner(scene, material);
     const Instance instance = scene.instances[filled];
     const float3 o = transform(scene, p, 3, instance.info);
@@ -1497,7 +1497,7 @@ Medium outside(Scene* scene, Hit hit, float3 p) {
 }
 
 // Whether a shadow ray is blocked; transmitted: the light passing its occluders and media
-[ForceInline] bool occluded(Scene* scene, float3 from, float3 toward, float left, Medium medium, uint2 filling,
+[noinline] bool occluded(Scene* scene, float3 from, float3 toward, float left, Medium medium, uint2 filling,
     inout uint state, Ray ray, bool onSurface, out float3 transmitted, uint skip = NONE, uint mask = SHADOWS) {
     float before = 0, at = 0, occluder;
     transmitted = float3(1, 1, 1);
