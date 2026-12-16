@@ -49,6 +49,8 @@ static __device__ SampleBSDF fcptSampleHair(float3 hair, float3 albedo, float3 t
     unsigned random_state);
 static __device__ unsigned fcptLayers(FKHit hit);
 static __device__ float fcptMajorant(unsigned filling);
+static __device__ float4 fcptMajorantCells(unsigned filling, float3 p);
+static __device__ float fcptMajorantCell(unsigned filling, unsigned cell);
 static __device__ __forceinline__ bool fcptVaryingUsed();
 static __device__ FKMedium fcptOutsideMedium(FKHit hit);
 static __device__ __noinline__ FKMedium fcptCameraMedium(float3 direction, float distance, unsigned* filling);
