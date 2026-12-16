@@ -2830,6 +2830,23 @@ def device():  # The backend picked, which its render says where it doesn't run;
 
 # Whether the point lies in the closed mesh of the BVH: a ray up from it crosses it an odd number of times, stepping a
 # float's precision past each crossing
+def holding(tree, i, centers):  # Whether the mesh holds another volume's box center
+    return any(j != i and inside(tree, center) for j, (center, _) in centers.items())
+def shelled(tree, triangles, slots):  # Of each triangle, whether most of 32 of its slot's, evenly spaced, are enclosed
+    # (a slot covering both shells takes its majority's side)
+    inner = numpy.zeros(len(triangles), bool)
+    for slot in numpy.unique(slots):
+        faces = numpy.flatnonzero(slots == slot)
+        inner[faces] = enclosed(tree, triangles[faces[numpy.linspace(0, len(faces) - 1, min(32, len(faces))).astype(
+            int)]]).mean() > 0.5
+    return inner
+def enclosed(tree, triangles):  # Of each triangle, whether past it along its normal every axis meets the mesh again
+    a, b, c = triangles[:, 0], triangles[:, 1], triangles[:, 2]
+    normal = numpy.cross(b - a, c - a)
+    normal /= numpy.maximum(numpy.linalg.norm(normal, axis=1, keepdims=True), 1e-30)
+    axes = [Vector(v) for v in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1))]
+    return numpy.array([all(tree.ray_cast(Vector(p), d)[0] is not None for d in axes)
+        for p in ((a + b + c) / 3 + 1e-4 * normal).tolist()], bool)
 def inside(tree, point):
     crossings = 0
     while (hit := tree.ray_cast(point, (0, 0, 1)))[0] is not None:
@@ -3032,6 +3049,7 @@ class Flex(bpy.types.RenderEngine):
         self.tints = {}  # Of each object the renderer was last started on, its color and pass index
         self.slots = {}  # First triangle, triangle count and key of each instance exported, by its index
         self.varying = set()  # Of those, the ones whose volume varies: their bounds, made where they are, made anew
+        self.alone = set()  # Of those, the volumes alone, which the camera's second slot may start in
         self.volumes = {}  # Of each instance exported filling a volume, by its index: its triangles' BVH in the world and
         # its first triangle of a material filling it
         self.box = 2 ** 32 - 1  # The instance of the world's box, none without a world volume
@@ -3470,6 +3488,8 @@ class Flex(bpy.types.RenderEngine):
                 rows[key or keyed(*context)] = record
             return rows
         slots, volumes = [], {}  # Index, triangle count and key of each instance exported; BVHs of those filling volumes
+        lone, centers, blocks = set(), {}, {}  # Of those, the volumes alone, whose medium adds to the one around it;
+        # their boxes' centers and whether volume objects; their rows, which a linked duplicate or strands don't pipe
         varying = set()  # Those whose volume varies, bounded inside where they are: moved, exported anew
         cuts = {}  # What each material of each object was cut over
         members = functools.cache(lambda collection: {name for ob in collection.all_objects for name in (ob.name, *(
@@ -3792,7 +3812,19 @@ class Flex(bpy.types.RenderEngine):
             for column, array in zip(columns, (positions if world else point, (normals if world else
                 normal.reshape(-1, 3)[loops]).reshape(-1, 3, 3), orco, point, uv, color, tangent,
                 passes[numpy.minimum(index, len(passes) - 1)])): column.append(array)
+            alone = [ob.type == 'VOLUME' or not ((out := slot.material and slot.material.node_tree.get_output_node(
+                'CYCLES')) and out.inputs['Surface'].is_linked) for slot in slotted(ob)] or [ob.type == 'VOLUME']
             materials.append(tabled(shades, ob, i in volumes and not ob.visible_shadow)[index])
+            if i in volumes:  # A volume alone, no surface bounding it: bit 16, its faces the walk's second slot's alone
+                materials[-1][:, 3] += 16 * numpy.array(alone)[numpy.minimum(index, len(alone) - 1)]  # Bits unset as yet
+                lone.update((i,) * all(alone)), blocks.update({i: materials[-1]})
+                low, high = positions.reshape(-1, 3).min(0), positions.reshape(-1, 3).max(0)
+                centers[i] = (low + high) / 2, ob.type == 'VOLUME'
+                # Of one a surface bounds, its inner shell's faces, bit 32, by material slot: past most of 32 of the
+                # slot's faces, every axis meets the same mesh again (a cavity it encloses), which leaving through them
+                # enters, none; its other faces enter the medium enclosing it. Judged per slot by majority: a slot
+                # covering both shells takes its majority's side, its other faces entering the wrong medium
+                if not all(alone): materials[-1][:, 3] += 32 * shelled(volumes[i][0], positions, index)
             if key and not world: entries[key] = entry  # Not under an update, which pipes each mesh moved
             media = ((0,) * 6, 0)
             if i in volumes:  # Its volumes' bound inside its points: in the world, its object and their generated
@@ -3968,6 +4000,12 @@ class Flex(bpy.types.RenderEngine):
         firsts = numpy.cumsum([0] + [count for _, count, _ in slots])
         self.slots = {i: (int(first), count, key) for (i, count, key), first in zip(slots, firsts)}
         self.volumes, self.varying, self.box = volumes, varying, len(slots) - 1 if box else 2 ** 32 - 1
+        # A mesh's volume alone holding another volume bounds that one's medium (water around glass): no longer alone
+        index = {i: k for k, (i, *_) in enumerate(slots)}
+        for i in [i for i in lone if not centers[i][1] and holding(volumes[i][0], i, centers)]:
+            lone.discard(i), numpy.subtract(blocks[i][:, 3], 16, blocks[i][:, 3],
+                where=blocks[i][:, 3] % 32 >= 16)
+        self.alone = lone
         # Of the box, the extent of what it holds but the camera's near plane's center, and its own (both before its
         # margin): a camera that moves that center within the first leaves the box as it is
         rest = numpy.reshape(corners[bool(box and near):], (-1, 3))
@@ -4033,8 +4071,9 @@ class Flex(bpy.types.RenderEngine):
             else (projection[2][3] / (projection[2][2] - 1), camera.data.clip_end if camera else clip_end))
         # The volume the rays start in: of an instance filling one that a ray up from the near plane's center leaves an
         # odd number of times, its first triangle of a material filling it, or none
-        medium = next((self.slots[i][0] + first for i, (tree, first) in self.volumes.items()
-            if inside(tree, matrix.translation - back * near)), 2 ** 32 - 1)
+        held = [(i, first) for i, (tree, first) in self.volumes.items() if inside(tree, matrix.translation - back * near)]
+        medium = next((self.slots[i][0] + first for i, first in held if i not in self.alone), 2 ** 32 - 1)
+        alone = next((self.slots[i][0] + first for i, first in held if i in self.alone), 2 ** 32 - 1)  # Its own slot
         if self.process.poll() is not None: return  # Gone, as answer() finds
         # The renderer looks along the cross product of the rays' directions per NDC y and x, which points backwards in
         # a camera mirrored by a negative scale. It is asked for that camera upside down, one not mirrored: up, the
@@ -4045,8 +4084,8 @@ class Flex(bpy.types.RenderEngine):
         # Request on stdin: sampling, launches, size, settings, the volume the camera is in, the world's box, the
         # camera's origin and its ray direction per NDC x, per NDC y and at the center (orthographic: the rays'
         # offsets), then the thin lens and whether orthographic, the near and far planes' depths, and its panorama.
-        self.requests.write(struct.pack(f'<3I2f{5 + len(settings)}I20fI10f', REQUEST, *sampling, launches,
-            width, height, *settings[:12], medium, self.box, *settings[12:], *matrix.translation, *x, *y, *center,
+        self.requests.write(struct.pack(f'<3I2f{6 + len(settings)}I20fI10f', REQUEST, *sampling, launches,
+            width, height, *settings[:12], medium, alone, self.box, *settings[12:], *matrix.translation, *x, *y, *center,
             radius, focus, blades, rotation, ratio, ortho, near, far, *panorama(camera, width, height,
                 self.lensing, mirrored)))
         self.requests.flush()
