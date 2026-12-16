@@ -70,7 +70,6 @@ float4 mix(float4 a, float4 b, float t) { return a * (1 - t) + b * t; }
 float wrap(float coordinate) { return min(coordinate - floor(coordinate), 0.99999994f); }
 // C's remainder, of the dividend's sign
 int rem(int a, int b) { return a < 0 ? -(-a % b) : a % b; }
-float random(inout uint state) { return ((state = hash(state)) >> 8) * (1.0f / 16777216.0f); }
 // sin(PI * x) and cos(PI * x), x reduced exactly into [-1, 1] first
 float sinpi(float x) { return sin(PI * (x - 2 * round(x / 2))); }
 float cospi(float x) { return cos(PI * (x - 2 * round(x / 2))); }
@@ -1138,64 +1137,6 @@ bool encloses(Scene* scene, Surface surface, uint instance) {
     glow = surface.glow;
     return volume(surface);
 }
-// Spectral tracking under the majorant, next real scattering, past distance for none
-// PDF(along) = majorant * exp(-majorant * along) => along -= log(1 - u) / majorant
-// P_scatter = mean / majorant, P_null = (majorant - mean) / majorant
-// scattered: weight *= at.scatter / majorant / P_scatter => weight * at.scatter / mean
-// null: weight *= (majorant - at.extinction) / majorant / P_null
-//    => weight * (majorant - at.extinction) / (majorant - mean)
-// passing: mean = 0, ratio tracking; absorbing alone: at.extinction - at.scatter
-// glowed += weight * glow / majorant at each tentative collision
-float track(Scene* scene, inout Medium medium, uint material, float3 origin, float3 direction, float distance,
-    inout uint state, inout float3 weight, inout float3 glowed, Ray ray, bool passing = false, bool absorbing = false) {
-    const float stored = scene.instances[owner(scene, material)].majorant, majorant = abs(stored);
-    // majorant = extinction, every collision real: weight *= at.scatter / majorant, glowed += weight * glow / majorant
-    // passing => weight *= exp(-majorant * distance)
-    if (stored < 0 && !absorbing) {
-        if (passing) {
-            weight = weight * exp(-majorant * distance);
-            return distance;
-        }
-        const float along = -log(1 - random(state)) / majorant;
-        if (!(along < distance)) return along;
-        float3 glow;
-        const Medium at = inside(scene, material, origin + direction * along, direction, ray, glow);
-        glowed = glowed + weight * glow / majorant, weight = weight * at.scatter / majorant, medium = at;
-        return along;
-    }
-    for (float along = 0;;) {
-        along -= log(1 - random(state)) / majorant;
-        if (!(along < distance)) return along;
-        float3 glow;
-        const Medium at = inside(scene, material, origin + direction * along, direction, ray, glow);
-        glowed = glowed + weight * glow / majorant;
-        const float mean = passing ? 0 : (at.scatter.x + at.scatter.y + at.scatter.z) / 3;
-        if (random(state) * majorant < mean) {
-            weight = weight * at.scatter / mean, medium = at;
-            return along;
-        }
-        weight = weight * (float3(1, 1, 1) * majorant - at.extinction + (absorbing ? at.scatter : float3(0, 0, 0)))
-            / (majorant - mean);
-    }
-}
-// T = exp(-extinction * (to - from)), absorbing alone exp(-(extinction - scatter) * (to - from))
-// Varying: ratio tracking
-float3 passing(Scene* scene, Medium medium, uint material, float3 origin, float3 direction, float from, float to,
-    inout uint state, Ray ray, bool absorbing = false) {
-    float3 glowed = float3(0, 0, 0);
-    return passing(scene, medium, material, origin, direction, from, to, state, ray, absorbing, glowed);
-}
-float3 passing(Scene* scene, Medium medium, uint material, float3 origin, float3 direction, float from, float to,
-    inout uint state, Ray ray, bool absorbing, inout float3 glowed) {
-    if (!used(MEDIUM) || material == NONE)
-        return exp(absorbing ? (medium.scatter - medium.extinction) * (to - from)
-            : medium.extinction * (from - to));
-    float3 passed = float3(1, 1, 1);
-    track(scene, medium, material, origin + direction * from, direction, to - from, state, passed, glowed, ray, true,
-        absorbing);
-    return passed;
-}
-
 // Whether a shadow ray is blocked; transmitted: the light passing its occluders' layers and media
 [noinline] bool occluded(Scene* scene, float3 from, float3 toward, float left, Medium medium, uint filling,
     inout uint state, Ray ray, bool onSurface, out float3 transmitted, uint skip = NONE, uint mask = SHADOWS) {
@@ -1211,7 +1152,8 @@ float3 passing(Scene* scene, Medium medium, uint material, float3 origin, float3
         before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), mask)) {
         occluder = at - before;
         if (scene.materials[key(scene, hit)].opaque != 0) return true;  // Shading it would pass nothing
-        transmitted = transmitted * passing(scene, medium, filling, from, toward, before, at, state, ray);
+        transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction}, filling, from, toward,
+            before, at, state, MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
         for (uint layer = 0; layer < scene.materials[key(scene, hit)].layers; ++layer) {
             const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y,
                 smoothNormal(scene, hit), toward,
@@ -1229,7 +1171,8 @@ float3 passing(Scene* scene, Medium medium, uint material, float3 origin, float3
         if (rgb_to_greyscale(transmitted) <= 0)
             return true;
     }
-    transmitted = transmitted * passing(scene, medium, filling, from, toward, before, left, state, ray);
+    transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction}, filling, from, toward,
+        before, left, state, MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
     return false;
 }
 
