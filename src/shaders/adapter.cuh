@@ -37,7 +37,7 @@ static __device__ __forceinline__ FKHit fcptTraverseInstanceBVH(FKRay ray, bool 
 }
 // Blocked, all zero; the medium's scattering passing reads none of. The vertex's ray: its incoming segment and cone
 // width
-static __device__ __noinline__ float3 fcptShadowTransmittanceIn(FKRay ray, float l, float3 extinction, unsigned filling,
+static __device__ __noinline__ float3 fcptShadowTransmittanceIn(FKRay ray, float l, float3 extinction, uint2 filling,
     unsigned random_state, unsigned depth, unsigned lobe, bool surface, float length, float width, FKHit left,
     FKHit light) {
     float3 transmitted;
@@ -103,10 +103,12 @@ static __device__ FKSurface walkSurface(const Scene& scene, Hit at, const Surfac
         used(TRANSLUCENT) ? float3(surface.translucent) : make_float3(0, 0, 0));
     float offset = 0;
     if (lifts && !hair) offset = geometryOffsetAt(scene, at, face, position, surface.normal, dir, distance, passes);
-    return {surface.normal, face, offset, walkMaterial(surface), false, random_state, surface.coverage,
+    FKSurface walked = {surface.normal, face, offset, walkMaterial(surface), false, random_state, surface.coverage,
         enclosed, enclosed ? FKMedium{volume(surface).scatter, volume(surface).extinction, volume(surface).g}
         : FKMedium{},
         enclosed ? fills(scene, at.instance, at.triangle) : NONE, surface.hair};
+    walked.alone = enclosed && scene.materials[key(scene, at)].opaque & 16;  // A volume alone's face: bit 16
+    return walked;
 }
 // A light sample's emission as the renderer's light sampling shaded it: its emission program toward the triangle's
 // face, for no ray a bounce past the vertex sampling it, and its smooth normal; the shadow ray ends at the sampled
@@ -321,10 +323,12 @@ static __device__ float fcptMajorantCell(unsigned filling, unsigned cell) {
 static __device__ __forceinline__ bool fcptVaryingUsed() { return used(MEDIUM); }
 // The medium a ray leaving a volume through the face of hit enters
 static __device__ FKMedium fcptOutsideMedium(FKHit hit) {
-    const Medium medium = outside(hookScene(), hit.instance_index);
+    const Medium medium = outside(hookScene(), nativeHit(hit), fcptHitPosition(hit));
     return {medium.scatter, medium.extinction, medium.g};
 }
-static __device__ __noinline__ FKMedium fcptCameraMedium(float3 direction, float distance, unsigned* filling) {
+// The volume alone a ray leaving one alone through the face of hit enters: its parent's, NONE for none
+static __device__ unsigned fcptOutsideAlone(FKHit hit) { return hookScene().instances[hit.instance_index].parent; }
+static __device__ __noinline__ FKMedium fcptCameraMedium(float3 direction, float distance, uint2* filling) {
     const Medium medium = cameraMedium(hookScene(), direction, distance, *filling);
     return {medium.scatter, medium.extinction, medium.g};
 }
