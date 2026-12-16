@@ -303,11 +303,11 @@ static __device__ float fcptMajorantCell(unsigned filling, unsigned cell) {
 static __device__ bool fcptVaryingUsed() { return used(MEDIUM); }
 // The medium a ray leaving a volume through the face of hit enters
 static __device__ FKMedium fcptOutsideMedium(FKHit hit) {
-    const Medium medium = outside(hookScene(), hit.instance_index);
+    const Medium medium = outside(hookScene(), nativeHit(hit), fcptHitPosition(hit));
     return {medium.scatter, medium.extinction, medium.g};
 }
-// The volume alone a ray leaving one alone through the face of hit enters: none
-static __device__ unsigned fcptOutsideAlone(FKHit hit) { return NONE; }
+// The volume alone a ray leaving one alone through the face of hit enters: its parent's, NONE for none
+static __device__ unsigned fcptOutsideAlone(FKHit hit) { return hookScene().instances[hit.instance_index].parent; }
 static __device__ __noinline__ FKMedium fcptCameraMedium(float3 direction, float distance, uint2* filling) {
     const Medium medium = cameraMedium(hookScene(), direction, distance, *filling);
     return {medium.scatter, medium.extinction, medium.g};
