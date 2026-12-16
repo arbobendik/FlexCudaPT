@@ -3354,6 +3354,11 @@ class Flex(bpy.types.RenderEngine):
                 mesh.vertices.foreach_get('co', co)
                 mesh.loops.foreach_get('vertex_index', vertex)
                 mesh.corner_normals.foreach_get('vector', normal)
+                none = ~normal.reshape(-1, 3).any(1)  # Corners without a normal, a sliver's: their face normal,
+                zero = numpy.flatnonzero(none[loops])  # from their triangle's corners: no renderer reads a zero one
+                p = co.reshape(-1, 3)[vertex[loops.reshape(-1, 3)[zero // 3]]]
+                face = numpy.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+                normal.reshape(-1, 3)[loops[zero]] = face / numpy.linalg.norm(face, axis=1, keepdims=True)
                 render = next((layer for layer in mesh.uv_layers if layer.active_render), None)  # As Cycles renders
                 if render: render.uv.foreach_get('vector', uv)
                 else:  # Cycles makes default tangents from spherical coordinates of the mesh's positions
