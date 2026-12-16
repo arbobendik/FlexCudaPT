@@ -1538,8 +1538,15 @@ __device__ Medium inside(const Scene& scene, unsigned material, float3 p, float3
     glow = surface.glow;
     return volume(surface);
 }
-// Medium entered leaving a volume: the world's inside its box, else none
-__device__ Medium outside(const Scene& scene, unsigned instance) {
+// Medium entered leaving a volume through the face of hit at p: none through its inner shell (bit 32), a cavity it
+// encloses; else its parent's at p; else the world's inside its box, else none. A parent is taken constant, its
+// value at p, until the path's next face
+__device__ Medium outside(const Scene& scene, Hit hit, float3 p) {
+    const unsigned instance = hit.instance, parent = scene.instances[instance].parent;
+    float3 glow;
+    if (used(MEDIUM) && scene.materials[key(scene, hit)].opaque & 32) return Medium{};
+    if (used(MEDIUM) && parent != NONE)
+        return inside(scene, parent, p, make_float3(0, 0, 1), Ray{false, false, LOBE_NONE, 0.0f, 0.0f}, glow);
     if (!used(WORLD) || scene.box == NONE || instance == scene.box) return Medium{};
     const unsigned first = scene.instances[scene.box].first;
     return volume(shade(scene, scene.box, first, 0, 0, cornerNormals(scene.normals, scene.instances[scene.box],
@@ -1565,7 +1572,7 @@ __device__ __forceinline__ float3 occluding(float3 toward, const Surface& surfac
 }
 // Whether a shadow ray is blocked; transmitted: the light passing its occluders and media
 __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3 toward, float left, Medium medium,
-    unsigned filling, unsigned& state, const Ray& ray, float3& transmitted, unsigned skip = NONE,
+    uint2 filling, unsigned& state, const Ray& ray, float3& transmitted, unsigned skip = NONE,
     unsigned mask = SHADOWS) {
     float before = 0, at = 0, occluder;
     float3 dropped = make_float3(0, 0, 0); // The glow passing gathers, which a shadow ray drops
@@ -1580,13 +1587,22 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
         occluder = at - before;
         const unsigned opaque = scene.materials[key(scene, hit)].opaque;
         if (opaque & 1) return true;  // Shading it would pass nothing
+        const bool leaves = dot(faceNormal(scene, hit), toward) > 0;
+        if (opaque & 16) {  // A volume alone's face: past it its second slot alone changes, entered or left; one
+            // hidden from shadows leaves it as it is. One slot: one entered inside another replaces it
+            transmitted = transmitted * passing_hook({medium.scatter, medium.extinction, medium.g}, filling, from,
+                toward, before, at, &state,
+                MediumRay{ray.camera, ray.lobe, unsigned(ray.depth), ray.length, ray.width}, false, &dropped);
+            if (!(opaque & 8))
+                filling.y = leaves ? scene.instances[hit.instance].parent : fills(scene, hit.instance, hit.triangle);
+            continue;
+        }
         if (opaque & 8) {  // A volume hidden from shadows: its faces and medium pass them whole
-            const bool leaves = dot(faceNormal(scene, hit), toward) > 0;
             if (!leaves)
                 transmitted = transmitted * passing_hook({medium.scatter, medium.extinction, medium.g}, filling, from,
                     toward, before, at, &state,
                     MediumRay{ray.camera, ray.lobe, unsigned(ray.depth), ray.length, ray.width}, false, &dropped);
-            medium = leaves ? outside(scene, hit.instance) : Medium{}, filling = NONE;
+            medium = leaves ? outside(scene, hit, from + toward * at) : Medium{}, filling.x = NONE;
             continue;
         }
         transmitted = transmitted * passing_hook({medium.scatter, medium.extinction, medium.g}, filling, from, toward,
@@ -1609,9 +1625,8 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
         }
         transmitted = transmitted * through;
         if (encloses(scene, surface, hit.instance)) {
-            const bool leaves = dot(faceNormal(scene, hit), toward) > 0;
-            medium = leaves ? outside(scene, hit.instance) : volume(surface);
-            filling = leaves ? NONE : fills(scene, hit.instance, hit.triangle);
+            medium = leaves ? outside(scene, hit, from + toward * at) : volume(surface);
+            filling.x = leaves ? NONE : fills(scene, hit.instance, hit.triangle);
         }
         if (rgb_to_greyscale(transmitted) <= 0)
             return true;
@@ -1622,13 +1637,15 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
     return false;
 }
 
-// Medium the camera is in; filling: its material's key if varying, else NONE
-__device__ __forceinline__ Medium cameraMedium(const Scene& scene, float3 direction, float distance, unsigned& filling) {
+// Medium the camera is in; filling: its material's key if varying, else NONE, and the volume alone's it is in
+__device__ __forceinline__ Medium cameraMedium(const Scene& scene, float3 direction, float distance, uint2& filling) {
     const Hit held = scene.settings.medium == NONE ? Hit{NONE} : owned(scene, scene.settings.medium);
     const Medium medium = held.triangle == NONE ? Medium{} : volume(shade(scene, held.instance, held.triangle, 0, 0,
         cornerNormals(scene.normals, scene.instances[held.instance], held.triangle)[0], direction,
         Ray{true, false, LOBE_NONE, 0.0f, distance}));
-    filling = held.triangle == NONE ? NONE : fills(scene, held.instance, held.triangle);
+    const Hit alone = scene.settings.alone == NONE ? Hit{NONE} : owned(scene, scene.settings.alone);
+    filling = make_uint2(held.triangle == NONE ? NONE : fills(scene, held.instance, held.triangle),
+        alone.triangle == NONE ? NONE : fills(scene, alone.instance, alone.triangle));
     return medium;
 }
 
