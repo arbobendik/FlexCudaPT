@@ -147,11 +147,13 @@ struct LightNode { float3 low, high, w; float phi, cos_theta_o; unsigned child, 
 // generated point, and the largest extinction its volume reaches, 0 unless it varies from point to point
 constexpr unsigned STRANDS = 2; // An instance's world flag of strands, in its object's space
 constexpr unsigned LAMPS = 3, LAMPED = 2; // The lamps' instance's world flag, a box each, and their visibility bit
+// cells: the first of its majorant cells in the scene's, NONE for none (a volume constant or none)
 // Past what is piped, key and size: size bounds the sum of |x|, |y| and |z|, its transform's terms each, at any of its
 // points, negative where its every triangle is SOLID, 0 past SIZES (loader.h's sized())
 struct Instance { unsigned first, count, world; float matrix[12], adjugate[9]; Info info; float texspace[6], majorant;
-    unsigned key; float size; };
+    unsigned cells, key; float size; };
 constexpr float SIZES = 64; // Rays start by an instance's size up to it, 3e-5 off at most, else by each triangle's
+constexpr unsigned MAJORANT_CELLS = 16; // Per axis over a varying volume's generated box, after that box's corners
 // Point of a triangle of an instance at its barycentrics, triangle NONE for no point
 constexpr unsigned NONE = ~0u;
 struct Hit { unsigned triangle, instance; float2 uv; };
@@ -224,6 +226,7 @@ struct Scene {
     // and absorptions; its lobes' weights
     unsigned environmentWidth, environmentHeight; // The grid the world bakes over, none where the same every way
     float2* environmentCdf; unsigned cdfWidth, cdfHeight; // Its luminance CDF, its marginal in the last column
+    float* cells; // The varying volumes' majorant cells, each volume's box's corners then its cells, x fastest
     float4* lamps; unsigned lampCount; // Per point, spot or area light, whose material follows the world's, its center
     // and radius, FK's shape rows, the second's w its power, and the axis it shines along and its cone's cosine
     unsigned lampsSeen; // How many of them the camera sees: none, and camera rays look for no lamp
