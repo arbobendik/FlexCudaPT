@@ -3602,6 +3602,10 @@ class Flex(bpy.types.RenderEngine):
                 if media[1] > 0:  # Varying: its majorant cells
                     media = *media, sum(map(len, majorants))
                     majorants.append(majorant_cells(filling, boxes, instance.matrix_world))
+                elif all(alone):  # A constant volume alone: its box's cells alike, which bound where it adds
+                    media = *media, sum(map(len, majorants))
+                    majorants.append(numpy.concatenate((*boxes['GENERATED'], numpy.full(MAJORANT_CELLS ** 3,
+                        abs(media[1]))), dtype='f'))
                 if media[1]: varying.add(i)
             GRIDS.clear()
             record(i, instance, ob, entry, ob.type == 'LIGHT' and (f'{radiance:.4g}', isinstance(shaped, tuple)
@@ -3713,7 +3717,7 @@ class Flex(bpy.types.RenderEngine):
         bakes, again = [k + rows for k in bakes], [k + rows for k in again]  # The bakes' steps after the materials'
         ops = [(code, texel + piped, width, height & ~(1 << 28)) if (code == 0 or [*OPS][code & CODE] in READS)
             and height >> 28 & 1 else (code, texel, width, height) for code, texel, width, height in ops + aside[0]]
-        ops += [([*OPS].index(name), 0, 0, 0) for name, any in (('MEDIUM', varying),
+        ops += [([*OPS].index(name), 0, 0, 0) for name, any in (('MEDIUM', varying or lone),
             ('CURVES', sum(map(len, hairs))), ('WORLD', box), ('SKY', grid[0]), ('PANORAMA', panoramic),
             ('WORLD_PATH', world_path), ('GUIDED', self.denoising), ('DLSS_GUIDED', self.denoising == 3),
             ('LAMP', lights)) if any]
