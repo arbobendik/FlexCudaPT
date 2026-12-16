@@ -250,6 +250,7 @@ struct Scene {
     // none), whether it resumes, and the keys' count (material slots, then a miss bucket)
     unsigned char* waveState; unsigned* waveKeys; unsigned* wavePerm; unsigned waveStop, waveResume, waveKeyCount;
     unsigned char* waveRestir; // ReSTIR's part of a wave path's state, stored apart where ReSTIR is on
+    float4 *regenAlbedo, *regenNormal; // Path regeneration's per-batch guide sums, folded into albedo and normal
 #endif
 };
 // A wave path's state, the walk's WaveState exactly (checked where it is stored), and the key of a path that ended
