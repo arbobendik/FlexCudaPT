@@ -31,9 +31,8 @@ static __device__ unsigned fcptLayers(FKHit hit);
 static __device__ float fcptMajorant(unsigned filling);
 static __device__ __forceinline__ bool fcptVaryingUsed();
 static __device__ __noinline__ FKMedium fcptCameraMedium(float3 direction, float distance, unsigned* filling);
-static __device__ float fcptTrackMedium(unsigned filling, float3 origin, float3 dir, float distance,
-    unsigned* random_state, float3* weight, float3* glowed, float3* scatter, float3* extinction, unsigned depth,
-    unsigned lobe, bool camera);
+struct MediumRay;  // FlexKernels' path a varying medium is shaded for, which mediumAt takes
+static __device__ __noinline__ FKMedium fcptMediumAt(unsigned filling, float3 p, float3 dir, MediumRay ray, float3* glow);
 static __device__ float3 fcptHitPosition(FKHit hit);
 static __device__ SlangMatrix<float, 3, 3> fcptWorldTriangle(unsigned instance, unsigned triangle);
 static __device__ LightNode fcptLightBounds(unsigned n);
