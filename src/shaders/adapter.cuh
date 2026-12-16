@@ -541,7 +541,11 @@ static __device__ int2 fcptLoadTemporalNeighbor(int2 p) {
     const int q = __float_as_int(hookScene().shifts[3 * pixelIndex(p) + 2].f.x);
     return q < 0 ? make_int2(-1, -1) : make_int2(q % int(hookScene().width), q / int(hookScene().width));
 }
-static __device__ bool fcptRestirUsed() { return hookScene().settings.restir; }
+#ifdef WAVE_MODULE
+static __device__ __forceinline__ bool fcptRestirUsed() { return params.restir != 0; }
+#else
+static __device__ __forceinline__ bool fcptRestirUsed() { return hookScene().settings.restir; }
+#endif
 // The world seen along a path whose camera ray hits nothing, clamped as direct light, at its share of the pixel's
 // paths; none along a blind one (spread -1), off a fisheye's circle
 static __device__ float3 fcptMissed(int2 p, FKDomain dom, float scale) {
