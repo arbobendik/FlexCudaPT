@@ -1515,7 +1515,7 @@ float3 occluding(float3 toward, Surface surface) {
         used(COAT) ? surface.coat_normal : float3(0)), surface.coverage);
 }
 // Whether a shadow ray is blocked; transmitted: the light passing its occluders and media
-[noinline] bool occluded(Scene* scene, float3 from, float3 toward, float left, Medium medium, uint filling,
+[noinline] bool occluded(Scene* scene, float3 from, float3 toward, float left, Medium medium, uint2 filling,
     inout uint state, Ray ray, bool onSurface, out float3 transmitted, uint skip = NONE, uint mask = SHADOWS) {
     float before = 0, at = 0, occluder;
     transmitted = float3(1, 1, 1);
@@ -1530,13 +1530,21 @@ float3 occluding(float3 toward, Surface surface) {
         occluder = at - before;
         const uint opaque = scene.materials[key(scene, hit)].opaque;
         if ((opaque & 1) != 0) return true;  // Shading it would pass nothing
+        const bool leaves = dot(faceNormal(scene, hit), toward) > 0;
+        if ((opaque & 16) != 0) {  // A volume alone's face: past it its second slot alone changes, entered or left;
+            // one hidden from shadows leaves it as it is. One slot: one entered inside another replaces it
+            transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g},
+                filling, from, toward, before, at, state,
+                MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
+            if ((opaque & 8) == 0) filling.y = leaves ? NONE : fills(scene, hit.instance, hit.triangle);
+            continue;
+        }
         if ((opaque & 8) != 0) {  // A volume hidden from shadows: its faces and medium pass them whole
-            const bool leaves = dot(faceNormal(scene, hit), toward) > 0;
             if (!leaves)
                 transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g},
                     filling, from, toward, before, at, state,
                     MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
-            medium = leaves ? outside(scene, hit.instance) : NO_MEDIUM, filling = NONE;
+            medium = leaves ? outside(scene, hit.instance) : NO_MEDIUM, filling.x = NONE;
             continue;
         }
         transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g}, filling,
@@ -1560,9 +1568,8 @@ float3 occluding(float3 toward, Surface surface) {
         }
         transmitted = transmitted * through;
         if (encloses(scene, surface, hit.instance)) {
-            const bool leaves = dot(faceNormal(scene, hit), toward) > 0;
             medium = leaves ? outside(scene, hit.instance) : volume(surface);
-            filling = leaves ? NONE : fills(scene, hit.instance, hit.triangle);
+            filling.x = leaves ? NONE : fills(scene, hit.instance, hit.triangle);
         }
         if (rgb_to_greyscale(transmitted) <= 0)
             return true;
@@ -1572,14 +1579,16 @@ float3 occluding(float3 toward, Surface surface) {
     return false;
 }
 
-// Medium the camera is in; filling: its material's key if varying, else NONE
-[ForceInline] Medium cameraMedium(Scene* scene, float3 direction, float distance, out uint filling) {
+// Medium the camera is in; filling: its material's key if varying, else NONE, and the volume alone's it is in
+[ForceInline] Medium cameraMedium(Scene* scene, float3 direction, float distance, out uint2 filling) {
     const Hit held = scene.settings.medium == NONE ? Hit(NONE, NONE, float2(0, 0))
         : owned(scene, scene.settings.medium);
     const Medium medium = held.triangle == NONE ? NO_MEDIUM : volume(shade(scene, held.instance, held.triangle, 0,
         0, cornerNormals(scene.normals, scene.instances[held.instance], held.triangle)[0], direction,
         Ray(true, false, LOBE_NONE, 0.0f, distance)));
-    filling = held.triangle == NONE ? NONE : fills(scene, held.instance, held.triangle);
+    const Hit alone = scene.settings.alone == NONE ? Hit(NONE, NONE, float2(0, 0)) : owned(scene, scene.settings.alone);
+    filling = uint2(held.triangle == NONE ? NONE : fills(scene, held.instance, held.triangle),
+        alone.triangle == NONE ? NONE : fills(scene, alone.instance, alone.triangle));
     return medium;
 }
 
@@ -1612,10 +1621,12 @@ FKSurface walkSurface(Scene* scene, Hit at, Surface surface, float3 position, ui
     const Medium filled = enclosed ? volume(surface) : Medium(float3(0, 0, 0), float3(0, 0, 0));
     const bool hair = used(HAIR) && dot(surface.hair, surface.hair) > 0;  // Its fiber, which rays leave from the vertex
     const bool passes = surface.transparency > 0 || used(TRANSLUCENT) && rgb_to_greyscale(surface.translucent) > 0;
-    return {surface.normal, face, hair || passes ? 0.0f : geometryOffsetAt(scene, at, face, position), material, false,
-        random_state,
+    FKSurface walked = {surface.normal, face, hair || passes ? 0.0f : geometryOffsetAt(scene, at, face, position),
+        material, false, random_state,
         surface.coverage, enclosed, {filled.scatter, filled.extinction, filled.g},
         enclosed ? fills(scene, at.instance, at.triangle) : NONE, surface.hair};
+    walked.alone = enclosed && (scene.materials[key(scene, at)].opaque & 16) != 0;  // A volume alone's face: bit 16
+    return walked;
 }
 static int2 initialPixel = int2(-1, -1); // The initial pass's invocation's own pixel, none in the other passes
 static uint closureFirst = 0; // The invocation's first closure slot: closureCount per launched thread
@@ -1659,7 +1670,7 @@ struct VkScene : IScene {
             : hit.instance, lamp ? 0 : hit.triangle, uint(lamp), distance);
     }
     // Transmittance toward the light, zero if blocked
-    float3 shadowTransmittanceIn(FKRay ray, float l, float3 extinction, uint filling, uint random_state, uint depth,
+    float3 shadowTransmittanceIn(FKRay ray, float l, float3 extinction, uint2 filling, uint random_state, uint depth,
         uint lobe, bool surface, float length, float width, FKHit left, FKHit light) {
         float3 transmitted;
         uint state = random_state;
@@ -1742,7 +1753,9 @@ struct VkScene : IScene {
     bool hairUsed() { return used(HAIR); }
     bool dispersionUsed() { return used(DISPERSION); }
     bool lampsUsed() { return used(LAMP); }
-    FKMedium cameraMedium(float3 direction, float distance, out uint filling) {
+    // The volume alone a ray leaving one alone through the face of hit enters: none
+    uint outsideAlone(FKHit hit) { return NONE; }
+    FKMedium cameraMedium(float3 direction, float distance, out uint2 filling) {
         const Medium medium = fcpt.cameraMedium(scene, direction, distance, filling);
         return {medium.scatter, medium.extinction, medium.g};
     }
