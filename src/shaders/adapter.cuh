@@ -143,10 +143,20 @@ static __device__ float along(const Scene& scene, float3 dir) { // A camera ray'
 }
 // A path's part of pixel i's guides: its first, at its first hit or miss, counts it among the paths; a later one adds
 static __device__ void blend(const Scene& scene, unsigned i, bool first, float3 albedo, float3 normal) {
+#ifdef REGEN_MODULE
+    if (albedo.x != 0) atomicAdd(&scene.regenAlbedo[i].x, albedo.x);
+    if (albedo.y != 0) atomicAdd(&scene.regenAlbedo[i].y, albedo.y);
+    if (albedo.z != 0) atomicAdd(&scene.regenAlbedo[i].z, albedo.z);
+    if (first) atomicAdd(&scene.regenAlbedo[i].w, 1.0f);
+    if (normal.x != 0) atomicAdd(&scene.regenNormal[i].x, normal.x);
+    if (normal.y != 0) atomicAdd(&scene.regenNormal[i].y, normal.y);
+    if (normal.z != 0) atomicAdd(&scene.regenNormal[i].z, normal.z);
+#else
     float4 &a = scene.albedo[i], &n = scene.normal[i];
     const float count = a.w + first, keep = first ? 1 - 1 / count : 1, share = 1 / count;
     a = make_float4(a.x * keep + albedo.x * share, a.y * keep + albedo.y * share, a.z * keep + albedo.z * share, count);
     n = make_float4(n.x * keep + normal.x * share, n.y * keep + normal.y * share, n.z * keep + normal.z * share, n.w);
+#endif
 }
 // DLSS's of them, after blend's: roughness, specular albedo, depth and specular motion
 static __device__ __noinline__ void dlssBlend(const Scene& scene, unsigned i, bool first, float roughness,
@@ -160,9 +170,24 @@ static __device__ __noinline__ void dlssBlend(const Scene& scene, unsigned i, bo
     scene.depth[i] = scene.depth[i] * keep + depth * share;
     scene.specularFlow[i] = make_float2(f.x * keep + motion.x * share, f.y * keep + motion.y * share);
 }
-static __device__ unsigned guided() { // The pixel the initial pass's thread walks
+static __device__ unsigned threadIndex() {
     const uint3 p = optixGetLaunchIndex();
     return p.y * optixGetLaunchDimensions().x + p.x;
+}
+static __device__ unsigned guideSlot() { // The deferred slot of the active path: the thread's when regenerating
+#ifdef WAVE_MODULE
+    const unsigned t = threadIndex();
+    return hookScene().waveResume ? hookScene().wavePerm[t] : t;
+#else
+    return threadIndex();
+#endif
+}
+static __device__ unsigned guided() { // The pixel the initial pass's thread walks
+#ifdef REGEN_MODULE
+    return hookScene().seen[threadIndex()];
+#else
+    return guideSlot();
+#endif
 }
 // DLSS's guides of a hit, its closures' roughness given: the first hit's roughness, specular albedo and depth, the
 // first reflection's motion, its image's point behind the mirror
@@ -175,7 +200,7 @@ static __device__ __noinline__ void dlssGuide(const Scene& scene, unsigned i, bo
     if (depth == 1 && lobe != LOBE_REFRACT) {
         const float3 at = make_float3(mirror[0].x, mirror[0].y, mirror[0].z);
         const float3 image = at + make_float3(mirror[1].x, mirror[1].y, mirror[1].z) * length(position - at);
-        const uint3 size = optixGetLaunchDimensions();
+        const uint3 size = make_uint3(scene.width, scene.height, 1);
         motion = project(VIEW(scene.camera), image, size) - project(VIEW(scene.denoisedCamera), image, size);
     }
     const float near = scene.camera.lens.ortho ? 0 : scene.camera.lens.near / along(scene, dir); // As Cycles' nearclip
@@ -185,7 +210,7 @@ static __device__ __noinline__ void dlssGuide(const Scene& scene, unsigned i, bo
 static __device__ void guide(const Scene& scene, const FKSurface& s, float3 dir, float distance, unsigned depth,
     unsigned lobe, float3 position) {
     const unsigned i = guided();
-    float4& path = scene.deferred[i];
+    float4& path = scene.deferred[guideSlot()];
     if (path.w == 0) return; // Its features ended, 1 before counted, 2 after
     const float3 through = make_float3(path.x, path.y, path.z);
     const float t = (through.x + through.y + through.z) / 3;
@@ -219,14 +244,14 @@ static __device__ void guide(const Scene& scene, const FKSurface& s, float3 dir,
 // the volume's albedo and the view's opposite, unweighted, its features ending
 static __device__ void escaped(const Scene& scene, float3 seen) {
     const unsigned i = guided();
-    float4& path = scene.deferred[i];
+    float4& path = scene.deferred[guideSlot()];
     if (path.w != 0) blend(scene, i, path.w == 1, make_float3(path.x * seen.x, path.y * seen.y, path.z * seen.z),
         make_float3(0, 0, 0));
     path.w = 0;
 }
 static __device__ void scattered(const Scene& scene, float3 scatter, float3 extinction) {
     const unsigned i = guided();
-    float4& path = scene.deferred[i];
+    float4& path = scene.deferred[guideSlot()];
     if (path.w != 0) blend(scene, i, path.w == 1, make_float3(path.x * scatter.x / fmaxf(extinction.x, BIAS),
         path.y * scatter.y / fmaxf(extinction.y, BIAS), path.z * scatter.z / fmaxf(extinction.z, BIAS)),
         normalize(cross(scene.camera.x, scene.camera.y)));
@@ -457,8 +482,14 @@ static __device__ bool fcptCurrentDomain(int2 p, FKDomain* dom) {
     return onImage(p);
 }
 static __device__ bool fcptStoredDomainInitial(int2 p, unsigned seed, FKDomain* dom) {
-    if (used(GUIDED) && hookScene().guiding) // A path's guides start, its pixel's own
+    if (used(GUIDED) && hookScene().guiding) { // A path's guides start, its pixel's own
+#ifdef REGEN_MODULE
+        const unsigned t = threadIndex();
+        hookScene().deferred[t] = make_float4(1, 1, 1, 1), hookScene().seen[t] = pixelIndex(p);
+#else
         hookScene().deferred[pixelIndex(p)] = make_float4(1, 1, 1, 1);
+#endif
+    }
     if (!onImage(p)) return false;
     const Domain own = pixelDomain(hookScene(), VIEW(hookScene().camera), pixelIndex(p), imageSize(), seed,
         hookScene().jitter);
@@ -579,10 +610,11 @@ static __device__ float3 fcptMissed(int2 p, FKDomain dom, float scale) {
     if (dom.spread < 0) return make_float3(0, 0, 0);
     const Scene& scene = hookScene();
     const float3 dir = normalize(dom.x1 - dom.x0), seen = environment(scene, dir, {true, false, LOBE_NONE, 1, 0});
+    const unsigned slot = guideSlot();
     if (used(GUIDED) && scene.guiding) // Its guides: the world's albedo, as Cycles' background, depth the far plane's
-        blend(scene, pixelIndex(p), scene.deferred[pixelIndex(p)].w == 1, seen, make_float3(0, 0, 0));
+        blend(scene, pixelIndex(p), scene.deferred[slot].w == 1, seen, make_float3(0, 0, 0));
     if (used(DLSS_GUIDED) && scene.guiding && scene.settings.denoise == 3)
-        dlssBlend(scene, pixelIndex(p), scene.deferred[pixelIndex(p)].w == 1, 0, make_float3(0, 0, 0),
+        dlssBlend(scene, pixelIndex(p), scene.deferred[slot].w == 1, 0, make_float3(0, 0, 0),
             scene.camera.lens.ortho ? scene.camera.lens.far - scene.camera.lens.near : scene.camera.lens.far
             / along(scene, dir), make_float2(0, 0));
     return seen / scene.settings.paths;
