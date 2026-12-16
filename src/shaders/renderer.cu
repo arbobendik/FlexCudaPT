@@ -35,7 +35,6 @@ __device__ float length(float3 a) { return sqrtf(dot(a, a)); }
 __device__ bool operator==(float3 a, float3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
 // Repeats into [0, 1)
 __device__ float wrap(float coordinate) { return fminf(coordinate - floorf(coordinate), 0x1.fffffep-1f); }
-__device__ float random(unsigned& state) { return ((state = hash(state)) >> 8) * 0x1p-24f; }
 
 constexpr unsigned LOBE_DIFFUSE = 0u;
 constexpr unsigned LOBE_REFRACT = 1u;
@@ -1028,7 +1027,7 @@ __device__ bool wrongSide(float3 in_dir, bool refracted, float3 out_dir, float3 
 // CDF(x) = x^2 / (aperture * cos(half))^2 = u => x = radius * cos(half), y uniform across the width
 // => y = radius * (2 * (sector - floor(sector)) - 1) * sin(half)
 __device__ float2 aperture(const Lens& lens, unsigned state) {
-    float angle = 2 * PI * random(state), radius = lens.aperture * sqrtf(random(state)), x = radius, y = 0;
+    float angle = 2 * PI * random(&state), radius = lens.aperture * sqrtf(random(&state)), x = radius, y = 0;
     if (lens.blades >= 3) {
         const float sector = angle * lens.blades / (2 * PI), half = PI / lens.blades;
         x = radius * cosf(half), y = radius * (2 * (sector - floorf(sector)) - 1) * sinf(half);
@@ -1040,8 +1039,8 @@ __device__ float2 aperture(const Lens& lens, unsigned state) {
 // Camera and primary hit of a pixel by its seed's jitter and lens point; on a miss x1 is one along the ray
 __device__ Domain pixelDomain(const Scene& scene, const Camera& camera, int pixel, uint3 size, unsigned seed) {
     unsigned state = stream(seed, STREAM_JITTER);
-    const float x = pixel % size.x + random(state);
-    const float y = pixel / size.x + random(state);
+    const float x = pixel % size.x + random(&state);
+    const float y = pixel / size.x + random(&state);
     const float3 plane = camera.x * (2 * x / size.x - 1) + camera.y * (1 - 2 * y / size.y) + camera.z;
     float3 direction = camera.lens.ortho ? normalize(cross(camera.y, camera.x)) : normalize(plane);
     float3 origin = camera.lens.ortho ? camera.origin + plane : camera.origin;
@@ -1109,60 +1108,12 @@ __device__ Medium inside(const Scene& scene, unsigned material, float3 p, float3
     glow = surface.glow;
     return volume(surface);
 }
-// Spectral tracking under the majorant, next real scattering, past distance for none
-// PDF(along) = majorant * exp(-majorant * along) => along -= log(1 - u) / majorant
-// P_scatter = mean / majorant, P_null = (majorant - mean) / majorant
-// scattered: weight *= at.scatter / majorant / P_scatter => weight * at.scatter / mean
-// null: weight *= (majorant - at.extinction) / majorant / P_null
-//    => weight * (majorant - at.extinction) / (majorant - mean)
-// passing: mean = 0, ratio tracking; absorbing alone: at.extinction - at.scatter
-// glowed += weight * glow / majorant at each tentative collision
-__device__ float track(const Scene& scene, Medium& medium, unsigned material, float3 origin, float3 direction,
-    float distance, unsigned& state, float3& weight, float3& glowed, const Ray& ray, bool passing = false,
-    bool absorbing = false) {
-    const float stored = scene.instances[owner(scene, material)].majorant, majorant = fabsf(stored);
-    // majorant = extinction, every collision real: weight *= at.scatter / majorant, glowed += weight * glow / majorant
-    // passing => weight *= exp(-majorant * distance)
-    if (stored < 0 && !absorbing) {
-        if (passing) return weight = weight * expf(-majorant * distance), distance;
-        const float along = -logf(1 - random(state)) / majorant;
-        if (!(along < distance)) return along;
-        float3 glow;
-        const Medium at = inside(scene, material, origin + direction * along, direction, ray, glow);
-        return glowed = glowed + weight * glow / majorant, weight = weight * at.scatter / majorant, medium = at, along;
-    }
-    for (float along = 0;;) {
-        along -= logf(1 - random(state)) / majorant;
-        if (!(along < distance)) return along;
-        float3 glow;
-        const Medium at = inside(scene, material, origin + direction * along, direction, ray, glow);
-        glowed = glowed + weight * glow / majorant;
-        const float mean = passing ? 0 : (at.scatter.x + at.scatter.y + at.scatter.z) / 3;
-        if (random(state) * majorant < mean)
-            return weight = weight * at.scatter / mean, medium = at, along;
-        weight = weight * (make_float3(1, 1, 1) * majorant - at.extinction + (absorbing ? at.scatter
-            : make_float3(0, 0, 0))) / (majorant - mean);
-    }
-}
-// T = exp(-extinction * (to - from)), absorbing alone exp(-(extinction - scatter) * (to - from))
-// Varying: ratio tracking
-__device__ float3 passing(const Scene& scene, Medium medium, unsigned material, float3 origin, float3 direction,
-    float from, float to, unsigned& state, const Ray& ray, bool absorbing = false, float3* glowed = nullptr) {
-    if (!used(MEDIUM) || material == NONE)
-        return exponential(absorbing ? (medium.scatter - medium.extinction) * (to - from)
-            : medium.extinction * (from - to));
-    float3 passed = make_float3(1, 1, 1);
-    float3 dropped = make_float3(0, 0, 0);
-    track(scene, medium, material, origin + direction * from, direction, to - from, state, passed,
-        glowed ? *glowed : dropped, ray, true, absorbing);
-    return passed;
-}
-
 // Whether a shadow ray is blocked; transmitted: the light passing its occluders' layers and media
 __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3 toward, float left, Medium medium,
     unsigned filling, unsigned& state, const Ray& ray, bool onSurface, float3& transmitted, unsigned skip = NONE,
     unsigned mask = SHADOWS) {
     float before = 0, at = 0, occluder;
+    float3 dropped = make_float3(0, 0, 0); // The glow passing gathers, which a shadow ray drops
     transmitted = make_float3(1, 1, 1);
     // First hit off a surface past its margin, else from the start, a hair vertex's segment skipped;
     // where it lets light through, the layers start an ulp short of it
@@ -1174,7 +1125,8 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
         before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), mask)) {
         occluder = at - before;
         if (scene.materials[key(scene, hit)].opaque) return true;  // Shading it would pass nothing
-        transmitted = transmitted * passing(scene, medium, filling, from, toward, before, at, state, ray);
+        transmitted = transmitted * passing_hook({medium.scatter, medium.extinction}, filling, from, toward, before, at,
+            &state, MediumRay{ray.camera, ray.lobe, unsigned(ray.depth), ray.length, ray.width}, false, &dropped);
         for (unsigned layer = 0; layer < scene.materials[key(scene, hit)].layers; ++layer) {
             const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y,
                 smoothNormal(scene, hit), toward,
@@ -1194,7 +1146,8 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
         if (rgb_to_greyscale(transmitted) <= 0)
             return true;
     }
-    transmitted = transmitted * passing(scene, medium, filling, from, toward, before, left, state, ray);
+    transmitted = transmitted * passing_hook({medium.scatter, medium.extinction}, filling, from, toward, before, left,
+        &state, MediumRay{ray.camera, ray.lobe, unsigned(ray.depth), ray.length, ray.width}, false, &dropped);
     return false;
 }
 
@@ -1216,7 +1169,7 @@ __device__ __noinline__ float3 sampleLight(const Scene& scene, float3 origin, fl
     bool onSurface = true, unsigned self = NONE) {
     direction = make_float3(0, 0, 0), density = 0;
     // Down the light tree by the children's importance, pick rescaled (pbrt-v4 BVHLightSampler::Sample)
-    float pick = random(state), probability = 1;
+    float pick = random(&state), probability = 1;
     unsigned node = 0;
     while (!scene.lights[node].leaf) {
         const unsigned child = pickChild(scene.lights[node + 1], scene.lights[scene.lights[node].child], origin, normal,
@@ -1231,8 +1184,8 @@ __device__ __noinline__ float3 sampleLight(const Scene& scene, float3 origin, fl
     const Corners corner = corners(scene.vertices, scene.instances[instance], light);
     const float3 la = corner[0], lb = corner[1], lc = corner[2];
     const float3 lightNormal = cross(lb - la, lc - la);
-    const float side = sqrtf(random(state));
-    const float along = random(state);
+    const float side = sqrtf(random(&state));
+    const float along = random(&state);
     const float3 toLight = la * (1 - side) + lb * (side * (1 - along)) + lc * (side * along) - origin;
     if (dot(normal, normal) > 0 && !(dot(normal, toLight) > 0 && dot(face, toLight) > 0))
         return make_float3(0, 0, 0);
@@ -1536,7 +1489,7 @@ extern "C" __global__ void __raygen__lights() {
     unsigned state = hash(triangle);
     float mean = 0;
     for (unsigned i = 0; i < LIGHT_SAMPLES; ++i) {
-        const float side = sqrtf((i + random(state)) / LIGHT_SAMPLES), along = random(state);
+        const float side = sqrtf((i + random(&state)) / LIGHT_SAMPLES), along = random(&state);
         const float3 n = faceNormal(scene, light.instance, light.triangle);
         float3 emission = shade(scene, light.instance, light.triangle, side * (1 - along), side * along, n, -n,
             {false, false, LOBE_NONE, 0, 0}, 0, true).emissive;
