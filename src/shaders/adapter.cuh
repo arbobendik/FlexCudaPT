@@ -113,9 +113,9 @@ static __device__ SampleBSDF fcptSampleHair(float3 hair, float3 albedo, float3 t
 static __device__ unsigned fcptLayers(FKHit hit) {
     return hookScene().materials[key(hookScene(), nativeHit(hit))].layers;
 }
-// Its size: stored negative, it marks an extinction drawn exactly
+// Its size: stored negative, it marks an extinction drawn exactly, which FlexKernels' track() reads by its sign
 static __device__ float fcptMajorant(unsigned filling) {
-    return fabsf(hookScene().instances[owner(hookScene(), filling)].majorant);
+    return hookScene().instances[owner(hookScene(), filling)].majorant;
 }
 // Whether varying media are compiled in: the renderer's own constant, which folds the walk's code for them
 static __device__ __forceinline__ bool fcptVaryingUsed() { return used(MEDIUM); }
@@ -123,14 +123,11 @@ static __device__ __noinline__ FKMedium fcptCameraMedium(float3 direction, float
     const Medium medium = cameraMedium(hookScene(), direction, distance, *filling);
     return {medium.scatter, medium.extinction};
 }
-static __device__ float fcptTrackMedium(unsigned filling, float3 origin, float3 dir, float distance,
-    unsigned* random_state, float3* weight, float3* glowed, float3* scatter, float3* extinction, unsigned depth,
-    unsigned lobe, bool camera) {
-    Medium medium = {*scatter, *extinction};
-    const float along = track(hookScene(), medium, filling, origin, dir, distance, *random_state, *weight, *glowed,
-        Ray{camera, false, lobe, float(depth), distance});
-    *scatter = medium.scatter, *extinction = medium.extinction;
-    return along;
+// Coefficients of a varying medium at a point inside: the renderer's inside(), behind FlexKernels' track()
+static __device__ __noinline__ FKMedium fcptMediumAt(unsigned filling, float3 p, float3 dir, MediumRay ray, float3* glow) {
+    const Medium medium = inside(hookScene(), filling, p, dir, Ray{ray.camera, false, ray.lobe, float(ray.depth),
+        ray.length}, *glow);
+    return {medium.scatter, medium.extinction};
 }
 static __device__ float3 fcptHitPosition(FKHit hit) {
     return hitPosition(hookScene(), hookScene().vertices, nativeHit(hit));
