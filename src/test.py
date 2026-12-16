@@ -2093,18 +2093,27 @@ assert restir_waved[1][1] == 64 and restir_waved[1][0] == 0 and restir_waved[1][
     'restir waves', restir_waved[1], restir_mega[1])
 assert numpy.array_equal(restir_waved[0], restir_mega[0]), ('restir waves image', float(numpy.abs(restir_waved[0] -
     restir_mega[0]).max()))
+# Denoised paths regenerate and wave on OptiX too: forced waves match forced regeneration
+waves.flex_denoise = True
+denoised_waved, denoised_regen = settled('8', 1), settled('off', 0)
+waves.flex_denoise = False
+assert denoised_waved[1][1] == 64 and denoised_regen[1][0] > 32 and denoised_regen[1][1] == 0, (
+    'denoised waves', denoised_waved[1], denoised_regen[1])
+assert float(numpy.abs(denoised_waved[0] - denoised_regen[0]).max()) < 1e-4, ('denoised waves image',
+    float(numpy.abs(denoised_waved[0] - denoised_regen[0]).max()))
 spawned('8')
 guarded = []
-for name, setting, reset in (('flex_paths', 2, 1), ('flex_denoise', True, False)):
-    setattr(waves, name, setting), render(waves, 32), setattr(waves, name, reset)
-    guarded.append(answers[-1][1])
+waves.flex_paths = 2
+render(waves, 32)
+waves.flex_paths = 1
+guarded.append(answers[-1][1])
 preferences.device = 'VULKAN'
 render(waves, 32)
 guarded.append(answers[-1][1])
 preferences.device = 'OPTIX'
 spawned('8', FLEX_WAVE_FREE='1')
 render(waves, 32)
-assert guarded == [0, 0, 0] and answers[-1][1] == 0, ('waves guarded', guarded, answers[-1])
+assert guarded == [0, 0] and answers[-1][1] == 0, ('waves guarded', guarded, answers[-1])
 spawned(None)
 waves.flex_samples = 4
 render(waves, 32)

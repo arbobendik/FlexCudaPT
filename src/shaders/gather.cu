@@ -12,4 +12,15 @@ extern "C" __global__ void gather() {
         if (color.w != 0) sum = make_float4(sum.x + color.x, sum.y + color.y, sum.z + color.z, sum.w + color.w);
     }
     scene.accumulation[i] = sum;
+    if (scene.regenAlbedo) {
+        const float4 ba = scene.regenAlbedo[i], bn = scene.regenNormal[i];
+        if (ba.w != 0) {
+            const float4 a = scene.albedo[i], n = scene.normal[i];
+            const float count = a.w + ba.w, keep = a.w / count, share = 1.0f / count;
+            scene.albedo[i] = make_float4(a.x * keep + ba.x * share, a.y * keep + ba.y * share,
+                a.z * keep + ba.z * share, count);
+            scene.normal[i] = make_float4(n.x * keep + bn.x * share, n.y * keep + bn.y * share,
+                n.z * keep + bn.z * share, n.w);
+        }
+    }
 }
