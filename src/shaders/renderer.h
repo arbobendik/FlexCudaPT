@@ -183,7 +183,7 @@ struct Shift { float3 f; float jac; };
 // the camera is in, or none
 struct Settings {
     unsigned restir, decorrelation, neighbors, bounces, paths, denoise, noise, diffuse, glossy, transmission, volume,
-        transparent, medium;
+        transparent, medium, alone;  // alone: the volume alone the camera is in, its second slot
 };
 // Reuse texture sizes, different per neighbor to avoid repeating patterns (Sec. 3.2)
 constexpr int PAIRING_SIZES[] = {254, 230, 210};
