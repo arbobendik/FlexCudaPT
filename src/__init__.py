@@ -614,9 +614,10 @@ def bounds(expression, boxes, memo):
         return value, value
     if id(expression) in memo: return memo[id(expression)]
     name, *operands = expression
-    parts = [] if name in (*READS, 'UNASSOCIATE', 'GRID') or name in boxes else [bounds(o, boxes, memo)
+    parts = [] if name in (*READS, 'UNASSOCIATE') or name in boxes or name == 'GRID' and 'CELL' not in boxes else [
+        bounds(o, boxes, memo) for o in operands[:1]] if name == 'GRID' else [bounds(o, boxes, memo)
         for o in operands[1:3]] if name == 'NOISE' else [bounds(o, boxes, memo) for o in operands]  # A noise's range
-    # whatever its point
+    # whatever its point, a grid's its point's in a majorant cell
     product = lambda a, b: (numpy.min(c := [x * y for x in a for y in b], 0), numpy.max(c, 0))
     if None in parts: box = None
     elif name in boxes: box = boxes[name]
@@ -633,6 +634,15 @@ def bounds(expression, boxes, memo):
         texels = image_texels(operands[0][-1].node)
         texels = numpy.concatenate((texels[texels[:, 3] > 0, :3], numpy.zeros((1, 3))))
         box = texels.min(0), texels.max(0)
+    elif name == 'GRID' and 'CELL' in boxes:  # In a majorant cell: the voxels its point reaches there, one more each
+        # way for the trilinear filter, 0 too where that reach leaves the grid (its outside reads 0)
+        size = numpy.array(operands[1].size)
+        values = operands[1].values.reshape(size[::-1])
+        low = numpy.floor(parts[0][0] * size - 0.5).astype(int) - 1
+        high = numpy.ceil(parts[0][1] * size - 0.5).astype(int) + 1
+        reached = values[max(low[2], 0):high[2] + 1, max(low[1], 0):high[1] + 1, max(low[0], 0):high[0] + 1].ravel()
+        if (low < 0).any() or (high > size - 1).any() or not reached.size: reached = numpy.append(reached, 0)
+        box = numpy.full(3, reached.min()), numpy.full(3, reached.max())
     elif name == 'GRID': box = numpy.full(3, operands[1].values.min()), numpy.full(3, operands[1].values.max())
     elif name == 'DIVIDE' and isinstance(operands[0], tuple) and operands[0][0] == 'GRID' and operands[0][2].over:
         box = operands[0][2].straight  # A premultiplied grid over its alpha: a blend of its straight values, or 0
@@ -714,8 +724,25 @@ def medium(material, boxes):
     # An extinction bounded to one gray value is the medium's own, constant, proven so by the bound's conservatism: the
     # renderer, told so by its sign, draws free flights from it exactly
     if numpy.all(box[0] == box[1]) and numpy.ptp(box[1]) == 0 and box[1][0] > 0: return -float(box[1][0])
-    least = GLOW_COLLISIONS / numpy.linalg.norm(boxes['POSITION'][1] - boxes['POSITION'][0]) if nonzero(glow) else 0
+    whole = boxes.get('WHOLE', boxes['POSITION'])  # A cell's: its volume's whole box
+    least = GLOW_COLLISIONS / numpy.linalg.norm(whole[1] - whole[0]) if nonzero(glow) else 0
     return max(float(box[1].max()), least, 0.0)
+
+# Of a varying volume's materials over its box (as medium() takes it) and its object's matrix: the largest extinction
+# in each of MAJORANT_CELLS^3 cells of its generated box, x fastest, after that box's corners, which the renderer tracks
+# its volume under cell by cell; each cell's world box that of its corners, its emission's least collisions the whole's
+MAJORANT_CELLS = 16
+def majorant_cells(materials, boxes, matrix):
+    n, (olow, ohigh), (glow, ghigh) = MAJORANT_CELLS, boxes['OBJECT'], boxes['GENERATED']
+    corners, cells = numpy.array([(i & 1, i >> 1 & 1, i >> 2) for i in range(8)]), numpy.zeros((n, n, n), 'f')
+    for z, y, x in numpy.ndindex(n, n, n):
+        a, b = numpy.array((x, y, z)) / n, numpy.array((x + 1, y + 1, z + 1)) / n
+        low, high = olow + a * (ohigh - olow), olow + b * (ohigh - olow)
+        world = (numpy.array(matrix) @ numpy.c_[low + corners * (high - low), numpy.ones(8)].T)[:3].T
+        cell = {'POSITION': (world.min(0), world.max(0)), 'OBJECT': (low, high), 'CELL': True,
+            'GENERATED': (glow + a * (ghigh - glow), glow + b * (ghigh - glow)), 'WHOLE': boxes['POSITION']}
+        cells[z, y, x] = max(abs(medium(m, cell)) for m in materials)
+    return numpy.concatenate((glow, ghigh, cells.ravel())).astype('f')
 
 BAKE_TOLERANCE = 2 ** -9  # Most a bake over UV space strays from shading live: a fifth of its test's seed floor (0.011)
 
@@ -2902,7 +2929,8 @@ class Flex(bpy.types.RenderEngine):
         # (its first triangle, count and whether in world space), and per instance its mesh, transform and adjugate and
         # its object's location, color, pass index, random number and axes, as Cycles' object info node tells
         def record(i, instance, ob, entry, light=False, media=((0,) * 6, 0)):  # An instance exported, of the object's
-            # mesh entry, and of one filling a volume its texture space and largest extinction, 0 unless it varies
+            # mesh entry, and of one filling a volume its texture space and largest extinction, 0 unless it varies, and
+            # where it varies its majorant cells' first
             # Cycles' random number of an object, not instanced, by Jenkins' hash of its name's
             random = instance.random_id / 0xFFFFFFFF if instance.is_instance else hashed(functools.reduce(
                 lambda h, c: (h * 37 + c) & 0xFFFFFFFF, ob.name.encode(), 0), 0)
@@ -2910,7 +2938,8 @@ class Flex(bpy.types.RenderEngine):
             instances.append((*entry, numpy.concatenate((numpy.array(matrix, 'f')[:3].ravel(),
                 numpy.array(matrix.to_3x3().adjugated(), 'f').ravel(), [*matrix.translation, *ob.color,
                 ob.pass_index, random, *numpy.array(matrix.to_3x3()).T.ravel()],
-                numpy.array([attributed(instance)], 'u4').view('f'), numpy.array((*media[0], media[1]), 'f')),
+                numpy.array([attributed(instance)], 'u4').view('f'), numpy.array((*media[0], media[1]), 'f'),
+                numpy.array([media[2] if len(media) > 2 else 2 ** 32 - 1], 'u4').view('f')),
                 dtype='f')))
             slots.append((i, entry[1], (ob.visible_camera, [slot.material and slot.material.name
                 for slot in ob.material_slots], light)))
@@ -2920,6 +2949,7 @@ class Flex(bpy.types.RenderEngine):
         # chain's table, its key
         textures = dict(self.shape[2]) if shaded else {}  # First texel, width, height and mean per image and ramp
         texels = [numpy.ones(4, 'f')]  # Linear floats after a white texel: the renderer loads no empty array
+        majorants = [numpy.zeros(1, 'f')]  # The varying volumes' majorant cells, after a 0 for the same reason
         # Instancer attributes the materials read by name, each instance's float4 of each after a row of zeros for those
         # without: its info names its first
         IDS.clear(), JACOBIANS.clear(), TABLES.clear()
@@ -3501,12 +3531,16 @@ class Flex(bpy.types.RenderEngine):
                 # points
                 inside = co.reshape(-1, 3).min(0), co.reshape(-1, 3).max(0)
                 spaced = [(k - space[0]) / (2 * space[1]) + 0.5 for k in inside]
-                kinds = [medium(slotted(ob)[k].material, {'POSITION': (positions.reshape(-1, 3).min(0),
-                    positions.reshape(-1, 3).max(0)), 'OBJECT': inside, 'GENERATED': (numpy.minimum(*spaced),
-                    numpy.maximum(*spaced))}) for k in sorted(set(index.tolist())) if k < len(slotted(ob))
+                boxes = {'POSITION': (positions.reshape(-1, 3).min(0), positions.reshape(-1, 3).max(0)),
+                    'OBJECT': inside, 'GENERATED': (numpy.minimum(*spaced), numpy.maximum(*spaced))}
+                filling = [slotted(ob)[k].material for k in sorted(set(index.tolist())) if k < len(slotted(ob))
                     and (slotted(ob)[k].material or ob.type == 'VOLUME')]
+                kinds = [medium(material, boxes) for material in filling]
                 exact = kinds and kinds[0] < 0 and kinds.count(kinds[0]) == len(kinds)  # As all its volumes are, alike
                 media = (*space[0], *space[1]), kinds[0] if exact else max([0, *map(abs, kinds)])
+                if media[1] > 0:  # Varying: its majorant cells
+                    media = *media, sum(map(len, majorants))
+                    majorants.append(majorant_cells(filling, boxes, instance.matrix_world))
                 if media[1]: varying.add(i)
             GRIDS.clear()
             record(i, instance, ob, entry, ob.type == 'LIGHT' and (f'{radiance:.4g}', isinstance(shaped, tuple)
@@ -3686,6 +3720,7 @@ class Flex(bpy.types.RenderEngine):
             *(part for first, count, world, values in instances for part in (numpy.array((first, count, world), 'I'),
             values)), *(numpy.concatenate(column, dtype='f') for column in columns),
             struct.pack('<I', len(lights) // 4), numpy.array(lights, 'f'),
+            struct.pack('<I', sum(map(len, majorants))), *majorants,
             numpy.hstack((materials[:, :1].astype('f').view('I'), materials[:, 1:].astype('I'))),
             struct.pack('<3I', sum(map(len, points)), sum(map(len, segments)), sum(map(len, hairs))), *points,
             *segments, *bounds, *roots, *(
