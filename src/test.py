@@ -810,7 +810,7 @@ for viewport, prefix in ((True, 'flex_preview_'), (False, 'flex_')):
     flex.Sampling.draw(types.SimpleNamespace(layout=(layout := types.SimpleNamespace(drawn=[], row=lambda: layout,
         column=lambda: layout, prop=lambda _, name, **__: layout.drawn.append(name))), viewport=viewport),
         types.SimpleNamespace(scene=split))
-    assert layout.drawn == [prefix + name for name in ('samples', 'paths', 'noise_size', 'denoise')] + [
+    assert layout.drawn == [prefix + name for name in ('samples', 'paths', 'noise_size', 'manifold', 'denoise')] + [
         'flex_preview_denoiser'] * viewport, prefix
 # DLSS where the renderer has it: denoise level 3 at its Upscale Mode where it runs, from 32 x 32 on OptiX, else none
 if flex.dlss < 2:
