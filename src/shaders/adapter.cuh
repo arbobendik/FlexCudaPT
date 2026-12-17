@@ -291,6 +291,82 @@ static __device__ __forceinline__ constexpr bool fcptShadowFirst() { return true
 static __device__ __forceinline__ bool fcptWorldReadsPath() { return used(WORLD_PATH); }
 // Whether the walk flags an escape's lobe, for the denoising guides following escapes: where they are compiled in
 static __device__ __forceinline__ bool fcptFlagsEscapes() { return used(GUIDED); }
+// A native tier's op set is known as it compiles: without MANIFOLD it compiles none of SMS
+static __device__ __forceinline__ bool fcptManifoldUsed() {
+#if defined(NATIVE) && defined(NATIVE_OPS0)
+    if (!HAS_OP(MANIFOLD)) return false;
+#endif
+    return used(MANIFOLD);
+}
+// Side-effect-free surface evaluation for manifold walks (no denoising guides or closure slot writes)
+static __device__ __noinline__ FKSurface fcptSurfaceAt(FKHit hit, float3 origin, unsigned random_state) {
+    if (!used(MANIFOLD)) return FKSurface{};
+    const Scene& scene = hookScene();
+    const Hit at = nativeHit(hit);
+    const float3 n = smoothNormal(scene, at);
+    return walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, -n,
+        Ray{false, false, LOBE_NONE, 1.0f, 0.0f}), hitPosition(scene, scene.vertices, at), random_state);
+}
+static __device__ SlangMatrix<float, 3, 3> fcptWorldNormals(unsigned instance, unsigned triangle) {
+    const Corners normal = cornerNormals(hookScene().normals, hookScene().instances[instance], triangle);
+    return makeMatrix<float, 3, 3>(normal[0], normal[1], normal[2]);
+}
+static __device__ bool fcptIsManifoldCaster(FKHit hit) {
+    if (!used(MANIFOLD) || hit.instance_index == NONE || hit.is_point_light) return false;
+    const Scene& scene = hookScene();
+    if (STRAND(scene, hit.instance_index)) return false;
+    return (scene.materials[key(scene, nativeHit(hit))].opaque & MANIFOLD_CASTER) != 0;
+}
+// Light-axis-localized mixture-cone caster seeding (Snell cone + medium cone + full sphere for strict support)
+static __device__ __noinline__ FKHit fcptSampleManifoldCaster(float3 origin, float3 axis, float3 u) {
+    if (!used(MANIFOLD)) return FKHit{{}, NONE, NONE, 0, 0};
+    const float3 up = fabsf(axis.z) < 0.999f ? make_float3(0, 0, 1) : make_float3(1, 0, 0);
+    const float3 t1 = normalize(cross(up, axis)), t2 = cross(axis, t1);
+    const float cos_max = u.x < 0.50f ? 0.94f : u.x < 0.85f ? 0.57f : -1.0f;
+    const float cos_t = 1.0f - u.y * (1.0f - cos_max), sin_t = sqrtf(fmaxf(0.0f, 1.0f - cos_t * cos_t));
+    const float phi = 2.0f * PI * u.z;
+    const float3 dir = (t1 * cosf(phi) + t2 * sinf(phi)) * sin_t + axis * cos_t;
+    const Scene& scene = hookScene();
+    float3 pos = origin; float total = 0; unsigned skip = NONE;
+    for (unsigned hop = 0; hop < 16u; ++hop) {
+        float d = 0;
+        const Hit h = traverse(scene, pos, dir, 4294967296.0f, d, skip, MARGIN, 255 & ~LAMPED);
+        if (h.triangle == NONE) return FKHit{{}, NONE, NONE, 0, 0};
+        total += d;
+        const unsigned opq = scene.materials[key(scene, h)].opaque;
+        if (!STRAND(scene, h.instance) && (opq & MANIFOLD_CASTER))
+            return FKHit{h.uv, h.instance, h.triangle, 0, total};
+        if (opq & 1) return FKHit{{}, NONE, NONE, 0, 0};
+        pos = pos + dir * d;
+        skip = d >= MARGIN ? key(scene, h) : NONE;
+    }
+    return FKHit{{}, NONE, NONE, 0, 0};
+}
+// SMS's callable past the pipeline's walks: the tier's three, else the regenerating or wave walk's one
+template <class V> static __device__ float3 fcptManifoldCallable(const V& v, unsigned seed, float3 throughput,
+    float3 spectral_weight) {
+#if defined(REGEN_MODULE) || defined(WAVE_MODULE)
+    constexpr unsigned SMS_CALLABLE = 1;
+#else
+    constexpr unsigned SMS_CALLABLE = 3;
+#endif
+    return optixDirectCall<float3, const V*, unsigned, float3, float3>(SMS_CALLABLE, &v, seed, throughput,
+        spectral_weight);
+}
+static __device__ __noinline__ float3 fcptManifoldSegment(FKRay ray, float l, float3* extinction, uint2* filling,
+    unsigned random_state, unsigned depth, unsigned lobe, bool surface, float length, float width, FKHit left,
+    FKHit light) {
+    if (!used(MANIFOLD)) return make_float3(1, 1, 1);
+    float3 transmitted;
+    Medium medium{make_float3(0, 0, 0), *extinction};
+    uint2 fill = *filling;
+    const bool blocked = occluded<Medium&, uint2&>(hookScene(), ray.origin, ray.unit_direction, l, medium, fill,
+        random_state, Ray{depth == 0, false, lobe, float(depth), length, width}, surface, transmitted,
+        left.instance_index != NONE ? key(hookScene(), nativeHit(left)) : NONE,
+        light.instance_index != NONE && hookScene().materials[fcptLightSlot(light)].opaque & 4 ? 0 : SHADOWS);
+    *extinction = medium.extinction, *filling = fill;
+    return blocked ? make_float3(0, 0, 0) : transmitted;
+}
 // A hair fiber's scattering, as the renderer's walk takes it: of its fiber along hair by its level, its color and the
 // specular tint, which are all the hair's BSDF reads of a surface
 static __device__ SampleBSDF fcptConnectHair(float3 hair, float3 albedo, float3 tint, float3 in_dir, float3 out_dir) {
