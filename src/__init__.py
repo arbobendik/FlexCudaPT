@@ -126,8 +126,8 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'SKY': None, 'TOON': lambda toon: toon, 'SELECT': lambda c, a, b: numpy.where(c != 0, a, b), 'PANORAMA': None,
     'DISPERSION': lambda k: k, 'WORLD_PATH': None, 'TRIANGLE': None, 'NOISE_EXTRA': None,
     'COAT': lambda coat: coat, 'LOOP': None, 'CARRIED': None, 'NEXT': None, 'GUIDED': None, 'DLSS_GUIDED': None, 'FOOTPRINT': None,
-    'LAMP': None, 'CLOSURES': None, 'IES': None, 'CAMERA_MEDIUM': None,
-    'MANIFOLD': None, 'FOG_SKY': None, 'DEEP': None}
+    'LAMP': None, 'CLOSURES': None, 'IES': None, 'CAMERA_MEDIUM': None, 'MANIFOLD': None,
+    'FOG_SKY': None, 'DEEP': None}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT')
 # Surface: expressions of its normal, albedo, metallic, roughness, emissive, transparency, ior, specular tint, specular
 # level, coverage, absorption, density, scattering color, translucent color, sheen color and roughness, and anisotropy,
@@ -3181,7 +3181,7 @@ def settings(scene, viewport, device, width, height):
     bounces, *limits = light_paths(scene)
     return q.restir, q.decorrelation, q.neighbors, bounces, q.paths, (device == 'OPTIX') * q.denoise * (
         0 if chosen and not upscaled else 1 + viewport + upscaled), 1 << q.noise_size.bit_length() - 1, *limits, \
-        q.light_paths and 1 | min(q.light_path_count, 1 << 29) << 2, \
+        int(q.manifold), q.light_paths and 1 | min(q.light_path_count, 1 << 29) << 2, \
         [*UPSCALES].index(scene.flex_preview_denoising_upscale_quality) if upscaled else 0, width, height
 
 # What bidirectional tracing cannot trace as path tracing does, where a scene has it, path tracing then traced in its
@@ -3375,6 +3375,7 @@ class Flex(bpy.types.RenderEngine):
         self.facing = None  # Whether a viewport's view is one, none of a render, whose scene's camera tells
         self.panoramic = False  # Whether the scene's camera is panoramic, which a step tells the renderer
         self.denoising = 0  # Its views' denoising (settings), whose guides steps tell the renderer to compile in
+        self.manifold = 0  # Whether its views trace caustics by specular manifold sampling (1) or not (0)
         self.custom, self.lensing = False, 0  # Of its custom camera: what its program holds; the program's first step
         self.shape = None  # Of the scene last piped: its steps' codes, rows' programs, opacity and emission, textures
         self.meshed = False, 0, False, False  # What its meshes held: a volume of no surface, strands, any volume, fog
@@ -3741,13 +3742,20 @@ class Flex(bpy.types.RenderEngine):
             # a mix where its closures each are, its row's blended ior passing for none of theirs
             scalar = lambda k: None if isinstance(surface[k], tuple) else numpy.float32(triple(surface[k])[0])
             opaque = scalar(9) == 1 and (scalar(6) not in (None, 1) or scalar(5) == 0) and (not prefix or shut)
+            # A caster of manifold sampling, whose paths through it the walk drops for SMS's: only where SMS evaluates
+            # the very BSDF the walk would there, whatever the point: one closure covering whole, of transmission,
+            # ior and low roughness constant, its normal neither mapped nor bumped, isotropic and uncoated
+            caster = (not prefix and scalar(9) == 1 and scalar(5) not in (None, 0) and scalar(6) not in (None, 1)
+                and scalar(3) is not None and scalar(3) <= 0.15 and isinstance(surface[0], tuple)
+                and surface[0] == ('NORMAL',) and not (len(surface) > 16 and marks(surface[16], 'ANISOTROPIC'))
+                and not (len(surface) > 25 and marks(surface[25], 'COAT')))
             solid = opaque and scalar(5) == 0 and not any(len(surface) > k and marks(surface[k], name)
                 for k, name in ((13, 'TRANSLUCENT'), (20, 'HAIR')))
             hints[first] = max(emitted, 1e-6 if isinstance(surface[4], tuple) else 0)
             # One that shadow rays pass otherwise than paths, by Is Shadow Ray
             told = any(op[0] & CODE == CODES['LIGHT_PATH'] and push[1] == SHADOW_RAY for push, op in zip(ops[first:],
                 ops[first + 1:]))
-            return hints[first], first, int(opaque) | 128 * int(solid) | 512 * int(told)
+            return hints[first], first, int(opaque) | 64 * int(caster) | 128 * int(solid) | 512 * int(told)
         rows = {None: program(GRAY)}  # Rows of the surface each material renders; an empty slot renders gray
         subsurface = set()  # Materials whose subsurface scattering asked for their object's closedness: on open objects
         variant = lambda material: (material, None) if material in subsurface and not SEALING['closed'] else material
@@ -4142,6 +4150,9 @@ class Flex(bpy.types.RenderEngine):
                 passes[numpy.minimum(index, len(passes) - 1)])): column.append(array)
             alone = [ob.type == 'VOLUME' or not ((out := slot.material and slot.material.node_tree.get_output_node(
                 'CYCLES')) and out.inputs['Surface'].is_linked) for slot in slotted(ob)] or [ob.type == 'VOLUME']
+            # SMS walks an object's casters by the roughness and ior of the one it seeds on: of several, none casts
+            if len({row[1] for row in shades if int(row[2]) & 64}) > 1:
+                shades = [(*row[:2], int(row[2]) & ~64, *row[3:]) for row in shades]
             materials.append(tabled(shades, ob, i in volumes and not ob.visible_shadow)[index])
             stops = [int(row[2]) & 1 for row in shades]
             leaks.append(not ob.visible_shadow or any(int(row[2]) & 512 for row in shades))
@@ -4249,6 +4260,7 @@ class Flex(bpy.types.RenderEngine):
         world = program(surface)
         materials += [[(*world[:2], 0, 0, world[1])], *lit]
         self.lensing = program(lensed(viewer, *resolution))[1] if custom else 0  # The custom camera's, run per sample
+        has_caster = any(int(row[2]) & 64 for row in rows.values())
         shape = [op[0] for op in ops + aside[0]], [(row[1], row[2], row[0] > 0, *row[3:]) for row in rows.values()], \
             textures
         if not shaded:  # The texels the materials' programs read first, then those only bakes read, flagged in bit 30;
@@ -4301,7 +4313,7 @@ class Flex(bpy.types.RenderEngine):
         ops += [([*OPS].index(name), 0, 0, 0) for name, any in (('MEDIUM', sole),
             ('CURVES', strands), ('WORLD', box), ('SKY', grid[0]), ('PANORAMA', panoramic),
             ('WORLD_PATH', world_path), ('GUIDED', self.denoising), ('DLSS_GUIDED', self.denoising == 3),
-            ('LAMP', lights), ('CAMERA_MEDIUM', media or box),
+            ('LAMP', lights), ('CAMERA_MEDIUM', media or box), ('MANIFOLD', has_caster and self.manifold != 0),
             ('FOG_SKY', bared and grid[0] and (media or box or any(op[0] & CODE == CODES['DENSE'] for op in ops))), ('DEEP', deep(ops))) if any]
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
             if self.varying or shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != \
@@ -4431,10 +4443,10 @@ class Flex(bpy.types.RenderEngine):
         ortho = projection[3][3] == 1  # Orthographic: rays along the view from points across it and its shift; else
         # from the origin, the shift in their direction
         # Bidirectional without ReSTIR, where the scene allows it, else path tracing as set
-        if settings[12] and self.unidirectional(ortho, panorama(camera, width, height)[0] != 0, settings[5] == 3):
-            settings = (*settings[:12], 0, *settings[13:])
-        elif settings[12]: settings = (0, 0, *settings[2:12], settings[12] | 2 * bool(self.volumes or self.box !=
-            2 ** 32 - 1), *settings[13:])  # And whether the scene has volumes, which light paths start in
+        if settings[13] and self.unidirectional(ortho, panorama(camera, width, height)[0] != 0, settings[5] == 3):
+            settings = (*settings[:13], 0, *settings[14:])
+        elif settings[13]: settings = (0, 0, *settings[2:13], settings[13] | 2 * bool(self.volumes or self.box !=
+            2 ** 32 - 1), *settings[14:])  # And whether the scene has volumes, which light paths start in
         center = (-x * projection[0][3] - y * projection[1][3] if ortho
             else x * projection[0][2] + y * projection[1][2] - back)
         # Rays start on the near plane, at its depth along the view: the clip start, which a viewport's orthographic one
@@ -4460,8 +4472,8 @@ class Flex(bpy.types.RenderEngine):
         # (orthographic: the rays' offsets), then the thin lens and whether orthographic, the near and far planes'
         # depths, and its panorama.
         self.requests.write(struct.pack(f'<3I2f{6 + len(settings)}I20fI10f', REQUEST, *sampling, launches,
-            width, height, *settings[:12], medium, alone, self.box, *settings[12:], *matrix.translation, *x, *y,
-            *center, radius, focus, blades, rotation, ratio, ortho, near, far, *panorama(camera, width, height,
+            width, height, *settings[:12], medium, alone, settings[12], self.box, *settings[13:], *matrix.translation,
+            *x, *y, *center, radius, focus, blades, rotation, ratio, ortho, near, far, *panorama(camera, width, height,
             self.lensing, mirrored)))
         self.requests.flush()
         # Launches, memory, the denoising run, the view's samples run regenerating, those in waves, the wave modules
@@ -4540,7 +4552,8 @@ class Flex(bpy.types.RenderEngine):
         self.update_stats('', f'{scene.name} | Syncing scene')
         self.restart()
         if takers: takers.append((self.requests, self.process))
-        self.denoising = settings(scene, False, self.device, width, height)[5]
+        configured = settings(scene, False, self.device, width, height)
+        self.denoising, self.manifold = configured[5], configured[12]
         if view:
             self.active_view_set(view)
             matrix, _, camera = self.viewer(depsgraph)
@@ -4603,7 +4616,8 @@ class Flex(bpy.types.RenderEngine):
                 depsgraph.updates)
             return
         self.restart()
-        self.denoising = settings(depsgraph.scene, True, self.device, context.region.width, context.region.height)[5]
+        configured = settings(depsgraph.scene, True, self.device, context.region.width, context.region.height)
+        self.denoising, self.manifold = configured[5], configured[12]
         self.facing = context.region_data.view_matrix.determinant() < 0
         with Reported(self): self.start(depsgraph, True)  # A viewport's engine is kept
 
@@ -4680,7 +4694,7 @@ class Sampling:  # Quality settings of the viewport or of renders, as Cycles' Sa
 
     def draw(self, context):
         self.layout.use_property_split = True
-        for name in ('samples', 'paths', 'noise_size', 'light_paths'):
+        for name in ('samples', 'paths', 'noise_size', 'manifold', 'light_paths'):
             self.layout.prop(context.scene, PREFIXES[self.viewport] + name)
         if quality(context.scene, self.viewport).light_paths:
             self.layout.prop(context.scene, PREFIXES[self.viewport] + 'light_path_count')
@@ -4843,6 +4857,8 @@ QUALITY = {
         description='Paths traced per pixel and sample, the initial candidates of ReSTIR', default=1, min=1, max=32),
     'flex_noise_size': bpy.props.IntProperty(name='Noise Size', description='Side of the blue-noise tensor every '
         'random number is drawn from, a power of two: built once per size and stored', default=512, min=256, max=2048),
+    'flex_manifold': bpy.props.BoolProperty(name='High Fidelity Caustics', description='Caustics through smooth glass '
+        'converge sooner, at an estimated 2000 % more time per sample where such glass is'),
     'flex_denoise': bpy.props.BoolProperty(name='Denoise',
         description='Denoise the result with the OptiX denoiser'),
     'flex_restir': bpy.props.BoolProperty(name='ReSTIR',
