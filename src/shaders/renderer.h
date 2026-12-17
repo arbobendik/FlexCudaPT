@@ -28,7 +28,7 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM };
+    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera; PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen
 // of the Sheen BSDF's Ashikhmin distribution, TOON a toon lobe; SELECT, per channel, the second value where the first
@@ -127,7 +127,7 @@ struct BSDFMaterial {
 // Initial light power hint, refined over each triangle by the lights pass; hidden surfaces let camera rays through.
 // Opaque ones block shadow rays whatever the point; bit 1 marks a surface they pass whole, its instance outside their
 // mask, bit 2 a light whose shadow rays pass all. Light sampling shades the program of its emission alone.
-constexpr unsigned SHADOWS = 1; // Visibility bit of shadow rays, which instances hidden from them clear
+constexpr unsigned SHADOWS = 1, MANIFOLD_CASTER = 64; // Visibility bit of shadow rays; bit 6 of Material.opaque marks casters
 struct Material { float emitted; unsigned program, hidden, opaque, emission; };
 // A closure of a hit as the walk weighs it: its material and its weight there
 struct ClosureSlot { BSDFMaterial material; float weight; };
@@ -186,7 +186,7 @@ constexpr unsigned SHIFT_BYTES = 16;
 // the camera is in, or none
 struct Settings {
     unsigned restir, decorrelation, neighbors, bounces, paths, denoise, noise, diffuse, glossy, transmission, volume,
-        transparent, medium, alone;  // alone: the volume alone the camera is in, its second slot
+        transparent, medium, alone, manifold;  // alone: the volume alone the camera is in; manifold: 0 off, 1 SMS
 };
 // Reuse texture sizes, different per neighbor to avoid repeating patterns (Sec. 3.2)
 constexpr int PAIRING_SIZES[] = {254, 230, 210};
