@@ -235,7 +235,8 @@ class Viewport:  # Stands in for the engine instance Blender creates for a viewp
     def unbind_display_space_shader(self): pass
 
 def exported(depsgraph=None):  # An exporter stand-in, the scene piped into its requests from the depsgraph
-    exporter = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)  # Its views not denoised
+    exporter = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0, manifold=0)  # Its views not
+    # denoised, nor their caustics sampled
     Viewport.engine.start(exporter, depsgraph or bpy.context.evaluated_depsgraph_get())
     return exporter
 
@@ -895,12 +896,18 @@ split.flex_preview_paths, split.flex_preview_samples = 2, 8
 assert flex.settings(split, True, 'OPTIX', 64, 64)[4] == 2 and \
     flex.settings(split, False, 'OPTIX', 64, 64)[4] == 1 and flex.sampling(split, True, True)[0] == 8 and \
     flex.sampling(split, False, False)[0] == 256, 'viewport settings'
+# Caustics by SMS off by default, Settings.manifold 0, and 1 where checked
+assert flex.settings(split, False, 'OPTIX', 64, 64)[12] == 0 and not split.flex_preview_manifold, 'caustics default'
+split.flex_manifold = True
+assert flex.settings(split, False, 'OPTIX', 64, 64)[12] == 1 and flex.settings(split, True, 'OPTIX', 64, 64)[12] == 0, \
+    'caustics checked'
+split.flex_manifold = False
 for viewport, prefix in ((True, 'flex_preview_'), (False, 'flex_')):
     flex.Sampling.draw(types.SimpleNamespace(layout=(layout := types.SimpleNamespace(drawn=[], row=lambda: layout,
         column=lambda: layout, prop=lambda _, name, **__: layout.drawn.append(name))), viewport=viewport),
         types.SimpleNamespace(scene=split))
-    assert layout.drawn == [prefix + name for name in ('samples', 'paths', 'noise_size', 'denoise')] + [
-        'flex_preview_denoiser'] * viewport, prefix
+    assert layout.drawn == [prefix + name for name in ('samples', 'paths', 'noise_size', 'manifold', 'light_paths',
+        'denoise')] + ['flex_preview_denoiser'] * viewport, prefix
 # DLSS where the renderer has it: denoise level 3 at its Upscale Mode where it runs, from 32 x 32 on OptiX, else none
 if flex.dlss < 2:
     split.flex_preview_denoise, split.flex_preview_denoiser = True, 'DLSS'
