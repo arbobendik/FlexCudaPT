@@ -608,8 +608,8 @@ __device__ bool used(unsigned code) {
 #else // Nor varying media, strands, panoramas, a hit's triangle and the rarer noises
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
     && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && code != LOOP && code != CARRIED && code != NEXT \
-    && code != FOOTPRINT && code != IES \
-    && used(code)) // Nor loops, nor a footprint, nor IES profiles
+    && code != FOOTPRINT && code != IES && code != MANIFOLD \
+    && used(code)) // Nor loops, nor a footprint, nor IES profiles, nor manifold caustics
 #define STRAND(scene, i) false
 #define VIEW(camera) camera
 #define VIEWING(camera) const Camera& camera
@@ -1570,9 +1570,11 @@ __device__ __forceinline__ float3 occluding(float3 toward, const Surface& surfac
         .coat_tint = used(COAT) ? float3(surface.coat_tint) : make_float3(1, 1, 1),
         .coat_normal = used(COAT) ? float3(surface.coat_normal) : make_float3(0, 0, 0)}, surface.coverage);
 }
-// Whether a shadow ray is blocked; transmitted: the light passing its occluders and media
-__device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3 toward, float left, Medium medium,
-    uint2 filling, unsigned& state, const Ray& ray, bool onSurface, float3& transmitted, unsigned skip = NONE,
+// Whether a shadow ray is blocked; transmitted: the light passing its occluders and media. SMS's segments take medium
+// and filling by reference (Medium&, uint2&), as the ray leaves them
+template <class M = Medium, class F = uint2>
+__device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3 toward, float left, M medium,
+    F filling, unsigned& state, const Ray& ray, bool onSurface, float3& transmitted, unsigned skip = NONE,
     unsigned mask = SHADOWS) {
     float before = 0, at = 0, occluder;
     float3 dropped = make_float3(0, 0, 0); // The glow passing gathers, which a shadow ray drops
