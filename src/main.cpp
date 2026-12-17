@@ -340,7 +340,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             || params.ops[NOISE_EXTRA >> 6] >> (NOISE_EXTRA & 63) & 1
             || params.ops[LOOP >> 6] >> (LOOP & 63) & 7 // Or a loop's steps, LOOP, CARRIED and NEXT, or a footprint
             || params.ops[FOOTPRINT >> 6] >> (FOOTPRINT & 63) & 1
-            || params.ops[IES >> 6] >> (IES & 63) & 1; // Or an IES profile
+            || params.ops[IES >> 6] >> (IES & 63) & 1 // Or an IES profile
+            || params.ops[MANIFOLD >> 6] >> (MANIFOLD & 63) & 1;
     };
     const auto begin = [&](Tier& tier) { // Its module created: its compile's first task
         const OptixModuleCompileBoundValueEntry bound{0, sizeof(tier.params.ops), &tier.params}; // Not the noise side
@@ -776,6 +777,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         CHECK(cuTexObjectCreate(&scene.noiseTexture, &resource, &texture, nullptr));
         release((CUdeviceptr)scene.noise), scene.noise = nullptr;
     };
+    bool hasManifold = false;
+    const auto manifolded = [](Params params, bool has, unsigned mode) {
+        const bool on = has && mode != 0;
+        params.ops[MANIFOLD >> 6] = params.ops[MANIFOLD >> 6] & ~(1ull << (MANIFOLD & 63))
+            | (unsigned long long)on << (MANIFOLD & 63);
+        return params;
+    };
 #ifndef VK_VERSION_1_0
     // Of params, the ops of a request's denoising, as the steps have them: its guides, DLSS's too
     const auto guided = [](Params params, unsigned denoise) {
@@ -944,6 +952,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 hit[1].points = scene.points, hit[2].lamps = scene.lamps;
                 CHECK(cuMemcpyHtoD(sbt.hitgroupRecordBase, hit, sizeof(hit))); // The strands' program reads them, loaded
             });
+            hasManifold = std::any_of(loaded.materials.begin(), loaded.materials.end(),
+                [](const Material& m) { return (m.opaque & MANIFOLD_CASTER) != 0; });
             if (!scene.noiseSize) noised(512); // Its prepass, the first scene's: the default side, or a request's later
             // The piped texels in a buffer of so many: the room past them, zeroed, or none
             const auto room = [&](size_t texels) {
@@ -1088,11 +1098,18 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             request.view.settings.denoise = 0, request.view.outputWidth = request.view.width,
             request.view.outputHeight = request.view.height;
 #endif
+        {
+            Params next = manifolded(special->params, hasManifold, request.view.settings.manifold);
 #ifndef VK_VERSION_1_0
-        // Another denoiser than the steps': its guides' module
-        if (const Params next = guided(special->params, request.view.settings.denoise);
-            std::memcmp(&next, &special->params, PARAMS_SIZE)) unnative(), retier(next, [] {});
+            next = guided(next, request.view.settings.denoise);
 #endif
+            if (std::memcmp(&next, &special->params, PARAMS_SIZE)) {
+#ifndef VK_VERSION_1_0
+                unnative();
+#endif
+                retier(next, [] {});
+            }
+        }
         if (request.view.settings.noise != scene.noiseSize) noised(request.view.settings.noise); // A size changed
         // Fewer samples than the view has done, as a kept engine's later render asks, against the limit the view runs
         // to (a reused one's its reuse samples, which may pass the samples): the view anew, not persisted
