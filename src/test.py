@@ -272,6 +272,29 @@ quality = module['quality']  # The viewport traces the render's settings, which 
 module['quality'] = lambda scene, viewport: quality(scene, False)
 surface = module['fold'](module['resolve'](specular.nodes['Material Output'].inputs['Surface']))
 assert numpy.any(surface[1]) and numpy.all(surface[6] == 1.5), 'eevee specular'
+# A light emitting by the -z of its incoming direction, Geometry's Incoming through a Separate XYZ, none behind: its
+# power a unit away the lobe's mean over the sphere, 1 / 4, within 1%, not the none a stand-in direction (1, 1, 1) gives
+lobed = bpy.data.lights.new('lobed', 'POINT')
+lobed.use_nodes = True
+nodes = lobed.node_tree.nodes
+(down := nodes.new('ShaderNodeMath')).operation, down.inputs[1].default_value = 'MULTIPLY', -1
+(lobe := nodes.new('ShaderNodeMath')).operation, lobe.inputs[1].default_value = 'MAXIMUM', 0
+for a, b in ((nodes.new('ShaderNodeNewGeometry').outputs['Incoming'], (axes := nodes.new('ShaderNodeSeparateXYZ'))
+        .inputs[0]), (axes.outputs['Z'], down.inputs[0]), (down.outputs[0], lobe.inputs[0]), (lobe.outputs[0],
+        nodes['Emission'].inputs['Strength'])):
+    lobed.node_tree.links.new(a, b)
+emitted = lambda: module['lamp_power'](module['resolve'](lobed.node_tree.get_output_node('CYCLES').inputs[
+    'Surface'])[4], 1e-3)
+assert numpy.isclose(emitted(), 0.75, rtol=0.01), ('lamp power', emitted())  # Over its three channels
+# Narrowed to directions within 0.8 degrees of -z, between the sphere's: at its floor, kept in the light tree; of
+# strength 0, none
+lobe.operation, lobe.inputs[1].default_value = 'SUBTRACT', 0.9999
+lobed.node_tree.links.new((narrow := nodes.new('ShaderNodeMath')).outputs[0], nodes['Emission'].inputs['Strength'])
+lobed.node_tree.links.new(lobe.outputs[0], narrow.inputs[0])
+narrow.operation, narrow.inputs[1].default_value = 'MAXIMUM', 0
+assert emitted() == 1e-3, ('narrow lamp power', emitted())
+nodes['Emission'].inputs['Color'].default_value = (0, 0, 0, 1)
+assert emitted() == 0, ('dark lamp power', emitted())
 # One render starts one renderer per engine, though Blender calls an engine's constructor twice
 def spawns():  # One renderer per engine
     counts, spawn = {}, Viewport.engine.spawn
