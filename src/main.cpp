@@ -327,7 +327,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             || params.ops[TRIANGLE >> 6] >> (TRIANGLE & 63) & 1
             || params.ops[NOISE_EXTRA >> 6] >> (NOISE_EXTRA & 63) & 1
             || params.ops[LOOP >> 6] >> (LOOP & 63) & 7 // Or a loop's steps, LOOP, CARRIED and NEXT, or a footprint
-            || params.ops[FOOTPRINT >> 6] >> (FOOTPRINT & 63) & 1;
+            || params.ops[FOOTPRINT >> 6] >> (FOOTPRINT & 63) & 1
+            || params.ops[IES >> 6] >> (IES & 63) & 1; // Or an IES profile
     };
     const auto begin = [&](Tier& tier) { // Its module created: its compile's first task
         const OptixModuleCompileBoundValueEntry bound{0, sizeof(tier.params.ops), &tier.params}; // Not the noise side
