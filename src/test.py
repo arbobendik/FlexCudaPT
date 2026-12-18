@@ -3004,9 +3004,7 @@ def churned(material):  # Of a value edited in the material after Blender copied
         for _ in range(5): group.nodes.new('ShaderNodeMath')
     material.node_tree.nodes['Principled BSDF'].inputs['Roughness'].default_value += 0.1
     depsgraph = bpy.context.evaluated_depsgraph_get()
-    Viewport.engine.start(exporter, types.SimpleNamespace(scene_eval=depsgraph.scene_eval,
-        object_instances=depsgraph.object_instances, scene=depsgraph.scene, mode=depsgraph.mode,
-        updates=[types.SimpleNamespace(id=material, is_updated_geometry=False, is_updated_transform=False)]))
+    Viewport.engine.start(exporter, updated(depsgraph, material, is_updated_transform=False))
     for group in [group for group in bpy.data.node_groups if group.name.startswith('churn')]:
         bpy.data.node_groups.remove(group)
     return numpy.frombuffer(exporter.requests.getvalue(), 'I', count=1)[0]
@@ -3061,9 +3059,7 @@ for device in ('OPTIX', 'VULKAN'):
     sky_drawn(kept := Viewport(), bpy.context.evaluated_depsgraph_get())
     roughness.default_value = 0.6
     depsgraph = bpy.context.evaluated_depsgraph_get()
-    edit = types.SimpleNamespace(scene_eval=depsgraph.scene_eval, object_instances=depsgraph.object_instances,
-        scene=depsgraph.scene, mode=depsgraph.mode, updates=[types.SimpleNamespace(id=material,
-        is_updated_geometry=False, is_updated_transform=False)])
+    edit = updated(depsgraph, material, is_updated_transform=False)
     assert numpy.allclose(watched(sky_drawn, kept, edit), sky_drawn(Viewport(), depsgraph), atol=2e-3), \
         ('kept sky viewport', device)
 
@@ -3186,9 +3182,7 @@ assert raised and failing.visible is None and not failing.requests.getvalue() an
 failing.requests, failing.answers = pipes
 scene.world.node_tree.links.remove(glow.outputs[0].links[0])
 depsgraph = bpy.context.evaluated_depsgraph_get()
-alone = types.SimpleNamespace(scene_eval=depsgraph.scene_eval, object_instances=depsgraph.object_instances,
-    scene=depsgraph.scene, mode=depsgraph.mode, updates=[types.SimpleNamespace(id=scene, is_updated_geometry=False,
-    is_updated_transform=False, is_updated_shading=False)])
+alone = updated(depsgraph, scene, is_updated_transform=False)
 drawn = view_of(failing, alone, context)
 assert numpy.allclose(drawn[..., :3].mean((0, 1)), 1, atol=0.01), ('exported anew', drawn[..., :3].mean((0, 1)))
 
@@ -6509,9 +6503,7 @@ with tempfile.TemporaryDirectory() as cache:
         drawn(switched, tiered := Spawned(False, copy), 1)
         switched.world.flex_sample_light = False
         depsgraph = bpy.context.evaluated_depsgraph_get()
-        update = types.SimpleNamespace(scene_eval=depsgraph.scene_eval, object_instances=depsgraph.object_instances,
-            scene=depsgraph.scene, mode=depsgraph.mode, updates=[types.SimpleNamespace(id=switched.world,
-            is_updated_geometry=False, is_updated_transform=False, is_updated_shading=True)])
+        update = updated(depsgraph, switched.world, is_updated_transform=False, is_updated_shading=True)
         first = drawn(switched, tiered, 1, update)[0]
         ended(tiered)
         means = drawn(switched, headless := Spawned(True, copy), 9)
