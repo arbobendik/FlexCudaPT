@@ -456,9 +456,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         OptixPipeline& own = w ? w->pipeline : tier.regen;
         CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &own));
         stacked(own, programs, made);
-        if (w) return;
-        CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 5], &walk[3]));
-        CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 6], &records[PASSES + 5]));
     };
     // The wave module, begun once a view's switch asks for waves, off the launch's path as the regenerating one: from
     // the embedded wave PTX on the special tier, the native PTX's .wave half on a native one, none without it
@@ -510,8 +507,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 3], &hit[2]));
         CHECK(cuMemcpyHtoD(sbt.hitgroupRecordBase, hit, sizeof(hit)));
         for (unsigned k = 0; k < 3; ++k) CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 1 + !k], &walk[k]));
-        if (tier.regen) CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 5], &walk[3]));
-        if (tier.regen) CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 6], &records[PASSES + 5]));
     };
     const auto drop = [&](Tier* tier) {
         if (tier->pipeline) {
@@ -1201,6 +1196,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (scene.items && view.settings.denoise && !scene.regenAlbedo)
                 scene.regenAlbedo = zeros<float4>(pixels), scene.regenNormal = zeros<float4>(pixels);
             if (scene.items && !current->regen) regenLinked(*current);
+            if (scene.items) CHECK(optixSbtRecordPackHeader(current->groups[PASSES + 5], &walk[3]));
+            if (scene.items) CHECK(optixSbtRecordPackHeader(current->groups[PASSES + 6], &records[PASSES + 5]));
 #endif
             // Temporal reuse on the first frame of a view reusing the last one's alone: a still's frames, and every
             // view's later ones, accumulate one image, whose samples it would only replay, so their spatial round reads
