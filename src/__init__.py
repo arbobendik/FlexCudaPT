@@ -1358,12 +1358,12 @@ def hashed(*keys):  # Jenkins' hash of up to three keys in [0, 1], as Cycles'
         v[t] = ((v[t] ^ v[s]) - (v[s] << k | v[s] >> 32 - k)) & 0xFFFFFFFF
     return v[2] / 0xFFFFFFFF
 
-# Cycles' random offset of noise of the dimensions by the seed, of its point and W: Jenkins' hash of the seed, with each
-# axis but in one dimension, as floats
-def offset(seed, dimensions):
+# Cycles' random offset of noise of the dimensions by the seed, of its point and W, added to them: Jenkins' hash of the
+# seed, with each axis but in one dimension, as floats
+def offset(seed, dimensions, point, w):
     bits = lambda value: struct.unpack('<I', struct.pack('<f', value))[0]
     shifts = [100 + 100 * hashed(bits(seed), *[bits(axis)] * (dimensions > 1)) for axis in range(dimensions)]
-    return numpy.array((shifts + [0, 0])[:3]), shifts[3] if dimensions == 4 else 0
+    return ('ADD', point, numpy.array((shifts + [0, 0])[:3])), ('ADD', w, shifts[3] if dimensions == 4 else 0)
 
 # The link an input takes its value by, if any, as Blender: none that is muted, or invalid, which closes a cycle, nor
 # one through reroutes and muted nodes that begins at none, nor through them and groups at a Shader to RGB, which
@@ -1406,8 +1406,7 @@ def noise(node, inputs, index):
         'RIDGED_MULTIFRACTAL').index(kind)
     fractal = lambda p, w, params=vector(get('Detail'), get('Roughness'), get('Lacunarity')), extra=vector(
         get('Offset', 0), get('Gain', 0), kind): ('NOISE', p, params, extra, vector(w, dimensions, 0))
-    at = lambda seed, p, w, *kind: fractal(('ADD', p, offset(seed, dimensions)[0]), ('ADD', w, offset(seed,
-        dimensions)[1]), *kind)  # Offset by the seed
+    at = lambda seed, p, w, *kind: fractal(*offset(seed, dimensions, p, w), *kind)  # Offset by the seed
     point, w, distortion = ('MULTIPLY', point, get('Scale')), ('MULTIPLY', w, get('Scale')), get('Distortion')
     if nonzero(distortion):
         signed = [at(seed, point, w, numpy.array((0, 0, 1)), numpy.array((0, 0, 1))) for seed in range(dimensions)]
@@ -2162,7 +2161,7 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
                     w = given[1] if dims == 4 else 0
                     fractal = lambda p, w: ('NOISE', p, numpy.array((0, 0.5, 2.0)), numpy.array((0, 0,
                         NOISE_KINDS[kind])), vector(w, dims, 0))
-                    at = lambda seed: fractal(('ADD', point, offset(seed, dims)[0]), ('ADD', w, offset(seed, dims)[1]))
+                    at = lambda seed: fractal(*offset(seed, dims, point, w))
                     values[args[0]] = ('WHITE_NOISE', point, vector(dims, int(color), w)) if NOISE_KINDS[kind] is None \
                         else vector(fractal(point, w), at(dims), at(dims + 1)) if color else fractal(point, w)
             elif op in ('texture', 'environment') and isinstance(operands[0], str):  # As an Image Texture node of the
