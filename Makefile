@@ -42,45 +42,37 @@ build/renderer: src/main.cpp src/loader.h src/environment.h src/native.h src/dls
 
 # The walk's CUDA reads Slang's prelude from the Slang it pins
 PTXFLAGS = -std=c++20 -ptx -arch=compute_75 --use_fast_math -rdc=true -I$(OPTIX_PATH)/include -I$(SLANG_PATH)/include
-build/shaders.h: src/shaders/renderer.cu src/shaders/renderer.h src/shaders/adapter.h src/shaders/adapter.cuh \
+SHADER_SOURCES := src/shaders/renderer.cu src/shaders/renderer.h src/shaders/adapter.h src/shaders/adapter.cuh \
 	src/shaders/reuse.cuh src/shaders/flexkernels/pathtracer.cuh src/shaders/flexkernels/regen.cuh src/shaders/noise.cu \
 	src/shaders/flexkernels/wave.cuh \
 	src/shaders/flexkernels/noise.cuh \
 	src/shaders/passes.cu src/shaders/flexkernels/passes.cuh src/shaders/gather.cu src/shaders/sortpaths.cu $(SLANGC) \
 	$(OPTIX_PATH)/include/optix.h
+# renderer.cu under the macros its variant's name holds
+build/%.ptx: $(SHADER_SOURCES)
 	mkdir -p build
-	$(NVCC) $(PTXFLAGS) $< -o build/shaders.ptx
-	$(NVCC) $(PTXFLAGS) -DSTANDIN $< -o build/standin.ptx
-	$(NVCC) $(PTXFLAGS) -DEXTENDED $< -o build/extended.ptx
-	$(NVCC) $(PTXFLAGS) -DEXTENDED -DSTANDIN $< -o build/extended_standin.ptx
-	# The regenerating raygen and walk alone, a module of their own beside each tier's
-	$(NVCC) $(PTXFLAGS) -DREGEN_MODULE $< -o build/regen.ptx
-	$(NVCC) $(PTXFLAGS) -DEXTENDED -DREGEN_MODULE $< -o build/extended_regen.ptx
-	# The wave raygen and walk alone, a module of its own, compiled by a renderer only when a view's switch asks
-	$(NVCC) $(PTXFLAGS) -DWAVE_MODULE $< -o build/wave.ptx
-	$(NVCC) $(PTXFLAGS) -DEXTENDED -DWAVE_MODULE $< -o build/extended_wave.ptx
-	$(NVCC) $(PTXFLAGS) src/shaders/noise.cu -o build/noise.ptx && printf '\0' >> build/noise.ptx
-	# The reuse passes' own kernels, whole: none of the header's functions they leave uncalled
-	$(NVCC) $(filter-out -rdc=true,$(PTXFLAGS)) src/shaders/passes.cu -o build/passes.ptx \
-		&& printf '\0' >> build/passes.ptx
-	# Path regeneration's gather, a module of its own
-	$(NVCC) $(filter-out -rdc=true,$(PTXFLAGS)) src/shaders/gather.cu -o build/gather.ptx \
-		&& printf '\0' >> build/gather.ptx
-	# The paths' sort between a wavefront's launches, a module of its own
-	$(NVCC) $(filter-out -rdc=true,$(PTXFLAGS)) src/shaders/sortpaths.cu -o build/sortpaths.ptx \
-		&& printf '\0' >> build/sortpaths.ptx
-	xxd -i build/shaders.ptx > $@
-	xxd -i build/noise.ptx >> $@
-	xxd -i build/passes.ptx >> $@
-	xxd -i build/gather.ptx >> $@
-	xxd -i build/sortpaths.ptx >> $@
-	xxd -i build/standin.ptx >> $@
-	xxd -i build/extended.ptx >> $@
-	xxd -i build/extended_standin.ptx >> $@
-	xxd -i build/regen.ptx >> $@
-	xxd -i build/extended_regen.ptx >> $@
-	xxd -i build/wave.ptx >> $@
-	xxd -i build/extended_wave.ptx >> $@
+	$(NVCC) $(PTXFLAGS) $(if $(findstring extended,$*),-DEXTENDED) $(if $(findstring standin,$*),-DSTANDIN) \
+		$(if $(findstring regen,$*),-DREGEN_MODULE) $(if $(findstring wave,$*),-DWAVE_MODULE) $< -o $@
+build/noise.ptx: src/shaders/noise.cu $(SHADER_SOURCES)
+	mkdir -p build
+	$(NVCC) $(PTXFLAGS) $< -o $@ && printf '\0' >> $@
+build/passes.ptx build/gather.ptx build/sortpaths.ptx: build/%.ptx: src/shaders/%.cu $(SHADER_SOURCES)
+	mkdir -p build
+	$(NVCC) $(filter-out -rdc=true,$(PTXFLAGS)) $< -o $@ && printf '\0' >> $@
+PTX := shaders noise
+# The reuse passes' own kernels, whole: none of the header's functions they leave uncalled
+PTX += passes
+# Path regeneration's gather, a module of its own
+PTX += gather
+# The paths' sort between a wavefront's launches, a module of its own
+PTX += sortpaths
+PTX += standin extended extended_standin
+# The regenerating raygen and walk alone, a module of their own beside each tier's
+PTX += regen extended_regen
+# The wave raygen and walk alone, a module of its own, compiled by a renderer only when a view's switch asks
+PTX += wave extended_wave
+build/shaders.h: $(PTX:%=build/%.ptx)
+	for ptx in $^; do xxd -i $$ptx || exit 1; done > $@
 
 # The same host on Vulkan, which src/vulkan stands in for CUDA and OptiX on
 build/renderer-vulkan: src/main.cpp src/loader.h src/environment.h src/shaders/renderer.h src/vulkan/cuda.h \
