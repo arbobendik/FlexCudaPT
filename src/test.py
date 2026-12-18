@@ -1457,12 +1457,13 @@ light.inputs['Strength'].default_value, light.inputs['Smooth'].default_value = 3
 links.new(light.outputs['Linear'], bsdf.inputs['Emission Strength'])
 bpy.data.meshes['edge'].materials[0] = falloff
 by_node = render()
-def operated(operation, a, b):  # A math node's output of two operands, each a socket or a value
-    step = nodes.new('ShaderNodeMath')
+def operated(operation, *operands, vector=False, tree=None):  # A math node's output of operands, sockets or values
+    tree = nodes.id_data if tree is None else tree  # The tree given, else nodes'
+    step = tree.nodes.new('ShaderNodeVectorMath' if vector else 'ShaderNodeMath')
     step.operation = operation
-    for socket, operand in zip(step.inputs, (a, b)):
-        if isinstance(operand, bpy.types.NodeSocket): links.new(operand, socket)
-        else: socket.default_value = operand
+    for socket, operand in zip(step.inputs, operands):
+        if isinstance(operand, bpy.types.NodeSocket): tree.links.new(operand, socket)
+        elif operand is not None: socket.default_value = operand  # None left at its default
     return step.outputs[0]
 length = nodes.new('ShaderNodeLightPath').outputs['Ray Length']
 squared = operated('MULTIPLY', length, length)
@@ -5216,13 +5217,7 @@ def scripted():  # OSL scripts
     links.new(script.outputs['Color'], nodes['Principled BSDF'].inputs['Base Color'])
     piped = exported().requests.getvalue()
     nodes.remove(script)
-    def math(operation, a, b, vector=False):  # A Math or Vector Math node's output, its operands linked or set
-        node = nodes.new('ShaderNodeVectorMath' if vector else 'ShaderNodeMath')
-        node.operation = operation
-        for socket, operand in zip(node.inputs, (a, b)):
-            if isinstance(operand, bpy.types.NodeSocket): links.new(operand, socket)
-            else: socket.default_value = operand
-        return node.outputs[0]
+    math = lambda operation, a, b, vector=False: operated(operation, a, b, vector=vector, tree=material.node_tree)
     t = math('MAXIMUM', math('MINIMUM', math('SUBTRACT', math('MULTIPLY', x.outputs['X'], 2), 0.5), 1), 0)
     mixed = math('ADD', math('MULTIPLY', (1, 0, 0), math('SUBTRACT', 1, t), True), math('MULTIPLY', (0, 0, 1), t,
         True), True)
@@ -5434,13 +5429,7 @@ def globaled():  # OSL globals
     links.new(geometry.outputs['Incoming'], turned.inputs[0])
     moved.vector_type, moved.convert_from, moved.convert_to = 'POINT', 'WORLD', 'OBJECT'
     links.new(geometry.outputs['Position'], next(socket for socket in moved.inputs if socket.enabled))
-    def math(operation, *operands):  # A Math node of the operation on the sockets or values given, its output
-        node = nodes.new('ShaderNodeMath')
-        node.operation = operation
-        for socket, operand in zip(node.inputs, operands):
-            if isinstance(operand, bpy.types.NodeSocket): links.new(operand, socket)
-            else: socket.default_value = operand
-        return node.outputs[0]
+    math = functools.partial(operated, tree=material.node_tree)  # A Math node of the sockets or values given
     path, gray, split, read = (nodes.new(kind) for kind in ('ShaderNodeLightPath', 'ShaderNodeRGBToBW',
         'ShaderNodeSeparateXYZ', 'ShaderNodeAttribute'))
     mesh.color_attributes.new('Col', 'FLOAT_COLOR', 'POINT')
@@ -5955,13 +5944,8 @@ def noised():  # OSL noise()
         links.new(at or (x.outputs['X'] if dimensions == '1D' else position), node.inputs['W' if dimensions == '1D'
             else 'Vector'])
         return node.outputs[output]
-    def calculated(kind, operation, *operands):  # A math node's result of sockets or constants, None left at default
-        node = nodes.new(kind)
-        node.operation = operation
-        for socket, operand in zip(node.inputs, operands):
-            if isinstance(operand, bpy.types.NodeSocket): links.new(operand, socket)
-            elif operand is not None: socket.default_value = operand
-        return node.outputs[0]
+    calculated = lambda kind, operation, *operands: operated(operation, *operands, vector=kind ==
+        'ShaderNodeVectorMath', tree=material.node_tree)  # A math node's result of sockets or constants
     scaled = calculated('ShaderNodeVectorMath', 'SCALE', position, None, None, 4)
     floored = calculated('ShaderNodeVectorMath', 'FLOOR', scaled)
     xy = [calculated('ShaderNodeMath', 'MULTIPLY', x.outputs[axis], 4) for axis in ('X', 'Y')]
