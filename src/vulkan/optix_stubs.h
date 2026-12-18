@@ -5,11 +5,8 @@
 #include "cuda.h"
 #include "../shaders/renderer.h"
 #include <optix_types.h>
-#include <cstdio>
-#include <cstdint>
 #include <string>
 #include <thread>
-#include <vector>
 #include <pwd.h>
 #include <spawn.h>
 #include <sys/wait.h>
