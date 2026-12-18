@@ -3428,8 +3428,8 @@ class Flex(bpy.types.RenderEngine):
                 zero = numpy.flatnonzero(none[loops])  # from their triangle's corners: no renderer reads a zero one
                 p = co.reshape(-1, 3)[vertex[loops.reshape(-1, 3)[zero // 3]]]
                 face = numpy.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
-                length = numpy.linalg.norm(face, axis=1, keepdims=True)  # Zero-area faces fall back to +Z, not NaN
-                normal.reshape(-1, 3)[loops[zero]] = numpy.where(length > 0, face / numpy.where(length > 0, length, 1),
+                norms = numpy.linalg.norm(face, axis=1, keepdims=True)  # Zero-area faces fall back to +Z, not NaN
+                normal.reshape(-1, 3)[loops[zero]] = numpy.where(norms > 0, face / numpy.where(norms > 0, norms, 1),
                     (0, 0, 1))
                 render = next((layer for layer in mesh.uv_layers if layer.active_render), None)  # As Cycles renders
                 if render: render.uv.foreach_get('vector', uv)
