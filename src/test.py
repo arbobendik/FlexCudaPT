@@ -1427,11 +1427,13 @@ assert struct.unpack('<I', steps[:4])[0] == flex.STEPS and first >> 31 and width
 # from its texture, on both backends
 previews = scene.flex_preview_samples, scene.flex_preview_denoise, scene.flex_preview_restir
 scene.flex_preview_samples, scene.flex_preview_denoise, scene.flex_preview_restir = 2, False, False
-def view_of(viewport, update):  # The viewport's draw of the camera's view to its sample limit once updated as given
+def view_of(viewport, update, view=None, camera=None):  # The viewport's draw of the camera's view, or the view given,
+    # to its sample limit once updated as given
     depsgraph = bpy.context.evaluated_depsgraph_get()
-    view = types.SimpleNamespace(region=region, region_data=types.SimpleNamespace(view_matrix=scene.camera
-        .matrix_world.inverted(), window_matrix=scene.camera.calc_matrix_camera(depsgraph, x=SIZE, y=SIZE),
-        view_perspective='CAMERA'), space_data=types.SimpleNamespace(camera=scene.camera, clip_end=1000))
+    camera = camera or scene.camera  # The scene's unless given
+    view = view or types.SimpleNamespace(region=region, region_data=types.SimpleNamespace(view_matrix=camera
+        .matrix_world.inverted(), window_matrix=camera.calc_matrix_camera(depsgraph, x=SIZE, y=SIZE),
+        view_perspective='CAMERA'), space_data=types.SimpleNamespace(camera=camera, clip_end=1000))
     with offscreen.bind():
         gpu.matrix.load_matrix(Matrix.Identity(4))
         gpu.matrix.load_projection_matrix(Matrix.Translation((-1, -1, 0)) @ Matrix.Diagonal((2 / SIZE, 2 / SIZE, 1, 1)))
@@ -3264,13 +3266,7 @@ for device in ('OPTIX', 'VULKAN'):
     context = types.SimpleNamespace(region=region, region_data=types.SimpleNamespace(view_matrix=Matrix.Translation(
         (0, 0, -5)), window_matrix=scene.camera.calc_matrix_camera(depsgraph, x=SIZE, y=SIZE),
         view_perspective='CAMERA'), space_data=types.SimpleNamespace(camera=scene.camera, clip_end=1000))
-    with offscreen.bind():
-        gpu.matrix.load_matrix(Matrix.Identity(4))
-        gpu.matrix.load_projection_matrix(Matrix.Translation((-1, -1, 0)) @ Matrix.Diagonal((2 / SIZE, 2 / SIZE, 1, 1)))
-        outside.view_update(context, depsgraph)
-        outside.view_draw(context, depsgraph)
-        while outside.__dict__.pop('redraw', False): outside.view_draw(context, depsgraph)
-        drawn = numpy.array(gpu.state.active_framebuffer_get().read_color(0, 0, SIZE, SIZE, 4, 0, 'FLOAT').to_list())
+    drawn = view_of(outside, depsgraph, context)
     assert numpy.allclose(drawn[..., :3].mean((0, 1)), numpy.exp(-(2 - c + m) * s), atol=0.01), \
         ('world box outside', device, drawn[..., :3].mean((0, 1)))
     scene.world.node_tree.links.remove(scene.world.node_tree.nodes['World Output'].inputs['Volume'].links[0])
@@ -3321,13 +3317,7 @@ depsgraph = bpy.context.evaluated_depsgraph_get()
 alone = types.SimpleNamespace(scene_eval=depsgraph.scene_eval, object_instances=depsgraph.object_instances,
     scene=depsgraph.scene, mode=depsgraph.mode, updates=[types.SimpleNamespace(id=scene, is_updated_geometry=False,
     is_updated_transform=False, is_updated_shading=False)])
-with offscreen.bind():
-    gpu.matrix.load_matrix(Matrix.Identity(4))
-    gpu.matrix.load_projection_matrix(Matrix.Translation((-1, -1, 0)) @ Matrix.Diagonal((2 / SIZE, 2 / SIZE, 1, 1)))
-    failing.view_update(context, alone)
-    failing.view_draw(context, depsgraph)
-    while failing.__dict__.pop('redraw', False): failing.view_draw(context, depsgraph)
-    drawn = numpy.array(gpu.state.active_framebuffer_get().read_color(0, 0, SIZE, SIZE, 4, 0, 'FLOAT').to_list())
+drawn = view_of(failing, alone, context)
 assert numpy.allclose(drawn[..., :3].mean((0, 1)), 1, atol=0.01), ('exported anew', drawn[..., :3].mean((0, 1)))
 
 # A camera that moved changes no step, as each request carries it: with a value changed, the update Blender reports
@@ -4396,14 +4386,7 @@ window = Matrix(((2 / 3, 0, 0, 0), (0, 2 / 3, 0, 0), (0, 0, -2 / (far - near), -
 context = types.SimpleNamespace(region=region, region_data=types.SimpleNamespace(view_matrix=Matrix.Translation(
     (0, 0, -2)), window_matrix=window, view_perspective='ORTHO'),
     space_data=types.SimpleNamespace(camera=None, clip_end=1000))
-with offscreen.bind():
-    gpu.matrix.load_matrix(Matrix.Identity(4))
-    gpu.matrix.load_projection_matrix(Matrix.Translation((-1, -1, 0)) @ Matrix.Diagonal((2 / SIZE, 2 / SIZE, 1, 1)))
-    viewport.view_update(context, depsgraph)
-    viewport.view_draw(context, depsgraph)
-    while viewport.__dict__.pop('redraw', False): viewport.view_draw(context, depsgraph)
-    drawn = numpy.array(gpu.state.active_framebuffer_get().read_color(0, 0, SIZE, SIZE, 4, 0, 'FLOAT').to_list())
-drawn = lit(drawn)
+drawn = lit(view_of(viewport, depsgraph, context))
 assert all(abs(n - area) < 0.1 * area for n in drawn[:2]) and drawn[2] > 0.5 * (0.4 * SIZE / 3) ** 2, \
     f'ortho viewport {drawn}'
 
@@ -6970,18 +6953,7 @@ assert error[edges].mean() < 0.055, ('guided denoiser', error[edges].mean())
 # within 10% of the undenoised one's (Ultra Performance traces 21 x 21: 5% off)
 def upscaled(denoise, samples=8):  # The checker's viewport, denoised or not
     guided.flex_samples, guided.flex_denoise, engine = samples, denoise, Viewport()
-    depsgraph = bpy.context.evaluated_depsgraph_get()
-    view = types.SimpleNamespace(region=types.SimpleNamespace(width=SIZE, height=SIZE),
-        region_data=types.SimpleNamespace(view_matrix=guided_camera.matrix_world.inverted(),
-        window_matrix=guided_camera.calc_matrix_camera(depsgraph, x=SIZE, y=SIZE), view_perspective='CAMERA'),
-        space_data=types.SimpleNamespace(camera=guided_camera, clip_end=1000))
-    with offscreen.bind():
-        gpu.matrix.load_matrix(Matrix.Identity(4))
-        gpu.matrix.load_projection_matrix(Matrix.Translation((-1, -1, 0)) @ Matrix.Diagonal((2 / SIZE, 2 / SIZE, 1, 1)))
-        engine.view_update(view, depsgraph)
-        engine.view_draw(view, depsgraph)
-        while engine.__dict__.pop('redraw', False): engine.view_draw(view, depsgraph)
-        frame = numpy.array(gpu.state.active_framebuffer_get().read_color(0, 0, SIZE, SIZE, 4, 0, 'FLOAT').to_list())
+    frame = view_of(engine, bpy.context.evaluated_depsgraph_get(), camera=guided_camera)
     engine.requests.close()
     return frame[..., :3]
 if flex.dlss == 0:
