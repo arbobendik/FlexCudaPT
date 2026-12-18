@@ -1552,9 +1552,13 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
         transmitted = transmitted * occluderTransmittance(toward, surface.normal, BSDFMaterial{
             .albedo = surface.albedo, .roughness = surface.roughness, .metallic = surface.metallic,
             .transmission = surface.transparency, .ior = surface.ior,
+            .sheen = used(SHEEN) ? float3(surface.sheen) : make_float3(0, 0, 0),
+            .sheen_roughness = used(SHEEN) ? float(surface.sheen_roughness) : 0.5f,
             .anisotropy = used(ANISOTROPIC) ? float(surface.anisotropy) : 0.0f,
             .anisotropic_rotation = used(ANISOTROPIC) ? float(surface.anisotropic_rotation) : 0.0f,
             .tangent = used(ANISOTROPIC) ? float3(surface.tangent) : make_float3(0, 0, 0),
+            .velvet = used(VELVET) ? float(surface.velvet) : 0.0f,
+            .toon = used(TOON) ? float3(surface.toon) : make_float3(0, 0, 0),
             .coat = used(COAT) ? surface.coat.x : 0, .coat_roughness = used(COAT) ? surface.coat.y : 0.03f,
             .coat_ior = used(COAT) ? surface.coat.z : 1.5f,
             .coat_tint = used(COAT) ? float3(surface.coat_tint) : make_float3(1, 1, 1),
