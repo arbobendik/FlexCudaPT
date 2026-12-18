@@ -27,7 +27,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES };
+    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -37,7 +37,8 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
 // simplex or sparse convolution noise;
 // COAT a coat's weight, roughness and IOR, its tint and normal following; FOOTPRINT the width of OSL's derivatives at
 // the hit, as Cycles' ray differentials; LAMP, which no program takes, a scene with lamps; CLOSURES, one per closure at
-// the start of a material's program whose Mix and Add Shaders keep several, which shading passes
+// the start of a material's program whose Mix and Add Shaders keep several, which shading passes; IES an IES profile's
+// intensity along a vector, its counts, wrap flags, angles and intensities floats from texel on
 struct Op { Code code; float3 value; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 static const uint CODE = 255;
@@ -658,6 +659,44 @@ float spline(float t, int k) {
     return k == 0 ? (1 - t) * (1 - t) * (1 - t) / 6 : k == 1 ? (t * t * (3 * t - 6) + 4) / 6
         : k == 2 ? (t * (t * (3 - 3 * t) + 3) + 1) / 6 : t * t * t / 6;
 }
+#ifdef EXTENDED
+float iesCubic(float a, float b, float c, float d, float x) { // Catmull-Rom between b and c
+    return 0.5f * (((d + 3.0f * (b - c) - a) * x + (2.0f * a - 5.0f * b + 4.0f * c - d)) * x + (c - a)) * x + b;
+}
+// The texels' kth float
+float floatAt(Scene* scene, uint k) { return asfloat(scene.texels[k / 4][k % 4]); }
+float iesColumn(Scene* scene, uint at, int j, int vn, int wraps, float vf) { // Cubic over the vertical angles
+    const float b = floatAt(scene, at + j), c = floatAt(scene, at + j + 1);
+    float a = b, d = c;
+    if (j > 0) a = floatAt(scene, at + j - 1); else if ((wraps & 2) != 0) a = floatAt(scene, at + 1);
+    if (j + 2 < vn) d = floatAt(scene, at + j + 2); else if ((wraps & 4) != 0) d = floatAt(scene, at + vn - 2);
+    return iesCubic(a, b, c, d, vf);
+}
+float ies(Scene* scene, uint texel, float3 a) { // I(h, v), v = acos(-a.z), h = atan2(a.x, a.y) + pi: 0 outside
+    // the table, else cubic over v per column, then over h; past an end its wrapped neighbour where flagged, else it
+    const uint h = 4 * texel + 3; // Its counts and wraps, angles and intensities, four floats to a texel
+    const int hn = int(floatAt(scene, h - 3)), vn = int(floatAt(scene, h - 2)), wraps = int(floatAt(scene, h - 1));
+    const uint v = h + hn, rows = v + vn;
+    if (!(dot(a, a) > 0)) return 0;
+    const float3 d = normalize(a);
+    const float va = acos(clamp(-d.z, -1.0f, 1.0f)), ha = atan2(d.x, d.y) + PI;
+    if (va < floatAt(scene, v) || va >= floatAt(scene, v + vn - 1) || ha < floatAt(scene, h)
+        || ha >= floatAt(scene, h + hn - 1)) return 0;
+    int i = 0, j = 0;
+    while (floatAt(scene, h + i + 1) < ha) ++i;
+    while (floatAt(scene, v + j + 1) < va) ++j;
+    const float hf = (ha - floatAt(scene, h + i)) / (floatAt(scene, h + i + 1) - floatAt(scene, h + i));
+    const float vf = (va - floatAt(scene, v + j)) / (floatAt(scene, v + j + 1) - floatAt(scene, v + j));
+    const float b = iesColumn(scene, rows + i * vn, j, vn, wraps, vf);
+    const float c = iesColumn(scene, rows + (i + 1) * vn, j, vn, wraps, vf);
+    float first = b, last = b;
+    if (i > 0) first = iesColumn(scene, rows + (i - 1) * vn, j, vn, wraps, vf);
+    else if ((wraps & 1) != 0) first = iesColumn(scene, rows + (hn - 2) * vn, j, vn, wraps, vf);
+    if (i + 2 < hn) last = iesColumn(scene, rows + (i + 2) * vn, j, vn, wraps, vf);
+    else if ((wraps & 1) != 0) last = iesColumn(scene, rows + vn, j, vn, wraps, vf);
+    return max(iesCubic(first, b, c, last, hf), 0);
+}
+#endif
 // Texel of the op's image by its extension; RGBA8 as k / 255, sRGB decoded to linear
 float4 texel(Scene* scene, Op op, uint image, int x, int y) {
     const int width = int(asuint(op.value.y) & 0xFFFFF), height = int(asuint(op.value.z) & 0xFFFFFF);
@@ -714,8 +753,8 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
 #ifndef EXTENDED // Nor varying media, strands, panoramas, a hit's triangle and the rarer noises
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
     && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && code != LOOP && code != CARRIED && code != NEXT \
-    && code != FOOTPRINT \
-    && used(code)) // Nor loops, nor a footprint
+    && code != FOOTPRINT && code != IES \
+    && used(code)) // Nor loops, nor a footprint, nor IES profiles
 #endif
 #define PANORAMIC(projection) (used(PANORAMA) && projection.type != 0)
 #define CASE(code) case code: if (!used(code)) break;
@@ -808,6 +847,7 @@ float footprint(Scene* scene, Ray ray, float3 position, bool world) { // The wor
             stack[top - 1] = output == 0 ? normalize(vertex.face()) * (backfacing ? -1.0f : 1.0f) : output == 1
                 ? float3(point.s, point.t, 0) : output == 2 ? vertex[1] - vertex[0] : vertex[2] - vertex[0];
         } break;
+        CASE(IES) stack[top - 1] = float3(1, 1, 1) * ies(scene, asuint(op.value.x), stack[top - 1]); break;
         CASE(FOOTPRINT) stack[top++] = float3(1, 1, 1) * footprint(scene, ray, at.position,
             program == scene.materials[scene.count].program); break;
         CASE(NOISE_EXTRA) top -= 3;
