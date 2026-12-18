@@ -282,7 +282,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // OptiX's compile tasks, taken by a worker on every core while any is given: the renderer's for its lifetime, never
     // freed, as its workers wait on it to the end
     struct Workers {
-        std::vector<OptixTask> tasks; std::mutex mutex; std::condition_variable changed; unsigned running;
+        std::vector<OptixTask> tasks; std::mutex mutex; std::condition_variable changed;
         bool yielding; // The warm-up's: each task waits while a renderer awaits its own compile
     };
     Workers& workers = *new Workers{};
@@ -311,7 +311,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             workers.changed.wait(lock, [&] { return !workers.tasks.empty(); });
             const OptixTask task = workers.tasks.back();
             workers.tasks.pop_back();
-            ++workers.running;
             lock.unlock();
             while (workers.yielding && flock(busy, LOCK_EX | LOCK_NB))
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -321,7 +320,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             CHECK(optixTaskExecute(task, more, std::size(more), &count));
             lock.lock();
             workers.tasks.insert(workers.tasks.end(), more, more + count);
-            --workers.running;
             workers.changed.notify_all();
         }
     }).detach();
@@ -349,20 +347,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             : tier.ptx.size(), nullptr, nullptr, &tier.module, &first));
         return first;
     };
-    const auto compiled = [&](const Tier& tier) { // OptiX's disk cache holding it, it is so at once
+    const auto compiled = [&](OptixModule module) { // OptiX's disk cache holding it, it is so at once
         OptixModuleCompileState state;
-        CHECK(optixModuleGetCompilationState(tier.module, &state));
+        CHECK(optixModuleGetCompilationState(module, &state));
         return state == OPTIX_MODULE_COMPILE_STATE_COMPLETED;
     };
     const auto give = [&](OptixTask task) {
         const std::lock_guard lock(workers.mutex);
         workers.tasks.push_back(task);
         workers.changed.notify_all();
-    };
-    const auto compiledModule = [&](OptixModule module) {
-        OptixModuleCompileState state;
-        CHECK(optixModuleGetCompilationState(module, &state));
-        return state == OPTIX_MODULE_COMPILE_STATE_COMPLETED;
     };
     const auto settled = [&](OptixModule module) { // Compiled, or none begun
         OptixModuleCompileState state = OPTIX_MODULE_COMPILE_STATE_COMPLETED;
@@ -387,14 +380,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     };
 #endif
     const auto start = [&](Tier& tier) { // Its compile's first task run here: OptiX's cache holding the module, it is
-        OptixTask more[16]; // compiled then (in some 0.02 s), else the tasks it leaves follow
+        OptixTask more[16]; // compiled then (in some 0.02 s), else its caller drops the tier
         unsigned count = 0;
         CHECK(optixTaskExecute(begin(tier), more, std::size(more), &count));
-        return std::vector<OptixTask>(more, more + count);
     };
     const auto finish = [&](const Tier& tier) {
         std::unique_lock lock(workers.mutex);
-        workers.changed.wait(lock, [&] { return compiled(tier); });
+        workers.changed.wait(lock, [&] { return compiled(tier.module); });
     };
     // The walk's stack beside the passes', which OptiX's default leaves out
     const auto stacked = [&](OptixPipeline pipeline, const OptixProgramGroup* programs, unsigned made,
@@ -576,7 +568,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         workers.yielding = true;
         Tier tier{.params = {{~0ull, ~0ull}}, .quick = true};
         const OptixTask first = begin(tier);
-        if (!compiled(tier)) give(first), finish(tier);
+        if (!compiled(tier.module)) give(first), finish(tier);
         return 0;
     }
     flock(busy, LOCK_SH); // From its start to its own compile: the warm-up yields
@@ -586,7 +578,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     if (tiered) {
         Tier* tier = new Tier{.params = {{~0ull, ~0ull}}, .quick = true};
         start(*tier);
-        if (compiled(*tier))
+        if (compiled(tier->module))
             generic = tier, linking = std::async(std::launch::async, [&linked, tier] { linked(*tier); });
         else drop(tier);
     }
@@ -777,9 +769,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (again != retiring.end()) special = *again, retiring.erase(again);
             else special = new Tier{.params = next}, give(begin(*special)); // Its compile, to the workers
             last = std::exchange(interim, nullptr);
-            if (tiered && !generic && !compiled(*special)) // Its module from the stand-in PTX, quicker, stands in:
-                interim = new Tier{.params = next, .quick = true}, give(begin(*interim)); // its tasks taken first
-            if ((early = compiled(*special) && !special->pipeline))
+            if (tiered && !generic && !compiled(special->module)) // Its module from the stand-in PTX, quicker, stands
+                interim = new Tier{.params = next, .quick = true}, give(begin(*interim)); // in: its tasks taken first
+            if ((early = compiled(special->module) && !special->pipeline))
                 linking = std::async(std::launch::async, [&linked, tier = special] { linked(*tier); });
         }
         meanwhile();
@@ -791,21 +783,21 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 return state != OPTIX_MODULE_COMPILE_STATE_NOT_STARTED;
             });
             lock.unlock();
-            if (interim && compiled(*special)) retiring.push_back(std::exchange(interim, nullptr)); // Not needed
+            if (interim && compiled(special->module)) retiring.push_back(std::exchange(interim, nullptr)); // Not needed
             if (interim) finish(*interim), linked(*interim);
             if (!generic && !interim) finish(*special);
-            if (early || (!compiled(*special) && generic)) linking.wait(); // Linked early, or standing in
-            if (compiled(*special) && !special->pipeline) linked(*special);
-            use(compiled(*special) ? *special : interim ? *interim : *generic);
+            if (early || (!compiled(special->module) && generic)) linking.wait(); // Linked early, or standing in
+            if (compiled(special->module) && !special->pipeline) linked(*special);
+            use(compiled(special->module) ? *special : interim ? *interim : *generic);
             if (last) drop(last);
-            flock(busy, compiled(*special) ? LOCK_UN : LOCK_SH); // Awaiting its own: the warm-up yields
+            flock(busy, compiled(special->module) ? LOCK_UN : LOCK_SH); // Awaiting its own: the warm-up yields
         }
     };
     for (unsigned done = 0, launched, kind; receive(&kind, sizeof(kind), 1); std::fflush(stdout)) {
         // At a frame's start, every launch before it ended: the scene's module swapped in once compiled, its renders
         // a stand-in's to rounding; those of earlier op sets dropped once compiled
         if (special && pipeline != special->pipeline && (!native || pipeline != native->pipeline)
-            && compiled(*special)) {
+            && compiled(special->module)) {
             linked(*special), use(*special), flock(busy, LOCK_UN);
             if (interim) drop(interim), interim = nullptr;
         }
@@ -840,7 +832,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         }
         // Its helper gone with no PTX, another helper compiling the same op set: adopted as that one stores it
         if (chosen && !helper && !native && !cached.empty() && std::filesystem::exists(cached)) adopt();
-        if (native && pipeline == special->pipeline && compiled(*native)) { // Linked once, a kept tier already
+        if (native && pipeline == special->pipeline && compiled(native->module)) { // Linked once, a kept tier already
             if (!native->pipeline) linked(*native);
             use(*native);
         }
@@ -873,7 +865,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         }
 #endif
         std::erase_if(retiring, [&](Tier* tier) {
-            return compiled(*tier) && settled(tier->regenModule) && settled(tier->waves[0].module)
+            return compiled(tier->module) && settled(tier->regenModule) && settled(tier->waves[0].module)
                 && settled(tier->waves[1].module) && (drop(tier), true); });
         if (kind != REQUEST) {
 #ifndef VK_VERSION_1_0
@@ -1210,7 +1202,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // wave module compiled: begun when forced, or when the switch asks, on a tier final for now, special or
             // native; the view regenerating meanwhile. The switch's trial: waves, regenerating launches, waves,
             // regenerating launches, each sample timed, then the faster
-            const bool compiledRegen = regenerating && current->regenModule && compiledModule(current->regenModule);
+            const bool compiledRegen = regenerating && current->regenModule && compiled(current->regenModule);
             const bool canWave = compiledRegen || (waveEligible && restir && (current == special || (current == native && !native->wavePtx.empty())));
             const bool ready = waveAuto && canWave && (current == special || current == native) && (trial.warm
                 || samples - done >= 12); // Asked only with the samples for it: a wave, two of each, four at a time
