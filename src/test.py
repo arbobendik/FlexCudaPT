@@ -2,7 +2,7 @@
 # sky with Flex through a render border and checks the pixels, then draws the same view through the engine's viewport
 # methods and compares.
 import bpy, bmesh, bpy_extras.object_utils, gc, gpu, io, math, numpy, os, struct, subprocess, sys, threading, time, types
-import colorsys, concurrent.futures, functools, weakref, zlib
+import colorsys, concurrent.futures, contextlib, functools, weakref, zlib
 from mathutils import Color, Matrix, Vector
 
 SIZE = 64
@@ -259,6 +259,15 @@ def translated(script):  # The Script node's outputs translated, the node remove
     outputs = module['translated'](script, [])
     script.id_data.nodes.remove(script)
     return outputs
+def rejected():  # What Blender reports on stderr meanwhile of an export raising in a depsgraph handler
+    def capturing():  # The handler and the capture around the with block
+        reported, stderr, export = io.StringIO(), sys.stderr, lambda _, graph: exported(graph)
+        bpy.app.handlers.depsgraph_update_post.append(export)
+        sys.stderr = reported
+        yield reported
+        sys.stderr = stderr
+        bpy.app.handlers.depsgraph_update_post.remove(export)
+    return contextlib.contextmanager(capturing)()
 
 # An area light of spread under 180 degrees, whose export reads length(), alone and after a mesh: the scene exports
 bpy.context.window.scene = spreading = new('spread alone')
@@ -5542,12 +5551,8 @@ def branched():  # A Script node's ifs and loops
     nodes.remove(nodes['Script'])
     lit('    float s = 0; for (int i = 0; i < 300; i++) s += Fac * i;\n'
         '    for (int i = 0; i < 300; i++) Color += Fac * i;\n')
-    reported, stderr, export = io.StringIO(), sys.stderr, lambda _, graph: exported(graph)
-    bpy.app.handlers.depsgraph_update_post.append(export)
-    sys.stderr = reported
-    bpy.context.view_layer.update()
-    sys.stderr = stderr
-    bpy.app.handlers.depsgraph_update_post.remove(export)
+    with rejected() as reported:
+        bpy.context.view_layer.update()
     assert 'a computation deeper than 200 steps' in reported.getvalue(), ('deep script', reported.getvalue())
     # Too deep unrolled, a loop exports as LOOP steps: two nodes of one Newton script, on Generated X and Y, each its
     # own loop reading its own carried values; a value kept in a slot before it read in it, not kept over in it
@@ -5803,17 +5808,10 @@ def globaled():  # OSL globals
     # What Flex lacks raises in the export, which Blender reports on stderr from a depsgraph handler and goes on from
     for body, named in (('Color = Ps;', 'the global Ps'), ('getattribute("geom:name", Color);',
             "getattribute of 'geom:name'"), ('Color = transform("raster", P);', "the space 'raster'")):
-        reported, stderr, export = io.StringIO(), sys.stderr, lambda _, graph: exported(graph)
-        bpy.app.handlers.depsgraph_update_post.append(export)
-        sys.stderr = reported
-        script = nodes.new('ShaderNodeScript')
-        script.script = bpy.data.texts.new('lacking.osl')
-        script.script.write('shader lacking(output color Color = 0) {\n    ' + body + '\n}\n')
-        Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
-        links.new(script.outputs['Color'], light.inputs['Color'])
-        bpy.context.view_layer.update()
-        sys.stderr = stderr
-        bpy.app.handlers.depsgraph_update_post.remove(export)
+        with rejected() as reported:
+            script = compiled(nodes, 'lacking.osl', 'shader lacking(output color Color = 0) {\n    ' + body + '\n}\n')
+            links.new(script.outputs['Color'], light.inputs['Color'])
+            bpy.context.view_layer.update()
         nodes.remove(script)
         assert named in reported.getvalue(), ('osl lacking', body, reported.getvalue())
     bpy.context.window.scene = shown
@@ -5914,17 +5912,11 @@ def closured():  # OSL closures
     # What Flex lacks raises in the export, which Blender reports on stderr from a depsgraph handler and goes on from
     for body, named in (('BSDF = phong(N, 10);', 'the closure phong'), ('BSDF = microfacet("ggx", N, vector(1, 0, 0), '
             '0.1, 0.3, 1.5, 0);', 'an anisotropic microfacet')):
-        reported, stderr, export = io.StringIO(), sys.stderr, lambda _, graph: exported(graph)
-        bpy.app.handlers.depsgraph_update_post.append(export)
-        sys.stderr = reported
-        script = nodes.new('ShaderNodeScript')
-        script.script = bpy.data.texts.new('lacking.osl')
-        script.script.write('shader lacking(output closure color BSDF = 0) {\n    ' + body + '\n}\n')
-        Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
-        links.new(script.outputs['BSDF'], output)
-        bpy.context.view_layer.update()
-        sys.stderr = stderr
-        bpy.app.handlers.depsgraph_update_post.remove(export)
+        with rejected() as reported:
+            script = compiled(nodes, 'lacking.osl', 'shader lacking(output closure color BSDF = 0) {\n    ' + body
+                + '\n}\n')
+            links.new(script.outputs['BSDF'], output)
+            bpy.context.view_layer.update()
         nodes.remove(script)
         assert named in reported.getvalue(), ('osl closure lacking', body, reported.getvalue())
     # microfacet_f82_tint's F82 tint the surface's specular tint, as the Principled BSDF's tints its metal's edge
@@ -6008,14 +6000,10 @@ def textured():  # OSL texture()
     links.new(around.outputs['Color'], light.inputs['Color'])
     assert exported().requests.getvalue() == piped, 'osl environment'
     # An option Flex lacks raises in the export, which Blender reports on stderr from a depsgraph handler
-    reported, stderr, export = io.StringIO(), sys.stderr, lambda _, graph: exported(graph)
-    bpy.app.handlers.depsgraph_update_post.append(export)
-    sys.stderr = reported
-    blurred = scripted(', "blur", 0.1', False)
-    bpy.context.view_layer.update()
-    nodes.remove(blurred)
-    sys.stderr = stderr
-    bpy.app.handlers.depsgraph_update_post.remove(export)
+    with rejected() as reported:
+        blurred = scripted(', "blur", 0.1', False)
+        bpy.context.view_layer.update()
+        nodes.remove(blurred)
     assert 'texture options' in reported.getvalue(), ('osl texture blur', reported.getvalue())
     bpy.context.window.scene = shown
 textured()
@@ -6232,17 +6220,11 @@ def noised():  # OSL noise()
             'a period not'), ('pnoise("cell", P, P[0])', 'a period not'), ('pnoise("perlin", P, 2.5)', 'a period not'),
             ('noise("lattice", P)', 'the noise "lattice"'), ('pnoise("simplex", P, 4)', 'the noise "simplex" periodic'),
             ('noise("gabor", P)', 'unfiltered'), ('noise("gabor", P, "anisotropic", 2, "do_filter", 0)', 'unfiltered')):
-        reported, stderr, export = io.StringIO(), sys.stderr, lambda _, graph: exported(graph)
-        bpy.app.handlers.depsgraph_update_post.append(export)
-        sys.stderr = reported
-        script = nodes.new('ShaderNodeScript')
-        script.script = bpy.data.texts.new('lacking.osl')
-        script.script.write(f'shader lacking(output color Color = 0) {{\n    float f = {body};\n    Color = f;\n}}\n')
-        Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
-        links.new(script.outputs['Color'], light.inputs['Color'])
-        bpy.context.view_layer.update()
-        sys.stderr = stderr
-        bpy.app.handlers.depsgraph_update_post.remove(export)
+        with rejected() as reported:
+            script = compiled(nodes, 'lacking.osl', f'shader lacking(output color Color = 0) {{\n'
+                f'    float f = {body};\n    Color = f;\n}}\n')
+            links.new(script.outputs['Color'], light.inputs['Color'])
+            bpy.context.view_layer.update()
         nodes.remove(script)
         assert named in reported.getvalue(), ('osl noise lacking', body, reported.getvalue())
     preferences.device = was
