@@ -3253,8 +3253,8 @@ class Flex(bpy.types.RenderEngine):
                 rows[key or keyed(*context)] = record
             return rows
         slots, volumes = [], {}  # Index, triangle count and key of each instance exported; BVHs of those filling volumes
-        lone, centers = set(), {}  # Of those, the volumes alone, whose medium adds to the one around it; their boxes'
-        # centers and whether volume objects
+        lone, centers, blocks = set(), {}, {}  # Of those, the volumes alone, whose medium adds to the one around it;
+        # their boxes' centers and whether volume objects; their rows, which a linked duplicate or strands don't pipe
         varying = set()  # Those whose volume varies, bounded inside where they are: moved, exported anew
         cuts = {}  # What each material of each object was cut over
         members = functools.cache(lambda collection: {name for ob in collection.all_objects for name in (ob.name, *(
@@ -3572,7 +3572,7 @@ class Flex(bpy.types.RenderEngine):
             materials.append(tabled(shades, ob, i in volumes and not ob.visible_shadow)[index])
             if i in volumes:  # A volume alone, no surface bounding it: bit 16, its faces the walk's second slot's alone
                 materials[-1][:, 3] += 16 * numpy.array(alone)[numpy.minimum(index, len(alone) - 1)]  # Bits unset as yet
-                lone.update((i,) * all(alone))
+                lone.update((i,) * all(alone)), blocks.update({i: materials[-1]})
                 low, high = positions.reshape(-1, 3).min(0), positions.reshape(-1, 3).max(0)
                 centers[i] = (low + high) / 2, ob.type == 'VOLUME', float(numpy.prod(high - low))
                 # Of one a surface bounds, its inner shell's faces, bit 32, by material slot: past most of 32 of the
@@ -3759,8 +3759,8 @@ class Flex(bpy.types.RenderEngine):
         # A mesh's volume alone holding another volume bounds that one's medium (water around glass): no longer alone
         index = {i: k for k, (i, *_) in enumerate(slots)}
         for i in [i for i in lone if not centers[i][1] and holding(volumes[i][0], i, centers)]:
-            lone.discard(i), numpy.subtract(materials[index[i]][:, 3], 16, materials[index[i]][:, 3],
-                where=materials[index[i]][:, 3] % 32 >= 16)
+            lone.discard(i), numpy.subtract(blocks[i][:, 3], 16, blocks[i][:, 3],
+                where=blocks[i][:, 3] % 32 >= 16)
         self.alone = lone
         # Of each volume, the innermost larger other of its kind (alone or not) holding its box's center: its parent,
         # the key of its first triangle filling one, which leaving the volume enters
