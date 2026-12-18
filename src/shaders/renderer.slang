@@ -27,7 +27,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES };
+    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, REFRACTIVE };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -37,7 +37,8 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
 // simplex or sparse convolution noise;
 // COAT a coat's weight, roughness and IOR, its tint and normal following; FOOTPRINT the width of OSL's derivatives at
 // the hit, as Cycles' ray differentials; LAMP, which no program takes, a scene with lamps; CLOSURES, one per closure at
-// the start of a material's program whose Mix and Add Shaders keep several, which shading passes
+// the start of a material's program whose Mix and Add Shaders keep several, which shading passes; REFRACTIVE a
+// Refraction BSDF's refraction alone
 struct Op { Code code; float3 value; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 static const uint CODE = 255;
@@ -52,7 +53,7 @@ struct Surface {
     float3 normal, albedo; float metallic, roughness; float3 emissive; float transparency, ior; float3 tint;
     float level, coverage; float3 absorption; float density; float3 scatter, translucent, sheen; float sheen_roughness;
     float anisotropy, anisotropic_rotation; float3 tangent, glow, hair; float phase, velvet; float3 toon;
-    float dispersion; float3 coat, coat_tint, coat_normal;
+    float dispersion; float3 coat, coat_tint, coat_normal; float refractive;
 };
 static const uint SHADOWS = 1; // Visibility bit of shadow rays, which instances hidden from them clear
 struct SceneMaterial { float emitted; uint program, hidden, opaque, emission; };
@@ -765,6 +766,7 @@ float footprint(Scene* scene, Ray ray, float3 position, bool world) { // The wor
         CASE(DISPERSION) break;
         CASE(COAT) break;
         CASE(CLOSURES) break;
+        CASE(REFRACTIVE) break;
         CASE(HAIR) stack[top - 1] = normalize(transform(scene, tbn[0], 1, info)) * stack[top - 1].x; break; // Its fiber
         CASE(UV) stack[top++] = float3(at.u, at.v, 0); break;
         CASE(GENERATED) stack[top++] = at.generated; break;
@@ -1002,7 +1004,7 @@ float footprint(Scene* scene, Ray ray, float3 position, bool world) { // The wor
         used(TOON) && top > 23 ? stack[23] : float3(0, 0, 0), used(DISPERSION) && top > 24 ? stack[24].x : 0,
         used(COAT) && top > 27 ? stack[25] : float3(0, 0.03f, 1.5f),
         used(COAT) && top > 27 ? stack[26] : float3(1, 1, 1),
-        used(COAT) && top > 27 ? stack[27] : float3(0, 0, 0));
+        used(COAT) && top > 27 ? stack[27] : float3(0, 0, 0), used(REFRACTIVE) && top > 28 ? stack[28].x : 0);
 }
 // Object-space MikkTSpace frame interpolated at the triangle's barycentrics
 float3x3 tangentSpace(float4* p, float3 n, float s, float t) {
@@ -1586,7 +1588,8 @@ Material walkMaterial(Surface surface) {
         used(ANISOTROPIC) ? surface.tangent : float3(0, 0, 0), used(VELVET) ? surface.velvet : 0,
         used(TOON) ? surface.toon : float3(0, 0, 0), used(DISPERSION) ? surface.dispersion : 0,
         used(COAT) ? surface.coat.x : 0, used(COAT) ? surface.coat.y : 0.03f, used(COAT) ? surface.coat.z : 1.5f,
-        used(COAT) ? surface.coat_tint : float3(1, 1, 1), used(COAT) ? surface.coat_normal : float3(0, 0, 0)};
+        used(COAT) ? surface.coat_tint : float3(1, 1, 1), used(COAT) ? surface.coat_normal : float3(0, 0, 0),
+        used(REFRACTIVE) ? surface.refractive : 0};
 }
 FKSurface walkSurface(Scene* scene, Hit at, Surface surface, float3 position, uint random_state) {
     const float3 face = faceNormal(scene, at);

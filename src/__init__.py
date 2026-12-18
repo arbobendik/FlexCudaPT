@@ -122,7 +122,7 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'SKY': None, 'TOON': lambda toon: toon, 'SELECT': lambda c, a, b: numpy.where(c != 0, a, b), 'PANORAMA': None,
     'DISPERSION': lambda k: k, 'WORLD_PATH': None, 'TRIANGLE': None, 'NOISE_EXTRA': None,
     'COAT': lambda coat: coat, 'LOOP': None, 'CARRIED': None, 'NEXT': None, 'GUIDED': None, 'DLSS_GUIDED': None, 'FOOTPRINT': None,
-    'LAMP': None, 'CLOSURES': None}
+    'LAMP': None, 'CLOSURES': None, 'REFRACTIVE': lambda r: r}
 # Surface: expressions of its normal, albedo, metallic, roughness, emissive, transparency, ior, specular tint, specular
 # level, coverage, absorption, density, scattering color, translucent color, sheen color and roughness, and anisotropy,
 # its rotation and tangent, the last six of which a program carries only marked
@@ -573,7 +573,7 @@ def summarize(expression, table, scales):
     affine = read or (None if None in flags else any(flags) and (name in AFFINE and AFFINE[name](*flags) or None))
     points = None if name not in (*POINTS, *READS, 'NOISE', 'UNASSOCIATE') and not OPS.get(name) or read and (kind
         not in READ_COSTS or getattr(node, 'extension', '') == 'CLIP') or name in ('SPECULAR', 'TRANSLUCENT', 'SHEEN', \
-        'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT') \
+        'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT', 'REFRACTIVE') \
         or any(part[2] is None for part in parts) \
         else READ_COSTS[kind] if read else {'NOISE': 80}.get(name, 1) + sum(part[2] for part in parts)
     inputs = ({name} & {*POINTS}).union(*(part[3] for part in parts))
@@ -981,7 +981,7 @@ def folded(expression, memo):
     if name == 'LOOP' and not any(isinstance(x, tuple) for x in operands[3:3 + operands[2]]) and (value := ran(
             *operands)) is not None: return value
     if name not in ('UNASSOCIATE', 'SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET',
-        'TOON', 'DISPERSION', 'COAT') and OPS[name] and not any(isinstance(x, tuple) for x in operands):
+        'TOON', 'DISPERSION', 'COAT', 'REFRACTIVE') and OPS[name] and not any(isinstance(x, tuple) for x in operands):
         return OPS[name](*(triple(operand) for operand in operands))
     if name in ('ADD', 'SUBTRACT', 'MULTIPLY', 'DIVIDE'):
         for i, value in enumerate(operands):
@@ -1018,7 +1018,7 @@ def coated(a, b):  # Two surfaces of one shape: one without a coat given the oth
         raise ValueError('Flex: a material mixes Principled BSDFs of other dispersion, which the one wavelength of '
             "Flex's paths cannot draw")
     def shaped(x, y):
-        x = [*x, *(None, 0, 0, 0, 0)[len(x) - 19:max(len(x), len(y)) - 19]]
+        x = [*x, *(None, 0, 0, 0, 0, 0)[len(x) - 19:max(len(x), len(y)) - 19]]
         if len(x) > 19 and not x[19] and len(y) > 19 and y[19]: x[19] = [*y[19][:9], 0]
         if dispersed(y) and not dispersed(x): x[23] = y[23]
         return x
@@ -2237,8 +2237,8 @@ def resolve(socket, groups=()):
         albedo, metallic, roughness, emissive, strength, transparency, ior, absorption, density, scatter = (get(source)
             if isinstance(source, str) else source for source in SHADERS.get(node.type, ('Color', 0, 1, 0, 0, 0, 1))
             + VOLUMES.get(node.type, (1, 0, 0)))
-        if node.type in ('BSDF_TRANSPARENT', 'BSDF_RAY_PORTAL'):  # Crossed once per hit, tinted by its color there,
-            albedo = 'MULTIPLY', albedo, albedo  # as Cycles: squared, a crossing at IOR 1 taking the albedo's root
+        if node.type in ('BSDF_TRANSPARENT', 'BSDF_RAY_PORTAL', 'BSDF_REFRACTION'):  # Crossed once per hit, tinted
+            albedo = 'MULTIPLY', albedo, albedo  # by its color there, as Cycles: squared, a crossing taking its root
         if node.type == 'BSDF_METALLIC' and node.fresnel_type == 'PHYSICAL_CONDUCTOR':  # Its reflectance at normal
             albedo = conductance(get('IOR'), get('Extinction'))  # incidence, by its complex IOR
         # Hair renders by Chiang's far field, which the loader bakes per material and Random Roughness level (HAIRS):
@@ -2360,6 +2360,9 @@ def resolve(socket, groups=()):
             ('MAXIMUM', get('Transmission Dispersion Abbe Number'), 0)))
         if nonzero(dispersion) and nonzero(get('Transmission Weight')):
             value += [None][len(value) - 19:] + [0, 0, 0, ('DISPERSION', dispersion)]
+        # Refracting alone as Cycles', no Fresnel, so it reflects nothing: marked after a coat, hair, velvet, toon and
+        # dispersion of none
+        if node.type == 'BSDF_REFRACTION': value += [None, 0, 0, 0, 0, ('REFRACTIVE', 1)]
     if hasattr(output, 'default_value') and animated(output): value = 'ANIMATED', value  # As of a value node
     if socket.type == 'VALUE' and output.type in WEIGHTS: return 'DOT_PRODUCT', value, WEIGHTS[output.type]
     if socket.type == 'SHADER' and not isinstance(value, list): value = [*BLACK[:4], value, *BLACK[5:]]  # Emits it
@@ -2593,9 +2596,10 @@ def shade(material, program, filler=False):
         base[6] = 'ADD', 1, ('DIVIDE', ('SUBTRACT', base[6], 1), ('SUBTRACT', 1, metallic))
         # It transmits the surface's translucent color diffusely and carries its sheen, anisotropy, hair and coat;
         # filled by its volume's emission, its phase's asymmetry and its sheen's velvet mark. Its hair, phase, velvet,
-        # toon, dispersion and coat after the glow, as far as the last there
+        # toon, dispersion, coat and refraction alone after the glow, as far as the last there
         marked = [surface[20] if len(surface) > 20 else 0, phase or 0, *(surface[k] if len(surface) > k else 0
-            for k in (21, 22, 23)), *((('COAT', vector(coat[9], coat[3], coat[6])), coat[1], coat[0]) if coat else ())]
+            for k in (21, 22, 23)), *((('COAT', vector(coat[9], coat[3], coat[6])), coat[1], coat[0]) if coat else
+            (0, 0, 0)), surface[24] if len(surface) > 24 else 0]
         while marked and not marked[-1]: marked.pop()
         return base, [*base, *volume, *surface[13:19], glow, *marked]
     base, attribute = composed(surface)
@@ -3141,6 +3145,7 @@ class Flex(bpy.types.RenderEngine):
             surface, first = fold(unanimated(surface)), len(ops)
             # Its translucent color, sheen and anisotropy only marked: scenes without them run programs that compile
             # them out
+            if len(surface) == 29 and not marks(surface[28], 'REFRACTIVE'): surface = surface[:28]  # Its refraction
             if len(surface) == 28 and not marks(surface[25], 'COAT'): surface = surface[:25]  # Its coat
             if len(surface) == 25 and not marks(surface[24], 'DISPERSION'): surface = surface[:24]  # Its dispersion
             if len(surface) == 24 and not marks(surface[23], 'TOON'): surface = surface[:23]  # Its toon
