@@ -3748,6 +3748,7 @@ class Flex(bpy.types.RenderEngine):
                     if light.type == 'AREA' else (0, 0)
                 a, b = (numpy.array(instance.matrix_world.to_3x3().col[k]) * size[k] / 2 for k in (0, 1))
                 b *= math.copysign(1, instance.matrix_world.determinant())
+                z = numpy.array(instance.matrix_world.to_3x3().col[2].normalized())
                 ellipse = light.type == 'AREA' and light.shape in {'DISK', 'ELLIPSE'}
                 # Soft falloff: a point or spot light's disk facing the point lit, as Cycles', flagged as an ellipse is
                 soft = light.type in {'POINT', 'SPOT'} and light.use_soft_falloff
@@ -3781,10 +3782,9 @@ class Flex(bpy.types.RenderEngine):
                         t = clamp(('MULTIPLY', ('SUBTRACT', cosine, edge), 1 / ((1 - edge) * light.spot_blend)))
                         shaped = 'MULTIPLY', ('MULTIPLY', t, t), ('SUBTRACT', 3, ('MULTIPLY', t, 2))
                 if light.type == 'AREA' and light.spread < math.pi:
-                    normal = -numpy.array(instance.matrix_world.to_3x3().col[2].normalized())
-                    cosine = 'DOT_PRODUCT', ('INCOMING',), normal
+                    cosine = 'DOT_PRODUCT', ('INCOMING',), -z
                     half = (light.spread or SPREAD_ZERO) / 2
-                    tangent = 'DIVIDE', length(('CROSS_PRODUCT', ('INCOMING',), normal)), cosine
+                    tangent = 'DIVIDE', length(('CROSS_PRODUCT', ('INCOMING',), -z)), cosine
                     # None behind the light or along its plane, where the tangent turns negative
                     shaped = 'MULTIPLY', ('MAXIMUM', ('MULTIPLY', ('SUBTRACT', math.tan(half), tangent),
                         1 / (math.tan(half) - half) if half > 0.05 else 3 / half ** 3), 0), shaped
@@ -3798,11 +3798,9 @@ class Flex(bpy.types.RenderEngine):
                         numpy.linalg.norm(numpy.cross(a, b)), numpy.linalg.norm(numpy.cross(*(row[:3] for row in
                         self.lights[4 * self.named.index(name) + 1:][:2]))), rel_tol=1e-6)):  # Scaled: of its watts
                     return self.start(depsgraph, keeping)  # another radiance
-                lights += [(*(SUN_FAR * numpy.array(instance.matrix_world.to_3x3().col[2].normalized())
-                    if light.type == 'SUN' else instance.matrix_world.translation), radius), (*a, ellipse or soft),
-                    (*b, math.pi * lamp_power(unshaped, 1e-3 * radiance * sum(light.color)) * area),
-                    (*-numpy.array(instance.matrix_world.to_3x3().col[2].normalized()),
-                    math.cos(light.spot_size / 2) if light.type == 'SPOT' else 1 if light.type == 'AREA' else -1)]
+                lights += [(*(SUN_FAR * z if light.type == 'SUN' else instance.matrix_world.translation), radius),
+                    (*a, ellipse or soft), (*b, math.pi * lamp_power(unshaped, 1e-3 * radiance * sum(light.color)) * area),
+                    (*-z, math.cos(light.spot_size / 2) if light.type == 'SPOT' else 1 if light.type == 'AREA' else -1)]
                 named.append(name)
                 if not moved: lit.append(tabled([program([*BLACK[:4], emission, *BLACK[5:]])], ob))
                 continue
