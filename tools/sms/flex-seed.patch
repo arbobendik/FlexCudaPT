@@ -1,0 +1,75 @@
+From fada05577632d05d4363722d3ca1ab6d2ba1b2df Mon Sep 17 00:00:00 2001
+From: Bendik Arbogast <arbobendik@gmail.com>
+Date: Fri, 18 Dec 2026 18:17:39 +0100
+Subject: [PATCH] chore(harness): offset the walk's random frame by FLEX_SEED
+ << 16 for independent renders
+
+---
+ src/main.cpp               | 2 ++
+ src/shaders/renderer.h     | 1 +
+ src/shaders/renderer.slang | 3 ++-
+ src/shaders/reuse.cuh      | 2 +-
+ 4 files changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/src/main.cpp b/src/main.cpp
+index 2280f343a..7f0003bcd 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -228,6 +228,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
+     // Scenes keep the reuse textures; the arrays of the last one loaded
+     Scene scene{.pairing = {loadPairing(PAIRING_SIZES[0]), loadPairing(PAIRING_SIZES[1]),
+         loadPairing(PAIRING_SIZES[2])}};
++    // A harness's seed: every random number's frame offset by FLEX_SEED times 2^16 frames
++    scene.seed = std::getenv("FLEX_SEED") ? unsigned(std::atoi(std::getenv("FLEX_SEED"))) << 16 : 0;
+     Loaded loaded;
+     // Temporal denoiser of the means, guided by their motion, albedo and normal
+     OptixDenoiserOptions denoiserOptions{.guideAlbedo = 1, .guideNormal = 1};
+diff --git a/src/shaders/renderer.h b/src/shaders/renderer.h
+index e75637405..2edf234f5 100644
+--- a/src/shaders/renderer.h
++++ b/src/shaders/renderer.h
+@@ -243,6 +243,7 @@ struct Scene {
+     unsigned items; float4* regenerated; // Path regeneration's items, none where a launch regenerates none, and colour
+     // per item, a launch's sample times the pixels plus the pixel: in closureCount's padding and the record's, so that
+     // the records keep their size and every field its place
++    unsigned seed; // Frames every random number is offset by, a harness's seed (FLEX_SEED times 2^16), 0 by default
+ #ifndef VK_VERSION_1_0
+     // Wavefront path regeneration (OptiX): each path's state where its walk suspended and the key it suspended with,
+     // WAVE_ENDED once it ended; the order a resuming launch takes them in, the vertex its walks suspend at (WAVE_ENDED:
+diff --git a/src/shaders/renderer.slang b/src/shaders/renderer.slang
+index 10a5643d3..0e28bf870 100644
+--- a/src/shaders/renderer.slang
++++ b/src/shaders/renderer.slang
+@@ -119,6 +119,7 @@ struct Scene {
+     float4* albedo; float4* normal; float4* specular; float* depth; // OptiX's alone: the denoisers' guides
+     float2* specularFlow; float4* deferred; float4* mirrors; float2 jitter; float2 previousJitter; uint guiding;
+     ClosureSlot* closures; uint closureCount; // Per launched thread its hit's closures as shaded
++    uint items; float4* regenerated; uint seed; // As renderer.h lists them: seed offsets frame() for a harness
+ };
+ // The images' textures, bindless: RGBA8 ones as their bytes, others as their floats' words
+ [[vk::binding(0, 0)]] Texture2D<uint4> textures[];
+@@ -1832,7 +1833,7 @@ struct VkScene : IScene {
+     // The scene the previous frame traced: the anchor's on a view's first frame, which reuses its reservoirs
+     Scene* previousScene() { return scene.frame == 0 ? scene.anchor : scene; }
+     uint2 renderSize() { return uint2(scene.width, scene.height); }
+-    uint frame() { return scene.frame; }
++    uint frame() { return scene.frame + scene.seed; }
+     // Camera matrices the passes ask for, unused: pixelOf draws each camera ray
+     float3x3 viewMatrix() { return float3x3(float3(0), float3(0), float3(0)); }
+     float3 cameraPosition() { return float3(0); }
+diff --git a/src/shaders/reuse.cuh b/src/shaders/reuse.cuh
+index a0c3c786d..fd95b3a64 100644
+--- a/src/shaders/reuse.cuh
++++ b/src/shaders/reuse.cuh
+@@ -4,7 +4,7 @@ static __device__ bool onImage(int2 p) {
+     return p.x >= 0 && p.y >= 0 && p.x < int(hookScene().width) && p.y < int(hookScene().height);
+ }
+ static __device__ uint2 fcptRenderSize() { return make_uint2(hookScene().width, hookScene().height); }
+-static __device__ unsigned fcptFrame() { return hookScene().frame; }
++static __device__ unsigned fcptFrame() { return hookScene().frame + hookScene().seed; }
+ static __device__ unsigned fcptRestirNeighbours() { return hookScene().settings.neighbors; }
+ static __device__ int4 fcptPairing(int2 texel, unsigned t) {
+     const int sizes[] = {PAIRING_SIZES[0], PAIRING_SIZES[1], PAIRING_SIZES[2]};
+-- 
+2.56.1
+
