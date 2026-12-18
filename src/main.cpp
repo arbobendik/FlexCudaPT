@@ -58,6 +58,8 @@ constexpr size_t PARAMS_SIZE = offsetof(Params, noise) + sizeof(unsigned); // An
 
 // Kinds of what the extension pipes in
 enum { SCENE, REQUEST, UPDATE, STEPS };
+// The wave module's registers a thread: less of the walk's state spills; the native helper's compile of it alike
+constexpr unsigned WAVE_REGISTERS = 192;
 
 int main(int, char** argv) { // Usage: renderer file parent < scenes, requests > an answer per request, sums in the file
 #ifndef VK_VERSION_1_0
@@ -140,23 +142,29 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #ifndef VK_VERSION_1_0
     if (nativeHelper) { // Its module of the PTX cached, as the renderer compiles it for the op set's words given, so
         // OptiX's disk cache holds it once the helper ends
-        // Beside it, compiled by the same threads so that all are cached as it ends: its regenerating half's, and the
-        // scene's module's regenerating module's of the PTX built in, whose compile a renderer ending first leaves out
+        // Beside it, compiled by the same threads so that all are cached as it ends: its regenerating half's, the
+        // scene's module's regenerating module's of the PTX built in, whose compile a renderer ending first leaves out,
+        // and its wavefront half's for the view's ReSTIR mode (options[1]), with the options a renderer's beginWave
+        // compiles it with, so that the next renderer finds it in the cache and waves at once
         const bool rare = argv[3][0] == '1';
-        const std::string ptxs[3] = {read(argv[4]), read(argv[4] + std::string(".regen")), std::string(
+        const unsigned mode = argv[3][1] == '1';
+        const std::string ptxs[4] = {read(argv[4]), read(argv[4] + std::string(".regen")), std::string(
             (const char*)(rare ? build_extended_regen_ptx : build_regen_ptx), rare ? build_extended_regen_ptx_len
-            : build_regen_ptx_len)};
+            : build_regen_ptx_len), read(argv[4] + std::string(".wave"))};
         const Params words{{std::strtoull(argv[5], nullptr, 10), std::strtoull(argv[6], nullptr, 10)}};
-        const OptixModuleCompileBoundValueEntry bound{0, sizeof(words.ops), &words};
-        const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
-        OptixModule modules[3]{};
+        const OptixModuleCompileBoundValueEntry bound[] = {{0, sizeof(words.ops), &words},
+            {offsetof(Params, restir), sizeof(mode), &mode}};
+        const OptixModuleCompileOptions options{.boundValues = bound, .numBoundValues = 1};
+        const OptixModuleCompileOptions waved{.maxRegisterCount = WAVE_REGISTERS, .boundValues = bound,
+            .numBoundValues = 2};
+        OptixModule modules[4]{};
         // Their compiles' tasks on every core, as the renderer's workers run them: each task run leaves more for the
         // rest
         std::vector<OptixTask> tasks;
-        for (unsigned k = 0; k < 3; ++k) if (!ptxs[k].empty()) {
+        for (unsigned k = 0; k < 4; ++k) if (!ptxs[k].empty()) {
             OptixTask first;
-            CHECK(optixModuleCreateWithTasks(context, &options, &compile, ptxs[k].data(), ptxs[k].size(), nullptr,
-                nullptr, &modules[k], &first));
+            CHECK(optixModuleCreateWithTasks(context, k == 3 ? &waved : &options, &compile, ptxs[k].data(),
+                ptxs[k].size(), nullptr, nullptr, &modules[k], &first));
             tasks.push_back(first);
         }
         std::mutex mutex;
@@ -301,7 +309,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     const char* waveEnv = std::getenv("FLEX_WAVE");
     constexpr int WAVE_AUTO_DEPTH = 8;
     constexpr unsigned WAVE_TAIL = 32768; // Live paths under which the next wave is the last, walking each to its end
-    constexpr unsigned WAVE_REGISTERS = 192; // The wave module's registers a thread: less of the walk's state spills
     const bool waveAuto = !waveEnv, waveOff = waveEnv && !std::strcmp(waveEnv, "off");
     int waveDepth = -1, waveStops = WAVE_AUTO_DEPTH; // Waves forced at their depth, or none; the depth waves run at
     if (waveEnv && !waveOff) waveDepth = waveStops = std::atoi(waveEnv);
@@ -910,7 +917,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 helping = dir;
                 FILE* file = std::fopen((helping + "/native.cuh").c_str(), "wb");
                 std::fwrite(text.data(), 1, text.size(), file), std::fclose(file);
-                char self[] = "/proc/self/exe", mode[] = "native", options[] = {char('0' + rare), 0};
+                char self[] = "/proc/self/exe", mode[] = "native", options[] = {char('0' + rare),
+                    char('0' + (scene.settings.restir != 0)), 0}; // Extended, the view's ReSTIR mode (its wave half's)
                 std::string parent = std::to_string(getpid()); // Which the helper ends with
                 char* args[] = {self, mode, dir, options, cached.data(), words[0].data(), words[1].data(),
                     parent.data(), nullptr};
