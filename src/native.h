@@ -7,7 +7,6 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <regex>
@@ -157,11 +156,7 @@ inline std::string generateNative(const std::vector<Op>& ops, const std::vector<
 
 // Where the add-on ships what the helper compiles with: beside the renderer's binary
 inline std::string nativeDirectory() {
-    char self[4096];
-    const ssize_t length = readlink("/proc/self/exe", self, sizeof(self) - 1);
-    self[std::max<ssize_t>(length, 0)] = 0;
-    const char* slash = std::strrchr(self, '/');
-    return std::string(self, slash ? slash - self : 0) + "/native";
+    return std::filesystem::read_symlink("/proc/self/exe").parent_path() / "native";
 }
 
 inline std::string read(const std::string& path) { // A file's bytes, none where it is not read
