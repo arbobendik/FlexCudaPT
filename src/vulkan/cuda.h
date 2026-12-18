@@ -35,8 +35,8 @@ struct CUDA_MEMCPY3D { int srcMemoryType; CUdeviceptr srcDevice; size_t srcPitch
     CUarray dstArray; size_t WidthInBytes, Height, Depth; };
 struct CUDA_RESOURCE_DESC { int resType; union { struct { CUarray hArray; } array;
     struct { CUmipmappedArray hMipmappedArray; } mipmap; } res; };
-struct CUDA_TEXTURE_DESC { int addressMode[3], filterMode; unsigned flags, maxAnisotropy; int mipmapFilterMode;
-    float mipmapLevelBias, minMipmapLevelClamp, maxMipmapLevelClamp; }; // The levels' filter the sampler's
+struct CUDA_TEXTURE_DESC { int addressMode[3], filterMode; unsigned flags; int mipmapFilterMode;
+    float maxMipmapLevelClamp; }; // The levels' filter the sampler's
 
 // Bytes copied through the host visible buffer at a time
 constexpr size_t STAGING = 64 << 20;
