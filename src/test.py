@@ -254,6 +254,11 @@ def compiled(nodes, name, source):  # A Script node of a new text of the OSL sou
     script.script.write(source)
     Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
     return script
+def translated(script):  # The Script node's outputs translated, the node removed
+    module['PROGRAMS'].clear()  # Translated anew, not as a node removed at the same address was
+    outputs = module['translated'](script, [])
+    script.id_data.nodes.remove(script)
+    return outputs
 
 # An area light of spread under 180 degrees, whose export reads length(), alone and after a mesh: the scene exports
 bpy.context.window.scene = spreading = new('spread alone')
@@ -5673,9 +5678,7 @@ def globaled():  # OSL globals
     for body, due in (('color("hsv", P[0], 1, 1)', lambda p: colorsys.hsv_to_rgb(p[0] % 1, 1, 1)),
             ('transformc("hsl", "rgb", color(P[0], P[1], P[2]))', lambda p: colorsys.hls_to_rgb(p[0] % 1, p[2], p[1]))):
         script = compiled(nodes, 'hue.osl', f'shader hue(output color Color = 0) {{\n    Color = {body};\n}}\n')
-        module['PROGRAMS'].clear()  # Translated anew, not as a node removed at the same address was
-        color = module['translated'](script, [])['Color']
-        nodes.remove(script)
+        color = translated(script)['Color']
         for p in ((1.5, 0.8, 0.4), (0.25, 0.6, 0.5)):
             at = module['fold'](module['mapped'](color, lambda e: numpy.array(p) if e == ('POSITION',) else None, {}))
             assert numpy.allclose(at, due(p), atol=1e-6), ('osl hue', body, p, at, due(p))
@@ -5696,9 +5699,7 @@ def globaled():  # OSL globals
     for chosen in ('', '    if (P[1] > 0.5) i = P[0] > 0.1;\n'):
         script = compiled(nodes, 'picked.osl', 'shader picked(output closure color BSDF = 0) {\n'
             '    int i = int(P[0] * 3);\n' + chosen + '    if (i) BSDF = diffuse(N); else BSDF = emission();\n}\n')
-        module['PROGRAMS'].clear()  # Translated anew, not as a node removed at the same address was
-        surface = module['translated'](script, [])['BSDF']
-        nodes.remove(script)
+        surface = translated(script)['BSDF']
         at = module['fold'](module['mapped'](surface, lambda e: numpy.array((0.7, 0.2, 0)) if e == ('POSITION',) else
             None, {}))
         assert numpy.allclose(at[1], 1) and numpy.allclose(at[4], 0), ('osl int condition', chosen, at[1], at[4])
@@ -5713,9 +5714,7 @@ def globaled():  # OSL globals
     script = compiled(nodes, 'broken.osl', 'shader broken(output color Color = 0) {\n    float x = P[0];\n'
         '    for (int i = 0; i < 4; i++) {\n        if (x > 0.5) break;\n        if (x < 0.1) continue;\n'
         '        x = x * 2;\n    }\n    Color = x;\n}\n')
-    module['PROGRAMS'].clear()  # Translated anew, not as a node removed at the same address was
-    color = module['translated'](script, [])['Color']
-    nodes.remove(script)
+    color = translated(script)['Color']
     for p in (0.05, 0.2, 0.3, 0.6):
         value = p
         for i in range(4):
@@ -5731,9 +5730,7 @@ def globaled():  # OSL globals
             ('matrix a = matrix(1, 2, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.5, 0, 0, 1); matrix m = transpose(a) * a / 2; '
             'Color = transform(-m, P);', None)):
         script = compiled(nodes, 'turned.osl', 'shader turned(output color Color = 0) {\n    ' + body + '\n}\n')
-        module['PROGRAMS'].clear()  # Translated anew, not as a node removed at the same address was
-        color = module['translated'](script, [])['Color']
-        nodes.remove(script)
+        color = translated(script)['Color']
         for p in ((0.3, -0.2, 0.7), (1.5, 0.25, -2)):
             at = module['fold'](module['mapped'](color, lambda e: numpy.array(p) if e == ('POSITION',) else None, {}))
             k, v = numpy.array((1, 2, 2)) / 3, numpy.array(p) - (0, 0, 1)
@@ -5764,9 +5761,7 @@ def globaled():  # OSL globals
             ('catmull-rom', lambda x: catmull(knots[min(int(x * 3), 2):][:4], x * 3 - min(int(x * 3), 2)))):
         script = compiled(nodes, 'splined.osl', 'shader splined(output color Color = 0) {\n'
             f'    float k[6] = {{0, 0, 1, 0.5, 0.5, 2}};\n    Color = spline("{basis}", P[0], k);\n}}\n')
-        module['PROGRAMS'].clear()  # Translated anew, not as a node removed at the same address was
-        color = module['translated'](script, [])['Color']
-        nodes.remove(script)
+        color = translated(script)['Color']
         for p in (0.1, 0.4, 0.5, 0.9, 1.2):  # Off its segments' ends, where float and double may differ
             value = module['fold'](module['mapped'](color, lambda e: numpy.full(3, p) if e == ('POSITION',) else None,
                 {}))
@@ -5775,9 +5770,7 @@ def globaled():  # OSL globals
     script = compiled(nodes, 'left.osl', 'void f(output color c, float x) {\n    if (x > 0.5) { c = 0.5; return; }\n'
         '    else { c = 0.75; exit(); }\n}\nshader left(output color Color = 0) {\n    color c = 0;\n    f(c, P[0]);\n'
         '    Color = c + 1;\n}\n')
-    module['PROGRAMS'].clear()  # Translated anew, not as a node removed at the same address was
-    color = module['translated'](script, [])['Color']
-    nodes.remove(script)
+    color = translated(script)['Color']
     for p, value in ((0.25, 0), (0.75, 1.5)):
         at = module['fold'](module['mapped'](color, lambda e: numpy.full(3, p) if e == ('POSITION',) else None, {}))
         assert numpy.all(at == value), ('osl return or exit', p, at, value)
@@ -5911,9 +5904,7 @@ def closured():  # OSL closures
     # microfacet_f82_tint's F82 tint the surface's specular tint, as the Principled BSDF's tints its metal's edge
     script = compiled(nodes, 'tinted.osl', 'shader tinted(output closure color BSDF = 0) {\n'
         '    BSDF = microfacet_f82_tint("ggx", N, vector(0), 0.25, 0.25, color(0.8), color(0.1, 0.2, 0.9));\n}\n')
-    module['PROGRAMS'].clear()  # Translated anew, not as a node removed at the same address was
-    tint = module['fold'](module['translated'](script, [])['BSDF'])[7]
-    nodes.remove(script)
+    tint = module['fold'](translated(script)['BSDF'])[7]
     assert isinstance(tint, tuple) and tint[0] == 'SPECULAR' and numpy.allclose(tint[1], (0.1, 0.2, 0.9)), (
         'osl f82 tint', tint)
     bpy.context.window.scene = shown
