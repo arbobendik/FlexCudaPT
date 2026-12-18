@@ -3506,14 +3506,43 @@ for device in ('OPTIX', 'VULKAN'):
     assert (seen > 0.5 * due).all(), ('crossed shell dark', device)
 bpy.data.objects.remove(shell)
 
+# An IES profile's intensity at arrays of horizontal and vertical angles, of its packed counts, wrap flags, angles and
+# intensities: Catmull-Rom over the vertical angles at each horizontal one, then over those, as Blender's kernel
+def candelas(packed, h, v):
+    packed, f = packed.ravel(), numpy.float32
+    h_count, v_count, wraps = (int(x) for x in packed[:3])
+    angles, at = packed[3:3 + h_count], packed[3 + h_count:3 + h_count + v_count]
+    rows = packed[3 + h_count + v_count:][:h_count * v_count].reshape(h_count, v_count)
+    h, v = numpy.asarray(h, 'f'), numpy.asarray(v, 'f')
+    inside = (v >= at[0]) & (v < at[-1]) & (h >= angles[0]) & (h < angles[-1])
+    first = lambda angles, a: numpy.minimum(numpy.argmax(numpy.append(angles[1:], numpy.inf)[:, None] >= a.ravel(), 0)
+        .reshape(a.shape), len(angles) - 2)  # Below the first angle on not below it
+    i, j = first(angles, h), first(at, v)
+    cubic = lambda a, b, c, d, x: f(0.5) * (((d + f(3) * (b - c) - a) * x + (f(2) * a - f(5) * b + f(4) * c - d)) * x
+        + (c - a)) * x + b
+    hf = (h - angles[i]) / (angles[i + 1] - angles[i])
+    vf = (v - at[j]) / (at[numpy.minimum(j + 1, v_count - 1)] - at[j])
+    def column(k):  # Over the vertical angles at horizontal angle k
+        b, c = rows[k, j], rows[k, numpy.minimum(j + 1, v_count - 1)]
+        a = numpy.where(j > 0, rows[k, numpy.maximum(j - 1, 0)], rows[k, min(1, v_count - 1)] if wraps & 2 else b)
+        d = numpy.where(j + 2 < v_count, rows[k, numpy.minimum(j + 2, v_count - 1)],
+            rows[k, max(v_count - 2, 0)] if wraps & 4 else c)
+        return cubic(a, b, c, d, vf)
+    b, c = column(i), column(i + 1)
+    a = numpy.where(i > 0, column(numpy.maximum(i - 1, 0)), column(numpy.full_like(i, h_count - 2)) if wraps & 1 else b)
+    d = numpy.where(i + 2 < h_count, column(numpy.minimum(i + 2, h_count - 1)),
+        column(numpy.ones_like(i)) if wraps & 1 else b)
+    return numpy.where(inside, numpy.maximum(cubic(a, b, c, d, hf), 0), f(0))
+
 # Blender's lights 2 m over Lambertian 0.8, seen from above: each ring of pixels about the light holds 0.8 / pi of the
 # irradiance Cycles' conventions give there, within 3% where above a tenth of the peak and under 1% of the peak where
 # none is due. A point of 500 W, unnormalized at exposure 1 and 3000 K too; a spot of 60 degrees blended 0.3; a disk of
 # size 1, spread 30 degrees too, and emitting by its nodes a Light Falloff's quadratic, linear and constant output of
 # strength 4 and smooth 0.5, and one of a quadratic falloff of strength 20 and smooth 1 colored by a Blackbody of
-# 5000 K, its color the Planckian locus's of luminance 1; a sun of 3 W/m^2 turned 30 degrees; a point light turned 30
-# degrees about x and scaled 2 along z by the -z of the incoming direction in its space, each ring's quadrant for it; on
-# both backends
+# 5000 K, its color the Planckian locus's of luminance 1; a sun of 3 W/m^2 turned 30 degrees; an IES Texture of strength
+# 0.03 without a profile, 100 everywhere, as Cycles reads none; a point light turned 30 degrees about z by an IES
+# Texture of strength 0.01, its type C half profile front and back unlike, and one turned 30 degrees about x and scaled
+# 2 along z by the -z of the incoming direction in its space, each ring's quadrant for those two; on both backends
 scene = opened('lights', sky=(0, 0, 0))
 scene.flex_samples = 1024  # The spread's narrow beam within 2% of its truth at the ring around its peak
 scene.camera = add(bpy.data.cameras.new('lights'), (0, 0, 10))
@@ -3543,7 +3572,8 @@ for name, kind, values, irradiance in (('point', 'POINT', dict(shadow_soft_size=
         ('spread', 'AREA', dict(shape='DISK', size=1, spread=math.pi / 6), disk(math.pi / 12)),
         *((f'falloff {k}', 'AREA', dict(shape='DISK', size=1, use_nodes=True), disk(math.pi / 2,
         lambda length, k=k: 4 * length ** k * length ** 2 / (0.5 + length ** 2))) for k in range(3)),
-        ('ies', 'AREA', dict(shape='DISK', size=1, use_nodes=True), disk(math.pi / 2)),  # Its tree unknown, as main's
+        ('ies', 'AREA', dict(shape='DISK', size=1, use_nodes=True), disk(math.pi / 2) * 3),
+        ('profiled', 'POINT', dict(shadow_soft_size=0, use_nodes=True), point),
         ('turned lobe', 'POINT', dict(shadow_soft_size=0, use_nodes=True), point),
         ('blackbody', 'AREA', dict(shape='DISK', size=1, use_nodes=True), disk(math.pi / 2,
         lambda length: 20 * length ** 2 * length ** 2 / (1 + length ** 2))),
@@ -3586,15 +3616,33 @@ for name, kind, values, irradiance in (('point', 'POINT', dict(shadow_soft_size=
             -2))).reshape(3, -1)
         lights[name] = lights[name][0], (point * numpy.maximum(-turned[2].reshape(x.shape) / (2 * d), 0))[..., None] \
             * numpy.ones(3)
-    if name == 'ies':  # An IES Texture of strength 0.03 (a form passing it through read 3%)
+    if name in ('ies', 'profiled'):
         (ies := light.node_tree.nodes.new('ShaderNodeTexIES')).inputs['Strength'].default_value = 0.03
         light.node_tree.links.new(ies.outputs[0], light.node_tree.nodes['Emission'].inputs['Strength'])
+    if name == 'profiled':  # Its candelas at its angles by 4 pi / 177.83 W/sr each, cubic between, toward each pixel in
+        # the light's space
+        ies.mode, ies.inputs['Strength'].default_value = 'INTERNAL', 0.01
+        ies.ies = bpy.data.texts.new('profile')
+        ies.ies.from_string('IESNA:LM-63-2002\nTILT=NONE\n1 1000 2 7 3 1 1 0 0 0\n1 1 100\n0 30 60 90 120 150 180\n'
+            '0 90 180\n1000 900 700 400 200 100 50\n1000 600 300 150 80 40 20\n1000 800 500 250 120 60 30\n')
+        lights[name][0].rotation_euler.z = math.pi / 6
+        # Its candelas by 2 and 4 pi / 177.83 at an angle, midway between two (-a + 9 b + 9 c - d) / 16 of the four
+        # about, its type C half mirrored to the full circle, whose last angle, 360 degrees, is 2 pi in floats, not past
+        # it, so unwrapped: before 0 degrees around 0's again. At 90 degrees around 300 60 degrees down and 434.375 45
+        # degrees down, at 270 the same, at 45 around 60 down (-700 + 9 700 + 9 300 - 500) / 16 = 487.5
+        packed, scale = flex.profile(ies), 2 * 0.0706650768394
+        assert numpy.allclose(candelas(packed, numpy.radians([90, 90, 270, 270, 45]), numpy.radians([60, 45, 60, 45,
+            60])), numpy.array([300, 434.375, 300, 434.375, 487.5]) * scale, rtol=1e-5), 'ies candelas'
+        turned = numpy.array(Matrix.Rotation(math.pi / 6, 3, 'Z').transposed()) @ numpy.stack((x, y, numpy.full_like(x,
+            -2))).reshape(3, -1)
+        shone = candelas(packed, (numpy.arctan2(turned[0], turned[1]) + math.pi).reshape(x.shape), numpy.arccos(2 / d))
+        lights[name] = lights[name][0], (500 / (4 * math.pi) * 0.01 * shone * 2 / d ** 3)[..., None] * numpy.ones(3)
 rings = lambda image: numpy.array([image[(rho >= k * 0.375) & (rho < k * 0.375 + 0.375)].mean(0) for k in range(11)])
 for device in ('OPTIX', 'VULKAN'):
     preferences.device = device
     for name, (ob, irradiance) in lights.items():
         for other, _ in lights.values(): other.hide_render = other != ob
-        cells = quadrants if name == 'turned lobe' else rings  # Rings, of lights shaped about z alone
+        cells = quadrants if name in ('profiled', 'turned lobe') else rings  # Rings, of lights shaped about z alone
         measured, expected = (cells(image) for image in (render(), 0.8 / math.pi * irradiance))
         peak = expected.max()
         assert all(abs(measured[expected > 0.1 * peak] / expected[expected > 0.1 * peak] - 1) < 0.03), (name, device)
