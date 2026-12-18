@@ -125,7 +125,7 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'SKY': None, 'TOON': lambda toon: toon, 'SELECT': lambda c, a, b: numpy.where(c != 0, a, b), 'PANORAMA': None,
     'DISPERSION': lambda k: k, 'WORLD_PATH': None, 'TRIANGLE': None, 'NOISE_EXTRA': None,
     'COAT': lambda coat: coat, 'LOOP': None, 'CARRIED': None, 'NEXT': None, 'GUIDED': None, 'DLSS_GUIDED': None, 'FOOTPRINT': None,
-    'LAMP': None, 'CLOSURES': None}
+    'LAMP': None, 'CLOSURES': None, 'IES': None}
 # Surface: expressions of its normal, albedo, metallic, roughness, emissive, transparency, ior, specular tint, specular
 # level, coverage, absorption, density, scattering color, translucent color, sheen color and roughness, and anisotropy,
 # its rotation and tangent, the last six of which a program carries only marked
@@ -384,6 +384,7 @@ def table(node):  # Colors of a wavelength, blackbody, ramp or curves node, RGB 
     elif node.type in ('BLACKBODY', 'PRINCIPLED_VOLUME'):
         colors = [(*Color(xyz / xyz[1]).from_xyz_d65_to_scene_linear(), 1) for xyz in radiated()]
     elif node.type == 'VALTORGB': colors = [node.color_ramp.evaluate(i / 255) for i in range(256)]
+    elif node.type == 'TEX_IES': colors = profile(node)
     else:
         mapping, curves = rebuilt(node.mapping), [*node.mapping.curves]
         rgb = node.type == 'CURVE_RGB'
@@ -391,6 +392,82 @@ def table(node):  # Colors of a wavelength, blackbody, ramp or curves node, RGB 
             :3]), 1] for x in numpy.linspace(*span(node), 256)]
     TABLES[key] = colors
     return colors
+
+LIBC = ctypes.CDLL(None if os.name == 'posix' else 'msvcrt')  # strtod and strtol, which read an IES file's numbers
+LIBC.strtod.restype, LIBC.strtol.restype = ctypes.c_double, ctypes.c_long
+# Of an IES Texture node, its file or text read and processed as Cycles' IESFile does, in its float arithmetic, then as
+# floats four to a texel: the counts of horizontal and vertical angles; whether the horizontal ones, the first vertical
+# one and the last wrap, in bits 0 to 2; the angles in radians; per horizontal angle its intensities by vertical angle.
+# None where Cycles reads none, which reads 100 in every direction.
+def profile(node):
+    if node.mode == 'INTERNAL':
+        text = ''.join(line.body + '\n' for line in node.ies.lines).encode() if node.ies else b''
+    else:
+        path = bpy.path.abspath(node.filepath, library=node.id_data.library)
+        text = b''
+        if node.filepath and os.path.isfile(path):
+            with open(path, 'rb') as file: text = file.read()
+    raw = text.replace(b',', b' ')
+    buffer, end, ended = ctypes.create_string_buffer(raw), ctypes.c_void_p(), raw.split(b'\0')[0]  # Read as strstr
+    base, at, errors = ctypes.addressof(buffer), ended.find(b'\nTILT='), []
+    if at < 0: return None
+    def read(parse, *radix):  # A number on, as the parser's get_double or get_long; none at the end or after an error
+        nonlocal at
+        if at is None or at >= len(raw) or raw[at] == 0: return errors.append(at) or 0
+        value = parse(ctypes.c_void_p(base + at), ctypes.byref(end), *radix)
+        at = end.value - base if end.value != base + at else errors.append(at)
+        return 0 if at is None else value
+    if raw.startswith(b'\nTILT=INCLUDE', at):  # Its tilt skipped
+        at += 13
+        read(LIBC.strtod)
+        for _ in range(2 * ctypes.c_int(read(LIBC.strtol, 10)).value):
+            if errors: break
+            read(LIBC.strtod)
+    else:  # Past its line
+        at = ended.find(b'\n', at + 1)
+        at = None if at < 0 else at
+    if at is None or at >= len(raw) or raw[at] == 0: return None
+    at += 1
+    read(LIBC.strtol, 10), read(LIBC.strtod)  # Lamps and lumens per lamp
+    factor = read(LIBC.strtod)
+    v_count, h_count, kind = (ctypes.c_int(read(LIBC.strtol, 10)).value for _ in range(3))
+    if kind not in (1, 2, 3): return None
+    read(LIBC.strtol, 10), read(LIBC.strtod), read(LIBC.strtod), read(LIBC.strtod)  # Units, width, length, height
+    factor *= read(LIBC.strtod)  # Ballast factor
+    factor *= read(LIBC.strtod)  # Ballast-lamp photometric factor
+    read(LIBC.strtod)  # Input watts
+    factor *= 0.0706650768394  # Candela to W/sr: 4 pi / 177.83
+    if errors or v_count < 1 or h_count < 1: return None
+    f = numpy.float32
+    v = [f(read(LIBC.strtod)) for _ in range(v_count)]
+    h = [f(read(LIBC.strtod)) for _ in range(h_count)]
+    rows = [numpy.array([factor * read(LIBC.strtod) for _ in range(v_count)], 'f') for _ in range(h_count)]
+    if errors: return None
+    close = lambda a, b: abs(f(a) - f(b)) < f(1e-4)
+    if kind == 1:  # Type C: to 0 to 360 degrees, mirroring a quadrant or half, closing a gap at 360 evenly spaced
+        if close(h[0], 90): h = [a - f(90) for a in h]
+        if len(h) == 1: h, rows = [f(0), f(360)], rows * 2
+        for half in (90, 180):
+            if close(h[-1], half): h, rows = h + [f(2 * half) - a for a in h[-2::-1]], rows + rows[-2::-1]
+        if close(h[0], 0) and not close(h[-1], 360) and (close(h[-1] - h[-2], f(360) - h[-1])
+                or close(h[1] - h[0], f(360) - h[-1])):
+            h, rows = h + [f(360)], rows + rows[:1]
+    if kind == 3:  # Type A: -90 to 90 degrees to 270 to 90, mirrored about 0 if it starts there
+        v = [a + f(90) for a in v]
+        h, rows = [f(180) - a for a in h[::-1]] + ([f(180) + a for a in h[1:]] if close(h[0], 0) else []), \
+            rows[::-1] + (rows[1:] if close(h[0], 0) else [])
+    if kind == 2:  # Type B: its axes swapped, each mirrored about 0 if it starts there, else shifted by 90 degrees
+        rows, h, v = [*numpy.array(rows).T], v, h
+        if close(h[0], 0): h, rows = [f(90) - a for a in h[:0:-1]] + [f(90) + a for a in h], rows[:0:-1] + rows
+        else: h = [a + f(90) for a in h]
+        if close(v[0], 0): v, rows = [f(90) - a for a in v[:0:-1]] + [f(90) + a for a in v], [
+            numpy.concatenate((row[:0:-1], row)) for row in rows]
+        else: v = [a + f(90) for a in v]
+    h, v = (numpy.array(a, 'f') * (f(math.pi) / f(180)) for a in (h, v))
+    wraps = int(h[0] < f(1e-7) and h[-1] > f(2 * math.pi) - f(1e-7)) | int(v[0] < f(1e-7)) << 1 \
+        | int(v[-1] > f(math.pi) - f(1e-7)) << 2
+    packed = numpy.concatenate(([len(h), len(v), wraps], h, v, *rows)).astype('f')
+    return numpy.concatenate((packed, numpy.zeros(-len(packed) % 4, 'f'))).reshape(-1, 4)
 
 def decode(srgb):  # sRGB to linear
     return numpy.where(srgb <= 0.04045, srgb / 12.92, ((srgb + 0.055) / 1.055) ** 2.4)
@@ -451,6 +528,8 @@ def texture(source, textures, texels):
             if srgb: list(pool.map(lambda s: rgb.__setitem__(s, decode(rgb[s])), chunks(len(rgb))))
             if straight: pixels.reshape(-1, 4)[:, :3] *= pixels.reshape(-1, 4)[:, 3:]
             mean = pixels.reshape(-1, 4).mean(0)
+        if source.type == 'TEX_IES':  # A profile's, its intensities'
+            mean = numpy.full(4, pixels[3 + int(pixels[0]) + int(pixels[1]):][:int(pixels[0] * pixels[1])].mean())
         extension = key[1] if not ramp else 'EXTEND' if source.type == 'TEX_SKY' else 'REPEAT'  # A sky's poles apart
         textures[key] = (sum(map(len, texels)) // 4, width, height | ('REPEAT', 'EXTEND', 'CLIP', 'MIRROR').index(
             extension) << 24 | packed << 26 | (packed and srgb) << 29, mean)
@@ -617,8 +696,8 @@ def bounds(expression, boxes, memo):
         return value, value
     if id(expression) in memo: return memo[id(expression)]
     name, *operands = expression
-    parts = [] if name in (*READS, 'UNASSOCIATE') or name in boxes or name == 'GRID' and 'CELL' not in boxes else [
-        bounds(o, boxes, memo) for o in operands[:1]] if name == 'GRID' else [bounds(o, boxes, memo)
+    parts = [] if name in (*READS, 'UNASSOCIATE', 'IES') or name in boxes or name == 'GRID' and 'CELL' not in boxes \
+        else [bounds(o, boxes, memo) for o in operands[:1]] if name == 'GRID' else [bounds(o, boxes, memo)
         for o in operands[1:3]] if name == 'NOISE' else [bounds(o, boxes, memo) for o in operands]  # A noise's range
     # whatever its point, a grid's its point's in a majorant cell
     product = lambda a, b: (numpy.min(c := [x * y for x in a for y in b], 0), numpy.max(c, 0))
@@ -648,6 +727,8 @@ def bounds(expression, boxes, memo):
         reached = values[near[2]:far[2] + 1, near[1]:far[1] + 1, near[0]:far[0] + 1].ravel()
         if (low < 0).any() or (high > size - 1).any() or not reached.size: reached = numpy.append(reached, 0)
         box = numpy.full(3, reached.min()), numpy.full(3, reached.max())
+    elif name == 'IES':  # Cubic in each angle by weights of absolute sum at most 5 / 4, clamped at 0
+        box = numpy.zeros(3), numpy.full(3, 25 / 16 * numpy.abs(table(operands[1])[1:]).max())
     elif name == 'GRID': box = numpy.full(3, operands[1].values.min()), numpy.full(3, operands[1].values.max())
     elif name == 'DIVIDE' and isinstance(operands[0], tuple) and operands[0][0] == 'GRID' and operands[0][2].over:
         box = operands[0][2].straight  # A premultiplied grid over its alpha: a blend of its straight values, or 0
@@ -947,7 +1028,8 @@ def emit(expression, ops, textures, texels, alphas, uses, slots=None, shift=None
         elif uses[key][0] > 1: slots[key] = len(slots); ops[-1] = (*ops[-1], None, slots[key])
         return numpy.ones(3)
     source = operands[-1] if name in READS else None
-    payload = texture(operands.pop(), textures, texels) if name in (*READS, 'GRID') else (0, 0, 0, numpy.ones(4))
+    payload = texture(operands.pop(), textures, texels) if name in (*READS, 'GRID', 'IES') else (0, 0, 0,
+        numpy.ones(4))
     if name == 'EQUIRECTANGULAR' and len(operands) > 1: payload = operands.pop(), 0, 0, numpy.ones(4)  # Its rows'
     # In bits 20 on of its width, log2 of how far its point moves per unit of the UVs in 64ths, by which its mip level
     # follows the ray's cone; reads not by the UVs or not affine in them, and those of UNFILTERED attributes, at level
@@ -1603,7 +1685,10 @@ NODES = {'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs
     'LIGHT_PATH': lambda node, inputs, index: ('LIGHT_PATH', index)
         if index in (0, 1, 2, 3, 5, 6, 8, 9) else resolve(node.outputs[index]),
     'TEX_NOISE': noise, 'TEX_WHITE_NOISE': white_noise, 'TEX_GRADIENT': gradient, 'TEX_CHECKER': checker,
-    'TEX_WAVE': wave, 'TEX_VORONOI': voronoi, 'TEX_MAGIC': magic, 'TEX_BRICK': brick}
+    'TEX_WAVE': wave, 'TEX_VORONOI': voronoi, 'TEX_MAGIC': magic, 'TEX_BRICK': brick,
+    # Its strength by its profile along its vector, without one the incoming direction in object space, as Cycles'
+    'TEX_IES': lambda node, inputs, index: ('MULTIPLY', inputs[1], 100 if table(node) is None else ('IES',
+        point_of(node, inputs[0], ('TRANSFORM', ('INCOMING',), 5)), node))}
 NODES |= {'TEX_ENVIRONMENT': NODES['TEX_IMAGE'], 'MIX_SHADER': NODES['MIX'], 'MIX_RGB': NODES['MIX'],
     'VECT_MATH': NODES['MATH']}
 
@@ -3687,7 +3772,7 @@ class Flex(bpy.types.RenderEngine):
             textures
         if not shaded:  # The texels the materials' programs read first, then those only bakes read, flagged in bit 30;
             starts = numpy.cumsum([0, *map(len, texels)])[:-1] // 4  # the images they read apart, by their index,
-            read = {texel for code, texel, _, height in ops if [*OPS][code & CODE] in (*READS, 'GRID')  # in 31
+            read = {texel for code, texel, _, height in ops if [*OPS][code & CODE] in (*READS, 'GRID', 'IES')  # in 31
                 and not height >> 28 & 1}
             image = {entry[0]: entry[1:3] for key, entry in textures.items() if isinstance(key, tuple)}  # Width, height
             apart = [1 if k > 0 and first not in read else 2 if first in image and len(entry) else 0  # An empty entry
@@ -3710,7 +3795,7 @@ class Flex(bpy.types.RenderEngine):
                 at[first], counts[side] = (counts[side], side), counts[side] + (len(entry) // 4 if side < 2 else 1)
             def relocated(ops):  # Of their reads' and tiles' firsts, those piped apart flagged
                 return [(code, at[texel][0], width, height | at[texel][1] << 30 | form(texel))
-                    if (code == 0 or [*OPS][code & CODE] in (*READS, 'GRID')) and not height >> 28 & 1
+                    if (code == 0 or [*OPS][code & CODE] in (*READS, 'GRID', 'IES')) and not height >> 28 & 1
                     else (code, texel, width, height)
                     for code, texel, width, height in ops]
             ops[:], aside[0][:] = relocated(ops), relocated(aside[0])
