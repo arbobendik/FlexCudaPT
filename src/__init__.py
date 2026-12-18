@@ -858,6 +858,17 @@ def lamp_power(emission, floor):
         else triple(emit(emission, [], {}, [], (), {})))
     return max(power, floor) if isinstance(fold(emission), tuple) else power
 
+# A light's expression, its transforms between object and world, modes 0 to 5, by the light's matrix as constants
+def axed(expression, matrix, memo):
+    def change(e):
+        if e[0] != 'TRANSFORM' or e[2] >= 6: return None
+        v, mode, m, t = axed(e[1], matrix, memo), e[2], numpy.array(matrix.to_3x3()), numpy.array(matrix.translation)
+        if mode == 3: v = 'SUBTRACT', v, t
+        v = vector(*(('DOT_PRODUCT', v, row) for row in (m.T if mode == 5 else m if mode < 2 else numpy.linalg.inv(m).T
+            if mode == 2 else numpy.linalg.inv(m))))
+        return normalize(v) if mode in (2, 5) else ('ADD', v, t) if mode == 0 else v
+    return mapped(expression, change, memo)
+
 def mapped(expression, change, memo):  # The expression, or a surface, its parts changed where change gives a value
     if isinstance(expression, list): return [mapped(part, change, memo) for part in expression]  # (not None), each
     if not isinstance(expression, tuple): return expression  # shared part once and shared still
@@ -3560,6 +3571,9 @@ class Flex(bpy.types.RenderEngine):
                 if light.use_nodes and light.node_tree and known(light.node_tree) and (out :=
                     light.node_tree.get_output_node('CYCLES')):  # By its nodes, as Cycles', unless one is unknown
                     emission = 'MULTIPLY', emission, resolve(out.inputs['Surface'])[4]
+                # Its nodes' transforms between object and world by its matrix, which its program holds as constants
+                axial = any(e[0] == 'TRANSFORM' and e[2] < 6 for e in walked([emission]))
+                emission = axed(emission, instance.matrix_world, {})
                 if isinstance(light, types.SimpleNamespace):  # A sky's sun, through the world's emission
                     emission = 'MULTIPLY', emission, light.emission
                 shaped, unshaped = 1, emission
@@ -3583,7 +3597,7 @@ class Flex(bpy.types.RenderEngine):
                 # Its rows, its power that of its emission unshaped a unit away, as a hint takes
                 # it, and its cone along -z, and its emission; moved, its rows alone, but a spot's or a shaped area
                 # light's, whose program holds its axis: all anew
-                if moved and (light.type == 'SPOT' or light.type == 'AREA' and light.spread < math.pi):
+                if moved and (light.type == 'SPOT' or light.type == 'AREA' and light.spread < math.pi or axial):
                     return self.start(depsgraph, keeping)
                 lights += [(*(SUN_FAR * z if light.type == 'SUN' else instance.matrix_world.translation), radius),
                     (*a, ellipse or soft), (*b, math.pi * lamp_power(unshaped, 1e-3 * radiance * sum(light.color)) * area),

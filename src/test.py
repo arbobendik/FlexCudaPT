@@ -3476,7 +3476,9 @@ bpy.data.objects.remove(shell)
 # none is due. A point of 500 W, unnormalized at exposure 1 and 3000 K too; a spot of 60 degrees blended 0.3; a disk of
 # size 1, spread 30 degrees too, and emitting by its nodes a Light Falloff's quadratic, linear and constant output of
 # strength 4 and smooth 0.5, and one of a quadratic falloff of strength 20 and smooth 1 colored by a Blackbody of
-# 5000 K, its color the Planckian locus's of luminance 1; a sun of 3 W/m^2 turned 30 degrees; on both backends
+# 5000 K, its color the Planckian locus's of luminance 1; a sun of 3 W/m^2 turned 30 degrees; a point light turned 30
+# degrees about x and scaled 2 along z by the -z of the incoming direction in its space, each ring's quadrant for it; on
+# both backends
 scene = opened('lights', sky=(0, 0, 0))
 scene.flex_samples = 1024  # The spread's narrow beam within 2% of its truth at the ring around its peak
 scene.camera = add(bpy.data.cameras.new('lights'), (0, 0, 10))
@@ -3494,6 +3496,8 @@ def disk(half, falloff=lambda length: 1):  # Its irradiance, by the half angle o
         if half < math.pi / 2 else 1
     return (2000 / math.pi ** 2 * cosine ** 4 / 4 * spread * falloff(2 / cosine) * r / 48 * math.pi / 24).sum((2, 3))
 point = 500 / (4 * math.pi) * 2 / d ** 3
+quadrants = lambda image, x=x, y=y: numpy.array([image[(rho >= k * 0.375) & (rho < k * 0.375 + 0.375) & ((x > 0)
+    == q // 2) & ((y > 0) == q % 2)].mean(0) for k in range(11) for q in range(4)])
 t = numpy.clip((2 / d - math.cos(math.pi / 6)) / ((1 - math.cos(math.pi / 6)) * 0.3), 0, 1)
 lights = {}
 for name, kind, values, irradiance in (('point', 'POINT', dict(shadow_soft_size=0), point),
@@ -3505,6 +3509,7 @@ for name, kind, values, irradiance in (('point', 'POINT', dict(shadow_soft_size=
         *((f'falloff {k}', 'AREA', dict(shape='DISK', size=1, use_nodes=True), disk(math.pi / 2,
         lambda length, k=k: 4 * length ** k * length ** 2 / (0.5 + length ** 2))) for k in range(3)),
         ('ies', 'AREA', dict(shape='DISK', size=1, use_nodes=True), disk(math.pi / 2)),  # Its tree unknown, as main's
+        ('turned lobe', 'POINT', dict(shadow_soft_size=0, use_nodes=True), point),
         ('blackbody', 'AREA', dict(shape='DISK', size=1, use_nodes=True), disk(math.pi / 2,
         lambda length: 20 * length ** 2 * length ** 2 / (1 + length ** 2))),
         ('turned sun', 'SUN', dict(energy=3, angle=math.pi / 2), numpy.full_like(x, 3 * math.cos(math.pi / 6))),
@@ -3529,6 +3534,23 @@ for name, kind, values, irradiance in (('point', 'POINT', dict(shadow_soft_size=
         x, y = planckian(5000)
         hue = Color((x / y, 1, (1 - x - y) / y)).from_xyz_d65_to_scene_linear()
         lights[name] = lights[name][0], lights[name][1] * hue
+    if name == 'turned lobe':  # Turned 30 degrees about x and scaled 2 along z, its strength the incoming direction's
+        # -z in object space, Geometry's Incoming through a Vector Transform of a vector, by the inverse of its matrix,
+        # none behind
+        tree, nodes = light.node_tree, light.node_tree.nodes
+        (into := nodes.new('ShaderNodeVectorTransform')).vector_type = 'VECTOR'
+        into.convert_from, into.convert_to = 'WORLD', 'OBJECT'
+        (down := nodes.new('ShaderNodeVectorMath')).operation, down.inputs[1].default_value = 'DOT_PRODUCT', (0, 0, -1)
+        (lobe := nodes.new('ShaderNodeMath')).operation, lobe.inputs[1].default_value = 'MAXIMUM', 0
+        for a, b in ((nodes.new('ShaderNodeNewGeometry').outputs['Incoming'], into.inputs['Vector']),
+                (into.outputs[0], down.inputs[0]), (down.outputs['Value'], lobe.inputs[0]), (lobe.outputs[0],
+                nodes['Emission'].inputs['Strength'])):
+            tree.links.new(a, b)
+        lights[name][0].rotation_euler.x, lights[name][0].scale.z = math.pi / 6, 2
+        turned = numpy.array(Matrix.Rotation(math.pi / 6, 3, 'X').transposed()) @ numpy.stack((x, y, numpy.full_like(x,
+            -2))).reshape(3, -1)
+        lights[name] = lights[name][0], (point * numpy.maximum(-turned[2].reshape(x.shape) / (2 * d), 0))[..., None] \
+            * numpy.ones(3)
     if name == 'ies':  # An IES Texture of strength 0.03 (a form passing it through read 3%)
         (ies := light.node_tree.nodes.new('ShaderNodeTexIES')).inputs['Strength'].default_value = 0.03
         light.node_tree.links.new(ies.outputs[0], light.node_tree.nodes['Emission'].inputs['Strength'])
@@ -3537,7 +3559,8 @@ for device in ('OPTIX', 'VULKAN'):
     preferences.device = device
     for name, (ob, irradiance) in lights.items():
         for other, _ in lights.values(): other.hide_render = other != ob
-        measured, expected = rings(render()), rings(0.8 / math.pi * irradiance)
+        cells = quadrants if name == 'turned lobe' else rings  # Rings, of lights shaped about z alone
+        measured, expected = (cells(image) for image in (render(), 0.8 / math.pi * irradiance))
         peak = expected.max()
         assert all(abs(measured[expected > 0.1 * peak] / expected[expected > 0.1 * peak] - 1) < 0.03), (name, device)
         assert all(measured[expected == 0] < 0.01 * peak), (name, device, 'none due')
@@ -3553,18 +3576,19 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     strays = [stray(name) for name in ('disk', 'falloff 0', 'falloff 1', 'falloff 2')]
     assert max(strays[1:]) < 1.5 * strays[0], ('falloff samples', preferences.device, strays)
 scene.flex_samples, scene.flex_restir = 1024, True
-# Turned or moved, a spot exports anew, as its program holds its cone's axis and its rows its place
-spot = lights['spot'][0]
-for other, _ in lights.values(): other.hide_render = other != spot
-bpy.context.view_layer.update()
-exporter = exported(depsgraph := bpy.context.evaluated_depsgraph_get())
-# Anew, as an update can
-exporter.start = lambda depsgraph, keeping=False: Viewport.engine.start(exporter, depsgraph, keeping)
-for vector, kind in ((spot.location, flex.SCENE), (spot.rotation_euler, flex.SCENE)):
-    vector.x, exporter.requests = 0.5, io.BytesIO()
+# Turned or moved, a spot exports anew, as its program holds its cone's axis and its rows its place, and so does a light
+# whose nodes transform between object and world, its program holding its axes
+for spot in (lights['spot'][0], lights['turned lobe'][0]):
+    for other, _ in lights.values(): other.hide_render = other != spot
     bpy.context.view_layer.update()
-    exporter.start(updated(depsgraph, spot))
-    assert numpy.frombuffer(exporter.requests.getvalue(), 'I', count=1)[0] == kind, ('spot update', kind)
+    exporter = exported(depsgraph := bpy.context.evaluated_depsgraph_get())
+    # Anew, as an update can
+    exporter.start = lambda depsgraph, keeping=False: Viewport.engine.start(exporter, depsgraph, keeping)
+    for vector, kind in ((spot.location, flex.SCENE), (spot.rotation_euler, flex.SCENE)):
+        vector.x, exporter.requests = 0.5, io.BytesIO()
+        bpy.context.view_layer.update()
+        exporter.start(updated(depsgraph, spot))
+        assert numpy.frombuffer(exporter.requests.getvalue(), 'I', count=1)[0] == kind, ('spot update', spot.name, kind)
 # Moved, a point light updates its rows alone, kept as rendered anew
 point = lights['point'][0]
 for other, _ in lights.values(): other.hide_render = other != point
