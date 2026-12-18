@@ -3893,7 +3893,9 @@ sheen_path()
 # A world reading Light Path lights a glossy sphere alike through its sampled sky and its escaping rays: a white sky of
 # strength 1 to diffuse rays and 0.5 to every other, over a white dielectric sphere of roughness 0.4 and IOR 1.5 seen
 # whole by an orthographic camera, its disk's mean with Sample World Light within 1% of the mean without, on both
-# backends; a sky sample asked the world as the camera sees it lit the diffuse lobe at the camera's 0.5, not 1
+# backends; a sky sample asked the world as the camera sees it lit the diffuse lobe at the camera's 0.5, not 1. So too
+# for a sky of strength 1 to rays of Ray Depth below 2.5 and 0.5 to deeper: a sky sample from the sphere asks the world
+# at the depth its escapes reach it at, 2, not 3
 def world_by_lobe():  # A sampled sky's world per lobe
     lit = new('world by lobe', sky=(1, 1, 1))
     lit.flex_samples, lit.flex_restir = 256, False
@@ -3912,15 +3914,19 @@ def world_by_lobe():  # A sampled sky's world per lobe
     nodes, links = lit.world.node_tree.nodes, lit.world.node_tree.links
     half = nodes.new('ShaderNodeMath')
     half.operation, half.inputs[1].default_value, half.inputs[2].default_value = 'MULTIPLY_ADD', 0.5, 0.5
-    links.new(nodes.new('ShaderNodeLightPath').outputs['Is Diffuse Ray'], half.inputs[0])
+    path, early = nodes.new('ShaderNodeLightPath'), nodes.new('ShaderNodeMath')
+    early.operation, early.inputs[1].default_value = 'LESS_THAN', 2.5
+    links.new(path.outputs['Ray Depth'], early.inputs[0])
     links.new(half.outputs[0], nodes['Background'].inputs['Strength'])
     x, y = numpy.meshgrid(numpy.arange(SIZE) + 0.5, numpy.arange(SIZE) + 0.5)
     disk = numpy.hypot(x - SIZE / 2, y - SIZE / 2) < 0.35 * SIZE  # Inside the sphere's silhouette of radius 0.4
-    for preferences.device in ('OPTIX', 'VULKAN'):
-        means = []
-        for lit.world.flex_sample_light in (True, False):
-            means.append(render(lit).mean(2)[disk].mean())
-        assert abs(means[0] / means[1] - 1) < 0.01, ('world by lobe', preferences.device, means)
+    for read in (path.outputs['Is Diffuse Ray'], early.outputs[0]):
+        links.new(read, half.inputs[0])
+        for preferences.device in ('OPTIX', 'VULKAN'):
+            means = []
+            for lit.world.flex_sample_light in (True, False):
+                means.append(render(lit).mean(2)[disk].mean())
+            assert abs(means[0] / means[1] - 1) < 0.01, ('world by lobe', read.name, preferences.device, means)
     preferences.device = device
 world_by_lobe()
 
