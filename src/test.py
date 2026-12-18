@@ -259,6 +259,11 @@ def translated(script):  # The Script node's outputs translated, the node remove
     outputs = module['translated'](script, [])
     script.id_data.nodes.remove(script)
     return outputs
+def updating(handler, change=lambda: None):  # The change made and the view layer updated under the depsgraph handler
+    bpy.app.handlers.depsgraph_update_post.append(handler)
+    change()
+    bpy.context.view_layer.update()
+    bpy.app.handlers.depsgraph_update_post.remove(handler)
 def rejected():  # What Blender reports on stderr meanwhile of an export raising in a depsgraph handler
     def capturing():  # The handler and the capture around the with block
         reported, stderr, export = io.StringIO(), sys.stderr, lambda _, graph: exported(graph)
@@ -2402,8 +2407,7 @@ def volumed():  # Volume objects
         updates = []
         handler = lambda scene, graph: updates.extend(types.SimpleNamespace(id=u.id, **{k: getattr(u, k) for k in
             ('is_updated_geometry', 'is_updated_transform', 'is_updated_shading')}) for u in graph.updates)
-        bpy.app.handlers.depsgraph_update_post.append(handler)
-        change(), bpy.context.view_layer.update(), bpy.app.handlers.depsgraph_update_post.remove(handler)
+        updating(handler, change)
         depsgraph = bpy.context.evaluated_depsgraph_get()
         return types.SimpleNamespace(scene_eval=depsgraph.scene_eval, object_instances=depsgraph.object_instances,
             scene=depsgraph.scene, mode=depsgraph.mode, updates=updates)
@@ -3186,9 +3190,7 @@ scene.world.node_tree.links.new(glow.outputs[0], scene.world.node_tree.nodes['Wo
 failing, raised = Viewport(), []
 pipes, failing.requests, failing.answers = (failing.requests, failing.answers), io.BytesIO(), io.BytesIO()
 def handled(_, graph): raised.append(True), failing.view_update(context, graph)
-bpy.app.handlers.depsgraph_update_post.append(handled)
-bpy.context.view_layer.update()
-bpy.app.handlers.depsgraph_update_post.remove(handled)
+updating(handled)
 with offscreen.bind():
     gpu.state.active_framebuffer_get().clear(color=(0, 0, 0, 0))
     failing.view_draw(context, bpy.context.evaluated_depsgraph_get())
@@ -3225,9 +3227,7 @@ def cameraed():  # A moved camera's updates
         run = lambda _, graph: Viewport.engine.start(exporter, graph)
         kinds[:], exporter.requests = [], types.SimpleNamespace(writelines=lambda parts: kinds.append(struct.unpack(
             '<I', (parts := [*parts])[0][:4])[0]))
-        bpy.app.handlers.depsgraph_update_post.append(run)
-        bpy.context.view_layer.update()
-        bpy.app.handlers.depsgraph_update_post.remove(run)
+        updating(run)
         return kinds[0] if kinds else None
     moving.camera.location.x, color.default_value = 0.5, (0.2, 0.4, 0.6, 1)
     assert piped() == flex.UPDATE and kinds == [flex.UPDATE, flex.STEPS], ('camera and child moved', kinds)
@@ -4060,11 +4060,9 @@ scene.render.use_persistent_data = False
 moving = exported()
 moving.start = lambda depsgraph, keeping=False: Viewport.engine.start(moving, depsgraph, keeping)
 moving.requests, run = io.BytesIO(), lambda _, graph: Viewport.engine.start(moving, graph, True)
-bpy.app.handlers.depsgraph_update_post.append(run)
 scene.camera.location.x, scene.camera.data.lens = 0.1, scene.camera.data.lens + 1
 floor.inputs['Base Color'].default_value = (0.6, 0.3, 0.2, 1)
-bpy.context.view_layer.update()
-bpy.app.handlers.depsgraph_update_post.remove(run)
+updating(run)
 assert moving.requests.getvalue()[:4] == struct.pack('<I', flex.STEPS), 'camera with a value'
 # An object moved where an Action re-tags another's material at the frame, as each F12 evaluates it, with a value
 # edited beside it: a kept engine's F12 pipes the moves, then the steps, no scene, and renders as an F12 anew
@@ -4097,10 +4095,7 @@ def piped(edit):  # What a kept export pipes for the edit
     kept = exported()
     kept.start = lambda depsgraph, keeping=False: Viewport.engine.start(kept, depsgraph, keeping)
     kept.requests, run = io.BytesIO(), lambda _, graph: Viewport.engine.start(kept, graph, True)
-    bpy.app.handlers.depsgraph_update_post.append(run)
-    edit()
-    bpy.context.view_layer.update()
-    bpy.app.handlers.depsgraph_update_post.remove(run)
+    updating(run, edit)
     return kept.requests.getvalue()[:4]
 assert piped(lambda: setattr(scene.camera.data, 'clip_start', 0.5)) == struct.pack('<I', flex.SCENE), 'boxed near plane'
 # A move leaving the box as it is, its near plane's center within what else the box holds, pipes nothing; one taking
