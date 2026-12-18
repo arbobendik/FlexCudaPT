@@ -974,6 +974,7 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
         CASE(DISPERSION) break;
         CASE(COAT) break;
         CASE(CLOSURES) break;
+        CASE(REFRACTIVE) break;
         CASE(HAIR) top[-1] = op_HAIR(x, top[-1]); break;
         CASE(UV) *top++ = op_UV(x); break;
         CASE(GENERATED) *top++ = op_GENERATED(x); break;
@@ -1063,7 +1064,8 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
         used(DISPERSION) && top - stack > 24 ? stack[24].x : 0,
         used(COAT) && top - stack > 27 ? stack[25] : make_float3(0, 0.03f, 1.5f),
         used(COAT) && top - stack > 27 ? stack[26] : make_float3(1, 1, 1),
-        used(COAT) && top - stack > 27 ? stack[27] : make_float3(0, 0, 0)};
+        used(COAT) && top - stack > 27 ? stack[27] : make_float3(0, 0, 0),
+        used(REFRACTIVE) && top - stack > 28 ? stack[28].x : 0};
 }
 // Object-space MikkTSpace frame interpolated at the triangle's barycentrics
 __device__ SlangMatrix<float, 3, 3> tangentSpace(const float4* p, float3 n, float s, float t) {

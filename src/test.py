@@ -6322,8 +6322,9 @@ for low, high, rtol in ((0.9, 1, (0.01, 0.03, 0.04)), (0.4, 0.6, (0.01, 0.03, 0.
     print('COAT colored at cosines', low, high, pixels[ring].mean(0), 'derived', returned[ring].mean(0), flush=True)
     assert numpy.all(numpy.isclose(pixels[ring].mean(0), returned[ring].mean(0), rtol=rtol)), 'coat over color'
 # A Ray Portal BSDF with neither position nor direction linked lets rays on as they were, tinted by its color: in front
-# of the white sky it reads that color. The Refraction BSDF renders as the Glass BSDF, with Fresnel reflection, which a
-# surface needs to keep the light it does not transmit: a closed sphere of it under the white sky is the glass one
+# of the white sky it reads that color. The Refraction BSDF refracts alone, as Cycles': a smooth closed sphere of it
+# under the white sky, never reflecting inside, reads 1; a rough one (0.5) loses what its microfacets would reflect
+# inside, no reflection taking it on, and reads below 1 at its center
 scene = new('portal', samples=64, sky=(1, 1, 1))
 scene.camera = add(bpy.data.cameras.new('portal view'), (0, 0, 1))
 scene.camera.data.angle, scene.flex_restir = 0.5, False
@@ -6347,14 +6348,34 @@ bpy.data.objects['portal'].hide_render, scene.camera.location.z, scene.cycles.ma
 spheres = shape('refraction', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=64, v_segments=32, radius=1),
     (0, 0, 0)).id_data
 bpy.data.meshes['refraction'].shade_smooth()
+shader = spheres.nodes.new('ShaderNodeBsdfRefraction')
+spheres.links.new(shader.outputs[0], spheres.get_output_node('CYCLES').inputs['Surface'])
 renders = []
-for kind in ('ShaderNodeBsdfRefraction', 'ShaderNodeBsdfGlass'):
-    shader = spheres.nodes.new(kind)
+for r in (0, 0.5):
+    shader.inputs['Roughness'].default_value, shader.inputs['IOR'].default_value = r, 1.5
+    renders.append(render()[24:40, 24:40].mean())
+print('REFRACTION spheres', renders, flush=True)
+assert 0.99 <= renders[0] <= 1.002 and renders[1] < 0.98, ('refraction alone', renders)
+
+# Nor does it reflect off a pane: a smooth one of IOR 1.5 before the black sky, an emitter of 10 behind the camera,
+# reads black, where a glass one shows the emitter's reflection
+scene = new('refraction pane', samples=16, sky=(0, 0, 0))
+scene.camera = add(bpy.data.cameras.new('pane view'), (0, 0, 4))
+scene.camera.data.angle, scene.flex_restir = 0.5, False
+pane = shape('pane', lambda bm: bmesh.ops.create_grid(bm, size=4), (0, 0, 0)).id_data
+above = shape('pane lamp', lambda bm: bmesh.ops.create_grid(bm, size=8), (0, 0, 6), (math.pi, 0, 0)).id_data
+above.nodes.remove(above.nodes['Principled BSDF'])
+above.links.new(above.nodes.new('ShaderNodeEmission').outputs[0], above.get_output_node('CYCLES').inputs['Surface'])
+above.nodes['Emission'].inputs['Strength'].default_value = 10
+panes = {}
+for kind in ('Refraction', 'Glass'):
+    shader = pane.nodes.new('ShaderNodeBsdf' + kind)
     shader.inputs['Roughness'].default_value, shader.inputs['IOR'].default_value = 0, 1.5
-    spheres.links.new(shader.outputs[0], spheres.get_output_node('CYCLES').inputs['Surface'])
-    renders.append(render())
-print('REFRACTION furnace', renders[0][24:40, 24:40].mean(), flush=True)
-assert numpy.array_equal(*renders) and 0.99 <= renders[0][24:40, 24:40].mean() <= 1.002, 'refraction as glass'
+    pane.links.new(shader.outputs[0], pane.get_output_node('CYCLES').inputs['Surface'])
+    panes[kind] = render()
+print('REFRACTION pane', panes['Refraction'].max(), panes['Glass'].mean(), flush=True)
+assert panes['Refraction'].max() == 0 and panes['Glass'].mean() > 0, ('refraction reflects nothing',
+    panes['Refraction'].max(), panes['Glass'].mean())
 
 # Dispersion, k = Scale / Abbe of a Principled BSDF that transmits: none at Scale 0, at an Abbe number of 0 or below or
 # without transmission, the scene piping byte for byte as at Blender's defaults, and marked by k otherwise. A clear
