@@ -5625,11 +5625,8 @@ def closured():  # OSL closures
     nodes.remove(nodes['Principled BSDF'])
     tint = (0.2, 0.4, 0.6, 1)
     def scripted(body):  # The surface a script's BSDF, its export's bytes
-        script = nodes.new('ShaderNodeScript')
-        script.script = bpy.data.texts.new('closured.osl')
-        script.script.write('shader closured(color Tint = color(0.2, 0.4, 0.6), output closure color BSDF = 0) {\n'
-            '    ' + body + '\n}\n')
-        Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
+        script = compiled(nodes, 'closured.osl', 'shader closured(color Tint = color(0.2, 0.4, 0.6), output closure '
+            'color BSDF = 0) {\n    ' + body + '\n}\n')
         links.new(script.outputs['BSDF'], output)
         piped = exported().requests.getvalue()
         nodes.remove(script)
@@ -5677,11 +5674,8 @@ def closured():  # OSL closures
         assert scripted(body) == drawn(socket), ('osl closure', body)
     # A medium's absorption and Henyey-Greenstein scattering as one Volume Coefficients node of their weights
     volume = nodes['Material Output'].inputs['Volume']
-    script = nodes.new('ShaderNodeScript')
-    script.script = bpy.data.texts.new('medium.osl')
-    script.script.write('shader medium(output closure color Volume = 0) {\n'
+    script = compiled(nodes, 'medium.osl', 'shader medium(output closure color Volume = 0) {\n'
         '    Volume = color(0.5, 0.25, 1) * absorption() + 2 * henyey_greenstein(0.3);\n}\n')
-    Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
     links.new(script.outputs['Volume'], volume)
     piped = exported().requests.getvalue()
     nodes.remove(script)
@@ -5722,10 +5716,8 @@ def closured():  # OSL closures
         nodes.remove(script)
         assert named in reported.getvalue(), ('osl closure lacking', body, reported.getvalue())
     # microfacet_f82_tint's F82 tint the surface's specular tint, as the Principled BSDF's tints its metal's edge
-    (script := nodes.new('ShaderNodeScript')).script = bpy.data.texts.new('tinted.osl')
-    script.script.write('shader tinted(output closure color BSDF = 0) {\n    BSDF = microfacet_f82_tint("ggx", N, '
-        'vector(0), 0.25, 0.25, color(0.8), color(0.1, 0.2, 0.9));\n}\n')
-    Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
+    script = compiled(nodes, 'tinted.osl', 'shader tinted(output closure color BSDF = 0) {\n'
+        '    BSDF = microfacet_f82_tint("ggx", N, vector(0), 0.25, 0.25, color(0.8), color(0.1, 0.2, 0.9));\n}\n')
     module['PROGRAMS'].clear()  # Translated anew, not as a node removed at the same address was
     tint = module['fold'](module['translated'](script, [])['BSDF'])[7]
     nodes.remove(script)
@@ -5755,11 +5747,8 @@ def textured():  # OSL texture()
     path = made.filepath_raw
     bpy.data.images.remove(made)
     def scripted(options, piping=True):  # The light's color a script's texture() of the file, its export's bytes
-        script = nodes.new('ShaderNodeScript')
-        script.script = bpy.data.texts.new('textured.osl')
-        script.script.write('shader textured(string File = "", output color Color = 0) {\n    point p;\n'
-            '    getattribute("geom:uv", p);\n    Color = texture(File, p[0], p[1]' + options + ');\n}\n')
-        Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
+        script = compiled(nodes, 'textured.osl', 'shader textured(string File = "", output color Color = 0) {\n'
+            '    point p;\n    getattribute("geom:uv", p);\n    Color = texture(File, p[0], p[1]' + options + ');\n}\n')
         script.inputs['File'].default_value = path
         links.new(script.outputs['Color'], light.inputs['Color'])
         if not piping: return script
@@ -5783,11 +5772,8 @@ def textured():  # OSL texture()
         assert exported().requests.getvalue() == piped, ('osl texture', options)
     # environment() of the file as the Environment Texture node on it along the direction given turned to OSL's
     # latlong lookup, y up: the node read at (z, x, y)
-    script = nodes.new('ShaderNodeScript')
-    script.script = bpy.data.texts.new('environed.osl')
-    script.script.write('shader environed(string File = "", output color Color = 0) {\n'
+    script = compiled(nodes, 'environed.osl', 'shader environed(string File = "", output color Color = 0) {\n'
         '    Color = environment(File, N, "interp", "linear");\n}\n')
-    Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
     script.inputs['File'].default_value = path
     links.new(script.outputs['Color'], light.inputs['Color'])
     piped = exported().requests.getvalue()
@@ -5912,10 +5898,7 @@ def triangled():  # OSL triangle globals
             ('Color = filterwidth(P[0]) * SIZE / 2;'.replace('SIZE', str(SIZE)), numpy.broadcast_to(numpy.sqrt(1
                 - face[0] ** 2), (SIZE, SIZE, 3))),
             ('Color = area(P) * SIZE * SIZE / 4;'.replace('SIZE', str(SIZE)), numpy.ones((SIZE, SIZE, 3)))):
-        script = nodes.new('ShaderNodeScript')
-        script.script = bpy.data.texts.new('triangled.osl')
-        script.script.write('shader triangled(output color Color = 0) {\n    ' + body + '\n}\n')
-        Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
+        script = compiled(nodes, 'triangled.osl', 'shader triangled(output color Color = 0) {\n    ' + body + '\n}\n')
         links.new(script.outputs['Color'], light.inputs['Color'])
         for preferences.device in ('OPTIX', 'VULKAN'):
             seen = render(lit)
@@ -5943,11 +5926,8 @@ def footprinted():  # OSL derivatives off a perspective camera's center
     nodes, links = material.node_tree.nodes, material.node_tree.links
     light = nodes.new('ShaderNodeEmission')
     links.new(light.outputs[0], nodes['Material Output'].inputs['Surface'])
-    script = nodes.new('ShaderNodeScript')
-    script.script = bpy.data.texts.new('footprinted.osl')
-    script.script.write('shader footprinted(output color Color = 0) {\n'
+    script = compiled(nodes, 'footprinted.osl', 'shader footprinted(output color Color = 0) {\n'
         '    Color = color(length(Dx(P)), length(Dy(P)), 0) * 4;\n}\n')
-    Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
     links.new(script.outputs['Color'], light.inputs['Color'])
     f = (numpy.arange(SIZE) + 0.5) / SIZE * 2 - 1  # The image plane at 1 ahead, tan 45 degrees 1
     x, y = numpy.meshgrid(f, f)  # Rows from the bottom, as render() gives them
@@ -6024,11 +6004,9 @@ def noised():  # OSL noise()
                 'ShaderNodeVectorMath', 'WRAP', floored, (3, 2, 5), (0, 0, 0)))),
             ('(color) pnoise("hash", P[0] * 4, P[1] * 4, 3, 2)', textured('ShaderNodeTexWhiteNoise', '2D', output=1,
                 at=wrapped.outputs[0]))):
-        script = nodes.new('ShaderNodeScript')
-        script.script = bpy.data.texts.new('noised.osl')
         kind, body = body[1:].split(') ', 1) if body[0] == '(' else ('float', body)
-        script.script.write(f'shader noised(output color Color = 0) {{\n    {kind} f = {body};\n    Color = f;\n}}\n')
-        Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
+        script = compiled(nodes, 'noised.osl', f'shader noised(output color Color = 0) {{\n    {kind} f = {body};\n'
+            '    Color = f;\n}\n')
         for preferences.device in ('OPTIX', 'VULKAN'):
             links.new(script.outputs['Color'], light.inputs['Color'])
             seen = render(lit, 32)
@@ -6080,10 +6058,8 @@ def noisier():  # OSL pnoise() and the noises "simplex" and "gabor"
     light = nodes.new('ShaderNodeEmission')
     links.new(light.outputs[0], nodes['Material Output'].inputs['Surface'])
     def drawn(body, kind='color'):  # The plane lit by a script's value of the kind
-        script = nodes.new('ShaderNodeScript')
-        script.script = bpy.data.texts.new('noisier.osl')
-        script.script.write(f'shader noisier(output color Color = 0) {{\n    {kind} f = {body};\n    Color = f;\n}}\n')
-        Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
+        script = compiled(nodes, 'noisier.osl', f'shader noisier(output color Color = 0) {{\n    {kind} f = {body};\n'
+            '    Color = f;\n}\n')
         links.new(script.outputs['Color'], light.inputs['Color'])
         seen = render(lit, 32)
         nodes.remove(script)
