@@ -164,6 +164,16 @@ inline std::string nativeDirectory() {
     return std::string(self, slash ? slash - self : 0) + "/native";
 }
 
+inline std::string read(const std::string& path) { // A file's bytes, none where it is not read
+    std::string text;
+    if (FILE* file = std::fopen(path.c_str(), "rb")) {
+        char buffer[1 << 16];
+        for (size_t n; (n = std::fread(buffer, 1, sizeof(buffer), file));) text.append(buffer, n);
+        std::fclose(file);
+    }
+    return text;
+}
+
 // Whether a file of the cache's directory is the add-on's, of any version, by its name, as the pattern has it, and by
 // its bytes: a PTX of renderer.cu's names, or a Vulkan cache's header after the key before it (optix_stubs.h)
 inline bool flexFile(const std::filesystem::path& path, const char* pattern) {
@@ -227,11 +237,7 @@ inline std::string nativeBuild() {
     std::string build;
     for (const auto& path : paths) {
         build += std::to_string(std::filesystem::file_size(path, ignored)) + "\n";
-        if (path.filename().string().find(".so") != std::string::npos) continue;
-        FILE* file = std::fopen(path.c_str(), "rb");
-        char buffer[1 << 16];
-        for (size_t n; file && (n = std::fread(buffer, 1, sizeof(buffer), file));) build.append(buffer, n);
-        if (file) std::fclose(file);
+        if (path.filename().string().find(".so") == std::string::npos) build += read(path);
     }
     return build;
 }
@@ -244,15 +250,6 @@ inline std::string nativeBuild() {
 // the name's .regen, none where it fails
 inline int compileNative(const char* dir, bool extended, const char* cached, const char* ops0, const char* ops1) {
     const std::string here = nativeDirectory();
-    const auto read = [](const std::string& path) {
-        std::string text;
-        if (FILE* file = std::fopen(path.c_str(), "rb")) {
-            char buffer[1 << 16];
-            for (size_t n; (n = std::fread(buffer, 1, sizeof(buffer), file));) text.append(buffer, n);
-            std::fclose(file);
-        }
-        return text;
-    };
     const std::string source = read(here + "/renderer.cu"), cases = read(std::string(dir) + "/native.cuh");
     std::filesystem::remove_all(dir); // Read, so removed on any outcome
     std::vector<void*> loaded; // Unloaded as it returns, with what NVRTC held, so that a helper waiting on holds little
