@@ -3075,7 +3075,7 @@ class Flex(bpy.types.RenderEngine):
     # Starts the renderer on the exported scene when what it renders changed. Blender also reports selection, scene
     # settings and cameras, which need none. Objects that only moved or deformed update their triangles in place, as
     # FlexLight updates the slots of its instances, while they keep their count and the key of their materials: camera
-    # visibility, those of their slots and a light's radiance, and its axes if it shapes its light by them.
+    # visibility and those of their slots.
     # keeping: whether a later export of this engine may take this one's rows again, as a kept engine's
     def start(self, depsgraph, keeping=False):
         # Each instance by its object's name, and each object's looks, its camera and shadow visibility and its slots'
@@ -3159,7 +3159,7 @@ class Flex(bpy.types.RenderEngine):
         materials, entries, instances = [], {}, []  # A row per triangle of each mesh, as each object's mesh by its key
         # (its first triangle, count and whether in world space), and per instance its mesh, transform and adjugate and
         # its object's location, color, pass index, random number and axes, as Cycles' object info node tells
-        def record(i, instance, ob, entry, light=False, media=((0,) * 6, 0)):  # An instance exported, of the object's
+        def record(i, instance, ob, entry, media=((0,) * 6, 0)):  # An instance exported, of the object's
             # mesh entry, and of one filling a volume its texture space and largest extinction, 0 unless it varies, and
             # where it varies its majorant cells' first
             # Cycles' random number of an object, not instanced, by Jenkins' hash of its name's
@@ -3173,7 +3173,7 @@ class Flex(bpy.types.RenderEngine):
                 numpy.array([media[2] if len(media) > 2 else 2 ** 32 - 1, 2 ** 32 - 1], 'u4').view('f')),
                 dtype='f')))  # No parent as yet
             slots.append((i, entry[1], (ob.visible_camera, [slot.material and slot.material.name
-                for slot in ob.material_slots], light)))
+                for slot in ob.material_slots])))
         ops, hints = [], {}  # Steps of all programs; the light power hint of each by its first
         aside, tilings = ([], {}), {}  # The bakes' steps and hints, apart, which the renderer frees once baked; tiles
         HAIRS.clear(), PROGRAMS.clear(), shaded or (FOLDED.clear(), SOURCES.clear())  # An update keeps each folded
@@ -3776,7 +3776,7 @@ class Flex(bpy.types.RenderEngine):
                 if not moved: lit.append(tabled([program([*BLACK[:4], emission, *BLACK[5:]])], ob))
                 continue
             passes = numpy.array([slot.material and slot.material.pass_index or 0 for slot in ob.material_slots] or [0])
-            world = ob.type == 'LIGHT' or i in volumes  # In world space: a light or filling a volume, kept apart
+            world = i in volumes  # In world space: filling a volume, kept apart
             entry = (sum(map(len, columns[0])), len(index), world)
             # Triangles, normals turned as the faces turn (by the renderer for those in object space), a material of its
             # row each
@@ -3818,8 +3818,7 @@ class Flex(bpy.types.RenderEngine):
                         abs(media[1]))), dtype='f'))
                 if media[1]: varying.add(i)
             GRIDS.clear()
-            record(i, instance, ob, entry, ob.type == 'LIGHT' and (f'{radiance:.4g}', isinstance(shaped, tuple)
-                and f'{numpy.array(instance.matrix_world.to_3x3()).round(4)}'), media)
+            record(i, instance, ob, entry, media)
         if box:
             rows[box] = shaded_row(box)
         if box and not shaded:  # A margin past all it holds; its triangles in the world, generated points over it
