@@ -1542,9 +1542,11 @@ Medium outside(Scene* scene, Hit hit, float3 p) {
             toward, Ray(ray.camera, true, ray.lobe, ray.depth + 1, occluder));
         transmitted = transmitted * occluderTransmittance(toward, surface.normal, Material(surface.albedo, float3(0),
             surface.roughness, surface.metallic, surface.transparency, surface.ior, float3(0), float3(1), 1, float3(0),
-            float3(0), 0.5f, used(ANISOTROPIC) ? surface.anisotropy : 0,
-            used(ANISOTROPIC) ? surface.anisotropic_rotation : 0, used(ANISOTROPIC) ? surface.tangent : float3(0), 0,
-            float3(0), 0, used(COAT) ? surface.coat.x : 0, used(COAT) ? surface.coat.y : 0.03f,
+            used(SHEEN) ? surface.sheen : float3(0), used(SHEEN) ? surface.sheen_roughness : 0.5f,
+            used(ANISOTROPIC) ? surface.anisotropy : 0, used(ANISOTROPIC) ? surface.anisotropic_rotation : 0,
+            used(ANISOTROPIC) ? surface.tangent : float3(0), used(VELVET) ? surface.velvet : 0,
+            used(TOON) ? surface.toon : float3(0), 0, used(COAT) ? surface.coat.x : 0,
+            used(COAT) ? surface.coat.y : 0.03f,
             used(COAT) ? surface.coat.z : 1.5f, used(COAT) ? surface.coat_tint : float3(1),
             used(COAT) ? surface.coat_normal : float3(0)), surface.coverage);
         if (encloses(scene, surface, hit.instance)) {
