@@ -811,12 +811,29 @@ float footprint(Scene* scene, Ray ray, float3 position, bool world) { // The wor
             stack[top - 1] = float3(1, 1, 1) * noiseExtra(stack[top - 1], stack[top], stack[top + 1], stack[top + 2]);
             break;
 #endif
-        CASE(HAIR_INFO) { // Of the strand at the point, else none: whether one, its intercept, by its points from the
-            const bool strand = scene.instances[point.instance].world == STRANDS; // root, or random
+        CASE(HAIR_INFO) { // Of the strand at the point, else none, as Cycles': whether one, its intercept and length
+            // along its points from the root, its thickness in the world, the incoming direction across its segment, or
+            // random
+            const bool strand = scene.instances[point.instance].world == STRANDS;
             const float4 root = strand ? scene.strands[3 * scene.segments[2 * point.triangle + 1]] : float4(0, 0, 0, 0);
             const float output = stack[top - 1].x;
-            stack[top - 1] = float3(1, 1, 1) * (output == 5 ? root.z : !strand ? 0 : output == 0 ? 1 : output == 1
-                ? (point.s + scene.segments[2 * point.triangle] - asuint(root.x)) / (asuint(root.y) - 1) : 0);
+            if (!strand || output == 0 || output == 2 || output == 5) {
+                stack[top - 1] = float3(1, 1, 1) * (output == 5 ? root.z : !strand ? 0 : output == 0 ? 1 : root.w);
+                break; }
+            const uint p = scene.segments[2 * point.triangle];
+            const float4 p0 = scene.points[p], p1 = scene.points[p + 1];
+            const Instance placed = scene.instances[point.instance]; // Its rows, through which directions turn
+            const float3 r0 = float3(placed.matrix[0], placed.matrix[1], placed.matrix[2]),
+                r1 = float3(placed.matrix[4], placed.matrix[5], placed.matrix[6]),
+                r2 = float3(placed.matrix[8], placed.matrix[9], placed.matrix[10]), d = p1.xyz - p0.xyz,
+                t = float3(dot(r0, d), dot(r1, d), dot(r2, d)), one = float3(1, 1, 1);
+            float along = 0;
+            for (uint k = asuint(root.x); output == 1 && k < p; ++k)
+                along += length(scene.points[k + 1].xyz - scene.points[k].xyz);
+            stack[top - 1] = output == 4 ? normalize(incoming - t * (dot(t, incoming) / dot(t, t))) : output == 3
+                ? one * 2 * (p0.w + (p1.w - p0.w) * point.s)
+                * length(float3(dot(r0, one), dot(r1, one), dot(r2, one))) / sqrt(3.0f)
+                : one * (root.w > 0 ? (along + length(d) * point.s) / root.w : 0);
         } break;
         CASE(INSTANCER) { // An instancer attribute of its instance, its color or, odd, its alpha
             const int k = int(stack[top - 1].x);

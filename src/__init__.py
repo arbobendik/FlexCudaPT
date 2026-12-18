@@ -3265,7 +3265,8 @@ class Flex(bpy.types.RenderEngine):
             members(ob.instance_collection) if ob.instance_type == 'COLLECTION' and ob.instance_collection else ()))})
         points, segments, hairs, bounds, roots, spaces = [numpy.empty((0, 4), 'f')], [], [], [], [], {}  # Strands:
         # their points in their object's space and radius; per segment its first point and strand, material and bounds;
-        # per strand its first point, point count, random number, root's UV and color; per object its texture space
+        # per strand its first point, point count, random number, length, root's UV and color; per object its texture
+        # space
         # Opaque in bit 0; hidden from shadows in bit 1, an object's or a light's casting none, which bit 2 marks too;
         # one filling a volume in bit 3 instead, its faces met by shadow rays, which pass it and its medium whole
         dark = lambda ob: ob.type == 'LIGHT' and not ob.data.use_shadow
@@ -3333,9 +3334,14 @@ class Flex(bpy.types.RenderEngine):
             segments.append(numpy.column_stack((segment + sum(map(len, points)), strand[segment]
                 + sum(map(len, hairs)))))
             bounds.append(numpy.hstack(box))
-            roots.append(numpy.column_stack((numpy.zeros((len(count), 2)), numpy.random.default_rng(0).random(len(
-                count), 'f'), numpy.zeros(len(count)), numpy.vstack([numpy.empty((0, 2)), *uvs]), numpy.zeros((len(
-                count), 2)), numpy.vstack([numpy.empty((0, 4)), *colors]))).astype('f'))
+            # Per strand as Cycles': its random number, Jenkins' hash of its index in floats, and its length along its
+            # points
+            randoms = numpy.rint(hashed(numpy.arange(len(count)), 0) * 0xFFFFFFFF).astype('f') * numpy.float32(2 ** -32)
+            lengths = numpy.bincount(strand[segment], numpy.linalg.norm(p[segment + 1, :3] - p[segment, :3], axis=1),
+                len(count))
+            roots.append(numpy.column_stack((numpy.zeros((len(count), 2)), randoms, lengths, numpy.vstack([
+                numpy.empty((0, 2)), *uvs]), numpy.zeros((len(count), 2)), numpy.vstack([numpy.empty((0, 4)),
+                *colors]))).astype('f'))
             roots[-1].view('I')[:, :2] = numpy.column_stack((numpy.cumsum(count) - count + sum(map(len, points)),
                 count))  # As bits, which Blender would flush to 0 through floats, as denormals
             low, high = (p[:, :3].min(0), p[:, :3].max(0)) if ob.type == 'CURVES' and len(p) else (numpy.array(
@@ -3784,10 +3790,10 @@ class Flex(bpy.types.RenderEngine):
         # generated, 9 object, 6 UV, 12 color and 12 tangent floats, its material's pass index, a material of its
         # emission, program, hidden flag, opaque flag and emission program (then the world's); of strands
         # the point and segment counts, per point its position and radius, per segment its first point and strand and
-        # its bounds, per strand its first point, point count, random number, root's UV and color, and per segment its
-        # strand's material; then the texels and the programs of the bakes; then each image's width and height, RGBA8
-        # in its bit 26, and its texels; the hair tables' count and entries after the steps, baked as the rest loads;
-        # last the instancer attributes and the world's grid
+        # its bounds, per strand its first point, point count, random number, length, root's UV and color, and per
+        # segment its strand's material; then the texels and the programs of the bakes; then each image's width and
+        # height, RGBA8 in its bit 26, and its texels; the hair tables' count and entries after the steps, baked as the
+        # rest loads; last the instancer attributes and the world's grid
         self.requests.writelines((struct.pack('<11I', SCENE, firsts[-1], len(ops), piped, baked[0], len(bakes), rows,
             counts[1], sum(map(len, columns[0])), len(instances), counts[2]), numpy.array(ops, 'I'),
             struct.pack('<I', len(HAIRS)), numpy.array([*HAIRS], 'f'),

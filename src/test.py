@@ -6986,14 +6986,15 @@ assert numpy.array_equal(waved, regenerated) and abs(regenerated.mean() / (2 - 0
 
 # A Curves object's strands piped each with its first point and point count, as bits, not flushed to 0 as denormals
 # through floats, as Blender flushes them (since a40a890a8 stacked them with float64 columns): of 3 curves of 4 points,
-# their roots' rows of first point, count, random number, 0, UV, 0, 0 and color
+# their roots' rows of first point, count, Cycles' random number, length, UV, 0, 0 and color
 scene = opened('strand roots')
 rooted = bpy.data.hair_curves.new('strand roots')
 rooted.add_curves([4] * 3)
 rooted.points.foreach_set('position', [c for k in range(3) for z in range(4) for c in (k * 0.1, 0, z * 0.1)])
 add(rooted, (0, 0, 0))
 expected = numpy.zeros((3, 12), 'f')
-expected[:, 2] = numpy.random.default_rng(0).random(3, 'f')
+expected[:, 2] = numpy.float32((0.86031276, 0.29501262, 0.2331812))  # Cycles' hash_uint2_to_float(i, 0)
+expected[:, 3] = numpy.diff(numpy.float32([z * 0.1 for z in range(4)])).sum(dtype='d')
 expected.view('I')[:, :2] = ((0, 4), (4, 4), (8, 4))
 assert expected.tobytes() in exported().requests.getvalue(), 'strand roots'
 
@@ -7082,4 +7083,47 @@ for device in ('OPTIX', 'VULKAN'):
         lit = image[row] / (numpy.linalg.norm(image[row], axis=-1, keepdims=True) if row == rows[1] else 1)
         error = numpy.abs(lit - expected)[seen].max()
         assert error < 0.01, ('geometry node on a strand', row, device, float(error), image[row][seen][:3].tolist())
+preferences.device = 'OPTIX'
+
+# The Hair Info node as Cycles', seen from above on curves of 4 points unevenly apart along x, tapering: Random
+# Cycles' hash_uint2_to_float(i, 0) of curve i (its source's values), Intercept the arc length from the root over the
+# Length, Thickness twice the radius; and on one sloping down 45 degrees, Tangent Normal the incoming direction across
+# it, emitted at its Length; within 0.01 along their axes
+scene = opened('hair info')
+scene.world.node_tree.nodes['Background'].inputs['Color'].default_value, scene.flex_denoise = (0, 0, 0, 1), False
+scene.camera = add(bpy.data.cameras.new('hair info'), (0, 0, 5))
+scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 2
+along, rows, radii = numpy.array((-0.9, -0.7, 0.1, 0.9)), (51, 38, 25), numpy.array((0.08, 0.07, 0.06, 0.05))
+def haired(name, points, radius, outputs, strength=None):  # Curves of 4 points each, emitting the node's outputs
+    curves = bpy.data.hair_curves.new(name)
+    curves.add_curves([4] * (len(points) // 12))
+    curves.points.foreach_set('position', points)
+    (curves.attributes.get('radius') or curves.attributes.new('radius', 'FLOAT', 'POINT')).data.foreach_set('value',
+        radius)
+    curves.materials.append(bpy.data.materials.new(name))
+    nodes, links = curves.materials[0].node_tree.nodes, curves.materials[0].node_tree.links
+    info, glow, combined = nodes.new('ShaderNodeHairInfo'), nodes.new('ShaderNodeEmission'), nodes.new(
+        'ShaderNodeCombineXYZ')
+    for k, output in enumerate(outputs): links.new(info.outputs[output], combined.inputs[k])
+    links.new((info if len(outputs) == 1 else combined).outputs[outputs[0] if len(outputs) == 1 else 0],
+        glow.inputs['Color'])
+    if strength: links.new(info.outputs[strength], glow.inputs['Strength'])
+    links.new(glow.outputs[0], nodes['Material Output'].inputs['Surface'])
+    add(curves, (0, 0, 0))
+haired('hair info', [c for row in rows for x in along for c in (x, (row + 0.5) / 32 - 1, 0)],
+    numpy.tile(radii, 3).tolist(), ('Random', 'Intercept', 'Thickness'))
+haired('tangent normal', [c for x in (-0.6, -0.4, 0.2, 0.6) for c in (x, (12 + 0.5) / 32 - 1, -x)], [0.06] * 4,
+    ('Tangent Normal',), 'Length')
+x = (numpy.arange(SIZE) + 0.5) / SIZE * 2 - 1
+seen = (numpy.abs(x[:, None] - along).min(1) > 0.05) & (numpy.abs(x) < 0.85)  # Off the points' kinks
+randoms = (0.86031276, 0.29501262, 0.2331812)  # Cycles' hash_uint2_to_float(0, 0), (1, 0) and (2, 0)
+for device in ('OPTIX', 'VULKAN'):
+    image = render_on(device)
+    for row, random in zip(rows, randoms):
+        expected = numpy.stack((random + 0 * x, (x + 0.9) / 1.8, 2 * numpy.interp(x, along, radii)), -1)
+        error = numpy.abs(image[row] - expected)[seen].max()
+        assert error < 0.01, ('hair info', row, device, float(error), image[row][seen][:3].tolist())
+    sloped = (x > -0.55) & (x < 0.55) & (numpy.abs(x[:, None] - (-0.4, 0.2)).min(1) > 0.05)
+    error = numpy.abs(image[12][sloped] - numpy.array((1, 0, 1)) * 1.2).max()  # (1, 0, 1) / sqrt(2) * 1.2 sqrt(2)
+    assert error < 0.01, ('hair tangent normal', device, float(error), image[12][sloped][:3].tolist())
 preferences.device = 'OPTIX'

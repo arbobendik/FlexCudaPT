@@ -770,14 +770,28 @@ OP op_FOOTPRINT(const Shading& x) {
         * (length(normalize(plane + dx) - d) + length(normalize(plane + dy) - d)) / 2;
 }
 OP op_NOISE_EXTRA(float3 a, float3 b, float3 c, float3 d) { return make_float3(1, 1, 1) * noiseExtra(a, b, c, d); }
-OP op_HAIR_INFO(const Shading& x, float3 a) { // Of the strand at the point, else none: whether one, its intercept, by
-    const Scene& scene = x.scene; // its points from the root, or random
-    const bool strand = STRAND(scene, x.point.instance);
+OP op_HAIR_INFO(const Shading& x, float3 a) { // Of the strand at the point, else none, as Cycles': whether one, its
+    const Scene& scene = x.scene; // intercept and length along its points from the root, its thickness in the world,
+    const bool strand = STRAND(scene, x.point.instance); // the incoming direction across its segment, or random
     const float4 root = strand ? scene.strands[3 * scene.segments[2 * x.point.triangle + 1]] : make_float4(0, 0, 0, 0);
     const float output = a.x;
-    return make_float3(1, 1, 1) * (output == 5 ? root.z : !strand ? 0 : output == 0 ? 1 : output == 1
-        ? (x.point.s + scene.segments[2 * x.point.triangle] - __float_as_uint(root.x)) / (__float_as_uint(root.y) - 1)
-        : 0);
+    if (!strand || output == 0 || output == 2 || output == 5)
+        return make_float3(1, 1, 1) * (output == 5 ? root.z : !strand ? 0 : output == 0 ? 1 : root.w);
+    const unsigned p = scene.segments[2 * x.point.triangle];
+    const float4 p0 = scene.points[p], p1 = scene.points[p + 1];
+    const float* m = scene.instances[x.point.instance].matrix; // Its rows, through which directions turn
+    const float3 r0 = make_float3(m[0], m[1], m[2]), r1 = make_float3(m[4], m[5], m[6]), r2 = make_float3(m[8], m[9],
+        m[10]), d = make_float3(p1.x - p0.x, p1.y - p0.y, p1.z - p0.z), t = make_float3(dot(r0, d), dot(r1, d),
+        dot(r2, d)), one = make_float3(1, 1, 1);
+    if (output == 4) return normalize(x.incoming - t * (dot(t, x.incoming) / dot(t, t)));
+    if (output == 3) return one * 2 * (p0.w + (p1.w - p0.w) * x.point.s)
+        * length(make_float3(dot(r0, one), dot(r1, one), dot(r2, one))) / sqrtf(3);
+    float along = 0;
+    for (unsigned k = __float_as_uint(root.x); k < p; ++k) {
+        const float4 q0 = scene.points[k], q1 = scene.points[k + 1];
+        along += length(make_float3(q1.x - q0.x, q1.y - q0.y, q1.z - q0.z));
+    }
+    return one * (root.w > 0 ? (along + length(d) * x.point.s) / root.w : 0);
 }
 #endif
 OP op_INSTANCER(const Shading& x, float3 a) { // An instancer attribute of its instance, its color or, odd, its alpha

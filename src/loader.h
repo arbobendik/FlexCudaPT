@@ -626,7 +626,7 @@ inline void loadScene(OptixDeviceContext context, Scene& scene, Loaded& loaded) 
     scene.lampsSeen = unsigned(std::count_if(table.end() - scene.lampCount, table.end(), [](const Material& m) {
         return !m.hidden; }));
     struct { unsigned points, segments, strands; } hair; // Strands: their points, per segment its first point and
-    receive(&hair, sizeof(hair), 1); // strand and its bounds, per strand its first point, count and random, its root's
+    receive(&hair, sizeof(hair), 1); // strand and its bounds, per strand its first point, count, random, length, root's
     scene.points = upload(read<float4>(hair.points)), scene.segments = upload(read<unsigned>(2 * hair.segments));
     std::vector<OptixAabb> bounds = read<OptixAabb>(hair.segments); // UV and color, per segment its material; then
     for (unsigned k = 0; k < scene.lampCount; ++k) bounds.push_back(lampBox(&loaded.lamps[4 * k].x)); // the lamps'
