@@ -7032,3 +7032,52 @@ for device in ('OPTIX', 'VULKAN'):
     error = numpy.abs(render_on(device) - expected)[inside].max()
     assert error < 0.01, ('normal node on a sphere', device, float(error))
 preferences.device = 'OPTIX'
+
+# The Geometry node's True Normal and Parametric as Cycles', seen from above on a triangle tilted to (0.48, 0.64, 2.56):
+# Parametric (1 - u - v, u, 0) of P = (1 - u - v) v0 + u v1 + v v2; True Normal the face's unit normal toward the
+# viewer, not the smooth one bent to +z, of it wound either way, mirrored or not; on a strand of 3 points, as of a
+# thick curve, (1 - u, u, 0) of u along its segment and its normal, +z atop it, which pixels average across it; within
+# 0.01 inside each, off its edges
+scene = opened('true normal')
+scene.world.node_tree.nodes['Background'].inputs['Color'].default_value, scene.flex_denoise = (0, 0, 0, 1), False
+scene.camera = add(bpy.data.cameras.new('true normal'), (0, 0, 5))
+scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 6
+def emitting(data, output):  # The data, its material emitting the Geometry node's output
+    data.materials.append(bpy.data.materials.new(data.name))
+    nodes, links = data.materials[0].node_tree.nodes, data.materials[0].node_tree.links
+    links.new(nodes.new('ShaderNodeNewGeometry').outputs[output], (glow := nodes.new('ShaderNodeEmission')).inputs[0])
+    links.new(glow.outputs[0], nodes['Material Output'].inputs['Surface'])
+    return data
+corners = numpy.array(((-0.8, -0.8, 0), (0.8, -0.8, -0.3), (-0.8, 0.8, -0.4)))
+for name, x, order, mirror, output in (('parametric', -2, (0, 1, 2), 1, 'Parametric'), ('true normal', 0, (0, 1, 2),
+        1, 'True Normal'), ('true normal back', 2, (0, 2, 1), -1, 'True Normal')):
+    triangle = emitting(bpy.data.meshes.new(name), output)
+    triangle.from_pydata([tuple(c * (mirror, 1, 1)) for c in corners], [], [order])
+    triangle.shade_smooth()
+    triangle.normals_split_custom_set([(0, 0, 1)] * 3)
+    add(triangle, (x, 0, 0)).scale.x = mirror
+along, rows = (-2.5, -1, 2.5), (10, 53)  # The strands' points along x, at rows' middles
+for row, output in zip(rows, ('Parametric', 'True Normal')):
+    strand = emitting(bpy.data.hair_curves.new(output + ' strand'), output)
+    strand.add_curves([3])
+    strand.points.foreach_set('position', [c for x in along for c in (x, (row + 0.5) / SIZE * 6 - 3, 0)])
+    (strand.attributes.get('radius') or strand.attributes.new('radius', 'FLOAT', 'POINT')).data.foreach_set('value',
+        [0.15] * 3)
+    add(strand, (0, 0, 0))
+x, y = numpy.meshgrid((numpy.arange(SIZE) + 0.5) / SIZE * 6 - 3, (numpy.arange(SIZE) + 0.5) / SIZE * 6 - 3)
+face = numpy.array((0.48, 0.64, 2.56)) / numpy.linalg.norm((0.48, 0.64, 2.56))
+s = numpy.where(x[0] < -1, (x[0] + 2.5) / 1.5, (x[0] + 1) / 3.5)  # Along the strands' segments
+seen = (numpy.abs(x[0][:, None] - along).min(1) > 0.2) & (numpy.abs(x[0]) < 2.3)
+for device in ('OPTIX', 'VULKAN'):
+    image = render_on(device)
+    for x0, kind in ((-2, 'parametric'), (0, 'true normal'), (2, 'true normal back')):
+        u, v = (x - x0 + 0.8) / 1.6, (y + 0.8) / 1.6  # Of the triangle's edges from v0, in its plane's projection
+        inside = (u > 0.1) & (v > 0.1) & (u + v < 0.85)
+        expected = numpy.stack((1 - u - v, u, 0 * u), -1) if kind == 'parametric' else face
+        error = numpy.abs(image - expected)[inside].max()
+        assert error < 0.01, ('geometry node', kind, device, float(error))
+    for row, expected in zip(rows, (numpy.stack((1 - s, s, 0 * s), -1), numpy.array((0, 0, 1)))):
+        lit = image[row] / (numpy.linalg.norm(image[row], axis=-1, keepdims=True) if row == rows[1] else 1)
+        error = numpy.abs(lit - expected)[seen].max()
+        assert error < 0.01, ('geometry node on a strand', row, device, float(error), image[row][seen][:3].tolist())
+preferences.device = 'OPTIX'

@@ -1565,8 +1565,9 @@ NODES = {'NORMAL': normal, 'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inp
     'MAPPING': mapping, 'VECTOR_ROTATE': vector_rotate, 'VECT_TRANSFORM': vector_transform, 'TANGENT': tangent,
     'TEX_COORD': coordinates, 'CAMERA': lambda node, inputs, index: (normalize(('CAMERA_POINT',)),
         ('DOT_PRODUCT', ('CAMERA_POINT',), numpy.eye(3)[2]), length(('CAMERA_POINT',)))[index],
-    'NEW_GEOMETRY': lambda node, inputs, index: {0: ('POSITION',), 1: facing(('NORMAL',)), 4: ('INCOMING',),
-        6: ('BACKFACING',)}.get(index) or resolve(node.outputs[index]),
+    'NEW_GEOMETRY': lambda node, inputs, index: {0: ('POSITION',), 1: facing(('NORMAL',)), 3: ('TRIANGLE', 0),
+        4: ('INCOMING',), 5: vector(('SUBTRACT', 1, ('ADD', GLOBALS['u'], GLOBALS['v'])), GLOBALS['u'], 0),
+        6: ('BACKFACING',)}.get(index) or resolve(node.outputs[index]),  # Parametric as Cycles' (1 - u - v, u, 0)
     'FRESNEL': fresnel, 'LAYER_WEIGHT': layer_weight, 'BUMP': bump, 'LIGHT_FALLOFF': light_falloff,
     'DISPLACEMENT': lambda node, inputs, index: ('MULTIPLY', inputs[3], ('MULTIPLY', ('SUBTRACT', *inputs[:2]),
         inputs[2])),

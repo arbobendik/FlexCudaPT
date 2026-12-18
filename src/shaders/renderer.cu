@@ -591,7 +591,8 @@ struct Point {
 };
 __device__ Point shifted(const Scene& scene, const Point& point, const Ray& ray, int axis);
 #ifdef EXTENDED
-__device__ __noinline__ float3 triangled(const Scene& scene, const Point& point, bool backfacing, int output);
+__device__ __noinline__ float3 triangled(const Scene& scene, const Point& point, float3 normal, bool backfacing,
+    int output);
 #endif
 // Whether the scene's programs take the step
 __device__ bool used(unsigned code) {
@@ -753,7 +754,7 @@ OP op_OBJECT_INFO(const Shading& x, float3 a) { // Its location, color, alpha, p
         * (output == 2 ? x.info.color[3] : output == 3 ? x.info.index : output == 4 ? x.material : x.info.random);
 }
 #ifdef EXTENDED
-OP op_TRIANGLE(const Shading& x, float3 a) { return triangled(x.scene, x.point, x.backfacing, int(a.x)); }
+OP op_TRIANGLE(const Shading& x, float3 a) { return triangled(x.scene, x.point, x.normal, x.backfacing, int(a.x)); }
 // Width of OSL's derivatives at a hit, as Cycles' compact ray differentials: a camera ray's change over one pixel,
 // across and down, averaged, orthographic its pixel's, perspective its direction's times its length
 // dD = (|normalize(plane + dx) - D| + |normalize(plane + dy) - D|) / 2, plane = D |z|^2 / (D . z) => width = t dD;
@@ -1103,9 +1104,12 @@ __device__ Corners cornerNormals(const float3* normals, const Instance& instance
 }
 #ifdef EXTENDED
 // Of the hit's triangle in the world, none off one: its face normal toward the ray, the hit's parameters u and v along
-// its edges from vertex 0, P = v0 + u (v1 - v0) + v (v2 - v0) => dP/du = v1 - v0, dP/dv = v2 - v0
-__device__ __noinline__ float3 triangled(const Scene& scene, const Point& point, bool backfacing, int output) {
-    if (point.triangle == NONE || STRAND(scene, point.instance)) return make_float3(0, 0, 0);
+// its edges from vertex 0, P = v0 + u (v1 - v0) + v (v2 - v0) => dP/du = v1 - v0, dP/dv = v2 - v0; of a strand's
+// segment, as Cycles' of a thick curve's, its normal and its parameter u along it
+__device__ __noinline__ float3 triangled(const Scene& scene, const Point& point, float3 normal, bool backfacing,
+    int output) {
+    if (point.triangle == NONE) return make_float3(0, 0, 0);
+    if (STRAND(scene, point.instance)) return output == 0 ? normal : make_float3(output == 1 ? point.s : 0, 0, 0);
     const Corners vertex = corners(scene.vertices, scene.instances[point.instance], point.triangle);
     return output == 0 ? vertex.face() * (backfacing ? -1.0f : 1.0f) : output == 1 ? make_float3(point.s, point.t, 0)
         : vertex[output - 1] - vertex[0];

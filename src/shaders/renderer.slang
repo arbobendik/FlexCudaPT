@@ -795,10 +795,12 @@ float footprint(Scene* scene, Ray ray, float3 position, bool world) { // The wor
 #ifdef EXTENDED
         CASE(TRIANGLE) { // Of the hit's triangle in the world, none off one: its face normal toward the ray, the
             // hit's parameters u and v along its edges from vertex 0, P = v0 + u (v1 - v0) + v (v2 - v0)
-            // => dP/du = v1 - v0, dP/dv = v2 - v0
+            // => dP/du = v1 - v0, dP/dv = v2 - v0; of a strand's segment, as Cycles' of a thick curve's, its normal
+            // and its parameter u along it
             const int output = int(stack[top - 1].x);
-            if (point.triangle == NONE || used(CURVES) && scene.instances[point.instance].world == STRANDS) {
-                stack[top - 1] = float3(0, 0, 0); break; }
+            if (point.triangle == NONE) { stack[top - 1] = float3(0, 0, 0); break; }
+            if (used(CURVES) && scene.instances[point.instance].world == STRANDS) {
+                stack[top - 1] = output == 0 ? normal : float3(output == 1 ? point.s : 0, 0, 0); break; }
             const Corners vertex = corners(scene.vertices, scene.instances[point.instance], point.triangle);
             stack[top - 1] = output == 0 ? normalize(vertex.face()) * (backfacing ? -1.0f : 1.0f) : output == 1
                 ? float3(point.s, point.t, 0) : output == 2 ? vertex[1] - vertex[0] : vertex[2] - vertex[0];
