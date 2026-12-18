@@ -266,12 +266,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     struct alignas(OPTIX_SBT_RECORD_ALIGNMENT) HitRecord { // The triangles', then the strands' and the lamps' with
         char header[OPTIX_SBT_RECORD_HEADER_SIZE]; const Instance* instances; const unsigned* segments; // what their
         const float4 *points, *lamps; // programs read
-    } hit[3]{}, regenHit[3]{}, waveHit[3]{}; // regenHit, waveHit: regenerating and wave launches', of their module's
+    } hit[3]{}, waveHit[3]{}; // waveHit: wave and regenerating launches', of their module's
     OptixShaderBindingTable sbt = {.hitgroupRecordBase = allocate(sizeof(hit)),
         .hitgroupRecordStrideInBytes = sizeof(HitRecord), .hitgroupRecordCount = 3,
         .callablesRecordBase = table + (PASSES + 1) * sizeof(Record), .callablesRecordStrideInBytes = sizeof(Record),
         .callablesRecordCount = 3};
-    const CUdeviceptr regenHitBase = allocate(sizeof(regenHit)), waveHitBase = allocate(sizeof(waveHit));
+    const CUdeviceptr regenHitBase = allocate(sizeof(waveHit)), waveHitBase = allocate(sizeof(waveHit));
     // OptiX's compile tasks, taken by a worker on every core while any is given: the renderer's for its lifetime, never
     // freed, as its workers wait on it to the end
     struct Workers {
@@ -1219,15 +1219,18 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     CHECK(cuMemsetD32((CUdeviceptr)scene.queue, 0, QUEUE_HEADER));
                 sbt.raygenRecord = table + (pass + 1) * sizeof(Record);
 #ifndef VK_VERSION_1_0
+                if (pass == PASS_INITIAL && (waving || scene.items)) { // Of the wave or the regenerating module
+                    const auto* groups = waving ? current->waves[restir].groups : current->groups + PASSES + 6;
+                    std::copy(hit, hit + 3, waveHit); // Its hit programs' headers, the data the scene's
+                    CHECK(optixSbtRecordPackHeader(groups[1], &waveHit[0]));
+                    for (unsigned k = 1; k < 3; ++k) // The strands', the lamps'
+                        if (groups[4 - k]) CHECK(optixSbtRecordPackHeader(groups[4 - k], &waveHit[k]));
+                    CHECK(cuMemcpyHtoD(waving ? waveHitBase : regenHitBase, waveHit, sizeof(waveHit)));
+                }
                 if (pass == PASS_INITIAL && waving) { // In waves of the tier's wave module, by its own pipeline
                     const Tier::Wave& w = current->waves[restir];
                     if (params.restir != unsigned(restir)) { params.restir = restir;
                         CHECK(cuMemcpyHtoD(launch, &params, sizeof(params))); }
-                    std::copy(hit, hit + 3, waveHit); // Its hit programs' headers, the data the scene's
-                    CHECK(optixSbtRecordPackHeader(w.groups[1], &waveHit[0]));
-                    for (unsigned k = 1; k < 3; ++k) // The strands', the lamps'
-                        if (w.groups[4 - k]) CHECK(optixSbtRecordPackHeader(w.groups[4 - k], &waveHit[k]));
-                    CHECK(cuMemcpyHtoD(waveHitBase, waveHit, sizeof(waveHit)));
                     Record& wave = records[PASSES + 6], & walked = records[PASSES + 7];
                     wave.data = records[PASSES + 5].data;
                     CHECK(optixSbtRecordPackHeader(w.groups[0], &wave));
@@ -1258,12 +1261,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     continue;
                 }
                 if (pass == PASS_INITIAL && scene.items) { // Regenerating, by its own pipeline, raygen and walk
-                    std::copy(hit, hit + 3, regenHit); // Its hit programs' headers, the data the scene's
-                    CHECK(optixSbtRecordPackHeader(current->groups[PASSES + 7], &regenHit[0]));
-                    for (unsigned k = 1; k < 3; ++k) // The strands', the lamps'
-                        if (current->groups[PASSES + 10 - k])
-                            CHECK(optixSbtRecordPackHeader(current->groups[PASSES + 10 - k], &regenHit[k]));
-                    CHECK(cuMemcpyHtoD(regenHitBase, regenHit, sizeof(regenHit)));
                     OptixShaderBindingTable own = sbt; // Its walk the one callable
                     own.raygenRecord = table + (PASSES + 5) * sizeof(Record), own.hitgroupRecordBase = regenHitBase;
                     own.callablesRecordBase = table + (PASSES + 4) * sizeof(Record), own.callablesRecordCount = 1;
