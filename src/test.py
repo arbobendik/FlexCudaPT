@@ -1674,9 +1674,8 @@ preferences.device = device
 # color at the level the ray's cone covers (emission reads level 0): they spread across pixels as the same plane of the
 # checker's mean of 0.5 does, by the sky's sampling, within a variance of 0.01 (0.002 measured), which read at level 0
 # they exceed by 0.048
-mips = new('mips')
+mips = new('mips', sky=(1, 1, 1))
 mips.flex_samples = 4
-mips.world.node_tree.nodes['Background'].inputs['Color'].default_value = (1, 1, 1, 1)
 mesh = bpy.data.meshes.new('ground')
 bm = bmesh.new()
 bm.loops.layers.uv.new()
@@ -1748,8 +1747,7 @@ preferences.device = device
 # A volume varying from point to point: a pure absorber of density 2 at the top of its generated points and 0 at their
 # bottom, seen straight down through its depth of 2 against a white sky, passes exp(-2) by its density's integral, where
 # the density where it is entered held along the ray would pass exp(-4)
-fog = new('fog')
-fog.world.node_tree.nodes['Background'].inputs['Color'].default_value = (1, 1, 1, 1)
+fog = new('fog', sky=(1, 1, 1))
 mesh = bpy.data.meshes.new('fog')
 bm = bmesh.new()
 bmesh.ops.create_cube(bm, size=2)
@@ -1776,8 +1774,7 @@ preferences.device = device
 # live at its points inside, which have no UV, it passes exp(-2) as before; baked over its UVs, every point inside would
 # read the one texel at UV (0, 0), which no face of the cube covers. The Fac - Fac pad is there only to put its cost
 # past the bake threshold: a change to the costs must keep this density one a bake would take
-unwrapped = new('unwrapped')
-unwrapped.world.node_tree.nodes['Background'].inputs['Color'].default_value = (1, 1, 1, 1)
+unwrapped = new('unwrapped', sky=(1, 1, 1))
 unwrapped.camera = fog.camera
 unwrapped.collection.objects.link(fog.camera)
 cover = bpy.data.meshes.new('unwrapped')
@@ -1825,9 +1822,8 @@ bpy.context.window.scene = shown
 # through 2 - (1 + x)^2 / 2 of optical depth on its way in from x = 1: the columns over [0.25, 0.75] and [-0.75, -0.25]
 # average to 4.2 to one, where light taken through the density at the point it scatters at, as the medium entered has
 # it, would give 1.5
-haze = new('haze')
+haze = new('haze', sky=(0, 0, 0))
 haze.flex_samples = 1024  # The bands within 2% at over 8 times their spread across rows
-haze.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
 haze.cycles.max_bounces, haze.camera = 0, bpy.data.objects.new('haze camera', bpy.data.cameras.new('haze camera'))
 haze.collection.objects.link(haze.camera)
 haze.camera.data.type, haze.camera.data.ortho_scale, haze.camera.location = 'ORTHO', 2, (0, 0, 3)
@@ -1850,9 +1846,8 @@ preferences.device = device
 # A volume of noise bounded by its noise's range: the scatterer of density 2 Fac of a noise over its generated points,
 # lit and seen as before, matches itself under a majorant 4 above, of density 2 (Fac + 2 x - 2 x), within 2% at 64
 # samples, where 0.3 of its majorant leaves it 6% bright
-noisy = new('noisy')
+noisy = new('noisy', sky=(0, 0, 0))
 noisy.flex_samples, noisy.cycles.max_bounces, noisy.camera = 64, 0, haze.camera
-noisy.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
 noisy.collection.objects.link(haze.camera)
 noisy.collection.objects.link(sun)
 noisy.collection.objects.link(cube := bpy.data.objects.new('noisy', mesh.copy()))
@@ -1878,9 +1873,8 @@ preferences.device = device
 # 20 and 50 above a white diffuse floor, which only light sampling reaching past its black back lit, reads 0 there by
 # light sampling alone and with a bounce; facing down from 2 above it, the floor beneath its axis reads its irradiance
 # over pi, of a power of pi pi (h h + r r) 1
-behind = new('behind')
+behind = new('behind', sky=(0, 0, 0))
 behind.flex_samples, behind.flex_restir, behind.flex_denoise = 64, False, False
-behind.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
 data = bpy.data.meshes.new('behind floor')
 bm = bmesh.new()
 bmesh.ops.create_grid(bm, size=500)
@@ -1923,9 +1917,8 @@ preferences.device = device
 # Light leaving a medium within a surface's margin of its face: the cube scattering all it meets, white, of density
 # 1e4, under an angle-0 sun of pi straight down and seen straight down, once, reads (1 - exp(-4e4)) / 8 = 1 / 8 by its
 # single scattering, the most from vertices within 1e-4 of the top face, whose shadow rays must leave it there
-dense = new('dense')
+dense = new('dense', sky=(0, 0, 0))
 dense.cycles.max_bounces, dense.camera = 0, haze.camera
-dense.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
 dense.collection.objects.link(haze.camera)
 dense.collection.objects.link(cube := bpy.data.objects.new('dense', mesh.copy()))
 cube.data.materials[0] = thick = scatterer.copy()
@@ -1940,9 +1933,8 @@ preferences.device = device
 # A fog of constant gray extinction, its free flights drawn exactly, renders as tracked: Principled Volume of density 1,
 # its color and its emission (0.5) of a noise mixing two colors, lit and seen as before over 1 bounce, matches its
 # twin of density 1 + Fac - Fac, whose bound spreads so that it tracks under a majorant 2, within 2% on both backends
-exact = new('exact fog')
+exact = new('exact fog', sky=(0, 0, 0))
 exact.flex_samples, exact.cycles.max_bounces, exact.camera = 256, 1, haze.camera
-exact.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
 exact.collection.objects.link(haze.camera)
 exact.collection.objects.link(sun)
 exact.collection.objects.link(cube := bpy.data.objects.new('exact fog', mesh.copy()))
@@ -1968,9 +1960,8 @@ preferences.device = device
 # 1 deep over a white diffuse floor lit by a sun of pi straight down, seen straight down from under it at 1 sample
 # without bounces, reads exp(-1) in every pixel, where tracking reads 0 or 1; the export marks its majorant exact by
 # its sign, -1, and a density of the noise tracked, positive
-gray = new('gray fog')
+gray = new('gray fog', sky=(0, 0, 0))
 gray.flex_samples, gray.cycles.max_bounces, gray.flex_restir, gray.flex_denoise = 1, 0, False, False
-gray.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
 for name, size, z in (('gray floor', 8, 0), ('gray fog', 4, 2.5)):
     data = bpy.data.meshes.new(name)
     bm = bmesh.new()
@@ -2030,8 +2021,7 @@ for preferences.device in ('OPTIX', 'VULKAN'):
 preferences.device = device
 # A camera inside a varying volume: in the absorber at its center, seeing straight down a white sky from its near
 # plane at depth c, passes exp(-(1 - c)^2 / 2) of what its density, 1 - s at depth s, takes on the way out
-inside = new('inside')
-inside.world.node_tree.nodes['Background'].inputs['Color'].default_value = (1, 1, 1, 1)
+inside = new('inside', sky=(1, 1, 1))
 inside.collection.objects.link(bpy.data.objects.new('inside', mesh))
 inside.camera = bpy.data.objects.new('inside camera', bpy.data.cameras.new('inside camera'))
 inside.collection.objects.link(inside.camera)
@@ -2881,8 +2871,7 @@ for temperature in (1500, 0):
 # A volume emitting 0.5 per unit length, unscaled by its density, absorbing by the density 2 z over its
 # generated points or by 1, seen straight down against a black world, glows by the integral of its emission times its
 # transmittance along its depth of 2: 0.3200 and 0.4323, where its emission dropped would leave it black
-glow = new('emitting volume')
-glow.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
+glow = new('emitting volume', sky=(0, 0, 0))
 glow.collection.objects.link(cube := bpy.data.objects.new('emitting volume', mesh.copy()))
 cube.data.materials[0] = glowing = mesh.materials[0].copy()
 emitter = glowing.node_tree.nodes['Principled Volume']
@@ -2900,8 +2889,7 @@ for optical, density in ((2 * depth - depth * depth / 2, None), (depth, 1)):
 preferences.device = device
 # A camera inside the emitting volume, now of density 1, at its center seeing straight down from its near plane at depth
 # 0.01: glows by 0.5 (1 - exp(-0.99)) on its way out, where its own medium's emission dropped would leave it black
-lit = new('emitting inside')
-lit.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
+lit = new('emitting inside', sky=(0, 0, 0))
 lit.collection.objects.link(bpy.data.objects.new('emitting inside', cube.data))
 lit.camera = inside.camera
 lit.collection.objects.link(inside.camera)
@@ -3022,8 +3010,7 @@ for restir in (False, True):
 
 # Stacked planes of half coverage, coincident or closer than shadow rays used to step over, each let half of the light
 # of an emitter so small that light sampling alone carries it through to the floor below them, on both backends
-scene = new('layers')
-scene.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
+scene = new('layers', sky=(0, 0, 0))
 scene.flex_samples, scene.flex_restir = 1024, False
 scene.camera = add(bpy.data.cameras.new('layers'), (0, 0, 0.5))
 scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 1
@@ -3432,8 +3419,7 @@ replayed()
 
 # A sun of angle 0 is Blender's parallel light: straight down at pi W/m^2 on white Lambertian diffuse, each pixel holds
 # its irradiance over pi, one, on both backends
-scene = new('sun')
-scene.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
+scene = new('sun', sky=(0, 0, 0))
 scene.flex_samples = 64
 scene.camera = add(bpy.data.cameras.new('sun'), (0, 0, 1))
 scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 1
@@ -3534,9 +3520,8 @@ bpy.data.objects.remove(shell)
 # size 1, spread 30 degrees too, and emitting by its nodes a Light Falloff's quadratic, linear and constant output of
 # strength 4 and smooth 0.5, and one of a quadratic falloff of strength 20 and smooth 1 colored by a Blackbody of
 # 5000 K, its color the Planckian locus's of luminance 1; a sun of 3 W/m^2 turned 30 degrees; on both backends
-scene = opened('lights')
+scene = opened('lights', sky=(0, 0, 0))
 scene.flex_samples = 1024  # The spread's narrow beam within 2% of its truth at the ring around its peak
-scene.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
 scene.camera = add(bpy.data.cameras.new('lights'), (0, 0, 10))
 scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 6
 floor = plane('lights floor', 0, size=8)
@@ -3849,8 +3834,7 @@ assert numpy.allclose(kept, folded, atol=2e-3), ('values computed again past the
 # Sheen under the white sky, on a sphere seen from 10 away: alone, a Sheen BSDF of roughness 0.5 returns at each
 # view cosine its albedo there, by midpoint quadrature over the hemisphere, rising toward the rim where a diffuse stays
 # flat; over the Principled BSDF's white diffuse by weight 1, what it receives, held as below
-scene = new('sheen')
-scene.world.node_tree.nodes['Background'].inputs['Color'].default_value = (1, 1, 1, 1)
+scene = new('sheen', sky=(1, 1, 1))
 scene.camera = add(bpy.data.cameras.new('sheen'), (0, 0, 10))
 scene.camera.data.angle = 2 * math.atan(0.12)
 sheened = shape('sheened', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=128, v_segments=64, radius=1), (0, 0, 0))
@@ -4075,8 +4059,7 @@ tooned()
 # radial tangent returns, where that runs along the view, its albedo of the roughnesses Principled's mapping gives
 # along and across it, by midpoint quadrature over the hemisphere, and where it runs across, the other's; a white Glossy
 # BSDF of the same roughnesses by its own mapping, along its UV map's tangent turned by a quarter, the other's throughout
-scene = new('anisotropic')
-scene.world.node_tree.nodes['Background'].inputs['Color'].default_value = (1, 1, 1, 1)
+scene = new('anisotropic', sky=(1, 1, 1))
 scene.flex_restir = False  # Path traced: the BSDF alone, without reuse between pixels whose tangents differ
 scene.camera = add(bpy.data.cameras.new('anisotropic'), (10 * math.sqrt(0.91), 0, 3), (math.acos(0.3), 0, math.pi / 2))
 scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 2.4
@@ -4122,8 +4105,7 @@ for name, ring, expected in (('along', inside & (numpy.abs(numpy.cos(bearing)) >
 # A wall flat along its object's x, as Scale X 0 leaves one: its generated x is 1/2, so Blender's radial tangent lies
 # along its normal. Seen head-on in parallel, where any tangent gives the same albedo, it returns its roughnesses' at
 # cosine 1, finite throughout
-scene = new('flatwall')
-scene.world.node_tree.nodes['Background'].inputs['Color'].default_value = (1, 1, 1, 1)
+scene = new('flatwall', sky=(1, 1, 1))
 scene.flex_restir = False
 scene.camera = add(bpy.data.cameras.new('flatwall'), (4, 0, 0), (math.pi / 2, 0, math.pi / 2))
 scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 1.6
@@ -4833,8 +4815,7 @@ mixshaded()
 # And they start in the volume there, not the camera's: in an absorbing cube with the near plane below it, through
 # either camera, a floor shines unattenuated. And they end at the clip end: the emitter past it vanishes from either,
 # and past a perspective one's at a clip range as wide as 1e6. On both backends
-scene = new('clip')
-scene.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
+scene = new('clip', sky=(0, 0, 0))
 scene.flex_samples = 64
 scene.camera = add(bpy.data.cameras.new('clip'), (0, 0, 2))
 plane('wall', 0, 0, 4).inputs['Base Color'].default_value = (0, 0, 0, 1)
@@ -5185,9 +5166,8 @@ preferences.device = 'OPTIX'
 # No light gets past faces whose smooth normals tilt off them: a wall whose normals tilt 60 degrees toward a light
 # behind it, in the wedge between its face and its shading plane, reads exactly 0 at 256 samples under a black sky, on
 # both backends; the light moved in front lights it
-scene = opened('leak')
+scene = opened('leak', sky=(0, 0, 0))
 scene.cycles.max_bounces, scene.flex_denoise = 8, False
-scene.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
 leak_white = bpy.data.materials.new('leak white')
 leak_white.node_tree.nodes['Principled BSDF'].inputs['Base Color'].default_value = (1, 1, 1, 1)
 leak_white.node_tree.nodes['Principled BSDF'].inputs['Roughness'].default_value = 1
