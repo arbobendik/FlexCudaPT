@@ -2,7 +2,7 @@
 # sky with Flex through a render border and checks the pixels, then draws the same view through the engine's viewport
 # methods and compares.
 import bpy, bmesh, bpy_extras.object_utils, gc, gpu, io, math, numpy, os, struct, subprocess, sys, threading, time, types
-import colorsys, concurrent.futures, contextlib, functools, weakref, zlib
+import colorsys, concurrent.futures, contextlib, ctypes, functools, select, shutil, tempfile, weakref, zlib
 from mathutils import Color, Matrix, Vector
 
 SIZE = 64
@@ -6542,7 +6542,6 @@ for scale in (1, 0):  # FK's IOR by wavelength, Cauchy's through the d line
 
 # The warm-up's renderer, which interactive Blender starts: on a fresh OptiX cache one compiles the generic module while
 # a second, finding its lock held, exits at once; the module cached, a third exits at once too
-import subprocess, tempfile
 with tempfile.TemporaryDirectory() as cache:
     warm = lambda: subprocess.Popen((flex.BINARY, 'warm', str(os.getpid())),
         env={**os.environ, 'OPTIX_CACHE_PATH': cache})
@@ -6600,7 +6599,6 @@ with tempfile.TemporaryDirectory() as cache:
     # The cached generic module on content, a baked texture, an image world and a fog volume: a UI viewport's first
     # frame matches the headless one's mean within 4 errors, its spread measured from 8 more frames' 4-sample increments
     def contented():  # The generic module on content
-        import shutil
         offscreen = gpu.types.GPUOffScreen(SIZE, SIZE, format='RGBA32F')
         class Spawned(Viewport):  # On OptiX by a copy of the cached generic module, which stands in unless headless
             def __init__(self, headless, copy):
@@ -6712,7 +6710,6 @@ with tempfile.TemporaryDirectory() as cache:
 # kept engine's F12 after an edit of a material no ray meets renders the same to rounding, opening neither cached half
 # (inotify's IN_OPEN on each); after an edit of the one seen, it chooses anew, rendering as an F12 anew does; and a
 # scene of fewer rows to a kept engine renders as one anew, the programs it kept made no source of them
-import ctypes, select
 with tempfile.TemporaryDirectory() as natives:
     cache_was, os.environ['OPTIX_CACHE_PATH'], preferences.device = os.environ.get('OPTIX_CACHE_PATH'), natives, 'OPTIX'
     scene = opened('natives', (0, 0, 0))
