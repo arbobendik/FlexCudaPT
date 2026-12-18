@@ -35,10 +35,10 @@ def opened(name, sky=SKY):  # A new scene, the window's
     bpy.context.window.scene = made = new(name, sky=sky)
     return made
 
-def add(data, location, rotation=(0, 0, 0)):
+def add(data, location, rotation=(0, 0, 0), into=None):  # Linked into the scene given, else scene
     ob = bpy.data.objects.new(data.name, data)
     ob.location, ob.rotation_euler = location, rotation
-    scene.collection.objects.link(ob)
+    (into or scene).collection.objects.link(ob)
     return ob
 
 def shape(name, create, location, rotation=(0, 0, 0)):  # Of a bmesh operator's shape, with a Principled BSDF, returned
@@ -178,8 +178,7 @@ glass.inputs['IOR'].default_value, glass.inputs['Roughness'].default_value = 1, 
 glowing = bpy.data.materials['veiled'].node_tree.nodes['Principled BSDF']
 glowing.inputs['Base Color'].default_value, glowing.inputs['Emission Color'].default_value = (0, 0, 0, 1), (1, 1, 1, 1)
 glowing.inputs['Emission Strength'].default_value = 1
-veil.camera = bpy.data.objects.new('veil camera', bpy.data.cameras.new('veil camera'))
-veil.collection.objects.link(veil.camera)
+veil.camera = add(bpy.data.cameras.new('veil camera'), (0, 0, 0), into=veil)
 veil.camera.location, veil.camera.data.angle = (0, 0, 1), math.pi / 2
 for kind in ('glass', 'cutout'):  # The cutout of alpha 0, which rays pass straight through as well
     if kind == 'cutout': glass.inputs['Transmission Weight'].default_value, glass.inputs['Alpha'].default_value = 0, 0
@@ -1584,8 +1583,7 @@ for name, value in (('Scale', 0.15), ('Detail', 5), ('Roughness', 0.25), ('Lacun
     noise.inputs[name].default_value = value
 links.new(noise.outputs['Fac'], bump.inputs['Height'])
 bump.inputs['Distance'].default_value = 50
-bumped.camera = bpy.data.objects.new('bumped camera', bpy.data.cameras.new('bumped camera'))
-bumped.collection.objects.link(bumped.camera)
+bumped.camera = add(bpy.data.cameras.new('bumped camera'), (0, 0, 0), into=bumped)
 bumped.camera.location, bumped.camera.data.type, bumped.camera.data.ortho_scale = (0.1, 0.1, 1), 'ORTHO', 2 * 64 / 3488
 sun = bpy.data.objects.new('bumped sun', bpy.data.lights.new('bumped sun', 'SUN'))
 bumped.collection.objects.link(sun)
@@ -1682,8 +1680,7 @@ checker.image.pixels.foreach_set(numpy.repeat(numpy.indices((1024, 1024)).sum(0)
     numpy.tile((0, 0, 0, 1), 1024 * 1024)).astype('f'))  # Opaque
 links.new(checker.outputs['Color'], diffuse.inputs['Color'])
 links.new(diffuse.outputs[0], nodes['Material Output'].inputs['Surface'])
-mips.camera = bpy.data.objects.new('mips camera', bpy.data.cameras.new('mips camera'))
-mips.collection.objects.link(mips.camera)
+mips.camera = add(bpy.data.cameras.new('mips camera'), (0, 0, 0), into=mips)
 mips.camera.location, mips.camera.rotation_euler, mips.camera.data.angle = (0, -50, 1), (math.radians(80), 0, 0), \
     math.pi / 2
 def far():  # Its far rows rendered
@@ -1755,8 +1752,7 @@ links.new(nodes.new('ShaderNodeTexCoord').outputs['Generated'], depth.inputs[0])
 links.new(depth.outputs['Z'], double.inputs[0])
 links.new(double.outputs[0], absorber.inputs['Density'])
 links.new(absorber.outputs[0], nodes['Material Output'].inputs['Volume'])
-fog.camera = bpy.data.objects.new('fog camera', bpy.data.cameras.new('fog camera'))
-fog.collection.objects.link(fog.camera)
+fog.camera = add(bpy.data.cameras.new('fog camera'), (0, 0, 0), into=fog)
 fog.camera.data.type, fog.camera.data.ortho_scale, fog.camera.location = 'ORTHO', 1, (0, 0, 3)
 for preferences.device in ('OPTIX', 'VULKAN'):
     seen = render(fog).mean()
@@ -1878,8 +1874,7 @@ behind.collection.objects.link(bpy.data.objects.new('behind floor', data))
 disk_light = bpy.data.lights.new('behind disk', 'AREA')
 disk_light.shape, disk_light.size = 'DISK', 1
 behind.collection.objects.link(disk_object := bpy.data.objects.new('behind disk', disk_light))
-behind.camera = bpy.data.objects.new('behind camera', bpy.data.cameras.new('behind camera'))
-behind.collection.objects.link(behind.camera)
+behind.camera = add(bpy.data.cameras.new('behind camera'), (0, 0, 0), into=behind)
 behind.camera.data.type = 'ORTHO'
 for preferences.device in ('OPTIX', 'VULKAN'):
     disk_object.rotation_euler, disk_light.energy = (math.pi, 0, 0), math.pi * math.pi / 4  # Facing up, radiance 1
@@ -1976,8 +1971,7 @@ grayed.links.new(shades.outputs['Result'], volume.inputs['Color'])
 grayed.links.new(volume.outputs[0], grayed.nodes['Material Output'].inputs['Volume'])
 gray.collection.objects.link(beam := bpy.data.objects.new('gray sun', bpy.data.lights.new('gray sun', 'SUN')))
 beam.data.angle, beam.data.energy = 0, math.pi
-gray.camera = bpy.data.objects.new('gray camera', bpy.data.cameras.new('gray camera'))
-gray.collection.objects.link(gray.camera)
+gray.camera = add(bpy.data.cameras.new('gray camera'), (0, 0, 0), into=gray)
 gray.camera.location, gray.camera.data.angle = (0, 0, 1), 0.5
 majorants, medium_exported = [], flex.medium
 flex.medium = lambda material, boxes: (value := medium_exported(material, boxes), majorants.append(value))[0]
@@ -2015,8 +2009,7 @@ preferences.device = device
 # plane at depth c, passes exp(-(1 - c)^2 / 2) of what its density, 1 - s at depth s, takes on the way out
 inside = new('inside', sky=(1, 1, 1))
 inside.collection.objects.link(bpy.data.objects.new('inside', mesh))
-inside.camera = bpy.data.objects.new('inside camera', bpy.data.cameras.new('inside camera'))
-inside.collection.objects.link(inside.camera)
+inside.camera = add(bpy.data.cameras.new('inside camera'), (0, 0, 0), into=inside)
 inside.camera.data.type, inside.camera.data.ortho_scale, inside.camera.data.clip_start = 'ORTHO', 1, 0.01
 for preferences.device in ('OPTIX', 'VULKAN'):
     seen = render(inside).mean()
@@ -2255,8 +2248,7 @@ assert lit[0][1] == 16 and numpy.array_equal(lit[0][0], lit[1][0]), ('lamps in w
 shown = bpy.context.window.scene
 smoke = opened('smoke', (1, 1, 1))
 smoke.render.resolution_x = smoke.render.resolution_y = 16
-smoke.camera = bpy.data.objects.new('smoke', bpy.data.cameras.new('smoke'))
-smoke.collection.objects.link(smoke.camera)
+smoke.camera = add(bpy.data.cameras.new('smoke'), (0, 0, 0), into=smoke)
 smoke.camera.location.z, smoke.camera.data.type, smoke.camera.data.ortho_scale = 2, 'ORTHO', 4
 for name, size in (('smoke domain', 2), ('smoke inflow', 0.4)):
     bm = bmesh.new()
@@ -2754,8 +2746,7 @@ assert not animated.returncode and animated.stdout.count('READ True') == 3, ('gr
 shown = bpy.context.window.scene
 body = opened('black body')
 body.world.node_tree.nodes['Background'].inputs['Color'].default_value, body.flex_samples = (0, 0, 0, 1), 4
-body.camera = bpy.data.objects.new('black body', bpy.data.cameras.new('black body'))
-body.collection.objects.link(body.camera)
+body.camera = add(bpy.data.cameras.new('black body'), (0, 0, 0), into=body)
 body.camera.location.z, body.camera.data.type, body.camera.data.ortho_scale = 2, 'ORTHO', 1  # Filled by the emitter
 glowing = bpy.data.meshes.new('black body')
 bm = bmesh.new()
@@ -5457,8 +5448,7 @@ def branched():  # A Script node's ifs and loops
         links.new(script.outputs['Color'], light.inputs['Color'])
     lit('    float y = 0, z = 3, w;\n    if (Fac < 0.5) y = 2 * Fac; else { y = 1 - Fac; z = 4; }\n'
         '    if (Fac < 0.5) w = 0.25; else w = exp(1000 * (0.5 - Fac)) / 2;\n    Color = color(y, z / 8, w);\n')
-    chosen.camera = bpy.data.objects.new('branched camera', bpy.data.cameras.new('branched camera'))
-    chosen.collection.objects.link(chosen.camera)
+    chosen.camera = add(bpy.data.cameras.new('branched camera'), (0, 0, 0), into=chosen)
     chosen.camera.data.type, chosen.camera.data.ortho_scale, chosen.camera.location = 'ORTHO', 1, (0, 0, 1)
     f = (numpy.arange(SIZE) + 0.5) / SIZE
     due = numpy.stack((numpy.where(f < 0.5, 2 * f, 1 - f), numpy.where(f < 0.5, 3 / 8, 4 / 8)), 1)
@@ -5996,8 +5986,7 @@ stepped()
 def triangled():  # OSL triangle globals
     shown, lit, was = bpy.context.window.scene, opened('osl triangle', sky=(0, 0, 0)), preferences.device
     lit.flex_restir = False
-    lit.camera = bpy.data.objects.new('osl triangle camera', bpy.data.cameras.new('osl triangle camera'))
-    lit.collection.objects.link(lit.camera)
+    lit.camera = add(bpy.data.cameras.new('osl triangle camera'), (0, 0, 0), into=lit)
     lit.camera.data.type, lit.camera.data.ortho_scale, lit.camera.location = 'ORTHO', 2, (0, 0, 5)
     corners = numpy.array(((-0.9, -0.7, 0), (0.8, -0.6, 0), (-0.2, 0.9, 0)))
     mesh = bpy.data.meshes.new('osl triangle')
@@ -6051,8 +6040,7 @@ triangled()
 def footprinted():  # OSL derivatives off a perspective camera's center
     shown, lit, was = bpy.context.window.scene, opened('osl footprint', sky=(0, 0, 0)), preferences.device
     lit.flex_restir = False
-    lit.camera = bpy.data.objects.new('osl footprint camera', bpy.data.cameras.new('osl footprint camera'))
-    lit.collection.objects.link(lit.camera)
+    lit.camera = add(bpy.data.cameras.new('osl footprint camera'), (0, 0, 0), into=lit)
     lit.camera.data.lens, lit.camera.data.sensor_width, lit.camera.data.sensor_fit = 18, 36, 'HORIZONTAL'
     lit.camera.location = (0, 0, 5)
     mesh = bpy.data.meshes.new('osl footprint')
@@ -6089,8 +6077,7 @@ def noised():  # OSL noise()
     shown, lit, was = bpy.context.window.scene, opened('osl noise', sky=(0, 0, 0)), preferences.device
     lit.flex_restir, lit.flex_samples = False, 16
     lit.render.resolution_x = lit.render.resolution_y = 32
-    lit.camera = bpy.data.objects.new('osl noise camera', bpy.data.cameras.new('osl noise camera'))
-    lit.collection.objects.link(lit.camera)
+    lit.camera = add(bpy.data.cameras.new('osl noise camera'), (0, 0, 0), into=lit)
     lit.camera.data.type, lit.camera.data.ortho_scale, lit.camera.location = 'ORTHO', 2, (0, 0, 1)
     bm = bmesh.new()
     bmesh.ops.create_grid(bm, size=1, calc_uvs=True)
@@ -6171,8 +6158,7 @@ def noisier():  # OSL pnoise() and the noises "simplex" and "gabor"
     shown, lit, was = bpy.context.window.scene, opened('osl noisier', sky=(0, 0, 0)), preferences.device
     lit.flex_restir, lit.flex_samples = False, 16
     lit.render.resolution_x = lit.render.resolution_y = 32
-    lit.camera = bpy.data.objects.new('osl noisier camera', bpy.data.cameras.new('osl noisier camera'))
-    lit.collection.objects.link(lit.camera)
+    lit.camera = add(bpy.data.cameras.new('osl noisier camera'), (0, 0, 0), into=lit)
     lit.camera.data.type, lit.camera.data.ortho_scale, lit.camera.location = 'ORTHO', 2, (0, 0, 1)
     bm = bmesh.new()
     bmesh.ops.create_grid(bm, size=1, calc_uvs=True)
@@ -6226,8 +6212,7 @@ def lensed():  # OSL camera scripts
     shown, lit, was = bpy.context.window.scene, opened('osl camera', sky=(0, 0, 0)), preferences.device
     lit.flex_restir, lit.flex_samples, preferences.device = False, 16, 'OPTIX'
     lit.render.resolution_x = lit.render.resolution_y = 32
-    lit.camera = bpy.data.objects.new('osl camera', bpy.data.cameras.new('osl camera'))
-    lit.collection.objects.link(lit.camera)
+    lit.camera = add(bpy.data.cameras.new('osl camera'), (0, 0, 0), into=lit)
     lit.camera.location = 0, 0, 1
     bm = bmesh.new()
     bmesh.ops.create_grid(bm, size=1, calc_uvs=True)
@@ -6953,8 +6938,7 @@ preferences.device = device
 def blued():  # A sphere under the sky, through a lens out of focus: every draw, the camera's and lens's too
     shown, device, preferences.device = bpy.context.window.scene, preferences.device, 'OPTIX'
     scene = opened('blue noise')
-    scene.camera = bpy.data.objects.new('blue noise camera', bpy.data.cameras.new('blue noise camera'))
-    scene.collection.objects.link(scene.camera)
+    scene.camera = add(bpy.data.cameras.new('blue noise camera'), (0, 0, 0), into=scene)
     scene.camera.location, scene.camera.data.dof.use_dof = (0, -4, 0), True
     scene.camera.rotation_euler = (math.pi / 2, 0, 0)
     scene.camera.data.dof.focus_distance, scene.camera.data.dof.aperture_fstop = 2, 0.5
