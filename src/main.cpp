@@ -737,6 +737,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         }
         counted = 0, chosen = false;
     };
+    const auto unwave = [&] { // The waves' state let go
+        for (CUdeviceptr wave : {(CUdeviceptr)scene.waveState, (CUdeviceptr)scene.waveKeys,
+            (CUdeviceptr)scene.wavePerm, (CUdeviceptr)scene.waveRestir}) if (wave) release(wave);
+        scene.waveState = scene.waveRestir = nullptr, scene.waveKeys = scene.wavePerm = nullptr;
+    };
 #endif
     // The scene's module of the op set next: another's its own, one still compiling taken back, the generic standing in
     // as it compiles, or without one awaited; meanwhile, what else changed loads as those compile
@@ -1109,14 +1114,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             scene.regenAlbedo = scene.regenNormal = nullptr;
             waveEligible = view.settings.paths == 1 && view.settings.denoise < 3 && !scene.lensed && view.settings.medium == NONE;
             regenerating = waveEligible && !view.settings.restir;
+            unwave(); // By a wave sample
 #endif
             scene.regenerated = nullptr; // Allocated once a launch of the view regenerates
-#ifndef VK_VERSION_1_0
-            for (CUdeviceptr wave : {(CUdeviceptr)scene.waveState, (CUdeviceptr)scene.waveKeys,
-                (CUdeviceptr)scene.wavePerm, (CUdeviceptr)scene.waveRestir})
-                if (wave) release(wave);
-            scene.waveState = scene.waveRestir = nullptr, scene.waveKeys = scene.wavePerm = nullptr; // By a wave sample
-#endif
             history = history && reused;
             done = scene.frame = regenerated = waved = 0, unfit = false; // Random numbers repeat per view
             scene.camera = view.camera, scene.cameraProjection = view.projection;
@@ -1327,11 +1327,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 CHECK(cuEventElapsedTime(&trial.ms[trial.step], trialFrom, trialTo));
                 trial.ms[trial.step++] /= batch;
                 trial.waves = trial.ms[0] + trial.ms[2] < 0.97f * (trial.ms[1] + trial.ms[3]);
-                if (trial.step == 4 && !trial.waves) // Regenerating launches': the waves' state let go
-                    for (CUdeviceptr wave : {(CUdeviceptr)scene.waveState, (CUdeviceptr)scene.waveKeys,
-                        (CUdeviceptr)scene.wavePerm, (CUdeviceptr)scene.waveRestir}) if (wave) release(wave);
-                if (trial.step == 4 && !trial.waves)
-                    scene.waveState = scene.waveRestir = nullptr, scene.waveKeys = scene.wavePerm = nullptr;
+                if (trial.step == 4 && !trial.waves) unwave(); // Regenerating launches': the waves' state let go
             }
 #endif
             scene.previousCamera = scene.camera, scene.previousCameraProjection = scene.cameraProjection;
