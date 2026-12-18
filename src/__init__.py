@@ -3872,13 +3872,12 @@ class Flex(bpy.types.RenderEngine):
                 mode=depsgraph.mode, object_instances=depsgraph.object_instances, updates=retags), keeping)
             return
         if shaded and lights != self.lights: return self.start(depsgraph, keeping)  # Lights anew
-        world = scene.world and scene.world.node_tree.get_output_node('CYCLES')
-        surface = resolve(world.inputs['Surface']) if world else BLACK
+        surface = resolve(output.inputs['Surface']) if output else BLACK
         # The grid the world bakes over: its largest Environment Texture's, else 1024 x 512; none where its emission is
         # the same every way or its light is not sampled
-        sizes = [tuple(node.image.size) for node in world.id_data.nodes if node.type == 'TEX_ENVIRONMENT' and node.image
-            and node.image.size[0]] if world else []
-        grid = max(sizes, key=lambda size: size[0] * size[1], default=(1024, 512)) if world and \
+        sizes = [tuple(node.image.size) for node in output.id_data.nodes if node.type == 'TEX_ENVIRONMENT'
+            and node.image and node.image.size[0]] if output else []
+        grid = max(sizes, key=lambda size: size[0] * size[1], default=(1024, 512)) if output and \
             scene.world.flex_sample_light and isinstance(fold(surface)[4], tuple) else (0, 0)
         world_path = grid[0] and any(marks(x, 'LIGHT_PATH') for x in surface)  # Its sky samples asked per lobe
         world = program(surface)
