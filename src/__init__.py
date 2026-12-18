@@ -638,11 +638,13 @@ def bounds(expression, boxes, memo):
         box = texels.min(0), texels.max(0)
     elif name == 'GRID' and 'CELL' in boxes:  # In a majorant cell: the voxels its point reaches there, one more each
         # way for the trilinear filter, 0 too where that reach leaves the grid (its outside reads 0)
+        # and there its nearest face's voxels, which the renderer extends past it
         size = numpy.array(operands[1].size)
         values = operands[1].values.reshape(size[::-1])
         low = numpy.floor(parts[0][0] * size - 0.5).astype(int) - 1
         high = numpy.ceil(parts[0][1] * size - 0.5).astype(int) + 1
-        reached = values[max(low[2], 0):high[2] + 1, max(low[1], 0):high[1] + 1, max(low[0], 0):high[0] + 1].ravel()
+        near, far = numpy.clip(low, 0, size - 1), numpy.clip(high, 0, size - 1)
+        reached = values[near[2]:far[2] + 1, near[1]:far[1] + 1, near[0]:far[0] + 1].ravel()
         if (low < 0).any() or (high > size - 1).any() or not reached.size: reached = numpy.append(reached, 0)
         box = numpy.full(3, reached.min()), numpy.full(3, reached.max())
     elif name == 'GRID': box = numpy.full(3, operands[1].values.min()), numpy.full(3, operands[1].values.max())
