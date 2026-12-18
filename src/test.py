@@ -1135,6 +1135,41 @@ assert numpy.frombuffer(exporter.requests.getvalue(), 'I', count=9)[8] == render
 bpy.context.window.scene = scene
 for ob in made: ob.hide_render = True
 
+# A mesh's volume alone holding another volume bounds that one's medium, no longer alone: its own rows lose bit 16, not
+# the rows of the slot as many after it as linked duplicates before it pipe none of their own
+lone = opened('lone index')
+absorbing = bpy.data.materials.new('lone absorbing')
+output = absorbing.node_tree.nodes['Material Output']
+absorbing.node_tree.links.remove(output.inputs['Surface'].links[0])
+absorbing.node_tree.links.new(absorbing.node_tree.nodes.new('ShaderNodeVolumeAbsorption').outputs[0],
+    output.inputs['Volume'])
+for name, size in (('lone a', 1), ('lone b', 1), ('lone c', 4), ('lone d', 1)):  # Two linking one mesh, then the
+    if name != 'lone b':  # holder and the one it holds
+        data = bpy.data.meshes.new(name)
+        bm = bmesh.new()
+        bmesh.ops.create_cube(bm, size=size)
+        bm.to_mesh(data)
+        data.materials.append(bpy.data.materials.new(name) if name == 'lone a' else absorbing)
+    lone.collection.objects.link(ob := bpy.data.objects.new(name, data))
+    ob.location.x = 10 if name in ('lone a', 'lone b') else 0
+depsgraph = bpy.context.evaluated_depsgraph_get()
+exporter = exported(depsgraph)
+piped, names = exporter.requests.getvalue(), {i: item.object.name for i, item in enumerate(depsgraph.object_instances)}
+assert [names[i] for i in exporter.slots] == ['lone a', 'lone b', 'lone c', 'lone d'], 'lone index order'
+header = numpy.frombuffer(piped, 'I', count=11)
+at = 44 + 16 * header[2]
+at += tables(piped, at)
+entries = numpy.frombuffer(piped, 'I', count=52 * header[9], offset=at).reshape(-1, 52)[:, :2]
+at += 208 * header[9] + 4 * 67 * header[8]  # Past the instances and the triangles' columns
+at += 4 + 64 * int(numpy.frombuffer(piped, 'I', count=1, offset=at)[0])  # the lights
+at += 4 + 4 * int(numpy.frombuffer(piped, 'I', count=1, offset=at)[0])  # and the majorant cells
+rows = numpy.frombuffer(piped, 'I', count=5 * header[8], offset=at).reshape(-1, 5)
+alone = {names[i]: bool(numpy.all(rows[first:first + count, 3] % 32 >= 16)) for i, (first, count) in
+    zip(exporter.slots, entries) if names[i] in ('lone c', 'lone d')}
+assert alone == {'lone c': False, 'lone d': True} and {names[i] for i in exporter.alone} == {'lone d'}, ('lone index',
+    alone)
+bpy.context.window.scene = scene
+
 # 8 bit sRGB images are filtered in linear light: a black and a white texel magnified read 0.5 halfway between them
 for ob in scene.objects: ob.hide_render = ob != scene.camera
 scene.render.engine = 'FLEX'
