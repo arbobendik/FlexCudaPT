@@ -316,6 +316,12 @@ for operation, by, factor in (('SINE', 1, 7), ('COSINE', 1, 7), ('SINE', 1, 0.5)
         shaded = module['shaded'](swapped(extinction), uv, {None: None}, {})
         assert box is not None and (box[0] <= shaded).all() and (shaded <= box[1]).all(), ('bounded', operation)
         assert factor > 1 or numpy.allclose(box, (shaded.min(0), shaded.max(0)), atol=1e-3), ('ends', operation, box)
+# A grid read in a majorant cell past its active box reads its nearest face's voxels, as the renderer extends its faces:
+# a ramp of 4 voxels 1 to 4 along x at the generated point, over the cell [1.5, 2] past it, at most the last voxel's 4
+ramped = module['Grid'](numpy.arange(1, 5, dtype='f'), [4, 1, 1], ('GENERATED',))
+box = module['bounds'](('GRID', ('GENERATED',), ramped), {'GENERATED': (numpy.full(3, 1.5), numpy.full(3, 2.0)),
+    'CELL': True}, {})
+assert box[1][0] == 4, ('grid cell past its box', box)
 
 gpu.init()
 bpy.context.window.scene = scene
