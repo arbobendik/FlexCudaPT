@@ -141,15 +141,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #ifndef VK_VERSION_1_0
     if (nativeHelper) { // Its module of the PTX cached, as the renderer compiles it for the op set's words given, so
         // OptiX's disk cache holds it once the helper ends
-        const auto read = [](const std::string& path) {
-            std::string ptx;
-            if (FILE* file = std::fopen(path.c_str(), "rb")) {
-                char buffer[1 << 16];
-                for (size_t n; (n = std::fread(buffer, 1, sizeof(buffer), file));) ptx.append(buffer, n);
-                std::fclose(file);
-            }
-            return ptx;
-        };
         // Beside it, compiled by the same threads so that all are cached as it ends: its regenerating half's, and the
         // scene's module's regenerating module's of the PTX built in, whose compile a renderer ending first leaves out
         const bool rare = argv[3][0] == '1';
@@ -802,20 +793,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 return;
             }
             if (FILE* file = std::fopen(cached.c_str(), "rb")) {
-                native = new Tier{.params = special->params, .cached = cached};
-                char buffer[1 << 16];
-                for (size_t n; (n = std::fread(buffer, 1, sizeof(buffer), file));) native->ptx.append(buffer, n);
-                std::fclose(file), give(begin(*native));
-                if (FILE* half = std::fopen((cached + ".regen").c_str(), "rb")) { // Its regenerating half
-                    for (size_t n; (n = std::fread(buffer, 1, sizeof(buffer), half));)
-                        native->regenPtx.append(buffer, n);
-                    std::fclose(half);
-                }
-                if (FILE* half = std::fopen((cached + ".wave").c_str(), "rb")) { // Its wavefront half, which a trial
-                    for (size_t n; (n = std::fread(buffer, 1, sizeof(buffer), half));) // compiles as it wants waves
-                        native->wavePtx.append(buffer, n);
-                    std::fclose(half);
-                }
+                std::fclose(file);
+                native = new Tier{.params = special->params, .ptx = read(cached), .cached = cached};
+                give(begin(*native));
+                native->regenPtx = read(cached + ".regen"); // Its regenerating half
+                // Its wavefront half, which a trial compiles as it wants waves
+                native->wavePtx = read(cached + ".wave");
                 // Its regenerating module begun beside its own, so that a regenerating view's launches regenerate as
                 // the native tier takes over, not a module's compile later
                 if (regenerating && !native->regenPtx.empty()) beginRegen(*native);
