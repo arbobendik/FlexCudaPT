@@ -387,6 +387,8 @@ walk = repr(surface_of(scattering))
 for falloff in ('BURLEY', 'RANDOM_WALK_SKIN'):
     scattering.falloff = falloff
     assert repr(surface_of(scattering)) == walk, ('subsurface as random walk', falloff)
+scattering.inputs['Anisotropy'].default_value = 0.8  # Its random walk's phase, as Cycles', no surface's anisotropy
+assert repr(surface_of(scattering)) == walk, 'subsurface anisotropy'
 diffuse, normal = nodes.new('ShaderNodeBsdfDiffuse'), nodes.new('ShaderNodeNormalMap')
 links.new(normal.outputs[0], diffuse.inputs['Normal'])
 normal.inputs['Color'].default_value = (0.5, 0.25, 1, 1)

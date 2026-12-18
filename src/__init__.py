@@ -2336,9 +2336,10 @@ def resolve(socket, groups=()):
             sheen, get('Sheen Tint', 1))) or 0
         # Its anisotropy, Principled's and the Metallic BSDF's by their aspect, the Glossy and Glass BSDFs' mapped onto
         # it, the sign swapping the axes, as Cycles maps both; turned about the normal from the tangent, marked where
-        # there is one
+        # there is one; none of Subsurface Scattering, whose Anisotropy is its random walk's phase in Cycles, which
+        # Flex's isotropic subsurface medium drops
         principled = node.type == 'BSDF_PRINCIPLED'
-        anisotropy = get('Anisotropic' if principled else 'Anisotropy')
+        anisotropy = 0 if node.type == 'SUBSURFACE_SCATTERING' else get('Anisotropic' if principled else 'Anisotropy')
         glossy = between(anisotropy, -0.99, 0.99)
         anisotropy = nonzero(anisotropy) and ('ANISOTROPIC', ('DIVIDE', ('MULTIPLY', glossy, ('SUBTRACT', 2,
             absolute(glossy))), -0.9) if node.type in ('BSDF_GLOSSY', 'BSDF_GLASS') else between(anisotropy, 0, 1)) or 0
