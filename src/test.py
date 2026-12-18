@@ -249,6 +249,20 @@ def updated(depsgraph, id, **flags):  # A depsgraph stand-in updating the id alo
         scene=depsgraph.scene, mode=depsgraph.mode, updates=[types.SimpleNamespace(id=id,
         **{'is_updated_geometry': False, 'is_updated_transform': True, 'is_updated_shading': False, **flags})])
 
+# An area light of spread under 180 degrees, whose export reads length(), alone and after a mesh: the scene exports
+bpy.context.window.scene = spreading = new('spread alone')
+(beam := bpy.data.lights.new('spread beam', 'AREA')).spread = math.pi / 6
+spreading.collection.objects.link(beamed := bpy.data.objects.new('spread beam', beam))
+beamed.location.z = 2
+exported(bpy.context.evaluated_depsgraph_get())
+bpy.context.window.scene = spreading = new('spread after mesh')
+bmesh.ops.create_grid(grid := bmesh.new(), size=1)
+grid.to_mesh(floor := bpy.data.meshes.new('spread floor'))
+spreading.collection.objects.link(bpy.data.objects.new('spread floor', floor))
+spreading.collection.objects.link(beamed := bpy.data.objects.new('spread beam', beam))
+beamed.location.z = 2
+exported(bpy.context.evaluated_depsgraph_get())
+bpy.context.window.scene = scene
 # EEVEE's specular shader resolves to a surface of its base color with a dielectric's specular reflection, not black
 specular = bpy.data.materials.new('specular').node_tree
 specular.links.new(specular.nodes.new('ShaderNodeEeveeSpecular').outputs[0],
