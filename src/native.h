@@ -4,15 +4,20 @@
 // with the renderer's source by NVRTC in a helper process, off the frames; the interpreter renders until they swap in.
 #include "shaders/renderer.h"
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <regex>
 #include <string>
 #include <thread>
 #include <vector>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <malloc.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 // The programs worth native code: by shade()'s calls at the hot call sites times their length, the fewest covering 99 %
@@ -167,6 +172,58 @@ inline std::string read(const std::string& path) { // A file's bytes, none where
         std::fclose(file);
     }
     return text;
+}
+
+// Whether a file of the cache's directory is the add-on's, of any version, by its name, as the pattern has it, and by
+// its bytes: a PTX of renderer.cu's names, or a Vulkan cache's header after the key before it (optix_stubs.h)
+inline bool flexFile(const std::filesystem::path& path, const char* pattern) {
+    if (!std::regex_match(path.filename().string(), std::regex(pattern))) return false;
+    std::string head(4096, 0);
+    std::ifstream(path, std::ios::binary).read(head.data(), head.size());
+    return head.find("renderer_cu") != std::string::npos
+        || head.compare(8, 8, std::string("\x20\0\0\0\1\0\0\0", 8)) == 0;
+}
+// The native sets of the cache's directory (each a PTX, its halves and its mark) bounded, those of every version of the
+// add-on together, as an earlier one's are else left for good once it is gone: the longest unused go until the rest take
+// limit bytes, none used within a day, as by another Blender of another version, nor held by a helper or a renderer. A
+// set's use is its files' latest time, the mark's renewed as a renderer takes it. With them go the files a renderer or
+// helper ended while writing left a day ago or more, its pid in their names
+constexpr const char* NATIVE_SET = "flex-native-bounded-";
+constexpr const char* SET_NAMES = "flex-native-(bounded-)?[0-9a-f]{16}\\.ptx"; // An earlier version's too
+constexpr const char* UNFINISHED = "(flex-native-(bounded-)?[0-9a-f]{16}\\.ptx(\\.regen|\\.wave)?|"
+    "flex-vulkan(-bdpt)?\\.bin(\\.[0-9]+\\.helper)?)\\.[0-9]+|flex-vulkan\\.bin\\.[0-9]+\\.helper";
+constexpr size_t NATIVE_BYTES = size_t(2) << 30;
+inline void boundNative(const std::string& directory, size_t limit) {
+    struct Set { std::filesystem::file_time_type used; std::string ptx; size_t bytes; };
+    std::vector<Set> sets;
+    size_t total = 0;
+    std::error_code absent;
+    const auto recent = std::filesystem::file_time_type::clock::now() - std::chrono::hours(24);
+    const char* const parts[] = {".modules", "", ".regen", ".wave"}; // Its mark first, which a renderer takes it on
+    for (const auto& entry : std::filesystem::directory_iterator(directory, absent)) {
+        if (flexFile(entry.path(), UNFINISHED) && entry.last_write_time(absent) < recent)
+            std::filesystem::remove(entry.path(), absent);
+        if (!flexFile(entry.path(), SET_NAMES)) continue;
+        Set set{std::filesystem::file_time_type::min(), entry.path(), 0};
+        for (const char* part : parts) {
+            const size_t bytes = std::filesystem::file_size(set.ptx + part, absent);
+            if (absent) continue;
+            set.bytes += bytes;
+            set.used = std::max(set.used, std::filesystem::last_write_time(set.ptx + part, absent));
+        }
+        sets.push_back(set), total += set.bytes;
+    }
+    std::sort(sets.begin(), sets.end(), [](const Set& a, const Set& b) { return a.used < b.used; });
+    for (const Set& set : sets) {
+        if (total <= limit || set.used > recent) return;
+        const int lock = open((set.ptx + ".lock").c_str(), O_CREAT | O_RDWR, 0644); // A helper's
+        const int taken = open(set.ptx.c_str(), O_RDONLY); // A renderer's
+        if (lock >= 0 && taken >= 0 && !flock(lock, LOCK_EX | LOCK_NB) && !flock(taken, LOCK_EX | LOCK_NB)) {
+            for (const char* part : parts) std::filesystem::remove(set.ptx + part, absent);
+            total -= set.bytes;
+        }
+        for (const int file : {lock, taken}) if (file >= 0) close(file);
+    }
 }
 
 // What a native PTX is compiled from besides its programs, which its place in the cache is keyed by too: the shipped
