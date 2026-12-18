@@ -6994,3 +6994,41 @@ expected = numpy.zeros((3, 12), 'f')
 expected[:, 2] = numpy.random.default_rng(0).random(3, 'f')
 expected.view('I')[:, :2] = ((0, 4), (4, 4), (8, 4))
 assert expected.tobytes() in exported().requests.getvalue(), 'strand roots'
+
+# A Normal node as Cycles': its Normal output its direction made unit, its Dot that with its input made unit, the
+# input's own value where unlinked, not the shading normal: of 0.1 (1, 2, 3) and (0, 0.5, 0), constants
+normaled = bpy.data.materials.new('normal node').node_tree
+normal_node, normal_glow = normaled.nodes.new('ShaderNodeNormal'), normaled.nodes.new('ShaderNodeEmission')
+normal_node.outputs['Normal'].default_value, normal_node.inputs['Normal'].default_value = (0.1, 0.2, 0.3), (0, 0.5, 0)
+for output, expected in (('Normal', numpy.array((1, 2, 3)) / math.sqrt(14)), ('Dot', 2 / math.sqrt(14))):
+    normaled.links.new(normal_node.outputs[output], normal_glow.inputs['Color'])
+    color = flex.fold(flex.resolve(normal_glow.inputs['Color']))
+    assert not isinstance(color, tuple) and numpy.allclose(color, expected), ('normal node', output, color)
+
+# Rendered on a sphere seen from above, emitting its Normal output at the strength of its Dot with the shading normal
+# N: d (d . N) of d its direction made unit, N of the sphere's point, where lit, within 0.01 inside 0.9 of its radius
+scene = opened('normal node')
+scene.world.node_tree.nodes['Background'].inputs['Color'].default_value, scene.flex_denoise = (0, 0, 0, 1), False
+scene.camera = add(bpy.data.cameras.new('normal node'), (0, 0, 5))
+scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 2
+bm = bmesh.new()
+bmesh.ops.create_uvsphere(bm, u_segments=128, v_segments=64, radius=1)
+bm.to_mesh(ball := bpy.data.meshes.new('normal node'))
+ball.shade_smooth()
+ball.materials.append(bpy.data.materials.new('normal ball'))
+nodes, links = ball.materials[0].node_tree.nodes, ball.materials[0].node_tree.links
+direction, glow = nodes.new('ShaderNodeNormal'), nodes.new('ShaderNodeEmission')
+direction.outputs['Normal'].default_value = (0.3, 0.2, 1)
+links.new(nodes.new('ShaderNodeNewGeometry').outputs['Normal'], direction.inputs['Normal'])
+links.new(direction.outputs['Normal'], glow.inputs['Color'])
+links.new(direction.outputs['Dot'], glow.inputs['Strength'])
+links.new(glow.outputs[0], nodes['Material Output'].inputs['Surface'])
+add(ball, (0, 0, 0))
+x, y = numpy.meshgrid((numpy.arange(SIZE) + 0.5) / SIZE * 2 - 1, (numpy.arange(SIZE) + 0.5) / SIZE * 2 - 1)
+d = numpy.array((0.3, 0.2, 1)) / numpy.linalg.norm((0.3, 0.2, 1))
+expected = d * (x * d[0] + y * d[1] + numpy.sqrt(numpy.maximum(1 - x * x - y * y, 0)) * d[2])[..., None]
+inside = (x * x + y * y < 0.81) & (expected[..., 2] > 0.05)
+for device in ('OPTIX', 'VULKAN'):
+    error = numpy.abs(render_on(device) - expected)[inside].max()
+    assert error < 0.01, ('normal node on a sphere', device, float(error))
+preferences.device = 'OPTIX'

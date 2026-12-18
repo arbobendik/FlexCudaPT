@@ -1473,6 +1473,14 @@ def curves(node, inputs, index):  # Of an RGB, vector or float curves node, each
         numpy.eye(3)[k]), k) for k in range(3)))
     return mix(value, looked, factor)
 
+# Of a normal node, as Cycles': its direction made unit, or its dot with its input made unit, the input's own value
+# where unlinked, not the shading normal
+def normal(node, inputs, index):
+    direction, linked = normalize(unlinked(node.outputs[0])), any(link.is_valid and not link.is_muted
+        for link in node.inputs[0].links)
+    return direction if index == 0 else ('DOT_PRODUCT', direction, normalize(inputs[0] if linked else unlinked(
+        node.inputs[0])))
+
 # Of a normal map node, as Cycles': its strength scaling the normal in tangent space, else fading into it
 def normal_map(node, inputs, index):
     strength, color = inputs
@@ -1526,7 +1534,7 @@ def sample(source, index, point):  # Of an image node at a point, as Cycles read
 # The nodes resolved exactly: the expression of an output by its index, given those of the node's enabled inputs. An
 # image is read at the UV without a vector and is pink when missing; mixes blend plainly unless by an operation. Added
 # shaders sum their iors' excess over 1, as Cycles sums their reflections. Of UV maps only the active one is known.
-NODES = {'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs[0],
+NODES = {'NORMAL': normal, 'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs[0],
     'TEX_IMAGE': image,
     'VALTORGB': lambda node, inputs, index: (('ALPHA' if index else 'IMAGE')
         + ('_LINEAR' if node.color_ramp.interpolation != 'CONSTANT' else ''),
@@ -2204,15 +2212,18 @@ def animated(socket):  # Whether the socket's value is keyframed or driven, whic
     bag = data and data.action and anim_utils.action_get_channelbag_for_slot(data.action, data.action_slot)
     return bool(data and (data.drivers.find(path) or bag and bag.fcurves.find(path)))
 
+# An unlinked socket's own value: a virtual one's none; an animated one is left to the interpreter, never baked
+def unlinked(socket):
+    value = triple(getattr(socket, 'default_value', 0))
+    return ('ANIMATED', value) if hasattr(socket, 'default_value') and animated(socket) else value
+
 def resolve(socket, groups=()):
     link = next((link for link in socket.links  # Invalid links close a cycle
         if link.is_valid and not (socket.is_output or link.is_muted)), None)
     if not link and socket.type == 'SHADER': return BLACK
-    if not link:  # A virtual socket has no value; an animated one is left to the interpreter, never baked
-        value = triple(getattr(socket, 'default_value', 0))
-        value = ('ANIMATED', value) if hasattr(socket, 'default_value') and animated(socket) else value
+    if not link:
         return {'Normal': ('NORMAL',), 'Coat Normal': ('NORMAL',), 'UV': ('UV',), 'Tangent': radial('Z')}.get(
-            socket.name, value)
+            socket.name, unlinked(socket))
     node, output = link.from_node, link.from_socket
     index = [*node.outputs].index(output)
     # An input an option hides reads as under the option showing it, the closest Flex renders: Subsurface Scattering's
