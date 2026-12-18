@@ -416,8 +416,7 @@ def texture(source, textures, texels):
             numpy.full(4, source.values.mean()))
         halves = source.values.astype(numpy.float16)
         texels.append(numpy.concatenate((halves, numpy.zeros(-len(halves) % 8, halves.dtype))).view('f'))
-    if isinstance(source, Grid): return textures[source]
-    if isinstance(source, Bake): return textures[source]
+    if isinstance(source, (Grid, Bake)): return textures[source]
     ramp = source.type not in ('TEX_IMAGE', 'TEX_ENVIRONMENT')
     key = original(source) if ramp else (source.image, getattr(source, 'extension', 'REPEAT'))
     if ramp: SOURCES[key] = source  # The latest evaluated node of the table, which reading it again reads
