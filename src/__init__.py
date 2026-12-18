@@ -12,6 +12,9 @@ SUN_FAR = 1e9  # A sun's sphere's distance, of its angle: short of FK's POW32, i
 BOX_MARGIN = 0.01  # Of the world's box past what it holds: of their extent's diagonal, floored at 1
 SUN_MIN_ANGLE = 1e-4  # Blender's parallel sun of angle 0 as the smallest disk, which delivers the same irradiance
 SPREAD_ZERO = math.radians(5)  # An area light's spread of 0, a parallel beam no light sample meets, as 5 degrees
+# Directions evenly over the sphere, a Fibonacci lattice's 64, over which a light reading its incoming direction emits
+SPHERE = [numpy.array((math.sqrt(1 - z * z) * math.cos(k * math.pi * (3 - math.sqrt(5))), math.sqrt(1 - z * z)
+    * math.sin(k * math.pi * (3 - math.sqrt(5))), z)) for k in range(64) for z in [1 - (2 * k + 1) / 64]]
 VIEWPORT_SAMPLES = 4  # Per redraw
 RENDER_SAMPLES = 64  # At most, per update of a final render
 SLOTS = 32  # Values a program keeps for reuse, as the shader's
@@ -848,6 +851,16 @@ def uv_domain(expression, uvs, need, cache, keys):  # Of a unit of the UV alone:
             return cache.setdefault(key, k) and (numpy.r_[cache.setdefault((key, 'low'), low) if repeat else low, 0],
                 numpy.r_[span, 1], size, repeat)  # Repeating, at the first object's corner, as it was baked there
     cache[key] = None
+
+# A light's emission a unit away summed over its channels, as a hint takes it; reading the incoming direction, its
+# mean over the sphere's directions where that folds to constants; none only where it emits none wherever, else at
+# least the floor, as a light the light tree drops is never sampled
+def lamp_power(emission, floor):
+    over = [fold(mapped(emission, lambda e, d=d: d if e == ('INCOMING',) else None, {})) for d in SPHERE] \
+        if marks(emission, 'INCOMING') else [()]
+    power = numpy.sum(numpy.mean([triple(e) for e in over], 0) if not any(isinstance(e, tuple) for e in over)
+        else triple(emit(emission, [], {}, [], (), {})))
+    return max(power, floor) if isinstance(fold(emission), tuple) else power
 
 def mapped(expression, change, memo):  # The expression, or a surface, its parts changed where change gives a value
     if isinstance(expression, list): return [mapped(part, change, memo) for part in expression]  # (not None), each
@@ -3579,7 +3592,7 @@ class Flex(bpy.types.RenderEngine):
                 if moved and (light.type == 'SPOT' or light.type == 'AREA' and light.spread < math.pi):
                     return self.start(depsgraph, keeping)
                 lights += [(*(SUN_FAR * z if light.type == 'SUN' else instance.matrix_world.translation), radius),
-                    (*a, ellipse or soft), (*b, math.pi * numpy.sum(triple(emit(unshaped, [], {}, [], (), {}))) * area),
+                    (*a, ellipse or soft), (*b, math.pi * lamp_power(unshaped, 1e-3 * radiance * sum(light.color)) * area),
                     (*-z, math.cos(light.spot_size / 2) if light.type == 'SPOT' else 1 if light.type == 'AREA' else -1)]
                 named.append((ob.name_full, *instance.persistent_id))
                 if not moved: lit.append(tabled([program([*BLACK[:4], emission, *BLACK[5:]])], ob))
