@@ -248,6 +248,12 @@ def updated(depsgraph, id, **flags):  # A depsgraph stand-in updating the id alo
     return types.SimpleNamespace(scene_eval=depsgraph.scene_eval, object_instances=depsgraph.object_instances,
         scene=depsgraph.scene, mode=depsgraph.mode, updates=[types.SimpleNamespace(id=id,
         **{'is_updated_geometry': False, 'is_updated_transform': True, 'is_updated_shading': False, **flags})])
+def compiled(nodes, name, source):  # A Script node of a new text of the OSL source, compiled as Blender compiles it
+    script = nodes.new('ShaderNodeScript')
+    script.script = bpy.data.texts.new(name)
+    script.script.write(source)
+    Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
+    return script
 
 # An area light of spread under 180 degrees, whose export reads length(), alone and after a mesh: the scene exports
 bpy.context.window.scene = spreading = new('spread alone')
@@ -5380,12 +5386,9 @@ def scripted():  # OSL scripts
     nodes, links = material.node_tree.nodes, material.node_tree.links
     x = nodes.new('ShaderNodeSeparateXYZ')
     links.new(nodes.new('ShaderNodeTexCoord').outputs['Generated'], x.inputs[0])
-    (text := bpy.data.texts.new('ramp.osl')).write('shader ramp(float Fac = 0.5, color A = color(1, 0, 0),\n'
+    script = compiled(nodes, 'ramp.osl', 'shader ramp(float Fac = 0.5, color A = color(1, 0, 0),\n'
         '    color B = color(0, 0, 1), output color Color = 0) {\n    float t = clamp(Fac * 2 - 0.5, 0, 1);\n'
         '    Color = mix(A, B, t) * pow(t, 2.2) + sin(Fac);\n}\n')
-    script = nodes.new('ShaderNodeScript')
-    script.script = text
-    Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
     assert [s.identifier for s in script.inputs] == ['Fac', 'A', 'B'] and [s.identifier for s in script.outputs] \
         == ['Color'] and script.bytecode, 'script compiled'
     links.new(x.outputs['X'], script.inputs['Fac'])
@@ -5408,9 +5411,8 @@ def scripted():  # OSL scripts
     # calculatenormal(P) exports as Dx(P) x Dy(P) written out, byte for byte
     def normal(text):  # The base color the script's Normal
         nodes.remove(nodes['Script']) if 'Script' in nodes else None
-        (script := nodes.new('ShaderNodeScript')).script = bpy.data.texts.new('normal.osl')
-        script.script.write('shader calculated(output normal Normal = 0) {\n    Normal = ' + text + ';\n}\n')
-        Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
+        script = compiled(nodes, 'normal.osl', 'shader calculated(output normal Normal = 0) {\n    Normal = ' + text
+            + ';\n}\n')
         assert script.bytecode, ('normal compiled', text)
         links.new(script.outputs['Normal'], nodes['Principled BSDF'].inputs['Base Color'])
         return exported().requests.getvalue()
@@ -5465,10 +5467,8 @@ def branched():  # A Script node's ifs and loops
     links.new(nodes.new('ShaderNodeTexCoord').outputs['Generated'], x.inputs[0])
     links.new(light.outputs[0], nodes['Material Output'].inputs['Surface'])
     def lit(text):  # The square's light the script's Color of its Generated X, compiled anew
-        script = nodes.new('ShaderNodeScript')
-        script.script = bpy.data.texts.new('branched.osl')
-        script.script.write('shader branched(float Fac = 0.5, output color Color = 0) {\n' + text + '}\n')
-        Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
+        script = compiled(nodes, 'branched.osl', 'shader branched(float Fac = 0.5, output color Color = 0) {\n' + text
+            + '}\n')
         links.new(x.outputs['X'], script.inputs['Fac'])
         links.new(script.outputs['Color'], light.inputs['Color'])
     lit('    float y = 0, z = 3, w;\n    if (Fac < 0.5) y = 2 * Fac; else { y = 1 - Fac; z = 4; }\n'
@@ -5571,10 +5571,8 @@ def branched():  # A Script node's ifs and loops
             due)
     # A loop reading its counter carries it: a float output summed by its quotient and product over 300 steps
     # translates as LOOP steps, at fixed points as unrolled
-    (summed := nodes.new('ShaderNodeScript')).script = bpy.data.texts.new('summed.osl')
-    summed.script.write('shader summed(float Fac = 0.5, output float r = 0) {\n'
+    summed = compiled(nodes, 'summed.osl', 'shader summed(float Fac = 0.5, output float r = 0) {\n'
         '    for (int i = 0; i < 300; i++) r += Fac * (i / 7 + i * 3);\n}\n')
-    Viewport.engine.update_script_node(types.SimpleNamespace(report=print), summed)
     fac = [('DOT_PRODUCT', ('POSITION',), numpy.eye(3)[0])]
     translated, flex.DEPTH = flex.translated(summed, fac)['r'], 10 ** 9
     unrolled, flex.DEPTH = flex.translated(summed, fac)['r'], 200
@@ -5604,10 +5602,7 @@ def globaled():  # OSL globals
     light = nodes.new('ShaderNodeEmission')
     links.new(light.outputs[0], nodes['Material Output'].inputs['Surface'])
     def scripted(body):  # The light's color a script's Color, its export's bytes
-        script = nodes.new('ShaderNodeScript')
-        script.script = bpy.data.texts.new('globaled.osl')
-        script.script.write('shader globaled(output color Color = 0) {\n' + body + '}\n')
-        Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
+        script = compiled(nodes, 'globaled.osl', 'shader globaled(output color Color = 0) {\n' + body + '}\n')
         links.new(script.outputs['Color'], light.inputs['Color'])
         piped = exported().requests.getvalue()
         nodes.remove(script)
@@ -5677,9 +5672,7 @@ def globaled():  # OSL globals
     # color() and transformc() of HSV and HSL as OSL's, its hue wrapped into [0, 1): a hue of 1.5 reads as 0.5
     for body, due in (('color("hsv", P[0], 1, 1)', lambda p: colorsys.hsv_to_rgb(p[0] % 1, 1, 1)),
             ('transformc("hsl", "rgb", color(P[0], P[1], P[2]))', lambda p: colorsys.hls_to_rgb(p[0] % 1, p[2], p[1]))):
-        (script := nodes.new('ShaderNodeScript')).script = bpy.data.texts.new('hue.osl')
-        script.script.write(f'shader hue(output color Color = 0) {{\n    Color = {body};\n}}\n')
-        Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
+        script = compiled(nodes, 'hue.osl', f'shader hue(output color Color = 0) {{\n    Color = {body};\n}}\n')
         module['PROGRAMS'].clear()  # Translated anew, not as a node removed at the same address was
         color = module['translated'](script, [])['Color']
         nodes.remove(script)
@@ -5692,9 +5685,8 @@ def globaled():  # OSL globals
         e[0]](*(single(x, p) if isinstance(x, tuple) else numpy.float32(x) for x in e[1:]))
     assert [single(rounded, p) for p in (0.49999997, 2.5, -2.5)] == [0, 3, -3], 'osl round'
     # Matrices compared, which Flex lacks, refused by name, not raising on the way
-    (script := nodes.new('ShaderNodeScript')).script = bpy.data.texts.new('compared.osl')
-    script.script.write('shader compared(output color Color = 0) {\n    Color = matrix(P[0]) == matrix(1);\n}\n')
-    Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
+    script = compiled(nodes, 'compared.osl', 'shader compared(output color Color = 0) {\n'
+        '    Color = matrix(P[0]) == matrix(1);\n}\n')
     module['PROGRAMS'].clear()  # Translated anew, not as a node removed at the same address was
     refused = concurrent.futures.ThreadPoolExecutor(1).submit(module['translated'], script, []).exception()
     nodes.remove(script)
@@ -5702,10 +5694,8 @@ def globaled():  # OSL globals
     # An int condition chooses closures by whether it is not 0, as OSL's if: at i = 2 the diffuse of weight 1, unlit;
     # so too where one branch set it a comparison's 0 or 1 and the hit took the other
     for chosen in ('', '    if (P[1] > 0.5) i = P[0] > 0.1;\n'):
-        (script := nodes.new('ShaderNodeScript')).script = bpy.data.texts.new('picked.osl')
-        script.script.write('shader picked(output closure color BSDF = 0) {\n    int i = int(P[0] * 3);\n' + chosen
-            + '    if (i) BSDF = diffuse(N); else BSDF = emission();\n}\n')
-        Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
+        script = compiled(nodes, 'picked.osl', 'shader picked(output closure color BSDF = 0) {\n'
+            '    int i = int(P[0] * 3);\n' + chosen + '    if (i) BSDF = diffuse(N); else BSDF = emission();\n}\n')
         module['PROGRAMS'].clear()  # Translated anew, not as a node removed at the same address was
         surface = module['translated'](script, [])['BSDF']
         nodes.remove(script)
@@ -5720,12 +5710,9 @@ def globaled():  # OSL globals
     assert scripted('    float a[3] = {0.25, 0.5, 0.75}; Color = a[int(P[0] * 3)];\n') == scripted('    int i = '
         'int(P[0] * 3); Color = 0.25; if (i > 0.5) Color = 0.5; if (i > 1.5) Color = 0.75;\n'), 'osl array per hit'
     # A loop's breaks and continues per hit: its value at points of P as Python's loop takes it
-    script = nodes.new('ShaderNodeScript')
-    script.script = bpy.data.texts.new('broken.osl')
-    script.script.write('shader broken(output color Color = 0) {\n    float x = P[0];\n    for (int i = 0; i < 4; i++) '
-        '{\n        if (x > 0.5) break;\n        if (x < 0.1) continue;\n        x = x * 2;\n    }\n'
-        '    Color = x;\n}\n')
-    Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
+    script = compiled(nodes, 'broken.osl', 'shader broken(output color Color = 0) {\n    float x = P[0];\n'
+        '    for (int i = 0; i < 4; i++) {\n        if (x > 0.5) break;\n        if (x < 0.1) continue;\n'
+        '        x = x * 2;\n    }\n    Color = x;\n}\n')
     module['PROGRAMS'].clear()  # Translated anew, not as a node removed at the same address was
     color = module['translated'](script, [])['Color']
     nodes.remove(script)
@@ -5743,10 +5730,7 @@ def globaled():  # OSL globals
             ('matrix m = matrix(2); m[3][1] = 0.5; Color = transform(m, P) + m[0][0];', False),
             ('matrix a = matrix(1, 2, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.5, 0, 0, 1); matrix m = transpose(a) * a / 2; '
             'Color = transform(-m, P);', None)):
-        script = nodes.new('ShaderNodeScript')
-        script.script = bpy.data.texts.new('turned.osl')
-        script.script.write('shader turned(output color Color = 0) {\n    ' + body + '\n}\n')
-        Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
+        script = compiled(nodes, 'turned.osl', 'shader turned(output color Color = 0) {\n    ' + body + '\n}\n')
         module['PROGRAMS'].clear()  # Translated anew, not as a node removed at the same address was
         color = module['translated'](script, [])['Color']
         nodes.remove(script)
@@ -5778,11 +5762,8 @@ def globaled():  # OSL globals
     for basis, at in (('linear', lambda x: numpy.interp(x, (0, 1 / 3, 2 / 3, 1), knots[1:5])),
             ('constant', lambda x: knots[1 + min(int(x * 3), 2)]),
             ('catmull-rom', lambda x: catmull(knots[min(int(x * 3), 2):][:4], x * 3 - min(int(x * 3), 2)))):
-        script = nodes.new('ShaderNodeScript')
-        script.script = bpy.data.texts.new('splined.osl')
-        script.script.write('shader splined(output color Color = 0) {\n    float k[6] = {0, 0, 1, 0.5, 0.5, 2};\n'
-            f'    Color = spline("{basis}", P[0], k);\n}}\n')
-        Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
+        script = compiled(nodes, 'splined.osl', 'shader splined(output color Color = 0) {\n'
+            f'    float k[6] = {{0, 0, 1, 0.5, 0.5, 2}};\n    Color = spline("{basis}", P[0], k);\n}}\n')
         module['PROGRAMS'].clear()  # Translated anew, not as a node removed at the same address was
         color = module['translated'](script, [])['Color']
         nodes.remove(script)
@@ -5791,12 +5772,9 @@ def globaled():  # OSL globals
                 {}))
             assert numpy.allclose(value, at(min(p, 1)), rtol=0, atol=1e-6), ('osl spline', basis, p, value)
     # A function returning per hit where the shader exits otherwise: after it, the shader goes on where it returned
-    script = nodes.new('ShaderNodeScript')
-    script.script = bpy.data.texts.new('left.osl')
-    script.script.write('void f(output color c, float x) {\n    if (x > 0.5) { c = 0.5; return; }\n'
+    script = compiled(nodes, 'left.osl', 'void f(output color c, float x) {\n    if (x > 0.5) { c = 0.5; return; }\n'
         '    else { c = 0.75; exit(); }\n}\nshader left(output color Color = 0) {\n    color c = 0;\n    f(c, P[0]);\n'
         '    Color = c + 1;\n}\n')
-    Viewport.engine.update_script_node(types.SimpleNamespace(report=print), script)
     module['PROGRAMS'].clear()  # Translated anew, not as a node removed at the same address was
     color = module['translated'](script, [])['Color']
     nodes.remove(script)
