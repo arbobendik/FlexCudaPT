@@ -670,8 +670,8 @@ __device__ bool used(unsigned code) {
 #else // Nor varying media, strands, panoramas, a hit's triangle and the rarer noises
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
     && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && code != LOOP && code != CARRIED && code != NEXT \
-    && code != FOOTPRINT \
-    && used(code)) // Nor loops, nor a footprint
+    && code != FOOTPRINT && code != IES \
+    && used(code)) // Nor loops, nor a footprint, nor IES profiles
 #define STRAND(scene, i) false
 #define VIEW(camera) camera
 #define VIEWING(camera) const Camera& camera
@@ -938,6 +938,34 @@ OP op_IMAGE(const Shading& x, unsigned code, const Op& op, float3 a) { // An ima
     return code == IMAGE || code == IMAGE_LINEAR || code == IMAGE_CUBIC ? make_float3(color.x, color.y, color.z)
         : make_float3(1, 1, 1) * color.w;
 }
+#ifdef EXTENDED
+__device__ float iesCubic(float a, float b, float c, float d, float x) { // Catmull-Rom between b and c
+    return 0.5f * (((d + 3.0f * (b - c) - a) * x + (2.0f * a - 5.0f * b + 4.0f * c - d)) * x + (c - a)) * x + b;
+}
+OP op_IES(const Shading& x, const Op& op, float3 a) { // I(h, v), v = acos(-a.z), h = atan2(a.x, a.y) + pi: 0 outside
+    // the table, else cubic over v per column, then over h; past an end its wrapped neighbour where flagged, else it
+    const float* p = (const float*)(x.scene.texels + op.texel); // Its counts and wraps, angles and intensities
+    const int hn = int(p[0]), vn = int(p[1]), wraps = int(p[2]);
+    const float *h = p + 3, *v = h + hn, *in = v + vn;
+    if (!(dot(a, a) > 0)) return make_float3(0, 0, 0);
+    const float3 d = normalize(a);
+    const float va = acosf(fminf(fmaxf(-d.z, -1.0f), 1.0f)), ha = atan2f(d.x, d.y) + PI;
+    if (va < v[0] || va >= v[vn - 1] || ha < h[0] || ha >= h[hn - 1]) return make_float3(0, 0, 0);
+    int i = 0, j = 0;
+    while (h[i + 1] < ha) ++i;
+    while (v[j + 1] < va) ++j;
+    const float hf = (ha - h[i]) / (h[i + 1] - h[i]), vf = (va - v[j]) / (v[j + 1] - v[j]);
+    const auto column = [&](int k) {
+        const float* r = in + k * vn;
+        return iesCubic(j > 0 ? r[j - 1] : wraps & 2 ? r[1] : r[j], r[j], r[j + 1],
+            j + 2 < vn ? r[j + 2] : wraps & 4 ? r[vn - 2] : r[j + 1], vf);
+    };
+    const float b = column(i), c = column(i + 1);
+    const float f = iesCubic(i > 0 ? column(i - 1) : wraps & 1 ? column(hn - 2) : b, b, c,
+        i + 2 < hn ? column(i + 2) : wraps & 1 ? column(1) : b, hf);
+    return make_float3(1, 1, 1) * fmaxf(f, 0);
+}
+#endif
 OP op_NORMAL_MAP(const Shading& x, float3 a) {
     const float3 n = transform(x.scene, tangentToWorldNormalMap(a * 2 - make_float3(1, 1, 1), x.tbn), 2, x.info);
     return isfinite(dot(n, n)) ? n : x.normal;
@@ -1060,6 +1088,7 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
         CASE(OBJECT_INFO) top[-1] = op_OBJECT_INFO(x, top[-1]); break;
 #ifdef EXTENDED
         CASE(TRIANGLE) top[-1] = op_TRIANGLE(x, top[-1]); break;
+        CASE(IES) top[-1] = op_IES(x, *op, top[-1]); break;
         CASE(FOOTPRINT) *top++ = op_FOOTPRINT(x); break;
         CASE(NOISE_EXTRA) top -= 3; top[-1] = op_NOISE_EXTRA(top[-1], top[0], top[1], top[2]); break;
         CASE(HAIR_INFO) top[-1] = op_HAIR_INFO(x, top[-1]); break;
