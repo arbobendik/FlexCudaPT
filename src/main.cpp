@@ -440,28 +440,34 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #ifndef VK_VERSION_1_0
     // Regenerating launches' own pipeline, linked on the tier's first regenerating launch alone, as linking it moves
     // the code of the tier's other launches: their programs, the regenerating initial pass's and walk's beside
-    const auto regenLinked = [&](Tier& tier) { // All of its module's, whose symbols another module's would duplicate
-        OptixProgramGroupDesc callable{.kind = OPTIX_PROGRAM_GROUP_KIND_CALLABLES,
-            .callables = {.moduleDC = tier.regenModule, .entryFunctionNameDC = "__direct_callable__regen"}};
-        CHECK(optixProgramGroupCreate(context, &callable, 1, &groupOptions, nullptr, nullptr,
-            &tier.groups[PASSES + 5]));
+    const auto regenLinked = [&](Tier& tier, Tier::Wave* w = nullptr) { // All of its module's, whose symbols another
+        // module's would duplicate; or a wave module's own (w), its walk's callable last
+        const OptixModule module = w ? w->module : tier.regenModule;
+        OptixProgramGroup* const groups = w ? w->groups : tier.groups + PASSES + 5;
+        const unsigned at = w ? 0 : 1; // Its raygen's group, past the regenerating walk's
+        OptixProgramGroupDesc callable{.kind = OPTIX_PROGRAM_GROUP_KIND_CALLABLES, // The walk's callable
+            .callables = {.moduleDC = module, .entryFunctionNameDC = w ? "__direct_callable__wave"
+            : "__direct_callable__regen"}};
+        CHECK(optixProgramGroupCreate(context, &callable, 1, &groupOptions, nullptr, nullptr, &groups[w ? 4 : 0]));
         OptixProgramGroupDesc regen{.kind = OPTIX_PROGRAM_GROUP_KIND_RAYGEN,
-            .raygen = {tier.regenModule, "__raygen__regen"}};
-        CHECK(optixProgramGroupCreate(context, &regen, 1, &groupOptions, nullptr, nullptr, &tier.groups[PASSES + 6]));
+            .raygen = {module, w ? "__raygen__wave" : "__raygen__regen"}};
+        CHECK(optixProgramGroupCreate(context, &regen, 1, &groupOptions, nullptr, nullptr, &groups[at]));
         OptixProgramGroupDesc skip{.kind = OPTIX_PROGRAM_GROUP_KIND_HITGROUP,
-            .hitgroup = {.moduleAH = tier.regenModule, .entryFunctionNameAH = "__anyhit__skip"}};
-        CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr, &tier.groups[PASSES + 7]));
-        skip.hitgroup.moduleIS = tier.regenModule, skip.hitgroup.entryFunctionNameIS = "__intersection__lamp";
+            .hitgroup = {.moduleAH = module, .entryFunctionNameAH = "__anyhit__skip"}};
+        CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr, &groups[at + 1]));
+        skip.hitgroup.moduleIS = module, skip.hitgroup.entryFunctionNameIS = "__intersection__lamp";
         if (tier.groups[PASSES + 3]) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
-            &tier.groups[PASSES + 8]));
+            &groups[at + 2]));
         skip.hitgroup.entryFunctionNameIS = "__intersection__strand";
         if (tier.groups[PASSES + 4]) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
-            &tier.groups[PASSES + 9]));
+            &groups[at + 3]));
         OptixProgramGroup programs[5];
         unsigned made = 0;
-        for (unsigned k = PASSES + 5; k < PASSES + 10; ++k) if (tier.groups[k]) programs[made++] = tier.groups[k];
-        CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &tier.regen));
-        stacked(tier.regen, programs, made);
+        for (unsigned k = 0; k < 5; ++k) if (groups[k]) programs[made++] = groups[k];
+        OptixPipeline& own = w ? w->pipeline : tier.regen;
+        CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &own));
+        stacked(own, programs, made);
+        if (w) return;
         CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 5], &walk[3]));
         CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 6], &records[PASSES + 5]));
     };
@@ -498,26 +504,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             return false;
         }
         if (state != OPTIX_MODULE_COMPILE_STATE_COMPLETED) return false;
-        if (w.pipeline) return true;
-        OptixProgramGroupDesc wave{.kind = OPTIX_PROGRAM_GROUP_KIND_RAYGEN, .raygen = {w.module, "__raygen__wave"}};
-        CHECK(optixProgramGroupCreate(context, &wave, 1, &groupOptions, nullptr, nullptr, &w.groups[0]));
-        OptixProgramGroupDesc skip{.kind = OPTIX_PROGRAM_GROUP_KIND_HITGROUP,
-            .hitgroup = {.moduleAH = w.module, .entryFunctionNameAH = "__anyhit__skip"}};
-        CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr, &w.groups[1]));
-        skip.hitgroup.moduleIS = w.module, skip.hitgroup.entryFunctionNameIS = "__intersection__lamp";
-        if (tier.groups[PASSES + 3]) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
-            &w.groups[2]));
-        skip.hitgroup.entryFunctionNameIS = "__intersection__strand";
-        if (tier.groups[PASSES + 4]) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
-            &w.groups[3]));
-        OptixProgramGroupDesc walked{.kind = OPTIX_PROGRAM_GROUP_KIND_CALLABLES, // The walk's callable
-            .callables = {.moduleDC = w.module, .entryFunctionNameDC = "__direct_callable__wave"}};
-        CHECK(optixProgramGroupCreate(context, &walked, 1, &groupOptions, nullptr, nullptr, &w.groups[4]));
-        OptixProgramGroup programs[5];
-        unsigned made = 0;
-        for (OptixProgramGroup group : w.groups) if (group) programs[made++] = group;
-        CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &w.pipeline));
-        stacked(w.pipeline, programs, made);
+        if (!w.pipeline) regenLinked(tier, &w);
         return true;
     };
 #endif
