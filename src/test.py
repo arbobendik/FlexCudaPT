@@ -7167,3 +7167,19 @@ expected = numpy.zeros((3, 12), 'f')
 expected[:, 2] = numpy.random.default_rng(0).random(3, 'f')
 expected.view('I')[:, :2] = ((0, 4), (4, 4), (8, 4))
 assert expected.tobytes() in exported().requests.getvalue(), 'strand roots'
+
+# An image edited in memory keeps its texels past an export in background mode, which frees the images' buffers: a
+# second render reads it as the first did
+scene = new('edited image', 16, 4)
+scene.camera = add(bpy.data.cameras.new('edited image'), (0, 0, 1))
+scene.camera.data.angle = math.pi / 2
+edited = plane('edited', 0, size=4)
+edited.inputs['Base Color'].default_value, edited.inputs['Emission Strength'].default_value = (0, 0, 0, 1), 1
+texel = edited.id_data.nodes.new('ShaderNodeTexImage')
+texel.image = bpy.data.images.new('edited', 1, 1)
+texel.image.pixels.foreach_set((0, 1, 0, 1))
+edited.id_data.links.new(texel.outputs['Color'], edited.inputs['Emission Color'])
+assert texel.image.is_dirty, 'edited image unsaved'
+first, second = render(scene, 16), render(scene, 16)
+assert numpy.allclose(first, second, rtol=1e-3) and first[..., 1].min() > 0.5 > first[..., 0].max(), (
+    'F12 twice', first.mean((0, 1)), second.mean((0, 1)))
