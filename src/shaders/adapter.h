@@ -49,7 +49,6 @@ static __device__ __noinline__ FKSurface fcptLightSurfaceAt(FKHit hit, float3 po
 static __device__ float3 fcptLightEmission(unsigned light, float2 uv, bool back);
 static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 origin, unsigned random_state, float width,
     unsigned depth, unsigned lobe, float3 dir, float2 raster);
-struct SampleBSDF;  // FlexKernels' sampled BSDF, which the hair hooks hand back
 static __device__ __forceinline__ bool fcptHairUsed();
 static __device__ __forceinline__ bool fcptDispersionUsed();
 static __device__ __forceinline__ bool fcptLampsUsed();
@@ -60,9 +59,8 @@ static __device__ __forceinline__ bool fcptPassesSeen();
 static __device__ __forceinline__ constexpr bool fcptShadowFirst();
 static __device__ __forceinline__ bool fcptWorldReadsPath();
 static __device__ __forceinline__ bool fcptFlagsEscapes();
-static __device__ SampleBSDF fcptConnectHair(float3 hair, float3 albedo, float3 tint, float3 in_dir, float3 out_dir);
-static __device__ SampleBSDF fcptSampleHair(float3 hair, float3 albedo, float3 tint, float3 in_dir,
-    unsigned random_state);
+static __device__ float4 fcptHairRecord(unsigned index);
+static __device__ float4 fcptHairTexel(unsigned image, float2 uv);
 static __device__ float fcptMajorant(unsigned filling);
 static __device__ float4 fcptMajorantCells(unsigned filling, float3 p);
 static __device__ float fcptMajorantCell(unsigned filling, unsigned cell);
