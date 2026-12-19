@@ -252,6 +252,13 @@ struct Scene {
     unsigned char* waveRestir; // ReSTIR's part of a wave path's state, stored apart where ReSTIR is on
     float4 *regenAlbedo, *regenNormal; // Path regeneration's per-batch guide sums, folded into albedo and normal
 #endif
+    float3 sphereCenter; float sphereRadius; // A bidirectional view's sphere about the scene's triangles and strands,
+    // whose disc its light paths from the world start on (FlexKernels' sceneSphere): last, so that no field moves
+    unsigned starts[4]; // And where they start (FlexKernels' bdptLights): the sun's lamp, NONE for none, and the
+    // shares of light paths starting from the sky and from the sun, by the power each sends into the sphere, then
+    // whether the scene has volumes (bit 0) and, past it, the light paths per sample asked; the rest from the light
+    // tree: its emitters' CDF by power, each one's slot, their count, and per light slot its chance
+    float* pickCdf; unsigned* pickSlots; unsigned pickCount; float* slotShares;
 };
 // A wave path's state, the walk's WaveState exactly (checked where it is stored), and the key of a path that ended
 constexpr unsigned WAVE_STATE_BYTES = 256, WAVE_RESTIR_BYTES = 240, WAVE_ENDED = 0xFFFFFFFFu;

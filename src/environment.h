@@ -25,6 +25,11 @@ struct LuminanceCDF {
             }
         }
     }
+    double total() const { // Of every cell, of which the luminance's mean over the sphere follows
+        double sum = 0;
+        for (const double cell : cells) sum = sum + cell;
+        return sum;
+    }
     std::vector<float2> finish() const { // (w + 1) x h, its last column the marginal
         const auto or1 = [](double value) { return value != 0 ? value : 1; };
         std::vector<double> rows(h);
