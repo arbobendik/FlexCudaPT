@@ -1520,8 +1520,6 @@ float3 environment(Scene* scene, float3 direction, Ray ray, uint world = 0) {
         float3x3(float3(0), float3(0), float3(0)), point, -direction, false, ray, info).emissive;
 }
 
-// Scattering and extinction coefficients and Henyey-Greenstein g of a medium, none by default
-struct Medium { float3 scatter, extinction; float g = 0; };
 static const Medium NO_MEDIUM = {float3(0), float3(0), 0};
 // Of the volume filling the inside of a surface, behind its faces
 Medium volume(Surface surface) {
@@ -1719,7 +1717,7 @@ FKSurface walkSurface(Scene* scene, Hit at, Surface surface, float3 position, ui
     FKSurface walked = {surface.normal, face, hair ? 0.0f : geometryOffsetAt(scene, at, face, position,
         surface.normal, dir, distance, passes),
         material, false, random_state,
-        surface.coverage, enclosed, {filled.scatter, filled.extinction, filled.g},
+        surface.coverage, enclosed, filled,
         enclosed ? fills(scene, at.instance, at.triangle) : NONE, surface.hair};
     walked.alone = enclosed && (scene.materials[key(scene, at)].opaque & 16) != 0;  // A volume alone's face: bit 16
     return walked;
@@ -1857,8 +1855,7 @@ struct VkScene : IScene {
     bool varyingUsed() { return used(MEDIUM); }
     // The medium a ray leaving a volume through the face of hit enters
     FKMedium outsideMedium(FKHit hit) {
-        const Medium medium = outside(scene, nativeHit(hit), hitPosition(scene, scene.vertices, nativeHit(hit)));
-        return {medium.scatter, medium.extinction, medium.g};
+        return outside(scene, nativeHit(hit), hitPosition(scene, scene.vertices, nativeHit(hit)));
     }
     // Whether hair is compiled in
     bool hairUsed() { return used(HAIR); }
@@ -1871,14 +1868,12 @@ struct VkScene : IScene {
     // The volume alone a ray leaving one alone through the face of hit enters: its parent's, NONE for none
     uint outsideAlone(FKHit hit) { return scene.instances[hit.instance_index].parent; }
     FKMedium cameraMedium(float3 direction, float distance, out uint2 filling) {
-        const Medium medium = fcpt.cameraMedium(scene, direction, distance, filling);
-        return {medium.scatter, medium.extinction, medium.g};
+        return fcpt.cameraMedium(scene, direction, distance, filling);
     }
     // Coefficients of a varying medium at a point inside: the renderer's inside(), behind FlexKernels' track()
     FKMedium mediumAt(uint filling, float3 p, float3 dir, MediumRay ray, out float3 glow) {
-        const Medium medium = fcpt.inside(scene, filling, p, dir,
+        return fcpt.inside(scene, filling, p, dir,
             fcpt.Ray(ray.camera, false, ray.lobe, float(ray.depth), ray.length, ray.width), glow);
-        return {medium.scatter, medium.extinction, medium.g};
     }
     void scattered(float3 scatter, float3 extinction) {} // No denoising guides on Vulkan
     float3 hitPosition(FKHit hit) { return fcpt.hitPosition(scene, scene.vertices, nativeHit(hit)); }
