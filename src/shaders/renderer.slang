@@ -27,7 +27,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM };
+    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -56,7 +56,7 @@ struct Surface {
     float anisotropy, anisotropic_rotation; float3 tangent, glow, hair; float phase, velvet; float3 toon;
     float dispersion; float3 coat, coat_tint, coat_normal;
 };
-static const uint SHADOWS = 1; // Visibility bit of shadow rays, which instances hidden from them clear
+static const uint SHADOWS = 1, MANIFOLD_CASTER = 64; // Visibility bit of shadow rays; bit 6 of SceneMaterial.opaque marks casters
 struct SceneMaterial { float emitted; uint program, hidden, opaque, emission; };
 struct Info { float location[3], color[4], index, random, axes[9]; uint attributes; };
 struct LightNode { float3 low, high, w; float phi, cos_theta_o; uint child, instance; uint8_t leaf; };
@@ -71,7 +71,7 @@ static const uint NONE = ~0u;
 struct Hit { uint triangle, instance; float2 uv; };
 struct Settings {
     uint restir, decorrelation, neighbors, bounces, paths, denoise, noise, diffuse, glossy, transmission, volume,
-        transparent, medium, alone;  // alone: the volume alone the camera is in, its second slot
+        transparent, medium, alone, manifold;  // alone: the volume alone the camera is in; manifold: 0 off, 1 SMS
 };
 static const int PAIRING_SIZES[] = {254, 230, 210};
 static const uint QUEUE_HEADER = 3 + 2 * 40; // The shift queue's dispatch size, jobs per bin and jobs written per bin
@@ -751,8 +751,8 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
 #ifndef EXTENDED // Nor varying media, strands, panoramas, a hit's triangle and the rarer noises
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
     && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && code != LOOP && code != CARRIED && code != NEXT \
-    && code != FOOTPRINT && code != IES \
-    && used(code)) // Nor loops, nor a footprint, nor IES profiles
+    && code != FOOTPRINT && code != IES && code != MANIFOLD \
+    && used(code)) // Nor loops, nor a footprint, nor IES profiles, nor manifold caustics
 #endif
 #define PANORAMIC(projection) (used(PANORAMA) && projection.type != 0)
 #define CASE(code) case code: if (!used(code)) break;
@@ -1594,9 +1594,10 @@ float3 occluding(float3 toward, Surface surface) {
         used(COAT) ? surface.coat_normal : float3(0)), surface.coverage);
 }
 // Whether a shadow ray is blocked; transmitted: the light passing its occluders and media
-[noinline] bool occluded(Scene* scene, float3 from, float3 toward, float left, Medium medium, uint2 filling,
+[noinline] bool occluded(Scene* scene, float3 from, float3 toward, float left, inout Medium medium, inout uint2 filling,
     inout uint state, Ray ray, bool onSurface, out float3 transmitted, uint skip = NONE, uint mask = SHADOWS) {
     float before = 0, at = 0, occluder;
+    const bool shadow = (mask & ~SHADOWS) == 0; // Else a segment of SMS's, whose layers and volumes a path's ray meets
     transmitted = float3(1, 1, 1);
     // First hit off a surface past its margin, else from the start, a hair vertex's segment skipped;
     // where it lets light through, the layers start an ulp short of it
@@ -1615,11 +1616,11 @@ float3 occluding(float3 toward, Surface surface) {
             transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g},
                 filling, from, toward, before, at, state,
                 MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
-            if ((opaque & 8) == 0)
+            if ((opaque & 8) == 0 || !shadow)
                 filling.y = leaves ? scene.instances[hit.instance].parent : fills(scene, hit.instance, hit.triangle);
             continue;
         }
-        if ((opaque & 8) != 0) {  // A volume hidden from shadows: its faces and medium pass them whole
+        if ((opaque & 8) != 0 && shadow) {  // A volume hidden from shadows: its faces and medium pass them whole
             if (!leaves)
                 transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g},
                     filling, from, toward, before, at, state,
@@ -1630,7 +1631,7 @@ float3 occluding(float3 toward, Surface surface) {
         transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g}, filling,
             from, toward, before, at, state, MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
         const float3 n = smoothNormal(scene, hit);
-        const Ray shadowed = Ray(ray.camera, true, ray.lobe, ray.depth + 1, occluder);
+        const Ray shadowed = Ray(ray.camera && shadow, shadow, ray.lobe, ray.depth + 1, occluder);
         const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed);
         float3 through = occluding(toward, surface);
         const uint program = scene.materials[key(scene, hit)].program;
@@ -1753,12 +1754,22 @@ struct VkScene : IScene {
     float3 shadowTransmittanceIn(FKRay ray, float l, float3 extinction, uint2 filling, uint random_state, uint depth,
         uint lobe, bool surface, float length, float width, FKHit left, FKHit light) {
         float3 transmitted;
+        Medium medium = Medium(float3(0, 0, 0), extinction);
+        uint2 fill = filling;
         uint state = random_state;
-        return occluded(scene, ray.origin, ray.unit_direction, l, Medium(float3(0, 0, 0), extinction), filling, state,
+        return occluded(scene, ray.origin, ray.unit_direction, l, medium, fill, state,
             Ray(depth == 0, false, lobe, float(depth), length, width), surface, transmitted,
             left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, light.instance_index != NONE
             && (scene.materials[lightSlot(light)].opaque & 4) != 0 ? 0 : SHADOWS) ? float3(0, 0, 0)
             : transmitted;
+    }
+    // A surface as SMS's walks read it (manifoldSurfaceAt): without a path's side effects
+    FKSurface manifoldSurfaceAt(FKHit hit, float3 origin, uint init_random_state) {
+        if (!used(MANIFOLD)) return {};
+        const Hit at = nativeHit(hit);
+        const float3 n = smoothNormal(scene, at);
+        return walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, -n,
+            Ray(false, false, LOBE_NONE, 1.0f, 0.0f)), fcpt.hitPosition(scene, scene.vertices, at), init_random_state);
     }
     // A light sample's emission: its emission program toward the face, and its smooth normal, all the walk reads of it
     FKSurface lightSurfaceAt(FKHit hit, float3 point, uint init_random_state, float3 dir, uint depth, float length) {
@@ -1788,6 +1799,55 @@ struct VkScene : IScene {
     // Whether the world reads Light Path, its sky samples then asked per lobe
     [ForceInline] bool worldReadsPath() { return used(WORLD_PATH); }
     bool flagsEscapes() { return false; } // No denoising guides on Vulkan
+    [ForceInline] bool manifoldUsed() { return used(MANIFOLD); }
+    float3x3 worldNormals(uint instance_index, uint triangle_index) {
+        const Corners normal = cornerNormals(scene.normals, scene.instances[instance_index], triangle_index);
+        return float3x3(normal[0], normal[1], normal[2]);
+    }
+    bool isManifoldCaster(FKHit hit) {
+        if (!used(MANIFOLD) || hit.instance_index == NONE || hit.is_point_light != 0) return false;
+        if (used(CURVES) && scene.instances[hit.instance_index].world == STRANDS) return false;
+        return (scene.materials[key(scene, nativeHit(hit))].opaque & MANIFOLD_CASTER) != 0;
+    }
+    FKHit sampleManifoldCaster(float3 origin, float3 axis, float3 u) {
+        if (!used(MANIFOLD)) return FKHit(float2(0), NONE, NONE, 0, 0);
+        const float3 up = abs(axis.z) < 0.999f ? float3(0, 0, 1) : float3(1, 0, 0);
+        const float3 t1 = normalize(cross(up, axis)), t2 = cross(axis, t1);
+        const float cos_max = u.x < 0.50f ? 0.94f : u.x < 0.85f ? 0.57f : -1.0f;
+        const float cos_t = 1.0f - u.y * (1.0f - cos_max), sin_t = sqrt(max(0.0f, 1.0f - cos_t * cos_t));
+        const float phi = 2.0f * PI * u.z;
+        const float3 dir = (t1 * cos(phi) + t2 * sin(phi)) * sin_t + axis * cos_t;
+        float3 pos = origin; float total = 0; uint skip = NONE;
+        for (uint hop = 0; hop < 32u; ++hop) {
+            float d = 0;
+            const Hit h = traverse(scene, pos, dir, POW32, d, skip, MARGIN, 255 & ~LAMPED);
+            if (h.triangle == NONE) return FKHit(float2(0), NONE, NONE, 0, 0);
+            total += d;
+            const uint opq = scene.materials[key(scene, h)].opaque;
+            if (!(used(CURVES) && scene.instances[h.instance].world == STRANDS) && (opq & MANIFOLD_CASTER) != 0)
+                return FKHit(h.uv, h.instance, h.triangle, 0, total);
+            if ((opq & 1) != 0) return FKHit(float2(0), NONE, NONE, 0, 0);
+            pos = pos + dir * d;
+            skip = d >= MARGIN ? key(scene, h) : NONE;
+        }
+        return FKHit(float2(0), NONE, NONE, 0, 0);
+    }
+    // SMS at a vertex: FlexKernels' own, called straight (CUDA's runs it as a direct callable)
+    float3 manifoldCallable(ManifoldVertex v, uint seed, float3 throughput, float3 spectral_weight) {
+        return manifoldSample(this, v, seed, throughput, spectral_weight);
+    }
+    float3 manifoldSegment(FKRay ray, float l, inout float3 extinction, inout uint2 filling, uint random_state,
+        uint depth, uint lobe, bool surface, float length, float width, FKHit left, FKHit light) {
+        if (!used(MANIFOLD)) return float3(1, 1, 1);
+        float3 transmitted;
+        Medium medium = Medium(float3(0, 0, 0), extinction);
+        uint state = random_state;
+        const bool blocked = occluded(scene, ray.origin, ray.unit_direction, l, medium, filling, state,
+            Ray(depth == 0, false, lobe, float(depth), length, width), surface, transmitted,
+            left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, 255 & ~LAMPED);
+        extinction = medium.extinction;
+        return blocked ? float3(0, 0, 0) : transmitted;
+    }
     // The surface at a path's hit; where its material keeps several closures, each one's material and weight shaded
     // at the hit into the invocation's slots, which the walk reads through fkClosureMaterial and fkClosureWeight
     FKSurface surfaceAtPath(FKHit hit, float3 origin, uint init_random_state, float width, uint depth, uint lobe,
