@@ -2488,7 +2488,7 @@ def resolve(socket, groups=()):
 def closed(ob, mesh):  # Whether the object is a closed mesh, each edge shared by two faces
     if ob.type != 'MESH': return False
     edges = numpy.empty(len(mesh.loops), 'i')
-    mesh.loops.foreach_get('edge_index', edges)
+    if len(edges): mesh.attributes['.corner_edge'].data.foreach_get('value', edges)  # The loops' edges, read whole
     return bool(numpy.all(numpy.bincount(edges, minlength=len(mesh.edges)) == 2))
 # Of the object whose material shade() resolves: whether it is closed, and whether its subsurface scattering asked
 SEALING = {'closed': True, 'asked': False}
@@ -3633,9 +3633,13 @@ class Flex(bpy.types.RenderEngine):
                 co, vertex = numpy.empty(3 * len(mesh.vertices), 'f'), numpy.empty(len(mesh.loops), 'i')
                 normal, uv = numpy.empty(3 * len(mesh.loops), 'f'), numpy.zeros(2 * len(mesh.loops), 'f')
                 mesh.loop_triangles.foreach_get('loops', loops)
-                mesh.loop_triangles.foreach_get('material_index', index)
+                mesh.loop_triangle_polygons.foreach_get('value', index)  # Each triangle's face, then its material index
+                faces = numpy.zeros(len(mesh.polygons), 'i')
+                if 'material_index' in mesh.attributes:
+                    mesh.attributes['material_index'].data.foreach_get('value', faces)
+                index = faces[index]
                 mesh.vertices.foreach_get('co', co)
-                mesh.loops.foreach_get('vertex_index', vertex)
+                if len(vertex): mesh.attributes['.corner_vert'].data.foreach_get('value', vertex)  # None without faces
                 mesh.corner_normals.foreach_get('vector', normal)
                 none = ~normal.reshape(-1, 3).any(1)  # Corners without a normal, a sliver's: their face normal,
                 zero = numpy.flatnonzero(none[loops])  # from their triangle's corners: no renderer reads a zero one
