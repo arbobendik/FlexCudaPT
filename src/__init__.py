@@ -1296,6 +1296,18 @@ def vector_rotate(node, inputs, index):  # Of a vector rotate node about its cen
     if node.rotation_type == 'AXIS_ANGLE': angle = 'MULTIPLY', angle, ('LESS_THAN', 0, length(rotation[0]))
     return 'ADD', ('ROTATE', ('SUBTRACT', vector, center), axis, angle), center
 
+# Whether a material's shading reads its mesh's MikkTSpace tangent: the renderer reads it in op_NORMAL_MAP, which a
+# tangent-space Normal Map and a Tangent node along the UV map make, and in op_HAIR, the hair BSDFs'; through its
+# groups, muted nodes too. None, an empty slot's gray, reads none
+def reads_tangent(material, seen=None):
+    tree = material if isinstance(material, bpy.types.NodeTree) else material and material.node_tree
+    seen = seen or set()
+    if tree is None or tree in seen: return False
+    seen.add(tree)
+    return any(node.type == 'NORMAL_MAP' and node.space == 'TANGENT' or node.type == 'TANGENT' and
+        node.direction_type == 'UV_MAP' or node.type in ('BSDF_HAIR', 'BSDF_HAIR_PRINCIPLED') or node.type == 'GROUP'
+        and reads_tangent(node.node_tree, seen) for node in tree.nodes)
+
 # Of a tangent node, as Cycles': radial about an axis through the middle of the generated points, its sign aside,
 # or the active UV map's MikkTSpace tangent; in the world
 def tangent(node, inputs, index):
@@ -3455,19 +3467,22 @@ class Flex(bpy.types.RenderEngine):
                     (0, 0, 1))
                 render = next((layer for layer in mesh.uv_layers if layer.active_render), None)  # As Cycles renders
                 if render: render.uv.foreach_get('vector', uv)
-                else:  # Cycles makes default tangents from spherical coordinates of the mesh's positions
+                reading = any(map(reads_tangent, (slot.material for slot in slotted(ob))))  # Else no tangents
+                if reading and not render:  # Cycles makes default tangents from spherical coordinates of the positions
                     p = co.reshape(-1, 3)[vertex]
                     lengths = numpy.linalg.norm(p, axis=1)
                     sphere = numpy.column_stack((numpy.where(numpy.any(p[:, :2], axis=1),
                         0.5 - numpy.arctan2(p[:, 0], p[:, 1]) / (2 * math.pi), 0), numpy.where(lengths > 0,
                         1 - numpy.arccos(numpy.clip(p[:, 2] / numpy.maximum(lengths, 1e-30), -1, 1)) / math.pi, 0)))
                     (render := mesh.uv_layers.new()).uv.foreach_set('vector', sphere.ravel())
-                if mesh.polygons:  # Of faces, which curves without a bevel have none of, along the UVs exported
-                    mesh.calc_tangents(uvmap=render.name)
-                tangent, sign = numpy.empty(3 * len(mesh.loops), 'f'), numpy.empty(len(mesh.loops), 'f')
-                mesh.loops.foreach_get('tangent', tangent)
-                mesh.loops.foreach_get('bitangent_sign', sign)
-                tangent = numpy.column_stack((tangent.reshape(-1, 3), sign))[loops].reshape(-1, 3, 4)
+                tangent = numpy.zeros((len(loops) // 3, 3, 4), 'f')  # Read by none of its materials: zero
+                if reading:  # Its MikkTSpace tangents, read by its shading
+                    if mesh.polygons:  # Of faces, which curves without a bevel have none of, along the UVs exported
+                        mesh.calc_tangents(uvmap=render.name)
+                    tangent, sign = numpy.empty(3 * len(mesh.loops), 'f'), numpy.empty(len(mesh.loops), 'f')
+                    mesh.loops.foreach_get('tangent', tangent)
+                    mesh.loops.foreach_get('bitangent_sign', sign)
+                    tangent = numpy.column_stack((tangent.reshape(-1, 3), sign))[loops].reshape(-1, 3, 4)
                 color = numpy.zeros((len(mesh.loops), 4), 'f')
                 if (layer := mesh.color_attributes.render_color_index) >= 0:
                     attribute = mesh.color_attributes[layer]
