@@ -1244,6 +1244,43 @@ alone = {names[i]: bool(numpy.all(rows[first:first + count, 3] % 32 >= 16)) for 
     zip(exporter.slots, entries) if names[i] in ('lone c', 'lone d')}
 assert alone == {'lone c': False, 'lone d': True} and {names[i] for i in exporter.alone} == {'lone d'}, ('lone index',
     alone)
+# A cube of two volumes, one varying (density 10 x its generated X), the other constant on one face, is tracked under
+# bounds of both, whole and in every cell: the constant 5 under the varying one's 10 or 15 over it, bounded by surfaces
+# or alone; bounds without it pass light the constant one takes
+mixed = bpy.context.window.scene = new('mixed fog')
+data = bpy.data.meshes.new('mixed fog')
+bm = bmesh.new()
+bmesh.ops.create_cube(bm, size=2)
+bm.to_mesh(data)
+mixed.collection.objects.link(bpy.data.objects.new('mixed fog', data))
+data.polygons[0].material_index = 1
+fogs = []
+for name in ('mixed varying', 'mixed constant'):
+    data.materials.append(bpy.data.materials.new(name))
+    fogs.append(data.materials[-1].node_tree)
+    (scatter := fogs[-1].nodes.new('ShaderNodeVolumeScatter')).inputs['Color'].default_value = (1, 1, 1, 1)
+    fogs[-1].links.new(scatter.outputs[0], fogs[-1].nodes['Material Output'].inputs['Volume'])
+nodes = fogs[0].nodes
+ramp, times = nodes.new('ShaderNodeSeparateXYZ'), nodes.new('ShaderNodeMath')
+times.operation, times.inputs[1].default_value = 'MULTIPLY', 10
+for a, b in ((nodes.new('ShaderNodeTexCoord').outputs['Generated'], ramp.inputs[0]), (ramp.outputs['X'],
+        times.inputs[0]), (times.outputs[0], nodes['Volume Scatter'].inputs['Density'])): fogs[0].links.new(a, b)
+for surfaced in (True, False):
+    if not surfaced:
+        for tree in fogs: tree.nodes.remove(tree.nodes['Principled BSDF'])
+    for density in (5, 15):
+        fogs[1].nodes['Volume Scatter'].inputs['Density'].default_value = density
+        piped = exported().requests.getvalue()
+        header = numpy.frombuffer(piped, 'I', count=11)
+        at = 44 + 16 * header[2]
+        at += tables(piped, at)
+        majorant = numpy.frombuffer(piped, 'f', count=52 * header[9], offset=at)[49]  # The one instance's
+        at += 208 * header[9] + 4 * 67 * header[8]  # Past the instances and the triangles' columns
+        at += 4 + 64 * int(numpy.frombuffer(piped, 'I', count=1, offset=at)[0])  # the lights
+        cells = numpy.frombuffer(piped, 'f', count=16 ** 3, offset=at + 4 + 4 * 7)  # and a 0 and their box's corners
+        due = numpy.maximum(10 * (numpy.arange(16) + 1) / 16, density)  # The least each cell along x may hold
+        assert majorant >= max(10, density) and numpy.allclose(cells.reshape(-1, 16), due), ('mixed fog', surfaced,
+            density, majorant, cells.min())
 bpy.context.window.scene = scene
 # A mesh of edges alone, no faces, has no corners to read: it exports, as no triangles
 (edges := bpy.data.meshes.new('edges alone')).from_pydata([(0, 0, 0), (1, 0, 0)], [(0, 1)], [])
@@ -3242,7 +3279,7 @@ for device in ('OPTIX', 'VULKAN'):
 # start c on:
 #   emitter of radiance 1 two units off: exp(-(2 - c) s)
 #   sky of 1 past the box's far face, d = 10 + m - c off: exp(-d s), 1 in a channel it leaves clear
-#   past a unit of fog of 0.5 per unit length, added to the world's medium inside it: exp(-(2 - c) s - 0.5)
+#   past a unit of fog of 0.5 per unit length it holds, the world's medium again: exp(-(1 - c) s - 0.5)
 #   a view moved out of the box, above it, meets the medium at its face, m past the near plane: exp(-(2 - c + m) s)
 # and a world of density 0 renders as one of no volume, exactly
 scene = new('world box', 16, 64, (1, 1, 1))
@@ -3270,7 +3307,7 @@ for device in ('OPTIX', 'VULKAN'):
     scene.world.node_tree.links.new(haze.outputs[0], scene.world.node_tree.nodes['World Output'].inputs['Volume'])
     for color, density, shown, due in (((0.9, 0.8, 0.7), 1, ('world target',), numpy.exp(-(2 - c) * s)),
             ((0.9, 0.8, 0.7), 1, (), numpy.exp(-d * s)), ((0, 1, 1), 1, (), (numpy.exp(-d), 1, 1)),
-            ((0.9, 0.8, 0.7), 1, ('world target', 'world fog'), numpy.exp(-(2 - c) * s - 0.5)),
+            ((0.9, 0.8, 0.7), 1, ('world target', 'world fog'), numpy.exp(-(1 - c) * s - 0.5)),
             ((0.9, 0.8, 0.7), 0, (), None)):
         haze.inputs['Color'].default_value, haze.inputs['Density'].default_value = (*color, 1), density
         for name in ('world target', 'world fog'): bpy.data.objects[name].hide_render = name not in shown
