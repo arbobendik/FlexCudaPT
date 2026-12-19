@@ -605,8 +605,8 @@ __device__ bool used(unsigned code) {
 #else // Nor varying media, strands, panoramas, a hit's triangle and the rarer noises
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
     && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && code != LOOP && code != CARRIED && code != NEXT \
-    && code != FOOTPRINT && code != IES \
-    && used(code)) // Nor loops, nor a footprint, nor IES profiles
+    && code != FOOTPRINT && code != IES && code != MANIFOLD \
+    && used(code)) // Nor loops, nor a footprint, nor IES profiles, nor manifold caustics
 #define STRAND(scene, i) false
 #define VIEW(camera) camera
 #define VIEWING(camera) const Camera& camera
@@ -1537,9 +1537,11 @@ __device__ Medium outside(const Scene& scene, Hit hit, float3 p) {
         first)[0], make_float3(0, 0, 1), Ray{false, false, LOBE_NONE, 0.0f, 0.0f}));
 }
 
-// Whether a shadow ray is blocked; transmitted: the light passing its occluders and media
-__device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3 toward, float left, Medium medium,
-    uint2 filling, unsigned& state, const Ray& ray, bool onSurface, float3& transmitted, unsigned skip = NONE,
+// Whether a shadow ray is blocked; transmitted: the light passing its occluders and media. SMS's segments take medium
+// and filling by reference (Medium&, uint2&), as the ray leaves them
+template <class M = Medium, class F = uint2>
+__device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3 toward, float left, M medium,
+    F filling, unsigned& state, const Ray& ray, bool onSurface, float3& transmitted, unsigned skip = NONE,
     unsigned mask = SHADOWS) {
     float before = 0, at = 0, occluder;
     float3 dropped = make_float3(0, 0, 0); // The glow passing gathers, which a shadow ray drops
@@ -1931,6 +1933,17 @@ extern "C" __global__ void __raygen__regen() { restir_initial_regen_hook(optixGe
 extern "C" __device__ Shift __direct_callable__regen(const Domain* dom, const Reservoir* r, float scale,
     Selection* sel) {
     return walk_regen_hook(fkDomain(*dom), *r, scale, sel);
+}
+#endif
+
+#ifdef EXTENDED
+// SMS's direct callable: FlexKernels' manifoldSample compiled once beside the walk that calls it (adapter.cuh), its
+// record holding that walk's scene; none without MANIFOLD. Its vertex the type manifold_hook takes
+template <class T> struct FirstParameter;
+template <class R, class A, class... B> struct FirstParameter<R(A, B...)> { using type = A; };
+extern "C" __device__ float3 __direct_callable__manifold(const FirstParameter<decltype(manifold_hook)>::type* v,
+    unsigned seed, float3 throughput, float3 spectral_weight) {
+    return fcptManifoldUsed() ? manifold_hook(*v, seed, throughput, spectral_weight) : make_float3(0, 0, 0);
 }
 #endif
 

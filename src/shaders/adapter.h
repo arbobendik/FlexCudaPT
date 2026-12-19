@@ -32,6 +32,7 @@ static __device__ __noinline__ float3 fcptShadowTransmittanceIn(FKRay ray, float
     FKHit light);
 static __device__ __noinline__ FKSurface fcptLightSurfaceAt(FKHit hit, float3 point, unsigned random_state, float3 dir,
     unsigned depth, float length);
+static __device__ __noinline__ FKSurface fcptSurfaceAt(FKHit hit, float3 origin, unsigned random_state);
 static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 origin, unsigned random_state, float width,
     unsigned layer, unsigned depth, unsigned lobe, float3 dir, float2 raster);
 struct SampleBSDF;  // FlexKernels' sampled BSDF, which the hair hooks hand back
@@ -41,6 +42,17 @@ static __device__ __forceinline__ bool fcptLampsUsed();
 static __device__ __forceinline__ constexpr bool fcptShadowFirst();
 static __device__ __forceinline__ bool fcptWorldReadsPath();
 static __device__ __forceinline__ bool fcptFlagsEscapes();
+static __device__ __forceinline__ bool fcptManifoldUsed();
+static __device__ SlangMatrix<float, 3, 3> fcptWorldNormals(unsigned instance, unsigned triangle);
+static __device__ bool fcptIsManifoldCaster(FKHit hit);
+static __device__ __noinline__ FKHit fcptSampleManifoldCaster(float3 origin, float3 axis, float3 u);
+static __device__ __noinline__ float3 fcptManifoldSegment(FKRay ray, float l, float3* extinction, uint2* filling,
+    unsigned random_state, unsigned depth, unsigned lobe, bool surface, float length, float width, FKHit left,
+    FKHit light);
+// SMS at a vertex by its direct callable (adapter.cuh), the one copy of FlexKernels' manifoldSample in the module: of
+// any type of the walk's vertex, as the walk lays it out
+template <class V> static __device__ float3 fcptManifoldCallable(const V& v, unsigned seed, float3 throughput,
+    float3 spectral_weight);
 static __device__ SampleBSDF fcptConnectHair(float3 hair, float3 albedo, float3 tint, float3 in_dir, float3 out_dir);
 static __device__ SampleBSDF fcptSampleHair(float3 hair, float3 albedo, float3 tint, float3 in_dir,
     unsigned random_state);
