@@ -113,11 +113,14 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             return file >= 0;
         };
         // One helper per op set: another one compiling the same key, this one waits for it to end, then leaves if it
-        // stored the PTX, else (killed first, as on new steps) compiles it itself
-        if (!locked(std::string(argv[4]) + ".lock", 2) || std::filesystem::exists(argv[4]))
+        // marked the modules cached, else (killed first, as on new steps) does the rest itself: a PTX stored without
+        // them, or with another driver's, is not compiled again
+        if (!locked(std::string(argv[4]) + ".lock", 2) || translated(argv[4]))
             return std::filesystem::remove_all(argv[2], absent), 0;
         holding = true;
-        if (const int failed = compileNative(argv[2], argv[3][0] == '1', argv[4], argv[5], argv[6])) return failed;
+        std::filesystem::remove(std::string(argv[4]) + ".modules", absent); // Another driver's, or of a PTX gone
+        if (std::filesystem::exists(argv[4])) std::filesystem::remove_all(argv[2], absent);
+        else if (const int failed = compileNative(argv[2], argv[3][0] == '1', argv[4], argv[5], argv[6])) return failed;
         if (decided.exchange(true)) return 0; // Its renderer gone, not the survivor: no GPU context, no modules
         // Its PTX stored, one helper's GPU context at a time for the user, whoever its renderer and whatever its
         // cache, the survivor among them: by a lock of the shared directory. It waits holding no GPU memory, and
@@ -160,32 +163,38 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             .numBoundValues = 2};
         OptixModule modules[4]{};
         // Their compiles' tasks on every core, as the renderer's workers run them: each task run leaves more for the
-        // rest
+        // rest. The native tier's own modules first, the cache told as they end (the .ptx.modules mark, which a
+        // renderer adopts the tier on, its modules then in the cache), its wavefront half's after them
         std::vector<OptixTask> tasks;
-        for (unsigned k = 0; k < 4; ++k) if (!ptxs[k].empty()) {
-            OptixTask first;
-            CHECK(optixModuleCreateWithTasks(context, k == 3 ? &waved : &options, &compile, ptxs[k].data(),
-                ptxs[k].size(), nullptr, nullptr, &modules[k], &first));
-            tasks.push_back(first);
-        }
         std::mutex mutex;
         std::condition_variable changed;
-        unsigned running = 0;
-        std::vector<std::thread> threads;
-        for (unsigned k = 0; k < std::max(1u, std::thread::hardware_concurrency()); ++k) threads.emplace_back([&] {
-            std::unique_lock lock(mutex);
-            while (true) {
-                changed.wait(lock, [&] { return !tasks.empty() || !running; });
-                if (tasks.empty()) return;
-                const OptixTask task = tasks.back();
-                tasks.pop_back(), ++running, lock.unlock();
-                OptixTask more[16];
-                unsigned count;
-                CHECK(optixTaskExecute(task, more, std::size(more), &count));
-                lock.lock(), --running, tasks.insert(tasks.end(), more, more + count), changed.notify_all();
+        for (const unsigned wave : {0u, 1u}) {
+            for (unsigned k = 0; k < 4; ++k) if (!ptxs[k].empty() && (k == 3) == wave) {
+                OptixTask first;
+                CHECK(optixModuleCreateWithTasks(context, k == 3 ? &waved : &options, &compile, ptxs[k].data(),
+                    ptxs[k].size(), nullptr, nullptr, &modules[k], &first));
+                tasks.push_back(first);
             }
-        });
-        for (std::thread& thread : threads) thread.join();
+            unsigned running = 0;
+            std::vector<std::thread> threads;
+            for (unsigned k = 0; k < std::max(1u, std::thread::hardware_concurrency()); ++k) threads.emplace_back([&] {
+                std::unique_lock lock(mutex);
+                while (true) {
+                    changed.wait(lock, [&] { return !tasks.empty() || !running; });
+                    if (tasks.empty()) return;
+                    const OptixTask task = tasks.back();
+                    tasks.pop_back(), ++running, lock.unlock();
+                    OptixTask more[16];
+                    unsigned count;
+                    CHECK(optixTaskExecute(task, more, std::size(more), &count));
+                    lock.lock(), --running, tasks.insert(tasks.end(), more, more + count), changed.notify_all();
+                }
+            });
+            for (std::thread& thread : threads) thread.join();
+            if (!wave)
+                if (FILE* mark = std::fopen((std::string(argv[4]) + ".modules").c_str(), "wb"))
+                    std::fputs(driverVersion().c_str(), mark), std::fclose(mark);
+        }
         for (OptixModule module : modules) if (module) CHECK(optixModuleDestroy(module));
         CHECK(optixDeviceContextDestroy(context));
         CHECK(cuCtxDestroy(cuda));
@@ -888,10 +897,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             }
         };
         int status;
+        // Its native modules compiled and cached by its helper, which compiles the tier's wave half on: adopted now
+        if (helper && !native && translated(cached)) adopt();
         if (helper && waitpid(helper, &status, WNOHANG) == helper) {
             helper = 0, std::filesystem::remove_all(helping); // Its PTX in the cache; its directory gone,
             // however it ran
-            if (WIFEXITED(status) && !WEXITSTATUS(status)) adopt();
+            if (WIFEXITED(status) && !WEXITSTATUS(status) && !native) adopt();
         }
         // Its helper gone with no PTX, another helper compiling the same op set: adopted as that one stores it
         if (chosen && !helper && !native && !cached.empty() && std::filesystem::exists(cached)) adopt();
@@ -913,8 +924,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 + words[0] + ',' + words[1] + nativeBuild()));
             cached = cache + "/flex-native-" + key + ".ptx";
             char dir[] = "/tmp/flex-native-XXXXXX";
-            if (!programs.empty() && std::filesystem::exists(cached)) adopt();
-            else if (!programs.empty() && mkdtemp(dir)) { // Else compiled by the helper
+            if (!programs.empty() && ((kept && kept->cached == cached) || translated(cached))) adopt();
+            else if (!programs.empty() && mkdtemp(dir)) { // Else compiled by the helper, which outlives this renderer
                 helping = dir;
                 FILE* file = std::fopen((helping + "/native.cuh").c_str(), "wb");
                 std::fwrite(text.data(), 1, text.size(), file), std::fclose(file);
@@ -1261,10 +1272,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // that half was stored): its regenerated samples would run another tier's code than its others
             if (regenerating && (current == special || (current == native && !native->regenPtx.empty()))
                 && !current->regenModule) beginRegen(*current);
-            // Its wave module begun beside it, so the switch finds waves compiled when it first asks for them
-            if (regenerating && !waveOff && (waveDepth >= 0 || trial.warm || samples - done >= 12)
-                && (current == special || (current == native && !native->wavePtx.empty())))
-                beginWave(*current, restir);
+            // Its wave module begun beside it, so the switch finds waves compiled when it first asks for them; the
+            // native tier's as soon as it is adopted, still compiling, so that its waves are compiled as it takes over,
+            // a ReSTIR view's too, which waves without regenerating
+            if (!waveOff && (waveDepth >= 0 || trial.warm || samples - done >= 12)) {
+                if (regenerating && current == special) beginWave(*special, restir);
+                if (waveEligible && native && !native->wavePtx.empty() && !helper) beginWave(*native, restir);
+            }
             // Waves where the view regenerates, forced (FLEX_WAVE=N) or as the switch chose (unset), once the tier's
             // wave module compiled: begun when forced, or when the switch asks, on a tier final for now, special or
             // native; the view regenerating meanwhile. The switch's trial: waves, regenerating launches, waves,
@@ -1275,7 +1289,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 || samples - done >= 12); // Asked only with the samples for it: a wave, two of each, four at a time
             if (ready && (trial.tier != current || trial.width != view.width || trial.height != view.height || trial.restir != restir))
                 trial = {current, view.width, view.height, restir};
-            if (canWave && (waveDepth >= 0 || ready)) beginWave(*current, restir);
+            // Not a native tier's while its helper compiles that wave module: begun as the helper ends, from the cache
+            if (canWave && (waveDepth >= 0 || ready) && !(helper && current == native)) beginWave(*current, restir);
             const bool waveable = canWave && (waveDepth >= 0 || ready) && waveReady(*current, restir);
             bool timing = waveable && ready && trial.step < 4;
             waving = waveable && (waveDepth >= 0 || (ready && trial.step == 4 && trial.waves));
