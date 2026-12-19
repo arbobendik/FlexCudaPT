@@ -58,6 +58,7 @@ struct Surface {
 };
 // Visibility bit of shadow rays; bits 6 and 7 of SceneMaterial.opaque mark casters and surfaces passing no light
 static const uint SHADOWS = 1, MANIFOLD_CASTER = 64, SOLID = 128;
+static const uint LOBE_SAMPLED = 7; // The lobe of a light's sample, of no kind of ray, nor a camera's
 struct SceneMaterial { float emitted; uint program, hidden, opaque, emission; };
 struct Info { float location[3], color[4], index, random, axes[9]; uint attributes; };
 struct LightNode { float3 low, high, w; float phi, cos_theta_o; uint child, instance; uint8_t leaf; };
@@ -1836,25 +1837,26 @@ struct VkScene : IScene {
         uint2 fill = filling;
         uint state = random_state;
         return occluded(scene, ray.origin, ray.unit_direction, l, medium, fill, state,
-            Ray(depth == 0, false, lobe, float(depth), length, width), transmitted,
+            Ray(lobe == LOBE_NONE, false, lobe, float(depth), length, width), transmitted,
             left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, light.instance_index != NONE
             && (scene.materials[lightSlot(light)].opaque & 4) != 0 ? 0 : SHADOWS) ? float3(0, 0, 0)
             : transmitted;
     }
     // A surface as SMS's walks read it (manifoldSurfaceAt): without a path's side effects
-    FKSurface manifoldSurfaceAt(FKHit hit, float3 origin, uint init_random_state) {
+    FKSurface manifoldSurfaceAt(FKHit hit, float3 origin, uint init_random_state, float3 dir, float length) {
         if (!used(MANIFOLD)) return {};
         const Hit at = nativeHit(hit);
         const float3 n = smoothNormal(scene, at);
-        return walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, -n,
-            Ray(false, false, LOBE_NONE, 1.0f, 0.0f)), fcpt.hitPosition(scene, scene.vertices, at), init_random_state,
-            -n, 0);
+        return walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
+            Ray(false, false, LOBE_NONE, 1.0f, length)), fcpt.hitPosition(scene, scene.vertices, at), init_random_state,
+            dir, 0);
     }
     // A light sample's emission: its emission program toward the face, and its smooth normal, all the walk reads of it
     FKSurface lightSurfaceAt(FKHit hit, float3 point, uint init_random_state, float3 dir, uint depth, float length) {
         if (hit.is_point_light != 0) {  // A lamp's, its emission alone
             FKSurface lamp = {};
-            lamp.material.emissive = calculatePointLightContrib(hit.instance_index, dir, depth + 1, LOBE_NONE, length);
+            lamp.material.emissive = calculatePointLightContrib(hit.instance_index, dir, depth + 1, LOBE_SAMPLED,
+                length);
             lamp.random_state = init_random_state;
             return lamp;
         }
@@ -1922,7 +1924,7 @@ struct VkScene : IScene {
         Medium medium = Medium(float3(0, 0, 0), extinction);
         uint state = random_state;
         const bool blocked = occluded(scene, ray.origin, ray.unit_direction, l, medium, filling, state,
-            Ray(depth == 0, false, lobe, float(depth), length, width), transmitted,
+            Ray(lobe == LOBE_NONE, false, lobe, float(depth), length, width), transmitted,
             left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, 255 & ~LAMPED);
         extinction = medium.extinction;
         return blocked ? float3(0, 0, 0) : transmitted;
@@ -1931,13 +1933,14 @@ struct VkScene : IScene {
     // at the hit into the invocation's slots, which the walk reads through fkClosureMaterial and fkClosureWeight
     FKSurface surfaceAtPath(FKHit hit, float3 origin, uint init_random_state, float width, uint depth, uint lobe,
         float3 dir, float2 raster) {
+        const bool camera = lobe == LOBE_NONE; // As far as it passed straight, past a cutout too
 #ifdef BDPT_ENTRY // A light path's vertex, flagged LOBE_LIGHT by bidirectional tracing, which no camera path reaches
         const bool light = (lobe & LOBE_LIGHT) != 0;
         lobe &= ~LOBE_LIGHT;
 #endif
         const Hit at = nativeHit(hit);
         const float3 n = smoothNormal(scene, at);
-        const Ray ray = Ray(depth == 0, false, lobe, float(depth), hit.distance, width, 0,
+        const Ray ray = Ray(camera, false, lobe, float(depth), hit.distance, width, 0,
             depth == 0 ? raster : float2(-1, -1));
         const float3 position = fcpt.hitPosition(scene, scene.vertices, at);
         const uint program = scene.materials[key(scene, at)].program;
@@ -2056,11 +2059,12 @@ struct VkScene : IScene {
     // A lamp's, by its program, as the world's
     float3 calculatePointLightContrib(uint index, float3 dir, uint depth, uint lobe, float length) {
         if (!used(LAMP)) return float3(0, 0, 0); // None compiled where the scene has no lamp
-        return environment(scene, dir, Ray(depth == 0, false, lobe, float(depth), length), 1 + index);
+        return environment(scene, dir, Ray(lobe == LOBE_NONE, false, lobe, float(depth), length), 1 + index);
     }
-    // The world along an escape's direction, shaded at bounce depth + 2 by lobe
+    // The world along an escape's direction, shaded at bounce depth + 2 by lobe, by none a camera ray's, past a cutout:
+    // where the world tells rays apart, its light samples ask by each lobe
     float3 env_map_sample(float3 dir, uint depth, uint lobe) {
-        return environment(scene, dir, Ray(false, false, lobe, float(depth + 2u), 0));
+        return environment(scene, dir, Ray(lobe == LOBE_NONE, false, lobe, float(depth + 2u), 0));
     }
     // Blender's z up
     [ForceInline] bool zUp() { return true; }
