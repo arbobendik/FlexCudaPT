@@ -1574,6 +1574,18 @@ Medium outside(Scene* scene, Hit hit, float3 p) {
         first)[0], float3(0, 0, 1), Ray(false, false, LOBE_NONE, 0.0f, 0.0f)));
 }
 
+// Light a shaded occluder passes toward the light: FlexKernels' occluderTransmittance of its material
+float3 occluding(float3 toward, Surface surface) {
+    return occluderTransmittance(toward, surface.normal, Material(surface.albedo, float3(0),
+        surface.roughness, surface.metallic, surface.transparency, surface.ior, float3(0), float3(1), 1, float3(0),
+        used(SHEEN) ? surface.sheen : float3(0), used(SHEEN) ? surface.sheen_roughness : 0.5f,
+        used(ANISOTROPIC) ? surface.anisotropy : 0, used(ANISOTROPIC) ? surface.anisotropic_rotation : 0,
+        used(ANISOTROPIC) ? surface.tangent : float3(0), used(VELVET) ? surface.velvet : 0,
+        used(TOON) ? surface.toon : float3(0), 0, used(COAT) ? surface.coat.x : 0,
+        used(COAT) ? surface.coat.y : 0.03f,
+        used(COAT) ? surface.coat.z : 1.5f, used(COAT) ? surface.coat_tint : float3(1),
+        used(COAT) ? surface.coat_normal : float3(0)), surface.coverage);
+}
 // Whether a shadow ray is blocked; transmitted: the light passing its occluders and media
 [noinline] bool occluded(Scene* scene, float3 from, float3 toward, float left, inout Medium medium, inout uint2 filling,
     inout uint state, Ray ray, bool onSurface, out float3 transmitted, uint skip = NONE, uint mask = SHADOWS) {
@@ -1610,17 +1622,25 @@ Medium outside(Scene* scene, Hit hit, float3 p) {
         }
         transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g}, filling,
             from, toward, before, at, state, MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
-        const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, smoothNormal(scene, hit),
-            toward, Ray(ray.camera, true, ray.lobe, ray.depth + 1, occluder));
-        transmitted = transmitted * occluderTransmittance(toward, surface.normal, Material(surface.albedo, float3(0),
-            surface.roughness, surface.metallic, surface.transparency, surface.ior, float3(0), float3(1), 1, float3(0),
-            used(SHEEN) ? surface.sheen : float3(0), used(SHEEN) ? surface.sheen_roughness : 0.5f,
-            used(ANISOTROPIC) ? surface.anisotropy : 0, used(ANISOTROPIC) ? surface.anisotropic_rotation : 0,
-            used(ANISOTROPIC) ? surface.tangent : float3(0), used(VELVET) ? surface.velvet : 0,
-            used(TOON) ? surface.toon : float3(0), 0, used(COAT) ? surface.coat.x : 0,
-            used(COAT) ? surface.coat.y : 0.03f,
-            used(COAT) ? surface.coat.z : 1.5f, used(COAT) ? surface.coat_tint : float3(1),
-            used(COAT) ? surface.coat_normal : float3(0)), surface.coverage);
+        const float3 n = smoothNormal(scene, hit);
+        const Ray shadowed = Ray(ray.camera, true, ray.lobe, ray.depth + 1, occluder);
+        const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed);
+        float3 through = occluding(toward, surface);
+        const uint program = scene.materials[key(scene, hit)].program;
+        if (used(CLOSURES) && (scene.ops[program].code & CODE) == CLOSURES) { // A mix's closures, each passing by its
+            float4 sum = float4(0); // own IOR, by its weight's share, as the walk's closures each refract by their own:
+            for (uint k = 0; k < asuint(scene.ops[program].value.z); ++k) { // the light passed, then the weights
+                const Op closure = scene.ops[program + k];
+                // A value of its own: read where it was shaded, the SPIR-V build read it after the next shade() too,
+                // from its returned surface the material's had overwritten
+                const float weight = max(shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward,
+                    shadowed, false, asuint(closure.value.y)).emissive.x, 0.0f);
+                if (weight > 0) sum += float4(occluding(toward, shade(scene, hit.instance, hit.triangle, hit.uv.x,
+                    hit.uv.y, n, toward, shadowed, false, asuint(closure.value.x))), 1) * weight;
+            }
+            through = sum.w > 0 ? sum.xyz / sum.w : float3(0);
+        }
+        transmitted = transmitted * through;
         if (encloses(scene, surface, hit.instance)) {
             medium = leaves ? outside(scene, hit, from + toward * at) : volume(surface);
             filling.x = leaves ? NONE : fills(scene, hit.instance, hit.triangle);
