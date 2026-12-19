@@ -1189,6 +1189,11 @@ alone = {names[i]: bool(numpy.all(rows[first:first + count, 3] % 32 >= 16)) for 
 assert alone == {'lone c': False, 'lone d': True} and {names[i] for i in exporter.alone} == {'lone d'}, ('lone index',
     alone)
 bpy.context.window.scene = scene
+# A mesh of edges alone, no faces, has no corners to read: it exports, as no triangles
+(edges := bpy.data.meshes.new('edges alone')).from_pydata([(0, 0, 0), (1, 0, 0)], [(0, 1)], [])
+scene.collection.objects.link(edged := bpy.data.objects.new('edges alone', edges))
+exported()
+bpy.data.objects.remove(edged)
 
 # 8 bit sRGB images are filtered in linear light: a black and a white texel magnified read 0.5 halfway between them
 for ob in scene.objects: ob.hide_render = ob != scene.camera
