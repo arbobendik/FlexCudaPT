@@ -125,7 +125,7 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'SKY': None, 'TOON': lambda toon: toon, 'SELECT': lambda c, a, b: numpy.where(c != 0, a, b), 'PANORAMA': None,
     'DISPERSION': lambda k: k, 'WORLD_PATH': None, 'TRIANGLE': None, 'NOISE_EXTRA': None,
     'COAT': lambda coat: coat, 'LOOP': None, 'CARRIED': None, 'NEXT': None, 'GUIDED': None, 'DLSS_GUIDED': None, 'FOOTPRINT': None,
-    'LAMP': None, 'CLOSURES': None, 'IES': None, 'NAMED': None}
+    'LAMP': None, 'CLOSURES': None, 'IES': None, 'NAMED': None, 'NAMED_NORMAL_MAP': None}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT')
 # Surface: expressions of its normal, albedo, metallic, roughness, emissive, transparency, ior, specular tint, specular
 # level, coverage, absorption, density, scattering color, translucent color, sheen color and roughness, and anisotropy,
@@ -1247,13 +1247,21 @@ def read_named(name, output):
 def named_reads(tree):  # The geometry attributes a node tree reads by name, as NAMED holds them, its groups' within
     return {name for node in tree.nodes for name in (node.attribute_name if node.type == 'ATTRIBUTE'
         and node.attribute_type == 'GEOMETRY' else node.type == 'VERTEX_COLOR' and node.layer_name
-        or node.type == 'UVMAP' and not node.from_instancer and node.uv_map or None,) if name is not None}.union(
-        *(named_reads(node.node_tree) for node in tree.nodes if node.type == 'GROUP' and node.node_tree))
+        or node.type == 'UVMAP' and not node.from_instancer and node.uv_map or (node.type == 'NORMAL_MAP'
+        and node.space == 'TANGENT' or node.type == 'TANGENT' and node.direction_type == 'UV_MAP') and node.uv_map
+        and node.uv_map + '.tangent' or None,) if name is not None}.union(*(named_reads(node.node_tree)
+        for node in tree.nodes if node.type == 'GROUP' and node.node_tree))
 
 def cornered(mesh, name, vertex):  # Per corner the attribute's value, its color, vector or value, a quaternion's
     # (w, x, y, z), as a float array of its width; None where missing, as Cycles exports no 2D integers, matrices
     # or strings, refused for a standard name Flex does not export. Of an edge, of each vertex the mean of its edges',
     # rounded for integers, any true for booleans, 0 for one of none, as Blender adapts it to the points
+    if name.endswith('.tangent') and name[:-8] in mesh.uv_layers and mesh.polygons:  # A UV map's MikkTSpace tangents
+        # and their sign, as Cycles' Normal Map and Tangent nodes read them by its name
+        mesh.calc_tangents(uvmap=name[:-8])
+        tangent, sign = numpy.empty(3 * len(mesh.loops), 'f'), numpy.empty(len(mesh.loops), 'f')
+        mesh.loops.foreach_get('tangent', tangent), mesh.loops.foreach_get('bitangent_sign', sign)
+        return numpy.column_stack((tangent.reshape(-1, 3), sign))
     attribute = mesh.attributes.get(name)
     if attribute is None and name in UNEXPORTED:  # Cycles' own standard attribute instead, which Flex lacks
         raise ValueError(f"Flex: a material of mesh '{mesh.name}' reads Cycles' standard attribute '{name}', which "
@@ -1485,7 +1493,14 @@ def reads_tangent(material, seen=None):
 # Of a tangent node, as Cycles': radial about an axis through the middle of the generated points, its sign aside,
 # or the active UV map's MikkTSpace tangent; in the world
 def tangent(node, inputs, index):
-    return ('NORMAL_MAP', numpy.array((1, 0.5, 0.5))) if node.direction_type == 'UV_MAP' else radial(node.axis)
+    return framed(node.uv_map, numpy.array((1, 0.5, 0.5)), 1) if node.direction_type == 'UV_MAP' \
+        else radial(node.axis)
+
+def framed(uv, color, output):  # A normal map's normal (output 0) or a Tangent node's tangent (1) by the MikkTSpace
+    # tangents of the UV map named, of the rendered one by the renderer's own
+    return ('NORMAL_MAP', color) if not uv or RENDERED.get(uv) is STANDARD['uv'] else (('NORMAL',), 0)[output] \
+        if uv + '.tangent' not in NAMED else ('NAMED_NORMAL_MAP', color, 4 * (len(INSTANCER) + NAMED[uv + '.tangent'])
+        + output)  # Of a UV map no mesh exported has, the normal unperturbed or the tangent 0
 
 def radial(axis):
     return 'TRANSFORM', ('CROSS_PRODUCT', numpy.eye(3)['XYZ'.index(axis)], ('SUBTRACT', ('GENERATED',), 0.5)), 2
@@ -1674,7 +1689,7 @@ def normal_map(node, inputs, index):
             color = 'ADD', ('MULTIPLY', color, numpy.array((1, -1, 1))), numpy.array((0, 1, 0))
         color = 'ADD', ('MULTIPLY', ('SUBTRACT', color, 0.5), vector(strength, strength, clamp(strength))), \
             ('MULTIPLY', ('SUBTRACT', 1, clamp(strength)), numpy.array((0, 0, 0.5)))
-        return 'NORMAL_MAP', ('ADD', color, 0.5)
+        return framed(node.uv_map, ('ADD', color, 0.5), 0)
     color = normalize(('MULTIPLY', ('SUBTRACT', ('MULTIPLY', color, 2), 1), numpy.array((1, -1, -1))
         if 'BLENDER' in node.space else 1))
     if 'OBJECT' in node.space: color = 'TRANSFORM', color, 2
@@ -3195,7 +3210,8 @@ class Flex(bpy.types.RenderEngine):
             in mesh.uv_layers} for mesh in meshes))  # The names some exported mesh has, the others read as missing
         NAMED.clear(), NAMED.update((name, k) for k, name in enumerate(sorted(set().union(*named_by.values(),
             *(named_reads(tree) for tree in (*trees, *(light.node_tree for light in bpy.data.lights)) if tree))
-            - STANDARD.keys() - RENDERED.keys() & present)))
+            - STANDARD.keys() - RENDERED.keys() - {uv + '.tangent' for uv, kind in RENDERED.items()
+            if kind is STANDARD['uv']} & present)))
         attributes, stocked = [numpy.zeros(4 * (len(INSTANCER) + len(NAMED)), 'f')], [len(INSTANCER) + len(NAMED)]
         def appended(values):  # Its first float4 of those piped
             attributes.append(values), stocked.append(stocked[-1] + len(values) // 4)

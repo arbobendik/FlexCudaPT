@@ -324,7 +324,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             || params.ops[LOOP >> 6] >> (LOOP & 63) & 7 // Or a loop's steps, LOOP, CARRIED and NEXT, or a footprint
             || params.ops[FOOTPRINT >> 6] >> (FOOTPRINT & 63) & 1
             || params.ops[IES >> 6] >> (IES & 63) & 1 // Or an IES profile
-            || params.ops[NAMED >> 6] >> (NAMED & 63) & 1; // Or named attributes
+            || params.ops[NAMED >> 6] >> (NAMED & 63) & 3; // Or named attributes, NAMED and NAMED_NORMAL_MAP
     };
     const auto begin = [&](Tier& tier) { // Its module created: its compile's first task
         const OptixModuleCompileBoundValueEntry bound{0, sizeof(tier.params.ops), &tier.params}; // Not the noise side

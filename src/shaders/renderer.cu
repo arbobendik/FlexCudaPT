@@ -591,6 +591,9 @@ struct Point {
 };
 __device__ Point shifted(const Scene& scene, const Point& point, const Ray& ray, int axis);
 #ifdef EXTENDED
+__device__ SlangMatrix<float, 3, 3> tangentSpace(const float4* p, float3 n, float s, float t);
+#endif
+#ifdef EXTENDED
 __device__ __noinline__ float3 triangled(const Scene& scene, const Point& point, bool backfacing, int output);
 #endif
 // Whether the scene's programs take the step
@@ -605,7 +608,7 @@ __device__ bool used(unsigned code) {
 #else // Nor varying media, strands, panoramas, a hit's triangle and the rarer noises
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
     && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && code != LOOP && code != CARRIED && code != NEXT \
-    && code != FOOTPRINT && code != IES && code != NAMED \
+    && code != FOOTPRINT && code != IES && code != NAMED && code != NAMED_NORMAL_MAP \
     && used(code)) // Nor loops, nor a footprint, nor IES profiles, nor named attributes
 #define STRAND(scene, i) false
 #define VIEW(camera) camera
@@ -810,10 +813,23 @@ OP op_NAMED(const Shading& x, float3 a) {
     return output == 0 ? make_float3(c[0], c[1], c[2])
         : make_float3(1, 1, 1) * (output > 1 ? c[3] : width == 2 ? c[0] : (c[0] + c[1] + c[2]) / 3);
 }
-// The step on the stack's top, out of line, one call in the interpreter's switch: the walk around it inlined as
-// without it
-__device__ __noinline__ float3* named(const Shading& x, float3* top) {
-    top[-1] = op_NAMED(x, top[-1]);
+// A normal map's normal, its code's output 0, or a Tangent node's tangent, 1, by a named UV map's tangents and their
+// sign, its code NAMED's; where its mesh lacks them the normal, or 0
+OP op_NAMED_NORMAL_MAP(const Shading& x, float3 a, float3 b) {
+    const unsigned code = unsigned(b.x);
+    const float4 header = x.scene.attributes[x.info.attributes + code / 4];
+    if (!__float_as_uint(header.y) || x.point.triangle == NONE) return code % 4 ? make_float3(0, 0, 0) : x.normal;
+    const float4* v = x.scene.attributes + __float_as_uint(header.x)
+        + 3 * (x.point.triangle - x.scene.instances[x.point.instance].first);
+    const float3 n = transform(x.scene, tangentToWorldNormalMap(a * 2 - make_float3(1, 1, 1),
+        tangentSpace(v, x.tbn.rows[2], barycentric(x).x, barycentric(x).y)), 2, x.info);
+    return isfinite(dot(n, n)) ? n : x.normal;
+}
+// Either step on the stack's top, out of line, one call in the interpreter's switch: the walk around it inlined as
+// without them
+__device__ __noinline__ float3* named(const Shading& x, unsigned code, float3* top) {
+    if (code == NAMED) top[-1] = op_NAMED(x, top[-1]);
+    else --top, top[-1] = op_NAMED_NORMAL_MAP(x, top[-1], top[0]);
     return top;
 }
 #endif
@@ -1052,7 +1068,7 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
         CASE(FOOTPRINT) *top++ = op_FOOTPRINT(x); break;
         CASE(NOISE_EXTRA) top -= 3; top[-1] = op_NOISE_EXTRA(top[-1], top[0], top[1], top[2]); break;
         CASE(HAIR_INFO) top[-1] = op_HAIR_INFO(x, top[-1]); break;
-        CASE(NAMED) top = named(x, top); break;
+        case NAMED: case NAMED_NORMAL_MAP: if (used(NAMED) || used(NAMED_NORMAL_MAP)) top = named(x, code, top); break;
 #endif
         CASE(INSTANCER) top[-1] = op_INSTANCER(x, top[-1]); break;
         CASE(NORMAL) *top++ = op_NORMAL(x); break;

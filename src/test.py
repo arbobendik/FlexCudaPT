@@ -7094,6 +7094,58 @@ scene.render.use_persistent_data = False
 assert numpy.abs(seen - numpy.stack((lx + 0.5, ly + 0.5, numpy.full_like(lx, 0.25)), -1)).max() < 0.01, (
     'name newly read, data kept', float(numpy.abs(seen[..., 0] - lx - 0.5).max()))
 
+# A Normal Map and a Tangent node by a named UV map read its own MikkTSpace tangents: a tilted normal map over UVs
+# turned a quarter, named, shades as it does over the same UVs rendered, and a Tangent node reads the same tangent;
+# by a UV map the mesh lacks the normal stays unperturbed and the tangent 0
+scene = opened('framed', sky=(0, 0, 0))
+scene.camera = add(bpy.data.cameras.new('framed'), (0, 0, 1))
+scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 2
+add(bpy.data.lights.new('framed', 'SUN'), (0, 0, 2), (0.4, 0.3, 0)).data.energy = 2
+framed = {}
+for k, (name, uv_map, turned_render) in enumerate((('named map', 'turned', False), ('rendered map', '', True),
+        ('missing map', 'nothing', False), ('flat map', None, False), ('named tangent', 'turned', False),
+        ('rendered tangent', '', True), ('missing tangent', 'nothing', False))):
+    center = (-0.75 + 0.5 * (k % 4), 0.5 - (k // 4))
+    data = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    bm.loops.layers.uv.new()
+    bmesh.ops.create_grid(bm, x_segments=2, y_segments=2, size=0.2, calc_uvs=True)
+    bm.to_mesh(data)
+    uv = numpy.empty(2 * len(data.loops), 'f')
+    data.uv_layers[0].uv.foreach_get('vector', uv)
+    turned = numpy.column_stack((uv[1::2], 1 - uv[0::2])).ravel()  # A quarter turn
+    data.uv_layers.new(name='turned').uv.foreach_set('vector', turned)
+    if turned_render: data.uv_layers[0].uv.foreach_set('vector', turned)
+    data.uv_layers[0].active_render = True
+    material = bpy.data.materials.new(name)
+    data.materials.append(material)
+    tree, output = material.node_tree, material.node_tree.get_output_node('CYCLES')
+    if 'map' in name:
+        diffuse = tree.nodes.new('ShaderNodeBsdfDiffuse')
+        tree.links.new(diffuse.outputs[0], output.inputs['Surface'])
+        if uv_map is not None:
+            mapped = tree.nodes.new('ShaderNodeNormalMap')
+            mapped.uv_map, mapped.inputs['Color'].default_value = uv_map, (0.8, 0.6, 0.9, 1)
+            tree.links.new(mapped.outputs[0], diffuse.inputs['Normal'])
+    else:
+        emission, along, absolute = (tree.nodes.new(kind) for kind in ('ShaderNodeEmission', 'ShaderNodeTangent',
+            'ShaderNodeVectorMath'))
+        along.direction_type, along.uv_map, absolute.operation = 'UV_MAP', uv_map, 'ABSOLUTE'
+        tree.links.new(along.outputs[0], absolute.inputs[0]), tree.links.new(absolute.outputs[0], emission.inputs[0])
+        tree.links.new(emission.outputs[0], output.inputs['Surface'])
+    framed[name] = add(data, (*center, 0)), (center, 0.2)
+tiles = framed
+pixels = render(scene)
+named_map, rendered_map, missing_map, flat_map = (tile(name)[0] for name in ('named map', 'rendered map',
+    'missing map', 'flat map'))
+assert numpy.abs(named_map - rendered_map).max() < 0.02 and numpy.abs(named_map - flat_map).max() > 0.05 \
+    and numpy.abs(missing_map - flat_map).max() < 0.02, ('normal map by a named UV map', float(numpy.abs(
+    named_map - rendered_map).max()), float(numpy.abs(missing_map - flat_map).max()), float(flat_map.mean()))
+named_tangent, rendered_tangent = tile('named tangent')[0], tile('rendered tangent')[0]
+assert numpy.abs(named_tangent - rendered_tangent).max() < 0.01 and named_tangent.max() > 0.5 \
+    and numpy.abs(tile('missing tangent')[0]).max() < 1e-3, ('tangent by a named UV map',
+    named_tangent.mean((0, 1)), rendered_tangent.mean((0, 1)))
+
 # A named attribute read past an instance's instancer attributes, per instance: a plane instanced at a host's four
 # vertices emits its instancer tint (0.2 times its index) plus its mesh's named lift (0.05)
 scene = opened('instanced named', (0, 0, 0))

@@ -27,7 +27,8 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, NAMED };
+    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, NAMED,
+    NAMED_NORMAL_MAP };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -39,7 +40,8 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
 // the hit, as Cycles' ray differentials; LAMP, which no program takes, a scene with lamps; CLOSURES, one per closure at
 // the start of a material's program whose Mix and Add Shaders keep several, which shading passes; IES an IES profile's
 // intensity along a vector, its counts, wrap flags, angles and intensities floats from texel on; NAMED a named geometry
-// attribute at the point, by the header of its mesh's after its instance's instancer attributes
+// attribute at the point, by the header of its mesh's after its instance's instancer attributes; NAMED_NORMAL_MAP a
+// normal map's normal or a Tangent node's tangent by a named UV map's tangents, read alike
 struct Op { Code code; float3 value; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 static const uint CODE = 255;
@@ -749,7 +751,7 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
 #ifndef EXTENDED // Nor varying media, strands, panoramas, a hit's triangle and the rarer noises
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
     && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && code != LOOP && code != CARRIED && code != NEXT \
-    && code != FOOTPRINT && code != IES && code != NAMED \
+    && code != FOOTPRINT && code != IES && code != NAMED && code != NAMED_NORMAL_MAP \
     && used(code)) // Nor loops, nor a footprint, nor IES profiles, nor named attributes
 #endif
 #define PANORAMIC(projection) (used(PANORAMA) && projection.type != 0)
@@ -977,6 +979,18 @@ float footprint(Scene* scene, Ray ray, float3 position, bool world) { // The wor
                 info);
             stack[top - 1] = isfinite(dot(n, n)) ? n : normal;
         } break;
+#ifdef EXTENDED
+        CASE(NAMED_NORMAL_MAP) { // A normal map's normal, or a Tangent node's tangent, by a named UV map's tangents
+            const uint code = uint(stack[--top].x);
+            const float4 header = scene.attributes[info.attributes + code / 4];
+            if (asuint(header.y) == 0 || at.triangle == NONE) {
+                stack[top - 1] = code % 4 != 0 ? float3(0, 0, 0) : normal; break; }
+            const float3 n = transform(scene, tangentToWorldNormalMap(stack[top - 1] * 2 - float3(1, 1, 1),
+                tangentSpace(scene.attributes + asuint(header.x) + 3 * (at.triangle
+                - scene.instances[at.instance].first), tbn[2], at.s, at.t)), 2, info);
+            stack[top - 1] = isfinite(dot(n, n)) ? n : normal;
+        } break;
+#endif
         BINARY(ADD, a + b)
         BINARY(SUBTRACT, a - b)
         BINARY(MULTIPLY, a * b)
