@@ -164,6 +164,14 @@ inline std::string read(const std::string& path) { // A file's bytes, none where
     return text;
 }
 
+// The driver's version, whose OptiX compiles a stored PTX's modules and alone finds them in its cache: what the mark
+// beside the PTX holds once they are there, empty on a system not telling it
+inline std::string driverVersion() { return read("/sys/module/nvidia/version"); }
+inline bool translated(const std::string& cached) { // Whether the PTX is stored, this driver's modules marked cached
+    return std::filesystem::exists(cached) && std::filesystem::exists(cached + ".modules")
+        && read(cached + ".modules") == driverVersion();
+}
+
 // What a native PTX is compiled from besides its programs, which its place in the cache is keyed by too: the shipped
 // sources and headers, and NVRTC by its size
 inline std::string nativeBuild() {
