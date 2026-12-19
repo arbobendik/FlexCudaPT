@@ -722,8 +722,8 @@ def bounds(expression, boxes, memo):
         texels = numpy.concatenate((texels[texels[:, 3] > 0, :3], numpy.zeros((1, 3))))
         box = texels.min(0), texels.max(0)
     elif name == 'GRID' and 'CELL' in boxes:  # In a majorant cell: the voxels its point reaches there, one more each
-        # way for the trilinear filter, 0 too where that reach leaves the grid (its outside reads 0)
-        # and there its nearest face's voxels, which the renderer extends past it
+        # way for the trilinear filter, 0 too where that reach leaves the grid (its outside reads 0, as the renderer
+        # reads past its faces)
         size = numpy.array(operands[1].size)
         values = operands[1].values.reshape(size[::-1])
         def reach(point_low, point_high):
@@ -738,7 +738,8 @@ def bounds(expression, boxes, memo):
         box = tuple(numpy.repeat(reached[:, k:k + 1], 3, -1).reshape(rows[0].shape) for k in (0, 1))
     elif name == 'IES':  # Cubic in each angle by weights of absolute sum at most 5 / 4, clamped at 0
         box = numpy.zeros(3), numpy.full(3, 25 / 16 * numpy.abs(table(operands[1])[1:]).max())
-    elif name == 'GRID': box = numpy.full(3, operands[1].values.min()), numpy.full(3, operands[1].values.max())
+    elif name == 'GRID':  # Its voxels, and the 0 read past its faces
+        box = numpy.full(3, min(operands[1].values.min(), 0)), numpy.full(3, max(operands[1].values.max(), 0))
     elif name == 'DIVIDE' and isinstance(operands[0], tuple) and operands[0][0] == 'GRID' and operands[0][2].over:
         box = operands[0][2].straight  # A premultiplied grid over its alpha: a blend of its straight values, or 0
     elif name == 'ADD': box = parts[0][0] + parts[1][0], parts[0][1] + parts[1][1]
