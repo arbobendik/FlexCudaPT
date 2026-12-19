@@ -691,8 +691,8 @@ def channel(expression, k):  # Of an expression, its kth channel when constant w
     return None if None in parts else sum(parts) if name == 'ADD' else parts[0] * parts[1]
 
 # Of an expression of a medium, the box its value lies in, per channel, the boxes of its point inputs given: by interval
-# arithmetic, each read within its texels whatever its point (a ramp's colors, a float image's, bytes' 0 to 1); None
-# where no rule bounds it
+# arithmetic, each read within its texels whatever its point (a ramp's colors, a float image's, bytes' 0 to 1); infinite
+# where no rule bounds it, which a step past it that clamps still bounds
 def image_texels(node):  # Of an image read in a medium, texels its texels' values lie between: a float image's own,
     # read in place, as its list of pixels runs to gigabytes, a byte image's 0 to 1; without an image, black; the alpha
     # of one without 1, as texture() pipes it; clipped, the 0 the renderer reads outside it too
@@ -702,6 +702,7 @@ def image_texels(node):  # Of an image read in a medium, texels its texels' valu
     texels = texels.reshape(-1, 4)
     if image and image.alpha_mode == 'NONE': texels[:, 3] = 1
     return numpy.concatenate((texels, numpy.zeros((1, 4)))) if getattr(node, 'extension', '') == 'CLIP' else texels
+@numpy.errstate(all='ignore')
 def bounds(expression, boxes, memo):
     if not isinstance(expression, tuple):
         value = triple(numpy.asarray(expression, 'd'))
@@ -712,9 +713,14 @@ def bounds(expression, boxes, memo):
         else [bounds(o, boxes, memo) for o in operands[:1]] if name == 'GRID' else [bounds(o, boxes, memo)
         for o in operands[1:3]] if name == 'NOISE' else [bounds(o, boxes, memo) for o in operands]  # A noise's range
     # whatever its point, a grid's its point's in a majorant cell
-    product = lambda a, b: (numpy.min(c := numpy.broadcast_arrays(*[x * y for x in a for y in b]), 0), numpy.max(c, 0))
-    if None in parts: box = None
-    elif name in boxes: box = boxes[name]
+    unbounded = numpy.full(3, -math.inf), numpy.full(3, math.inf)
+    hull = lambda *values: (numpy.min(c := numpy.broadcast_arrays(*values), 0), numpy.max(c, 0))
+    product = lambda a, b: hull(*(numpy.where((x == 0) | (y == 0), 0, x * y) for x in a for y in b))
+    pick = lambda where, a, b: tuple(numpy.where(where, x, y) for x, y in zip(a, b))
+    zeroed = lambda where, box: pick(where, hull(*box, 0), box)  # The box, 0 in it too there
+    # Its ends moved out by the renderer's rounding, a few steps of a float, where one step past them jumps
+    rounded = lambda box: tuple(v + k * 2.0 ** -21 * abs(v) for v, k in zip(box, (-1, 1)))
+    if name in boxes: box = boxes[name]
     elif name in READS and name != 'BAKED':
         source = operands[-1]
         if isinstance(source, ImageRead):  # Without an image, black
@@ -734,8 +740,8 @@ def bounds(expression, boxes, memo):
         size = numpy.array(operands[1].size)
         values = operands[1].values.reshape(size[::-1])
         def reach(point_low, point_high):
-            low = numpy.floor(point_low * size - 0.5).astype(int) - 1
-            high = numpy.ceil(point_high * size - 0.5).astype(int) + 1
+            low = numpy.clip(numpy.floor(point_low * size - 0.5) - 1, -1, size).astype(int)
+            high = numpy.clip(numpy.ceil(point_high * size - 0.5) + 1, -1, size).astype(int)
             near, far = numpy.clip(low, 0, size - 1), numpy.clip(high, 0, size - 1)
             reached = values[near[2]:far[2] + 1, near[1]:far[1] + 1, near[0]:far[0] + 1].ravel()
             if (low < 0).any() or (high > size - 1).any() or not reached.size: reached = numpy.append(reached, 0)
@@ -750,7 +756,17 @@ def bounds(expression, boxes, memo):
     elif name == 'DIVIDE' and isinstance(operands[0], tuple) and operands[0][0] == 'GRID' and operands[0][2].over:
         box = operands[0][2].straight  # A premultiplied grid over its alpha: a blend of its straight values, or 0
     elif name == 'ADD': box = parts[0][0] + parts[1][0], parts[0][1] + parts[1][1]
-    elif name == 'SUBTRACT': box = parts[0][0] - parts[1][1], parts[0][1] - parts[1][0]
+    elif name == 'SUBTRACT':
+        box = parts[0][0] - parts[1][1], parts[0][1] - parts[1][0]
+        # a - floor(a) in [0, 1], a - snap(a - c, d) in c + [0, d], as d is not 0, within the rounding of a
+        near = 2.0 ** -21 * numpy.maximum(*map(abs, parts[0]))
+        match operands:
+            case a, ('FLOOR', e) if e is a: box = numpy.maximum(box[0], -near), numpy.minimum(box[1], 1 + near)
+            case a, ('SNAP', (_, *rest) as e, d) if not isinstance(d, tuple) and triple(d).all() and (e is a or e[0]
+                    == 'SUBTRACT' and rest[0] is a):
+                start = (0, 0) if e is a else bounds(e[2], boxes, memo)
+                box = numpy.maximum(box[0], start[0] + numpy.minimum(triple(d), 0) - near), numpy.minimum(box[1],
+                    start[1] + numpy.maximum(triple(d), 0) + near)
     elif name == 'MULTIPLY':  # Its factors; e times max(e, c)^a of the same e (c > 0, a >= -1 constants) rising in e,
         # so bounded as that one function of e's box, not as two factors apart (a density's d^a scaling of its d)
         flat = lambda e: flat(e[1]) + flat(e[2]) if isinstance(e, tuple) and e[0] == 'MULTIPLY' else [e]
@@ -760,19 +776,34 @@ def bounds(expression, boxes, memo):
         for i, f in enumerate(factors):
             match f:
                 case ('POWER', ('MAXIMUM', e, c), a) if keys[i] is not None and expression_key(e) in keys and \
-                        tuple not in map(type, (c, a)) and (triple(c) > 0).all() and (triple(a) >= -1).all() and \
-                        (around := bounds(e, boxes, memo)) is not None:
+                        tuple not in map(type, (c, a)) and (triple(c) > 0).all() and (triple(a) >= -1).all():
                     keys[i] = keys[keys.index(expression_key(e))] = None
-                    box = product(box, [numpy.maximum(x, triple(c)) ** triple(a) * x for x in around])
-        for b in (bounds(f, boxes, memo) for f, k in zip(factors, keys) if k is not None):
-            box = None if box is None or b is None else product(box, b)
+                    box = product(box, [numpy.maximum(x, triple(c)) ** triple(a) * x for x in bounds(e, boxes, memo)])
+        for b in (bounds(f, boxes, memo) for f, k in zip(factors, keys) if k is not None): box = product(box, b)
+        match operands:  # A projection of a, u (a . u) of a unit u, in (a -+ |a|) / 2
+            case b, ('DIVIDE', ('DOT_PRODUCT', a, c), ('DOT_PRODUCT', d, _)) if b is c is d:
+                low, high = bounds(a, boxes, memo)
+                reach = numpy.linalg.norm(numpy.maximum(abs(low), abs(high)), axis=-1, keepdims=True)
+                box = numpy.maximum(box[0], (low - reach) / 2), numpy.minimum(box[1], (high + reach) / 2)
     elif name in ('MAXIMUM', 'MINIMUM'):
-        pick = numpy.maximum if name == 'MAXIMUM' else numpy.minimum
-        box = pick(parts[0][0], parts[1][0]), pick(parts[0][1], parts[1][1])
-    elif name == 'POWER': box = tuple(numpy.sort(numpy.broadcast_arrays(parts[0][0] ** parts[1][0], parts[0][1] **
-        parts[1][0]), 0)) \
-        if (parts[0][0] >= 0).all() and (parts[1][0] == parts[1][1]).all() and ((parts[1][0] >= 0) | (parts[0][0] > 0)
-        ).all() else None  # Monotone in a base above 0 by a constant exponent, so between its ends' powers
+        most = numpy.maximum if name == 'MAXIMUM' else numpy.minimum
+        box = most(parts[0][0], parts[1][0]), most(parts[0][1], parts[1][1])
+    elif name == 'POWER':  # Monotone in a base above 0 and in its exponent; of one below by a constant exponent on
+        # either side of 0, by any other, whole but for rounding, 0 or its magnitude's of either sign; unbounded about
+        # a base 0 by an exponent below 0
+        (low, high), (least, most) = parts
+        ends, varying = [(x, y) for x in parts[0] for y in parts[1]], (low < 0) & isinstance(operands[1], tuple)
+        box = pick(varying, hull(*(sign * power(abs(x), y) for x, y in ends for sign in (1, -1))), hull(*(power(x, y)
+            for x, y in ends)))
+        box = pick((low <= 0) & (high >= 0) & (least < 0), unbounded, zeroed((low < 0) & (high >= 0) | varying, box))
+    elif name == 'LOGARITHM':  # Of what a float holds above 0, 2^-149 at least, and 0 where undefined; near a base 1
+        # unbounded
+        (low, high), (least, most) = parts
+        logs, bases = ([numpy.log(numpy.maximum(v, 2.0 ** -149)) for v in part] for part in (parts[0], parts[1]
+            if not isinstance(operands[1], tuple) else rounded(parts[1])))
+        box = zeroed((low <= 0) | (least <= 0), product(logs, (1 / bases[1], 1 / bases[0])))
+        box = pick((high <= 0) | (most <= 0) | (bases[0] == 0) & (bases[1] == 0), (0, 0), pick((bases[0] <= 0) &
+            (bases[1] >= 0), unbounded, box))
     elif name == 'NOISE':  # The renderer's: a blend of its corners' gradients by weights of sum 1, so within the
         # largest a corner's gradient reaches (8 at 1D, 1 + 2 at 2D, 2 at 3D, 3 at 4D, offsets within 1) by its scale;
         # normalized fractal Brownian motion within half of that about 0.5, unnormalized by its octaves' amplitudes
@@ -781,33 +812,74 @@ def bounds(expression, boxes, memo):
         dims = int(dims) if dims is not None else None
         bound = (2, 1.985, 1.964, 2.503)[dims - 1] if dims in (1, 2, 3, 4) else None
         def ranged(params, least, extra):
-            kind = int(extra[2])
+            kind = int(extra[2]) if least[2] == extra[2] else 2
             roughness, octaves = max(params[1], 0), math.ceil(min(max(params[0], 0), 15)) + 1
             amplitudes = sum(roughness ** k for k in range(octaves))
-            return None if bound is None or least[2] != extra[2] or kind > 1 else (0.5 - bound / 2, 0.5 + bound / 2) \
+            return (-math.inf, math.inf) if bound is None or kind > 1 else (0.5 - bound / 2, 0.5 + bound / 2) \
                 if kind == 0 else (-bound * amplitudes, bound * amplitudes)
         rows = numpy.broadcast_arrays(parts[0][1], *parts[1])  # Of one cell, or a row each of many
         ranges = [*map(ranged, *map(numpy.atleast_2d, rows))]
-        box = None if None in ranges else tuple(numpy.repeat(numpy.array(ranges)[:, k:k + 1], 3, -1).reshape(
-            rows[0].shape) for k in (0, 1))
+        box = tuple(numpy.repeat(numpy.array(ranges)[:, k:k + 1], 3, -1).reshape(rows[0].shape) for k in (0, 1))
     elif name == 'DOT_PRODUCT':
         low, high = product(*parts)
+        if operands[0] is operands[1]: low = numpy.where(numpy.sign(parts[0][0]) == numpy.sign(parts[0][1]), low, 0)
         box = tuple(numpy.repeat(v.sum(-1, keepdims=True), 3, -1) for v in (low, high))
     elif name in ('SINE', 'COSINE'):  # Its values at the ends and at the extrema between, two of which span [-1, 1]
         f, c = (numpy.sin, math.pi / 2) if name == 'SINE' else (numpy.cos, 0)
         lows, highs = numpy.broadcast_arrays(*parts[0])
         at = [f([low, high, *(c + k * math.pi for k in range(math.ceil((low - c) / math.pi),
-            math.floor((high - c) / math.pi) + 1)[:2])]) for low, high in zip(lows.ravel(), highs.ravel())]
+            math.floor((high - c) / math.pi) + 1)[:2])]) if high - low < 2 * math.pi else (-1, 1)
+            for low, high in zip(lows.ravel(), highs.ravel())]
         box = numpy.array([min(v) for v in at]).reshape(lows.shape), numpy.array([max(v) for v in at]).reshape(
             lows.shape)
-    elif name == 'DIVIDE':  # By a divisor of one sign alone, else unbounded
-        box = product(parts[0], (1 / parts[1][1], 1 / parts[1][0])) if ((parts[1][0] > 0) | (parts[1][1] < 0)).all() \
-            else None
-    elif name == 'FLOOR': box = numpy.floor(parts[0][0]), numpy.floor(parts[0][1])
+    elif name == 'DIVIDE':  # 0 by a divisor 0, next to which unbounded; a vector by its length within 1
+        low, high = parts[1]
+        none = (low <= 0) & (high >= 0)
+        inverse = pick(none, (numpy.where(low < 0, -math.inf, numpy.where(high > 0, 1 / high, 0)), numpy.where(high > 0,
+            math.inf, numpy.where(low < 0, 1 / low, 0))), (1 / high, 1 / low))
+        box = zeroed(none, product(parts[0], inverse))
+        match operands:
+            case a, ('POWER', ('DOT_PRODUCT', b, c), e) if a is b is c and not isinstance(e, tuple) and triple(e)[0] \
+                    == 0.5: box = numpy.maximum(box[0], -1), numpy.minimum(box[1], 1)
+    elif name == 'FLOOR': box = tuple(map(numpy.floor, rounded(parts[0])))
+    elif name in ('EXPONENT', 'ARCSINE', 'ARCTANGENT', 'SINH', 'TANH'): box = tuple(map(OPS[name], parts[0]))
+    elif name == 'ARCCOSINE': box = tuple(map(OPS[name], parts[0][::-1]))
+    elif name == 'COSH': box = hull(*map(numpy.cosh, parts[0]), numpy.cosh(numpy.clip(0, *parts[0])))
+    elif name == 'TANGENT':  # Between two of its poles, else unbounded, as next to one, which rounding may pass
+        between = [numpy.floor((v + k * 1e-6 * (1 + abs(v))) / math.pi + 0.5) for v, k in zip(parts[0], (-1, 1))]
+        box = pick(between[0] == between[1], tuple(map(numpy.tan, parts[0])), unbounded)
+    elif name == 'ARCTAN2':  # At its corners, but for a box over the half line x < 0, where it jumps
+        (low, high), left = parts[0], parts[1][0]
+        box = pick((left <= 0) & (low <= 0) & (high >= 0), (-math.pi, math.pi), hull(*(numpy.arctan2(y, x)
+            for y in parts[0] for x in parts[1])))
+    elif name == 'MULTIPLY_ADD': box = tuple(a + b for a, b in zip(product(*parts[:2]), parts[2]))
+    elif name == 'SNAP':  # floor(a / b) b, monotone in a, its quotient rounded either way; b varying, in (a - b, a]
+        (low, high), (least, most) = parts
+        steps = [*map(numpy.floor, rounded(hull(divide(low, least), divide(high, least))))]
+        box = pick(least == most, product(steps, parts[1]), zeroed((least <= 0) & (most >= 0), (low
+            - numpy.maximum(most, 0), high - numpy.minimum(least, 0))))
+    elif name == 'MODULO':  # Of a's sign, no larger than either; within one period of a constant b by its ends
+        (low, high), (least, most) = parts
+        reach, periods = numpy.maximum(abs(least), abs(most)), [numpy.trunc(v) for v in rounded(hull(*(divide(v,
+            least) for v in parts[0])))]
+        box = pick((least == most) & (least != 0) & (periods[0] == periods[1]), tuple(numpy.fmod(v, least)
+            for v in parts[0]), (numpy.clip(low, -reach, 0), numpy.clip(high, 0, reach)))
+    elif name == 'CROSS_PRODUCT':
+        turned = lambda box, k: [numpy.roll(v, -k, -1) for v in box]
+        (a, b), (c, d) = (product(turned(parts[0], i), turned(parts[1], 3 - i)) for i in (1, 2))
+        box = a - d, b - c
+    elif name == 'ROTATE':  # About a unit axis: linear in its vector by a constant angle, else no longer than it
+        if any(isinstance(o, tuple) for o in operands[1:]):
+            reach = numpy.linalg.norm(numpy.maximum(*map(abs, parts[0])), axis=-1, keepdims=True)
+            box = numpy.broadcast_arrays(-reach, reach, parts[0][0])[:2]
+        else:
+            columns = [product([v[..., k:k + 1] for v in parts[0]], 2 * (OPS[name](axis, *map(triple, operands[1:])),))
+                for k, axis in enumerate(numpy.eye(3))]
+            box = tuple(map(sum, zip(*columns)))
     elif name == 'LESS_THAN': box = numpy.zeros(3), numpy.ones(3)  # A comparison
     elif name == 'SELECT': box = numpy.minimum(parts[1][0], parts[2][0]), numpy.maximum(parts[1][1], parts[2][1])
-    else: box = None
-    memo[id(expression)] = box if box is None or numpy.isfinite(box).all() else None
+    else: box = unbounded
+    memo[id(expression)] = pick(numpy.isnan(numpy.broadcast_arrays(*box)).any(0), unbounded, box)
     return memo[id(expression)]
 
 # Of the volume of a material filling an instance, varying from point to point (any of its absorption, density and
@@ -830,8 +902,9 @@ def medium(material, boxes):
     if 'CELL' not in boxes and not any(isinstance(part, tuple) for part in (absorption, density, scatter)) and \
             not nonzero(glow): return 0.0
     box = bounds(('MULTIPLY', fold(extinction), density), boxes, {})
-    if box is None: raise ValueError(f"Flex: the volume of material '{material.name}' varies by steps no bound is "
-        'known for, so its density has no largest value to track it under')
+    if not all(numpy.isfinite(v).all() for v in box): raise ValueError('Flex: the volume of material '
+        f"'{material.name}' varies by steps no bound is known for, so its density has no largest value to track it "
+        'under')
     # An extinction bounded to one gray value is the medium's own, constant, proven so by the bound's conservatism: the
     # renderer, told so by its sign, draws free flights from it exactly
     whole = boxes.get('WHOLE', boxes['POSITION'])  # A cell's: its volume's whole box
@@ -2425,7 +2498,7 @@ def unit(socket, groups):  # Whether its value stays within 0 and 1, by the outp
     value = fold(resolve(socket, groups))
     if floating(value): return False
     box = bounds(value, {}, {})
-    return box is not None and (box[0] >= 0).all() and (box[1] <= 1).all()
+    return (box[0] >= 0).all() and (box[1] <= 1).all()
 
 def resolve(socket, groups=()):
     link = fed(socket, groups)
