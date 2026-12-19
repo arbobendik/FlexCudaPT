@@ -1835,8 +1835,8 @@ struct VkScene : IScene {
     bool flagsEscapes() { return false; } // No denoising guides on Vulkan
     // The surface at a path's hit; where its material keeps several closures, each one's material and weight shaded
     // at the hit into the invocation's slots, which the walk reads through fkClosureMaterial and fkClosureWeight
-    FKSurface surfaceAtPath(FKHit hit, float3 origin, uint init_random_state, float width, uint layer, uint depth,
-        uint lobe, float3 dir, float2 raster) {
+    FKSurface surfaceAtPath(FKHit hit, float3 origin, uint init_random_state, float width, uint depth, uint lobe,
+        float3 dir, float2 raster) {
         const Hit at = nativeHit(hit);
         const float3 n = smoothNormal(scene, at);
         const Ray ray = Ray(depth == 0, false, lobe, float(depth), hit.distance, width, 0,
@@ -1859,7 +1859,6 @@ struct VkScene : IScene {
         surface.closure_offset = first, surface.closure_count = count;
         return surface;
     }
-    uint layers(FKHit hit) { return 1; }  // A material's one row
     // Its size: stored negative, it marks an extinction drawn exactly, which FlexKernels' track() reads by its sign
     float majorant(uint filling) {
         const float stored = scene.instances[owner(scene, filling)].majorant;
