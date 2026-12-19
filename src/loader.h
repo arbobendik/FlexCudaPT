@@ -237,8 +237,11 @@ inline OptixAabb lampBox(const float* row) {
 // Light BVH over the instances' emitting triangles, as leaves of their bounds, normal and power pi * emitted * area in
 // the world and over the lamps, else a leaf of no power, uploaded to the GPU with the trails to the triangles' leaves
 // by their numbers in the scene's order, then the lamps' (pbrt-v4's bit trails)
+// Its leaves into emitters too, each its slot (lightSlot's) and power, none for a lamp of a radius of 1e4 or more (a
+// sun, a sphere far off): where bidirectional views' light paths start, by power, soft lamps' as beams
 inline LightNode* loadLights(const std::vector<float3>& vertices, const std::vector<Instance>& instances,
-    const std::vector<Material>& materials, const std::vector<float4>& lamps, unsigned long long*& trails) {
+    const std::vector<Material>& materials, const std::vector<float4>& lamps, unsigned long long*& trails,
+    std::vector<std::pair<unsigned, float>>& emitters) {
     std::vector<LightNode> lights, nodes;
     for (unsigned i = 0; i < instances.size(); ++i) for (unsigned m = instances[i].first; m < instances[i].first +
         instances[i].count; ++m) {
@@ -259,6 +262,10 @@ inline LightNode* loadLights(const std::vector<float3>& vertices, const std::vec
             unsigned(materials.size() - lamps.size() / 4) + k, k,
             row[3] > 0 ? 2 + 3 * (row[7] > 0) : 3 + (row[7] > 0)}); // A soft sphere's 5
     }
+    emitters.clear();
+    for (const LightNode& light : lights) if (light.phi > 0 && !(light.leaf >= 2
+        && lamps[4 * light.instance].w >= 1e4f)) emitters.push_back({light.leaf >= 2 ? light.child
+        : instances[light.instance].key + light.child - instances[light.instance].first, light.phi});
     if (lights.empty()) lights.push_back({.leaf = true});
     buildLights(nodes, lights, 0, lights.size());
     std::vector<unsigned long long> trail(nodes.size()), leaves(materials.size());
@@ -526,6 +533,45 @@ inline unsigned long long buildInstances(OptixDeviceContext context, const std::
         sizes.outputSizeInBytes, &handle, nullptr, 0));
     return handle;
 }
+// The sphere about the scene's triangles and strands, of their instances' boxes in the world: its center and radius,
+// which a bidirectional view's light paths from the world start on the disc of; each mesh's box once, the strands'
+// segments' boxes read back from the device
+inline float4 boundingSphere(const Loaded& loaded) {
+    std::map<unsigned, OptixAabb> meshes;
+    float3 low = {INFINITY, INFINITY, INFINITY}, high = {-INFINITY, -INFINITY, -INFINITY};
+    for (const Instance& instance : loaded.instances) {
+        if (instance.world == LAMPS || !instance.count) continue;
+        OptixAabb box{INFINITY, INFINITY, INFINITY, -INFINITY, -INFINITY, -INFINITY};
+        const auto grow = [&](float3 p) {
+            box = {std::min(box.minX, p.x), std::min(box.minY, p.y), std::min(box.minZ, p.z),
+                std::max(box.maxX, p.x), std::max(box.maxY, p.y), std::max(box.maxZ, p.z)};
+        };
+        if (instance.world == STRANDS) {
+            std::vector<OptixAabb> segments(instance.count);
+            CHECK(cuMemcpyDtoH(segments.data(), loaded.bounds + instance.first * sizeof(OptixAabb),
+                instance.count * sizeof(OptixAabb)));
+            for (const OptixAabb& s : segments) grow({s.minX, s.minY, s.minZ}), grow({s.maxX, s.maxY, s.maxZ});
+        } else if (const auto [mesh, fresh] = meshes.try_emplace(instance.first); fresh) {
+            for (size_t k = 3 * size_t(instance.first); k < 3 * size_t(instance.first + instance.count); ++k)
+                grow(loaded.vertices[k]);
+            mesh->second = box;
+        } else box = mesh->second;
+        const float* m = instance.matrix;
+        for (unsigned corner = 0; corner < 8; ++corner) {
+            const float x = corner & 1 ? box.maxX : box.minX, y = corner & 2 ? box.maxY : box.minY,
+                z = corner & 4 ? box.maxZ : box.minZ;
+            const float3 p = {m[0] * x + m[1] * y + m[2] * z + m[3], m[4] * x + m[5] * y + m[6] * z + m[7],
+                m[8] * x + m[9] * y + m[10] * z + m[11]};
+            low = {std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z)};
+            high = {std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
+        }
+    }
+    if (!(low.x <= high.x)) return {0, 0, 0, 0}; // Nothing in the scene
+    const float3 d = {high.x - low.x, high.y - low.y, high.z - low.z};
+    return {(low.x + high.x) / 2, (low.y + high.y) / 2, (low.z + high.z) / 2,
+        std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z) / 2};
+}
+
 // BVH rays traverse over the instances of the meshes of vertices by their transforms, each instance's id its first
 // triangle's number in the scene's order: each mesh's BVH built or refit in its own, the instances' anew in top
 inline unsigned long long buildScene(OptixDeviceContext context, const float3* vertices,
