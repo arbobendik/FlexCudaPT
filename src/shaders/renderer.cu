@@ -820,17 +820,25 @@ OP op_BAKED(const Shading& x, const Op& op, float3 a) { // A bake's texels, halv
     return mix(mix(c[0], c[1], px - i), mix(c[2], c[3], px - i), py - j);
 }
 OP op_GRID(const Shading& x, const Op& op, float3 g) { // A grid's voxels, halves, read linearly at its point in [0, 1]
-    const int n[3] = {int(op.width), int(op.height & 0xFFFF), int(op.height >> 16)}; // over its box, faces extended
+    const int n[3] = {int(op.width), int(op.height & 0xFFFF), int(op.height >> 16)}; // over its box, 0 past it
     const float px = g.x * n[0] - 0.5f, py = g.y * n[1] - 0.5f, pz = g.z * n[2] - 0.5f;
     const int i = int(floorf(px)), j = int(floorf(py)), k = int(floorf(pz));
     const unsigned short* h = (const unsigned short*)(x.scene.texels + op.texel);
+    // Per axis: the two neighbours' indices, clamped for a safe read (a displaced point may lie far past the
+    // grid), and their weights, 0 for one past it
+    const int ix[2] = {min(max(i, 0), n[0] - 1), min(max(i + 1, 0), n[0] - 1)};
+    const float wx[2] = {float(unsigned(i) < unsigned(n[0])) * (1 - (px - i)),
+        float(unsigned(i + 1) < unsigned(n[0])) * (px - i)};
+    const int iy[2] = {min(max(j, 0), n[1] - 1), min(max(j + 1, 0), n[1] - 1)};
+    const float wy[2] = {float(unsigned(j) < unsigned(n[1])) * (1 - (py - j)),
+        float(unsigned(j + 1) < unsigned(n[1])) * (py - j)};
+    const int iz[2] = {min(max(k, 0), n[2] - 1), min(max(k + 1, 0), n[2] - 1)};
+    const float wz[2] = {float(unsigned(k) < unsigned(n[2])) * (1 - (pz - k)),
+        float(unsigned(k + 1) < unsigned(n[2])) * (pz - k)};
     float c = 0;
-    for (int m = 0; m < 8; ++m) {
-        const int a = min(max(i + (m & 1), 0), n[0] - 1), b = min(max(j + (m >> 1 & 1), 0), n[1] - 1);
-        const int d = min(max(k + (m >> 2), 0), n[2] - 1);
-        c += (m & 1 ? px - i : 1 - (px - i)) * (m & 2 ? py - j : 1 - (py - j)) * (m & 4 ? pz - k : 1 - (pz - k))
-            * __half2float(__ushort_as_half(h[(d * n[1] + b) * n[0] + a]));
-    }
+    for (int m = 0; m < 8; ++m)
+        c += wx[m & 1] * wy[m >> 1 & 1] * wz[m >> 2]
+            * __half2float(__ushort_as_half(h[(iz[m >> 2] * n[1] + iy[m >> 1 & 1]) * n[0] + ix[m & 1]]));
     return make_float3(c, c, c);
 }
 OP op_IMAGE(const Shading& x, unsigned code, const Op& op, float3 a) { // An image's color or alpha, nearest, linear or
