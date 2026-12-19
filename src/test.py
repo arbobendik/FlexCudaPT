@@ -945,6 +945,12 @@ for devices.device in ('OPTIX', 'VULKAN'):
         devices.device, flat, blurred)
     scene.camera.data.type = 'PERSP'
 devices.device = 'OPTIX'
+# The renderer's backend: the chosen one where it runs, else OptiX where it runs, else the one that runs
+started = flex.runnable
+for flex.runnable, devices.device, used in ((('OPTIX', 'VULKAN'), 'VULKAN', 'VULKAN'), (('OPTIX', 'VULKAN'), 'OPTIX',
+        'OPTIX'), (('OPTIX',), 'VULKAN', 'OPTIX'), (('VULKAN',), 'OPTIX', 'VULKAN'), ((), 'VULKAN', 'VULKAN')):
+    assert flex.device() == used, ('backend', flex.runnable, devices.device, flex.device())
+flex.runnable, devices.device = started, 'OPTIX'
 # Node regressions compared to Cycles through emission, independently of the engines' different BSDFs
 for ob in scene.objects: ob.hide_render = ob != scene.camera
 scene.camera.data.angle, scene.flex_samples, dof.use_dof = 0.1, 16, False
