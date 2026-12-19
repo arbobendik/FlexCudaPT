@@ -173,7 +173,7 @@ inline void loadView(Scene& scene, size_t pixels, size_t reservoirs) {
     scene.temporal = (ReservoirTail*)(scene.temporalHead + reservoirs);
     scene.temporalBounces = (unsigned*)(scene.temporal + reservoirs);
     scene.duplication = (float*)(scene.previousBounces + reservoirs); // After the reservoirs, as the anchor keeps them
-    scene.shifts = zeros<Shift>(3 * reservoirs);
+    scene.shifts = (Shift*)zeros<char>(3 * reservoirs * SHIFT_BYTES);
     scene.queue = zeros<unsigned>(QUEUE_HEADER + (3 * reservoirs + 63) / 64 * 64 + 64 * 40); // Its jobs, padded per bin
 }
 
