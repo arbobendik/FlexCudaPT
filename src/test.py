@@ -3279,7 +3279,7 @@ for device in ('OPTIX', 'VULKAN'):
 # start c on:
 #   emitter of radiance 1 two units off: exp(-(2 - c) s)
 #   sky of 1 past the box's far face, d = 10 + m - c off: exp(-d s), 1 in a channel it leaves clear
-#   past a unit of fog of 0.5 per unit length it holds, the world's medium again: exp(-(1 - c) s - 0.5)
+#   past a unit of fog of 0.5 per unit length, added to the world's medium inside it: exp(-(2 - c) s - 0.5)
 #   a view moved out of the box, above it, meets the medium at its face, m past the near plane: exp(-(2 - c + m) s)
 # and a world of density 0 renders as one of no volume, exactly
 scene = new('world box', 16, 64, (1, 1, 1))
@@ -3307,7 +3307,7 @@ for device in ('OPTIX', 'VULKAN'):
     scene.world.node_tree.links.new(haze.outputs[0], scene.world.node_tree.nodes['World Output'].inputs['Volume'])
     for color, density, shown, due in (((0.9, 0.8, 0.7), 1, ('world target',), numpy.exp(-(2 - c) * s)),
             ((0.9, 0.8, 0.7), 1, (), numpy.exp(-d * s)), ((0, 1, 1), 1, (), (numpy.exp(-d), 1, 1)),
-            ((0.9, 0.8, 0.7), 1, ('world target', 'world fog'), numpy.exp(-(1 - c) * s - 0.5)),
+            ((0.9, 0.8, 0.7), 1, ('world target', 'world fog'), numpy.exp(-(2 - c) * s - 0.5)),
             ((0.9, 0.8, 0.7), 0, (), None)):
         haze.inputs['Color'].default_value, haze.inputs['Density'].default_value = (*color, 1), density
         for name in ('world target', 'world fog'): bpy.data.objects[name].hide_render = name not in shown
