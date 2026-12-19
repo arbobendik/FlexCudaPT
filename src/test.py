@@ -6985,3 +6985,68 @@ assert probed(grouped.outputs[1]) == [1] * 8, 'boolean of a vector'
 link(made('ShaderNodeCombineColor', made('ShaderNodeMath', x, 0.5, operation='SUBTRACT').outputs[0]).outputs[0],
     grouped.inputs[1])
 assert probed(grouped.outputs[1]) == [0] * 4 + [1] * 4, 'boolean of a color'
+
+# Switch, Index Switch, Menu Switch and Enable Output as Blender's inliner hands them to Cycles: a constant selector
+# picks its input, a float one by whether above 0, an index truncated, out of range the type's zero; one varying per
+# point mixes each pick by its factor, here of the UV's x; a shader's picks are a Mix Shader's closures; a menu is
+# read constant alone, its masks whether it picks theirs, else the zero
+half = made('ShaderNodeMath', x, 0.5, operation='SUBTRACT').outputs[0]
+index = made('GeometryNodeIndexSwitch', made('ShaderNodeMath', x, 8, -1.25, operation='MULTIPLY_ADD').outputs[0],
+    10, 20, data_type='FLOAT')  # k - 0.75
+index.index_switch_items.new()
+index.inputs[3].default_value = 30
+assert probed(index.outputs[0]) == [10, 10, 20, 30, 0, 0, 0, 0], ('index switch', probed(index.outputs[0]))
+fixed = made('GeometryNodeIndexSwitch', None, 10, 20, data_type='FLOAT')
+for k, value in ((1, 20), (2, 0), (-1, 0)):
+    fixed.inputs[0].default_value = k
+    assert probed(fixed.outputs[0]) == [value] * 8, ('constant index switch', k, probed(fixed.outputs[0]))
+assert probed(made('GeometryNodeSwitch', half, 1, 2, input_type='FLOAT').outputs[0]) == [1] * 4 + [2] * 4, 'switch'
+for value, picked in ((0.25, 2), (-0.25, 1)):
+    shown = made('ShaderNodeValue')
+    shown.outputs[0].default_value = value
+    assert probed(made('GeometryNodeSwitch', shown.outputs[0], 1, 2, input_type='FLOAT').outputs[0]) == [picked] * 8, (
+        'constant switch', value)
+assert probed(made('GeometryNodeSwitch', True, 1, 2, input_type='FLOAT').outputs[0]) == [2] * 8, 'unlinked switch'
+assert probed(made('NodeEnableOutput', half, 3, data_type='FLOAT').outputs[0]) == [0] * 4 + [3] * 4, 'enable output'
+assert probed(made('NodeEnableOutput', False, 3, data_type='FLOAT').outputs[0]) == [0] * 8, 'disabled output'
+menu = made('GeometryNodeMenuSwitch', None, 5, 6, data_type='FLOAT')
+assert [probed(output) for output in menu.outputs[:3]] == [[5] * 8, [1] * 8, [0] * 8], 'menu switch'
+link(made('FunctionNodeInputMenu').outputs[0], menu.inputs[0])
+menu.inputs[0].links[0].from_node.value = 'B'
+assert [probed(output) for output in menu.outputs[:3]] == [[6] * 8, [0] * 8, [1] * 8], 'menu node'
+link(made('GeometryNodeSwitch', half, input_type='MENU').outputs[0], menu.inputs[0])  # A menu varying per point
+assert [probed(output) for output in menu.outputs[:3]] == [[0] * 8] * 3, 'varying menu'
+shader = made('GeometryNodeSwitch', half, made('ShaderNodeBsdfDiffuse').outputs[0],
+    made('ShaderNodeBsdfGlossy').outputs[0], input_type='SHADER')
+link(shader.outputs[0], nodes['Material Output'].inputs['Surface'])
+parts = module['closures'](nodes['Material Output'].inputs['Surface'])
+assert [read(weight) for weight, _ in parts] == [[1] * 4 + [0] * 4, [0] * 4 + [1] * 4], 'shader switch'
+link(made('ShaderNodeMixShader', 0.25, made('ShaderNodeBsdfDiffuse').outputs[0],
+    made('ShaderNodeBsdfGlossy').outputs[0]).outputs[0], shader.inputs['True'])
+switching.links.remove(shader.inputs['Switch'].links[0])
+shader.inputs['Switch'].default_value = True
+parts = module['closures'](nodes['Material Output'].inputs['Surface'])
+assert [read(weight) for weight, _ in parts] == [[0.75] * 8, [0.25] * 8], 'constant shader switch'
+
+# And on the GPU: a plane emitting an Index Switch's color by its UV's x in quarters, red, green and blue, then black
+glowing = new('glowing', 16, 4, (0, 0, 0))
+mesh = bpy.data.meshes.new('glowing')
+bm = bmesh.new()
+bm.loops.layers.uv.new()
+bmesh.ops.create_grid(bm, size=1, calc_uvs=True)
+bm.to_mesh(mesh)
+mesh.materials.append(material := bpy.data.materials.new('glowing'))
+glowing.collection.objects.link(bpy.data.objects.new('glowing', mesh))
+glowing.camera = bpy.data.objects.new('glowing camera', bpy.data.cameras.new('glowing camera'))
+glowing.collection.objects.link(glowing.camera)
+glowing.camera.location, glowing.camera.data.angle = (0, 0, 1), math.pi / 2
+nodes, link = material.node_tree.nodes, material.node_tree.links.new
+x = made('ShaderNodeSeparateXYZ', made('ShaderNodeTexCoord').outputs['UV']).outputs[0]
+quarters = made('GeometryNodeIndexSwitch', made('ShaderNodeMath', x, 4, operation='MULTIPLY').outputs[0], (1, 0, 0, 1),
+    (0, 1, 0, 1), data_type='RGBA')
+quarters.index_switch_items.new()
+quarters.inputs[3].default_value = (0, 0, 1, 1)
+link(made('ShaderNodeEmission', quarters.outputs[0]).outputs[0], nodes['Material Output'].inputs['Surface'])
+seen = render(glowing, 16)[2:14].mean(0)
+assert all(numpy.allclose(seen[c:c + 2], color, atol=0.01) for c, color in zip((1, 5, 9, 13), ((1, 0, 0), (0, 1, 0),
+    (0, 0, 1), (0, 0, 0)))), ('index switch rendered', seen)

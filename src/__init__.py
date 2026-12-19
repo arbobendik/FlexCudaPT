@@ -1662,6 +1662,31 @@ def constant(value):  # Of a value resolved, its constant, its animated ones as 
     value = fold(unanimated(value))
     return None if isinstance(value, tuple) else value
 
+def equal(i, k):  # One where the int i is k, else zero
+    return 'MULTIPLY', ('LESS_THAN', k - 0.5, i), ('LESS_THAN', i, k + 0.5)
+
+# Of a switch node and its selector resolved, as Blender's inliner: the inputs it passes on, by index, each by a factor
+# of 0 or 1, else its type's zero: those a constant selector picks, else of a type its Mix nodes mix each by its factor
+# of the selector; a menu's item by name, constant only
+SWITCHES = ('SWITCH', 'INDEX_SWITCH', 'MENU_SWITCH', 'NodeEnableOutput')
+def picks(node, selector):
+    if node.type == 'MENU_SWITCH':
+        menu = constant(selector)
+        return [(1, k + 1) for k, item in enumerate(node.enum_items) if menu is not None
+            and str(numpy.ravel(menu)[0]) == item.name]
+    choices = [(('SUBTRACT', 1, selector), 1), (selector, 2)] if node.type == 'SWITCH' else [(equal(selector, k), k + 1)
+        for k in range(len(node.index_switch_items))] if node.type == 'INDEX_SWITCH' else [(selector, 1)]
+    if constant(selector) is not None: return [(1, k) for factor, k in choices if triple(constant(factor))[0]]
+    return choices if node.outputs[0].type in ('VALUE', 'INT', 'BOOLEAN', 'VECTOR', 'RGBA', 'SHADER') else []
+
+def switched(node, inputs, index):  # Of a switch node, what it picks; a menu switch's masks whether it picks theirs
+    chosen = picks(node, inputs[0])
+    if index: return float(any(k == index for _, k in chosen))
+    if [factor for factor, _ in chosen] == [1]: return inputs[chosen[0][1]]
+    if node.type == 'SWITCH' and chosen: return mix(inputs[1], inputs[2], inputs[0])
+    return functools.reduce(lambda value, pick: mix(value, inputs[pick[1]], pick[0]), chosen,
+        BLACK if node.outputs[0].type == 'SHADER' else numpy.zeros(3))
+
 # The nodes resolved exactly: the expression of an output by its index, given those of the node's enabled inputs. An
 # image is read at the UV without a vector and is pink when missing; mixes blend plainly unless by an operation. Added
 # shaders sum their iors' excess over 1, as Cycles sums their reflections. Of UV maps only the active one is known.
@@ -1722,6 +1747,7 @@ NODES = {'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs
         point_of(node, inputs[0], ('TRANSFORM', ('INCOMING',), 5)), node))}
 NODES |= {'TEX_ENVIRONMENT': NODES['TEX_IMAGE'], 'MIX_SHADER': NODES['MIX'], 'MIX_RGB': NODES['MIX'],
     'VECT_MATH': NODES['MATH']}
+NODES |= dict.fromkeys(SWITCHES, switched) | {'FunctionNodeInputMenu': lambda node, inputs, index: node.value}
 
 def oso(node):  # A Script node's bytecode: the one its update stored, else its script compiled by Blender's own OSL
     if node.bytecode: return node.bytecode
@@ -2506,9 +2532,9 @@ def resolve(socket, groups=()):
     if hasattr(output, 'default_value') and animated(output): value = 'ANIMATED', value  # As of a value node
     if socket.type == 'VALUE' and output.type in WEIGHTS: return 'DOT_PRODUCT', value, WEIGHTS[output.type]
     # An int truncated, of a color its luminance, of a vector its mean, as Cycles' nodes and Blender's inliner its
-    # constants, which passes the rest on to groups; a boolean whether above 0, of a vector its length
+    # constants, which passes the rest on to groups and switches; a boolean whether above 0, of a vector its length
     if socket.type == 'INT' and output.type in ('VALUE', *WEIGHTS) and (constant(value) is not None
-            or socket.node.type not in ('GROUP', 'GROUP_OUTPUT', 'REROUTE')):
+            or socket.node.type not in ('GROUP', 'GROUP_OUTPUT', 'REROUTE', *SWITCHES) or socket.identifier == 'Index'):
         return COMPOSITES['TRUNC'](('DOT_PRODUCT', value, WEIGHTS[output.type]) if output.type in WEIGHTS else value)
     if socket.type == 'BOOLEAN' and output.type in ('VALUE', 'INT', *WEIGHTS):
         return 'LESS_THAN', 0, length(value) if output.type == 'VECTOR' else ('DOT_PRODUCT', value, WEIGHTS['RGBA']) \
@@ -2684,6 +2710,8 @@ def closures(socket, groups=(), weight=1):
             *closures(node.inputs[2], groups, ('MULTIPLY', weight, factor))]
     if node.type == 'ADD_SHADER': return [*closures(node.inputs[0], groups, weight), *closures(node.inputs[1],
         groups, weight)]
+    if node.type in SWITCHES: return [part for factor, k in picks(node, resolve(node.inputs[0], groups))
+        for part in closures(node.inputs[k], groups, ('MULTIPLY', weight, factor))]  # As Mix Shaders of its picks
     if node.type in ('EMISSION', 'HOLDOUT'): return []
     return [(weight, resolve(socket, groups))]
 
