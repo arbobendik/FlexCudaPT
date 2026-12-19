@@ -1553,6 +1553,23 @@ __device__ Medium outside(const Scene& scene, Hit hit, float3 p) {
         first)[0], make_float3(0, 0, 1), Ray{false, false, LOBE_NONE, 0.0f, 0.0f}));
 }
 
+// Light a shaded occluder passes toward the light: FlexKernels' occluderTransmittance of its material
+__device__ __forceinline__ float3 occluding(float3 toward, const Surface& surface) {
+    return occluderTransmittance(toward, surface.normal, BSDFMaterial{
+        .albedo = surface.albedo, .roughness = surface.roughness, .metallic = surface.metallic,
+        .transmission = surface.transparency, .ior = surface.ior,
+        .sheen = used(SHEEN) ? float3(surface.sheen) : make_float3(0, 0, 0),
+        .sheen_roughness = used(SHEEN) ? float(surface.sheen_roughness) : 0.5f,
+        .anisotropy = used(ANISOTROPIC) ? float(surface.anisotropy) : 0.0f,
+        .anisotropic_rotation = used(ANISOTROPIC) ? float(surface.anisotropic_rotation) : 0.0f,
+        .tangent = used(ANISOTROPIC) ? float3(surface.tangent) : make_float3(0, 0, 0),
+        .velvet = used(VELVET) ? float(surface.velvet) : 0.0f,
+        .toon = used(TOON) ? float3(surface.toon) : make_float3(0, 0, 0),
+        .coat = used(COAT) ? surface.coat.x : 0, .coat_roughness = used(COAT) ? surface.coat.y : 0.03f,
+        .coat_ior = used(COAT) ? surface.coat.z : 1.5f,
+        .coat_tint = used(COAT) ? float3(surface.coat_tint) : make_float3(1, 1, 1),
+        .coat_normal = used(COAT) ? float3(surface.coat_normal) : make_float3(0, 0, 0)}, surface.coverage);
+}
 // Whether a shadow ray is blocked; transmitted: the light passing its occluders and media. SMS's segments take medium
 // and filling by reference (Medium&, uint2&), as the ray leaves them
 template <class M = Medium, class F = uint2>
@@ -1594,22 +1611,24 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
         transmitted = transmitted * passing_hook({medium.scatter, medium.extinction, medium.g}, filling, from, toward,
             before, at, &state, MediumRay{ray.camera, ray.lobe, unsigned(ray.depth), ray.length, ray.width}, false,
             &dropped);
-        const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, smoothNormal(scene, hit),
-            toward, Ray{ray.camera, true, ray.lobe, ray.depth + 1, occluder});
-        transmitted = transmitted * occluderTransmittance(toward, surface.normal, BSDFMaterial{
-            .albedo = surface.albedo, .roughness = surface.roughness, .metallic = surface.metallic,
-            .transmission = surface.transparency, .ior = surface.ior,
-            .sheen = used(SHEEN) ? float3(surface.sheen) : make_float3(0, 0, 0),
-            .sheen_roughness = used(SHEEN) ? float(surface.sheen_roughness) : 0.5f,
-            .anisotropy = used(ANISOTROPIC) ? float(surface.anisotropy) : 0.0f,
-            .anisotropic_rotation = used(ANISOTROPIC) ? float(surface.anisotropic_rotation) : 0.0f,
-            .tangent = used(ANISOTROPIC) ? float3(surface.tangent) : make_float3(0, 0, 0),
-            .velvet = used(VELVET) ? float(surface.velvet) : 0.0f,
-            .toon = used(TOON) ? float3(surface.toon) : make_float3(0, 0, 0),
-            .coat = used(COAT) ? surface.coat.x : 0, .coat_roughness = used(COAT) ? surface.coat.y : 0.03f,
-            .coat_ior = used(COAT) ? surface.coat.z : 1.5f,
-            .coat_tint = used(COAT) ? float3(surface.coat_tint) : make_float3(1, 1, 1),
-            .coat_normal = used(COAT) ? float3(surface.coat_normal) : make_float3(0, 0, 0)}, surface.coverage);
+        const float3 n = smoothNormal(scene, hit);
+        const Ray shadowed{ray.camera, true, ray.lobe, ray.depth + 1, occluder};
+        const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed);
+        float3 through = occluding(toward, surface);
+        const Op* table = scene.ops + scene.materials[key(scene, hit)].program;
+        if (used(CLOSURES) && (table->code & CODE) == CLOSURES) { // A mix's closures, each passing by its own IOR, by
+            float total = 0; // its weight's share, as the walk's closures each refract by their own
+            through = make_float3(0, 0, 0);
+            for (unsigned k = 0; k < table->height; ++k) {
+                const float weight = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed,
+                    false, table[k].width).emissive.x;
+                if (weight > 0)
+                    through = through + occluding(toward, shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y,
+                        n, toward, shadowed, false, table[k].texel)) * weight, total += weight;
+            }
+            through = total > 0 ? through * (1 / total) : make_float3(0, 0, 0);
+        }
+        transmitted = transmitted * through;
         if (encloses(scene, surface, hit.instance)) {
             medium = leaves ? outside(scene, hit, from + toward * at) : volume(surface);
             filling.x = leaves ? NONE : fills(scene, hit.instance, hit.triangle);
