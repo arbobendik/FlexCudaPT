@@ -1923,16 +1923,10 @@ struct VkScene : IScene {
         const Settings s = scene.settings;
         return s.diffuse | s.glossy << 6 | s.transmission << 12 | s.volume << 18 | s.transparent << 24;
     }
-    // A hair fiber's scattering by its fiber, color and specular tint
-    SampleBSDF connectHair(float3 hair, float3 albedo, float3 tint, float3 in_dir, float3 out_dir) {
-        Surface fiber = {};
-        fiber.hair = hair, fiber.albedo = albedo, fiber.tint = tint;
-        return fcpt.connectHair(scene, fiber, in_dir, out_dir);
-    }
-    SampleBSDF sampleHair(float3 hair, float3 albedo, float3 tint, float3 in_dir, uint random_state) {
-        Surface fiber = {};
-        fiber.hair = hair, fiber.albedo = albedo, fiber.tint = tint;
-        return fcpt.sampleHair(scene, fiber, in_dir, random_state);
+    // Hair's tables, which FlexKernels' baked hair reads: a level's record texel, and a texel of its running sums
+    float4 hairRecord(uint index) { return scene.hairs[index]; }
+    float4 hairTexel(uint image, float2 uv) {
+        return filtered[NonUniformResourceIndex(uint(scene.images[image]))].SampleLevel(samplers[1], uv, 0);
     }
     // Reuse-pass hooks: a pixel's domain is its seed's camera ray (pixelDomain); none off the image or on a miss
     uint index(int2 p) { return p.y * scene.width + p.x; }

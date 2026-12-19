@@ -315,18 +315,10 @@ static __device__ __forceinline__ constexpr bool fcptShadowFirst() { return true
 static __device__ __forceinline__ bool fcptWorldReadsPath() { return used(WORLD_PATH); }
 // Whether the walk flags an escape's lobe, for the denoising guides following escapes: where they are compiled in
 static __device__ __forceinline__ bool fcptFlagsEscapes() { return used(GUIDED); }
-// A hair fiber's scattering, as the renderer's walk takes it: of its fiber along hair by its level, its color and the
-// specular tint, which are all the hair's BSDF reads of a surface
-static __device__ SampleBSDF fcptConnectHair(float3 hair, float3 albedo, float3 tint, float3 in_dir, float3 out_dir) {
-    Surface fiber{};
-    fiber.hair = hair, fiber.albedo = albedo, fiber.tint = tint;
-    return connectHair(hookScene(), fiber, in_dir, out_dir);
-}
-static __device__ SampleBSDF fcptSampleHair(float3 hair, float3 albedo, float3 tint, float3 in_dir,
-    unsigned random_state) {
-    Surface fiber{};
-    fiber.hair = hair, fiber.albedo = albedo, fiber.tint = tint;
-    return sampleHair(hookScene(), fiber, in_dir, random_state);
+// Hair's tables, which FlexKernels' baked hair reads: a level's record texel, and a texel of its running sums
+static __device__ float4 fcptHairRecord(unsigned index) { return hookScene().hairs[index]; }
+static __device__ float4 fcptHairTexel(unsigned image, float2 uv) {
+    return tex2DLod<float4>(hookScene().images[image], uv.x, uv.y, 0);
 }
 // Its size: stored negative, it marks an extinction drawn exactly, which FlexKernels' track() reads by its sign
 static __device__ float fcptMajorant(unsigned filling) {
