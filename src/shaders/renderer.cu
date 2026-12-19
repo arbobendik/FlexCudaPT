@@ -1828,5 +1828,16 @@ extern "C" __device__ Shift __direct_callable__regen(const Domain* dom, const Re
 }
 #endif
 
+#ifdef EXTENDED
+// SMS's direct callable: FlexKernels' manifoldSample compiled once beside the walk that calls it (adapter.cuh), its
+// record holding that walk's scene; none without MANIFOLD. Its vertex the type manifold_hook takes
+template <class T> struct FirstParameter;
+template <class R, class A, class... B> struct FirstParameter<R(A, B...)> { using type = A; };
+extern "C" __device__ float3 __direct_callable__manifold(const FirstParameter<decltype(manifold_hook)>::type* v,
+    unsigned seed, float3 throughput, float3 spectral_weight) {
+    return fcptManifoldUsed() ? manifold_hook(*v, seed, throughput, spectral_weight) : make_float3(0, 0, 0);
+}
+#endif
+
 // Fraction of the 17 x 17 neighborhood sharing each pixel's sample (Sec. 5): a kernel of passes.cu's, no program
 #include "adapter.cuh"
