@@ -6985,14 +6985,15 @@ assert standard == [('UV',), ('GENERATED',), ('VERTEX_COLOR',)] and flex.read_na
     'standard attributes', standard)
 
 # Named attributes rendered, emitted: the Attribute node's vector of a point attribute (reef's obj_co) and factor of a
-# face one, a missing attribute's alpha as the Attribute node reads it (1), and a Bump
+# face one, a Color Attribute node's layer other than the render one
+# and its alpha, a missing attribute's alpha as the Attribute node (1) and Color Attribute node (0) read it, and a Bump
 # whose height is a named attribute bending its normal as the same height read from its position
 scene = opened('named', sky=(0, 0, 0))
 scene.camera = add(bpy.data.cameras.new('named'), (0, 0, 1))
 scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 2
 add(bpy.data.lights.new('named', 'SUN'), (0, 0, 2), (0.5, 0, 0)).data.energy = 1
 tiles = {}
-for k, name in enumerate(('vector', 'face', 'missing', 'bumped', 'positioned')):
+for k, name in enumerate(('vector', 'face', 'color', 'alpha', 'missing', 'bumped', 'positioned')):
     center = (-0.75 + 0.5 * (k % 4), 0.5 - (k // 4)), 0.2
     data = bpy.data.meshes.new(name)
     bm = bmesh.new()
@@ -7021,6 +7022,16 @@ for k, name in enumerate(('vector', 'face', 'missing', 'bumped', 'positioned')):
     if name in ('vector', 'face', 'missing'):
         read.attribute_name = {'vector': 'obj_co', 'face': 'face', 'missing': 'nothing'}[name]
         tree.links.new(read.outputs[{'vector': 'Vector', 'face': 'Fac', 'missing': 'Alpha'}[name]], emission.inputs[0])
+        if name == 'missing':  # Half the Attribute node's alpha plus the Color Attribute node's
+            layer, add_ = tree.nodes.new('ShaderNodeVertexColor'), tree.nodes.new('ShaderNodeMath')
+            layer.layer_name, add_.operation = 'nothing', 'MULTIPLY_ADD'
+            add_.inputs[1].default_value = 0.5
+            for socket, taker in ((read.outputs['Alpha'], add_.inputs[0]), (layer.outputs['Alpha'],
+                    add_.inputs[2]), (add_.outputs[0], emission.inputs[0])): tree.links.new(socket, taker)
+    elif name in ('color', 'alpha'):
+        layer = tree.nodes.new('ShaderNodeVertexColor')
+        layer.layer_name = 'paint'
+        tree.links.new(layer.outputs['Color' if name == 'color' else 'Alpha'], emission.inputs[0])
     else:
         diffuse, bump = tree.nodes.new('ShaderNodeBsdfDiffuse'), tree.nodes.new('ShaderNodeBump')
         tree.links.new(diffuse.outputs[0], output.inputs['Surface'])
@@ -7053,7 +7064,10 @@ bpy.data.meshes['face'].polygons.foreach_get('center', centers)
 seen = [pixels[int((y + tiles['face'][1][0][1] + 1) * SIZE / 2), int((x + tiles['face'][1][0][0] + 1) * SIZE / 2), 0]
     for x, y, _ in centers.reshape(-1, 3)]  # At each face's center
 assert numpy.abs(numpy.array(seen) - numpy.arange(9) / 10).max() < 1e-3, ('named face factor', seen)
-assert numpy.abs(tile('missing')[0] - 1).max() < 1e-3, ('missing attribute alpha', tile('missing')[0].mean())
+painted = bpy.data.meshes['color'].color_attributes['paint'].data[0].color  # Its bytes as linear floats
+assert numpy.abs(tile('color')[0] - painted[:3]).max() < 1e-3 and numpy.abs(tile('alpha')[0] - painted[3]).max() \
+    < 1e-3, ('named color attribute', tile('color')[0].mean((0, 1)), tile('alpha')[0].mean((0, 1)), tuple(painted))
+assert numpy.abs(tile('missing')[0] - 0.5).max() < 1e-3, ('missing attribute alphas', tile('missing')[0].mean())
 bumped, positioned = tile('bumped')[0], tile('positioned')[0]
 assert numpy.abs(bumped - positioned).max() < 0.02 and abs(bumped.mean() / positioned.mean() - 1) < 0.01, (
     'named attribute bump', float(bumped.mean()), float(positioned.mean()))

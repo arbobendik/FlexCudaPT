@@ -1246,8 +1246,9 @@ def read_named(name, output):
 
 def named_reads(tree):  # The geometry attributes a node tree reads by name, as NAMED holds them, its groups' within
     return {name for node in tree.nodes for name in (node.attribute_name if node.type == 'ATTRIBUTE'
-        and node.attribute_type == 'GEOMETRY' else None,) if name is not None}.union(*(named_reads(node.node_tree)
-        for node in tree.nodes if node.type == 'GROUP' and node.node_tree))
+        and node.attribute_type == 'GEOMETRY' else node.type == 'VERTEX_COLOR' and node.layer_name or None,)
+        if name is not None}.union(*(named_reads(node.node_tree) for node in tree.nodes if node.type == 'GROUP'
+        and node.node_tree))
 
 def cornered(mesh, name, vertex):  # Per corner the attribute's value, its color, vector or value, a quaternion's
     # (w, x, y, z), as a float array of its width; None where missing, as Cycles exports no 2D integers, matrices
@@ -1754,7 +1755,8 @@ NODES = {'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs
     'FRESNEL': fresnel, 'LAYER_WEIGHT': layer_weight, 'BUMP': bump, 'LIGHT_FALLOFF': light_falloff,
     'DISPLACEMENT': lambda node, inputs, index: ('MULTIPLY', inputs[3], ('MULTIPLY', ('SUBTRACT', *inputs[:2]),
         inputs[2])),
-    'VERTEX_COLOR': lambda node, inputs, index: ('VERTEX_ALPHA',) if index else ('VERTEX_COLOR',),
+    'VERTEX_COLOR': lambda node, inputs, index: read_named(node.layer_name, 3 * index) if node.layer_name
+        else ('VERTEX_ALPHA',) if index else ('VERTEX_COLOR',),
     'OBJECT_INFO': lambda node, inputs, index: ('OBJECT_INFO', index),
     'HAIR_INFO': lambda node, inputs, index: ('HAIR_INFO', index),
     'ATTRIBUTE': lambda node, inputs, index: ('UV',) if node.attribute_name == 'surface_uv_coordinate' and index < 2
