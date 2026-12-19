@@ -181,8 +181,10 @@ struct ReservoirTail { float3 f; float jac; Hit rc; float3 dir, radiance; };
 static_assert(sizeof(ReservoirTail) == 56, "a tail of no padding");
 // A stored reservoir's bytes: its header, tail and bounces
 constexpr unsigned long long RESERVOIR_BYTES = sizeof(uint4) + sizeof(ReservoirTail) + sizeof(unsigned);
-// Integrand of a sample shifted into another pixel times the Jacobian determinant of the shift, and the latter
-struct Shift { float3 f; float jac; };
+// FlexKernels' Shift, which the device alone defines: the integrand of a sample shifted into another pixel times the
+// Jacobian determinant of the shift, and the latter
+struct Shift;
+constexpr unsigned SHIFT_BYTES = 16;
 // Of the scene: whether ReSTIR reuses paths, whether it lowers temporal reuse where samples repeat, which biases it, the
 // spatial neighbors it reuses from, the bounces of a path after the camera's hit and the paths per pixel and sample,
 // its denoising (1 once, 2 every result, 3 by DLSS), the side of its blue-noise tensor; its Cycles light paths, as
