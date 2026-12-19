@@ -324,8 +324,11 @@ inline OptixAabb lampBox(const float* row) {
 // Light BVH over the instances' emitting triangles, as leaves of their bounds, normal and power pi * emitted * area in
 // the world and over the lamps, else a leaf of no power, uploaded to the GPU with the trails to the triangles' leaves
 // by their numbers in the scene's order, then the lamps' (pbrt-v4's bit trails)
+// Its leaves into emitters too, each its slot (lightSlot's) and power, none for a lamp of a radius of 1e4 or more (a
+// sun, a sphere far off): where bidirectional views' light paths start, by power, soft lamps' as beams
 inline LightNode* loadLights(const std::vector<float3>& vertices, const std::vector<Instance>& instances,
-    const std::vector<Material>& materials, const std::vector<float4>& lamps, unsigned long long*& trails) {
+    const std::vector<Material>& materials, const std::vector<float4>& lamps, unsigned long long*& trails,
+    std::vector<std::pair<unsigned, float>>& emitters) {
     std::vector<LightNode> lights, nodes;
     for (unsigned i = 0; i < instances.size(); ++i) for (unsigned m = instances[i].first; m < instances[i].first +
         instances[i].count; ++m) {
@@ -346,6 +349,10 @@ inline LightNode* loadLights(const std::vector<float3>& vertices, const std::vec
             unsigned(materials.size() - lamps.size() / 4) + k, k,
             row[3] > 0 ? 2 + 3 * (row[7] > 0) : 3 + (row[7] > 0)}); // A soft sphere's 5
     }
+    emitters.clear();
+    for (const LightNode& light : lights) if (light.phi > 0 && !(light.leaf >= 2
+        && lamps[4 * light.instance].w >= 1e4f)) emitters.push_back({light.leaf >= 2 ? light.child
+        : instances[light.instance].key + light.child - instances[light.instance].first, light.phi});
     if (lights.empty()) lights.push_back({.leaf = true});
     buildLights(nodes, lights, 0, lights.size());
     std::vector<unsigned long long> trail(nodes.size()), leaves(materials.size());
