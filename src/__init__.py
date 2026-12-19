@@ -704,6 +704,50 @@ def image_texels(node):  # Of an image read in a medium, texels its texels' valu
     texels = texels.reshape(-1, 4)
     if image and image.alpha_mode == 'NONE': texels[:, 3] = 1
     return numpy.concatenate((texels, numpy.zeros((1, 4)))) if getattr(node, 'extension', '') == 'CLIP' else texels
+# Of the renderer's fractalVoronoi(), whose operands' boxes these are, over n axes at randomness r, h = (1 + r) / 2.
+# Along an axis some cell's point lies within h of any place, that of its own cell or the next, whatever the cells draw;
+# F1 is at most the metric's length of h along each. F2 takes the next cell along one axis, best the one where it adds
+# least: at most the length of (h, h, ..), (1, r, ..) or (1 + r / 2, r / 2, ..), under an exponent below 1 of the
+# largest of each. A radius is half a point's way to its next, at most half of the latter two.
+# A distance e to the edge, of the nearest point a, |a| away: a is the nearest of the places e from here too, but for
+# points within 0.01 of a, which the renderer skips. The one straight away from a has a point within the length of (h,
+# .., max(h, e)) => e + |a| <= sqrt((n - 1) h^2 + max(h, e)^2) + 0.01. The bisector to a point v lies (|v|^2 - |a|^2) /
+# (2 |v - a|) <= (|v| + |a|) / 2 away; v is F2's, or, where neighbors' points may meet, of two cells 2 apart along an
+# axis the one not at a, |v|^2 <= 4 + (n - 1) h^2. Summed, 3 e <= |v| + 0.01 + sqrt((n - 1) h^2 + max(h, e)^2)
+def voronoi_bounds(point, kind, extra, fractal, shape):
+    at = lambda box, k: [v[..., k:k + 1] for v in box]
+    feature, metric, output, n = (int(at(*option)[0].flat[0]) for option in ((kind, 0), (kind, 1), (extra, 2),
+        (shape, 2)))
+    metric = 0 if feature > 2 else metric
+    r, least = numpy.clip(at(extra, 0)[1], 0, 1), at(kind, 2)[0] if metric == 3 else numpy.array((2.0, 1.0, 1)[metric])
+    length = lambda u, w: numpy.maximum(u, w * (n > 1)) if metric == 2 else (u ** least + (n - 1) * w ** least) ** (
+        1 / least)
+    half, spread = (1 + r) / 2, numpy.maximum(length(1, r), length(1 + r / 2, r / 2))
+    if feature == 4: return 0 * r, spread / 2
+    near, next = length(half, half), numpy.where(least >= 1, numpy.maximum(length(half, half), spread),
+        length(1 + r / 2, half))
+    if feature == 3:
+        far = numpy.where(r < 0.99, next, length(2, half)) + 0.01
+        near = numpy.where(far + near <= 3 * half, (far + near) / 3, (3 * far + numpy.sqrt(far * far + 8 * (n - 1)
+            * half * half)) / 8) if n > 1 else numpy.maximum(0.5, (2 + r) / 4)  # 1D: between two midpoints
+    near = numpy.where(least > 0, next if feature == 1 else near, math.inf)
+    # Blended, F1 lies under each cell's and by the smoothness s at most below, colors and points by s / (1 + 3 s)
+    s = numpy.clip(at(extra, 1)[1] / 2, 0, 0.5) * (feature == 2)
+    # Octaves average where normalized, by the farthest distance, else sum by their amplitudes; an edge's never grow
+    detail, roughness = numpy.clip(at(fractal, 0)[1], 0, 15), numpy.clip(at(fractal, 1)[1], 0, 1)
+    farthest, stretch, single = at(shape, 0), at(fractal, 2)[0], (detail == 0) | (roughness == 0)
+    octaves = numpy.where(single | (stretch > 0), 1, math.inf) if feature == 3 else sum(numpy.where(k
+        <= numpy.ceil(detail), numpy.where(k <= detail, 1, detail % 1) * roughness ** k, 0) for k in range(16))
+    if output > 1:  # A cell's point, about its place, by octave closer
+        reach = (-3 - s / (1 + 3 * s), 2 + r) if feature == 2 else (-numpy.minimum(near, 2), numpy.minimum(near, 1 + r))
+        closer = numpy.where(single, 1, numpy.where(stretch > 0, numpy.minimum(stretch, 1) ** numpy.ceil(detail), 0))
+        place = point if output == 2 else at(point, 0) if n == 1 else at(shape, 1)
+        within = numpy.arange(3) < n * (n > 1) if output == 2 else n in (1, 4)
+        return [numpy.where(within, a + b / closer, 0) for a, b in zip(place, reach)]
+    scale = numpy.where(farthest[0] > 0, (octaves if feature == 3 else 1) / (1 if output else farthest[0]),
+        numpy.where((farthest[1] <= 0) | output, octaves, math.inf))
+    return (-s / (1 + 3 * s) * scale, scale) if output else (-s * scale, near * scale)
+
 @numpy.errstate(all='ignore')
 def bounds(expression, boxes, memo):
     if not isinstance(expression, tuple):
@@ -757,13 +801,21 @@ def bounds(expression, boxes, memo):
         box = numpy.full(3, min(operands[1].values.min(), 0)), numpy.full(3, max(operands[1].values.max(), 0))
     elif name == 'DIVIDE' and isinstance(operands[0], tuple) and operands[0][0] == 'GRID' and operands[0][2].over:
         box = operands[0][2].straight  # A premultiplied grid over its alpha: a blend of its straight values, or 0
-    elif name == 'ADD': box = parts[0][0] + parts[1][0], parts[0][1] + parts[1][1]
+    elif name == 'ADD':
+        box = parts[0][0] + parts[1][0], parts[0][1] + parts[1][1]
+        match [e if isinstance(e, tuple) and e[0] == 'MULTIPLY' else ('MULTIPLY', 1, e) for e in operands]:
+            case (_, a, ('SUBTRACT', one, t)), (_, b, u) if u is t and not isinstance(one, tuple) and (triple(one) == 1
+                    ).all():  # a (1 - t) + b t, a mix, linear in each
+                a, b, t = (bounds(e, boxes, memo) for e in (a, b, t))
+                box = hull(*(x * (1 - w) + y * w for x in a for y in b for w in t))
     elif name == 'SUBTRACT':
         box = parts[0][0] - parts[1][1], parts[0][1] - parts[1][0]
-        # a - floor(a) in [0, 1], a - snap(a - c, d) in c + [0, d], as d is not 0, within the rounding of a
+        # a - floor(a + c) in -c + [0, 1], a - snap(a - c, d) in c + [0, d], as d is not 0, within the rounding of a
         near = 2.0 ** -21 * numpy.maximum(*map(abs, parts[0]))
         match operands:
             case a, ('FLOOR', e) if e is a: box = numpy.maximum(box[0], -near), numpy.minimum(box[1], 1 + near)
+            case a, ('FLOOR', ('ADD', e, c)) if e is a and not isinstance(c, tuple):
+                box = numpy.maximum(box[0], -triple(c) - near), numpy.minimum(box[1], 1 - triple(c) + near)
             case a, ('SNAP', (_, *rest) as e, d) if not isinstance(d, tuple) and triple(d).all() and (e is a or e[0]
                     == 'SUBTRACT' and rest[0] is a):
                 start = (0, 0) if e is a else bounds(e[2], boxes, memo)
@@ -787,9 +839,22 @@ def bounds(expression, boxes, memo):
                 low, high = bounds(a, boxes, memo)
                 reach = numpy.linalg.norm(numpy.maximum(abs(low), abs(high)), axis=-1, keepdims=True)
                 box = numpy.maximum(box[0], (low - reach) / 2), numpy.minimum(box[1], (high + reach) / 2)
+    elif name == 'WHITE_NOISE': box = numpy.zeros(3), numpy.ones(3)
+    elif name == 'BRICK':  # Its tint a noise within [0, 1] by the bias, clamped, and its mortar
+        tint = [numpy.clip(v[..., 2:] + k, 0, 1) for k, v in enumerate(parts[1])]
+        box = [numpy.concatenate((v, 0 * v + k, 0 * v), -1) for k, v in enumerate(tint)]
+    elif name == 'MAGIC':  # 1 / 2 less a sine, of depth above 0 by the distortion d, over 2 d, or a whole one of no d
+        (_, depth, low), (_, _, high) = (numpy.split(v, 3, -1) for v in parts[1])
+        near = numpy.where(low * high > 0, numpy.minimum(abs(low), abs(high)), 0)
+        reach = numpy.where(depth > 0, 0.5, numpy.where((low == 0) & (high == 0), 1, 0.5 / near))
+        box = numpy.broadcast_arrays(0.5 - reach, 0.5 + reach, parts[1][0])[:2]
+    elif name == 'VORONOI': box = [numpy.broadcast_arrays(v, parts[0][0])[0] for v in voronoi_bounds(*parts)]
     elif name in ('MAXIMUM', 'MINIMUM'):
         most = numpy.maximum if name == 'MAXIMUM' else numpy.minimum
         box = most(parts[0][0], parts[1][0]), most(parts[0][1], parts[1][1])
+        match operands:  # Of a value and its negative, its magnitude
+            case a, ('SUBTRACT', zero, b) if name == 'MAXIMUM' and b is a and not isinstance(zero, tuple) and not \
+                    triple(zero).any(): box = numpy.maximum(box[0], 0), box[1]
     elif name == 'POWER':  # Monotone in a base above 0 and in its exponent; of one below by a constant exponent on
         # either side of 0, by any other, whole but for rounding, 0 or its magnitude's of either sign; unbounded about
         # a base 0 by an exponent below 0
@@ -860,10 +925,13 @@ def bounds(expression, boxes, memo):
         steps = [*map(numpy.floor, rounded(hull(divide(low, least), divide(high, least))))]
         box = pick(least == most, product(steps, parts[1]), zeroed((least <= 0) & (most >= 0), (low
             - numpy.maximum(most, 0), high - numpy.minimum(least, 0))))
-    elif name == 'MODULO':  # Of a's sign, no larger than either; within one period of a constant b by its ends
+    elif name == 'MODULO':  # Of a's sign, no larger than either; within one period of a constant b by its ends; of
+        # whole numbers, floors summed, 1 less than b at most
         (low, high), (least, most) = parts
-        reach, periods = numpy.maximum(abs(least), abs(most)), [numpy.trunc(v) for v in rounded(hull(*(divide(v,
-            least) for v in parts[0])))]
+        whole = lambda e: (triple(e) % 1 == 0).all() if not isinstance(e, tuple) else e[0] == 'FLOOR' or e[0] in (
+            'ADD', 'SUBTRACT', 'DOT_PRODUCT') and all(map(whole, e[1:]))
+        reach, periods = numpy.maximum(numpy.maximum(abs(least), abs(most)) - all(map(whole, operands)), 0), [
+            numpy.trunc(v) for v in rounded(hull(*(divide(v, least) for v in parts[0])))]
         box = pick((least == most) & (least != 0) & (periods[0] == periods[1]), tuple(numpy.fmod(v, least)
             for v in parts[0]), (numpy.clip(low, -reach, 0), numpy.clip(high, 0, reach)))
     elif name == 'CROSS_PRODUCT':
@@ -878,6 +946,29 @@ def bounds(expression, boxes, memo):
             columns = [product([v[..., k:k + 1] for v in parts[0]], 2 * (OPS[name](axis, *map(triple, operands[1:])),))
                 for k, axis in enumerate(numpy.eye(3))]
             box = tuple(map(sum, zip(*columns)))
+    elif name in ('RGB_TO_HSV', 'RGB_TO_HSL'):  # Its hue within 1, its saturation too of a color none negative, of HSL
+        # none above 1, for HSV 1 - min / max
+        (least, high), (low, most) = ([v.min(-1) for v in parts[0]], [v.max(-1) for v in parts[0]])
+        zero, one = numpy.zeros_like(low), numpy.ones_like(low)
+        if name == 'RGB_TO_HSV':
+            value, positive = (low, most), least >= 0
+            tints = (1 - numpy.where(low > 0, numpy.minimum(high / low, 1), 1),
+                1 - numpy.where(most > 0, least / most, 1))
+        else:
+            value, positive = [numpy.minimum((least + low) / 2, 1), numpy.minimum((high + most) / 2, 1)], (least >= 0) \
+                & (most <= 1)
+            tints = zero, one
+        box = [numpy.stack(v, -1) for v in zip((zero, one), pick(positive, tints, (-math.inf, math.inf)), value)]
+    elif name in ('HSV_TO_RGB', 'HSL_TO_RGB'):  # v (1 - s w), and l + (w - 1 / 2) s (1 - |2 l - 1|), over w in [0, 1]
+        s, v = ([x[..., k:k + 1] for x in parts[0]] for k in (1, 2))
+        if name == 'HSV_TO_RGB':
+            faded = product(s, (0, 1))
+            box = product(v, (1 - faded[1], 1 - faded[0]))
+        else:
+            most = numpy.maximum(*map(abs, s)) / 2
+            box = hull(*(l + sign * most * abs(1 - abs(2 * l - 1)) for l in (*v, numpy.clip(0.5, *v))
+                for sign in (1, -1)))
+        box = [numpy.repeat(x, 3, -1) for x in box]
     elif name == 'LESS_THAN': box = numpy.zeros(3), numpy.ones(3)  # A comparison
     elif name == 'SELECT': box = numpy.minimum(parts[1][0], parts[2][0]), numpy.maximum(parts[1][1], parts[2][1])
     else: box = unbounded
@@ -891,8 +982,17 @@ def bounds(expression, boxes, memo):
 # such a volume under that bound and no guess; of one emitting, at least as many collisions across its points as
 # GLOW_COLLISIONS, as each gathers its emission
 GLOW_COLLISIONS = 4
+def limitless(material, boxes):  # Of such a volume, the first node of no largest value of those it is made of, as words
+    def first(socket):  # Its node where its value is limitless and none of its inputs' is
+        link = fed(socket)
+        if not link or socket.type != 'SHADER' and all(numpy.isfinite(v).all() for v in bounds(fold(unanimated(resolve(
+                socket))), boxes, {})): return None
+        inner = next(filter(None, map(first, link.from_node.inputs)), None)
+        return inner or (link.from_node if socket.type != 'SHADER' else None)
+    node = first(material.node_tree.get_output_node('CYCLES').inputs['Volume'])
+    return f": node '{node.name}' reaches any value, so limit it by a Clamp node after it" if node else ''
 def medium(material, boxes):
-    absorption, density, scatter, glow = MEDIA.get(media_key(material), (0, 0, 0, 0))
+    absorption, density, scatter, glow = map(unanimated, MEDIA.get(media_key(material), (0, 0, 0, 0)))
     extinction = 'SUBTRACT', ('ADD', scatter, 1), absorption  # Over the density
     # Principled Volume's, s + k max(0, 1 - s) of its color s and k = 1 - A, bounded as max(s, k + s (1 - k)): equal
     # for k in [0, 1], above it elsewhere, of s once, so tight for a constant k, where its parts bounded apart lose that
@@ -905,8 +1005,7 @@ def medium(material, boxes):
             not nonzero(glow): return 0.0
     box = bounds(('MULTIPLY', fold(extinction), density), boxes, {})
     if not all(numpy.isfinite(v).all() for v in box): raise ValueError('Flex: the volume of material '
-        f"'{material.name}' varies by steps no bound is known for, so its density has no largest value to track it "
-        'under')
+        f"'{material.name}' has no largest density to track it under{limitless(material, boxes)}")
     # An extinction bounded to one gray value is the medium's own, constant, proven so by the bound's conservatism: the
     # renderer, told so by its sign, draws free flights from it exactly
     whole = boxes.get('WHOLE', boxes['POSITION'])  # A cell's: its volume's whole box
