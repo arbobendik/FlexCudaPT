@@ -4077,6 +4077,75 @@ def world_by_lobe():  # A sampled sky's world per lobe
     preferences.device = device
 world_by_lobe()
 
+def mixed(name, other):  # A pane's material: Glass of IOR 1.45 mixed 0.2 with the other closure's node mixed 0.8
+    material = bpy.data.materials.new(name)
+    nodes, links = material.node_tree.nodes, material.node_tree.links
+    nodes.remove(nodes['Principled BSDF'])
+    glass, mix = nodes.new('ShaderNodeBsdfGlass'), nodes.new('ShaderNodeMixShader')
+    glass.inputs['IOR'].default_value, glass.inputs['Roughness'].default_value, mix.inputs[0].default_value = 1.45, 0, 0.8
+    links.new(glass.outputs[0], mix.inputs[1]), links.new(nodes.new(other).outputs[0], mix.inputs[2])
+    links.new(mix.outputs[0], material.node_tree.nodes['Material Output'].inputs['Surface'])
+    return material
+
+# A mix is opaque to shadow rays only where each of its closures is: Glass of IOR 1.45 mixed with Transparent passes
+# the Transparent share, Glass mixed with Glass passes none; the row's blended IOR (1.09) marks neither
+def mixed_opacity():  # A mix's opaque mark
+    shown, kept = bpy.context.window.scene, opened('mixed opacity')
+    marks, shade = {}, flex.shade
+    def spied(material, program, *args):  # The mark of the row a material's mix programs, the one given its closures
+        def read(*rows, **kwargs):
+            made = program(*rows, **kwargs)
+            if kwargs.get('prefix'): marks[material.name] = made[2] & 1
+            return made
+        return shade(material, read, *args)
+    flex.shade = spied
+    for x, other in ((-1, 'ShaderNodeBsdfTransparent'), (1, 'ShaderNodeBsdfGlass')):
+        bm = bmesh.new()
+        bmesh.ops.create_grid(bm, size=0.5)
+        bm.to_mesh(data := bpy.data.meshes.new(f'mixed opacity {other}')), bm.free()
+        data.materials.append(mixed(f'mixed opacity {other}', other))
+        kept.collection.objects.link(ob := bpy.data.objects.new(data.name, data))
+        ob.location.x = x
+    exported()
+    flex.shade, bpy.context.window.scene = shade, shown
+    assert marks == {'mixed opacity ShaderNodeBsdfTransparent': 0, 'mixed opacity ShaderNodeBsdfGlass': 1}, \
+        ('mixed opacity', marks)
+mixed_opacity()
+
+# Shadow rays pass a mix by each closure's own IOR, as its bounces do: a white floor under a pane of Glass of IOR 1.45
+# mixed 0.2 with Transparent in a white sky, seen from under the pane by an orthographic camera, reads alike within 2%
+# with Sample World Light and without, on both backends; shadow rays that took the mix's blended IOR of 1.09, or its
+# opaque mark, passed none of the Transparent share, and the floor read dark where the sky lit it through its samples
+def mixed_shadows():  # A mix's shadow rays
+    lit = new('mixed shadows', sky=(1, 1, 1))
+    lit.flex_samples, lit.flex_restir = 256, False
+    lit.camera = bpy.data.objects.new('mixed shadows', bpy.data.cameras.new('mixed shadows'))
+    lit.camera.location, lit.camera.data.type, lit.camera.data.ortho_scale = (0, 0, 0.5), 'ORTHO', 1
+    lit.collection.objects.link(lit.camera)
+    bm = bmesh.new()
+    bmesh.ops.create_grid(bm, size=2)
+    bm.to_mesh(floor := bpy.data.meshes.new('mixed shadows floor')), bm.free()
+    floor.materials.append(white := bpy.data.materials.new('mixed shadows floor'))
+    white.node_tree.nodes['Principled BSDF'].inputs['Base Color'].default_value = (0.8, 0.8, 0.8, 1)
+    lit.collection.objects.link(bpy.data.objects.new('mixed shadows floor', floor))
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=1, matrix=Matrix.Diagonal((3, 3, 0.02, 1)))
+    bm.to_mesh(pane := bpy.data.meshes.new('mixed shadows pane')), bm.free()
+    pane.materials.append(mixed('mixed shadows pane', 'ShaderNodeBsdfTransparent'))
+    lit.collection.objects.link(placed := bpy.data.objects.new('mixed shadows pane', pane))
+    placed.location.z = 1
+    nodes, links = lit.world.node_tree.nodes, lit.world.node_tree.links  # Strength max(Is Camera Ray, 1): the same
+    ray, floor = nodes.new('ShaderNodeLightPath'), nodes.new('ShaderNodeMath')  # white sky, an expression the world's
+    floor.operation, floor.inputs[1].default_value = 'MAXIMUM', 1  # light sampling samples
+    links.new(ray.outputs['Is Camera Ray'], floor.inputs[0]), links.new(floor.outputs[0], nodes['Background'].inputs[1])
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        means = []
+        for lit.world.flex_sample_light in (True, False):
+            means.append(render(lit).mean())
+        assert abs(means[0] / means[1] - 1) < 0.02, ('mixed shadows', preferences.device, means)
+    preferences.device = device
+mixed_shadows()
+
 # Rough metal under the white sky gives back what its microfacets lose between them, at most what it receives: a unit
 # sphere of white or coloured metal seen from 10 away, its pixels of view cosine above 0.15, reads at most 1 and at
 # least the least directional albedo any view of it has (by quadrature of FlexKernels' measured E and its shipped
