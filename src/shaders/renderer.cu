@@ -1251,7 +1251,6 @@ template <bool HOT = false> __device__ __forceinline__ Surface shade(const Scene
 
 // Random streams besides the per vertex ones
 constexpr unsigned STREAM_JITTER = 192u; // A custom camera's uniforms, white
-constexpr unsigned STREAM_SELECT = 193u;
 // A path's own variables, drawn at its origin as noise.slang's NOISE_ ones
 constexpr unsigned NOISE_CAMERA_X = 14u, NOISE_LENS_X = 15u;
 
