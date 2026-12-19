@@ -122,6 +122,12 @@ struct Scene {
     float4* albedo; float4* normal; float4* specular; float* depth; // OptiX's alone: the denoisers' guides
     float2* specularFlow; float4* deferred; float4* mirrors; float2 jitter; float2 previousJitter; uint guiding;
     ClosureSlot* closures; uint closureCount; // Per launched thread its hit's closures as shaded
+#ifdef BDPT_ENTRY // The bidirectional entry's alone, so that the other entries' Scene stays as it was
+    uint items; float4* regenerated; // OptiX's alone: path regeneration's
+    float3 sphereCenter; float sphereRadius; // A bidirectional view's sphere about the scene, as renderer.h has it
+    uint starts[4]; // And where its light paths start, as renderer.h has it
+    float* pickCdf; uint* pickSlots; uint pickCount; float* slotShares;
+#endif
 };
 // The images' textures, bindless: RGBA8 ones as their bytes, others as their floats' words
 [[vk::binding(0, 0)]] Texture2D<uint4> textures[];
@@ -1341,8 +1347,7 @@ float3 smoothNormal(Scene* scene, Hit hit) {
 // Polygon: a blade's triangle of height aperture * cos(half), its width 2 * x * tan(half) growing with x
 // CDF(x) = x^2 / (aperture * cos(half))^2 = u => x = radius * cos(half), y uniform across the width
 // => y = radius * (2 * (sector - floor(sector)) - 1) * sin(half)
-float2 aperture(Lens lens, uint seed) {
-    const float2 lens_uv = drawPair(seed, NOISE_LENS_X);
+float2 aperture(Lens lens, float2 lens_uv) {
     float angle = 2 * PI * lens_uv.x;
     float radius = lens.aperture * sqrt(lens_uv.y), x = radius, y = 0;
     if (lens.blades >= 3) {
@@ -1353,6 +1358,38 @@ float2 aperture(Lens lens, uint seed) {
     }
     return float2((x * cos(angle) - y * sin(angle)) / lens.ratio, x * sin(angle) + y * cos(angle));
 }
+float2 aperture(Lens lens, uint seed) { return aperture(lens, drawPair(seed, NOISE_LENS_X)); }
+#ifdef BDPT_ENTRY
+// A bidirectional view's camera, perspective alone, as renderer.cu's adapter.cuh has it (pbrt-v3's PerspectiveCamera):
+// its forward, its image's area at depth 1, its lens's, and the pixel a ray from a lens point reaches
+float3 cameraForward(Camera camera) { return normalize(cross(camera.y, camera.x)); }
+float imageArea(Camera camera) {
+    const float depth = dot(camera.z, cameraForward(camera));
+    return 4 * length(camera.x) * length(camera.y) / (depth * depth);
+}
+float lensArea(Lens lens) {
+    if (!(lens.aperture > 0)) return 1;
+    const float r2 = lens.aperture * lens.aperture;
+    return (lens.blades >= 3 ? 0.5f * lens.blades * r2 * sin(2 * PI / lens.blades) : PI * r2) / lens.ratio;
+}
+float2 rasterOf(Camera camera, Projection projection, float3 o, float3 dir, float c, uint2 size) {
+    const float3 q = camera.lens.aperture > 0 ? o + dir * (camera.lens.focus / c) : o + dir;
+    const float2 raster = project(camera, projection, q, uint3(size, 1));
+    return all(raster >= float2(0)) && raster.x < size.x && raster.y < size.y ? raster : float2(-1, -1);
+}
+// Adds v to *p atomically, its word compared and swapped: no float atomics asked of the device
+void atomicAddFloat(float* p, float v) {
+    if (v == 0) return;
+    uint* word = (uint*)p;
+    uint seen = *word;
+    for (;;) {
+        uint was;
+        InterlockedCompareExchange(*word, seen, asuint(asfloat(seen) + v), was);
+        if (was == seen) return;
+        seen = was;
+    }
+}
+#endif
 
 // A panorama's direction at u, v of its window, whether it sees there and a pixel's angle, as renderer.cu's
 float2 fisheyeFrame(Projection p) {
@@ -1755,6 +1792,10 @@ struct VkScene : IScene {
     // at the hit into the invocation's slots, which the walk reads through fkClosureMaterial and fkClosureWeight
     FKSurface surfaceAtPath(FKHit hit, float3 origin, uint init_random_state, float width, uint depth, uint lobe,
         float3 dir, float2 raster) {
+#ifdef BDPT_ENTRY // A light path's vertex, flagged LOBE_LIGHT by bidirectional tracing, which no camera path reaches
+        const bool light = (lobe & LOBE_LIGHT) != 0;
+        lobe &= ~LOBE_LIGHT;
+#endif
         const Hit at = nativeHit(hit);
         const float3 n = smoothNormal(scene, at);
         const Ray ray = Ray(depth == 0, false, lobe, float(depth), hit.distance, width, 0,
@@ -1764,9 +1805,13 @@ struct VkScene : IScene {
         const uint program = scene.materials[key(scene, at)].program;
         if (used(CLOSURES) && (scene.ops[program].code & CODE) == CLOSURES) {
             surface.closure_offset = closureFirst, surface.closure_count = asuint(scene.ops[program].value.z);
+#ifdef BDPT_ENTRY // A light path's vertex's into the invocation's second slots, past every invocation's first, so
+            // that the camera path's vertex keeps its own meanwhile
+            if (light) surface.closure_offset += launch.width * launch.height * launch.depth * scene.closureCount;
+#endif
             for (uint k = 0; k < surface.closure_count; ++k) {
                 const Op closure = scene.ops[program + k];
-                scene.closures[closureFirst + k] = {walkMaterial(shade(scene, at.instance, at.triangle, at.uv.x,
+                scene.closures[surface.closure_offset + k] = {walkMaterial(shade(scene, at.instance, at.triangle, at.uv.x,
                     at.uv.y, n, dir, ray, false, asuint(closure.value.x))), shade(scene, at.instance, at.triangle,
                     at.uv.x, at.uv.y, n, dir, ray, false, asuint(closure.value.y)).emissive.x};
             }
@@ -2025,9 +2070,72 @@ struct VkScene : IScene {
     // Added to the pixel's sum: the initial pass's with its sample counted, the spatial pass's without; through a
     // custom camera times the throughput of the pixel's own sample, stored by its own thread in the initial pass
     void addColor(int2 p, float4 color) {
+#ifdef BDPT_ENTRY // Atomically, as other pixels' light paths splat onto it meanwhile
+        float* sum = (float*)(scene.accumulation + index(p));
+        for (uint k = 0; k < 4; ++k) atomicAddFloat(sum + k, color[k]);
+#else
         const float3 through = scene.lensed != nullptr ? scene.lensed[index(p)] : float3(1, 1, 1);
         scene.accumulation[index(p)] += float4(color.xyz * through, color.w);
+#endif
     }
+#ifdef BDPT_ENTRY
+    // A light path's vertex p connected to the camera (t = 1), as adapter.cuh's fcptSampleCamera
+    CameraSample sampleCamera(float3 p, float2 u) {
+        const Camera camera = scene.camera;
+        float3 o = camera.origin;
+        if (camera.lens.aperture > 0) {
+            const float2 point = aperture(camera.lens, u);
+            o = o + normalize(camera.x) * point.x + normalize(camera.y) * point.y;
+        }
+        const float3 d = p - o;
+        const float distance = length(d);
+        const float3 dir = d / distance;
+        const float c = dot(dir, cameraForward(camera)), area = lensArea(camera.lens);
+        CameraSample sample = {};
+        sample.origin = o, sample.start = o, sample.raster = float2(-1, -1);
+        if (!(c > 0) || !(distance > 0)) return sample;
+        sample.start = o + dir * (camera.lens.near / c);
+        sample.raster = rasterOf(camera, scene.cameraProjection, o, dir, c, renderSize());
+        const float depth = distance * c;
+        if (sample.raster.x < 0 || depth < camera.lens.near || depth > camera.lens.far) return sample;
+        sample.importance = 1 / (imageArea(camera) * area * c * c * c * c);
+        sample.pdf = distance * distance / (c * area);
+        return sample;
+    }
+    // The camera's density of a camera ray from x0 along dir, as adapter.cuh's fcptCameraPdf
+    CameraPdf cameraPdf(float3 x0, float3 dir) {
+        const Camera camera = scene.camera;
+        const float c = dot(dir, cameraForward(camera));
+        CameraPdf pdf = {};
+        pdf.origin = x0;
+        if (!(c > 0)) return pdf;
+        pdf.origin = x0 - dir * (camera.lens.near / c);
+        if (rasterOf(camera, scene.cameraProjection, pdf.origin, dir, c, renderSize()).x >= 0)
+            pdf.pdf_dir = 1 / (imageArea(camera) * c * c * c);
+        return pdf;
+    }
+    // A light path's contribution to the pixel at raster, of the camera's 1 px box: added to its sum, uncounted
+    void splat(float2 raster, float3 value) {
+        const int2 p = int2(floor(raster));
+        if (!onImage(p)) return;
+        float* sum = (float*)(scene.accumulation + index(p));
+        for (uint k = 0; k < 3; ++k) atomicAddFloat(sum + k, value[k]);
+    }
+    float4 sceneSphere() { return float4(scene.sphereCenter, scene.sphereRadius); }
+    uint4 bdptLights() { return uint4(scene.starts[0], scene.starts[1], scene.starts[2], scene.starts[3]); }
+    // An emitter by u over the CDF of their power, and a slot's share of it, as adapter.cuh's
+    uint bdptPick(float u) {
+        if (scene.pickCount == 0) return NONE;
+        uint low = 0, high = scene.pickCount - 1;
+        while (low < high) {
+            const uint middle = (low + high) / 2;
+            if (scene.pickCdf[middle] > u) high = middle;
+            else low = middle + 1;
+        }
+        return scene.pickSlots[low];
+    }
+    float bdptShare(uint j) { return j == NONE ? 0 : scene.slotShares[j]; }
+#endif
 };
 
 // Pixel coordinates a camera sees a position at
@@ -2217,6 +2325,20 @@ export public uint fkBlueNoiseSize() {
     return walk(scene, dom, r, REPLAY, scale, sel);
 }
 
+#ifdef BDPT_ENTRY
+// A bidirectional view's launch in a pipeline of its own, FlexKernels' bdpt over the pixels
+namespace fcpt {
+void runBdpt(uint3 thread) {
+    const uint3 size = uint3(launch.width, launch.height, launch.depth);
+    Scene* scene = &launch.record.scene;
+    if (any(thread >= size)) return;
+    closureFirst = ((thread.z * size.y + thread.y) * size.x + thread.x) * scene.closureCount;
+    initialPixel = int2(thread.xy);
+    bdpt(VkScene(scene), thread);
+}
+}
+#endif
+
 // The entry point
 [shader("compute")] [numthreads(8, 8, 1)]
 void main(uint3 thread : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
@@ -2230,3 +2352,7 @@ void queue(uint3 thread : SV_DispatchThreadID, uint3 group : SV_GroupID, uint in
 void temporal(uint3 thread : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
     fcpt.runTemporal(thread, group, index);
 }
+#ifdef BDPT_ENTRY
+[shader("compute")] [numthreads(8, 8, 1)]
+void bidirectional(uint3 thread : SV_DispatchThreadID) { fcpt.runBdpt(thread); }
+#endif
