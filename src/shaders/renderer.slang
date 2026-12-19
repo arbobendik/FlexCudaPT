@@ -27,7 +27,8 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES };
+    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, NAMED,
+    NAMED_NORMAL_MAP };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -38,7 +39,9 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
 // COAT a coat's weight, roughness and IOR, its tint and normal following; FOOTPRINT the width of OSL's derivatives at
 // the hit, as Cycles' ray differentials; LAMP, which no program takes, a scene with lamps; CLOSURES, one per closure at
 // the start of a material's program whose Mix and Add Shaders keep several, which shading passes; IES an IES profile's
-// intensity along a vector, its counts, wrap flags, angles and intensities floats from texel on
+// intensity along a vector, its counts, wrap flags, angles and intensities floats from texel on; NAMED a named geometry
+// attribute at the point, by the header of its mesh's after its instance's instancer attributes; NAMED_NORMAL_MAP a
+// normal map's normal or a Tangent node's tangent by a named UV map's tangents, read alike
 struct Op { Code code; float3 value; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 static const uint CODE = 255;
@@ -748,8 +751,8 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
 #ifndef EXTENDED // Nor varying media, strands, panoramas, a hit's triangle and the rarer noises
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
     && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && code != LOOP && code != CARRIED && code != NEXT \
-    && code != FOOTPRINT && code != IES \
-    && used(code)) // Nor loops, nor a footprint, nor IES profiles
+    && code != FOOTPRINT && code != IES && code != NAMED && code != NAMED_NORMAL_MAP \
+    && used(code)) // Nor loops, nor a footprint, nor IES profiles, nor named attributes
 #endif
 #define PANORAMIC(projection) (used(PANORAMA) && projection.type != 0)
 #define CASE(code) case code: if (!used(code)) break;
@@ -861,6 +864,25 @@ float footprint(Scene* scene, Ray ray, float3 position, bool world) { // The wor
             const float4 v = scene.attributes[info.attributes + k / 2];
             stack[top - 1] = k % 2 != 0 ? float3(1, 1, 1) * v.w : v.xyz;
         } break;
+#ifdef EXTENDED
+        CASE(NAMED) { // A named attribute at the point, its color or vector, factor, or alpha, 1 or 0 where missing
+            const uint code = uint(stack[top - 1].x), output = code % 4;
+            const float4 header = scene.attributes[info.attributes + code / 4];
+            const uint width = asuint(header.y);
+            if (width == 0 || at.triangle == NONE) { stack[top - 1] = float3(1, 1, 1) * (output == 2 ? 1.0f : 0.0f);
+                break; }
+            const uint first = 4 * asuint(header.x) + 3 * width * (at.triangle - scene.instances[at.instance].first);
+            float4 c = float4(0, 0, 0, 1);
+            for (uint j = 0; j < width; ++j) {
+                const uint f = first + j, g = f + width, h = f + 2 * width;
+                const float v = scene.attributes[f / 4][f % 4];
+                c[j] = v + (scene.attributes[g / 4][g % 4] - v) * at.s + (scene.attributes[h / 4][h % 4] - v) * at.t;
+            }
+            if (width == 1) c.yz = c.xx;
+            stack[top - 1] = output == 0 ? c.xyz
+                : float3(1, 1, 1) * (output > 1 ? c.w : width == 2 ? c.x : (c.x + c.y + c.z) / 3);
+        } break;
+#endif
         CASE(NORMAL) stack[top++] = normal; break;
         CASE(POSITION) stack[top++] = at.position; break;
         CASE(SHIFT) // Pushes its own point's index before the height there
@@ -957,6 +979,18 @@ float footprint(Scene* scene, Ray ray, float3 position, bool world) { // The wor
                 info);
             stack[top - 1] = isfinite(dot(n, n)) ? n : normal;
         } break;
+#ifdef EXTENDED
+        CASE(NAMED_NORMAL_MAP) { // A normal map's normal, or a Tangent node's tangent, by a named UV map's tangents
+            const uint code = uint(stack[--top].x);
+            const float4 header = scene.attributes[info.attributes + code / 4];
+            if (asuint(header.y) == 0 || at.triangle == NONE) {
+                stack[top - 1] = code % 4 != 0 ? float3(0, 0, 0) : normal; break; }
+            const float3 n = transform(scene, tangentToWorldNormalMap(stack[top - 1] * 2 - float3(1, 1, 1),
+                tangentSpace(scene.attributes + asuint(header.x) + 3 * (at.triangle
+                - scene.instances[at.instance].first), tbn[2], at.s, at.t)), 2, info);
+            stack[top - 1] = isfinite(dot(n, n)) ? n : normal;
+        } break;
+#endif
         BINARY(ADD, a + b)
         BINARY(SUBTRACT, a - b)
         BINARY(MULTIPLY, a * b)

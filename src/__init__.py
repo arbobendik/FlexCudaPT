@@ -125,7 +125,7 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'SKY': None, 'TOON': lambda toon: toon, 'SELECT': lambda c, a, b: numpy.where(c != 0, a, b), 'PANORAMA': None,
     'DISPERSION': lambda k: k, 'WORLD_PATH': None, 'TRIANGLE': None, 'NOISE_EXTRA': None,
     'COAT': lambda coat: coat, 'LOOP': None, 'CARRIED': None, 'NEXT': None, 'GUIDED': None, 'DLSS_GUIDED': None, 'FOOTPRINT': None,
-    'LAMP': None, 'CLOSURES': None, 'IES': None}
+    'LAMP': None, 'CLOSURES': None, 'IES': None, 'NAMED': None, 'NAMED_NORMAL_MAP': None}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT')
 # Surface: expressions of its normal, albedo, metallic, roughness, emissive, transparency, ior, specular tint, specular
 # level, coverage, absorption, density, scattering color, translucent color, sheen color and roughness, and anisotropy,
@@ -1222,6 +1222,72 @@ def instancer(instance):  # Its instancer attributes, float4 each: each level of
         if not isinstance(geometry, bpy.types.GeometrySet): break
     return values
 
+# Geometry attributes the materials read by name, by name their index; of one, an output as Cycles reads it: its color
+# or vector, factor, or alpha where Attribute (1 where missing) or Color Attribute (0) reads it, from a float4 after the
+# instancer attributes its instance's info names, which names its values' first float4 and their width, three values per
+# triangle, or width 0 for none. Cycles' standard names Flex holds read as those, and so do the UV map and color
+# attribute rendered by every mesh the scene renders, if one name; of the others a mesh lacking one Flex exports none of
+# (UNEXPORTED) its materials read Flex refuses
+NAMED, RENDERED = {}, {}
+STANDARD = {'uv': (('UV',), ('DOT_PRODUCT', ('UV',), numpy.array((1.0, 0, 0))), 1, 1),
+    'generated': (('GENERATED',), ('DOT_PRODUCT', ('GENERATED',), numpy.full(3, 1 / 3)), 1, 1),
+    'vertex_color': (('VERTEX_COLOR',), ('DOT_PRODUCT', ('VERTEX_COLOR',), numpy.full(3, 1 / 3)), ('VERTEX_ALPHA',),
+        ('VERTEX_ALPHA',))}
+UNEXPORTED = {'P', 'radius', 'N', 'generated_transform', 'tangent', 'tangent_sign', 'undisplaced_tangent',
+    'undisplaced_tangent_sign', 'undeformed', 'undisplaced', 'undisplaced_N', 'particle', 'curve_intercept',
+    'curve_length', 'curve_random', 'point_random', 'ptex_face_id', 'ptex_uv', 'pointiness', 'random_per_island',
+    'shadow_transparency', 'radiance:base', 'radiance:sh', 'radiance', 'scale', 'rotation'}
+MISSING = 0, 0, 1, 0  # A name no mesh exported has: missing alike everywhere, constants as Cycles' missing outputs
+def read_named(name, output):
+    if name in UNEXPORTED and name not in NAMED:
+        raise ValueError(f"Flex: a node reads Cycles' standard attribute '{name}', which Flex does not export")
+    known = STANDARD.get(name) or RENDERED.get(name) or name not in NAMED and MISSING
+    return known[output] if known else ('NAMED', 4 * (len(INSTANCER) + NAMED[name]) + output)
+
+def named_reads(tree):  # The geometry attributes a node tree reads by name, as NAMED holds them, its groups' within
+    return {name for node in tree.nodes for name in (node.attribute_name if node.type == 'ATTRIBUTE'
+        and node.attribute_type == 'GEOMETRY' else node.type == 'VERTEX_COLOR' and node.layer_name
+        or node.type == 'UVMAP' and not node.from_instancer and node.uv_map or (node.type == 'NORMAL_MAP'
+        and node.space == 'TANGENT' or node.type == 'TANGENT' and node.direction_type == 'UV_MAP') and node.uv_map
+        and node.uv_map + '.tangent' or None,) if name is not None}.union(*(named_reads(node.node_tree)
+        for node in tree.nodes if node.type == 'GROUP' and node.node_tree))
+
+def cornered(mesh, name, vertex):  # Per corner the attribute's value, its color, vector or value, a quaternion's
+    # (w, x, y, z), as a float array of its width; None where missing, as Cycles exports no 2D integers, matrices
+    # or strings, refused for a standard name Flex does not export. Of an edge, of each vertex the mean of its edges',
+    # rounded for integers, any true for booleans, 0 for one of none, as Blender adapts it to the points
+    if name.endswith('.tangent') and name[:-8] in mesh.uv_layers and mesh.polygons:  # A UV map's MikkTSpace tangents
+        # and their sign, as Cycles' Normal Map and Tangent nodes read them by its name
+        mesh.calc_tangents(uvmap=name[:-8])
+        tangent, sign = numpy.empty(3 * len(mesh.loops), 'f'), numpy.empty(len(mesh.loops), 'f')
+        mesh.loops.foreach_get('tangent', tangent), mesh.loops.foreach_get('bitangent_sign', sign)
+        return numpy.column_stack((tangent.reshape(-1, 3), sign))
+    attribute = mesh.attributes.get(name)
+    if attribute is None and name in UNEXPORTED:  # Cycles' own standard attribute instead, which Flex lacks
+        raise ValueError(f"Flex: a material of mesh '{mesh.name}' reads Cycles' standard attribute '{name}', which "
+            'Flex does not export')
+    kind = attribute and {'FLOAT': ('value', 1, 'f'), 'INT': ('value', 1, 'i'), 'INT8': ('value', 1, 'i'),
+        'BOOLEAN': ('value', 1, '?'), 'FLOAT2': ('vector', 2, 'f'), 'FLOAT_VECTOR': ('vector', 3, 'f'),
+        'FLOAT_COLOR': ('color', 4, 'f'), 'BYTE_COLOR': ('color', 4, 'f'), 'QUATERNION': ('value', 4, 'f')}.get(
+        attribute.data_type)
+    if not kind: return None
+    values = numpy.empty(len(attribute.data) * kind[1], kind[2])
+    attribute.data.foreach_get(kind[0], values)
+    values = values.reshape(-1, kind[1]).astype('f')
+    if attribute.domain == 'EDGE':
+        edges, sums, counts = numpy.empty(2 * len(mesh.edges), 'i'), numpy.zeros((len(mesh.vertices), kind[1])), \
+            numpy.zeros((len(mesh.vertices), 1))
+        mesh.edges.foreach_get('vertices', edges)
+        numpy.add.at(sums, edges, numpy.repeat(values, 2, 0)), numpy.add.at(counts, edges, 1)
+        mean = sums / numpy.maximum(counts, 1)
+        values = (mean > 0 if kind[2] == '?' else numpy.sign(mean) * numpy.floor(numpy.abs(mean) + 0.5) if kind[2]
+            == 'i' else mean).astype('f')
+    if attribute.domain == 'FACE':
+        totals = numpy.empty(len(mesh.polygons), 'i')
+        mesh.polygons.foreach_get('loop_total', totals)
+        return values[numpy.repeat(numpy.arange(len(totals)), totals)]
+    return values if attribute.domain == 'CORNER' else values[vertex]
+
 def normalize(vector):  # Zero for zero, as Blender's
     return 'DIVIDE', vector, length(vector)
 
@@ -1427,7 +1493,14 @@ def reads_tangent(material, seen=None):
 # Of a tangent node, as Cycles': radial about an axis through the middle of the generated points, its sign aside,
 # or the active UV map's MikkTSpace tangent; in the world
 def tangent(node, inputs, index):
-    return ('NORMAL_MAP', numpy.array((1, 0.5, 0.5))) if node.direction_type == 'UV_MAP' else radial(node.axis)
+    return framed(node.uv_map, numpy.array((1, 0.5, 0.5)), 1) if node.direction_type == 'UV_MAP' \
+        else radial(node.axis)
+
+def framed(uv, color, output):  # A normal map's normal (output 0) or a Tangent node's tangent (1) by the MikkTSpace
+    # tangents of the UV map named, of the rendered one by the renderer's own
+    return ('NORMAL_MAP', color) if not uv or RENDERED.get(uv) is STANDARD['uv'] else (('NORMAL',), 0)[output] \
+        if uv + '.tangent' not in NAMED else ('NAMED_NORMAL_MAP', color, 4 * (len(INSTANCER) + NAMED[uv + '.tangent'])
+        + output)  # Of a UV map no mesh exported has, the normal unperturbed or the tangent 0
 
 def radial(axis):
     return 'TRANSFORM', ('CROSS_PRODUCT', numpy.eye(3)['XYZ'.index(axis)], ('SUBTRACT', ('GENERATED',), 0.5)), 2
@@ -1616,7 +1689,7 @@ def normal_map(node, inputs, index):
             color = 'ADD', ('MULTIPLY', color, numpy.array((1, -1, 1))), numpy.array((0, 1, 0))
         color = 'ADD', ('MULTIPLY', ('SUBTRACT', color, 0.5), vector(strength, strength, clamp(strength))), \
             ('MULTIPLY', ('SUBTRACT', 1, clamp(strength)), numpy.array((0, 0, 0.5)))
-        return 'NORMAL_MAP', ('ADD', color, 0.5)
+        return framed(node.uv_map, ('ADD', color, 0.5), 0)
     color = normalize(('MULTIPLY', ('SUBTRACT', ('MULTIPLY', color, 2), 1), numpy.array((1, -1, -1))
         if 'BLENDER' in node.space else 1))
     if 'OBJECT' in node.space: color = 'TRANSFORM', color, 2
@@ -1697,16 +1770,18 @@ NODES = {'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs
     'FRESNEL': fresnel, 'LAYER_WEIGHT': layer_weight, 'BUMP': bump, 'LIGHT_FALLOFF': light_falloff,
     'DISPLACEMENT': lambda node, inputs, index: ('MULTIPLY', inputs[3], ('MULTIPLY', ('SUBTRACT', *inputs[:2]),
         inputs[2])),
-    'VERTEX_COLOR': lambda node, inputs, index: ('VERTEX_ALPHA',) if index else ('VERTEX_COLOR',),
+    'VERTEX_COLOR': lambda node, inputs, index: read_named(node.layer_name, 3 * index) if node.layer_name
+        else ('VERTEX_ALPHA',) if index else ('VERTEX_COLOR',),
+    'UVMAP': lambda node, inputs, index: read_named(node.uv_map, 0) if node.uv_map and not node.from_instancer
+        else resolve(node.outputs[index]),
     'OBJECT_INFO': lambda node, inputs, index: ('OBJECT_INFO', index),
     'HAIR_INFO': lambda node, inputs, index: ('HAIR_INFO', index),
     'ATTRIBUTE': lambda node, inputs, index: ('UV',) if node.attribute_name == 'surface_uv_coordinate' and index < 2
         else instanced(node.attribute_name, index) if node.attribute_type == 'INSTANCER'
         else read if node.attribute_type == 'GEOMETRY' and (read := grid(node.attribute_name, ('color', 'color',
         'float', 'alpha')[index])) is not None
-        else (('VERTEX_COLOR',), ('VERTEX_COLOR',), ('DOT_PRODUCT', ('VERTEX_COLOR',),
-        numpy.full(3, 1 / 3)), ('VERTEX_ALPHA',))[index] if node.attribute_type == 'GEOMETRY' and any(
-        node.attribute_name in mesh.color_attributes for mesh in bpy.data.meshes) else resolve(node.outputs[index]),
+        else read_named(node.attribute_name, (0, 0, 1, 2)[index]) if node.attribute_type == 'GEOMETRY'
+        else resolve(node.outputs[index]),
     'VOLUME_INFO': lambda node, inputs, index: grid(('color', 'density', 'flame', 'temperature')[index],  # A fluid
         'color' if index == 0 else 'float') or 0,  # domain's grids by name; 0 elsewhere
     'LIGHT_PATH': lambda node, inputs, index: ('LIGHT_PATH', index)
@@ -3090,21 +3165,26 @@ class Flex(bpy.types.RenderEngine):
         materials, entries, instances = [], {}, []  # A row per triangle of each mesh, as each object's mesh by its key
         # (its first triangle, count and whether in world space), and per instance its mesh, transform and adjugate and
         # its object's location, color, pass index, random number and axes, as Cycles' object info node tells
+        headers = {}  # Per mesh with named attributes their header, as op NAMED reads it: per name its values' first
+        # float4 and width, 0 for none; and their values' SHA-1, which an update moving it compares, exporting anew
+        # where they changed
         def record(i, instance, ob, entry, media=((0,) * 6, 0)):  # An instance exported, of the object's
             # mesh entry, and of one filling a volume its texture space and largest extinction, 0 unless it varies, and
             # where it varies its majorant cells' first
             # Cycles' random number of an object, not instanced, by Jenkins' hash of its name's
             random = instance.random_id / 0xFFFFFFFF if instance.is_instance else hashed(functools.reduce(
                 lambda h, c: (h * 37 + c) & 0xFFFFFFFF, ob.name.encode(), 0), 0)
-            matrix = instance.matrix_world
+            matrix, (header, checksum) = instance.matrix_world, headers.get(entry, (numpy.zeros(4 * len(NAMED), 'u4'),
+                None))
             instances.append((*entry, numpy.concatenate((numpy.array(matrix, 'f')[:3].ravel(),
                 numpy.array(matrix.to_3x3().adjugated(), 'f').ravel(), [*matrix.translation, *ob.color,
                 ob.pass_index, random, *numpy.array(matrix.to_3x3()).T.ravel()],
-                numpy.array([attributed(instance)], 'u4').view('f'), numpy.array((*media[0], media[1]), 'f'),
+                numpy.array([attributed(instance, entry, header)], 'u4').view('f'),
+                numpy.array((*media[0], media[1]), 'f'),
                 numpy.array([media[2] if len(media) > 2 else 2 ** 32 - 1, 2 ** 32 - 1], 'u4').view('f')),
                 dtype='f')))  # No parent as yet
             slots.append((i, entry[1], (ob.visible_camera, [slot.material and slot.material.name
-                for slot in ob.material_slots])))
+                for slot in ob.material_slots], checksum)))
         ops, hints = [], {}  # Steps of all programs; the light power hint of each by its first
         aside, tilings = ([], {}), {}  # The bakes' steps and hints, apart, which the renderer frees once baked; tiles
         HAIRS.clear(), PROGRAMS.clear(), shaded or (FOLDED.clear(), SOURCES.clear())  # An update keeps each folded
@@ -3117,11 +3197,33 @@ class Flex(bpy.types.RenderEngine):
         IDS.clear(), JACOBIANS.clear(), TABLES.clear()
         INSTANCER.clear(), INSTANCER.update((name, k) for k, name in enumerate(sorted({node.attribute_name for tree in
             trees if tree for node in tree.nodes if node.type == 'ATTRIBUTE' and node.attribute_type == 'INSTANCER'})))
-        attributes = [numpy.zeros(4 * len(INSTANCER), 'f')]
-        def attributed(instance):  # The first of its instancer attributes, the zeros' without
-            values = instance.is_instance and INSTANCER and instancer(instance).ravel()
-            return values is not False and len(values) and values.any() and (attributes.append(values)
-                or len(attributes) - 1) * len(INSTANCER) or 0
+        meshes = {x.object.data for x in depsgraph.object_instances if x.object.type == 'MESH'}  # The UV map and
+        rendered_uvs = {next((layer.name for layer in mesh.uv_layers if layer.active_render), None)  # color attribute
+            for mesh in meshes if mesh.uv_layers}  # rendered of each mesh rendered having any
+        rendered_colors = {layers[layers.render_color_index].name if layers.render_color_index >= 0 else None
+            for mesh in meshes if (layers := mesh.color_attributes)}
+        RENDERED.clear(), RENDERED.update({name: STANDARD[kind] for names, kind in ((rendered_colors, 'vertex_color'),
+            (rendered_uvs, 'uv')) if len(names) == 1 for name in names if name})
+        named_by = {material.name_full: named_reads(material.node_tree) for material in bpy.data.materials
+            if material.node_tree}  # Per material the names it reads
+        present = set().union(*(mesh.attributes.keys() for mesh in meshes), *({layer.name + '.tangent' for layer
+            in mesh.uv_layers} for mesh in meshes))  # The names some exported mesh has, the others read as missing
+        NAMED.clear(), NAMED.update((name, k) for k, name in enumerate(sorted(set().union(*named_by.values(),
+            *(named_reads(tree) for tree in (*trees, *(light.node_tree for light in bpy.data.lights)) if tree))
+            - STANDARD.keys() - RENDERED.keys() - {uv + '.tangent' for uv, kind in RENDERED.items()
+            if kind is STANDARD['uv']} & present)))
+        attributes, stocked = [numpy.zeros(4 * (len(INSTANCER) + len(NAMED)), 'f')], [len(INSTANCER) + len(NAMED)]
+        def appended(values):  # Its first float4 of those piped
+            attributes.append(values), stocked.append(stocked[-1] + len(values) // 4)
+            return stocked[-2]
+        shared = {}  # Per mesh entry the float4s of the instances without instancer attributes
+        def attributed(instance, entry, header):  # The first of its instancer attributes and its mesh's named ones'
+            # float4s, the zeros' without, its mesh's without instancer attributes
+            values = (instancer(instance).ravel() if instance.is_instance and INSTANCER  # As bits: Blender flushes
+                else numpy.zeros(4 * len(INSTANCER), 'f')).view('u4')  # a float's of a small integer to 0
+            if values.any(): return appended(numpy.concatenate((values, header)))
+            if entry not in shared: shared[entry] = header.any() and appended(numpy.concatenate((values, header))) or 0
+            return shared[entry]
         derived = set()  # Images a Bump differentiates, kept floats
         baked, bakes, units, summaries, placed, again = [0], [], {}, {}, [], []  # Texels baked after those piped, each
         # bake's program, each unit's texture, what each expression of the surface the cut takes is as a unit, each
@@ -3342,8 +3444,9 @@ class Flex(bpy.types.RenderEngine):
             parts = [resolve(output.inputs[name]) if output.inputs[name].is_linked and not SIDE.update(volume=name ==
                 'Volume') else None for name in ('Surface', 'Volume', 'Displacement')] if output else None
             SIDE['volume'] = False
-            return (material, filler, closed, sealed, tuple(INSTANCER.items()), digest(cut.get('uv')),
-                digest(cut.get('triangles')), repr(cut.get('scales')), parts and expression_key(listed(parts)))
+            return (material, filler, closed, sealed, tuple(INSTANCER.items()), tuple(NAMED.items()),
+                digest(cut.get('uv')), digest(cut.get('triangles')), repr(cut.get('scales')),
+                parts and expression_key(listed(parts)))
         spots = lambda: (len(ops), len(aside[0]), len(bakes), len(placed), len(again), baked[0])
         ledgers = lambda: (hints, aside[1], textures, tilings, units, SOURCES, MEDIA, FOLDED, PROGRAMS)
         kept, spans = self.kept if shaded else {}, []
@@ -3532,6 +3635,8 @@ class Flex(bpy.types.RenderEngine):
                 # its mesh and materials piped once
                 record(i, instance, ob, entries[key])
                 continue
+            header, checksum = numpy.zeros(4 * len(NAMED), 'u4'), hashlib.sha1()  # Of its named attributes, as headers
+            # holds them
             if ob.type == 'VOLUME':  # The box of its bounds, as boxed() makes it
                 sealing, (co, vertex, loops, index, normal, uv, tangent, color, orco, space) = False, boxed(ob)
             elif ob.type != 'LIGHT':  # Per corner of its triangles: index, vertex, normal (smooth, sharp or custom), UV
@@ -3576,6 +3681,14 @@ class Flex(bpy.types.RenderEngine):
                 norms = numpy.linalg.norm(face, axis=1, keepdims=True)  # Zero-area faces fall back to +Z, not NaN
                 normal.reshape(-1, 3)[loops[zero]] = numpy.where(norms > 0, face / numpy.where(norms > 0, norms, 1),
                     (0, 0, 1))
+                for name in sorted(NAMED.keys() & set().union(*(named_by.get(slot.material.name_full, ()) for slot
+                        in ob.material_slots if slot.material))):  # Each its materials
+                    # read and it has, per corner of its triangles, before it gains a UV map of its own
+                    if (values := cornered(mesh, name, vertex)) is not None:
+                        data, k = values[loops].astype('f').ravel(), NAMED[name]
+                        header[4 * k:4 * k + 2] = appended(numpy.concatenate((data, numpy.zeros(-len(data) % 4,
+                            'f')))), values.shape[1]
+                        checksum.update(data)
                 render = next((layer for layer in mesh.uv_layers if layer.active_render), None)  # As Cycles renders
                 if render: render.uv.foreach_get('vector', uv)
                 reading = any(map(reads_tangent, (slot.material for slot in slotted(ob))))  # Else no tangents
@@ -3719,6 +3832,7 @@ class Flex(bpy.types.RenderEngine):
                 # covering both shells takes its majority's side, its other faces entering the wrong medium
                 if not all(alone): materials[-1][:, 3] += 32 * shelled(volumes[i][0], positions, index)
             if key and not world: entries[key] = entry  # Not under an update, which pipes each mesh moved
+            if header.any(): headers[entry] = header, checksum.digest()
             media = ((0,) * 6, 0)
             if i in volumes:  # Its volumes' bound inside its points: in the world, its object and their generated
                 # points
@@ -3802,7 +3916,8 @@ class Flex(bpy.types.RenderEngine):
         materials += [[(*world[:2], 0, 0, world[1])], *lit]
         self.lensing = program(lensed(viewer, *resolution))[1] if custom else 0  # The custom camera's, run per sample
         shape = [op[0] for op in ops + aside[0]], [(row[1], row[2], row[0] > 0, *row[3:]) for row in rows.values()], \
-            textures
+            textures, (tuple(INSTANCER.items()), tuple(NAMED.items()), tuple(RENDERED), sorted((name, sorted(names))
+            for name, names in named_by.items()))  # The attributes the GPU holds, each mesh by what its materials read
         if not shaded:  # The texels the materials' programs read first, then those only bakes read, flagged in bit 30;
             starts = numpy.cumsum([0, *map(len, texels)])[:-1] // 4  # the images they read apart, by their index,
             read = {texel for code, texel, _, height in ops if [*OPS][code & CODE] in (*READS, 'GRID', 'IES')  # in 31
@@ -3853,7 +3968,7 @@ class Flex(bpy.types.RenderEngine):
             ('LAMP', lights)) if any]
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
             if self.varying or shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != \
-                    self.hairs or any(  # textures, and hair tables,
+                    self.hairs or shape[3] != self.shape[3] or any(  # textures, hair tables and attributes,
                 # keep their shape, and no volume varies, whose bounds a value changed may move
                     textures[key][:3] != entry[:3] for key, entry in self.shape[2].items() if isinstance(key, Bake)) \
                     or any(entry[2] >> 26 & 2 for key, entry in textures.items()  # and no image a Bump now
@@ -3937,7 +4052,7 @@ class Flex(bpy.types.RenderEngine):
             for table in [numpy.hstack((rows[:, :1].view('I'), rows[:, 1:].astype('I')))] for segment in segments),
             *texels, numpy.array(bakes, 'I'),
             numpy.array([shape for _, shape in images], 'I'), *(entry for entry, _ in images),
-            struct.pack('<I', len(attributes) * len(INSTANCER)), *attributes, struct.pack('<2I', *grid)))
+            struct.pack('<I', stocked[-1]), *attributes, struct.pack('<2I', *grid)))
         self.visible, self.kept, self.lights, self.named = visible, recorded(at) if keeping else {}, lights, named
         # Return export's temporary buffers to the OS before the renderer compiles shaders beside Blender
         del columns, materials, texels, images, majorants

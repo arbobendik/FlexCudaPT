@@ -6943,3 +6943,246 @@ expected = numpy.zeros((3, 12), 'f')
 expected[:, 2] = numpy.random.default_rng(0).random(3, 'f')
 expected.view('I')[:, :2] = ((0, 4), (4, 4), (8, 4))
 assert expected.tobytes() in exported().requests.getvalue(), 'strand roots'
+
+# A named attribute per corner as Cycles exports it, of each domain and type at its width, a quaternion as (w, x, y, z);
+# an edge's mean at each vertex, rounded for integers, any for booleans, 0 at a vertex of no edge, an internal one's
+# alike; none for 2D integers
+mesh = bpy.data.meshes.new('cornered')
+mesh.from_pydata([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (2, 0, 0), (5, 5, 5)], [(0, 1), (1, 2), (2, 3), (3, 0),
+    (1, 4), (4, 2)], [(0, 1, 2, 3), (1, 4, 2)])
+vertex = numpy.empty(len(mesh.loops), 'i')
+mesh.loops.foreach_get('vertex_index', vertex)
+def attributed_mesh(name, kind, domain, key, values):
+    mesh.attributes.new(name, kind, domain).data.foreach_set(key, numpy.ravel(values))
+    return flex.cornered(mesh, name, vertex)
+point = attributed_mesh('p', 'FLOAT_VECTOR', 'POINT', 'vector', [(k, 2 * k, 3 * k) for k in range(6)])
+face = attributed_mesh('f', 'FLOAT', 'FACE', 'value', [0.25, 0.75])
+corner = attributed_mesh('c', 'FLOAT2', 'CORNER', 'vector', [(k, -k) for k in range(7)])
+quaternion = attributed_mesh('q', 'QUATERNION', 'POINT', 'value', [(1, 2, 3, 4)] * 6)
+whole = attributed_mesh('i', 'INT', 'EDGE', 'value', [1, 2, 4, 8, 3, 5])
+selected = attributed_mesh('b', 'BOOLEAN', 'EDGE', 'value', [True, False, False, False, False, False])
+mesh.attributes.new('.hidden', 'FLOAT', 'POINT'), mesh.attributes.new('pair', 'INT32_2D', 'POINT')
+edges = [tuple(edge.vertices) for edge in mesh.edges]  # Each vertex's edges' mean, 0 for one of none
+means = numpy.array([numpy.mean([w for w, e in zip((1, 2, 4, 8, 3, 5), edges) if v in e] or [0]) for v in range(6)])
+assert numpy.array_equal(point, [(k, 2 * k, 3 * k) for k in vertex]) \
+    and numpy.array_equal(face, [(0.25,)] * 4 + [(0.75,)] * 3) \
+    and numpy.array_equal(corner, [(k, -k) for k in range(7)]) \
+    and numpy.array_equal(quaternion, [(1, 2, 3, 4)] * 7) \
+    and numpy.array_equal(whole[:, 0], numpy.floor(means[vertex] + 0.5)) and numpy.array_equal(selected[:, 0],
+        numpy.isin(vertex, edges[0])) \
+    and not flex.cornered(mesh, '.hidden', vertex).any() and flex.cornered(mesh, 'pair', vertex) is None \
+    and flex.cornered(mesh, 'missing', vertex) is None, ('named attributes per corner', point.tolist(), face.tolist(),
+    corner.tolist(), whole.tolist(), selected.tolist())
+# A standard attribute Flex does not export read of a mesh lacking it: refused by name, not read as 0; of one having it
+# by that name, read as its own, as Cycles looks it up on the mesh first
+refused = concurrent.futures.ThreadPoolExecutor(1).submit(flex.cornered, mesh, 'pointiness', vertex).exception()
+mesh.attributes.new('pointiness', 'FLOAT', 'POINT')
+assert isinstance(refused, ValueError) and 'pointiness' in str(refused) and not flex.cornered(mesh, 'pointiness',
+    vertex).any(), ('standard attribute refused', refused)
+# Cycles' standard names Flex holds read as its own, the others by name on the mesh, as Cycles looks them up first
+standard = [flex.read_named(name, 0) for name in ('uv', 'generated', 'vertex_color')]
+assert standard == [('UV',), ('GENERATED',), ('VERTEX_COLOR',)] and flex.read_named('uv', 2) == 1, (
+    'standard attributes', standard)
+
+# Named attributes rendered, emitted: the Attribute node's vector of a point attribute (reef's obj_co) and factor of a
+# face one, a UV Map node's UV map other than the render one, a Color Attribute node's layer other than the render one
+# and its alpha, a missing attribute's alpha as the Attribute node (1) and Color Attribute node (0) read it, and a Bump
+# whose height is a named attribute bending its normal as the same height read from its position
+scene = opened('named', sky=(0, 0, 0))
+scene.camera = add(bpy.data.cameras.new('named'), (0, 0, 1))
+scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 2
+add(bpy.data.lights.new('named', 'SUN'), (0, 0, 2), (0.5, 0, 0)).data.energy = 1
+tiles = {}
+for k, name in enumerate(('vector', 'face', 'uv', 'color', 'alpha', 'missing', 'bumped', 'positioned')):
+    center = (-0.75 + 0.5 * (k % 4), 0.5 - (k // 4)), 0.2
+    data = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    bm.loops.layers.uv.new()
+    bmesh.ops.create_grid(bm, x_segments=3, y_segments=3, size=0.2, calc_uvs=True)
+    bm.to_mesh(data)
+    co = numpy.empty(3 * len(data.vertices), 'f')
+    data.vertices.foreach_get('co', co)
+    co = co.reshape(-1, 3)
+    data.attributes.new('obj_co', 'FLOAT_VECTOR', 'POINT').data.foreach_set('vector',
+        (co * (1, 1, 0) + (0.5, 0.5, 0.25)).ravel())
+    data.attributes.new('height', 'FLOAT', 'POINT').data.foreach_set('value', co[:, 0] * 0.5)
+    data.attributes.new('face', 'FLOAT', 'FACE').data.foreach_set('value', numpy.arange(len(data.polygons)) / 10)
+    data.uv_layers.new(name='second').uv.foreach_set('vector', numpy.tile((0.25, 0.75), len(data.loops)))
+    data.uv_layers[0].active_render = True
+    data.color_attributes.new('render', 'FLOAT_COLOR', 'POINT')
+    data.color_attributes.new('paint', 'BYTE_COLOR', 'CORNER').data.foreach_set('color',
+        numpy.tile((1, 0.5, 0.25, 0.5), len(data.loops)))
+    data.color_attributes.render_color_index = 0
+    material = bpy.data.materials.new(name)
+    data.materials.append(material)
+    tree, output = material.node_tree, material.node_tree.get_output_node('CYCLES')
+    emission = tree.nodes.new('ShaderNodeEmission')
+    tree.links.new(emission.outputs[0], output.inputs['Surface'])
+    read = tree.nodes.new('ShaderNodeAttribute')
+    if name in ('vector', 'face', 'missing'):
+        read.attribute_name = {'vector': 'obj_co', 'face': 'face', 'missing': 'nothing'}[name]
+        tree.links.new(read.outputs[{'vector': 'Vector', 'face': 'Fac', 'missing': 'Alpha'}[name]], emission.inputs[0])
+        if name == 'missing':  # Half the Attribute node's alpha plus the Color Attribute node's
+            layer, add_ = tree.nodes.new('ShaderNodeVertexColor'), tree.nodes.new('ShaderNodeMath')
+            layer.layer_name, add_.operation = 'nothing', 'MULTIPLY_ADD'
+            add_.inputs[1].default_value = 0.5
+            for socket, taker in ((read.outputs['Alpha'], add_.inputs[0]), (layer.outputs['Alpha'],
+                    add_.inputs[2]), (add_.outputs[0], emission.inputs[0])): tree.links.new(socket, taker)
+    elif name == 'uv':
+        uv = tree.nodes.new('ShaderNodeUVMap')
+        uv.uv_map = 'second'
+        tree.links.new(uv.outputs[0], emission.inputs[0])
+    elif name in ('color', 'alpha'):
+        layer = tree.nodes.new('ShaderNodeVertexColor')
+        layer.layer_name = 'paint'
+        tree.links.new(layer.outputs['Color' if name == 'color' else 'Alpha'], emission.inputs[0])
+    else:
+        diffuse, bump = tree.nodes.new('ShaderNodeBsdfDiffuse'), tree.nodes.new('ShaderNodeBump')
+        tree.links.new(diffuse.outputs[0], output.inputs['Surface'])
+        tree.links.new(bump.outputs[0], diffuse.inputs['Normal'])
+        if name == 'bumped':
+            read.attribute_name = 'height'
+            tree.links.new(read.outputs['Fac'], bump.inputs['Height'])
+        else:
+            split, position = tree.nodes.new('ShaderNodeSeparateXYZ'), tree.nodes.new('ShaderNodeNewGeometry')
+            transform = tree.nodes.new('ShaderNodeVectorTransform')
+            transform.vector_type, transform.convert_from, transform.convert_to = 'POINT', 'WORLD', 'OBJECT'
+            tree.links.new(position.outputs['Position'], transform.inputs[0])
+            tree.links.new(transform.outputs[0], split.inputs[0])
+            half = tree.nodes.new('ShaderNodeMath')
+            half.operation, half.inputs[1].default_value = 'MULTIPLY', 0.5
+            tree.links.new(split.outputs['X'], half.inputs[0]), tree.links.new(half.outputs[0], bump.inputs['Height'])
+    tiles[name] = add(data, (*center[0], 0)), center
+pixels = render(scene)
+def tile(name):  # Its pixels inside its tile, a pixel's margin in, and their points in the tile's object
+    (cx, cy), half = tiles[name][1]
+    x = (numpy.arange(SIZE) + 0.5) / SIZE * 2 - 1
+    columns, rows = numpy.flatnonzero(numpy.abs(x - cx) < half - 2 / SIZE), numpy.flatnonzero(numpy.abs(x - cy) < half
+        - 2 / SIZE)
+    return pixels[numpy.ix_(rows, columns)], *numpy.meshgrid(x[columns] - cx, x[rows] - cy)
+seen, lx, ly = tile('vector')
+assert numpy.abs(seen - numpy.stack((lx + 0.5, ly + 0.5, numpy.full_like(lx, 0.25)), -1)).max() < 0.01, (
+    'named point vector', float(numpy.abs(seen[..., 0] - lx - 0.5).max()))
+centers = numpy.empty(3 * len(bpy.data.meshes['face'].polygons), 'f')
+bpy.data.meshes['face'].polygons.foreach_get('center', centers)
+seen = [pixels[int((y + tiles['face'][1][0][1] + 1) * SIZE / 2), int((x + tiles['face'][1][0][0] + 1) * SIZE / 2), 0]
+    for x, y, _ in centers.reshape(-1, 3)]  # At each face's center
+assert numpy.abs(numpy.array(seen) - numpy.arange(9) / 10).max() < 1e-3, ('named face factor', seen)
+assert numpy.abs(tile('uv')[0] - (0.25, 0.75, 0)).max() < 1e-3, ('named UV map', tile('uv')[0].mean((0, 1)))
+painted = bpy.data.meshes['color'].color_attributes['paint'].data[0].color  # Its bytes as linear floats
+assert numpy.abs(tile('color')[0] - painted[:3]).max() < 1e-3 and numpy.abs(tile('alpha')[0] - painted[3]).max() \
+    < 1e-3, ('named color attribute', tile('color')[0].mean((0, 1)), tile('alpha')[0].mean((0, 1)), tuple(painted))
+assert numpy.abs(tile('missing')[0] - 0.5).max() < 1e-3, ('missing attribute alphas', tile('missing')[0].mean())
+bumped, positioned = tile('bumped')[0], tile('positioned')[0]
+assert numpy.abs(bumped - positioned).max() < 0.02 and abs(bumped.mean() / positioned.mean() - 1) < 0.01, (
+    'named attribute bump', float(bumped.mean()), float(positioned.mean()))
+scene.render.use_persistent_data = True  # Renamed between renders of data kept: read anew, not the last name's
+render(scene)
+bpy.data.materials['face'].node_tree.nodes['Attribute'].attribute_name = 'obj_co'
+pixels = render(scene)
+seen, lx, ly = tile('face')
+assert numpy.abs(seen[..., 0] - (lx + ly + 1.25) / 3).max() < 0.01, ('attribute renamed, data kept',
+    float(numpy.abs(seen[..., 0] - (lx + ly + 1.25) / 3).max()))
+tree = bpy.data.materials['positioned'].node_tree  # Another material newly reading a name already read: its mesh's too
+emission, read = tree.nodes.new('ShaderNodeEmission'), tree.nodes['Attribute']
+read.attribute_name = 'obj_co'
+tree.links.new(read.outputs['Vector'], emission.inputs[0])
+tree.links.new(emission.outputs[0], tree.get_output_node('CYCLES').inputs['Surface'])
+pixels = render(scene)
+seen, lx, ly = tile('positioned')
+scene.render.use_persistent_data = False
+assert numpy.abs(seen - numpy.stack((lx + 0.5, ly + 0.5, numpy.full_like(lx, 0.25)), -1)).max() < 0.01, (
+    'name newly read, data kept', float(numpy.abs(seen[..., 0] - lx - 0.5).max()))
+
+# A Normal Map and a Tangent node by a named UV map read its own MikkTSpace tangents: a tilted normal map over UVs
+# turned a quarter, named, shades as it does over the same UVs rendered, and a Tangent node reads the same tangent;
+# by a UV map the mesh lacks the normal stays unperturbed and the tangent 0
+scene = opened('framed', sky=(0, 0, 0))
+scene.camera = add(bpy.data.cameras.new('framed'), (0, 0, 1))
+scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 2
+add(bpy.data.lights.new('framed', 'SUN'), (0, 0, 2), (0.4, 0.3, 0)).data.energy = 2
+framed = {}
+for k, (name, uv_map, turned_render) in enumerate((('named map', 'turned', False), ('rendered map', '', True),
+        ('missing map', 'nothing', False), ('flat map', None, False), ('named tangent', 'turned', False),
+        ('rendered tangent', '', True), ('missing tangent', 'nothing', False))):
+    center = (-0.75 + 0.5 * (k % 4), 0.5 - (k // 4))
+    data = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    bm.loops.layers.uv.new()
+    bmesh.ops.create_grid(bm, x_segments=2, y_segments=2, size=0.2, calc_uvs=True)
+    bm.to_mesh(data)
+    uv = numpy.empty(2 * len(data.loops), 'f')
+    data.uv_layers[0].uv.foreach_get('vector', uv)
+    turned = numpy.column_stack((uv[1::2], 1 - uv[0::2])).ravel()  # A quarter turn
+    data.uv_layers.new(name='turned').uv.foreach_set('vector', turned)
+    if turned_render: data.uv_layers[0].uv.foreach_set('vector', turned)
+    data.uv_layers[0].active_render = True
+    material = bpy.data.materials.new(name)
+    data.materials.append(material)
+    tree, output = material.node_tree, material.node_tree.get_output_node('CYCLES')
+    if 'map' in name:
+        diffuse = tree.nodes.new('ShaderNodeBsdfDiffuse')
+        tree.links.new(diffuse.outputs[0], output.inputs['Surface'])
+        if uv_map is not None:
+            mapped = tree.nodes.new('ShaderNodeNormalMap')
+            mapped.uv_map, mapped.inputs['Color'].default_value = uv_map, (0.8, 0.6, 0.9, 1)
+            tree.links.new(mapped.outputs[0], diffuse.inputs['Normal'])
+    else:
+        emission, along, absolute = (tree.nodes.new(kind) for kind in ('ShaderNodeEmission', 'ShaderNodeTangent',
+            'ShaderNodeVectorMath'))
+        along.direction_type, along.uv_map, absolute.operation = 'UV_MAP', uv_map, 'ABSOLUTE'
+        tree.links.new(along.outputs[0], absolute.inputs[0]), tree.links.new(absolute.outputs[0], emission.inputs[0])
+        tree.links.new(emission.outputs[0], output.inputs['Surface'])
+    framed[name] = add(data, (*center, 0)), (center, 0.2)
+tiles = framed
+pixels = render(scene)
+named_map, rendered_map, missing_map, flat_map = (tile(name)[0] for name in ('named map', 'rendered map',
+    'missing map', 'flat map'))
+assert numpy.abs(named_map - rendered_map).max() < 0.02 and numpy.abs(named_map - flat_map).max() > 0.05 \
+    and numpy.abs(missing_map - flat_map).max() < 0.02, ('normal map by a named UV map', float(numpy.abs(
+    named_map - rendered_map).max()), float(numpy.abs(missing_map - flat_map).max()), float(flat_map.mean()))
+named_tangent, rendered_tangent = tile('named tangent')[0], tile('rendered tangent')[0]
+assert numpy.abs(named_tangent - rendered_tangent).max() < 0.01 and named_tangent.max() > 0.5 \
+    and numpy.abs(tile('missing tangent')[0]).max() < 1e-3, ('tangent by a named UV map',
+    named_tangent.mean((0, 1)), rendered_tangent.mean((0, 1)))
+
+# A named attribute read past an instance's instancer attributes, per instance: a plane instanced at a host's four
+# vertices emits its instancer tint (0.2 times its index) plus its mesh's named lift (0.05)
+scene = opened('instanced named', (0, 0, 0))
+scene.camera = add(bpy.data.cameras.new('instanced named'), (0, 0, 5))
+bsdf, seed = plane('instanced seed', 0, 0, 0.3), bpy.data.objects['instanced seed']
+seed.hide_render, bsdf.inputs['Base Color'].default_value = True, (0, 0, 0, 1)
+seed.data.attributes.new('lift', 'FLOAT_VECTOR', 'POINT').data.foreach_set('vector', [0.05] * 3 * len(
+    seed.data.vertices))
+tree = bsdf.id_data
+read, lift, added = (tree.nodes.new(kind) for kind in ('ShaderNodeAttribute', 'ShaderNodeAttribute',
+    'ShaderNodeVectorMath'))
+read.attribute_type, read.attribute_name, lift.attribute_name = 'INSTANCER', 'tint', 'lift'
+bsdf.inputs['Emission Strength'].default_value = 1
+for socket, taker in ((read.outputs['Color'], added.inputs[0]), (lift.outputs['Vector'], added.inputs[1]),
+        (added.outputs[0], bsdf.inputs['Emission Color'])):
+    tree.links.new(socket, taker)
+groups = bpy.data.node_groups.new('instanced named', 'GeometryNodeTree')
+plane('instanced host', 0, 0, 2)  # Its own host and Object Info: rows above rebind the names host() and info() hold
+bpy.data.objects['instanced host'].modifiers.new('instances', 'NODES').node_group = groups
+for direction in ('INPUT', 'OUTPUT'):
+    groups.interface.new_socket('Geometry', in_out=direction, socket_type='NodeSocketGeometry')
+on, store, times, source = (groups.nodes.new(kind) for kind in ('GeometryNodeInstanceOnPoints',
+    'GeometryNodeStoreNamedAttribute', 'ShaderNodeMath', 'GeometryNodeObjectInfo'))
+source.inputs['Object'].default_value, source.inputs['As Instance'].default_value = seed, True
+store.domain, store.data_type, store.inputs['Name'].default_value = 'INSTANCE', 'FLOAT', 'tint'
+times.operation, times.inputs[1].default_value = 'MULTIPLY', 0.2
+for socket, taker in ((groups.nodes.new('NodeGroupInput').outputs[0], on.inputs['Points']),
+        (source.outputs['Geometry'], on.inputs['Instance']),
+        (groups.nodes.new('GeometryNodeInputIndex').outputs[0], times.inputs[0]), (on.outputs[0],
+        store.inputs['Geometry']), (times.outputs[0], store.inputs['Value']), (store.outputs[0],
+        groups.nodes.new('NodeGroupOutput').inputs[0])):
+    groups.links.new(socket, taker)
+placed = [(x.matrix_world.translation.copy(), x.persistent_id[1]) for x in
+    bpy.context.evaluated_depsgraph_get().object_instances if x.is_instance]
+pixels = render(scene)
+seen = [float(pixels[int(v[1] * SIZE), int(v[0] * SIZE), 0]) for v in (bpy_extras.object_utils.world_to_camera_view(
+    scene, scene.camera, location) for location, _ in placed)]
+expected = [0.2 * index + 0.05 for _, index in placed]
+assert len(placed) == 4 and numpy.allclose(seen, expected, atol=0.02), ('named past instancer attributes', seen,
+    expected)

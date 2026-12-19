@@ -591,6 +591,9 @@ struct Point {
 };
 __device__ Point shifted(const Scene& scene, const Point& point, const Ray& ray, int axis);
 #ifdef EXTENDED
+__device__ SlangMatrix<float, 3, 3> tangentSpace(const float4* p, float3 n, float s, float t);
+#endif
+#ifdef EXTENDED
 __device__ __noinline__ float3 triangled(const Scene& scene, const Point& point, bool backfacing, int output);
 #endif
 // Whether the scene's programs take the step
@@ -605,8 +608,8 @@ __device__ bool used(unsigned code) {
 #else // Nor varying media, strands, panoramas, a hit's triangle and the rarer noises
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
     && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && code != LOOP && code != CARRIED && code != NEXT \
-    && code != FOOTPRINT && code != IES \
-    && used(code)) // Nor loops, nor a footprint, nor IES profiles
+    && code != FOOTPRINT && code != IES && code != NAMED && code != NAMED_NORMAL_MAP \
+    && used(code)) // Nor loops, nor a footprint, nor IES profiles, nor named attributes
 #define STRAND(scene, i) false
 #define VIEW(camera) camera
 #define VIEWING(camera) const Camera& camera
@@ -707,8 +710,8 @@ __device__ float spread(const Projection& p, float u, float v, float du, float d
 }
 #endif
 // What a program reads at its point: the scene, its normal, frame, point, incoming direction, side, ray, instance and
-// material's pass index; the point's UV, generated and object coordinates, color and position, which at() moves to
-// another point
+// material's pass index; the point's UV, generated and object coordinates, color, position and barycentrics, which
+// at() moves to another point
 struct Shading {
     const Scene& scene; unsigned program; float3 normal; SlangMatrix<float, 3, 3> tbn; const Point& point;
     float3 incoming; bool backfacing; const Ray& ray; const Info& info; float material;
@@ -784,6 +787,52 @@ OP op_INSTANCER(const Shading& x, float3 a) { // An instancer attribute of its i
     const float4 v = x.scene.attributes[x.info.attributes + k / 2];
     return k % 2 ? make_float3(1, 1, 1) * v.w : make_float3(v.x, v.y, v.z);
 }
+#ifdef EXTENDED
+// A named attribute at the point, its code 4 times its header's float4 plus its output: its color or vector (a float's
+// thrice, a 2D vector's z 0), factor (a 2D vector's x, else the mean of its color's), or alpha (1 for no fourth value),
+// 1 or 0 where its mesh lacks it. The header holds its values' first float4 and their width, three per triangle, width
+// 0 for none (always so for the world, lamps, strands and a volume's box), and a volume's points read none either
+// The point's barycentrics, as at() last moved it: of its object point over its triangle's object corners
+__device__ __forceinline__ float2 barycentric(const Shading& x) {
+    const float3* o = x.scene.objects + 3 * x.point.triangle;
+    const float3 e = o[1] - o[0], f = o[2] - o[0], d = x.object - o[0];
+    const float ee = dot(e, e), ef = dot(e, f), ff = dot(f, f), de = dot(d, e), df = dot(d, f), n = ee * ff - ef * ef;
+    return n > 0 ? make_float2((ff * de - ef * df) / n, (ee * df - ef * de) / n) : make_float2(x.point.s, x.point.t);
+}
+OP op_NAMED(const Shading& x, float3 a) {
+    const unsigned code = unsigned(a.x), output = code % 4;
+    const float4 header = x.scene.attributes[x.info.attributes + code / 4];
+    const unsigned width = __float_as_uint(header.y);
+    if (!width || x.point.triangle == NONE) return make_float3(1, 1, 1) * (output == 2);
+    const float* v = (const float*)(x.scene.attributes + __float_as_uint(header.x))
+        + 3 * width * (x.point.triangle - x.scene.instances[x.point.instance].first);
+    const float2 b = barycentric(x);
+    float c[4] = {0, 0, 0, 1};
+    for (unsigned j = 0; j < width; ++j) c[j] = v[j] + (v[width + j] - v[j]) * b.x + (v[2 * width + j] - v[j]) * b.y;
+    if (width == 1) c[1] = c[2] = c[0];
+    return output == 0 ? make_float3(c[0], c[1], c[2])
+        : make_float3(1, 1, 1) * (output > 1 ? c[3] : width == 2 ? c[0] : (c[0] + c[1] + c[2]) / 3);
+}
+// A normal map's normal, its code's output 0, or a Tangent node's tangent, 1, by a named UV map's tangents and their
+// sign, its code NAMED's; where its mesh lacks them the normal, or 0
+OP op_NAMED_NORMAL_MAP(const Shading& x, float3 a, float3 b) {
+    const unsigned code = unsigned(b.x);
+    const float4 header = x.scene.attributes[x.info.attributes + code / 4];
+    if (!__float_as_uint(header.y) || x.point.triangle == NONE) return code % 4 ? make_float3(0, 0, 0) : x.normal;
+    const float4* v = x.scene.attributes + __float_as_uint(header.x)
+        + 3 * (x.point.triangle - x.scene.instances[x.point.instance].first);
+    const float3 n = transform(x.scene, tangentToWorldNormalMap(a * 2 - make_float3(1, 1, 1),
+        tangentSpace(v, x.tbn.rows[2], barycentric(x).x, barycentric(x).y)), 2, x.info);
+    return isfinite(dot(n, n)) ? n : x.normal;
+}
+// Either step on the stack's top, out of line, one call in the interpreter's switch: the walk around it inlined as
+// without them
+__device__ __noinline__ float3* named(const Shading& x, unsigned code, float3* top) {
+    if (code == NAMED) top[-1] = op_NAMED(x, top[-1]);
+    else --top, top[-1] = op_NAMED_NORMAL_MAP(x, top[-1], top[0]);
+    return top;
+}
+#endif
 OP op_NORMAL(const Shading& x) { return x.normal; }
 OP op_POSITION(const Shading& x) { return x.position; }
 __device__ __forceinline__ void op_SHIFT(Shading& x, float3 a) { // To its own point, by its index
@@ -1019,6 +1068,7 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
         CASE(FOOTPRINT) *top++ = op_FOOTPRINT(x); break;
         CASE(NOISE_EXTRA) top -= 3; top[-1] = op_NOISE_EXTRA(top[-1], top[0], top[1], top[2]); break;
         CASE(HAIR_INFO) top[-1] = op_HAIR_INFO(x, top[-1]); break;
+        case NAMED: case NAMED_NORMAL_MAP: if (used(NAMED) || used(NAMED_NORMAL_MAP)) top = named(x, code, top); break;
 #endif
         CASE(INSTANCER) top[-1] = op_INSTANCER(x, top[-1]); break;
         CASE(NORMAL) *top++ = op_NORMAL(x); break;
