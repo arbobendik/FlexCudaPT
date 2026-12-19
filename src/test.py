@@ -6985,7 +6985,7 @@ assert standard == [('UV',), ('GENERATED',), ('VERTEX_COLOR',)] and flex.read_na
     'standard attributes', standard)
 
 # Named attributes rendered, emitted: the Attribute node's vector of a point attribute (reef's obj_co) and factor of a
-# face one, a Color Attribute node's layer other than the render one
+# face one, a UV Map node's UV map other than the render one, a Color Attribute node's layer other than the render one
 # and its alpha, a missing attribute's alpha as the Attribute node (1) and Color Attribute node (0) read it, and a Bump
 # whose height is a named attribute bending its normal as the same height read from its position
 scene = opened('named', sky=(0, 0, 0))
@@ -6993,7 +6993,7 @@ scene.camera = add(bpy.data.cameras.new('named'), (0, 0, 1))
 scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 2
 add(bpy.data.lights.new('named', 'SUN'), (0, 0, 2), (0.5, 0, 0)).data.energy = 1
 tiles = {}
-for k, name in enumerate(('vector', 'face', 'color', 'alpha', 'missing', 'bumped', 'positioned')):
+for k, name in enumerate(('vector', 'face', 'uv', 'color', 'alpha', 'missing', 'bumped', 'positioned')):
     center = (-0.75 + 0.5 * (k % 4), 0.5 - (k // 4)), 0.2
     data = bpy.data.meshes.new(name)
     bm = bmesh.new()
@@ -7028,6 +7028,10 @@ for k, name in enumerate(('vector', 'face', 'color', 'alpha', 'missing', 'bumped
             add_.inputs[1].default_value = 0.5
             for socket, taker in ((read.outputs['Alpha'], add_.inputs[0]), (layer.outputs['Alpha'],
                     add_.inputs[2]), (add_.outputs[0], emission.inputs[0])): tree.links.new(socket, taker)
+    elif name == 'uv':
+        uv = tree.nodes.new('ShaderNodeUVMap')
+        uv.uv_map = 'second'
+        tree.links.new(uv.outputs[0], emission.inputs[0])
     elif name in ('color', 'alpha'):
         layer = tree.nodes.new('ShaderNodeVertexColor')
         layer.layer_name = 'paint'
@@ -7064,6 +7068,7 @@ bpy.data.meshes['face'].polygons.foreach_get('center', centers)
 seen = [pixels[int((y + tiles['face'][1][0][1] + 1) * SIZE / 2), int((x + tiles['face'][1][0][0] + 1) * SIZE / 2), 0]
     for x, y, _ in centers.reshape(-1, 3)]  # At each face's center
 assert numpy.abs(numpy.array(seen) - numpy.arange(9) / 10).max() < 1e-3, ('named face factor', seen)
+assert numpy.abs(tile('uv')[0] - (0.25, 0.75, 0)).max() < 1e-3, ('named UV map', tile('uv')[0].mean((0, 1)))
 painted = bpy.data.meshes['color'].color_attributes['paint'].data[0].color  # Its bytes as linear floats
 assert numpy.abs(tile('color')[0] - painted[:3]).max() < 1e-3 and numpy.abs(tile('alpha')[0] - painted[3]).max() \
     < 1e-3, ('named color attribute', tile('color')[0].mean((0, 1)), tile('alpha')[0].mean((0, 1)), tuple(painted))
