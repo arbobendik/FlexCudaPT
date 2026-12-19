@@ -1857,7 +1857,9 @@ struct VkScene : IScene {
     bool lampsUsed() { return used(LAMP); }
     bool roughGlassUsed() { return true; }
     bool cameraMediaUsed() { return used(CAMERA_MEDIUM); }
+    float4 sceneSphere() { return float4(0, 0, 0, 0); } // Which no view on Vulkan asks for yet
     bool subsurfaceUsed() { return true; }
+    bool fogSkyUsed() { return used(FOG_SKY); }
     bool passesSeen() { return true; }
     // The volume alone a ray leaving one alone through the face of hit enters: its parent's, NONE for none
     uint outsideAlone(FKHit hit) { return scene.instances[hit.instance_index].parent; }
