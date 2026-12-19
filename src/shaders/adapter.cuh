@@ -276,6 +276,10 @@ static __device__ unsigned closureSlots() {
 static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 origin, unsigned random_state, float width,
     unsigned depth, unsigned lobe, float3 dir, float2 raster) {
     const Scene& scene = hookScene();
+#ifdef BDPT_MODULE // A light path's vertex, flagged LOBE_LIGHT by bidirectional tracing, which no camera path reaches
+    const bool light = lobe & LOBE_LIGHT;
+    lobe &= ~LOBE_LIGHT;
+#endif
     const Hit at = nativeHit(hit);
     const float3 n = smoothNormal(scene, at);
     const Ray ray{depth == 0, false, lobe, float(depth), hit.distance, width, 0,
@@ -286,11 +290,21 @@ static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 ori
     const Op* table = scene.ops + scene.materials[key(scene, at)].program;
     if (used(CLOSURES) && (table->code & CODE) == CLOSURES) {
         surface.closure_offset = closureSlots(), surface.closure_count = table->height;
+#ifdef BDPT_MODULE // A light path's vertex's into the thread's second slots, past every launched thread's first
+        // (main.cpp allocates both), so that the camera path's vertex keeps its own meanwhile
+        if (light) {
+            const uint3 size = optixGetLaunchDimensions();
+            surface.closure_offset += size.x * size.y * size.z * scene.closureCount;
+        }
+#endif
         for (unsigned k = 0; k < table->height; ++k)
             scene.closures[surface.closure_offset + k] = {walkMaterial(shade(scene, at.instance, at.triangle, at.uv.x,
                 at.uv.y, n, dir, ray, false, table[k].texel)), shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y,
                 n, dir, ray, false, table[k].width).emissive.x};
     }
+#ifdef BDPT_MODULE // A light path's vertex writes no guides
+    if (light) return surface;
+#endif
     if (used(GUIDED) && scene.guiding)
         guide(scene, surface, dir, hit.distance, depth, lobe, hitPosition(scene, scene.vertices, at));
     return surface;
@@ -608,14 +622,21 @@ static __device__ float3 fcptMissed(int2 p, FKDomain dom, float scale) {
     return seen / scene.settings.paths;
 }
 // Added to the pixel's sum: the initial pass's with its sample counted, the spatial pass's without; through a custom
-// camera times the throughput of the pixel's own sample, which its own thread stored as the initial pass drew it
+// camera times the throughput of the pixel's own sample, which its own thread stored as the initial pass drew it. A
+// bidirectional launch's atomically, as other pixels' light paths splat onto it meanwhile
 static __device__ void fcptAddColor(int2 p, float4 color) {
+#ifdef BDPT_MODULE
+    float4& total = hookScene().accumulation[pixelIndex(p)];
+    atomicAdd(&total.x, color.x), atomicAdd(&total.y, color.y), atomicAdd(&total.z, color.z);
+    atomicAdd(&total.w, color.w);
+#else
 #ifdef EXTENDED
     const float3 through = hookScene().lensed ? hookScene().lensed[pixelIndex(p)] : make_float3(1, 1, 1);
     color = make_float4(color.x * through.x, color.y * through.y, color.z * through.z, color.w);
 #endif
     float4& sum = hookScene().accumulation[pixelIndex(p)];
     sum = make_float4(sum.x + color.x, sum.y + color.y, sum.z + color.z, sum.w + color.w);
+#endif
 }
 static __device__ unsigned fcptQueuedShifts(unsigned index) { return hookScene().queue[index]; }
 // Path regeneration: a launch's items, each thread's own pixel's the first, the next taken by the queue's first word,
@@ -649,5 +670,101 @@ static __device__ unsigned fcptWaveKey(FKHit hit) {
     const unsigned n = hookScene().waveKeyCount;
     return hit.instance_index == NONE ? n - 1 : min(hookScene().materials[hit.is_point_light // A lamp's material's slot
         ? hookScene().count + 1 + hit.instance_index : key(hookScene(), nativeHit(hit))].program, n - 2);
+}
+#endif
+#ifdef BDPT_MODULE
+// A bidirectional view's camera, perspective alone (main.cpp): a pinhole, or a thin lens of aperture() over its disk or
+// polygon, as pbrt-v3's PerspectiveCamera has its importance. Its image plane at depth d along forward spans the
+// half-axes x and y, A_z1 = 4 |x| |y| / d^2 at depth 1; the lens's area, a pinhole's 1. A ray along dir at cosine c to
+// forward: pdf_dir = 1 / (A_z1 c^3) over solid angle, pdf_pos = 1 / lens area, importance We = 1 / (A_z1 area c^4),
+// so that a camera ray's We c / (pdf_pos pdf_dir) is 1, as the camera paths' throughput starts; We over the whole
+// image, so that a light path's splats sum to the pixels' means over the samples, one light path each
+static __device__ float3 cameraForward(const Camera& camera) { return normalize(cross(camera.y, camera.x)); }
+static __device__ float imageArea(const Camera& camera) {
+    const float depth = dot(camera.z, cameraForward(camera));
+    return 4 * length(camera.x) * length(camera.y) / (depth * depth);
+}
+static __device__ float lensArea(const Lens& lens) { // aperture()'s: the disk's, or the polygon's of its blades
+    if (!(lens.aperture > 0)) return 1;
+    const float r2 = lens.aperture * lens.aperture;
+    return (lens.blades >= 3 ? 0.5f * lens.blades * r2 * sinf(2 * PI / lens.blades) : PI * r2) / lens.ratio;
+}
+// The pixel a ray from the lens point o along dir reaches: through the focus plane's point, which the pinhole sees
+// there, a pinhole's own; (-1, -1) off the image
+static __device__ float2 rasterOf(const Camera& camera, float3 o, float3 dir, float c) {
+    [[maybe_unused]] const Projection& cameraProjection = hookScene().cameraProjection; // None: perspective alone
+    const float3 q = camera.lens.aperture > 0 ? o + dir * (camera.lens.focus / c) : o + dir;
+    const float2 raster = project(VIEW(camera), q, imageSize());
+    return raster.x >= 0 && raster.y >= 0 && raster.x < hookScene().width && raster.y < hookScene().height ? raster
+        : make_float2(-1, -1);
+}
+// A light path's vertex p connected to the camera (t = 1): a lens point by u, as aperture() draws it from its pair,
+// the start of the ray from it toward p on the near plane, the pixel that ray reaches, its importance, and the lens
+// point's density over solid angle at p; no importance where p is behind, off the image or outside the near and far
+// planes
+static __device__ CameraSample fcptSampleCamera(float3 p, float2 u) {
+    const Camera& camera = hookScene().camera;
+    float3 o = camera.origin;
+    if (camera.lens.aperture > 0) {
+        const float2 point = aperture(camera.lens, u);
+        o = o + normalize(camera.x) * point.x + normalize(camera.y) * point.y;
+    }
+    const float3 d = p - o;
+    const float distance = length(d);
+    const float3 dir = d / distance;
+    const float c = dot(dir, cameraForward(camera)), area = lensArea(camera.lens);
+    CameraSample sample{};
+    sample.origin = o, sample.start = o, sample.raster = make_float2(-1, -1);
+    if (!(c > 0) || !(distance > 0)) return sample;
+    sample.start = o + dir * (camera.lens.near / c), sample.raster = rasterOf(camera, o, dir, c);
+    const float depth = distance * c; // Along forward, between the planes
+    if (sample.raster.x < 0 || depth < camera.lens.near || depth > camera.lens.far) return sample;
+    sample.importance = 1 / (imageArea(camera) * area * c * c * c * c);
+    sample.pdf = distance * distance / (c * area);
+    return sample;
+}
+// The camera's density of a camera ray starting at x0 along dir over solid angle, which it drew from its lens point:
+// that point, back from the near plane; none off the image
+static __device__ CameraPdf fcptCameraPdf(float3 x0, float3 dir) {
+    const Camera& camera = hookScene().camera;
+    const float c = dot(dir, cameraForward(camera));
+    CameraPdf pdf{};
+    pdf.origin = x0;
+    if (!(c > 0)) return pdf;
+    pdf.origin = x0 - dir * (camera.lens.near / c);
+    if (rasterOf(camera, pdf.origin, dir, c).x >= 0) pdf.pdf_dir = 1 / (imageArea(camera) * c * c * c);
+    return pdf;
+}
+// Where light paths start (main.cpp): the sun's lamp, NONE for none, then the shares of the sky and of the sun, then
+// whether the scene has volumes (bit 0) and the light paths per sample asked (past it)
+static __device__ uint4 fcptBdptLights() {
+    const unsigned* starts = hookScene().starts;
+    return make_uint4(starts[0], starts[1], starts[2], starts[3]);
+}
+// An emitter by u over the CDF of their power (main.cpp), its light slot, NONE for none; a slot's share of that power
+static __device__ unsigned fcptBdptPick(float u) {
+    const Scene& scene = hookScene();
+    if (!scene.pickCount) return NONE;
+    unsigned low = 0, high = scene.pickCount - 1;
+    while (low < high) {
+        const unsigned middle = (low + high) / 2;
+        if (scene.pickCdf[middle] > u) high = middle;
+        else low = middle + 1;
+    }
+    return scene.pickSlots[low];
+}
+static __device__ float fcptBdptShare(unsigned j) { return j == NONE ? 0 : hookScene().slotShares[j]; }
+// The sphere about the scene's triangles and strands (main.cpp's boundingSphere): its center and radius
+static __device__ float4 fcptSceneSphere() {
+    const Scene& scene = hookScene();
+    return make_float4(scene.sphereCenter.x, scene.sphereCenter.y, scene.sphereCenter.z, scene.sphereRadius);
+}
+// A light path's contribution to the pixel at raster, of the 1 px box filter the camera's jitter draws: added to its
+// sum, its samples not counted, as every pixel's sample traces one light path
+static __device__ void fcptSplat(float2 raster, float3 value) {
+    const int2 p = make_int2(int(floorf(raster.x)), int(floorf(raster.y)));
+    if (!onImage(p)) return;
+    float4& total = hookScene().accumulation[pixelIndex(p)];
+    atomicAdd(&total.x, value.x), atomicAdd(&total.y, value.y), atomicAdd(&total.z, value.z);
 }
 #endif
