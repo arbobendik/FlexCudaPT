@@ -1612,7 +1612,8 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
             before, at, &state, MediumRay{ray.camera, ray.lobe, unsigned(ray.depth), ray.length, ray.width}, false,
             &dropped);
         const float3 n = smoothNormal(scene, hit);
-        const Ray shadowed{ray.camera, true, ray.lobe, ray.depth + 1, occluder};
+        const bool shadow = !(mask & ~SHADOWS); // Else a segment of SMS's, whose layers a path's ray meets
+        const Ray shadowed{ray.camera && shadow, shadow, ray.lobe, ray.depth + 1, occluder};
         const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed);
         float3 through = occluding(toward, surface);
         const Op* table = scene.ops + scene.materials[key(scene, hit)].program;
@@ -1851,6 +1852,17 @@ extern "C" __global__ void __raygen__regen() { restir_initial_regen_hook(optixGe
 extern "C" __device__ Shift __direct_callable__regen(const Domain* dom, const Reservoir* r, float scale,
     Selection* sel) {
     return walk_regen_hook(fkDomain(*dom), *r, scale, sel);
+}
+#endif
+
+#ifdef EXTENDED
+// SMS's direct callable: FlexKernels' manifoldSample compiled once beside the walk that calls it (adapter.cuh), its
+// record holding that walk's scene; none without MANIFOLD. Its vertex the type manifold_hook takes
+template <class T> struct FirstParameter;
+template <class R, class A, class... B> struct FirstParameter<R(A, B...)> { using type = A; };
+extern "C" __device__ float3 __direct_callable__manifold(const FirstParameter<decltype(manifold_hook)>::type* v,
+    unsigned seed, float3 throughput, float3 spectral_weight) {
+    return fcptManifoldUsed() ? manifold_hook(*v, seed, throughput, spectral_weight) : make_float3(0, 0, 0);
 }
 #endif
 
