@@ -714,7 +714,7 @@ def bounds(expression, boxes, memo):
         else [bounds(o, boxes, memo) for o in operands[:1]] if name == 'GRID' else [bounds(o, boxes, memo)
         for o in operands[1:3]] if name == 'NOISE' else [bounds(o, boxes, memo) for o in operands]  # A noise's range
     # whatever its point, a grid's its point's in a majorant cell
-    product = lambda a, b: (numpy.min(c := [x * y for x in a for y in b], 0), numpy.max(c, 0))
+    product = lambda a, b: (numpy.min(c := numpy.broadcast_arrays(*[x * y for x in a for y in b]), 0), numpy.max(c, 0))
     if None in parts: box = None
     elif name in boxes: box = boxes[name]
     elif name in READS and name != 'BAKED':
@@ -735,12 +735,16 @@ def bounds(expression, boxes, memo):
         # reads past its faces)
         size = numpy.array(operands[1].size)
         values = operands[1].values.reshape(size[::-1])
-        low = numpy.floor(parts[0][0] * size - 0.5).astype(int) - 1
-        high = numpy.ceil(parts[0][1] * size - 0.5).astype(int) + 1
-        near, far = numpy.clip(low, 0, size - 1), numpy.clip(high, 0, size - 1)
-        reached = values[near[2]:far[2] + 1, near[1]:far[1] + 1, near[0]:far[0] + 1].ravel()
-        if (low < 0).any() or (high > size - 1).any() or not reached.size: reached = numpy.append(reached, 0)
-        box = numpy.full(3, reached.min()), numpy.full(3, reached.max())
+        def reach(point_low, point_high):
+            low = numpy.floor(point_low * size - 0.5).astype(int) - 1
+            high = numpy.ceil(point_high * size - 0.5).astype(int) + 1
+            near, far = numpy.clip(low, 0, size - 1), numpy.clip(high, 0, size - 1)
+            reached = values[near[2]:far[2] + 1, near[1]:far[1] + 1, near[0]:far[0] + 1].ravel()
+            if (low < 0).any() or (high > size - 1).any() or not reached.size: reached = numpy.append(reached, 0)
+            return reached.min(), reached.max()
+        rows = numpy.broadcast_arrays(*parts[0])  # Of one cell, or a row each of many (majorant_cells())
+        reached = numpy.array([*map(reach, *map(numpy.atleast_2d, rows))])
+        box = tuple(numpy.repeat(reached[:, k:k + 1], 3, -1).reshape(rows[0].shape) for k in (0, 1))
     elif name == 'IES':  # Cubic in each angle by weights of absolute sum at most 5 / 4, clamped at 0
         box = numpy.zeros(3), numpy.full(3, 25 / 16 * numpy.abs(table(operands[1])[1:]).max())
     elif name == 'GRID':  # Its voxels, and the 0 read past its faces
@@ -767,30 +771,37 @@ def bounds(expression, boxes, memo):
     elif name in ('MAXIMUM', 'MINIMUM'):
         pick = numpy.maximum if name == 'MAXIMUM' else numpy.minimum
         box = pick(parts[0][0], parts[1][0]), pick(parts[0][1], parts[1][1])
-    elif name == 'POWER': box = tuple(numpy.sort((parts[0][0] ** parts[1][0], parts[0][1] ** parts[1][0]), 0)) \
+    elif name == 'POWER': box = tuple(numpy.sort(numpy.broadcast_arrays(parts[0][0] ** parts[1][0], parts[0][1] **
+        parts[1][0]), 0)) \
         if (parts[0][0] >= 0).all() and (parts[1][0] == parts[1][1]).all() and ((parts[1][0] >= 0) | (parts[0][0] > 0)
         ).all() else None  # Monotone in a base above 0 by a constant exponent, so between its ends' powers
     elif name == 'NOISE':  # The renderer's: a blend of its corners' gradients by weights of sum 1, so within the
         # largest a corner's gradient reaches (8 at 1D, 1 + 2 at 2D, 2 at 3D, 3 at 4D, offsets within 1) by its scale;
         # normalized fractal Brownian motion within half of that about 0.5, unnormalized by its octaves' amplitudes
         # summed; its dimensions a constant of vector(w, dimensions, 0) as noise() makes it
-        (_, params), (least, extra) = parts
         dims = channel(operands[3], 1)
         dims = int(dims) if dims is not None else None
-        kind = int(extra[2])
         bound = (2, 1.985, 1.964, 2.503)[dims - 1] if dims in (1, 2, 3, 4) else None
-        roughness, octaves = max(params[1], 0), math.ceil(min(max(params[0], 0), 15)) + 1
-        amplitudes = sum(roughness ** k for k in range(octaves))
-        box = None if bound is None or least[2] != extra[2] or kind > 1 else tuple(numpy.full(3, v) for v in (
-            (0.5 - bound / 2, 0.5 + bound / 2) if kind == 0 else (-bound * amplitudes, bound * amplitudes)))
+        def ranged(params, least, extra):
+            kind = int(extra[2])
+            roughness, octaves = max(params[1], 0), math.ceil(min(max(params[0], 0), 15)) + 1
+            amplitudes = sum(roughness ** k for k in range(octaves))
+            return None if bound is None or least[2] != extra[2] or kind > 1 else (0.5 - bound / 2, 0.5 + bound / 2) \
+                if kind == 0 else (-bound * amplitudes, bound * amplitudes)
+        rows = numpy.broadcast_arrays(parts[0][1], *parts[1])  # Of one cell, or a row each of many
+        ranges = [*map(ranged, *map(numpy.atleast_2d, rows))]
+        box = None if None in ranges else tuple(numpy.repeat(numpy.array(ranges)[:, k:k + 1], 3, -1).reshape(
+            rows[0].shape) for k in (0, 1))
     elif name == 'DOT_PRODUCT':
         low, high = product(*parts)
-        box = numpy.full(3, low.sum()), numpy.full(3, high.sum())
+        box = tuple(numpy.repeat(v.sum(-1, keepdims=True), 3, -1) for v in (low, high))
     elif name in ('SINE', 'COSINE'):  # Its values at the ends and at the extrema between, two of which span [-1, 1]
         f, c = (numpy.sin, math.pi / 2) if name == 'SINE' else (numpy.cos, 0)
+        lows, highs = numpy.broadcast_arrays(*parts[0])
         at = [f([low, high, *(c + k * math.pi for k in range(math.ceil((low - c) / math.pi),
-            math.floor((high - c) / math.pi) + 1)[:2])]) for low, high in zip(*parts[0])]
-        box = numpy.array([min(v) for v in at]), numpy.array([max(v) for v in at])
+            math.floor((high - c) / math.pi) + 1)[:2])]) for low, high in zip(lows.ravel(), highs.ravel())]
+        box = numpy.array([min(v) for v in at]).reshape(lows.shape), numpy.array([max(v) for v in at]).reshape(
+            lows.shape)
     elif name == 'DIVIDE':  # By a divisor of one sign alone, else unbounded
         box = product(parts[0], (1 / parts[1][1], 1 / parts[1][0])) if ((parts[1][0] > 0) | (parts[1][1] < 0)).all() \
             else None
@@ -804,9 +815,9 @@ def bounds(expression, boxes, memo):
 # Of the volume of a material filling an instance, varying from point to point (any of its absorption, density and
 # scattering color not a constant) or emitting, which the renderer gathers tracking it: the largest extinction it
 # reaches, (scatter + 1 - absorption) density as the renderer makes it, inside the boxes its point inputs span, 0 for
-# one neither; for one no rule bounds, an error naming the material, as the renderer tracks such a volume under that
-# bound and no guess; of one emitting, at least as many collisions across its points as GLOW_COLLISIONS, as each
-# gathers its emission
+# one neither, its constant one in a cell; for one no rule bounds, an error naming the material, as the renderer tracks
+# such a volume under that bound and no guess; of one emitting, at least as many collisions across its points as
+# GLOW_COLLISIONS, as each gathers its emission
 GLOW_COLLISIONS = 4
 def medium(material, boxes):
     absorption, density, scatter, glow = MEDIA.get(media_key(material), (0, 0, 0, 0))
@@ -818,16 +829,21 @@ def medium(material, boxes):
         case ('SUBTRACT', 1, ('MULTIPLY', ('SUBTRACT', 1, a), ('MAXIMUM', 0, ('SUBTRACT', 1, s)))):
             extinction = 'MAXIMUM', s, ('ADD', ('SUBTRACT', 1, a), ('MULTIPLY', s, a))
     absorption, density, scatter, glow = (fold(part) for part in (absorption, density, scatter, glow))
-    if not any(isinstance(part, tuple) for part in (absorption, density, scatter)) and not nonzero(glow): return 0.0
+    if 'CELL' not in boxes and not any(isinstance(part, tuple) for part in (absorption, density, scatter)) and \
+            not nonzero(glow): return 0.0
     box = bounds(('MULTIPLY', fold(extinction), density), boxes, {})
     if box is None: raise ValueError(f"Flex: the volume of material '{material.name}' varies by steps no bound is "
         'known for, so its density has no largest value to track it under')
     # An extinction bounded to one gray value is the medium's own, constant, proven so by the bound's conservatism: the
     # renderer, told so by its sign, draws free flights from it exactly
-    if numpy.all(box[0] == box[1]) and numpy.ptp(box[1]) == 0 and box[1][0] > 0: return -float(box[1][0])
     whole = boxes.get('WHOLE', boxes['POSITION'])  # A cell's: its volume's whole box
     least = GLOW_COLLISIONS / numpy.linalg.norm(whole[1] - whole[0]) if nonzero(glow) else 0
-    return max(float(box[1].max()), least, 0.0)
+    def kind(low, high):
+        if numpy.all(low == high) and numpy.ptp(high) == 0 and high[0] > 0: return -float(high[0])
+        return max(float(high.max()), least, 0.0)
+    low, high = numpy.broadcast_arrays(*box)  # Of one box, or a row each of many cells' (majorant_cells())
+    kinds = [*map(kind, *map(numpy.atleast_2d, (low, high)))]
+    return kinds[0] if low.ndim == 1 else numpy.array(kinds)
 
 # Of a varying volume's materials over its box (as medium() takes it) and its object's matrix: the largest extinction
 # in each of MAJORANT_CELLS^3 cells of its generated box, x fastest, after that box's corners, which the renderer tracks
@@ -835,15 +851,18 @@ def medium(material, boxes):
 MAJORANT_CELLS = 16
 def majorant_cells(materials, boxes, matrix):
     n, (olow, ohigh), (glow, ghigh) = MAJORANT_CELLS, boxes['OBJECT'], boxes['GENERATED']
-    corners, cells = numpy.array([(i & 1, i >> 1 & 1, i >> 2) for i in range(8)]), numpy.zeros((n, n, n), 'f')
-    for z, y, x in numpy.ndindex(n, n, n):
+    corners, matrix, rows = numpy.array([(i & 1, i >> 1 & 1, i >> 2) for i in range(8)]), numpy.array(matrix), []
+    for z, y, x in numpy.ndindex(n, n, n):  # Each cell's boxes, a row each, x fastest
         a, b = numpy.array((x, y, z)) / n, numpy.array((x + 1, y + 1, z + 1)) / n
         low, high = olow + a * (ohigh - olow), olow + b * (ohigh - olow)
-        world = (numpy.array(matrix) @ numpy.c_[low + corners * (high - low), numpy.ones(8)].T)[:3].T
-        cell = {'POSITION': (world.min(0), world.max(0)), 'OBJECT': (low, high), 'CELL': True,
-            'GENERATED': (glow + a * (ghigh - glow), glow + b * (ghigh - glow)), 'WHOLE': boxes['POSITION']}
-        cells[z, y, x] = max(abs(medium(m, cell)) for m in materials)
-    return numpy.concatenate((glow, ghigh, cells.ravel())).astype('f')
+        world = (matrix @ numpy.c_[low + corners * (high - low), numpy.ones(8)].T)[:3].T
+        rows.append((world.min(0), world.max(0), low, high, glow + a * (ghigh - glow), glow + b * (ghigh - glow)))
+    position_low, position_high, object_low, object_high, generated_low, generated_high = map(numpy.array, zip(*rows))
+    cell = {'POSITION': (position_low, position_high), 'OBJECT': (object_low, object_high), 'CELL': True,
+        'GENERATED': (generated_low, generated_high), 'WHOLE': boxes['POSITION']}
+    # Every cell's at once, each material's expressions folded and bounded once over the rows
+    cells = numpy.max([numpy.broadcast_to(numpy.abs(medium(m, cell)), n ** 3) for m in materials], 0)
+    return numpy.concatenate((glow, ghigh, cells)).astype('f')
 
 BAKE_TOLERANCE = 2 ** -9  # Most a bake over UV space strays from shading live: a fifth of its test's seed floor (0.011)
 
@@ -3939,6 +3958,8 @@ class Flex(bpy.types.RenderEngine):
                 filling = [slotted(ob)[k].material for k in sorted(set(index.tolist())) if k < len(slotted(ob))
                     and (slotted(ob)[k].material or ob.type == 'VOLUME')]
                 kinds = [medium(material, boxes) for material in filling]
+                if any(kinds):  # One varying, all are tracked under one bound: the constant ones' in it, as in cells
+                    kinds = [kind or medium(m, {**boxes, 'CELL': True}) for kind, m in zip(kinds, filling)]
                 exact = kinds and kinds[0] < 0 and kinds.count(kinds[0]) == len(kinds)  # As all its volumes are, alike
                 media = (*space[0], *space[1]), kinds[0] if exact else max([0, *map(abs, kinds)])
                 if media[1] > 0:  # Varying: its majorant cells
