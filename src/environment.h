@@ -20,8 +20,7 @@ struct LuminanceCDF {
             for (unsigned x = 0; x < width; ++x) {
                 const float4 a = rows[size_t(y - first) * width + x];
                 double& cell = cells[size_t(y / scale) * w + x / scale];
-                cell = cell + (0.299 * double(_Float16(a.x)) + 0.587 * double(_Float16(a.y)) + 0.114 * double(
-                    _Float16(a.z))) * sine;
+                cell = cell + (0.299 * double(a.x) + 0.587 * double(a.y) + 0.114 * double(a.z)) * sine;
             }
         }
     }
