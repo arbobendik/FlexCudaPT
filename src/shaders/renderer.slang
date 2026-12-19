@@ -1968,11 +1968,6 @@ struct VkScene : IScene {
     Scene* previousScene() { return scene.frame == 0 ? scene.anchor : scene; }
     uint2 renderSize() { return uint2(scene.width, scene.height); }
     uint frame() { return scene.frame; }
-    // Camera matrices the passes ask for, unused: pixelOf draws each camera ray
-    float3x3 viewMatrix() { return float3x3(float3(0), float3(0), float3(0)); }
-    float3 cameraPosition() { return float3(0); }
-    float3x3 prevViewMatrix() { return float3x3(float3(0), float3(0), float3(0)); }
-    float3 prevCameraPosition() { return float3(0); }
     int4 pairing(int2 texel, uint t) {
         int8_t* delta = scene.pairing[t] + 2 * (texel.y * PAIRING_SIZES[t] + texel.x);
         return int4(delta[0], delta[1], 0, 0);
