@@ -3321,10 +3321,11 @@ class Flex(bpy.types.RenderEngine):
             segments.append(numpy.column_stack((segment + sum(map(len, points)), strand[segment]
                 + sum(map(len, hairs)))))
             bounds.append(numpy.hstack(box))
-            roots.append(numpy.column_stack(((numpy.cumsum(count) - count + sum(map(len, points))).astype('I').view(
-                'f'), count.view('f'), numpy.random.default_rng(0).random(len(count), 'f'), numpy.zeros(len(count)),
-                numpy.vstack([numpy.empty((0, 2)), *uvs]), numpy.zeros((len(count), 2)), numpy.vstack([
-                numpy.empty((0, 4)), *colors]))).astype('f'))
+            roots.append(numpy.column_stack((numpy.zeros((len(count), 2)), numpy.random.default_rng(0).random(len(
+                count), 'f'), numpy.zeros(len(count)), numpy.vstack([numpy.empty((0, 2)), *uvs]), numpy.zeros((len(
+                count), 2)), numpy.vstack([numpy.empty((0, 4)), *colors]))).astype('f'))
+            roots[-1].view('I')[:, :2] = numpy.column_stack((numpy.cumsum(count) - count + sum(map(len, points)),
+                count))  # As bits, which Blender would flush to 0 through floats, as denormals
             low, high = (p[:, :3].min(0), p[:, :3].max(0)) if ob.type == 'CURVES' and len(p) else (numpy.array(
                 ob.data.texspace_location) - ob.data.texspace_size, numpy.array(ob.data.texspace_location)
                 + ob.data.texspace_size) if ob.type == 'MESH' else (numpy.zeros(3), numpy.ones(3))
