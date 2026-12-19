@@ -48,7 +48,7 @@ static __device__ __noinline__ float3 fcptShadowTransmittanceIn(FKRay ray, float
 static __device__ __noinline__ FKSurface fcptLightSurfaceAt(FKHit hit, float3 point, unsigned random_state, float3 dir,
     unsigned depth, float length);
 static __device__ float3 fcptLightEmission(unsigned light, float2 uv, bool back);
-static __device__ __noinline__ FKSurface fcptSurfaceAt(FKHit hit, float3 origin, unsigned random_state);
+static __device__ __noinline__ FKSurface fcptSurfaceAt(FKHit hit, float3 origin, unsigned random_state, float3 dir, float length);
 static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 origin, unsigned random_state, float width,
     unsigned depth, unsigned lobe, float3 dir, float2 raster);
 static __device__ __forceinline__ bool fcptHairUsed();
