@@ -33,7 +33,7 @@ static __device__ __noinline__ float3 fcptShadowTransmittanceIn(FKRay ray, float
 static __device__ __noinline__ FKSurface fcptLightSurfaceAt(FKHit hit, float3 point, unsigned random_state, float3 dir,
     unsigned depth, float length);
 static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 origin, unsigned random_state, float width,
-    unsigned layer, unsigned depth, unsigned lobe, float3 dir, float2 raster);
+    unsigned depth, unsigned lobe, float3 dir, float2 raster);
 struct SampleBSDF;  // FlexKernels' sampled BSDF, which the hair hooks hand back
 static __device__ __forceinline__ bool fcptHairUsed();
 static __device__ __forceinline__ bool fcptDispersionUsed();
@@ -48,7 +48,6 @@ static __device__ __forceinline__ bool fcptFlagsEscapes();
 static __device__ SampleBSDF fcptConnectHair(float3 hair, float3 albedo, float3 tint, float3 in_dir, float3 out_dir);
 static __device__ SampleBSDF fcptSampleHair(float3 hair, float3 albedo, float3 tint, float3 in_dir,
     unsigned random_state);
-static __device__ unsigned fcptLayers(FKHit hit);
 static __device__ float fcptMajorant(unsigned filling);
 static __device__ float4 fcptMajorantCells(unsigned filling, float3 p);
 static __device__ float fcptMajorantCell(unsigned filling, unsigned cell);
