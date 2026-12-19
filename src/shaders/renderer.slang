@@ -27,7 +27,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES };
+    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -38,7 +38,8 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
 // COAT a coat's weight, roughness and IOR, its tint and normal following; FOOTPRINT the width of OSL's derivatives at
 // the hit, as Cycles' ray differentials; LAMP, which no program takes, a scene with lamps; CLOSURES, one per closure at
 // the start of a material's program whose Mix and Add Shaders keep several, which shading passes; IES an IES profile's
-// intensity along a vector, its counts, wrap flags, angles and intensities floats from texel on
+// intensity along a vector, its counts, wrap flags, angles and intensities floats from texel on; CAMERA_MEDIUM, which no
+// program takes, a scene with a volume or a world volume the camera may start in
 struct Op { Code code; float3 value; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 static const uint CODE = 255;
@@ -1782,6 +1783,7 @@ struct VkScene : IScene {
     bool hairUsed() { return used(HAIR); }
     bool dispersionUsed() { return used(DISPERSION); }
     bool lampsUsed() { return used(LAMP); }
+    bool cameraMediaUsed() { return used(CAMERA_MEDIUM); }
     // The volume alone a ray leaving one alone through the face of hit enters: its parent's, NONE for none
     uint outsideAlone(FKHit hit) { return scene.instances[hit.instance_index].parent; }
     FKMedium cameraMedium(float3 direction, float distance, out uint2 filling) {

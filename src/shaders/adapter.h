@@ -38,6 +38,7 @@ struct SampleBSDF;  // FlexKernels' sampled BSDF, which the hair hooks hand back
 static __device__ __forceinline__ bool fcptHairUsed();
 static __device__ __forceinline__ bool fcptDispersionUsed();
 static __device__ __forceinline__ bool fcptLampsUsed();
+static __device__ __forceinline__ bool fcptCameraMediaUsed();
 static __device__ __forceinline__ constexpr bool fcptShadowFirst();
 static __device__ __forceinline__ bool fcptWorldReadsPath();
 static __device__ __forceinline__ bool fcptFlagsEscapes();
