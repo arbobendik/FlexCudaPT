@@ -2758,7 +2758,7 @@ def shade(material, program, filler=False):
     # programs first, which the CLOSURES steps starting its own program name, with their count
     mixed = [(weight, part) for weight, part in (closures(output.inputs['Surface']) if output and not filler else ())
         if isinstance(fold(weight), tuple) or numpy.any(fold(weight))]
-    prefix = []
+    prefix, shut = [], True  # Shut: every closure opaque, a shadow ray then passing none of the mix
     for weight, part in mixed if len(mixed) > 1 else ():
         parts = composed(displaced(part))[1]
         # Its normal not shaded: its slot keeps its material and weight, the walk bends it by the row's. Its other
@@ -2768,10 +2768,11 @@ def shade(material, program, filler=False):
         for e in walked(parts[1:]):
             if e[0] in READS and expression_key(e, memo) in normal: unfiltered(e, set())
         parts[0] = ('NORMAL',)
-        prefix.append(([*OPS].index('CLOSURES'), program(program(parts, emitted=False), parts, cut=False)[1],
-            program([*BLACK[:4], weight, *BLACK[5:]])[1], len(mixed)))
+        closure = program(program(parts, emitted=False), parts, cut=False)
+        shut = shut and bool(closure[2] & 1)
+        prefix.append(([*OPS].index('CLOSURES'), closure[1], program([*BLACK[:4], weight, *BLACK[5:]])[1], len(mixed)))
     # Cut first, so the bakes the cut makes come before the row
-    row = program(program(attribute, emitted=False), attribute, cut=False, prefix=prefix)
+    row = program(program(attribute, emitted=False), attribute, cut=False, prefix=prefix, shut=shut)
     # Light sampling reads the emission alone, its colors associated as in the row's program
     return *row, program([*BLACK[:4], base[4], *BLACK[5:]], [*base, *volume])[1]
 
@@ -3293,8 +3294,9 @@ class Flex(bpy.types.RenderEngine):
                 return 'BUMP', *(bake(part, memo) for part in (normal, height, first, second, factors))
             return 'BUMP', bake(normal, memo), height, first, second, bake(factors, memo)
         # Counted, then emitted keeping what it uses again, its colors associated as in the surface reads, its units
-        def program(surface, reads=None, cut=not moved, emitted=True, prefix=()):  # baked, but in an update of moves:
-            # its bakes the last's; with emitted false only cut; prefix the steps it starts with
+        def program(surface, reads=None, cut=not moved, emitted=True, prefix=(), shut=True):  # baked, but in an update
+            # of moves: its bakes the last's; with emitted false only cut; prefix the steps it starts with, shut where
+            # its closures are all opaque
             surface = [skied(attribute, memo) for memo in [{}] for attribute in surface]  # Skies' chains read once
             surface, alpha, uses, slots, keyed = fold(surface), set(alpha_reads(reads or surface)), {}, {}, {}
             derived.update(differentiated(surface))
@@ -3353,9 +3355,10 @@ class Flex(bpy.types.RenderEngine):
                 spilled = max(crowded, key=lambda s: last[s] - stored[s])
                 uses[next(key for key, slot in slots.items() if slot == spilled)][0] = 1
             ops[first:first] = prefix
-            # Opaque where it covers and passes nothing whatever the point: coverage 1, and ior not 1 or transparency 0
+            # Opaque where it covers and passes nothing whatever the point: coverage 1, and ior not 1 or transparency 0;
+            # a mix where its closures each are, its row's blended ior passing for none of theirs
             scalar = lambda k: None if isinstance(surface[k], tuple) else numpy.float32(triple(surface[k])[0])
-            opaque = scalar(9) == 1 and (scalar(6) not in (None, 1) or scalar(5) == 0)
+            opaque = scalar(9) == 1 and (scalar(6) not in (None, 1) or scalar(5) == 0) and (not prefix or shut)
             # A caster of manifold sampling, whose paths through it the walk drops for SMS's: only where SMS evaluates
             # the very BSDF the walk would there, whatever the point: one closure covering whole, of transmission,
             # ior and low roughness constant, its normal neither mapped nor bumped, isotropic and uncoated
