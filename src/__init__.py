@@ -3942,7 +3942,7 @@ class Flex(bpy.types.RenderEngine):
         # Return export's temporary buffers to the OS before the renderer compiles shaders beside Blender
         del columns, materials, texels, images, majorants
         if bpy.app.background:
-            for image in bpy.data.images: image.buffers_free()
+            for image in bpy.data.images: image.is_dirty or image.buffers_free()  # Edits kept
         gc.collect()
         if os.name == 'posix' and hasattr(proc := ctypes.CDLL(None), 'scalable_allocation_command'):
             proc.scalable_allocation_command(0, None)
