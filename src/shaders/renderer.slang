@@ -2034,10 +2034,6 @@ struct VkScene : IScene {
         return q < 0 ? int2(-1) : int2(q % int(scene.width), q / int(scene.width));
     }
     uint4 reservoirTemporal(int2 q, uint layer) { return scene.temporalHead[index(q)]; }
-    // Temporal output, background and color store: no pass here calls them
-    uint isTemporal() { return 0; }
-    float3x3 invViewMatrix() { return float3x3(float3(0), float3(0), float3(0)); }
-    void storeColor(int2 p, uint layer, float4 color) {}
     bool restirUsed() { return scene.settings.restir != 0; }
     // The world seen along a path whose camera ray hits nothing, at its share of the pixel's paths; none blind
     float3 missed(int2 p, FKDomain dom, float scale) {
