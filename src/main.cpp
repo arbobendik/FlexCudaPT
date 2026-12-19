@@ -258,6 +258,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         int held = -1; // That PTX, open and locked shared while the tier lives, so that boundNative leaves its set
         struct Wave { OptixModule module; OptixProgramGroup groups[5]; OptixPipeline pipeline; bool failed; };
         Wave waves[2]; std::string wavePtx; // One wave module per ReSTIR mode (off/on, bound in params.restir)
+        // Its bidirectional module, of the built-in PTX at the tier's op set, compiled once a bidirectional view asks:
+        // its raygen, sample callable, any-hit and lamps' and strands' intersection programs and its own pipeline
+        struct Bdpt { OptixModule module; OptixProgramGroup groups[5]; OptixPipeline pipeline; bool failed; } bdpt;
 
     };
     // SBT records carrying scene: first the anchor's, scene in the BVH, triangles and lights its reservoirs were last
@@ -265,18 +268,25 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     struct alignas(OPTIX_SBT_RECORD_ALIGNMENT) Record { char header[OPTIX_SBT_RECORD_HEADER_SIZE]; Scene data; };
     // after them the walk's three, holding the scene its hooks read: the first pass's, the pass's; then the shift's,
     // the pass's and the anchor's, uploaded with them
-    Record records[PASSES + 8]{}; // Then a regenerating launch's initial pass's, its waves', and their walk's
+    Record records[PASSES + 9]{}; // Then a regenerating launch's initial pass's, its waves', their walk's, and a
+    // bidirectional launch's
     Record* const walk = records + PASSES + 1;
     const CUdeviceptr table = allocate(sizeof(records));
     struct alignas(OPTIX_SBT_RECORD_ALIGNMENT) HitRecord { // The triangles', then the strands' and the lamps' with
         char header[OPTIX_SBT_RECORD_HEADER_SIZE]; const Instance* instances; const unsigned* segments; // what their
         const float4 *points, *lamps; // programs read
-    } hit[3]{}, waveHit[3]{}; // waveHit: wave and regenerating launches', of their module's
+    } hit[3]{}, waveHit[3]{}, bdptHit[3]{}; // waveHit: wave and regenerating launches', bdptHit: bidirectional
+    // ones', of their module's
     OptixShaderBindingTable sbt = {.hitgroupRecordBase = allocate(sizeof(hit)),
         .hitgroupRecordStrideInBytes = sizeof(HitRecord), .hitgroupRecordCount = 3,
         .callablesRecordBase = table + (PASSES + 1) * sizeof(Record), .callablesRecordStrideInBytes = sizeof(Record),
         .callablesRecordCount = 3};
     const CUdeviceptr regenHitBase = allocate(sizeof(waveHit)), waveHitBase = allocate(sizeof(waveHit));
+    const CUdeviceptr bdptHitBase = allocate(sizeof(bdptHit));
+    // The bidirectional pipeline's one callable's record, its sample's (__direct_callable__bdpt), the scene its hooks
+    // read the raygen's
+    Record bdptSample{};
+    const CUdeviceptr bdptSampleBase = allocate(sizeof(bdptSample));
     // OptiX's compile tasks, taken by a worker on every core while any is given: the renderer's for its lifetime, never
     // freed, as its workers wait on it to the end
     struct Workers {
@@ -506,6 +516,51 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         return true;
     };
 #endif
+    // A bidirectional view's module on the tier, of the built-in PTX at its op set, begun on the view's first launch
+    // and awaited there, as no launch of the view traces another way; then its programs and pipeline, linked once.
+    // False where it failed to compile: the view path traced, as where waves fail
+    const auto bidirectionalModule = [&](Tier& tier) {
+        Tier::Bdpt& b = tier.bdpt;
+        if (b.failed) return false;
+        if (!b.module) {
+            const OptixModuleCompileBoundValueEntry bound{0, sizeof(tier.params.ops), &tier.params};
+            const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
+            const bool rare = extended(tier.params);
+            OptixTask first = nullptr;
+            if (optixModuleCreateWithTasks(context, &options, &compile, (const char*)(rare ? build_extended_bdpt_ptx
+                : build_bdpt_ptx), rare ? build_extended_bdpt_ptx_len : build_bdpt_ptx_len, nullptr, nullptr, &b.module,
+                &first)) return !(b.failed = true);
+            if (first) give(first);
+        }
+        {
+            std::unique_lock lock(workers.mutex);
+            workers.changed.wait(lock, [&] { return settled(b.module); });
+        }
+        if (b.pipeline) return true;
+        OptixModuleCompileState state;
+        CHECK(optixModuleGetCompilationState(b.module, &state));
+        if (state != OPTIX_MODULE_COMPILE_STATE_COMPLETED) return !(b.failed = true);
+        OptixProgramGroupDesc raygen{.kind = OPTIX_PROGRAM_GROUP_KIND_RAYGEN, .raygen = {b.module, "__raygen__bdpt"}};
+        CHECK(optixProgramGroupCreate(context, &raygen, 1, &groupOptions, nullptr, nullptr, &b.groups[0]));
+        OptixProgramGroupDesc skip{.kind = OPTIX_PROGRAM_GROUP_KIND_HITGROUP,
+            .hitgroup = {.moduleAH = b.module, .entryFunctionNameAH = "__anyhit__skip"}};
+        CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr, &b.groups[1]));
+        skip.hitgroup.moduleIS = b.module, skip.hitgroup.entryFunctionNameIS = "__intersection__lamp";
+        if (tier.groups[PASSES + 3]) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
+            &b.groups[2]));
+        skip.hitgroup.entryFunctionNameIS = "__intersection__strand";
+        if (tier.groups[PASSES + 4]) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
+            &b.groups[3]));
+        OptixProgramGroupDesc sample{.kind = OPTIX_PROGRAM_GROUP_KIND_CALLABLES,
+            .callables = {.moduleDC = b.module, .entryFunctionNameDC = "__direct_callable__bdpt"}};
+        CHECK(optixProgramGroupCreate(context, &sample, 1, &groupOptions, nullptr, nullptr, &b.groups[4]));
+        OptixProgramGroup programs[5];
+        unsigned made = 0;
+        for (OptixProgramGroup group : b.groups) if (group) programs[made++] = group;
+        CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &b.pipeline));
+        stacked(b.pipeline, programs, made);
+        return true;
+    };
     Tier* current = nullptr; // The tier launches take
     const auto use = [&](Tier& tier) { // Launches take it from here on: its params and its programs' headers
         params = tier.params, params.noise = scene.noiseSize, pipeline = tier.pipeline, current = &tier;
@@ -528,11 +583,14 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 if (w.pipeline) CHECK(optixPipelineDestroy(w.pipeline));
                 for (OptixProgramGroup group : w.groups) if (group) CHECK(optixProgramGroupDestroy(group));
             }
+            if (tier->bdpt.pipeline) CHECK(optixPipelineDestroy(tier->bdpt.pipeline));
+            for (OptixProgramGroup group : tier->bdpt.groups) if (group) CHECK(optixProgramGroupDestroy(group));
             for (OptixProgramGroup group : tier->groups) if (group) CHECK(optixProgramGroupDestroy(group));
         }
         CHECK(optixModuleDestroy(tier->module));
         if (tier->regenModule) CHECK(optixModuleDestroy(tier->regenModule));
         for (Tier::Wave& w : tier->waves) if (w.module) CHECK(optixModuleDestroy(w.module));
+        if (tier->bdpt.module) CHECK(optixModuleDestroy(tier->bdpt.module));
         if (tier->held >= 0) close(tier->held);
         delete tier;
     };
@@ -585,10 +643,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // samples at most; otherwise all of the view's arrays are freed and allocated zeroed. So does the view after a new
     // scene, persisting the last one only if it has as many triangles. A persisted view starts from the reservoirs the
     // last view starting over ended with, against the scene they were traced in, and jumps by that view's camera.
-    // DLSS's Upscale Mode and the output's size, DLSS's upscaled, apart from the scene's settings: the host's alone
+    // DLSS's Upscale Mode and the output's size, DLSS's upscaled, apart from the scene's settings: the host's alone, as
+    // is whether it traces bidirectionally, by its own module, without ReSTIR, regeneration or waves (bit 0), whether its
+    // scene has volumes (bit 1) and, past them, the light paths per sample asked
     struct View {
-        unsigned width, height; Settings settings; unsigned box, upscale, outputWidth, outputHeight; Camera camera;
-        Projection projection;
+        unsigned width, height; Settings settings; unsigned box, bidirectional, upscale, outputWidth, outputHeight;
+        Camera camera; Projection projection;
     } view{};
     struct { unsigned samples, reuse; float distance, cosine; unsigned launches; View view; } request;
     bool reused = false;
@@ -611,6 +671,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // Its instances as then, which a view's first temporal pass reads: a scene since only of instances moved keeps it
     Instance* anchorInstances = (Instance*)allocate(0);
     bool stale = false; // Whether the scene changed since otherwise: a new scene, steps or a mesh deformed
+    bool bounded = false, sphered = false; // Whether the scene's bounding sphere is current, which views of flat lamps
+    // and bidirectional ones find first, and where the light paths of these start
+    double sky = 0; // The world's mean luminance over the sphere, where it bakes over a grid, else none
+    std::vector<std::pair<unsigned, float>> emitters; // The light tree's leaves light paths start from, by slot and
+    // power
     // Of a denoised view's state and scratch, besides its denoised means and the internal guides of the frame last
     // denoised and the next; whether those hold one of its sequence
     OptixDenoiserSizes sizes;
@@ -978,6 +1043,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 CHECK(cuMemcpyDtoH(materials.data(), (CUdeviceptr)scene.materials, materials.size() * sizeof(Material)));
             }
             if (kind == SCENE) scene.environmentCdf = {}, scene.cdfWidth = scene.cdfHeight = 0; // Freed with its arrays
+            if (kind == SCENE || !(next.ops[SKY >> 6] >> (SKY & 63) & 1)) sky = 0; // Kept while its world is as it was
             if (kind != UPDATE && scene.environmentWidth) { // The world over its grid, 64 rows a launch, and its CDF
                 const unsigned width = scene.environmentWidth, height = scene.environmentHeight;
                 LuminanceCDF luminance{width, height};
@@ -995,6 +1061,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 }
                 release(band);
                 const std::vector<float2> cdf = luminance.finish();
+                // cells = sum of L sin over texels, each of solid angle sin (2 PI / width) (PI / height): its mean
+                // over 4 PI
+                sky = luminance.total() * M_PI / (2.0 * width * height);
                 const CUdeviceptr next = allocate(cdf.size() * sizeof(float2), cdf.data());
                 if (scene.environmentCdf) std::replace(loaded.arrays.begin(), loaded.arrays.end(),
                     (CUdeviceptr)scene.environmentCdf, next), release((CUdeviceptr)scene.environmentCdf);
@@ -1002,7 +1071,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 scene.environmentCdf = (float2*)next, scene.cdfWidth = luminance.w + 1, scene.cdfHeight = luminance.h;
             }
             unsigned long long* trails;
-            LightNode* const lights = loadLights(loaded.vertices, loaded.instances, materials, loaded.lamps, trails);
+            LightNode* const lights = loadLights(loaded.vertices, loaded.instances, materials, loaded.lamps, trails,
+                emitters);
             std::replace(loaded.arrays.begin(), loaded.arrays.end(), (CUdeviceptr)scene.lights, (CUdeviceptr)lights);
             std::replace(loaded.arrays.begin(), loaded.arrays.end(), (CUdeviceptr)scene.trails, (CUdeviceptr)trails);
             release((CUdeviceptr)scene.lights), release((CUdeviceptr)scene.trails);
@@ -1010,6 +1080,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             view.camera = {};
             if (scene.count != count) view.width = 0;
             stale |= kind != UPDATE || std::exchange(loaded.deformed, false);
+            bounded = sphered = false, scene.sphereRadius = 0; // Not told where no view asks
             continue;
         }
         receive(&request, sizeof(request), 1);
@@ -1109,7 +1180,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             for (CUdeviceptr array : {(CUdeviceptr)scene.regenAlbedo, (CUdeviceptr)scene.regenNormal})
                 if (array) release(array);
             scene.regenAlbedo = scene.regenNormal = nullptr;
-            waveEligible = view.settings.paths == 1 && view.settings.denoise < 3 && !scene.lensed && view.settings.medium == NONE;
+            waveEligible = view.settings.paths == 1 && view.settings.denoise < 3 && !scene.lensed && view.settings.medium == NONE
+                && !view.bidirectional; // Bidirectional views by their own module alone
             regenerating = waveEligible && !view.settings.restir;
             unwave(); // By a wave sample
 #endif
@@ -1135,7 +1207,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         // The closure slots of the largest launch's threads, each its scene's most closures: the queued shifts' jobs
         // only where ReSTIR runs them, else a pixel's thread, the regenerating launch's too (width x height x 1)
         const size_t threads = std::max(pixels * *std::max_element(depths, depths + PASSES),
-            jobs[1] * size_t(restir != 0));
+            jobs[1] * size_t(restir != 0)) * (view.bidirectional ? 2 : 1); // A bidirectional launch's light paths'
+        // vertices in a second slot each
         if (scene.closureCount && threads * scene.closureCount > closureSlots) {
             if (scene.closures) release((CUdeviceptr)scene.closures);
             closureSlots = threads * scene.closureCount;
@@ -1218,6 +1291,48 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // view's later ones, accumulate one image, whose samples it would only replay, so their spatial round reads
             // the initial reservoirs as its temporal ones, the records' pointer naming them
             const bool temporal = scene.frame == 0 && reused;
+            // The sphere about the scene, by whose size shadow rays end short of a flat lamp
+            if (!bounded && (view.bidirectional || flat(loaded.lamps))) {
+                const float4 sphere = flat(loaded.lamps) ? loaded.sphere : boundingSphere(loaded);
+                scene.sphereCenter = {sphere.x, sphere.y, sphere.z}, scene.sphereRadius = sphere.w, bounded = true;
+            }
+            if (view.bidirectional && !sphered) { // The light paths' starts by the
+                // power each sends into it: the sky's PI R^2 PI L, the sun's PI R^2 E at irradiance E = power / (4
+                // PI d^2) (its sphere's at distance d), the tree's emitters' phi; the sun the brightest lamp of a
+                // radius of 1e4 or more, a sphere far off
+                sphered = true;
+                // The emitters' CDF by power, each slot's share of it, and their total, in double
+                double fromTree = 0;
+                for (const auto& [slot, phi] : emitters) fromTree += phi;
+                std::vector<float> cdf(emitters.size()), shares(scene.count + 1 + scene.lampCount);
+                std::vector<unsigned> slots(emitters.size());
+                double sum = 0;
+                for (size_t k = 0; k < emitters.size(); ++k)
+                    sum += emitters[k].second, cdf[k] = k + 1 < cdf.size() ? float(sum / fromTree) : 1,
+                    slots[k] = emitters[k].first, shares[emitters[k].first] = cdf[k] - (k ? cdf[k - 1] : 0); // As
+                    // picked: by the CDF's floats
+                for (CUdeviceptr array : {(CUdeviceptr)scene.pickCdf, (CUdeviceptr)scene.pickSlots,
+                    (CUdeviceptr)scene.slotShares}) if (array) release(array);
+                scene.pickCdf = upload(cdf), scene.pickSlots = upload(slots), scene.slotShares = upload(shares);
+                scene.pickCount = emitters.size();
+                unsigned sun = NONE;
+                for (unsigned k = 0; 4 * k < loaded.lamps.size(); ++k) if (loaded.lamps[4 * k].w >= 1e4f && (sun == NONE
+                    || loaded.lamps[4 * k + 2].w > loaded.lamps[4 * sun + 2].w)) sun = k;
+                const double disc = M_PI * scene.sphereRadius * scene.sphereRadius;
+                const double fromSky = scene.environmentCdf ? disc * M_PI * sky : 0;
+                double fromSun = 0;
+                if (sun != NONE) {
+                    const float4 center = loaded.lamps[4 * sun];
+                    const double d2 = center.x * center.x + center.y * center.y + center.z * center.z;
+                    fromSun = disc * loaded.lamps[4 * sun + 2].w / (4 * M_PI * d2);
+                }
+                const double total = fromSky + fromSun + fromTree;
+                const float sky = total > 0 ? fromSky / total : 0, sunny = total > 0 ? fromSun / total : 0;
+                const unsigned starts[] = {sun, std::bit_cast<unsigned>(sky), std::bit_cast<unsigned>(sunny), 0};
+                std::copy(starts, starts + 3, scene.starts);
+            }
+            // Whether the scene has volumes and, past it, the light paths per sample asked, as the view has them
+            if (view.bidirectional) scene.starts[3] = view.bidirectional >> 1;
             Scene framed = scene;
             if (temporal) framed.temporal = scene.temporal, framed.temporalHead = scene.temporalHead,
                 framed.temporalBounces = scene.temporalBounces;
@@ -1232,6 +1347,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // The initial pass's own paths, its raygen's and its walk's, sum the denoiser's guides
             records[PASS_INITIAL + 1].data.guiding = walk[0].data.guiding = walk[3].data.guiding
                 = records[PASSES + 5].data.guiding = view.settings.denoise != 0;
+            const bool bidirectional = view.bidirectional && bidirectionalModule(*current);
+            if (bidirectional) { // Its module's raygen on the scene of the frame
+                records[PASSES + 8].data = framed;
+                records[PASSES + 8].data.guiding = view.settings.denoise != 0; // Its camera paths sum the guides
+                CHECK(optixSbtRecordPackHeader(current->bdpt.groups[0], &records[PASSES + 8]));
+            }
             CHECK(cuMemcpyHtoD(table, records, sizeof(records)));
             // Regenerating, the items past each thread's own pixel's are taken from the queue's first word on
             if (scene.items) CHECK(cuMemsetD32((CUdeviceptr)scene.queue, unsigned(pixels), 1));
@@ -1247,6 +1368,23 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 if (pass == PASS_TEMPORAL_COUNT || pass == PASS_COUNT)
                     CHECK(cuMemsetD32((CUdeviceptr)scene.queue, 0, QUEUE_HEADER));
                 sbt.raygenRecord = table + (pass + 1) * sizeof(Record);
+                if (pass == PASS_INITIAL && bidirectional) { // Bidirectional, by its module's pipeline
+                    const Tier::Bdpt& b = current->bdpt;
+                    std::copy(hit, hit + 3, bdptHit); // Its hit programs' headers, the data the scene's
+                    CHECK(optixSbtRecordPackHeader(b.groups[1], &bdptHit[0]));
+                    for (unsigned k = 1; k < 3; ++k) // The strands', the lamps'
+                        if (b.groups[4 - k]) CHECK(optixSbtRecordPackHeader(b.groups[4 - k], &bdptHit[k]));
+                    CHECK(cuMemcpyHtoD(bdptHitBase, bdptHit, sizeof(bdptHit)));
+                    bdptSample.data = records[PASSES + 8].data;
+                    CHECK(optixSbtRecordPackHeader(b.groups[4], &bdptSample));
+                    CHECK(cuMemcpyHtoD(bdptSampleBase, &bdptSample, sizeof(bdptSample)));
+                    const OptixShaderBindingTable own{.raygenRecord = table + (PASSES + 8) * sizeof(Record),
+                        .hitgroupRecordBase = bdptHitBase, .hitgroupRecordStrideInBytes = sizeof(HitRecord),
+                        .hitgroupRecordCount = 3, .callablesRecordBase = bdptSampleBase,
+                        .callablesRecordStrideInBytes = sizeof(bdptSample), .callablesRecordCount = 1}; // Its sample's
+                    CHECK(launchFitting(b.pipeline, nullptr, launch, sizeof(params), &own, view.width, view.height, 1));
+                    continue;
+                }
 #ifndef VK_VERSION_1_0
                 if (pass == PASS_INITIAL && (waving || scene.items)) { // Of the wave or the regenerating module
                     const auto* groups = waving ? current->waves[restir].groups : current->groups + PASSES + 6;
