@@ -1,5 +1,6 @@
-// FlexKernels' ReSTIR walk (flexkernels/pathtracer.cuh) in place of its BSDFs alone: the types its hooks take,
-// laid out as walk.slang's, and the hooks, which adapter.cuh defines past the renderer's functions they call
+// FlexKernels' ReSTIR walk (flexkernels/pathtracer.cuh) in place of its BSDFs alone: the types walk.slang leaves to it,
+// laid out as walk.slang's, named apart from the renderer's own or of fields a native build folds to constants, and
+// the hooks, which adapter.cuh defines past the renderer's functions they call
 #define Matrix SlangMatrix
 #include "slang-cuda-prelude.h"
 #undef Matrix
@@ -32,19 +33,17 @@ static __device__ __noinline__ float3 fcptShadowTransmittanceIn(FKRay ray, float
     FKHit light);
 static __device__ __noinline__ FKSurface fcptLightSurfaceAt(FKHit hit, float3 point, unsigned random_state, float3 dir,
     unsigned depth, float length);
+static __device__ float3 fcptLightEmission(unsigned light, float2 uv, bool back);
 static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 origin, unsigned random_state, float width,
-    unsigned layer, unsigned depth, unsigned lobe, float3 dir, float2 raster);
-struct SampleBSDF;  // FlexKernels' sampled BSDF, which the hair hooks hand back
+    unsigned depth, unsigned lobe, float3 dir, float2 raster);
 static __device__ __forceinline__ bool fcptHairUsed();
 static __device__ __forceinline__ bool fcptDispersionUsed();
 static __device__ __forceinline__ bool fcptLampsUsed();
 static __device__ __forceinline__ constexpr bool fcptShadowFirst();
 static __device__ __forceinline__ bool fcptWorldReadsPath();
 static __device__ __forceinline__ bool fcptFlagsEscapes();
-static __device__ SampleBSDF fcptConnectHair(float3 hair, float3 albedo, float3 tint, float3 in_dir, float3 out_dir);
-static __device__ SampleBSDF fcptSampleHair(float3 hair, float3 albedo, float3 tint, float3 in_dir,
-    unsigned random_state);
-static __device__ unsigned fcptLayers(FKHit hit);
+static __device__ float4 fcptHairRecord(unsigned index);
+static __device__ float4 fcptHairTexel(unsigned image, float2 uv);
 static __device__ float fcptMajorant(unsigned filling);
 static __device__ float4 fcptMajorantCells(unsigned filling, float3 p);
 static __device__ float fcptMajorantCell(unsigned filling, unsigned cell);
@@ -57,7 +56,8 @@ static __device__ __noinline__ FKMedium fcptMediumAt(unsigned filling, float3 p,
 static __device__ void fcptScattered(float3 scatter, float3 extinction);
 static __device__ float3 fcptHitPosition(FKHit hit);
 static __device__ SlangMatrix<float, 3, 3> fcptWorldTriangle(unsigned instance, unsigned triangle);
-static __device__ LightNode fcptLightBounds(unsigned n);
+struct LightBounds;
+static __device__ LightBounds fcptLightBounds(unsigned n);
 static __device__ uint4 fcptLightNode(unsigned n);
 static __device__ unsigned fcptLightSecond(unsigned n);
 static __device__ unsigned fcptLightSlot(FKHit hit);

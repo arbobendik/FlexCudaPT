@@ -139,11 +139,6 @@ int rem(int a, int b) { return a < 0 ? -(-a % b) : a % b; }
 float sinpi(float x) { return sin(PI * (x - 2 * round(x / 2))); }
 float cospi(float x) { return cos(PI * (x - 2 * round(x / 2))); }
 
-static const uint LOBE_REFLECT = 2u;
-static const uint LOBE_NONE = 3u;
-static const uint LOBE_SHEEN_VELVET = 4u;  // The sheen or velvet lobe, which Light Path reads as a diffuse reflection
-static const uint LOBE_COAT = 5u;  // The coat's, a glossy reflection
-static const uint LOBE_TOON = 6u;  // The toon lobe, which Light Path reads as a diffuse reflection
 // Share of a ray cone's width a mip level covers, 2^-1.5
 static const float CONE_SHARE = 0.35355339;
 // Ray a surface or the world is shaded for: from the camera or a shadow ray, its lobe, bounce and length,
@@ -1172,7 +1167,6 @@ Surface shade(Scene* scene, uint instance, uint triangle, float s, float t, floa
 
 // Random streams besides the per vertex ones
 static const uint STREAM_JITTER = 192u; // A custom camera's uniforms, white
-static const uint STREAM_SELECT = 193u;
 
 // Camera and primary hit of a pixel
 struct Domain {
@@ -1491,8 +1485,6 @@ float3 environment(Scene* scene, float3 direction, Ray ray, uint world = 0) {
         float3x3(float3(0), float3(0), float3(0)), point, -direction, false, ray, info).emissive;
 }
 
-// Scattering and extinction coefficients and Henyey-Greenstein g of a medium, none by default
-struct Medium { float3 scatter, extinction; float g = 0; };
 static const Medium NO_MEDIUM = {float3(0), float3(0), 0};
 // Of the volume filling the inside of a surface, behind its faces
 Medium volume(Surface surface) {
@@ -1639,7 +1631,7 @@ FKSurface walkSurface(Scene* scene, Hit at, Surface surface, float3 position, ui
     const bool passes = surface.transparency > 0 || used(TRANSLUCENT) && rgb_to_greyscale(surface.translucent) > 0;
     FKSurface walked = {surface.normal, face, hair || passes ? 0.0f : geometryOffsetAt(scene, at, face, position),
         material, false, random_state,
-        surface.coverage, enclosed, {filled.scatter, filled.extinction, filled.g},
+        surface.coverage, enclosed, filled,
         enclosed ? fills(scene, at.instance, at.triangle) : NONE, surface.hair};
     walked.alone = enclosed && (scene.materials[key(scene, at)].opaque & 16) != 0;  // A volume alone's face: bit 16
     return walked;
@@ -1696,8 +1688,6 @@ struct VkScene : IScene {
             && (scene.materials[lightSlot(light)].opaque & 4) != 0 ? 0 : SHADOWS) ? float3(0, 0, 0)
             : transmitted;
     }
-    // Unused
-    FKSurface surfaceAt(FKHit hit, float3 origin, uint init_random_state) { return {}; }
     // A light sample's emission: its emission program toward the face, and its smooth normal, all the walk reads of it
     FKSurface lightSurfaceAt(FKHit hit, float3 point, uint init_random_state, float3 dir, uint depth, float length) {
         if (hit.is_point_light != 0) {  // A lamp's, its emission alone
@@ -1714,6 +1704,13 @@ struct VkScene : IScene {
         light.random_state = init_random_state;
         return light;
     }
+    // A light triangle's emission at uv as its light power takes it: its emission program toward its front, or its back
+    float3 lightEmission(uint light, float2 uv, bool back) {
+        const Hit at = owned(scene, light);
+        const float3 n = faceNormal(scene, at.instance, at.triangle);
+        return shade(scene, at.instance, at.triangle, uv.x, uv.y, n, back ? n : -n, Ray(false, false, LOBE_NONE, 0, 0),
+            true).emissive;
+    }
     // The emitter shaded before its shadow query
     [ForceInline] bool shadowFirst() { return false; }
     // Whether the world reads Light Path, its sky samples then asked per lobe
@@ -1721,8 +1718,8 @@ struct VkScene : IScene {
     bool flagsEscapes() { return false; } // No denoising guides on Vulkan
     // The surface at a path's hit; where its material keeps several closures, each one's material and weight shaded
     // at the hit into the invocation's slots, which the walk reads through fkClosureMaterial and fkClosureWeight
-    FKSurface surfaceAtPath(FKHit hit, float3 origin, uint init_random_state, float width, uint layer, uint depth,
-        uint lobe, float3 dir, float2 raster) {
+    FKSurface surfaceAtPath(FKHit hit, float3 origin, uint init_random_state, float width, uint depth, uint lobe,
+        float3 dir, float2 raster) {
         const Hit at = nativeHit(hit);
         const float3 n = smoothNormal(scene, at);
         const Ray ray = Ray(depth == 0, false, lobe, float(depth), hit.distance, width, 0,
@@ -1741,7 +1738,6 @@ struct VkScene : IScene {
         }
         return surface;
     }
-    uint layers(FKHit hit) { return 1; }  // A material's one row
     // Its size: stored negative, it marks an extinction drawn exactly, which FlexKernels' track() reads by its sign
     float majorant(uint filling) {
         const float stored = scene.instances[owner(scene, filling)].majorant;
@@ -1769,8 +1765,7 @@ struct VkScene : IScene {
     bool varyingUsed() { return used(MEDIUM); }
     // The medium a ray leaving a volume through the face of hit enters
     FKMedium outsideMedium(FKHit hit) {
-        const Medium medium = outside(scene, nativeHit(hit), hitPosition(scene, scene.vertices, nativeHit(hit)));
-        return {medium.scatter, medium.extinction, medium.g};
+        return outside(scene, nativeHit(hit), hitPosition(scene, scene.vertices, nativeHit(hit)));
     }
     // Whether hair is compiled in
     bool hairUsed() { return used(HAIR); }
@@ -1779,14 +1774,12 @@ struct VkScene : IScene {
     // The volume alone a ray leaving one alone through the face of hit enters: its parent's, NONE for none
     uint outsideAlone(FKHit hit) { return scene.instances[hit.instance_index].parent; }
     FKMedium cameraMedium(float3 direction, float distance, out uint2 filling) {
-        const Medium medium = fcpt.cameraMedium(scene, direction, distance, filling);
-        return {medium.scatter, medium.extinction, medium.g};
+        return fcpt.cameraMedium(scene, direction, distance, filling);
     }
     // Coefficients of a varying medium at a point inside: the renderer's inside(), behind FlexKernels' track()
     FKMedium mediumAt(uint filling, float3 p, float3 dir, MediumRay ray, out float3 glow) {
-        const Medium medium = fcpt.inside(scene, filling, p, dir,
+        return fcpt.inside(scene, filling, p, dir,
             fcpt.Ray(ray.camera, false, ray.lobe, float(ray.depth), ray.length, ray.width), glow);
-        return {medium.scatter, medium.extinction, medium.g};
     }
     void scattered(float3 scatter, float3 extinction) {} // No denoising guides on Vulkan
     float3 hitPosition(FKHit hit) { return fcpt.hitPosition(scene, scene.vertices, nativeHit(hit)); }
@@ -1857,16 +1850,10 @@ struct VkScene : IScene {
         const Settings s = scene.settings;
         return s.diffuse | s.glossy << 6 | s.transmission << 12 | s.volume << 18 | s.transparent << 24;
     }
-    // A hair fiber's scattering by its fiber, color and specular tint
-    SampleBSDF connectHair(float3 hair, float3 albedo, float3 tint, float3 in_dir, float3 out_dir) {
-        Surface fiber = {};
-        fiber.hair = hair, fiber.albedo = albedo, fiber.tint = tint;
-        return fcpt.connectHair(scene, fiber, in_dir, out_dir);
-    }
-    SampleBSDF sampleHair(float3 hair, float3 albedo, float3 tint, float3 in_dir, uint random_state) {
-        Surface fiber = {};
-        fiber.hair = hair, fiber.albedo = albedo, fiber.tint = tint;
-        return fcpt.sampleHair(scene, fiber, in_dir, random_state);
+    // Hair's tables, which FlexKernels' baked hair reads: a level's record texel, and a texel of its running sums
+    float4 hairRecord(uint index) { return scene.hairs[index]; }
+    float4 hairTexel(uint image, float2 uv) {
+        return filtered[NonUniformResourceIndex(uint(scene.images[image]))].SampleLevel(samplers[1], uv, 0);
     }
     // Reuse-pass hooks: a pixel's domain is its seed's camera ray (pixelDomain); none off the image or on a miss
     uint index(int2 p) { return p.y * scene.width + p.x; }
@@ -1875,11 +1862,6 @@ struct VkScene : IScene {
     Scene* previousScene() { return scene.frame == 0 ? scene.anchor : scene; }
     uint2 renderSize() { return uint2(scene.width, scene.height); }
     uint frame() { return scene.frame; }
-    // Camera matrices the passes ask for, unused: pixelOf draws each camera ray
-    float3x3 viewMatrix() { return float3x3(float3(0), float3(0), float3(0)); }
-    float3 cameraPosition() { return float3(0); }
-    float3x3 prevViewMatrix() { return float3x3(float3(0), float3(0), float3(0)); }
-    float3 prevCameraPosition() { return float3(0); }
     int4 pairing(int2 texel, uint t) {
         int8_t* delta = scene.pairing[t] + 2 * (texel.y * PAIRING_SIZES[t] + texel.x);
         return int4(delta[0], delta[1], 0, 0);
@@ -1998,10 +1980,6 @@ struct VkScene : IScene {
         return q < 0 ? int2(-1) : int2(q % int(scene.width), q / int(scene.width));
     }
     uint4 reservoirTemporal(int2 q, uint layer) { return scene.temporalHead[index(q)]; }
-    // Temporal output, background and color store: no pass here calls them
-    uint isTemporal() { return 0; }
-    float3x3 invViewMatrix() { return float3x3(float3(0), float3(0), float3(0)); }
-    void storeColor(int2 p, uint layer, float4 color) {}
     bool restirUsed() { return scene.settings.restir != 0; }
     // The world seen along a path whose camera ray hits nothing, at its share of the pixel's paths; none blind
     float3 missed(int2 p, FKDomain dom, float scale) {
@@ -2016,111 +1994,6 @@ struct VkScene : IScene {
     }
 };
 
-// Running sums of a hair table level's rows (image 0) or columns (1), RGBA by lobe, filtered at x and y
-float4 hairSums(Scene* scene, float4* record, uint image, float x, float y) {
-    const float2 size = image == 0 ? float2(record[1].y + 1, record[1].x) : float2(record[1].z + 2, 16 * record[1].x);
-    return filtered[NonUniformResourceIndex(uint(scene.images[2 * uint(record[0].w) + 2 * image + 1]))].SampleLevel(
-        samplers[1], float2(x, y) / size, 0);
-}
-uint hairSearch(Scene* scene, float4* record, uint image, float y, uint p, float q, uint count) {
-    uint low = 0, high = count - 1;
-    while (low < high) {
-        const uint middle = (low + high + 1) / 2;
-        if (hairSums(scene, record, image, middle + 0.5f, y)[p] <= q) low = middle; else high = middle - 1;
-    }
-    return low;
-}
-// Baked hair at slice o: per lobe its weight times the densities of its row y[p] and of column x,
-// lobe R tinted, an artistic extension
-static const float HAIR_WIDTHS[4] = {1, 0.5f, 2, 2};
-static const float HAIR_TILTS[4] = {-2, 1, 4, 0};
-// Rows of lobe p's poles for the viewer at in_angle
-float2 hairPoles(float4* record, uint p, float w, float a, float in_angle) {
-    const float nt = record[1].y, tilt = in_angle + HAIR_TILTS[p] * record[0].z;
-    return float2(clamp((asinh((-PI / 2 - tilt) / w) / a + 1) * nt / 2, 0, nt),
-        clamp((asinh((PI / 2 - tilt) / w) / a + 1) * nt / 2, 0, nt));
-}
-float3 hairSlice(Scene* scene, float4* record, float o, float4 y, float x, float3 u, float3 tint, bool binned,
-    out float density, float in_angle) {
-    const float nt = record[1].y, np = record[1].z, c = binned ? floor(x) : x - 0.5f - np * floor((x - 0.5f) / np);
-    float4 n[3], total = 0;
-    for (uint k = 0; k < 3; ++k) {
-        const float level = o * 16 + saturate(u[k]) * 15 + 0.5f;
-        n[k] = (hairSums(scene, record, 1, c + 1.5f, level) - hairSums(scene, record, 1, c + 0.5f, level)) * np
-            / (2 * PI);
-        if (binned) total += hairSums(scene, record, 1, np + 0.5f, level);
-    }
-    const float4 all = binned ? record[2] * hairSums(scene, record, 0, nt + 0.5f, o + 0.5f) : 0;
-    float3 f = 0;
-    density = 0;
-    for (uint p = 0; p < 4; ++p) {
-        const float w = record[0].x * (p == 0 ? record[0].y : 1) * HAIR_WIDTHS[p], a = asinh(PI / w);
-        const float r = binned ? floor(y[p]) : clamp(y[p] - 0.5f, 0, nt - 1), m = y[p] >= 0 && y[p] < nt ? record[2][p]
-            * (hairSums(scene, record, 0, r + 1.5f, o + 0.5f) - hairSums(scene, record, 0, r + 0.5f, o + 0.5f))[p]
-            / (w * cosh((2 * y[p] / nt - 1) * a) * a * 2 / nt) : 0;
-        const float2 pole = hairPoles(record, p, w, a, in_angle); // The lobe whole between the poles
-        const float scale = hairSums(scene, record, 0, nt + 0.5f, o + 0.5f)[p] / max((hairSums(scene, record, 0,
-            pole.y + 0.5f, o + 0.5f) - hairSums(scene, record, 0, pole.x + 0.5f, o + 0.5f))[p], 1e-30f);
-        f += m * scale * float3(n[0][p], n[1][p], n[2][p]) * (p == 0 ? tint : float3(1, 1, 1));
-        density += m * scale * (n[0][p] + n[1][p] + n[2][p]) / max(dot(all, total), 1e-30f);
-    }
-    return f;
-}
-// f cos toward out_dir and its density, blended between the slices about the viewer's sine
-SampleBSDF connectHair(Scene* scene, Surface surface, float3 in_dir, float3 out_dir) {
-    const float3 t = normalize(surface.hair);
-    float4* record = scene.hairs + 3 * (uint(length(surface.hair) + 0.5f) - 1);
-    const float no = record[1].x, s = clamp((asin(clamp(-dot(in_dir, t), -1, 1)) / PI + 0.5f) * (no - 1), 0, no - 1),
-        o = min(floor(s), no - 2); // Its slices even in the viewer's angle from pole to pole
-    float4 y;
-    for (uint p = 0; p < 4; ++p)
-        y[p] = hairRow(in_dir, t, out_dir, p, record[0].x * (p == 0 ? record[0].y : 1), record[0].z, uint(record[1].y));
-    const float x = hairColumn(in_dir, t, out_dir, uint(record[1].z));
-    const float cosine = max(length(cross(out_dir, t)), BIAS); // cos theta, off 0 along the fiber by BIAS
-    const float3 tint = used(SPECULAR) ? surface.tint : float3(1, 1, 1); // The Specular Tint, R's
-    float near, far, unused, in_angle = asin(clamp(dot(in_dir, t), -1, 1));
-    const float3 f = lerp(hairSlice(scene, record, o, y, x, surface.albedo, tint, false, unused, in_angle),
-        hairSlice(scene, record, o + 1, y, x, surface.albedo, tint, false, unused, in_angle), s - o);
-    hairSlice(scene, record, o, y, x, surface.albedo, tint, true, near, in_angle), hairSlice(scene, record, o + 1, y, x,
-        surface.albedo, tint, true, far, in_angle);
-    const float density = lerp(near, far, s - o);
-    return SampleBSDF(out_dir, density > 0 ? f / density : 0, 0, false, dot(out_dir, -in_dir) > dot(out_dir, t)
-        * dot(-in_dir, t) ? LOBE_REFLECT : LOBE_REFRACT, density / cosine);
-}
-// Direction sampled by slice, lobe, row and column, each by its running sums
-SampleBSDF sampleHair(Scene* scene, Surface surface, float3 in_dir, uint state) {
-    const float3 t = normalize(surface.hair);
-    float4* record = scene.hairs + 3 * (uint(length(surface.hair) + 0.5f) - 1);
-    const float no = record[1].x, nt = record[1].y, np = record[1].z;
-    const float s = clamp((asin(clamp(-dot(in_dir, t), -1, 1)) / PI + 0.5f) * (no - 1), 0, no - 1);
-    Random r = pcg(state);
-    const float o = min(floor(s), no - 2) + float(r.value < s - min(floor(s), no - 2));
-    const float4 all = record[2] * hairSums(scene, record, 0, nt + 0.5f, o + 0.5f);
-    float4 n[3], mass = 0;
-    for (uint k = 0; k < 3; ++k)
-        mass += n[k] = all * hairSums(scene, record, 1, np + 0.5f, o * 16 + saturate(surface.albedo[k]) * 15 + 0.5f);
-    float q = (r = pcg(r.state)).value * (mass.x + mass.y + mass.z + mass.w);
-    uint p = 0, k = 0;
-    for (; p < 3 && q >= mass[p]; ++p) q -= mass[p];
-    for (q = (r = pcg(r.state)).value * mass[p]; k < 2 && q >= n[k][p]; ++k) q -= n[k][p];
-    // Its row between the poles, by the sums' linear inverse there: no draw crosses a pole
-    const float w = record[0].x * (p == 0 ? record[0].y : 1) * HAIR_WIDTHS[p];
-    const float2 pole = hairPoles(record, p, w, asinh(PI / w), asin(clamp(dot(in_dir, t), -1, 1)));
-    const float low = hairSums(scene, record, 0, pole.x + 0.5f, o + 0.5f)[p], row_q = low + (r = pcg(r.state)).value
-        * (hairSums(scene, record, 0, pole.y + 0.5f, o + 0.5f)[p] - low);
-    const uint row = hairSearch(scene, record, 0, o + 0.5f, p, row_q, uint(nt));
-    const float s0 = hairSums(scene, record, 0, row + 0.5f, o + 0.5f)[p];
-    float y = row + (row_q - s0) / max(hairSums(scene, record, 0, row + 1.5f, o + 0.5f)[p] - s0, 1e-30f);
-    r = pcg(r.state);
-    r = pcg(r.state);
-    float x = hairSearch(scene, record, 1, o * 16 + saturate(surface.albedo[k]) * 15 + 0.5f, p, r.value * n[k][p]
-        / all[p], uint(np));
-    x += (r = pcg(r.state)).value;
-    SampleBSDF sampled = connectHair(scene, surface, in_dir, hairDirection(in_dir, t, p, y, x, record[0].x
-        * (p == 0 ? record[0].y : 1), record[0].z, uint(nt), uint(np)));
-    sampled.random_state = r.state;
-    return sampled;
-}
 // Pixel coordinates a camera sees a position at
 float2 project(Camera camera, Projection projection, float3 position, uint3 size) {
     const float3 d = position - camera.origin;
@@ -2212,20 +2085,7 @@ void lights(uint3 p, Scene* scene) {
     const float emitted = scene.materials[triangle].emitted;
     const Hit light = owned(scene, triangle);
     if (!(emitted > 0) || scene.instances[light.instance].world == STRANDS) return; // Sampled by no light
-    static const uint LIGHT_SAMPLES = 256;
-    uint state = hash(triangle);
-    float mean = 0;
-    for (uint i = 0; i < LIGHT_SAMPLES; ++i) {
-        const float side = sqrt((i + random(state)) / LIGHT_SAMPLES), along = random(state);
-        const float3 n = faceNormal(scene, light.instance, light.triangle);
-        float3 emission = shade(scene, light.instance, light.triangle, side * (1 - along), side * along, n, -n,
-            Ray(false, false, LOBE_NONE, 0, 0), true).emissive;
-        if (!(emission.x + emission.y + emission.z > 0)) // Its back's where its front emits nothing, as a portal's
-            emission = shade(scene, light.instance, light.triangle, side * (1 - along), side * along, n, n,
-                Ray(false, false, LOBE_NONE, 0, 0), true).emissive;
-        mean += max(emission.x + emission.y + emission.z, 0.0f) / LIGHT_SAMPLES;
-    }
-    scene.materials[triangle].emitted = max(mean, emitted * 0.001f);
+    scene.materials[triangle].emitted = meanEmission(VkScene(scene), triangle, emitted);
 }
 
 // Denoiser input and guides of the pixel, and the motion of what it sees since the last denoised frame

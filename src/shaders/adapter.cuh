@@ -90,8 +90,7 @@ static __device__ FKSurface walkSurface(const Scene& scene, Hit at, const Surfac
     float offset = 0;
     if (lifts && !hair && !passes) offset = geometryOffsetAt(scene, at, face, position);
     FKSurface walked = {surface.normal, face, offset, walkMaterial(surface), false, random_state, surface.coverage,
-        enclosed, enclosed ? FKMedium{volume(surface).scatter, volume(surface).extinction, volume(surface).g}
-        : FKMedium{},
+        enclosed, enclosed ? volume(surface) : FKMedium{},
         enclosed ? fills(scene, at.instance, at.triangle) : NONE, surface.hair};
     walked.alone = enclosed && scene.materials[key(scene, at)].opaque & 16;  // A volume alone's face: bit 16
     return walked;
@@ -114,6 +113,14 @@ static __device__ __noinline__ FKSurface fcptLightSurfaceAt(FKHit hit, float3 po
         n, dir, Ray{false, false, LOBE_NONE, float(depth + 1), length}, true), point, random_state, false);
     light.smooth_n = n;
     return light;
+}
+// A light triangle's emission at uv as its light power takes it: its emission program toward its front, or its back
+static __device__ float3 fcptLightEmission(unsigned light, float2 uv, bool back) {
+    const Scene& scene = hookScene();
+    const Hit at = owned(scene, light);
+    const float3 n = faceNormal(scene, at.instance, at.triangle);
+    return shade(scene, at.instance, at.triangle, uv.x, uv.y, n, back ? n : -n, {false, false, LOBE_NONE, 0, 0},
+        true).emissive;
 }
 // Denoising guides of the initial pass's own paths, as Cycles writes its denoising features (film/denoising_passes.h,
 // Denoising Pass Reflections on), each the running mean over the pixel's paths in the image the denoiser reads:
@@ -254,7 +261,7 @@ static __device__ unsigned closureSlots() {
 // several closures, each one's material and weight shaded at the hit into the thread's slots, which the walk reads
 // through fkClosureMaterial and fkClosureWeight until the next hit's
 static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 origin, unsigned random_state, float width,
-    unsigned layer, unsigned depth, unsigned lobe, float3 dir, float2 raster) {
+    unsigned depth, unsigned lobe, float3 dir, float2 raster) {
     const Scene& scene = hookScene();
     const Hit at = nativeHit(hit);
     const float3 n = smoothNormal(scene, at);
@@ -291,20 +298,11 @@ static __device__ __forceinline__ constexpr bool fcptShadowFirst() { return true
 static __device__ __forceinline__ bool fcptWorldReadsPath() { return used(WORLD_PATH); }
 // Whether the walk flags an escape's lobe, for the denoising guides following escapes: where they are compiled in
 static __device__ __forceinline__ bool fcptFlagsEscapes() { return used(GUIDED); }
-// A hair fiber's scattering, as the renderer's walk takes it: of its fiber along hair by its level, its color and the
-// specular tint, which are all the hair's BSDF reads of a surface
-static __device__ SampleBSDF fcptConnectHair(float3 hair, float3 albedo, float3 tint, float3 in_dir, float3 out_dir) {
-    Surface fiber{};
-    fiber.hair = hair, fiber.albedo = albedo, fiber.tint = tint;
-    return connectHair(hookScene(), fiber, in_dir, out_dir);
+// Hair's tables, which FlexKernels' baked hair reads: a level's record texel, and a texel of its running sums
+static __device__ float4 fcptHairRecord(unsigned index) { return hookScene().hairs[index]; }
+static __device__ float4 fcptHairTexel(unsigned image, float2 uv) {
+    return tex2DLod<float4>(hookScene().images[image], uv.x, uv.y, 0);
 }
-static __device__ SampleBSDF fcptSampleHair(float3 hair, float3 albedo, float3 tint, float3 in_dir,
-    unsigned random_state) {
-    Surface fiber{};
-    fiber.hair = hair, fiber.albedo = albedo, fiber.tint = tint;
-    return sampleHair(hookScene(), fiber, in_dir, random_state);
-}
-static __device__ unsigned fcptLayers(FKHit hit) { return 1; }  // A material's one row
 // Its size: stored negative, it marks an extinction drawn exactly, which FlexKernels' track() reads by its sign
 static __device__ float fcptMajorant(unsigned filling) {
     const float stored = hookScene().instances[owner(hookScene(), filling)].majorant;
@@ -333,20 +331,17 @@ static __device__ float fcptMajorantCell(unsigned filling, unsigned cell) {
 static __device__ __forceinline__ bool fcptVaryingUsed() { return used(MEDIUM); }
 // The medium a ray leaving a volume through the face of hit enters
 static __device__ FKMedium fcptOutsideMedium(FKHit hit) {
-    const Medium medium = outside(hookScene(), nativeHit(hit), fcptHitPosition(hit));
-    return {medium.scatter, medium.extinction, medium.g};
+    return outside(hookScene(), nativeHit(hit), fcptHitPosition(hit));
 }
 // The volume alone a ray leaving one alone through the face of hit enters: its parent's, NONE for none
 static __device__ unsigned fcptOutsideAlone(FKHit hit) { return hookScene().instances[hit.instance_index].parent; }
 static __device__ __noinline__ FKMedium fcptCameraMedium(float3 direction, float distance, uint2* filling) {
-    const Medium medium = cameraMedium(hookScene(), direction, distance, *filling);
-    return {medium.scatter, medium.extinction, medium.g};
+    return cameraMedium(hookScene(), direction, distance, *filling);
 }
 // Coefficients of a varying medium at a point inside: the renderer's inside(), behind FlexKernels' track()
 static __device__ __noinline__ FKMedium fcptMediumAt(unsigned filling, float3 p, float3 dir, MediumRay ray, float3* glow) {
-    const Medium medium = inside(hookScene(), filling, p, dir, Ray{ray.camera, false, ray.lobe, float(ray.depth),
-        ray.length, ray.width}, *glow);
-    return {medium.scatter, medium.extinction, medium.g};
+    return inside(hookScene(), filling, p, dir, Ray{ray.camera, false, ray.lobe, float(ray.depth), ray.length,
+        ray.width}, *glow);
 }
 static __device__ void fcptScattered(float3 scatter, float3 extinction) { // A scattering vertex's: its guides
     if (used(GUIDED) && hookScene().guiding) scattered(hookScene(), scatter, extinction);
@@ -366,7 +361,10 @@ static __device__ SlangMatrix<float, 3, 3> fcptWorldTriangle(unsigned instance, 
 // The light tree's nodes as FlexLight's texels: x whether a leaf (0 a node, 1 a triangle, 2 a lamp, of shape w), a
 // leaf's y its instance and z its triangle within it, a lamp's y its FK light, which a node's leave meaningless; a
 // node's second child, the first following it
-static __device__ LightNode fcptLightBounds(unsigned n) { return hookScene().lights[n]; }
+static __device__ LightBounds fcptLightBounds(unsigned n) {
+    const LightNode& node = hookScene().lights[n];
+    return {node.low, node.high, node.w, node.phi, node.cos_theta_o};
+}
 static __device__ uint4 fcptLightNode(unsigned n) {
     const LightNode& node = hookScene().lights[n];
     return make_uint4(min(node.leaf, 2), node.instance,
@@ -552,6 +550,7 @@ static __device__ void fcptStorePreviousLayer(int2 p, unsigned layer, uint4 valu
 static __device__ uint4 fcptDuplication(int2 q) {
     return make_uint4(__float_as_uint(hookScene().duplication[pixelIndex(q)]), 0, 0, 0);
 }
+static_assert(sizeof(Shift) == SHIFT_BYTES, "the shifts the host allocates");
 static __device__ uint4 shiftTexel(const Shift& shift) {
     return make_uint4(__float_as_uint(shift.f.x), __float_as_uint(shift.f.y), __float_as_uint(shift.f.z),
         __float_as_uint(shift.jac));
