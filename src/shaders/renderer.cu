@@ -1900,20 +1900,7 @@ extern "C" __global__ void __raygen__lights() {
     Material& material = scene.materials[triangle];
     const Hit light = owned(scene, triangle);
     if (!(material.emitted > 0) || scene.instances[light.instance].world == STRANDS) return; // Sampled by no light
-    constexpr unsigned LIGHT_SAMPLES = 256;
-    unsigned state = hash(triangle);
-    float mean = 0;
-    for (unsigned i = 0; i < LIGHT_SAMPLES; ++i) {
-        const float side = sqrtf((i + random(&state)) / LIGHT_SAMPLES), along = random(&state);
-        const float3 n = faceNormal(scene, light.instance, light.triangle);
-        float3 emission = shade(scene, light.instance, light.triangle, side * (1 - along), side * along, n, -n,
-            {false, false, LOBE_NONE, 0, 0}, true).emissive;
-        if (!(emission.x + emission.y + emission.z > 0)) // Its back's where its front emits nothing, as a portal's
-            emission = shade(scene, light.instance, light.triangle, side * (1 - along), side * along, n, n,
-                {false, false, LOBE_NONE, 0, 0}, true).emissive;
-        mean += fmaxf(emission.x + emission.y + emission.z, 0.0f) / LIGHT_SAMPLES;
-    }
-    material.emitted = fmaxf(mean, material.emitted * 0.001f);
+    material.emitted = meanEmission_hook(triangle, material.emitted);
 }
 
 // Initial candidates: path trees of the pixel's primary hits, and the radiance seen right there
