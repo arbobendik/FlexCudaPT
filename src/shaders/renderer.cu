@@ -1542,7 +1542,7 @@ __device__ float3 environment(const Scene& scene, float3 direction, const Ray& r
 
 __device__ float3 exponential(float3 a) { return make_float3(expf(a.x), expf(a.y), expf(a.z)); }
 // Scattering and extinction coefficients and Henyey-Greenstein g of a medium, none by default
-struct Medium { float3 scatter, extinction; float g; };
+using Medium = FKMedium;
 // Of the volume filling the inside of a surface, behind its faces
 __device__ Medium volume(const Surface& surface) {
     return {surface.scatter * surface.density,
