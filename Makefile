@@ -44,7 +44,7 @@ build/renderer: src/main.cpp src/loader.h src/environment.h src/native.h src/dls
 PTXFLAGS = -std=c++20 -ptx -arch=compute_75 --use_fast_math -rdc=true -I$(OPTIX_PATH)/include -I$(SLANG_PATH)/include
 SHADER_SOURCES := src/shaders/renderer.cu src/shaders/renderer.h src/shaders/adapter.h src/shaders/adapter.cuh \
 	src/shaders/reuse.cuh src/shaders/flexkernels/pathtracer.cuh src/shaders/flexkernels/regen.cuh src/shaders/noise.cu \
-	src/shaders/flexkernels/wave.cuh \
+	src/shaders/flexkernels/wave.cuh src/shaders/flexkernels/bdpt.cuh \
 	src/shaders/flexkernels/noise.cuh \
 	src/shaders/passes.cu src/shaders/flexkernels/passes.cuh src/shaders/gather.cu src/shaders/sortpaths.cu $(SLANGC) \
 	$(OPTIX_PATH)/include/optix.h
@@ -52,7 +52,8 @@ SHADER_SOURCES := src/shaders/renderer.cu src/shaders/renderer.h src/shaders/ada
 build/%.ptx: $(SHADER_SOURCES)
 	mkdir -p build
 	$(NVCC) $(PTXFLAGS) $(if $(findstring extended,$*),-DEXTENDED) $(if $(findstring standin,$*),-DSTANDIN) \
-		$(if $(findstring regen,$*),-DREGEN_MODULE) $(if $(findstring wave,$*),-DWAVE_MODULE) $< -o $@
+		$(if $(findstring regen,$*),-DREGEN_MODULE) $(if $(findstring wave,$*),-DWAVE_MODULE) \
+		$(if $(findstring bdpt,$*),-DBDPT_MODULE) $< -o $@
 build/noise.ptx: src/shaders/noise.cu $(SHADER_SOURCES)
 	mkdir -p build
 	$(NVCC) $(PTXFLAGS) $< -o $@ && printf '\0' >> $@
@@ -71,6 +72,8 @@ PTX += standin extended extended_standin
 PTX += regen extended_regen
 # The wave raygen and walk alone, a module of its own, compiled by a renderer only when a view's switch asks
 PTX += wave extended_wave
+# The bidirectional raygen alone, a module of its own, compiled by a renderer only for a bidirectional view
+PTX += bdpt extended_bdpt
 build/shaders.h: $(PTX:%=build/%.ptx)
 	for ptx in $^; do xxd -i $$ptx || exit 1; done > $@
 
@@ -135,11 +138,12 @@ clean:
 # FlexKernels' generated files: built by the pinned submodule flexkernels whenever make reads this file for a goal
 # other than clean, and copied where the vendored files were. The sub-make runs without this make's flags, so -n
 # generates too
-FK_FILES := build/cuda-restir/noise-start.spv build/cuda-restir/noise-sweep.spv build/cuda-restir/noise.cpp build/cuda-restir/noise.cuh build/cuda-restir/noise.slang-module build/cuda-restir/passes.cuh build/cuda-restir/pathtracer.cuh build/cuda-restir/pathtracer.slang-module build/cuda-restir/regen.cuh build/cuda-restir/wave.cuh
+FK_FILES := build/cuda-restir/noise-start.spv build/cuda-restir/noise-sweep.spv build/cuda-restir/noise.cpp build/cuda-restir/noise.cuh build/cuda-restir/noise.slang-module build/cuda-restir/passes.cuh build/cuda-restir/pathtracer.cuh build/cuda-restir/pathtracer.slang-module build/cuda-restir/regen.cuh build/cuda-restir/wave.cuh build/cuda-restir/bdpt.cuh build/cuda-bdpt/pathtracer.slang-module build/cuda-bdpt/noise.slang-module
 ifneq ($(if $(MAKECMDGOALS),$(filter-out clean,$(MAKECMDGOALS)),all),)
-FK_GENERATED := $(shell MAKEFLAGS= $(MAKE) -C flexkernels SLANGC=$(abspath $(SLANGC)) $(FK_FILES) >&2 && mkdir -p src/shaders/flexkernels && \
-	for f in $(FK_FILES); do cmp -s flexkernels/$$f src/shaders/flexkernels/$${f##*/} || \
-	cp flexkernels/$$f src/shaders/flexkernels/ || exit 1; done)
+FK_GENERATED := $(shell MAKEFLAGS= $(MAKE) -C flexkernels SLANGC=$(abspath $(SLANGC)) $(FK_FILES) >&2 && \
+	mkdir -p src/shaders/flexkernels/bdpt && for f in $(FK_FILES); do d=src/shaders/flexkernels/; \
+	[ "$${f#build/cuda-bdpt/}" = "$$f" ] || d=$${d}bdpt/; \
+	cmp -s flexkernels/$$f $$d$${f##*/} || cp flexkernels/$$f $$d || exit 1; done)
 ifneq ($(.SHELLSTATUS),0)
 $(error FlexKernels' generation failed)
 endif
