@@ -1,5 +1,6 @@
-// FlexKernels' ReSTIR walk (flexkernels/pathtracer.cuh) in place of its BSDFs alone: the types its hooks take,
-// laid out as walk.slang's, and the hooks, which adapter.cuh defines past the renderer's functions they call
+// FlexKernels' ReSTIR walk (flexkernels/pathtracer.cuh) in place of its BSDFs alone: the types walk.slang leaves to it,
+// laid out as walk.slang's, named apart from the renderer's own or of fields a native build folds to constants, and
+// the hooks, which adapter.cuh defines past the renderer's functions they call
 #define Matrix SlangMatrix
 #include "slang-cuda-prelude.h"
 #undef Matrix
@@ -55,7 +56,8 @@ static __device__ __noinline__ FKMedium fcptMediumAt(unsigned filling, float3 p,
 static __device__ void fcptScattered(float3 scatter, float3 extinction);
 static __device__ float3 fcptHitPosition(FKHit hit);
 static __device__ SlangMatrix<float, 3, 3> fcptWorldTriangle(unsigned instance, unsigned triangle);
-static __device__ LightNode fcptLightBounds(unsigned n);
+struct LightBounds;
+static __device__ LightBounds fcptLightBounds(unsigned n);
 static __device__ uint4 fcptLightNode(unsigned n);
 static __device__ unsigned fcptLightSecond(unsigned n);
 static __device__ unsigned fcptLightSlot(FKHit hit);
