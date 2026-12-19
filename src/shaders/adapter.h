@@ -144,8 +144,21 @@ template <class T> static __device__ void fcptWaveSaveRestir(unsigned path, cons
 template <class T> static __device__ void fcptWaveLoadRestir(unsigned path, T* state);
 static __device__ unsigned fcptWaveKey(FKHit hit);
 #endif
+#ifdef BDPT_MODULE // A bidirectional view's: its splats onto the film and the camera's importance (adapter.cuh)
+struct CameraSample;
+struct CameraPdf;
+static __device__ void fcptSplat(float2 raster, float3 value);
+static __device__ CameraSample fcptSampleCamera(float3 p, float2 u);
+static __device__ CameraPdf fcptCameraPdf(float3 x0, float3 dir);
+static __device__ float4 fcptSceneSphere();
+static __device__ uint4 fcptBdptLights();
+static __device__ unsigned fcptBdptPick(float u);
+static __device__ float fcptBdptShare(unsigned j);
+#endif
 #ifdef WAVE_MODULE // The wave walk alone, a module of its own, compiled only when a view's switch asks for waves
 #include "flexkernels/wave.cuh"
+#elif defined(BDPT_MODULE) // The bidirectional walk alone, a module of its own, compiled only for bidirectional views
+#include "flexkernels/bdpt.cuh"
 #elif defined(REGEN_MODULE) // The regenerating walk and initial pass alone, a module of their own
 #include "flexkernels/regen.cuh"
 #else
