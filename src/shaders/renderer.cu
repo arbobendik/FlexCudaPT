@@ -46,6 +46,9 @@ constexpr unsigned LOBE_SHEEN_VELVET = 4u;  // The sheen or velvet lobe, which L
 constexpr unsigned LOBE_COAT = 5u;  // The coat's, a glossy reflection
 constexpr unsigned LOBE_TOON = 6u;  // The toon lobe, which Light Path reads as a diffuse reflection
 constexpr unsigned LOBE_ESCAPE = 8u;  // Flagging an escape's lobe, for the denoising guides (FlexKernels' walk)
+#ifdef BDPT_MODULE // Flagging a light path's vertex's lobe, which no camera path reaches (FlexKernels' bdpt)
+constexpr unsigned LOBE_LIGHT = 16u;
+#endif
 constexpr float BIAS = 0.0000152587890625f;
 // Share of a ray cone's width a mip level covers, 2^-1.5
 constexpr float CONE_SHARE = 0.35355339f;
@@ -1414,8 +1417,7 @@ __device__ float3 smoothNormal(const Scene& scene, Hit hit) {
 // Polygon: a blade's triangle of height aperture * cos(half), its width 2 * x * tan(half) growing with x
 // CDF(x) = x^2 / (aperture * cos(half))^2 = u => x = radius * cos(half), y uniform across the width
 // => y = radius * (2 * (sector - floor(sector)) - 1) * sin(half)
-__device__ float2 aperture(const Lens& lens, unsigned seed) {
-    const float2 lens_uv = drawPair(seed, NOISE_LENS_X);
+static __device__ __forceinline__ float2 aperture(const Lens& lens, float2 lens_uv) {
     float angle = 2 * PI * lens_uv.x;
     float radius = lens.aperture * sqrtf(lens_uv.y), x = radius, y = 0;
     if (lens.blades >= 3) {
@@ -1425,6 +1427,7 @@ __device__ float2 aperture(const Lens& lens, unsigned seed) {
     }
     return make_float2((x * cosf(angle) - y * sinf(angle)) / lens.ratio, x * sinf(angle) + y * cosf(angle));
 }
+__device__ float2 aperture(const Lens& lens, unsigned seed) { return aperture(lens, drawPair(seed, NOISE_LENS_X)); }
 
 // Camera and primary hit of a pixel by its seed's jitter and lens point; on a miss x1 is one along the ray. A DLSS
 // frame's samples all at its offset from their centers
@@ -1654,7 +1657,7 @@ static __device__ FKDomain fkDomain(const Domain& dom);
     float scale, Selection* sel) { \
     return walk_hook(fkDomain(*dom), *r, replay, scale, sel); \
 }
-#if !defined(REGEN_MODULE) && !defined(WAVE_MODULE)
+#if !defined(REGEN_MODULE) && !defined(WAVE_MODULE) && !defined(BDPT_MODULE)
 WALK_CALLABLE(__direct_callable__first, false)
 WALK_CALLABLE(__direct_callable__walk, true)
 #endif
@@ -1681,7 +1684,8 @@ __device__ float2 project(VIEWING(camera), float3 position, uint3 size) {
         (1 - dot(cross(camera.x, d), camera.z) / depth) * 0.5f * size.y);
 }
 
-#if !defined(REGEN_MODULE) && !defined(WAVE_MODULE) // Every raygen but the regenerating and wave ones
+#if !defined(REGEN_MODULE) && !defined(WAVE_MODULE) && !defined(BDPT_MODULE) // Every raygen but the regenerating,
+// wave and bidirectional ones
 // A texel of the bake the frame numbers, its top bit the pass: the albedo the program's surface takes there
 // Tiles of 16 x 16 texels over a triangle's UVs: owned by one triangle in the first pass, padding baked
 // texels in the second
@@ -1832,6 +1836,12 @@ extern "C" __global__ void __raygen__wave() {
     optixDirectCall<void, unsigned, unsigned, unsigned>(0, scene.waveResume ? scene.wavePerm[t] : t,
         scene.waveResume != 0, scene.waveStop);
 }
+#elif defined(BDPT_MODULE) // The bidirectional module: FlexKernels' bdpt over the pixels, each its own camera and
+// light paths and their connections, the latter splatted onto the pixels they reach (adapter.cuh's fcptSplat)
+// The bidirectional sample in a direct callable, its raygen calling it: OptiX's compile of the whole path inlined
+// into the raygen itself grew without end on scenes of many program ops (Showcase), a callable's compiles as the walk's
+extern "C" __device__ void __direct_callable__bdpt(uint3 index) { bdpt_hook(index); }
+extern "C" __global__ void __raygen__bdpt() { optixDirectCall<void, uint3>(0, optixGetLaunchIndex()); }
 #else
 // A regenerating launch's initial pass, which takes its further paths, and its first walks, the walk's instance that
 // regenerates: the regenerating module's alone
