@@ -24,20 +24,22 @@ constexpr unsigned ROW_GROUPS = 65535;
 
 // A module: its shader, op mask and the pipeline cache its pipeline is made through, read from the cache file of this
 // release's SPIR-V, keyed by its hash
+// A bidirectional module's shader alone, renderer.slang's bdpt entry, its pipeline the one, of its own cache file
 struct OptixModule_t { VkShaderModule shader, queue, temporal; Params params; VkPipelineCache cache; uint64_t key;
-    bool extended; };
-// The temporal round's count and queue, and its shifts and reuse, compiled from their entries alone (shaders.h)
+    bool extended, bidirectional; };
+// The temporal round's count and queue, and its shifts and reuse, compiled from their entries alone (shaders.h); the
+// bidirectional entry's
 extern unsigned char build_shaders_ptx[], build_extended_ptx[], build_queue_ptx[], build_extended_queue_ptx[],
-    build_temporal_ptx[], build_extended_temporal_ptx[];
+    build_temporal_ptx[], build_extended_temporal_ptx[], build_bdpt_ptx[], build_extended_bdpt_ptx[];
 extern unsigned int build_queue_ptx_len, build_extended_queue_ptx_len, build_temporal_ptx_len,
     build_extended_temporal_ptx_len;
 // One file, beside OptiX's disk cache, of one release's pipelines: the SPIR-V's FNV-1a hash, then the cache's data,
 // whose header the driver checks against its own and device. Another release's or driver's loads as no data
-inline std::string cacheFile() {
+inline std::string cacheFile(bool bidirectional = false) {
     const char* cache = std::getenv("OPTIX_CACHE_PATH");
     const std::string directory = cache ? cache : "/var/tmp/OptixCache_" + std::string(getpwuid(getuid())->pw_name);
     mkdir(directory.c_str(), 0700);
-    return directory + "/flex-vulkan.bin";
+    return directory + (bidirectional ? "/flex-vulkan-bdpt.bin" : "/flex-vulkan.bin");
 }
 // The parts, renderer.slang's PART_ constants: the camera's paths; the spatial round; the temporal round's count and
 // queue, its queued shifts and its reuse; and what runs beside paths: bakes, lights and the denoiser's mean
@@ -90,12 +92,13 @@ inline OptixResult optixModuleCreate(OptixDeviceContext, const OptixModuleCompil
     std::memcpy(code.data(), input, size);
     const VkShaderModuleCreateInfo info{.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = size,
         .pCode = code.data()};
+    const bool bidirectional = input == (const char*)build_bdpt_ptx || input == (const char*)build_extended_bdpt_ptx;
     *module = new OptixModule_t{.params = *(const Params*)options->boundValues[0].boundValuePtr, // Its op mask
-        .key = 0xcbf29ce484222325ull};
+        .key = 0xcbf29ce484222325ull, .bidirectional = bidirectional};
     for (size_t k = 0; k < size; ++k) // FNV-1a of the SPIR-V
         (*module)->key = ((*module)->key ^ (unsigned char)input[k]) * 0x100000001b3ull;
     std::vector<char> data;
-    if (FILE* file = std::fopen(cacheFile().c_str(), "rb")) {
+    if (FILE* file = std::fopen(cacheFile(bidirectional).c_str(), "rb")) {
         uint64_t key = 0;
         std::fseek(file, 0, SEEK_END);
         data.resize(std::max(std::ftell(file) - long(sizeof(key)), 0l));
@@ -107,6 +110,9 @@ inline OptixResult optixModuleCreate(OptixDeviceContext, const OptixModuleCompil
     const VkPipelineCacheCreateInfo cache{.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
         .initialDataSize = data.size(), .pInitialData = data.data()};
     vkCreatePipelineCache(vulkan.device, &cache, nullptr, &(*module)->cache);
+    if (bidirectional)
+        return vkCreateShaderModule(vulkan.device, &info, nullptr, &(*module)->shader) ? OPTIX_ERROR_INVALID_INPUT
+            : OPTIX_SUCCESS;
     // The temporal round's modules beside the program's: the extended ones beside the extended program
     const bool extended = (*module)->extended = input == (const char*)build_extended_ptx;
     std::vector<uint32_t> queue((extended ? build_extended_queue_ptx_len : build_queue_ptx_len) / 4);
@@ -149,6 +155,10 @@ inline OptixResult optixProgramGroupCreate(OptixDeviceContext, const OptixProgra
         }
         const auto program = std::find_if(std::begin(PROGRAMS), std::end(PROGRAMS),
             [&](const char* name) { return !std::strcmp(name, desc[i].raygen.entryFunctionName); });
+        if (desc[i].raygen.module->bidirectional) { // Its entry's alone, whichever program the record names
+            groups[i] = new OptixProgramGroup_t{desc[i].raygen.module, PASS_INITIAL};
+            continue;
+        }
         if (program == std::end(PROGRAMS)) return OPTIX_ERROR_INVALID_VALUE;
         groups[i] = new OptixProgramGroup_t{desc[i].raygen.module, unsigned(program - std::begin(PROGRAMS))};
     }
@@ -157,7 +167,7 @@ inline OptixResult optixProgramGroupCreate(OptixDeviceContext, const OptixProgra
 
 // What its cache file holds, if of the module's key, into the module's cache
 inline void mergeCache(OptixModule module) {
-    const std::string path = cacheFile();
+    const std::string path = cacheFile(module->bidirectional);
     uint64_t key = 0;
     std::vector<char> data;
     if (FILE* file = std::fopen(path.c_str(), "rb")) {
@@ -178,7 +188,7 @@ inline void mergeCache(OptixModule module) {
 // The cache saved whole after the key with what the file holds by then, one at a time, as a renderer and its helpers
 // save to one file, through a file of its own renamed into place
 inline void saveCache(OptixModule module) {
-    const std::string path = cacheFile();
+    const std::string path = cacheFile(module->bidirectional);
     const int lock = open((path + ".lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0644);
     if (lock >= 0) flock(lock, LOCK_EX);
     mergeCache(module);
@@ -228,7 +238,7 @@ inline OptixResult optixPipelineCreate(OptixDeviceContext, const OptixPipelineCo
             return OPTIX_ERROR_PIPELINE_LINK_ERROR;
         return saveCache(module), OPTIX_SUCCESS;
     }
-    for (const std::string& parts : {std::string{'0' + PART_SPATIAL},
+    if (!module->bidirectional) for (const std::string& parts : {std::string{'0' + PART_SPATIAL},
         std::string{'0' + PART_SHIFT}, std::string{'0' + PART_TEMPORAL}, std::string{'0' + PART_BESIDE,
         '0' + PART_QUEUE}}) { // The two that take no time by one
         const std::string words[] = {std::to_string(module->params.ops[0]), std::to_string(module->params.ops[1]),
@@ -298,7 +308,7 @@ inline OptixResult optixLaunch(OptixPipeline pipeline, CUstream, CUdeviceptr, si
     // names none
     const unsigned program = sbt->callablesRecordBase ? unsigned(std::size(PROGRAMS)
         - (sbt->callablesRecordBase - sbt->raygenRecord) / sbt->callablesRecordStrideInBytes) : PASS_BAKE;
-    const VkPipeline bound = linkedPart(pipeline, partOf(program));
+    const VkPipeline bound = linkedPart(pipeline, pipeline->module->bidirectional ? PART_INITIAL : partOf(program));
     if (!bound) return OPTIX_ERROR_PIPELINE_LINK_ERROR;
     const unsigned groups = (width + WORKGROUP * WORKGROUP - 1) / (WORKGROUP * WORKGROUP); // Of a row
     return run([&](VkCommandBuffer commands) {
