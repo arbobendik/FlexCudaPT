@@ -2590,7 +2590,9 @@ def volumed():  # Volume objects
     local = view @ inverse[:3, :3].T + inverse[:3, 3]
     inside = ((local >= low) & (local <= high)).all(-1)
     clamped = numpy.clip(local, -1, 1)
-    due = numpy.exp(-2 * ((1.5 + clamped[..., 0] + clamped[..., 1] / 2) * inside).sum(-1) * 3 / 200)
+    # Past them, the voxels outside read 0 as Blender's: each axis's weight falls from 1 at ±1 to 1/2 at the bounds
+    fade = numpy.clip(1 - (numpy.abs(local) - 1) * 31 / 2, 0, 1).prod(-1)
+    due = numpy.exp(-2 * ((1.5 + clamped[..., 0] + clamped[..., 1] / 2) * fade * inside).sum(-1) * 3 / 200)
     assert numpy.ptp(quarters(due)) > 0.1, ('grid quarters', quarters(due))
     for preferences.device in ('OPTIX', 'VULKAN'):
         seen = quarters(render(made, 16).mean(2))
