@@ -1798,6 +1798,15 @@ NODES |= {'TEX_ENVIRONMENT': NODES['TEX_IMAGE'], 'MIX_SHADER': NODES['MIX'], 'MI
     'VECT_MATH': NODES['MATH']}
 NODES |= dict.fromkeys(SWITCHES, switched) | {'FunctionNodeInputMenu': lambda node, inputs, index: node.value,
     'INTEGER_MATH': integer_math, 'BOOLEAN_MATH': lambda node, inputs, index: BOOLEANS[node.operation](*inputs)}
+def stored(node, name):  # The value an input node stores, a 2D vector's z 0, animated as a value node's
+    value = triple(numpy.array(getattr(node, name), float))
+    value[getattr(node, 'vector_dimensions', 3):] = 0
+    return ('ANIMATED', value) if animated(node, name) else value
+TIME = [0.0, 0.0]  # Scene Time's seconds and frame, of the scene start() exports
+NODES |= {kind: (lambda name: lambda node, inputs, index: stored(node, name))(name) for kind, name in (('INPUT_INT',
+    'integer'), ('INPUT_BOOL', 'boolean'), ('INPUT_VECTOR', 'vector'))} | {'INPUT_SCENE_TIME': lambda node, inputs,
+    index: ('ANIMATED', TIME[index]), 'FunctionNodeGetVectorComponent': lambda node, inputs, index: ('DOT_PRODUCT',
+    inputs[0], vector(*(equal(inputs[1], k) for k in range(3))))}  # Its component 0 to 2, else 0
 
 def oso(node):  # A Script node's bytecode: the one its update stored, else its script compiled by Blender's own OSL
     if node.bytecode: return node.bytecode
@@ -2417,8 +2426,8 @@ NODES['SCRIPT'] = lambda node, inputs, index: translated(node, inputs)[node.outp
 
 # Expression of what a socket receives, a surface for a shader: a constant, or a step followed by its operands. groups
 # are the group nodes entered on the way; a node that is muted or not resolved exactly passes its input on.
-def animated(socket):  # Whether the socket's value is keyframed or driven, which the interpreter runs per frame
-    data, path = socket.id_data.animation_data, socket.path_from_id('default_value')
+def animated(socket, name='default_value'):  # Whether the value is keyframed or driven, which the interpreter runs
+    data, path = socket.id_data.animation_data, socket.path_from_id(name)
     bag = data and data.action and anim_utils.action_get_channelbag_for_slot(data.action, data.action_slot)
     return bool(data and (data.drivers.find(path) or bag and bag.fcurves.find(path)))
 
@@ -3124,6 +3133,16 @@ class Flex(bpy.types.RenderEngine):
         trees = (*bpy.data.node_groups, *(material.node_tree for material in (*bpy.data.materials, *bpy.data.worlds)))
         references = {node.object.name for tree in trees if tree for node in tree.nodes
             if node.type == 'TEX_COORD' and node.object}
+        # Scene Time's seconds and frame, as Cycles' sync reads them; at another frame the trees reading it update, as
+        # an animated value's do
+        frame = numpy.float32(depsgraph.scene.frame_current + depsgraph.scene.frame_subframe)  # As set: an evaluated
+        TIME[:] = depsgraph.scene.render.fps_base * float(frame) / depsgraph.scene.render.fps, float(frame)  # one keeps
+        timed = [tree for tree in (*trees, *(light.node_tree for light in bpy.data.lights)) if tree and frame != vars(
+            self).get('frame') and any(node.type == 'INPUT_SCENE_TIME' for node in tree.nodes)]
+        self.frame = frame
+        if timed: depsgraph = types.SimpleNamespace(scene_eval=depsgraph.scene_eval, scene=depsgraph.scene,
+            mode=depsgraph.mode, object_instances=depsgraph.object_instances, updates=[*depsgraph.updates,
+            *(types.SimpleNamespace(id=tree, is_updated_geometry=False, is_updated_transform=False) for tree in timed)])
         changed = {update.id.name for update in depsgraph.updates}
         # Kept: each volume grid read and its frame; read anew on another frame or once a volume's geometry changed
         lattices = vars(self).setdefault('lattices', {})

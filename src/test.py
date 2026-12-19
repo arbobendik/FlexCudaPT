@@ -7126,3 +7126,55 @@ for names in (('DIVIDE', 'MODULO', 'FLOORED_MODULO'), ('DIVIDE_FLOOR', 'DIVIDE_C
                 + 2 ** 23):
             wrong.append((name, a, b, expected, seen[4 * j + 1, 4 * i + 1, k] - 2 ** 23))
     assert not wrong, ('integer math rendered', wrong[:4])
+
+# Integer, Boolean and Vector nodes read as the values they store, a 2D vector's z 0; Get Vector Component its
+# component 0 to 2 by a constant index or one varying per point (the UV's x by 4 at (k + 0.5) / 8), else 0
+vectors = bpy.data.materials.new('vectors')
+nodes, link = vectors.node_tree.nodes, vectors.node_tree.links.new
+stored, color = made('FunctionNodeInputVector', vector=(1, 2, 3)), nodes['Principled BSDF'].inputs['Emission Color']
+link(stored.outputs[0], color)
+for dimensions in (3, 2):  # Blender's inliner reads a 2D vector's z from memory it leaves unset: its x and y alone
+    stored.vector_dimensions = dimensions
+    inlined = vectors.inline_shader_nodes()
+    blender = [*next(node for node in inlined.node_tree.nodes if node.bl_idname == 'ShaderNodeBsdfPrincipled').inputs[
+        'Emission Color'].default_value][:dimensions]
+    del inlined
+    flexed = [float(v) for v in module['triple'](module['fold'](module['resolve'](color)))]
+    assert flexed == blender + [0] * (3 - dimensions), ('vector node', dimensions, blender, flexed)
+nodes, link = switching.nodes, switching.links.new
+x = made('ShaderNodeSeparateXYZ', made('ShaderNodeTexCoord').outputs['UV']).outputs[0]
+assert probed(made('FunctionNodeInputInt', integer=-5).outputs[0]) == [-5] * 8, 'integer node'
+assert probed(made('FunctionNodeInputBool', boolean=True).outputs[0]) == [1] * 8, 'boolean node'
+component = made('FunctionNodeGetVectorComponent', made('FunctionNodeInputVector', vector=(1, 2, 3)).outputs[0], 2)
+assert probed(component.outputs[0]) == [3] * 8, 'vector component'
+component.inputs[1].default_value = 3
+assert probed(component.outputs[0]) == [0] * 8, 'component out of range'
+link(made('ShaderNodeMath', x, 4, operation='MULTIPLY').outputs[0], component.inputs[1])
+assert probed(component.outputs[0]) == [1, 1, 2, 2, 3, 3, 0, 0], ('varying component', probed(component.outputs[0]))
+
+# Scene Time as Cycles reads it: frame + subframe, seconds of it by the frame rate; a kept engine renders it anew at
+# another frame, as its trees reading it update as an animated value's: at frames 3 and 5.5 of 25 / 1.001 fps, the
+# emission (seconds, frame / 100, 0)
+timed = new('timed', 4, 4, (0, 0, 0))
+bpy.context.window.scene = timed  # The window's: rendering another scene, Blender 5.3 hands the engine frame 1
+mesh = bpy.data.meshes.new('timed')
+bm = bmesh.new()
+bmesh.ops.create_grid(bm, size=1)
+bm.to_mesh(mesh)
+mesh.materials.append(material := bpy.data.materials.new('timed'))
+timed.collection.objects.link(bpy.data.objects.new('timed', mesh))
+timed.camera = bpy.data.objects.new('timed camera', bpy.data.cameras.new('timed camera'))
+timed.collection.objects.link(timed.camera)
+timed.camera.location, timed.camera.data.angle = (0, 0, 1), math.pi / 2
+timed.render.fps, timed.render.fps_base, timed.render.use_persistent_data = 25, 1.001, True
+nodes, link = material.node_tree.nodes, material.node_tree.links.new
+time_node = made('GeometryNodeInputSceneTime')
+link(made('ShaderNodeEmission', made('ShaderNodeCombineXYZ', time_node.outputs['Seconds'], made('ShaderNodeMath',
+    time_node.outputs['Frame'], 100, operation='DIVIDE').outputs[0]).outputs[0]).outputs[0],
+    nodes['Material Output'].inputs['Surface'])
+for frame, subframe in ((3, 0), (5, 0.5)):
+    timed.frame_float = frame + subframe
+    seen = render(timed, 4)[1:3, 1:3].mean((0, 1))
+    assert numpy.allclose(seen, ((frame + subframe) * 1.001 / 25, (frame + subframe) / 100, 0), atol=1e-5), (
+        'scene time', frame, subframe, seen)
+timed.render.use_persistent_data = False
