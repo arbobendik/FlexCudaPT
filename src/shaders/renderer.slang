@@ -1772,6 +1772,13 @@ struct VkScene : IScene {
         light.random_state = init_random_state;
         return light;
     }
+    // A light triangle's emission at uv as its light power takes it: its emission program toward its front, or its back
+    float3 lightEmission(uint light, float2 uv, bool back) {
+        const Hit at = owned(scene, light);
+        const float3 n = faceNormal(scene, at.instance, at.triangle);
+        return shade(scene, at.instance, at.triangle, uv.x, uv.y, n, back ? n : -n, Ray(false, false, LOBE_NONE, 0, 0),
+            true).emissive;
+    }
     // The emitter shaded before its shadow query
     [ForceInline] bool shadowFirst() { return false; }
     // Whether the world reads Light Path, its sky samples then asked per lobe
@@ -2262,20 +2269,7 @@ void lights(uint3 p, Scene* scene) {
     const float emitted = scene.materials[triangle].emitted;
     const Hit light = owned(scene, triangle);
     if (!(emitted > 0) || scene.instances[light.instance].world == STRANDS) return; // Sampled by no light
-    static const uint LIGHT_SAMPLES = 256;
-    uint state = hash(triangle);
-    float mean = 0;
-    for (uint i = 0; i < LIGHT_SAMPLES; ++i) {
-        const float side = sqrt((i + random(state)) / LIGHT_SAMPLES), along = random(state);
-        const float3 n = faceNormal(scene, light.instance, light.triangle);
-        float3 emission = shade(scene, light.instance, light.triangle, side * (1 - along), side * along, n, -n,
-            Ray(false, false, LOBE_NONE, 0, 0), true).emissive;
-        if (!(emission.x + emission.y + emission.z > 0)) // Its back's where its front emits nothing, as a portal's
-            emission = shade(scene, light.instance, light.triangle, side * (1 - along), side * along, n, n,
-                Ray(false, false, LOBE_NONE, 0, 0), true).emissive;
-        mean += max(emission.x + emission.y + emission.z, 0.0f) / LIGHT_SAMPLES;
-    }
-    scene.materials[triangle].emitted = max(mean, emitted * 0.001f);
+    scene.materials[triangle].emitted = meanEmission(VkScene(scene), triangle, emitted);
 }
 
 // Denoiser input and guides of the pixel, and the motion of what it sees since the last denoised frame

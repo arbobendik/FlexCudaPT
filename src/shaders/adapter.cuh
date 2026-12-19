@@ -128,6 +128,14 @@ static __device__ __noinline__ FKSurface fcptLightSurfaceAt(FKHit hit, float3 po
     light.smooth_n = n;
     return light;
 }
+// A light triangle's emission at uv as its light power takes it: its emission program toward its front, or its back
+static __device__ float3 fcptLightEmission(unsigned light, float2 uv, bool back) {
+    const Scene& scene = hookScene();
+    const Hit at = owned(scene, light);
+    const float3 n = faceNormal(scene, at.instance, at.triangle);
+    return shade(scene, at.instance, at.triangle, uv.x, uv.y, n, back ? n : -n, {false, false, LOBE_NONE, 0, 0},
+        true).emissive;
+}
 // Denoising guides of the initial pass's own paths, as Cycles writes its denoising features (film/denoising_passes.h,
 // Denoising Pass Reflections on), each the running mean over the pixel's paths in the image the denoiser reads:
 // diffuse albedo (w the paths), normal (w perceptual roughness); DLSS's specular albedo, depth and specular motion
