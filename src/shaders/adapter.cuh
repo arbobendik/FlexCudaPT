@@ -103,8 +103,7 @@ static __device__ FKSurface walkSurface(const Scene& scene, Hit at, const Surfac
     float offset = 0;
     if (lifts && !hair) offset = geometryOffsetAt(scene, at, face, position, surface.normal, flight, passes);
     FKSurface walked = {surface.normal, face, offset, walkMaterial(surface), false, random_state, surface.coverage,
-        enclosed, enclosed ? FKMedium{volume(surface).scatter, volume(surface).extinction, volume(surface).g}
-        : FKMedium{},
+        enclosed, enclosed ? volume(surface) : FKMedium{},
         enclosed ? fills(scene, at.instance, at.triangle) : NONE, surface.hair};
     walked.alone = enclosed && scene.materials[key(scene, at)].opaque & 16;  // A volume alone's face: bit 16
     return walked;
@@ -348,20 +347,17 @@ static __device__ float fcptMajorantCell(unsigned filling, unsigned cell) {
 static __device__ __forceinline__ bool fcptVaryingUsed() { return used(MEDIUM); }
 // The medium a ray leaving a volume through the face of hit enters
 static __device__ FKMedium fcptOutsideMedium(FKHit hit) {
-    const Medium medium = outside(hookScene(), nativeHit(hit), fcptHitPosition(hit));
-    return {medium.scatter, medium.extinction, medium.g};
+    return outside(hookScene(), nativeHit(hit), fcptHitPosition(hit));
 }
 // The volume alone a ray leaving one alone through the face of hit enters: its parent's, NONE for none
 static __device__ unsigned fcptOutsideAlone(FKHit hit) { return hookScene().instances[hit.instance_index].parent; }
 static __device__ __noinline__ FKMedium fcptCameraMedium(float3 direction, float distance, uint2* filling) {
-    const Medium medium = cameraMedium(hookScene(), direction, distance, *filling);
-    return {medium.scatter, medium.extinction, medium.g};
+    return cameraMedium(hookScene(), direction, distance, *filling);
 }
 // Coefficients of a varying medium at a point inside: the renderer's inside(), behind FlexKernels' track()
 static __device__ __noinline__ FKMedium fcptMediumAt(unsigned filling, float3 p, float3 dir, MediumRay ray, float3* glow) {
-    const Medium medium = inside(hookScene(), filling, p, dir, Ray{ray.camera, false, ray.lobe, float(ray.depth),
-        ray.length, ray.width}, *glow);
-    return {medium.scatter, medium.extinction, medium.g};
+    return inside(hookScene(), filling, p, dir, Ray{ray.camera, false, ray.lobe, float(ray.depth), ray.length,
+        ray.width}, *glow);
 }
 static __device__ void fcptScattered(float3 scatter, float3 extinction) { // A scattering vertex's: its guides
     if (used(GUIDED) && hookScene().guiding) scattered(hookScene(), scatter, extinction);
@@ -381,7 +377,10 @@ static __device__ SlangMatrix<float, 3, 3> fcptWorldTriangle(unsigned instance, 
 // The light tree's nodes as FlexLight's texels: x whether a leaf (0 a node, 1 a triangle, 2 a lamp, of shape w), a
 // leaf's y its instance and z its triangle within it, a lamp's y its FK light, which a node's leave meaningless; a
 // node's second child, the first following it
-static __device__ LightNode fcptLightBounds(unsigned n) { return hookScene().lights[n]; }
+static __device__ LightBounds fcptLightBounds(unsigned n) {
+    const LightNode& node = hookScene().lights[n];
+    return {node.low, node.high, node.w, node.phi, node.cos_theta_o};
+}
 static __device__ uint4 fcptLightNode(unsigned n) {
     const LightNode& node = hookScene().lights[n];
     return make_uint4(min(node.leaf, 2), node.instance,
@@ -567,6 +566,7 @@ static __device__ void fcptStorePreviousLayer(int2 p, unsigned layer, uint4 valu
 static __device__ uint4 fcptDuplication(int2 q) {
     return make_uint4(__float_as_uint(hookScene().duplication[pixelIndex(q)]), 0, 0, 0);
 }
+static_assert(sizeof(Shift) == SHIFT_BYTES, "the shifts the host allocates");
 static __device__ uint4 shiftTexel(const Shift& shift) {
     return make_uint4(__float_as_uint(shift.f.x), __float_as_uint(shift.f.y), __float_as_uint(shift.f.z),
         __float_as_uint(shift.jac));
