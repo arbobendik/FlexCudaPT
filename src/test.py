@@ -6943,3 +6943,45 @@ expected = numpy.zeros((3, 12), 'f')
 expected[:, 2] = numpy.random.default_rng(0).random(3, 'f')
 expected.view('I')[:, :2] = ((0, 4), (4, 4), (8, 4))
 assert expected.tobytes() in exported().requests.getvalue(), 'strand roots'
+
+# Int and boolean sockets as Blender's inliner and Cycles read them, here at the UV's x at (k + 0.5) / 8, k = 0 to 7: a
+# constant float truncated into an int, a varying one passed on as it is into a group's int socket; into a boolean one,
+# whether above 0, a color's luminance and a vector's length
+module = bpy.types.RenderEngine.bl_rna_get_subclass_py('FLEX').start.__globals__
+switching = bpy.data.materials.new('switching').node_tree
+nodes, link = switching.nodes, switching.links.new
+xs = numpy.column_stack(((numpy.arange(8) + 0.5) / 8, numpy.full(8, 0.5)))
+read = lambda e: [float(v) for v in module['shaded'](module['fold'](e), xs, {}, {})[:, 0]]
+def made(kind, *links, **values):  # A node of the properties, its inputs linked from the outputs, else of the values
+    node = nodes.new(kind)
+    for name, value in values.items(): setattr(node, name, value)
+    for k, source in enumerate(links):
+        if isinstance(source, bpy.types.NodeSocket): link(source, node.inputs[k])
+        elif source is not None: node.inputs[k].default_value = source
+    return node
+def probed(output):  # Its values at the UVs, as a Math node's input reads them
+    return read(module['resolve'](made('ShaderNodeMath', output).inputs[0]))
+x = made('ShaderNodeSeparateXYZ', made('ShaderNodeTexCoord').outputs['UV']).outputs[0]
+group = bpy.data.node_groups.new('int and boolean', 'ShaderNodeTree')
+for kind in ('Int', 'Bool'):
+    group.interface.new_socket(kind, in_out='INPUT', socket_type='NodeSocket' + kind)
+    group.interface.new_socket(kind, in_out='OUTPUT', socket_type='NodeSocketFloat')
+ends = group.nodes.new('NodeGroupInput'), group.nodes.new('NodeGroupOutput')
+for k in range(2): group.links.new(ends[0].outputs[k], ends[1].inputs[k])
+grouped = made('ShaderNodeGroup', made('ShaderNodeMath', x, 8, -1.25, operation='MULTIPLY_ADD').outputs[0], x,
+    node_tree=group)  # k - 0.75
+assert probed(grouped.outputs[0]) == [k - 0.75 for k in range(8)], ('varying int', probed(grouped.outputs[0]))
+assert probed(grouped.outputs[1]) == [1] * 8, 'varying boolean'
+for value, expected in ((-2.7, -2), (2.7, 2), (0, 0)):
+    shown = made('ShaderNodeValue')
+    shown.outputs[0].default_value = value
+    link(shown.outputs[0], grouped.inputs[0])
+    assert probed(grouped.outputs[0]) == [expected] * 8, ('constant int', value, probed(grouped.outputs[0]))
+link(made('ShaderNodeMath', x, 0.5, operation='SUBTRACT').outputs[0], grouped.inputs[1])
+assert probed(grouped.outputs[1]) == [0] * 4 + [1] * 4, 'boolean above 0'
+link(made('ShaderNodeCombineXYZ', None, made('ShaderNodeMath', x, 0.5, operation='SUBTRACT').outputs[0]).outputs[0],
+    grouped.inputs[1])
+assert probed(grouped.outputs[1]) == [1] * 8, 'boolean of a vector'
+link(made('ShaderNodeCombineColor', made('ShaderNodeMath', x, 0.5, operation='SUBTRACT').outputs[0]).outputs[0],
+    grouped.inputs[1])
+assert probed(grouped.outputs[1]) == [0] * 4 + [1] * 4, 'boolean of a color'

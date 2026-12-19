@@ -1658,6 +1658,10 @@ def sample(source, index, point):  # Of an image node at a point, as Cycles read
             'CHANNEL_PACKED', 'NONE') or node.image.colorspace_settings.is_data: return read(('IMAGE', 'ALPHA')[index])
     return 'UNASSOCIATE', read('IMAGE'), read('ALPHA')
 
+def constant(value):  # Of a value resolved, its constant, its animated ones as constants; None for an expression
+    value = fold(unanimated(value))
+    return None if isinstance(value, tuple) else value
+
 # The nodes resolved exactly: the expression of an output by its index, given those of the node's enabled inputs. An
 # image is read at the UV without a vector and is pink when missing; mixes blend plainly unless by an operation. Added
 # shaders sum their iors' excess over 1, as Cycles sums their reflections. Of UV maps only the active one is known.
@@ -2348,6 +2352,7 @@ def resolve(socket, groups=()):
     if not link and socket.type == 'SHADER': return BLACK
     if not link:  # A virtual socket has no value; an animated one is left to the interpreter, never baked
         value = triple(getattr(socket, 'default_value', 0))
+        value = value.astype(float) if socket.type in ('INT', 'BOOLEAN') else value  # As the floats Cycles holds
         value = ('ANIMATED', value) if hasattr(socket, 'default_value') and animated(socket) else value
         return {'Normal': ('NORMAL',), 'Coat Normal': ('NORMAL',), 'UV': ('UV',), 'Tangent': radial('Z')}.get(
             socket.name, value)
@@ -2500,6 +2505,14 @@ def resolve(socket, groups=()):
             value += [None][len(value) - 19:] + [0, 0, 0, ('DISPERSION', dispersion)]
     if hasattr(output, 'default_value') and animated(output): value = 'ANIMATED', value  # As of a value node
     if socket.type == 'VALUE' and output.type in WEIGHTS: return 'DOT_PRODUCT', value, WEIGHTS[output.type]
+    # An int truncated, of a color its luminance, of a vector its mean, as Cycles' nodes and Blender's inliner its
+    # constants, which passes the rest on to groups; a boolean whether above 0, of a vector its length
+    if socket.type == 'INT' and output.type in ('VALUE', *WEIGHTS) and (constant(value) is not None
+            or socket.node.type not in ('GROUP', 'GROUP_OUTPUT', 'REROUTE')):
+        return COMPOSITES['TRUNC'](('DOT_PRODUCT', value, WEIGHTS[output.type]) if output.type in WEIGHTS else value)
+    if socket.type == 'BOOLEAN' and output.type in ('VALUE', 'INT', *WEIGHTS):
+        return 'LESS_THAN', 0, length(value) if output.type == 'VECTOR' else ('DOT_PRODUCT', value, WEIGHTS['RGBA']) \
+            if output.type == 'RGBA' else value
     if socket.type == 'SHADER' and not isinstance(value, list): value = [*BLACK[:4], value, *BLACK[5:]]  # Emits it
     return value
 
