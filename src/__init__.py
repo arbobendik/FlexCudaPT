@@ -1473,6 +1473,14 @@ def curves(node, inputs, index):  # Of an RGB, vector or float curves node, each
         numpy.eye(3)[k]), k) for k in range(3)))
     return mix(value, looked, factor)
 
+# Of a normal node, as Cycles': its direction made unit, or its dot with its input made unit, the input's own value
+# where unlinked, not the shading normal
+def normal(node, inputs, index):
+    direction, linked = normalize(unlinked(node.outputs[0])), any(link.is_valid and not link.is_muted
+        for link in node.inputs[0].links)
+    return direction if index == 0 else ('DOT_PRODUCT', direction, normalize(inputs[0] if linked else unlinked(
+        node.inputs[0])))
+
 # Of a normal map node, as Cycles': its strength scaling the normal in tangent space, else fading into it
 def normal_map(node, inputs, index):
     strength, color = inputs
@@ -1526,7 +1534,7 @@ def sample(source, index, point):  # Of an image node at a point, as Cycles read
 # The nodes resolved exactly: the expression of an output by its index, given those of the node's enabled inputs. An
 # image is read at the UV without a vector and is pink when missing; mixes blend plainly unless by an operation. Added
 # shaders sum their iors' excess over 1, as Cycles sums their reflections. Of UV maps only the active one is known.
-NODES = {'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs[0],
+NODES = {'NORMAL': normal, 'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs[0],
     'TEX_IMAGE': image,
     'VALTORGB': lambda node, inputs, index: (('ALPHA' if index else 'IMAGE')
         + ('_LINEAR' if node.color_ramp.interpolation != 'CONSTANT' else ''),
@@ -1557,8 +1565,9 @@ NODES = {'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs
     'MAPPING': mapping, 'VECTOR_ROTATE': vector_rotate, 'VECT_TRANSFORM': vector_transform, 'TANGENT': tangent,
     'TEX_COORD': coordinates, 'CAMERA': lambda node, inputs, index: (normalize(('CAMERA_POINT',)),
         ('DOT_PRODUCT', ('CAMERA_POINT',), numpy.eye(3)[2]), length(('CAMERA_POINT',)))[index],
-    'NEW_GEOMETRY': lambda node, inputs, index: {0: ('POSITION',), 1: facing(('NORMAL',)), 4: ('INCOMING',),
-        6: ('BACKFACING',)}.get(index) or resolve(node.outputs[index]),
+    'NEW_GEOMETRY': lambda node, inputs, index: {0: ('POSITION',), 1: facing(('NORMAL',)), 3: ('TRIANGLE', 0),
+        4: ('INCOMING',), 5: vector(('SUBTRACT', 1, ('ADD', GLOBALS['u'], GLOBALS['v'])), GLOBALS['u'], 0),
+        6: ('BACKFACING',)}.get(index) or resolve(node.outputs[index]),  # Parametric as Cycles' (1 - u - v, u, 0)
     'FRESNEL': fresnel, 'LAYER_WEIGHT': layer_weight, 'BUMP': bump, 'LIGHT_FALLOFF': light_falloff,
     'DISPLACEMENT': lambda node, inputs, index: ('MULTIPLY', inputs[3], ('MULTIPLY', ('SUBTRACT', *inputs[:2]),
         inputs[2])),
@@ -2204,15 +2213,18 @@ def animated(socket):  # Whether the socket's value is keyframed or driven, whic
     bag = data and data.action and anim_utils.action_get_channelbag_for_slot(data.action, data.action_slot)
     return bool(data and (data.drivers.find(path) or bag and bag.fcurves.find(path)))
 
+# An unlinked socket's own value: a virtual one's none; an animated one is left to the interpreter, never baked
+def unlinked(socket):
+    value = triple(getattr(socket, 'default_value', 0))
+    return ('ANIMATED', value) if hasattr(socket, 'default_value') and animated(socket) else value
+
 def resolve(socket, groups=()):
     link = next((link for link in socket.links  # Invalid links close a cycle
         if link.is_valid and not (socket.is_output or link.is_muted)), None)
     if not link and socket.type == 'SHADER': return BLACK
-    if not link:  # A virtual socket has no value; an animated one is left to the interpreter, never baked
-        value = triple(getattr(socket, 'default_value', 0))
-        value = ('ANIMATED', value) if hasattr(socket, 'default_value') and animated(socket) else value
+    if not link:
         return {'Normal': ('NORMAL',), 'Coat Normal': ('NORMAL',), 'UV': ('UV',), 'Tangent': radial('Z')}.get(
-            socket.name, value)
+            socket.name, unlinked(socket))
     node, output = link.from_node, link.from_socket
     index = [*node.outputs].index(output)
     # An input an option hides reads as under the option showing it, the closest Flex renders: Subsurface Scattering's
@@ -2324,9 +2336,10 @@ def resolve(socket, groups=()):
             sheen, get('Sheen Tint', 1))) or 0
         # Its anisotropy, Principled's and the Metallic BSDF's by their aspect, the Glossy and Glass BSDFs' mapped onto
         # it, the sign swapping the axes, as Cycles maps both; turned about the normal from the tangent, marked where
-        # there is one
+        # there is one; none of Subsurface Scattering, whose Anisotropy is its random walk's phase in Cycles, which
+        # Flex's isotropic subsurface medium drops
         principled = node.type == 'BSDF_PRINCIPLED'
-        anisotropy = get('Anisotropic' if principled else 'Anisotropy')
+        anisotropy = 0 if node.type == 'SUBSURFACE_SCATTERING' else get('Anisotropic' if principled else 'Anisotropy')
         glossy = between(anisotropy, -0.99, 0.99)
         anisotropy = nonzero(anisotropy) and ('ANISOTROPIC', ('DIVIDE', ('MULTIPLY', glossy, ('SUBTRACT', 2,
             absolute(glossy))), -0.9) if node.type in ('BSDF_GLOSSY', 'BSDF_GLASS') else between(anisotropy, 0, 1)) or 0
@@ -3252,7 +3265,8 @@ class Flex(bpy.types.RenderEngine):
             members(ob.instance_collection) if ob.instance_type == 'COLLECTION' and ob.instance_collection else ()))})
         points, segments, hairs, bounds, roots, spaces = [numpy.empty((0, 4), 'f')], [], [], [], [], {}  # Strands:
         # their points in their object's space and radius; per segment its first point and strand, material and bounds;
-        # per strand its first point, point count, random number, root's UV and color; per object its texture space
+        # per strand its first point, point count, random number, length, root's UV and color; per object its texture
+        # space
         # Opaque in bit 0; hidden from shadows in bit 1, an object's or a light's casting none, which bit 2 marks too;
         # one filling a volume in bit 3 instead, its faces met by shadow rays, which pass it and its medium whole
         dark = lambda ob: ob.type == 'LIGHT' and not ob.data.use_shadow
@@ -3320,10 +3334,16 @@ class Flex(bpy.types.RenderEngine):
             segments.append(numpy.column_stack((segment + sum(map(len, points)), strand[segment]
                 + sum(map(len, hairs)))))
             bounds.append(numpy.hstack(box))
-            roots.append(numpy.column_stack(((numpy.cumsum(count) - count + sum(map(len, points))).astype('I').view(
-                'f'), count.view('f'), numpy.random.default_rng(0).random(len(count), 'f'), numpy.zeros(len(count)),
-                numpy.vstack([numpy.empty((0, 2)), *uvs]), numpy.zeros((len(count), 2)), numpy.vstack([
-                numpy.empty((0, 4)), *colors]))).astype('f'))
+            # Per strand as Cycles': its random number, Jenkins' hash of its index in floats, and its length along its
+            # points
+            randoms = numpy.rint(hashed(numpy.arange(len(count)), 0) * 0xFFFFFFFF).astype('f') * numpy.float32(2 ** -32)
+            lengths = numpy.bincount(strand[segment], numpy.linalg.norm(p[segment + 1, :3] - p[segment, :3], axis=1),
+                len(count))
+            roots.append(numpy.column_stack((numpy.zeros((len(count), 2)), randoms, lengths, numpy.vstack([
+                numpy.empty((0, 2)), *uvs]), numpy.zeros((len(count), 2)), numpy.vstack([numpy.empty((0, 4)),
+                *colors]))).astype('f'))
+            roots[-1].view('I')[:, :2] = numpy.column_stack((numpy.cumsum(count) - count + sum(map(len, points)),
+                count))  # As bits, which Blender would flush to 0 through floats, as denormals
             low, high = (p[:, :3].min(0), p[:, :3].max(0)) if ob.type == 'CURVES' and len(p) else (numpy.array(
                 ob.data.texspace_location) - ob.data.texspace_size, numpy.array(ob.data.texspace_location)
                 + ob.data.texspace_size) if ob.type == 'MESH' else (numpy.zeros(3), numpy.ones(3))
@@ -3770,10 +3790,10 @@ class Flex(bpy.types.RenderEngine):
         # generated, 9 object, 6 UV, 12 color and 12 tangent floats, its material's pass index, a material of its
         # emission, program, hidden flag, opaque flag and emission program (then the world's); of strands
         # the point and segment counts, per point its position and radius, per segment its first point and strand and
-        # its bounds, per strand its first point, point count, random number, root's UV and color, and per segment its
-        # strand's material; then the texels and the programs of the bakes; then each image's width and height, RGBA8
-        # in its bit 26, and its texels; the hair tables' count and entries after the steps, baked as the rest loads;
-        # last the instancer attributes and the world's grid
+        # its bounds, per strand its first point, point count, random number, length, root's UV and color, and per
+        # segment its strand's material; then the texels and the programs of the bakes; then each image's width and
+        # height, RGBA8 in its bit 26, and its texels; the hair tables' count and entries after the steps, baked as the
+        # rest loads; last the instancer attributes and the world's grid
         self.requests.writelines((struct.pack('<11I', SCENE, firsts[-1], len(ops), piped, baked[0], len(bakes), rows,
             counts[1], sum(map(len, columns[0])), len(instances), counts[2]), numpy.array(ops, 'I'),
             struct.pack('<I', len(HAIRS)), numpy.array([*HAIRS], 'f'),

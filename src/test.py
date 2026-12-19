@@ -387,6 +387,8 @@ walk = repr(surface_of(scattering))
 for falloff in ('BURLEY', 'RANDOM_WALK_SKIN'):
     scattering.falloff = falloff
     assert repr(surface_of(scattering)) == walk, ('subsurface as random walk', falloff)
+scattering.inputs['Anisotropy'].default_value = 0.8  # Its random walk's phase, as Cycles', no surface's anisotropy
+assert repr(surface_of(scattering)) == walk, 'subsurface anisotropy'
 diffuse, normal = nodes.new('ShaderNodeBsdfDiffuse'), nodes.new('ShaderNodeNormalMap')
 links.new(normal.outputs[0], diffuse.inputs['Normal'])
 normal.inputs['Color'].default_value = (0.5, 0.25, 1, 1)
@@ -6981,3 +6983,147 @@ furnace.render.use_persistent_data, flex.Flex.trace = False, trace
 waved, regenerated = settled_images['8'], settled_images['off']
 assert numpy.array_equal(waved, regenerated) and abs(regenerated.mean() / (2 - 0.5 ** 2) - 1) < 0.01, (
     'waves under light paths', float(numpy.abs(waved - regenerated).max()), float(regenerated.mean()))
+
+# A Curves object's strands piped each with its first point and point count, as bits, not flushed to 0 as denormals
+# through floats, as Blender flushes them (since a40a890a8 stacked them with float64 columns): of 3 curves of 4 points,
+# their roots' rows of first point, count, Cycles' random number, length, UV, 0, 0 and color
+scene = opened('strand roots')
+rooted = bpy.data.hair_curves.new('strand roots')
+rooted.add_curves([4] * 3)
+rooted.points.foreach_set('position', [c for k in range(3) for z in range(4) for c in (k * 0.1, 0, z * 0.1)])
+add(rooted, (0, 0, 0))
+expected = numpy.zeros((3, 12), 'f')
+expected[:, 2] = numpy.float32((0.86031276, 0.29501262, 0.2331812))  # Cycles' hash_uint2_to_float(i, 0)
+expected[:, 3] = numpy.diff(numpy.float32([z * 0.1 for z in range(4)])).sum(dtype='d')
+expected.view('I')[:, :2] = ((0, 4), (4, 4), (8, 4))
+assert expected.tobytes() in exported().requests.getvalue(), 'strand roots'
+
+# A Normal node as Cycles': its Normal output its direction made unit, its Dot that with its input made unit, the
+# input's own value where unlinked, not the shading normal: of 0.1 (1, 2, 3) and (0, 0.5, 0), constants
+normaled = bpy.data.materials.new('normal node').node_tree
+normal_node, normal_glow = normaled.nodes.new('ShaderNodeNormal'), normaled.nodes.new('ShaderNodeEmission')
+normal_node.outputs['Normal'].default_value, normal_node.inputs['Normal'].default_value = (0.1, 0.2, 0.3), (0, 0.5, 0)
+for output, expected in (('Normal', numpy.array((1, 2, 3)) / math.sqrt(14)), ('Dot', 2 / math.sqrt(14))):
+    normaled.links.new(normal_node.outputs[output], normal_glow.inputs['Color'])
+    color = flex.fold(flex.resolve(normal_glow.inputs['Color']))
+    assert not isinstance(color, tuple) and numpy.allclose(color, expected), ('normal node', output, color)
+
+# Rendered on a sphere seen from above, emitting its Normal output at the strength of its Dot with the shading normal
+# N: d (d . N) of d its direction made unit, N of the sphere's point, where lit, within 0.01 inside 0.9 of its radius
+scene = opened('normal node')
+scene.world.node_tree.nodes['Background'].inputs['Color'].default_value, scene.flex_denoise = (0, 0, 0, 1), False
+scene.camera = add(bpy.data.cameras.new('normal node'), (0, 0, 5))
+scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 2
+bm = bmesh.new()
+bmesh.ops.create_uvsphere(bm, u_segments=128, v_segments=64, radius=1)
+bm.to_mesh(ball := bpy.data.meshes.new('normal node'))
+ball.shade_smooth()
+ball.materials.append(bpy.data.materials.new('normal ball'))
+nodes, links = ball.materials[0].node_tree.nodes, ball.materials[0].node_tree.links
+direction, glow = nodes.new('ShaderNodeNormal'), nodes.new('ShaderNodeEmission')
+direction.outputs['Normal'].default_value = (0.3, 0.2, 1)
+links.new(nodes.new('ShaderNodeNewGeometry').outputs['Normal'], direction.inputs['Normal'])
+links.new(direction.outputs['Normal'], glow.inputs['Color'])
+links.new(direction.outputs['Dot'], glow.inputs['Strength'])
+links.new(glow.outputs[0], nodes['Material Output'].inputs['Surface'])
+add(ball, (0, 0, 0))
+x, y = numpy.meshgrid((numpy.arange(SIZE) + 0.5) / SIZE * 2 - 1, (numpy.arange(SIZE) + 0.5) / SIZE * 2 - 1)
+d = numpy.array((0.3, 0.2, 1)) / numpy.linalg.norm((0.3, 0.2, 1))
+expected = d * (x * d[0] + y * d[1] + numpy.sqrt(numpy.maximum(1 - x * x - y * y, 0)) * d[2])[..., None]
+inside = (x * x + y * y < 0.81) & (expected[..., 2] > 0.05)
+for device in ('OPTIX', 'VULKAN'):
+    error = numpy.abs(render_on(device) - expected)[inside].max()
+    assert error < 0.01, ('normal node on a sphere', device, float(error))
+preferences.device = 'OPTIX'
+
+# The Geometry node's True Normal and Parametric as Cycles', seen from above on a triangle tilted to (0.48, 0.64, 2.56):
+# Parametric (1 - u - v, u, 0) of P = (1 - u - v) v0 + u v1 + v v2; True Normal the face's unit normal toward the
+# viewer, not the smooth one bent to +z, of it wound either way, mirrored or not; on a strand of 3 points, as of a
+# thick curve, (1 - u, u, 0) of u along its segment and its normal, +z atop it, which pixels average across it; within
+# 0.01 inside each, off its edges
+scene = opened('true normal')
+scene.world.node_tree.nodes['Background'].inputs['Color'].default_value, scene.flex_denoise = (0, 0, 0, 1), False
+scene.camera = add(bpy.data.cameras.new('true normal'), (0, 0, 5))
+scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 6
+def emitting(data, output):  # The data, its material emitting the Geometry node's output
+    data.materials.append(bpy.data.materials.new(data.name))
+    nodes, links = data.materials[0].node_tree.nodes, data.materials[0].node_tree.links
+    links.new(nodes.new('ShaderNodeNewGeometry').outputs[output], (glow := nodes.new('ShaderNodeEmission')).inputs[0])
+    links.new(glow.outputs[0], nodes['Material Output'].inputs['Surface'])
+    return data
+corners = numpy.array(((-0.8, -0.8, 0), (0.8, -0.8, -0.3), (-0.8, 0.8, -0.4)))
+for name, x, order, mirror, output in (('parametric', -2, (0, 1, 2), 1, 'Parametric'), ('true normal', 0, (0, 1, 2),
+        1, 'True Normal'), ('true normal back', 2, (0, 2, 1), -1, 'True Normal')):
+    triangle = emitting(bpy.data.meshes.new(name), output)
+    triangle.from_pydata([tuple(c * (mirror, 1, 1)) for c in corners], [], [order])
+    triangle.shade_smooth()
+    triangle.normals_split_custom_set([(0, 0, 1)] * 3)
+    add(triangle, (x, 0, 0)).scale.x = mirror
+along, rows = (-2.5, -1, 2.5), (10, 53)  # The strands' points along x, at rows' middles
+for row, output in zip(rows, ('Parametric', 'True Normal')):
+    strand = emitting(bpy.data.hair_curves.new(output + ' strand'), output)
+    strand.add_curves([3])
+    strand.points.foreach_set('position', [c for x in along for c in (x, (row + 0.5) / SIZE * 6 - 3, 0)])
+    (strand.attributes.get('radius') or strand.attributes.new('radius', 'FLOAT', 'POINT')).data.foreach_set('value',
+        [0.15] * 3)
+    add(strand, (0, 0, 0))
+x, y = numpy.meshgrid((numpy.arange(SIZE) + 0.5) / SIZE * 6 - 3, (numpy.arange(SIZE) + 0.5) / SIZE * 6 - 3)
+face = numpy.array((0.48, 0.64, 2.56)) / numpy.linalg.norm((0.48, 0.64, 2.56))
+s = numpy.where(x[0] < -1, (x[0] + 2.5) / 1.5, (x[0] + 1) / 3.5)  # Along the strands' segments
+seen = (numpy.abs(x[0][:, None] - along).min(1) > 0.2) & (numpy.abs(x[0]) < 2.3)
+for device in ('OPTIX', 'VULKAN'):
+    image = render_on(device)
+    for x0, kind in ((-2, 'parametric'), (0, 'true normal'), (2, 'true normal back')):
+        u, v = (x - x0 + 0.8) / 1.6, (y + 0.8) / 1.6  # Of the triangle's edges from v0, in its plane's projection
+        inside = (u > 0.1) & (v > 0.1) & (u + v < 0.85)
+        expected = numpy.stack((1 - u - v, u, 0 * u), -1) if kind == 'parametric' else face
+        error = numpy.abs(image - expected)[inside].max()
+        assert error < 0.01, ('geometry node', kind, device, float(error))
+    for row, expected in zip(rows, (numpy.stack((1 - s, s, 0 * s), -1), numpy.array((0, 0, 1)))):
+        lit = image[row] / (numpy.linalg.norm(image[row], axis=-1, keepdims=True) if row == rows[1] else 1)
+        error = numpy.abs(lit - expected)[seen].max()
+        assert error < 0.01, ('geometry node on a strand', row, device, float(error), image[row][seen][:3].tolist())
+preferences.device = 'OPTIX'
+
+# The Hair Info node as Cycles', seen from above on curves of 4 points unevenly apart along x, tapering: Random
+# Cycles' hash_uint2_to_float(i, 0) of curve i (its source's values), Intercept the arc length from the root over the
+# Length, Thickness twice the radius; and on one sloping down 45 degrees, Tangent Normal the incoming direction across
+# it, emitted at its Length; within 0.01 along their axes
+scene = opened('hair info')
+scene.world.node_tree.nodes['Background'].inputs['Color'].default_value, scene.flex_denoise = (0, 0, 0, 1), False
+scene.camera = add(bpy.data.cameras.new('hair info'), (0, 0, 5))
+scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 2
+along, rows, radii = numpy.array((-0.9, -0.7, 0.1, 0.9)), (51, 38, 25), numpy.array((0.08, 0.07, 0.06, 0.05))
+def haired(name, points, radius, outputs, strength=None):  # Curves of 4 points each, emitting the node's outputs
+    curves = bpy.data.hair_curves.new(name)
+    curves.add_curves([4] * (len(points) // 12))
+    curves.points.foreach_set('position', points)
+    (curves.attributes.get('radius') or curves.attributes.new('radius', 'FLOAT', 'POINT')).data.foreach_set('value',
+        radius)
+    curves.materials.append(bpy.data.materials.new(name))
+    nodes, links = curves.materials[0].node_tree.nodes, curves.materials[0].node_tree.links
+    info, glow, combined = nodes.new('ShaderNodeHairInfo'), nodes.new('ShaderNodeEmission'), nodes.new(
+        'ShaderNodeCombineXYZ')
+    for k, output in enumerate(outputs): links.new(info.outputs[output], combined.inputs[k])
+    links.new((info if len(outputs) == 1 else combined).outputs[outputs[0] if len(outputs) == 1 else 0],
+        glow.inputs['Color'])
+    if strength: links.new(info.outputs[strength], glow.inputs['Strength'])
+    links.new(glow.outputs[0], nodes['Material Output'].inputs['Surface'])
+    add(curves, (0, 0, 0))
+haired('hair info', [c for row in rows for x in along for c in (x, (row + 0.5) / 32 - 1, 0)],
+    numpy.tile(radii, 3).tolist(), ('Random', 'Intercept', 'Thickness'))
+haired('tangent normal', [c for x in (-0.6, -0.4, 0.2, 0.6) for c in (x, (12 + 0.5) / 32 - 1, -x)], [0.06] * 4,
+    ('Tangent Normal',), 'Length')
+x = (numpy.arange(SIZE) + 0.5) / SIZE * 2 - 1
+seen = (numpy.abs(x[:, None] - along).min(1) > 0.05) & (numpy.abs(x) < 0.85)  # Off the points' kinks
+randoms = (0.86031276, 0.29501262, 0.2331812)  # Cycles' hash_uint2_to_float(0, 0), (1, 0) and (2, 0)
+for device in ('OPTIX', 'VULKAN'):
+    image = render_on(device)
+    for row, random in zip(rows, randoms):
+        expected = numpy.stack((random + 0 * x, (x + 0.9) / 1.8, 2 * numpy.interp(x, along, radii)), -1)
+        error = numpy.abs(image[row] - expected)[seen].max()
+        assert error < 0.01, ('hair info', row, device, float(error), image[row][seen][:3].tolist())
+    sloped = (x > -0.55) & (x < 0.55) & (numpy.abs(x[:, None] - (-0.4, 0.2)).min(1) > 0.05)
+    error = numpy.abs(image[12][sloped] - numpy.array((1, 0, 1)) * 1.2).max()  # (1, 0, 1) / sqrt(2) * 1.2 sqrt(2)
+    assert error < 0.01, ('hair tangent normal', device, float(error), image[12][sloped][:3].tolist())
+preferences.device = 'OPTIX'
