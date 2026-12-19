@@ -2994,6 +2994,7 @@ class Flex(bpy.types.RenderEngine):
         self.wave_modules = 0  # The wave modules the renderer began since it started, as last answered
         self.following = None  # The frame after the last one rendered, which reuses its reservoirs in an animation
         self.shared = open(os.memfd_create('flex'), 'rb', 0)  # In memory file the renderer leaves its sums in
+        self.mapped = None  # Its map as last read, kept while the sums' size holds: a new one faults its pages in anew
         self.spawn()
 
     # The engine keeps only the renderer's pipes, taken off the Popen, which Python keeps alive while its process runs:
@@ -3989,8 +3990,9 @@ class Flex(bpy.types.RenderEngine):
         if denoised != settings[5]:  # which it then ran none of
             global dlss
             dlss, shown = 1, (width, height)
-        sums = mmap.mmap(self.shared.fileno(), 16 * shown[0] * shown[1], access=mmap.ACCESS_READ)
-        return launched, numpy.frombuffer(sums, 'f').reshape(-1, shown[0], 4)[::-1]
+        if self.mapped is None or len(self.mapped) != 16 * shown[0] * shown[1]:
+            self.mapped = mmap.mmap(self.shared.fileno(), 16 * shown[0] * shown[1], access=mmap.ACCESS_READ)
+        return launched, numpy.frombuffer(self.mapped, 'f').reshape(-1, shown[0], 4)[::-1]
 
     # Shows the result after ever larger batches of samples, until it has them all or the render is cancelled
     def render(self, depsgraph):
@@ -4015,12 +4017,14 @@ class Flex(bpy.types.RenderEngine):
         self.following = scene.frame_current + scene.frame_step
         started = time.perf_counter()
         count = 0  # Shown none yet: a view that already has its samples is shown once
+        pixels = numpy.empty((result.resolution_y, result.resolution_x, 4), 'f')  # Each batch's scaled into
         while not self.test_break():
             launched, sums = self.trace(width, height, sampling(scene, False, follows), min(count or 1, RENDER_SAMPLES),
                 settings(scene, False, self.device, width, height), *camera)
             if sums is None or count and not launched: break
             count = int(sums[0, 0, 3])
-            pixels = sums[y:y + result.resolution_y, x:x + result.resolution_x] * (1 / count)
+            shown = sums[y:y + result.resolution_y, x:x + result.resolution_x]  # In threads, numpy freeing the GIL
+            [*pool.map(lambda rows: numpy.multiply(shown[rows], 1 / count, out=pixels[rows]), chunks(len(pixels)))]
             result.layers[0].passes['Combined'].rect.foreach_set(pixels.ravel())
             self.update_result(result)
             self.update_progress(count / scene.flex_samples)
