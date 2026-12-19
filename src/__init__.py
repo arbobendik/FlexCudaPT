@@ -3125,6 +3125,7 @@ def settings(scene, viewport, device, width, height):
     bounces, *limits = light_paths(scene)
     return q.restir, q.decorrelation, q.neighbors, bounces, q.paths, (device == 'OPTIX') * q.denoise * (
         0 if chosen and not upscaled else 1 + viewport + upscaled), 1 << q.noise_size.bit_length() - 1, *limits, \
+        0, \
         [*UPSCALES].index(scene.flex_preview_denoising_upscale_quality) if upscaled else 0, width, height
 
 # The scene's samples of a view and of one reusing the last one's reservoirs, then the distance and the cosine of the
