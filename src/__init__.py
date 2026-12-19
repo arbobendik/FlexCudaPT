@@ -3171,7 +3171,8 @@ def light_paths(scene):
 
 # The scene's settings of the renderer, in its order, for an output of width x height, which denoises on OptiX alone;
 # the viewport denoises every result, with DLSS at its Upscale Mode where it runs, else not at all, as Cycles, which
-# DLSS does from 32 x 32
+# DLSS does from 32 x 32; then whether it traces bidirectionally, as asked (trace() decides against the scene,
+# unidirectional())
 def settings(scene, viewport, device, width, height):
     q = quality(scene, viewport)
     chosen = viewport and scene.flex_preview_denoiser == 'DLSS'
@@ -3179,8 +3180,15 @@ def settings(scene, viewport, device, width, height):
     bounces, *limits = light_paths(scene)
     return q.restir, q.decorrelation, q.neighbors, bounces, q.paths, (device == 'OPTIX') * q.denoise * (
         0 if chosen and not upscaled else 1 + viewport + upscaled), 1 << q.noise_size.bit_length() - 1, *limits, \
-        0, \
+        q.light_paths and 1 | min(q.light_path_count, 1 << 29) << 2, \
         [*UPSCALES].index(scene.flex_preview_denoising_upscale_quality) if upscaled else 0, width, height
+
+# What bidirectional tracing cannot trace as path tracing does, where a scene has it, path tracing then traced in its
+# place: strands, a program reading the Light Path node (Light Falloff's too, by the ray's length), an object hidden
+# from the camera (but a lamp, which camera rays may see or not in both) or from shadows or a lamp casting none, an
+# orthographic, panoramic or custom camera, and DLSS's frames, whose samples all sit at one offset
+FALLBACKS = ('hair, Light Path and Light Falloff nodes, objects hidden', 'from the camera or shadows, lamps without '
+    'shadows,', 'orthographic, panoramic and custom cameras, and DLSS')
 
 # The scene's samples of a view and of one reusing the last one's reservoirs, then the distance and the cosine of the
 # angle its camera moves and turns at most from the last one's to reuse them and continue its denoised sequence; a view
@@ -3354,6 +3362,7 @@ class Flex(bpy.types.RenderEngine):
         if source is self: return
         self.visible = None  # Names of the instances the renderer was last started on, none before
         self.tints = {}  # Of each object the renderer was last started on, its color and pass index
+        self.fallen = []  # Why the last view was path traced where bidirectional tracing was asked, as reported
         self.slots = {}  # First triangle, triangle count and key of each instance exported, by its index
         self.varying = set()  # Of those, the ones whose volume varies: their bounds, made where they are, made anew
         self.alone = set()  # Of those, the volumes alone, which the camera's second slot may start in
@@ -4338,6 +4347,8 @@ class Flex(bpy.types.RenderEngine):
             self.visible, self.kept = visible, recorded(None)
             return
         self.shape, self.hairs = shape, [*HAIRS]
+        self.shadowless = any(i.object.type == 'LIGHT' and not i.object.data.use_shadow
+            for i in depsgraph.object_instances)  # A lamp casting no shadow, which bidirectional tracing can't skip
         firsts = numpy.cumsum([0] + [count for _, count, _ in slots])
         self.slots = {i: (int(first), count, key) for (i, count, key), first in zip(slots, firsts)}
         self.volumes, self.varying, self.box = volumes, varying, len(slots) - 1 if box else 2 ** 32 - 1
@@ -4400,6 +4411,23 @@ class Flex(bpy.types.RenderEngine):
     # samples, at most the first of sampling's samples or, reusing the last view's reservoirs, the second, of the view
     # from the camera's matrix through its perspective projection under the settings; none launched if the view already
     # had its samples. A view other than the last starts over.
+    # Why the scene as last piped can't be traced bidirectionally through a camera orthographic or of a panorama's kind
+    # into DLSS's frames or not, none where it can (FALLBACKS)
+    def unidirectional(self, ortho, panoramic, dlss):
+        reasons = [reason for reason, has in (
+            ('hair', any(-2 ** 31 < i < 0 for i in self.slots)),
+            ('Light Path or Light Falloff nodes', any(c & CODE == [*OPS].index('LIGHT_PATH') for c in self.shape[0])),
+            ('objects hidden from the camera or shadows', any(not shadowed or not seen and getattr(
+                bpy.data.objects.get(name), 'type', None) != 'LIGHT' for name, (seen, shadowed, *_) in
+                self.visible[1].items())),  # A lamp hidden from the camera alike in both, as camera rays see no lamp
+            ('lamps without shadows', self.shadowless), ('orthographic cameras', ortho),
+            ('panoramic and custom cameras', panoramic), ('DLSS', dlss)) if has]
+        if reasons != self.fallen:  # Said once per change
+            self.fallen = reasons
+            if reasons: self.report({'WARNING'}, 'Flex: path traced, not bidirectionally, as the scene has ' +
+                ', '.join(reasons))
+        return reasons
+
     def trace(self, width, height, sampling, launches, settings, matrix, projection, camera=None, clip_end=None):
         right = matrix.col[0].xyz
         up = matrix.col[1].xyz
@@ -4408,6 +4436,11 @@ class Flex(bpy.types.RenderEngine):
         y = up / projection[1][1]
         ortho = projection[3][3] == 1  # Orthographic: rays along the view from points across it and its shift; else
         # from the origin, the shift in their direction
+        # Bidirectional without ReSTIR, where the scene allows it, else path tracing as set
+        if settings[12] and self.unidirectional(ortho, panorama(camera, width, height)[0] != 0, settings[5] == 3):
+            settings = (*settings[:12], 0, *settings[13:])
+        elif settings[12]: settings = (0, 0, *settings[2:12], settings[12] | 2 * bool(self.volumes or self.box !=
+            2 ** 32 - 1), *settings[13:])  # And whether the scene has volumes, which light paths start in
         center = (-x * projection[0][3] - y * projection[1][3] if ortho
             else x * projection[0][2] + y * projection[1][2] - back)
         # Rays start on the near plane, at its depth along the view: the clip start, which a viewport's orthographic one
@@ -4428,13 +4461,14 @@ class Flex(bpy.types.RenderEngine):
         self.mirrored = mirrored = matrix.determinant() < 0
         radius, focus, blades, rotation, ratio = lens(camera)
         if mirrored: y, rotation = -y, -rotation
-        # Request on stdin: sampling, launches, size, settings, the volume the camera is in, the world's box, the
-        # camera's origin and its ray direction per NDC x, per NDC y and at the center (orthographic: the rays'
-        # offsets), then the thin lens and whether orthographic, the near and far planes' depths, and its panorama.
+        # Request on stdin: sampling, launches, size, settings, the volume the camera is in, the world's box, whether
+        # it traces bidirectionally, the camera's origin and its ray direction per NDC x, per NDC y and at the center
+        # (orthographic: the rays' offsets), then the thin lens and whether orthographic, the near and far planes'
+        # depths, and its panorama.
         self.requests.write(struct.pack(f'<3I2f{6 + len(settings)}I20fI10f', REQUEST, *sampling, launches,
-            width, height, *settings[:12], medium, alone, self.box, *settings[12:], *matrix.translation, *x, *y, *center,
-            radius, focus, blades, rotation, ratio, ortho, near, far, *panorama(camera, width, height,
-                self.lensing, mirrored)))
+            width, height, *settings[:12], medium, alone, self.box, *settings[12:], *matrix.translation, *x, *y,
+            *center, radius, focus, blades, rotation, ratio, ortho, near, far, *panorama(camera, width, height,
+            self.lensing, mirrored)))
         self.requests.flush()
         # Launches, memory, the denoising run, the view's samples run regenerating, those in waves, the wave modules
         # begun and its sums; none if the renderer stopped, which fails the render
@@ -4660,8 +4694,14 @@ class Sampling:  # Quality settings of the viewport or of renders, as Cycles' Sa
 
     def draw(self, context):
         self.layout.use_property_split = True
-        for name in ('samples', 'paths', 'noise_size'):
+        for name in ('samples', 'paths', 'noise_size', 'light_paths'):
             self.layout.prop(context.scene, PREFIXES[self.viewport] + name)
+        if quality(context.scene, self.viewport).light_paths:
+            self.layout.prop(context.scene, PREFIXES[self.viewport] + 'light_path_count')
+            column = self.layout.column(align=True)  # Its limits, as the tooltip has them
+            column.label(text='Without ReSTIR', icon='INFO')
+            column.label(text='Path traced instead for ' + FALLBACKS[0])
+            for line in FALLBACKS[1:]: column.label(text=line)
         denoise = self.layout.row()
         denoise.active = device() == 'OPTIX'
         denoise.prop(context.scene, PREFIXES[self.viewport] + 'denoise',  # OptiX alone denoises renders
@@ -4806,6 +4846,11 @@ class RENDER_PT_flex_render_restir(ReSTIR, bpy.types.Panel):
     viewport = False
 
 QUALITY = {
+    'flex_light_paths': bpy.props.BoolProperty(name='Bidirectional Path Tracing', description='Also trace paths '
+        'from the lights: caustics and indirect light converge sooner, at a higher cost per sample. Turns ReSTIR off',
+        default=False),
+    'flex_light_path_count': bpy.props.IntProperty(name='Light Rays per Sample',
+        description='Rays traced from all lights together per sample', default=65536, min=1, soft_max=1 << 22),
     'flex_samples': bpy.props.IntProperty(name='Max Samples', description='Paths traced per pixel',
         default=1024, min=1),
     'flex_paths': bpy.props.IntProperty(name='Paths per Sample',
