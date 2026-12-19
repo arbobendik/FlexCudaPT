@@ -2633,7 +2633,9 @@ dlss = 2  # Its DLSS, which register finds: 0 runs, 1 built with it but this mac
 def noises():  # The directory the blue-noise tensors are stored in, the add-on's user data
     try: return bpy.utils.extension_path_user(__package__, create=True)
     except ValueError: return bpy.utils.user_resource('DATAFILES', path='flex', create=True)
-def device(): return bpy.context.preferences.addons[__package__].preferences.device
+def device():  # The chosen backend where it runs, else OptiX where it runs, else the one that runs
+    chosen = bpy.context.preferences.addons[__package__].preferences.device
+    return chosen if chosen in runnable or not runnable else 'OPTIX' if 'OPTIX' in runnable else runnable[0]
 
 # Whether the point lies in the closed mesh of the BVH: a ray up from it crosses it an odd number of times, stepping a
 # float's precision past each crossing
@@ -3921,6 +3923,8 @@ class FlexPreferences(bpy.types.AddonPreferences):  # The API the renderer trace
 
     def draw(self, context):  # Those this machine runs selectable alone
         if not runnable: self.layout.label(text='No backend runs on this machine', icon='ERROR')
+        elif device() != self.device: self.layout.label(text='Renders on %s: the chosen one does not start here'
+            % self.bl_rna.properties['device'].enum_items[device()].name, icon='INFO')
         row = self.layout.row()
         for key, _ in BACKENDS:
             button = row.row()
@@ -4195,8 +4199,6 @@ def register():
     for name, prop in PROPERTIES.items(): setattr(bpy.types.Scene, name, prop)
     for name, prop in WORLD_PROPERTIES.items(): setattr(bpy.types.World, name, prop)
     for cls in CLASSES: bpy.utils.register_class(cls)
-    preferences = bpy.context.preferences.addons[__package__].preferences
-    if runnable and preferences.device not in runnable: preferences.device = runnable[0]
     for name in PANELS: getattr(bpy.types, name).COMPAT_ENGINES.add(Flex.bl_idname)
     for name in LIGHT_PATH_PANELS: setattr(getattr(bpy.types, name), 'COMPAT_ENGINES',
         getattr(bpy.types, name).COMPAT_ENGINES | {Flex.bl_idname})
