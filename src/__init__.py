@@ -1033,7 +1033,7 @@ def emit(expression, ops, textures, texels, alphas, uses, slots=None, shift=None
         if name == 'LOOP':
             tags = {e[2] for e in walked(operands[3 + operands[2]:]) if e[0] == 'CARRIED'}
             if operands[1] < 1 or not 0 <= operands[0] < operands[2] <= SLOTS or any(e[0] == 'LOOP' for e in walked(
-                    operands[3:])) or any(keys.setdefault(('loop', tag), id(expression)) != id(expression)
+                    operands[3 + operands[2]:])) or any(keys.setdefault(('loop', tag), id(expression)) != id(expression)
                     for tag in tags):
                 raise ValueError('Flex: a loop step of no run, too many or no such values, nested or of a shared tag')
             for k, part in enumerate(operands[3:]):
@@ -1658,6 +1658,84 @@ def sample(source, index, point):  # Of an image node at a point, as Cycles read
             'CHANNEL_PACKED', 'NONE') or node.image.colorspace_settings.is_data: return read(('IMAGE', 'ALPHA')[index])
     return 'UNASSOCIATE', read('IMAGE'), read('ALPHA')
 
+def constant(value):  # Of a value resolved, its constant, its animated ones as constants; None for an expression
+    value = fold(unanimated(value))
+    return None if isinstance(value, tuple) else value
+
+def equal(i, k):  # One where the int i is k, else zero
+    return 'MULTIPLY', ('LESS_THAN', k - 0.5, i), ('LESS_THAN', i, k + 0.5)
+
+# Of a switch node and its selector resolved, as Blender's inliner: the inputs it passes on, by index, each by a factor
+# of 0 or 1, else its type's zero: those a constant selector picks, else of a type its Mix nodes mix each by its factor
+# of the selector; a menu's item by name, constant only
+SWITCHES = ('SWITCH', 'INDEX_SWITCH', 'MENU_SWITCH', 'NodeEnableOutput')
+def picks(node, selector):
+    if node.type == 'MENU_SWITCH':
+        menu = constant(selector)
+        return [(1, k + 1) for k, item in enumerate(node.enum_items) if menu is not None
+            and str(numpy.ravel(menu)[0]) == item.name]
+    choices = [(('SUBTRACT', 1, selector), 1), (selector, 2)] if node.type == 'SWITCH' else [(equal(selector, k), k + 1)
+        for k in range(len(node.index_switch_items))] if node.type == 'INDEX_SWITCH' else [(selector, 1)]
+    if constant(selector) is not None: return [(1, k) for factor, k in choices if triple(constant(factor))[0]]
+    return choices if node.outputs[0].type in ('VALUE', 'INT', 'BOOLEAN', 'VECTOR', 'RGBA', 'SHADER') else []
+
+def switched(node, inputs, index):  # Of a switch node, what it picks; a menu switch's masks whether it picks theirs
+    chosen = picks(node, inputs[0])
+    if index: return float(any(k == index for _, k in chosen))
+    if [factor for factor, _ in chosen] == [1]: return inputs[chosen[0][1]]
+    if node.type == 'SWITCH' and chosen: return mix(inputs[1], inputs[2], inputs[0])
+    return functools.reduce(lambda value, pick: mix(value, inputs[pick[1]], pick[0]), chosen,
+        BLACK if node.outputs[0].type == 'SHADER' else numpy.zeros(3))
+
+def divided(a, b):  # Of ints, |a| over |b| truncated and its remainder, exact while |a| + |b| <= 2^24 though the GPU
+    # divides approximately: floored, corrected by its remainder's quotient floored, then by comparing its remainder
+    a, b = absolute(a), absolute(b)
+    q = 'FLOOR', ('DIVIDE', a, b)
+    q = 'ADD', q, ('FLOOR', ('DIVIDE', ('SUBTRACT', a, ('MULTIPLY', q, b)), b))
+    r = 'SUBTRACT', a, ('MULTIPLY', q, b)
+    step = 'SUBTRACT', ('SUBTRACT', 1, ('LESS_THAN', r, b)), ('LESS_THAN', r, 0)
+    return ('ADD', q, step), ('SUBTRACT', r, ('MULTIPLY', step, b))
+
+def gcd(a, b):  # Euclid's of ints, as a LOOP step carrying whether done and the pair, each run the pair (y, x mod y)
+    first = absolute(a), absolute(b)
+    tag = f'gcd {hash(expression_key(first))}'  # One per pair, its loop's alone
+    x, y = ('CARRIED', 1, tag), ('CARRIED', 2, tag)
+    after = 'MULTIPLY', divided(x, y)[1], ('LESS_THAN', 0, y)
+    return 'LOOP', 1, 48, 3, 0, *first, ('SUBTRACT', 1, ('LESS_THAN', 0, after)), ('SELECT', y, y, x), after
+
+# Of an integer math node, as Cycles', its ints as floats: exact for ints and results of magnitude up to 2^24, those
+# divided summing up to it, past which Cycles' int32 wraps around; a power by squaring over its exponent's five bits,
+# past which only 0 and ±1 stay in range, of which 0 and ±1 by parity
+def integer_math(node, inputs, index):
+    a, b, c = (*inputs, 0, 0)[:3]
+    sign, parity = COMPOSITES['SIGN'], lambda x: ('SUBTRACT', x, ('MULTIPLY', ('FLOOR', ('MULTIPLY', x, 0.5)), 2))
+    if node.operation == 'POWER':
+        e, p, power = ('MINIMUM', absolute(b), ('ADD', 30, parity(absolute(b)))), a, 1
+        for i in range(5): power, p = ('SELECT', parity(('FLOOR', ('MULTIPLY', e, 0.5 ** i))), ('MULTIPLY', power,
+            p), power), ('MULTIPLY', p, p)
+        return 'SELECT', ('MULTIPLY', ('LESS_THAN', b, 0), ('LESS_THAN', 1, absolute(a))), 0, power
+    if node.operation in ('GCD', 'LCM'):
+        g = gcd(a, b)
+        return g if node.operation == 'GCD' else absolute(('MULTIPLY', ('MULTIPLY', ('MULTIPLY', sign(a), sign(g)),
+            divided(a, g)[0]), b))
+    (t, r), s = divided(a, b), ('MULTIPLY', sign(a), sign(b))
+    quotient, modulo = ('MULTIPLY', s, t), ('MULTIPLY', ('MULTIPLY', s, sign(b)), r)
+    below, above = ('LESS_THAN', ('MULTIPLY', modulo, b), 0), ('LESS_THAN', 0, ('MULTIPLY', modulo, b))
+    return {'ADD': ('ADD', a, b), 'SUBTRACT': ('SUBTRACT', a, b), 'MULTIPLY': ('MULTIPLY', a, b),
+        'MULTIPLY_ADD': ('MULTIPLY_ADD', a, b, c), 'ABSOLUTE': absolute(a), 'NEGATE': ('SUBTRACT', 0, a),
+        'MINIMUM': ('MINIMUM', a, b), 'MAXIMUM': ('MAXIMUM', a, b), 'SIGN': sign(a), 'DIVIDE': quotient,
+        'MODULO': modulo, 'FLOORED_MODULO': ('ADD', modulo, ('MULTIPLY', b, below)),
+        'DIVIDE_FLOOR': ('SUBTRACT', quotient, below), 'DIVIDE_CEIL': ('ADD', quotient, above),
+        'DIVIDE_ROUND': ('MULTIPLY', s, ('ADD', t, ('SUBTRACT', 1, ('LESS_THAN', ('MULTIPLY', r, 2), absolute(b)))))
+        }[node.operation]
+
+# Of a boolean math node on booleans as 0 and 1, as Cycles'; NAND, NOR, XNOR and NIMPLY negating AND, OR, XOR and IMPLY
+BOOLEANS = {'AND': lambda a, b: ('MULTIPLY', a, b), 'OR': lambda a, b: ('MAXIMUM', a, b),
+    'XOR': lambda a, b: absolute(('SUBTRACT', a, b)), 'IMPLY': lambda a, b: ('MAXIMUM', ('SUBTRACT', 1, a), b),
+    'NOT': lambda a: ('SUBTRACT', 1, a)}
+BOOLEANS |= {negated: (lambda f: lambda a, b: ('SUBTRACT', 1, f(a, b)))(BOOLEANS[name]) for negated, name in (('NAND',
+    'AND'), ('NOR', 'OR'), ('XNOR', 'XOR'), ('NIMPLY', 'IMPLY'))}
+
 # The nodes resolved exactly: the expression of an output by its index, given those of the node's enabled inputs. An
 # image is read at the UV without a vector and is pink when missing; mixes blend plainly unless by an operation. Added
 # shaders sum their iors' excess over 1, as Cycles sums their reflections. Of UV maps only the active one is known.
@@ -1718,6 +1796,17 @@ NODES = {'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs
         point_of(node, inputs[0], ('TRANSFORM', ('INCOMING',), 5)), node))}
 NODES |= {'TEX_ENVIRONMENT': NODES['TEX_IMAGE'], 'MIX_SHADER': NODES['MIX'], 'MIX_RGB': NODES['MIX'],
     'VECT_MATH': NODES['MATH']}
+NODES |= dict.fromkeys(SWITCHES, switched) | {'FunctionNodeInputMenu': lambda node, inputs, index: node.value,
+    'INTEGER_MATH': integer_math, 'BOOLEAN_MATH': lambda node, inputs, index: BOOLEANS[node.operation](*inputs)}
+def stored(node, name):  # The value an input node stores, a 2D vector's z 0, animated as a value node's
+    value = triple(numpy.array(getattr(node, name), float))
+    value[getattr(node, 'vector_dimensions', 3):] = 0
+    return ('ANIMATED', value) if animated(node, name) else value
+TIME = [0.0, 0.0]  # Scene Time's seconds and frame, of the scene start() exports
+NODES |= {kind: (lambda name: lambda node, inputs, index: stored(node, name))(name) for kind, name in (('INPUT_INT',
+    'integer'), ('INPUT_BOOL', 'boolean'), ('INPUT_VECTOR', 'vector'))} | {'INPUT_SCENE_TIME': lambda node, inputs,
+    index: ('ANIMATED', TIME[index]), 'FunctionNodeGetVectorComponent': lambda node, inputs, index: ('DOT_PRODUCT',
+    inputs[0], vector(*(equal(inputs[1], k) for k in range(3))))}  # Its component 0 to 2, else 0
 
 def oso(node):  # A Script node's bytecode: the one its update stored, else its script compiled by Blender's own OSL
     if node.bytecode: return node.bytecode
@@ -2337,8 +2426,8 @@ NODES['SCRIPT'] = lambda node, inputs, index: translated(node, inputs)[node.outp
 
 # Expression of what a socket receives, a surface for a shader: a constant, or a step followed by its operands. groups
 # are the group nodes entered on the way; a node that is muted or not resolved exactly passes its input on.
-def animated(socket):  # Whether the socket's value is keyframed or driven, which the interpreter runs per frame
-    data, path = socket.id_data.animation_data, socket.path_from_id('default_value')
+def animated(socket, name='default_value'):  # Whether the value is keyframed or driven, which the interpreter runs
+    data, path = socket.id_data.animation_data, socket.path_from_id(name)
     bag = data and data.action and anim_utils.action_get_channelbag_for_slot(data.action, data.action_slot)
     return bool(data and (data.drivers.find(path) or bag and bag.fcurves.find(path)))
 
@@ -2348,6 +2437,7 @@ def resolve(socket, groups=()):
     if not link and socket.type == 'SHADER': return BLACK
     if not link:  # A virtual socket has no value; an animated one is left to the interpreter, never baked
         value = triple(getattr(socket, 'default_value', 0))
+        value = value.astype(float) if socket.type in ('INT', 'BOOLEAN') else value  # As the floats Cycles holds
         value = ('ANIMATED', value) if hasattr(socket, 'default_value') and animated(socket) else value
         return {'Normal': ('NORMAL',), 'Coat Normal': ('NORMAL',), 'UV': ('UV',), 'Tangent': radial('Z')}.get(
             socket.name, value)
@@ -2500,6 +2590,14 @@ def resolve(socket, groups=()):
             value += [None][len(value) - 19:] + [0, 0, 0, ('DISPERSION', dispersion)]
     if hasattr(output, 'default_value') and animated(output): value = 'ANIMATED', value  # As of a value node
     if socket.type == 'VALUE' and output.type in WEIGHTS: return 'DOT_PRODUCT', value, WEIGHTS[output.type]
+    # An int truncated, of a color its luminance, of a vector its mean, as Cycles' nodes and Blender's inliner its
+    # constants, which passes the rest on to groups and switches; a boolean whether above 0, of a vector its length
+    if socket.type == 'INT' and output.type in ('VALUE', *WEIGHTS) and (constant(value) is not None
+            or socket.node.type not in ('GROUP', 'GROUP_OUTPUT', 'REROUTE', *SWITCHES) or socket.identifier == 'Index'):
+        return COMPOSITES['TRUNC'](('DOT_PRODUCT', value, WEIGHTS[output.type]) if output.type in WEIGHTS else value)
+    if socket.type == 'BOOLEAN' and output.type in ('VALUE', 'INT', *WEIGHTS):
+        return 'LESS_THAN', 0, length(value) if output.type == 'VECTOR' else ('DOT_PRODUCT', value, WEIGHTS['RGBA']) \
+            if output.type == 'RGBA' else value
     if socket.type == 'SHADER' and not isinstance(value, list): value = [*BLACK[:4], value, *BLACK[5:]]  # Emits it
     return value
 
@@ -2671,6 +2769,8 @@ def closures(socket, groups=(), weight=1):
             *closures(node.inputs[2], groups, ('MULTIPLY', weight, factor))]
     if node.type == 'ADD_SHADER': return [*closures(node.inputs[0], groups, weight), *closures(node.inputs[1],
         groups, weight)]
+    if node.type in SWITCHES: return [part for factor, k in picks(node, resolve(node.inputs[0], groups))
+        for part in closures(node.inputs[k], groups, ('MULTIPLY', weight, factor))]  # As Mix Shaders of its picks
     if node.type in ('EMISSION', 'HOLDOUT'): return []
     return [(weight, resolve(socket, groups))]
 
@@ -3033,6 +3133,16 @@ class Flex(bpy.types.RenderEngine):
         trees = (*bpy.data.node_groups, *(material.node_tree for material in (*bpy.data.materials, *bpy.data.worlds)))
         references = {node.object.name for tree in trees if tree for node in tree.nodes
             if node.type == 'TEX_COORD' and node.object}
+        # Scene Time's seconds and frame, as Cycles' sync reads them; at another frame the trees reading it update, as
+        # an animated value's do
+        frame = numpy.float32(depsgraph.scene.frame_current + depsgraph.scene.frame_subframe)  # As set: an evaluated
+        TIME[:] = depsgraph.scene.render.fps_base * float(frame) / depsgraph.scene.render.fps, float(frame)  # one keeps
+        timed = [tree for tree in (*trees, *(light.node_tree for light in bpy.data.lights)) if tree and frame != vars(
+            self).get('frame') and any(node.type == 'INPUT_SCENE_TIME' for node in tree.nodes)]
+        self.frame = frame
+        if timed: depsgraph = types.SimpleNamespace(scene_eval=depsgraph.scene_eval, scene=depsgraph.scene,
+            mode=depsgraph.mode, object_instances=depsgraph.object_instances, updates=[*depsgraph.updates,
+            *(types.SimpleNamespace(id=tree, is_updated_geometry=False, is_updated_transform=False) for tree in timed)])
         changed = {update.id.name for update in depsgraph.updates}
         # Kept: each volume grid read and its frame; read anew on another frame or once a volume's geometry changed
         lattices = vars(self).setdefault('lattices', {})

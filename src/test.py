@@ -6943,3 +6943,238 @@ expected = numpy.zeros((3, 12), 'f')
 expected[:, 2] = numpy.random.default_rng(0).random(3, 'f')
 expected.view('I')[:, :2] = ((0, 4), (4, 4), (8, 4))
 assert expected.tobytes() in exported().requests.getvalue(), 'strand roots'
+
+# Int and boolean sockets as Blender's inliner and Cycles read them, here at the UV's x at (k + 0.5) / 8, k = 0 to 7: a
+# constant float truncated into an int, a varying one passed on as it is into a group's int socket; into a boolean one,
+# whether above 0, a color's luminance and a vector's length
+module = bpy.types.RenderEngine.bl_rna_get_subclass_py('FLEX').start.__globals__
+switching = bpy.data.materials.new('switching').node_tree
+nodes, link = switching.nodes, switching.links.new
+xs = numpy.column_stack(((numpy.arange(8) + 0.5) / 8, numpy.full(8, 0.5)))
+read = lambda e: [float(v) for v in module['shaded'](module['fold'](e), xs, {}, {})[:, 0]]
+def made(kind, *links, **values):  # A node of the properties, its inputs linked from the outputs, else of the values
+    node = nodes.new(kind)
+    for name, value in values.items(): setattr(node, name, value)
+    for k, source in enumerate(links):
+        if isinstance(source, bpy.types.NodeSocket): link(source, node.inputs[k])
+        elif source is not None: node.inputs[k].default_value = source
+    return node
+def probed(output):  # Its values at the UVs, as a Math node's input reads them
+    return read(module['resolve'](made('ShaderNodeMath', output).inputs[0]))
+x = made('ShaderNodeSeparateXYZ', made('ShaderNodeTexCoord').outputs['UV']).outputs[0]
+group = bpy.data.node_groups.new('int and boolean', 'ShaderNodeTree')
+for kind in ('Int', 'Bool'):
+    group.interface.new_socket(kind, in_out='INPUT', socket_type='NodeSocket' + kind)
+    group.interface.new_socket(kind, in_out='OUTPUT', socket_type='NodeSocketFloat')
+ends = group.nodes.new('NodeGroupInput'), group.nodes.new('NodeGroupOutput')
+for k in range(2): group.links.new(ends[0].outputs[k], ends[1].inputs[k])
+grouped = made('ShaderNodeGroup', made('ShaderNodeMath', x, 8, -1.25, operation='MULTIPLY_ADD').outputs[0], x,
+    node_tree=group)  # k - 0.75
+assert probed(grouped.outputs[0]) == [k - 0.75 for k in range(8)], ('varying int', probed(grouped.outputs[0]))
+assert probed(grouped.outputs[1]) == [1] * 8, 'varying boolean'
+for value, expected in ((-2.7, -2), (2.7, 2), (0, 0)):
+    shown = made('ShaderNodeValue')
+    shown.outputs[0].default_value = value
+    link(shown.outputs[0], grouped.inputs[0])
+    assert probed(grouped.outputs[0]) == [expected] * 8, ('constant int', value, probed(grouped.outputs[0]))
+link(made('ShaderNodeMath', x, 0.5, operation='SUBTRACT').outputs[0], grouped.inputs[1])
+assert probed(grouped.outputs[1]) == [0] * 4 + [1] * 4, 'boolean above 0'
+link(made('ShaderNodeCombineXYZ', None, made('ShaderNodeMath', x, 0.5, operation='SUBTRACT').outputs[0]).outputs[0],
+    grouped.inputs[1])
+assert probed(grouped.outputs[1]) == [1] * 8, 'boolean of a vector'
+link(made('ShaderNodeCombineColor', made('ShaderNodeMath', x, 0.5, operation='SUBTRACT').outputs[0]).outputs[0],
+    grouped.inputs[1])
+assert probed(grouped.outputs[1]) == [0] * 4 + [1] * 4, 'boolean of a color'
+
+# Switch, Index Switch, Menu Switch and Enable Output as Blender's inliner hands them to Cycles: a constant selector
+# picks its input, a float one by whether above 0, an index truncated, out of range the type's zero; one varying per
+# point mixes each pick by its factor, here of the UV's x; a shader's picks are a Mix Shader's closures; a menu is
+# read constant alone, its masks whether it picks theirs, else the zero
+half = made('ShaderNodeMath', x, 0.5, operation='SUBTRACT').outputs[0]
+index = made('GeometryNodeIndexSwitch', made('ShaderNodeMath', x, 8, -1.25, operation='MULTIPLY_ADD').outputs[0],
+    10, 20, data_type='FLOAT')  # k - 0.75
+index.index_switch_items.new()
+index.inputs[3].default_value = 30
+assert probed(index.outputs[0]) == [10, 10, 20, 30, 0, 0, 0, 0], ('index switch', probed(index.outputs[0]))
+fixed = made('GeometryNodeIndexSwitch', None, 10, 20, data_type='FLOAT')
+for k, value in ((1, 20), (2, 0), (-1, 0)):
+    fixed.inputs[0].default_value = k
+    assert probed(fixed.outputs[0]) == [value] * 8, ('constant index switch', k, probed(fixed.outputs[0]))
+assert probed(made('GeometryNodeSwitch', half, 1, 2, input_type='FLOAT').outputs[0]) == [1] * 4 + [2] * 4, 'switch'
+for value, picked in ((0.25, 2), (-0.25, 1)):
+    shown = made('ShaderNodeValue')
+    shown.outputs[0].default_value = value
+    assert probed(made('GeometryNodeSwitch', shown.outputs[0], 1, 2, input_type='FLOAT').outputs[0]) == [picked] * 8, (
+        'constant switch', value)
+assert probed(made('GeometryNodeSwitch', True, 1, 2, input_type='FLOAT').outputs[0]) == [2] * 8, 'unlinked switch'
+assert probed(made('NodeEnableOutput', half, 3, data_type='FLOAT').outputs[0]) == [0] * 4 + [3] * 4, 'enable output'
+assert probed(made('NodeEnableOutput', False, 3, data_type='FLOAT').outputs[0]) == [0] * 8, 'disabled output'
+menu = made('GeometryNodeMenuSwitch', None, 5, 6, data_type='FLOAT')
+assert [probed(output) for output in menu.outputs[:3]] == [[5] * 8, [1] * 8, [0] * 8], 'menu switch'
+link(made('FunctionNodeInputMenu').outputs[0], menu.inputs[0])
+menu.inputs[0].links[0].from_node.value = 'B'
+assert [probed(output) for output in menu.outputs[:3]] == [[6] * 8, [0] * 8, [1] * 8], 'menu node'
+link(made('GeometryNodeSwitch', half, input_type='MENU').outputs[0], menu.inputs[0])  # A menu varying per point
+assert [probed(output) for output in menu.outputs[:3]] == [[0] * 8] * 3, 'varying menu'
+shader = made('GeometryNodeSwitch', half, made('ShaderNodeBsdfDiffuse').outputs[0],
+    made('ShaderNodeBsdfGlossy').outputs[0], input_type='SHADER')
+link(shader.outputs[0], nodes['Material Output'].inputs['Surface'])
+parts = module['closures'](nodes['Material Output'].inputs['Surface'])
+assert [read(weight) for weight, _ in parts] == [[1] * 4 + [0] * 4, [0] * 4 + [1] * 4], 'shader switch'
+link(made('ShaderNodeMixShader', 0.25, made('ShaderNodeBsdfDiffuse').outputs[0],
+    made('ShaderNodeBsdfGlossy').outputs[0]).outputs[0], shader.inputs['True'])
+switching.links.remove(shader.inputs['Switch'].links[0])
+shader.inputs['Switch'].default_value = True
+parts = module['closures'](nodes['Material Output'].inputs['Surface'])
+assert [read(weight) for weight, _ in parts] == [[0.75] * 8, [0.25] * 8], 'constant shader switch'
+
+# And on the GPU: a plane emitting an Index Switch's color by its UV's x in quarters, red, green and blue, then black
+glowing = new('glowing', 16, 4, (0, 0, 0))
+mesh = bpy.data.meshes.new('glowing')
+bm = bmesh.new()
+bm.loops.layers.uv.new()
+bmesh.ops.create_grid(bm, size=1, calc_uvs=True)
+bm.to_mesh(mesh)
+mesh.materials.append(material := bpy.data.materials.new('glowing'))
+glowing.collection.objects.link(bpy.data.objects.new('glowing', mesh))
+glowing.camera = bpy.data.objects.new('glowing camera', bpy.data.cameras.new('glowing camera'))
+glowing.collection.objects.link(glowing.camera)
+glowing.camera.location, glowing.camera.data.angle = (0, 0, 1), math.pi / 2
+nodes, link = material.node_tree.nodes, material.node_tree.links.new
+x = made('ShaderNodeSeparateXYZ', made('ShaderNodeTexCoord').outputs['UV']).outputs[0]
+quarters = made('GeometryNodeIndexSwitch', made('ShaderNodeMath', x, 4, operation='MULTIPLY').outputs[0], (1, 0, 0, 1),
+    (0, 1, 0, 1), data_type='RGBA')
+quarters.index_switch_items.new()
+quarters.inputs[3].default_value = (0, 0, 1, 1)
+link(made('ShaderNodeEmission', quarters.outputs[0]).outputs[0], nodes['Material Output'].inputs['Surface'])
+seen = render(glowing, 16)[2:14].mean(0)
+assert all(numpy.allclose(seen[c:c + 2], color, atol=0.01) for c, color in zip((1, 5, 9, 13), ((1, 0, 0), (0, 1, 0),
+    (0, 0, 1), (0, 0, 0)))), ('index switch rendered', seen)
+
+# Integer Math and Boolean Math as Blender's own constant folding computes them, which Cycles' kernel matches: every
+# operation of a and b in ±{0, 1, 2, 3, 6, 7} and of large ones, c = 5, its result of magnitude up to 2^24, where
+# Flex's floats hold ints exactly; Boolean Math's truth tables
+integers = bpy.data.materials.new('integer math')
+bsdf = integers.node_tree.nodes['Principled BSDF']
+def folded(node):  # Of the node at the Roughness: Blender's inlined value, and Flex's
+    integers.node_tree.links.new(node.outputs[0], bsdf.inputs['Roughness'])
+    inlined = integers.inline_shader_nodes()
+    blender = next(node for node in inlined.node_tree.nodes if node.bl_idname == 'ShaderNodeBsdfPrincipled').inputs[
+        'Roughness'].default_value
+    del inlined
+    return blender, float(module['triple'](module['fold'](module['resolve'](bsdf.inputs['Roughness'])))[0])
+integer, mismatched = integers.node_tree.nodes.new('FunctionNodeIntegerMath'), []
+small = (-7, -6, -3, -2, -1, 0, 1, 2, 3, 6, 7)
+for operation in [item.identifier for item in integer.bl_rna.properties['operation'].enum_items]:
+    integer.operation = operation
+    for a, b in [(a, b) for a in small for b in small] + [(8388605, 5), (-8388607, 7), (8388607, -2), (-16777215, 3),
+            (3, 15), (-2, 23), (2, -1), (-1, -3), (4194304, 4096), (-1048575, 1048575)]:
+        integer.inputs[0].default_value, integer.inputs[1].default_value, integer.inputs[2].default_value = a, b, 5
+        exact = {'ADD': a + b, 'SUBTRACT': a - b, 'MULTIPLY': a * b, 'MULTIPLY_ADD': a * b + 5, 'POWER': a ** max(b,
+            0), 'LCM': a * b}.get(operation, 0)  # Of those that leave the range, its bound
+        if (values := folded(integer))[0] != values[1] and abs(exact) <= 2 ** 24:
+            mismatched.append((operation, a, b, *values))
+assert not mismatched, ('integer math', len(mismatched), mismatched[:4])
+boolean = integers.node_tree.nodes.new('FunctionNodeBooleanMath')
+for operation in [item.identifier for item in boolean.bl_rna.properties['operation'].enum_items]:
+    boolean.operation = operation
+    for a, b in ((False, False), (False, True), (True, False), (True, True)):
+        for socket, value in zip(boolean.inputs, (a, b)): socket.default_value = value
+        assert (values := folded(boolean))[0] == values[1], ('boolean math', operation, a, b, values)
+
+# And on the GPU, which divides approximately: Integer Math of a by the position's x and b by its y in quarters,
+# picked by Index Switches and shaded live (no bake over UV space, of half texels, holds them), emitted plus 2^23 into
+# 4 x 4 pixel blocks as Cycles' int32 computes them, where that is below 2^23; GCD and LCM loops, one's result the
+# other's first value
+def c_math(name, a, b):  # Of Cycles' kernel/svm/integer_math.h
+    q, g = (abs(a) // abs(b) * (1 if (a < 0) == (b < 0) else -1)) if b else 0, math.gcd(a, b)
+    return {'DIVIDE': q, 'MODULO': a - q * b, 'FLOORED_MODULO': a % b if b else 0, 'DIVIDE_FLOOR': a // b if b else 0,
+        'DIVIDE_CEIL': -(a // -b) if b else 0, 'DIVIDE_ROUND': (1 if a >= 0 else -1) * ((b > 0) - (b < 0)) * ((2 * abs(
+        a) + abs(b)) // (2 * abs(b) or 1)), 'GCD': g, 'LCM': abs(a // g * b) if g else 0, 'POWER': a ** b if b >= 0
+        else 1 if a == 1 else (-1) ** -b if a == -1 else 0}[name]
+gridded = new('gridded', 16, 4, (0, 0, 0))
+gridded.render.image_settings.color_depth = '32'
+mesh = bpy.data.meshes.new('gridded')
+bm = bmesh.new()
+bm.loops.layers.uv.new()
+bmesh.ops.create_grid(bm, size=1, calc_uvs=True)
+bm.to_mesh(mesh)
+mesh.materials.append(material := bpy.data.materials.new('gridded'))
+gridded.collection.objects.link(bpy.data.objects.new('gridded', mesh))
+gridded.camera = bpy.data.objects.new('gridded camera', bpy.data.cameras.new('gridded camera'))
+gridded.collection.objects.link(gridded.camera)
+gridded.camera.location, gridded.camera.data.angle = (0, 0, 1), math.pi / 2
+nodes, link = material.node_tree.nodes, material.node_tree.links.new
+at = made('ShaderNodeSeparateXYZ', made('ShaderNodeNewGeometry').outputs['Position'])
+A, B = (8388605, -8388607, 4194303, -1000001), (5, -7, 3, -1048575)
+picked = [made('GeometryNodeIndexSwitch', made('ShaderNodeMath', at.outputs[k], 2, 2, operation='MULTIPLY_ADD')
+    .outputs[0], *values[:2], data_type='INT') for k, values in enumerate((A, B))]
+for switch, values in zip(picked, (A, B)):
+    switch.index_switch_items.new(), switch.index_switch_items.new()
+    switch.inputs[3].default_value, switch.inputs[4].default_value = values[2:]
+operated = [made('FunctionNodeIntegerMath', *(switch.outputs[0] for switch in picked)) for _ in range(3)]
+link(made('ShaderNodeEmission', made('ShaderNodeCombineXYZ', *(made('ShaderNodeMath', node.outputs[0], 2 ** 23)
+    .outputs[0] for node in operated)).outputs[0]).outputs[0], nodes['Material Output'].inputs['Surface'])
+for names in (('DIVIDE', 'MODULO', 'FLOORED_MODULO'), ('DIVIDE_FLOOR', 'DIVIDE_CEIL', 'DIVIDE_ROUND'),
+        ('GCD', 'LCM', 'POWER')):
+    for node, name in zip(operated, names): node.operation = name
+    if names[0] == 'GCD': link(operated[0].outputs[0], operated[1].inputs[0])  # LCM(GCD(a, b), b): loops in turn
+    seen, wrong = render(gridded, 16), []
+    for (i, a), (j, b), (k, name) in [(p, q, r) for p in enumerate(A) for q in enumerate(B) for r in enumerate(names)]:
+        expected = c_math(name, c_math('GCD', a, b) if name == 'LCM' else a, b)
+        if abs(expected) < 2 ** 23 and not numpy.all(seen[4 * j + 1:4 * j + 3, 4 * i + 1:4 * i + 3, k] == expected
+                + 2 ** 23):
+            wrong.append((name, a, b, expected, seen[4 * j + 1, 4 * i + 1, k] - 2 ** 23))
+    assert not wrong, ('integer math rendered', wrong[:4])
+
+# Integer, Boolean and Vector nodes read as the values they store, a 2D vector's z 0; Get Vector Component its
+# component 0 to 2 by a constant index or one varying per point (the UV's x by 4 at (k + 0.5) / 8), else 0
+vectors = bpy.data.materials.new('vectors')
+nodes, link = vectors.node_tree.nodes, vectors.node_tree.links.new
+stored, color = made('FunctionNodeInputVector', vector=(1, 2, 3)), nodes['Principled BSDF'].inputs['Emission Color']
+link(stored.outputs[0], color)
+for dimensions in (3, 2):  # Blender's inliner reads a 2D vector's z from memory it leaves unset: its x and y alone
+    stored.vector_dimensions = dimensions
+    inlined = vectors.inline_shader_nodes()
+    blender = [*next(node for node in inlined.node_tree.nodes if node.bl_idname == 'ShaderNodeBsdfPrincipled').inputs[
+        'Emission Color'].default_value][:dimensions]
+    del inlined
+    flexed = [float(v) for v in module['triple'](module['fold'](module['resolve'](color)))]
+    assert flexed == blender + [0] * (3 - dimensions), ('vector node', dimensions, blender, flexed)
+nodes, link = switching.nodes, switching.links.new
+x = made('ShaderNodeSeparateXYZ', made('ShaderNodeTexCoord').outputs['UV']).outputs[0]
+assert probed(made('FunctionNodeInputInt', integer=-5).outputs[0]) == [-5] * 8, 'integer node'
+assert probed(made('FunctionNodeInputBool', boolean=True).outputs[0]) == [1] * 8, 'boolean node'
+component = made('FunctionNodeGetVectorComponent', made('FunctionNodeInputVector', vector=(1, 2, 3)).outputs[0], 2)
+assert probed(component.outputs[0]) == [3] * 8, 'vector component'
+component.inputs[1].default_value = 3
+assert probed(component.outputs[0]) == [0] * 8, 'component out of range'
+link(made('ShaderNodeMath', x, 4, operation='MULTIPLY').outputs[0], component.inputs[1])
+assert probed(component.outputs[0]) == [1, 1, 2, 2, 3, 3, 0, 0], ('varying component', probed(component.outputs[0]))
+
+# Scene Time as Cycles reads it: frame + subframe, seconds of it by the frame rate; a kept engine renders it anew at
+# another frame, as its trees reading it update as an animated value's: at frames 3 and 5.5 of 25 / 1.001 fps, the
+# emission (seconds, frame / 100, 0)
+timed = new('timed', 4, 4, (0, 0, 0))
+bpy.context.window.scene = timed  # The window's: rendering another scene, Blender 5.3 hands the engine frame 1
+mesh = bpy.data.meshes.new('timed')
+bm = bmesh.new()
+bmesh.ops.create_grid(bm, size=1)
+bm.to_mesh(mesh)
+mesh.materials.append(material := bpy.data.materials.new('timed'))
+timed.collection.objects.link(bpy.data.objects.new('timed', mesh))
+timed.camera = bpy.data.objects.new('timed camera', bpy.data.cameras.new('timed camera'))
+timed.collection.objects.link(timed.camera)
+timed.camera.location, timed.camera.data.angle = (0, 0, 1), math.pi / 2
+timed.render.fps, timed.render.fps_base, timed.render.use_persistent_data = 25, 1.001, True
+nodes, link = material.node_tree.nodes, material.node_tree.links.new
+time_node = made('GeometryNodeInputSceneTime')
+link(made('ShaderNodeEmission', made('ShaderNodeCombineXYZ', time_node.outputs['Seconds'], made('ShaderNodeMath',
+    time_node.outputs['Frame'], 100, operation='DIVIDE').outputs[0]).outputs[0]).outputs[0],
+    nodes['Material Output'].inputs['Surface'])
+for frame, subframe in ((3, 0), (5, 0.5)):
+    timed.frame_float = frame + subframe
+    seen = render(timed, 4)[1:3, 1:3].mean((0, 1))
+    assert numpy.allclose(seen, ((frame + subframe) * 1.001 / 25, (frame + subframe) / 100, 0), atol=1e-5), (
+        'scene time', frame, subframe, seen)
+timed.render.use_persistent_data = False
