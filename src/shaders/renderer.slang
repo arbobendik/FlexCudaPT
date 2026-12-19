@@ -140,11 +140,6 @@ int rem(int a, int b) { return a < 0 ? -(-a % b) : a % b; }
 float sinpi(float x) { return sin(PI * (x - 2 * round(x / 2))); }
 float cospi(float x) { return cos(PI * (x - 2 * round(x / 2))); }
 
-static const uint LOBE_REFLECT = 2u;
-static const uint LOBE_NONE = 3u;
-static const uint LOBE_SHEEN_VELVET = 4u;  // The sheen or velvet lobe, which Light Path reads as a diffuse reflection
-static const uint LOBE_COAT = 5u;  // The coat's, a glossy reflection
-static const uint LOBE_TOON = 6u;  // The toon lobe, which Light Path reads as a diffuse reflection
 // Share of a ray cone's width a mip level covers, 2^-1.5
 static const float CONE_SHARE = 0.35355339;
 // Ray a surface or the world is shaded for: from the camera or a shadow ray, its lobe, bounce and length,
@@ -1173,7 +1168,6 @@ Surface shade(Scene* scene, uint instance, uint triangle, float s, float t, floa
 
 // Random streams besides the per vertex ones
 static const uint STREAM_JITTER = 192u; // A custom camera's uniforms, white
-static const uint STREAM_SELECT = 193u;
 
 // Camera and primary hit of a pixel
 struct Domain {
