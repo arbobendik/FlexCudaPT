@@ -1810,8 +1810,6 @@ struct VkScene : IScene {
             && (scene.materials[lightSlot(light)].opaque & 4) != 0 ? 0 : SHADOWS) ? float3(0, 0, 0)
             : transmitted;
     }
-    // Unused
-    FKSurface surfaceAt(FKHit hit, float3 origin, uint init_random_state) { return {}; }
     // A light sample's emission: its emission program toward the face, and its smooth normal, all the walk reads of it
     FKSurface lightSurfaceAt(FKHit hit, float3 point, uint init_random_state, float3 dir, uint depth, float length) {
         if (hit.is_point_light != 0) {  // A lamp's, its emission alone
