@@ -2,7 +2,7 @@
 # sky with Flex through a render border and checks the pixels, then draws the same view through the engine's viewport
 # methods and compares.
 import bpy, bmesh, bpy_extras.object_utils, gc, gpu, io, math, numpy, os, struct, subprocess, sys, threading, time, types
-import colorsys, concurrent.futures, contextlib, ctypes, functools, select, shutil, tempfile, weakref, zlib
+import colorsys, concurrent.futures, contextlib, ctypes, functools, select, shutil, sqlite3, tempfile, weakref, zlib
 from mathutils import Color, Matrix, Vector
 
 SIZE = 64
@@ -6911,9 +6911,10 @@ with tempfile.TemporaryDirectory() as natives:
     add(bpy.data.lights.new('natives', 'SUN'), (0, 0, 0)).data.energy = 3
     choices = lambda: sorted(name for name in os.listdir(natives) if name.endswith('.ptx'))
     close = lambda a, b: numpy.mean(numpy.abs(a - b) > 1e-3) < 0.005
-    def stored(known):  # The helpers' PTX once one more than those known is stored
+    def stored(known):  # The helpers' PTX once one more than those known is stored, all their modules cached
         for _ in range(300):
-            if len(choices()) > len(known): break
+            if len(names := choices()) > len(known) and all(os.path.exists(os.path.join(natives, name + '.modules'))
+                for name in names): break
             time.sleep(1)
         return choices()
     first = render()
@@ -6972,6 +6973,54 @@ with tempfile.TemporaryDirectory() as natives:
         if any(name.endswith('.ptx') for name in os.listdir(natives)): break
         time.sleep(1)
     scene.render.use_persistent_data, preferences.device = False, device
+    if cache_was is None: del os.environ['OPTIX_CACHE_PATH']
+    else: os.environ['OPTIX_CACHE_PATH'] = cache_was
+
+# A native PTX stored without its modules in OptiX's cache, its helper killed between the two, or with another driver's,
+# as after an update, whose entries OptiX keys by the driver, goes native by the second render however short the first:
+# the first starts a helper, which outlives its renderer, compiles no source again and marks the modules cached for this
+# driver; the second takes the PTX's module from OptiX's cache, where a hit sets an entry's time anew. A mark whose PTX
+# is gone counts for nothing: its source is compiled again
+with tempfile.TemporaryDirectory() as natives:
+    cache_was, os.environ['OPTIX_CACHE_PATH'], preferences.device = os.environ.get('OPTIX_CACHE_PATH'), natives, 'OPTIX'
+    scene = opened('untranslated', (0, 0, 0))
+    scene.camera = add(bpy.data.cameras.new('untranslated'), (0, 0, 2))
+    scene.flex_samples, scene.flex_denoise, scene.flex_restir = 64, False, True
+    plane('untranslated', 0, 0, 2)
+    add(bpy.data.lights.new('untranslated', 'SUN'), (0, 0, 0)).data.energy = 3
+    driver = open('/sys/module/nvidia/version').read()
+    def marked():  # Its mark once it names this driver, or after 280 s; the cache's helper then ended
+        for _ in range(280):
+            marks = [open(os.path.join(natives, name)).read() for name in os.listdir(natives)
+                if name.endswith('.modules')]
+            if marks == [driver] and any(name.endswith('.ptx') for name in os.listdir(natives)): break
+            time.sleep(1)
+        for pid in subprocess.run(('pgrep', '-f', natives), capture_output=True, text=True).stdout.split():
+            os.kill(int(pid), 9)  # Of this directory's path alone
+        return marks
+    def entries():  # OptiX's cache: each entry's key and time
+        with contextlib.closing(sqlite3.connect(os.path.join(natives, 'optix7cache.db'))) as cache:
+            return dict(cache.execute('select key, timestamp from cache_info'))
+    render()
+    assert marked() == [driver], 'native modules marked by their driver'
+    ptx = next(os.path.join(natives, name) for name in os.listdir(natives) if name.endswith('.ptx'))
+    for kept, mark in ((True, None), (True, '1.0'), (False, driver)):  # Its PTX kept or not, and its mark
+        written = os.stat(ptx).st_mtime_ns
+        for name in os.listdir(natives):
+            if name.startswith('optix7cache') or name.endswith('.modules') or not kept and name.endswith('.ptx'):
+                os.remove(os.path.join(natives, name))
+        if mark: open(ptx + '.modules', 'w').write(mark)
+        render()
+        marks = marked()
+        assert marks == [driver] and (os.stat(ptx).st_mtime_ns == written) == kept, ('native modules left out', kept,
+            mark, marks)
+        before, since = entries(), int(time.time())
+        time.sleep(1.1)  # Times in whole seconds
+        render()
+        after, own = entries(), f'ptx-{os.path.getsize(ptx)}-'
+        assert any(key.startswith(own) and at > since for key, at in after.items() if key in before), (
+            'native by the second render', kept, mark, before, after, since)
+    preferences.device = device
     if cache_was is None: del os.environ['OPTIX_CACHE_PATH']
     else: os.environ['OPTIX_CACHE_PATH'] = cache_was
 
