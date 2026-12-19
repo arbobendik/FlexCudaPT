@@ -1593,6 +1593,7 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
     F filling, unsigned& state, const Ray& ray, float3& transmitted, unsigned skip = NONE, unsigned mask = SHADOWS) {
     float before = 0, at = 0, occluder;
     float3 dropped = make_float3(0, 0, 0); // The glow passing gathers, which a shadow ray drops
+    const bool shadow = !(mask & ~SHADOWS); // Else a segment of SMS's, whose layers and volumes a path's ray meets
     transmitted = make_float3(1, 1, 1);
     // First hit from the start, lifted off its surface, a hair vertex's segment skipped;
     // where it lets light through, the layers start an ulp short of it
@@ -1610,11 +1611,11 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
             transmitted = transmitted * passing_hook({medium.scatter, medium.extinction, medium.g}, filling, from,
                 toward, before, at, &state,
                 MediumRay{ray.camera, ray.lobe, unsigned(ray.depth), ray.length, ray.width}, false, &dropped);
-            if (!(opaque & 8))
+            if (!(opaque & 8 && shadow))
                 filling.y = leaves ? scene.instances[hit.instance].parent : fills(scene, hit.instance, hit.triangle);
             continue;
         }
-        if (opaque & 8) {  // A volume hidden from shadows: its faces and medium pass them whole
+        if (opaque & 8 && shadow) {  // A volume hidden from shadows: its faces and medium pass them whole
             if (!leaves)
                 transmitted = transmitted * passing_hook({medium.scatter, medium.extinction, medium.g}, filling, from,
                     toward, before, at, &state,
@@ -1626,7 +1627,7 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
             before, at, &state, MediumRay{ray.camera, ray.lobe, unsigned(ray.depth), ray.length, ray.width}, false,
             &dropped);
         const float3 n = smoothNormal(scene, hit);
-        const Ray shadowed{ray.camera, true, ray.lobe, ray.depth + 1, occluder};
+        const Ray shadowed{ray.camera && shadow, shadow, ray.lobe, ray.depth + 1, occluder};
         const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed);
         float3 through = occluding(toward, surface);
         const Op* table = scene.ops + scene.materials[key(scene, hit)].program;
@@ -1866,6 +1867,17 @@ extern "C" __global__ void __raygen__regen() { restir_initial_regen_hook(optixGe
 extern "C" __device__ Shift __direct_callable__regen(const Domain* dom, const Reservoir* r, float scale,
     Selection* sel) {
     return walk_regen_hook(fkDomain(*dom), *r, scale, sel);
+}
+#endif
+
+#ifdef EXTENDED
+// SMS's direct callable: FlexKernels' manifoldSample compiled once beside the walk that calls it (adapter.cuh), its
+// record holding that walk's scene; none without MANIFOLD. Its vertex the type manifold_hook takes
+template <class T> struct FirstParameter;
+template <class R, class A, class... B> struct FirstParameter<R(A, B...)> { using type = A; };
+extern "C" __device__ float3 __direct_callable__manifold(const FirstParameter<decltype(manifold_hook)>::type* v,
+    unsigned seed, float3 throughput, float3 spectral_weight) {
+    return fcptManifoldUsed() ? manifold_hook(*v, seed, throughput, spectral_weight) : make_float3(0, 0, 0);
 }
 #endif
 
