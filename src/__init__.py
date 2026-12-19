@@ -1033,7 +1033,7 @@ def emit(expression, ops, textures, texels, alphas, uses, slots=None, shift=None
         if name == 'LOOP':
             tags = {e[2] for e in walked(operands[3 + operands[2]:]) if e[0] == 'CARRIED'}
             if operands[1] < 1 or not 0 <= operands[0] < operands[2] <= SLOTS or any(e[0] == 'LOOP' for e in walked(
-                    operands[3:])) or any(keys.setdefault(('loop', tag), id(expression)) != id(expression)
+                    operands[3 + operands[2]:])) or any(keys.setdefault(('loop', tag), id(expression)) != id(expression)
                     for tag in tags):
                 raise ValueError('Flex: a loop step of no run, too many or no such values, nested or of a shared tag')
             for k, part in enumerate(operands[3:]):
@@ -1687,6 +1687,55 @@ def switched(node, inputs, index):  # Of a switch node, what it picks; a menu sw
     return functools.reduce(lambda value, pick: mix(value, inputs[pick[1]], pick[0]), chosen,
         BLACK if node.outputs[0].type == 'SHADER' else numpy.zeros(3))
 
+def divided(a, b):  # Of ints, |a| over |b| truncated and its remainder, exact while |a| + |b| <= 2^24 though the GPU
+    # divides approximately: floored, corrected by its remainder's quotient floored, then by comparing its remainder
+    a, b = absolute(a), absolute(b)
+    q = 'FLOOR', ('DIVIDE', a, b)
+    q = 'ADD', q, ('FLOOR', ('DIVIDE', ('SUBTRACT', a, ('MULTIPLY', q, b)), b))
+    r = 'SUBTRACT', a, ('MULTIPLY', q, b)
+    step = 'SUBTRACT', ('SUBTRACT', 1, ('LESS_THAN', r, b)), ('LESS_THAN', r, 0)
+    return ('ADD', q, step), ('SUBTRACT', r, ('MULTIPLY', step, b))
+
+def gcd(a, b):  # Euclid's of ints, as a LOOP step carrying whether done and the pair, each run the pair (y, x mod y)
+    first = absolute(a), absolute(b)
+    tag = f'gcd {hash(expression_key(first))}'  # One per pair, its loop's alone
+    x, y = ('CARRIED', 1, tag), ('CARRIED', 2, tag)
+    after = 'MULTIPLY', divided(x, y)[1], ('LESS_THAN', 0, y)
+    return 'LOOP', 1, 48, 3, 0, *first, ('SUBTRACT', 1, ('LESS_THAN', 0, after)), ('SELECT', y, y, x), after
+
+# Of an integer math node, as Cycles', its ints as floats: exact for ints and results of magnitude up to 2^24, those
+# divided summing up to it, past which Cycles' int32 wraps around; a power by squaring over its exponent's five bits,
+# past which only 0 and ±1 stay in range, of which 0 and ±1 by parity
+def integer_math(node, inputs, index):
+    a, b, c = (*inputs, 0, 0)[:3]
+    sign, parity = COMPOSITES['SIGN'], lambda x: ('SUBTRACT', x, ('MULTIPLY', ('FLOOR', ('MULTIPLY', x, 0.5)), 2))
+    if node.operation == 'POWER':
+        e, p, power = ('MINIMUM', absolute(b), ('ADD', 30, parity(absolute(b)))), a, 1
+        for i in range(5): power, p = ('SELECT', parity(('FLOOR', ('MULTIPLY', e, 0.5 ** i))), ('MULTIPLY', power,
+            p), power), ('MULTIPLY', p, p)
+        return 'SELECT', ('MULTIPLY', ('LESS_THAN', b, 0), ('LESS_THAN', 1, absolute(a))), 0, power
+    if node.operation in ('GCD', 'LCM'):
+        g = gcd(a, b)
+        return g if node.operation == 'GCD' else absolute(('MULTIPLY', ('MULTIPLY', ('MULTIPLY', sign(a), sign(g)),
+            divided(a, g)[0]), b))
+    (t, r), s = divided(a, b), ('MULTIPLY', sign(a), sign(b))
+    quotient, modulo = ('MULTIPLY', s, t), ('MULTIPLY', ('MULTIPLY', s, sign(b)), r)
+    below, above = ('LESS_THAN', ('MULTIPLY', modulo, b), 0), ('LESS_THAN', 0, ('MULTIPLY', modulo, b))
+    return {'ADD': ('ADD', a, b), 'SUBTRACT': ('SUBTRACT', a, b), 'MULTIPLY': ('MULTIPLY', a, b),
+        'MULTIPLY_ADD': ('MULTIPLY_ADD', a, b, c), 'ABSOLUTE': absolute(a), 'NEGATE': ('SUBTRACT', 0, a),
+        'MINIMUM': ('MINIMUM', a, b), 'MAXIMUM': ('MAXIMUM', a, b), 'SIGN': sign(a), 'DIVIDE': quotient,
+        'MODULO': modulo, 'FLOORED_MODULO': ('ADD', modulo, ('MULTIPLY', b, below)),
+        'DIVIDE_FLOOR': ('SUBTRACT', quotient, below), 'DIVIDE_CEIL': ('ADD', quotient, above),
+        'DIVIDE_ROUND': ('MULTIPLY', s, ('ADD', t, ('SUBTRACT', 1, ('LESS_THAN', ('MULTIPLY', r, 2), absolute(b)))))
+        }[node.operation]
+
+# Of a boolean math node on booleans as 0 and 1, as Cycles'; NAND, NOR, XNOR and NIMPLY negating AND, OR, XOR and IMPLY
+BOOLEANS = {'AND': lambda a, b: ('MULTIPLY', a, b), 'OR': lambda a, b: ('MAXIMUM', a, b),
+    'XOR': lambda a, b: absolute(('SUBTRACT', a, b)), 'IMPLY': lambda a, b: ('MAXIMUM', ('SUBTRACT', 1, a), b),
+    'NOT': lambda a: ('SUBTRACT', 1, a)}
+BOOLEANS |= {negated: (lambda f: lambda a, b: ('SUBTRACT', 1, f(a, b)))(BOOLEANS[name]) for negated, name in (('NAND',
+    'AND'), ('NOR', 'OR'), ('XNOR', 'XOR'), ('NIMPLY', 'IMPLY'))}
+
 # The nodes resolved exactly: the expression of an output by its index, given those of the node's enabled inputs. An
 # image is read at the UV without a vector and is pink when missing; mixes blend plainly unless by an operation. Added
 # shaders sum their iors' excess over 1, as Cycles sums their reflections. Of UV maps only the active one is known.
@@ -1747,7 +1796,8 @@ NODES = {'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs
         point_of(node, inputs[0], ('TRANSFORM', ('INCOMING',), 5)), node))}
 NODES |= {'TEX_ENVIRONMENT': NODES['TEX_IMAGE'], 'MIX_SHADER': NODES['MIX'], 'MIX_RGB': NODES['MIX'],
     'VECT_MATH': NODES['MATH']}
-NODES |= dict.fromkeys(SWITCHES, switched) | {'FunctionNodeInputMenu': lambda node, inputs, index: node.value}
+NODES |= dict.fromkeys(SWITCHES, switched) | {'FunctionNodeInputMenu': lambda node, inputs, index: node.value,
+    'INTEGER_MATH': integer_math, 'BOOLEAN_MATH': lambda node, inputs, index: BOOLEANS[node.operation](*inputs)}
 
 def oso(node):  # A Script node's bytecode: the one its update stored, else its script compiled by Blender's own OSL
     if node.bytecode: return node.bytecode

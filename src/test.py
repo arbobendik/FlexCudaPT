@@ -7050,3 +7050,79 @@ link(made('ShaderNodeEmission', quarters.outputs[0]).outputs[0], nodes['Material
 seen = render(glowing, 16)[2:14].mean(0)
 assert all(numpy.allclose(seen[c:c + 2], color, atol=0.01) for c, color in zip((1, 5, 9, 13), ((1, 0, 0), (0, 1, 0),
     (0, 0, 1), (0, 0, 0)))), ('index switch rendered', seen)
+
+# Integer Math and Boolean Math as Blender's own constant folding computes them, which Cycles' kernel matches: every
+# operation of a and b in ±{0, 1, 2, 3, 6, 7} and of large ones, c = 5, its result of magnitude up to 2^24, where
+# Flex's floats hold ints exactly; Boolean Math's truth tables
+integers = bpy.data.materials.new('integer math')
+bsdf = integers.node_tree.nodes['Principled BSDF']
+def folded(node):  # Of the node at the Roughness: Blender's inlined value, and Flex's
+    integers.node_tree.links.new(node.outputs[0], bsdf.inputs['Roughness'])
+    inlined = integers.inline_shader_nodes()
+    blender = next(node for node in inlined.node_tree.nodes if node.bl_idname == 'ShaderNodeBsdfPrincipled').inputs[
+        'Roughness'].default_value
+    del inlined
+    return blender, float(module['triple'](module['fold'](module['resolve'](bsdf.inputs['Roughness'])))[0])
+integer, mismatched = integers.node_tree.nodes.new('FunctionNodeIntegerMath'), []
+small = (-7, -6, -3, -2, -1, 0, 1, 2, 3, 6, 7)
+for operation in [item.identifier for item in integer.bl_rna.properties['operation'].enum_items]:
+    integer.operation = operation
+    for a, b in [(a, b) for a in small for b in small] + [(8388605, 5), (-8388607, 7), (8388607, -2), (-16777215, 3),
+            (3, 15), (-2, 23), (2, -1), (-1, -3), (4194304, 4096), (-1048575, 1048575)]:
+        integer.inputs[0].default_value, integer.inputs[1].default_value, integer.inputs[2].default_value = a, b, 5
+        exact = {'ADD': a + b, 'SUBTRACT': a - b, 'MULTIPLY': a * b, 'MULTIPLY_ADD': a * b + 5, 'POWER': a ** max(b,
+            0), 'LCM': a * b}.get(operation, 0)  # Of those that leave the range, its bound
+        if (values := folded(integer))[0] != values[1] and abs(exact) <= 2 ** 24:
+            mismatched.append((operation, a, b, *values))
+assert not mismatched, ('integer math', len(mismatched), mismatched[:4])
+boolean = integers.node_tree.nodes.new('FunctionNodeBooleanMath')
+for operation in [item.identifier for item in boolean.bl_rna.properties['operation'].enum_items]:
+    boolean.operation = operation
+    for a, b in ((False, False), (False, True), (True, False), (True, True)):
+        for socket, value in zip(boolean.inputs, (a, b)): socket.default_value = value
+        assert (values := folded(boolean))[0] == values[1], ('boolean math', operation, a, b, values)
+
+# And on the GPU, which divides approximately: Integer Math of a by the position's x and b by its y in quarters,
+# picked by Index Switches and shaded live (no bake over UV space, of half texels, holds them), emitted plus 2^23 into
+# 4 x 4 pixel blocks as Cycles' int32 computes them, where that is below 2^23; GCD and LCM loops, one's result the
+# other's first value
+def c_math(name, a, b):  # Of Cycles' kernel/svm/integer_math.h
+    q, g = (abs(a) // abs(b) * (1 if (a < 0) == (b < 0) else -1)) if b else 0, math.gcd(a, b)
+    return {'DIVIDE': q, 'MODULO': a - q * b, 'FLOORED_MODULO': a % b if b else 0, 'DIVIDE_FLOOR': a // b if b else 0,
+        'DIVIDE_CEIL': -(a // -b) if b else 0, 'DIVIDE_ROUND': (1 if a >= 0 else -1) * ((b > 0) - (b < 0)) * ((2 * abs(
+        a) + abs(b)) // (2 * abs(b) or 1)), 'GCD': g, 'LCM': abs(a // g * b) if g else 0, 'POWER': a ** b if b >= 0
+        else 1 if a == 1 else (-1) ** -b if a == -1 else 0}[name]
+gridded = new('gridded', 16, 4, (0, 0, 0))
+gridded.render.image_settings.color_depth = '32'
+mesh = bpy.data.meshes.new('gridded')
+bm = bmesh.new()
+bm.loops.layers.uv.new()
+bmesh.ops.create_grid(bm, size=1, calc_uvs=True)
+bm.to_mesh(mesh)
+mesh.materials.append(material := bpy.data.materials.new('gridded'))
+gridded.collection.objects.link(bpy.data.objects.new('gridded', mesh))
+gridded.camera = bpy.data.objects.new('gridded camera', bpy.data.cameras.new('gridded camera'))
+gridded.collection.objects.link(gridded.camera)
+gridded.camera.location, gridded.camera.data.angle = (0, 0, 1), math.pi / 2
+nodes, link = material.node_tree.nodes, material.node_tree.links.new
+at = made('ShaderNodeSeparateXYZ', made('ShaderNodeNewGeometry').outputs['Position'])
+A, B = (8388605, -8388607, 4194303, -1000001), (5, -7, 3, -1048575)
+picked = [made('GeometryNodeIndexSwitch', made('ShaderNodeMath', at.outputs[k], 2, 2, operation='MULTIPLY_ADD')
+    .outputs[0], *values[:2], data_type='INT') for k, values in enumerate((A, B))]
+for switch, values in zip(picked, (A, B)):
+    switch.index_switch_items.new(), switch.index_switch_items.new()
+    switch.inputs[3].default_value, switch.inputs[4].default_value = values[2:]
+operated = [made('FunctionNodeIntegerMath', *(switch.outputs[0] for switch in picked)) for _ in range(3)]
+link(made('ShaderNodeEmission', made('ShaderNodeCombineXYZ', *(made('ShaderNodeMath', node.outputs[0], 2 ** 23)
+    .outputs[0] for node in operated)).outputs[0]).outputs[0], nodes['Material Output'].inputs['Surface'])
+for names in (('DIVIDE', 'MODULO', 'FLOORED_MODULO'), ('DIVIDE_FLOOR', 'DIVIDE_CEIL', 'DIVIDE_ROUND'),
+        ('GCD', 'LCM', 'POWER')):
+    for node, name in zip(operated, names): node.operation = name
+    if names[0] == 'GCD': link(operated[0].outputs[0], operated[1].inputs[0])  # LCM(GCD(a, b), b): loops in turn
+    seen, wrong = render(gridded, 16), []
+    for (i, a), (j, b), (k, name) in [(p, q, r) for p in enumerate(A) for q in enumerate(B) for r in enumerate(names)]:
+        expected = c_math(name, c_math('GCD', a, b) if name == 'LCM' else a, b)
+        if abs(expected) < 2 ** 23 and not numpy.all(seen[4 * j + 1:4 * j + 3, 4 * i + 1:4 * i + 3, k] == expected
+                + 2 ** 23):
+            wrong.append((name, a, b, expected, seen[4 * j + 1, 4 * i + 1, k] - 2 ** 23))
+    assert not wrong, ('integer math rendered', wrong[:4])
