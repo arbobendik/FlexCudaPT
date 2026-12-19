@@ -6993,3 +6993,16 @@ furnace.render.use_persistent_data, flex.Flex.trace = False, trace
 waved, regenerated = settled_images['8'], settled_images['off']
 assert numpy.array_equal(waved, regenerated) and abs(regenerated.mean() / (2 - 0.5 ** 2) - 1) < 0.01, (
     'waves under light paths', float(numpy.abs(waved - regenerated).max()), float(regenerated.mean()))
+
+# A Curves object's strands piped each with its first point and point count, as bits, not flushed to 0 as denormals
+# through floats, as Blender flushes them (since a40a890a8 stacked them with float64 columns): of 3 curves of 4 points,
+# their roots' rows of first point, count, random number, 0, UV, 0, 0 and color
+scene = opened('strand roots')
+rooted = bpy.data.hair_curves.new('strand roots')
+rooted.add_curves([4] * 3)
+rooted.points.foreach_set('position', [c for k in range(3) for z in range(4) for c in (k * 0.1, 0, z * 0.1)])
+add(rooted, (0, 0, 0))
+expected = numpy.zeros((3, 12), 'f')
+expected[:, 2] = numpy.random.default_rng(0).random(3, 'f')
+expected.view('I')[:, :2] = ((0, 4), (4, 4), (8, 4))
+assert expected.tobytes() in exported().requests.getvalue(), 'strand roots'
