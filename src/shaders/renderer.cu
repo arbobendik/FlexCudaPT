@@ -820,14 +820,14 @@ OP op_BAKED(const Shading& x, const Op& op, float3 a) { // A bake's texels, halv
     return mix(mix(c[0], c[1], px - i), mix(c[2], c[3], px - i), py - j);
 }
 OP op_GRID(const Shading& x, const Op& op, float3 g) { // A grid's voxels, halves, read linearly at its point in [0, 1]
-    const int n[3] = {int(op.width), int(op.height & 0xFFFF), int(op.height >> 16)}; // over its box, faces extended
+    const int n[3] = {int(op.width), int(op.height & 0xFFFF), int(op.height >> 16)}; // over its box, 0 past it
     const float px = g.x * n[0] - 0.5f, py = g.y * n[1] - 0.5f, pz = g.z * n[2] - 0.5f;
     const int i = int(floorf(px)), j = int(floorf(py)), k = int(floorf(pz));
     const unsigned short* h = (const unsigned short*)(x.scene.texels + op.texel);
     float c = 0;
     for (int m = 0; m < 8; ++m) {
-        const int a = min(max(i + (m & 1), 0), n[0] - 1), b = min(max(j + (m >> 1 & 1), 0), n[1] - 1);
-        const int d = min(max(k + (m >> 2), 0), n[2] - 1);
+        const int a = i + (m & 1), b = j + (m >> 1 & 1), d = k + (m >> 2);
+        if (a < 0 || a >= n[0] || b < 0 || b >= n[1] || d < 0 || d >= n[2]) continue; // A voxel past the grid: 0
         c += (m & 1 ? px - i : 1 - (px - i)) * (m & 2 ? py - j : 1 - (py - j)) * (m & 4 ? pz - k : 1 - (pz - k))
             * __half2float(__ushort_as_half(h[(d * n[1] + b) * n[0] + a]));
     }

@@ -901,15 +901,15 @@ float footprint(Scene* scene, Ray ray, float3 position, bool world) { // The wor
             }
             stack[top - 1] = mix(mix(c[0], c[1], x - i), mix(c[2], c[3], x - i), y - j);
         } break;
-        CASE(GRID) { // A grid's voxels, halves eight to a texel, read linearly at its point in [0, 1], faces extended
+        CASE(GRID) { // A grid's voxels, halves eight to a texel, read linearly at its point in [0, 1], 0 past it
             const int n[3] = {int(asuint(op.value.y)), int(asuint(op.value.z) & 0xFFFF), int(asuint(op.value.z) >> 16)};
             const float3 g = stack[top - 1];
             const float x = g.x * n[0] - 0.5f, y = g.y * n[1] - 0.5f, z = g.z * n[2] - 0.5f;
             const int i = int(floor(x)), j = int(floor(y)), k = int(floor(z));
             float c = 0;
             for (int m = 0; m < 8; ++m) {
-                const int a = min(max(i + (m & 1), 0), n[0] - 1), b = min(max(j + (m >> 1 & 1), 0), n[1] - 1);
-                const int d = min(max(k + (m >> 2), 0), n[2] - 1);
+                const int a = i + (m & 1), b = j + (m >> 1 & 1), d = k + (m >> 2);
+                if (a < 0 || a >= n[0] || b < 0 || b >= n[1] || d < 0 || d >= n[2]) continue; // A voxel past the grid
                 const uint t = uint((d * n[1] + b) * n[0] + a);
                 const uint word = scene.texels[asuint(op.value.x) + t / 8][t / 2 % 4];
                 c += ((m & 1) != 0 ? x - i : 1 - (x - i)) * ((m & 2) != 0 ? y - j : 1 - (y - j))
