@@ -897,19 +897,27 @@ float footprint(Scene* scene, Ray ray, float3 position, bool world) { // The wor
             }
             stack[top - 1] = mix(mix(c[0], c[1], x - i), mix(c[2], c[3], x - i), y - j);
         } break;
-        CASE(GRID) { // A grid's voxels, halves eight to a texel, read linearly at its point in [0, 1], faces extended
+        CASE(GRID) { // A grid's voxels, halves eight to a texel, read linearly at its point in [0, 1], 0 past it
             const int n[3] = {int(asuint(op.value.y)), int(asuint(op.value.z) & 0xFFFF), int(asuint(op.value.z) >> 16)};
             const float3 g = stack[top - 1];
             const float x = g.x * n[0] - 0.5f, y = g.y * n[1] - 0.5f, z = g.z * n[2] - 0.5f;
             const int i = int(floor(x)), j = int(floor(y)), k = int(floor(z));
+            // Per axis: the two neighbours' indices, clamped for a safe read (a displaced point may lie far past the
+            // grid), and their weights, 0 for one past it
+            const int ix[2] = {min(max(i, 0), n[0] - 1), min(max(i + 1, 0), n[0] - 1)};
+            const float wx[2] = {float(uint(i) < uint(n[0])) * (1 - (x - i)),
+                float(uint(i + 1) < uint(n[0])) * (x - i)};
+            const int iy[2] = {min(max(j, 0), n[1] - 1), min(max(j + 1, 0), n[1] - 1)};
+            const float wy[2] = {float(uint(j) < uint(n[1])) * (1 - (y - j)),
+                float(uint(j + 1) < uint(n[1])) * (y - j)};
+            const int iz[2] = {min(max(k, 0), n[2] - 1), min(max(k + 1, 0), n[2] - 1)};
+            const float wz[2] = {float(uint(k) < uint(n[2])) * (1 - (z - k)),
+                float(uint(k + 1) < uint(n[2])) * (z - k)};
             float c = 0;
             for (int m = 0; m < 8; ++m) {
-                const int a = min(max(i + (m & 1), 0), n[0] - 1), b = min(max(j + (m >> 1 & 1), 0), n[1] - 1);
-                const int d = min(max(k + (m >> 2), 0), n[2] - 1);
-                const uint t = uint((d * n[1] + b) * n[0] + a);
+                const uint t = uint((iz[m >> 2] * n[1] + iy[m >> 1 & 1]) * n[0] + ix[m & 1]);
                 const uint word = scene.texels[asuint(op.value.x) + t / 8][t / 2 % 4];
-                c += ((m & 1) != 0 ? x - i : 1 - (x - i)) * ((m & 2) != 0 ? y - j : 1 - (y - j))
-                    * ((m & 4) != 0 ? z - k : 1 - (z - k)) * f16tof32(t % 2 == 0 ? word : word >> 16);
+                c += wx[m & 1] * wy[m >> 1 & 1] * wz[m >> 2] * f16tof32(t % 2 == 0 ? word : word >> 16);
             }
             stack[top - 1] = float3(c, c, c);
         } break;
