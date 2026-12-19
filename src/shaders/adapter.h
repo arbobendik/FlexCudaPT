@@ -48,6 +48,7 @@ static __device__ __noinline__ float3 fcptShadowTransmittanceIn(FKRay ray, float
 static __device__ __noinline__ FKSurface fcptLightSurfaceAt(FKHit hit, float3 point, unsigned random_state, float3 dir,
     unsigned depth, float length);
 static __device__ float3 fcptLightEmission(unsigned light, float2 uv, bool back);
+static __device__ __noinline__ FKSurface fcptSurfaceAt(FKHit hit, float3 origin, unsigned random_state);
 static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 origin, unsigned random_state, float width,
     unsigned depth, unsigned lobe, float3 dir, float2 raster);
 static __device__ __forceinline__ bool fcptHairUsed();
@@ -64,6 +65,17 @@ static __device__ __forceinline__ bool fcptWorldReadsPath();
 static __device__ __forceinline__ bool fcptFlagsEscapes();
 static __device__ float4 fcptHairRecord(unsigned index);
 static __device__ float4 fcptHairTexel(unsigned image, float2 uv);
+static __device__ __forceinline__ bool fcptManifoldUsed();
+static __device__ SlangMatrix<float, 3, 3> fcptWorldNormals(unsigned instance, unsigned triangle);
+static __device__ bool fcptIsManifoldCaster(FKHit hit);
+static __device__ __noinline__ FKHit fcptSampleManifoldCaster(float3 origin, float3 axis, float3 u);
+static __device__ __noinline__ float3 fcptManifoldSegment(FKRay ray, float l, float3* extinction, uint2* filling,
+    unsigned random_state, unsigned depth, unsigned lobe, bool surface, float length, float width, FKHit left,
+    FKHit light);
+// SMS at a vertex by its direct callable (adapter.cuh), the one copy of FlexKernels' manifoldSample in the module: of
+// any type of the walk's vertex, as the walk lays it out
+template <class V> static __device__ float3 fcptManifoldCallable(const V& v, unsigned seed, float3 throughput,
+    float3 spectral_weight);
 static __device__ float fcptMajorant(unsigned filling);
 static __device__ float4 fcptMajorantCells(unsigned filling, float3 p);
 static __device__ float fcptMajorantCell(unsigned filling, unsigned cell);
