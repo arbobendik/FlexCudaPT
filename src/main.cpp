@@ -1521,9 +1521,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             scene.previousCamera = scene.camera, scene.previousCameraProjection = scene.cameraProjection;
             scene.previousJitter = scene.jitter;
         }
-        if (!reused && launched && done == samples && view.settings.restir) {
+        // On a persisting view each frame, whose reservoirs and camera the next frame reprojects from
+        if ((!reused || persist) && launched && done == samples && view.settings.restir) {
             CHECK(cuMemcpyDtoD(anchor, (CUdeviceptr)scene.previousHead, pixels * (RESERVOIR_BYTES + sizeof(float))));
-            anchorJitter = scene.jitter;
+            anchorCamera = view.camera, anchorJitter = scene.jitter;
             for (CUdeviceptr array : {(CUdeviceptr)scene.anchorVertices, (CUdeviceptr)scene.anchorNormals,
                 (CUdeviceptr)scene.anchorLights, (CUdeviceptr)scene.anchorTrails, (CUdeviceptr)anchorInstances})
                 release(array);
