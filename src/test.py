@@ -223,6 +223,8 @@ class Viewport:  # Stands in for the engine instance Blender creates for a viewp
     start = engine.start
     restart = engine.restart
     trace = engine.trace
+    ask = engine.ask  # trace's two halves, which an F12 calls apart
+    answer = engine.answer
     view_update = engine.view_update
     view_draw = engine.view_draw
     visible = ()
@@ -2153,12 +2155,13 @@ regen = new('regenerated', 32, 64)
 regen.flex_restir, regen.flex_denoise, regen.flex_paths, regen.camera = False, False, 1, scene.camera
 regen.render.use_persistent_data = True  # Its camera the test scene's, its shift restored after each view
 for name in ('camera', 'colored', 'textured', 'light'): regen.collection.objects.link(bpy.data.objects[name])
-trace, answered, shift, single = flex.Flex.trace, [], regen.camera.data.shift_x, [False]
-def traced(self, width, height, sampling, launches, *rest, **named):  # A request as many of one launch where single
-    runs = [trace(self, width, height, sampling, 1 if single[0] else launches, *rest, **named)
-        for _ in range(max(launches, 1) if single[0] else 1)]
-    answered.append((self.regenerated, int(runs[-1][1][0, 0, 3])))  # Samples regenerated, accumulated
-    return sum(run[0] for run in runs), runs[-1][1]
+ask, answer, answered, shift, single = flex.Flex.ask, flex.Flex.answer, [], regen.camera.data.shift_x, [False]
+def asked(self, width, height, sampling, launches, *rest, **named):  # Each request of one launch where single
+    return ask(self, width, height, sampling, 1 if single[0] else launches, *rest, **named)
+def traced(self, *args, **named):  # Each answer's samples regenerated and accumulated
+    result = answer(self, *args, **named)
+    answered.append((self.regenerated, int(result[1][0, 0, 3])))
+    return result
 def view(one):  # The view anew, its image and last answer
     regen.camera.data.shift_x = shift + 1e-6
     render(regen, 32)
@@ -2168,13 +2171,13 @@ def view(one):  # The view anew, its image and last answer
     bpy.app.handlers.render_stats.remove(stats)
     single[0] = False
     return image, answered[-1]
-preferences.device, flex.Flex.trace, began = 'OPTIX', traced, time.time()
+preferences.device, flex.Flex.ask, flex.Flex.answer, began = 'OPTIX', asked, traced, time.time()
 while view(False)[1][0] <= 32 and time.time() - began < 120: pass
 for _ in range(5):
     before, (again, regenerated), steps = view(True), view(False), [int(message.split('Sample ')[1].split('/')[0])
         for message in STATS if ' | Sample ' in message]
     if numpy.array_equal(before[0], (after := view(True))[0]): break
-flex.Flex.trace, regen.render.use_persistent_data, preferences.device = trace, False, device
+flex.Flex.ask, flex.Flex.answer, regen.render.use_persistent_data, preferences.device = ask, answer, False, device
 assert before[1][0] == after[1][0] == 0 and regenerated[0] > 32, ('regenerated samples', before[1], regenerated,
     after[1])
 assert steps[0] == 1 and steps[-1] == 64 and all(0 < step <= 64 for step in numpy.diff([0, *steps])) and len(
@@ -2199,7 +2202,7 @@ for name in ('camera', 'colored', 'textured', 'light'): waves.collection.objects
 aside = bpy.data.objects.new('aside', scene.camera.data)  # The camera an F12 between two of the compared view takes
 aside.matrix_world = Matrix.Translation((0.25, 0, 0)) @ scene.camera.matrix_world
 waves.collection.objects.link(aside)
-answers, untapped = [], flex.Flex.trace
+answers, untapped = [], flex.Flex.answer
 def counted(self, *args, **named):  # Each answer's samples regenerated and waved, the wave modules begun, launches
     result = untapped(self, *args, **named)
     answers.append((self.regenerated, self.waved, self.wave_modules, result[0]))
@@ -2235,7 +2238,7 @@ def settled(value, kind):  # Kept F12s until every sample is of the kind (1 wave
         last = image
         time.sleep(2)
     raise AssertionError(('waves not settled', value, kind, answers[-1]))
-preferences.device, flex.Flex.trace = 'OPTIX', counted
+preferences.device, flex.Flex.answer = 'OPTIX', counted
 inwaves, regenerating = settled('8', 1), settled('off', 0)
 assert inwaves[1][1] == 64 and regenerating[1][1] == 0 and inwaves[1][2] >= 1, ('forced waves', inwaves[1],
     regenerating[1])
@@ -2281,7 +2284,7 @@ assert short[1] == answers[-1][1] == 0 and short[2] == answers[-1][2] == 0, ('no
     answers[-1])
 kept = [(sum(answer[3] for answer in answers[fresh()[1]:]), answers[-1][1]) for _ in range(4)]  # Views anew
 spawned('off')
-waves.render.use_persistent_data, flex.Flex.trace, preferences.device = False, untapped, device
+waves.render.use_persistent_data, flex.Flex.answer, preferences.device = False, untapped, device
 os.environ.pop('FLEX_WAVE', None)
 assert all(launched for launched, _ in kept) and kept[-1][1] == kept[-2][1] and kept[-1][1] in (0, 64), (
     'a kept decision', kept)
@@ -2296,7 +2299,7 @@ for k in range(64):
     lamped.collection.objects.link(lamp)
 lamped.collection.objects.link(bpy.data.objects['colored'])
 lamped.collection.objects.link(aside)
-preferences.device, flex.Flex.trace, lit = 'OPTIX', counted, []
+preferences.device, flex.Flex.answer, lit = 'OPTIX', counted, []
 os.environ['FLEX_WAVE'], lamped.render.use_persistent_data, began = '8', True, time.time()
 for _ in range(60):
     lamped.camera = aside; render(lamped, 16); lamped.camera = scene.camera
@@ -2307,7 +2310,7 @@ lit.append((image, answers[-1][1]))
 lamped.render.use_persistent_data, os.environ['FLEX_WAVE'] = False, 'off'
 lit.append((render(lamped, 16), answers[-1][1]))
 os.environ.pop('FLEX_WAVE', None)
-flex.Flex.trace, preferences.device = untapped, device
+flex.Flex.answer, preferences.device = untapped, device
 assert lit[0][1] == 16 and numpy.array_equal(lit[0][0], lit[1][0]), ('lamps in waves', lit[0][1],
     float(numpy.abs(lit[0][0] - lit[1][0]).max()))
 
@@ -4438,8 +4441,8 @@ for bsdf, color in ((shown, (0.8, 0.1, 0.1, 1)), (floor, (0.8, 0.8, 0.8, 1)), (h
     bsdf.inputs['Base Color'].default_value, bsdf.inputs['Roughness'].default_value = color, 1
 sun = add(bpy.data.lights.new('reused sun', 'SUN'), (0, 0, 0), (0.8, 0, 0.6))
 sun.data.angle, sun.data.energy = 0.05, 3
-counts, trace, device = [], flex.Flex.trace, preferences.device  # The samples each trace of the frames has
-flex.Flex.trace = lambda self, *args: (traced := trace(self, *args), counts.append(int(traced[1][0, 0, 3])))[0]
+counts, trace, device = [], flex.Flex.answer, preferences.device  # The samples each trace of the frames has
+flex.Flex.answer = lambda self, *args: (traced := trace(self, *args), counts.append(int(traced[1][0, 0, 3])))[0]
 for kept, animate in ((True, lambda: (setattr(bpy.data.objects['shown'], 'hide_render', True), keys(
         bpy.data.objects['hidden'], 'location', (-0.8, 0, 0.5), (0.8, 0, 0.5)))), (False, lambda: (keys(
         bpy.data.objects['shown'], 'hide_render', True, False), keys(bpy.data.objects['hidden'], 'hide_render', False,
@@ -4464,7 +4467,7 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     counts[:] = []
     bpy.ops.render.render(animation=True, scene=scene.name)
     assert counts[-1] == 192, ('reused past the samples', preferences.device, counts)
-flex.Flex.trace, preferences.device = trace, device
+flex.Flex.answer, preferences.device = trace, device
 
 # An orthographic view projects in parallel: two unit squares, one 3 units further, cover alike (64 / 3)^2 pixels in a
 # final render through an ORTHO camera and in an orthographic viewport, which as in modeling sees behind its pivot too
@@ -4676,8 +4679,8 @@ ground = shape('turned floor', lambda bm: bmesh.ops.create_grid(bm, size=3), (0,
 for bsdf, color in ((turned, (0.8, 0.1, 0.1, 1)), (ground, (0.8, 0.8, 0.8, 1))):
     bsdf.inputs['Base Color'].default_value, bsdf.inputs['Roughness'].default_value = color, 1
 add(bpy.data.lights.new('turned sun', 'SUN'), (0, 0, 0), (0.8, 0, 0.6)).data.energy = 3
-counts, trace = [], flex.Flex.trace
-flex.Flex.trace = lambda self, *args: (traced := trace(self, *args), counts.append(int(traced[1][0, 0, 3])))[0]
+counts, trace = [], flex.Flex.answer
+flex.Flex.answer = lambda self, *args: (traced := trace(self, *args), counts.append(int(traced[1][0, 0, 3])))[0]
 for preferences.device, (kind, height) in ((d, row) for d in ('OPTIX', 'VULKAN') for row in (('EQUIRECTANGULAR', 32),
         ('FISHEYE_EQUIDISTANT', 64), ('FISHEYE_EQUISOLID', 64), ('FISHEYE_LENS_POLYNOMIAL', 64), ('MIRRORBALL', 64),
         ('EQUIANGULAR_CUBEMAP_FACE', 64))):
@@ -4714,7 +4717,7 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     assert reused == 192 and not (frame[:, :32].any() or alone[:, :32].any() or plain[:, :32].any()) and alone.mean(
         ) > 0.01 and abs(frame.mean() / alone.mean() - 1) < 0.01 and abs(frame.mean() / plain.mean() - 1) < 0.01, (
         'custom camera reused', preferences.device, reused, frame.mean(), alone.mean(), plain.mean())
-preferences.device, flex.Flex.trace = device, trace
+preferences.device, flex.Flex.answer = device, trace
 # Temporal reuse runs on the first frame of a viewport's or animation's view alone: a still image's samples accumulate
 # independently, its error at 16 samples half that at 4 as for independent samples (the chain of reuse it replaced
 # kept 0.7 of it), on OptiX and Vulkan
@@ -7247,12 +7250,12 @@ furnace.flex_denoise, furnace.flex_paths, view = False, 1, furnace.camera
 beside = bpy.data.objects.new('beside', view.data)
 beside.matrix_world = Matrix.Translation((0.25, 0, 0)) @ view.matrix_world
 furnace.collection.objects.link(beside)
-trace, waved_answers, settled_images = flex.Flex.trace, [], {}
+trace, waved_answers, settled_images = flex.Flex.answer, [], {}
 def answered(self, *args, **named):  # Each answer's samples regenerated and waved, and its launches
     result = trace(self, *args, **named)
     waved_answers.append((self.regenerated, self.waved, result[0]))
     return result
-flex.Flex.trace = answered
+flex.Flex.answer = answered
 for value, kind in (('8', 1), ('off', 0)):
     os.environ['FLEX_WAVE'] = value
     furnace.render.use_persistent_data = False
@@ -7271,7 +7274,7 @@ for value, kind in (('8', 1), ('off', 0)):
     else:
         raise AssertionError(('waves under light paths settled', value, waved_answers[-1]))
 os.environ.pop('FLEX_WAVE', None)
-furnace.render.use_persistent_data, flex.Flex.trace = False, trace
+furnace.render.use_persistent_data, flex.Flex.answer = False, trace
 waved, regenerated = settled_images['8'], settled_images['off']
 assert numpy.array_equal(waved, regenerated) and abs(regenerated.mean() / (2 - 0.5 ** 2) - 1) < 0.01, (
     'waves under light paths', float(numpy.abs(waved - regenerated).max()), float(regenerated.mean()))
