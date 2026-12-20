@@ -474,36 +474,20 @@ float fade(float t) { return t * t * t * (t * (t * 6 - 15) + 10); }
 float wrapped(float x) { return fmod(x, 100000) + 0.5f * float(abs(x) >= 1000000); }
 // Signed Perlin noise of p's first components and w: lattice gradients blended by faded distances
 float noise(float3 p, float w, int dims) {
+    if (dims != 3) return periodic(p, w, dims, float3(0), 0);
     p = float3(wrapped(p.x), wrapped(p.y), wrapped(p.z));
-    w = wrapped(w);
-    if (dims == 3) {
-        const float3 low = floor(p);
-        float sum = 0;
-        for (uint corner = 0; corner < 8; ++corner) {
-            const float3 d = float3(corner & 1, corner >> 1 & 1, corner >> 2), f = p - low - d;
-            const uint h = jenkins(3, uint(int(low.x) + int(d.x)), uint(int(low.y) + int(d.y)),
-                uint(int(low.z) + int(d.z))) & 15;
-            const float u = h < 8 ? f.x : f.y, v = h < 4 ? f.y : h == 12 || h == 14 ? f.x : f.z;
-            const float weight = (d.x != 0 ? fade(f.x + 1) : 1 - fade(f.x))
-                * (d.y != 0 ? fade(f.y + 1) : 1 - fade(f.y)) * (d.z != 0 ? fade(f.z + 1) : 1 - fade(f.z));
-            sum += weight * (((h & 1) != 0 ? -u : u) + ((h & 2) != 0 ? -v : v));
-        }
-        return 0.9820f * sum;
-    }
-    const float q[4] = {p.x, p.y, p.z, w}, scales[4] = {0.25f, 0.6616f, 0.9820f, 0.8344f};
+    const float3 low = floor(p);
     float sum = 0;
-    for (int corner = 0; corner < 1 << dims; ++corner) {
-        float weight = 1, f[4] = {0, 0, 0, 0};
-        int x[4] = {0, 0, 0, 0};
-        for (int k = 0; k < dims; ++k) {
-            const int b = corner >> k & 1;
-            x[k] = int(floor(q[k])) + b;
-            f[k] = q[k] - floor(q[k]) - b;
-            weight *= b != 0 ? fade(f[k] + 1) : 1 - fade(f[k]);
-        }
-        sum += weight * gradient(jenkins(dims, uint(x[0]), uint(x[1]), uint(x[2]), uint(x[3])), f, dims);
+    for (uint corner = 0; corner < 8; ++corner) {
+        const float3 d = float3(corner & 1, corner >> 1 & 1, corner >> 2), f = p - low - d;
+        const uint h = jenkins(3, uint(int(low.x) + int(d.x)), uint(int(low.y) + int(d.y)),
+            uint(int(low.z) + int(d.z))) & 15;
+        const float u = h < 8 ? f.x : f.y, v = h < 4 ? f.y : h == 12 || h == 14 ? f.x : f.z;
+        const float weight = (d.x != 0 ? fade(f.x + 1) : 1 - fade(f.x))
+            * (d.y != 0 ? fade(f.y + 1) : 1 - fade(f.y)) * (d.z != 0 ? fade(f.z + 1) : 1 - fade(f.z));
+        sum += weight * (((h & 1) != 0 ? -u : u) + ((h & 2) != 0 ? -v : v));
     }
-    return scales[dims - 1] * sum;
+    return 0.9820f * sum;
 }
 // Fractal noise: octaves up to the detail as fBm, multifractal, hetero terrain, hybrid or ridged multifractal
 [noinline] float fractal(float3 p, float3 params, float3 extra, float w, int dims) {
@@ -562,7 +546,6 @@ float noise(float3 p, float w, int dims) {
             return value;
     }
 }
-#ifdef EXTENDED
 // The lattice coordinate x wrapped into [0, n), n = floor(period) where n >= 1: x - n floor(x / n) = (x % n + n) % n
 int tiled(int x, float period) { const int n = int(floor(period)); return n >= 1 ? (x % n + n) % n : x; }
 // Signed gradient noise as noise()'s general loop, equal to it where no period applies, of corners tiled by the periods
@@ -583,6 +566,7 @@ float periodic(float3 p, float w, int dims, float3 period, float wPeriod) {
     }
     return scales[dims - 1] * sum;
 }
+#ifdef EXTENDED
 // Signed simplex noise: of n = dims, the lattice skewed by (sqrt(n + 1) - 1) / n so that its unit cubes split into
 // simplices, p's cell i = floor(q + skew sum q) and its offset f0 = q - (i - unskew sum i), unskew = (1 - 1 /
 // sqrt(n + 1)) / n; corner c steps by 1 along the c largest components of f0, its offset f = f0 - step + c unskew,
