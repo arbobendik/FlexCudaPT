@@ -691,7 +691,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     scene.anchorLights = (LightNode*)allocate(0), scene.anchorTrails = (unsigned long long*)allocate(0);
     // Its instances as then, which a view's first temporal pass reads: a scene since only of instances moved keeps it
     Instance* anchorInstances = (Instance*)allocate(0);
-    bool stale = false; // Whether the scene changed since otherwise: a new scene, steps or a mesh deformed
+    bool stale = false; // Whether the scene changed since otherwise: a new scene, a mesh deformed or other triangles
+    // and lamps emitting, which the reservoirs' lights are numbered among; not steps alone
     bool sphered = false; // Whether the scene's bounding sphere is current, which bidirectional views find first
     double sky = 0; // The world's mean luminance over the sphere, where it bakes over a grid, else none
     std::vector<std::pair<unsigned, float>> emitters; // The light tree's leaves light paths start from, by slot and
@@ -1098,6 +1099,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 scene.environmentCdf = (float2*)next, scene.cdfWidth = luminance.w + 1, scene.cdfHeight = luminance.h;
             }
             unsigned long long* trails;
+            const auto lit = emitters; // The slots emitting before
             LightNode* const lights = loadLights(loaded.vertices, loaded.instances, materials, loaded.lamps, trails,
                 emitters);
             std::replace(loaded.arrays.begin(), loaded.arrays.end(), (CUdeviceptr)scene.lights, (CUdeviceptr)lights);
@@ -1106,7 +1108,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             scene.lights = lights, scene.trails = trails;
             view.camera = {};
             if (scene.count != count) view.width = 0;
-            stale |= kind != UPDATE || std::exchange(loaded.deformed, false);
+            stale |= kind == SCENE || std::exchange(loaded.deformed, false) || !std::ranges::equal(lit, emitters, {},
+                &std::pair<unsigned, float>::first, &std::pair<unsigned, float>::first);
             sphered = false;
             continue;
         }
