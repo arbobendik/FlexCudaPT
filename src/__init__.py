@@ -4369,7 +4369,11 @@ class Flex(bpy.types.RenderEngine):
                 ', '.join(reasons))
         return reasons
 
-    def trace(self, width, height, sampling, launches, settings, matrix, projection, camera=None, clip_end=None):
+    def trace(self, width, height, sampling, launches, settings, *view):
+        self.ask(width, height, sampling, launches, settings, *view)
+        return self.answer(width, height, settings)
+
+    def ask(self, width, height, sampling, launches, settings, matrix, projection, camera=None, clip_end=None):
         right = matrix.col[0].xyz
         up = matrix.col[1].xyz
         back = matrix.col[2].xyz
@@ -4411,6 +4415,8 @@ class Flex(bpy.types.RenderEngine):
             *x, *y, *center, radius, focus, blades, rotation, ratio, ortho, near, far, *panorama(camera, width, height,
             self.lensing, mirrored)))
         self.requests.flush()
+
+    def answer(self, width, height, settings):
         # Launches, memory, the denoising run, the view's samples run regenerating, those in waves, the wave modules
         # begun and its sums; none if the renderer stopped, which fails the render
         answer = self.answers.read(28)
@@ -4512,14 +4518,20 @@ class Flex(bpy.types.RenderEngine):
         started = time.perf_counter()
         count = 0  # Shown none yet: a view that already has its samples is shown once
         pixels = numpy.empty((result.resolution_y, result.resolution_x, 4), 'f')  # Each batch's scaled into
-        launched = 0
-        while not self.test_break():
-            launched, sums = self.trace(width, height, sampling(scene, False, follows), min(count or 1, RENDER_SAMPLES),
-                settings(scene, False, self.device, width, height), *camera)
+        asked, launched = not self.test_break(), 0
+        if asked: self.ask(width, height, sampling(scene, False, follows), 1, settings(scene, False, self.device,
+            width, height), *camera)
+        while asked:
+            launched, sums = self.answer(width, height, settings(scene, False, self.device, width, height))
             if sums is None or count and not launched: break
             count = int(sums[0, 0, 3])
             shown = sums[y:y + result.resolution_y, x:x + result.resolution_x]  # In threads, numpy freeing the GIL
             [*pool.map(lambda rows: numpy.multiply(shown[rows], 1 / count, out=pixels[rows]), chunks(len(pixels)))]
+            # The next batch asked for before this one is shown, the renderer tracing it meanwhile into the sums,
+            # read already
+            asked = not self.test_break()
+            if asked: self.ask(width, height, sampling(scene, False, follows), min(count, RENDER_SAMPLES),
+                settings(scene, False, self.device, width, height), *camera)
             result.layers[0].passes['Combined'].rect.foreach_set(pixels.ravel())
             self.update_result(result)
             self.update_progress((k + count / scene.flex_samples) / views)
