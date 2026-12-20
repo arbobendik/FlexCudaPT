@@ -4517,6 +4517,130 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     assert counts[-1] == 192, ('reused past the samples', preferences.device, counts)
 flex.Flex.answer, preferences.device = trace, device
 
+# A frame whose values changed from the last one's is as bright as alone, each channel within 2%, reusing one sample
+# from frame to frame: a closed room's walls, its emitter and its lamp's color at the same power; a world's strength,
+# color and pictures exchanged and its cells resized, and a ramp's color; a glass's dispersion.
+# Weighed and read as if the last frame had had this one's values, light came out up to 6 times too bright.
+# So it reuses none; one whose materials, a bake among them, are sent again alike does, its mean over 16 first frames
+# within 2%, as all its frames start from the first one's samples, whose mean is off by 2.5% at a time
+def changing():
+    global scene
+    shown, was, device, reused = scene, flex.Flex.answer, preferences.device, []  # The samples reused, steps' codes
+    flex.Flex.answer = lambda self, *args: (was(self, *args), reused.append((self.temporals, self.shape[0])))[0]
+    def set_up(name, camera, turned, sky):
+        global scene
+        scene = opened(name, sky)
+        scene.camera = add(bpy.data.cameras.new(name), camera, turned)
+        scene.frame_start, scene.frame_end, scene.flex_denoise, scene.flex_reuse_samples = 1, 5, False, 1
+        scene.flex_samples = 128
+    def check(name, *changes, reuses=False):  # Each a socket and its values from frame to frame, or a function of it
+        steps = [change for change in changes if callable(change)]
+        for step in steps: bpy.app.handlers.frame_change_pre.append(step)
+        for change in changes:
+            if not callable(change):
+                for frame, value in enumerate(change[2], 1):
+                    setattr(*change[:2], value)
+                    change[0].keyframe_insert(change[1], frame=frame)
+        for preferences.device in ('OPTIX', 'VULKAN'):
+            def animated(samples):  # Each frame's mean but the first's
+                scene.flex_samples = samples
+                bpy.ops.render.render(animation=True, scene=scene.name)
+                return [numpy.array(bpy.data.images.load(scene.render.frame_path(frame=frame)).pixels).reshape(-1, 4)[
+                    :, :3].mean(0) for frame in range(2, 6)]
+            scene.flex_reuse, alone = False, animated(128)
+            scene.flex_reuse = True
+            light = numpy.mean([animated(k) for k in (range(100, 116) if reuses else (128,))], 0) / alone
+            print('CHANGING', preferences.device, name, 'reused', reused[-1][0], light.round(3).tolist(), flush=True)
+            assert abs(light - 1).max() < 0.02, ('changing', preferences.device, name, light)
+            assert (reused[-1][0] > 0) == reuses, ('changing, reused', preferences.device, name, reused[-1][0])
+        for step in steps: bpy.app.handlers.frame_change_pre.remove(step)
+        for change in changes:
+            if not callable(change): change[0].id_data.animation_data_clear(), setattr(*change[:2], change[2][0])
+    halving, turning = [0.5 ** k for k in range(5)], [(1, 0.2, 0.2), (0.2, 1, 0.2), (0.2, 0.2, 1)] * 2
+    grey = lambda values: [(value, value, value, 1) for value in values]
+
+    set_up('changing room', (0, -1.7, 0), (1.57, 0, 0), (0, 0, 0))
+    walls = shape('changing walls', lambda bm: bmesh.ops.create_cube(bm, size=4), (0, 0, 0))
+    panel = shape('changing panel', lambda bm: bmesh.ops.create_grid(bm, size=0.5), (0, 0.5, 1.9), (3.1416, 0, 0))
+    lamp = add(bpy.data.lights.new('changing lamp', 'POINT'), (0.8, 0.5, 0.5)).data
+    patch = shape('changing patch', lambda bm: bmesh.ops.create_grid(bm, size=0.5, calc_uvs=True), (0, 0.5, -1.9))
+    noise, tree = patch.id_data.nodes.new('ShaderNodeTexNoise'), patch.id_data  # Over the UVs: baked
+    tree.links.new(tree.nodes.new('ShaderNodeTexCoord').outputs['UV'], noise.inputs['Vector'])
+    tree.links.new(noise.outputs['Color'], patch.inputs['Base Color'])
+    for bsdf in (walls, panel): bsdf.inputs['IOR'].default_value = 1  # No specular
+    walls.inputs['Base Color'].default_value, lamp.energy, lamp.shadow_soft_size = (0.8, 0.8, 0.8, 1), 0.2, 0.2
+    panel.inputs['Emission Color'].default_value = 1, 1, 1, 1
+    strength, spare = panel.inputs['Emission Strength'], walls.id_data.nodes.new('ShaderNodeValue').outputs[0]
+    strength.default_value = 2
+    check('walls darkening', (walls.inputs['Base Color'], 'default_value', grey([0.8 * k for k in halving])))
+    check('emitter darkening', (strength, 'default_value', [8 * k for k in halving]))
+    check('emitter brightening', (strength, 'default_value', [8 * k for k in halving[::-1]]))
+    check('sent again alike', (spare, 'default_value', [*range(5)]), reuses=True)  # A node no surface reads
+    assert any(code & flex.CODE == flex.CODES['BAKED'] for code in reused[-1][1]), 'sent again alike, a bake among them'
+    strength.default_value, lamp.energy = 0.01, 50
+    check('lamp turning', (lamp, 'color', turning[:5]))
+
+    set_up('changing sky', (0, -4, 3), (0.93, 0, 0), (1, 1, 1))
+    shape('changing floor', lambda bm: bmesh.ops.create_grid(bm, size=3), (0, 0, 0))
+    cube = shape('changing cube', lambda bm: bmesh.ops.create_cube(bm, size=1), (0, 0, 0.5))
+    ramp, nodes = cube.id_data.nodes.new('ShaderNodeValToRGB'), scene.world.node_tree.nodes
+    cube.id_data.links.new(cube.id_data.nodes.new('ShaderNodeTexCoord').outputs['Generated'], ramp.inputs[0])
+    cube.id_data.links.new(ramp.outputs[0], cube.inputs['Base Color'])
+    pictures = [bpy.data.images.new(f'changing {k}', 8, 4, float_buffer=True) for k in range(2)]
+    for picture, light in zip(pictures, (1, 0.1)): picture.pixels.foreach_set([light, light, light, 1] * 32)
+    reads = [nodes.new('ShaderNodeTexEnvironment') for _ in pictures]
+    # The world: the first's color x the first picture + the second's x the second
+    first, both = nodes.new('ShaderNodeVectorMath'), nodes.new('ShaderNodeVectorMath')
+    first.operation, both.operation = 'MULTIPLY', 'MULTIPLY_ADD'
+    for read, picture, node in zip(reads, pictures, (first, both)):
+        read.image = picture
+        scene.world.node_tree.links.new(read.outputs[0], node.inputs[0])
+        node.inputs[1].default_value = (1, 1, 1) if node == first else (0.1, 0.1, 0.1)
+    scene.world.node_tree.links.new(first.outputs[0], both.inputs[2])
+    scene.world.node_tree.links.new(both.outputs[0], nodes['Background'].inputs['Color'])
+    def exchange(scene, *_): reads[0].image, reads[1].image = pictures[::1 if scene.frame_current % 2 else -1]
+    check('world darkening', (nodes['Background'].inputs['Strength'], 'default_value', halving))
+    check('world turning', (first.inputs[1], 'default_value', turning[:5]))
+    check('world pictures exchanged', exchange)
+    spare = nodes.new('ShaderNodeTexEnvironment')  # Read by nothing, the largest sets the sky's cells alone
+    sizes = [bpy.data.images.new(f'changing {width}', width, width // 2) for width in (64, 256)]
+    def resize(scene, *_): spare.image = sizes[scene.frame_current % 2]
+    check('world cells resized', resize)
+    nodes.remove(spare)
+    check('ramp darkening', (ramp.color_ramp.elements[1], 'color', grey(halving)))
+
+    # A mesh's colors, which no step holds, given it by its object's geometry nodes from frame to frame: as the object
+    # alone changes, its mesh comes in an update, its vertices as they were. Sent again alike, it keeps its reuse
+    set_up('changing colors', (0, -4, 3), (0.93, 0, 0), (1, 1, 1))
+    floor = shape('changing colors floor', lambda bm: bmesh.ops.create_grid(bm, size=3), (0, 0, 0))
+    floor.id_data.links.new(floor.id_data.nodes.new('ShaderNodeVertexColor').outputs[0], floor.inputs['Base Color'])
+    group = bpy.data.node_groups.new('changing colors', 'GeometryNodeTree')
+    for way in ('INPUT', 'OUTPUT'): group.interface.new_socket('Geometry', in_out=way, socket_type='NodeSocketGeometry')
+    given, made, now, past, fade, store = (group.nodes.new(kind) for kind in ('NodeGroupInput', 'NodeGroupOutput',
+        'GeometryNodeInputSceneTime', 'ShaderNodeMath', 'ShaderNodeMath', 'GeometryNodeStoreNamedAttribute'))
+    past.operation, past.inputs[1].default_value, fade.operation = 'SUBTRACT', 1, 'POWER'  # A base to the frame - 1
+    store.data_type, store.domain, store.inputs['Name'].default_value = 'FLOAT_COLOR', 'CORNER', 'Color'
+    for a, b in ((given.outputs[0], store.inputs['Geometry']), (now.outputs['Frame'], past.inputs[0]), (past.outputs[0],
+            fade.inputs[1]), (fade.outputs[0], store.inputs['Value']), (store.outputs[0], made.inputs[0])):
+        group.links.new(a, b)
+    bpy.data.objects['changing colors floor'].modifiers.new('changing colors', 'NODES').node_group = group
+    fade.inputs[0].default_value = 0.5
+    check('mesh colors darkening')
+    fade.inputs[0].default_value = 1
+    check('mesh colors sent again alike', reuses=True)
+
+    set_up('changing glass', (0, -4, 1), (1.45, 0, 0), (0.2, 0.2, 0.2))
+    shape('changing ground', lambda bm: bmesh.ops.create_grid(bm, size=3), (0, 0, 0))
+    glass = shape('changing glass', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=32, v_segments=16, radius=0.9),
+        (0, 0, 1))
+    glass.inputs['Transmission Weight'].default_value, glass.inputs['Roughness'].default_value = 1, 0.3
+    add(bpy.data.lights.new('changing sun', 'SUN'), (0, 0, 0), (0.8, 0, 0.6)).data.energy = 3
+    glass.inputs['Transmission Dispersion Abbe Number'].default_value = 5
+    check('dispersion fading', (glass.inputs['Transmission Dispersion Scale'], 'default_value', halving))
+    scene, flex.Flex.answer, preferences.device = shown, was, device
+    bpy.context.window.scene = shown
+changing()
+
 # An orthographic view projects in parallel: two unit squares, one 3 units further, cover alike (64 / 3)^2 pixels in a
 # final render through an ORTHO camera and in an orthographic viewport, which as in modeling sees behind its pivot too
 scene = opened('ortho')
