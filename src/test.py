@@ -4303,8 +4303,10 @@ for bsdf, color in ((shown, (0.8, 0.1, 0.1, 1)), (floor, (0.8, 0.8, 0.8, 1)), (h
     bsdf.inputs['Base Color'].default_value, bsdf.inputs['Roughness'].default_value = color, 1
 sun = add(bpy.data.lights.new('reused sun', 'SUN'), (0, 0, 0), (0.8, 0, 0.6))
 sun.data.angle, sun.data.energy = 0.05, 3
-counts, trace, device = [], flex.Flex.trace, preferences.device  # The samples each trace of the frames has
-flex.Flex.trace = lambda self, *args: (traced := trace(self, *args), counts.append(int(traced[1][0, 0, 3])))[0]
+# The samples of each answer of the frames, and those that reused reservoirs: all of an animation's, none of a still's
+counts, reusing, answer, device = [], [], flex.Flex.answer, preferences.device
+flex.Flex.answer = lambda self, *args: (answered := answer(self, *args), counts.append(int(answered[1][0, 0, 3])),
+    reusing.append(self.temporals))[0]
 for kept, animate in ((True, lambda: (setattr(bpy.data.objects['shown'], 'hide_render', True), keys(
         bpy.data.objects['hidden'], 'location', (-0.8, 0, 0.5), (0.8, 0, 0.5)))), (False, lambda: (keys(
         bpy.data.objects['shown'], 'hide_render', True, False), keys(bpy.data.objects['hidden'], 'hide_render', False,
@@ -4317,8 +4319,10 @@ for kept, animate in ((True, lambda: (setattr(bpy.data.objects['shown'], 'hide_r
         frame = numpy.array(bpy.data.images.load(scene.render.frame_path(frame=2)).pixels).reshape(SIZE, SIZE, 4)[
             ..., :3]
         assert counts[-1] == (192 if kept else 256), ('reused frame', kept, preferences.device, counts)
+        assert reusing[-1] == counts[-1], ('reservoirs persist', kept, preferences.device, reusing[-1], counts[-1])
         scene.frame_set(2)
         alone = render()
+        assert reusing[-1] == 0, ('a still reuses none', kept, preferences.device, reusing[-1])
         assert abs(frame.mean() / alone.mean() - 1) < 0.01, ('reused frame as alone', kept, preferences.device,
             frame.mean(), alone.mean())
 scene.flex_samples = 128  # Reuse Samples above Samples: the reused frame traces its 192, not started over past 128
@@ -4329,7 +4333,42 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     counts[:] = []
     bpy.ops.render.render(animation=True, scene=scene.name)
     assert counts[-1] == 192, ('reused past the samples', preferences.device, counts)
-flex.Flex.trace, preferences.device = trace, device
+# An animated material's value changes its steps alone, its triangles as they were: the frame still reuses the last
+# one's reservoirs, its mean within 1% of the same frame alone
+floor_color = floor.inputs['Base Color']
+for preferences.device in ('OPTIX', 'VULKAN'):
+    for animated in bpy.data.objects: animated.animation_data_clear()
+    bpy.data.objects['shown'].hide_render, bpy.data.objects['hidden'].hide_render = True, False
+    floor_color.default_value = 0.8, 0.8, 0.8, 1
+    floor_color.keyframe_insert('default_value', frame=1)
+    floor_color.default_value = 0.4, 0.8, 0.4, 1
+    floor_color.keyframe_insert('default_value', frame=2)
+    counts[:] = []
+    bpy.ops.render.render(animation=True, scene=scene.name)
+    frame = numpy.array(bpy.data.images.load(scene.render.frame_path(frame=2)).pixels).reshape(SIZE, SIZE, 4)[..., :3]
+    assert counts[-1] == 192 and reusing[-1] == 192, ('reused with a material animated', preferences.device, counts,
+        reusing)
+    scene.frame_set(2)
+    alone = render()
+    assert abs(frame.mean() / alone.mean() - 1) < 0.01, ('material animated as alone', preferences.device,
+        frame.mean(), alone.mean())
+floor_color.id_data.animation_data_clear()
+floor_color.default_value = 0.8, 0.8, 0.8, 1
+# A material starting to emit changes the lights the reservoirs' are numbered among: the frame traces its samples anew
+glow = floor.inputs['Emission Strength']
+for preferences.device in ('OPTIX', 'VULKAN'):
+    for animated in bpy.data.objects: animated.animation_data_clear()
+    floor.inputs['Emission Color'].default_value = 1, 1, 1, 1
+    glow.default_value = 0
+    glow.keyframe_insert('default_value', frame=1)
+    glow.default_value = 0.5
+    glow.keyframe_insert('default_value', frame=2)
+    counts[:] = []
+    bpy.ops.render.render(animation=True, scene=scene.name)
+    assert counts[-1] == 256, ('emitters changed, traced anew', preferences.device, counts)
+glow.id_data.animation_data_clear()
+glow.default_value = 0
+flex.Flex.answer, preferences.device = answer, device
 
 # An orthographic view projects in parallel: two unit squares, one 3 units further, cover alike (64 / 3)^2 pixels in a
 # final render through an ORTHO camera and in an orthographic viewport, which as in modeling sees behind its pivot too
