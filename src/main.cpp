@@ -54,6 +54,7 @@ constexpr bool programmed(unsigned pass) {
 #endif
 }
 constexpr unsigned NATIVE_AFTER = 8; // Launches of the scene's steps whose calls choose its native programs
+constexpr unsigned NATIVE_WAIT = 500; // ms a frame awaits a cached native tier's modules
 constexpr size_t PARAMS_SIZE = offsetof(Params, noise) + sizeof(unsigned); // An op set's bytes, without its padding
 
 // Kinds of what the extension pipes in
@@ -948,10 +949,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         }
         // Its helper gone with no PTX, another helper compiling the same op set: adopted as that one stores it
         if (chosen && !helper && !native && !cached.empty() && std::filesystem::exists(cached)) adopt();
-        if (native && pipeline == special->pipeline && compiled(native->module)) { // Linked once, a kept tier already
-            if (!native->pipeline) linked(*native);
-            use(*native);
-        }
         if (!chosen && counted >= NATIVE_AFTER && special && pipeline == special->pipeline) {
             chosen = true;
             std::vector<unsigned> calls(loaded.rows); // Chosen by their calls so far
@@ -966,8 +963,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 + words[0] + ',' + words[1] + nativeBuild()));
             cached = cache + "/flex-native-" + key + ".ptx";
             char dir[] = "/tmp/flex-native-XXXXXX";
-            if (!programs.empty() && ((kept && kept->cached == cached) || translated(cached))) adopt();
-            else if (!programs.empty() && mkdtemp(dir)) { // Else compiled by the helper, which outlives this renderer
+            if (!programs.empty() && ((kept && kept->cached == cached) || translated(cached))) {
+                adopt(); // Its modules OptiX's cache holds, loaded behind launches only between frames: awaited here
+                std::unique_lock lock(workers.mutex); // up to NATIVE_WAIT ms, so this frame takes the native tier
+                workers.changed.wait_for(lock, std::chrono::milliseconds(NATIVE_WAIT),
+                    [&] { return !native || (compiled(native->module) && settled(native->regenModule)); });
+            } else if (!programs.empty() && mkdtemp(dir)) { // Else compiled by the helper, which outlives this renderer
                 helping = dir;
                 FILE* file = std::fopen((helping + "/native.cuh").c_str(), "wb");
                 std::fwrite(text.data(), 1, text.size(), file), std::fclose(file);
@@ -979,6 +980,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 if (posix_spawn(&helper, self, nullptr, nullptr, args, environ))
                     helper = 0, std::filesystem::remove_all(helping); // None started (this build replaced), none left
             }
+        }
+        if (native && pipeline == special->pipeline && compiled(native->module)) { // Linked once, a kept tier already
+            if (!native->pipeline) linked(*native);
+            use(*native);
         }
 #endif
         std::erase_if(retiring, [&](Tier* tier) {
