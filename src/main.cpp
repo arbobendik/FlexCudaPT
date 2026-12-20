@@ -53,7 +53,7 @@ constexpr bool programmed(unsigned pass) {
         && pass != PASS_DUPLICATES;
 #endif
 }
-// Frames a persisting view without reservoirs of its own runs first, to fill them: their colours dropped
+// Frames a persisting view without reservoirs of its own runs past its samples, to fill them: their colours dropped
 constexpr unsigned WARMUP = 4;
 constexpr unsigned NATIVE_AFTER = 8; // Launches of the scene's steps whose calls choose its native programs
 constexpr unsigned NATIVE_WAIT = 500; // ms a frame awaits a cached native tier's modules
@@ -1270,10 +1270,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         // Samples launched: regenerating, up to REGENERATED a launch, each a frame
         launched = 0;
         bool warm = false; // Whether this frame fills the reservoirs, counting as none of the samples
-        for (unsigned batch = 1; launched < request.launches && done < samples; launched += !warm * batch,
-            done += !warm * batch, scene.sample += batch, scene.frame += batch) {
+        CUdeviceptr held = 0; // The view's sums, which its warm-up's frames leave as they were
+        for (unsigned batch = 1; launched < request.launches && (done < samples || persist && !reused
+            && scene.sample - done < WARMUP); launched += !warm * batch, done += !warm * batch, scene.sample += batch,
+            scene.frame += batch) {
             batch = 1;
-            warm = persist && !reused && scene.sample < WARMUP;
+            warm = done == samples; // Past the samples, each reusing the last: the samples' own stay independent
+            if (warm && !held) held = copy((CUdeviceptr)scene.accumulation);
             [[maybe_unused]] bool waving = false; // This sample's paths in waves, of the tier's wave module
 #ifndef VK_VERSION_1_0
             // Regenerating once the tier's regenerating module compiled, begun at the view's first launch on the tier
@@ -1342,7 +1345,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // view with reservoirs of its own; a still's samples, one image, would only replay, so their spatial round
             // reads the initial reservoirs as its temporal ones, the records' pointer naming them
             const bool reproject = scene.sample == 0 && reused;
-            const bool temporal = reproject || (persist && (reused || scene.sample > 0));
+            const bool temporal = reproject || (persist && (reused || warm));
             temporals += temporal && restir && !warm; // Where its pass launches
             if (view.bidirectional && !sphered) { // The sphere about the scene, and the light paths' starts by the
                 // power each sends into it: the sky's PI R^2 PI L, the sun's PI R^2 E at irradiance E = power / (4
@@ -1521,10 +1524,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #endif
             scene.previousCamera = scene.camera, scene.previousCameraProjection = scene.cameraProjection;
             scene.previousJitter = scene.jitter;
-            if (warm) CHECK(cuMemsetD32((CUdeviceptr)scene.accumulation, 0, 4 * pixels));
+            if (warm) CHECK(cuMemcpyDtoD((CUdeviceptr)scene.accumulation, held, pixels * sizeof(float4)));
         }
+        if (held) release(held);
         // On a persisting view each frame, whose reservoirs and camera the next frame reprojects from
-        if ((!reused || persist) && launched && done == samples && view.settings.restir) {
+        if ((!reused || persist) && (launched || warm) && done == samples && view.settings.restir) {
             CHECK(cuMemcpyDtoD(anchor, (CUdeviceptr)scene.previousHead, pixels * (RESERVOIR_BYTES + sizeof(float))));
             anchorCamera = view.camera, anchorJitter = scene.jitter;
             for (CUdeviceptr array : {(CUdeviceptr)scene.anchorVertices, (CUdeviceptr)scene.anchorNormals,
