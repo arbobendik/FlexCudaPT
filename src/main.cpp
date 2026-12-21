@@ -722,6 +722,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     CUevent trialFrom, trialTo;
     CHECK(cuEventCreate(&trialFrom, 0));
     CHECK(cuEventCreate(&trialTo, 0));
+    int resident; // The threads the device runs at once at most: 48 warps of 32 a multiprocessor
+    CHECK(cuDeviceGetAttribute(&resident, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, 0));
+    resident *= 48 * 32;
 #endif
     const std::string addon = std::filesystem::canonical("/proc/self/exe").parent_path(); // Its shipped tensor
     // The blue-noise tensor of a side: stored by the user, else shipped with the add-on, else generated once by
@@ -1405,8 +1408,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 CHECK(optixSbtRecordPackHeader(current->bdpt.groups[0], &records[RECORD_BIDIRECTIONAL]));
             }
             CHECK(cuMemcpyHtoD(table, records, sizeof(records)));
-            // Regenerating, the items past each thread's own pixel's are taken from the queue's first word on
-            if (scene.items) CHECK(cuMemsetD32((CUdeviceptr)scene.queue, unsigned(pixels), 1));
 #ifndef VK_VERSION_1_0
             if (scene.items && scene.regenAlbedo)
                 for (CUdeviceptr guide : {(CUdeviceptr)scene.regenAlbedo, (CUdeviceptr)scene.regenNormal})
@@ -1484,8 +1485,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     own.hitgroupRecordBase = regenHitBase;
                     own.callablesRecordBase = table + RECORD_REGEN_WALK * sizeof(Record);
                     own.callablesRecordCount = current->groups[GROUP_REGEN_SMS] ? 2 : 1;
-                    CHECK(optixLaunch(current->regen, nullptr, launch, sizeof(params), &own, view.width, view.height,
-                        1));
+                    // Only threads the device may run at once: those of a later block would walk their own paths alone,
+                    // the queue taken by then; the items past the threads' own are taken from its first word on
+                    const unsigned rows = std::min(view.height, resident / view.width + 1);
+                    CHECK(cuMemsetD32((CUdeviceptr)scene.queue, view.width * rows, 1));
+                    CHECK(optixLaunch(current->regen, nullptr, launch, sizeof(params), &own, view.width, rows, 1));
                     continue;
                 }
                 if (kernels[pass]) { // In workgroups of 8 x 8 pixels
