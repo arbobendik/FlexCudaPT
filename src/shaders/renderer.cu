@@ -1151,15 +1151,8 @@ __device__ __noinline__ float3 triangled(const Scene& scene, const Point& point,
         : vertex[output - 1] - vertex[0];
 }
 #endif
-// Instance of a triangle by its number in the scene's order: the last one numbered no higher, by bisection
-__device__ unsigned owner(const Scene& scene, unsigned number) {
-    unsigned low = 0, high = scene.instanceCount;
-    while (high - low > 1) {
-        const unsigned middle = (low + high) / 2;
-        (scene.instances[middle].key <= number ? low : high) = middle;
-    }
-    return low;
-}
+// Instance of a triangle by its number in the scene's order
+__device__ unsigned owner(const Scene& scene, unsigned number) { return scene.materials[number].hidden >> 1; }
 // Number of an instance's triangle in the scene's order, and the triangle a number names
 __device__ unsigned key(const Scene& scene, unsigned instance, unsigned triangle) {
     return scene.instances[instance].key + triangle - scene.instances[instance].first;
@@ -1484,7 +1477,7 @@ __device__ Domain pixelDomain(const Scene& scene, VIEWING(camera), int pixel, ui
     float at = 0;
     Hit hit = traverse(scene, origin, direction, reach, at);
     // Past hidden surfaces layer by layer, from an ulp short of a hidden first hit
-    for (bool first = true; hit.triangle != NONE && scene.materials[key(scene, hit)].hidden != 0; first = false) {
+    for (bool first = true; hit.triangle != NONE && scene.materials[key(scene, hit)].hidden & 1; first = false) {
         if (first) at = __uint_as_float(__float_as_uint(at) - 1);
         hit = nextLayer(scene, origin, direction, reach, at, first ? NONE : key(scene, hit));
     }
