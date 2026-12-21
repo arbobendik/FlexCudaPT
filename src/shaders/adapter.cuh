@@ -81,14 +81,14 @@ static __device__ BSDFMaterial walkMaterial(const Surface& surface) {
         used(COAT) ? float3(surface.coat_normal) : make_float3(0, 0, 0)};
 }
 static __device__ FKSurface walkSurface(const Scene& scene, Hit at, const Surface& surface, float3 position,
-    unsigned random_state, bool lifts = true) { // A light sample's, which no ray leaves, not lifted
+    unsigned random_state) {
     const float3 face = faceNormal(scene, at);
     const bool enclosed = encloses(scene, surface, at.instance);
     const bool hair = used(HAIR) && dot(surface.hair, surface.hair) > 0;  // Its fiber, which rays leave from the vertex
     const bool passes = passesLight(surface.transparency,
         used(TRANSLUCENT) ? float3(surface.translucent) : make_float3(0, 0, 0));
     float offset = 0;
-    if (lifts && !hair && !passes) offset = geometryOffsetAt(scene, at, face, position);
+    if (!hair && !passes) offset = geometryOffsetAt(scene, at, face, position);
     FKSurface walked = {surface.normal, face, offset, walkMaterial(surface), false, random_state, surface.coverage,
         enclosed, enclosed ? volume(surface) : FKMedium{},
         enclosed ? fills(scene, at.instance, at.triangle) : NONE, surface.hair};
@@ -108,10 +108,11 @@ static __device__ __noinline__ FKSurface fcptLightSurfaceAt(FKHit hit, float3 po
         return lamp;
     }
     const Hit at = nativeHit(hit);
-    const float3 n = smoothNormal(scene, at);
-    FKSurface light = walkSurface(scene, at, shade<true>(scene, at.instance, at.triangle, at.uv.x, at.uv.y,
-        n, dir, Ray{false, false, LOBE_NONE, float(depth + 1), length}, true), point, random_state, false);
-    light.smooth_n = n;
+    FKSurface light{};
+    light.smooth_n = smoothNormal(scene, at);
+    light.material.emissive = shade<true>(scene, at.instance, at.triangle, at.uv.x, at.uv.y, light.smooth_n, dir,
+        Ray{false, false, LOBE_NONE, float(depth + 1), length}, true).emissive;
+    light.random_state = random_state;
     return light;
 }
 // A light triangle's emission at uv as its light power takes it: its emission program toward its front, or its back
