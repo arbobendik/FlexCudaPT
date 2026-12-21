@@ -89,7 +89,6 @@ struct ReservoirTail { float3 f; float jac; uint4 rc; float3 dir, radiance; };
 struct Scene {
     float4* accumulation; uint64_t handle; float3* vertices; float3* normals; float3* generated; float3* objects;
     float2* uvs; float4* colors; float4* tangents; Instance* instances; float4* attributes; float* passes;
-    uint instanceCount;
     uint box; // The instance of the world's box, NONE without
     SceneMaterial* materials; LightNode* lights; uint64_t* trails; Op* ops; uint4* texels; uint count; Camera camera;
     ReservoirTail* previous; ReservoirTail* initial; ReservoirTail* temporal;
@@ -1089,15 +1088,8 @@ Corners corners(float3* vertices, Instance instance, uint triangle) {
 Corners cornerNormals(float3* normals, Instance instance, uint triangle) {
     return Corners(normals + 3 * triangle, instance, true);
 }
-// Instance of a triangle by its number in the scene's order: the last one numbered no higher, by bisection
-uint owner(Scene* scene, uint number) {
-    uint low = 0, high = scene.instanceCount;
-    while (high - low > 1) {
-        const uint middle = (low + high) / 2;
-        if (scene.instances[middle].key <= number) low = middle; else high = middle;
-    }
-    return low;
-}
+// Instance of a triangle by its number in the scene's order
+uint owner(Scene* scene, uint number) { return scene.materials[number].hidden >> 1; }
 // Number of an instance's triangle in the scene's order, and the triangle a number names
 uint key(Scene* scene, uint instance, uint triangle) {
     return scene.instances[instance].key + triangle - scene.instances[instance].first;
@@ -1518,7 +1510,7 @@ Domain pixelDomain(Scene* scene, Camera camera, Projection projection, int pixel
     float at = 0;
     Hit hit = traverse(scene, origin, direction, reach, at);
     // Past hidden surfaces layer by layer, from an ulp short of a hidden first hit
-    for (bool first = true; hit.triangle != NONE && scene.materials[key(scene, hit)].hidden != 0; first = false) {
+    for (bool first = true; hit.triangle != NONE && scene.materials[key(scene, hit)].hidden % 2 != 0; first = false) {
         if (first) at = asfloat(asuint(at) - 1);
         hit = nextLayer(scene, origin, direction, reach, at, first ? NONE : key(scene, hit));
     }
@@ -1734,7 +1726,7 @@ struct VkScene : IScene {
         const float3 dir = normalize(dom.x1 - dom.x0);
         float t = 0; // Its lamps alone, which pixelDomain passes, but those hidden from it, as the walk's traversal
         Hit lamp = traverse(scene, dom.x0, dir, reach, t, NONE, 0, LAMPED);
-        for (bool first = true; lamp.triangle != NONE && scene.materials[key(scene, lamp)].hidden != 0; first = false) {
+        for (bool first = true; lamp.triangle != NONE && scene.materials[key(scene, lamp)].hidden % 2 != 0; first = false) {
             if (first) t = asfloat(asuint(t) - 1);
             lamp = nextLayer(scene, dom.x0, dir, reach, t, first ? NONE : key(scene, lamp), LAMPED);
         }
@@ -1751,7 +1743,7 @@ struct VkScene : IScene {
             ? key(scene, nativeHit(left)) : NONE, MARGIN, 255)
             : traverse(scene, ray.origin, ray.unit_direction, max_len, distance,
             left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, 0, 255);
-        for (bool first = true; viewed && hit.triangle != NONE && scene.materials[key(scene, hit)].hidden != 0;
+        for (bool first = true; viewed && hit.triangle != NONE && scene.materials[key(scene, hit)].hidden % 2 != 0;
             first = false) {
             if (first) distance = asfloat(asuint(distance) - 1);
             hit = nextLayer(scene, ray.origin, ray.unit_direction, max_len, distance, first ? NONE : key(scene, hit),

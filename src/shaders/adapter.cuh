@@ -25,7 +25,7 @@ static __device__ __forceinline__ FKHit fcptTraverseInstanceBVH(FKRay ray, bool 
         ? fcptLightSlot(left) : left.instance_index != NONE && left.distance >= MARGIN ? key(scene, nativeHit(left))
         : NONE, MARGIN, 255) : traverse(scene, ray.origin, ray.unit_direction, max_len, distance,
         left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, 0, 255);
-    for (bool first = true; viewed && hit.triangle != NONE && scene.materials[key(scene, hit)].hidden != 0;
+    for (bool first = true; viewed && hit.triangle != NONE && scene.materials[key(scene, hit)].hidden & 1;
         first = false) {
         if (first) distance = __uint_as_float(__float_as_uint(distance) - 1);
         hit = nextLayer(scene, ray.origin, ray.unit_direction, max_len, distance, first ? NONE : key(scene, hit), 255);
@@ -531,7 +531,7 @@ static __device__ FKDomain fkDomain(const Domain& dom) {
     const float3 dir = normalize(dom.x1 - dom.x0);
     float t = 0; // Its lamps alone, which pixelDomain passes, but those hidden from it, as the walk's traversal
     Hit lamp = traverse(scene, dom.x0, dir, reach, t, NONE, 0, LAMPED);
-    for (bool first = true; lamp.triangle != NONE && scene.materials[key(scene, lamp)].hidden; first = false) {
+    for (bool first = true; lamp.triangle != NONE && scene.materials[key(scene, lamp)].hidden & 1; first = false) {
         if (first) t = __uint_as_float(__float_as_uint(t) - 1);
         lamp = nextLayer(scene, dom.x0, dir, reach, t, first ? NONE : key(scene, lamp), LAMPED);
     }
