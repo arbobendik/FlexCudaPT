@@ -44,6 +44,7 @@ static __device__ __forceinline__ bool fcptRoughGlassUsed();
 static __device__ __forceinline__ bool fcptCameraMediaUsed();
 static __device__ __forceinline__ bool fcptSubsurfaceUsed();
 static __device__ __forceinline__ bool fcptFogSkyUsed();
+static __device__ __forceinline__ bool fcptMediaUsed();
 static __device__ __forceinline__ bool fcptPassesSeen();
 static __device__ float4 fcptSceneSphere();
 static __device__ __forceinline__ constexpr bool fcptShadowFirst();
