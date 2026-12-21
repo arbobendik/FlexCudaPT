@@ -1397,10 +1397,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             walk[0].data = walk[1].data = walk[3].data = records[RECORD_REGEN_WALK].data
                 = records[RECORD_REGEN_SMS].data = records[RECORD_REGEN_RAYGEN].data = framed, walk[2].data = anchored;
             // The initial pass's own paths, its raygen's, its walk's and their SMS callable's, sum the denoiser's
-            // guides
+            // guides, but a warm-up's, whose colours are dropped too
             records[PASS_INITIAL + 1].data.guiding = walk[0].data.guiding = walk[3].data.guiding
                 = records[RECORD_REGEN_WALK].data.guiding = records[RECORD_REGEN_SMS].data.guiding
-                = records[RECORD_REGEN_RAYGEN].data.guiding = view.settings.denoise != 0;
+                = records[RECORD_REGEN_RAYGEN].data.guiding = view.settings.denoise != 0 && !warm;
             const bool bidirectional = view.bidirectional && bidirectionalModule(*current);
             if (bidirectional) { // Its module's raygen on the scene of the frame
                 records[RECORD_BIDIRECTIONAL].data = framed;
