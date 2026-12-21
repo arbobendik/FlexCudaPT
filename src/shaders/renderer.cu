@@ -1282,20 +1282,24 @@ __device__ Hit traverse(const Scene& scene, float3 origin, float3 direction, flo
         make_float2(__uint_as_float(optixHitObjectGetAttribute_0()), __uint_as_float(optixHitObjectGetAttribute_1()))};
 }
 
-// Next layer past the triangle after at distance at, by distance then index; at becomes its distance
+// Next layer past the triangle after at distance at, by distance then index; at becomes its distance; known: the
+// first one, at itself the distance of the ray's nearest hit
 __device__ Hit nextLayer(const Scene& scene, float3 origin, float3 direction, float far, float& at, unsigned after,
-    unsigned mask = 255 & ~LAMPED) {
-    unsigned layer = __float_as_uint(at), gather = __float_as_uint(INFINITY), index = NONE, u, v, instance;
-    optixTraverse(scene.handle, origin, direction, at * (1 - 4.76837158203125e-7f), far, 0.0f, mask,
-        OPTIX_RAY_FLAG_NONE, 0, 1, 0, after, layer, gather, index, u, v, instance);
-    if (!optixHitObjectIsHit()) return {NONE};
-    at = optixHitObjectGetRayTmax(), gather = __float_as_uint(at);
+    unsigned mask = 255 & ~LAMPED, bool known = false) {
+    unsigned layer = __float_as_uint(at) - known, gather = __float_as_uint(INFINITY), index = NONE, u, v, instance;
+    if (!known) {
+        optixTraverse(scene.handle, origin, direction, at * (1 - 4.76837158203125e-7f), far, 0.0f, mask,
+            OPTIX_RAY_FLAG_NONE, 0, 1, 0, after, layer, gather, index, u, v, instance);
+        if (!optixHitObjectIsHit()) return {NONE};
+        at = optixHitObjectGetRayTmax();
 #ifdef EXTENDED
-    if (used(CURVES)) // The hit itself, as the short ray may meet a strand's a rounding off t, or not at all
-        index = optixHitObjectGetInstanceId() + optixHitObjectGetPrimitiveIndex(),
-        instance = optixHitObjectGetInstanceIndex(),
-        u = optixHitObjectGetAttribute_0(), v = optixHitObjectGetAttribute_1();
+        if (used(CURVES)) // The hit itself, as the short ray may meet a strand's a rounding off t, or not at all
+            index = optixHitObjectGetInstanceId() + optixHitObjectGetPrimitiveIndex(),
+            instance = optixHitObjectGetInstanceIndex(),
+            u = optixHitObjectGetAttribute_0(), v = optixHitObjectGetAttribute_1();
 #endif
+    }
+    gather = __float_as_uint(at);
     optixTraverse(scene.handle, origin, direction, at * (1 - 4.76837158203125e-7f), at * (1 + 4.76837158203125e-7f), 0.0f,
         mask, OPTIX_RAY_FLAG_NONE, 0, 1, 0, after, layer, gather, index, u, v, instance);
     if (index == NONE) return {NONE};
@@ -1580,11 +1584,18 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
     float3 dropped = make_float3(0, 0, 0); // The glow passing gathers, which a shadow ray drops
     transmitted = make_float3(1, 1, 1);
     // First hit off a surface past its margin, else from the start, a hair vertex's segment skipped;
-    // where it lets light through, the layers start an ulp short of it
+    // where it lets light through, an instance blocking all light past it blocks the ray before any medium is
+    // tracked or layer shaded, else the layers start at it, whose distance is known: no ray more than finding it anew
     Hit first = onSurface && skip == NONE ? traverse(scene, from, toward, left, at, NONE, 1e-4f, mask)
         : traverse(scene, from, toward, left, at, skip, 0, mask);
-    if (first.triangle != NONE && !(scene.materials[key(scene, first)].opaque & 1))
-        at = __uint_as_float(__float_as_uint(at) - 1), first = nextLayer(scene, from, toward, left, at, NONE, mask);
+    if (first.triangle != NONE && !(scene.materials[key(scene, first)].opaque & 1)) {
+        optixTraverse(scene.handle, from, toward, at * (1 - 4.76837158203125e-7f), left, 0.0f, BLOCKERS,
+            OPTIX_RAY_FLAG_DISABLE_ANYHIT | OPTIX_RAY_FLAG_TERMINATE_ON_FIRST_HIT, 0, 1, 0);
+        if (optixHitObjectIsHit()) return true;
+        // The hit itself where the short ray loses a strand's, as nextLayer() keeps it
+        const Hit again = nextLayer(scene, from, toward, left, at, NONE, mask, true);
+        if (!used(CURVES) || again.triangle != NONE && key(scene, again) <= key(scene, first)) first = again;
+    }
     for (Hit hit = first; hit.triangle != NONE;
         before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), mask)) {
         occluder = at - before;
