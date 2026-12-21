@@ -1139,6 +1139,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 for (void* array : {(void*)scene.accumulation, (void*)scene.previousHead, (void*)scene.initialHead,
                     (void*)scene.temporalHead, (void*)scene.shifts, (void*)scene.queue, (void*)anchor})
                     release((CUdeviceptr)array);
+                cuMemHostUnregister(sums); // The first view's not registered yet: refused
                 CHECK(munmap(sums, shown * sizeof(float4)));
                 pixels = request.view.width * request.view.height;
                 shown = request.view.outputWidth * request.view.outputHeight;
@@ -1147,6 +1148,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 CHECK(ftruncate(shared, shown * sizeof(float4)));
                 sums = (float4*)mmap(nullptr, shown * sizeof(float4), PROT_WRITE, MAP_SHARED, shared, 0);
                 CHECK(sums == MAP_FAILED);
+                cuMemHostRegister(sums, shown * sizeof(float4), 0); // Pinned, copied to at the bus's speed, else as before
                 anchor = (CUdeviceptr)zeros<char>(reservoirs * (RESERVOIR_BYTES + sizeof(float)));
                 anchorCamera = request.view.camera, anchorProjection = request.view.projection;
                 if (!request.view.settings.restir) { // Without ReSTIR no anchor's scene, as before the first view
