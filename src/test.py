@@ -956,18 +956,22 @@ split.flex_preview_paths, split.flex_preview_samples = 2, 8
 assert flex.settings(split, True, 'OPTIX', 64, 64)[4] == 2 and \
     flex.settings(split, False, 'OPTIX', 64, 64)[4] == 1 and flex.sampling(split, True, True)[0] == 8 and \
     flex.sampling(split, False, False)[0] == 256, 'viewport settings'
-# Caustics by SMS off by default, Settings.manifold 0, and 1 where checked
+# Caustics by SMS off by default, Settings.manifold 0, and its starting guesses where checked, 1 by default, which the
+# panel draws only there
 assert flex.settings(split, False, 'OPTIX', 64, 64)[12] == 0 and not split.flex_preview_manifold, 'caustics default'
 split.flex_manifold = True
 assert flex.settings(split, False, 'OPTIX', 64, 64)[12] == 1 and flex.settings(split, True, 'OPTIX', 64, 64)[12] == 0, \
     'caustics checked'
-split.flex_manifold = False
+split.flex_manifold_guesses = 3
+assert flex.settings(split, False, 'OPTIX', 64, 64)[12] == 3, 'caustics by three starting guesses'
 for viewport, prefix in ((True, 'flex_preview_'), (False, 'flex_')):
     flex.Sampling.draw(types.SimpleNamespace(layout=(layout := types.SimpleNamespace(drawn=[], row=lambda: layout,
         column=lambda: layout, prop=lambda _, name, **__: layout.drawn.append(name))), viewport=viewport),
         types.SimpleNamespace(scene=split))
-    assert layout.drawn == [prefix + name for name in ('samples', 'paths', 'noise_size', 'manifold', 'light_paths',
-        'denoise')] + ['flex_preview_denoiser'] * viewport, prefix
+    assert layout.drawn == [prefix + name for name in ('samples', 'paths', 'noise_size', 'manifold',
+        *['manifold_guesses'] * (not viewport), 'light_paths', 'denoise')] + ['flex_preview_denoiser'] * viewport, \
+        prefix
+split.flex_manifold_guesses, split.flex_manifold = 1, False
 # DLSS where the renderer has it: denoise level 3 at its Upscale Mode where it runs, from 32 x 32 on OptiX, else none
 if flex.dlss < 2:
     split.flex_preview_denoise, split.flex_preview_denoiser = True, 'DLSS'
@@ -7575,3 +7579,24 @@ assert texel.image.is_dirty, 'edited image unsaved'
 first, second = render(scene, 16), render(scene, 16)
 assert numpy.allclose(first, second, rtol=1e-3) and first[..., 1].min() > 0.5 > first[..., 0].max(), (
     'F12 twice', first.mean((0, 1)), second.mean((0, 1)))
+
+# Caustics by specular manifold sampling of a lamp above a sheet of glass, on the floor under it, by 1 and by 4 starting
+# guesses on both devices: of one mean, 4's noise between neighbouring pixels lower
+scene = opened('guesses', (0, 0, 0))
+scene.camera = add(bpy.data.cameras.new('guesses'), (0, -1.3, 0.4), (1.25, 0, 0))
+scene.camera.data.angle, scene.flex_manifold = 0.3, True
+lamp = add(bpy.data.lights.new('guesses', 'POINT'), (0.2, 0.1, 1.5)).data
+lamp.energy, lamp.shadow_soft_size = 50, 0.15
+shape('guesses floor', lambda bm: bmesh.ops.create_grid(bm, size=2), (0, 0, 0))
+sheet = shape('guesses sheet', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0.5))
+sheet.inputs['Transmission Weight'].default_value, sheet.inputs['Roughness'].default_value = 1, 0.05
+device = preferences.device
+for preferences.device in ('OPTIX', 'VULKAN'):
+    means, noises = [], []
+    for scene.flex_manifold_guesses in (1, 4):
+        pixels = render().mean(2)
+        means.append(pixels.mean()), noises.append(numpy.diff(pixels).var())
+    print('GUESSES', preferences.device, means, noises, flush=True)
+    assert numpy.allclose(means[1], means[0], rtol=0.02) and 0 < noises[1] < noises[0] / 2, ('starting guesses',
+        preferences.device, means, noises)
+preferences.device = device
