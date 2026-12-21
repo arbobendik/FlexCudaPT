@@ -1529,7 +1529,7 @@ __device__ Medium inside(const Scene& scene, unsigned material, float3 p, float3
     const float3 o = transform(scene, p, 3, instance.info);
     const Point point{0, 0, make_float3((o.x - space[0]) / (2 * space[3]) + 0.5f, (o.y - space[1]) / (2 * space[4])
         + 0.5f, (o.z - space[2]) / (2 * space[5]) + 0.5f), o, make_float4(0, 0, 0, 0), p, 0, 0, NONE, filled};
-    const Surface surface = shade(scene, scene.materials[material].program, -direction,
+    const Surface surface = shade<true>(scene, scene.materials[material].program, -direction,
         makeMatrix<float, 3, 3>(make_float3(1, 0, 0), make_float3(0, 1, 0), -direction), point, -direction, false, ray,
         instance.info);
     glow = surface.glow;
