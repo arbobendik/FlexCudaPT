@@ -3074,26 +3074,29 @@ class Flex(bpy.types.RenderEngine):
             numpy.maximum(self.held[1], near)), self.held[2:]))  # The box as exported, the center where it is now
         camera = lambda update: (isinstance(update.id, bpy.types.Camera)
             or getattr(update.id, 'type', '') == 'CAMERA') and (self.box == 2 ** 32 - 1 or unmoved())
-        if same and all(isinstance(update.id, bpy.types.Scene) or camera(update) for update in depsgraph.updates):
+        # Blender reports a Grease Pencil at every frame, of which Flex draws only what geometry nodes make or instance
+        updates = [update for update in depsgraph.updates if not isinstance(update.id, bpy.types.GreasePencil) and (
+            getattr(update.id, 'type', '') != 'GREASEPENCIL' or any(m.type == 'NODES' for m in update.id.modifiers))]
+        if same and all(isinstance(update.id, bpy.types.Scene) or camera(update) for update in updates):
             return
         # Of other data, what changed in its shading alone, as an Action's evaluation tags its users' at every frame:
         # steps the update of moves pipes after it
-        retags = [update for update in depsgraph.updates if not isinstance(update.id, (bpy.types.Scene,
+        retags = [update for update in updates if not isinstance(update.id, (bpy.types.Scene,
             bpy.types.Camera, bpy.types.Object, bpy.types.Action, bpy.types.Image)) and not update.is_updated_geometry
             and not update.is_updated_transform]
         moved = same and all(isinstance(update.id, (bpy.types.Scene, bpy.types.Camera, bpy.types.Object,
-            bpy.types.Action)) or update in retags for update in depsgraph.updates) and (not retags
-            or any(update.is_updated_transform and not camera(update) for update in depsgraph.updates)) and changed
+            bpy.types.Action)) or update in retags for update in updates) and (not retags
+            or any(update.is_updated_transform and not camera(update) for update in updates)) and changed
         # Materials' values alone changed, as an animated one's by frame: the steps go anew, while they keep their shape
         # Blender 5.3 also flags an object's geometry where only a value of its material changed: not geometry where
         # the object has no modifiers and its data changed in its shading alone
-        data = {update.id.original: update.is_updated_geometry for update in depsgraph.updates}
+        data = {update.id.original: update.is_updated_geometry for update in updates}
         geometric = lambda update: update.is_updated_geometry and not camera(update) and not (
             isinstance(update.id, bpy.types.Object) and not update.id.modifiers
             and data.get(getattr(update.id.data, 'original', None)) is False)
-        shaded = same and self.shape and len(depsgraph.updates) and not moved and all(not (geometric(update)
+        shaded = same and self.shape and len(updates) and not moved and all(not (geometric(update)
             or update.is_updated_transform and not camera(update) or isinstance(update.id, bpy.types.Image))
-            for update in depsgraph.updates)
+            for update in updates)
         self.visible = None  # Until piped: an export that raises exports anew next
         self.panoramic, self.custom = panoramic, custom
         scene = depsgraph.scene_eval
