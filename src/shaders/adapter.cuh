@@ -702,7 +702,7 @@ static __device__ void fcptAddColor(int2 p, float4 color) {
 }
 static __device__ unsigned fcptQueuedShifts(unsigned index) { return hookScene().queue[index]; }
 // Path regeneration: a launch's items, each thread's own pixel's the first, the next taken by the queue's first word,
-// which counts from the pixels; each item's colour stored for the gather kernel to add in sample order
+// which counts from the threads; each item's colour stored for the gather kernel to add in sample order
 static __device__ bool fcptRegenerates() { return hookScene().items != 0; }
 static __device__ unsigned fcptTakeItem() {
     const unsigned item = atomicAdd(hookScene().queue, 1u);
