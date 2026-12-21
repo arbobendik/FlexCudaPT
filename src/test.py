@@ -4910,17 +4910,24 @@ def anew():  # The F12 an engine anew renders, the kept one let go
     rendered = render()
     scene.render.use_persistent_data = True
     return rendered
-for name, edit in (('values and visibility', lambda: (setattr(floor.inputs['Base Color'], 'default_value',
-        (0.2, 0.6, 0.3, 1)), setattr(bpy.data.objects['kept cover'], 'visible_camera', False))),
-        ('fewer samples', lambda: setattr(scene, 'flex_samples', 8)),
-        ('camera and a value', lambda: (setattr(scene.camera, 'location', (0.05, 0, 2)),
-        setattr(scene.camera.data, 'lens', scene.camera.data.lens + 2),
-        setattr(floor.inputs['Base Color'], 'default_value', (0.3, 0.6, 0.2, 1))))):
-    render()  # The engine kept for the edit
-    edit()
-    kept = render()
-    # To rounding: the kept engine may run the native tier, which differs from the special by fmad's rounding alone
-    assert numpy.mean(numpy.abs(kept - anew()) > 1e-3) < 0.005, ('kept export', name)
+for preferences.device in ('OPTIX', 'VULKAN'):
+    bpy.data.objects['kept floor'].modifiers.clear()
+    floor.inputs['Subsurface Weight'].default_value, scene.flex_samples = 0, 16
+    bpy.data.objects['kept cover'].visible_camera = True
+    for name, edit in (('values and visibility', lambda: (setattr(floor.inputs['Base Color'], 'default_value',
+            (0.2, 0.6, 0.3, 1)), setattr(bpy.data.objects['kept cover'], 'visible_camera', False))),
+            ('fewer samples', lambda: setattr(scene, 'flex_samples', 8)),
+            ('camera and a value', lambda: (setattr(scene.camera, 'location', (0.05, 0, 2)),
+            setattr(scene.camera.data, 'lens', scene.camera.data.lens + 2),
+            setattr(floor.inputs['Base Color'], 'default_value', (0.3, 0.6, 0.2, 1)))),
+            ('its first medium, by subsurface scattering', lambda: (setattr(bpy.data.objects['kept floor'].modifiers.new(
+            'solid', 'SOLIDIFY'), 'thickness', 0.1), setattr(floor.inputs['Subsurface Weight'], 'default_value', 1)))):
+        render()  # The engine kept for the edit
+        edit()
+        kept = render()
+        # To rounding: the kept engine may run the native tier, which differs from the special by fmad's rounding alone
+        assert numpy.mean(numpy.abs(kept - anew()) > 1e-3) < 0.005, ('kept export', name)
+preferences.device = device
 scene.render.use_persistent_data = False
 # A camera moved, its lens changed with it, adds no step to a value edited in the same update: a kept export pipes the
 # steps, not the scene
