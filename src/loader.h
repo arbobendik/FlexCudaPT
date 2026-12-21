@@ -284,6 +284,7 @@ struct Loaded { std::vector<CUdeviceptr> arrays; std::vector<float3> vertices; s
     std::vector<HairTable> tables; std::vector<float4> hairs; std::future<void> baking; // Hair tables, as they bake
     std::vector<float4> lamps; // The lamps' rows, which the light tree bounds
     size_t piped{}, baked{}; bool shrunk{}; // The piped texels, the bakes' room past them, and whether it was let go
+    std::vector<bool> blockers; // Per instance, whether its every triangle blocks shadow rays
     bool deformed{}; // Whether an update since last asked changed a mesh in its own space, not only moved its instances
     struct { unsigned count, ops, texels, baked, bakes, rows, only, triangles, instances, images; } header; }; // Its counts
 
@@ -586,6 +587,7 @@ inline unsigned long long buildScene(OptixDeviceContext context, const float3* v
         placed[i].instanceId = instances[i].key, placed[i].visibilityMask = instances[i].world == LAMPS ? LAMPED
             : instances[i].count && loaded.materials[instances[i].key].opaque & 2 ? 255 & ~SHADOWS & ~LAMPED
             : 255 & ~LAMPED; // Hidden from shadows; the lamps apart
+        if (i >= loaded.blockers.size() || !loaded.blockers[i]) placed[i].visibilityMask &= ~BLOCKERS;
         placed[i].sbtOffset = instances[i].world >= STRANDS ? instances[i].world - 1 : 0; // Strands and lamps by theirs
         placed[i].traversableHandle = meshes.at(instances[i].first | (instances[i].world >= STRANDS) << 31).handle;
     }
@@ -679,11 +681,13 @@ inline void loadScene(OptixDeviceContext context, Scene& scene, Loaded& loaded) 
     loaded.bounds = (CUdeviceptr)upload(bounds);
     scene.strands = upload(read<float4>(3 * hair.strands));
     const std::vector<Material> strands = read<Material>(hair.segments);
-    loaded.materials.clear();
+    loaded.materials.clear(), loaded.blockers.clear();
     for (Instance& instance : instances) {
         instance.key = loaded.materials.size();
         const auto mesh = (instance.world == STRANDS ? strands : table).begin() + instance.first;
         loaded.materials.insert(loaded.materials.end(), mesh, mesh + instance.count);
+        loaded.blockers.push_back(instance.count && instance.world < STRANDS && std::all_of(mesh, mesh + instance.count,
+            [](const Material& m) { return (m.opaque & 3) == 1; }));
         if (instance.world == 1)
             std::copy_n(IDENTITY_ROWS, 12, instance.matrix), std::copy_n(IDENTITY_ADJUGATE, 9, instance.adjugate);
     }

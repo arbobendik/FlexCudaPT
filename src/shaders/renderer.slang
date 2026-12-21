@@ -57,6 +57,7 @@ struct Surface {
     float dispersion; float3 coat, coat_tint, coat_normal;
 };
 static const uint SHADOWS = 1, MANIFOLD_CASTER = 64; // Visibility bit of shadow rays; bit 6 of SceneMaterial.opaque marks casters
+static const uint BLOCKERS = 4; // Visibility bit of instances whose every triangle blocks shadow rays
 struct SceneMaterial { float emitted; uint program, hidden, opaque, emission; };
 struct Info { float location[3], color[4], index, random, axes[9]; uint attributes; };
 struct LightNode { float3 low, high, w; float phi, cos_theta_o; uint child, instance; uint8_t leaf; };
@@ -1272,14 +1273,15 @@ Hit traverse(Scene* scene, float3 origin, float3 direction, float far, inout flo
         query.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? query.CommittedTriangleBarycentrics() : uv);
 }
 
-// Next layer past the triangle after at distance at, by distance then index; at becomes its distance
+// Next layer past the triangle after at distance at, by distance then index; at becomes its distance; known: the
+// first one, at itself the distance of the ray's nearest hit
 Hit nextLayer(Scene* scene, float3 origin, float3 direction, float far, inout float at, uint after,
-    uint mask = 255 & ~LAMPED) {
+    uint mask = 255 & ~LAMPED, bool known = false) {
     RayQuery<RAY_FLAG_NONE> query;
     query.TraceRayInline(RaytracingAccelerationStructure(scene.handle), RAY_FLAG_NONE, mask,
         RayDesc(origin, at * (1 - 4.76837158203125e-7f), direction, far));
     float2 uv = float2(0, 0), met = uv; // The committed hit's, uv any candidate's
-    while (query.Proceed()) {
+    while (!known && query.Proceed()) {
         const float t = candidate(scene, query, after, query.CommittedStatus() == COMMITTED_NOTHING ? far
             : query.CommittedRayT(), uv);
         if (t >= 0 && pastLayer(t, scene.instances[query.CandidateInstanceIndex()].key
@@ -1287,14 +1289,16 @@ Hit nextLayer(Scene* scene, float3 origin, float3 direction, float far, inout fl
             if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) query.CommitNonOpaqueTriangleHit();
             else query.CommitProceduralPrimitiveHit(t), met = uv;
     }
-    if (query.CommittedStatus() == COMMITTED_NOTHING) return Hit(NONE, NONE, float2(0, 0));
-    const float t = query.CommittedRayT();
+    if (!known && query.CommittedStatus() == COMMITTED_NOTHING) return Hit(NONE, NONE, float2(0, 0));
+    const float t = known ? at : query.CommittedRayT();
+    if (known) at = asfloat(asuint(at) - 1);
     Hit hit = Hit(NONE, NONE, float2(0, 0));
     RayQuery<RAY_FLAG_NONE> gather;
     gather.TraceRayInline(RaytracingAccelerationStructure(scene.handle), RAY_FLAG_NONE, mask,
         RayDesc(origin, t * (1 - 4.76837158203125e-7f), direction, t * (1 + 4.76837158203125e-7f)));
     uint lowest = NONE; // Number of the hit kept
-    if (used(CURVES)) { // The hit itself, as the short ray may meet a strand's a rounding off t, or not at all
+    // The hit itself, as the short ray may meet a strand's a rounding off t, or not at all
+    if (!known && used(CURVES)) {
         const uint instance = query.CommittedInstanceIndex();
         lowest = scene.instances[instance].key + query.CommittedPrimitiveIndex();
         hit = Hit(scene.instances[instance].first + query.CommittedPrimitiveIndex(), instance,
@@ -1598,11 +1602,20 @@ float3 occluding(float3 toward, Surface surface) {
     float before = 0, at = 0, occluder;
     transmitted = float3(1, 1, 1);
     // First hit off a surface past its margin, else from the start, a hair vertex's segment skipped;
-    // where it lets light through, the layers start an ulp short of it
+    // where it lets light through, an instance blocking all light past it blocks the ray before any medium is
+    // tracked or layer shaded, else the layers start at it, whose distance is known: no ray more than finding it anew
     Hit first = onSurface && skip == NONE ? traverse(scene, from, toward, left, at, NONE, 1e-4f, mask)
         : traverse(scene, from, toward, left, at, skip, 0, mask);
-    if (first.triangle != NONE && (scene.materials[key(scene, first)].opaque & 1) == 0)
-        at = asfloat(asuint(at) - 1), first = nextLayer(scene, from, toward, left, at, NONE, mask);
+    if (first.triangle != NONE && (scene.materials[key(scene, first)].opaque & 1) == 0) {
+        RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
+        query.TraceRayInline(RaytracingAccelerationStructure(scene.handle), RAY_FLAG_NONE, BLOCKERS,
+            RayDesc(from, at * (1 - 4.76837158203125e-7f), toward, left));
+        query.Proceed();
+        if (query.CommittedStatus() != COMMITTED_NOTHING) return true;
+        // The hit itself where the short ray loses a strand's, as nextLayer() keeps it
+        const Hit again = nextLayer(scene, from, toward, left, at, NONE, mask, true);
+        if (!used(CURVES) || again.triangle != NONE && key(scene, again) <= key(scene, first)) first = again;
+    }
     for (Hit hit = first; hit.triangle != NONE;
         before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), mask)) {
         occluder = at - before;
