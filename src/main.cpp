@@ -19,12 +19,13 @@
 #include <string>
 #include <fcntl.h>
 #include <sys/file.h>
-#include <sys/resource.h>
 #include <pwd.h>
 #include <spawn.h>
 #include <filesystem>
 #include <span>
 #include <signal.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <atomic>
 #ifndef VK_VERSION_1_0
@@ -35,7 +36,7 @@
 #include "dlss.h"
 #endif
 
-// Whether a scene's module, while it compiles, has the generic one stand in: OptiX's compile runs as tasks beside
+// Whether a scene's module, while it compiles, has its stand-in stand in: OptiX's compile runs as tasks beside
 // frames; Vulkan compiles a pipeline whole, at once, so there each scene takes its own as before
 // Whether the temporal round queues its shifts, Vulkan's faster way; OptiX's restir_temporal makes them itself
 #ifdef VK_VERSION_1_0
@@ -56,6 +57,7 @@ constexpr bool programmed(unsigned pass) {
 // Frames a persisting view without reservoirs of its own runs past its samples, to fill them: their colours dropped
 constexpr unsigned WARMUP = 4;
 constexpr unsigned NATIVE_AFTER = 8; // Launches of the scene's steps whose calls choose its native programs
+constexpr unsigned CACHED_WAIT = 100; // ms a frame awaits a scene's module OptiX's cache may hold, before a stand-in
 constexpr unsigned NATIVE_WAIT = 500; // ms a frame awaits a cached native tier's modules
 constexpr size_t PARAMS_SIZE = offsetof(Params, noise) + sizeof(unsigned); // An op set's bytes, without its padding
 
@@ -183,8 +185,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 tasks.push_back(first);
             }
             unsigned running = 0;
+            const unsigned hw = std::thread::hardware_concurrency();
             std::vector<std::thread> threads;
-            for (unsigned k = 0; k < std::max(1u, std::thread::hardware_concurrency()); ++k) threads.emplace_back([&] {
+            for (unsigned k = 0; k < std::max(1u, std::min(4u, hw / 4)); ++k) threads.emplace_back([&] {
+                setpriority(PRIO_PROCESS, syscall(SYS_gettid), 19);
                 std::unique_lock lock(mutex);
                 while (true) {
                     changed.wait(lock, [&] { return !tasks.empty() || !running; });
@@ -285,7 +289,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         // Its bidirectional module, of the built-in PTX at the tier's op set, compiled once a bidirectional view asks:
         // its raygen, sample callable, any-hit and lamps' and strands' intersection programs and its own pipeline
         struct Bdpt { OptixModule module; OptixProgramGroup groups[5]; OptixPipeline pipeline; bool failed; } bdpt;
-
+        std::future<void> linking; // Async link before swapping, so optixPipelineCreate never stalls a frame
     };
     // SBT records carrying scene: first the anchor's, scene in the BVH, triangles and lights its reservoirs were last
     // traced in, which a view's first temporal pass reprojects into, then one per pass
@@ -320,10 +324,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // freed, as its workers wait on it to the end
     struct Workers {
         std::vector<OptixTask> tasks; std::mutex mutex; std::condition_variable changed;
-        bool yielding; // The warm-up's: each task waits while a renderer awaits its own compile
     };
     Workers& workers = *new Workers{};
-    // OptiX's disk cache, by the user's name, where a renderer awaiting its own compile holds busy shared
+    // OptiX's disk cache, by the user's name
     // Wavefront path regeneration, where a view regenerates (FLEX_WAVE=N): a sample's paths walk in waves of the
     // regenerating module, wave k's walks suspending at vertex k + 1 for k < N and the last's walking to their ends
     // (N = 0: one wave), the live paths sorted by their keys between waves, or compacted in index order under
@@ -340,17 +343,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     const char* cacheDirectory = std::getenv("OPTIX_CACHE_PATH");
     const std::string cache = cacheDirectory ? std::string(cacheDirectory)
         : "/var/tmp/OptixCache_" + std::string(getpwuid(getuid())->pw_name);
-    const int busy = open((cache + "/flex-busy.lock").c_str(), O_CREAT | O_RDWR, 0644);
-    for (unsigned k = 0; k < std::max(1u, std::thread::hardware_concurrency()); ++k) std::thread([&workers, busy] {
+    const unsigned hw = std::thread::hardware_concurrency();
+    for (unsigned k = 0; k < std::max(1u, hw > 4 ? hw - 4 : hw); ++k) std::thread([&workers] {
+        setpriority(PRIO_PROCESS, syscall(SYS_gettid), 19);
         std::unique_lock lock(workers.mutex);
         while (true) {
             workers.changed.wait(lock, [&] { return !workers.tasks.empty(); });
             const OptixTask task = workers.tasks.back();
             workers.tasks.pop_back();
             lock.unlock();
-            while (workers.yielding && flock(busy, LOCK_EX | LOCK_NB))
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            if (workers.yielding) flock(busy, LOCK_UN);
             OptixTask more[16];
             unsigned count = 0;
             CHECK(optixTaskExecute(task, more, std::size(more), &count));
@@ -505,6 +506,24 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &tier.pipeline));
         stacked(tier.pipeline, programs, made, tier.groups[GROUP_TIER_SMS]);
     };
+    const auto beginLink = [&](Tier& tier) {
+        if (tier.linking.valid() || tier.pipeline) return;
+        tier.linking = std::async(std::launch::async, [&linked, cuda, &tier] {
+#ifndef VK_VERSION_1_0
+            setpriority(PRIO_PROCESS, syscall(SYS_gettid), 19);
+            CHECK(cuCtxSetCurrent(cuda));
+#endif
+            linked(tier);
+        });
+    };
+    const auto linkReady = [&](Tier& tier, bool wait = false) {
+        if (tier.linking.valid()) {
+            if (!wait && tier.linking.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
+            tier.linking.get();
+        }
+        if (wait && !tier.pipeline) linked(tier);
+        return tier.pipeline != nullptr;
+    };
 #ifndef VK_VERSION_1_0
     // Regenerating launches' own pipeline, linked on the tier's first regenerating launch alone, as linking it moves
     // the code of the tier's other launches: their programs, the regenerating initial pass's and walk's beside
@@ -638,6 +657,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             CHECK(optixSbtRecordPackHeader(tier.groups[GROUP_TIER_SMS], &records[RECORD_TIER_SMS]));
     };
     const auto drop = [&](Tier* tier) {
+        if (tier->linking.valid()) tier->linking.wait();
         if (tier->pipeline) {
             CHECK(optixPipelineDestroy(tier->pipeline));
             if (tier->regen) CHECK(optixPipelineDestroy(tier->regen));
@@ -656,31 +676,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         if (tier->held >= 0) close(tier->held);
         delete tier;
     };
-    // The generic module, every op compiled in: bound to no scene, compiled once per release by the warm-up Blender
-    // starts, then found in OptiX's disk cache. Taken only if found there: this renderer compiles none of it
-    if (!std::strcmp(argv[1], "warm")) { // Blender's warm-up, at its start: the generic module into OptiX's disk cache,
-        // at the lowest priority, by one warm-up at a time, none if it is there already, yielding to renderers
-        if (flock(open((cache + "/flex-warm.lock").c_str(), O_CREAT | O_RDWR, 0644), LOCK_EX | LOCK_NB)) return 0;
-        CHECK(setpriority(PRIO_PROCESS, 0, 19));
-        workers.yielding = true;
-        Tier tier{.params = {{~0ull, ~0ull}}, .quick = true};
-        const OptixTask first = begin(tier);
-        if (!compiled(tier.module)) give(first), finish(tier);
-        return 0;
-    }
-    flock(busy, LOCK_SH); // From its start to its own compile: the warm-up yields
-    Tier* generic = nullptr;
-    std::future<void> linking; // The generic's programs and pipeline, linked beside the scene's export, or a module's
-    // compiled at once, beside its scene's load
-    if (tiered) {
-        Tier* tier = new Tier{.params = {{~0ull, ~0ull}}, .quick = true};
-        start(*tier);
-        if (compiled(tier->module))
-            generic = tier, linking = std::async(std::launch::async, [&linked, tier] { linked(*tier); });
-        else drop(tier);
-    }
     Tier* special = nullptr; // The module of the scene's op set, launches taking it once compiled
-    Tier* interim = nullptr; // Its stand-in's, standing in without a generic until it is
+    Tier* interim = nullptr; // Its stand-in's, standing in until it is
     // The scene's native programs: once its steps ran so many launches, those chosen by their calls are compiled by a
     // helper process, into a tier of the special's params that launches take once compiled, until the steps change
     std::vector<std::pair<CUmipmappedArray, CUtexObject>> bakes; // The bakes' textures, their readers filter through
@@ -713,7 +710,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         Camera camera; Projection projection;
     } view{};
     struct { unsigned samples, reuse; float distance, cosine; unsigned persist, launches; View view; } request;
-    bool reused = false;
+    bool reused = false, interactive = false;
     size_t pixels = 1, reservoirs = 1; // The view's pixels, and of them those with reservoirs: one without ReSTIR
     bool regenerating = false, waveEligible = false; // Whether the view's launches regenerate or can wave
     size_t closureSlots = 0; // The closure slots allocated
@@ -857,10 +854,34 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             | (unsigned long long)(denoise == 3) << (DLSS_GUIDED & 63);
         return params;
     };
+    const auto trimSpecial = [&] { // Once native takes over, drop special's regen and wave modules/pipelines
+        if (!special || !native || current != native) return;
+        const bool dropRegen = (special->regen || special->regenModule) && settled(special->regenModule);
+        bool dropWave = false;
+        for (const Tier::Wave& w : special->waves)
+            if ((w.pipeline || w.module) && settled(w.module)) dropWave = true;
+        if (!dropRegen && !dropWave) return;
+        CHECK(cuStreamSynchronize(nullptr));
+        if (dropRegen) {
+            if (special->regen) CHECK(optixPipelineDestroy(std::exchange(special->regen, nullptr)));
+            for (unsigned k = PASSES + 5; k < PASSES + 10; ++k)
+                if (special->groups[k]) CHECK(optixProgramGroupDestroy(std::exchange(special->groups[k], nullptr)));
+            if (special->groups[GROUP_REGEN_SMS])
+                CHECK(optixProgramGroupDestroy(std::exchange(special->groups[GROUP_REGEN_SMS], nullptr)));
+            if (special->regenModule) CHECK(optixModuleDestroy(std::exchange(special->regenModule, nullptr)));
+        }
+        for (Tier::Wave& w : special->waves) if ((w.pipeline || w.module) && settled(w.module)) {
+            if (w.pipeline) CHECK(optixPipelineDestroy(std::exchange(w.pipeline, nullptr)));
+            for (OptixProgramGroup& group : w.groups)
+                if (group) CHECK(optixProgramGroupDestroy(std::exchange(group, nullptr)));
+            if (w.module) CHECK(optixModuleDestroy(std::exchange(w.module, nullptr)));
+            w.failed = false;
+        }
+    };
     const auto unnative = [&] { // The native programs dropped, their helper ended, calls counted anew
         if (helper) kill(helper, SIGKILL), waitpid(helper, nullptr, 0), helper = 0,
             std::filesystem::remove_all(helping);
-        if (native && pipeline == native->pipeline) use(*special);
+        if (native && current == native) use(*special);
         if (native) {
             if (kept) retiring.push_back(kept);
             kept = std::exchange(native, nullptr);
@@ -873,12 +894,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         scene.waveState = scene.waveRestir = nullptr, scene.waveKeys = scene.wavePerm = nullptr;
     };
 #endif
-    // The scene's module of the op set next: another's its own, one still compiling taken back, the generic standing in
+    // The scene's module of the op set next: another's its own, one still compiling taken back, a stand-in rendering
     // as it compiles, or without one awaited; meanwhile, what else changed loads as those compile
     const auto retier = [&](const Params& next, const auto& meanwhile) {
         const bool another = !special || std::memcmp(&next, &special->params, PARAMS_SIZE);
         Tier* last = nullptr; // The last op set's stand-in: dropped once replaced
-        bool early = false; // Its module compiled at once, as Vulkan's: its pipeline linked as the rest loads
         if (another) { // Another op set
             if (special) retiring.push_back(special);
             const auto again = std::find_if(retiring.begin(), retiring.end(),
@@ -887,10 +907,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (again != retiring.end()) special = *again, retiring.erase(again);
             else special = new Tier{.params = next}, give(begin(*special)); // Its compile, to the workers
             last = std::exchange(interim, nullptr);
-            if (tiered && !generic && !compiled(special->module)) // Its module from the stand-in PTX, quicker, stands
-                interim = new Tier{.params = next, .quick = true}, give(begin(*interim)); // in: its tasks taken first
-            if ((early = compiled(special->module) && !special->pipeline))
-                linking = std::async(std::launch::async, [&linked, tier = special] { linked(*tier); });
+            if (compiled(special->module)) beginLink(*special);
         }
         meanwhile();
         if (another) {
@@ -899,26 +916,55 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 OptixModuleCompileState state;
                 CHECK(optixModuleGetCompilationState(special->module, &state));
                 return state != OPTIX_MODULE_COMPILE_STATE_NOT_STARTED;
-            });
+            }); // And up to CACHED_WAIT ms for it compiled, as one OptiX's cache holds is: no stand-in begun beside it
+            workers.changed.wait_for(lock, std::chrono::milliseconds(CACHED_WAIT),
+                [&] { return compiled(special->module); });
             lock.unlock();
+            // Its module from the stand-in PTX, quicker, stands in once its own's first task ran (one OptiX's cache
+            // holds is taken at once)
+            if (tiered && !compiled(special->module))
+                interim = new Tier{.params = next, .quick = true}, give(begin(*interim));
             if (interim && compiled(special->module)) retiring.push_back(std::exchange(interim, nullptr)); // Not needed
             if (interim) finish(*interim), linked(*interim);
-            if (!generic && !interim) finish(*special);
-            if (early || (!compiled(special->module) && generic)) linking.wait(); // Linked early, or standing in
-            if (compiled(special->module) && !special->pipeline) linked(*special);
-            use(compiled(special->module) ? *special : interim ? *interim : *generic);
+#ifndef VK_VERSION_1_0
+            size_t peakStacks;
+            if (std::lock_guard guard(stacking); true) peakStacks = stacks;
+            if (interim && peakStacks > stacks_held + freeMemory()) finish(*special); // Whose stacks may fit where its don't
+#endif
+            if (!interim) finish(*special);
+            if (compiled(special->module)) {
+                if (special->linking.valid()) special->linking.get();
+                if (!special->pipeline) linked(*special);
+            }
+            use(compiled(special->module) ? *special : *interim);
             if (last) drop(last);
-            flock(busy, compiled(special->module) ? LOCK_UN : LOCK_SH); // Awaiting its own: the warm-up yields
+        }
+    };
+    const auto swapNative = [&](bool asyncLink) { // The native tier once compiled: at a frame's start, or before a batch
+        if (native && current == special && compiled(native->module)) { // Linked once, a kept tier already
+            if (!linkReady(*native, !asyncLink)) return beginLink(*native);
+            use(*native);
+#ifndef VK_VERSION_1_0
+            trimSpecial();
+#endif
+        }
+    };
+    const auto swapSpecial = [&](bool asyncLink) { // The scene's module once compiled: at a frame's start, or a stand-in's batch's
+        if (special && current != special && current != native && compiled(special->module)) {
+            if (!linkReady(*special, !asyncLink)) return beginLink(*special);
+            use(*special);
+            if (interim) {
+#ifndef VK_VERSION_1_0
+                CHECK(cuStreamSynchronize(nullptr));
+#endif
+                drop(interim), interim = nullptr;
+            }
         }
     };
     for (unsigned done = 0, launched, kind; receive(&kind, sizeof(kind), 1); std::fflush(stdout)) {
         // At a frame's start, every launch before it ended: the scene's module swapped in once compiled, its renders
         // a stand-in's to rounding; those of earlier op sets dropped once compiled
-        if (special && pipeline != special->pipeline && (!native || pipeline != native->pipeline)
-            && compiled(special->module)) {
-            linked(*special), use(*special), flock(busy, LOCK_UN);
-            if (interim) drop(interim), interim = nullptr;
-        }
+        swapSpecial(interactive);
 #ifndef VK_VERSION_1_0
         const auto adopt = [&] { // The PTX cached, compiled as the special's module
             if (kept && kept->cached == cached) { // Kept from earlier steps: taken again, its modules as they are
@@ -952,7 +998,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         }
         // Its helper gone with no PTX, another helper compiling the same op set: adopted as that one stores it
         if (chosen && !helper && !native && !cached.empty() && std::filesystem::exists(cached)) adopt();
-        if (!chosen && counted >= NATIVE_AFTER && special && pipeline == special->pipeline) {
+        if (!chosen && counted >= NATIVE_AFTER && special && current == special) {
             chosen = true;
             std::vector<unsigned> calls(loaded.rows); // Chosen by their calls so far
             CHECK(cuMemcpyDtoH(calls.data(), (CUdeviceptr)scene.calls, calls.size() * sizeof(unsigned)));
@@ -968,9 +1014,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             char dir[] = "/tmp/flex-native-XXXXXX";
             if (!programs.empty() && ((kept && kept->cached == cached) || translated(cached))) {
                 adopt(); // Its modules OptiX's cache holds, loaded behind launches only between frames: awaited here
-                std::unique_lock lock(workers.mutex); // up to NATIVE_WAIT ms, so this frame takes the native tier
-                workers.changed.wait_for(lock, std::chrono::milliseconds(NATIVE_WAIT),
-                    [&] { return !native || (compiled(native->module) && settled(native->regenModule)); });
+                if (!interactive) {
+                    std::unique_lock lock(workers.mutex); // up to NATIVE_WAIT ms, so this frame takes the native tier
+                    workers.changed.wait_for(lock, std::chrono::milliseconds(NATIVE_WAIT),
+                        [&] { return !native || (compiled(native->module) && settled(native->regenModule)); });
+                }
             } else if (!programs.empty() && mkdtemp(dir)) { // Else compiled by the helper, which outlives this renderer
                 helping = dir;
                 FILE* file = std::fopen((helping + "/native.cuh").c_str(), "wb");
@@ -984,14 +1032,14 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     helper = 0, std::filesystem::remove_all(helping); // None started (this build replaced), none left
             }
         }
-        if (native && pipeline == special->pipeline && compiled(native->module)) { // Linked once, a kept tier already
-            if (!native->pipeline) linked(*native);
-            use(*native);
-        }
+        swapNative(interactive);
+        trimSpecial();
 #endif
         std::erase_if(retiring, [&](Tier* tier) {
             return compiled(tier->module) && settled(tier->regenModule) && settled(tier->waves[0].module)
-                && settled(tier->waves[1].module) && (drop(tier), true); });
+                && settled(tier->waves[1].module)
+                && (!tier->linking.valid() || tier->linking.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+                && (drop(tier), true); });
         if (kind != REQUEST) {
 #ifndef VK_VERSION_1_0
             if (kind != UPDATE) unnative(), trial = {}; // New steps: native programs dropped, calls counted anew, the
@@ -1171,6 +1219,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             continue;
         }
         receive(&request, sizeof(request), 1);
+        interactive = request.persist == 0 && request.distance >= 0 && request.launches <= 4;
         // Whether its reservoirs run on from sample to sample, over an animation's frames
         const bool persist = request.persist && request.view.settings.restir;
 #ifdef DLSS
@@ -1340,16 +1389,17 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             warm = done == samples; // Past the samples, each reusing the last: the samples' own stay independent
             if (warm && !held) held = copy((CUdeviceptr)scene.accumulation);
             [[maybe_unused]] bool waving = false; // This sample's paths in waves, of the tier's wave module
+            swapSpecial(interactive), swapNative(interactive); // The faster module once compiled, before each batch too
 #ifndef VK_VERSION_1_0
             // Regenerating once the tier's regenerating module compiled, begun at the view's first launch on the tier
-            // Not on the generic or a stand-in, nor on a native tier without its own regenerating half (adopted before
+            // Not on a stand-in, nor on a native tier without its own regenerating half (adopted before
             // that half was stored): its regenerated samples would run another tier's code than its others
             if (regenerating && (current == special || (current == native && !native->regenPtx.empty()))
                 && !current->regenModule) beginRegen(*current);
             // Its wave module begun beside it, so the switch finds waves compiled when it first asks for them; the
             // native tier's as soon as it is adopted, still compiling, so that its waves are compiled as it takes over,
             // a ReSTIR view's too, which waves without regenerating
-            if (!waveOff && (waveDepth >= 0 || trial.warm || samples - done >= 12)) {
+            if (!waveOff && (waveDepth >= 0 || (!interactive && (trial.warm || samples - done >= 12)))) {
                 if (regenerating && current == special) beginWave(*special, restir);
                 if (waveEligible && native && !native->wavePtx.empty() && !helper) beginWave(*native, restir);
             }
@@ -1359,7 +1409,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // regenerating launches, each sample timed, then the faster
             const bool compiledRegen = regenerating && current->regenModule && compiled(current->regenModule);
             const bool canWave = compiledRegen || (waveEligible && restir && (current == special || (current == native && !native->wavePtx.empty())));
-            const bool ready = waveAuto && canWave && (current == special || current == native) && (trial.warm
+            const bool ready = waveAuto && !interactive && canWave && (current == special || current == native) && (trial.warm
                 || samples - done >= 12); // Asked only with the samples for it: a wave, two of each, four at a time
             if (ready && (trial.tier != current || trial.width != view.width || trial.height != view.height || trial.restir != restir))
                 trial = {current, view.width, view.height, restir}, unfit = false;
@@ -1689,7 +1739,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             history = true;
         }
         CHECK(cuMemcpyDtoH(sums, result, shown * sizeof(float4)));
-        stacks_held = stacks; // Their launches ended well
+        if (std::lock_guard guard(stacking); true) stacks_held = stacks; // Their launches ended well
         if (denoise) for (size_t i = 0; i < shown; ++i) sums[i] = {sums[i].x * done, sums[i].y * done,
             sums[i].z * done, float(done)};
     }
