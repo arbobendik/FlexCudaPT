@@ -27,7 +27,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, FOG_SKY, DEEP };
+    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, FOG_SKY, DEEP };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -39,7 +39,8 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
 // the hit, as Cycles' ray differentials; LAMP, which no program takes, a scene with lamps; CLOSURES, one per closure at
 // the start of a material's program whose Mix and Add Shaders keep several, which shading passes; IES an IES profile's
 // intensity along a vector, its counts, wrap flags, angles and intensities floats from texel on; CAMERA_MEDIUM, which no
-// program takes, a scene with a volume or a world volume the camera may start in
+// program takes, a scene with a volume or a world volume the camera may start in; DENSE a material's density, of a
+// volume or subsurface scattering, without which a scene compiles no medium
 struct Op { Code code; float3 value; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 static const uint CODE = 255;
@@ -810,6 +811,7 @@ float footprint(Scene* scene, Ray ray, float3 position, bool world) { // The wor
         CASE(TOON) break;
         CASE(DISPERSION) break;
         CASE(COAT) break;
+        CASE(DENSE) break;
         CASE(CLOSURES) break;
         CASE(HAIR) stack[top - 1] = normalize(transform(scene, tbn[0], 1, info)) * stack[top - 1].x; break; // Its fiber
         CASE(UV) stack[top++] = float3(at.u, at.v, 0); break;
@@ -1563,7 +1565,7 @@ uint fills(Scene* scene, uint instance, uint triangle) {
 }
 // Whether a face bounds a volume: shaded dense, or always of a varying one
 bool encloses(Scene* scene, Surface surface, uint instance) {
-    return surface.density > 0 || used(MEDIUM) && scene.instances[instance].majorant != 0;
+    return used(DENSE) && (surface.density > 0 || used(MEDIUM) && scene.instances[instance].majorant != 0);
 }
 // Coefficients of a varying medium at a point inside, by its material's volume there
 [noinline] Medium inside(Scene* scene, uint material, float3 p, float3 direction, Ray ray, out float3 glow) {
@@ -1979,6 +1981,7 @@ struct VkScene : IScene {
     bool cameraMediaUsed() { return used(CAMERA_MEDIUM); }
     bool subsurfaceUsed() { return true; }
     bool fogSkyUsed() { return used(FOG_SKY); }
+    bool mediaUsed() { return used(DENSE); }
     bool passesSeen() { return true; }
     float4 sceneSphere() { return float4(scene.sphereCenter, scene.sphereRadius); }
     // The volume alone a ray leaving one alone through the face of hit enters: its parent's, NONE for none
