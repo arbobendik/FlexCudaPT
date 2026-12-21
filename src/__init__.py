@@ -800,9 +800,9 @@ def bounds(expression, boxes, memo):
 # Of the volume of a material filling an instance, varying from point to point (any of its absorption, density and
 # scattering color not a constant) or emitting, which the renderer gathers tracking it: the largest extinction it
 # reaches, (scatter + 1 - absorption) density as the renderer makes it, inside the boxes its point inputs span, 0 for
-# one neither; for one no rule bounds, an error naming the material, as the renderer tracks such a volume under that
-# bound and no guess; of one emitting, at least as many collisions across its points as GLOW_COLLISIONS, as each
-# gathers its emission
+# one neither, its constant one in a cell; for one no rule bounds, an error naming the material, as the renderer tracks
+# such a volume under that bound and no guess; of one emitting, at least as many collisions across its points as
+# GLOW_COLLISIONS, as each gathers its emission
 GLOW_COLLISIONS = 4
 def medium(material, boxes):
     absorption, density, scatter, glow = MEDIA.get(media_key(material), (0, 0, 0, 0))
@@ -814,7 +814,8 @@ def medium(material, boxes):
         case ('SUBTRACT', 1, ('MULTIPLY', ('SUBTRACT', 1, a), ('MAXIMUM', 0, ('SUBTRACT', 1, s)))):
             extinction = 'MAXIMUM', s, ('ADD', ('SUBTRACT', 1, a), ('MULTIPLY', s, a))
     absorption, density, scatter, glow = (fold(part) for part in (absorption, density, scatter, glow))
-    if not any(isinstance(part, tuple) for part in (absorption, density, scatter)) and not nonzero(glow): return 0.0
+    if 'CELL' not in boxes and not any(isinstance(part, tuple) for part in (absorption, density, scatter)) and \
+            not nonzero(glow): return 0.0
     box = bounds(('MULTIPLY', fold(extinction), density), boxes, {})
     if box is None: raise ValueError(f"Flex: the volume of material '{material.name}' varies by steps no bound is "
         'known for, so its density has no largest value to track it under')
@@ -845,7 +846,7 @@ def majorant_cells(materials, boxes, matrix):
     cell = {'POSITION': (position_low, position_high), 'OBJECT': (object_low, object_high), 'CELL': True,
         'GENERATED': (generated_low, generated_high), 'WHOLE': boxes['POSITION']}
     # Every cell's at once, each material's expressions folded and bounded once over the rows
-    cells = numpy.max([numpy.broadcast_to(numpy.abs(medium(m, cell)), n ** 3) for m in materials], 0)  # 0: constant
+    cells = numpy.max([numpy.broadcast_to(numpy.abs(medium(m, cell)), n ** 3) for m in materials], 0)
     return numpy.concatenate((glow, ghigh, cells)).astype('f')
 
 BAKE_TOLERANCE = 2 ** -9  # Most a bake over UV space strays from shading live: a fifth of its test's seed floor (0.011)
@@ -3756,6 +3757,8 @@ class Flex(bpy.types.RenderEngine):
                 filling = [slotted(ob)[k].material for k in sorted(set(index.tolist())) if k < len(slotted(ob))
                     and (slotted(ob)[k].material or ob.type == 'VOLUME')]
                 kinds = [medium(material, boxes) for material in filling]
+                if any(kinds):  # One varying, all are tracked under one bound: the constant ones' in it, as in cells
+                    kinds = [kind or medium(m, {**boxes, 'CELL': True}) for kind, m in zip(kinds, filling)]
                 exact = kinds and kinds[0] < 0 and kinds.count(kinds[0]) == len(kinds)  # As all its volumes are, alike
                 media = (*space[0], *space[1]), kinds[0] if exact else max([0, *map(abs, kinds)])
                 if media[1] > 0:  # Varying: its majorant cells
