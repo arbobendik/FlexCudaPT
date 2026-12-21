@@ -718,7 +718,9 @@ inline void loadScene(OptixDeviceContext context, Scene& scene, Loaded& loaded) 
     if (scene.lampCount) instances.push_back({hair.segments, scene.lampCount, LAMPS, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
         {1, 0, 0, 0, 1, 0, 0, 0, 1}, {}, {}, 0, /* cells */ NONE, /* parent */ NONE, /* key */
         unsigned(loaded.materials.size()) - scene.lampCount}); // Its rows'
-    scene.instances = upload(instances), scene.instanceCount = instances.size();
+    for (const Instance& instance : instances) for (unsigned k = 0; k < instance.count; ++k)
+        loaded.materials[instance.key + k].hidden |= unsigned(&instance - instances.data()) << 1;
+    scene.instances = upload(instances);
     scene.materials = upload(loaded.materials);
     scene.lights = (LightNode*)allocate(0), scene.trails = (unsigned long long*)allocate(0);
     // The piped texels, those only bakes read apart, then the baked ones' room, zeroed on the device: none is piped
