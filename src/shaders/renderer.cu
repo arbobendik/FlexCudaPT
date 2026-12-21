@@ -1855,12 +1855,19 @@ extern "C" __device__ Shift __direct_callable__regen(const Domain* dom, const Re
 
 #ifdef EXTENDED
 // SMS's direct callable: FlexKernels' manifoldSample compiled once beside the walk that calls it (adapter.cuh), its
-// record holding that walk's scene; none without MANIFOLD. Its vertex the type manifold_hook takes
+// record holding that walk's scene; none without MANIFOLD. The mean over the starting guesses asked, the first by the
+// walk's own seed. Its vertex the type manifold_hook takes
 template <class T> struct FirstParameter;
 template <class R, class A, class... B> struct FirstParameter<R(A, B...)> { using type = A; };
 extern "C" __device__ float3 __direct_callable__manifold(const FirstParameter<decltype(manifold_hook)>::type* v,
     unsigned seed, float3 throughput, float3 spectral_weight) {
-    return fcptManifoldUsed() ? manifold_hook(*v, seed, throughput, spectral_weight) : make_float3(0, 0, 0);
+    float3 sum = make_float3(0, 0, 0);
+    if (!fcptManifoldUsed()) return sum;
+    const unsigned guesses = ((const Scene*)optixGetSbtDataPointer())->settings.manifold;
+#pragma unroll 1 // One copy of the sampler, whose stack several would multiply past the GPU's
+    for (unsigned k = 0; k < guesses; ++k)
+        sum = sum + manifold_hook(*v, seed + k * 0x9e3779b9u, throughput, spectral_weight);
+    return sum / float(guesses);
 }
 #endif
 
