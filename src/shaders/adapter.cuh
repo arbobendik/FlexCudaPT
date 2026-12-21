@@ -314,13 +314,7 @@ static __device__ __forceinline__ constexpr bool fcptShadowFirst() { return true
 static __device__ __forceinline__ bool fcptWorldReadsPath() { return used(WORLD_PATH); }
 // Whether the walk flags an escape's lobe, for the denoising guides following escapes: where they are compiled in
 static __device__ __forceinline__ bool fcptFlagsEscapes() { return used(GUIDED); }
-// A native tier's op set is known as it compiles: without MANIFOLD it compiles none of SMS
-static __device__ __forceinline__ bool fcptManifoldUsed() {
-#if defined(NATIVE) && defined(NATIVE_OPS0)
-    if (!HAS_OP(MANIFOLD)) return false;
-#endif
-    return used(MANIFOLD);
-}
+static __device__ __forceinline__ bool fcptManifoldUsed() { return used(MANIFOLD); }
 // Side-effect-free surface evaluation for manifold walks (no denoising guides or closure slot writes)
 static __device__ __noinline__ FKSurface fcptSurfaceAt(FKHit hit, float3 origin, unsigned random_state) {
     if (!used(MANIFOLD)) return FKSurface{};
