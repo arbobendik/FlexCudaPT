@@ -128,6 +128,7 @@ struct BSDFMaterial {
 // Opaque ones block shadow rays whatever the point; bit 1 marks a surface they pass whole, its instance outside their
 // mask, bit 2 a light whose shadow rays pass all. Light sampling shades the program of its emission alone.
 constexpr unsigned SHADOWS = 1, MANIFOLD_CASTER = 64; // Visibility bit of shadow rays; bit 6 of Material.opaque marks casters
+constexpr unsigned BLOCKERS = 4; // Visibility bit of instances whose every triangle blocks shadow rays
 struct Material { float emitted; unsigned program, hidden, opaque, emission; };
 // A closure of a hit as the walk weighs it: its material and its weight there
 struct ClosureSlot { BSDFMaterial material; float weight; };
