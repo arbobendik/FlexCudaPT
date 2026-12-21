@@ -71,7 +71,7 @@ static const uint NONE = ~0u;
 struct Hit { uint triangle, instance; float2 uv; };
 struct Settings {
     uint restir, decorrelation, neighbors, bounces, paths, denoise, noise, diffuse, glossy, transmission, volume,
-        transparent, medium, alone, manifold;  // alone: the volume alone the camera is in; manifold: 0 off, 1 SMS
+        transparent, medium, alone, manifold;  // alone: the volume alone the camera is in; manifold: SMS guesses, or 0
 };
 static const int PAIRING_SIZES[] = {254, 230, 210};
 static const uint QUEUE_HEADER = 3 + 2 * 40; // The shift queue's dispatch size, jobs per bin and jobs written per bin
@@ -1825,9 +1825,13 @@ struct VkScene : IScene {
         }
         return FKHit(float2(0), NONE, NONE, 0, 0);
     }
-    // SMS at a vertex: FlexKernels' own, called straight (CUDA's runs it as a direct callable)
+    // SMS at a vertex: FlexKernels' own, called straight (CUDA's runs it as a direct callable), the mean over the
+    // starting guesses asked, the first by the walk's own seed
     float3 manifoldCallable(ManifoldVertex v, uint seed, float3 throughput, float3 spectral_weight) {
-        return manifoldSample(this, v, seed, throughput, spectral_weight);
+        float3 sum = float3(0);
+        for (uint k = 0; k < scene.settings.manifold; ++k)
+            sum += manifoldSample(this, v, seed + k * 0x9e3779b9u, throughput, spectral_weight);
+        return sum / float(scene.settings.manifold);
     }
     float3 manifoldSegment(FKRay ray, float l, inout float3 extinction, inout uint2 filling, uint random_state,
         uint depth, uint lobe, bool surface, float length, float width, FKHit left, FKHit light) {

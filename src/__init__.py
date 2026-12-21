@@ -2876,7 +2876,7 @@ def settings(scene, viewport, device, width, height):
     bounces, *limits = light_paths(scene)
     return q.restir, q.decorrelation, q.neighbors, bounces, q.paths, (device == 'OPTIX') * q.denoise * (
         0 if chosen and not upscaled else 1 + viewport + upscaled), 1 << q.noise_size.bit_length() - 1, *limits, \
-        int(q.manifold), q.light_paths and 1 | min(q.light_path_count, 1 << 29) << 2, \
+        q.manifold * q.manifold_guesses, q.light_paths and 1 | min(q.light_path_count, 1 << 29) << 2, \
         [*UPSCALES].index(scene.flex_preview_denoising_upscale_quality) if upscaled else 0, width, height
 
 # What bidirectional tracing cannot trace as path tracing does, where a scene has it, path tracing then traced in its
@@ -3042,7 +3042,7 @@ class Flex(bpy.types.RenderEngine):
         self.held = None  # Of the world's box: what it holds but the camera, and its extent
         self.panoramic = False  # Whether the scene's camera is panoramic, which a step tells the renderer
         self.denoising = 0  # Its views' denoising (settings), whose guides steps tell the renderer to compile in
-        self.manifold = 0  # Whether its views trace caustics by specular manifold sampling (1) or not (0)
+        self.manifold = 0  # Its views' starting guesses of caustics' specular manifold sampling, 0 where off
         self.custom, self.lensing = False, 0  # Of its custom camera: what its program holds; the program's first step
         self.shape = None  # Of the scene last piped: its steps' codes, rows' programs, opacity and emission, textures
         self.kept = {}  # Of the scene last piped, the rows a later export may take again, by their keys
@@ -4236,6 +4236,8 @@ class Sampling:  # Quality settings of the viewport or of renders, as Cycles' Sa
         self.layout.use_property_split = True
         for name in ('samples', 'paths', 'noise_size', 'manifold', 'light_paths'):
             self.layout.prop(context.scene, PREFIXES[self.viewport] + name)
+            if name == 'manifold' and quality(context.scene, self.viewport).manifold:
+                self.layout.prop(context.scene, PREFIXES[self.viewport] + 'manifold_guesses')
         if quality(context.scene, self.viewport).light_paths:
             self.layout.prop(context.scene, PREFIXES[self.viewport] + 'light_path_count')
             column = self.layout.column(align=True)  # Its limits, as the tooltip has them
@@ -4399,6 +4401,9 @@ QUALITY = {
         'random number is drawn from, a power of two: built once per size and stored', default=512, min=256, max=2048),
     'flex_manifold': bpy.props.BoolProperty(name='High Fidelity Caustics', description='Caustics through smooth glass '
         'converge sooner, at an estimated 2000 % more time per sample where such glass is'),
+    'flex_manifold_guesses': bpy.props.IntProperty(name='Starting Guesses', description='Random starting guesses per '
+        'caustic sample: more lower its noise, each past the first at up to about 100 % more time per sample where such '
+        'glass is', default=1, min=1, soft_max=16, max=1024),
     'flex_denoise': bpy.props.BoolProperty(name='Denoise',
         description='Denoise the result with the OptiX denoiser'),
     'flex_restir': bpy.props.BoolProperty(name='ReSTIR',

@@ -185,7 +185,7 @@ constexpr unsigned SHIFT_BYTES = 16;
 // the camera is in, or none
 struct Settings {
     unsigned restir, decorrelation, neighbors, bounces, paths, denoise, noise, diffuse, glossy, transmission, volume,
-        transparent, medium, alone, manifold;  // alone: the volume alone the camera is in; manifold: 0 off, 1 SMS
+        transparent, medium, alone, manifold;  // alone: the volume alone the camera is in; manifold: SMS guesses, or 0
 };
 // Reuse texture sizes, different per neighbor to avoid repeating patterns (Sec. 3.2)
 constexpr int PAIRING_SIZES[] = {254, 230, 210};
