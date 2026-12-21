@@ -1094,6 +1094,7 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
         CASE(TOON) break;
         CASE(DISPERSION) break;
         CASE(COAT) break;
+        CASE(DENSE) break;
         CASE(CLOSURES) break;
         CASE(HAIR) top[-1] = op_HAIR(x, top[-1]); break;
         CASE(UV) *top++ = op_UV(x); break;
@@ -1660,7 +1661,7 @@ __device__ unsigned fills(const Scene& scene, unsigned instance, unsigned triang
 }
 // Whether a face bounds a volume: shaded dense, or always of a varying one
 __device__ bool encloses(const Scene& scene, const Surface& surface, unsigned instance) {
-    return surface.density > 0 || used(MEDIUM) && scene.instances[instance].majorant != 0;
+    return used(DENSE) && (surface.density > 0 || used(MEDIUM) && scene.instances[instance].majorant != 0);
 }
 // Coefficients of a varying medium at a point inside, by its material's volume there
 __device__ Medium inside(const Scene& scene, unsigned material, float3 p, float3 direction, const Ray& ray,
@@ -1720,6 +1721,7 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
     float3 dropped = make_float3(0, 0, 0); // The glow passing gathers, which a shadow ray drops
     const bool shadow = !(mask & ~SHADOWS); // Else a segment of SMS's, whose layers and volumes a path's ray meets
     transmitted = make_float3(1, 1, 1);
+    if (castless && !used(DENSE)) return false;
     // First hit from the start, lifted off its surface, a hair vertex's segment skipped;
     // where it lets light through, an instance blocking all light past it blocks the ray before any medium is
     // tracked or layer shaded, else the layers start at it, whose distance is known: no ray more than finding it anew
