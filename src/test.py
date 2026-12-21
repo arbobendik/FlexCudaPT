@@ -4931,9 +4931,9 @@ for preferences.device in ('OPTIX', 'VULKAN'):
         ) > 0.01 and abs(frame.mean() / alone.mean() - 1) < 0.01 and abs(frame.mean() / plain.mean() - 1) < 0.01, (
         'custom camera reused', preferences.device, reused, frame.mean(), alone.mean(), plain.mean())
 preferences.device, flex.Flex.answer = device, trace
-# Temporal reuse runs on the first frame of a viewport's or animation's view alone: a still image's samples accumulate
-# independently, its error at 16 samples half that at 4 as for independent samples (the chain of reuse it replaced
-# kept 0.7 of it), on OptiX and Vulkan
+# Temporal reuse runs on a viewport's view's first frame and through an animation's frames, never across a still
+# image's samples: they accumulate independently, its error at 16 samples half that at 4 as for independent samples
+# (the chain of reuse it replaced kept 0.7 of it), on OptiX and Vulkan
 scene = opened('accumulated')
 scene.flex_denoise, scene.render.resolution_x, scene.render.resolution_y = False, 64, 64
 scene.camera = add(bpy.data.cameras.new('accumulated'), (0, -4, 3), (0.93, 0, 0))
