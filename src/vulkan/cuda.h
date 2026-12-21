@@ -290,6 +290,9 @@ inline CUresult cuMemcpyHtoD(CUdeviceptr dst, const void* src, size_t bytes) {
     return 0;
 }
 
+// Host memory is never pinned: a copy to it goes through mapped memory of the device's own
+inline CUresult cuMemHostRegister(void*, size_t, unsigned) { return 0; }
+inline CUresult cuMemHostUnregister(void*) { return 0; }
 inline CUresult cuMemcpyDtoH(void* dst, CUdeviceptr src, size_t bytes) {
     const auto [allocation, offset] = find(src);
     for (size_t done = 0; done < bytes; done += STAGING) {
