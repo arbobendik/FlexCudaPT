@@ -327,6 +327,7 @@ static __device__ __forceinline__ bool fcptRoughGlassUsed() { return true; }
 static __device__ __forceinline__ bool fcptCameraMediaUsed() { return used(CAMERA_MEDIUM); }
 static __device__ __forceinline__ bool fcptSubsurfaceUsed() { return true; }
 static __device__ __forceinline__ bool fcptFogSkyUsed() { return used(FOG_SKY); }
+static __device__ __forceinline__ bool fcptMediaUsed() { return used(DENSE); }  // Folding them out where none is
 static __device__ __forceinline__ bool fcptPassesSeen() { return true; }
 // The sphere about the scene's triangles and strands (main.cpp's boundingSphere): its center and radius
 static __device__ float4 fcptSceneSphere() {
