@@ -19,7 +19,7 @@ constexpr int STACK = SHALLOW ? 40 : 64, SLOTS = SHALLOW ? 16 : 32;
 extern "C" __constant__ Params params;
 constexpr float PI = 3.14159265f;
 constexpr float INV_PI = 0.3183098861837907f;
-#ifdef STANDIN
+#if defined(STANDIN) || !defined(NATIVE)
 #define SHADE_INLINE __noinline__
 #else
 #define SHADE_INLINE __forceinline__
