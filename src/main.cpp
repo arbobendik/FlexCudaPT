@@ -19,7 +19,6 @@
 #include <string>
 #include <fcntl.h>
 #include <sys/file.h>
-#include <sys/resource.h>
 #include <pwd.h>
 #include <spawn.h>
 #include <filesystem>
@@ -35,7 +34,7 @@
 #include "dlss.h"
 #endif
 
-// Whether a scene's module, while it compiles, has the generic one stand in: OptiX's compile runs as tasks beside
+// Whether a scene's module, while it compiles, has its stand-in stand in: OptiX's compile runs as tasks beside
 // frames; Vulkan compiles a pipeline whole, at once, so there each scene takes its own as before
 // Whether the temporal round queues its shifts, Vulkan's faster way; OptiX's restir_temporal makes them itself
 #ifdef VK_VERSION_1_0
@@ -56,6 +55,7 @@ constexpr bool programmed(unsigned pass) {
 // Frames a persisting view without reservoirs of its own runs past its samples, to fill them: their colours dropped
 constexpr unsigned WARMUP = 4;
 constexpr unsigned NATIVE_AFTER = 8; // Launches of the scene's steps whose calls choose its native programs
+constexpr unsigned CACHED_WAIT = 100; // ms a frame awaits a scene's module OptiX's cache may hold, before a stand-in
 constexpr unsigned NATIVE_WAIT = 500; // ms a frame awaits a cached native tier's modules
 constexpr size_t PARAMS_SIZE = offsetof(Params, noise) + sizeof(unsigned); // An op set's bytes, without its padding
 
@@ -305,10 +305,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // freed, as its workers wait on it to the end
     struct Workers {
         std::vector<OptixTask> tasks; std::mutex mutex; std::condition_variable changed;
-        bool yielding; // The warm-up's: each task waits while a renderer awaits its own compile
     };
     Workers& workers = *new Workers{};
-    // OptiX's disk cache, by the user's name, where a renderer awaiting its own compile holds busy shared
+    // OptiX's disk cache, by the user's name
     // Wavefront path regeneration, where a view regenerates (FLEX_WAVE=N): a sample's paths walk in waves of the
     // regenerating module, wave k's walks suspending at vertex k + 1 for k < N and the last's walking to their ends
     // (N = 0: one wave), the live paths sorted by their keys between waves, or compacted in index order under
@@ -325,17 +324,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     const char* cacheDirectory = std::getenv("OPTIX_CACHE_PATH");
     const std::string cache = cacheDirectory ? std::string(cacheDirectory)
         : "/var/tmp/OptixCache_" + std::string(getpwuid(getuid())->pw_name);
-    const int busy = open((cache + "/flex-busy.lock").c_str(), O_CREAT | O_RDWR, 0644);
-    for (unsigned k = 0; k < std::max(1u, std::thread::hardware_concurrency()); ++k) std::thread([&workers, busy] {
+    for (unsigned k = 0; k < std::max(1u, std::thread::hardware_concurrency()); ++k) std::thread([&workers] {
         std::unique_lock lock(workers.mutex);
         while (true) {
             workers.changed.wait(lock, [&] { return !workers.tasks.empty(); });
             const OptixTask task = workers.tasks.back();
             workers.tasks.pop_back();
             lock.unlock();
-            while (workers.yielding && flock(busy, LOCK_EX | LOCK_NB))
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            if (workers.yielding) flock(busy, LOCK_UN);
             OptixTask more[16];
             unsigned count = 0;
             CHECK(optixTaskExecute(task, more, std::size(more), &count));
@@ -615,31 +610,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         if (tier->bdpt.module) CHECK(optixModuleDestroy(tier->bdpt.module));
         delete tier;
     };
-    // The generic module, every op compiled in: bound to no scene, compiled once per release by the warm-up Blender
-    // starts, then found in OptiX's disk cache. Taken only if found there: this renderer compiles none of it
-    if (!std::strcmp(argv[1], "warm")) { // Blender's warm-up, at its start: the generic module into OptiX's disk cache,
-        // at the lowest priority, by one warm-up at a time, none if it is there already, yielding to renderers
-        if (flock(open((cache + "/flex-warm.lock").c_str(), O_CREAT | O_RDWR, 0644), LOCK_EX | LOCK_NB)) return 0;
-        CHECK(setpriority(PRIO_PROCESS, 0, 19));
-        workers.yielding = true;
-        Tier tier{.params = {{~0ull, ~0ull}}, .quick = true};
-        const OptixTask first = begin(tier);
-        if (!compiled(tier.module)) give(first), finish(tier);
-        return 0;
-    }
-    flock(busy, LOCK_SH); // From its start to its own compile: the warm-up yields
-    Tier* generic = nullptr;
-    std::future<void> linking; // The generic's programs and pipeline, linked beside the scene's export, or a module's
-    // compiled at once, beside its scene's load
-    if (tiered) {
-        Tier* tier = new Tier{.params = {{~0ull, ~0ull}}, .quick = true};
-        start(*tier);
-        if (compiled(tier->module))
-            generic = tier, linking = std::async(std::launch::async, [&linked, tier] { linked(*tier); });
-        else drop(tier);
-    }
+    std::future<void> linking; // A module's programs and pipeline, compiled at once, linked beside its scene's load
     Tier* special = nullptr; // The module of the scene's op set, launches taking it once compiled
-    Tier* interim = nullptr; // Its stand-in's, standing in without a generic until it is
+    Tier* interim = nullptr; // Its stand-in's, standing in until it is
     // The scene's native programs: once its steps ran so many launches, those chosen by their calls are compiled by a
     // helper process, into a tier of the special's params that launches take once compiled, until the steps change
     std::vector<std::pair<CUmipmappedArray, CUtexObject>> bakes; // The bakes' textures, their readers filter through
@@ -830,7 +803,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         scene.waveState = scene.waveRestir = nullptr, scene.waveKeys = scene.wavePerm = nullptr;
     };
 #endif
-    // The scene's module of the op set next: another's its own, one still compiling taken back, the generic standing in
+    // The scene's module of the op set next: another's its own, one still compiling taken back, a stand-in rendering
     // as it compiles, or without one awaited; meanwhile, what else changed loads as those compile
     const auto retier = [&](const Params& next, const auto& meanwhile) {
         const bool another = !special || std::memcmp(&next, &special->params, PARAMS_SIZE);
@@ -844,8 +817,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (again != retiring.end()) special = *again, retiring.erase(again);
             else special = new Tier{.params = next}, give(begin(*special)); // Its compile, to the workers
             last = std::exchange(interim, nullptr);
-            if (tiered && !generic && !compiled(special->module)) // Its module from the stand-in PTX, quicker, stands
-                interim = new Tier{.params = next, .quick = true}, give(begin(*interim)); // in: its tasks taken first
             if ((early = compiled(special->module) && !special->pipeline))
                 linking = std::async(std::launch::async, [&linked, tier = special] { linked(*tier); });
         }
@@ -856,26 +827,40 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 OptixModuleCompileState state;
                 CHECK(optixModuleGetCompilationState(special->module, &state));
                 return state != OPTIX_MODULE_COMPILE_STATE_NOT_STARTED;
-            });
+            }); // And up to CACHED_WAIT ms for it compiled, as one OptiX's cache holds is: no stand-in begun beside it
+            workers.changed.wait_for(lock, std::chrono::milliseconds(CACHED_WAIT),
+                [&] { return compiled(special->module); });
             lock.unlock();
+            // Its module from the stand-in PTX, quicker, stands in once its own's first task ran (one OptiX's cache
+            // holds is taken at once)
+            if (tiered && !compiled(special->module))
+                interim = new Tier{.params = next, .quick = true}, give(begin(*interim));
             if (interim && compiled(special->module)) retiring.push_back(std::exchange(interim, nullptr)); // Not needed
             if (interim) finish(*interim), linked(*interim);
-            if (!generic && !interim) finish(*special);
-            if (early || (!compiled(special->module) && generic)) linking.wait(); // Linked early, or standing in
+            if (!interim) finish(*special);
+            if (early) linking.wait(); // Linked early
             if (compiled(special->module) && !special->pipeline) linked(*special);
-            use(compiled(special->module) ? *special : interim ? *interim : *generic);
+            use(compiled(special->module) ? *special : *interim);
             if (last) drop(last);
-            flock(busy, compiled(special->module) ? LOCK_UN : LOCK_SH); // Awaiting its own: the warm-up yields
+        }
+    };
+    const auto swapNative = [&] { // The native tier once compiled: at a frame's start, or before a batch
+        if (native && pipeline == special->pipeline && compiled(native->module)) { // Linked once, a kept tier already
+            if (!native->pipeline) linked(*native);
+            use(*native);
+        }
+    };
+    const auto swapSpecial = [&] { // The scene's module once compiled: at a frame's start, or a stand-in's batch's
+        if (special && pipeline != special->pipeline && (!native || pipeline != native->pipeline)
+            && compiled(special->module)) {
+            linked(*special), use(*special);
+            if (interim) drop(interim), interim = nullptr;
         }
     };
     for (unsigned done = 0, launched, kind; receive(&kind, sizeof(kind), 1); std::fflush(stdout)) {
         // At a frame's start, every launch before it ended: the scene's module swapped in once compiled, its renders
         // a stand-in's to rounding; those of earlier op sets dropped once compiled
-        if (special && pipeline != special->pipeline && (!native || pipeline != native->pipeline)
-            && compiled(special->module)) {
-            linked(*special), use(*special), flock(busy, LOCK_UN);
-            if (interim) drop(interim), interim = nullptr;
-        }
+        swapSpecial();
 #ifndef VK_VERSION_1_0
         const auto adopt = [&] { // The PTX cached, compiled as the special's module
             if (kept && kept->cached == cached) { // Kept from earlier steps: taken again, its modules as they are
@@ -937,10 +922,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     helper = 0, std::filesystem::remove_all(helping); // None started (this build replaced), none left
             }
         }
-        if (native && pipeline == special->pipeline && compiled(native->module)) { // Linked once, a kept tier already
-            if (!native->pipeline) linked(*native);
-            use(*native);
-        }
+        swapNative();
 #endif
         std::erase_if(retiring, [&](Tier* tier) {
             return compiled(tier->module) && settled(tier->regenModule) && settled(tier->waves[0].module)
@@ -1277,9 +1259,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             warm = done == samples; // Past the samples, each reusing the last: the samples' own stay independent
             if (warm && !held) held = copy((CUdeviceptr)scene.accumulation);
             [[maybe_unused]] bool waving = false; // This sample's paths in waves, of the tier's wave module
+            swapSpecial(), swapNative(); // The faster module once compiled, before each batch too
 #ifndef VK_VERSION_1_0
             // Regenerating once the tier's regenerating module compiled, begun at the view's first launch on the tier
-            // Not on the generic or a stand-in, nor on a native tier without its own regenerating half (adopted before
+            // Not on a stand-in, nor on a native tier without its own regenerating half (adopted before
             // that half was stored): its regenerated samples would run another tier's code than its others
             if (regenerating && (current == special || (current == native && !native->regenPtx.empty()))
                 && !current->regenModule) beginRegen(*current);
