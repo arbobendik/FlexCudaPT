@@ -4821,7 +4821,9 @@ for name, edit in (('values and visibility', lambda: (setattr(floor.inputs['Base
         ('fewer samples', lambda: setattr(scene, 'flex_samples', 8)),
         ('camera and a value', lambda: (setattr(scene.camera, 'location', (0.05, 0, 2)),
         setattr(scene.camera.data, 'lens', scene.camera.data.lens + 2),
-        setattr(floor.inputs['Base Color'], 'default_value', (0.3, 0.6, 0.2, 1))))):
+        setattr(floor.inputs['Base Color'], 'default_value', (0.3, 0.6, 0.2, 1)))),
+        ('its first medium, by subsurface scattering', lambda: (setattr(bpy.data.objects['kept floor'].modifiers.new(
+        'solid', 'SOLIDIFY'), 'thickness', 0.1), setattr(floor.inputs['Subsurface Weight'], 'default_value', 1)))):
     render()  # The engine kept for the edit
     edit()
     kept = render()
