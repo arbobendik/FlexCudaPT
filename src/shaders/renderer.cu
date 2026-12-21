@@ -10,11 +10,6 @@ constexpr int SLOTS = 32; // Values a program keeps for reuse
 extern "C" __constant__ Params params;
 constexpr float PI = 3.14159265f;
 constexpr float INV_PI = 0.3183098861837907f;
-#ifdef STANDIN
-#define SHADE_INLINE __noinline__
-#else
-#define SHADE_INLINE __forceinline__
-#endif
 __device__ float3 operator+(float3 a, float3 b) { return make_float3(a.x + b.x, a.y + b.y, a.z + b.z); }
 __device__ float3 operator-(float3 a, float3 b) { return make_float3(a.x - b.x, a.y - b.y, a.z - b.z); }
 __device__ float3 operator-(float3 a) { return make_float3(-a.x, -a.y, -a.z); }
@@ -980,7 +975,7 @@ OP op_DIELECTRIC(float3 a, float3 b) { return make_float3(1, 1, 1) * fresnel(fab
 #include "native.cuh"
 #endif
 // Surface the program resolves to at the point; at a hot call site, counted, and a native program's own code if any
-template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& scene, unsigned program, float3 normal,
+template <bool HOT = false> __device__ __noinline__ Surface shade(const Scene& scene, unsigned program, float3 normal,
     SlangMatrix<float, 3, 3> tbn, const Point& point, float3 incoming, bool backfacing, const Ray& ray,
     const Info& info, float material = 0) {
     Shading x{scene, program, normal, tbn, point, incoming, backfacing, ray, info, material};

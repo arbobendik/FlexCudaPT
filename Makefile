@@ -51,7 +51,7 @@ SHADER_SOURCES := src/shaders/renderer.cu src/shaders/renderer.h src/shaders/ada
 # renderer.cu under the macros its variant's name holds
 build/%.ptx: $(SHADER_SOURCES)
 	mkdir -p build
-	$(NVCC) $(PTXFLAGS) $(if $(findstring extended,$*),-DEXTENDED) $(if $(findstring standin,$*),-DSTANDIN) \
+	$(NVCC) $(PTXFLAGS) $(if $(findstring extended,$*),-DEXTENDED) \
 		$(if $(findstring regen,$*),-DREGEN_MODULE) $(if $(findstring wave,$*),-DWAVE_MODULE) \
 		$(if $(findstring bdpt,$*),-DBDPT_MODULE) $< -o $@
 build/noise.ptx: src/shaders/noise.cu $(SHADER_SOURCES)
