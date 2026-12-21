@@ -3756,8 +3756,10 @@ class Flex(bpy.types.RenderEngine):
                 and scalar(3) is not None and scalar(3) <= 0.15 and isinstance(surface[0], tuple)
                 and surface[0] == ('NORMAL',) and not (len(surface) > 16 and marks(surface[16], 'ANISOTROPIC'))
                 and not (len(surface) > 25 and marks(surface[25], 'COAT')))
+            solid = opaque and scalar(5) == 0 and not any(len(surface) > k and marks(surface[k], name)
+                for k, name in ((13, 'TRANSLUCENT'), (20, 'HAIR')))
             hints[first] = max(emitted, 1e-6 if isinstance(surface[4], tuple) else 0)
-            return hints[first], first, int(opaque) | (64 * int(caster))
+            return hints[first], first, int(opaque) | (64 * int(caster)) | (128 * int(solid))
         rows = {None: program(GRAY)}  # Rows of the surface each material renders; an empty slot renders gray
         subsurface = set()  # Materials whose subsurface scattering asked for their object's closedness: on open objects
         variant = lambda material: (material, None) if material in subsurface and not SEALING['closed'] else material
@@ -3830,7 +3832,7 @@ class Flex(bpy.types.RenderEngine):
         # one filling a volume in bit 3 instead, its faces met by shadow rays, which pass it and its medium whole
         dark = lambda ob: ob.type == 'LIGHT' and not ob.data.use_shadow
         tabled = lambda shades, ob, filling=False: numpy.array([(*row[:2], not ob.visible_camera, 8 if filling
-            else 2 | dark(ob) << 2 if not ob.visible_shadow or dark(ob) else row[2], row[3] if len(row) > 3 else row[1])
+            else 2 | dark(ob) << 2 | int(row[2]) & 128 if not ob.visible_shadow or dark(ob) else row[2], row[3] if len(row) > 3 else row[1])
             for row in shades])  # Per slot a material
         pathed = lambda ob: [(system, m) for m in ob.modifiers if ob.type == 'MESH' and m.type == 'PARTICLE_SYSTEM'
             and (system := m.particle_system).settings.type == 'HAIR' and system.settings.render_type == 'PATH'
