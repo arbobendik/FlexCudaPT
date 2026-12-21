@@ -1017,6 +1017,7 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
         CASE(TOON) break;
         CASE(DISPERSION) break;
         CASE(COAT) break;
+        CASE(DENSE) break;
         CASE(CLOSURES) break;
         CASE(HAIR) top[-1] = op_HAIR(x, top[-1]); break;
         CASE(UV) *top++ = op_UV(x); break;
@@ -1523,7 +1524,7 @@ __device__ unsigned fills(const Scene& scene, unsigned instance, unsigned triang
 }
 // Whether a face bounds a volume: shaded dense, or always of a varying one
 __device__ bool encloses(const Scene& scene, const Surface& surface, unsigned instance) {
-    return surface.density > 0 || used(MEDIUM) && scene.instances[instance].majorant != 0;
+    return used(DENSE) && (surface.density > 0 || used(MEDIUM) && scene.instances[instance].majorant != 0);
 }
 // Coefficients of a varying medium at a point inside, by its material's volume there
 __device__ Medium inside(const Scene& scene, unsigned material, float3 p, float3 direction, const Ray& ray,
