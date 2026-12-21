@@ -2282,6 +2282,49 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     behind.collection.objects.unlink(dim)
 preferences.device = device
 
+# Shadow rays past a layer passing light meet what blocks them whole first: a white floor under the absorber, a pane
+# passing half and an opaque plate over the half x < 0, lit by a sun of pi straight down and seen from between floor and
+# absorber, reads 0 under the plate and exp(-2) / 2 beside it; and, bit for bit, the same with the plate's mesh holding
+# a clear triangle too, far aside, whose instance no longer blocks whole, so that its rays pass layer by layer
+blocked = new('blocked', sky=(0, 0, 0))
+blocked.cycles.max_bounces = 0
+def sheet(name, size, location, kind, color):  # A grid of a BSDF alone
+    data = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    bmesh.ops.create_grid(bm, size=size / 2)
+    bm.to_mesh(data)
+    data.materials.append(bpy.data.materials.new(name))
+    tree = data.materials[0].node_tree
+    tree.nodes.remove(tree.nodes['Principled BSDF'])
+    (bsdf := tree.nodes.new(kind)).inputs['Color'].default_value = (*3 * (color,), 1)
+    tree.links.new(bsdf.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+    return add(data, location, into=blocked)
+sheet('blocked floor', 8, (0, 0, -1.5), 'ShaderNodeBsdfDiffuse', 1)
+blocked.collection.objects.link(bpy.data.objects.new('blocked fog', mesh))
+pane = sheet('blocked pane', 8, (0, 0, 1.2), 'ShaderNodeBsdfTransparent', 0.5)
+plate = sheet('blocked plate', 8, (-4, 0, 1.5), 'ShaderNodeBsdfDiffuse', 1)
+add(bpy.data.lights.new('blocked sun', 'SUN'), (0, 0, 0), into=blocked).data.energy = math.pi
+bpy.data.lights['blocked sun'].angle = 0
+blocked.camera = add(bpy.data.cameras.new('blocked camera'), (0, 0, -1.1), into=blocked)
+blocked.camera.data.type, blocked.camera.data.ortho_scale = 'ORTHO', 1.5
+blocked.camera.data.clip_start = 0.01
+shut = {}
+for clear in (False, True):
+    if clear:
+        plate.data.materials.append(pane.data.materials[0])
+        bm = bmesh.new()
+        bm.from_mesh(plate.data)
+        bm.faces.new([bm.verts.new(corner) for corner in ((50, 0, 0), (51, 0, 0), (50, 1, 0))]).material_index = 1
+        bm.to_mesh(plate.data)
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        seen = render(blocked)
+        under, beside = seen[:, :SIZE // 2 - 2], seen[:, SIZE // 2 + 2:]
+        assert under.max() == 0 and abs(beside.mean() / (math.exp(-2) / 2) - 1) < 0.03, ('blocked past layers',
+            preferences.device, clear, under.max(), beside.mean())
+        assert numpy.array_equal(shut.setdefault(preferences.device, seen), seen), ('blocked alike layer by layer',
+            preferences.device)
+preferences.device = device
+
 # Light leaving a medium within a surface's margin of its face: the cube scattering all it meets, white, of density
 # 1e4, under an angle-0 sun of pi straight down and seen straight down, once, reads (1 - exp(-4e4)) / 8 = 1 / 8 by its
 # single scattering, the most from vertices within 1e-4 of the top face, whose shadow rays must leave it there
