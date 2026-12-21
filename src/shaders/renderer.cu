@@ -596,9 +596,14 @@ __device__ Point shifted(const Scene& scene, const Point& point, const Ray& ray,
 #ifdef EXTENDED
 __device__ __noinline__ float3 triangled(const Scene& scene, const Point& point, bool backfacing, int output);
 #endif
-// Whether the scene's programs take the step
+// Whether the scene's programs take the step: a native tier's known as it compiles, so that it compiles none of the
+// others' code
 __device__ bool used(unsigned code) {
+#ifdef HAS_OP
+    return HAS_OP(code);
+#else
     return params.ops[code >> 6] >> (code & 63) & 1;
+#endif
 }
 #ifdef EXTENDED // Whether an instance holds strands; a camera with its panorama
 #define STRAND(scene, i) (scene.instances[i].world == STRANDS)
