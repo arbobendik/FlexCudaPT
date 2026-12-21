@@ -124,7 +124,8 @@ struct BSDFMaterial {
     OPT_V(COAT, float, 31, 3, 100) coat_roughness = 0.03f; OPT_V(COAT, float, 32, 3, 2) coat_ior = 1.5f;
     OPT_F3(COAT, 33, 1) coat_tint{1, 1, 1}; OPT_F3(COAT, 34, 0) coat_normal{0, 0, 0};
 };
-// Initial light power hint, refined over each triangle by the lights pass; hidden surfaces let camera rays through.
+// Initial light power hint, refined over each triangle by the lights pass; hidden surfaces (bit 0) let camera rays
+// through, the triangle's instance in the bits above: 2^31 of them, 8 times what one OptiX acceleration structure takes.
 // Opaque ones block shadow rays whatever the point; bit 1 marks a surface they pass whole, its instance outside their
 // mask, bit 2 a light whose shadow rays pass all. Light sampling shades the program of its emission alone.
 constexpr unsigned SHADOWS = 1, MANIFOLD_CASTER = 64; // Visibility bit of shadow rays; bit 6 of Material.opaque marks casters
@@ -206,7 +207,7 @@ constexpr int PAIRING_SIZES[] = {254, 230, 210};
 // trails.
 struct Scene {
     float4* accumulation; unsigned long long handle; float3 *vertices, *normals, *generated, *objects; float2* uvs;
-    float4 *colors, *tangents; Instance* instances; float4* attributes; float* passes; unsigned instanceCount;
+    float4 *colors, *tangents; Instance* instances; float4* attributes; float* passes;
     unsigned box; // The instance of the world's box, NONE without
     Material* materials; LightNode* lights; unsigned long long* trails; Op* ops; float4* texels; unsigned count; Camera camera;
     ReservoirTail *previous, *initial, *temporal; uint4 *previousHead, *initialHead, *temporalHead;
