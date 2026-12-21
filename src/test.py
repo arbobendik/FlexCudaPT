@@ -3333,7 +3333,8 @@ drawn = view_of(failing, alone, context)
 assert numpy.allclose(drawn[..., :3].mean((0, 1)), 1, atol=0.01), ('exported anew', drawn[..., :3].mean((0, 1)))
 
 # A camera that moved changes no step, as each request carries it: with a value changed, the update Blender reports
-# pipes the steps; with an object parented to it, moved too, the moves, then the steps; alone, nothing
+# pipes the steps; with an object parented to it, moved too, the moves, then the steps; alone, nothing. Nor does a
+# Grease Pencil, but where a texture is read in its coordinates, a mesh is its child or its geometry nodes instance one
 def cameraed():  # A moved camera's updates
     shown, moving = bpy.context.window.scene, opened('moved camera')
     moving.camera = bpy.data.objects.new('moved camera', bpy.data.cameras.new('moved camera'))
@@ -3352,8 +3353,8 @@ def cameraed():  # A moved camera's updates
     exporter.start = lambda depsgraph, keeping=False: Viewport.engine.start(exporter, depsgraph, keeping)
     def piped():  # The kind start() pipes first on the updates Blender reports, each message's kind in kinds
         run = lambda _, graph: Viewport.engine.start(exporter, graph)
-        kinds[:], exporter.requests = [], types.SimpleNamespace(writelines=lambda parts: kinds.append(struct.unpack(
-            '<I', (parts := [*parts])[0][:4])[0]))
+        kinds[:], exporter.requests = [], types.SimpleNamespace(write=len, writelines=lambda parts: kinds.append(
+            struct.unpack('<I', (parts := [*parts])[0][:4])[0]))
         updating(run)
         return kinds[0] if kinds else None
     moving.camera.location.x, color.default_value = 0.5, (0.2, 0.4, 0.6, 1)
@@ -3364,6 +3365,33 @@ def cameraed():  # A moved camera's updates
     assert piped() == flex.STEPS, 'camera moved, a value changed'
     moving.camera.location.x = 1.5
     assert piped() is None, 'camera moved alone'
+    pencil = bpy.data.objects.new('moved pencil', bpy.data.grease_pencils.new('moved pencil'))
+    moving.collection.objects.link(pencil)
+    piped()
+    pencil.location.x = 1
+    pencil.data.update_tag()
+    assert piped() is None, 'a Grease Pencil, which draws nothing'
+    meshes[1].parent = pencil
+    piped()
+    pencil.location.x = 2
+    assert piped() == flex.UPDATE, "a Grease Pencil's child moved"
+    nodes = meshes[0].data.materials[0].node_tree.nodes
+    (coordinates := nodes.new('ShaderNodeTexCoord')).object = pencil
+    piped()
+    pencil.location.x = 3
+    assert piped() == flex.SCENE, 'a texture in the coordinates of a Grease Pencil'
+    nodes.remove(coordinates)
+    tree = bpy.data.node_groups.new('moved pencil', 'GeometryNodeTree')
+    tree.interface.new_socket('Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    line, instances, info, out = (tree.nodes.new(name) for name in ('GeometryNodeMeshLine',
+        'GeometryNodeInstanceOnPoints', 'GeometryNodeObjectInfo', 'NodeGroupOutput'))
+    info.inputs['Object'].default_value = meshes[0]
+    for a, b in ((line.outputs[0], instances.inputs['Points']), (info.outputs['Geometry'],
+            instances.inputs['Instance']), (instances.outputs[0], out.inputs[0])): tree.links.new(a, b)
+    pencil.modifiers.new('moved pencil', 'NODES').node_group = tree
+    piped()
+    line.inputs['Offset'].default_value = (0, 1, 1)
+    assert piped() == flex.SCENE, "a Grease Pencil's instances"
     bpy.context.window.scene = shown
 cameraed()
 
