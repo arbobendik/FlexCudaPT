@@ -61,7 +61,7 @@ static const uint SHADOWS = 1, MANIFOLD_CASTER = 64; // Visibility bit of shadow
 static const uint BLOCKERS = 4; // Visibility bit of instances whose every triangle blocks shadow rays
 struct SceneMaterial { float emitted; uint program, hidden, opaque, emission; };
 struct Info { float location[3], color[4], index, random, axes[9]; uint attributes; };
-struct LightNode { float3 low, high, w; float phi, cos_theta_o; uint child, instance; uint8_t leaf; };
+struct LightNode { float3 low, high, w; float phi, cos_theta_o; uint child, instance; uint8_t leaf; uint2 padding; };
 // texspace: location and size of the mesh's texture space; majorant: its volume's largest extinction
 static const uint STRANDS = 2; // An instance's world flag of strands, in its object's space
 static const uint LAMPS = 3, LAMPED = 2; // The lamps' instance's world flag, a box each, and their visibility bit
@@ -1964,7 +1964,7 @@ struct VkScene : IScene {
     uint4 lightNode(uint n) {
         const LightNode node = scene.lights[n];
         return uint4(min(uint(node.leaf), 2), node.instance,
-            node.leaf >= 2 ? 0 : node.child - scene.instances[node.instance].first, max(uint(node.leaf), 2) - 2);
+            node.leaf == 1 ? node.child - scene.instances[node.instance].first : 0, max(uint(node.leaf), 2) - 2);
     }
     uint lightSecond(uint n) { return scene.lights[n].child; }
     // A light's slot, its triangle's number or a lamp's material's; none of a strand
