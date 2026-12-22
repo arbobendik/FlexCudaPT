@@ -3929,8 +3929,8 @@ assert all(node.id_data.is_evaluated for node in module['SOURCES'].values() if i
     'tables read from evaluated nodes'
 # A kept engine under two skies, an emitter of one's colour tinted by the other's edited between two F12s with no
 # export between, pipes steps alone, which the renderer reads as piped: its second F12 is a new engine's; so a kept
-# viewport's draw after the same edit. Steps it can't read leave it waiting: its renderers killed after 60 s, the row
-# fails
+# viewport's draw after the same edit, both without ReSTIR, whose history the new one lacks. The edit shows: the plane
+# lies over the others and reflects. Steps it can't read leave it waiting: its renderers killed after 60 s, the row fails
 scene.camera.location, scene.camera.rotation_euler = (0, 0, 3), (0, 0, 0)
 scene.camera.data.sensor_width, scene.camera.data.lens = 36, 50
 material = bpy.data.materials['glowing']
@@ -3938,6 +3938,8 @@ roughness = material.node_tree.nodes['Principled BSDF'].inputs['Roughness']
 tint = material.node_tree.nodes.new('ShaderNodeTexSky')
 tint.sky_type, tint.turbidity = 'HOSEK_WILKIE', 5
 material.node_tree.links.new(tint.outputs['Color'], material.node_tree.nodes['Principled BSDF'].inputs['Base Color'])
+material.node_tree.nodes['Principled BSDF'].inputs['Metallic'].default_value = 1
+bpy.data.objects['glowing'].location.z, reuse, scene.flex_restir = 1, scene.flex_restir, False
 depsgraph = bpy.context.evaluated_depsgraph_get()
 context = types.SimpleNamespace(region=region, region_data=types.SimpleNamespace(view_matrix=scene.camera.matrix_world
     .inverted(), window_matrix=scene.camera.calc_matrix_camera(depsgraph, x=SIZE, y=SIZE), view_perspective='CAMERA'),
@@ -3958,19 +3960,21 @@ def watched(f, *args):  # f(*args), its renderers killed if it takes past 60 s
     return value
 for device in ('OPTIX', 'VULKAN'):
     preferences.device = device
-    scene.render.use_persistent_data, roughness.default_value = True, 0.5
-    render()
+    scene.render.use_persistent_data, roughness.default_value = True, 0.1
+    before = render()
     roughness.default_value = 0.6
     shown = watched(render)
     scene.render.use_persistent_data = False
     assert numpy.allclose(shown, render(), atol=2e-3), ('kept sky', device)
-    roughness.default_value = 0.5
+    assert (abs(shown - before) > 4e-3).any(-1).mean() > 0.1, ('kept sky unchanged', device, abs(shown - before).max())
+    roughness.default_value = 0.1
     sky_drawn(kept := Viewport(), bpy.context.evaluated_depsgraph_get())
     roughness.default_value = 0.6
     depsgraph = bpy.context.evaluated_depsgraph_get()
     edit = updated(depsgraph, material, is_updated_transform=False)
     assert numpy.allclose(watched(sky_drawn, kept, edit), sky_drawn(Viewport(), depsgraph), atol=2e-3), \
         ('kept sky viewport', device)
+bpy.data.objects['glowing'].location.z, scene.flex_restir = 0, reuse
 
 # A thin slab of a medium scattering 0.01 of what crosses it and absorbing nothing, lit from below by a parallel sun 30
 # degrees off the straight-up view of an orthographic camera above, scatters it once: its radiance follows its phase
