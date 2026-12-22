@@ -333,6 +333,16 @@ static __device__ __forceinline__ bool fcptMediaUsed() { return used(DENSE); }  
 // Whether the walk shades a light sample's emitter only once its shadow ray lets light through: on OptiX, where many
 // emitters each shaded before the test cost more than the test's branch
 static __device__ __forceinline__ constexpr bool fcptShadowFirst() { return true; }
+static __device__ __forceinline__ bool fcptShadowlessUsed() { return used(SHADOWLESS); }
+// Whether shadow rays to a light, none the sky, pass the surface hit whole, 1, and it glows, of the light's object, 2
+static __device__ unsigned fcptShadowless(FKHit hit, FKHit light) {
+    const Scene& scene = hookScene();
+    const bool lit = light.instance_index != NONE;
+    if (lit && scene.materials[fcptLightSlot(light)].opaque & 4) return 1;  // A lamp casting none, past all
+    const Material& material = scene.materials[key(scene, nativeHit(hit))];
+    if (!(material.opaque & 10)) return 0;
+    return lit && !light.is_point_light && light.instance_index == hit.instance_index && material.emitted > 0 ? 2 : 1;
+}
 // Whether the world reads Light Path, so that a sky sample asks it as each lobe's ray at the next depth sees it
 static __device__ __forceinline__ bool fcptWorldReadsPath() { return used(WORLD_PATH); }
 // Whether the walk flags an escape's lobe, for the denoising guides following escapes: where they are compiled in
