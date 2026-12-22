@@ -15,7 +15,8 @@ SPREAD_ZERO = math.radians(5)  # An area light's spread of 0, a parallel beam no
 # Directions evenly over the sphere, a Fibonacci lattice's 64, over which a light reading its incoming direction emits
 SPHERE = [numpy.array((math.sqrt(1 - z * z) * math.cos(k * math.pi * (3 - math.sqrt(5))), math.sqrt(1 - z * z)
     * math.sin(k * math.pi * (3 - math.sqrt(5))), z)) for k in range(64) for z in [1 - (2 * k + 1) / 64]]
-VIEWPORT_SAMPLES = 4  # Per redraw
+VIEWPORT_SAMPLES = 4  # Per redraw, one where a sample takes longer than SLOW_SAMPLE seconds
+SLOW_SAMPLE = 0.25
 RENDER_SAMPLES = 64  # At most, per update of a final render
 SLOTS = 32  # Values a program keeps for reuse, as the shader's
 MAX_BOUNCES = 30  # Of each kind a path takes at most: FlexKernels' LAST_VERTEX, past which no path goes
@@ -3317,6 +3318,7 @@ class Flex(bpy.types.RenderEngine):
     # once the engine drops them, the renderer reads the end of its input and exits.
     def spawn(self):
         self.device = device()  # That of the renderer, which the preference may change since
+        self.pace = 0  # Seconds a sample of the viewport's last redraw, none before
         process = subprocess.Popen((BINARY + '-vulkan' * (self.device == 'VULKAN'), str(self.shared.fileno()),
             str(os.getpid())) + ('headless',) * bpy.app.background,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, pass_fds=(self.shared.fileno(),),
@@ -4494,11 +4496,15 @@ class Flex(bpy.types.RenderEngine):
         # Traced below its size by DLSS's factor
         shown = settings(scene, True, self.device, region.width, region.height)
         factor = [*UPSCALES.values()][shown[-3]]
+        start = time.monotonic()
+        # Without ReSTIR on OptiX still four: paths regenerate over a redraw's samples, which a single one can't
+        slow = self.pace >= SLOW_SAMPLE and (shown[0] or self.device != 'OPTIX')
         launched, sums = self.trace(max(1, int(region.width / factor)), max(1, int(region.height / factor)),
-            sampling(scene, True, True), VIEWPORT_SAMPLES, shown, context.region_data.view_matrix.inverted(),
-            context.region_data.window_matrix, camera.evaluated_get(depsgraph) if camera else None,
-            context.space_data.clip_end)
+            sampling(scene, True, True), 1 if slow else VIEWPORT_SAMPLES, shown,
+            context.region_data.view_matrix.inverted(), context.region_data.window_matrix,
+            camera.evaluated_get(depsgraph) if camera else None, context.space_data.clip_end)
         if launched:
+            if self.texture: self.pace = (time.monotonic() - start) / launched  # Past the first, which awaits the scene
             pixels = (sums * (1 / sums[0, 0, 3])).ravel()
             self.texture = gpu.types.GPUTexture(sums.shape[1::-1], format='RGBA32F',
                 data=gpu.types.Buffer('FLOAT', len(pixels), pixels))
