@@ -3877,6 +3877,47 @@ for device in ('OPTIX', 'VULKAN'):
         for i, ob in enumerate(layers): ob.hide_render, ob.location.z = i >= n, 1 + i * spacing
         assert numpy.isclose(render().mean() / open_, 0.5 ** n, rtol=0.02), f'layers {device} {n} {spacing}'
 
+# No face meets its own rays: a white ball of flat faces, turned, 1000 units off the origin, reads a sky of 1 in every
+# pixel, seen without bounces
+scene = new('ball', sky=(1, 1, 1))
+scene.flex_restir, scene.flex_denoise, scene.cycles.max_bounces = False, False, 0
+white = shape('ball', lambda bm: bmesh.ops.create_icosphere(bm, subdivisions=4, radius=1), (360, 480, 800),
+    (0.3, 0.5, 0.7))
+white.inputs['Base Color'].default_value, white.inputs['Roughness'].default_value = (1, 1, 1, 1), 1
+white.inputs['IOR'].default_value = 1
+scene.camera = add(bpy.data.cameras.new('ball'), (360, 480, 803))
+for device in ('OPTIX', 'VULKAN'):
+    preferences.device = device
+    seen = render()
+    assert abs(seen - 1).max() < 1e-4, ('ball', device, seen.min(), seen.max(), seen.mean())
+
+# Rays start on their side of a face its shaded normals point through: a clear block, also mirrored, passes a sky of 1 in
+# the two bounces its faces take, of which a start on the other side costs one
+scene = new('block', sky=(1, 1, 1))
+scene.flex_restir, scene.flex_denoise, scene.cycles.max_bounces = False, False, 2
+clear = shape('block', lambda bm: bmesh.ops.create_cube(bm, size=2), (0, 0, 0)).inputs
+clear['Base Color'].default_value, clear['Roughness'].default_value = (1, 1, 1, 1), 0
+clear['Transmission Weight'].default_value, clear['IOR'].default_value = 1, 1.0001
+block = bpy.data.objects['block']
+block.data.shade_smooth()
+block.data.normals_split_custom_set([-face.normal for face in block.data.polygons for _ in face.loop_indices])
+scene.camera = add(bpy.data.cameras.new('block'), (0.3, 0.2, 4))
+for device, block.scale.x in (('OPTIX', 1), ('OPTIX', -1), ('VULKAN', 1), ('VULKAN', -1)):
+    preferences.device = device
+    seen = render()
+    assert abs(seen - 1).max() < 1e-3, ('block', device, block.scale.x, seen.min(), seen.max(), seen.mean())
+
+# No light passes a closed room's joints: turned and 1000 units off the origin, it holds less than 1e-5 of a sky of 1e6,
+# where rays leaving walls past 1e-4 let in 6e-2; the rounding of the room's own transform lets in 2e-6
+scene = new('room', sky=(1e6, 1e6, 1e6))
+scene.flex_restir, scene.flex_denoise, scene.cycles.max_bounces = False, False, 4
+shape('room', lambda bm: bmesh.ops.create_cube(bm, size=4), (360, 480, 800), (0.3, 0.5, 0.7))
+scene.camera = add(bpy.data.cameras.new('room'), (360, 480, 800))
+for device in ('OPTIX', 'VULKAN'):
+    preferences.device = device
+    seen = render()
+    assert seen.mean() < 10, ('room', device, (seen > 0).sum(), seen.mean())
+
 # Camera rays through three overlapping camera-hidden point lights of radius 1, as the Junkshop scene's, under reuse:
 # their spheres cross where two surfaces lie 1e-4 apart, which once held a ray between them forever, on both backends
 scene = new('hidden lights')
@@ -4994,6 +5035,37 @@ def mixed_opacity():  # A mix's opaque mark
     assert marks == {'mixed opacity ShaderNodeBsdfTransparent': 0, 'mixed opacity ShaderNodeBsdfGlass': 1}, \
         ('mixed opacity', marks)
 mixed_opacity()
+
+# Only what no light passes whatever the point is marked solid, bit 7: not a surface of an alpha or a transmission, a
+# value's or a node's, nor hair's fibers, and a value edited marks it anew
+def solid_marks():
+    global scene
+    shown, kept = scene, bpy.context.window.scene
+    scene = opened('solid')
+    surface, material = plane('solid', 0), bpy.data.materials['solid']
+    marks = [(exporter := exported()).shape[1][-1][1] >> 7]
+    exporter.start = lambda *args: Viewport.engine.start(exporter, *args)
+    for name, value in (('Alpha', 0.5), ('Alpha', 1), ('Transmission Weight', 0.5), ('Transmission Weight', 0)):
+        surface.inputs[name].default_value, exporter.requests = value, io.BytesIO()
+        Viewport.engine.start(exporter, updated(bpy.context.evaluated_depsgraph_get(), material,
+            is_updated_transform=False))
+        marks.append(exporter.shape[1][-1][1] >> 7)
+    noise = material.node_tree.nodes.new('ShaderNodeTexNoise')
+    for name in ('Alpha', 'Transmission Weight'):
+        link = material.node_tree.links.new(noise.outputs['Fac'], surface.inputs[name])
+        marks.append(exported().shape[1][-1][1] >> 7), material.node_tree.links.remove(link)
+    mix, other = (material.node_tree.nodes.new(f'ShaderNode{kind}') for kind in ('MixShader', 'BsdfPrincipled'))
+    for k, node in enumerate((surface, other), 1): material.node_tree.links.new(node.outputs[0], mix.inputs[k])
+    material.node_tree.links.new(mix.outputs[0], material.node_tree.nodes['Material Output'].inputs['Surface'])
+    for alpha in (1, 0.5):  # Two closures mixed, each whole or each passing half the light
+        for node in (surface, other): node.inputs['Alpha'].default_value = alpha
+        marks.append(exported().shape[1][-1][1] >> 7)
+    material.node_tree.links.new(material.node_tree.nodes.new('ShaderNodeBsdfHairPrincipled').outputs[0],
+        material.node_tree.nodes['Material Output'].inputs['Surface'])
+    marks.append(exported().shape[1][-1][1] >> 7)
+    scene, bpy.context.window.scene = shown, kept
+    assert marks == [1, 0, 1, 0, 1, 0, 0, 1, 0, 0], ('solid marks', marks)
+solid_marks()
 
 # Shadow rays pass a mix by each closure's own IOR, as its bounces do: a white floor under a pane of Glass of IOR 1.45
 # mixed 0.2 with Transparent in a white sky, seen from under the pane by an orthographic camera, reads alike within 2%
