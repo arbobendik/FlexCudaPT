@@ -97,6 +97,8 @@ static __device__ unsigned fcptLightHidden(FKHit light);
 static __device__ __noinline__ float3 fcptLobeTransmittance(FKRay ray, float3 extinction, uint2 filling,
     unsigned random_state, unsigned depth, unsigned lobe, unsigned sampled, unsigned kind, bool surface, float length,
     float width);
+static __device__ __forceinline__ bool fcptManifoldNormalUsed();
+static __device__ SlangMatrix<float, 4, 4> fcptManifoldNormal(FKHit hit, float length);
 static __device__ bool fcptIsManifoldCaster(FKHit hit);
 static __device__ unsigned fcptManifoldMaterial(FKHit hit);
 static __device__ __noinline__ FKHit fcptSampleManifoldCaster(float3 origin, float3 axis, float3 u);
