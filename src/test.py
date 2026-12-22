@@ -7768,13 +7768,13 @@ def occluded():
 occluded()
 
 # A ray that passes a cutout stays of its kind: a camera's meets the card and the world behind it as a camera's ray, not
-# a transmitted one, as Blender's Light Path tells them
+# a transmitted one, as Blender's Light Path tells them, the card's Ray Depth 0 and its Ray Length from the camera on
 def behind():
     global scene
     kept, scene = scene, opened('behind', sky=(1, 1, 1))
     scene.flex_samples, scene.flex_denoise = 4, False
     scene.camera = add(bpy.data.cameras.new('behind view'), (0, 0, 2))
-    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 0.1
+    scene.camera.data.type, scene.camera.data.ortho_scale, scene.camera.data.clip_start = 'ORTHO', 0.1, 1e-4
     pane = shape('cutout', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 1)).id_data
     pane.links.new(pane.nodes.new('ShaderNodeBsdfTransparent').outputs[0], pane.nodes['Material Output'].inputs[
         'Surface'])
@@ -7785,7 +7785,8 @@ def behind():
     for bpy.data.objects['behind'].hide_render, tree, strength in ((False, card, glow.inputs['Strength']), (True, world,
             world.nodes['Background'].inputs['Strength'])):
         path = tree.nodes.new('ShaderNodeLightPath')
-        for output, due in (('Is Camera Ray', 1), ('Is Transmission Ray', 0)):
+        for output, due in (('Is Camera Ray', 1), ('Is Transmission Ray', 0), *(('Ray Depth', 0), ('Ray Length', 2))
+                * (tree == card)):
             tree.links.new(path.outputs[output], strength)
             for preferences.device in ('OPTIX', 'VULKAN'):
                 seen = render(size=SIZE).mean()

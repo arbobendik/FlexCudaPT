@@ -1846,16 +1846,13 @@ struct VkScene : IScene {
             : transmitted;
     }
     // A surface as SMS's walks read it (manifoldSurfaceAt): without a path's side effects, as a ray arriving along dir
-    // sees it; its length, read where steps read it, measured from the last clear layer it passes, as the walk's
+    // sees it, of its length since it last scattered, past clear layers, as the walk's
     FKSurface manifoldSurfaceAt(FKHit hit, float3 origin, uint init_random_state, float3 dir, float length) {
         if (!used(MANIFOLD)) return {};
         const Hit at = nativeHit(hit);
         const float3 n = smoothNormal(scene, at);
-        float seen = length;
-        if (used(LIGHT_PATH) && length > 0) traverse(scene, fcpt.hitPosition(scene, scene.vertices, at), -dir, length,
-            seen, key(scene, at), 0, 255);
         return walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
-            Ray(false, false, LOBE_NONE, 1.0f, seen)), fcpt.hitPosition(scene, scene.vertices, at), init_random_state,
+            Ray(false, false, LOBE_NONE, 1.0f, length)), fcpt.hitPosition(scene, scene.vertices, at), init_random_state,
             0);
     }
     // A light sample's emission: its emission program toward the face, and its smooth normal, all the walk reads of it
@@ -1886,6 +1883,8 @@ struct VkScene : IScene {
     [ForceInline] bool shadowFirst() { return false; }
     // Whether the world reads Light Path, its sky samples then asked per lobe
     [ForceInline] bool worldReadsPath() { return used(WORLD_PATH); }
+    // Whether a material reads Light Path, its depth and length then told without the clear surfaces a path passed
+    [ForceInline] bool pathTold() { return used(LIGHT_PATH); }
     bool flagsEscapes() { return false; } // No denoising guides on Vulkan
     [ForceInline] bool manifoldUsed() { return used(MANIFOLD); }
     float3x3 worldNormals(uint instance_index, uint triangle_index) {
@@ -1946,7 +1945,7 @@ struct VkScene : IScene {
     // The surface at a path's hit; where its material keeps several closures, each one's material and weight shaded
     // at the hit into the invocation's slots, which the walk reads through fkClosureMaterial and fkClosureWeight
     FKSurface surfaceAtPath(FKHit hit, float3 origin, uint init_random_state, float width, uint depth, uint lobe,
-        float3 dir, float2 raster) {
+        float3 dir, float2 raster, uint passed, float length) {
         const bool camera = lobe == LOBE_NONE; // As far as it passed straight, past a cutout too
 #ifdef BDPT_ENTRY // A light path's vertex, flagged LOBE_LIGHT by bidirectional tracing, which no camera path reaches
         const bool light = (lobe & LOBE_LIGHT) != 0;
@@ -1954,7 +1953,8 @@ struct VkScene : IScene {
 #endif
         const Hit at = nativeHit(hit);
         const float3 n = smoothNormal(scene, at);
-        const Ray ray = Ray(camera, false, lobe, float(depth), hit.distance, width, 0,
+        const Ray ray = Ray(camera, false, lobe, float(used(LIGHT_PATH) ? depth - passed : depth),
+            used(LIGHT_PATH) ? max(length, hit.distance) : hit.distance, width, 0,
             depth == 0 ? raster : float2(-1, -1));
         const float3 position = fcpt.hitPosition(scene, scene.vertices, at);
         FKSurface surface = walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
