@@ -601,14 +601,16 @@ def interned(key, table):  # A key of another table into this one, its parts fir
 # id, which the parts keep as they outlive the call, made by that call and passed down; keys made one in table, by
 # default the memo, which holds each expression with its key, as emit's outlives the expressions it makes
 def expression_key(expression, memo=None, table=None):
-    memo = {} if memo is None else memo
+    if type(expression) is str: return expression
     if isinstance(expression, tuple):
-        if id(expression) not in memo: memo[id(expression)] = expression, Key((expression_key(part, memo, table)
-            for part in expression), memo if table is None else table)
+        memo = {} if memo is None else memo
+        if id(expression) not in memo: memo[id(expression)] = expression, Key([expression_key(part, memo, table)
+            for part in expression], memo if table is None else table)
         return memo[id(expression)][1]
     if isinstance(expression, ImageRead): return expression.key
+    if type(expression) in (int, float): return (float(numpy.float32(expression)),) * 3
     if isinstance(expression, (int, float, numpy.number, numpy.ndarray)):
-        return tuple(triple(expression).astype('f'))
+        return tuple(triple(expression).astype('f').tolist())
     return original(expression) if isinstance(expression, bpy.types.Node) else expression
 
 class ImageRead:  # Samples Cycles can merge share whether their alpha is read
@@ -1331,22 +1333,26 @@ def ran(j, n, k, *parts):  # A loop's value carried at its end, of constant firs
         if triple(carried[0])[0] != 0: break
     return carried[j]
 
+def alike(value, number):  # Whether a constant is the number in every channel, which numpy takes far longer to tell
+    return value == number if type(value) in (int, float) else {*numpy.asarray(value).ravel().tolist()} == {number}
+
 def folded(expression, memo):
-    name, *operands = (fold(part, memo) if isinstance(part, tuple) else part for part in expression)
+    name, *operands = [fold(part, memo) if isinstance(part, tuple) else part for part in expression]
+    varying = any([isinstance(x, tuple) for x in operands])
     if name == 'LOOP' and not any(isinstance(x, tuple) for x in operands[3:3 + operands[2]]) and (value := ran(
             *operands)) is not None: return value
-    if name not in ('UNASSOCIATE', *MARKS) and OPS[name] and not any(isinstance(x, tuple) for x in operands):
+    if not varying and name != 'UNASSOCIATE' and name not in MARKS and OPS[name]:
         return OPS[name](*(triple(operand) for operand in operands))
     if name in ('ADD', 'SUBTRACT', 'MULTIPLY', 'DIVIDE'):
         for i, value in enumerate(operands):
             if isinstance(value, tuple): continue
-            if numpy.all(numpy.asarray(value) == (1 if name in ('MULTIPLY', 'DIVIDE') else 0)) \
-                and (name in ('ADD', 'MULTIPLY') or i == 1): return operands[1 - i]
+            if (name in ('ADD', 'MULTIPLY') or i == 1) and alike(value, 1 if name in ('MULTIPLY', 'DIVIDE') else 0):
+                return operands[1 - i]
     # A rotation by no angle, as a mapping's at its defaults; a product with zero, and zero divided, zero where
     # undefined as Blender's
     if name == 'ROTATE' and not isinstance(operands[2], tuple) and not numpy.any(operands[2]): return operands[0]
-    if name == 'MULTIPLY' and any(not isinstance(value, tuple) and not numpy.any(value) for value in operands) \
-            or name == 'DIVIDE' and not isinstance(operands[0], tuple) and not numpy.any(operands[0]):
+    if name == 'MULTIPLY' and any([not isinstance(value, tuple) and alike(value, 0) for value in operands]) \
+            or name == 'DIVIDE' and not isinstance(operands[0], tuple) and alike(operands[0], 0):
         return numpy.zeros(3)
     return name, *operands
 
