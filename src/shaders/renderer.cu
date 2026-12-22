@@ -1004,8 +1004,14 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
     if (HOT) atomicAdd(scene.calls + program, 1u);
 #endif
     float3 stack[STACK], *top = stack, saved[SLOTS];
+    float diffuse_roughness = 0;
     int left = 0; const Op* back = nullptr; // Runs its loop has left, from back: its values in the last slots, 0 done
-    for (const Op* op = scene.ops + program; op->code; ++op) { const unsigned code = op->code & CODE; switch (code) {
+    for (const Op* op = scene.ops + program; op->code; ++op) { const unsigned code = op->code & CODE;
+        // Asked before the switch, whose compile a case more turns over in scenes without the step too
+        if (used(ROUGH_DIFFUSE) && code == ROUGH_DIFFUSE) {
+            diffuse_roughness = top[-1].y;
+        } else
+        switch (code) {
         CASE(PUSH) *top++ = op->value; break;
         CASE(STORE) saved[op->texel] = top[-1]; break;
         CASE(LOAD) *top++ = saved[op->texel]; break;
@@ -1120,7 +1126,8 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
         used(DISPERSION) && top - stack > 24 ? stack[24].x : 0,
         used(COAT) && top - stack > 27 ? stack[25] : make_float3(0, 0.03f, 1.5f),
         used(COAT) && top - stack > 27 ? stack[26] : make_float3(1, 1, 1),
-        used(COAT) && top - stack > 27 ? stack[27] : make_float3(0, 0, 0)};
+        used(COAT) && top - stack > 27 ? stack[27] : make_float3(0, 0, 0),
+        diffuse_roughness};
 }
 // Object-space MikkTSpace frame interpolated at the triangle's barycentrics
 __device__ SlangMatrix<float, 3, 3> tangentSpace(const float4* p, float3 n, float s, float t) {
