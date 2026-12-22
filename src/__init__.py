@@ -3174,7 +3174,8 @@ def shade(material, program, filler=False):
     filled = filling and resolve(filling)
     SIDE['volume'] = False
     volume, glow = (filled[10:13], filled[4]) if filled else (surface[10:13], 0)
-    phase = filled and nonzero(filled[16]) and ('PHASE', filled[16])  # Its phase's asymmetry, marked, else none
+    # Its phase's asymmetry, marked, or FlexKernels' mark of a subsurface's medium, else none
+    phase = nonzero(filled[16]) and ('PHASE', filled[16]) if filled else nonzero(fold(surface[11])) and ('PHASE', 2)
     MEDIA[media_key(material)] = *volume, glow
     # Displacement as a Bump of its height along the normal, as Flex moves no geometry
     displaced = lambda surface: surface
@@ -3298,11 +3299,11 @@ def settings(scene, viewport, device, width, height):
         [*UPSCALES].index(scene.flex_preview_denoising_upscale_quality) if upscaled else 0, width, height
 
 # What bidirectional tracing cannot trace as path tracing does, where a scene has it, path tracing then traced in its
-# place: strands, a program reading the Light Path node (Light Falloff's too, by the ray's length), an object hidden
-# from the camera (but a lamp, which camera rays may see or not in both) or from shadows or a lamp casting none, an
-# orthographic, panoramic or custom camera, and DLSS's frames, whose samples all sit at one offset
-FALLBACKS = ('hair, Light Path and Light Falloff nodes, objects hidden', 'from the camera or shadows, lamps without '
-    'shadows,', 'orthographic, panoramic and custom cameras, and DLSS')
+# place: strands, subsurface scattering, a program reading the Light Path node (Light Falloff's too, by the ray's
+# length), an object hidden from the camera (but a lamp, which camera rays may see or not in both) or from shadows or a
+# lamp casting none, an orthographic, panoramic or custom camera, and DLSS's frames, whose samples all sit at one offset
+FALLBACKS = ('hair, subsurface scattering, Light Path and', 'Light Falloff nodes, objects hidden from the', 'camera or '
+    'shadows, lamps without shadows,', 'orthographic, panoramic and custom cameras, and DLSS')
 
 # The scene's samples of a view and of one reusing the last one's reservoirs, then the distance and the cosine of the
 # angle its camera moves and turns at most from the last one's to reuse them and continue its denoised sequence; a view
@@ -3874,7 +3875,9 @@ class Flex(bpy.types.RenderEngine):
             solid = scalar(9) == 1 and scalar(5) == 0 and not any(len(surface) > k and marks(surface[k], name)
                 for k, name in ((13, 'TRANSLUCENT'), (20, 'HAIR')))
             hints[first] = max(emitted, 1e-6 if isinstance(surface[4], tuple) else 0)
-            return hints[first], first, int(opaque) | (64 * int(caster)) | (128 * int(solid))
+            enters = len(surface) > 21 and marks(surface[21], 'PHASE') and numpy.max(triple(surface[21][1])) == 2
+            return (hints[first], first, int(opaque) | (64 * int(caster)) | (128 * int(solid))
+                | (256 * int(enters)))  # Its subsurface's
         rows = {None: program(GRAY)}  # Rows of the surface each material renders; an empty slot renders gray
         subsurface = set()  # Materials whose subsurface scattering asked for their object's closedness: on open objects
         variant = lambda material: (material, None) if material in subsurface and not SEALING['closed'] else material
@@ -4406,7 +4409,7 @@ class Flex(bpy.types.RenderEngine):
         world = program(surface)
         materials += [[(*world[:2], 0, 0, world[1])], *lit]
         self.lensing = program(lensed(viewer, *resolution))[1] if custom else 0  # The custom camera's, run per sample
-        has_caster = any(int(row[2]) & 64 for row in rows.values())
+        has_caster, entered = (any(int(row[2]) & bit for row in rows.values()) for bit in (64, 256))
         shape = [op[0] for op in ops + aside[0]], [(row[1], row[2], row[0] > 0, *row[3:]) for row in rows.values()], \
             textures
         if not shaded:  # The texels the materials' programs read first, then those only bakes read, flagged in bit 30;
@@ -4465,7 +4468,8 @@ class Flex(bpy.types.RenderEngine):
             ('CURVES', strands), ('WORLD', box), ('SKY', grid[0]), ('PANORAMA', panoramic),
             ('WORLD_PATH', world_path), ('GUIDED', self.denoising), ('DLSS_GUIDED', self.denoising == 3),
             ('LAMP', lights), ('CAMERA_MEDIUM', media or box), ('DENSE', media or box),
-            ('MANIFOLD', has_caster and self.manifold != 0)) if any]
+            ('MANIFOLD', has_caster and self.manifold != 0),
+            ('SUBSURFACE', entered)) if any]
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
             if self.varying or shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != \
                     self.hairs or any(  # textures, and hair tables,
@@ -4574,6 +4578,7 @@ class Flex(bpy.types.RenderEngine):
     def unidirectional(self, ortho, panoramic, dlss):
         reasons = [reason for reason, has in (
             ('hair', any(-2 ** 31 < i < 0 for i in self.slots)),
+            ('subsurface scattering', any(int(row[1]) & 256 for row in self.shape[1])),
             ('Light Path or Light Falloff nodes', any(c & CODE == CODES['LIGHT_PATH'] for c in self.shape[0])),
             ('objects hidden from the camera or shadows', any(not shadowed or not seen and getattr(
                 bpy.data.objects.get(name), 'type', None) != 'LIGHT' for name, (seen, shadowed, *_) in

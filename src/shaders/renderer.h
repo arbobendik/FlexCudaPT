@@ -113,8 +113,8 @@ struct Surface {
 // FlexLight's Material, which the shared BSDF takes of a surface; the specular tint and level factor FlexKernels' BSDF
 // will read, the color of Blender's Translucent BSDF, the color and roughness of its sheen, and its anisotropy, the
 // anisotropy's rotation and the hit's tangent, which change nothing by default; whether the sheen is velvet; its toon;
-// its dispersion, k = Scale / Abbe, none at 0; and its coat's weight, none at 0, roughness, IOR, tint and normal, the
-// shading normal at 0
+// its dispersion, k = Scale / Abbe, none at 0; its coat's weight, none at 0, roughness, IOR, tint and normal, the
+// shading normal at 0; and 1 where it transmits into subsurface scattering, its rough refraction then losing no light
 struct BSDFMaterial {
     float3 albedo, emissive; float roughness, metallic, transmission, ior; ONE_F3(18) absorption;
     OPT_F3(SPECULAR, 19, 1) specular_tint{1, 1, 1}; OPT_V(SPECULAR, float, 20, 1) specular_level = 1;
@@ -125,6 +125,7 @@ struct BSDFMaterial {
     OPT_V(DISPERSION, float, 29, 0) dispersion = 0; OPT_V(COAT, float, 30, 0) coat = 0;
     OPT_V(COAT, float, 31, 3, 100) coat_roughness = 0.03f; OPT_V(COAT, float, 32, 3, 2) coat_ior = 1.5f;
     OPT_F3(COAT, 33, 1) coat_tint{1, 1, 1}; OPT_F3(COAT, 34, 0) coat_normal{0, 0, 0};
+    OPT_V(SUBSURFACE, float, 40, 0) lossless = 0;
 };
 // Initial light power hint, refined over each triangle by the lights pass; hidden surfaces (bit 0) let camera rays
 // through, the triangle's instance in the bits above: 2^31 of them, 8 times what one OptiX acceleration structure takes.

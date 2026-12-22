@@ -91,7 +91,8 @@ static __device__ BSDFMaterial walkMaterial(const Surface& surface) {
         used(COAT) ? float(surface.coat.x) : 0.0f, used(COAT) ? float(surface.coat.y) : 0.03f,
         used(COAT) ? float(surface.coat.z) : 1.5f,
         used(COAT) ? float3(surface.coat_tint) : make_float3(1, 1, 1),
-        used(COAT) ? float3(surface.coat_normal) : make_float3(0, 0, 0)};
+        used(COAT) ? float3(surface.coat_normal) : make_float3(0, 0, 0),
+        used(SUBSURFACE) && float(surface.phase) > 1 ? 1.0f : 0.0f}; // FK's PHASE_SUBSURFACE
 }
 static __device__ FKSurface walkSurface(const Scene& scene, Hit at, const Surface& surface, float3 position,
     unsigned random_state, float flight) {
