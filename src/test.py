@@ -38,6 +38,12 @@ def opened(name, sky=SKY):  # A new scene, the window's
 def feed(node, values):  # Its inputs' values by name
     for name, value in values.items(): node.inputs[name].default_value = value
 
+def geometric(name, taking=False):  # A tree of geometry nodes, empty, giving a geometry and taking one too if asked
+    tree = bpy.data.node_groups.new(name, 'GeometryNodeTree')
+    for way in ('INPUT', 'OUTPUT')[not taking:]:
+        tree.interface.new_socket('Geometry', in_out=way, socket_type='NodeSocketGeometry')
+    return tree
+
 def add(data, location, rotation=(0, 0, 0), into=None):  # Linked into the scene given, else scene
     ob = bpy.data.objects.new(data.name, data)
     ob.location, ob.rotation_euler = location, rotation
@@ -496,8 +502,7 @@ for low, high in ((math.pi / 2, 2), (1, math.pi / 2), (-math.pi / 2, 0), (1, 2))
 cloud = bpy.data.meshes.new('texture points')
 cloud.vertices.add(40000)
 cloud.vertices.foreach_set('co', numpy.random.default_rng(2).random(120000).astype('f'))
-geometry = bpy.data.node_groups.new('textures', 'GeometryNodeTree')
-for way in ('INPUT', 'OUTPUT'): geometry.interface.new_socket('Geometry', in_out=way, socket_type='NodeSocketGeometry')
+geometry = geometric('textures', True)
 bpy.context.collection.objects.link(texturing := bpy.data.objects.new('texture points', cloud))
 texturing.modifiers.new('textures', 'NODES').node_group = geometry
 tree, socket = bpy.data.materials.new('textures').node_tree, lambda sockets, name: next(s for s in sockets
@@ -775,8 +780,7 @@ bpy.context.window.scene = scene = shown
 bpy.context.window.scene = nested = new('uv maps nested')
 nested.collection.objects.link(bpy.data.objects.new('uv maps lamp', bpy.data.lights.new('uv maps lamp', 'POINT')))
 random, (held, plain) = numpy.random.default_rng(1), (reading((name,)) for name in ('one', 'two'))
-tree, due = bpy.data.node_groups.new('uv maps', 'GeometryNodeTree'), []
-for way in ('INPUT', 'OUTPUT'): tree.interface.new_socket('Geometry', in_out=way, socket_type='NodeSocketGeometry')
+tree, due = geometric('uv maps', True), []
 tree.links.new((joined := tree.nodes.new('GeometryNodeJoinGeometry')).outputs[0], tree.nodes.new('NodeGroupOutput')
     .inputs[0])
 for marked in ('one', 'two'):
@@ -3138,8 +3142,7 @@ def volumed():  # Volume objects
     made.camera.location.z, made.camera.data.type, made.camera.data.ortho_scale = 2, 'ORTHO', 4
     made.collection.objects.link(volume := bpy.data.objects.new('grid', bpy.data.volumes.new('grid')))
     volume.rotation_euler.z, volume.scale.y = 0.5, 1.5
-    tree = bpy.data.node_groups.new('grid', 'GeometryNodeTree')
-    tree.interface.new_socket('Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    tree = geometric('grid')
     cube, position, field = (tree.nodes.new(kind) for kind in ('GeometryNodeVolumeCube', 'GeometryNodeInputPosition',
         'ShaderNodeVectorMath'))
     field.operation, field.inputs[1].default_value = 'DOT_PRODUCT', (1, 0.5, 0)
@@ -3182,8 +3185,7 @@ def volumed():  # Volume objects
     module['lattice'], volume.location = read, (0, 0, 0)
     assert reads == ['density'] * 2, ('grid read anew', reads)
     # A grid without an active voxel, a Volume Cube of density 0, reads as one voxel of 0, no medium, leaving nothing
-    blank = bpy.data.node_groups.new('grid blank', 'GeometryNodeTree')
-    blank.interface.new_socket('Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    blank = geometric('grid blank')
     (zero := blank.nodes.new('GeometryNodeVolumeCube')).inputs['Density'].default_value = 0
     blank.links.new(zero.outputs[0], blank.nodes.new('NodeGroupOutput').inputs[0])
     made.collection.objects.link(empty := bpy.data.objects.new('grid blank', bpy.data.volumes.new('grid blank')))
@@ -3197,8 +3199,7 @@ def volumed():  # Volume objects
     bpy.data.objects.remove(empty)
     # A grid of two spheres of radius 0.05 6 apart at voxels of 0.01, 609^3 over its active box, stops the render naming
     # its extent before its lattice is made: its few voxels read, their box measured
-    wide = bpy.data.node_groups.new('grid wide', 'GeometryNodeTree')
-    wide.interface.new_socket('Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    wide = geometric('grid wide')
     line, spheres = wide.nodes.new('GeometryNodeMeshLine'), wide.nodes.new('GeometryNodePointsToVolume')
     line.inputs['Count'].default_value, line.inputs['Offset'].default_value = 2, (6, 6, 6)
     feed(spheres, {'Resolution Mode': 'Size', 'Voxel Size': 0.01, 'Radius': 0.05})
@@ -3217,8 +3218,7 @@ def volumed():  # Volume objects
     bpy.data.objects.remove(spread)
     # A volume object no Volume output fills, of no material or of a surface's, exports as Principled Volume's defaults
     # fill it, byte for byte, its box's surface passing all light
-    alone, filled = opened('grid default', (1, 1, 1)), bpy.data.node_groups.new('grid default', 'GeometryNodeTree')
-    filled.interface.new_socket('Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    alone, filled = opened('grid default', (1, 1, 1)), geometric('grid default')
     unit, assigned = filled.nodes.new('GeometryNodeVolumeCube'), filled.nodes.new('GeometryNodeSetMaterial')
     filled.links.new(unit.outputs[0], assigned.inputs['Geometry'])
     filled.links.new(assigned.outputs[0], filled.nodes.new('NodeGroupOutput').inputs[0])
@@ -3263,8 +3263,7 @@ def volumed():  # Volume objects
     # A .vdb sequence, frames 1 and 2 a cube of density 0.25 and 0.5 at 32^3 over [-1, 1]^3, of a black Principled
     # Volume: at each scene frame its own file, passing exp(-density x its depth of 2 + 2 / 31) straight down
     volume.hide_render = True
-    step = bpy.data.node_groups.new('grid step', 'GeometryNodeTree')
-    step.interface.new_socket('Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    step = geometric('grid step')
     block = step.nodes.new('GeometryNodeVolumeCube')
     for k in 'XYZ': block.inputs['Resolution ' + k].default_value = 32
     step.links.new(block.outputs[0], step.nodes.new('NodeGroupOutput').inputs[0])
@@ -3299,8 +3298,7 @@ def volumed():  # Volume objects
         moved, quarters(due))
     # A .vdb's flame grid read as its density is: of a cube 0.25 dense, its flame 0.5, at 32^3 over [-1, 1]^3, a black
     # Principled Volume emitting by Volume Info's flame passes exp(-0.25 x (2 + 2 / 31)), adding 0.5 / 0.25 of the rest
-    lit = bpy.data.node_groups.new('grid flame', 'GeometryNodeTree')
-    lit.interface.new_socket('Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    lit = geometric('grid flame')
     block, flame = lit.nodes.new('GeometryNodeVolumeCube'), lit.nodes.new('GeometryNodeVolumeCube')
     for cube, c in ((block, 0.25), (flame, 0.5)):
         for k in 'XYZ': cube.inputs['Resolution ' + k].default_value = 32
@@ -3331,8 +3329,7 @@ def volumed():  # Volume objects
     volume.hide_render = False
     # An integer grid read as float: of a cube at 32^3 over [-1, 1]^3, its density 1 at x < 0 and 2 at x > 0 stored as
     # an integer grid, a black Principled Volume 0.25 dense by it passes exp(-0.25 x (2 + 2 / 31)) and its square
-    typed = bpy.data.node_groups.new('grid types', 'GeometryNodeTree')
-    typed.interface.new_socket('Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    typed = geometric('grid types')
     block, axis, step = (typed.nodes.new(kind) for kind in ('GeometryNodeVolumeCube', 'ShaderNodeSeparateXYZ',
         'ShaderNodeMath'))
     for k in 'XYZ': block.inputs['Resolution ' + k].default_value = 32
@@ -3386,8 +3383,7 @@ def volumed():  # Volume objects
     colored.render.resolution_x = colored.render.resolution_y = 16
     colored.camera = made.camera
     colored.collection.objects.link(made.camera)
-    painted = bpy.data.node_groups.new('grid color', 'GeometryNodeTree')
-    painted.interface.new_socket('Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    painted = geometric('grid color')
     box, density, field, position, scaled, store = (painted.nodes.new(kind) for kind in ('GeometryNodeVolumeCube',
         'GeometryNodeGetNamedGrid', 'GeometryNodeFieldToGrid', 'GeometryNodeInputPosition', 'ShaderNodeVectorMath',
         'GeometryNodeStoreNamedGrid'))
@@ -3512,8 +3508,7 @@ class Reading(bpy.types.RenderEngine):
             if ob.type == 'VOLUME': print('READ', lattice(ob, 'density')['x'].size > 1)
         self.end_result(self.begin_result(0, 0, 8, 8))
 bpy.utils.register_class(Reading)
-tree = bpy.data.node_groups.new('cube', 'GeometryNodeTree')
-tree.interface.new_socket('Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+tree = geometric('cube')
 tree.links.new(tree.nodes.new('GeometryNodeVolumeCube').outputs[0], tree.nodes.new('NodeGroupOutput').inputs[0])
 cube, scene = bpy.data.objects.new('cube', bpy.data.volumes.new('cube')), bpy.context.scene
 scene.collection.objects.link(cube)
@@ -4148,8 +4143,7 @@ def cameraed():  # A moved camera's updates
     pencil.location.x = 3
     assert piped() == flex.SCENE, 'a texture in the coordinates of a Grease Pencil'
     nodes.remove(coordinates)
-    tree = bpy.data.node_groups.new('moved pencil', 'GeometryNodeTree')
-    tree.interface.new_socket('Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    tree = geometric('moved pencil')
     line, instances, info, out = (tree.nodes.new(name) for name in ('GeometryNodeMeshLine',
         'GeometryNodeInstanceOnPoints', 'GeometryNodeObjectInfo', 'NodeGroupOutput'))
     info.inputs['Object'].default_value = meshes[0]
@@ -5504,8 +5498,7 @@ def changing():
     set_up('changing colors', (0, -4, 3), (0.93, 0, 0), (1, 1, 1))
     floor = shape('changing colors floor', lambda bm: bmesh.ops.create_grid(bm, size=3), (0, 0, 0))
     floor.id_data.links.new(floor.id_data.nodes.new('ShaderNodeVertexColor').outputs[0], floor.inputs['Base Color'])
-    group = bpy.data.node_groups.new('changing colors', 'GeometryNodeTree')
-    for way in ('INPUT', 'OUTPUT'): group.interface.new_socket('Geometry', in_out=way, socket_type='NodeSocketGeometry')
+    group = geometric('changing colors', True)
     given, made, now, past, fade, store = (group.nodes.new(kind) for kind in ('NodeGroupInput', 'NodeGroupOutput',
         'GeometryNodeInputSceneTime', 'ShaderNodeMath', 'ShaderNodeMath', 'GeometryNodeStoreNamedAttribute'))
     past.operation, past.inputs[1].default_value, fade.operation = 'SUBTRACT', 1, 'POWER'  # A base to the frame - 1
@@ -6202,10 +6195,8 @@ def host(name):  # A plane of 2 of four vertices and one face
     plane(name, 0, 0, 2)
     return bpy.data.objects[name]
 def nodes(name, instance):  # Instance on Points at a host's vertices of what instance makes in the tree
-    tree, ob = bpy.data.node_groups.new(name, 'GeometryNodeTree'), host(name)
+    tree, ob = geometric(name, True), host(name)
     ob.modifiers.new('instances', 'NODES').node_group = tree
-    for direction in ('INPUT', 'OUTPUT'):
-        tree.interface.new_socket('Geometry', in_out=direction, socket_type='NodeSocketGeometry')
     on = tree.nodes.new('GeometryNodeInstanceOnPoints')
     tree.links.new(tree.nodes.new('NodeGroupInput').outputs[0], on.inputs['Points'])
     tree.links.new(instance(tree), on.inputs['Instance'])
@@ -6281,10 +6272,8 @@ def tinted(name, nested):
     bsdf.inputs['Emission Strength'].default_value, read = 1, bsdf.id_data.nodes.new('ShaderNodeAttribute')
     read.attribute_type, read.attribute_name = 'INSTANCER', 'tint'
     bsdf.id_data.links.new(read.outputs['Color'], bsdf.inputs['Emission Color'])
-    tree = bpy.data.node_groups.new(name, 'GeometryNodeTree')
+    tree = geometric(name, True)
     host(f'{name} host').modifiers.new('instances', 'NODES').node_group = tree
-    for direction in ('INPUT', 'OUTPUT'):
-        tree.interface.new_socket('Geometry', in_out=direction, socket_type='NodeSocketGeometry')
     def level(points, instance, scale):  # Instances on the points, tinted by their index times the scale
         on, tint, color = (tree.nodes.new(kind) for kind in ('GeometryNodeInstanceOnPoints',
             'GeometryNodeStoreNamedAttribute', 'FunctionNodeCombineColor'))
@@ -6323,10 +6312,8 @@ tinted('nested tint', True)
 # of each one's position reads as where it is
 scene = opened('distributed')
 plane('distributed seed', 0, 0, 0.05)
-tree = bpy.data.node_groups.new('distributed', 'GeometryNodeTree')
+tree = geometric('distributed', True)
 host('distributed host').modifiers.new('instances', 'NODES').node_group = tree
-for direction in ('INPUT', 'OUTPUT'):
-    tree.interface.new_socket('Geometry', in_out=direction, socket_type='NodeSocketGeometry')
 spread, on, tint = (tree.nodes.new(kind) for kind in ('GeometryNodeDistributePointsOnFaces',
     'GeometryNodeInstanceOnPoints', 'GeometryNodeStoreNamedAttribute'))
 tint.domain, tint.data_type, tint.inputs['Name'].default_value = 'INSTANCE', 'FLOAT_COLOR', 'tint'
