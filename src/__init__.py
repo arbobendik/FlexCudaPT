@@ -4076,13 +4076,14 @@ class Flex(bpy.types.RenderEngine):
             # instances of it are kept, nested in collection instances too, whose members it isn't; an instancer of
             # particles, vertices or faces unless shown in renders; and the children a vertex or face instancer
             # instances, but as its instances. A curve's, text's, surface's or metaball's own entry: the mesh it
-            # evaluates to follows as an instance
+            # evaluates to follows as an instance. An area light that is a portal, which emits nothing
             if ob.hide_render and not (instance.is_instance and instance.parent.instance_type not in ('VERTS', 'FACES')
                 and not (instance.parent.instance_type == 'COLLECTION' and ob.name in members(
                 instance.parent.instance_collection))) or not (instance.is_instance or ob.show_instancer_for_render) \
                 and (ob.particle_systems or ob.instance_type in ('VERTS', 'FACES')) or not instance.is_instance \
                 and ob.parent and ob.parent.instance_type in ('VERTS', 'FACES') \
                 or ob.type not in {'MESH', 'LIGHT', 'VOLUME'} \
+                or ob.type == 'LIGHT' and ob.data.type == 'AREA' and ob.data.cycles.is_portal \
                 or moved and ob.name not in moved and not (instance.is_instance and instance.parent.name in moved):
                 continue
             if box and not (ob.type == 'LIGHT' and ob.data.type == 'SUN'): held(instance, ob)

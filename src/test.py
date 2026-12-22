@@ -732,6 +732,11 @@ nested.collection.objects.link(bpy.data.objects.new('uv maps strands', strands))
 piped = (exporter := exported()).requests.getvalue()
 assert [values.tobytes() in piped for values in due] == [True] * 5, ('uv maps nested', due)
 assert [name for name, *_ in exporter.named] == ['uv maps lamp'], ('uv maps lamp', exporter.named)
+# An area light that is a portal is no lamp: it guides the world's sampling and is invisible, by Blender's own text of it
+nested.collection.objects.link(bpy.data.objects.new('gate', gate := bpy.data.lights.new('gate', 'AREA')))
+for gate.cycles.is_portal, due in ((True, ['uv maps lamp']), (False, ['gate', 'uv maps lamp'])):
+    gate.update_tag()
+    assert sorted(name for name, *_ in exported().named) == due, ('portal', gate.cycles.is_portal)
 bpy.context.window.scene = scene
 # A grid read in a majorant cell past its active box reads its nearest face's voxels, as the renderer extends its faces:
 # a ramp of 4 voxels 1 to 4 along x at the generated point, over the cell [1.5, 2] past it, at most the last voxel's 4
