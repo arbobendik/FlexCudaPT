@@ -4364,11 +4364,11 @@ sky.sun_disc = other.sun_disc = False
 data.materials.append(bpy.data.materials.new('beside skies'))
 exporter = exported()
 exporter.start, exporter.requests = lambda depsgraph, *_: Viewport.engine.start(exporter, depsgraph), io.BytesIO()
-for change, id, held in ((lambda: setattr(data.materials[0].node_tree.nodes['Principled BSDF'].inputs['Roughness'],
+for change, touched, held in ((lambda: setattr(data.materials[0].node_tree.nodes['Principled BSDF'].inputs['Roughness'],
         'default_value', 0.3), data.materials[0], 2), (lambda: setattr(other, 'air_density', 2), skies.world, 1)):
     before = [folded.values for folded in flex.FOLDED.values()]
     change()
-    Viewport.engine.start(exporter, updated(bpy.context.evaluated_depsgraph_get(), id, is_updated_transform=False))
+    Viewport.engine.start(exporter, updated(bpy.context.evaluated_depsgraph_get(), touched, is_updated_transform=False))
     after = [folded.values for folded in flex.FOLDED.values()]
     assert len(before) == 2 and sum(any(a is b for b in before) for a in after) == held, ('mixed skies held', held)
 bpy.context.window.scene = scene
