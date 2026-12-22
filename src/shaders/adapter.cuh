@@ -595,9 +595,9 @@ static __device__ bool fcptSceneUnchanged() { // A view's later frames, but wher
 static __device__ bool fcptPreviousScenes() { return true; }
 static __device__ bool fcptReservoirsKept() { return hookScene().previousHead; } // None in a frame nobody reads them of
 // The walk as the callables run it: generating, or replaying in this scene or the previous frame's
-static __device__ Shift fcptWalk(FKDomain dom, Reservoir r, bool replay, float scale, Selection* sel) {
+static __device__ Shift fcptWalk(FKDomain dom, const Reservoir& r, bool replay, float scale, Selection* sel) {
     const Domain native = nativeDomain(dom);
-    return optixDirectCall<Shift>(replay ? 1 : 0, &native, &r, scale, sel);
+    return optixDirectCall<Shift>(replay ? 1 : 0, &native, &r, scale, replay ? nullptr : sel);
 }
 // A regenerating launch's first walks, by the walk's instance that regenerates
 static __device__ Shift fcptWalkRegen(FKDomain dom, Reservoir r, float scale, Selection* sel) {
@@ -608,8 +608,7 @@ static __device__ Shift fcptShiftPrevious(FKDomain dom, Reservoir r) {
     // Nothing to shift, or nothing seen there
     if (r.w <= 0.0f || dom.hit.instance_index == NONE) return Shift{make_float3(0, 0, 0), 0};
     const Domain native = nativeDomain(dom);
-    Selection sel{};
-    return optixDirectCall<Shift>(hookScene().sample == 0 ? 2 : 1, &native, &r, 0.0f, &sel);
+    return optixDirectCall<Shift>(hookScene().sample == 0 ? 2 : 1, &native, &r, 0.0f, (Selection*)nullptr);
 }
 static __device__ unsigned fcptSamples() { return hookScene().settings.paths; }
 static __device__ unsigned fcptRestirDecorrelation() { return hookScene().settings.decorrelation; }
