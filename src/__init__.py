@@ -2655,7 +2655,7 @@ def skipped(node, output='', value=None):  # The value read in its place, record
 # material that names any, as the export finds them: per node type, name and output what it reads, None without room or
 # of a kind not carried, and per name and part (0 its value, 1 and 2 its alpha, 1 or 0 of a mesh without it) its numbers
 # Of a material that runs out of them, an attribute of one value on all its meshes is that constant, and those varying
-# least, still without room, their mean, ('MEAN', value), named in the report
+# least, still without room, their mean, ('MEAN', value), named in the report; a gray color takes one number
 CARRIED, SIZES = {}, {'FLOAT': 1, 'INT': 1, 'INT8': 1, 'BOOLEAN': 1, 'FLOAT2': 2, 'FLOAT_VECTOR': 3, 'FLOAT_COLOR': 4,
     'BYTE_COLOR': 4}
 def nodes_of(material):  # Its nodes not muted, and its groups', each group once
@@ -2673,7 +2673,8 @@ def asked_name(node):  # The name it reads by, '' without
 def carrying(material): return CARRIED.get(getattr(material, 'original', None), ({}, [], set()))
 
 def carried(material, meshes, spread={}):  # Per mesh its marked UV map and color and its attributes' sizes, 0 of one
-    # not carried; per name the least, largest and mean of its attribute's values, as fours() gives them, where run out
+    # not carried; per name the least, largest and mean of its attribute's values, as fours() gives them, and whether
+    # each is gray, where run out
     reads, wants, asked, uv, color = {}, {}, {}, False, set()  # color: the outputs read, alpha 1
     unit = lambda k: ('VERTEX_ALPHA',) if k == 5 else ('DOT_PRODUCT', ('VERTEX_COLOR',) if k > 1 else ('UV',),
         numpy.eye(3)[k - 2 if k > 1 else k])
@@ -2696,30 +2697,32 @@ def carried(material, meshes, spread={}):  # Per mesh its marked UV map and colo
                 meshes) and not (lacking and outputs == 4 and 3 in linked):  # Its alpha 1 there, a column's without 0
             color, value = color | {k // (outputs - 1) for k in linked}, [2, 3, 4]
         elif sizes and 0 not in sizes and not (name in spread and numpy.array_equal(*spread[name][:2])):
-            if linked - {outputs - 1} or outputs == 1: wants[name, 0] = min(max(sizes), 3) if len(sizes) == 1 else 3
+            if linked - {outputs - 1} or outputs == 1: wants[name, 0] = 1 if name in spread and spread[name][3] else \
+                min(max(sizes), 3) if len(sizes) == 1 else 3
             if outputs > 1 and outputs - 1 in linked and (4 in sizes or outputs == 2 and lacking):
                 wants[name, 1 + (outputs == 2)] = 1
         asked[kind, name] = outputs, sizes, value
     free, places = {k for k in range(6) if not (uv if k < 2 else k // 5 in color)}, {}
-    varied = {name: (most - least).sum() for name, (least, most, _) in spread.items()}
+    varied = {name: (most - least).sum() for name, (least, most, *_) in spread.items()}
     for (name, part), size in sorted(wants.items(), key=lambda want: (-varied.get(want[0][0], 0), -want[1], want[0])):
         at = next((at for at in ([2, 3, 4], [0, 1], [2, 3], [4, 5]) if len(at) == size and free.issuperset(at)),
             sorted(free)[-size:])
         if len(at) == size: places[name, part], free = at, free - {*at}
     for (kind, name), (outputs, sizes, value) in asked.items():
         at = value or places.get((name, 0))
-        read = at and (unit(at[0]) if sizes == {1} else whole(at))
+        lone = sizes == {1} or not value and name in spread and spread[name][3]  # One number, each of its components
+        read = at and (unit(at[0]) if lone else whole(at))
         for k in range(outputs):
             if 0 in sizes: reads[kind, name, k] = None
             elif k == outputs - 1 and k:
                 at = places.get((name, 1 + (outputs == 2)))
                 reads[kind, name, k] = ('VERTEX_ALPHA',) if value == [2, 3, 4] else at and unit(at[0]) if (name, 1 + (
                     outputs == 2)) in wants else int(outputs == 4 or bool(sizes))
-            else: reads[kind, name, k] = 0 if not sizes else read if k < 2 or not read or sizes == \
-                {1} else unit(at[0]) if sizes == {2} else None if 2 in sizes else ('DOT_PRODUCT', read, numpy.full(3,
+            else: reads[kind, name, k] = 0 if not sizes else read if k < 2 or not read or lone else \
+                unit(at[0]) if sizes == {2} else None if 2 in sizes else ('DOT_PRODUCT', read, numpy.full(3,
                 1 / 3))
             if value or name not in spread or 0 in sizes or kind == 'UVMAP' and uv: continue
-            least, most, mean = spread[name]
+            least, most, mean, _ = spread[name]
             same = numpy.array_equal(least, most) and not (outputs == 2 and lacking)
             four = least if same else mean
             four = four[3] if k == outputs - 1 and k else four[:3] if k < 2 else four[0] if sizes == {2} else \
@@ -3533,12 +3536,14 @@ class Flex(bpy.types.RenderEngine):
                 for name, values in short[material].items():
                     full = fours(ob.data.attributes.get(name) if ob.type in ('MESH', 'CURVES') else None)
                     if full is None or not len(full): full = numpy.array([(0, 0, 0, 1)], 'f')
-                    values.append((full.min(0), full.max(0), full.sum(0, 'd'), len(full)))
+                    values.append((full.min(0), full.max(0), full.sum(0, 'd'), len(full),
+                        (full[:, 1:3] == full[:, :1]).all()))
         for material, attributes in short.items():
             spread = {name: (numpy.min([v[0] for v in values], 0), numpy.max([v[1] for v in values], 0), sum(v[2]
-                for v in values) / sum(v[3] for v in values)) for name, values in attributes.items()}
+                for v in values) / sum(v[3] for v in values), all(v[4] for v in values)) for name, values in
+                attributes.items()}
             CARRIED[material] = carried(material, naming[material][1], spread)
-            visible[2][material.name] = CARRIED[material][1], [(name, *map(numpy.ndarray.tolist, spread[name]))
+            visible[2][material.name] = CARRIED[material][1], [(name, *map(numpy.ndarray.tolist, spread[name][:3]))
                 for name in sorted(spread)]
         trees = (*bpy.data.node_groups, *(material.node_tree for material in (*bpy.data.materials, *bpy.data.worlds)))
         references = {node.object.name for tree in trees if tree for node in tree.nodes
