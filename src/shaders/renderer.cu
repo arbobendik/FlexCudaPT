@@ -613,8 +613,8 @@ __device__ bool used(unsigned code) {
 #else // Nor varying media, strands, panoramas, a hit's triangle and the rarer noises
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
     && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && code != LOOP && code != CARRIED && code != NEXT \
-    && code != FOOTPRINT && code != IES && code != MANIFOLD \
-    && used(code)) // Nor loops, nor a footprint, nor IES profiles, nor manifold caustics
+    && code != FOOTPRINT && code != IES && code != MANIFOLD && code != FILM \
+    && used(code)) // Nor loops, nor a footprint, nor IES profiles, nor manifold caustics, nor a transparent film
 #define STRAND(scene, i) false
 #define VIEW(camera) camera
 #define VIEWING(camera) const Camera& camera
