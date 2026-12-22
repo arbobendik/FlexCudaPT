@@ -2908,8 +2908,11 @@ def resolve(socket, groups=()):
         # alone, as an open one, a leaf, would fill the space behind it, and keeps its diffuse
         sss = node.type == 'SUBSURFACE_SCATTERING'
         subsurface = 1 if sss else get('Subsurface Weight')
+        # A thin sheet where Thin Wall is above 0, which only what passes light shows; solid elsewhere
+        thin = fold(('LESS_THAN', 0, get('Thin Wall'))) if nonzero(subsurface) or nonzero(transparency) else 0
+        solid, color, passing, within = fold(('SUBTRACT', 1, thin)), albedo, transparency, subsurface
         radius = fold(('MULTIPLY', get('Radius' if sss else 'Subsurface Radius'), get('Scale' if sss else
-            'Subsurface Scale'))) if nonzero(subsurface) else 0
+            'Subsurface Scale'))) if nonzero(subsurface) and nonzero(solid) else 0
         if nonzero(radius) and sealed():  # Of no radius it stays the diffuse it is the limit of
             path = 'MAXIMUM', 1e-4, radius
             if isinstance(radius, tuple):  # There alone, where an image gives one, seen from outside: light within leaves
@@ -2967,10 +2970,36 @@ def resolve(socket, groups=()):
         # velvet and toon of none; none of an Abbe number of 0 or below
         dispersion = principled and fold(('DIVIDE', between(get('Transmission Dispersion Scale'), 0, 1),
             ('MAXIMUM', get('Transmission Dispersion Abbe Number'), 0)))
-        if nonzero(dispersion) and nonzero(get('Transmission Weight')):
+        if nonzero(dispersion) and nonzero(get('Transmission Weight')) and nonzero(solid):
             value += [None][len(value) - 19:] + [0, 0, 0, ('DISPERSION', dispersion)]
+        # Thin Wall, by Blender's manual a slab of no thickness, its layers mirrored around the base, as OpenPBR, which it
+        # names, has it: its subsurface reflects (1 - g) / 2 of the color diffusely and passes (1 + g) / 2; its
+        # transmission is two faces of reflectance F, a passed from one to the other, light going between them:
+        # T = a (1 - F)^2 (1 + (a F)^2 + ...) = a (1 - F)^2 / (1 - (a F)^2), straight on, R = F + a F T, 1 - T at a = 1
+        # => a white mirror's share r = 2 F / (1 + F), its color R / r = (1 + F) / 2 (1 + a T),
+        #    beside a Transparent's 1 - r, its color T / (1 - r) = a (1 - F^2) / (1 - (a F)^2)
+        if nonzero(thin):
+            if nonzero(passing) and nonzero(roughness): skipped(node, 'Roughness of what its Thin Wall passes')
+            f = 'DIELECTRIC', ('DOT_PRODUCT', ('INCOMING',), value[0]), ior
+            clear = 'DIVIDE', ('MULTIPLY', color, ('SUBTRACT', 1, ('MULTIPLY', f, f))), ('SUBTRACT', 1, ('POWER', (
+                'MULTIPLY', color, f), 2))
+            r = 'DIVIDE', ('MULTIPLY', 2, f), ('ADD', 1, f)
+            mirror = 'MULTIPLY', ('DIVIDE', ('ADD', 1, f), 2), ('ADD', 1, ('MULTIPLY', color, ('MULTIPLY', clear, (
+                'SUBTRACT', 1, r))))
+            through = 'MULTIPLY', within, ('DIVIDE', ('ADD', 1, between(get('Subsurface Anisotropy'), -1, 1)), 2)
+            part = lambda *base, translucent=0: [value[0], *base[:3], value[4], *base[3:], alpha, 1, 0, 0, translucent,
+                *value[14:20]]
+            bright, row = ('MULTIPLY', factor, 2), part(('MULTIPLY', clear, clear), 0, 0, 1, 1, 1, 1)
+            shares = [(1, row)]
+            for share, side in ((r, part(mirror, 1, roughness, 0, 1, 1, 1)), (('SUBTRACT', 1, passing), part(('MULTIPLY',
+                color, ('SUBTRACT', 1, through)), 0, roughness, 0, ior, tint, bright, translucent=nonzero(within) and (
+                'TRANSLUCENT', ('MULTIPLY', color, through)) or 0)), (metallic, part(color, 1, roughness, 0, 1, tint,
+                bright)), (solid, value[:20])):  # Each over those before it by its share
+                shares = [*((('MULTIPLY', w, ('SUBTRACT', 1, share)), x) for w, x in shares), (share, side)]
+                row = [x if x is y else mix(x, y, share) for x, y in zip(row, side)]
+            SIDE['parts'], value = shares, row + value[20:]
     if hasattr(output, 'default_value') and animated(output): value = 'ANIMATED', value  # As of a value node
-    if socket.type == 'VALUE' and output.type in WEIGHTS: return 'DOT_PRODUCT', value, WEIGHTS[output.type]
+    if socket.type in ('VALUE', 'BOOLEAN') and output.type in WEIGHTS: return 'DOT_PRODUCT', value, WEIGHTS[output.type]
     if socket.type == 'SHADER' and not isinstance(value, list): value = [*BLACK[:4], value, *BLACK[5:]]  # Emits it
     return value
 
@@ -3146,7 +3175,9 @@ def closures(socket, groups=(), weight=1):
     if node.type == 'ADD_SHADER': return [*closures(node.inputs[0], groups, weight), *closures(node.inputs[1],
         groups, weight)]
     if node.type in ('EMISSION', 'HOLDOUT') or output.type != 'SHADER': return []  # A color emits it
-    return [(weight, resolve(socket, groups))]
+    SIDE['parts'] = None
+    whole = resolve(socket, groups)
+    return [(('MULTIPLY', weight, w), part) for w, part in SIDE['parts']] if SIDE['parts'] else [(weight, whole)]
 # Attributes a smooth Diffuse has as BLACK has them, light not linear in them or a lobe of its own
 UNEVEN = 2, 3, 6, 7, 8, 15, 16, 19, 21, 22, 24
 # Of those of any weight, several each with its Alpha a in its weight w, as Cycles weighs them: its surface covering
@@ -3174,8 +3205,8 @@ def weighed(closures):
     return closures
 
 # Whether resolve() resolves a material's Volume socket, where volume shaders emit; what it reads by name;
-# and the groups around the node it makes the value of
-SIDE = {'volume': False, 'reads': {}, 'groups': ()}
+# the groups around the node it makes the value of; and a thin sheet's weighted closures, as resolve() tells closures()
+SIDE = {'volume': False, 'reads': {}, 'groups': (), 'parts': None}
 def sealed():
     SEALING['asked'] = True
     return SEALING['closed']
