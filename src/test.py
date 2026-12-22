@@ -9052,3 +9052,53 @@ for name, value, anew in (('Transmission Weight', 0.5, True), ('Transmission Wei
     seen[name, value] = (struct.unpack('<I', exporter.requests.getvalue()[:4])[0] != flex.STEPS) == anew
 print('LOBE MARKS', seen, flush=True)
 assert all(seen.values()), ('lobe marks', seen)
+
+# A white translucent sheet whose plane cuts a lamp of radius 0.5, 1 along it and centered 0.1 over it, passes up the
+# light of the lamp's part under it: the lamp's radiance L = P / (4 pi^2 r^2) over pi times the integral of the cosine
+# over that part's directions, by quadrature, a sphere's cone and that of soft falloff's disk facing the point; by light
+# sampling alone and beside bounces, on both backends: the samples under the sheet, lifted to the center's side, read 0
+scene = opened('cut lamp', (0, 0, 0))
+scene.camera, scene.flex_restir = add(bpy.data.cameras.new('cut lamp'), (0, 0, 3)), False
+scene.camera.data.angle = 0.02
+tree = shape('cut lamp', lambda bm: bmesh.ops.create_grid(bm, size=4), (0, 0, 0)).id_data
+passing = tree.nodes.new('ShaderNodeBsdfTranslucent')
+passing.inputs['Color'].default_value = (1, 1, 1, 1)
+tree.links.new(passing.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+lamp = add(bpy.data.lights.new('cut lamp', 'POINT'), (1, 0, 0.1)).data
+lamp.energy, lamp.shadow_soft_size = 100, 0.5
+device = preferences.device
+for lamp.use_soft_falloff, edge in ((False, math.sqrt(1 - 0.25 / 1.01)), (True, math.sqrt(1.01 / 1.26))):
+    c, phi = numpy.meshgrid(*((numpy.arange(1000) + 0.5) / 1000 * k for k in (1 - edge, 2 * math.pi)))
+    c = 1 - c
+    z = (0.1 * c + numpy.sqrt(1 - c * c) * numpy.cos(phi)) / math.sqrt(1.01)  # Of the directions about the center's
+    due = 100 / math.pi ** 2 / math.pi * numpy.maximum(-z, 0).mean() * 2 * math.pi * (1 - edge)
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for scene.cycles.max_bounces in (0, 1):
+            seen = render().mean()
+            print('CUT LAMP', preferences.device, lamp.use_soft_falloff, scene.cycles.max_bounces, seen, due,
+                flush=True)
+            assert numpy.isclose(seen, due, rtol=0.02), ('cut lamp', preferences.device, lamp.use_soft_falloff,
+                scene.cycles.max_bounces, seen, due)
+preferences.device = device
+
+# White balls one in the other, half translucent and half transparent, under a white sky send on all they get: 1. Every
+# bounce of theirs crosses a wall, a transmission: path traced without diffuse bounces they lose none, nor traced
+# bidirectionally, on both backends; from inside, a crossing taken for a diffuse bounce ended the path
+scene = opened('walls', (1, 1, 1))
+scene.camera, scene.flex_restir = add(bpy.data.cameras.new('walls'), (0, 0, 6)), False
+scene.camera.data.angle = 0.2
+for radius in (1, 2):
+    tree = shape(f'wall {radius}', lambda bm: bmesh.ops.create_icosphere(bm, subdivisions=3, radius=radius),
+        (0, 0, 0)).id_data
+    crossed, clear, half = (tree.nodes.new('ShaderNode' + kind) for kind in ('BsdfTranslucent', 'BsdfTransparent',
+        'MixShader'))
+    crossed.inputs['Color'].default_value = (1, 1, 1, 1)
+    tree.links.new(crossed.outputs[0], half.inputs[1]), tree.links.new(clear.outputs[0], half.inputs[2])
+    tree.links.new(half.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+device = preferences.device
+for preferences.device in ('OPTIX', 'VULKAN'):
+    for scene.flex_light_paths, scene.cycles.diffuse_bounces in ((False, 0), (True, 30)):
+        seen = render().mean()
+        print('WALLS', preferences.device, scene.flex_light_paths, seen, flush=True)
+        assert numpy.isclose(seen, 1, rtol=0.01), ('walls', preferences.device, scene.flex_light_paths, seen)
+preferences.device = device
