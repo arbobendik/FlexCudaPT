@@ -8587,3 +8587,25 @@ for k in range(24):
     kept.start(update, True)
     if struct.pack('<4f', *end) not in kept.requests.getvalue(): missed.append(k)
 assert not missed, ('kept ramp', missed)
+
+# A normal map set to another UV map, whose tangents its triangles carry, and the world taken off, of which Blender
+# reports the scene alone, pipe a kept engine's scene anew
+scene = opened('kept maps')
+scene.camera = add(bpy.data.cameras.new('kept maps'), (0, 0, 3))
+mapped = shape('kept maps', lambda bm: bmesh.ops.create_grid(bm, size=1, calc_uvs=True), (0, 0, 0))
+turned = bpy.data.meshes['kept maps'].uv_layers.new(name='turned')
+first = bpy.data.meshes['kept maps'].uv_layers[0]
+turned.uv.foreach_set('vector', [c for corner in first.uv for c in (corner.vector.y, -corner.vector.x)])
+bump = mapped.id_data.nodes.new('ShaderNodeNormalMap')
+bump.inputs['Color'].default_value, bump.uv_map = (0.7, 0.5, 1, 1), first.name
+mapped.id_data.links.new(bump.outputs[0], mapped.inputs['Normal'])
+kept = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)
+kept.start = lambda graph, keeping=False: Viewport.engine.start(kept, graph, keeping)
+kept.start(bpy.context.evaluated_depsgraph_get(), True)
+bump.uv_map = 'turned'
+for name, changed in (('tangents', bpy.data.materials['kept maps']), ('world', scene)):
+    if name == 'world': scene.world = None
+    bpy.context.view_layer.update()
+    kept.requests = io.BytesIO()
+    kept.start(updated(bpy.context.evaluated_depsgraph_get(), changed, is_updated_transform=False), True)
+    assert kept.requests.getvalue()[:4] == struct.pack('<I', flex.SCENE), ('kept maps', name)
