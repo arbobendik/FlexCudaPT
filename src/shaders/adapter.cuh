@@ -354,6 +354,11 @@ static __device__ bool fcptIsManifoldCaster(FKHit hit) {
     if (STRAND(scene, hit.instance_index)) return false;
     return (scene.materials[key(scene, nativeHit(hit))].opaque & MANIFOLD_CASTER) != 0;
 }
+// A caster's material by its program, which one object's slots may differ in
+static __device__ unsigned fcptManifoldMaterial(FKHit hit) {
+    if (!used(MANIFOLD)) return 0;
+    return hookScene().materials[key(hookScene(), nativeHit(hit))].program;
+}
 // Light-axis-localized mixture-cone caster seeding (Snell cone + medium cone + full sphere for strict support)
 static __device__ __noinline__ FKHit fcptSampleManifoldCaster(float3 origin, float3 axis, float3 u) {
     if (!used(MANIFOLD)) return FKHit{{}, NONE, NONE, 0, 0};
