@@ -53,6 +53,11 @@ def add(data, location, rotation=(0, 0, 0), into=None):  # Linked into the scene
 def ortho(name, location, scale, rotation=(0, 0, 0), into=None):  # The scene's camera, parallel rays a scale wide
     viewer = add(bpy.data.cameras.new(name), location, rotation, into)
     viewer.data.type, viewer.data.ortho_scale, (into or scene).camera = 'ORTHO', scale, viewer
+def meshed(name, create, **size):  # A mesh of a bmesh operator's shape
+    bm, mesh = bmesh.new(), bpy.data.meshes.new(name)
+    create(bm, **size)
+    bm.to_mesh(mesh)
+    return mesh
 def shape(name, create, location, rotation=(0, 0, 0)):  # Of a bmesh operator's shape, with a Principled BSDF, returned
     data = bpy.data.meshes.new(name)
     bm = bmesh.new()
@@ -205,10 +210,7 @@ assert lit.min() > 0.5 * lit.mean() and lit.max() < 2 * lit.mean(), 'lighting'
 # ray, or a cutout reads 1 seen and 0 hidden from the camera
 veil = new('veil', 16, 16, (0, 0, 0))
 for name, z in (('veiled', 0), ('veil', 0.5)):
-    mesh = bpy.data.meshes.new(name)
-    bm = bmesh.new()
-    bmesh.ops.create_grid(bm, size=2)
-    bm.to_mesh(mesh)
+    mesh = meshed(name, bmesh.ops.create_grid, size=2)
     mesh.materials.append(bpy.data.materials.new(name))
     veil.collection.objects.link(bpy.data.objects.new(name, mesh))
     bpy.data.objects[name].location.z = z
@@ -228,10 +230,7 @@ for kind in ('glass', 'cutout'):  # The cutout of alpha 0, which rays pass strai
 # where the emitter reads exp(-0.6) seen, along the rays near the middle the window takes, and 0 hidden; at 256
 # samples, where Russian roulette spreads the absorber's read by about 0.008
 bpy.data.objects['veil'].hide_render = True
-mesh = bpy.data.meshes.new('veil box')
-bm = bmesh.new()
-bmesh.ops.create_cube(bm, size=1)
-bm.to_mesh(mesh)
+mesh = meshed('veil box', bmesh.ops.create_cube, size=1)
 mesh.materials.append(fill := bpy.data.materials.new('veil box'))
 fill.node_tree.nodes.remove(fill.node_tree.nodes['Principled BSDF'])
 absorber = fill.node_tree.nodes.new('ShaderNodeVolumeAbsorption')
@@ -1854,10 +1853,7 @@ absorbing.node_tree.links.new(absorbing.node_tree.nodes.new('ShaderNodeVolumeAbs
     output.inputs['Volume'])
 for name, size in (('lone a', 1), ('lone b', 1), ('lone c', 4), ('lone d', 1)):  # Two linking one mesh, then the
     if name != 'lone b':  # holder and the one it holds
-        data = bpy.data.meshes.new(name)
-        bm = bmesh.new()
-        bmesh.ops.create_cube(bm, size=size)
-        bm.to_mesh(data)
+        data = meshed(name, bmesh.ops.create_cube, size=size)
         data.materials.append(bpy.data.materials.new(name) if name == 'lone a' else absorbing)
     lone.collection.objects.link(ob := bpy.data.objects.new(name, data))
     ob.location.x = 10 if name in ('lone a', 'lone b') else 0
@@ -1881,10 +1877,7 @@ assert alone == {'lone c': False, 'lone d': True} and {names[i] for i in exporte
 # bounds of both, whole and in every cell: the constant 5 under the varying one's 10 or 15 over it, bounded by surfaces
 # or alone; bounds without it pass light the constant one takes
 mixed = bpy.context.window.scene = new('mixed fog')
-data = bpy.data.meshes.new('mixed fog')
-bm = bmesh.new()
-bmesh.ops.create_cube(bm, size=2)
-bm.to_mesh(data)
+data = meshed('mixed fog', bmesh.ops.create_cube, size=2)
 mixed.collection.objects.link(bpy.data.objects.new('mixed fog', data))
 data.polygons[0].material_index = 1
 fogs = []
@@ -2463,10 +2456,7 @@ for preferences.device in backends():
 # bottom, seen straight down through its depth of 2 against a white sky, passes exp(-2) by its density's integral, where
 # the density where it is entered held along the ray would pass exp(-4)
 fog = new('fog', sky=(1, 1, 1))
-mesh = bpy.data.meshes.new('fog')
-bm = bmesh.new()
-bmesh.ops.create_cube(bm, size=2)
-bm.to_mesh(mesh)
+mesh = meshed('fog', bmesh.ops.create_cube, size=2)
 fog.collection.objects.link(bpy.data.objects.new('fog', mesh))
 mesh.materials.append(bpy.data.materials.new('absorber'))
 nodes, links = mesh.materials[0].node_tree.nodes, mesh.materials[0].node_tree.links
@@ -2584,10 +2574,7 @@ for preferences.device in backends():
 # over pi, of a power of pi pi (h h + r r) 1
 behind = new('behind', sky=(0, 0, 0))
 behind.flex_samples, behind.flex_restir, behind.flex_denoise = 64, False, False
-data = bpy.data.meshes.new('behind floor')
-bm = bmesh.new()
-bmesh.ops.create_grid(bm, size=500)
-bm.to_mesh(data)
+data = meshed('behind floor', bmesh.ops.create_grid, size=500)
 data.materials.append(white := bpy.data.materials.new('behind floor'))
 feed(white.node_tree.nodes['Principled BSDF'], {'Base Color': (1, 1, 1, 1), 'IOR': 1})
 behind.collection.objects.link(bpy.data.objects.new('behind floor', data))
@@ -2627,10 +2614,7 @@ for preferences.device in backends():
 blocked = new('blocked', sky=(0, 0, 0))
 blocked.cycles.max_bounces = 0
 def sheet(name, size, location, kind, color):  # A grid of a BSDF alone
-    data = bpy.data.meshes.new(name)
-    bm = bmesh.new()
-    bmesh.ops.create_grid(bm, size=size / 2)
-    bm.to_mesh(data)
+    data = meshed(name, bmesh.ops.create_grid, size=size / 2)
     data.materials.append(bpy.data.materials.new(name))
     tree = data.materials[0].node_tree
     tree.nodes.remove(tree.nodes['Principled BSDF'])
@@ -2746,10 +2730,7 @@ assert majorants[0] == -1 and majorants[-1] > 0, ('exact majorant by its sign', 
 # bottom face, over a white diffuse floor lit by a sun straight down and seen through it, passes exp(-2) each way, the
 # floor reading exp(-4) / pi; a ray taking the absorber past its clear face would gain by its density's negative there
 fog.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
-floor = bpy.data.meshes.new('fog floor')
-bm = bmesh.new()
-bmesh.ops.create_grid(bm, size=3)
-bm.to_mesh(floor)
+floor = meshed('fog floor', bmesh.ops.create_grid, size=3)
 fog.collection.objects.link(ob := bpy.data.objects.new('fog floor', floor))
 ob.location.z = -1.5
 floor.materials.append(white := bpy.data.materials.new('fog floor'))
@@ -2776,10 +2757,7 @@ def fogged(name, scale, size=16):  # A black world's scene, no bounces, its came
     made.cycles.max_bounces, made.camera = 0, bpy.data.objects.new(name, bpy.data.cameras.new(name))
     made.collection.objects.link(made.camera)
     made.camera.data.type, made.camera.data.ortho_scale, made.camera.data.clip_start = 'ORTHO', 0.1, 0.01
-    mesh = bpy.data.meshes.new(name)
-    bm = bmesh.new()
-    bmesh.ops.create_cube(bm, size=2)
-    bm.to_mesh(mesh)
+    mesh = meshed(name, bmesh.ops.create_cube, size=2)
     mesh.materials.append(fog := bpy.data.materials.new(name))
     fog.node_tree.nodes.remove(fog.node_tree.nodes['Principled BSDF'])
     scatter = fog.node_tree.nodes.new('ShaderNodeVolumeScatter')
@@ -3005,9 +2983,7 @@ smoke = opened('smoke', (1, 1, 1))
 smoke.render.resolution_x = smoke.render.resolution_y = 16
 ortho('smoke', (0, 0, 2), 4, into=smoke)
 for name, size in (('smoke domain', 2), ('smoke inflow', 0.4)):
-    bm = bmesh.new()
-    bmesh.ops.create_cube(bm, size=size)
-    bm.to_mesh(cuboid := bpy.data.meshes.new(name))
+    cuboid = meshed(name, bmesh.ops.create_cube, size=size)
     smoke.collection.objects.link(bpy.data.objects.new(name, cuboid))
 domain, inflow = bpy.data.objects['smoke domain'], bpy.data.objects['smoke inflow']
 domain.rotation_euler.z, domain.scale.y, inflow.parent, inflow.location = 0.5, 1.5, domain, (0.5, -0.5, -0.6)
@@ -3074,9 +3050,7 @@ def burning():  # Fire through Volume Info
     fire.collection.objects.link(fire.camera)  # Over the domain, its inflow in the lower right quarter
     fire.camera.location, fire.camera.data.type, fire.camera.data.ortho_scale = (0, 0, 2), 'ORTHO', 2
     for name, size in (('fire domain', 2), ('fire inflow', 0.4)):
-        bm = bmesh.new()
-        bmesh.ops.create_cube(bm, size=size)
-        bm.to_mesh(mesh := bpy.data.meshes.new(name))
+        mesh = meshed(name, bmesh.ops.create_cube, size=size)
         fire.collection.objects.link(bpy.data.objects.new(name, mesh))
     domain, inflow = bpy.data.objects['fire domain'], bpy.data.objects['fire inflow']
     inflow.parent, inflow.location, inflow.hide_render = domain, (0.4, -0.4, -0.6), True
@@ -3526,10 +3500,7 @@ shown = bpy.context.window.scene
 body = opened('black body')
 body.world.node_tree.nodes['Background'].inputs['Color'].default_value, body.flex_samples = (0, 0, 0, 1), 4
 ortho('black body', (0, 0, 2), 1, into=body)  # Filled by the emitter
-glowing = bpy.data.meshes.new('black body')
-bm = bmesh.new()
-bmesh.ops.create_grid(bm, size=2)
-bm.to_mesh(glowing)
+glowing = meshed('black body', bmesh.ops.create_grid, size=2)
 glowing.materials.append(hot := bpy.data.materials.new('black body'))
 emitting, heated = (hot.node_tree.nodes.new(kind) for kind in ('ShaderNodeEmission', 'ShaderNodeBlackbody'))
 hot.node_tree.links.new(heated.outputs[0], emitting.inputs['Color'])
@@ -3978,10 +3949,7 @@ bpy.data.objects['glowing'].location.z, scene.flex_restir = 0, reuse
 # degrees off the straight-up view of an orthographic camera above, scatters it once: its radiance follows its phase
 # function, Henyey-Greenstein's at g 0.6 over the isotropic one's 4 pi p(cos 30 degrees) = 3.52 times, on both backends
 scene = new('phase', 16, 1024, (0, 0, 0))
-slab = bpy.data.meshes.new('phase slab')
-bm = bmesh.new()
-bmesh.ops.create_cube(bm, size=1)
-bm.to_mesh(slab)
+slab = meshed('phase slab', bmesh.ops.create_cube, size=1)
 slab.materials.append(medium := bpy.data.materials.new('phase slab'))
 medium.node_tree.nodes.remove(medium.node_tree.nodes['Principled BSDF'])
 scatterer = medium.node_tree.nodes.new('ShaderNodeVolumeScatter')
@@ -4003,10 +3971,7 @@ for device in ('OPTIX', 'VULKAN'):
 # pixel reads 1, the furnace's, as the phase function's sampling and its evaluation weigh alike; so at the slider's
 # ends, g 1 and -1, which the exporter keeps short of the delta they are
 scene = new('phase furnace', 16, 256, (0, 0, 0))
-box = bpy.data.meshes.new('phase furnace')
-bm = bmesh.new()
-bmesh.ops.create_cube(bm, size=2)
-bm.to_mesh(box)
+box = meshed('phase furnace', bmesh.ops.create_cube, size=2)
 box.materials.append(walls := bpy.data.materials.new('phase furnace'))
 walls.node_tree.nodes.remove(walls.node_tree.nodes['Principled BSDF'])
 thick = walls.node_tree.nodes.new('ShaderNodeVolumeScatter')
@@ -4959,9 +4924,7 @@ def metal_furnace():  # Rough metal's furnace
     lit.camera = bpy.data.objects.new('metal furnace', bpy.data.cameras.new('metal furnace'))
     lit.camera.location, lit.camera.data.angle = (0, 0, 10), 2 * math.atan(0.12)
     lit.collection.objects.link(lit.camera)
-    bm = bmesh.new()
-    bmesh.ops.create_uvsphere(bm, u_segments=128, v_segments=64, radius=1)
-    bm.to_mesh(mesh := bpy.data.meshes.new('metal furnace'))
+    mesh = meshed('metal furnace', bmesh.ops.create_uvsphere, u_segments=128, v_segments=64, radius=1)
     mesh.shade_smooth()
     lit.collection.objects.link(bpy.data.objects.new('metal furnace', mesh))
     mesh.materials.append(material := bpy.data.materials.new('metal furnace'))
@@ -5815,10 +5778,7 @@ scene = opened('custom window', (0, 0, 0))
 scene.render.resolution_x = scene.render.resolution_y = 32
 scene.flex_samples, scene.flex_restir = 64, False
 scene.camera = add(bpy.data.cameras.new('custom window'), (0, 0, 0))
-mesh = bpy.data.meshes.new('custom window')
-bm = bmesh.new()
-bmesh.ops.create_grid(bm, size=10)
-bm.to_mesh(mesh)
+mesh = meshed('custom window', bmesh.ops.create_grid, size=10)
 scene.collection.objects.link(screen := bpy.data.objects.new('custom window', mesh))
 screen.location.z = -1
 mesh.materials.append(material := bpy.data.materials.new('custom window'))
@@ -8205,9 +8165,7 @@ def blued():  # A sphere under the sky, through a lens out of focus: every draw,
     scene.camera.location, scene.camera.data.dof.use_dof = (0, -4, 0), True
     scene.camera.rotation_euler = (math.pi / 2, 0, 0)
     scene.camera.data.dof.focus_distance, scene.camera.data.dof.aperture_fstop = 2, 0.5
-    bm = bmesh.new()
-    bmesh.ops.create_uvsphere(bm, u_segments=32, v_segments=16, radius=1)
-    bm.to_mesh(data := bpy.data.meshes.new('blue noise'))
+    data = meshed('blue noise', bmesh.ops.create_uvsphere, u_segments=32, v_segments=16, radius=1)
     scene.collection.objects.link(bpy.data.objects.new('blue noise', data))
     render = lambda: globals()['render'](scene)
     stored = os.path.join(flex.noises(), 'bluenoise-256x256x32.bin')
