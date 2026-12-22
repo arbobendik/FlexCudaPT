@@ -949,8 +949,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 CHECK(cuMemsetD32((CUdeviceptr)scene.calls, 0, loaded.rows));
             }
 #endif
-            Params next{};
-            for (const Op& op : loaded.ops) next.ops[(op.code & CODE) >> 6] |= 1ull << (op.code & 63);
+            // Moved objects change no step: the op set as the last request left it, not as exported
+            Params next = kind == UPDATE ? special->params : Params{};
+            if (kind != UPDATE)
+                for (const Op& op : loaded.ops) next.ops[(op.code & CODE) >> 6] |= 1ull << (op.code & 63);
             scene.closureCount = 0; // The most closures a material keeps
             for (const Op& op : std::span(loaded.ops.data(), loaded.rows))
                 if ((op.code & CODE) == CLOSURES) scene.closureCount = std::max(scene.closureCount, op.height);
