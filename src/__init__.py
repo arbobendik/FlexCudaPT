@@ -2945,15 +2945,24 @@ def closures(socket, groups=(), weight=1):
     if node.type in ('EMISSION', 'HOLDOUT') or output.type != 'SHADER': return []  # A color emits it
     return [(weight, resolve(socket, groups))]
 # Of those of any weight, several each with its Alpha a in its weight w, as Cycles weighs them: its surface covering
-# whole at w a, all beside one Transparent of the sum of w (1 - a); and each one's Alpha, which its colors associate by
+# whole at w a, all beside one Transparent of the sum of w (1 - a); and each one's Alpha, which its colors associate by.
+# So one alone that transmits, an Emission or none having the rest of the weight, as the row would transmit by the
+# weight's root too, beside a black Diffuse of that rest where still alone; but by weights of 0 and 1 alone, a side
+# each, the row does as well, and a subsurface keeps it, whose light would meet the black Diffuse again on its way out
 def weighed(closures):
     some = lambda value: isinstance(fold(value), tuple) or numpy.any(fold(value))
     closures = [(weight, part, part[9]) for weight, part in closures if some(weight)]
-    if len(closures) < 2 or not any(some(('SUBTRACT', 1, alpha)) for *_, alpha in closures): return closures
-    clear = 0
-    for weight, _, alpha in closures: clear = 'ADD', clear, ('MULTIPLY', weight, ('SUBTRACT', 1, alpha))
-    return [closure for closure in (*((('MULTIPLY', weight, alpha), [*part[:9], 1, *part[10:]], alpha)
-        for weight, part, alpha in closures), (clear, [('NORMAL',), 1, 0, 0, 0, 1, *BLACK[6:]], 1)) if some(closure[0])]
+    lone = len(closures) == 1 and some(closures[0][1][5]) and not some(closures[0][1][11]) and any(
+        some(('MULTIPLY', side, ('SUBTRACT', 1, side))) for side in (moved_to(closures[0][0], side, {}, 'BACKFACING')
+        for side in (0, 1)))
+    if (lone or len(closures) > 1) and any(some(('SUBTRACT', 1, alpha)) for *_, alpha in closures):
+        clear = 0
+        for weight, _, alpha in closures: clear = 'ADD', clear, ('MULTIPLY', weight, ('SUBTRACT', 1, alpha))
+        closures = [closure for closure in (*((('MULTIPLY', weight, alpha), [*part[:9], 1, *part[10:]], alpha)
+            for weight, part, alpha in closures), (clear, [('NORMAL',), 1, 0, 0, 0, 1, *BLACK[6:]], 0))
+            if some(closure[0])]
+    if lone and len(closures) == 1: closures.append((('SUBTRACT', 1, closures[0][0]), BLACK, 1))
+    return closures
 
 # Whether resolve() resolves a material's Volume socket, where volume shaders emit; and the places of its UV maps
 SIDE = {'volume': False, 'uvs': {'': 0}}
