@@ -2231,6 +2231,8 @@ struct VkScene : IScene {
         const float3 position = fcpt.hitPosition(scene, scene.vertices, at);
         FKSurface surface = walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
             ray), position, init_random_state, extent(position - dir * hit.distance) + hit.distance);
+        const float3 bend = surface.smooth_n - n;  // Past rounding, a bump's or normal map's
+        if ((used(BUMP) || used(NORMAL_MAP)) && dot(bend, bend) > 1e-12f) surface.bump_n = n;
         const uint program = scene.materials[key(scene, at)].program;
         if (used(CLOSURES) && (scene.ops[program].code & CODE) == CLOSURES) {
             surface.closure_offset = closureFirst, surface.closure_count = asuint(scene.ops[program].value.z);

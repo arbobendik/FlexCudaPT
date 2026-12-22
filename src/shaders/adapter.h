@@ -28,6 +28,11 @@ struct FKSurface {
     float coverage; bool encloses; FKMedium volume; OPT_V(MEDIUM, unsigned, 39, -1) fills; OPT_F3(HAIR, 35, 0) hair;
     OPT_V(CLOSURES, unsigned, 36, 0) closure_offset; OPT_V(CLOSURES, unsigned, 37, 0) closure_count;
     bool alone;  // Of a volume alone, no surface around it: its faces change the ray's second slot alone
+#ifdef HAS_OP  // The mesh's own smooth normal where a bump or normal map turned smooth_n
+    [[no_unique_address]] typename OptField<HAS_OP(BUMP) || HAS_OP(NORMAL_MAP), float3, ConstF3<40, 0>>::type bump_n;
+#else
+    float3 bump_n;
+#endif
 };
 struct FKLight { float3 position; float is_area_light; float3 color; float intensity, variance; };
 static __device__ FKHit fcptTraverseInstanceBVH(FKRay ray, bool consider_point_lights, float max_len, bool surface,

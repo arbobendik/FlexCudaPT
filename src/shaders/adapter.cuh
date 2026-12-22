@@ -232,7 +232,9 @@ static __device__ void guide(const Scene& scene, const FKSurface& s, float3 dir,
     const float t = (through.x + through.y + through.z) / 3;
     const BSDFMaterial& m = s.material;
     const bool front = !(m.transmission > 0) || dot(s.geometry_n, dir) < 0, hair = dot(s.hair, s.hair) > 0;
-    const float3 n = facedNormal(s.smooth_n, s.geometry_n, m.transmission, m.ior, dir); // As the walk shades by
+    FKSurface shaded = s;
+    facingRay(&shaded, dir);
+    const float3 n = shaded.smooth_n; // As the walk shades by
     const Weights w = hair ? Weights{} : normalWeights(dir, n, m, front ? 1 : m.ior, front ? m.ior : 1);
     const float3 tint = make_float3(sqrtf(m.albedo.x), sqrtf(m.albedo.y), sqrtf(m.albedo.z)); // A crossing's
     const float3 albedos[] = {m.albedo * w.diffuse_weight, w.F, tint * w.refract_weight, w.sheen, w.coat,
@@ -329,6 +331,8 @@ static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 ori
     const float3 position = hitPosition(scene, scene.vertices, at);
     FKSurface surface = walkSurface(scene, at, shade<true>(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
         ray), position, random_state, extent(position - dir * hit.distance) + hit.distance);
+    const float3 bend = surface.smooth_n - n;  // Past rounding, a bump's or normal map's
+    if ((used(BUMP) || used(NORMAL_MAP)) && dot(bend, bend) > 1e-12f) surface.bump_n = n;
     const Op* table = scene.ops + scene.materials[key(scene, at)].program;
     if (used(CLOSURES) && (table->code & CODE) == CLOSURES) {
         surface.closure_offset = closureSlots(), surface.closure_count = table->height;
