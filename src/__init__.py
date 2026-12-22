@@ -641,6 +641,10 @@ AFFINE = {'ADD': lambda a, b: True, 'SUBTRACT': lambda a, b: True, 'MULTIPLY': l
     'DOT_PRODUCT': lambda a, b: not (a and b), 'DIVIDE': lambda a, b: not b, 'UNASSOCIATE': lambda color, alpha: True,
     'MULTIPLY_ADD': lambda a, b, c: not (a and b), 'ROTATE': lambda vector, axis, angle: not (axis or angle)}
 POINTS = ('GENERATED', 'UV')  # What units read: undeformed, so no motion bakes them again; the UV alone, over UV space
+# Steps reading what a Bump's shift moves (Shading.at()), and loops' carried values, which may: a height of none bends
+# no normal
+MOVED = ('UV', 'GENERATED', 'OBJECT', 'POSITION', 'VERTEX_COLOR', 'VERTEX_ALPHA', 'CAMERA_POINT', 'WINDOW', 'FOOTPRINT',
+    'CARRIED')
 READ_COSTS = {'IMAGE_LINEAR': 5, 'IMAGE_CUBIC': 17}  # Texel fetches of the reads a unit over UV space may take
 # Largest change of an expression of math on the point inputs per unit of one of them, as its derivative halfway along
 # all, the noises in it held (their frequencies count of their own); infinite unless it's a function of the inputs
@@ -1357,6 +1361,8 @@ def folded(expression, memo):
     # A rotation by no angle, as a mapping's at its defaults; a product with zero, and zero divided, zero where
     # undefined as Blender's
     if name == 'ROTATE' and not isinstance(operands[2], tuple) and not numpy.any(operands[2]): return operands[0]
+    # A bump of a height its shifted points read the same: its normal, as op_BUMP bends it by no difference
+    if name == 'BUMP' and not any(e[0] in MOVED for e in walked(operands[1:4])): return operands[0]
     if name == 'MULTIPLY' and any([not isinstance(value, tuple) and alike(value, 0) for value in operands]) \
             or name == 'DIVIDE' and not isinstance(operands[0], tuple) and alike(operands[0], 0):
         return numpy.zeros(3)
