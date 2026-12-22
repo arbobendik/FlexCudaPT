@@ -128,11 +128,12 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'DISPERSION': lambda k: k, 'WORLD_PATH': None, 'TRIANGLE': None, 'NOISE_EXTRA': None,
     'COAT': lambda coat: coat, 'LOOP': None, 'CARRIED': None, 'NEXT': None, 'GUIDED': None, 'DLSS_GUIDED': None, 'FOOTPRINT': None,
     'LAMP': None, 'CLOSURES': None, 'IES': None, 'CAMERA_MEDIUM': None, 'MANIFOLD': None, 'DENSE': lambda density: density,
-    'ROUGH_GLASS': lambda share: share, 'METAL': lambda metallic: metallic}
+    'ROUGH_GLASS': lambda share: share, 'METAL': lambda metallic: metallic, 'RAY_LENGTH': lambda length: length}
 NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT',
-    'DENSE', 'ROUGH_GLASS', 'METAL')
+    'DENSE', 'ROUGH_GLASS', 'METAL', 'RAY_LENGTH')
+RAY_LENGTH = 'RAY_LENGTH', ('LIGHT_PATH', 8)  # Marked, as a caustic's glass measures it by a ray of its own
 # Surface: expressions of its normal, albedo, metallic, roughness, emissive, transparency, ior, specular tint, specular
 # level, coverage, absorption, density, scattering color, translucent color, sheen color and roughness, and anisotropy,
 # its rotation and tangent, the last six of which a program carries only marked
@@ -1852,7 +1853,7 @@ def bump(node, inputs, index):
 # Of a light falloff node: its strength by the ray's length to the power of the output's index, smoothed toward the
 # ray's start; by no ray (the lights pass's), a unit away, where every output is its strength
 def light_falloff(node, inputs, index):
-    distance = mix(1, ('LIGHT_PATH', 8), ('LESS_THAN', 0, ('LIGHT_PATH', 8)))
+    distance = mix(1, RAY_LENGTH, ('LESS_THAN', 0, RAY_LENGTH))
     (strength, smooth), squared = inputs, ('MULTIPLY', distance, distance)
     strength = ('MULTIPLY', strength, ('POWER', distance, index)) if index else strength
     return ('MULTIPLY', strength, ('DIVIDE', squared, ('ADD', smooth, squared))) if nonzero(smooth) else strength
@@ -2003,7 +2004,7 @@ NODES = {'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs
         node.attribute_name in mesh.color_attributes for mesh in bpy.data.meshes) else resolve(node.outputs[index]),
     'VOLUME_INFO': lambda node, inputs, index: grid(('color', 'density', 'flame', 'temperature')[index],  # A fluid
         'color' if index == 0 else 'float') or 0,  # domain's grids by name; 0 elsewhere
-    'LIGHT_PATH': lambda node, inputs, index: ('LIGHT_PATH', index)
+    'LIGHT_PATH': lambda node, inputs, index: RAY_LENGTH if index == 8 else ('LIGHT_PATH', index)
         if index in (0, 1, 2, 3, 5, 6, 8, 9) else resolve(node.outputs[index]),
     'TEX_NOISE': noise, 'TEX_WHITE_NOISE': white_noise, 'TEX_GRADIENT': gradient, 'TEX_CHECKER': checker,
     'TEX_WAVE': wave, 'TEX_VORONOI': voronoi, 'TEX_MAGIC': magic, 'TEX_BRICK': brick,
@@ -2141,7 +2142,7 @@ GLOBALS = {'P': ('POSITION',), 'N': facing(('NORMAL',)), 'I': ('MULTIPLY', ('INC
 # nodes' outputs
 ATTRIBUTES = {'geom:generated': ('GENERATED',), 'geom:uv': ('UV',), **{f'object:{name}': ('OBJECT_INFO', k)
     for name, k in (('location', 0), ('color', 1), ('alpha', 2), ('index', 3), ('random', 5))}, 'NDC': ('WINDOW',),
-    'path:ray_length': ('LIGHT_PATH', 8), 'path:ray_depth': ('LIGHT_PATH', 9)}
+    'path:ray_length': RAY_LENGTH, 'path:ray_depth': ('LIGHT_PATH', 9)}
 # Of a closure, the node drawing it: its type, its inputs by Blender's names, defaults and order, and its arguments'
 # inputs by name; the closure's weight its Color; a normal argument of N the node's own, unlinked
 SOCKETS_OF = {'EMISSION': (('Color', 'RGBA', 1), ('Strength', 'VALUE', 1)),
