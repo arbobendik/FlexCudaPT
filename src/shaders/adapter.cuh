@@ -693,12 +693,15 @@ static __device__ __forceinline__ bool fcptRestirUsed() { return params.restir !
 #else
 static __device__ __forceinline__ bool fcptRestirUsed() { return hookScene().settings.restir; }
 #endif
-// The world seen along a path whose camera ray hits nothing, clamped as direct light, at its share of the pixel's
-// paths; none along a blind one (spread -1), off a fisheye's circle
+// The world seen along a path whose camera ray hits nothing, at its share of the pixel's paths; none along a blind one
+// (spread -1), off a fisheye's circle, nor on a transparent film, which counts it as clear, atomically, as a
+// regenerating launch's threads trace a pixel's samples together
 static __device__ float3 fcptMissed(int2 p, FKDomain dom, float scale) {
     if (dom.spread < 0) return make_float3(0, 0, 0);
     const Scene& scene = hookScene();
-    const float3 dir = normalize(dom.x1 - dom.x0), seen = environment(scene, dir, {true, false, LOBE_NONE, 1, 0});
+    if (scene.clear) atomicAdd(&scene.clear[pixelIndex(p)], 1.0f / scene.settings.paths);
+    const float3 dir = normalize(dom.x1 - dom.x0), seen = scene.clear ? make_float3(0, 0, 0)
+        : environment(scene, dir, {true, false, LOBE_NONE, 1, 0});
     const unsigned slot = guideSlot();
     if (used(GUIDED) && scene.guiding) // Its guides: the world's albedo, as Cycles' background, depth the far plane's
         blend(scene, pixelIndex(p), scene.deferred[slot].w == 1, seen, make_float3(0, 0, 0));

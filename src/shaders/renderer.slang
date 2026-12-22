@@ -119,6 +119,7 @@ struct Scene {
     uint64_t* bakeTextures; // Each bake's texture, filtered by the hardware
     uint* calls; // OptiX's alone: shade()'s calls per program at the hot call sites
     float3* lensed; // Of a custom camera, per pixel its sample's throughput; none for other cameras
+    float* clear; // Of a transparent film, per pixel its samples whose camera rays met nothing; none for another
     uint* noise; uint noiseSize; // The blue-noise tensor, of noiseSize^2 x 32 rank pairs by layer and row,
     uint64_t noiseTexture; // while built; then as a layered texture of 32 layers
     float4* albedo; float4* normal; float4* specular; float* depth; // OptiX's alone: the denoisers' guides
@@ -2190,9 +2191,14 @@ struct VkScene : IScene {
         return uint4(asuint(scene.temporal[index(q)].f), asuint(scene.temporal[index(q)].jac));
     }
     bool restirUsed() { return scene.settings.restir != 0; }
-    // The world seen along a path whose camera ray hits nothing, at its share of the pixel's paths; none blind
+    // The world seen along a path whose camera ray hits nothing, at its share of the pixel's paths; none blind, nor on
+    // a transparent film, which counts it as clear
     float3 missed(int2 p, FKDomain dom, float scale) {
         if (dom.spread < 0) return float3(0, 0, 0);
+        if (scene.clear != nullptr) {
+            scene.clear[index(p)] += 1.0f / scene.settings.paths;
+            return float3(0, 0, 0);
+        }
         return environment(scene, normalize(dom.x1 - dom.x0), Ray(true, false, LOBE_NONE, 1, 0)) / scene.settings.paths;
     }
     // Added to the pixel's sum: the initial pass's with its sample counted, the spatial pass's without; through a
