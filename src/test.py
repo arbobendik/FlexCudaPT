@@ -6582,8 +6582,8 @@ devices.device = 'OPTIX'
 scene = opened('turned', (0, 0, 0))
 scene.camera = add(bpy.data.cameras.new('turned view'), (0, 0, 4))
 add(bpy.data.lights.new('turned sun', 'SUN'), (0, 0, 5), (0.5, 0.3, 0)).data.energy = math.pi
-shape('turned', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=48, v_segments=24, radius=1), (0, 0, 0),
-    (0.4, 0.3, 0.2))
+shape('turned', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=48, v_segments=24, radius=1,
+    calc_uvs=True), (0, 0, 0), (0.4, 0.3, 0.2))
 ball = bpy.data.objects['turned']
 ball.data.shade_smooth()
 ball.scale = (1, 0.5, 0.7)
@@ -6594,16 +6594,49 @@ for device, before in zip(('OPTIX', 'VULKAN'), turned):
     after = render_on(device)
     assert numpy.isclose(before.mean(), after.mean(), rtol=0.01), f'turned instance {device}'
     assert numpy.allclose(blocks(before), blocks(after), atol=0.02), f'turned instance blocks {device}'
-# Mirrored by a negative scale, it shades as its mirrored copy, whose faces flip as applying the scale flips them
-ball.scale = (-1, 0.5, 0.7)
-mirrored = [render_on(device) for device in ('OPTIX', 'VULKAN')]
-ball.data.transform(ball.matrix_world)
-ball.data.flip_normals()
-ball.matrix_world = Matrix.Identity(4)
-for device, before in zip(('OPTIX', 'VULKAN'), mirrored):
-    after = render_on(device)
-    assert numpy.isclose(before.mean(), after.mean(), rtol=0.01), f'mirrored instance {device}'
-    assert numpy.allclose(blocks(before), blocks(after), atol=0.02), f'mirrored instance blocks {device}'
+# Mirrored by a negative scale and turned, it shades as its mirrored copy, whose faces flip as applying the scale
+# flips them: matte, of clear or colored glass, its upper half matte or not, as smoke and under normal maps leaning
+# along either axis, over a glowing floor, and without a map bidirectionally as well. A map's normals, turned from the
+# object as Cycles' are, are the copy's where the transform stretches it evenly alone, mirrored or not
+floor = shape('turned floor', lambda bm: bmesh.ops.create_grid(bm, size=1), (0.6, 0, -1.5)).inputs
+floor['Base Color'].default_value, floor['Specular IOR Level'].default_value = (0, 0, 0, 1), 0
+floor['Emission Color'].default_value, floor['Emission Strength'].default_value = (1, 1, 1, 1), 1
+whole = ball.data
+def looks(name, glass=False, filled=False, mapped=None, surface=True):
+    material = bpy.data.materials.new(name)
+    nodes, links = material.node_tree.nodes, material.node_tree.links
+    bsdf, output = nodes['Principled BSDF'], nodes['Material Output']
+    bsdf.inputs['Roughness'].default_value, bsdf.inputs['Transmission Weight'].default_value = 0 if glass else 1, glass
+    if filled:
+        absorber = nodes.new('ShaderNodeVolumeAbsorption')
+        absorber.inputs['Color'].default_value = (0.2, 0.5, 0.9, 1)
+        links.new(absorber.outputs[0], output.inputs['Volume'])
+    if mapped:
+        nodes.new('ShaderNodeNormalMap').inputs['Color'].default_value = (*mapped, 1)
+        links.new(nodes['Normal Map'].outputs[0], bsdf.inputs['Normal'])
+    if not surface: nodes.remove(bsdf)
+    return material
+for look in (whole.materials[0], looks('clear', True), looks('colored', True, True), looks('halves', True, True),
+        looks('smoke', False, True, surface=False), looks('mapped along u', mapped=(0.75, 0.5, 0.933)),
+        looks('mapped along v', mapped=(0.5, 0.75, 0.933)), looks('mapped glass', True, mapped=(0.75, 0.6, 0.9)),
+        looks('mapped colored', True, True, (0.75, 0.6, 0.9))):
+    for scene.flex_light_paths in (False, True)[:1 + ('mapped' not in look.name)]:
+        ball.data = whole.copy()
+        ball.data.materials[0] = look
+        if look.name == 'halves':
+            ball.data.materials.append(whole.materials[0])
+            ball.data.polygons.foreach_set('material_index', [int(face.center.z > 0) for face in whole.polygons])
+        ball.scale = (-1, 1, 1) if 'mapped' in look.name else (-1, 0.5, 0.7)
+        ball.rotation_euler = (0.4, 0.3, 0.2)
+        mirrored = [render_on(device) for device in ('OPTIX', 'VULKAN')]
+        ball.data.transform(ball.matrix_world)
+        ball.data.flip_normals()
+        ball.matrix_world = Matrix.Identity(4)
+        for device, before in zip(('OPTIX', 'VULKAN'), mirrored):
+            after, at = render_on(device), (look.name, device, scene.flex_light_paths)
+            off = numpy.abs(blocks(before) - blocks(after)).max()
+            print('MIRRORED INSTANCE', *at, before.mean(), after.mean(), off, flush=True)
+            assert numpy.isclose(before.mean(), after.mean(), rtol=0.01) and off < 0.02, ('mirrored instance', *at)
 preferences.device = 'OPTIX'
 
 # An object of no triangles adds none: a mesh of points alone, linked before a plane and placed apart from it, leaves
@@ -8796,6 +8829,10 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     print('GUESSES', preferences.device, means, noises, flush=True)
     assert numpy.allclose(means[1], means[0], rtol=0.02) and 0 < noises[1] < noises[0] / 2, ('starting guesses',
         preferences.device, means, noises)
+    means = []  # Mirrored by a negative scale, the sheet is the same sheet, its caustic the same
+    for bpy.data.objects['guesses sheet'].scale.x in (-1, 1): means.append(render().mean())
+    print('MIRRORED CAUSTIC', preferences.device, *means, flush=True)
+    assert numpy.isclose(*means, rtol=0.02), ('mirrored caustic', preferences.device, means)
 # Glass SMS can't follow, of a dispersion or a color by the ray's length or kind, casts none: on and off bit for bit
 # alike; of a constant dispersion it casts
 path = sheet.id_data.nodes.new('ShaderNodeLightPath')
