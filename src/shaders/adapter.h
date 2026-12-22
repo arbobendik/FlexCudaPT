@@ -98,6 +98,7 @@ static __device__ bool fcptCurrentDomain(int2 p, Domain* dom);
 static __device__ bool fcptStoredDomainInitial(int2 p, unsigned seed, Domain* dom);
 static __device__ bool fcptStoredDomainTemporal(int2 p, unsigned seed, Domain* dom);
 static __device__ Domain fcptPreviousDomain(int2 q, unsigned seed);
+static __device__ Domain fcptCenterDomain(int2 p, bool previous);
 static __device__ float2 fcptPixelOf(float3 position, bool previous);
 static __device__ bool fcptSceneUnchanged();
 static __device__ bool fcptPreviousScenes();
