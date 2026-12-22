@@ -854,8 +854,8 @@ for node in (beyond.nodes.new('ShaderNodeRGB'), grouped):
     beyond.links.new(node.outputs[0], faded.inputs[2])
     mixed = module['weighed'](module['closures'](beyond.nodes['Material Output'].inputs['Surface']))
     assert len(mixed) == 1 and numpy.allclose(constant(mixed[0][0]), 0.5), ('a color for a shader', node.type, mixed)
-# Subsurface scattering of a closed mesh by a weight linked past 1 is of weight 1, all of it passing its face white, and
-# of a scale of 0 the diffuse it is the limit of
+# Subsurface scattering of a closed mesh by a weight linked past 1 is of weight 1, all of it passing its face, and of a
+# scale of 0 the diffuse it is the limit of; its color stays the surface's
 module['SEALING']['closed'] = True
 waxen = bpy.data.materials.new('waxen').node_tree
 wax, exits = waxen.nodes['Principled BSDF'], waxen.nodes['Material Output'].inputs['Surface']
@@ -863,17 +863,31 @@ wax.inputs['Base Color'].default_value = 0.8, 0.5, 0.2, 1
 over = waxen.nodes.new('ShaderNodeValue')
 over.outputs[0].default_value = 2
 waxen.links.new(over.outputs[0], wax.inputs['Subsurface Weight'])
-for size, passed, color in ((0, 0, (0.8, 0.5, 0.2)), (0.1, 1, 1)):
+for size, passed in ((0, 0), (0.1, 1)):
     wax.inputs['Subsurface Scale'].default_value = size
     surface = module['fold'](module['resolve'](exits))
-    assert numpy.allclose(surface[5], passed) and numpy.allclose(surface[1], color), ('subsurface weight', size, surface)
-# Mixed with a surface without, its medium stays whole: the share entering it meets all of it
+    assert numpy.allclose(surface[5], passed) and numpy.allclose(surface[1], (0.8, 0.5, 0.2)), (
+        'subsurface weight', size, surface)
+# Mixed with a surface without, its medium stays whole: the share entering it meets all of it; and what does not enter
+# takes each surface's color by its share of that
 alone = module['fold'](module['resolve'](exits))[10:13]
 halved = waxen.nodes.new('ShaderNodeMixShader')
 for node, socket in ((waxen.nodes.new('ShaderNodeBsdfDiffuse'), halved.inputs[1]), (wax, halved.inputs[2]), (halved,
         exits)): waxen.links.new(node.outputs[0], socket)
-halved = module['fold'](module['resolve'](exits))[10:13]
-assert all(map(numpy.allclose, alone, halved)), ('subsurface mixed', alone, halved)
+for weight, color in ((2, (0.6, 0.6, 0.6)), (0.5, (2 / 3, 1.7 / 3, 1.4 / 3))):
+    over.outputs[0].default_value = weight
+    halved.inputs[1].links[0].from_node.inputs[0].default_value = 0.6, 0.6, 0.6, 1
+    surface = module['fold'](module['resolve'](exits))
+    assert all(map(numpy.allclose, alone, surface[10:13])), ('subsurface mixed', alone, surface)
+    assert numpy.allclose(surface[1], color), ('subsurface mixed color', weight, surface[1])
+# Of an Alpha of 0.5 it covers by half its weight, the rest a Transparent's, its medium whole all the same
+wax.inputs['Alpha'].default_value, over.outputs[0].default_value = 0.5, 2
+parts = module['fold']([[weight, part[5], *part[10:13]] for weight, part, _ in module['weighed'](module['closures'](
+    exits))])
+assert numpy.allclose([[*map(numpy.mean, part[:2])] for part in parts], ((0.5, 0), (0.25, 1), (0.25, 1))), (
+    'subsurface covering by half', parts)
+surface = module['fold'](module['resolve'](exits))
+assert all(map(numpy.allclose, alone * 2, [*parts[1][2:], *surface[10:13]])), ('its medium', alone, parts, surface)
 
 gpu.init()
 bpy.context.window.scene = scene
