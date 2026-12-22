@@ -6077,6 +6077,13 @@ def mixshaded():
     bpy.context.window.scene = shown
 mixshaded()
 
+def strip(name, x, z, width):  # A sheet along y of a width along x, into the window's scene, and its material's tree
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata([(x + a * width / 2, b * 4, z) for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))], [],
+        [(0, 1, 2, 3)])
+    mesh.materials.append(material := bpy.data.materials.new(name))
+    return add(mesh, (0, 0, 0), into=bpy.context.window.scene), material.node_tree
+
 # Light passes a surface of several closures by their weights times what each passes, by a light sample's shadow ray as
 # along a path: strips of Transparent added to a black Diffuse pass its colour, white and tinted, mixed with it its
 # weight, whatever the closures' weights sum to beside an Emission, left alone by one, two Transparents added the sum of
@@ -6097,12 +6104,6 @@ def passed():
     lit.camera = add(bpy.data.cameras.new('passed'), (3.5, 0, 5), into=lit)
     lit.camera.data.type, lit.camera.data.ortho_scale = 'ORTHO', 8
     sun = add(bpy.data.lights.new('passed', 'SUN'), (0, 0, 3), into=lit).data
-    def strip(name, x, z, width):  # A sheet along y of a width along x, its material's nodes and links
-        mesh = bpy.data.meshes.new(name)
-        mesh.from_pydata([(x + a * width / 2, b * 4, z) for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))], [],
-            [(0, 1, 2, 3)])
-        mesh.materials.append(material := bpy.data.materials.new(name))
-        return add(mesh, (0, 0, 0), into=lit), material.node_tree
     def shaded(tree, shader, factor):  # The output of a shader, or of two added, or mixed by the factor
         if isinstance(shader[0], str):
             node = tree.nodes.new('ShaderNode' + shader[0])
@@ -6156,17 +6157,11 @@ def alphas():
     sun = add(bpy.data.lights.new('alphas', 'SUN'), (0, 0, 3), into=lit).data
     picture = bpy.data.images.new('alphas', 1, 1, alpha=True)
     picture.pixels.foreach_set((1, 1, 1, 0.5))
-    def strip(x, z, width):  # A sheet along y of a width along x, and its material's tree
-        mesh = bpy.data.meshes.new('alphas')
-        mesh.from_pydata([(x + a * width / 2, b * 4, z) for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))], [],
-            [(0, 1, 2, 3)])
-        mesh.materials.append(material := bpy.data.materials.new('alphas'))
-        return add(mesh, (0, 0, 0), into=lit), material.node_tree
-    floor = strip(2.5, 0, 8)[1].nodes['Principled BSDF']
+    floor = strip('alphas', 2.5, 0, 8)[1].nodes['Principled BSDF']
     floor.inputs['Specular IOR Level'].default_value = 0
     plates, parts = [], []
     for x, (factor, *both, _, _) in enumerate(strips):
-        plate, tree = strip(x, 1, 1)
+        plate, tree = strip('alphas', x, 1, 1)
         plates.append(plate)
         joined = tree.nodes.new('ShaderNodeAddShader' if factor is None else 'ShaderNodeMixShader')
         if factor is not None: joined.inputs[0].default_value = factor
