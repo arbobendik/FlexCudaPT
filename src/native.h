@@ -275,8 +275,7 @@ inline int compileNative(const char* dir, bool extended, const char* cached, con
     const auto logged = (Size)dlsym(nvrtc, "nvrtcGetProgramLogSize");
     const auto log = (Get)dlsym(nvrtc, "nvrtcGetProgramLog");
     const auto destroy = (int (*)(void**))dlsym(nvrtc, "nvrtcDestroyProgram");
-    std::mutex failing; // What the compiler says of the halves that fail, their first error's lines
-    std::string failures;
+    std::string failures; // What the compiler says of the halves that fail, their first error's lines
     const char* header = cases.c_str();
     const char* name = "native.cuh";
     if (source.empty()) return 1;
@@ -298,7 +297,6 @@ inline int compileNative(const char* dir, bool extended, const char* cached, con
         else if (!logged(program, &bytes) && bytes) {
             std::string said(bytes, 0);
             log(program, said.data());
-            const std::lock_guard lock(failing);
             failures += said.substr(std::min(said.find("error"), said.size()), 400) + "\n";
         }
         destroy(&program);
@@ -312,10 +310,11 @@ inline int compileNative(const char* dir, bool extended, const char* cached, con
             return std::remove(partial.c_str()), false;
         return true;
     };
-    std::string regen, wave; // The regenerating and the wavefront modules' halves, each on a thread of its own
-    std::thread beside([&] { regen = half("-DREGEN_MODULE"); }), waves([&] { wave = half("-DWAVE_MODULE"); });
+    // Halves compiled sequentially to avoid parallel NVRTC CPU/RAM spikes; always emit .regen so cached keys work
+    // under both ReSTIR on and off
     const std::string ptx = half(nullptr);
-    beside.join(), waves.join();
+    const std::string regen = !ptx.empty() ? half("-DREGEN_MODULE") : std::string();
+    const std::string wave = !ptx.empty() ? half("-DWAVE_MODULE") : std::string();
     dlclose(nvrtc);
     for (void* builtins : loaded) dlclose(builtins);
     malloc_trim(0); // The compiles' freed heap given back
