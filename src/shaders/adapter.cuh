@@ -382,6 +382,23 @@ static __device__ unsigned fcptShadowless(FKHit hit, FKHit light) {
 static __device__ __forceinline__ bool fcptWorldReadsPath() { return used(WORLD_PATH); }
 // Whether the walk flags an escape's lobe, for the denoising guides following escapes: where they are compiled in
 static __device__ __forceinline__ bool fcptFlagsEscapes() { return used(GUIDED); }
+// The emission a camera ray meets, past what it passes straight too, for a render's Emission, as the picture has it:
+// times a custom camera's throughput
+static __device__ __forceinline__ bool fcptPassUsed() { return used(OUTPUTS); }
+static __device__ void fcptViewedLight(float3 light) {
+    const Scene& scene = hookScene();
+    if (!scene.outputs) return; // A warm-up's
+#ifdef REGEN_MODULE
+    const unsigned i = told()[threadIndex()].pixel;
+#else
+    const unsigned i = guideSlot();
+#endif
+#ifdef EXTENDED
+    if (scene.lensed) light = light * scene.lensed[i];
+#endif
+    atomicAdd(&scene.outputs[i].x, light.x), atomicAdd(&scene.outputs[i].y, light.y);
+    atomicAdd(&scene.outputs[i].z, light.z);
+}
 // A path the walk ends in the sky as straight as the camera sent it: what passed all it met is clear of its pixel
 static __device__ __forceinline__ bool fcptFilmClear() { return used(FILM); }
 static __device__ void fcptViewedSky(float3 through) {

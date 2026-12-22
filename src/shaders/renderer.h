@@ -246,8 +246,8 @@ struct Scene {
     float3* lensed; // Of a custom camera, per pixel its sample's throughput; none for other cameras
     float* clear; // Of a transparent film, per pixel its samples whose camera rays met nothing or passed what they met
     // straight, by what passed; then per thread of a regenerating launch the pixel it walks; none for another
-    float4* outputs; // Of a render giving passes beside its picture, per pixel; then its Depth (Told); none
-    // for another, nor for a pass but the initial one
+    float4* outputs; // Of a render giving passes beside its picture, per pixel its Emission, summed over
+    // the samples; then its Depth (Told); none for another, nor for a pass but the initial one
     unsigned* noise; unsigned noiseSize; // The blue-noise tensor, of noiseSize^2 x 32 rank pairs by layer and row,
     unsigned long long noiseTexture; // while built; then as a layered texture of 32 layers
     float threshold; // The alpha from which on a surface tells its depth
