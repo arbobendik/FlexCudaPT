@@ -2424,6 +2424,11 @@ assert {height >> 26 & 1 for _, height in piped('BAKED')} == {1}, 'glass bump ba
 assert casting() == (flex.CASTER | flex.MAPPED, ['BUMP']), 'glass of a bump a caster'
 assert {height >> 26 & 1 for _, height in piped('BAKED', 0)} == {0} and casting(0) == (0, []), \
     'glass of a bump as any surface with caustics off'
+# An image's heights below a bump filtered in software on any surface, with caustics off as well: through a texture's
+# weights of 8 bits a bumped glass sheet's caustic was up to 9 % off by the tenth of its brightness
+links.new(read.outputs['Color'], bump.inputs['Height'])
+for principled.inputs['Transmission Weight'].default_value in (0, 1):
+    assert {width >> 20 for width, _ in piped('IMAGE_LINEAR', 0)} == {2047}, 'image below a bump read in software'
 bpy.context.window.scene = scene
 
 # Mips: a diffuse plane of a checker of single texels, 1024 a side over 100 units, under a sky of one, seen 10 degrees
