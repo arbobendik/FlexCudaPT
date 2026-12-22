@@ -8162,10 +8162,11 @@ with tempfile.TemporaryDirectory() as cold, tempfile.TemporaryDirectory() as ren
     if cache_was is None: del os.environ['OPTIX_CACHE_PATH']
     else: os.environ['OPTIX_CACHE_PATH'] = cache_was
 
-# A background render started as the add-on ships it, by its own command, starts on the stand-in in an empty cache; ended
-# before its scene's own module has compiled, it leaves that to a helper outliving it, one however many such renders
-# follow, so that a later one finds it in OptiX's cache. Both pictures, of a noise texture's gloss under a block lit by a
-# sun, are one, pixel by pixel to rounding
+# A background render started as the add-on ships it, by its own command, begins the stand-in's compile beside its
+# scene's own in an empty cache, which then holds both modules, not its own alone as one awaiting it. Where its own
+# hasn't compiled as the render ends, it is left to a helper outliving it, one however many such renders follow, so
+# that a later one finds it in OptiX's cache. Both pictures, of a noise texture's gloss under a block lit by a sun,
+# are one, pixel by pixel to rounding
 with tempfile.TemporaryDirectory() as cold:
     cache_was, os.environ['OPTIX_CACHE_PATH'], preferences.device = os.environ.get('OPTIX_CACHE_PATH'), cold, 'OPTIX'
     scene = opened('own module', (0, 0, 0))
@@ -8182,12 +8183,15 @@ with tempfile.TemporaryDirectory() as cold:
     first, *_ = render(), render(), render()
     time.sleep(1)
     left = subprocess.run(('pgrep', '-f', cold + '/flex-own'), capture_output=True, text=True).stdout.split()
-    for _ in range(300):
-        if os.path.exists(os.path.join(cold, 'flex-own.modules')): break
+    for _ in range(300 * len(left)):  # None left where the first render's end found it compiled
+        if not os.path.exists('/proc/' + left[0]): break  # Ended, its modules marked as cached, or without
         time.sleep(1)
     flex.subprocess = awaiting
-    assert len(left) == 1 and os.path.exists(os.path.join(cold, 'flex-own.modules')), ('own module left', left,
-        os.listdir(cold))
+    with contextlib.closing(sqlite3.connect(os.path.join(cold, 'optix7cache.db'))) as kept:
+        modules = sorted(int(key.split('-')[1]) for key, in kept.execute('select key from cache_info'))
+    print('OWN MODULE LEFT', left, modules, flush=True)
+    assert len(left) == os.path.exists(os.path.join(cold, 'flex-own.modules')) and len(modules) == 2, (
+        'own module left', left, modules, os.listdir(cold))
     own = render()
     print('OWN MODULE', first.mean((0, 1)), own.mean((0, 1)), numpy.abs(first - own).max(), flush=True)
     assert first.std() > 0.01 and close(first, own), ('own module', first.mean((0, 1)), own.mean((0, 1)))
