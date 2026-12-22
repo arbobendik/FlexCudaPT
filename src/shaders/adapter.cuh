@@ -365,7 +365,7 @@ static __device__ __noinline__ FKHit fcptSampleManifoldCaster(float3 origin, flo
     const float3 dir = (t1 * cosf(phi) + t2 * sinf(phi)) * sin_t + axis * cos_t;
     const Scene& scene = hookScene();
     float3 pos = origin; float total = 0; unsigned skip = NONE;
-    for (unsigned hop = 0; hop < 16u; ++hop) {
+    for (unsigned hop = 0; hop < 32u; ++hop) {
         float d = 0;
         const Hit h = traverse(scene, pos, dir, 4294967296.0f, d, skip, hop ? MARGIN : 0, 255 & ~LAMPED);
         if (h.triangle == NONE) return FKHit{{}, NONE, NONE, 0, 0};

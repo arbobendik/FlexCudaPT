@@ -1865,7 +1865,7 @@ struct VkScene : IScene {
         const float phi = 2.0f * PI * u.z;
         const float3 dir = (t1 * cos(phi) + t2 * sin(phi)) * sin_t + axis * cos_t;
         float3 pos = origin; float total = 0; uint skip = NONE;
-        for (uint hop = 0; hop < 16u; ++hop) {
+        for (uint hop = 0; hop < 32u; ++hop) {
             float d = 0;
             const Hit h = traverse(scene, pos, dir, POW32, d, skip, hop > 0 ? MARGIN : 0, 255 & ~LAMPED);
             if (h.triangle == NONE) return FKHit(float2(0), NONE, NONE, 0, 0);
