@@ -44,7 +44,7 @@ static __device__ __noinline__ float3 fcptShadowTransmittanceIn(FKRay ray, float
     FKHit light) {
     float3 transmitted;
     return occluded(hookScene(), ray.origin, ray.unit_direction, l, Medium{make_float3(0, 0, 0), extinction}, filling,
-        random_state, Ray{depth == 0, false, lobe, float(depth), length, width}, transmitted,
+        random_state, Ray{lobe == LOBE_NONE, false, lobe, float(depth), length, width}, transmitted,
         left.instance_index != NONE ? key(hookScene(), nativeHit(left)) : NONE,  // A light casting none: past all
         light.instance_index != NONE && hookScene().materials[fcptLightSlot(light)].opaque & 4 ? 0
         : SHADOWS)
@@ -116,7 +116,8 @@ static __device__ __noinline__ FKSurface fcptLightSurfaceAt(FKHit hit, float3 po
     const Scene& scene = hookScene();
     if (hit.is_point_light) {  // A lamp's, its emission alone
         FKSurface lamp{};
-        lamp.material.emissive = fcptCalculatePointLightContrib(hit.instance_index, dir, depth + 1, LOBE_NONE, length);
+        lamp.material.emissive = fcptCalculatePointLightContrib(hit.instance_index, dir, depth + 1, LOBE_SAMPLED,
+            length);
         lamp.random_state = random_state;
         return lamp;
     }
@@ -204,7 +205,7 @@ static __device__ __noinline__ void dlssGuide(const Scene& scene, unsigned i, bo
     float4* mirror = scene.mirrors + 2 * i;
     if (depth == 0)
         mirror[0] = make_float4(position.x, position.y, position.z, 0), mirror[1] = make_float4(dir.x, dir.y, dir.z, 0);
-    if (depth == 1 && lobe != LOBE_REFRACT) {
+    if (depth == 1 && lobe != LOBE_REFRACT && lobe != LOBE_NONE) { // None through a cutout
         const float3 at = make_float3(mirror[0].x, mirror[0].y, mirror[0].z);
         const float3 image = at + make_float3(mirror[1].x, mirror[1].y, mirror[1].z) * length(position - at);
         const uint3 size = make_uint3(scene.width, scene.height, 1);
@@ -277,13 +278,14 @@ static __device__ unsigned closureSlots() {
 static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 origin, unsigned random_state, float width,
     unsigned depth, unsigned lobe, float3 dir, float2 raster) {
     const Scene& scene = hookScene();
+    const bool camera = lobe == LOBE_NONE; // As far as it passed straight, past a cutout too
 #ifdef BDPT_MODULE // A light path's vertex, flagged LOBE_LIGHT by bidirectional tracing, which no camera path reaches
     const bool light = lobe & LOBE_LIGHT;
     lobe &= ~LOBE_LIGHT;
 #endif
     const Hit at = nativeHit(hit);
     const float3 n = smoothNormal(scene, at);
-    const Ray ray{depth == 0, false, lobe, float(depth), hit.distance, width, 0,
+    const Ray ray{camera, false, lobe, float(depth), hit.distance, width, 0,
         depth == 0 ? raster : make_float2(-1, -1)};
     const float3 position = hitPosition(scene, scene.vertices, at);
     FKSurface surface = walkSurface(scene, at, shade<true>(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
@@ -323,6 +325,7 @@ static __device__ __forceinline__ bool fcptLampsUsed() { return used(LAMP); }  /
 // The camera's medium crossed at a path's start only in a scene with a volume it may start in
 static __device__ __forceinline__ bool fcptCameraMediaUsed() { return used(CAMERA_MEDIUM); }
 static __device__ __forceinline__ bool fcptMediaUsed() { return used(DENSE); }  // Folding them out where none is
+static __device__ __forceinline__ bool fcptRoughGlassUsed() { return used(ROUGH_GLASS); }
 // Whether the walk shades a light sample's emitter only once its shadow ray lets light through: on OptiX, where many
 // emitters each shaded before the test cost more than the test's branch
 static __device__ __forceinline__ constexpr bool fcptShadowFirst() { return true; }
@@ -331,14 +334,17 @@ static __device__ __forceinline__ bool fcptWorldReadsPath() { return used(WORLD_
 // Whether the walk flags an escape's lobe, for the denoising guides following escapes: where they are compiled in
 static __device__ __forceinline__ bool fcptFlagsEscapes() { return used(GUIDED); }
 static __device__ __forceinline__ bool fcptManifoldUsed() { return used(MANIFOLD); }
-// Side-effect-free surface evaluation for manifold walks (no denoising guides or closure slot writes)
-static __device__ __noinline__ FKSurface fcptSurfaceAt(FKHit hit, float3 origin, unsigned random_state) {
+// Side-effect-free surface evaluation for manifold walks (no denoising guides or closure slot writes), as a ray arriving
+// along dir sees it; its length, read where steps read it, measured from the last clear layer it passes, as the walk's
+static __device__ __noinline__ FKSurface fcptSurfaceAt(FKHit hit, float3 origin, unsigned random_state, float3 dir, float length) {
     if (!used(MANIFOLD)) return FKSurface{};
     const Scene& scene = hookScene();
     const Hit at = nativeHit(hit);
     const float3 n = smoothNormal(scene, at);
-    return walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, -n,
-        Ray{false, false, LOBE_NONE, 1.0f, 0.0f}), hitPosition(scene, scene.vertices, at), random_state, 0);
+    if (used(RAY_LENGTH) && length > 0) traverse(scene, hitPosition(scene, scene.vertices, at), -dir, length, length,
+        key(scene, at), 0, 255);
+    return walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
+        Ray{false, false, LOBE_NONE, 1.0f, length}), hitPosition(scene, scene.vertices, at), random_state, 0);
 }
 static __device__ SlangMatrix<float, 3, 3> fcptWorldNormals(unsigned instance, unsigned triangle) {
     const Corners normal = cornerNormals(hookScene().normals, hookScene().instances[instance], triangle);
@@ -349,6 +355,11 @@ static __device__ bool fcptIsManifoldCaster(FKHit hit) {
     const Scene& scene = hookScene();
     if (STRAND(scene, hit.instance_index)) return false;
     return (scene.materials[key(scene, nativeHit(hit))].opaque & MANIFOLD_CASTER) != 0;
+}
+// A caster's material by its program, which one object's slots may differ in
+static __device__ unsigned fcptManifoldMaterial(FKHit hit) {
+    if (!used(MANIFOLD)) return 0;
+    return hookScene().materials[key(hookScene(), nativeHit(hit))].program;
 }
 // Light-axis-localized mixture-cone caster seeding (Snell cone + medium cone + full sphere for strict support)
 static __device__ __noinline__ FKHit fcptSampleManifoldCaster(float3 origin, float3 axis, float3 u) {
@@ -394,7 +405,7 @@ static __device__ __noinline__ float3 fcptManifoldSegment(FKRay ray, float l, fl
     Medium medium{make_float3(0, 0, 0), *extinction};
     uint2 fill = *filling;
     const bool blocked = occluded<Medium&, uint2&>(hookScene(), ray.origin, ray.unit_direction, l, medium, fill,
-        random_state, Ray{depth == 0, false, lobe, float(depth), length, width}, transmitted,
+        random_state, Ray{lobe == LOBE_NONE, false, lobe, float(depth), length, width}, transmitted,
         left.instance_index != NONE ? key(hookScene(), nativeHit(left)) : NONE, 255 & ~LAMPED);
     *extinction = medium.extinction, *filling = fill;
     return blocked ? make_float3(0, 0, 0) : transmitted;
@@ -498,15 +509,16 @@ static __device__ unsigned fcptTriangleOffset(unsigned instance) { return hookSc
 static __device__ __noinline__ float3 fcptCalculatePointLightContrib(unsigned index, float3 dir, unsigned depth,
     unsigned lobe, float length) {  // A lamp's, by its program, as the world's, kept out of the walk's hit path; none
     if (!used(LAMP)) return make_float3(0, 0, 0); // compiled where the scene has no lamp
-    return environment(hookScene(), dir, Ray{depth == 0, false, lobe, float(depth), length}, 1 + index);
+    return environment(hookScene(), dir, Ray{lobe == LOBE_NONE, false, lobe, float(depth), length}, 1 + index);
 }
 // The world the renderer shades escapes by, along an escape's direction from FK's vertex b, the renderer's bounce
 // b + 2, left by FK's lobe; FK takes it for its environment map wherever its size passes 1 x 1, which none has: the
-// world always shades. No ambient color without a world
+// world always shades. No ambient color without a world. By no lobe a camera ray's, past a cutout: where the world
+// tells rays apart, its light samples ask by each lobe
 static __device__ float3 fcptEnvMapSample(float3 dir, unsigned depth, unsigned lobe) {
     const bool escape = used(GUIDED) && lobe & LOBE_ESCAPE; // An escape's, flagged where guided: its guides
-    const float3 seen = environment(hookScene(), dir, Ray{false, false, escape ? lobe & ~LOBE_ESCAPE : lobe,
-        float(depth + 2u), 0});
+    if (escape) lobe &= ~LOBE_ESCAPE;
+    const float3 seen = environment(hookScene(), dir, Ray{lobe == LOBE_NONE, false, lobe, float(depth + 2u), 0});
     if (escape && hookScene().guiding) escaped(hookScene(), seen);
     return seen;
 }
