@@ -1,6 +1,6 @@
 # Blender render engine: exports the scene as world-space triangles and path traces it with the bundled OptiX binary.
 import addon_utils, bpy, bmesh, concurrent.futures, functools, gpu, math, mmap, numpy, os, struct, subprocess, tempfile
-import hashlib, operator, time, types, _cycles
+import hashlib, operator, time, types, weakref, _cycles
 import ctypes, gc, importlib.util, sys, threading
 from gpu_extras.presets import draw_texture_2d
 from mathutils import Color, Matrix, Vector
@@ -3426,6 +3426,9 @@ def lensed(camera, width, height):
     surface[0], surface[1], surface[4] = outputs['direction'], outputs['position'], outputs['throughput']
     return surface
 
+OUT_OF_MEMORY = 2, -2, 7807  # CUDA's, Vulkan's and OptiX's error where a device's memory is full
+LAUNCH_FAILED = 719, -4  # CUDA's and Vulkan's of a launch: for want of memory where less than STACKS is free
+STACKS = 8192  # MiB, of which OptiX's took up to 5700
 # What an engine's render raises, as of a scene the export refuses, is its report's too, without which Blender would save a
 # blank picture or, into OpenEXR, crash
 class Reported:
@@ -3433,6 +3436,7 @@ class Reported:
     def __enter__(self): pass
     def __exit__(self, kind, error, trace):
         if error:
+            self.engine.lacking = 0  # Its next render starts a renderer, as this one may await the rest of a scene
             self.engine.report({'ERROR'}, f'{error}' if f'{error}'.startswith('Flex') else f'Flex: {error!r}')
 
 class Flex(bpy.types.RenderEngine):
@@ -3516,6 +3520,7 @@ class Flex(bpy.types.RenderEngine):
     def spawn(self):
         self.device = device()  # That of the renderer, which the preference may change since
         self.pace = 0  # Seconds a sample of the viewport's last redraw, none before
+        self.lacking = None  # Once it stopped, the MiB of GPU memory the viewport's next one awaits, 0 for none
         process = subprocess.Popen((BINARY + '-vulkan' * (self.device == 'VULKAN'), str(self.shared.fileno()),
             str(os.getpid())) + ('headless',) * bpy.app.background,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, pass_fds=(self.shared.fileno(),),
@@ -3524,12 +3529,13 @@ class Flex(bpy.types.RenderEngine):
         self.answers = process.stdout
         process.stdin = process.stdout = None
 
-    # A renderer on the device the preference changed to since, as an engine persistent data keeps may see, piped the
-    # whole scene, with no reservoirs of a frame before to reuse
+    # A renderer on the device the preference changed to since, as an engine persistent data keeps may see, or after one
+    # that stopped, piped the whole scene, with no reservoirs of a frame before to reuse
     def restart(self):
-        if self.device != device():
+        if self.device != device() or self.lacking is not None:
             self.spawn()
             self.visible = self.following = None
+            self.update_stats('', '')  # What was said over a viewport of the one before
 
     # Starts the renderer on the exported scene when what it renders changed. Blender also reports selection, scene
     # settings and cameras, which need none. Objects that only moved or deformed update their triangles in place, as
@@ -4697,7 +4703,7 @@ class Flex(bpy.types.RenderEngine):
         # Launches, memory, the denoising run, the view's samples run regenerating, those in waves, the wave modules
         # begun, the samples that reused reservoirs and its sums; none if the renderer stopped, which fails the render
         answer = self.answers.read(32)
-        if len(answer) < 32: return self.report({'ERROR'}, 'Flex: the renderer stopped') or (0, None)
+        if len(answer) < 32: return self.stopped(answer)
         launched, *self.memory, denoised, self.regenerated, self.waved, self.wave_modules, self.temporals = \
             struct.unpack('<I2fIIIII', answer)
         shown = settings[-2:]  # The output's size, DLSS's upscaled; the traced where the renderer could not start DLSS,
@@ -4707,6 +4713,22 @@ class Flex(bpy.types.RenderEngine):
         if self.mapped is None or len(self.mapped) != 16 * shown[0] * shown[1]:
             self.mapped = mmap.mmap(self.shared.fileno(), 16 * shown[0] * shown[1], access=mmap.ACCESS_READ)
         return launched, numpy.frombuffer(self.mapped, 'f').reshape(-1, shown[0], 4)[::-1]
+
+    # Says why the renderer stopped, by its last words, if any: its error and the MiB of the GPU's memory the scene
+    # took, that were free and that it asked for. Where those were too few, a viewport awaits what it needed
+    def stopped(self, words):
+        text, self.lacking = 'Flex: the renderer stopped', 0
+        if words:
+            error, taken, free, asked = struct.unpack('<i3f', words)
+            had, needed = taken + free, taken + (asked or free + 256)
+            launch = error in LAUNCH_FAILED
+            if error in OUT_OF_MEMORY or launch and free < STACKS: self.lacking, text = int(needed) + 1, 'Flex: the ' \
+                f'graphics card has {had / 1024:.2f} GiB free, this scene needs at least {needed / 1024:.2f} GiB'
+            else: text += f' on error {error}' + launch * f', {free / 1024:.2f} GiB of the graphics card free'
+        self.report({'ERROR'}, text)
+        # Shown over a viewport, whose reports go to the terminal alone
+        self.update_stats('', text + bool(self.lacking) * '; starts again once that is free or its shading is switched')
+        return 0, None
 
     def render(self, depsgraph):
         with Reported(self): self.render_layer(depsgraph)
@@ -4762,8 +4784,19 @@ class Flex(bpy.types.RenderEngine):
                 f'Sample {count}/{scene.flex_samples} | {count / elapsed:.2f} samples/s')
         self.end_result(result)
 
+    # What may change the memory a view takes beside its objects' geometry, whose data an update tells, unlike selecting
+    def extent(self, context, depsgraph):
+        scene = depsgraph.scene
+        return ({ob.name for ob in depsgraph.objects}, scene.render.use_simplify, scene.render.simplify_subdivision,
+            settings(scene, True, self.device, context.region.width, context.region.height))
+
     def view_update(self, context, depsgraph):
         if reading(): return  # Of the IDs a grid's read makes, within the export reading it
+        if self.lacking and self.device == device():  # Until revive() finds the memory or tries the scene as edited
+            self.edited |= self.extent(context, depsgraph) != self.lacked or any(update.is_updated_geometry and not
+                isinstance(update.id, (bpy.types.Object, bpy.types.Collection, bpy.types.Scene)) for update in
+                depsgraph.updates)
+            return
         self.restart()
         configured = settings(depsgraph.scene, True, self.device, context.region.width, context.region.height)
         self.denoising, self.manifold = configured[5], configured[12]
@@ -4784,13 +4817,17 @@ class Flex(bpy.types.RenderEngine):
             sampling(scene, True, True), 1 if slow else VIEWPORT_SAMPLES, shown,
             context.region_data.view_matrix.inverted(), context.region_data.window_matrix,
             camera.evaluated_get(depsgraph) if camera else None, context.space_data.clip_end)
+        if sums is None:  # Stopped: nothing to trace until a renderer is started
+            self.visible, self.probe, self.edited = None, None, False
+            self.lacked = self.extent(context, depsgraph)
+            if self.lacking: bpy.app.timers.register(functools.partial(revive, weakref.ref(self)))
+            return
         if launched:
             if self.texture: self.pace = (time.monotonic() - start) / launched  # Past the first, which awaits the scene
             pixels = (sums * (1 / sums[0, 0, 3])).ravel()
             self.texture = gpu.types.GPUTexture(sums.shape[1::-1], format='RGBA32F',
                 data=gpu.types.Buffer('FLOAT', len(pixels), pixels))
             self.tag_redraw()
-        if self.texture is None: return  # No view traced yet: the renderer stopped before its first
         gpu.state.blend_set('ALPHA_PREMULT')
         self.bind_display_space_shader(scene)
         draw_texture_2d(self.texture, (0, 0), region.width, region.height)
@@ -5075,6 +5112,19 @@ WORLD_PROPERTIES = {'flex_sample_light': bpy.props.BoolProperty(name='Sample Wor
 CLASSES = (FlexPreferences, Flex, RENDER_PT_flex, RENDER_PT_flex_viewport, RENDER_PT_flex_render,
     RENDER_PT_flex_viewport_restir, RENDER_PT_flex_render_restir, DATA_PT_flex_light, DATA_PT_flex_lens,
     OBJECT_PT_flex_visibility, WORLD_PT_flex)
+
+# Timer: starts the renderer of a viewport that stopped anew once a probe finds the GPU memory it lacks, or for a scene
+# edited to take other memory, but not while it plays, as each try may take seconds
+def revive(engine):
+    if not (self := engine()) or not self.lacking: return
+    playing = any(window.screen.is_animation_playing for window in bpy.context.window_manager.windows)
+    if self.edited and not playing or self.probe and self.probe.poll() == 0:
+        self.lacking = 0
+        return self.tag_update()
+    if not self.probe or self.probe.poll(): self.probe = subprocess.Popen((BINARY + '-vulkan' * (self.device ==
+        'VULKAN'), 'free', str(self.lacking)), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL)
+    return 5
 
 # Timer: once make install has replaced this build, has Blender unregister, reload and register the extension
 def reload():
