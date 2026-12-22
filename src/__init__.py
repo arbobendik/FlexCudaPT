@@ -500,11 +500,9 @@ EXTENSIONS = 'REPEAT', 'EXTEND', 'CLIP', 'MIRROR'
 AHEAD = {}  # Of each image whose file is read ahead of Blender, its File once converted, None where Blender is to read
 class File:  # A PNG or JPEG of 8 bits a channel, as texture() takes an image and its node, of Blender's very pixels
     type, extension, is_float = 'TEX_IMAGE', 'REPEAT', False
-    def __init__(self, image):  # What it takes of Blender, in the main thread
-        self.path, self.alpha_mode, self.image, self.pixels = image.filepath_from_user(), image.alpha_mode, self, self
-        self.colorspace_settings = types.SimpleNamespace(is_data=image.colorspace_settings.is_data)
-    def __len__(self): return 4 * self.size[0] * self.size[1]
-    def foreach_get(self, pixels): numpy.multiply(self.levels.ravel(), numpy.float32(1 / 255), out=pixels)
+    def __init__(self, path, alpha_mode, is_data):
+        self.path, self.alpha_mode, self.image = path, alpha_mode, self
+        self.colorspace_settings = types.SimpleNamespace(is_data=is_data)
     def read(self):  # Decoded and converted, in a thread
         import OpenImageIO as oiio
         config = oiio.ImageSpec()
@@ -547,8 +545,10 @@ def texture(source, textures, texels):
         texels.append(converted)
     if key not in textures:
         image = source if ramp else source.image
-        pixels = numpy.array(table(source), 'f') if ramp else numpy.empty(len(image.pixels), 'f')
-        if not ramp: image.pixels.foreach_get(pixels)
+        exact = isinstance(image, File)  # Its levels, else floats
+        pixels = image.levels if exact else numpy.array(table(source), 'f') if ramp else numpy.empty(len(image.pixels),
+            'f')
+        if not (ramp or exact): image.pixels.foreach_get(pixels)
         if not ramp and image.alpha_mode == 'NONE': pixels.reshape(-1, 4)[:, 3] = 1
         width, height = (pixels.shape[-2], pixels.size // 4 // pixels.shape[-2]) if ramp else image.size  # A sky's 2D
         pixels = pixels.ravel()
@@ -558,7 +558,9 @@ def texture(source, textures, texels):
         # k / 255 exactly. Colors associated by alpha, as Cycles keeps them, in linear light: in RGBA8 exactly by alphas
         # of 0 and 1 alone, a byte image's texels being k / 255 exactly
         def part(s):  # Of its texels, in a thread, the count of each level by channel, None where not exact in RGBA8
-            numpy.add(pixels[s] * 255, numpy.float32(0.5), out=(texels := levels[:len(pixels)][s]), casting='unsafe')
+            texels = levels[:len(pixels)][s]
+            if exact: texels[:] = pixels[s]
+            else: numpy.add(pixels[s] * 255, numpy.float32(0.5), out=texels, casting='unsafe')
             if image.is_float and not numpy.array_equal(texels * (numpy.float32(1) / numpy.float32(255)), pixels[s]) \
                 or straight and ((texels[3::4] > 0) & (texels[3::4] < 255)).any(): return None
             if straight: texels.reshape(-1, 4)[texels[3::4] == 0, :3] = 0
@@ -572,6 +574,7 @@ def texture(source, textures, texels):
             mean = numpy.array([sum(channel) @ (decode(k) if srgb and i < 3 else k) for i, channel in
                 enumerate(zip(*counts))]) / (len(pixels) // 4)
         else:
+            if exact: pixels = pixels * numpy.float32(1 / 255)
             rgb = pixels.reshape(-1, 4)[:, :3]  # Decoded in parts in threads
             if srgb: list(pool.map(lambda s: rgb.__setitem__(s, decode(rgb[s])), chunks(len(rgb))))
             if straight: pixels.reshape(-1, 4)[:, :3] *= pixels.reshape(-1, 4)[:, 3:]
@@ -3600,9 +3603,11 @@ class Flex(bpy.types.RenderEngine):
         images = {} if moved or shaded or not importlib.util.find_spec('OpenImageIO') else dict.fromkeys(node.image
             for material in bpy.data.materials if material.name in shown for node in nodes_of(material)
             if node.type == 'TEX_IMAGE' and node.image)
-        AHEAD.update({image: readers.submit(File(image).read) for image in images if image.source == 'FILE'
-            and image.alpha_mode in ('STRAIGHT', 'CHANNEL_PACKED') and not (image.packed_file or image.has_data
-            or image.is_dirty or image.use_multiview or image.use_deinterlace)})
+        reader = functools.cache(lambda *file: readers.submit(File(*file).read))  # Once each, as images may share it
+        AHEAD.update({image: reader(image.filepath_from_user(), image.alpha_mode, image.colorspace_settings.is_data)
+            for image in images if image.source == 'FILE' and image.alpha_mode in ('STRAIGHT', 'CHANNEL_PACKED')
+            and not (image.packed_file or image.has_data or image.is_dirty or image.use_multiview
+            or image.use_deinterlace)})
         self.panoramic, self.custom = panoramic, custom
         scene = depsgraph.scene_eval
         # Per object, after none for a scene without triangles, in the renderer's order: vertices, normals, texture
@@ -5011,8 +5016,8 @@ def reload():
 def register():
     for binary in (BINARY, BINARY + '-vulkan'): os.chmod(binary, 0o755)  # Extension installs drop the executable bit
     global pool, readers  # Images' per-texel work, in numpy calls freeing the GIL, until unregistered; and their files,
-    pool = concurrent.futures.ThreadPoolExecutor(os.cpu_count())  # so many at once, as each takes 24 bytes a pixel
-    readers = concurrent.futures.ThreadPoolExecutor(4)
+    pool = concurrent.futures.ThreadPoolExecutor(os.cpu_count())  # so many at once, as each takes 8 bytes a pixel
+    readers = concurrent.futures.ThreadPoolExecutor(8)
     global runnable  # Started without a file, a renderer exits once its device is up, failing without one
     runnable = tuple(key for key, suffix in BACKENDS if not subprocess.run((BINARY + suffix,),
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode)
