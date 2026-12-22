@@ -1011,10 +1011,17 @@ OP op_DIELECTRIC(float3 a, float3 b) { return make_float3(1, 1, 1) * fresnel(fab
 #ifdef NATIVE // The scene's native programs, compiled with it (native.h)
 #include "native.cuh"
 #endif
-// Surface the program resolves to at the point; at a hot call site, counted, and a native program's own code if any
-template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& scene, unsigned program, float3 normal,
-    SlangMatrix<float, 3, 3> tbn, const Point& point, float3 incoming, bool backfacing, const Ray& ray,
-    const Info& info, float material = 0) {
+// Derivatives of a program's values along its point's s, t and the length of the segment arriving (shade() SLOPED): of
+// the stack's and slots' values, of the operands before a step and the stack's height then, the raw normal, and the edge
+// a Bump's shift moves the point along (0 none) and the derivative of its offset by the length over the edge's
+constexpr int SLOPES = 10, SLOPE_SLOTS = 4; // Values and slots followed (Python's), few, as on each thread's stack
+struct Slopes { float3 d[SLOPES][3], kept[SLOPE_SLOTS][3], in[5], raw; int at, axis; float along, noise; };
+__device__ void slope(Slopes& s, const Shading& x, const Op& op, const float3* stack, int top, const float3* saved);
+// Surface the program resolves to at the point; at a hot call site, counted, and a native program's own code if any;
+// SLOPED, its values' derivatives too
+template <bool HOT = false, bool SLOPED = false> __device__ SHADE_INLINE Surface shade(const Scene& scene,
+    unsigned program, float3 normal, SlangMatrix<float, 3, 3> tbn, const Point& point, float3 incoming,
+    bool backfacing, const Ray& ray, const Info& info, float material = 0, Slopes* slopes = nullptr) {
     Shading x{scene, program, normal, tbn, point, incoming, backfacing, ray, info, material};
     x.at(point);
 #ifdef NATIVE // Counted no more once native
@@ -1022,10 +1029,15 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
 #else
     if (HOT) atomicAdd(scene.calls + program, 1u);
 #endif
-    float3 stack[STACK], *top = stack, saved[SLOTS];
+    float3 stack[SLOPED ? SLOPES : STACK], *top = stack, saved[SLOPED ? SLOPE_SLOTS : SLOTS]; // SLOPED, the normal
     float diffuse_roughness = 0;
     int left = 0; const Op* back = nullptr; // Runs its loop has left, from back: its values in the last slots, 0 done
-    for (const Op* op = scene.ops + program; op->code; ++op) { const unsigned code = op->code & CODE; switch (code) {
+    for (const Op* op = scene.ops + program; op->code; ++op) { const unsigned code = op->code & CODE;
+        if constexpr (SLOPED) {
+            slopes->at = int(top - stack);
+            for (int k = 0; k < 5; ++k) slopes->in[k] = top - stack >= 5 - k ? top[k - 5] : make_float3(0, 0, 0);
+        }
+        switch (code) {
         CASE(PUSH) *top++ = op->value; break;
         CASE(STORE) saved[op->texel] = top[-1]; break;
         CASE(LOAD) *top++ = saved[op->texel]; break;
@@ -1124,8 +1136,10 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
         CASE(EQUIRECTANGULAR) top[-1] = op_EQUIRECTANGULAR(*op, top[-1]); break;
         CASE(MIRROR_BALL) top[-1] = op_MIRROR_BALL(top[-1]); break;
         CASE(DIELECTRIC) --top; top[-1] = op_DIELECTRIC(top[-1], *top); break;
-    } if (op->code & KEEP) saved[op->code >> 13 & 31] = top[-1]; } // A result kept in its slot
-    return {normalize(stack[0]), stack[1], stack[2].x, stack[3].x, stack[4], stack[5].x, stack[6].x, stack[7],
+    } if constexpr (SLOPED) if (slope(*slopes, x, *op, stack, int(top - stack), saved); op->code & LAST) break;
+    if (op->code & KEEP) saved[op->code >> 13 & 31] = top[-1]; } // A result kept in its slot
+    if constexpr (SLOPED) return slopes->raw = stack[0], Surface{normalize(stack[0])};
+    else return {normalize(stack[0]), stack[1], stack[2].x, stack[3].x, stack[4], stack[5].x, stack[6].x, stack[7],
         stack[8].x, stack[9].x, stack[10], stack[11].x, stack[12],
         used(TRANSLUCENT) && top - stack > 13 ? stack[13] : make_float3(0, 0, 0),
         used(SHEEN) && top - stack > 15 ? stack[14] : make_float3(0, 0, 0),
@@ -1298,14 +1312,15 @@ __device__ void imageSlope(const Shading& x, unsigned code, const Op& op, float3
             g[1] = g[1] + c * (spline(px - i, k % 4) * splineSlope(py - j, k / 4) * height);
         }
 }
-// Surface of an instance's triangle at its barycentrics; at a hot call site, as there
-template <bool HOT = false> __device__ __forceinline__ Surface shade(const Scene& scene, unsigned instance,
-    unsigned triangle, float s, float t, float3 normal, float3 direction, const Ray& ray, bool emission = false,
-    unsigned other = NONE) { // Or another program at the hit: a closure's
+// Surface of an instance's triangle at its barycentrics; at a hot call site, as there; SLOPED, with its derivatives
+template <bool HOT = false, bool SLOPED = false> __device__ __forceinline__ Surface shade(const Scene& scene,
+    unsigned instance, unsigned triangle, float s, float t, float3 normal, float3 direction, const Ray& ray,
+    bool emission = false, unsigned other = NONE, Slopes* slopes = nullptr) { // Or another program at the hit: a
+    // closure's
     const Material& material = scene.materials[key(scene, instance, triangle)];
     unsigned program = other != NONE ? other : emission ? material.emission : material.program;
 #ifdef EXTENDED
-    if (STRAND(scene, instance)) { // A strand's segment, its frame along its axis and normal
+    if (!SLOPED && STRAND(scene, instance)) { // A strand's segment, its frame along its axis and normal
         const Instance& placed = scene.instances[instance];
         float3 n, along;
         const float3 o = strandPoint(scene, triangle, make_float2(s, t), n, along);
@@ -1333,10 +1348,118 @@ template <bool HOT = false> __device__ __forceinline__ Surface shade(const Scene
     Ray cone = ray;
     cone.level = log2f(ray.width * CONE_SHARE * sqrtf(fabsf(((uv[1].x - uv[0].x) * (uv[2].y - uv[0].y)
         - (uv[2].x - uv[0].x) * (uv[1].y - uv[0].y)) / dot(face, direction))));
-    return occludedShade<HOT>(scene, program, normal,
-        tangentSpace(scene.tangents + 3 * triangle, normalize(a + (b - a) * s + (c - a) * t), s, t),
-        at(scene, instance, triangle, s, t), -direction,
-        dot(vertex.face(), direction) > 0, cone, object, scene.passes[triangle]);
+    const auto frame = tangentSpace(scene.tangents + 3 * triangle, normalize(a + (b - a) * s + (c - a) * t), s, t);
+    const Point point = at(scene, instance, triangle, s, t);
+    const bool backfacing = dot(vertex.face(), direction) > 0;
+    // SLOPED, no ambient occlusion lies before the normal, and its rays would take the solver's stack
+    if constexpr (SLOPED) return shade<HOT, true>(scene, program, normal, frame, point, -direction, backfacing, cone,
+        object, scene.passes[triangle], slopes);
+    else return occludedShade<HOT>(scene, program, normal, frame, point, -direction, backfacing, cone, object,
+        scene.passes[triangle]);
+}
+// transform()'s modes 2 and 5 before they normalize: v by the inverse of the axes' transpose, or by their transpose
+__device__ float3 unnormalized(const Info& info, float3 v, int mode) {
+    const float* a = info.axes;
+    const float3 x = make_float3(a[0], a[1], a[2]), y = make_float3(a[3], a[4], a[5]);
+    const float3 z = make_float3(a[6], a[7], a[8]);
+    return mode == 5 ? make_float3(dot(x, v), dot(y, v), dot(z, v))
+        : (cross(y, z) * v.x + cross(z, x) * v.y + cross(x, y) * v.z) / dot(x, cross(y, z));
+}
+// The derivatives of a step's result from its operands' as they were before it, along s, t and the length: exact where
+// it is a function of the point's barycentrics, the length and its operands alone; a step none follows for, NaN
+__device__ void slope(Slopes& s, const Shading& x, const Op& op, const float3* stack, int top, const float3* saved) {
+    const unsigned code = op.code & CODE, slot = op.code >> 8 & 31;
+    const bool own = op.code & IMMEDIATE, from = op.code & FROM, left = op.code & LEFT, first = op.code & FIRST;
+    const int o = s.at; // The stack's height before the step
+    const float3 zero = make_float3(0, 0, 0), nan = make_float3(NAN, NAN, NAN);
+    const auto in = [&](int k) { return s.in[k - o + 5]; }; // The value at k before the step
+    float3 (*d)[3] = s.d, r[3] = {nan, nan, nan}; // Its result's
+    const Point& p = x.point;
+    const Scene& scene = x.scene;
+    const Instance& instance = scene.instances[p.instance];
+    const unsigned triangle = p.triangle;
+    // Of a value linear in the barycentrics, its corners'; at a shifted point along the length too
+    const auto affine = [&](float3 a0, float3 a1, float3 a2) {
+        r[0] = a1 - a0, r[1] = a2 - a0, r[2] = s.axis == 1 ? r[0] * s.along : s.axis == 2 ? r[1] * s.along : zero;
+    };
+    const auto unit = [](float3 n, float3 change, float inverse) { return (change - n * dot(n, change)) * inverse; };
+    const auto normal = [&] { // The point's smooth normal's, as smoothNormal() interpolates it, unmoved by a shift
+        const Corners n = cornerNormals(scene.normals, instance, triangle);
+        const float inverse = 1 / length(n[0] + (n[1] - n[0]) * p.s + (n[2] - n[0]) * p.t);
+        r[0] = unit(x.normal, n[1] - n[0], inverse), r[1] = unit(x.normal, n[2] - n[0], inverse), r[2] = zero;
+    };
+    switch (code) {
+    case SPECULAR: case TRANSLUCENT: case SHEEN: case ANISOTROPIC: case PHASE: case VELVET: case TOON:
+    case DISPERSION: case COAT: case CLOSURES: case LOOP: case NEXT: return; // Marks, and loops' moves
+    case STORE: for (int k = 0; k < 3; ++k) s.kept[op.texel][k] = d[top - 1][k]; return;
+    case LOAD: for (int k = 0; k < 3; ++k) r[k] = s.kept[op.texel][k]; break;
+    case PUSH: case LESS_THAN: case FLOOR: r[0] = r[1] = r[2] = zero; break;
+    case UV: {
+        const float2* uv = scene.uvs + 3 * triangle;
+        affine(make_float3(uv[0].x, uv[0].y, 0), make_float3(uv[1].x, uv[1].y, 0), make_float3(uv[2].x, uv[2].y, 0));
+    } break;
+    case POSITION: { const Corners c = corners(scene.vertices, instance, triangle); affine(c[0], c[1], c[2]); } break;
+    case GENERATED: { const float3* g = scene.generated + 3 * triangle; affine(g[0], g[1], g[2]); } break;
+    case OBJECT: { const float3* g = scene.objects + 3 * triangle; affine(g[0], g[1], g[2]); } break;
+    case VERTEX_COLOR: case VERTEX_ALPHA: {
+        const float4* c = scene.colors + 3 * triangle;
+        const auto pick = [&](float4 v) { return code == VERTEX_ALPHA ? make_float3(1, 1, 1) * v.w
+            : make_float3(v.x, v.y, v.z); };
+        affine(pick(c[0]), pick(c[1]), pick(c[2]));
+    } break;
+    case NORMAL: normal(); break;
+    case ADD: case SUBTRACT: case MULTIPLY: case DIVIDE: case DOT_PRODUCT: case CROSS_PRODUCT: case MAXIMUM:
+    case MINIMUM: { // As BINARY reads its operands
+        const int at = o - 2 + own + from;
+        const float3 a = own && left ? op.value : from && first ? saved[slot] : in(at);
+        const float3 b = own && !left ? op.value : from && !first ? saved[slot] : in(o - 1), q = stack[top - 1];
+        for (int k = 0; k < 3; ++k) {
+            const float3 da = own && left ? zero : from && first ? s.kept[slot][k] : d[at][k];
+            const float3 db = own && !left ? zero : from && !first ? s.kept[slot][k] : d[o - 1][k];
+            r[k] = code == ADD ? da + db : code == SUBTRACT ? da - db : code == MULTIPLY ? da * b + a * db
+                : code == DIVIDE ? safeDivide(da - q * db, b) : code == CROSS_PRODUCT ? cross(da, b) + cross(a, db)
+                : code == DOT_PRODUCT ? make_float3(1, 1, 1) * (dot(da, b) + dot(a, db))
+                : code == MAXIMUM ? op_SELECT(op_LESS_THAN(a, b), db, da) : op_SELECT(op_LESS_THAN(b, a), db, da);
+        }
+    } break;
+    case MULTIPLY_ADD:
+        for (int k = 0; k < 3; ++k) r[k] = d[o - 3][k] * in(o - 2) + in(o - 3) * d[o - 2][k] + d[o - 1][k];
+        break;
+    case SELECT: for (int k = 0; k < 3; ++k) r[k] = op_SELECT(in(o - 3), d[o - 2][k], d[o - 1][k]); break;
+    case TRANSFORM: { // Affine but where it normalizes (modes 2 and 5)
+        const int mode = int(in(o - 1).x);
+        for (int k = 0; k < 3; ++k)
+            r[k] = mode == 2 || mode == 5 ? unit(stack[top - 1], unnormalized(x.info, d[o - 2][k], mode),
+                1 / length(unnormalized(x.info, in(o - 2), mode)))
+                : transform(scene, d[o - 2][k], mode < 2 ? 1 : mode < 5 ? 4 : mode < 8 ? 7 : 9, x.info);
+    } break;
+    case IMAGE: case ALPHA: case IMAGE_LINEAR: case ALPHA_LINEAR: case IMAGE_CUBIC: case ALPHA_CUBIC: case BAKED: {
+        float3 g[2];
+        imageSlope(x, code, op, in(o - 1), g);
+        for (int k = 0; k < 3; ++k) r[k] = g[0] * d[o - 1][k].x + g[1] * d[o - 1][k].y;
+    } break;
+    case NORMAL_MAP: { // tbn's rows: the tangent, linear in the barycentrics, its bitangent and the object's normal
+        const float3 v = in(o - 1) * 2 - make_float3(1, 1, 1), n = stack[top - 1];
+        const float3 tangent = x.tbn.rows[0], bitangent = x.tbn.rows[1], on = x.tbn.rows[2];
+        const float3 m = tangent * v.x + bitangent * v.y + on * v.z, mapped = transform(scene, m, 2, x.info);
+        if (!isfinite(dot(mapped, mapped))) { normal(); break; } // Its fallback, the smooth normal
+        const float4* t = scene.tangents + 3 * triangle;
+        const float3* corner = scene.normals + 3 * triangle;
+        const float3 a = objectNormal(scene, instance, corner[0]), b = objectNormal(scene, instance, corner[1]);
+        const float3 c = objectNormal(scene, instance, corner[2]);
+        const float inverse = 1 / length(a + (b - a) * p.s + (c - a) * p.t), w = t[0].w;
+        for (int k = 0; k < 3; ++k) {
+            const float3 dt = k == 2 ? zero
+                : make_float3(t[k + 1].x - t[0].x, t[k + 1].y - t[0].y, t[k + 1].z - t[0].z);
+            const float3 dn = k == 2 ? zero : unit(on, (k ? c : b) - a, inverse), dv = d[o - 1][k] * 2;
+            const float3 dm = tangent * dv.x + dt * v.x + bitangent * dv.y
+                + (cross(dn, tangent) + cross(on, dt)) * (w * v.y) + on * dv.z + dn * v.z;
+            r[k] = unit(n, unnormalized(x.info, dm, 2), 1 / length(unnormalized(x.info, m, 2)));
+        }
+    } break;
+    }
+    for (int k = 0; k < 3; ++k) d[top - 1][k] = r[k];
+    if (op.code & KEEP) for (int k = 0; k < 3; ++k) s.kept[op.code >> 13 & 31][k] = r[k];
 }
 
 // ReSTIR PT Enhanced (Lin, Kettunen and Wyman 2026), paths in primary sample space
