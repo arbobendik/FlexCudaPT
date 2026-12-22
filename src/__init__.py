@@ -1,7 +1,7 @@
 # Blender render engine: exports the scene as world-space triangles and path traces it with the bundled OptiX binary.
 import addon_utils, bpy, bmesh, concurrent.futures, functools, gpu, math, mmap, numpy, os, struct, subprocess, tempfile
 import hashlib, operator, time, types, _cycles
-import ctypes, gc, sys, threading
+import ctypes, gc, importlib.util, sys, threading
 from gpu_extras.presets import draw_texture_2d
 from mathutils import Color, Matrix, Vector
 from mathutils.bvhtree import BVHTree
@@ -496,6 +496,32 @@ def counted(levels):  # Counts of each level by channel of RGBA8 texels, sorted
     return [numpy.diff(numpy.sort(levels[c::4], kind='stable').searchsorted(LEVELS), append=len(levels) // 4)
         for c in range(4)]
 
+EXTENSIONS = 'REPEAT', 'EXTEND', 'CLIP', 'MIRROR'
+AHEAD = {}  # Of each image whose file is read ahead of Blender, its File once converted, None where Blender is to read
+class File:  # A PNG or JPEG of 8 bits a channel, as texture() takes an image and its node, of Blender's very pixels
+    type, extension, is_float = 'TEX_IMAGE', 'REPEAT', False
+    def __init__(self, image):  # What it takes of Blender, in the main thread
+        self.path, self.alpha_mode, self.image, self.pixels = image.filepath_from_user(), image.alpha_mode, self, self
+        self.colorspace_settings = types.SimpleNamespace(is_data=image.colorspace_settings.is_data)
+    def __len__(self): return 4 * self.size[0] * self.size[1]
+    def foreach_get(self, pixels): numpy.multiply(self.levels.ravel(), numpy.float32(1 / 255), out=pixels)
+    def read(self):  # Decoded and converted, in a thread
+        import OpenImageIO as oiio
+        config = oiio.ImageSpec()
+        config['oiio:UnassociatedAlpha'] = 1
+        if not (file := oiio.ImageInput.open(self.path, config)): return oiio.geterror() and None  # Else printed late
+        self.file_format = {'png': 'PNG', 'jpeg': 'JPEG'}.get(file.format_name())
+        if not self.file_format or file.spec().format != oiio.UINT8 or (levels := file.read_image(oiio.UINT8)) is None:
+            return None
+        self.size, n = (file.spec().width, file.spec().height), file.spec().nchannels
+        self.levels = numpy.full((*self.size[::-1], 4), 255, 'u1')
+        self.levels[..., :3] = (levels := levels.reshape(*self.size[::-1], n)[::-1])[..., :3 if n > 2 else 1]
+        if n in (2, 4): self.levels[..., 3] = levels[..., -1]
+        self.converted = texture(self, {}, texels := [])[1:], *texels
+        del self.levels
+        return self
+def decoded(image): return image in AHEAD and AHEAD[image].result() or image  # Its File, or itself: its size and format
+
 # First texel, width, height, its top byte the extension and above it whether RGBA8 and, in bit 29, sRGB, and linear
 # mean of an image node's image or of a node's color table, added as linear floats at first use; those Blender reads as
 # k / 255 exactly as RGBA8, four texels to a float4, which the shader decodes to the same floats and from sRGB, before
@@ -515,6 +541,10 @@ def texture(source, textures, texels):
     ramp = source.type not in ('TEX_IMAGE', 'TEX_ENVIRONMENT')
     key = original(source) if ramp else (source.image, getattr(source, 'extension', 'REPEAT'))
     if ramp: SOURCES[key] = source  # The latest evaluated node of the table, which reading it again reads
+    if key not in textures and not ramp and (file := decoded(source.image)) is not source.image:  # Converted ahead
+        (width, height, mean), converted = file.converted
+        textures[key] = (sum(map(len, texels)) // 4, width, height | EXTENSIONS.index(key[1]) << 24, mean)
+        texels.append(converted)
     if key not in textures:
         image = source if ramp else source.image
         pixels = numpy.array(table(source), 'f') if ramp else numpy.empty(len(image.pixels), 'f')
@@ -549,8 +579,8 @@ def texture(source, textures, texels):
         if source.type == 'TEX_IES':  # A profile's, its intensities'
             mean = numpy.full(4, pixels[3 + int(pixels[0]) + int(pixels[1]):][:int(pixels[0] * pixels[1])].mean())
         extension = key[1] if not ramp else 'EXTEND' if source.type == 'TEX_SKY' else 'REPEAT'  # A sky's poles apart
-        textures[key] = (sum(map(len, texels)) // 4, width, height | ('REPEAT', 'EXTEND', 'CLIP', 'MIRROR').index(
-            extension) << 24 | packed << 26 | (packed and srgb) << 29, mean)
+        textures[key] = (sum(map(len, texels)) // 4, width, height | EXTENSIONS.index(extension) << 24
+            | packed << 26 | (packed and srgb) << 29, mean)
         texels.append(levels.view('f') if packed else pixels)
     return textures[key]
 
@@ -670,8 +700,8 @@ def summarize(expression, table, scales):
     parts = [summarize(operand, table, scales) for operand in operands]
     read, sub = name in READS and isinstance(operands[-1], ImageRead), parts[:-1] if name in READS else parts
     node, kind = read and operands[-1].node, name.replace('ALPHA', 'IMAGE')
-    reads = {(kind, expression_key(operands[0]), tuple(node.image.size), getattr(node, 'extension', 'REPEAT'))} \
-        if read else set().union(*(part[0] for part in sub))
+    reads = {(kind, expression_key(operands[0]), tuple(decoded(node.image).size), getattr(node, 'extension',
+        'REPEAT'))} if read else set().union(*(part[0] for part in sub))
     flags = [part[1] for part in sub]
     affine = read or (None if None in flags else any(flags) and (name in AFFINE and AFFINE[name](*flags) or None))
     points = None if name not in (*POINTS, *READS, 'NOISE', 'UNASSOCIATE') and not OPS.get(name) or read and (kind
@@ -680,7 +710,8 @@ def summarize(expression, table, scales):
         else READ_COSTS[kind] if read else {'NOISE': 80}.get(name, 1) + sum(part[2] for part in parts)
     inputs = ({name} & {*POINTS}).union(*(part[3] for part in parts))
     along = lambda: sum(jacobian(operands[0], input) * scales[input] for input in parts[0][3] & scales.keys())
-    need = max([0, *(part[4] for part in parts), *([max(node.image.size) * along()] if scales and read else [])])
+    need = max([0, *(part[4] for part in parts), *([max(decoded(node.image).size) * along()] if scales and read
+        else [])])
     if scales and name == 'NOISE':
         detail, roughness, lacunarity = (0, 1, 1) if isinstance(operands[1], tuple) else triple(operands[1])
         rate = roughness * lacunarity if 'BUMP' in scales else roughness  # Under a bump of its gradient, at twice the
@@ -1106,9 +1137,10 @@ def image_lattice(expression, cache):  # Of a unit of the UV alone, what uv_doma
     if walk(expression) or reads and noise: return None
     p = (point := reads and reads[0][1]) and sampled(point, numpy.array(((0, 0), (1, 0), (0, 1))), cache)  # At 3 UVs
     o, s = point and p[0, :2], point and numpy.array((p[1, 0], p[2, 1])) - p[0, :2]
-    if not (point and s.all() and len({(tuple(r[-1].node.image.size), expression_key(r[1])) for r in reads}) == 1):
+    if not (point and s.all() and len({(tuple(decoded(r[-1].node.image).size), expression_key(r[1])) for r in reads})
+            == 1):
         return noise, None, None, None, False
-    base = abs(s) * reads[0][-1].node.image.size  # Texels a UV; repeating with the UV where shading shows it
+    base = abs(s) * decoded(reads[0][-1].node.image).size  # Texels a UV; repeating with the UV where shading shows it
     q = numpy.random.default_rng(1).random((8, 2))
     return noise, o, s, base, (base == numpy.round(base)).all() and all(numpy.allclose(sampled(expression, q, cache),
         sampled(expression, q + d, cache)) for d in numpy.eye(2))
@@ -1863,7 +1895,7 @@ def normal_map(node, inputs, index):
 # its projected direction, by default its position's from the world's origin, as Blender's. Cycles dissociates colors
 # from their alpha where reading it unless the image packs channels, ignores its alpha, which is one then, or holds data.
 def image(node, inputs, index):
-    if not (node.image and node.image.size[0]): return numpy.array((1, 0, 1))
+    if not (node.image and decoded(node.image).size[0]): return numpy.array((1, 0, 1))
     source = ImageRead(node, point_of(node, inputs[0], ('UV',)))
     point = point_of(node, inputs[0], ('UV',))
     if node.type == 'TEX_ENVIRONMENT':
@@ -2582,7 +2614,7 @@ def animated(socket):  # Whether the socket's value is keyframed or driven, whic
     return bool(data and (data.drivers.find(path) or bag and bag.fcurves.find(path)))
 
 def floating(value):  # Whether it reads a float image, whose pixels its bounds take, too many to at each export
-    return any(isinstance(x, ImageRead) and x.node.image and x.node.image.is_float for e in walked([value])
+    return any(isinstance(x, ImageRead) and x.node.image and decoded(x.node.image).is_float for e in walked([value])
         for x in e[1:])
 
 def unit(socket, groups):  # Whether its value stays within 0 and 1, by the output linked, or by its bounds
@@ -2590,7 +2622,7 @@ def unit(socket, groups):  # Whether its value stays within 0 and 1, by the outp
     node, name = (link.from_node, link.from_socket.name) if link and not link.from_node.mute else (None, '')
     if node and (node.type == 'FRESNEL' or node.type == 'LAYER_WEIGHT' and not node.inputs['Normal'].is_linked or
         (node.type, name[:3]) in (('NEW_GEOMETRY', 'Bac'), ('LIGHT_PATH', 'Is ')) or node.type == 'TEX_IMAGE' and
-        node.image and node.image.source == 'FILE' and node.image.file_format in ('PNG', 'JPEG') and not
+        node.image and node.image.source == 'FILE' and decoded(node.image).file_format in ('PNG', 'JPEG') and not
         node.image.is_dirty and node.image.colorspace_settings.name in ('sRGB', 'Non-Color')): return True
     if node and node.type == 'MIX' and node.clamp_factor and node.data_type in ('FLOAT', 'RGBA') and node.blend_type \
             == 'MIX':  # Between its two
@@ -3551,6 +3583,16 @@ class Flex(bpy.types.RenderEngine):
             or update.is_updated_transform and not camera(update) or isinstance(update.id, bpy.types.Image))
             for update in updates)
         self.visible = None  # Until piped: an export that raises exports anew next
+        # The files of its materials' images, read ahead in threads, as Blender decodes one after another; Blender reads
+        # those of other kinds, packed, tiled or missing, edited or decoded already, and those whose alpha it changes
+        AHEAD.clear()
+        shown = {name for looks in visible[1].values() for name in looks[2:]}
+        images = {} if moved or shaded or not importlib.util.find_spec('OpenImageIO') else dict.fromkeys(node.image
+            for material in bpy.data.materials if material.name in shown for node in nodes_of(material)
+            if node.type == 'TEX_IMAGE' and node.image)
+        AHEAD.update({image: readers.submit(File(image).read) for image in images if image.source == 'FILE'
+            and image.alpha_mode in ('STRAIGHT', 'CHANNEL_PACKED') and not (image.packed_file or image.has_data
+            or image.is_dirty or image.use_multiview or image.use_deinterlace)})
         self.panoramic, self.custom = panoramic, custom
         scene = depsgraph.scene_eval
         # Per object, after none for a scene without triangles, in the renderer's order: vertices, normals, texture
@@ -4496,6 +4538,7 @@ class Flex(bpy.types.RenderEngine):
         self.visible, self.kept, self.lights, self.named = visible, recorded(at) if keeping else {}, lights, named
         # Return export's temporary buffers to the OS before the renderer compiles shaders beside Blender
         del columns, materials, texels, images, majorants
+        AHEAD.clear()
         if bpy.app.background:
             for image in bpy.data.images: image.is_dirty or image.buffers_free()  # Edits kept
         gc.collect()
@@ -4956,8 +4999,9 @@ def reload():
 
 def register():
     for binary in (BINARY, BINARY + '-vulkan'): os.chmod(binary, 0o755)  # Extension installs drop the executable bit
-    global pool  # Images' per-texel work, in numpy calls freeing the GIL, until unregistered
-    pool = concurrent.futures.ThreadPoolExecutor(os.cpu_count())
+    global pool, readers  # Images' per-texel work, in numpy calls freeing the GIL, until unregistered; and their files,
+    pool = concurrent.futures.ThreadPoolExecutor(os.cpu_count())  # so many at once, as each takes 24 bytes a pixel
+    readers = concurrent.futures.ThreadPoolExecutor(4)
     global runnable  # Started without a file, a renderer exits once its device is up, failing without one
     runnable = tuple(key for key, suffix in BACKENDS if not subprocess.run((BINARY + suffix,),
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode)
@@ -4977,7 +5021,7 @@ def register():
     for handlers, handler in HANDLERS: handlers.append(handler)
 
 def unregister():
-    pool.shutdown()
+    pool.shutdown(), readers.shutdown()
     bpy.app.timers.unregister(reload)
     for handlers, handler in HANDLERS: handlers.remove(handler)
     for name in PANELS: getattr(bpy.types, name).COMPAT_ENGINES.remove(Flex.bl_idname)
