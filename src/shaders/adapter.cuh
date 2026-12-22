@@ -384,6 +384,23 @@ static __device__ __forceinline__ bool fcptWorldReadsPath() { return used(WORLD_
 static __device__ __forceinline__ bool fcptFlagsEscapes() { return used(GUIDED); }
 // Whether a material reads Light Path, its depth and length then told without the clear surfaces a path passed
 static __device__ __forceinline__ bool fcptPathTold() { return used(LIGHT_PATH); }
+// The emission a camera ray meets, past what it passes straight too, for a render's Emission, as the picture has it:
+// times a custom camera's throughput
+static __device__ __forceinline__ bool fcptPassUsed() { return used(OUTPUTS); }
+static __device__ void fcptViewedLight(float3 light) {
+    const Scene& scene = hookScene();
+    if (!scene.outputs) return; // A warm-up's
+#ifdef REGEN_MODULE
+    const unsigned i = told()[threadIndex()].pixel;
+#else
+    const unsigned i = guideSlot();
+#endif
+#ifdef EXTENDED
+    if (scene.lensed) light = light * scene.lensed[i];
+#endif
+    atomicAdd(&scene.outputs[i].x, light.x), atomicAdd(&scene.outputs[i].y, light.y);
+    atomicAdd(&scene.outputs[i].z, light.z);
+}
 static __device__ __forceinline__ bool fcptManifoldUsed() { return used(MANIFOLD); }
 // Side-effect-free surface evaluation for manifold walks (no denoising guides or closure slot writes), as a ray arriving
 // along dir sees it, of its length since it last scattered, past clear layers, as the walk's

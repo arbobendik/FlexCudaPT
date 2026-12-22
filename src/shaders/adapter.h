@@ -47,6 +47,8 @@ static __device__ __forceinline__ bool fcptDispersionUsed();
 static __device__ __forceinline__ bool fcptLampsUsed();
 static __device__ __forceinline__ bool fcptCameraMediaUsed();
 static __device__ __forceinline__ bool fcptMediaUsed();
+static __device__ __forceinline__ bool fcptPassUsed();
+static __device__ void fcptViewedLight(float3 light);
 static __device__ __forceinline__ constexpr bool fcptShadowFirst();
 static __device__ __forceinline__ bool fcptShadowlessUsed();
 static __device__ unsigned fcptShadowless(FKHit hit, FKHit light);

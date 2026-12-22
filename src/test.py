@@ -552,7 +552,7 @@ def named(mode):  # What an export of the kind of render names
 assert named('RENDER') == set(), ('nothing passed over', module['SKIPPED'])
 passing.cycles.film_transparent_glass = True  # Of an opaque film, which it changes nothing of
 assert named('RENDER') == set(), ('glass of an opaque film', module['SKIPPED'])
-passing.render.film_transparent = passing.render.use_motion_blur = passing.view_layers[0].use_pass_emit = True
+passing.render.film_transparent = passing.render.use_motion_blur = passing.view_layers[0].use_pass_normal = True
 shy.visible_diffuse = shy.visible_volume_scatter = shy.cycles.use_motion_blur = False
 dim.data.cycles.max_bounces, matte.displacement_method = 2, 'BOTH'
 dim.data.update_tag()
@@ -562,7 +562,7 @@ due = {'the sky behind clear surfaces of a transparent film', 'transparent glass
     '1 objects hidden from diffuse rays', '1 objects hidden from volume rays', "the bounces of lamp 'passing lamp'",
     "the displacement of 'passing over' (drawn as a bump)"}
 assert named('VIEWPORT') == due, ('passed over', module['SKIPPED'])
-assert named('RENDER') == due | {"the motion blur switched off on 'passing over'", 'the pass Emission'}, ('passed over',
+assert named('RENDER') == due | {"the motion blur switched off on 'passing over'", 'the pass Normal'}, ('passed over',
     module['SKIPPED'])
 bpy.context.window.scene = scene
 # UV maps read by name: a material emitting map A plus 4 times map B of a plane's three, from a group, seen straight on,
@@ -9053,10 +9053,12 @@ for preferences.device in ('OPTIX', 'VULKAN'):
         assert not numpy.array_equal(*seen) and numpy.isclose(seen[1].mean(), seen[0].mean(), rtol=0.02) and past == 0, (
             'light at a wall', preferences.device, light, x)
 preferences.device = device
-# A final render's Depth pass, as Blender defines it: over a floor 4 below the camera its depth along the view at every
-# pixel, not its distance, but for a panoramic camera; 1e10 past the floor's edge; the depth of a pane 1 nearer from the
-# view layer's alpha threshold on, by an alpha and by a mix of shaders, of any at 0; not averaged at the floor's edge
-# by several samples and paths, with ReSTIR and bidirectionally; the picture as without the pass
+
+# A final render's Depth and Emission passes, as Blender defines them: over a floor 4 below the camera its depth along
+# the view at every pixel, not its distance, but for a panoramic camera; 1e10 past the floor's edge; the depth of a pane
+# 1 nearer from the view layer's alpha threshold on, by an alpha and by a mix of shaders, of any at 0; not averaged at
+# the floor's edge by several samples and paths, with ReSTIR and bidirectionally; of the floor's emission what the pane
+# lets through, none of the sky; the picture as without the passes
 def layers(path):  # The channels of a render's uncompressed 32-bit EXR of several layers, by name, top row first
     data, at, header = open(path, 'rb').read(), 8, {}
     text = lambda: data[at:data.index(b'\0', at)].decode()
@@ -9077,7 +9079,8 @@ def layered():
     kept, device, scene = scene, preferences.device, opened('layered', sky=(0.3, 0.3, 0.3))
     scene.camera = add(bpy.data.cameras.new('layered'), (0, 0, 4))
     scene.camera.data.angle = math.pi / 2
-    shape('layered floor', lambda bm: bmesh.ops.create_grid(bm, size=3), (0, 0, 0))
+    floor = shape('layered floor', lambda bm: bmesh.ops.create_grid(bm, size=3), (0, 0, 0))
+    floor.inputs['Emission Color'].default_value, floor.inputs['Emission Strength'].default_value = (1, 0.5, 0.25, 1), 2
     glass = shape('layered pane', lambda bm: bmesh.ops.create_grid(bm, size=1.5), (0, 0, 1))
     tree, pane = glass.id_data, bpy.data.objects['layered pane']
     mix, clear = tree.nodes.new('ShaderNodeMixShader'), tree.nodes.new('ShaderNodeBsdfTransparent')
@@ -9086,7 +9089,7 @@ def layered():
     out.media_type, scene.render.filepath = 'MULTI_LAYER_IMAGE', bpy.app.tempdir + 'layered.exr'
     out.exr_codec, out.color_depth, out.use_exr_interleave = 'NONE', '32', True
     def told(depth=True):
-        layer.use_pass_z = depth
+        layer.use_pass_z = layer.use_pass_emit = depth
         bpy.ops.render.render(write_still=True)
         return layers(scene.render.filepath)
     middle = numpy.s_[20:-20, 20:-20]  # Within the pane, which spans half the picture, the floor three quarters
@@ -9101,13 +9104,18 @@ def layered():
                 glass.inputs['Alpha'].default_value = 1 if mixed else alpha or 1
                 mix.inputs[0].default_value = alpha or 1
                 tree.links.new((mix if mixed else glass).outputs[0], tree.nodes['Material Output'].inputs['Surface'])
-                depth, at = told()['Depth.Z'], (preferences.device, tag, alpha, threshold, mixed)
-                print('DEPTH', *at, depth[middle].min(), depth[middle].max(), depth[0, 0], flush=True)
+                seen, at = told(), (preferences.device, tag, alpha, threshold, mixed)
+                depth = seen['Depth.Z']
+                light = numpy.array([seen['Emission.' + c][middle].mean() for c in 'RGB'])
+                print('DEPTH', *at, depth[middle].min(), depth[middle].max(), depth[0, 0], 'EMISSION', light,
+                    flush=True)
+                assert abs(light / (2, 1, 0.5) - 1 + (alpha or 0)).max() < 0.03 and not seen['Emission.R'][0, 0], (
+                    'emission', *at, light)
                 assert numpy.allclose(depth[middle], due, rtol=1e-4) and depth[0, 0] == numpy.float32(1e10), ('depth',
                     *at)
                 assert alpha or numpy.all(numpy.isclose(depth, 4, rtol=1e-4) | (depth == depth[0, 0])), ('edges', *at)
             seen, bare = told(), told(False)
-            assert 'Depth.Z' not in bare and all(numpy.allclose(bare[c], seen[c], 1e-4, 1e-5) for c
+            assert not {'Depth.Z', 'Emission.R'} & {*bare} and all(numpy.allclose(bare[c], seen[c], 1e-4, 1e-5) for c
                 in bare), ('picture', *at)
         scene.camera.data.type, pane.hide_render = 'PANO', True
         depth = told()['Depth.Z']
