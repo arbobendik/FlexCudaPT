@@ -4096,7 +4096,7 @@ def replayed():  # A kept engine's rows taken again
     def unwrapped(): bpy.data.meshes['replayed noise'].uv_layers[0].data[0].uv = (0.1, 0.1)
     def modified(): bpy.data.objects['replayed noise'].modifiers.new('subdivided', 'SUBSURF')
     def sampled(): kept.world.flex_sample_light = False
-    assert piped(untouched) == [] and [m.name for m in piped(value)] == ['replayed image'], 'rows shaded'
+    assert [[m.name for m in piped(change)] for change in (untouched, value)] == [['replayed image']] * 2, 'rows shaded'
     for change in (linked, painted, unwrapped, modified, sampled): piped(change)
     for frame, roughness in ((1, 0.3), (2, 0.6)):
         principled.inputs['Roughness'].default_value = roughness
@@ -8015,9 +8015,9 @@ with tempfile.TemporaryDirectory() as natives:
     os.close(watch)
     assert close(kept, first) and choices() == chosen and not opens, ('natives kept', chosen, choices(), opens)
     seen.id_data.links.new(seen.id_data.nodes.new('ShaderNodeTexChecker').outputs['Color'], seen.inputs['Base Color'])
-    edited = render()
+    altered = render()
     scene.render.use_persistent_data = False
-    assert close(edited, render()) and len(stored(chosen)) > len(chosen), ('natives chosen anew', chosen, choices())
+    assert close(altered, render()) and len(stored(chosen)) > len(chosen), ('natives chosen anew', chosen, choices())
     scene.render.use_persistent_data = True
     render()  # Kept, its programs those of the scene's two materials
     bpy.data.objects.remove(bpy.data.objects['natives unseen'])
@@ -8443,12 +8443,12 @@ assert expected.tobytes() in exported().requests.getvalue(), 'strand roots'
 scene = new('edited image', 16, 4)
 scene.camera = add(bpy.data.cameras.new('edited image'), (0, 0, 1))
 scene.camera.data.angle = math.pi / 2
-edited = plane('edited', 0, size=4)
-edited.inputs['Base Color'].default_value, edited.inputs['Emission Strength'].default_value = (0, 0, 0, 1), 1
-texel = edited.id_data.nodes.new('ShaderNodeTexImage')
+altered = plane('edited', 0, size=4)
+altered.inputs['Base Color'].default_value, altered.inputs['Emission Strength'].default_value = (0, 0, 0, 1), 1
+texel = altered.id_data.nodes.new('ShaderNodeTexImage')
 texel.image = bpy.data.images.new('edited', 1, 1)
 texel.image.pixels.foreach_set((0, 1, 0, 1))
-edited.id_data.links.new(texel.outputs['Color'], edited.inputs['Emission Color'])
+altered.id_data.links.new(texel.outputs['Color'], altered.inputs['Emission Color'])
 assert texel.image.is_dirty, 'edited image unsaved'
 first, second = render(scene, 16), render(scene, 16)
 assert numpy.allclose(first, second, rtol=1e-3) and first[..., 1].min() > 0.5 > first[..., 0].max(), (
@@ -8523,3 +8523,23 @@ for name, value, due in (('location', (1, 0, 2), flex.UPDATE), ('rotation_euler'
     kept.requests = io.BytesIO()
     kept.start(updated(bpy.context.evaluated_depsgraph_get(), panel), True)
     assert kept.requests.getvalue()[:4] == struct.pack('<I', due), ('kept area', name, value)
+
+# A kept engine reads a ramp's table from its node as Blender evaluated it last, not from the copy its material's row
+# was made of, which Blender has freed: each of 24 edits pipes the ramp's colors
+scene = opened('kept ramp')
+scene.camera = add(bpy.data.cameras.new('kept ramp'), (0, 0, 3))
+tree = shape('kept ramp', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0)).id_data
+ramp, waves = tree.nodes.new('ShaderNodeValToRGB'), tree.nodes.new('ShaderNodeTexNoise')
+tree.links.new(waves.outputs[0], ramp.inputs[0])
+tree.links.new(ramp.outputs[0], tree.nodes['Principled BSDF'].inputs['Base Color'])
+kept = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)
+kept.start = lambda graph, keeping=False: Viewport.engine.start(kept, graph, keeping)
+kept.start(bpy.context.evaluated_depsgraph_get(), True)
+missed = []
+for k in range(24):
+    ramp.color_ramp.elements[1].color = end = (k / 24, 1 - k / 24, 0.5, 1)
+    update = edited(bpy.data.materials['kept ramp'])
+    kept.requests = io.BytesIO()
+    kept.start(update, True)
+    if struct.pack('<4f', *end) not in kept.requests.getvalue(): missed.append(k)
+assert not missed, ('kept ramp', missed)
