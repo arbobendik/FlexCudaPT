@@ -401,6 +401,19 @@ static __device__ void fcptViewedLight(float3 light) {
     atomicAdd(&scene.outputs[i].x, light.x), atomicAdd(&scene.outputs[i].y, light.y);
     atomicAdd(&scene.outputs[i].z, light.z);
 }
+// A path the walk ends in the sky as straight as the camera sent it: what passed all it met is clear of its pixel
+static __device__ __forceinline__ bool fcptFilmClear() { return used(FILM); }
+static __device__ void fcptViewedSky(float3 through) {
+    const Scene& scene = hookScene();
+    if (used(GUIDED) && scene.guiding) escaped(scene, make_float3(0, 0, 0)); // Its guides, black as fcptMissed's
+    if (!scene.clear) return; // A warm-up's
+#ifdef REGEN_MODULE
+    const unsigned i = __float_as_uint(scene.clear[scene.width * scene.height + threadIndex()]);
+#else
+    const unsigned i = guideSlot();
+#endif
+    atomicAdd(&scene.clear[i], (through.x + through.y + through.z) / 3);
+}
 static __device__ __forceinline__ bool fcptManifoldUsed() { return used(MANIFOLD); }
 // Side-effect-free surface evaluation for manifold walks (no denoising guides or closure slot writes), as a ray arriving
 // along dir sees it, of its length since it last scattered, past clear layers, as the walk's
@@ -650,6 +663,10 @@ static __device__ bool fcptStoredDomainInitial(int2 p, unsigned seed, FKDomain* 
     if (!onImage(p)) return false;
 #ifdef REGEN_MODULE
     if (used(OUTPUTS) && hookScene().outputs) told()[threadIndex()].pixel = pixelIndex(p);
+#endif
+#ifdef REGEN_MODULE
+    if (used(FILM) && hookScene().clear)
+        hookScene().clear[hookScene().width * hookScene().height + threadIndex()] = __uint_as_float(pixelIndex(p));
 #endif
     const Domain own = pixelDomain(hookScene(), VIEW(hookScene().camera), pixelIndex(p), imageSize(), seed,
         hookScene().jitter);

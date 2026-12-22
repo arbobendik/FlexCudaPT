@@ -29,7 +29,7 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, OCCLUSION, SHADOWLESS, ROUGH_DIFFUSE,
-    OUTPUTS };
+    OUTPUTS, FILM };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera; PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen
 // of the Sheen BSDF's Ashikhmin distribution, TOON a toon lobe; SELECT, per channel, the second value where the first
@@ -48,7 +48,7 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
 // normal that leave the hit for a distance unblocked, by its own object alone where asked;
 // SHADOWLESS, which no program takes, a scene with an object shadow rays pass by or a lamp casting none
 // ROUGH_DIFFUSE the diffuse's roughness, beside the specular's in its slot;
-// OUTPUTS, which no program takes, a render giving passes beside its picture
+// OUTPUTS, which no program takes, a render giving passes beside its picture; FILM, none either, a transparent film
 struct Op { unsigned code; union { float3 value; struct { unsigned texel, width, height; }; }; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 constexpr unsigned CODE = 255, IMMEDIATE = 1u << 31, LEFT = 1u << 30;
@@ -248,7 +248,8 @@ struct Scene {
     unsigned long long* bakeTextures; // Each bake's texture, filtered by the hardware, which its readers take
     unsigned* calls; // Per program, shade()'s calls at the hot call sites, which choose the native ones
     float3* lensed; // Of a custom camera, per pixel its sample's throughput; none for other cameras
-    float* clear; // Of a transparent film, per pixel its samples whose camera rays met nothing; none for another
+    float* clear; // Of a transparent film, per pixel its samples whose camera rays met nothing or passed what they met
+    // straight, by what passed; then per thread of a regenerating launch the pixel it walks; none for another
     float4* outputs; // Of a render giving passes beside its picture, per pixel its Emission, summed over
     // the samples; then its Depth (Told); none for another, nor for a pass but the initial one
     unsigned* noise; unsigned noiseSize; // The blue-noise tensor, of noiseSize^2 x 32 rank pairs by layer and row,
