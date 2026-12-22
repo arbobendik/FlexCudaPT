@@ -6676,7 +6676,8 @@ def tinted(name, nested):
         if x.is_instance]  # Each at its innermost level's index
     assert len(placed) == (8 if nested else 4), name
     for device in ('OPTIX', 'VULKAN'):
-        devices.device, pixels = device, render()
+        devices.device = device
+        pixels = render()
         for location, index in placed:
             x, y = (int(c * SIZE) for c in bpy_extras.object_utils.world_to_camera_view(scene, scene.camera,
                 location)[:2])
