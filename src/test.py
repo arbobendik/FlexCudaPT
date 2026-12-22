@@ -3108,6 +3108,33 @@ def volumed():  # Volume objects
     preferences.device = device
     bpy.context.window.scene = shown
 volumed()
+
+# An animation reads a volume's grid at every frame past its first: lattice() leaves every view layer's objects read, as
+# Blender crashes copying a scene whose are not, so in a Blender of its own, by an engine that reads the grid alone
+animated = subprocess.run([bpy.app.binary_path, '-b', '--factory-startup', '--python-exit-code', '1', '--python-expr',
+    f"""
+import bpy, sys, addon_utils
+addon_utils.enable('{module['__name__']}')
+class Reading(bpy.types.RenderEngine):
+    bl_idname = bl_label = 'READING'
+    def render(self, depsgraph):
+        lattice = sys.modules['{module['__name__']}'].lattice
+        for ob in depsgraph.objects:
+            if ob.type == 'VOLUME': print('READ', lattice(ob, 'density')['x'].size > 1)
+        self.end_result(self.begin_result(0, 0, 8, 8))
+bpy.utils.register_class(Reading)
+tree = bpy.data.node_groups.new('cube', 'GeometryNodeTree')
+tree.interface.new_socket('Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+tree.links.new(tree.nodes.new('GeometryNodeVolumeCube').outputs[0], tree.nodes.new('NodeGroupOutput').inputs[0])
+cube, scene = bpy.data.objects.new('cube', bpy.data.volumes.new('cube')), bpy.context.scene
+scene.collection.objects.link(cube)
+cube.modifiers.new('cube', 'NODES').node_group = tree
+scene.render.engine, scene.render.filepath, scene.frame_end = 'READING', bpy.app.tempdir, 3
+scene.render.resolution_x = scene.render.resolution_y = 8
+bpy.ops.render.render(animation=True)
+"""], capture_output=True, text=True)
+assert not animated.returncode and animated.stdout.count('READ True') == 3, ('grid read in an animation',
+    animated.returncode, animated.stdout[-2000:], animated.stderr[-2000:])
 # A black body's color, of luminance 1 in scene linear, lies on the Planckian locus within 3e-4 in xy, as Kim et al.
 # 2002 fit it, from 4000 K to past 12000 K: a Blackbody node seen on an emitter of strength 1, its table filtered as
 # each backend filters it

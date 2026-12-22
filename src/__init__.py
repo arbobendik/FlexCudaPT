@@ -2847,6 +2847,9 @@ def lattice(ob, name):
     mesh, volume = holder.data, source.data
     bpy.data.objects.remove(holder), bpy.data.meshes.remove(mesh), bpy.data.node_groups.remove(tree)
     bpy.data.objects.remove(source), bpy.data.volumes.remove(volume), bpy.data.scenes.remove(scene), os.remove(path)
+    # Removing them left every view layer's objects unread; an animation's next frame, whose scene Blender copies so,
+    # crashes, unless read again here
+    for layer in (layer for scene in bpy.data.scenes for layer in scene.view_layers): layer.objects.active
     return read
 GRID_CELLS = 512 ** 3  # Most voxels of a volume's grid over its active index box, which renders dense
 oversized = lambda volume, name, size: (size.prod() > GRID_CELLS or size[2] >= 4096) and (f"Flex: the grid '{name}' "
