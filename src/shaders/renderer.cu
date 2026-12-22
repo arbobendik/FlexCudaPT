@@ -1270,7 +1270,7 @@ struct Domain {
 
 // Nearest hit of a ray within far and its distance, NONE on a miss
 // Rays start past near; leaving the skipped triangle, back by near, to keep triangles there
-constexpr float MARGIN = 1e-4f;  // A surface's, rays leaving it start past
+constexpr float MARGIN = 1e-4f;  // Rays passing a surface straight, a lamp or leaving a strand start past
 __device__ float extent(float3 v) { return fabsf(v.x) + fabsf(v.y) + fabsf(v.z); }
 // How far before the hit the walk takes it, half the way at most, so that the ray keeps its direction
 __device__ float retreat(const Scene& scene, Hit hit, float3 origin, float distance) {
@@ -1593,16 +1593,14 @@ __device__ __forceinline__ float3 occluding(float3 toward, const Surface& surfac
 // and filling by reference (Medium&, uint2&), as the ray leaves them
 template <class M = Medium, class F = uint2>
 __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3 toward, float left, M medium,
-    F filling, unsigned& state, const Ray& ray, bool onSurface, float3& transmitted, unsigned skip = NONE,
-    unsigned mask = SHADOWS) {
+    F filling, unsigned& state, const Ray& ray, float3& transmitted, unsigned skip = NONE, unsigned mask = SHADOWS) {
     float before = 0, at = 0, occluder;
     float3 dropped = make_float3(0, 0, 0); // The glow passing gathers, which a shadow ray drops
     transmitted = make_float3(1, 1, 1);
-    // First hit off a surface past its margin, else from the start, a hair vertex's segment skipped;
+    // First hit from the start, lifted off its surface, a hair vertex's segment skipped;
     // where it lets light through, an instance blocking all light past it blocks the ray before any medium is
     // tracked or layer shaded, else the layers start at it, whose distance is known: no ray more than finding it anew
-    Hit first = onSurface && skip == NONE ? traverse(scene, from, toward, left, at, NONE, 1e-4f, mask)
-        : traverse(scene, from, toward, left, at, skip, 0, mask);
+    Hit first = traverse(scene, from, toward, left, at, skip, 0, mask);
     if (first.triangle != NONE && !(scene.materials[key(scene, first)].opaque & 1)) {
         optixTraverse(scene.handle, from, toward, at * (1 - 4.76837158203125e-7f), left, 0.0f, BLOCKERS,
             OPTIX_RAY_FLAG_DISABLE_ANYHIT | OPTIX_RAY_FLAG_TERMINATE_ON_FIRST_HIT, 0, 1, 0);
