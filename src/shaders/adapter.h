@@ -43,6 +43,8 @@ static __device__ __forceinline__ bool fcptLampsUsed();
 static __device__ __forceinline__ bool fcptCameraMediaUsed();
 static __device__ __forceinline__ bool fcptMediaUsed();
 static __device__ __forceinline__ constexpr bool fcptShadowFirst();
+static __device__ __forceinline__ bool fcptShadowlessUsed();
+static __device__ unsigned fcptShadowless(FKHit hit, FKHit light);
 static __device__ __forceinline__ bool fcptWorldReadsPath();
 static __device__ __forceinline__ bool fcptFlagsEscapes();
 static __device__ float4 fcptHairRecord(unsigned index);
