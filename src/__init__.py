@@ -30,6 +30,7 @@ CODE, IMMEDIATE, LEFT = 255, 1 << 31, 1 << 30
 # Of those, one whose operand is kept in a slot reads it there, flagged FROM, and FIRST if the first, its slot in bits 8
 # on; any step keeping its result in a slot, flagged KEEP, its slot in bits 13 on
 FROM, FIRST, KEEP = 1 << 29, 1 << 28, 1 << 27
+LAST = 1 << 26  # Of the step ending the mapped normal of a caster of manifold sampling, where its derivatives stop
 LEVELS = numpy.arange(256, dtype='u1')
 BINARY = os.path.join(os.path.dirname(__file__), 'renderer')
 MODIFIED = os.path.getmtime(__file__)
@@ -654,6 +655,13 @@ POINTS = ('GENERATED', 'UV')  # What units read: undeformed, so no motion bakes 
 # no normal
 MOVED = ('UV', 'GENERATED', 'OBJECT', 'POSITION', 'VERTEX_COLOR', 'VERTEX_ALPHA', 'CAMERA_POINT', 'WINDOW', 'FOOTPRINT',
     'CARRIED', 'OCCLUSION')
+# Steps whose derivatives along the point and the length of the segment arriving the renderer takes (its slope()), of
+# which a caster's mapped or bumped normal is made for SMS
+SLOPED = ('NORMAL', 'UV', 'POSITION', 'GENERATED', 'OBJECT', 'VERTEX_COLOR', 'VERTEX_ALPHA', 'ADD', 'SUBTRACT',
+    'MULTIPLY', 'DIVIDE', 'DOT_PRODUCT', 'CROSS_PRODUCT', 'MAXIMUM', 'MINIMUM', 'LESS_THAN', 'FLOOR', 'MULTIPLY_ADD',
+    'SELECT', 'TRANSFORM', 'NORMAL_MAP', 'NOISE', 'SHIFT', 'SHIFTED', 'BUMP')
+SLOPES, SLOPE_SLOTS = 10, 4  # Values on the stack, and slots, it follows them through, as the shader's
+CASTER, MAPPED = 64, 256  # Marks of a material's faces: a caster of manifold sampling, one of a mapped or bumped normal
 READ_COSTS = {'IMAGE_LINEAR': 5, 'IMAGE_CUBIC': 17}  # Texel fetches of the reads a unit over UV space may take
 # Largest change of an expression of math on the point inputs per unit of one of them, as its derivative halfway along
 # all, the noises in it held (their frequencies count of their own); infinite unless it's a function of the inputs
@@ -2318,14 +2326,16 @@ class Elements:  # An array's values, element by element
 class Entries(Elements):  # A matrix's 16 values, row by row: points are rows, by it from the right, as OSL's
     pass
 
-def depth(values):  # Of the values, the deepest step's depth from its deepest leaf, counted without recursion
+def depth(values, stacked=False):  # Of the values, the deepest step's depth from its deepest leaf, counted without
+    # recursion; or the most values the steps have on the stack at once, at most
     deep, pending = {}, [value for value in values if isinstance(value, tuple)]
     while pending:
         waiting = [p for p in pending[-1][1:] if isinstance(p, tuple) and id(p) not in deep]
         if waiting: pending += waiting
         else:
             e = pending.pop()
-            deep[id(e)] = 1 + max((deep[id(p)] for p in e[1:] if isinstance(p, tuple)), default=0)
+            deep[id(e)] = max((k + deep.get(id(p), 1) for k, p in enumerate(e[1:])), default=1) if stacked else 1 + max(
+                (deep[id(p)] for p in e[1:] if isinstance(p, tuple)), default=0)
     return max(deep.values(), default=0)
 
 def translated(node, inputs, scope=None):  # Of a Script node, its outputs by name as expressions of its inputs: its
@@ -4185,28 +4195,42 @@ class Flex(bpy.types.RenderEngine):
             scalar = lambda k: (lambda x: None if isinstance(x, tuple) else numpy.float32(triple(x)[0]))(
                 plain[k][1] if isinstance(plain[k], tuple) and plain[k][0] == 'ROUGH_DIFFUSE' else plain[k])
             opaque = scalar(9) == 1 and (scalar(6) not in (None, 1) or scalar(5) == 0) and (not prefix or shut)
+            solid = opaque and scalar(5) == 0 and not any(len(surface) > k and marks(surface[k], name)
+                for k, name in ((13, 'TRANSLUCENT'), (20, 'HAIR')))
             # A caster of manifold sampling, whose paths through it the walk drops for SMS's: only where SMS evaluates
             # the very BSDF the walk would there, whatever the point: one closure covering whole, of transmission,
-            # ior, dispersion and low roughness constant, its normal neither mapped nor bumped, isotropic and uncoated,
-            # reading of the Light Path the camera's and shadow rays' flags and the ray's length alone: SMS sums x's lobes,
-            # their kinds
+            # ior, dispersion and low roughness constant, isotropic and uncoated, its normal its mesh's or mapped or bumped
+            # by steps the renderer differentiates, reading of the Light Path the camera's and shadow rays' flags and the
+            # ray's length alone: SMS sums x's lobes, their kinds
             glassy = (not prefix and scalar(9) == 1 and scalar(5) not in (None, 0) and scalar(6) not in (None, 1)
                 and scalar(3) is not None and scalar(3) <= 0.15 and isinstance(surface[0], tuple)
                 and not (len(surface) > 16 and marks(surface[16], 'ANISOTROPIC'))
                 and not (len(surface) > 25 and marks(surface[25], 'COAT'))
                 and not any(e[0] == 'LIGHT_PATH' and e[1] not in (0, 1, 8) or e[0] == 'DISPERSION' and isinstance(
                     e[1], tuple) for e in walked(surface)))
-            caster = glassy and surface[0] == ('NORMAL',)
+            unbent, bent = surface[0] == ('NORMAL',) if glassy else False, [*walked(surface[:1])]
+            # Its noises' scales and kinds and its bumps' strengths constant, two bumps at most, none in another's
+            # height; as any other surface's while the setting is off
+            sloped = (glassy and not unbent and self.manifold != 0 and all(e[0] in SLOPED and not (e[0] == 'NOISE'
+                and any(isinstance(x, tuple) for x in e[2:4]) or e[0] == 'BUMP' and isinstance(e[5], tuple))
+                for e in bent) and depth(surface[:1], True) <= SLOPES and any(e[0] in ('NORMAL_MAP', 'BUMP')
+                for e in bent) and len({id(e) for e in bent if e[0] == 'BUMP'}) <= 2 and not any(f[0] == 'BUMP'
+                for e in bent if e[0] == 'BUMP' for f in walked(e[2:5])))
+            if sloped:  # Its normal's steps, the first, and their slots
+                emit(surface[0], steps := [], textures, texels, alpha, uses, {}, keys=keyed)
+                end = first + len(steps) - 1
+                sloped = all(not code & KEEP or code >> 13 & 31 < SLOPE_SLOTS for code, *_ in ops[first:end + 1])
+                if sloped: ops[end] = (ops[end][0] | LAST, *ops[end][1:])
+            caster = glassy and (unbent or sloped)
             if glassy and not caster and self.manifold != 0: spared.add(first)
-            solid = opaque and scalar(5) == 0 and not any(len(surface) > k and marks(surface[k], name)
-                for k, name in ((13, 'TRANSLUCENT'), (20, 'HAIR')))
             hints[first] = max(emitted, 1e-6 if isinstance(surface[4], tuple) else 0)
             # One that shadow rays pass otherwise than paths, by Is Shadow Ray: lights past it are their samples' alone
             # A mix by its closures' programs too, and their weights'
             steps = lambda at: ops[at:next(k for k in range(at, len(ops)) if ops[k][0] & CODE == CODES['END'])]
             told = any(op[0] & CODE == CODES['LIGHT_PATH'] and push[1] == SHADOW_RAY for at in (first, *(k for step in
                 prefix for k in step[1:3])) for push, op in zip(steps(at), steps(at)[1:]))
-            return hints[first], first, int(opaque) | 64 * int(caster) | 128 * int(solid) | 512 * int(told)
+            return hints[first], first, int(opaque) | (CASTER * int(caster)) | (128 * int(solid)) | (
+                MAPPED * int(sloped)) | (512 * int(told))
         spared = set()  # Glass whose bent normal leaves its caustics to paths, by its first step
         rows = {None: program(GRAY)}  # Rows of the surface each material renders; an empty slot renders gray
         subsurface = set()  # Materials whose subsurface scattering asked for their object's closedness: on open objects
