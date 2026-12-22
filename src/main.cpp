@@ -334,8 +334,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         std::_Exit(0);
     }).detach();
     const int shared = std::atoi(argv[1]);
-    const bool tiered = TIERED && !argv[3]; // Headless (a third argument): awaiting the scene's own module, as it
-    // has no first frame to hurry
+    const bool tiered = TIERED && !argv[3]; // With a third argument, a test's: awaiting the scene's own module
     // Scenes keep the reuse textures; the arrays of the last one loaded
     Scene scene{.pairing = {loadPairing(PAIRING_SIZES[0]), loadPairing(PAIRING_SIZES[1]),
         loadPairing(PAIRING_SIZES[2])}};

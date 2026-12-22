@@ -125,7 +125,15 @@ def render(rendered=None, size=SIZE):  # The scene rendered, or the one given at
 STATS = []
 def stats(*args): STATS.append(args[0])
 bpy.app.handlers.render_stats.append(stats)
+# As shipped a render in the background starts on the stand-in too, no third argument asking its renderer to await the
+# scene's own module. Every render here does, by that argument: no row's tier hangs on a compile's speed
+flex, COMMANDS = sys.modules[bpy.types.RenderEngine.bl_rna_get_subclass_py('FLEX').__module__], []
+def awaited(command, **options):
+    COMMANDS.append(command)
+    return subprocess.Popen((*command[:3], 'headless'), **options)
+flex.subprocess = types.SimpleNamespace(PIPE=subprocess.PIPE, DEVNULL=subprocess.DEVNULL, run=subprocess.run, Popen=awaited)
 pixels = render()
+assert COMMANDS and all(len(command) == 3 for command in COMMANDS), ('background render awaits', COMMANDS)
 bpy.app.handlers.render_stats.remove(stats)
 progress = [message for message in STATS if ' | Sample ' in message]
 counts = [int(message.split('Sample ')[1].split('/')[0]) for message in progress]
