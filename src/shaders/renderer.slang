@@ -1722,8 +1722,11 @@ float geometryOffsetAt(Scene* scene, Hit at, float3 face, float3 position, float
     const float along = dot(shaded, face), lift = LIFT * size / max(abs(along), 0.0625f);
     if (passes) return along < 0 ? -lift : lift;
     const Corners normal = cornerNormals(scene.normals, scene.instances[at.instance], at.triangle);
-    const float offset = max(lift, geometryOffset(corner[0], corner[1], corner[2], normal[0], normal[1], normal[2],
-        face, float3(1 - at.uv.x - at.uv.y, at.uv.x, at.uv.y), position));
+    const float3 uvw = float3(1 - at.uv.x - at.uv.y, at.uv.x, at.uv.y), first = normal[0];
+    // Where all three corners have one normal, it is turned once
+    const bool flat = all(normal.p[0] == normal.p[1]) && all(normal.p[0] == normal.p[2]);
+    const float offset = max(lift, geometryOffset(corner[0], corner[1], corner[2], first, flat ? first : normal[1],
+        flat ? first : normal[2], face, uvw, position));
     return along < 0 ? -offset : offset;
 }
 // The surface as the walk takes it: unfaced, offset only where it lets no light through
