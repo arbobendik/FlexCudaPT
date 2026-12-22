@@ -4646,9 +4646,6 @@ class Flex(bpy.types.RenderEngine):
                 passes[numpy.minimum(index, len(passes) - 1)])): column.append(array)
             alone = [ob.type == 'VOLUME' or not ((out := slot.material and slot.material.node_tree.get_output_node(
                 'CYCLES')) and out.inputs['Surface'].is_linked) for slot in slotted(ob)] or [ob.type == 'VOLUME']
-            # SMS walks an object's casters by the roughness and ior of the one it seeds on: of several, none casts
-            if len({row[1] for row in shades if int(row[2]) & 64}) > 1:
-                shades = [(*row[:2], int(row[2]) & ~64, *row[3:]) for row in shades]
             materials.append(tabled(shades, ob, i in volumes and not ob.visible_shadow)[index])
             stops = [int(row[2]) & 1 for row in shades]
             leaks.append(not ob.visible_shadow or any(int(row[2]) & 512 for row in shades))
