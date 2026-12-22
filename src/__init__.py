@@ -2663,7 +2663,7 @@ SKIPPED = {}  # Nodes and outputs Flex does not know, as read, and settings that
 KINDS = 'diffuse', 'glossy', 'transmission', 'volume_scatter'  # Of rays an object may be hidden from
 # The passes a final render gives beside its picture, by the view layer's setting: name, channels and kind, as Blender's
 # own engine has them
-PASSES = {'use_pass_z': ('Depth', 'Z', 'VALUE')}
+PASSES = {'use_pass_z': ('Depth', 'Z', 'VALUE'), 'use_pass_emit': ('Emission', 'RGB', 'COLOR')}
 def unread(depsgraph, hidden, limited):  # Of the scene's such settings, those it has: the kinds each object is hidden
     # from and the lamps of fewer bounces than its own given; motion blur's and passes a final render's alone
     render, layer = depsgraph.scene.render, getattr(depsgraph, 'view_layer', None)
@@ -4865,8 +4865,9 @@ class Flex(bpy.types.RenderEngine):
                 f'Sample {count}/{scene.flex_samples} | {count / elapsed:.2f} samples/s')
         # Its passes, of what the last batch left, none asked for since; none of a render cancelled before its first
         for name in given if count and sums is not None else ():
-            told = self.outputs[0][y:y + result.resolution_y, x:x + result.resolution_x, 3:]
-            result.layers[0].passes[PASSES[name][0]].rect.foreach_set(told.ravel())
+            told = self.outputs[0][y:y + result.resolution_y, x:x + result.resolution_x]
+            result.layers[0].passes[PASSES[name][0]].rect.foreach_set((told[..., 3:] if name == 'use_pass_z' else
+                told[..., :3] / count).ravel())
         if shutter:  # Back at the frame, its scene piped for a later render's updates
             self.frame_set(frame[0], subframe=frame[1])
             if moving and kept and self.lacking is None: self.start(depsgraph, True, frame[0])

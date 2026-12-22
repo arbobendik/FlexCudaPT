@@ -126,8 +126,8 @@ struct Scene {
     uint* calls; // OptiX's alone: shade()'s calls per program at the hot call sites
     float3* lensed; // Of a custom camera, per pixel its sample's throughput; none for other cameras
     float* clear; // Of a transparent film, per pixel its samples whose camera rays met nothing; none for another
-    float4* outputs; // Of a render giving passes beside its picture, per pixel; then z of a pixel's its Depth,
-    // as renderer.h has it; none for another
+    float4* outputs; // Of a render giving passes beside its picture, per pixel its Emission, summed over
+    // the samples; then z of a pixel's its Depth, as renderer.h has it; none for another
     uint* noise; uint noiseSize; // The blue-noise tensor, of noiseSize^2 x 32 rank pairs by layer and row,
     uint64_t noiseTexture; // while built; then as a layered texture of 32 layers
     float threshold; // The alpha from which on a surface tells its depth
@@ -1892,6 +1892,14 @@ struct VkScene : IScene {
     // Whether a material reads Light Path, its depth and length then told without the clear surfaces a path passed
     [ForceInline] bool pathTold() { return used(LIGHT_PATH); }
     bool flagsEscapes() { return false; } // No denoising guides on Vulkan
+    // The emission a camera ray meets, past what it passes straight too, for a render's Emission
+    [ForceInline] bool passUsed() { return used(OUTPUTS); }
+    void viewedLight(float3 light) {
+        if (scene.outputs == nullptr) return; // A warm-up's
+        if (scene.lensed != nullptr) light *= scene.lensed[index(initialPixel)];
+        float4* told = scene.outputs + index(initialPixel);
+        told.x += light.x, told.y += light.y, told.z += light.z;
+    }
     [ForceInline] bool manifoldUsed() { return used(MANIFOLD); }
     float3x3 worldNormals(uint instance_index, uint triangle_index) {
         const Corners normal = cornerNormals(scene.normals, scene.instances[instance_index], triangle_index);
