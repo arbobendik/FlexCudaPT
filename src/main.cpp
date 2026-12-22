@@ -453,6 +453,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             || params.ops[LOOP >> 6] >> (LOOP & 63) & 7 // Or a loop's steps, LOOP, CARRIED and NEXT, or a footprint
             || params.ops[FOOTPRINT >> 6] >> (FOOTPRINT & 63) & 1
             || params.ops[IES >> 6] >> (IES & 63) & 1 // Or an IES profile
+            || params.ops[OCCLUSION >> 6] >> (OCCLUSION & 63) & 1 // Or ambient occlusion
             || params.ops[MANIFOLD >> 6] >> (MANIFOLD & 63) & 1;
     };
     const auto begin = [&](Tier& tier) { // Its module created: its compile's first task

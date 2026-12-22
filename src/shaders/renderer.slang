@@ -27,7 +27,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE };
+    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, OCCLUSION };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -40,7 +40,8 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
 // the start of a material's program whose Mix and Add Shaders keep several, which shading passes; IES an IES profile's
 // intensity along a vector, its counts, wrap flags, angles and intensities floats from texel on; CAMERA_MEDIUM, which no
 // program takes, a scene with a volume or a world volume the camera may start in; DENSE a material's density, of a
-// volume or subsurface scattering, without which a scene compiles no medium
+// volume or subsurface scattering, without which a scene compiles no medium; OCCLUSION the share
+// of rays about a normal that leave the hit for a distance unblocked, by its own object alone where asked
 struct Op { Code code; float3 value; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 static const uint CODE = 255;
@@ -756,8 +757,8 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
 #ifndef EXTENDED // Nor varying media, strands, panoramas, a hit's triangle and the rarer noises
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
     && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && code != LOOP && code != CARRIED && code != NEXT \
-    && code != FOOTPRINT && code != IES && code != MANIFOLD \
-    && used(code)) // Nor loops, nor a footprint, nor IES profiles, nor manifold caustics
+    && code != FOOTPRINT && code != IES && code != MANIFOLD && code != OCCLUSION \
+    && used(code)) // Nor loops, nor a footprint, nor IES profiles, nor manifold caustics, nor ambient occlusion
 #endif
 #define PANORAMIC(projection) (used(PANORAMA) && projection.type != 0)
 #define CASE(code) case code: if (!used(code)) break;
@@ -854,6 +855,9 @@ float footprint(Scene* scene, Ray ray, float3 position, bool world) { // The wor
         CASE(IES) stack[top - 1] = float3(1, 1, 1) * ies(scene, asuint(op.value.x), stack[top - 1]); break;
         CASE(FOOTPRINT) stack[top++] = float3(1, 1, 1) * footprint(scene, ray, at.position,
             program == scene.materials[scene.count].program); break;
+        CASE(OCCLUSION) --top; stack[top - 1] = float3(1, 1, 1) * unoccluded(scene, point, at.position, stack[top - 1],
+            stack[top].x, stack[top].y != 0, int(stack[top].z), ray.camera && !ray.shadow ? incoming : float3(0, 0, 0));
+            break; // By its distance, whether its own object alone blocks it, and its samples
         CASE(NOISE_EXTRA) top -= 3;
             stack[top - 1] = float3(1, 1, 1) * noiseExtra(stack[top - 1], stack[top], stack[top + 1], stack[top + 2]);
             break;
@@ -1324,6 +1328,32 @@ Hit nextLayer(Scene* scene, float3 origin, float3 direction, float far, inout fl
     at = t;
     return hit;
 }
+
+#ifdef EXTENDED
+// Share of the rays from the hit about the normal, by its cosine, that meet nothing shadow rays meet within far, as
+// Blender's Ambient Occlusion of that many samples: p(direction) = cos / PI => their mean. Sample k of n lies at
+// sin^2 = (k + u) / n, a golden step of azimuth on. Its random numbers are the hit's own, so a replayed or reused path,
+// or a bump's shifted point, reads the same at a hit again; at a camera ray's its direction's too (view), as a pixel of
+// a triangle ten million pixels wide holds few barycentrics
+[noinline] float unoccluded(Scene* scene, Point point, float3 from, float3 normal, float far, bool local,
+    int samples, float3 view) {
+    if (point.triangle == NONE || !(far > 0)) return 1; // The world and a volume's inside have none
+    float3 u = white(float3(point.s, point.t, float(point.triangle)), 4, true, float(point.instance));
+    if (dot(view, view) > 0) u = white(u + view, 3, true, 0); // Hashed anew, as their sums may cancel
+    const float3 n = normalize(normal), x = normalize(cross(abs(n.x) > 0.5f ? float3(0, 1, 0) : float3(1, 0, 0), n));
+    int open = 0;
+    for (int k = 0; k < samples; ++k) {
+        const float s = (k + u.x) / samples, r = sqrt(s), phi = 2 * PI * frac(u.y + k * 0.618034f);
+        const float3 toward = normalize(x * (r * cos(phi)) + cross(n, x) * (r * sin(phi)) + n * sqrt(max(1 - s, 0)));
+        float at = 0;
+        Hit hit = traverse(scene, from, toward, far, at, key(scene, point.instance, point.triangle), 0, SHADOWS);
+        while (local && hit.triangle != NONE && hit.instance != point.instance)
+            hit = nextLayer(scene, from, toward, far, at, key(scene, hit), SHADOWS);
+        open += hit.triangle == NONE || hit.instance == scene.box ? 1 : 0; // The world's box is no object
+    }
+    return float(open) / samples;
+}
+#endif
 
 // Whether a hit at distance t of triangle lies past the layer of triangle after at distance at, by distance then index
 bool pastLayer(float t, uint triangle, float at, uint after) { return t > at || (t == at && triangle > after); }

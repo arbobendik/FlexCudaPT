@@ -57,10 +57,22 @@ constexpr float BIAS = 0.0000152587890625f;
 constexpr float LIFT = 4 * 5.9604645e-8f, RETREAT = 4 * LIFT;
 // Share of a ray cone's width a mip level covers, 2^-1.5
 constexpr float CONE_SHARE = 0.35355339f;
+#ifdef EXTENDED
+// A hit's ambient occlusions: the shares its caller traced, in the order its program's steps ask for them, how many a
+// run has read, and the first it lacks: from where, about which normal, to what (op_OCCLUSION's)
+constexpr unsigned OCCLUSIONS = 16;
+struct Occlusion {
+    float known[OCCLUSIONS]; unsigned count = 0, met = 0; bool asked = false; float3 from, normal, to;
+};
+#endif
 // Ray a surface or the world is shaded for: from the camera or a shadow ray, its lobe, bounce and length,
 // and its cone: its width where it hits and the mip level of the hit's UVs that width covers
-struct Ray { bool camera, shadow; unsigned lobe; float depth, length, width, level; float2 raster = {-1, -1}; }; // Its
+struct Ray { bool camera, shadow; unsigned lobe; float depth, length, width, level; float2 raster = {-1, -1}; // Its
 // sample's raster point at a camera ray's first hit, (-1, -1) else
+#ifdef EXTENDED
+    Occlusion* occlusion = nullptr; // Its hit's, where its scene has any
+#endif
+};
 __device__ float lightPath(const Ray& ray, int output) {
     switch (output) {
         case 0: return ray.camera;
@@ -618,8 +630,8 @@ __device__ bool used(unsigned code) {
 #else // Nor varying media, strands, panoramas, a hit's triangle and the rarer noises
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
     && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && code != LOOP && code != CARRIED && code != NEXT \
-    && code != FOOTPRINT && code != IES && code != MANIFOLD \
-    && used(code)) // Nor loops, nor a footprint, nor IES profiles, nor manifold caustics
+    && code != FOOTPRINT && code != IES && code != MANIFOLD && code != OCCLUSION \
+    && used(code)) // Nor loops, nor a footprint, nor IES profiles, nor manifold caustics, nor ambient occlusion
 #define STRAND(scene, i) false
 #define VIEW(camera) camera
 #define VIEWING(camera) const Camera& camera
@@ -767,6 +779,14 @@ OP op_OBJECT_INFO(const Shading& x, float3 a) { // Its location, color, alpha, p
 }
 #ifdef EXTENDED
 OP op_TRIANGLE(const Shading& x, float3 a) { return triangled(x.scene, x.point, x.backfacing, int(a.x)); }
+OP op_OCCLUSION(const Shading& x, float3 n, float3 b) { // Its distance, whether its own object alone blocks it, samples
+    // The caller's to trace: OptiX inlines whatever traces at each of its calls, all of shade() if it did here, even in
+    Occlusion* o = x.ray.occlusion; // scenes without the step, whose compile took 5 GB, not 1.5
+    if (!o || o->asked) return make_float3(1, 1, 1);
+    if (o->met < o->count) return make_float3(1, 1, 1) * o->known[o->met++];
+    o->asked = o->count < OCCLUSIONS, o->from = x.position, o->normal = n, o->to = b;
+    return make_float3(1, 1, 1);
+}
 // Width of OSL's derivatives at a hit, as Cycles' compact ray differentials: a camera ray's change over one pixel,
 // across and down, averaged, orthographic its pixel's, perspective its direction's times its length
 // dD = (|normalize(plane + dx) - D| + |normalize(plane + dy) - D|) / 2, plane = D |z|^2 / (D . z) => width = t dD;
@@ -1039,6 +1059,7 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
         CASE(TRIANGLE) top[-1] = op_TRIANGLE(x, top[-1]); break;
         CASE(IES) top[-1] = op_IES(x, *op, top[-1]); break;
         CASE(FOOTPRINT) *top++ = op_FOOTPRINT(x); break;
+        CASE(OCCLUSION) --top; top[-1] = op_OCCLUSION(x, top[-1], *top); break;
         CASE(NOISE_EXTRA) top -= 3; top[-1] = op_NOISE_EXTRA(top[-1], top[0], top[1], top[2]); break;
         CASE(HAIR_INFO) top[-1] = op_HAIR_INFO(x, top[-1]); break;
 #endif
@@ -1209,6 +1230,32 @@ __device__ Point shifted(const Scene& scene, const Point& point, const Ray& ray,
         axis == 1 ? point.s + step / length(vertex[1] - vertex[0]) : point.s,
         axis == 2 ? point.t + step / length(vertex[2] - vertex[0]) : point.t);
 }
+#ifdef EXTENDED
+extern "C" __device__ __noinline__ float __optix_enabled__unoccluded(const Scene& scene, const Point& point,
+    float3 from, float3 normal, float far, bool local, int samples, float3 view);
+#endif
+// Shades again with each ambient occlusion its program asks for, until it knows them all
+template <bool HOT> __device__ __forceinline__ Surface occludedShade(const Scene& scene, unsigned program,
+    float3 normal, SlangMatrix<float, 3, 3> tbn, const Point& point, float3 incoming, bool backfacing, Ray ray,
+    const Info& info, float material = 0) {
+#ifdef EXTENDED
+    Occlusion o;
+    if (used(OCCLUSION)) ray.occlusion = &o;
+#endif
+    while (true) {
+        const Surface surface = shade<HOT>(scene, program, normal, tbn, point, incoming, backfacing, ray, info,
+            material);
+#ifdef EXTENDED
+        if (used(OCCLUSION) && o.asked) {
+            o.known[o.count++] = __optix_enabled__unoccluded(scene, point, o.from, o.normal, o.to.x, o.to.y != 0,
+                int(o.to.z), ray.camera && !ray.shadow ? incoming : make_float3(0, 0, 0));
+            o.met = 0, o.asked = false;
+            continue;
+        }
+#endif
+        return surface;
+    }
+}
 // Surface of an instance's triangle at its barycentrics; at a hot call site, as there
 template <bool HOT = false> __device__ __forceinline__ Surface shade(const Scene& scene, unsigned instance,
     unsigned triangle, float s, float t, float3 normal, float3 direction, const Ray& ray, bool emission = false,
@@ -1222,9 +1269,10 @@ template <bool HOT = false> __device__ __forceinline__ Surface shade(const Scene
         const float3 o = strandPoint(scene, triangle, make_float2(s, t), n, along);
         const float4* root = scene.strands + 3 * scene.segments[2 * triangle + 1]; // Its UV and color, and generated
         const float* space = placed.texspace; // point by its emitter's texture space
-        return shade<HOT>(scene, program, normal, makeMatrix<float, 3, 3>(along, cross(n, along), n), Point{root[1].x,
-            root[1].y, make_float3((o.x - space[0]) / (2 * space[3]) + 0.5f, (o.y - space[1]) / (2 * space[4]) + 0.5f,
-            (o.z - space[2]) / (2 * space[5]) + 0.5f), o, root[2], place(placed, o), s, t, triangle, instance},
+        return occludedShade<HOT>(scene, program, normal, makeMatrix<float, 3, 3>(along, cross(n, along), n),
+            Point{root[1].x, root[1].y, make_float3((o.x - space[0]) / (2 * space[3]) + 0.5f, (o.y - space[1])
+            / (2 * space[4]) + 0.5f, (o.z - space[2]) / (2 * space[5]) + 0.5f), o, root[2], place(placed, o), s, t,
+            triangle, instance},
             -direction, false, ray, placed.info);
     }
 #endif
@@ -1243,7 +1291,7 @@ template <bool HOT = false> __device__ __forceinline__ Surface shade(const Scene
     Ray cone = ray;
     cone.level = log2f(ray.width * CONE_SHARE * sqrtf(fabsf(((uv[1].x - uv[0].x) * (uv[2].y - uv[0].y)
         - (uv[2].x - uv[0].x) * (uv[1].y - uv[0].y)) / dot(face, direction))));
-    return shade<HOT>(scene, program, normal,
+    return occludedShade<HOT>(scene, program, normal,
         tangentSpace(scene.tangents + 3 * triangle, normalize(a + (b - a) * s + (c - a) * t), s, t),
         at(scene, instance, triangle, s, t), -direction,
         dot(vertex.face(), direction) > 0, cone, object, scene.passes[triangle]);
@@ -1316,6 +1364,35 @@ __device__ Hit nextLayer(const Scene& scene, float3 origin, float3 direction, fl
     return {scene.instances[instance].first + index - scene.instances[instance].key, instance,
         make_float2(__uint_as_float(u), __uint_as_float(v))};
 }
+
+#ifdef EXTENDED
+// Share of the rays from the hit about the normal, by its cosine, that meet nothing shadow rays meet within far, as
+// Blender's Ambient Occlusion of that many samples: p(direction) = cos / PI => their mean. Sample k of n lies at
+// sin^2 = (k + u) / n, a golden step of azimuth on. Its random numbers are the hit's own, so a replayed or reused path,
+// or a bump's shifted point, reads the same at a hit again; at a camera ray's its direction's too (view), as a pixel of
+// a triangle ten million pixels wide holds few barycentrics
+extern "C" __device__ __noinline__ float __optix_enabled__unoccluded(const Scene& scene, const Point& point,
+    float3 from, float3 normal, float far, bool local, int samples, float3 view) {
+    if (!used(OCCLUSION)) return 1;
+    if (point.triangle == NONE || !(far > 0)) return 1; // The world and a volume's inside have none
+    float3 u = white(make_float3(point.s, point.t, float(point.triangle)), 4, true, float(point.instance));
+    if (dot(view, view) > 0) u = white(u + view, 3, true, 0); // Hashed anew, as their sums may cancel
+    const float3 n = normalize(normal), x = normalize(cross(fabsf(n.x) > 0.5f ? make_float3(0, 1, 0)
+        : make_float3(1, 0, 0), n)), y = cross(n, x);
+    int open = 0;
+    for (int k = 0; k < samples; ++k) {
+        const float s = (k + u.x) / samples, r = sqrtf(s), turn = u.y + k * 0.618034f;
+        const float phi = 2 * PI * (turn - floorf(turn));
+        const float3 toward = normalize(x * (r * cosf(phi)) + y * (r * sinf(phi)) + n * sqrtf(fmaxf(1 - s, 0.0f)));
+        float at = 0;
+        Hit hit = traverse(scene, from, toward, far, at, key(scene, point.instance, point.triangle), 0, SHADOWS);
+        while (local && hit.triangle != NONE && hit.instance != point.instance)
+            hit = nextLayer(scene, from, toward, far, at, key(scene, hit), SHADOWS);
+        open += hit.triangle == NONE || hit.instance == scene.box; // The world's box is no object
+    }
+    return float(open) / samples;
+}
+#endif
 
 // Strands' and lamps' hit group record: the scene's instances, segments, points and lamps
 struct HitData { const Instance* instances; const unsigned* segments; const float4* points, * lamps; };
