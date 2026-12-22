@@ -7696,6 +7696,45 @@ with tempfile.TemporaryDirectory() as natives:
     if cache_was is None: del os.environ['OPTIX_CACHE_PATH']
     else: os.environ['OPTIX_CACHE_PATH'] = cache_was
 
+# A renderer as a viewport's leaves its op set; as the add-on starts after an update, its stand-in is compiled into the
+# cache, here an empty one, and the update noted, so that the next start has nothing to do
+with tempfile.TemporaryDirectory() as cold, tempfile.TemporaryDirectory() as updated:
+    cache_was, os.environ['OPTIX_CACHE_PATH'], preferences.device = os.environ.get('OPTIX_CACHE_PATH'), cold, 'OPTIX'
+    scene = opened('recent sets', (0, 0, 0))
+    scene.camera = add(bpy.data.cameras.new('recent sets'), (0, 0, 2))
+    scene.flex_samples, scene.flex_denoise = 4, False
+    plane('recent sets', 0, 0, 2)
+    add(bpy.data.lights.new('recent sets', 'SUN'), (0, 0, 0)).data.energy = 3
+    awaiting, flex.subprocess = flex.subprocess, types.SimpleNamespace(PIPE=subprocess.PIPE, DEVNULL=subprocess.DEVNULL,
+        run=subprocess.run, Popen=lambda command, **options: subprocess.Popen(command[:3], **options))  # Not headless
+    render()
+    kept = open(os.path.join(cold, 'flex-sets')).read().split('\n')
+    def started():  # Seconds the add-on's start takes, and the cache's size after it
+        start = time.monotonic()
+        assert not subprocess.run((flex.BINARY, 'sets'), env={**os.environ, 'OPTIX_CACHE_PATH': updated}).returncode
+        return time.monotonic() - start, sum(entry.stat().st_size for entry in os.scandir(updated))
+    open(os.path.join(updated, 'flex-sets'), 'w').write('\n'.join(('before', *kept[1:])))
+    warmed, idle = started(), started()
+    print('RECENT SETS', kept, warmed, idle, flush=True)
+    assert len(kept) == 3 and open(os.path.join(updated, 'flex-sets')).read().split('\n') == kept, 'recent sets'
+    assert warmed[1] > 1 << 20 and idle[1] == warmed[1] and idle[0] < 1, ('recent sets compiled', warmed, idle)
+    # Such a renderer takes that stand-in from the cache, where a hit sets an entry's time anew, compiling none
+    def entries():  # OptiX's cache: each entry's key, of its PTX's length first, and time
+        with contextlib.closing(sqlite3.connect(os.path.join(updated, 'optix7cache.db'))) as cache:
+            return dict(cache.execute('select key, timestamp from cache_info'))
+    before, since = entries(), int(time.time())
+    time.sleep(1.1)  # Times in whole seconds
+    os.environ['OPTIX_CACHE_PATH'] = updated
+    render()
+    after, flex.subprocess = entries(), awaiting
+    length = lambda key: key.split('-')[1]
+    print('RECENT SET TAKEN', before, after, since, flush=True)
+    assert len(before) == 1 and all(after.get(key, 0) > since for key in before) and [length(key) for key in after
+        ].count(length(next(iter(before)))) == 1, ('recent set taken from the cache', before, after, since)
+    preferences.device = device
+    if cache_was is None: del os.environ['OPTIX_CACHE_PATH']
+    else: os.environ['OPTIX_CACHE_PATH'] = cache_was
+
 # A native helper holds none of its renderer's descriptors, which one outliving it would keep open, their readers
 # waiting on it (Blender on its answers, a caller on Blender's output): each helper of a fresh cache, its renderer kept,
 # reads /dev/null, writes /dev/null and logs to the cache's flex-helper.log, sharing no pipe, socket or memfd with it

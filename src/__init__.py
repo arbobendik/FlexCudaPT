@@ -4805,6 +4805,8 @@ def register():
     global dlss
     dlss = subprocess.run((BINARY, 'dlss'), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL).returncode if 'OPTIX' in runnable else 2
+    if 'OPTIX' in runnable and not bpy.app.background: subprocess.Popen((BINARY, 'sets'), stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # The last scenes' stand-ins, after an update
     bpy.app.timers.register(reload, persistent=True)
     for name, prop in PROPERTIES.items(): setattr(bpy.types.Scene, name, prop)
     for name, prop in WORLD_PROPERTIES.items(): setattr(bpy.types.World, name, prop)
