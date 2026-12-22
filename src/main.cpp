@@ -410,10 +410,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         .callablesRecordCount = 4};
     const CUdeviceptr regenHitBase = allocate(sizeof(waveHit)), waveHitBase = allocate(sizeof(waveHit));
     const CUdeviceptr bdptHitBase = allocate(sizeof(bdptHit));
-    // The bidirectional pipeline's one callable's record, its sample's (__direct_callable__bdpt), the scene its hooks
-    // read the raygen's
-    Record bdptSample{};
-    const CUdeviceptr bdptSampleBase = allocate(sizeof(bdptSample));
+    // The bidirectional pipeline's callables' records, its sample's alone (__direct_callable__bdpt), the scene its hooks read
+    // the raygen's
+    Record bdptCalled[1]{};
+    const CUdeviceptr bdptCalledBase = allocate(sizeof(bdptCalled));
     // OptiX's compile tasks, taken by a worker on every core while any is given: the renderer's for its lifetime, never
     // freed, as its workers wait on it to the end
     struct Workers {
@@ -520,24 +520,27 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         workers.changed.wait(lock, [&] { return compiled(tier.module); });
     };
     // The walk's stack beside the passes', which OptiX's default leaves out
-    // SMS's callable, which the walk's call (sms, else none): its own stack on top of theirs
+    // SMS's callable, which the walk's call (sms, else none), or two of which one is called at a time (sms and other):
+    // the larger's own stack on top of theirs
     const auto stacked = [&](OptixPipeline pipeline, const OptixProgramGroup* programs, unsigned made,
-        OptixProgramGroup sms = nullptr,
+        OptixProgramGroup sms = nullptr, OptixProgramGroup other = nullptr,
         bool optional = false) {
-        OptixStackSizes sizes{}, below{}; // Of all, and of those that call this one: the walk's, whose own the largest of
-        // all would tell as this one's where this is larger, counted twice then
+        OptixStackSizes sizes{}, below{}; // Of all, and of those that call these: the walk's, whose own the largest of all
+        // would tell as these' where these are larger, counted twice then
         for (unsigned k = 0; k < made; ++k) {
             CHECK(optixUtilAccumulateStackSizes(programs[k], &sizes, pipeline));
-            if (programs[k] != sms) CHECK(optixUtilAccumulateStackSizes(programs[k], &below, pipeline));
+            if (programs[k] != sms && programs[k] != other)
+                CHECK(optixUtilAccumulateStackSizes(programs[k], &below, pipeline));
         }
         unsigned traversal, state, continuation;
         CHECK(optixUtilComputeStackSizes(&sizes, 1, 0, 1, &traversal, &state, &continuation));
         state = below.dssDC;
-        if (sms) {
-            OptixStackSizes own{};
-            CHECK(optixUtilAccumulateStackSizes(sms, &own, pipeline));
-            state += own.dssDC;
-        }
+        const auto own = [&](OptixProgramGroup called) {
+            OptixStackSizes its{};
+            if (called) CHECK(optixUtilAccumulateStackSizes(called, &its, pipeline));
+            return its.dssDC;
+        };
+        state += std::max(own(sms), own(other));
         CHECK(optixPipelineSetStackSize(pipeline, traversal, state, continuation, 2));
 #ifndef VK_VERSION_1_0
         // A launch takes them for each of 96 warps of 32 threads a core, past the 2 KB a thread that CUDA holds from
@@ -648,7 +651,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         if (sms) programs[made++] = sms;
         OptixPipeline& own = w ? w->pipeline : tier.regen;
         CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &own));
-        stacked(own, programs, made, sms, w != nullptr);
+        stacked(own, programs, made, sms, nullptr, w != nullptr);
     };
     // The wave module, begun once a view's switch asks for waves, off the launch's path as the regenerating one: from
     // the embedded wave PTX on the special tier, the native PTX's .wave half on a native one, none without it
@@ -1726,13 +1729,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     for (unsigned k = 1; k < 3; ++k) // The strands', the lamps'
                         if (b.groups[4 - k]) CHECK(optixSbtRecordPackHeader(b.groups[4 - k], &bdptHit[k]));
                     CHECK(cuMemcpyHtoD(bdptHitBase, bdptHit, sizeof(bdptHit)));
-                    bdptSample.data = records[RECORD_BIDIRECTIONAL].data;
-                    CHECK(optixSbtRecordPackHeader(b.groups[4], &bdptSample));
-                    CHECK(cuMemcpyHtoD(bdptSampleBase, &bdptSample, sizeof(bdptSample)));
+                    for (unsigned k = 0; k < 1; ++k) {
+                        bdptCalled[k].data = records[RECORD_BIDIRECTIONAL].data;
+                        CHECK(optixSbtRecordPackHeader(b.groups[4 + k], &bdptCalled[k]));
+                    }
+                    CHECK(cuMemcpyHtoD(bdptCalledBase, bdptCalled, sizeof(bdptCalled)));
                     const OptixShaderBindingTable own{.raygenRecord = table + RECORD_BIDIRECTIONAL * sizeof(Record),
                         .hitgroupRecordBase = bdptHitBase, .hitgroupRecordStrideInBytes = sizeof(HitRecord),
-                        .hitgroupRecordCount = 3, .callablesRecordBase = bdptSampleBase,
-                        .callablesRecordStrideInBytes = sizeof(bdptSample), .callablesRecordCount = 1}; // Its sample's
+                        .hitgroupRecordCount = 3, .callablesRecordBase = bdptCalledBase,
+                        .callablesRecordStrideInBytes = sizeof(Record), .callablesRecordCount = 1};
                     CHECK(launchFitting(b.pipeline, nullptr, launch, sizeof(params), &own, view.width, view.height, 1));
                     continue;
                 }
