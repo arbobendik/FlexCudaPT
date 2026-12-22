@@ -3692,6 +3692,49 @@ assert numpy.all(numpy.frombuffer(piped, 'f', count=6 * header[8], offset=44 + 1
     + 36 * 4 * header[8])
     == 0.25), 'render uv map'
 
+# The sun of a Multiple Scattering sky is one lamp, of its disc's size a sphere's far off, along its elevation and
+# rotation, its power by its intensity; of no other sky, nor with its disc off. It stays where a mesh moves, and where a
+# lamp of the sky node's name does, each one's rows piped by its own number; a new elevation arrives with a new scene
+skies = bpy.context.window.scene = new('sky suns')
+nodes = skies.world.node_tree.nodes
+skies.world.node_tree.links.new((sky := nodes.new('ShaderNodeTexSky')).outputs[0], nodes['Background'].inputs['Color'])
+def suns(exporter): return [exporter.lights[k:k + 4] for k in range(0, len(exporter.lights), 4)]
+for kind in [item.identifier for item in sky.bl_rna.properties['sky_type'].enum_items]:
+    for sky.sky_type, sky.sun_disc in ((kind, True), (kind, False)):
+        assert len(suns(exported())) == (kind == 'MULTIPLE_SCATTERING' and sky.sun_disc), ('sky suns', kind)
+sky.sky_type, sky.sun_disc, sky.sun_size, sky.sun_rotation = 'MULTIPLE_SCATTERING', True, math.radians(2), 0.7
+powers = []
+for sky.sun_elevation, sky.sun_intensity in ((1.2, 1), (1.2, 2), (0.3, 1)):
+    ((*center, radius), _, (*_, power), _), = suns(exported())
+    aim = [math.cos(sky.sun_elevation) * f(0.7) for f in (math.sin, math.cos)] + [math.sin(sky.sun_elevation)]
+    assert numpy.allclose(numpy.array(center) / 1e9, aim, atol=1e-5), ('sky sun direction', center, aim)
+    assert math.isclose(radius, 1e9 * math.sin(math.radians(1)), rel_tol=1e-5), ('sky sun size', radius)
+    powers.append(power)
+assert math.isclose(powers[1], 2 * powers[0], rel_tol=1e-5) and 0 < powers[2] < powers[0], ('sky sun power', powers)
+bm = bmesh.new()
+bmesh.ops.create_cube(bm)
+bm.to_mesh(data := bpy.data.meshes.new('sky cube'))
+cube, lamp = bpy.data.objects.new('sky cube', data), bpy.data.objects.new(sky.name, bpy.data.lights.new('l', 'POINT'))
+for ob in (cube, lamp): skies.collection.objects.link(ob)
+exporter = exported(depsgraph := bpy.context.evaluated_depsgraph_get())
+exporter.start = lambda depsgraph, keeping=False: Viewport.engine.start(exporter, depsgraph, keeping)
+for ob, count in ((cube, 0), (lamp, 2)):
+    exporter.requests, ob.location.x = io.BytesIO(), 3
+    bpy.context.view_layer.update()
+    exporter.start(updated(depsgraph, ob))
+    piped, fresh = exporter.requests.getvalue(), suns(exported(depsgraph))
+    moves = [*struct.iter_unpack('<I16f', piped[len(piped) - 68 * count:])]
+    assert struct.unpack_from('<I', piped)[0] == flex.UPDATE and struct.unpack_from('<I', piped, len(piped) - 68 * count
+        - 4)[0] == count == len({k for k, *_ in moves}), ('beside a sky sun, moved', ob.name)
+    assert all(numpy.allclose(rows, [x for row in fresh[k] for x in row], rtol=1e-5) for k, *rows in moves), (
+        'lamps beside a sky sun', ob.name, moves)
+exporter.requests, sky.sun_elevation = io.BytesIO(), 0.9
+bpy.context.view_layer.update()
+exporter.start(updated(depsgraph, skies.world, is_updated_transform=False, is_updated_shading=True))
+assert struct.unpack_from('<I', exporter.requests.getvalue())[0] == flex.SCENE and any(math.isclose(rows[0][2] / 1e9,
+    math.sin(0.9), rel_tol=1e-5) for rows in suns(exporter)), 'sky sun elevation'
+bpy.context.window.scene = scene
+
 # A chain of mixes, each multiplying the last into itself at a factor of a half, which keeps it in both of the mix's
 # terms, shares the first one's expression 2^20 times: folding, keying and summarizing each shared part once, and
 # emitting its steps by keys hashed once, its export takes linear time, not exponential
