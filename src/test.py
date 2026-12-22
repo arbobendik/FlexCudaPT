@@ -3125,6 +3125,15 @@ def churned(material):  # Of a value edited in the material after Blender copied
         bpy.data.node_groups.remove(group)
     return numpy.frombuffer(exporter.requests.getvalue(), 'I', count=1)[0]
 assert churned(material) == flex.STEPS, 'value beside a folded sky'
+# The chain's table as last made then, but evaluated anew once its sky changed
+for change, held in ((lambda: setattr(glowing.inputs['Roughness'], 'default_value', 0.3), True),
+        (lambda: setattr(glow, 'turbidity', 5), False)):
+    exporter = exported()
+    exporter.start, exporter.requests = lambda depsgraph, *_: Viewport.engine.start(exporter, depsgraph), io.BytesIO()
+    values = next(iter(flex.FOLDED.values())).values
+    change()
+    Viewport.engine.start(exporter, updated(bpy.context.evaluated_depsgraph_get(), material, is_updated_transform=False))
+    assert (next(iter(flex.FOLDED.values())).values is values) == held, ('folded sky held', held)
 # So beside a live color ramp, which the update reads again from the material's evaluated copy
 ramped, material = plane('ramped', 0), bpy.data.materials['ramped']
 facing, ramp = material.node_tree.nodes.new('ShaderNodeLayerWeight'), material.node_tree.nodes.new('ShaderNodeValToRGB')

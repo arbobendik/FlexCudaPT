@@ -343,15 +343,21 @@ def scattered_sun(node, emission):  # The instance of a sun lamp of the sky's su
 
 class Folded:  # A sky table of an expression of one sky read alone: its values at the texels of the read's table, as
     type = 'TEX_SKY'  # shaded() takes them, read in its place; evaluated where taken, so an update reads its nodes anew
-    def __init__(self, expression, read): self.expression, self.read = expression, read
+    def __init__(self, expression, read): self.expression, self.read, self.tables, self.values = expression, read, {}, 0
     def texels(self):
+        # Its last values while its nodes' tables are the last ones, its expression alike by its key
+        last, self.tables = self.tables, {original(e[-1]): numpy.array(table(e[-1])) for e in walked([self.expression])
+            if e[0] in READS and not isinstance(e[-1], ImageRead)}
+        if last and all(numpy.array_equal(last.get(node), held) for node, held in self.tables.items()):
+            return self.values
         expression, read, made = self.expression, self.read, {}  # Of each part once, as shaded() memoizes them
         swapped = lambda e: made.get(id(e)) or made.setdefault(id(e), ('IMAGE_LINEAR', ('UV',), read[-1]) if e is read
             else (e[0], *map(swapped, e[1:]))) if isinstance(e, tuple) else e
         h, w = texels_of(read[-1], cache := {None: None})[0].shape[:2]
         uv = numpy.stack(numpy.meshgrid((numpy.arange(w) + 0.5) / w, (numpy.arange(h) + 0.5) / h), -1).reshape(-1, 2)
-        return numpy.concatenate((shaded(swapped(expression), uv, cache, {}).reshape(h, w, 3), numpy.ones((h, w, 1))),
-            -1)
+        self.values = numpy.concatenate((shaded(swapped(expression), uv, cache, {}).reshape(h, w, 3), numpy.ones((h, w,
+            1))), -1)
+        return self.values
 
 def skied(expression, memo):  # The expression with each largest part a function of one sky read alone read from a
     # table of that part's values in its place, so a sky's colour chain costs one read
