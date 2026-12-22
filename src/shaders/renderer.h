@@ -28,8 +28,8 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, OCCLUSION, SHADOWLESS, ROUGH_DIFFUSE,
-    OUTPUTS, FILM, SUBSURFACE };
+    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, OCCLUSION, VEILED, SHADOWLESS,
+    ROUGH_DIFFUSE, OUTPUTS, FILM, SUBSURFACE };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera; PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen
 // of the Sheen BSDF's Ashikhmin distribution, TOON a toon lobe; SELECT, per channel, the second value where the first
@@ -46,7 +46,8 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
 // takes, a scene with a volume or a world volume the camera may start in; DENSE a material's density, of a volume or
 // subsurface scattering, without which a scene compiles no medium; OCCLUSION the share of rays about a
 // normal that leave the hit for a distance unblocked, by its own object alone where asked;
-// SHADOWLESS, which no program takes, a scene with an object shadow rays pass by or a lamp casting none
+// VEILED, which no program takes, a scene of objects hidden from diffuse, glossy or transmitted rays; SHADOWLESS, which
+// no program takes, a scene with an object shadow rays pass by or a lamp casting none
 // ROUGH_DIFFUSE the diffuse's roughness, beside the specular's in its slot;
 // OUTPUTS, which no program takes, a render giving passes beside its picture; FILM, none either, a transparent film;
 // SUBSURFACE, which no program takes, a scene with subsurface scattering, whose walk is compiled in
@@ -138,8 +139,10 @@ struct BSDFMaterial {
 // through, the triangle's instance in the bits above: 2^31 of them, 8 times what one OptiX acceleration structure takes.
 // Opaque ones block shadow rays whatever the point; bit 1 marks a surface they pass whole, its instance outside their
 // mask, bit 2 a light whose shadow rays pass all. Light sampling shades the program of its emission alone.
-// Bit 6 marks casters, bit 7 surfaces passing no light whatever the point, bit 8 casters whose normal is mapped
-constexpr unsigned SHADOWS = 1, MANIFOLD_CASTER = 64, SOLID = 128, MAPPED = 256; // Visibility bit of shadow rays, marks
+// Bit 6 marks casters, bit 7 surfaces passing no light whatever the point, bit 8 casters whose normal is mapped, bits 10
+// to 12, from VEIL on, objects hidden from diffuse, glossy and transmitted rays; bit 9 is subsurface scattering's
+constexpr unsigned SHADOWS = 1; // Visibility bit of shadow rays; then the marks
+constexpr unsigned MANIFOLD_CASTER = 64, SOLID = 128, MAPPED = 256, VEIL = 1024;
 constexpr unsigned BLOCKERS = 4; // Visibility bit of instances whose every triangle blocks shadow rays
 struct Material { float emitted; unsigned program, hidden, opaque, emission; };
 // A closure of a hit as the walk weighs it: its material and its weight there

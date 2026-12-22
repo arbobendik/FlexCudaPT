@@ -27,8 +27,8 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, OCCLUSION, SHADOWLESS, ROUGH_DIFFUSE,
-    OUTPUTS, FILM, SUBSURFACE };
+    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, OCCLUSION, VEILED, SHADOWLESS,
+    ROUGH_DIFFUSE, OUTPUTS, FILM, SUBSURFACE };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -43,7 +43,8 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
 // program takes, a scene with a volume or a world volume the camera may start in; DENSE a material's density, of a
 // volume or subsurface scattering, without which a scene compiles no medium; OCCLUSION the share
 // of rays about a normal that leave the hit for a distance unblocked, by its own object alone where asked;
-// SHADOWLESS, which no program takes, a scene with an object shadow rays pass by or a lamp casting none
+// VEILED, which no program takes, a scene of objects hidden from diffuse, glossy or transmitted rays; SHADOWLESS, which
+// no program takes, a scene with an object shadow rays pass by or a lamp casting none
 // ROUGH_DIFFUSE the diffuse's roughness, beside the specular's in its slot;
 // OUTPUTS, which no program takes, a render giving passes beside its picture; FILM, none either, a transparent film;
 // SUBSURFACE, which no program takes, a scene with subsurface scattering, whose walk is compiled in
@@ -64,7 +65,7 @@ struct Surface {
     float dispersion; float3 coat, coat_tint, coat_normal; float diffuse_roughness;
 };
 // Visibility bit of shadow rays; bits 6 and 7 of SceneMaterial.opaque mark casters and surfaces passing no light
-static const uint SHADOWS = 1, MANIFOLD_CASTER = 64, SOLID = 128, MAPPED = 256;
+static const uint SHADOWS = 1, MANIFOLD_CASTER = 64, SOLID = 128, MAPPED = 256, VEIL = 1024;
 static const uint LOBE_SAMPLED = 7; // The lobe of a light's sample, of no kind of ray, nor a camera's
 static const uint BLOCKERS = 4; // Visibility bit of instances whose every triangle blocks shadow rays
 struct SceneMaterial { float emitted; uint program, hidden, opaque, emission; };
@@ -168,6 +169,10 @@ static const float LIFT = 4 * 5.9604645e-8f, RETREAT = 4 * LIFT;
 // and its cone: its width where it hits and the mip level of the hit's UVs that width covers
 struct Ray { bool camera, shadow; uint lobe; float depth, length, width = 0, level = 0;
     float2 raster = float2(-1, -1); }; // Its sample's raster point at a camera ray's first hit, (-1, -1) else
+// The bit of a material's row that hides its object from the ray's kind, diffuse, transmitted or glossy; no camera's
+uint veils(Ray ray) {
+    return lightPath(ray, 2) != 0 ? VEIL : lightPath(ray, 6) != 0 ? VEIL << 2 : lightPath(ray, 3) != 0 ? VEIL << 1 : 0;
+}
 float lightPath(Ray ray, int output) {
     switch (output) {
         case 0: return float(ray.camera);
@@ -767,7 +772,7 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
 #ifndef EXTENDED // Nor varying media, strands, panoramas, a hit's triangle and the rarer noises
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
     && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && code != LOOP && code != CARRIED && code != NEXT \
-    && code != FOOTPRINT && code != IES && code != MANIFOLD && code != OCCLUSION \
+    && code != FOOTPRINT && code != IES && code != MANIFOLD && code != OCCLUSION && code != VEILED \
     && used(code)) // Nor loops, nor a footprint, nor IES profiles, nor manifold caustics, nor ambient occlusion
 #endif
 #define PANORAMIC(projection) (used(PANORAMA) && projection.type != 0)
@@ -2235,6 +2240,11 @@ struct VkScene : IScene {
             ray), position, init_random_state, extent(position - dir * hit.distance) + hit.distance);
         const float3 bend = surface.smooth_n - n;  // Past rounding, a bump's or normal map's
         if ((used(BUMP) || used(NORMAL_MAP)) && dot(bend, bend) > 1e-12f) surface.bump_n = n;
+        if (used(VEILED) && (scene.materials[key(scene, at)].opaque & veils(ray)) != 0) { // Hidden from the ray: passed
+            surface.coverage = 0, surface.encloses = surface.alone = false; // straight, as if clear
+            surface.material.emissive = surface.hair = float3(0, 0, 0);
+            return surface;
+        }
         const uint program = scene.materials[key(scene, at)].program;
         if (used(CLOSURES) && (scene.ops[program].code & CODE) == CLOSURES) {
             surface.closure_offset = closureFirst, surface.closure_count = asuint(scene.ops[program].value.z);
@@ -2341,7 +2351,8 @@ struct VkScene : IScene {
     // A light's slot, its triangle's number or a lamp's material's; none of a strand
     uint lightSlot(FKHit hit) {
         return hit.is_point_light != 0 ? scene.count + 1 + hit.instance_index
-            : used(CURVES) && scene.instances[hit.instance_index].world == STRANDS ? NONE : key(scene, nativeHit(hit));
+            : used(CURVES) && scene.instances[hit.instance_index].world == STRANDS || used(VEILED)
+            && scene.materials[key(scene, nativeHit(hit))].opaque / VEIL % 8 != 0 ? NONE : key(scene, nativeHit(hit));
     }
     uint4 lightTrail(uint j) {
         const uint64_t trail = scene.trails[j];

@@ -537,8 +537,8 @@ assert len(said) == 1 and said[0][0] == {'WARNING'} and set(said[0][1].split('pl
     "'cells' of 'skipping'", "'geometry' (Pointiness) of 'skipping'", "'wires' of 'skipping group'",
     "'flow' (Factor) of 'skipping'"}, ('skipped nodes', said)
 # So are the settings that change a picture and Flex passes over, a shape's motion blur switched off and passes in a
-# final render alone: an object hidden from kinds of rays, a lamp of fewer bounces than the scene and a displacement
-# drawn as a bump; and none of a scene without them
+# final render alone: an object hidden from a volume's rays, a lamp from glossy ones, one of fewer bounces than the
+# scene and a displacement drawn as a bump; and none of a scene without them
 bpy.context.window.scene = passing = new('passing over')
 data = bpy.data.meshes.new('passing over')
 data.from_pydata([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2)])
@@ -554,13 +554,13 @@ assert named('RENDER') == set(), ('nothing passed over', module['SKIPPED'])
 passing.cycles.film_transparent_glass = True  # Of an opaque film, which it changes nothing of
 assert named('RENDER') == set(), ('glass of an opaque film', module['SKIPPED'])
 passing.render.film_transparent = passing.render.use_motion_blur = passing.view_layers[0].use_pass_normal = True
-shy.visible_diffuse = shy.visible_volume_scatter = shy.cycles.use_deform_motion = False
+shy.visible_diffuse = shy.visible_volume_scatter = shy.cycles.use_deform_motion = dim.visible_glossy = False
 dim.data.cycles.max_bounces, matte.displacement_method = 2, 'BOTH'
 dim.data.update_tag()
 matte.node_tree.links.new(matte.node_tree.nodes.new('ShaderNodeDisplacement').outputs[0], matte.node_tree.nodes[
     'Material Output'].inputs['Displacement'])
 due = {'transparent glass of the film',
-    '1 objects hidden from diffuse rays', '1 objects hidden from volume rays', "the bounces of lamp 'passing lamp'",
+    '1 objects hidden from glossy rays', '1 objects hidden from volume rays', "the bounces of lamp 'passing lamp'",
     "the displacement of 'passing over' (drawn as a bump)"}
 assert named('VIEWPORT') == due, ('passed over', module['SKIPPED'])
 assert named('RENDER') == due | {"the motion blur of the shape of 'passing over' switched off", 'the pass Normal'}, (
@@ -7964,6 +7964,54 @@ def behind():
     preferences.device = device
     scene = bpy.context.window.scene = kept
 behind()
+
+# An object hidden from diffuse, glossy or transmitted rays is met by the others alone: a glowing card over a floor that
+# scatters, mirrors or refracts, seen by its light, as bright as unhidden or gone. And a mirroring pane or a closed box,
+# passed by two of its faces, between a diffuse floor and the sky, hidden from diffuse and shadow rays, takes nothing of
+# its light, no light sampled twice: under a white one 0.8, under one of radiance cos(theta) 0.8 * 2 / 3
+def veiled():
+    global scene
+    kept, scene = scene, opened('veiled', sky=(0, 0, 0))
+    scene.flex_samples, scene.flex_denoise, scene.cycles.max_bounces = 64, False, 1
+    scene.camera = add(bpy.data.cameras.new('veiled view'), (0, 0, 1))
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 0.1
+    card = shape('veil', lambda bm: bmesh.ops.create_grid(bm, size=2), (0, 0, 3))
+    tree = shape('veiled', lambda bm: bmesh.ops.create_grid(bm, size=0.25), (0, 0, 0)).id_data
+    target, veil = tree.nodes['Material Output'].inputs['Surface'], bpy.data.objects['veil']
+    box = shape('veiled box', lambda bm: bmesh.ops.create_cube(bm, size=1), (0, 0, 2))
+    box.inputs['Metallic'].default_value, world = 1, scene.world.node_tree
+    kinds, sky = ('diffuse', 'glossy', 'transmission'), world.nodes['Background'].inputs['Color']
+    up, height = world.nodes.new('ShaderNodeTexCoord'), world.nodes.new('ShaderNodeSeparateXYZ')
+    world.links.new(up.outputs['Generated'], height.inputs[0])
+    boxed = bpy.data.objects['veiled box']
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        card.inputs['Emission Strength'].default_value, card.inputs['Metallic'].default_value = 1, 0
+        sky.default_value, veil.visible_shadow, veil.hide_render, boxed.hide_render = (0, 0, 0, 1), True, False, True
+        for shader, own, side in (('BsdfDiffuse', 'diffuse', 1), ('BsdfAnisotropic', 'glossy', 1), ('BsdfRefraction',
+                'transmission', -1)):
+            tree.links.new((node := tree.nodes.new('ShaderNode' + shader)).outputs[0], target)
+            if own != 'diffuse': node.inputs['Roughness'].default_value = 0.3
+            scene.camera.location.z, scene.camera.rotation_euler.x = side, (1 - side) * math.pi / 2
+            seen = {}
+            for hidden in (None, *kinds):
+                for kind in kinds: setattr(veil, 'visible_' + kind, kind != hidden)
+                seen[hidden] = render(size=SIZE).mean()
+            assert seen[None] > 0.2 and seen[own] == 0 and all(abs(seen[kind] / seen[None] - 1) < 0.03 for kind in kinds
+                if kind != own), ('veiled', shader, preferences.device, seen)
+        tree.links.new(next(node for node in tree.nodes if node.type == 'BSDF_DIFFUSE').outputs[0], target)
+        card.inputs['Emission Strength'].default_value, card.inputs['Metallic'].default_value = 0, 1
+        sky.default_value, scene.camera.location.z, scene.camera.rotation_euler.x = (1, 1, 1, 1), 1, 0
+        for ob in (veil, boxed):
+            ob.visible_shadow = ob.visible_diffuse = False
+            veil.hide_render, boxed.hide_render = ob != veil, ob != boxed
+            for due in (0.8, 0.8 * 2 / 3):
+                if due < 0.8: world.links.new(height.outputs['Z'], sky)
+                seen = render(size=SIZE).mean()
+                assert abs(seen / due - 1) < 0.02, (ob.name, preferences.device, seen, due)
+            world.links.remove(sky.links[0])
+    preferences.device = device
+    scene = bpy.context.window.scene = kept
+veiled()
 
 # A Script node's rarer noises render as the renderer defines them: periodic "perlin" and "uperlin" as noise() where
 # the period exceeds the plane, repeating by the period, "simplex", "usimplex" and "gabor" at constant points as a

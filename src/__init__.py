@@ -129,7 +129,7 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'DISPERSION': lambda k: k, 'WORLD_PATH': None, 'TRIANGLE': None, 'NOISE_EXTRA': None,
     'COAT': lambda coat: coat, 'LOOP': None, 'CARRIED': None, 'NEXT': None, 'GUIDED': None, 'DLSS_GUIDED': None, 'FOOTPRINT': None,
     'LAMP': None, 'CLOSURES': None, 'IES': None, 'CAMERA_MEDIUM': None, 'MANIFOLD': None,
-    'DENSE': lambda density: density, 'OCCLUSION': None, 'SHADOWLESS': None,
+    'DENSE': lambda density: density, 'OCCLUSION': None, 'VEILED': None, 'SHADOWLESS': None,
     'ROUGH_DIFFUSE': lambda roughness: roughness, 'OUTPUTS': None, 'FILM': None, 'SUBSURFACE': None}
 NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
@@ -655,7 +655,8 @@ SLOPES, SLOPE_SLOTS = 10, 4  # Values on the stack, and slots, it follows them t
 # Marks of a material's faces past tabled()'s 1 to 32, each a bit of its own: a caster of manifold sampling, a surface
 # passing no light whatever the point, a caster whose normal is mapped or bumped
 CASTER, SOLID, MAPPED, ENTERS = 64, 128, 256, 512  # The last of a subsurface's, read by the exporter alone
-assert len({1, 2, 4, 8, 16, 32, CASTER, SOLID, MAPPED, ENTERS}) == 10
+VEIL = 1024  # Of an object hidden from diffuse rays; the two bits after it, from glossy and transmitted ones
+assert len({1, 2, 4, 8, 16, 32, CASTER, SOLID, MAPPED, ENTERS, VEIL, VEIL << 1, VEIL << 2}) == 13
 READ_COSTS = {'IMAGE_LINEAR': 5, 'IMAGE_CUBIC': 17}  # Texel fetches of the reads a unit over UV space may take
 # Largest change of an expression of math on the point inputs per unit of one of them, as its derivative halfway along
 # all, the noises in it held (their frequencies count of their own); infinite unless it's a function of the inputs
@@ -2694,11 +2695,15 @@ def unit(socket, groups):  # Whether its value stays within 0 and 1, by the outp
 SKIPPED = {}  # Nodes and outputs Flex does not know, as read, and settings that change a picture and it passes over, by
 # the words the render's report names them in
 KINDS = 'diffuse', 'glossy', 'transmission', 'volume_scatter'  # Of rays an object may be hidden from
+def veil(ob):  # The kinds an object is hidden from as VEIL's bits of its materials' rows, a lamp's left to unread()
+    return sum(VEIL << k for k, kind in enumerate(KINDS[:3]) if not getattr(ob, 'visible_' + kind, True)) * (ob.type !=
+        'LIGHT')
 # The passes a final render gives beside its picture, by the view layer's setting: name, channels and kind, as Blender's
 # own engine has them
 PASSES = {'use_pass_z': ('Depth', 'Z', 'VALUE'), 'use_pass_emit': ('Emission', 'RGB', 'COLOR')}
-def unread(depsgraph, hidden, limited):  # Of the scene's such settings, those it has: the kinds each object is hidden
-    # from and the lamps of fewer bounces than its own given; motion blur's and passes a final render's alone
+def unread(depsgraph, hidden, limited):  # Of the scene's such settings, those it has: the kinds each lamp is hidden
+    # from, each object from a volume's rays, and the lamps of fewer bounces than its own given; motion blur's and passes
+    # a final render's alone
     render, layer = depsgraph.scene.render, getattr(depsgraph, 'view_layer', None)
     texts = ['transparent glass of the film'] * (render.film_transparent
         and depsgraph.scene.cycles.film_transparent_glass)
@@ -3694,9 +3699,10 @@ class Flex(bpy.types.RenderEngine):
                 slots = [slot.material for slot in ob.material_slots]
                 visible[1][ob.name] = (ob.visible_camera, ob.visible_shadow, *(m and m.name for m in slots), *(m and
                     m.pass_index for m in slots), ob.hide_render, ob.show_instancer_for_render, ob.type == 'LIGHT'
-                    and ob.data.use_shadow)
+                    and ob.data.use_shadow, veil(ob))
                 tints[ob.name] = *ob.color, ob.pass_index
-                hidden += [kind for kind in KINDS if not getattr(ob, 'visible_' + kind)]
+                hidden += [kind for kind in KINDS[3 * (ob.type != 'LIGHT'):] if not getattr(ob, 'visible_' + kind)
+                    and ob.data and ob.type != 'CAMERA' and not ob.hide_render]
                 limited += [ob.name] * (ob.type == 'LIGHT' and ob.data.cycles.max_bounces < most)
             # Each mesh of an object, as geometry nodes instance several under its name
             if naming and ob.data and (at := (ob.name, ob.data.as_pointer())) not in meshes:
@@ -4167,9 +4173,10 @@ class Flex(bpy.types.RenderEngine):
         # Opaque in bit 0; hidden from shadows in bit 1, an object's or a light's casting none, which bit 2 marks too;
         # one filling a volume in bit 3 instead, its faces met by shadow rays, which pass it and its medium whole
         dark = lambda ob: ob.type == 'LIGHT' and not ob.data.use_shadow
-        tabled = lambda shades, ob, filling=False: numpy.array([(*row[:2], not ob.visible_camera, 8 if filling
-            else 2 | dark(ob) << 2 if not ob.visible_shadow or dark(ob) else row[2], row[3] if len(row) > 3 else row[1])
-            for row in shades])  # Per slot a material
+        tabled = lambda shades, ob, filling=False: numpy.array([(*row[:2], not ob.visible_camera, (8 if filling
+            else 2 | dark(ob) << 2 if not ob.visible_shadow or dark(ob) else int(row[2]) & ~(192 * bool(veil(ob))))
+            | veil(ob), row[3] if len(row) > 3 else row[1]) for row in shades])  # Per slot a material, no caster
+        # (64) nor solid (128) where hidden from kinds of rays
         pathed = lambda ob: [(system, m) for m in ob.modifiers if ob.type == 'MESH' and m.type == 'PARTICLE_SYSTEM'
             and (system := m.particle_system).settings.type == 'HAIR' and system.settings.render_type == 'PATH'
             and (m.show_render if depsgraph.mode == 'RENDER' else m.show_viewport)]  # Its hair shown as paths
@@ -4323,7 +4330,7 @@ class Flex(bpy.types.RenderEngine):
                 current.clear()
                 continue
             key = ob.type != 'LIGHT' and not moved and (ob.data and ob.data.as_pointer(), ob.visible_camera,
-                ob.visible_shadow, tuple(slot.material for slot in ob.material_slots))
+                ob.visible_shadow, veil(ob), tuple(slot.material for slot in ob.material_slots))
             if key in entries:  # Another instance of a mesh, or another object linking it, with the same materials:
                 # its mesh and materials piped once
                 record(i, instance, ob, entries[key])
@@ -4696,7 +4703,8 @@ class Flex(bpy.types.RenderEngine):
             ('CURVES', strands), ('WORLD', box), ('SKY', grid[0]), ('PANORAMA', panoramic),
             ('WORLD_PATH', world_path), ('GUIDED', self.denoising), ('DLSS_GUIDED', self.denoising == 3),
             ('LAMP', lights), ('CAMERA_MEDIUM', media or box), ('DENSE', media or box),
-            ('MANIFOLD', has_caster and self.manifold != 0), ('SHADOWLESS', bypassed),
+            ('MANIFOLD', has_caster and self.manifold != 0),
+            ('VEILED', sum(looks[-1] for looks in visible[1].values())), ('SHADOWLESS', bypassed),
             ('OUTPUTS', depsgraph.mode == 'RENDER' and [p for p in PASSES if getattr(depsgraph.view_layer, p)]),
             ('FILM', depsgraph.scene.render.film_transparent), ('SUBSURFACE', entered)) if any]
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
@@ -4806,8 +4814,8 @@ class Flex(bpy.types.RenderEngine):
         reasons = [reason for reason, has in (
             ('hair', any(-2 ** 31 < i < 0 for i in self.slots)),
             ('Light Path or Light Falloff nodes', any(c & CODE == CODES['LIGHT_PATH'] for c in self.shape[0])),
-            ('objects hidden from the camera or shadows', any(not shadowed or not seen and getattr(
-                bpy.data.objects.get(name), 'type', None) != 'LIGHT' for name, (seen, shadowed, *_) in
+            ('objects hidden from rays', any(veiled or not shadowed or not seen and getattr(
+                bpy.data.objects.get(name), 'type', None) != 'LIGHT' for name, (seen, shadowed, *_, veiled) in
                 self.visible[1].items())),  # A lamp hidden from the camera alike in both, as camera rays see no lamp
             ('lamps without shadows', self.shadowless), ('orthographic cameras', ortho),
             ('panoramic and custom cameras', panoramic), ('DLSS', dlss)) if has]

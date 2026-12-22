@@ -338,6 +338,11 @@ static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 ori
         ray), position, random_state, extent(position - dir * hit.distance) + hit.distance);
     const float3 bend = surface.smooth_n - n;  // Past rounding, a bump's or normal map's
     if ((used(BUMP) || used(NORMAL_MAP)) && dot(bend, bend) > 1e-12f) surface.bump_n = n;
+    if (used(VEILED) && scene.materials[key(scene, at)].opaque & veils(ray)) { // Hidden from the ray: passed straight,
+        surface.coverage = 0, surface.encloses = surface.alone = false; // as if clear
+        surface.material.emissive = surface.hair = make_float3(0, 0, 0);
+        return surface;
+    }
     const Op* table = scene.ops + scene.materials[key(scene, at)].program;
     if (used(CLOSURES) && (table->code & CODE) == CLOSURES) {
         surface.closure_offset = closureSlots(), surface.closure_count = table->height;
@@ -608,7 +613,8 @@ static __device__ unsigned fcptLightSecond(unsigned n) { return hookScene().ligh
 // strand, which no light sampling picks
 static __device__ unsigned fcptLightSlot(FKHit hit) {
     return hit.is_point_light ? hookScene().count + 1 + hit.instance_index
-        : STRAND(hookScene(), hit.instance_index) ? NONE : key(hookScene(), nativeHit(hit));
+        : STRAND(hookScene(), hit.instance_index) || used(VEILED) && hookScene().materials[key(hookScene(),
+        nativeHit(hit))].opaque / VEIL % 8 ? NONE : key(hookScene(), nativeHit(hit)); // Sampled by no light
 }
 static __device__ uint4 fcptLightTrail(unsigned j) {
     const unsigned long long trail = hookScene().trails[j];

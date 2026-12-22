@@ -87,6 +87,10 @@ __device__ float lightPath(const Ray& ray, int output) {
         default: return ray.depth;
     }
 }
+// The bit of a material's row that hides its object from the ray's kind, diffuse, transmitted or glossy; no camera's
+__device__ unsigned veils(const Ray& ray) {
+    return lightPath(ray, 2) ? VEIL : lightPath(ray, 6) ? VEIL << 2 : lightPath(ray, 3) ? VEIL << 1 : 0;
+}
 
 // Logarithm of a to the base b, zero where undefined
 __device__ float logarithm(float a, float b) { return a > 0 && b > 0 && b != 1 ? logf(a) / logf(b) : 0; }
@@ -658,7 +662,7 @@ __device__ bool used(unsigned code) {
 #else // Nor varying media, strands, panoramas, a hit's triangle and the rarer noises
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
     && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && code != LOOP && code != CARRIED && code != NEXT \
-    && code != FOOTPRINT && code != IES && code != MANIFOLD && code != OCCLUSION \
+    && code != FOOTPRINT && code != IES && code != MANIFOLD && code != OCCLUSION && code != VEILED \
     && used(code)) // Nor loops, nor a footprint, nor IES profiles, nor manifold caustics, nor ambient occlusion
 #define STRAND(scene, i) false
 #define VIEW(camera) camera

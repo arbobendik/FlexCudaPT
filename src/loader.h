@@ -269,7 +269,9 @@ inline LightNode* loadLights(const std::vector<float3>& vertices, const std::vec
     for (unsigned i = 0; i < instances.size(); ++i) for (unsigned m = instances[i].first; m < instances[i].first +
         instances[i].count; ++m) {
         const unsigned t = instances[i].key + m - instances[i].first;
-        if (!(materials[t].emitted > 0) || instances[i].world >= STRANDS) continue; // Strands sampled by no light
+        if (!(materials[t].emitted > 0) || instances[i].world >= STRANDS || materials[t].opaque / VEIL % 8)
+            continue;
+        // Strands and what is hidden from kinds of rays sampled by no light: the rays that see it find it alone
         const float3 a = place(instances[i], vertices[3 * m]), b = place(instances[i], vertices[3 * m + 1]);
         const float3 c = place(instances[i], vertices[3 * m + 2]), n = cross(b - a, c - a);
         if (length(n) > 0)
