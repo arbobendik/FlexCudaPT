@@ -1807,8 +1807,12 @@ float3 environment(Scene* scene, float3 direction, Ray ray, uint world = 0) {
 static const Medium NO_MEDIUM = {float3(0), float3(0), 0};
 // Of the volume filling the inside of a surface, behind its faces
 Medium volume(Surface surface) {
+    float phase = surface.phase;
+#ifdef BDPT_ENTRY
+    if (phase > 1) phase = 0; // Subsurface scattering, isotropic
+#endif
     return Medium(surface.scatter * surface.density,
-        (surface.scatter + float3(1, 1, 1) - surface.absorption) * surface.density, surface.phase);
+        (surface.scatter + float3(1, 1, 1) - surface.absorption) * surface.density, phase);
 }
 // Of the volume behind a face of an instance's triangle: of one varying or alone (bit 16), its material's key, else NONE
 uint fills(Scene* scene, uint instance, uint triangle) {
@@ -1986,7 +1990,8 @@ Material walkMaterial(Surface surface) {
         used(TOON) ? surface.toon : float3(0, 0, 0), used(DISPERSION) ? surface.dispersion : 0,
         used(COAT) ? surface.coat.x : 0, used(COAT) ? surface.coat.y : 0.03f, used(COAT) ? surface.coat.z : 1.5f,
         used(COAT) ? surface.coat_tint : float3(1, 1, 1), used(COAT) ? surface.coat_normal : float3(0, 0, 0),
-        used(ROUGH_DIFFUSE) ? surface.diffuse_roughness : 0};
+        used(ROUGH_DIFFUSE) ? surface.diffuse_roughness : 0,
+        used(SUBSURFACE) && surface.phase > 1 ? 1 : 0}; // FK's PHASE_SUBSURFACE
 }
 FKSurface walkSurface(Scene* scene, Hit at, Surface surface, float3 position, uint random_state, float flight) {
     const float3 face = faceNormal(scene, at);
@@ -2296,7 +2301,11 @@ struct VkScene : IScene {
     }
     bool cameraMediaUsed() { return used(CAMERA_MEDIUM); }
     bool mediaUsed() { return used(DENSE); }
+#ifdef BDPT_ENTRY // Bidirectional tracing has no walk of it yet: a medium as a volume's there (volume())
+    bool subsurfaceUsed() { return false; }
+#else
     bool subsurfaceUsed() { return used(SUBSURFACE); }
+#endif
     // The volume alone a ray leaving one alone through the face of hit enters: its parent's, NONE for none
     uint outsideAlone(FKHit hit) { return scene.instances[hit.instance_index].parent; }
     FKMedium cameraMedium(float3 direction, float distance, out uint2 filling) {
