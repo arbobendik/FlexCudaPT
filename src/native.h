@@ -46,7 +46,7 @@ constexpr Emitter EMITTERS[] = {E(PUSH, 'p', 0, ""), E(STORE, 's', 0, ""), E(LOA
     E(SHIFTED, 'H', 0, ""), E(CAMERA_POINT, 'c', 0, ""), E(WINDOW, 'c', 0, ""),
     E(SPECULAR, 'm', 0, ""), E(TRANSLUCENT, 'm', 0, ""), E(SHEEN, 'm', 0, ""), E(ANISOTROPIC, 'm', 0, ""),
     E(PHASE, 'm', 0, ""), E(VELVET, 'm', 0, ""), E(TOON, 'm', 0, ""), E(DISPERSION, 'm', 0, ""), E(COAT, 'm', 0, ""),
-    E(CLOSURES, 'm', 0, ""), E(DENSE, 'm', 0, ""),
+    E(CLOSURES, 'm', 0, ""), E(DENSE, 'm', 0, ""), E(ROUGH_DIFFUSE, 'm', 0, ""),
     E(UV, 'f', 0, "x"), E(GENERATED, 'f', 0, "x"), E(OBJECT, 'f', 0, "x"), E(VERTEX_COLOR, 'f', 0, "x"),
     E(VERTEX_ALPHA, 'f', 0, "x"), E(NORMAL, 'f', 0, "x"), E(POSITION, 'f', 0, "x"), E(INCOMING, 'f', 0, "x"),
     E(BACKFACING, 'f', 0, "x"), E(ADD, 'b', 2, ""), E(SUBTRACT, 'b', 2, ""), E(MULTIPLY, 'b', 2, ""),
@@ -72,7 +72,7 @@ constexpr Emitter EMITTERS[] = {E(PUSH, 'p', 0, ""), E(STORE, 's', 0, ""), E(LOA
 // no emitter.
 inline std::string nativeProgram(const std::vector<Op>& ops, unsigned start, bool loaded) {
     std::vector<std::string> stack, saved(32); // The slots, as many as the interpreter's
-    std::string body;
+    std::string body, rough = "0"; // The diffuse's roughness, beside the specular's where marked
     unsigned n = 0;
     const auto value = [&](const std::string& e) {
         body += "    const float3 v" + std::to_string(++n) + " = " + e + ";\n";
@@ -88,6 +88,7 @@ inline std::string nativeProgram(const std::vector<Op>& ops, unsigned start, boo
         if (e == std::end(EMITTERS) || stack.size() < (e->kind == 'b' ? 2u - bool(word & IMMEDIATE) - bool(word & FROM)
             : unsigned(e->pops))) return {};
         const std::string own = "o[" + std::to_string(end - start) + "]";
+        if (code == ROUGH_DIFFUSE) rough = stack.back() + ".y";
         if (e->kind == 'p') stack.push_back(own + ".value");
         else if (e->kind == 's') saved[ops[end].texel] = stack.back();
         else if (e->kind == 'l' && saved[ops[end].texel].empty()) return {};
@@ -126,7 +127,7 @@ inline std::string nativeProgram(const std::vector<Op>& ops, unsigned start, boo
         opt(19, "MEDIUM", 19, "", z), opt(20, "HAIR", 20, "", z), opt(21, "PHASE", 21, ".x", "0"),
         opt(22, "VELVET", 22, ".x", "0"), opt(23, "TOON", 23, "", z), opt(24, "DISPERSION", 24, ".x", "0"),
         opt(25, "COAT", 27, "", "make_float3(0, 0.03f, 1.5f)"), opt(26, "COAT", 27, "", "make_float3(1, 1, 1)"),
-        opt(27, "COAT", 27, "", z)};
+        opt(27, "COAT", 27, "", z), rough};
     std::string text, words; // Each step as an Op, its fields' bits cast to its value's floats, as no word array read
     for (unsigned k = start; k < end; ++k) { // through an Op* may be (its loads folded by the compiler as undefined)
         char word[160];
