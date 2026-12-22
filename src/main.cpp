@@ -740,7 +740,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // Its instances as then, which a view's first temporal pass reads: a scene since only of instances moved keeps it
     Instance* anchorInstances = (Instance*)allocate(0);
     bool stale = false; // Whether the scene changed since otherwise: a new scene, a mesh deformed or other triangles
-    // and lamps emitting, which the reservoirs' lights are numbered among; not steps alone
+    // and lamps emitting, which the reservoirs' lights are numbered among, or a world sampled or not; not steps alone
     bool sphered = false; // Whether the scene's bounding sphere is current, which bidirectional views find first
     double sky = 0; // The world's mean luminance over the sphere, where it bakes over a grid, else none
     std::vector<std::pair<unsigned, float>> emitters; // The light tree's leaves light paths start from, by slot and
@@ -1040,6 +1040,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             Params next = kind == UPDATE ? special->params : Params{};
             if (kind != UPDATE)
                 for (const Op& op : loaded.ops) next.ops[(op.code & CODE) >> 6] |= 1ull << (op.code & 63);
+            stale |= kind == STEPS && (special->params.ops[SKY >> 6] ^ next.ops[SKY >> 6]) >> (SKY & 63) & 1; // The
+            // world sampled by its CDF now and not before, or the other way: neither frame can weigh the other's
             scene.closureCount = 0; // The most closures a material keeps
             for (const Op& op : std::span(loaded.ops.data(), loaded.rows))
                 if ((op.code & CODE) == CLOSURES) scene.closureCount = std::max(scene.closureCount, op.height);

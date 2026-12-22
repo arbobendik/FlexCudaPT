@@ -4976,6 +4976,29 @@ for preferences.device in ('OPTIX', 'VULKAN'):
             edge, :3].sum() / 3 / alone[edge].sum() for frame in range(3, 9)]
     print('OUTLINE REUSED', preferences.device, edge.sum(), numpy.mean(light), numpy.reshape(light, (12, -1)).mean(1))
     assert abs(numpy.mean(light) - 1) < 0.06, ('outline reused', preferences.device, numpy.mean(light))
+# Lit by a sky: a frame whose world is sampled where the last one's was not, or the other way, traces its samples anew,
+# where the last one's sky samples were read past the end of a CDF of no size
+hidden.id_data.animation_data_clear()
+nodes, inside = scene.world.node_tree.nodes, lit[1:-1, 1:-1] & ~edge
+sky = nodes.new('ShaderNodeTexSky')
+sky.sun_disc, sun.hide_render, scene.frame_end = False, True, 3  # No sun, which a world not sampled finds by chance
+scene.world.node_tree.links.new(sky.outputs[0], nodes['Background'].inputs['Color'])
+for preferences.device in ('OPTIX', 'VULKAN'):
+    scene.world.flex_sample_light, scene.flex_samples = True, 4096
+    alone = render()[inside].mean()
+    scene.flex_samples = 256
+    for first in (True, False):  # Switched off in frame 2 and on again in 3, and the other way
+        for frame in range(1, 4):
+            scene.world.flex_sample_light = first == (frame != 2)
+            scene.world.keyframe_insert('flex_sample_light', frame=frame)
+        reusing[:] = []
+        bpy.ops.render.render(animation=True, scene=scene.name)
+        light = [numpy.array(bpy.data.images.load(scene.render.frame_path(frame=frame)).pixels).reshape(SIZE, SIZE, 4)[
+            inside, :3].mean() / alone for frame in range(1, 4)]
+        print('SKY SWITCHED', preferences.device, first, light, max(reusing))
+        assert max(reusing) == 0 and abs(numpy.subtract(light, 1)).max() < 0.02, ('sky switched', preferences.device,
+            first, light, max(reusing))
+    scene.world.animation_data_clear()
 flex.Flex.answer, preferences.device = answer, device
 
 # An orthographic view projects in parallel: two unit squares, one 3 units further, cover alike (64 / 3)^2 pixels in a
