@@ -1805,13 +1805,17 @@ struct VkScene : IScene {
             && (scene.materials[lightSlot(light)].opaque & 4) != 0 ? 0 : SHADOWS) ? float3(0, 0, 0)
             : transmitted;
     }
-    // A surface as SMS's walks read it (manifoldSurfaceAt): without a path's side effects
-    FKSurface manifoldSurfaceAt(FKHit hit, float3 origin, uint init_random_state) {
+    // A surface as SMS's walks read it (manifoldSurfaceAt): without a path's side effects, as a ray arriving along dir
+    // sees it; its length, read where steps read it, measured from the last clear layer it passes, as the walk's
+    FKSurface manifoldSurfaceAt(FKHit hit, float3 origin, uint init_random_state, float3 dir, float length) {
         if (!used(MANIFOLD)) return {};
         const Hit at = nativeHit(hit);
         const float3 n = smoothNormal(scene, at);
-        return walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, -n,
-            Ray(false, false, LOBE_NONE, 1.0f, 0.0f)), fcpt.hitPosition(scene, scene.vertices, at), init_random_state,
+        float seen = length;
+        if (used(LIGHT_PATH) && length > 0) traverse(scene, fcpt.hitPosition(scene, scene.vertices, at), -dir, length,
+            seen, key(scene, at), 0, 255);
+        return walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
+            Ray(false, false, LOBE_NONE, 1.0f, seen)), fcpt.hitPosition(scene, scene.vertices, at), init_random_state,
             0);
     }
     // A light sample's emission: its emission program toward the face, and its smooth normal, all the walk reads of it
