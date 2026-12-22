@@ -1227,10 +1227,20 @@ bool apart(Scene* scene, uint instance, uint number, uint other) {
     return placed.world != STRANDS || other - placed.key >= placed.count || scene.segments[2 * then + 1]
         != scene.segments[2 * at + 1] || scene.segments[2 * then] - scene.segments[2 * at] + 1 > 2;
 }
+// Whether a candidate is a triangle, as all are without strands and lamps
+bool triangular(RayQuery<RAY_FLAG_NONE> query) {
+    return !used(CURVES) && !used(LAMP) || query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE;
+}
+// Whether a candidate is number skip: its instance's number is read only where its custom index, that number's low 24
+// bits, agrees
+bool skipped(Scene* scene, RayQuery<RAY_FLAG_NONE> query, uint skip) {
+    return ((query.CandidateInstanceID() + query.CandidatePrimitiveIndex() ^ skip) & 0xFFFFFF) == 0
+        && scene.instances[query.CandidateInstanceIndex()].key + query.CandidatePrimitiveIndex() == skip;
+}
 // Distance of a candidate: a triangle's, or a strand segment's met before t; -1 if missed or next to skip
 float candidate(Scene* scene, inout RayQuery<RAY_FLAG_NONE> query, uint skip, float t, inout float2 uv) {
     const uint instance = query.CandidateInstanceIndex(), primitive = query.CandidatePrimitiveIndex();
-    if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) return query.CandidateTriangleRayT();
+    if (triangular(query)) return query.CandidateTriangleRayT();
     if (scene.instances[instance].world == LAMPS) { // A lamp, as the walk meets it
         float4* lamp = scene.lamps + 4 * primitive;
         const float s = rayLight({lamp[0].xyz, 0, float3(0), 0, lamp[0].w}, lamp[1], lamp[2],
@@ -1257,8 +1267,8 @@ Hit traverse(Scene* scene, float3 origin, float3 direction, float far, inout flo
     while (query.Proceed()) {
         const float t = candidate(scene, query, skip, query.CommittedStatus() == COMMITTED_NOTHING ? far + back
             : query.CommittedRayT(), uv);
-        if (t >= 0 && scene.instances[query.CandidateInstanceIndex()].key + query.CandidatePrimitiveIndex() != skip)
-            if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) query.CommitNonOpaqueTriangleHit();
+        if (t >= 0 && !skipped(scene, query, skip))
+            if (triangular(query)) query.CommitNonOpaqueTriangleHit();
             else query.CommitProceduralPrimitiveHit(t);
     }
     if (query.CommittedStatus() == COMMITTED_NOTHING) return Hit(NONE, NONE, float2(0, 0));
@@ -1279,9 +1289,9 @@ Hit nextLayer(Scene* scene, float3 origin, float3 direction, float far, inout fl
     while (!known && query.Proceed()) {
         const float t = candidate(scene, query, after, query.CommittedStatus() == COMMITTED_NOTHING ? far
             : query.CommittedRayT(), uv);
-        if (t >= 0 && pastLayer(t, scene.instances[query.CandidateInstanceIndex()].key
-            + query.CandidatePrimitiveIndex(), at, after))
-            if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) query.CommitNonOpaqueTriangleHit();
+        if (t >= 0 && (t > at || pastLayer(t, scene.instances[query.CandidateInstanceIndex()].key
+            + query.CandidatePrimitiveIndex(), at, after)))
+            if (triangular(query)) query.CommitNonOpaqueTriangleHit();
             else query.CommitProceduralPrimitiveHit(t), met = uv;
     }
     if (!known && query.CommittedStatus() == COMMITTED_NOTHING) return Hit(NONE, NONE, float2(0, 0));
