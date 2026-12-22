@@ -28,7 +28,7 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, OCCLUSION, SHADOWLESS };
+    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, OCCLUSION, SHADOWLESS, ROUGH_DIFFUSE };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera; PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen
 // of the Sheen BSDF's Ashikhmin distribution, TOON a toon lobe; SELECT, per channel, the second value where the first
@@ -46,6 +46,7 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
 // subsurface scattering, without which a scene compiles no medium; OCCLUSION the share of rays about a
 // normal that leave the hit for a distance unblocked, by its own object alone where asked;
 // SHADOWLESS, which no program takes, a scene with an object shadow rays pass by or a lamp casting none
+// ROUGH_DIFFUSE the diffuse's roughness, beside the specular's in its slot
 struct Op { unsigned code; union { float3 value; struct { unsigned texel, width, height; }; }; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 constexpr unsigned CODE = 255, IMMEDIATE = 1u << 31, LEFT = 1u << 30;
@@ -110,6 +111,7 @@ struct Surface {
     OPT_F3(MEDIUM, 9, 0) glow; OPT_F3(HAIR, 10, 0) hair; OPT_V(PHASE, float, 11, 0) phase;
     OPT_V(VELVET, float, 12, 0) velvet; OPT_F3(TOON, 13, 0) toon; OPT_V(DISPERSION, float, 14, 0) dispersion;
     OPT_F3(COAT, 15, 0, 3, 150, 100) coat; OPT_F3(COAT, 16, 1) coat_tint; OPT_F3(COAT, 17, 0) coat_normal;
+    OPT_V(ROUGH_DIFFUSE, float, 35, 0) diffuse_roughness;
 };
 // FlexLight's Material, which the shared BSDF takes of a surface; the specular tint and level factor FlexKernels' BSDF
 // will read, the color of Blender's Translucent BSDF, the color and roughness of its sheen, and its anisotropy, the
@@ -126,6 +128,7 @@ struct BSDFMaterial {
     OPT_V(DISPERSION, float, 29, 0) dispersion = 0; OPT_V(COAT, float, 30, 0) coat = 0;
     OPT_V(COAT, float, 31, 3, 100) coat_roughness = 0.03f; OPT_V(COAT, float, 32, 3, 2) coat_ior = 1.5f;
     OPT_F3(COAT, 33, 1) coat_tint{1, 1, 1}; OPT_F3(COAT, 34, 0) coat_normal{0, 0, 0};
+    OPT_V(ROUGH_DIFFUSE, float, 36, 0) diffuse_roughness = 0;
 };
 // Initial light power hint, refined over each triangle by the lights pass; hidden surfaces (bit 0) let camera rays
 // through, the triangle's instance in the bits above: 2^31 of them, 8 times what one OptiX acceleration structure takes.

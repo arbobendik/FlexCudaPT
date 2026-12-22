@@ -527,8 +527,8 @@ assert len(said) == 1 and said[0][0] == {'WARNING'} and set(said[0][1].split('pl
     "'cells' of 'skipping'", "'geometry' (Pointiness) of 'skipping'", "'wires' of 'skipping group'",
     "'flow' (Factor) of 'skipping'"}, ('skipped nodes', said)
 # So are the settings that change a picture and Flex passes over, motion blur and passes in a final render alone: an
-# object hidden from kinds of rays, a lamp of fewer bounces than the scene, a displacement drawn as a bump and a diffuse
-# roughness; and none of a scene without them
+# object hidden from kinds of rays, a lamp of fewer bounces than the scene and a displacement drawn as a bump; and none
+# of a scene without them
 bpy.context.window.scene = passing = new('passing over')
 data = bpy.data.meshes.new('passing over')
 data.from_pydata([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2)])
@@ -547,12 +547,11 @@ passing.render.film_transparent = passing.render.use_motion_blur = passing.view_
 shy.visible_diffuse = shy.visible_volume_scatter = False
 dim.data.cycles.max_bounces, matte.displacement_method = 2, 'BOTH'
 dim.data.update_tag()
-matte.node_tree.nodes['Principled BSDF'].inputs['Diffuse Roughness'].default_value = 0.5
 matte.node_tree.links.new(matte.node_tree.nodes.new('ShaderNodeDisplacement').outputs[0], matte.node_tree.nodes[
     'Material Output'].inputs['Displacement'])
 due = {'the sky behind clear surfaces of a transparent film', 'transparent glass of the film',
     '1 objects hidden from diffuse rays', '1 objects hidden from volume rays', "the bounces of lamp 'passing lamp'",
-    "the displacement of 'passing over' (drawn as a bump)", "'Principled BSDF' (Diffuse Roughness) of 'passing over'"}
+    "the displacement of 'passing over' (drawn as a bump)"}
 assert named('VIEWPORT') == due, ('passed over', module['SKIPPED'])
 assert named('RENDER') == due | {'motion blur', 'the pass Emission'}, ('passed over', module['SKIPPED'])
 bpy.context.window.scene = scene
@@ -4838,6 +4837,64 @@ def velveted():  # The Sheen BSDF's Ashikhmin distribution
                 assert numpy.isclose(image[ring].mean(), due[ring].mean(), rtol=rtol), ('velvet albedo', s, low)
     preferences.device = device
 velveted()
+# A rough diffuse, by the Diffuse BSDF's Roughness and Principled's Diffuse Roughness, its Roughness beside it unread by
+# the diffuse, a linked one within 1, and mixed with a smooth one and with an Emission of none, whose half stays as
+# rough: each strip under a sun 60 degrees off its normal, seen from 50 on the sun's side, returns Fujii's Oren-Nayar
+# and the bounces between its facets (Portsmouth, Kutz and Hill 2024), up to 1.6 times the smooth one's light
+def roughened():
+    rough = new('rough diffuse', 48, 16, (0, 0, 0))
+    rough.cycles.max_bounces, rough.flex_denoise, color = 0, False, numpy.array((0.8, 0.4, 0.1))
+    rough.collection.objects.link(camera := bpy.data.objects.new('rough camera', bpy.data.cameras.new('rough camera')))
+    rough.collection.objects.link(sun := bpy.data.objects.new('rough sun', bpy.data.lights.new('rough sun', 'SUN')))
+    rough.camera, camera.data.type, camera.data.ortho_scale = camera, 'ORTHO', 2
+    view, light = math.radians(50), math.radians(60)
+    camera.location, camera.rotation_euler.y = (5 * math.sin(view), 0, 5 * math.cos(view)), view
+    sun.data.energy, sun.data.angle, sun.rotation_euler.y = math.pi, 0, light
+    def due(r):  # Over its color's smooth return
+        a, mean = 1 / (1 + r * (0.5 - 2 / (3 * math.pi))), 2 / 3 - 28 / (15 * math.pi)
+        lost = [1 - a * (1 + r / math.pi * (math.sin(t) * (t - math.sin(t) * math.cos(t)) + 2 / 3 * (math.tan(t) * (1
+            - math.sin(t) ** 3) - math.sin(t)))) for t in (view, light)]
+        t, mean = math.cos(light - view) - math.cos(view) * math.cos(light), a * (1 + r * mean)
+        again = color * mean / (1 - color * (1 - mean)) * lost[0] * lost[1] / (1 - mean) if r else 0
+        return a * (1 + r * t / max(math.cos(view), math.cos(light))) + again
+    kinds = (('Diffuse', 1, 0), ('Principled', 0.5, 0.3), ('Principled', 0, 0.7), ('Principled', 3, 0.3), ('Mix', 1, 0),
+        ('Emission', 1, 0))
+    for k, (kind, r, gloss) in enumerate(kinds):
+        sheet = bpy.data.meshes.new('rough diffuse')
+        sheet.from_pydata([(x, (k + y) / 3 - 1, 0) for x, y in ((-3, 0), (3, 0), (3, 1), (-3, 1))], [],
+            [(0, 1, 2, 3)])
+        sheet.materials.append(material := bpy.data.materials.new('rough diffuse'))
+        tree = material.node_tree
+        shader = tree.nodes['Principled BSDF'] if kind == 'Principled' else tree.nodes.new('ShaderNodeBsdfDiffuse')
+        shader.inputs[0].default_value = *color, 1
+        if kind == 'Principled':
+            shader.inputs['Roughness'].default_value, shader.inputs['Specular IOR Level'].default_value = gloss, 0
+        slot = shader.inputs['Diffuse Roughness' if kind == 'Principled' else 'Roughness']
+        if r > 1:
+            (value := tree.nodes.new('ShaderNodeValue')).outputs[0].default_value = r
+            tree.links.new(value.outputs[0], slot)
+        else: slot.default_value = r
+        out = shader.outputs[0]
+        if kind in ('Mix', 'Emission'):
+            other = tree.nodes.new('ShaderNodeBsdfDiffuse' if kind == 'Mix' else 'ShaderNodeEmission')
+            other.inputs[0].default_value, both = (*color, 1), tree.nodes.new('ShaderNodeMixShader')
+            other.inputs[1].default_value = 0  # A smooth diffuse, and an Emission of no strength
+            for n, half in enumerate((out, other.outputs[0])): tree.links.new(half, both.inputs[n + 1])
+            out = both.outputs[0]
+        tree.links.new(out, tree.nodes['Material Output'].inputs['Surface'])
+        rough.collection.objects.link(bpy.data.objects.new('rough diffuse', sheet))
+    halves = {'Mix': (due(1) + 1) / 2, 'Emission': due(1) / 2}
+    wanted = [color * math.cos(light) * halves.get(kind, due(min(r, 1))) for kind, r, _ in kinds]
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for rough.flex_restir in (False, True):
+            image = render(rough, 48)
+            seen = [image[8 * k + 2:8 * k + 6].mean((0, 1)) for k in range(len(kinds))]
+            print('ROUGH DIFFUSE', preferences.device, 'ReSTIR', rough.flex_restir, numpy.round(seen, 4).tolist(), 'of',
+                numpy.round(wanted, 4).tolist(), flush=True)
+            assert numpy.allclose(seen, wanted, rtol=0.005), ('rough diffuse', preferences.device)
+    preferences.device = device
+    bpy.data.scenes.remove(rough)
+roughened()
 # A sheen bounce reads Light Path's Is Diffuse Ray and Is Reflection Ray as 1 and Is Glossy Ray as 0, as when the sheen
 # rode the diffuse lobe's samples. Its sphere fills the view and the white sky is not light-sampled, so only rays
 # leaving the sheen reach the sky: scaled by the first two, max(output, 0), it renders as scaled by max(output, 1),
