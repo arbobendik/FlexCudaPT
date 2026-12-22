@@ -301,10 +301,24 @@ static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 ori
             surface.closure_offset += size.x * size.y * size.z * scene.closureCount;
         }
 #endif
-        for (unsigned k = 0; k < table->height; ++k)
+        float total = 0;
+        for (unsigned k = 0; k < table->height; ++k) {
+            const float w = shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir, ray, false,
+                table[k].width).emissive.x;
             scene.closures[surface.closure_offset + k] = {walkMaterial(shade(scene, at.instance, at.triangle, at.uv.x,
-                at.uv.y, n, dir, ray, false, table[k].texel)), shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y,
-                n, dir, ray, false, table[k].width).emissive.x};
+                at.uv.y, n, dir, ray, false, table[k].texel)), w};
+            total += w;
+        }
+        if (used(SUBSURFACE) && surface.encloses && !surface.alone && total > 0) {
+            float u = draw(random_state, 0x80000002u).value * total;
+            unsigned pick = 0;
+            while (pick + 1 < table->height && u >= scene.closures[surface.closure_offset + pick].weight)
+                u -= scene.closures[surface.closure_offset + pick++].weight;
+            const Surface chosen = shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir, ray, false,
+                table[pick].texel);
+            if (encloses(scene, chosen, at.instance)) surface.volume = volume(chosen);
+            else surface.volume = FKMedium{}, surface.fills = NONE;
+        }
     }
 #ifdef BDPT_MODULE // A light path's vertex writes no guides
     if (light) return surface;
@@ -326,7 +340,7 @@ static __device__ __forceinline__ bool fcptLampsUsed() { return used(LAMP); }  /
 static __device__ __forceinline__ bool fcptRoughGlassUsed() { return true; }
 // The camera's medium crossed at a path's start only in a scene with a volume it may start in
 static __device__ __forceinline__ bool fcptCameraMediaUsed() { return used(CAMERA_MEDIUM); }
-static __device__ __forceinline__ bool fcptSubsurfaceUsed() { return true; }
+static __device__ __forceinline__ bool fcptSubsurfaceUsed() { return used(SUBSURFACE); }
 static __device__ __forceinline__ bool fcptFogSkyUsed() { return used(FOG_SKY); }
 static __device__ __forceinline__ bool fcptMediaUsed() { return used(DENSE); }  // Folding them out where none is
 static __device__ __forceinline__ bool fcptPassesSeen() { return true; }

@@ -1094,6 +1094,7 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
         CASE(TOON) break;
         CASE(DISPERSION) break;
         CASE(COAT) break;
+        CASE(SUBSURFACE) break;
         CASE(DENSE) break;
         CASE(CLOSURES) break;
         CASE(HAIR) top[-1] = op_HAIR(x, top[-1]); break;
@@ -1770,7 +1771,7 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
         transmitted = transmitted * passing_hook({medium.scatter, medium.extinction, medium.g}, filling, from, toward,
             before, at, &state, MediumRay{ray.camera, ray.lobe, unsigned(ray.depth), ray.length, ray.width}, false,
             &dropped);
-        if (castless && scene.instances[hit.instance].world != 1) continue;
+        if (castless && !used(SUBSURFACE) && scene.instances[hit.instance].world != 1) continue;
         const float3 n = smoothNormal(scene, hit);
         const Ray shadowed{ray.camera && shadow, shadow, ray.lobe, ray.depth + 1, occluder};
         const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed);
