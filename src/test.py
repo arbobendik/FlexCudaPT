@@ -870,6 +870,7 @@ for size, passed in ((0, 0), (0.1, 1)):
         'subsurface weight', size, surface)
 # Mixed with a surface without, its medium stays whole: the share entering it meets all of it; and what does not enter
 # takes each surface's color by its share of that
+sided = lambda value: [module['fold'](module['moved_to'](value, side, {}, 'BACKFACING')) for side in (0, 1)]
 alone = module['fold'](module['resolve'](exits))[10:13]
 halved = waxen.nodes.new('ShaderNodeMixShader')
 for node, socket in ((waxen.nodes.new('ShaderNodeBsdfDiffuse'), halved.inputs[1]), (wax, halved.inputs[2]), (halved,
@@ -877,17 +878,30 @@ for node, socket in ((waxen.nodes.new('ShaderNodeBsdfDiffuse'), halved.inputs[1]
 for weight, color in ((2, (0.6, 0.6, 0.6)), (0.5, (2 / 3, 1.7 / 3, 1.4 / 3))):
     over.outputs[0].default_value = weight
     halved.inputs[1].links[0].from_node.inputs[0].default_value = 0.6, 0.6, 0.6, 1
-    surface = module['fold'](module['resolve'](exits))
+    surface = sided(module['resolve'](exits))[0]
     assert all(map(numpy.allclose, alone, surface[10:13])), ('subsurface mixed', alone, surface)
     assert numpy.allclose(surface[1], color), ('subsurface mixed color', weight, surface[1])
 # Of an Alpha of 0.5 it covers by half its weight, the rest a Transparent's, its medium whole all the same
 wax.inputs['Alpha'].default_value, over.outputs[0].default_value = 0.5, 2
-parts = module['fold']([[weight, part[5], *part[10:13]] for weight, part, _ in module['weighed'](module['closures'](
-    exits))])
+parts = sided([[weight, part[5], *part[10:13]] for weight, part, _ in module['weighed'](module['closures'](exits))])[0]
 assert numpy.allclose([[*map(numpy.mean, part[:2])] for part in parts], ((0.5, 0), (0.25, 1), (0.25, 1))), (
     'subsurface covering by half', parts)
-surface = module['fold'](module['resolve'](exits))
+surface = sided(module['resolve'](exits))[0]
 assert all(map(numpy.allclose, alone * 2, [*parts[1][2:], *surface[10:13]])), ('its medium', alone, parts, surface)
+# From within, a mix's or a sum's subsurface counts alone, whole, two of it by half each, and so does a weight of 0.5
+summed = waxen.nodes.new('ShaderNodeAddShader')
+wax.inputs['Alpha'].default_value, dull = 1, halved.inputs[1].links[0].from_node
+for shader, sockets in ((halved, halved.inputs[1:]), (summed, summed.inputs)):
+    waxen.links.new(shader.outputs[0], exits)
+    for node, inside in ((dull, (0, 1)), (wax, (0.5, 0.5))):
+        for part, socket in zip((node, wax), sockets): waxen.links.new(part.outputs[0], socket)
+        weights = [[numpy.mean(weight) for weight in weights] for weights in sided([weight for weight, *_ in
+            module['weighed'](module['closures'](exits))])]
+        assert numpy.allclose(weights, ((0.5 if shader == halved else 1,) * 2, inside)), ('subsurface beside', weights)
+waxen.links.new(wax.outputs[0], exits)
+over.outputs[0].default_value = 0.5
+shares = [*map(numpy.mean, sided(module['resolve'](exits)[5]))]
+assert numpy.allclose(shares, (0.5, 1)), ('subsurface by half', shares)
 
 gpu.init()
 bpy.context.window.scene = scene

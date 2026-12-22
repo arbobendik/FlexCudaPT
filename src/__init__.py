@@ -2890,7 +2890,11 @@ def resolve(socket, groups=()):
             path = 'MAXIMUM', 1e-4, radius
             root = 'POWER', ('ADD', 9.59217, ('MULTIPLY', albedo, ('ADD', 41.6808, ('MULTIPLY', 17.7126, albedo)))), 0.5
             single = 'SUBTRACT', 1, ('POWER', ('SUBTRACT', ('ADD', 4.09712, ('MULTIPLY', 4.20863, albedo)), root), 2)
+            # From within all of the face lets it out, as weighed() has it of several shaders
+            if isinstance(subsurface, tuple) or numpy.any(subsurface != 1):
+                subsurface = 'MAXIMUM', subsurface, ('BACKFACING',)
             transparency = mix(transparency, 1, subsurface)
+            if nonzero(metallic): metallic = 'MULTIPLY', metallic, ('SUBTRACT', 1, ('BACKFACING',))
             absorption = 'SUBTRACT', 1, ('DIVIDE', ('SUBTRACT', 1, single), path)
             density, scatter = 1, ('DIVIDE', single, path)
         # The specular level scales the reflectance at normal incidence of the share not transmitted, as Cycles'; a
@@ -3123,11 +3127,15 @@ def closures(socket, groups=(), weight=1):
 # whole at w a, all beside one Transparent of the sum of w (1 - a); and each one's Alpha, which its colors associate by.
 # So one alone that transmits, an Emission or none having the rest of the weight, as the row would transmit by the
 # weight's root too, beside a black Diffuse of that rest where still alone; but by weights of 0 and 1 alone, a side
-# each, the row does as well, and a subsurface keeps it, whose light would meet the black Diffuse again on its way out
+# each, the row does as well. From within subsurface scattering those having it count alone, together whole: it returns
+# what entered it, as the diffuse it is the limit of, whatever covers the face beside it
 def weighed(closures):
     some = lambda value: isinstance(fold(value), tuple) or numpy.any(fold(value))
     closures = [(weight, part, part[9]) for weight, part in closures if some(weight)]
-    lone = len(closures) == 1 and some(closures[0][1][5]) and not some(closures[0][1][11]) and any(
+    inner = [some(part[11]) for _, part, _ in closures]
+    if any(inner): closures = [(mix(weight, has / sum(inner), ('BACKFACING',)), part, alpha) for has, (weight, part,
+        alpha) in zip(inner, closures)]
+    lone = len(closures) == 1 and some(closures[0][1][5]) and any(
         some(('MULTIPLY', side, ('SUBTRACT', 1, side))) for side in (moved_to(closures[0][0], side, {}, 'BACKFACING')
         for side in (0, 1)))
     if (lone or len(closures) > 1) and any(some(('SUBTRACT', 1, alpha)) for *_, alpha in closures):
@@ -3190,7 +3198,7 @@ def shade(material, program, filler=False):
             height) for k in (1, 2)), vector(1, 1, 0)), {}, 'NORMAL')
     surface = displaced(surface)
     if filling and (filler or not output.inputs['Surface'].is_linked): surface = [*BLACK[:9], 0, *BLACK[10:]]
-    def composed(surface):  # Its base and the attributes its program leaves
+    def composed(surface, phase=phase):  # Its base and the attributes its program leaves
         # A coat over it drawn by FlexKernels' coat lobe: its weight, roughness and IOR marked, then its tint and
         # normal; two coats mixed, one lobe of their values mixed
         coat = surface[19] if len(surface) > 19 and surface[19] else None
@@ -3213,7 +3221,12 @@ def shade(material, program, filler=False):
     mixed = weighed(closures(output.inputs['Surface']) if output and not filler else ())
     prefix, shut = [], True  # Shut: every closure opaque, a shadow ray then passing none of the mix
     for weight, part, alpha in mixed if len(mixed) > 1 else ():
-        parts = composed(displaced(part))[1]
+        # One without the subsurface's own mark, as clear glass beside it, tints what enters, which leaves by the
+        # subsurface untinted, by its color whole at once
+        own = phase if filled or not phase or nonzero(fold(part[11])) else 0
+        if own != phase and nonzero(fold(part[5])):
+            part = [part[0], ('MULTIPLY', part[1], mix(1, part[1], part[5])), *part[2:]]
+        parts = composed(displaced(part), own)[1]
         # Its normal not shaded: its slot keeps its material and weight, the walk bends it by the row's. Its other
         # reads of a key its normal reads stay at level 0, as when they loaded the normal's
         memo = {}
