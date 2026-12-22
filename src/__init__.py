@@ -127,11 +127,12 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'SKY': None, 'TOON': lambda toon: toon, 'SELECT': lambda c, a, b: numpy.where(c != 0, a, b), 'PANORAMA': None,
     'DISPERSION': lambda k: k, 'WORLD_PATH': None, 'TRIANGLE': None, 'NOISE_EXTRA': None,
     'COAT': lambda coat: coat, 'LOOP': None, 'CARRIED': None, 'NEXT': None, 'GUIDED': None, 'DLSS_GUIDED': None, 'FOOTPRINT': None,
-    'LAMP': None, 'CLOSURES': None, 'IES': None, 'CAMERA_MEDIUM': None, 'MANIFOLD': None, 'DENSE': lambda density: density}
+    'LAMP': None, 'CLOSURES': None, 'IES': None, 'CAMERA_MEDIUM': None, 'MANIFOLD': None, 'DENSE': lambda density: density,
+    'ROUGH_GLASS': lambda share: share, 'METAL': lambda metallic: metallic}
 NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT',
-    'DENSE')
+    'DENSE', 'ROUGH_GLASS', 'METAL')
 # Surface: expressions of its normal, albedo, metallic, roughness, emissive, transparency, ior, specular tint, specular
 # level, coverage, absorption, density, scattering color, translucent color, sheen color and roughness, and anisotropy,
 # its rotation and tangent, the last six of which a program carries only marked
@@ -3930,7 +3931,13 @@ class Flex(bpy.types.RenderEngine):
             if not emitted: return surface
             surface, first = fold(unanimated(surface)), len(ops)
             # Its volume's density, or its subsurface scattering's: scenes marking none compile media out
+            plain = surface
             if nonzero(surface[11]): surface = [*surface[:11], ('DENSE', surface[11]), *surface[12:]]
+            # Its share transmitted where it is rough too, and its metal: code compiled for a scene marking neither leaves
+            # out what rough glass and metal alone need
+            if nonzero(surface[5]) and nonzero(surface[3]):
+                surface = [*surface[:5], ('ROUGH_GLASS', surface[5]), *surface[6:]]
+            if nonzero(surface[2]): surface = [*surface[:2], ('METAL', surface[2]), *surface[3:]]
             # Its translucent color, sheen and anisotropy only marked: scenes without them run programs that compile
             # them out
             if len(surface) == 28 and not marks(surface[25], 'COAT'): surface = surface[:25]  # Its coat
@@ -3978,15 +3985,19 @@ class Flex(bpy.types.RenderEngine):
             ops[first:first] = prefix
             # Opaque where it covers and passes nothing whatever the point: coverage 1, and ior not 1 or transparency 0;
             # a mix where its closures each are, its row's blended ior passing for none of theirs
-            scalar = lambda k: None if isinstance(surface[k], tuple) else numpy.float32(triple(surface[k])[0])
+            scalar = lambda k: None if isinstance(plain[k], tuple) else numpy.float32(triple(plain[k])[0])
             opaque = scalar(9) == 1 and (scalar(6) not in (None, 1) or scalar(5) == 0) and (not prefix or shut)
             # A caster of manifold sampling, whose paths through it the walk drops for SMS's: only where SMS evaluates
             # the very BSDF the walk would there, whatever the point: one closure covering whole, of transmission,
-            # ior and low roughness constant, its normal neither mapped nor bumped, isotropic and uncoated
+            # ior, dispersion and low roughness constant, its normal neither mapped nor bumped, isotropic and uncoated,
+            # reading of the Light Path the camera's and shadow rays' flags and the ray's length alone: SMS sums x's lobes,
+            # their kinds
             caster = (not prefix and scalar(9) == 1 and scalar(5) not in (None, 0) and scalar(6) not in (None, 1)
                 and scalar(3) is not None and scalar(3) <= 0.15 and isinstance(surface[0], tuple)
                 and surface[0] == ('NORMAL',) and not (len(surface) > 16 and marks(surface[16], 'ANISOTROPIC'))
-                and not (len(surface) > 25 and marks(surface[25], 'COAT')))
+                and not (len(surface) > 25 and marks(surface[25], 'COAT'))
+                and not any(e[0] == 'LIGHT_PATH' and e[1] not in (0, 1, 8) or e[0] == 'DISPERSION' and isinstance(
+                    e[1], tuple) for e in walked(surface)))
             hints[first] = max(emitted, 1e-6 if isinstance(surface[4], tuple) else 0)
             return hints[first], first, int(opaque) | (64 * int(caster))
         rows = {None: program(GRAY)}  # Rows of the surface each material renders; an empty slot renders gray
