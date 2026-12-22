@@ -990,7 +990,7 @@ def bounds(expression, boxes, memo):
 GLOW_COLLISIONS = 4
 def limitless(material, boxes):  # Of such a volume, the first node of no largest value of those it is made of, as words
     def first(socket):  # Its node where its value is limitless and none of its inputs' is
-        link = next((link for link in socket.links if link.is_valid and not link.is_muted), None)
+        link = fed(socket)
         if not link or socket.type != 'SHADER' and all(numpy.isfinite(v).all() for v in bounds(fold(unanimated(resolve(
                 socket))), boxes, {})): return None
         inner = next(filter(None, map(first, link.from_node.inputs)), None)
@@ -1659,8 +1659,35 @@ def offset(seed, dimensions, point, w):
     shifts = [100 + 100 * hashed(bits(seed), *[bits(axis)] * (dimensions > 1)) for axis in range(dimensions)]
     return ('ADD', point, numpy.array((shifts + [0, 0])[:3])), ('ADD', w, shifts[3] if dimensions == 4 else 0)
 
+# The link an input takes its value by, if any, as Blender: none that is muted, or invalid, which closes a cycle, nor
+# one through reroutes and muted nodes that begins at none, nor through them and groups at a Shader to RGB, which
+# Cycles, having no such node, leaves out with its links
+def fed(socket, groups=()):
+    link = linked_by(socket)
+    if not link or severed(socket, groups): return None
+    if not (link.from_node.type == 'REROUTE' or link.from_node.mute): return link
+    return link if any(fed(passed, groups) for passed in passing(link)) else None
+
+def linked_by(socket):
+    return next((link for link in socket.links if link.is_valid and not (socket.is_output or link.is_muted)), None)
+
+def passing(link):  # The inputs a reroute or muted node passes on as the output linked
+    return [passed.from_socket for passed in link.from_node.internal_links if passed.to_socket == link.from_socket] \
+        if link.from_node.mute else [link.from_node.inputs[0]]
+
+def severed(socket, groups):
+    if not (link := linked_by(socket)): return False
+    node = link.from_node
+    if node.mute or node.type == 'REROUTE': return any(severed(passed, groups) for passed in passing(link))
+    if node.type == 'SHADERTORGB': return bool(skipped(node, value=True))
+    index = [*node.outputs].index(link.from_socket) if node.type in ('GROUP', 'GROUP_INPUT') else 0
+    if node.type == 'GROUP_INPUT': return bool(groups) and severed(groups[-1].inputs[index], groups[:-1])
+    inner = node.type == 'GROUP' and node.node_tree and next((inner for inner in node.node_tree.nodes if inner.type
+        == 'GROUP_OUTPUT' and inner.is_active_output), None)
+    return bool(inner) and severed(inner.inputs[index], (*groups, node))
+
 def point_of(node, value, default=('GENERATED',)):  # A texture node's point: its vector input's value where linked
-    return value if node.inputs[0].is_linked else default
+    return value if fed(node.inputs[0], SIDE['groups']) else default
 
 # Of a noise texture node of 1D to 4D points, at the generated point without a vector, as Cycles': its fractal, the
 # type of which the renderer numbers, at the point distorted by signed noise, for its color also at two offsets
@@ -2445,7 +2472,8 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
                 stand = types.SimpleNamespace(type='TEX_IMAGE' if op == 'texture' else 'TEX_ENVIRONMENT',
                     name=f'{op} of {path}', projection='FLAT' if op == 'texture' else 'EQUIRECTANGULAR',
                     image=on_main(lambda: bpy.data.images.load(path, check_existing=True), f"the image '{path}'"),
-                    projection_blend=0, inputs=[types.SimpleNamespace(is_linked=True)],
+                    projection_blend=0, inputs=[linked(types.SimpleNamespace(type='GIVEN', mute=False, outputs=[
+                        Default('Vector', 'VECTOR', None)]))],
                     interpolation=TEXTURE_INTERPOLATIONS[named.get('interp', 'smartcubic')],
                     extension=TEXTURE_WRAPS[named.get('wrap', 'periodic')])
                 point = vector(operands[1], ('SUBTRACT', 1, operands[2]), 0) if op == 'texture' else vector(*(
@@ -2558,8 +2586,8 @@ def floating(value):  # Whether it reads a float image, whose pixels its bounds 
         for x in e[1:])
 
 def unit(socket, groups):  # Whether its value stays within 0 and 1, by the output linked, or by its bounds
-    node, name = next(((link.from_node, link.from_socket.name) for link in socket.links if link.is_valid and not (
-        link.is_muted or link.from_node.mute)), (None, ''))
+    link = fed(socket, groups)
+    node, name = (link.from_node, link.from_socket.name) if link and not link.from_node.mute else (None, '')
     if node and (node.type == 'FRESNEL' or node.type == 'LAYER_WEIGHT' and not node.inputs['Normal'].is_linked or
         (node.type, name[:3]) in (('NEW_GEOMETRY', 'Bac'), ('LIGHT_PATH', 'Is ')) or node.type == 'TEX_IMAGE' and
         node.image and node.image.source == 'FILE' and node.image.file_format in ('PNG', 'JPEG') and not
@@ -2614,7 +2642,7 @@ def carried(material, meshes, spread={}):  # Per mesh its marked UV map and colo
         name, linked = asked_name(node), {k for k, output in enumerate(node.outputs) if output.is_linked}
         if node.type == 'SCRIPT': uv, color = True, {0, 1}
         if node.type == 'TEX_COORD' and node.outputs['UV'].is_linked or node.type == 'TEX_IMAGE' and not \
-                node.inputs['Vector'].is_linked or name == 'surface_uv_coordinate' or node.type == 'UVMAP' and linked \
+                fed(node.inputs['Vector']) or name == 'surface_uv_coordinate' or node.type == 'UVMAP' and linked \
                 and not name: uv = True
         elif node.type == 'VERTEX_COLOR' and not name: color |= linked
         elif name and linked: asked[node.type, name] = linked | asked.get((node.type, name), set())
@@ -2693,8 +2721,7 @@ NODES.update({kind: reading(kind, NODES.get(kind, lambda *_: ('UV',))) for kind 
     'ATTRIBUTE')})
 
 def resolve(socket, groups=()):
-    link = next((link for link in socket.links  # Invalid links close a cycle
-        if link.is_valid and not (socket.is_output or link.is_muted)), None)
+    link = fed(socket, groups)
     if not link and socket.type == 'SHADER': return BLACK
     if not link:  # A virtual socket has no value; an animated one is left to the interpreter, never baked
         value = triple(getattr(socket, 'default_value', 0))
@@ -2729,6 +2756,7 @@ def resolve(socket, groups=()):
         # A shader mix's factor too, but one within 0 and 1
         if node.type == 'MIX_RGB' or node.type == 'MIX' and node.clamp_factor or node.type == 'MIX_SHADER' and \
                 not unit(node.inputs[0], groups): inputs[0] = clamp(inputs[0])
+        SIDE['groups'] = groups
         value = NODES[node.type](node, inputs, index)
         if node.type in ('MATH', 'MIX_RGB') and node.use_clamp or node.type == 'MIX' and node.clamp_result:
             value = clamp(value)
@@ -3023,7 +3051,7 @@ def grid(name, kind):  # Of the domain or volume shaded, its grid of that name, 
 # 1 - factor and factor, its factor clamped, an Add Shader's both kept; no shader, an emission and a holdout none, as
 # the surface's own emission stands
 def closures(socket, groups=(), weight=1):
-    link = next((link for link in socket.links if link.is_valid and not (socket.is_output or link.is_muted)), None)
+    link = fed(socket, groups)
     if not link: return []
     node, output = link.from_node, link.from_socket
     if node.type == 'GROUP_INPUT':
@@ -3062,8 +3090,9 @@ def weighed(closures):
     if lone and len(closures) == 1: closures.append((('SUBTRACT', 1, closures[0][0]), BLACK, 1))
     return closures
 
-# Whether resolve() resolves a material's Volume socket, where volume shaders emit; and what it reads by name
-SIDE = {'volume': False, 'reads': {}}
+# Whether resolve() resolves a material's Volume socket, where volume shaders emit; what it reads by name;
+# and the groups around the node it makes the value of
+SIDE = {'volume': False, 'reads': {}, 'groups': ()}
 def sealed():
     SEALING['asked'] = True
     return SEALING['closed']
