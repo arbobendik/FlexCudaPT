@@ -2645,7 +2645,19 @@ def unit(socket, groups):  # Whether its value stays within 0 and 1, by the outp
     box = bounds(value, {}, {})
     return (box[0] >= 0).all() and (box[1] <= 1).all()
 
-SKIPPED = {}  # Nodes and outputs Flex does not know, as read, by the words the render's report names them in
+SKIPPED = {}  # Nodes and outputs Flex does not know, as read, and settings that change a picture and it passes over, by
+# the words the render's report names them in
+KINDS = 'diffuse', 'glossy', 'transmission', 'volume_scatter'  # Of rays an object may be hidden from
+def unread(depsgraph, hidden, limited):  # Of the scene's such settings, those it has: the kinds each object is hidden
+    # from and the lamps of fewer bounces than its own given; motion blur and passes a final render's alone
+    render, layer = depsgraph.scene.render, getattr(depsgraph, 'view_layer', None)
+    texts = ['transparent film'] * render.film_transparent
+    if depsgraph.mode == 'RENDER':
+        texts += ['motion blur'] * render.use_motion_blur + [f'the pass {p.name}' for p in (layer.bl_rna.properties
+            if layer else ()) if p.identifier.startswith('use_pass_') and not p.default
+            and getattr(layer, p.identifier)]
+    texts += [f"{hidden.count(kind)} objects hidden from {kind.split('_')[0]} rays" for kind in KINDS if kind in hidden]
+    return dict.fromkeys(texts + [f"the bounces of lamp '{name}'" for name in limited], True)
 def skipped(node, output='', value=None):  # The value read in its place, recorded
     tree = original(node).id_data
     owner = next((owner for owner in (*bpy.data.materials, *bpy.data.worlds, *bpy.data.lights) if owner.node_tree
@@ -2812,6 +2824,8 @@ def resolve(socket, groups=()):
             value = clamp(value)
     else:  # Alpha covers a share of the shader, emitting by it; the rest passes rays straight through, as in Cycles
         if node.type in ('HOLDOUT', 'LIGHT_ACCUMULATION'): skipped(node)
+        rough = {'BSDF_DIFFUSE': 'Roughness', 'BSDF_PRINCIPLED': 'Diffuse Roughness'}.get(node.type)
+        if rough and hasattr(node, 'id_data') and nonzero(get(rough)): skipped(node, rough)  # A script's has none
         albedo, metallic, roughness, emissive, strength, transparency, ior, absorption, density, scatter = (get(source)
             if isinstance(source, str) else source for source in SHADERS.get(node.type, ('Color', 0, 1, 0, 0, 0, 1))
             + VOLUMES.get(node.type, (1, 0, 0)))
@@ -3186,6 +3200,8 @@ def shade(material, program, filler=False):
     displaced = lambda surface: surface
     if output and output.inputs['Displacement'].is_linked:
         height = 'DOT_PRODUCT', resolve(output.inputs['Displacement']), ('NORMAL',)
+        if getattr(material, 'displacement_method', 'BUMP') != 'BUMP':
+            SKIPPED[f"the displacement of '{material.name}' (drawn as a bump)"] = True
         displaced = lambda surface: moved_to(surface, ('BUMP', ('NORMAL',), height, *(('SHIFTED', ('SHIFT', k),
             height) for k in (1, 2)), vector(1, 1, 0)), {}, 'NORMAL')
     surface = displaced(surface)
@@ -3529,6 +3545,7 @@ class Flex(bpy.types.RenderEngine):
         naming, meshes = {material: (names, []) for material, nodes in shading.items() if (names := {*map(asked_name,
             nodes)} - {''})}, set()
         tints = {}  # Each object's color and pass index, which its info tells: another, piped with it as if it moved
+        hidden, limited, most = [], [], depsgraph.scene.cycles.max_bounces  # What unread() names
         for instance in depsgraph.object_instances:
             ob = instance.object
             visible[0].append(ob.name)
@@ -3539,6 +3556,8 @@ class Flex(bpy.types.RenderEngine):
                     m.pass_index for m in slots), ob.hide_render, ob.show_instancer_for_render, ob.type == 'LIGHT'
                     and ob.data.use_shadow)
                 tints[ob.name] = *ob.color, ob.pass_index
+                hidden += [kind for kind in KINDS if not getattr(ob, 'visible_' + kind)]
+                limited += [ob.name] * (ob.type == 'LIGHT' and ob.data.cycles.max_bounces < most)
             # Each mesh of an object, as geometry nodes instance several under its name
             if naming and ob.data and (at := (ob.name, ob.data.as_pointer())) not in meshes:
                 meshes.add(at)
@@ -3665,7 +3684,7 @@ class Flex(bpy.types.RenderEngine):
                 for slot in ob.material_slots])))
         ops, hints = [], {}  # Steps of all programs; the light power hint of each by its first
         aside, tilings = ([], {}), {}  # The bakes' steps and hints, apart, which the renderer frees once baked; tiles
-        HAIRS.clear(), PROGRAMS.clear(), SKIPPED.clear()
+        HAIRS.clear(), PROGRAMS.clear(), SKIPPED.clear(), SKIPPED.update(unread(depsgraph, hidden, limited))
         shaded or (FOLDED.clear(), SOURCES.clear())  # An update keeps each folded chain's table, its key
         textures = dict(self.shape[2]) if shaded else {}  # First texel, width, height and mean per image and ramp
         texels = [numpy.ones(4, 'f')]  # Linear floats after a white texel: the renderer loads no empty array
@@ -4626,8 +4645,8 @@ class Flex(bpy.types.RenderEngine):
     def name_skipped(self):  # Said once each
         if new := [text for text in SKIPPED if text not in self.skipped]:
             self.skipped.update(new)
-            self.report({'WARNING'}, 'Flex: rendered without nodes it does not know, an input or a constant read in '
-                'their place: ' + ', '.join(new))
+            self.report({'WARNING'}, 'Flex: rendered without nodes and settings it does not know, a node\'s input or a '
+                'constant read in its place: ' + ', '.join(new))
 
     def ask(self, width, height, sampling, launches, settings, matrix, projection, camera=None, clip_end=None):
         right = matrix.col[0].xyz
