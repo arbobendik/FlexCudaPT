@@ -9235,3 +9235,31 @@ for preferences.device in ('OPTIX', 'VULKAN'):
         print('WALLS', preferences.device, scene.flex_light_paths, seen, flush=True)
         assert numpy.isclose(seen, 1, rtol=0.01), ('walls', preferences.device, scene.flex_light_paths, seen)
 preferences.device = device
+
+# Bidirectional tracing where a shadow ray passes what a path's ray does not, a Mix Shader by Is Shadow Ray: a floor of
+# albedo 0.5 under a sun of irradiance pi, through a pane black to a path's ray and of transmittance 0.5 to a shadow ray:
+# 0.5 * 0.5, by the light samples alone, which no light path may take from them
+scene = opened('shaded pane', (0, 0, 0))
+scene.flex_light_paths, scene.flex_restir = True, False
+scene.camera = add(bpy.data.cameras.new('shaded pane'), (0, 0, 1))
+shape('shaded floor', lambda bm: bmesh.ops.create_grid(bm, size=2), (0, 0, 0)).inputs['Base Color'].default_value = (
+    0.5, 0.5, 0.5, 1)
+for name, value in (('IOR', 1), ('Specular IOR Level', 0)):
+    bpy.data.materials['shaded floor'].node_tree.nodes['Principled BSDF'].inputs[name].default_value = value
+add(bpy.data.lights.new('shaded sun', 'SUN'), (0, 0, 0)).data.energy = math.pi
+shape('shaded pane', lambda bm: bmesh.ops.create_grid(bm, size=4), (0, 0, 2))
+tree = bpy.data.materials['shaded pane'].node_tree
+mixed, black, clear, rays = (tree.nodes.new('ShaderNode' + kind) for kind in ('MixShader', 'BsdfDiffuse',
+    'BsdfTransparent', 'LightPath'))
+black.inputs['Color'].default_value, clear.inputs['Color'].default_value = (0, 0, 0, 1), (0.5, 0.5, 0.5, 1)
+for output, input in ((rays.outputs['Is Shadow Ray'], mixed.inputs[0]), (black.outputs[0], mixed.inputs[1]),
+        (clear.outputs[0], mixed.inputs[2]), (mixed.outputs[0], tree.nodes['Material Output'].inputs['Surface'])):
+    tree.links.new(output, input)
+bpy.context.view_layer.update()
+engine = exported()
+engine.fallen, engine.report = [], print
+assert not Viewport.engine.unidirectional(engine, False, False, False), ('path traced instead', engine.fallen)
+for devices.device in ('OPTIX', 'VULKAN'):
+    seen = render().mean()
+    assert abs(seen / 0.25 - 1) < 0.01, ('shadow rays passed, bidirectionally', devices.device, seen)
+devices.device = 'OPTIX'
