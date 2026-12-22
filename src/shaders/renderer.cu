@@ -2000,6 +2000,9 @@ __device__ __forceinline__ Medium cameraMedium(const Scene& scene, float3 direct
 // The walk as direct callables the passes call, one per replay; their records hold the scene the hooks
 // read: the first pass's, the pass's; then the shift's, the pass's and the anchor's
 static __device__ FKDomain fkDomain(const Domain& dom);
+#if !defined(REGEN_MODULE) && !defined(WAVE_MODULE) && !defined(BDPT_MODULE)
+extern "C" __device__ void __direct_callable__pool(unsigned slot) { if (used(SUBSURFACE)) pool_hook(slot); }
+#endif
 #ifdef STANDIN // One walk for both, half as much to compile: its first frames wait for it; a replay gives no selection
 extern "C" __device__ Shift __direct_callable__walk(const Domain* dom, const Reservoir* r, float scale,
     Selection* sel) {
@@ -2124,7 +2127,11 @@ extern "C" __global__ void __raygen__lights() {
 }
 
 // Initial candidates: path trees of the pixel's primary hits, and the radiance seen right there
-extern "C" __global__ void __raygen__initial() { restir_initial_hook(optixGetLaunchIndex()); }
+// A scene of subsurface scattering's in a pool of paths instead, a launch index its slot, in the first callable
+extern "C" __global__ void __raygen__initial() {
+    if (used(SUBSURFACE)) optixDirectCall<void, unsigned>(0, optixGetLaunchIndex().x);
+    else restir_initial_hook(optixGetLaunchIndex());
+}
 
 // Denoiser input of the pixel and the motion of what it sees since the last denoised frame; its guides the means of its
 // paths' (guide in adapter.cuh), the normal the world's for OptiX; for DLSS, as Cycles' filter_guiding_preprocess_to_

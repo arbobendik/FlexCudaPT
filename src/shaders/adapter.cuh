@@ -194,7 +194,7 @@ static __device__ unsigned guideSlot() { // The deferred slot of the active path
     const unsigned t = threadIndex();
     return hookScene().waveResume ? hookScene().wavePerm[t] : t;
 #else
-    return threadIndex();
+    return used(SUBSURFACE) ? hookScene().poolPixels[threadIndex()] : threadIndex();
 #endif
 }
 static __device__ unsigned guided() { // The pixel the initial pass's thread walks
@@ -830,16 +830,20 @@ static __device__ float3 fcptMissed(int2 p, FKDomain dom, float scale) {
 // Added to the pixel's sum: the initial pass's with its sample counted, the spatial pass's without; through a custom
 // camera times the throughput of the pixel's own sample, which its own thread stored as the initial pass drew it. A
 // bidirectional launch's atomically, as other pixels' light paths splat onto it meanwhile
-static __device__ void fcptAddColor(int2 p, float4 color) {
-#ifdef BDPT_MODULE
+static __device__ void addAtomically(int2 p, float4 color) {
     float4& total = hookScene().accumulation[pixelIndex(p)];
     atomicAdd(&total.x, color.x), atomicAdd(&total.y, color.y), atomicAdd(&total.z, color.z);
     atomicAdd(&total.w, color.w);
+}
+static __device__ void fcptAddColor(int2 p, float4 color) {
+#ifdef BDPT_MODULE
+    addAtomically(p, color);
 #else
 #ifdef EXTENDED
     const float3 through = hookScene().lensed ? hookScene().lensed[pixelIndex(p)] : make_float3(1, 1, 1);
     color = make_float4(color.x * through.x, color.y * through.y, color.z * through.z, color.w);
 #endif
+    if (used(SUBSURFACE)) return addAtomically(p, color); // A pool's slots may hold several paths of a pixel
     float4& sum = hookScene().accumulation[pixelIndex(p)];
     sum = make_float4(sum.x + color.x, sum.y + color.y, sum.z + color.z, sum.w + color.w);
 #endif
@@ -849,13 +853,26 @@ static __device__ unsigned fcptQueuedShifts(unsigned index) { return hookScene()
 // which counts from the threads; each item's colour stored for the gather kernel to add in sample order
 static __device__ bool fcptRegenerates() { return hookScene().items != 0; }
 static __device__ unsigned fcptTakeItem() {
-    const unsigned item = atomicAdd(hookScene().queue, 1u);
+    const unsigned items = used(SUBSURFACE) ? hookScene().poolItems : hookScene().items; // A pool's its own
+    const unsigned item = atomicAdd(used(SUBSURFACE) ? hookScene().poolCounts : hookScene().queue, 1u);
 #ifdef REGEN_MODULE
     if (used(OUTPUTS) && hookScene().outputs)
         told()[threadIndex()].sample = hookScene().frame + item / (hookScene().width * hookScene().height);
 #endif
-    return item < hookScene().items ? item : NONE;
+    return item < items ? item : NONE;
 }
+// The pool of a scene of subsurface scattering: a slot's path between two launches, a launch index its slot
+static __device__ __forceinline__ bool fcptPools() { return used(SUBSURFACE); }
+template <class T> static __device__ bool fcptPoolLoad(unsigned slot, T* path) {
+    static_assert(sizeof(T) <= POOL_BYTES && alignof(T) <= 16, "a pool's path within its slot");
+    if (hookScene().poolHeld[slot]) *path = *(const T*)(hookScene().pool + size_t(slot) * POOL_BYTES);
+    return hookScene().poolHeld[slot];
+}
+template <class T> static __device__ void fcptPoolSave(unsigned slot, const T& path, bool on) {
+    if (on) *(T*)(hookScene().pool + size_t(slot) * POOL_BYTES) = path, atomicAdd(hookScene().poolCounts + 1, 1u);
+    hookScene().poolHeld[slot] = on;
+}
+static __device__ void fcptPoolPixel(unsigned slot, unsigned pixel) { hookScene().poolPixels[slot] = pixel; }
 static __device__ void fcptStorePathColor(unsigned item, float4 color) { hookScene().regenerated[item] = color; }
 #ifdef WAVE_MODULE
 // A wave path's state, at its index in states of the walk's own size, and its key, alone where the path ended

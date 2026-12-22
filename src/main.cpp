@@ -532,6 +532,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         CHECK(optixProgramGroupCreate(context, &sms, 1, &groupOptions, nullptr, nullptr, &group));
 #endif
     };
+    const auto waxen = [](const Params& params) { // A scene of subsurface scattering, whose initial pass is a pool
+        return params.ops[SUBSURFACE >> 6] >> (SUBSURFACE & 63) & 1; };
     const auto linked = [&](Tier& tier) { // Its programs and pipeline
         for (unsigned pass = 0; pass < PASSES; ++pass) {
             OptixProgramGroupDesc desc{.kind = OPTIX_PROGRAM_GROUP_KIND_RAYGEN,
@@ -547,7 +549,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             .callables = {.moduleDC = tier.module, .entryFunctionNameDC = "__direct_callable__walk"}};
         CHECK(optixProgramGroupCreate(context, &callable, 1, &groupOptions, nullptr, nullptr,
             &tier.groups[PASSES + 1]));
-        if (!tier.quick) callable.callables.entryFunctionNameDC = "__direct_callable__first"; // Else one for both
+        if (waxen(tier.params)) callable.callables.entryFunctionNameDC = "__direct_callable__pool";
+        else if (!tier.quick) callable.callables.entryFunctionNameDC = "__direct_callable__first"; // Else one for both
         CHECK(optixProgramGroupCreate(context, &callable, 1, &groupOptions, nullptr, nullptr,
             &tier.groups[PASSES + 2]));
         const bool lamped = tier.params.ops[LAMP >> 6] >> (LAMP & 63) & 1; // Lamps met, of a scene with lamps alone
@@ -744,7 +747,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // samples at most; otherwise all of the view's arrays are freed and allocated zeroed. So does the view after a new
     // scene, persisting the last one only if it has as many triangles. A persisted view starts from the reservoirs the
     // last view starting over ended with, against the scene they were traced in, and jumps by that view's camera.
-    // persist: 1 where its reservoirs run on over an animation's frames, 2 at a later moment of a frame's shutter
+    // persist: 1 where its reservoirs run on over an animation's frames, 2 at a later moment of a frame's shutter,
+    // 3 at its first
     // DLSS's Upscale Mode and the output's size, DLSS's upscaled, apart from the scene's settings: the host's alone, as
     // is whether it traces bidirectionally, by its own module, without ReSTIR, regeneration or waves (bit 0), whether its
     // scene has volumes (bit 1) and, past them, the light paths per sample asked; whether its film is transparent;
@@ -1409,6 +1413,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (!(persist && reused)) scene.frame = 0; // Random numbers repeat per view, run on where they persist
             scene.camera = view.camera, scene.cameraProjection = view.projection;
             scene.settings = view.settings, scene.box = view.box;
+            if (scene.pool) CHECK(cuMemsetD32((CUdeviceptr)scene.poolHeld, 0, POOL_SLOTS)); // The last view's paths
             CHECK(cuMemsetD32((CUdeviceptr)scene.accumulation, 0, 4 * pixels));
             if (scene.clear) CHECK(cuMemsetD32((CUdeviceptr)scene.clear, 0, pixels));
             if (scene.outputs) CHECK(cuMemsetD32((CUdeviceptr)scene.outputs, 0, 8 * pixels));
@@ -1433,8 +1438,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         scene.width = view.width, scene.height = view.height;
         // The closure slots of the largest launch's threads, each its scene's most closures: the queued shifts' jobs
         // only where ReSTIR runs them, else a pixel's thread, the regenerating launch's too (width x height x 1)
-        const size_t threads = std::max(pixels * *std::max_element(depths, depths + PASSES),
-            jobs[1] * size_t(restir != 0)) * (view.bidirectional ? 2 : 1); // A bidirectional launch's light paths'
+        const size_t threads = std::max({pixels * *std::max_element(depths, depths + PASSES), size_t(POOL_LEAST),
+            jobs[1] * size_t(restir != 0)}) * (view.bidirectional ? 2 : 1); // A bidirectional launch's light paths'
         // vertices in a second slot each
         if (scene.closureCount && threads * scene.closureCount > closureSlots) {
             if (scene.closures) release((CUdeviceptr)scene.closures);
@@ -1465,16 +1470,22 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (warm && !held) held = copy((CUdeviceptr)scene.accumulation);
             [[maybe_unused]] bool waving = false; // This sample's paths in waves, of the tier's wave module
             swapSpecial(), swapNative(); // The faster module once compiled, before each batch too
+            const bool pooled = waxen(params) && !view.bidirectional; // Its initial pass in the pool, neither in waves nor
+            // regenerating
+            if (pooled && !scene.pool) scene.pool = (unsigned char*)allocate(size_t(POOL_SLOTS) * POOL_BYTES),
+                scene.poolHeld = zeros<unsigned>(POOL_SLOTS), scene.poolPixels = zeros<unsigned>(POOL_SLOTS),
+                scene.poolCounts = zeros<unsigned>(2);
+            scene.poolItems = unsigned(pixels) * view.settings.paths;
 #ifndef VK_VERSION_1_0
             // Regenerating once the tier's regenerating module compiled, begun at the view's first launch on the tier
             // Not on a stand-in, nor on a native tier without its own regenerating half (adopted before
             // that half was stored): its regenerated samples would run another tier's code than its others
-            if (regenerating && (current == special || (current == native && !native->regenPtx.empty()))
+            if (regenerating && !pooled && (current == special || (current == native && !native->regenPtx.empty()))
                 && !current->regenModule) beginRegen(*current);
             // Its wave module begun beside it, so the switch finds waves compiled when it first asks for them; the
             // native tier's as soon as it is adopted, still compiling, so that its waves are compiled as it takes over,
             // a ReSTIR view's too, which waves without regenerating
-            if (!waveOff && (waveDepth >= 0 || trial.warm || samples - done >= 12)) {
+            if (!waveOff && !pooled && (waveDepth >= 0 || trial.warm || samples - done >= 12)) {
                 if (regenerating && current == special) beginWave(*special, restir);
                 if (waveEligible && native && !native->wavePtx.empty() && !helper) beginWave(*native, restir);
             }
@@ -1482,8 +1493,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // wave module compiled: begun when forced, or when the switch asks, on a tier final for now, special or
             // native; the view regenerating meanwhile. The switch's trial: waves, regenerating launches, waves,
             // regenerating launches, each sample timed, then the faster
-            const bool compiledRegen = regenerating && current->regenModule && compiled(current->regenModule);
-            const bool canWave = compiledRegen || (waveEligible && restir && (current == special || (current == native && !native->wavePtx.empty())));
+            const bool compiledRegen = regenerating && !pooled && current->regenModule && compiled(current->regenModule);
+            const bool canWave = compiledRegen || (waveEligible && !pooled && restir && (current == special || (current == native && !native->wavePtx.empty())));
             const bool ready = waveAuto && canWave && (current == special || current == native) && (trial.warm
                 || samples - done >= 12); // Asked only with the samples for it: a wave, two of each, four at a time
             if (ready && (trial.tier != current || trial.width != view.width || trial.height != view.height || trial.restir != restir))
@@ -1635,6 +1646,22 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                         .hitgroupRecordCount = 3, .callablesRecordBase = bdptSampleBase,
                         .callablesRecordStrideInBytes = sizeof(bdptSample), .callablesRecordCount = 1}; // Its sample's
                     CHECK(optixLaunch(b.pipeline, nullptr, launch, sizeof(params), &own, view.width, view.height, 1));
+                    continue;
+                }
+                if (pass == PASS_INITIAL && pooled) { // Launches until each item's path has ended or is held by its
+                    // slot, to go on beside the next sample's; until none is after the last sample, each of DLSS's and a
+                    // shutter's request, past which the scene may move.
+                    // Approximation: a held path ends with the custom camera's throughput and the guides' slot of its
+                    // pixel's next sample
+                    const unsigned slots = std::clamp(unsigned(pixels), POOL_LEAST, POOL_SLOTS);
+                    const bool last = done + 1 >= samples || view.settings.denoise == 3
+                        || (request.persist > 1 && launched + 1 >= request.launches);
+                    CHECK(cuMemsetD32((CUdeviceptr)scene.poolCounts, 0, 2));
+                    for (unsigned counts[2] = {}; counts[0] < scene.poolItems || (last && counts[1]);) {
+                        CHECK(cuMemsetD32((CUdeviceptr)(scene.poolCounts + 1), 0, 1));
+                        CHECK(optixLaunch(pipeline, nullptr, launch, sizeof(params), &sbt, slots, 1, 1));
+                        CHECK(cuMemcpyDtoH(counts, (CUdeviceptr)scene.poolCounts, sizeof(counts)));
+                    }
                     continue;
                 }
 #ifndef VK_VERSION_1_0
