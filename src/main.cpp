@@ -26,6 +26,8 @@
 #include <signal.h>
 #include <sys/wait.h>
 #include <atomic>
+#include <fstream>
+#include <sstream>
 #ifndef VK_VERSION_1_0
 #include "native.h"
 #include "sortpaths.h"
@@ -63,6 +65,47 @@ constexpr size_t PARAMS_SIZE = offsetof(Params, noise) + sizeof(unsigned); // An
 enum { SCENE, REQUEST, UPDATE, STEPS };
 // The wave module's registers a thread: less of the walk's state spills; the native helper's compile of it alike
 constexpr unsigned WAVE_REGISTERS = 192;
+
+inline std::string cacheDirectory() { // OptiX's
+    const char* set = std::getenv("OPTIX_CACHE_PATH");
+    return set ? set : "/var/tmp/OptixCache_" + std::string(getpwuid(getuid())->pw_name);
+}
+#ifndef VK_VERSION_1_0
+// A process behind all else, ended once a tenth of the main memory is left
+inline void recede() {
+    nice(19), std::thread([] {
+        for (;; std::this_thread::sleep_for(std::chrono::seconds(1))) {
+            const std::string memory = read("/proc/meminfo");
+            const auto size = [&](const std::string& name) {
+                return std::atol(memory.c_str() + memory.find(name) + name.size()); };
+            if (!memory.empty() && size("MemAvailable:") < size("MemTotal:") / 10) std::_Exit(0);
+        }
+    }).detach();
+}
+// The op sets of the user's last scenes, a line each, the latest first, kept in the cache's directory: after a line of
+// the stand-ins and the driver OptiX's cache holds their compiles of
+constexpr size_t SETS = 8;
+inline std::vector<std::string> recentSets() {
+    std::istringstream text(read(cacheDirectory() + "/flex-sets"));
+    std::vector<std::string> lines;
+    for (std::string line; std::getline(text, line);) lines.push_back(line);
+    return lines;
+}
+inline void storeSets(const std::vector<std::string>& lines) { // Whole or not at all, whoever else writes
+    const std::string path = cacheDirectory() + "/flex-sets", part = path + "." + std::to_string(getpid());
+    if (std::ofstream file(part); file) for (const std::string& line : lines) file << line << '\n';
+    std::error_code absent;
+    std::filesystem::rename(part, path, absent);
+}
+inline std::string standins() {
+    const auto hash = [](const unsigned char* ptx, unsigned length) {
+        return std::to_string(std::hash<std::string_view>{}({(const char*)ptx, length})) + ' '; };
+    std::string driver = driverVersion();
+    std::erase(driver, '\n');
+    return hash(build_standin_ptx, build_standin_ptx_len) + hash(build_extended_standin_ptx,
+        build_extended_standin_ptx_len) + driver;
+}
+#endif
 
 int main(int, char** argv) { // Usage: renderer file parent < scenes, requests > an answer per request, sums in the file
 #ifndef VK_VERSION_1_0
@@ -128,6 +171,18 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         // cache, the survivor among them: by a lock of the shared directory. It waits holding no GPU memory, and
         // leaves the modules to the renderers if the wait runs out
         if (!locked(shared / "flex-helper.lock", 1)) return 0;
+    }
+#endif
+#ifndef VK_VERSION_1_0
+    // As the add-on starts: after an update of it or the driver, the stand-ins of the last scenes' op sets are compiled
+    // into OptiX's cache, one after another on one thread, so that the first scene opened finds its own
+    const bool warming = argv[1] && !std::strcmp(argv[1], "sets");
+    if (warming) {
+        const std::vector<std::string> sets = recentSets();
+        if (sets.size() < 2 || sets[0] == standins()) return 0;
+        if (flock(open((cacheDirectory() + "/flex-sets.lock").c_str(), O_CREAT | O_RDWR, 0644), LOCK_EX | LOCK_NB))
+            return 0; // Another Blender's does
+        recede();
     }
 #endif
     // CUDA + OptiX contexts
@@ -200,6 +255,24 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         for (OptixModule module : modules) if (module) CHECK(optixModuleDestroy(module));
         CHECK(optixDeviceContextDestroy(context));
         CHECK(cuCtxDestroy(cuda));
+        return 0;
+    }
+    if (warming) {
+        for (const std::string& set : recentSets()) {
+            Params params{};
+            int rare;
+            if (std::sscanf(set.c_str(), "%llu %llu %d", &params.ops[0], &params.ops[1], &rare) != 3 || rare > 1)
+                continue; // The first line
+            const OptixModuleCompileBoundValueEntry bound{0, sizeof(params.ops), &params};
+            const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
+            OptixModule module;
+            CHECK(optixModuleCreate(context, &options, &compile, (const char*)(rare ? build_extended_standin_ptx
+                : build_standin_ptx), rare ? build_extended_standin_ptx_len : build_standin_ptx_len, nullptr, nullptr,
+                &module));
+            CHECK(optixModuleDestroy(module));
+        }
+        std::vector<std::string> sets = recentSets(); // As scenes opened meanwhile left them
+        if (!sets.empty()) sets[0] = standins(), storeSets(sets);
         return 0;
     }
 #endif
@@ -325,9 +398,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     if (waveEnv && !waveOff) waveDepth = waveStops = std::atoi(waveEnv);
     unsigned waveModules = 0; // Wave modules begun since the renderer started, answered
     const bool waveSort = !std::getenv("FLEX_WAVE_NOSORT");
-    const char* cacheDirectory = std::getenv("OPTIX_CACHE_PATH");
-    const std::string cache = cacheDirectory ? std::string(cacheDirectory)
-        : "/var/tmp/OptixCache_" + std::string(getpwuid(getuid())->pw_name);
+    const std::string cache = cacheDirectory();
     for (unsigned k = 0; k < std::max(1u, std::thread::hardware_concurrency()); ++k) std::thread([&workers] {
         std::unique_lock lock(workers.mutex);
         while (true) {
@@ -810,6 +881,19 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         scene.waveState = scene.waveRestir = nullptr, scene.waveKeys = scene.wavePerm = nullptr;
     };
 #endif
+#ifndef VK_VERSION_1_0
+    std::string remembered; // The op set this renderer added to them
+    const auto remember = [&](const Params& params) { // Its op set the last scene's, for the one its edits had before
+        std::vector<std::string> sets = recentSets();
+        if (sets.empty()) sets.push_back(standins());
+        const std::string set = std::to_string(params.ops[0]) + ' ' + std::to_string(params.ops[1]) + ' '
+            + char('0' + extended(params));
+        std::erase(sets, remembered);
+        remembered = std::erase(sets, set) ? "" : set, sets.insert(sets.begin() + 1, set);
+        if (sets.size() > SETS + 1) sets.resize(SETS + 1);
+        storeSets(sets);
+    };
+#endif
     // The scene's module of the op set next: another's its own, one still compiling taken back, a stand-in rendering
     // as it compiles, or without one awaited; meanwhile, what else changed loads as those compile
     const auto retier = [&](const Params& next, const auto& meanwhile) {
@@ -817,6 +901,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         Tier* last = nullptr; // The last op set's stand-in: dropped once replaced
         bool early = false; // Its module compiled at once, as Vulkan's: its pipeline linked as the rest loads
         if (another) { // Another op set
+#ifndef VK_VERSION_1_0
+            if (tiered) remember(next);
+#endif
             if (special) retiring.push_back(special);
             const auto again = std::find_if(retiring.begin(), retiring.end(),
                 [&](const Tier* tier) { return !tier->quick && tier->ptx.empty()
