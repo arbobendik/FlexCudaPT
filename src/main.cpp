@@ -1210,7 +1210,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 CHECK(cuMemcpyDtoH(materials.data(), (CUdeviceptr)scene.materials, materials.size() * sizeof(Material)));
             }
             if (kind == SCENE) scene.environmentCdf = {}, scene.cdfWidth = scene.cdfHeight = 0; // Freed with its arrays
-            if (kind != UPDATE) sky = 0;
+            if (kind == SCENE || !(next.ops[SKY >> 6] >> (SKY & 63) & 1)) sky = 0; // Kept while its world is as it was
             if (kind != UPDATE && scene.environmentWidth) { // The world over its grid, 64 rows a launch, and its CDF
                 const unsigned width = scene.environmentWidth, height = scene.environmentHeight;
                 LuminanceCDF luminance{width, height};
