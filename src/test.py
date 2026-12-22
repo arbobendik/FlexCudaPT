@@ -5549,6 +5549,34 @@ grown.modifiers['hair'].show_render, green.hide_render = False, True
 assert all(hue(render_on(device), 0) == hue(render_on(device), 1) == 0 for device in ('OPTIX', 'VULKAN')), 'hidden'
 preferences.device = 'OPTIX'
 
+# Strands, a volume no surface bounds, the camera within it, and a lamp are drawn on once a value of another object's
+# material changes: a kept viewport, piped steps alone, which read no mesh, draws as a viewport anew, bit for bit, on both
+# backends. So where denoising is on as the value changes, whose marks are more than the scene's, then off again, which
+# pipes nothing
+scene = opened('kept strands', sky=(0, 0, 0))
+scene.flex_preview_samples, scene.flex_preview_denoise, scene.flex_preview_restir = 2, False, False
+scene.camera = add(bpy.data.cameras.new('kept strands'), (0, 0, 3))
+add(bpy.data.lights.new('kept strands', 'POINT'), (1, 1, 2)).data.energy = 100
+floor = shape('kept floor', lambda bm: bmesh.ops.create_grid(bm, size=2), (0, 0, -1)).inputs['Base Color']
+thick = bpy.data.hair_curves.new('kept strands')
+thick.add_curves([2])
+thick.points.foreach_set('position', (-0.5, 0, 0, 0.5, 0, 0))
+(thick.attributes.get('radius') or thick.attributes.new('radius', 'FLOAT', 'POINT')).data.foreach_set('value', [0.2] * 2)
+add(thick, (0, 0, 0))
+shape('kept fog', lambda bm: bmesh.ops.create_cube(bm, size=8), (0, 0, 0))
+fog = bpy.data.materials['kept fog'].node_tree
+fog.links.new(fog.nodes.new('ShaderNodeVolumeAbsorption').outputs[0], fog.nodes['Material Output'].inputs['Volume'])
+fog.links.remove(fog.nodes['Material Output'].inputs['Surface'].links[0])
+fog.nodes['Volume Absorption'].inputs['Density'].default_value = 0.2
+for preferences.device in ('VULKAN', 'OPTIX'):
+    floor.default_value, scene.flex_preview_denoise = (0.8, 0.8, 0.8, 1), False
+    view_of(held := Viewport(), bpy.context.evaluated_depsgraph_get())
+    floor.default_value, scene.flex_preview_denoise = (0.2, 0.2, 0.8, 1), True
+    view_of(held, edited(bpy.data.materials['kept floor']))
+    scene.flex_preview_denoise, still = False, updated(bpy.context.evaluated_depsgraph_get(), scene)
+    assert numpy.array_equal(view_of(held, still), view_of(Viewport(), bpy.context.evaluated_depsgraph_get())), \
+        ('kept over steps', preferences.device)
+
 # No light gets past faces whose smooth normals tilt off them: a wall whose normals tilt 60 degrees toward a light
 # behind it, in the wedge between its face and its shading plane, reads exactly 0 at 256 samples under a black sky, on
 # both backends; the light moved in front lights it

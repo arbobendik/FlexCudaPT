@@ -741,6 +741,7 @@ inline void updateSteps(Scene& scene, Loaded& loaded) {
     unsigned count;
     receive(&count, sizeof(count), 1);
     update(scene.ops, 0, loaded.rows, loaded.ops.data());
+    loaded.ops.resize(count); // Its marks may be more or fewer than the last's, as the views' denoising changed
     receive(loaded.ops.data() + loaded.rows, sizeof(Op), count - loaded.rows);
     std::vector<float4> only; // Texels only bakes read, sent again for bakes to run again: first flagged in bit 31
     for (unsigned table[2]; receive(table, sizeof(table), 1) && table[1];)

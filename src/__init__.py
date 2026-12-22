@@ -3234,6 +3234,7 @@ class Flex(bpy.types.RenderEngine):
         self.manifold = 0  # Its views' starting guesses of caustics' specular manifold sampling, 0 where off
         self.custom, self.lensing = False, 0  # Of its custom camera: what its program holds; the program's first step
         self.shape = None  # Of the scene last piped: its steps' codes, rows' programs, opacity and emission, textures
+        self.meshed = False, 0, False  # What its meshes held: a volume of no surface, strands, any volume
         self.kept = {}  # Of the scene last piped, the rows a later export may take again, by their keys
         self.cuts, self.placed, self.piped = {}, [], 0  # Of the scene last piped: what each row was cut over, each
         # unit's place (first texel of tiles, key, texture, program's hint and steps, value); texels piped before bakes
@@ -4131,10 +4132,12 @@ class Flex(bpy.types.RenderEngine):
         bakes, again = [k + rows for k in bakes], [k + rows for k in again]  # The bakes' steps after the materials'
         ops = [(code, texel + piped, width, height & ~(1 << 28)) if (code == 0 or NAMES[code & CODE] in READS)
             and height >> 28 & 1 else (code, texel, width, height) for code, texel, width, height in ops + aside[0]]
-        ops += [(CODES[name], 0, 0, 0) for name, any in (('MEDIUM', varying or lone),
-            ('CURVES', sum(map(len, hairs))), ('WORLD', box), ('SKY', grid[0]), ('PANORAMA', panoramic),
+        if not shaded: self.meshed = bool(varying or lone), sum(map(len, hairs)), bool(volumes)
+        sole, strands, media = self.meshed  # Steps alone read no mesh: as in the scene last piped
+        ops += [(CODES[name], 0, 0, 0) for name, any in (('MEDIUM', sole),
+            ('CURVES', strands), ('WORLD', box), ('SKY', grid[0]), ('PANORAMA', panoramic),
             ('WORLD_PATH', world_path), ('GUIDED', self.denoising), ('DLSS_GUIDED', self.denoising == 3),
-            ('LAMP', lights), ('CAMERA_MEDIUM', volumes or box), ('MANIFOLD', has_caster and self.manifold != 0)) if any]
+            ('LAMP', lights), ('CAMERA_MEDIUM', media or box), ('MANIFOLD', has_caster and self.manifold != 0)) if any]
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
             if self.varying or shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != \
                     self.hairs or any(  # textures, and hair tables,
