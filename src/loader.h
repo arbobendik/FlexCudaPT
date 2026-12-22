@@ -20,14 +20,29 @@
 #include <fcntl.h>
 #include <unistd.h>
 inline bool serving = false; // Whether this process is a renderer, no probe or helper, whose input may be a renderer's
-// Ends on a fatal error. A renderer's answers end at once, by which the extension reports it stopped, while a reader in
-// its place, its threads and memory gone, takes its input to the end: a write cut off would leave Blender no result
-[[noreturn]] inline void fail() {
-    if (serving && dup2(open("/dev/null", O_WRONLY), 1) == 1) execl("/bin/sh", "sh", "-c", "cat; exit 1", nullptr);
+inline size_t memory_used = 0, memory_peak = 0; // Of the scene's allocations
+inline size_t memory_had = 0, memory_free = 0; // The device's free before any scene, and as last seen
+
+// Ends on a fatal error, asked: the bytes it found no memory for. A renderer tells the extension why in place of an
+// answer, unbuffered as one may be half written: the error and the MiB free before the scene, now, and asked for. Its
+// answers end at once, by which the extension reports it stopped, while a reader in its place, its threads and memory
+// gone, takes its input to the end: a write cut off would leave Blender no result
+[[noreturn]] inline void fail(int error, size_t asked = 0) {
+    static std::atomic_flag failed;
+    while (failed.test_and_set()) pause(); // Another thread's failure ends this one
+    if (size_t total; serving) {
+        cuMemGetInfo(&memory_free, &total); // As last seen where the error broke the context
+        const struct { int error; float had, free, asked; } words{error, memory_had / 1048576.0f,
+            memory_free / 1048576.0f, asked / 1048576.0f};
+        const int none = open("/dev/null", O_WRONLY);
+        if (write(1, &words, sizeof(words)) == sizeof(words) && dup2(none, 1) == 1)
+            execl("/bin/sh", "sh", "-c", "cat; exit 1", nullptr);
+    }
     std::_Exit(1);
 }
-#define CHECK(call) do { int error = (call); if (error) { \
-    std::fprintf(stderr, "%s failed (%d)\n", #call, error); fail(); } } while (0)
+#define CHECK_OF(call, asked) do { int error = (call); if (error) { \
+    std::fprintf(stderr, "%s failed (%d)\n", #call, error); fail(error, asked); } } while (0)
+#define CHECK(call) CHECK_OF(call, 0)
 
 // Count items of size piped in by the extension into data. Its pipe ends only once the extension is gone, closed,
 // crashed or killed, when the renderer ends too, whatever it was reading, rather than go on with what never came: true
@@ -37,13 +52,12 @@ inline bool receive(void* data, size_t size, size_t count) {
     return true;
 }
 
-inline size_t memory_used = 0, memory_peak = 0;
-
 inline CUdeviceptr allocate(size_t bytes, const void* data = nullptr) {
     CUdeviceptr ptr;
-    CHECK(cuMemAlloc(&ptr, bytes ? bytes : 1)); // CUDA allocates no empty arrays, as of scenes without triangles
+    CHECK_OF(cuMemAlloc(&ptr, bytes ? bytes : 1), bytes); // CUDA allocates no empty arrays, as without triangles
     memory_used += bytes ? bytes : 1;
     memory_peak = std::max(memory_peak, memory_used);
+    if (size_t total; bytes >> 20) CHECK(cuMemGetInfo(&memory_free, &total));
     if (data) CHECK(cuMemcpyHtoD(ptr, data, bytes));
     return ptr;
 }
