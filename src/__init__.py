@@ -19,6 +19,7 @@ VIEWPORT_SAMPLES = 4  # Per redraw, one where a sample takes longer than SLOW_SA
 SLOW_SAMPLE = 0.25
 VIEWPORT_YIELD = 0.015  # Seconds to yield between slow viewport samples so Blender's UI stays responsive
 RENDER_SAMPLES = 64  # At most, per update of a final render
+MOMENTS = 64  # At most, of a shutter a final render blurs what moves over
 SLOTS = 32  # Values a program keeps for reuse, as the shader's
 SHALLOW = 40, 16  # The values on the stack and those kept that a scene's module has room for, but for one marked DEEP
 MAX_BOUNCES = 30  # Of a path with ReSTIR or of Bidirectional at most: FlexKernels' LAST_VERTEX, past which none goes
@@ -2691,16 +2692,22 @@ SKIPPED = {}  # Nodes and outputs Flex does not know, as read, and settings that
 # the words the render's report names them in
 KINDS = 'diffuse', 'glossy', 'transmission', 'volume_scatter'  # Of rays an object may be hidden from
 def unread(depsgraph, hidden, limited):  # Of the scene's such settings, those it has: the kinds each object is hidden
-    # from and the lamps of fewer bounces than its own given; motion blur and passes a final render's alone
+    # from and the lamps of fewer bounces than its own given; motion blur's and passes a final render's alone
     render, layer = depsgraph.scene.render, getattr(depsgraph, 'view_layer', None)
     texts = ['transparent film'] * render.film_transparent
     if depsgraph.mode == 'RENDER':
-        texts += ['motion blur'] * render.use_motion_blur + [f'the pass {p.name}' for p in (layer.bl_rna.properties
-            if layer else ()) if p.identifier.startswith('use_pass_') and not p.default
-            and getattr(layer, p.identifier)]
+        texts += [f'the pass {p.name}' for p in (layer.bl_rna.properties if layer else ()) if
+            p.identifier.startswith('use_pass_') and not p.default and getattr(layer, p.identifier)]
         viewer = depsgraph.scene.camera  # A panorama's eyes are apart one way for all its directions
         texts += ['spherical stereo'] * bool(render.use_multiview and render.views_format == 'STEREO_3D' and viewer and
             viewer.type == 'CAMERA' and viewer.data.type == 'PANO' and viewer.data.stereo.use_spherical_stereo)
+        if render.use_motion_blur:  # Every object is blurred, line by line of the picture alike
+            texts += [f"the motion blur switched off on '{ob.name}'" for ob in depsgraph.scene.objects
+                if not (ob.cycles.use_motion_blur and ob.cycles.use_deform_motion)]
+            texts += ['rolling shutter'] * (depsgraph.scene.cycles.rolling_shutter_type != 'NONE')
+            texts += [f"the motion blur within volume '{ob.name}'" for ob in depsgraph.scene.objects if ob.type ==
+                'VOLUME' and ob.data.is_sequence or any(m.type == 'FLUID' and m.fluid_type == 'DOMAIN'
+                for m in ob.modifiers)]
     texts += [f"{hidden.count(kind)} objects hidden from {kind.split('_')[0]} rays" for kind in KINDS if kind in hidden]
     return dict.fromkeys(texts + [f"the bounces of lamp '{name}'" for name in limited], True)
 def skipped(node, output='', value=None):  # The value read in its place, recorded
@@ -3411,10 +3418,34 @@ FALLBACKS = ('hair, Light Path and Light Falloff nodes, objects hidden', 'from t
 # angle its camera moves and turns at most from the last one's to reuse them and continue its denoised sequence; a view
 # following none jumps, and whether the view is a frame of an animation reusing samples, whose reservoirs persist, or 3
 # of a still, which no view follows
-def sampling(scene, viewport, follows, animating=False):
+def sampling(scene, viewport, follows, animating=False):  # A frame's later moments end it with 2 in place of that
     q = quality(scene, viewport)
     return q.samples, q.reuse_samples if q.restir and q.reuse else q.samples, q.jump_distance if follows else -1, \
         math.cos(q.jump_angle), animating and q.reuse if viewport or animating else 3
+
+# The moments a frame's motion blur samples its shutter at, in a shuffled order: per moment the samples of the frame
+# done once it ends, its frame and subframe. Each is drawn at random within the share of the shutter's light its samples
+# are of all, by the shutter's curve, so the mean over them is that over the shutter, however few they are. A shutter
+# reaching over a marker that switches the camera is open on the frame's side of it alone
+def moments(scene):
+    render, samples = scene.render, scene.flex_samples
+    if not render.use_motion_blur: return []
+    ends, random = numpy.arange(min(samples, MOMENTS) + 1) * samples // min(samples, MOMENTS), numpy.random.default_rng(
+        scene.frame_current % 2 ** 32)  # Alike every time the frame is rendered
+    counts = numpy.diff(ends)
+    curve, x = render.motion_blur_shutter_curve, numpy.linspace(0, 1, 257)
+    curve.initialize()
+    open = numpy.maximum([curve.evaluate(curve.curves[0], at) for at in x], 0)
+    light = numpy.append(0, numpy.cumsum(open[1:] + open[:-1]))
+    now, shutter = scene.frame_current + scene.frame_subframe, render.motion_blur_shutter
+    start = now - shutter * {'START': 0, 'CENTER': 0.5, 'END': 1}[render.motion_blur_position]
+    cuts = [marker.frame for marker in scene.timeline_markers if marker.camera]
+    low, high = numpy.interp([(max((cut for cut in cuts if cut <= now), default=start) - start) / shutter,
+        (min((cut for cut in cuts if cut > now), default=start + shutter) - start) / shutter], x, light)
+    frames = start + shutter * numpy.interp(low + (high - low) * (ends[:-1] + random.random(len(counts)) * counts)
+        / samples, light, x)
+    order = random.permutation(len(counts))
+    return [(int(end), int(frame // 1), float(frame % 1)) for end, frame in zip(counts[order].cumsum(), frames[order])]
 
 PANORAMAS = ('EQUIRECTANGULAR', 'EQUIANGULAR_CUBEMAP_FACE', 'MIRRORBALL', 'FISHEYE_EQUIDISTANT', 'FISHEYE_EQUISOLID',
     'FISHEYE_LENS_POLYNOMIAL', 'CENTRAL_CYLINDRICAL')  # Blender's panoramas, numbered from 1 in the renderer
@@ -3725,7 +3756,8 @@ class Flex(bpy.types.RenderEngine):
     # FlexLight updates the slots of its instances, while they keep their count and the key of their materials: camera
     # visibility and those of their slots.
     # keeping: whether a later export of this engine may take this one's rows again, as a kept engine's
-    def start(self, depsgraph, keeping=False):
+    # frame: at a moment of a shutter the frame it is of, whose volume grids it keeps
+    def start(self, depsgraph, keeping=False, frame=None):
         # Each instance by its object's name, and each object's looks, its camera and shadow visibility and its slots'
         # materials, which an update of moves or of the steps alone keeps as last piped: any of them changed, all anew.
         # Read as the instances are iterated, past which an instance's object is not valid
@@ -3790,8 +3822,8 @@ class Flex(bpy.types.RenderEngine):
         changed = {update.id.name for update in depsgraph.updates}
         # Kept: each volume grid read and its frame; read anew on another frame or once a volume's geometry changed
         lattices = vars(self).setdefault('lattices', {})
-        if any(update.is_updated_geometry and (isinstance(update.id, bpy.types.Volume) or getattr(update.id, 'type', '')
-                == 'VOLUME') for update in depsgraph.updates): lattices.clear()
+        if frame is None and any(update.is_updated_geometry and (isinstance(update.id, bpy.types.Volume) or
+                getattr(update.id, 'type', '') == 'VOLUME') for update in depsgraph.updates): lattices.clear()
         viewer = depsgraph.scene_eval.camera
         viewer, stands = vars(self).get('eye') or (viewer, viewer and viewer.matrix_world)
         panoramic = bool(viewer and viewer.type == 'CAMERA' and viewer.data.type in ('PANO', 'CUSTOM'))
@@ -3827,8 +3859,10 @@ class Flex(bpy.types.RenderEngine):
             bpy.types.Camera, bpy.types.Object, bpy.types.Action, bpy.types.Image)) and not update.is_updated_geometry
             and not update.is_updated_transform]
         moved = same and all(isinstance(update.id, (bpy.types.Scene, bpy.types.Camera, bpy.types.Object,
-            bpy.types.Action)) or update in retags for update in updates) and (not retags or tints != self.tints
-            or any(update.is_updated_transform and not camera(update) for update in updates)) and changed
+            bpy.types.Action)) or update in retags or frame is not None and update.is_updated_geometry for update in
+            updates) and (not retags or tints != self.tints or any((update.is_updated_transform or frame is not None
+            and update.is_updated_geometry) and not camera(update) for update in updates)) and changed  # At a moment
+        # of a shutter their data too, as shape keys bend them, no material of a face changing within one
         # Materials' values alone changed, as an animated one's by frame: the steps go anew, while they keep their shape
         # Blender 5.3 also flags an object's geometry where only a value of its material changed: not geometry where
         # the object has no modifiers and its data changed in its shading alone
@@ -3836,6 +3870,8 @@ class Flex(bpy.types.RenderEngine):
         geometric = lambda update: update.is_updated_geometry and not camera(update) and not (
             isinstance(update.id, bpy.types.Object) and not update.id.modifiers
             and data.get(getattr(update.id.data, 'original', None)) is False)
+        bent = {update.id.name for update in updates if isinstance(update.id, bpy.types.Object) and geometric(update)} \
+            if moved else ()  # Asked of an update of moves alone
         shaded = same and self.shape and len(updates) and not moved and all(not (geometric(update)
             or update.is_updated_transform and not camera(update) or isinstance(update.id, bpy.types.Image))
             for update in updates)
@@ -4307,12 +4343,15 @@ class Flex(bpy.types.RenderEngine):
         suns = [sun for node in (output.id_data.nodes if output else ()) if node.type == 'TEX_SKY'  # Its skies' suns'
             and node.sky_type == 'MULTIPLE_SCATTERING' and node.sun_disc  # discs, lamps
             and (sun := scattered_sun(node, resolve(output.inputs['Surface'])[4]))]
+        swung = []  # The lamps moved whose programs hold their axis or area, whose steps go after the update of moves
         lights, lit, named = [], [], []  # Per point, spot or area light its rows, as renderer.h lists them, its
         # material and its object's full name and instance
         box = not moved and filled and nonzero(fold(('MULTIPLY', ('SUBTRACT', ('ADD', filled[12], 1), filled[10]),
             filled[11]))) and Boxed(scene.world)
         # Of what the box holds: the camera's near-plane center, where its rays and its medium's test start
-        corners = [near] if box and near else []
+        # Read of all again as some moved, for whether the box as exported is still theirs
+        holds = box or moved and self.box != 2 ** 32 - 1
+        corners = [near] if holds and near else []
         def held(instance, ob):  # An object's bounds, a light's by its size
             light = ob.type == 'LIGHT' and ob.data
             r = light and max(light.shadow_soft_size, getattr(light, 'size', 0), getattr(light, 'size_y', 0), 0.01)
@@ -4322,12 +4361,12 @@ class Flex(bpy.types.RenderEngine):
             ob = instance.object
             if ob.type == 'CURVES' or pathed(ob):  # Its strands: anew when it moved
                 if moved and (ob.name in moved or instance.is_instance and instance.parent.name in moved):
-                    if ~i not in self.slots: return self.start(depsgraph, keeping)
+                    if ~i not in self.slots or ob.name in bent: return self.start(depsgraph, keeping, frame)
                     record(~i, instance, ob, (0, self.slots[~i][1], STRANDS))  # Its transform and info alone
                     for column in columns: column.append(column[0])
                 if not moved and not (ob.hide_render and not instance.is_instance): hair(i, instance, ob)
                 if ob.type == 'CURVES':
-                    box and not (ob.hide_render and not instance.is_instance) and held(instance, ob)
+                    holds and not (ob.hide_render and not instance.is_instance) and held(instance, ob)
                     continue
             # Hidden from renders as Blender's are: an object by its setting, though particles' and geometry nodes'
             # instances of it are kept, nested in collection instances too, whose members it isn't; an instancer of
@@ -4340,10 +4379,17 @@ class Flex(bpy.types.RenderEngine):
                 and (ob.particle_systems or ob.instance_type in ('VERTS', 'FACES')) or not instance.is_instance \
                 and ob.parent and ob.parent.instance_type in ('VERTS', 'FACES') \
                 or ob.type not in {'MESH', 'LIGHT', 'VOLUME'} \
-                or ob.type == 'LIGHT' and ob.data.type == 'AREA' and ob.data.cycles.is_portal \
-                or moved and ob.name not in moved and not (instance.is_instance and instance.parent.name in moved):
+                or ob.type == 'LIGHT' and ob.data.type == 'AREA' and ob.data.cycles.is_portal:
                 continue
-            if box and not (ob.type == 'LIGHT' and ob.data.type == 'SUN'): held(instance, ob)
+            if holds and not (ob.type == 'LIGHT' and ob.data.type == 'SUN'): held(instance, ob)
+            if moved and ob.name not in moved and not (instance.is_instance and instance.parent.name in moved): continue
+            # One that moved as it is, its mesh in its object's space: its transform and info alone
+            if moved and ob.type != 'LIGHT' and i in self.slots and i not in self.volumes and not {ob.name,
+                    instance.is_instance and instance.parent.name} & bent and not data.get(getattr(ob.data, 'original',
+                    None)):
+                record(i, instance, ob, (0, self.slots[i][1], False))
+                for column in columns: column.append(column[0])
+                continue
             if shaded and ob.type != 'LIGHT':  # Its rows alone, cut over its UVs as the last export's
                 SEALING['closed'] = closed(ob, ob.data)
                 for slot in ob.material_slots:  # Of those the last export cut, not its linked duplicates'
@@ -4473,7 +4519,7 @@ class Flex(bpy.types.RenderEngine):
                             numbers[n][own] = part == 1 if full is None else full[:, c]
                 SEALING['closed'] = sealing
                 GRIDS.clear()
-                GRIDS.update(fluid(ob, scene.frame_current, lattices))
+                GRIDS.update(fluid(ob, scene.frame_current if frame is None else frame, lattices))
                 for slot in slotted(ob):  # Of a material with units baked over this object's UVs or filling a
                     # domain's grids, its own row
                     if variant(slot.material) in rows and not (GRIDS and (slot.material or ob.type == 'VOLUME')) \
@@ -4549,13 +4595,14 @@ class Flex(bpy.types.RenderEngine):
                 if isinstance(shaped, tuple): emission = 'MULTIPLY', emission, shaped
                 # Its rows, its power that of its emission unshaped a unit away, as a hint takes
                 # it, and its cone along -z, and its emission; moved, its rows alone, but a spot's or a shaped area
-                # light's, whose program holds its axis: all anew
+                # light's, whose program holds its axis: its steps too
                 name = ob.name_full, *instance.persistent_id
                 if moved and (light.type == 'SPOT' or light.type == 'AREA' and light.spread < math.pi or axial
                         or light.type == 'AREA' and light.normalize and name in self.named and not math.isclose(
                         numpy.linalg.norm(numpy.cross(a, b)), numpy.linalg.norm(numpy.cross(*(row[:3] for row in
-                        self.lights[4 * self.named.index(name) + 1:][:2]))), rel_tol=1e-6)):  # Scaled: of its watts
-                    return self.start(depsgraph, keeping)  # another radiance
+                        self.lights[4 * self.named.index(name) + 1:][:2]))), rel_tol=1e-6)):  # Scaled: another radiance
+                    swung.append(types.SimpleNamespace(id=light, is_updated_geometry=False,
+                        is_updated_transform=False))
                 lights += [(*(SUN_FAR * z if light.type == 'SUN' else instance.matrix_world.translation), radius),
                     (*a, ellipse or soft), (*b, math.pi * lamp_power(unshaped, 1e-3 * radiance * sum(light.color)) * area),
                     (*-z, math.cos(light.spot_size / 2) if light.type == 'SPOT' else 1 if light.type == 'AREA' else -1)]
@@ -4617,7 +4664,7 @@ class Flex(bpy.types.RenderEngine):
                     fogs.append((low, high, sealing and all(stops) and not any(alone)))
             GRIDS.clear()
             record(i, instance, ob, entry, media)
-        if box and not corners: corners.append(Vector())  # The world's volume alone: a box about the origin
+        if holds and not corners: corners.append(Vector())  # The world's volume alone: a box about the origin
         if box:
             rows[box] = shaded_row(box)
         if box and not shaded:  # A margin past all it holds; its triangles in the world, generated points over it
@@ -4654,11 +4701,12 @@ class Flex(bpy.types.RenderEngine):
         # Update on stdin: slot count; per slot its first triangle and triangle count, then its arrays as in a scene, its
         # object's info and its transform's rows and adjugate; then the lamps moved: their count, each its number, rows
         if moved:
-            if varying or self.box != 2 ** 32 - 1 or not all(self.slots.get(i, ())[1:] == (count, key)
-                    for i, count, key in slots):  # Or the world's box, which what moved may leave
-                return self.start(depsgraph, keeping)
+            bounds_now = holds and (numpy.min(corners, 0), numpy.max(corners, 0))
+            if varying or not all(self.slots.get(i, ())[1:] == (count, key) for i, count, key in slots) or holds and \
+                    not all(map(numpy.array_equal, bounds_now, self.held[2:])):  # Or the world's box is another
+                return self.start(depsgraph, keeping, frame)
             self.volumes.update(volumes)
-            if not set(named) <= set(self.named): return self.start(depsgraph, keeping)  # A lamp new to the scene
+            if not set(named) <= set(self.named): return self.start(depsgraph, keeping, frame)  # A new lamp
             moves = {self.named.index(key): lights[4 * k:4 * k + 4] for k, key in enumerate(named)}  # By number
             self.requests.writelines((struct.pack('<2I', UPDATE, len(slots)), *(array for k, (i, count, _) in
                 enumerate(slots) for array in (struct.pack('<2I', self.slots[i][0], len(columns[0][k + 1])),
@@ -4667,10 +4715,14 @@ class Flex(bpy.types.RenderEngine):
                 *(struct.pack('<I', j) + numpy.array(rows, 'f').tobytes() for j, rows in moves.items())))
             for j, rows in moves.items(): self.lights[4 * j:4 * j + 4] = rows
             self.visible = visible
-            if retags: self.start(types.SimpleNamespace(scene_eval=depsgraph.scene_eval, scene=depsgraph.scene,
-                mode=depsgraph.mode, object_instances=depsgraph.object_instances, updates=retags), keeping)
+            if holds:
+                rest = numpy.reshape(corners[bool(near):], (-1, 3))
+                self.held = numpy.min(rest, 0, initial=numpy.inf), numpy.max(rest, 0, initial=-numpy.inf), *bounds_now
+            if retags or swung: self.start(types.SimpleNamespace(scene_eval=depsgraph.scene_eval, scene=depsgraph.scene,
+                mode=depsgraph.mode, object_instances=depsgraph.object_instances, updates=[*retags, *swung]), keeping,
+                frame)
             return
-        if shaded and lights != self.lights: return self.start(depsgraph, keeping)  # Lights anew
+        if shaded and lights != self.lights: return self.start(depsgraph, keeping, frame)  # Lights anew
         surface = resolve(output.inputs['Surface']) if output else BLACK
         # The grid the world bakes over: its largest Environment Texture's, else 1024 x 512; none where its emission is
         # the same every way or its light is not sampled
@@ -4754,7 +4806,7 @@ class Flex(bpy.types.RenderEngine):
                     textures[key][:3] != entry[:3] for key, entry in self.shape[2].items() if isinstance(key, Bake)) \
                     or any(entry[2] >> 26 & 2 for key, entry in textures.items()  # and no image a Bump now
                     if isinstance(key, tuple) and key[0] in derived):  # differentiates stays compacted
-                return self.start(depsgraph, keeping)
+                return self.start(depsgraph, keeping, frame)
             read = {texel for code, texel, *_ in ops if NAMES[code & CODE][:5] in ('IMAGE', 'ALPHA')}  # The tables
             tables = {key: [] for key, entry in textures.items()
                 if not isinstance(key, (tuple, Bake)) and entry[0] in read}
@@ -4763,7 +4815,7 @@ class Flex(bpy.types.RenderEngine):
             if any((means[key] != textures[key][3]).any() for key in tables):
                 self.shape[2].update({key: (*textures[key][:3], means[key]) for key in tables})
                 self.visible = visible  # The same scene: start() pipes its steps again
-                return self.start(depsgraph, keeping)
+                return self.start(depsgraph, keeping, frame)
             # Then per table its first texel, texel count and texels, until a count of 0, those only bakes read flagged
             # in bit 31, and with bakes to run again their images, as piped, and tiles; per program its first step and
             # light power hint, until a first of 2^32 - 1; then the count and programs of the bakes to run again; then
@@ -5011,6 +5063,8 @@ class Flex(bpy.types.RenderEngine):
         if not k and (configured[0] or configured[13]) and scene.cycles.max_bounces > MAX_BOUNCES:
             self.report({'WARNING'}, f'Flex: traced at most {MAX_BOUNCES} bounces of the {scene.cycles.max_bounces} asked, '
                 'the most with ReSTIR or Bidirectional')
+        kept, shutter = scene.render.use_persistent_data or self.is_animation, moments(scene)
+        kept = kept or k + 1 < views  # For a later render, view or moment
         if view:
             self.active_view_set(view)
             matrix, _, camera = self.viewer(depsgraph)
@@ -5018,26 +5072,43 @@ class Flex(bpy.types.RenderEngine):
         # Past the first view what changed is piped: anew where the camera's kind or place needs it alone
         self.start(types.SimpleNamespace(scene_eval=depsgraph.scene_eval, scene=scene, mode=depsgraph.mode, updates=[],
             object_instances=depsgraph.object_instances, view_layer=depsgraph.view_layer) if k else depsgraph,
-            scene.render.use_persistent_data or self.is_animation or k + 1 < views)  # Kept for a later render or view
-        if view: camera = *self.viewer(depsgraph)[:2], self.camera_override
-        else:
+            kept or bool(shutter))
+        def viewed():
+            if view: return *self.viewer(depsgraph)[:2], self.camera_override
             evaluated = scene.camera.evaluated_get(depsgraph)
-            camera = (evaluated.matrix_world.normalized(), evaluated.calc_matrix_camera(depsgraph,
-                x=scene.render.resolution_x, y=scene.render.resolution_y), evaluated)
+            return evaluated.matrix_world.normalized(), evaluated.calc_matrix_camera(depsgraph,
+                x=scene.render.resolution_x, y=scene.render.resolution_y), evaluated
         # Of this view layer alone, else the first of them all is written; Blender clips it to the render border
         result = self.begin_result(0, 0, width, height, layer=depsgraph.view_layer.name, view=view)
         border = depsgraph.scene.render
         x = int(border.use_border * border.border_min_x * width)
         y = int(border.use_border * border.border_min_y * height)
         animating = self.is_animation and views == 1  # Another view's samples between are none to reuse
-        follows = animating and scene.frame_current == self.following
+        follows = animating and scene.frame_current == self.following and not shutter
         self.following = scene.frame_current + scene.frame_step
+        frame = scene.frame_current, scene.frame_subframe
+        def move():  # To the shutter's next moment, the scene's update piped: whether anything follows the time
+            self.frame_set(shutter[0][1], subframe=shutter[0][2])
+            if view: self.eye = self.camera_override, self.viewer(depsgraph)[0]  # Where it is then
+            follow = any(not isinstance(update.id, bpy.types.Scene) for update in depsgraph.updates)
+            if follow: self.start(depsgraph, True, frame[0])
+            return follow
+        moving = bool(shutter) and move()
+        camera = viewed()
         started = time.perf_counter()
         count = 0  # Shown none yet: a view that already has its samples is shown once
         pixels = numpy.empty((result.resolution_y, result.resolution_x, 4), 'f')  # Each batch's scaled into
+        def ask(most):  # A batch of at most so many samples; over a shutter of its moment's, whose sums run on
+            nonlocal camera
+            chosen = sampling(scene, False, follows, animating)
+            if moving:
+                if count == shutter[0][0] and len(shutter) > 1:
+                    shutter.pop(0), move()
+                    camera = viewed()
+                chosen, most = (*chosen[:-1], 2 * (count > 0)), min(most, shutter[0][0] - count)
+            self.ask(width, height, chosen, most, settings(scene, False, self.device, width, height), *camera)
         asked, launched = not self.test_break(), 0
-        if asked: self.ask(width, height, sampling(scene, False, follows, self.is_animation), 1, settings(scene, False,
-            self.device, width, height), *camera)
+        if asked: ask(1)
         while asked:
             launched, sums = self.answer(width, height, settings(scene, False, self.device, width, height))
             if sums is None or count and not launched: break
@@ -5047,8 +5118,7 @@ class Flex(bpy.types.RenderEngine):
             # The next batch asked for before this one is shown, the renderer tracing it meanwhile into the sums,
             # read already
             asked = not self.test_break()
-            if asked: self.ask(width, height, sampling(scene, False, follows, self.is_animation),
-                min(count, RENDER_SAMPLES), settings(scene, False, self.device, width, height), *camera)
+            if asked: ask(min(count, RENDER_SAMPLES))
             result.layers[0].passes['Combined'].rect.foreach_set(pixels.ravel())
             self.update_result(result)
             self.update_progress((k + count / scene.flex_samples) / views)
@@ -5058,6 +5128,9 @@ class Flex(bpy.types.RenderEngine):
             self.update_stats(f'Mem:{self.memory[0]:.2f}M, Peak:{self.memory[1]:.2f}M',
                 f'Remaining:{remaining:.1f}s | {scene.name}, {depsgraph.view_layer.name} | '
                 f'Sample {count}/{scene.flex_samples} | {count / elapsed:.2f} samples/s')
+        if shutter:  # Back at the frame, its scene piped for a later render's updates
+            self.frame_set(frame[0], subframe=frame[1])
+            if moving and kept and self.lacking is None: self.start(depsgraph, True, frame[0])
         self.end_result(result, cancel=launched is None)
         if launched is None and not self.test_break(): self.render_view(depsgraph, view, k, views)  # The viewports' memory
             # free: this view again, those before it done
