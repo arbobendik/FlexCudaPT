@@ -7570,6 +7570,49 @@ def noised():  # OSL noise()
     bpy.context.window.scene = shown
 noised()
 
+# An Ambient Occlusion node's share on a floor under a black disk of radius 1, half a unit above its middle, by the
+# cosine of the directions the disk leaves: far off 1 - R^2 / (R^2 + h^2) = 0.2; within a distance d under its rim's,
+# those past the angle of cosine h / d, (h / d)^2; all within less than h, of its own object, inward and under a disk
+# hidden from shadows. A distance of 0 is the world's. As a diffuse color lit by a white sky, path traced with reused
+# samples, its share squared, as the disk leaves the sky as much. Squared by a Math node, which one ray a shading would
+# read as the share itself: 0.04 and at most the variance of the mean of n independent samples more, 0.2 (1 - 0.2) / n
+def occluded():
+    global scene
+    kept, scene = scene, opened('occluded', sky=(0, 0, 0))
+    scene.flex_samples, scene.flex_denoise, scene.cycles.max_bounces = 64, False, 1
+    scene.camera = add(bpy.data.cameras.new('occluded view'), (0, 0, 0.4))
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 0.01
+    disk = lambda radius: lambda bm: bmesh.ops.create_circle(bm, cap_ends=True, segments=256, radius=radius)
+    shape('occluder', disk(1), (0, 0, 0.5)).inputs['Base Color'].default_value = 0, 0, 0, 1
+    bpy.data.materials['occluder'].node_tree.nodes['Principled BSDF'].inputs['Specular IOR Level'].default_value = 0
+    tree = shape('occluded', disk(5), (0, 0, 0)).id_data
+    node, glow, matte = (tree.nodes.new('ShaderNode' + n) for n in ('AmbientOcclusion', 'Emission', 'BsdfDiffuse'))
+    node.inputs['Color'].default_value, target = (1, 0.5, 0.25, 1), tree.nodes['Material Output'].inputs['Surface']
+    for lit in (glow, matte): tree.links.new(node.outputs['Color'], lit.inputs['Color'])
+    (square := tree.nodes.new('ShaderNodeMath')).operation = 'MULTIPLY'
+    for k in (0, 1): tree.links.new(node.outputs['AO'], square.inputs[k])
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for tag, distance, due in (('far', 10, 0.2), ('near', 0.8, 0.390625), ('short', 0.4, 1), ('local', 10, 1),
+                ('inside', 10, 1), ('unshadowed', 10, 1), ('default', 0, 0.2), ('lit', 10, 0.04)):
+            node.inputs['Distance'].default_value = distance
+            node.only_local, node.inside = tag == 'local', tag == 'inside'
+            bpy.data.objects['occluder'].visible_shadow, scene.flex_restir = tag != 'unshadowed', tag == 'lit'
+            tree.links.new((matte if tag == 'lit' else glow).outputs[0], target)
+            scene.world.node_tree.nodes['Background'].inputs['Color'].default_value = (tag == 'lit',) * 3 + (1,)
+            seen = render(size=SIZE).mean((0, 1))
+            assert numpy.allclose(seen, numpy.array((1, 0.5, 0.25)) * due, rtol=0.03), ('occlusion', tag,
+                preferences.device, seen, due)
+        tree.links.new(square.outputs[0], glow.inputs['Color']), tree.links.new(glow.outputs[0], target)
+        for node.samples in (16, 64):
+            seen = render(size=SIZE).mean()
+            assert 0.04 * 0.97 < seen < (0.04 + 0.16 / node.samples) * 1.03, ('occlusion squared', node.samples,
+                preferences.device, seen)
+        node.samples = 16
+        tree.links.new(node.outputs['Color'], glow.inputs['Color'])
+    preferences.device = device
+    scene = bpy.context.window.scene = kept
+occluded()
+
 # A ray that passes a cutout stays of its kind: a camera's meets the card and the world behind it as a camera's ray, not
 # a transmitted one, as Blender's Light Path tells them
 def behind():
