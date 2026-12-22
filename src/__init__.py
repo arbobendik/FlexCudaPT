@@ -127,11 +127,12 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'DISPERSION': lambda k: k, 'WORLD_PATH': None, 'TRIANGLE': None, 'NOISE_EXTRA': None,
     'COAT': lambda coat: coat, 'LOOP': None, 'CARRIED': None, 'NEXT': None, 'GUIDED': None, 'DLSS_GUIDED': None, 'FOOTPRINT': None,
     'LAMP': None, 'CLOSURES': None, 'IES': None, 'CAMERA_MEDIUM': None, 'MANIFOLD': None,
-    'DENSE': lambda density: density, 'OCCLUSION': None, 'SHADOWLESS': None}
+    'DENSE': lambda density: density, 'OCCLUSION': None, 'SHADOWLESS': None,
+    'ROUGH_DIFFUSE': lambda roughness: roughness}
 NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT',
-    'DENSE')
+    'DENSE', 'ROUGH_DIFFUSE')
 # Surface: expressions of its normal, albedo, metallic, roughness, emissive, transparency, ior, specular tint, specular
 # level, coverage, absorption, density, scattering color, translucent color, sheen color and roughness, and anisotropy,
 # its rotation and tangent, the last six of which a program carries only marked
@@ -153,7 +154,7 @@ LIVE = (10, 11, 12, 19)
 # color the surface's sheen color, over a black base.
 # Inputs of theirs counting within 0 and 1 alone, as Cycles', but the sheen's weight, which has no most
 SHARES = {'Alpha', 'Metallic', 'Roughness', 'Transmission Weight', 'Subsurface Weight', 'Sheen Weight',
-    'Sheen Roughness', 'Coat Weight', 'Coat Roughness'}
+    'Sheen Roughness', 'Coat Weight', 'Coat Roughness', 'Diffuse Roughness'}
 SHADERS = {'BSDF_PRINCIPLED': ('Base Color', 'Metallic', 'Roughness', 'Emission Color', 'Emission Strength',
         'Transmission Weight', 'IOR'), 'BSDF_METALLIC': ('Base Color', 1, 'Roughness', 0, 0, 0, 1.5),
     'EEVEE_SPECULAR': ('Base Color', 0, 'Roughness', 'Emissive Color', 1, 'Transparency', 1.5),
@@ -1382,7 +1383,7 @@ def coated(a, b):  # Two surfaces of one shape: one without a coat given the oth
         raise ValueError('Flex: a material mixes Principled BSDFs of other dispersion, which the one wavelength of '
             "Flex's paths cannot draw")
     def shaped(x, y):
-        x = [*x, *(None, 0, 0, 0, 0)[len(x) - 19:max(len(x), len(y)) - 19]]
+        x = [*x, *(None, 0, 0, 0, 0, 0)[len(x) - 19:max(len(x), len(y)) - 19]]
         if len(x) > 19 and not x[19] and len(y) > 19 and y[19]: x[19] = [*y[19][:9], 0]
         if dispersed(y) and not dispersed(x): x[23] = y[23]
         return x
@@ -1427,7 +1428,7 @@ def added(a, b):  # Of an add shader: two surfaces summed, attribute by attribut
     bare = [not SIDE['volume'] and all(not nonzero(fold(x[k])) for k in (1, 5, 13, 14)) and numpy.all(fold(x[6]) == 1)
         for x in (a, b)]  # Volumes add by media() alone
     kept = lambda x, y: y if bare == [True, False] else x if bare == [False, True] else mix(x, y, 0.5)
-    return hairy([None if x is None else kept(x, y) if k in (2, 3, 7, 8, 10, 12, *range(15, 20)) else
+    return hairy([None if x is None else kept(x, y) if k in (2, 3, 7, 8, 10, 12, *range(15, 20), 24) else
         ('SUBTRACT', ('ADD', x, y), 1) if k in (6, 9) else ('ADD', x, y) for k, (x, y) in enumerate(zip(a, b))],
         a, b, 1, 1)
 
@@ -2836,8 +2837,6 @@ def resolve(socket, groups=()):
             value = clamp(value)
     else:  # Alpha covers a share of the shader, emitting by it; the rest passes rays straight through, as in Cycles
         if node.type in ('HOLDOUT', 'LIGHT_ACCUMULATION'): skipped(node)
-        rough = {'BSDF_DIFFUSE': 'Roughness', 'BSDF_PRINCIPLED': 'Diffuse Roughness'}.get(node.type)
-        if rough and hasattr(node, 'id_data') and nonzero(get(rough)): skipped(node, rough)  # A script's has none
         albedo, metallic, roughness, emissive, strength, transparency, ior, absorption, density, scatter = (get(source)
             if isinstance(source, str) else source for source in SHADERS.get(node.type, ('Color', 0, 1, 0, 0, 0, 1))
             + VOLUMES.get(node.type, (1, 0, 0)))
@@ -2968,6 +2967,10 @@ def resolve(socket, groups=()):
             ('MAXIMUM', get('Transmission Dispersion Abbe Number'), 0)))
         if nonzero(dispersion) and nonzero(get('Transmission Weight')):
             value += [None][len(value) - 19:] + [0, 0, 0, ('DISPERSION', dispersion)]
+        # Its diffuse's roughness after a coat, hair, velvet, toon and dispersion or none, where it has a diffuse
+        rough = get('Roughness' if node.type == 'BSDF_DIFFUSE' else 'Diffuse Roughness')
+        if nonzero(rough) and nonzero(fold(('MULTIPLY', ('SUBTRACT', 1, metallic), ('SUBTRACT', 1, transparency)))):
+            value += [None, 0, 0, 0, 0][len(value) - 19:] + [rough]
     if hasattr(output, 'default_value') and animated(output): value = 'ANIMATED', value  # As of a value node
     if socket.type == 'VALUE' and output.type in WEIGHTS: return 'DOT_PRODUCT', value, WEIGHTS[output.type]
     if socket.type == 'SHADER' and not isinstance(value, list): value = [*BLACK[:4], value, *BLACK[5:]]  # Emits it
@@ -3234,6 +3237,8 @@ def shade(material, program, filler=False):
         metallic, share = base[2], base[5]
         base[5] = 'DIVIDE', share, ('SUBTRACT', 1, metallic)
         base[6] = 'ADD', 1, ('DIVIDE', ('SUBTRACT', base[6], 1), ('SUBTRACT', 1, metallic))
+        # Its diffuse's roughness marked beside its roughness, where it has any
+        if len(surface) > 24 and nonzero(fold(surface[24])): base[3] = 'ROUGH_DIFFUSE', vector(base[3], surface[24], 0)
         # It transmits the surface's translucent color diffusely and carries its sheen, anisotropy, hair and coat;
         # filled by its volume's emission, its phase's asymmetry and its sheen's velvet mark. Its hair, phase, velvet,
         # toon, dispersion and coat after the glow, as far as the last there
@@ -3935,7 +3940,8 @@ class Flex(bpy.types.RenderEngine):
             ops[first:first] = prefix
             # Opaque where it covers and passes nothing whatever the point: coverage 1, and ior not 1 or transparency 0;
             # a mix where its closures each are, its row's blended ior passing for none of theirs
-            scalar = lambda k: None if isinstance(surface[k], tuple) else numpy.float32(triple(surface[k])[0])
+            scalar = lambda k: (lambda x: None if isinstance(x, tuple) else numpy.float32(triple(x)[0]))(
+                surface[k][1] if isinstance(surface[k], tuple) and surface[k][0] == 'ROUGH_DIFFUSE' else surface[k])
             opaque = scalar(9) == 1 and (scalar(6) not in (None, 1) or scalar(5) == 0) and (not prefix or shut)
             # A caster of manifold sampling, whose paths through it the walk drops for SMS's: only where SMS evaluates
             # the very BSDF the walk would there, whatever the point: one closure covering whole, of transmission,
