@@ -9052,3 +9052,48 @@ means = rows.copy().view('<f4').reshape(height, len(names), width).mean((0, 2))
 seen = [means[names.index(layer.name + '.Combined.R')] for layer in scene.view_layers]
 print('LAYERS APART', *seen, flush=True)
 assert numpy.allclose(seen, (1, 3), 1e-3), ('layers apart', seen)
+
+# Code compiled for a scene without rough glass or metal leaves out what they alone need: a material marks ROUGH_GLASS
+# where it transmits and is rough, METAL where it is metal, by values or links; smooth glass, a cutout, whose
+# uncovered share passes smooth, and matte ones mark neither. An edit bringing the first or taking the last away pipes
+# the scene anew, whose program is then another, one between two such values its steps alone
+scene = opened('lobe marks', (0, 0, 0))
+scene.camera = add(bpy.data.cameras.new('lobe marks'), (0, 0, 2))
+sheet = plane('lobe marks', 0, 0, 2)
+def lobes(**values):  # The marks the scene pipes with the sheet's inputs of those values, a socket given linked
+    was, links = {name: sheet.inputs[name].default_value for name in values}, []
+    for name, value in values.items():
+        if isinstance(value, bpy.types.NodeSocket): links.append(sheet.id_data.links.new(value, sheet.inputs[name]))
+        else: sheet.inputs[name].default_value = value
+    piped = numpy.frombuffer(exported().requests.getvalue(), 'u4')
+    for link in links: sheet.id_data.links.remove(link)
+    for name, value in was.items(): sheet.inputs[name].default_value = value
+    codes = piped[11:11 + 4 * piped[2]:4] & flex.CODE
+    return [name for name in ('ROUGH_GLASS', 'METAL') if [*flex.OPS].index(name) in codes]
+picture = sheet.id_data.nodes.new('ShaderNodeTexImage')
+picture.image = bpy.data.images.new('lobe marks', 2, 2, alpha=True)
+picture.image.pixels.foreach_set((1, 1, 1, 0.5) * 4)
+grey, alpha = picture.outputs
+seen = {'matte': lobes() == [], 'smooth glass': lobes(**{'Transmission Weight': 1, 'Roughness': 0}) == [],
+    'cutout': lobes(Alpha=0.5) == lobes(Alpha=alpha) == [], 'glass': lobes(**{'Transmission Weight': 1}) == lobes(
+        **{'Transmission Weight': grey}) == lobes(**{'Transmission Weight': 1, 'Roughness': grey}) == ['ROUGH_GLASS'],
+    'cut glass': lobes(**{'Transmission Weight': 0.5, 'Alpha': 0.5}) == ['ROUGH_GLASS'],
+    'metal': lobes(Metallic=0.5) == lobes(Metallic=grey) == ['METAL']}
+nodes, links = sheet.id_data.nodes, sheet.id_data.links  # Rough glass as one closure of a mix
+glass, mix = nodes.new('ShaderNodeBsdfGlass'), nodes.new('ShaderNodeMixShader')
+links.new(sheet.outputs[0], mix.inputs[1]), links.new(glass.outputs[0], mix.inputs[2])
+glass.inputs['Roughness'].default_value = 0.3
+links.new(mix.outputs[0], nodes['Material Output'].inputs['Surface'])
+seen['rough closure'] = lobes() == ['ROUGH_GLASS']
+links.new(sheet.outputs[0], nodes['Material Output'].inputs['Surface'])
+exporter, material = exported(), bpy.data.materials['lobe marks']
+exporter.start = lambda *given: Viewport.engine.start(exporter, *given)
+for name, value, anew in (('Transmission Weight', 0.5, True), ('Transmission Weight', 0.7, False),
+        ('Roughness', 0, True), ('Roughness', 0.4, True), ('Transmission Weight', 0, True), ('Metallic', 0.5, True), ('Metallic', 0.7, False),
+        ('Metallic', 0, True)):
+    exporter.requests, sheet.inputs[name].default_value = io.BytesIO(), value
+    Viewport.engine.start(exporter, updated(bpy.context.evaluated_depsgraph_get(), material, is_updated_transform=False,
+        is_updated_shading=True))
+    seen[name, value] = (struct.unpack('<I', exporter.requests.getvalue()[:4])[0] != flex.STEPS) == anew
+print('LOBE MARKS', seen, flush=True)
+assert all(seen.values()), ('lobe marks', seen)
