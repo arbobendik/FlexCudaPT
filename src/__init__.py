@@ -2950,6 +2950,8 @@ def resolve(socket, groups=()):
         # alone, as an open one, a leaf, would fill the space behind it, and keeps its diffuse. Approximation: what its
         # Alpha lets pass crosses the medium too
         sss = node.type == 'SUBSURFACE_SCATTERING'
+        SIDE['opens'] = SIDE['opens'] or node.type == 'BSDF_TRANSLUCENT' or nonzero(transparency) or nonzero(fold((
+            'SUBTRACT', 1, get('Alpha', 1))))
         subsurface = 1 if sss else get('Subsurface Weight')
         radius = fold(('MULTIPLY', get('Radius' if sss else 'Subsurface Radius'), get('Scale' if sss else
             'Subsurface Scale'))) if nonzero(subsurface) else 0
@@ -3228,8 +3230,8 @@ def weighed(closures):
     return closures
 
 # Whether resolve() resolves a material's Volume socket, where volume shaders emit; what it reads by name;
-# and the groups around the node it makes the value of
-SIDE = {'volume': False, 'reads': {}, 'groups': (), 'distance': 10}
+# the groups around the node it makes the value of; and whether a shader it met lets rays in but by its subsurface
+SIDE = {'volume': False, 'reads': {}, 'groups': (), 'distance': 10, 'opens': False}
 def sealed():
     SEALING['asked'] = True
     return SEALING['closed']
@@ -3261,7 +3263,13 @@ def shade(material, program, filler=False):
     output = material and material.node_tree.get_output_node('CYCLES')
     if not output and not filler: return program(BLACK)
     filling = output.inputs['Volume'] if output and output.inputs['Volume'].is_linked else filler and DEFAULT_VOLUME
+    SIDE['opens'] = False
     surface = resolve(output.inputs['Surface']) if output and not filler else BLACK
+    # A face emits outward alone over subsurface scattering, whose light would meet it again at each turn from within;
+    # but where rays come in another way too, as by its Alpha, which see it glow within. Approximation: a camera or an
+    # object inside a closed one gets none of its light
+    if not filling and not SIDE['opens'] and nonzero(fold(surface[11])) and nonzero(fold(surface[4])):
+        surface = [*surface[:4], ('MULTIPLY', surface[4], ('SUBTRACT', 1, ('BACKFACING',))), *surface[5:]]
     # Its volume, or the medium its subsurface scattering fills
     SIDE['volume'] = True
     filled = filling and resolve(filling)
