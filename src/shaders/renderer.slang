@@ -1613,14 +1613,13 @@ float3 occluding(float3 toward, Surface surface) {
 }
 // Whether a shadow ray is blocked; transmitted: the light passing its occluders and media
 [noinline] bool occluded(Scene* scene, float3 from, float3 toward, float left, inout Medium medium, inout uint2 filling,
-    inout uint state, Ray ray, bool onSurface, out float3 transmitted, uint skip = NONE, uint mask = SHADOWS) {
+    inout uint state, Ray ray, out float3 transmitted, uint skip = NONE, uint mask = SHADOWS) {
     float before = 0, at = 0, occluder;
     transmitted = float3(1, 1, 1);
-    // First hit off a surface past its margin, else from the start, a hair vertex's segment skipped;
+    // First hit from the start, lifted off its surface, a hair vertex's segment skipped;
     // where it lets light through, an instance blocking all light past it blocks the ray before any medium is
     // tracked or layer shaded, else the layers start at it, whose distance is known: no ray more than finding it anew
-    Hit first = onSurface && skip == NONE ? traverse(scene, from, toward, left, at, NONE, 1e-4f, mask)
-        : traverse(scene, from, toward, left, at, skip, 0, mask);
+    Hit first = traverse(scene, from, toward, left, at, skip, 0, mask);
     if (first.triangle != NONE && (scene.materials[key(scene, first)].opaque & 1) == 0) {
         RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
         query.TraceRayInline(RaytracingAccelerationStructure(scene.handle), RAY_FLAG_NONE, BLOCKERS,
@@ -1699,7 +1698,7 @@ float3 occluding(float3 toward, Surface surface) {
     return medium;
 }
 
-static const float MARGIN = 1e-4f; // A surface's, rays leaving it start past
+static const float MARGIN = 1e-4f; // Rays passing a surface straight, a lamp or leaving a strand start past
 float extent(float3 v) { return abs(v.x) + abs(v.y) + abs(v.z); }
 // How far before the hit the walk takes it, half the way at most, so that the ray keeps its direction
 float retreat(Scene* scene, Hit hit, float3 origin, float distance) {
@@ -1708,10 +1707,10 @@ float retreat(Scene* scene, Hit hit, float3 origin, float distance) {
 }
 Hit nativeHit(FKHit hit) { return Hit(hit.triangle_index, hit.instance_index, hit.uv); }
 // Geometry offset of a triangle's point along its smooth normal by its corners' normals' tilt, at least its hit's
-// rounding, that alone where light passes, from flight = |o| + t away; none on a strand; negative where the shaded
+// rounding, that alone where light passes, from flight = |o| + t away; a strand's a margin; negative where the shaded
 // normal points through the face
 float geometryOffsetAt(Scene* scene, Hit at, float3 face, float3 position, float3 shaded, float flight, bool passes) {
-    if (used(CURVES) && scene.instances[at.instance].world == STRANDS) return 0;
+    if (used(CURVES) && scene.instances[at.instance].world == STRANDS) return MARGIN;
     const Corners corner = corners(scene.vertices, scene.instances[at.instance], at.triangle);
     const float3 reach = max(max(abs(corner.p[0]), abs(corner.p[1])), abs(corner.p[2]));
     float size = flight;
@@ -1778,7 +1777,7 @@ struct VkScene : IScene {
         float distance = 0;
         Hit hit = surface ? traverse(scene, ray.origin, ray.unit_direction, max_len, distance,
             left.is_point_light != 0 ? lightSlot(left) : left.instance_index != NONE && left.distance >= MARGIN
-            ? key(scene, nativeHit(left)) : NONE, MARGIN, 255)
+            ? key(scene, nativeHit(left)) : NONE, left.instance_index == NONE ? 0 : MARGIN, 255)
             : traverse(scene, ray.origin, ray.unit_direction, max_len, distance,
             left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, 0, 255);
         for (bool first = true; viewed && hit.triangle != NONE && scene.materials[key(scene, hit)].hidden % 2 != 0;
@@ -1801,7 +1800,7 @@ struct VkScene : IScene {
         uint2 fill = filling;
         uint state = random_state;
         return occluded(scene, ray.origin, ray.unit_direction, l, medium, fill, state,
-            Ray(depth == 0, false, lobe, float(depth), length, width), surface, transmitted,
+            Ray(depth == 0, false, lobe, float(depth), length, width), transmitted,
             left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, light.instance_index != NONE
             && (scene.materials[lightSlot(light)].opaque & 4) != 0 ? 0 : SHADOWS) ? float3(0, 0, 0)
             : transmitted;
@@ -1864,7 +1863,7 @@ struct VkScene : IScene {
         float3 pos = origin; float total = 0; uint skip = NONE;
         for (uint hop = 0; hop < 16u; ++hop) {
             float d = 0;
-            const Hit h = traverse(scene, pos, dir, POW32, d, skip, MARGIN, 255 & ~LAMPED);
+            const Hit h = traverse(scene, pos, dir, POW32, d, skip, hop > 0 ? MARGIN : 0, 255 & ~LAMPED);
             if (h.triangle == NONE) return FKHit(float2(0), NONE, NONE, 0, 0);
             total += d;
             const uint opq = scene.materials[key(scene, h)].opaque;
@@ -1891,7 +1890,7 @@ struct VkScene : IScene {
         Medium medium = Medium(float3(0, 0, 0), extinction);
         uint state = random_state;
         const bool blocked = occluded(scene, ray.origin, ray.unit_direction, l, medium, filling, state,
-            Ray(depth == 0, false, lobe, float(depth), length, width), surface, transmitted,
+            Ray(depth == 0, false, lobe, float(depth), length, width), transmitted,
             left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, light.instance_index != NONE
             && (scene.materials[lightSlot(light)].opaque & 4) != 0 ? 0 : SHADOWS);
         extinction = medium.extinction;
