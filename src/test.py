@@ -131,10 +131,12 @@ bare.nodes.remove(bare.nodes['Material Output'])
 for node in (node for material in bpy.data.materials for node in material.node_tree.nodes if node.type == 'TEX_IMAGE'):
     node.interpolation = 'Closest'  # Whole texels
 
-def render(rendered=None, size=SIZE):  # The scene rendered, or the one given at its size, its pixels' colors
-    rendered = rendered or scene
+def pictured(path, size=SIZE, height=None):  # An image file's pixels' colors, of its size, a square's unless its height
+    return numpy.array(bpy.data.images.load(path).pixels).reshape(height or size, size, 4)[..., :3]  # is given
+def render(rendered=None, size=SIZE, height=None):  # The scene rendered, or the one given at its size, its pixels'
+    rendered = rendered or scene  # colors
     bpy.ops.render.render(scene=rendered.name, write_still=True)
-    return numpy.array(bpy.data.images.load(rendered.render.filepath).pixels).reshape(size, size, 4)[..., :3]
+    return pictured(rendered.render.filepath, size, height)
 def backends():  # Each device in turn, then the one there was before
     yield from ('OPTIX', 'VULKAN')
     preferences.device = device
@@ -1126,8 +1128,7 @@ fit = lambda x: ((((0.245 * x + 5.574) * x - 10.73) * x + 2.532) * x - 0.215) * 
 hair.parametrization, hair.inputs['Tint'].default_value = 'MELANIN', (1, 0.5, 0.25, 1)
 tint = numpy.array(hair.inputs['Tint'].default_value[:3])
 for melanin, redness, roughness in ((0.2, 0, 0.3), (0.5, 0.5, 0.5), (0.8, 1, 0.9)):
-    for name, value in (('Melanin', melanin), ('Melanin Redness', redness), ('Radial Roughness', roughness)):
-        hair.inputs[name].default_value = value
+    feed(hair, {'Melanin': melanin, 'Melanin Redness': redness, 'Radial Roughness': roughness})
     m, r, x = (hair.inputs[name].default_value for name in ('Melanin', 'Melanin Redness', 'Radial Roughness'))
     sigma = -numpy.log(max(1 - m, 1e-4)) * ((1 - r) * numpy.array((0.506, 0.841, 1.653)) + r * numpy.array((0.343,
         0.733, 1.924))) + (numpy.log(tint) / fit(x)) ** 2
@@ -2261,8 +2262,7 @@ assert numpy.allclose(gradient, (10 * math.cos(10 * at[0]), 0, 0), rtol=1e-3, at
 # it was 0.0246, at the height's octave cutoff 0.0815, and a baked height read at the Bump's shifted points, as before,
 # 1.36
 noise = nodes.new('ShaderNodeTexNoise')
-for name, value in (('Scale', 0.15), ('Detail', 5), ('Roughness', 0.25), ('Lacunarity', 4)):
-    noise.inputs[name].default_value = value
+feed(noise, {'Scale': 0.15, 'Detail': 5, 'Roughness': 0.25, 'Lacunarity': 4})
 links.new(noise.outputs['Fac'], bump.inputs['Height'])
 bump.inputs['Distance'].default_value = 50
 ortho('bumped camera', (0.1, 0.1, 1), 2 * 64 / 3488, into=bumped)
@@ -3776,8 +3776,8 @@ scene.flex_samples, scene.flex_denoise, scene.render.use_motion_blur = 256, Fals
 scene.render.motion_blur_shutter = 0.5
 ortho('blurring', (0, 0, 2), 2)
 square = shape('blur', lambda bm: bmesh.ops.create_grid(bm, size=0.2), (0, 0, 0))
-for name, value in (('Base Color', (0, 0, 0, 1)), ('Specular IOR Level', 0), ('Emission Color', (1, 1, 1, 1)),
-        ('Emission Strength', 1)): square.inputs[name].default_value = value
+feed(square, {'Base Color': (0, 0, 0, 1), 'Specular IOR Level': 0, 'Emission Color': (1, 1, 1, 1),
+    'Emission Strength': 1})
 ob = bpy.data.objects['blur']
 ob.shape_key_add(name='Basis')
 key = ob.shape_key_add(name='aside')
@@ -3837,12 +3837,11 @@ ortho('layers', (0, 0, 0.5), 1)
 grid = lambda size: lambda bm: bmesh.ops.create_grid(bm, size=size / 2)
 shape('floor', grid(4), (0, 0, 0)).inputs['Roughness'].default_value = 1
 light = shape('light', grid(0.01), (0, 0, 2))
-for name, value in (('Base Color', (0, 0, 0, 1)), ('Specular IOR Level', 0), ('Emission Color', (1, 1, 1, 1)),
-        ('Emission Strength', 20 * 150 ** 2)): light.inputs[name].default_value = value
+feed(light, {'Base Color': (0, 0, 0, 1), 'Specular IOR Level': 0, 'Emission Color': (1, 1, 1, 1),
+    'Emission Strength': 20 * 150 ** 2})
 for i in range(4):
     layer = shape(f'layer {i}', grid(6), (0, 0, 1))
-    for name, value in (('Base Color', (0, 0, 0, 1)), ('Specular IOR Level', 0), ('Alpha', 0.5)):
-        layer.inputs[name].default_value = value
+    feed(layer, {'Base Color': (0, 0, 0, 1), 'Specular IOR Level': 0, 'Alpha': 0.5})
 layers = [bpy.data.objects[f'layer {i}'] for i in range(4)]
 for device in ('OPTIX', 'VULKAN'):
     preferences.device = device
@@ -4778,19 +4777,19 @@ def albedo(mu):  # Of Charlie's distribution of roughness 0.5 by Ashikhmin's vis
     return (4 * sine / (2 * math.pi) / (4 * (light[..., 2] + mu - light[..., 2] * mu)) * light[..., 2]
         * numpy.sin(theta)).sum() * (math.pi / 2 / 256) * (2 * math.pi / 512)
 albedos = [albedo(mu) for mu in numpy.linspace(0, 1, 33)]
-# Through each pixel's point dx, dy off its centre: the view cosine on the sphere, else 0, and the albedo or sky's 1
-def seen(dx, dy):
+def cosines(dx, dy):  # Of the rays through each pixel's point dx, dy off its centre, the view cosine on the sphere or 0
     u, v = (((numpy.arange(SIZE) + 0.5 + d) / SIZE * 2 - 1) * 0.12 for d in (dx, dy))
     ray = numpy.stack([*numpy.meshgrid(u, v), -numpy.ones((SIZE, SIZE))], -1)
     ray /= numpy.linalg.norm(ray, axis=-1, keepdims=True)
     toward = -10 * ray[..., 2]
     reach = toward ** 2 - 99
     hit = numpy.array((0, 0, 10)) + (toward - numpy.sqrt(numpy.clip(reach, 0, None)))[..., None] * ray
-    cosine = numpy.where(reach > 0, -(hit * ray).sum(-1), 0)
-    return cosine, numpy.where(reach > 0, numpy.interp(cosine, numpy.linspace(0, 1, 33), albedos), 1)
-cosine, offsets = seen(0, 0)[0], (numpy.arange(16) + 0.5) / 16 - 0.5
+    return numpy.where(reach > 0, -(hit * ray).sum(-1), 0)
+cosine, offsets = cosines(0, 0), (numpy.arange(16) + 0.5) / 16 - 0.5
+# Through each pixel's point dx, dy off its centre: the view cosine on the sphere, else 0, and the albedo or sky's 1
+seen = lambda c: numpy.where(c > 0, numpy.interp(c, numpy.linspace(0, 1, 33), albedos), 1)
 # Each pixel's albedo over its area, as the renderer's box filter jitters its rays; its ring by its centre's cosine
-expected = numpy.mean([seen(dx, dy)[1] for dx in offsets for dy in offsets], 0)
+expected = numpy.mean([seen(cosines(dx, dy)) for dx in offsets for dy in offsets], 0)
 for preferences.device in ('OPTIX', 'VULKAN'):
     pixels = render().mean(-1)
     for low, high in ((0.9, 1), (0.4, 0.6), (0.15, 0.3)):
@@ -5161,8 +5160,7 @@ for animate, expected in ((lambda: (keys(bpy.data.objects['moving'], 'location',
     bpy.ops.render.render(animation=True, scene=scene.name)
     bpy.app.handlers.render_post.remove(saving)
     flex.Flex.start = start
-    frames = [numpy.array(bpy.data.images.load(scene.render.frame_path(frame=frame)).pixels).reshape(SIZE, SIZE,
-        4)[..., :3] for frame in (1, 2)]
+    frames = [pictured(scene.render.frame_path(frame=frame)) for frame in (1, 2)]
     assert kinds == [flex.SCENE, expected] and len({engine() for engine in engines}) == 1, f'frames kept {expected}'
     # Each frame as exported anew to rounding: either render may run the native tier from a request boundary on, as its
     # compile ends, which differs from the special by fmad's rounding alone, a path at a sampling threshold rarely
@@ -5327,8 +5325,7 @@ for kept, animate in ((True, lambda: (setattr(bpy.data.objects['shown'], 'hide_r
         animate()
         counts[:] = []
         bpy.ops.render.render(animation=True, scene=scene.name)
-        frame = numpy.array(bpy.data.images.load(scene.render.frame_path(frame=2)).pixels).reshape(SIZE, SIZE, 4)[
-            ..., :3]
+        frame = pictured(scene.render.frame_path(frame=2))
         assert counts[-1] == (192 if kept else 256), ('reused frame', kept, preferences.device, counts)
         assert reusing[-1] == counts[-1] * kept, ('reservoirs persist', kept, preferences.device, reusing[-1],
             counts[-1])
@@ -5357,7 +5354,7 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     floor_color.keyframe_insert('default_value', frame=2)
     counts[:] = []
     bpy.ops.render.render(animation=True, scene=scene.name)
-    frame = numpy.array(bpy.data.images.load(scene.render.frame_path(frame=2)).pixels).reshape(SIZE, SIZE, 4)[..., :3]
+    frame = pictured(scene.render.frame_path(frame=2))
     assert counts[-1] == scene.flex_samples and reusing[-1] == 0, ('a material animated, traced anew',
         preferences.device, counts, reusing)
     scene.frame_set(2)
@@ -5398,8 +5395,8 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     for scene.flex_samples in range(16, 28):  # Each another first frame, whose reservoirs the others start from
         bpy.ops.render.render(animation=True, scene=scene.name)
         assert reusing[-1] == 1, ('outline reuses', preferences.device, reusing[-1])
-        light += [numpy.array(bpy.data.images.load(scene.render.frame_path(frame=frame)).pixels).reshape(SIZE, SIZE, 4)[
-            edge, :3].sum() / 3 / alone[edge].sum() for frame in range(3, 9)]
+        light += [pictured(scene.render.frame_path(frame=frame))[edge].sum() / 3 / alone[edge].sum()
+            for frame in range(3, 9)]
     print('OUTLINE REUSED', preferences.device, edge.sum(), numpy.mean(light), numpy.reshape(light, (12, -1)).mean(1))
     assert abs(numpy.mean(light) - 1) < 0.06, ('outline reused', preferences.device, numpy.mean(light))
 # Lit by a sky: a frame whose world is sampled where the last one's was not, or the other way, traces its samples anew,
@@ -5419,8 +5416,7 @@ for preferences.device in ('OPTIX', 'VULKAN'):
             scene.world.keyframe_insert('flex_sample_light', frame=frame)
         reusing[:] = []
         bpy.ops.render.render(animation=True, scene=scene.name)
-        light = [numpy.array(bpy.data.images.load(scene.render.frame_path(frame=frame)).pixels).reshape(SIZE, SIZE, 4)[
-            inside, :3].mean() / alone for frame in range(1, 4)]
+        light = [pictured(scene.render.frame_path(frame=frame))[inside].mean() / alone for frame in range(1, 4)]
         print('SKY SWITCHED', preferences.device, first, light, max(reusing))
         assert max(reusing) == 0 and abs(numpy.subtract(light, 1)).max() < 0.02, ('sky switched', preferences.device,
             first, light, max(reusing))
@@ -5609,8 +5605,7 @@ for kind, d, uv in (('EQUIRECTANGULAR', (math.cos(up) * math.cos(right), -math.c
     lens.panorama_type = kind
     bpy.data.objects['panorama glow'].location = 10 * Vector((-d[1], d[0], d[2])).normalized()
     preferences.device = 'OPTIX'
-    bpy.ops.render.render(scene=scene.name, write_still=True)
-    seen = numpy.array(bpy.data.images.load(scene.render.filepath).pixels).reshape(64, 128, 4)[..., :3].mean(2) - 1
+    seen = render(None, 128, 64).mean(2) - 1
     at = numpy.array(uv) * (128, 64)
     x, y = numpy.meshgrid(numpy.arange(128) + 0.5, numpy.arange(64) + 0.5)
     centroid = numpy.array(((seen * x).sum(), (seen * y).sum())) / seen.sum()
@@ -5708,8 +5703,7 @@ def fisheye_row(kind, against=None, flip=False, width=64, height=64, **settings)
     lens.panorama_type, lens.shift_x, lens.shift_y, lens.sensor_fit = kind, 0, 0, 'AUTO'
     scene.render.resolution_x, scene.render.resolution_y = width, height
     for name, value in settings.items(): setattr(lens, name, value)
-    bpy.ops.render.render(scene=scene.name, write_still=True)
-    got = numpy.array(bpy.data.images.load(scene.render.filepath).pixels).reshape(height, width, 4)[..., :3]
+    got = render(None, width, height)
     held = types.SimpleNamespace(panorama_type=against, shift_x=lens.shift_x, shift_y=lens.shift_y) \
         if against == 'TANGENT_FACE' else lens  # A plain perspective over a right angle, which Blender has no type for
     if against and held is lens: lens.panorama_type = against
@@ -5795,16 +5789,14 @@ data.type, data.custom_mode, data.custom_shader = 'CUSTOM', 'INTERNAL', bpy.data
 data.custom_shader.write(open(os.path.join(bpy.utils.system_resource('SCRIPTS'), 'templates_osl', 'basic_camera.osl'))
     .read().replace('direction = normalize', 'throughput = P[0] < 0.5 ? 0 : 0.5;\n  direction = normalize'))
 data.cycles_custom['focal_length'], scene.render.resolution_x, scene.render.resolution_y = 20.0, 64, 64
-still = lambda: (bpy.ops.render.render(scene=scene.name, write_still=True), numpy.array(bpy.data.images.load(
-    scene.render.filepath).pixels).reshape(64, 64, 4)[..., :3])[1]
 for preferences.device in ('OPTIX', 'VULKAN'):
     scene.frame_set(1)
     bpy.ops.render.render(animation=True, scene=scene.name)
-    frame = numpy.array(bpy.data.images.load(scene.render.frame_path(frame=2)).pixels).reshape(64, 64, 4)[..., :3]
+    frame = pictured(scene.render.frame_path(frame=2))
     reused = counts[-1]
     scene.frame_set(2)
-    alone, scene.flex_restir = still(), False
-    plain, scene.flex_restir = still(), True
+    alone, scene.flex_restir = render(), False
+    plain, scene.flex_restir = render(), True
     print('CUSTOM REUSED', preferences.device, reused, frame.mean() / alone.mean(), frame.mean() / plain.mean())
     assert reused == 192 and not (frame[:, :32].any() or alone[:, :32].any() or plain[:, :32].any()) and alone.mean(
         ) > 0.01 and abs(frame.mean() / alone.mean() - 1) < 0.01 and abs(frame.mean() / plain.mean() - 1) < 0.01, (
@@ -5822,8 +5814,7 @@ shape('accumulated floor', lambda bm: bmesh.ops.create_grid(bm, size=3), (0, 0, 
 add(bpy.data.lights.new('accumulated sun', 'SUN'), (0, 0, 0), (0.8, 0, 0.6)).data.energy = 3
 def accumulated(samples):
     scene.flex_samples = samples
-    bpy.ops.render.render(scene=scene.name, write_still=True)
-    return numpy.array(bpy.data.images.load(scene.render.filepath).pixels).reshape(64, 64, 4)[..., :3]
+    return render()
 for preferences.device in backends():
     reference = accumulated(1024)
     four, sixteen = (numpy.abs(accumulated(n) - reference).mean() for n in (4, 16))
@@ -5839,9 +5830,7 @@ nodes = scene.world.node_tree.nodes
 scene.world.node_tree.links.new(nodes.new('ShaderNodeTexCoord').outputs['Window'], nodes['Background'].inputs['Color'])
 window = numpy.stack(numpy.meshgrid((numpy.arange(64) + 0.5) / 64, (numpy.arange(32) + 0.5) / 32), -1)
 for preferences.device in backends():
-    bpy.ops.render.render(scene=scene.name, write_still=True)
-    error = numpy.abs(numpy.array(bpy.data.images.load(scene.render.filepath).pixels).reshape(32, 64, 4)[..., :2]
-        - window).mean()
+    error = numpy.abs(render(None, 64, 32)[..., :2] - window).mean()
     assert error < 2e-3, ('panorama window', preferences.device, error)
 # A custom camera's Window coordinates at its rays' first hits are its samples' raster points: Blender's basic template
 # mirrored, over a plane emitting them, each pixel holds its own (u, v), which a perspective's would mirror
@@ -5867,8 +5856,7 @@ data.custom_shader.write(open(os.path.join(bpy.utils.system_resource('SCRIPTS'),
 data.cycles_custom['focal_length'] = 20.0
 window = numpy.stack(numpy.meshgrid((numpy.arange(32) + 0.5) / 32, (numpy.arange(32) + 0.5) / 32), -1)
 for preferences.device in backends():
-    bpy.ops.render.render(scene=scene.name, write_still=True)
-    seen = numpy.array(bpy.data.images.load(scene.render.filepath).pixels).reshape(32, 32, 4)[..., :2]
+    seen = render(None, 32)[..., :2]
     error, mirrored = numpy.abs(seen - window).mean(), numpy.abs(seen - window[:, ::-1]).mean()
     print('CUSTOM WINDOW', preferences.device, error, mirrored)
     assert error < 2e-3 < mirrored, ('custom window', preferences.device, error, mirrored)
@@ -6043,8 +6031,7 @@ def passed():
             node.inputs[0].default_value = (*shader[1:], 1)
             if shader is glow: glows.append(node.inputs['Strength'])
             if shader is veil:
-                for name, value in (('Transmission Weight', 1), ('IOR', 1), ('Alpha', 0.5)):
-                    node.inputs[name].default_value = value
+                feed(node, {'Transmission Weight': 1, 'IOR': 1, 'Alpha': 0.5})
             return node.outputs[0]
         both = tree.nodes.new('ShaderNodeAddShader' if factor is None else 'ShaderNodeMixShader')
         if factor is not None: both.inputs[0].default_value = factor
@@ -7129,7 +7116,7 @@ def closured():  # OSL closures
         return piped
     def noded(kind, **inputs):  # A node of the inputs given, its output
         node = nodes.new(kind)
-        for name, value in inputs.items(): node.inputs[name].default_value = value
+        feed(node, inputs)
         return node.outputs[0]
     def drawn(socket):  # The surface the node's output, its export's bytes
         links.new(socket, output)
@@ -7647,8 +7634,7 @@ def lensed():  # OSL camera scripts
         'cubemap_camera.osl'), internal=True)
     for preferences.device in ('OPTIX', 'VULKAN'):
         data.type, data.custom_mode = 'CUSTOM', 'INTERNAL'
-        bpy.ops.render.render(scene=lit.name, write_still=True)
-        crossed = numpy.array(bpy.data.images.load(lit.render.filepath).pixels).reshape(48, 64, 4)[..., :3]
+        crossed = render(lit, 64, 48)
         data.type = 'PERSP'
         cells = crossed.reshape(3, 16, 4, 16, 3).swapaxes(1, 2)  # Its 16 x 16 cells, rows up from the bottom
         outside = [cells[t, s] for t in (0, 2) for s in (0, 2, 3)]  # Off the cross; the back face sees the sky
@@ -7690,16 +7676,7 @@ scene.camera = add(bpy.data.cameras.new('coat'), (0, 0, 10))
 scene.camera.data.angle, scene.flex_restir, scene.cycles.max_bounces = 2 * math.atan(0.12), False, 16
 coat = shape('coat', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=128, v_segments=64, radius=1), (0, 0, 0))
 bpy.data.meshes['coat'].shade_smooth()
-for name, value in (('Base Color', (0, 0, 0, 1)), ('Specular IOR Level', 0), ('Coat Weight', 1), ('Coat IOR', 1.5),
-        ('Coat Roughness', 0)):
-    coat.inputs[name].default_value = value
-def cosines(dx, dy):  # Of the rays through each pixel's point dx, dy off its centre, the view cosine on the sphere or 0
-    u, v = (((numpy.arange(SIZE) + 0.5 + d) / SIZE * 2 - 1) * 0.12 for d in (dx, dy))
-    ray = numpy.stack([*numpy.meshgrid(u, v), -numpy.ones((SIZE, SIZE))], -1)
-    ray /= numpy.linalg.norm(ray, axis=-1, keepdims=True)
-    reach = (10 * ray[..., 2]) ** 2 - 99
-    hit = numpy.array((0, 0, 10)) + (-10 * ray[..., 2] - numpy.sqrt(numpy.clip(reach, 0, None)))[..., None] * ray
-    return numpy.where(reach > 0, -(hit * ray).sum(-1), 0)
+feed(coat, {'Base Color': (0, 0, 0, 1), 'Specular IOR Level': 0, 'Coat Weight': 1, 'Coat IOR': 1.5, 'Coat Roughness': 0})
 def fresnel(c, eta=1.5):  # Unpolarized, into IOR eta relative, 1 at grazing as the sky past the rim and past TIR
     g2 = eta * eta - 1 + c * c
     g = numpy.sqrt(numpy.maximum(g2, 0))
