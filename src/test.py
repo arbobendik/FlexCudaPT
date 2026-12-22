@@ -6146,13 +6146,16 @@ def changing():
                     setattr(*change[:2], value)
                     change[0].keyframe_insert(change[1], frame=frame)
         for preferences.device in ('OPTIX', 'VULKAN'):
+            read = lambda path: numpy.array(bpy.data.images.load(path).pixels).reshape(-1, 4)[:, :3].mean(0)
             def animated(samples):  # Each frame's mean but the first's
                 scene.flex_samples = samples
                 bpy.ops.render.render(animation=True, scene=scene.name)
-                return [numpy.array(bpy.data.images.load(scene.render.frame_path(frame=frame)).pixels).reshape(-1, 4)[
-                    :, :3].mean(0) for frame in range(2, 6)]
-            scene.flex_reuse, alone = False, animated(128)
-            scene.flex_reuse = True
+                return [read(scene.render.frame_path(frame=frame)) for frame in range(2, 6)]
+            scene.flex_reuse, alone, scene.flex_samples = True, [], 128
+            for frame in range(2, 6):  # A view of its own each
+                scene.frame_set(frame)
+                bpy.ops.render.render(scene=scene.name, write_still=True)
+                alone.append(read(scene.render.filepath))
             light = numpy.mean([animated(k) for k in (range(100, 116) if reuses else (128,))], 0) / alone
             print('CHANGING', preferences.device, name, 'reused', reused[-1][0], light.round(3).tolist(), flush=True)
             assert abs(light - 1).max() < 0.02, ('changing', preferences.device, name, light)
