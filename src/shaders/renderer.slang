@@ -126,7 +126,7 @@ struct Scene {
     float2* specularFlow; float4* deferred; float4* mirrors; float2 jitter; float2 previousJitter; uint guiding;
     ClosureSlot* closures; uint closureCount; // Per launched thread its hit's closures as shaded
     uint items; float4* regenerated; // OptiX's alone: path regeneration's
-    float3 sphereCenter; float sphereRadius; // A bidirectional view's sphere about the scene, as renderer.h has it
+    float3 sphereCenter; float sphereRadius; // The sphere about the scene, as renderer.h has it
 #ifdef BDPT_ENTRY // The bidirectional entry's alone, so that the other entries' Scene stays as it was
     uint starts[4]; // And where its light paths start, as renderer.h has it
     float* pickCdf; uint* pickSlots; uint pickCount; float* slotShares;
@@ -2006,7 +2006,6 @@ struct VkScene : IScene {
     bool fogSkyUsed() { return used(FOG_SKY); }
     bool mediaUsed() { return used(DENSE); }
     bool passesSeen() { return true; }
-    float4 sceneSphere() { return float4(scene.sphereCenter, scene.sphereRadius); }
     // The volume alone a ray leaving one alone through the face of hit enters: its parent's, NONE for none
     uint outsideAlone(FKHit hit) { return scene.instances[hit.instance_index].parent; }
     FKMedium cameraMedium(float3 direction, float distance, out uint2 filling) {
@@ -2247,6 +2246,7 @@ struct VkScene : IScene {
         scene.accumulation[index(p)] += float4(color.xyz * through, color.w);
 #endif
     }
+    float4 sceneSphere() { return float4(scene.sphereCenter, scene.sphereRadius); }
 #ifdef BDPT_ENTRY
     // A light path's vertex p connected to the camera (t = 1), as adapter.cuh's fcptSampleCamera
     CameraSample sampleCamera(float3 p, float2 u) {
