@@ -4997,6 +4997,51 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     assert counts[-1] == scene.flex_samples, ('emitters changed, traced anew', preferences.device, counts)
 glow.id_data.animation_data_clear()
 glow.default_value = 0
+# A cube before black: the pixels its outline covers partly reuse as much light as they have alone, the camera still,
+# where history dropped by the samples that missed the cube left them darker by a tenth and more
+scene.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
+bpy.data.objects['reused floor'].hide_render = True
+for animated in bpy.data.objects: animated.animation_data_clear()
+scene.frame_end, scene.flex_reuse_samples = 8, 1
+spare = hidden.id_data.nodes.new('ShaderNodeValue').outputs[0]  # No surface reads it: its steps sent again alike
+for frame in range(1, 9):
+    spare.default_value = frame
+    spare.keyframe_insert('default_value', frame=frame)
+for preferences.device in ('OPTIX', 'VULKAN'):
+    scene.flex_samples = 1024
+    alone, light = render().mean(-1), []
+    lit = numpy.pad(alone > 1e-4, 1)
+    edge = lit[1:-1, 1:-1] & ~(lit[:-2, 1:-1] & lit[2:, 1:-1] & lit[1:-1, :-2] & lit[1:-1, 2:])
+    for scene.flex_samples in range(16, 28):  # Each another first frame, whose reservoirs the others start from
+        bpy.ops.render.render(animation=True, scene=scene.name)
+        assert reusing[-1] == 1, ('outline reuses', preferences.device, reusing[-1])
+        light += [numpy.array(bpy.data.images.load(scene.render.frame_path(frame=frame)).pixels).reshape(SIZE, SIZE, 4)[
+            edge, :3].sum() / 3 / alone[edge].sum() for frame in range(3, 9)]
+    print('OUTLINE REUSED', preferences.device, edge.sum(), numpy.mean(light), numpy.reshape(light, (12, -1)).mean(1))
+    assert abs(numpy.mean(light) - 1) < 0.06, ('outline reused', preferences.device, numpy.mean(light))
+# Lit by a sky: a frame whose world is sampled where the last one's was not, or the other way, traces its samples anew,
+# where the last one's sky samples were read past the end of a CDF of no size
+hidden.id_data.animation_data_clear()
+nodes, inside = scene.world.node_tree.nodes, lit[1:-1, 1:-1] & ~edge
+sky = nodes.new('ShaderNodeTexSky')
+sky.sun_disc, sun.hide_render, scene.frame_end = False, True, 3  # No sun, which a world not sampled finds by chance
+scene.world.node_tree.links.new(sky.outputs[0], nodes['Background'].inputs['Color'])
+for preferences.device in ('OPTIX', 'VULKAN'):
+    scene.world.flex_sample_light, scene.flex_samples = True, 4096
+    alone = render()[inside].mean()
+    scene.flex_samples = 256
+    for first in (True, False):  # Switched off in frame 2 and on again in 3, and the other way
+        for frame in range(1, 4):
+            scene.world.flex_sample_light = first == (frame != 2)
+            scene.world.keyframe_insert('flex_sample_light', frame=frame)
+        reusing[:] = []
+        bpy.ops.render.render(animation=True, scene=scene.name)
+        light = [numpy.array(bpy.data.images.load(scene.render.frame_path(frame=frame)).pixels).reshape(SIZE, SIZE, 4)[
+            inside, :3].mean() / alone for frame in range(1, 4)]
+        print('SKY SWITCHED', preferences.device, first, light, max(reusing))
+        assert max(reusing) == 0 and abs(numpy.subtract(light, 1)).max() < 0.02, ('sky switched', preferences.device,
+            first, light, max(reusing))
+    scene.world.animation_data_clear()
 flex.Flex.answer, preferences.device = answer, device
 
 # A frame whose values changed from the last one's is as bright as alone, each channel within 2%, reusing one sample
