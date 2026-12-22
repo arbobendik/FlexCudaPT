@@ -350,8 +350,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         struct Wave { OptixModule module; OptixProgramGroup groups[6]; OptixPipeline pipeline; bool failed; };
         Wave waves[2]; std::string wavePtx; // One wave module per ReSTIR mode (off/on, bound in params.restir)
         // Its bidirectional module, of the built-in PTX at the tier's op set, compiled once a bidirectional view asks:
-        // its raygen, any-hit and lamps' and strands' intersection programs and its own pipeline
-        struct Bdpt { OptixModule module; OptixProgramGroup groups[4]; OptixPipeline pipeline; bool failed; } bdpt;
+        // its raygen, sample callable, any-hit and lamps' and strands' intersection programs and its own pipeline
+        struct Bdpt { OptixModule module; OptixProgramGroup groups[5]; OptixPipeline pipeline; bool failed; } bdpt;
 
     };
     // SBT records carrying scene: first the anchor's, scene in the BVH, triangles and lights its reservoirs were last
@@ -379,6 +379,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         .callablesRecordCount = 4};
     const CUdeviceptr regenHitBase = allocate(sizeof(waveHit)), waveHitBase = allocate(sizeof(waveHit));
     const CUdeviceptr bdptHitBase = allocate(sizeof(bdptHit));
+    // The bidirectional pipeline's one callable's record, its sample's (__direct_callable__bdpt), the scene its hooks
+    // read the raygen's
+    Record bdptSample{};
+    const CUdeviceptr bdptSampleBase = allocate(sizeof(bdptSample));
     // OptiX's compile tasks, taken by a worker on every core while any is given: the renderer's for its lifetime, never
     // freed, as its workers wait on it to the end
     struct Workers {
@@ -645,7 +649,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         skip.hitgroup.entryFunctionNameIS = "__intersection__strand";
         if (tier.groups[PASSES + 4]) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
             &b.groups[3]));
-        OptixProgramGroup programs[4];
+        OptixProgramGroupDesc sample{.kind = OPTIX_PROGRAM_GROUP_KIND_CALLABLES,
+            .callables = {.moduleDC = b.module, .entryFunctionNameDC = "__direct_callable__bdpt"}};
+        CHECK(optixProgramGroupCreate(context, &sample, 1, &groupOptions, nullptr, nullptr, &b.groups[4]));
+        OptixProgramGroup programs[5];
         unsigned made = 0;
         for (OptixProgramGroup group : b.groups) if (group) programs[made++] = group;
         CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &b.pipeline));
@@ -1516,9 +1523,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     for (unsigned k = 1; k < 3; ++k) // The strands', the lamps'
                         if (b.groups[4 - k]) CHECK(optixSbtRecordPackHeader(b.groups[4 - k], &bdptHit[k]));
                     CHECK(cuMemcpyHtoD(bdptHitBase, bdptHit, sizeof(bdptHit)));
+                    bdptSample.data = records[RECORD_BIDIRECTIONAL].data;
+                    CHECK(optixSbtRecordPackHeader(b.groups[4], &bdptSample));
+                    CHECK(cuMemcpyHtoD(bdptSampleBase, &bdptSample, sizeof(bdptSample)));
                     const OptixShaderBindingTable own{.raygenRecord = table + RECORD_BIDIRECTIONAL * sizeof(Record),
                         .hitgroupRecordBase = bdptHitBase, .hitgroupRecordStrideInBytes = sizeof(HitRecord),
-                        .hitgroupRecordCount = 3}; // No callable: the walks inline
+                        .hitgroupRecordCount = 3, .callablesRecordBase = bdptSampleBase,
+                        .callablesRecordStrideInBytes = sizeof(bdptSample), .callablesRecordCount = 1}; // Its sample's
                     CHECK(optixLaunch(b.pipeline, nullptr, launch, sizeof(params), &own, view.width, view.height, 1));
                     continue;
                 }
