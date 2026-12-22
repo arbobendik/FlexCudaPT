@@ -209,11 +209,12 @@ static __device__ void guide(const Scene& scene, const FKSurface& s, float3 dir,
     const float3 through = make_float3(path.x, path.y, path.z);
     const float t = (through.x + through.y + through.z) / 3;
     const BSDFMaterial& m = s.material;
-    const bool front = dot(s.geometry_n, dir) < 0, hair = dot(s.hair, s.hair) > 0;
-    const Weights w = hair ? Weights{} : normalWeights(dir, s.smooth_n, m, front ? 1 : m.ior, front ? m.ior : 1);
+    const bool front = !(m.transmission > 0) || dot(s.geometry_n, dir) < 0, hair = dot(s.hair, s.hair) > 0;
+    const float3 n = facedNormal(s.smooth_n, s.geometry_n, m.transmission, m.ior, dir); // As the walk shades by
+    const Weights w = hair ? Weights{} : normalWeights(dir, n, m, front ? 1 : m.ior, front ? m.ior : 1);
     const float3 tint = make_float3(sqrtf(m.albedo.x), sqrtf(m.albedo.y), sqrtf(m.albedo.z)); // A crossing's
     const float3 albedos[] = {m.albedo * w.diffuse_weight, w.F, tint * w.refract_weight, w.sheen, w.coat,
-        m.translucent * w.diffuse_weight, w.toon};
+        m.translucent * w.translucent_weight, w.toon};
     const float roughnesses[] = {1, m.roughness, m.roughness, 1, m.coat_roughness, 1, 1};
     float3 diffuse = make_float3(0, 0, 0), specular = make_float3(0, 0, 0);
     const bool dlss = used(DLSS_GUIDED) && scene.settings.denoise == 3; // DLSS's too: the closures' roughness
@@ -225,7 +226,7 @@ static __device__ void guide(const Scene& scene, const FKSurface& s, float3 dir,
         if (dlss) roughness += (hair ? 1 : roughnesses[k]) * weight;
     }
     const float feature = sum > 0 ? rise(0.5f, rough / sum) : 0;
-    const float3 faced = dot(s.smooth_n, dir) > 0 ? -s.smooth_n : s.smooth_n; // Toward the ray, as Cycles' N
+    const float3 faced = front ? n : -n; // On the ray's side of the face
     blend(scene, i, path.w == 1, diffuse * through * feature + m.emissive * through, (hair ? normalize(s.hair)
         : faced) * (sum > 0 ? sum * feature * t / (sum + 1 - s.coverage) : 0));
     if (dlss) dlssGuide(scene, i, path.w == 1, sum > 0 ? roughness / sum * t : 0, specular * through, t, dir, distance,
