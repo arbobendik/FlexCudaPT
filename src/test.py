@@ -3451,13 +3451,14 @@ volumed()
 
 # A renderer that fails while the scene is still written to it, here for want of a GPU, tells why and fails the F12
 # alone: cut off, the write left the render without a result, on which OpenEXR crashes Blender, so in one of its own. So
-# does one killed from outside, and one the system can't start
+# does one killed from outside, one the system can't start, and an export that raises
 gone = 'Flex: the renderer stopped, crashed, killed or unable to start'
 for backend, told, cause in ((backend, *case) for backend in ('OPTIX', 'VULKAN') for case in (
         ('cuInit(0) failed', "os.environ.update(CUDA_VISIBLE_DEVICES='', VK_DRIVER_FILES='/none')"),
         (gone, "flex.subprocess.Popen = lambda *args, **options: (process := popen(*args, **options), time.sleep(0.2), "
             "process.kill())[0]"),
-        (gone, "flex.BINARY = '/none'"))):
+        (gone, "flex.BINARY = '/none'"),
+        ('Error: Flex: the export', "flex.Flex.start = lambda *_: (_ for _ in ()).throw(ValueError('Flex: the export'))"))):
     stopped = subprocess.run([bpy.app.binary_path, '-b', '--factory-startup', '--python-exit-code', '1', '--python-expr',
         f"""
 import bpy, os, sys, time, addon_utils
@@ -3472,9 +3473,31 @@ scene.render.engine, scene.render.filepath = 'FLEX', '{bpy.app.tempdir}stopped'
 scene.render.image_settings.file_format = 'OPEN_EXR'
 bpy.ops.render.render(write_still=True)
 """], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    assert stopped.returncode == 1 and told in stopped.stdout and 'Flex: the renderer stopped' in stopped.stdout \
+    assert stopped.returncode == 1 and told in stopped.stdout and 'Error: Flex: ' in stopped.stdout \
         and not os.path.exists(bpy.app.tempdir + 'stopped.exr'), ('renderer stopped as written to', backend, cause,
         stopped.returncode, stopped.stdout[-300:])
+    if cause != 'flex.BINARY = \'/none\'': continue
+    # An export that raises between two writes leaves its renderer awaiting the rest of the scene: the next F12 of the
+    # engine persistent data keeps starts another, and is right
+    again = subprocess.run([bpy.app.binary_path, '-b', '--factory-startup', '--python-exit-code', '1', '--python-expr',
+        f"""
+import bpy, contextlib, struct, sys, addon_utils
+addon_utils.enable('{module['__name__']}', default_set=True)
+bpy.context.preferences.addons['{module['__name__']}'].preferences.device = '{backend}'
+flex, scene = sys.modules['{module['__name__']}'], bpy.context.scene
+start = flex.Flex.start
+def late(self, *given):
+    self.requests.write(struct.pack('<11I', flex.SCENE, *[9] * 10)), self.requests.flush()
+    raise ValueError('Flex: the export')
+scene.render.engine, scene.render.use_persistent_data, scene.flex_samples = 'FLEX', True, 1
+scene.render.resolution_x = scene.render.resolution_y = 16
+flex.Flex.start = late
+with contextlib.suppress(RuntimeError): bpy.ops.render.render()
+flex.Flex.start = start
+print('AGAIN', bpy.ops.render.render())
+"""], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
+    assert again.returncode == 0 and "Flex: the export" in again.stdout and "AGAIN {'FINISHED'}" in again.stdout, (
+        'render after an export that raised', backend, again.returncode, again.stdout[-300:])
 
 # A viewport whose view the GPU has no memory for, here of more pixels than any holds, tells what it has and needs and
 # stays without a renderer through updates until a probe finds the memory, then draws as a viewport anew
