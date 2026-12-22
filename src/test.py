@@ -242,7 +242,8 @@ class Viewport:  # Stands in for the engine instance Blender creates for a viewp
     def unbind_display_space_shader(self): pass
 
 def exported(depsgraph=None):  # An exporter stand-in, the scene piped into its requests from the depsgraph
-    exporter = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)  # Its views not denoised
+    exporter = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0, manifold=0)  # Its views not
+    # denoised, nor their caustics sampled
     Viewport.engine.start(exporter, depsgraph or bpy.context.evaluated_depsgraph_get())
     return exporter
 
