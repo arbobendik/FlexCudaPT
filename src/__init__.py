@@ -2873,11 +2873,12 @@ def resolve(socket, groups=()):
         # Subsurface scattering as the medium its share transmitted enters: of mean free path the radius by the scale
         # per channel, the color's albedo by Chiang et al.'s inversion, whose slab reflects that color; on closed meshes
         # alone, as an open one, a leaf, would fill the space behind it, and keeps its diffuse
-        subsurface = 1 if node.type == 'SUBSURFACE_SCATTERING' else get('Subsurface Weight')
-        if nonzero(subsurface) and sealed():
-            sss = node.type == 'SUBSURFACE_SCATTERING'
-            path = 'MAXIMUM', 1e-4, ('MULTIPLY', get('Radius' if sss else 'Subsurface Radius'),
-                get('Scale' if sss else 'Subsurface Scale'))
+        sss = node.type == 'SUBSURFACE_SCATTERING'
+        subsurface = 1 if sss else get('Subsurface Weight')
+        radius = fold(('MULTIPLY', get('Radius' if sss else 'Subsurface Radius'), get('Scale' if sss else
+            'Subsurface Scale'))) if nonzero(subsurface) else 0
+        if nonzero(radius) and sealed():  # Of no radius it stays the diffuse it is the limit of
+            path = 'MAXIMUM', 1e-4, radius
             root = 'POWER', ('ADD', 9.59217, ('MULTIPLY', albedo, ('ADD', 41.6808, ('MULTIPLY', 17.7126, albedo)))), 0.5
             single = 'SUBTRACT', 1, ('POWER', ('SUBTRACT', ('ADD', 4.09712, ('MULTIPLY', 4.20863, albedo)), root), 2)
             # FlexKernels tints what refracts by the albedo, which the medium's color carries here alone
