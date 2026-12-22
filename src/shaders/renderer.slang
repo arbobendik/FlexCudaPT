@@ -27,7 +27,8 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, OCCLUSION, SHADOWLESS, ROUGH_DIFFUSE };
+    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, OCCLUSION, SHADOWLESS, ROUGH_DIFFUSE,
+    OUTPUTS };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -43,7 +44,8 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
 // volume or subsurface scattering, without which a scene compiles no medium; OCCLUSION the share
 // of rays about a normal that leave the hit for a distance unblocked, by its own object alone where asked;
 // SHADOWLESS, which no program takes, a scene with an object shadow rays pass by or a lamp casting none
-// ROUGH_DIFFUSE the diffuse's roughness, beside the specular's in its slot
+// ROUGH_DIFFUSE the diffuse's roughness, beside the specular's in its slot;
+// OUTPUTS, which no program takes, a render giving passes beside its picture
 struct Op { Code code; float3 value; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 static const uint CODE = 255;
@@ -124,8 +126,11 @@ struct Scene {
     uint* calls; // OptiX's alone: shade()'s calls per program at the hot call sites
     float3* lensed; // Of a custom camera, per pixel its sample's throughput; none for other cameras
     float* clear; // Of a transparent film, per pixel its samples whose camera rays met nothing; none for another
+    float4* outputs; // Of a render giving passes beside its picture, per pixel; then z of a pixel's its Depth,
+    // as renderer.h has it; none for another
     uint* noise; uint noiseSize; // The blue-noise tensor, of noiseSize^2 x 32 rank pairs by layer and row,
     uint64_t noiseTexture; // while built; then as a layered texture of 32 layers
+    float threshold; // The alpha from which on a surface tells its depth
     float4* albedo; float4* normal; float4* specular; float* depth; // OptiX's alone: the denoisers' guides
     float2* specularFlow; float4* deferred; float4* mirrors; float2 jitter; float2 previousJitter; uint guiding;
     ClosureSlot* closures; uint closureCount; // Per launched thread its hit's closures as shaded

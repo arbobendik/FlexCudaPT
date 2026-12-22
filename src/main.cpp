@@ -747,9 +747,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // persist: 1 where its reservoirs run on over an animation's frames, 2 at a later moment of a frame's shutter
     // DLSS's Upscale Mode and the output's size, DLSS's upscaled, apart from the scene's settings: the host's alone, as
     // is whether it traces bidirectionally, by its own module, without ReSTIR, regeneration or waves (bit 0), whether its
-    // scene has volumes (bit 1) and, past them, the light paths per sample asked; and whether its film is transparent
+    // scene has volumes (bit 1) and, past them, the light paths per sample asked; whether its film is transparent;
+    // and whether it gives passes beside its picture, 1 and the bits of their alpha threshold
     struct View {
-        unsigned width, height; Settings settings; unsigned box, bidirectional, film, upscale, outputWidth,
+        unsigned width, height; Settings settings; unsigned box, bidirectional, film, outputs, upscale, outputWidth,
             outputHeight;
         Camera camera; Projection projection;
     } view{};
@@ -758,7 +759,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     size_t pixels = 1, reservoirs = 1; // The view's pixels, and of them those with reservoirs: one without ReSTIR
     bool regenerating = false, waveEligible = false; // Whether the view's launches regenerate or can wave
     size_t closureSlots = 0; // The closure slots allocated
-    size_t shown = 1; // Its output's pixels, DLSS's upscaled
+    size_t shown = 1, planes = 1; // Its output's pixels, DLSS's upscaled, once more with its passes
     float4* sums = (float4*)mmap(nullptr, sizeof(float4), PROT_WRITE, MAP_SHARED, shared, 0);
     loadView(scene, 1, 1); // For the first view to free like any later one's
     scene.vertices = scene.previousVertices = (float3*)allocate(0); // For the first scene to keep or free
@@ -889,6 +890,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         const bool on = has && mode != 0;
         params.ops[MANIFOLD >> 6] = params.ops[MANIFOLD >> 6] & ~(1ull << (MANIFOLD & 63))
             | (unsigned long long)on << (MANIFOLD & 63);
+        return params;
+    };
+    const auto giving = [](Params params, bool outputs) { // Of a render's passes beside its picture
+        params.ops[OUTPUTS >> 6] = params.ops[OUTPUTS >> 6] & ~(1ull << (OUTPUTS & 63))
+            | (unsigned long long)outputs << (OUTPUTS & 63);
         return params;
     };
 #ifndef VK_VERSION_1_0
@@ -1268,7 +1274,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             request.view.outputHeight = request.view.height;
 #endif
         {
-            Params next = manifolded(special->params, hasManifold, request.view.settings.manifold);
+            Params next = giving(manifolded(special->params, hasManifold, request.view.settings.manifold),
+                request.view.outputs);
 #ifndef VK_VERSION_1_0
             next = guided(next, request.view.settings.denoise);
 #endif
@@ -1285,11 +1292,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         const bool fewer = done > (reused ? request.reuse : request.samples);
         if (fewer || std::memcmp(&view, &request.view, sizeof(View))) {
             // A later moment of the shutter (persist 2), the scene or camera moved since: the view anew, its reservoirs
-            // empty, but its sums, guides, samples and random numbers run on, so that they average over the moments
+            // empty, but its sums, guides, passes, samples and random numbers run on, so that they average over the
+            // moments, a Depth the first's, a time drawn at random within the shutter
             const unsigned past = request.persist == 2 && !fewer ? done : 0, drawn = scene.frame;
             const auto running = [&] { return std::array{(CUdeviceptr)scene.accumulation, (CUdeviceptr)scene.clear,
                 view.settings.denoise ? (CUdeviceptr)scene.albedo : 0, view.settings.denoise ? (CUdeviceptr)scene.normal
-                : 0}; };
+                : 0, (CUdeviceptr)scene.outputs}; };
             std::vector<CUdeviceptr> held;
             if (past) for (const CUdeviceptr array : running()) held.push_back(array ? copy(array) : 0);
             const Camera &last = anchorCamera, &next = request.view.camera;
@@ -1303,17 +1311,23 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     (void*)scene.temporalHead, (void*)scene.shifts, (void*)scene.queue, (void*)anchor})
                     release((CUdeviceptr)array);
                 if (scene.clear) release((CUdeviceptr)scene.clear);
+                if (scene.outputs) release((CUdeviceptr)scene.outputs);
                 cuMemHostUnregister(sums); // The first view's not registered yet: refused
-                CHECK(munmap(sums, shown * sizeof(float4)));
+                CHECK(munmap(sums, planes * shown * sizeof(float4)));
                 pixels = request.view.width * request.view.height;
                 shown = request.view.outputWidth * request.view.outputHeight;
                 reservoirs = request.view.settings.restir ? pixels : 1;
                 loadView(scene, pixels, reservoirs);
                 scene.clear = request.view.film ? zeros<float>(pixels) : nullptr;
-                CHECK(ftruncate(shared, shown * sizeof(float4)));
-                sums = (float4*)mmap(nullptr, shown * sizeof(float4), PROT_WRITE, MAP_SHARED, shared, 0);
+                scene.outputs = request.view.outputs ? zeros<float4>(2 * pixels) : nullptr;
+                const unsigned threshold = request.view.outputs - 1;
+                std::memcpy(&scene.threshold, &threshold, sizeof(threshold));
+                planes = 1 + (request.view.outputs != 0);
+                CHECK(ftruncate(shared, planes * shown * sizeof(float4)));
+                sums = (float4*)mmap(nullptr, planes * shown * sizeof(float4), PROT_WRITE, MAP_SHARED, shared, 0);
                 CHECK(sums == MAP_FAILED);
-                cuMemHostRegister(sums, shown * sizeof(float4), 0); // Pinned, copied to at the bus's speed, else as before
+                cuMemHostRegister(sums, planes * shown * sizeof(float4), 0); // Pinned, copied to at the bus's speed,
+                // else as before
                 anchor = (CUdeviceptr)zeros<char>(reservoirs * (RESERVOIR_BYTES + sizeof(float)));
                 anchorCamera = request.view.camera, anchorProjection = request.view.projection;
                 if (!request.view.settings.restir) { // Without ReSTIR no anchor's scene, as before the first view
@@ -1390,11 +1404,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             scene.settings = view.settings, scene.box = view.box;
             CHECK(cuMemsetD32((CUdeviceptr)scene.accumulation, 0, 4 * pixels));
             if (scene.clear) CHECK(cuMemsetD32((CUdeviceptr)scene.clear, 0, pixels));
+            if (scene.outputs) CHECK(cuMemsetD32((CUdeviceptr)scene.outputs, 0, 8 * pixels));
             if (view.settings.denoise) for (CUdeviceptr guide : {(CUdeviceptr)scene.albedo, (CUdeviceptr)scene.normal})
                 CHECK(cuMemsetD32(guide, 0, 4 * pixels));
             if (past) done = past, scene.frame = drawn;
-            for (unsigned k = 0; k < held.size(); ++k) if (held[k]) { // The film's a number a pixel
-                CHECK(cuMemcpyDtoD(running()[k], held[k], pixels * (k == 1 ? sizeof(float) : sizeof(float4))));
+            for (unsigned k = 0; k < held.size(); ++k) if (held[k]) { // The film's a number a pixel, the passes' eight
+                CHECK(cuMemcpyDtoD(running()[k], held[k], pixels * (k == 1 ? sizeof(float) : (1 + (k == 4))
+                    * sizeof(float4))));
                 release(held[k]);
             }
         }
@@ -1558,6 +1574,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             const bool kept = temporal || done + 1 == samples;
             if (!kept) framed.previousHead = nullptr;
             if (warm) framed.clear = nullptr; // Its colours dropped too
+            float4* const passed = std::exchange(framed.outputs, nullptr); // The initial pass's alone, as its guides
+            float4* const outputs = warm ? nullptr : passed;
             for (Record& record : records) record.data = framed;
             Scene& anchored = records[0].data;
             anchored.handle = scene.anchorHandle, anchored.vertices = scene.anchorVertices;
@@ -1570,11 +1588,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             records[PASS_INITIAL + 1].data.guiding = walk[0].data.guiding = walk[3].data.guiding
                 = records[RECORD_REGEN_WALK].data.guiding = records[RECORD_REGEN_SMS].data.guiding
                 = records[RECORD_REGEN_RAYGEN].data.guiding = view.settings.denoise != 0 && !warm;
+            records[PASS_INITIAL + 1].data.outputs = walk[0].data.outputs = walk[3].data.outputs
+                = records[RECORD_REGEN_WALK].data.outputs = records[RECORD_REGEN_SMS].data.outputs
+                = records[RECORD_REGEN_RAYGEN].data.outputs = outputs;
             const bool bidirectional = view.bidirectional && bidirectionalModule(*special, *current);
             if (bidirectional) { // Its module's raygen on the scene of the frame
                 records[RECORD_BIDIRECTIONAL].data = framed;
                 // Its camera paths sum the guides
                 records[RECORD_BIDIRECTIONAL].data.guiding = view.settings.denoise != 0;
+                records[RECORD_BIDIRECTIONAL].data.outputs = outputs;
                 CHECK(optixSbtRecordPackHeader(special->bdpt.groups[0], &records[RECORD_BIDIRECTIONAL]));
             }
             CHECK(cuMemcpyHtoD(table, records, sizeof(records)));
@@ -1783,6 +1805,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             CHECK(cuMemcpyDtoH(clear.data(), (CUdeviceptr)scene.clear, pixels * sizeof(float)));
             for (size_t i = 0; i < shown; ++i) sums[i].w = done - clear[i / view.outputWidth * view.height
                 / view.outputHeight * view.width + i % view.outputWidth * view.width / view.outputWidth];
+        }
+        if (scene.outputs) { // Its passes: w the Depth, which stands past them in the third number, 1e10 of none
+            std::vector<float4> depths(pixels);
+            CHECK(cuMemcpyDtoH(sums + shown, (CUdeviceptr)scene.outputs, pixels * sizeof(float4)));
+            CHECK(cuMemcpyDtoH(depths.data(), (CUdeviceptr)(scene.outputs + pixels), pixels * sizeof(float4)));
+            for (size_t i = 0; i < pixels; ++i) sums[shown + i].w = depths[i].z ? depths[i].z : 1e10f;
         }
     }
 #ifndef VK_VERSION_1_0

@@ -28,7 +28,8 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, OCCLUSION, SHADOWLESS, ROUGH_DIFFUSE };
+    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, OCCLUSION, SHADOWLESS, ROUGH_DIFFUSE,
+    OUTPUTS };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera; PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen
 // of the Sheen BSDF's Ashikhmin distribution, TOON a toon lobe; SELECT, per channel, the second value where the first
@@ -46,7 +47,8 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
 // subsurface scattering, without which a scene compiles no medium; OCCLUSION the share of rays about a
 // normal that leave the hit for a distance unblocked, by its own object alone where asked;
 // SHADOWLESS, which no program takes, a scene with an object shadow rays pass by or a lamp casting none
-// ROUGH_DIFFUSE the diffuse's roughness, beside the specular's in its slot
+// ROUGH_DIFFUSE the diffuse's roughness, beside the specular's in its slot;
+// OUTPUTS, which no program takes, a render giving passes beside its picture
 struct Op { unsigned code; union { float3 value; struct { unsigned texel, width, height; }; }; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 constexpr unsigned CODE = 255, IMMEDIATE = 1u << 31, LEFT = 1u << 30;
@@ -247,8 +249,11 @@ struct Scene {
     unsigned* calls; // Per program, shade()'s calls at the hot call sites, which choose the native ones
     float3* lensed; // Of a custom camera, per pixel its sample's throughput; none for other cameras
     float* clear; // Of a transparent film, per pixel its samples whose camera rays met nothing; none for another
+    float4* outputs; // Of a render giving passes beside its picture, per pixel; then its Depth (Told); none
+    // for another, nor for a pass but the initial one
     unsigned* noise; unsigned noiseSize; // The blue-noise tensor, of noiseSize^2 x 32 rank pairs by layer and row,
     unsigned long long noiseTexture; // while built; then as a layered texture of 32 layers
+    float threshold; // The alpha from which on a surface tells its depth
     float4 *albedo, *normal; // Denoised, per pixel: the guides, means of its paths' diffuse albedo (w their count) and
     float4* specular; float* depth; // normal; DLSS's too: specular albedo, roughness in the normal's w, linear depth
     float2* specularFlow; // and the first reflection's motion

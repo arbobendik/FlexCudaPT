@@ -129,7 +129,7 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'COAT': lambda coat: coat, 'LOOP': None, 'CARRIED': None, 'NEXT': None, 'GUIDED': None, 'DLSS_GUIDED': None, 'FOOTPRINT': None,
     'LAMP': None, 'CLOSURES': None, 'IES': None, 'CAMERA_MEDIUM': None, 'MANIFOLD': None,
     'DENSE': lambda density: density, 'OCCLUSION': None, 'SHADOWLESS': None,
-    'ROUGH_DIFFUSE': lambda roughness: roughness}
+    'ROUGH_DIFFUSE': lambda roughness: roughness, 'OUTPUTS': None}
 NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT',
@@ -2661,6 +2661,9 @@ def unit(socket, groups):  # Whether its value stays within 0 and 1, by the outp
 SKIPPED = {}  # Nodes and outputs Flex does not know, as read, and settings that change a picture and it passes over, by
 # the words the render's report names them in
 KINDS = 'diffuse', 'glossy', 'transmission', 'volume_scatter'  # Of rays an object may be hidden from
+# The passes a final render gives beside its picture, by the view layer's setting: name, channels and kind, as Blender's
+# own engine has them
+PASSES = {'use_pass_z': ('Depth', 'Z', 'VALUE')}
 def unread(depsgraph, hidden, limited):  # Of the scene's such settings, those it has: the kinds each object is hidden
     # from and the lamps of fewer bounces than its own given; motion blur's and passes a final render's alone
     render, layer = depsgraph.scene.render, getattr(depsgraph, 'view_layer', None)
@@ -3338,8 +3341,9 @@ def light_paths(scene):
 # The scene's settings of the renderer, in its order, for an output of width x height, which denoises on OptiX alone;
 # the viewport denoises every result, with DLSS at its Upscale Mode where it runs, else not at all, as Cycles, which
 # DLSS does from 32 x 32; then whether it traces bidirectionally, as asked (trace() decides against the scene,
-# unidirectional()), and whether the film is transparent
-def settings(scene, viewport, device, width, height):
+# unidirectional()), whether the film is transparent, and, giving the passes of a render's view layer, 1 and the bits
+# of the alpha from which on they tell a surface
+def settings(scene, viewport, device, width, height, layer=None):
     q = quality(scene, viewport)
     chosen = viewport and scene.flex_preview_denoiser == 'DLSS'
     upscaled = chosen and not dlss and min(width, height) >= 32
@@ -3347,8 +3351,9 @@ def settings(scene, viewport, device, width, height):
     return q.restir, q.decorrelation, q.neighbors, bounces, q.paths, (device == 'OPTIX') * q.denoise * (
         0 if chosen and not upscaled else 1 + viewport + upscaled), 1 << q.noise_size.bit_length() - 1, *limits, \
         q.manifold * q.manifold_guesses, q.light_paths and 1 | min(q.light_path_count, 1 << 29) << 2, \
-        scene.render.film_transparent, [*UPSCALES].index(scene.flex_preview_denoising_upscale_quality) if upscaled \
-        else 0, width, height
+        scene.render.film_transparent, 1 + struct.unpack('I', struct.pack('f', layer.pass_alpha_threshold))[0] if any(
+        getattr(layer, name, False) for name in PASSES) else 0, [*UPSCALES].index(
+        scene.flex_preview_denoising_upscale_quality) if upscaled else 0, width, height
 
 # What bidirectional tracing cannot trace as path tracing does, where a scene has it, path tracing then traced in its
 # place: strands, a program reading the Light Path node (Light Falloff's too, by the ray's length), an object hidden
@@ -4510,7 +4515,8 @@ class Flex(bpy.types.RenderEngine):
             for j, rows in moves.items(): self.lights[4 * j:4 * j + 4] = rows
             self.visible = visible
             if retags: self.start(types.SimpleNamespace(scene_eval=depsgraph.scene_eval, scene=depsgraph.scene,
-                mode=depsgraph.mode, object_instances=depsgraph.object_instances, updates=retags), keeping, frame)
+                mode=depsgraph.mode, object_instances=depsgraph.object_instances, view_layer=depsgraph.view_layer,
+                updates=retags), keeping, frame)
             return
         if shaded and lights != self.lights: return self.start(depsgraph, keeping, frame)  # Lights anew
         surface = resolve(output.inputs['Surface']) if output else BLACK
@@ -4587,7 +4593,8 @@ class Flex(bpy.types.RenderEngine):
             ('CURVES', strands), ('WORLD', box), ('SKY', grid[0]), ('PANORAMA', panoramic),
             ('WORLD_PATH', world_path), ('GUIDED', self.denoising), ('DLSS_GUIDED', self.denoising == 3),
             ('LAMP', lights), ('CAMERA_MEDIUM', media or box), ('DENSE', media or box),
-            ('MANIFOLD', has_caster and self.manifold != 0), ('SHADOWLESS', bypassed)) if any]
+            ('MANIFOLD', has_caster and self.manifold != 0), ('SHADOWLESS', bypassed),
+            ('OUTPUTS', depsgraph.mode == 'RENDER' and [p for p in PASSES if getattr(depsgraph.view_layer, p)])) if any]
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
             if self.varying or shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != \
                     self.hairs or any(  # textures, and hair tables,
@@ -4744,9 +4751,9 @@ class Flex(bpy.types.RenderEngine):
         medium = next((self.slots[i][0] + first for i, first in held if i not in self.alone), 2 ** 32 - 1)
         alone = next((self.slots[i][0] + first for i, first in held if i in self.alone), 2 ** 32 - 1)  # Its own slot
         # Request on stdin: sampling, launches, size, settings, the volume the camera is in, the world's box, whether
-        # it traces bidirectionally, whether its film is transparent, the camera's origin and its ray direction per NDC
-        # x, per NDC y and at the center (orthographic: the rays' offsets), then the thin lens and whether orthographic,
-        # the near and far planes' depths, and its panorama.
+        # it traces bidirectionally, whether its film is transparent, whether it gives passes, the camera's origin and
+        # its ray direction per NDC x, per NDC y and at the center (orthographic: the rays' offsets), then the thin lens
+        # and whether orthographic, the near and far planes' depths, and its panorama.
         self.requests.write(struct.pack(f'<3I2f{7 + len(settings)}I20fI10f', REQUEST, *sampling, launches,
             width, height, *settings[:12], medium, alone, settings[12], self.box, *settings[13:], *matrix.translation,
             *x, *y, *center, *lens(camera), ortho, near, far, *panorama(camera, width, height, self.lensing)))
@@ -4764,9 +4771,11 @@ class Flex(bpy.types.RenderEngine):
         if denoised != settings[5]:  # which it then ran none of
             global dlss
             dlss, shown = 1, (width, height)
-        if self.mapped is None or len(self.mapped) != 16 * shown[0] * shown[1]:
-            self.mapped = mmap.mmap(self.shared.fileno(), 16 * shown[0] * shown[1], access=mmap.ACCESS_READ)
-        return launched, numpy.frombuffer(self.mapped, 'f').reshape(-1, shown[0], 4)[::-1]
+        size = 16 * shown[0] * shown[1] * (2 if settings[15] else 1)  # Its passes' after its sums
+        if self.mapped is None or len(self.mapped) != size:
+            self.mapped = mmap.mmap(self.shared.fileno(), size, access=mmap.ACCESS_READ)
+        sums, *self.outputs = numpy.frombuffer(self.mapped, 'f').reshape(-1, shown[1], shown[0], 4)[:, ::-1]
+        return launched, sums
 
     # Says why the renderer stopped, by its last words, if any: its error and the MiB of the GPU's memory the scene
     # took, that were free and that it asked for. Where those were too few, a viewport awaits what it needed
