@@ -8863,6 +8863,23 @@ for kind in ('BsdfDiffuse', 'BsdfGlass'):
         means = []
         for scene.flex_manifold, scene.flex_samples in ((False, 4096), (True, 256)): means.append(render().mean())
         assert numpy.isclose(*means, rtol=0.02), ('layer clear to shadow rays under glass', preferences.device, kind, means)
+# Smoke hidden from shadow rays dims a caustic as it dims a path, below the glass and, under a lamp that is a ball, above
+# it: a path past the smoke's faces turns a soft lamp's disk to the last one
+card.hide_render = True
+smoke = shape('guesses smoke', lambda bm: bmesh.ops.create_cube(bm, size=0.3), (0, 0.2, 0.2)).id_data
+smoke.nodes.remove(smoke.nodes['Principled BSDF'])
+smoke.nodes.new('ShaderNodeVolumeAbsorption').inputs['Density'].default_value = 6
+smoke.nodes['Volume Absorption'].inputs['Color'].default_value = (0, 0, 0, 1)
+smoke.links.new(smoke.nodes['Volume Absorption'].outputs[0], smoke.nodes['Material Output'].inputs['Volume'])
+box = bpy.data.objects['guesses smoke']
+box.visible_shadow = box.visible_camera = False
+for preferences.device in ('OPTIX', 'VULKAN'):
+    for box.location, lamp.use_soft_falloff in (((0, 0.2, 0.2), True), ((0.1, 0.1, 1), False)):
+        means = []
+        for scene.flex_manifold, scene.flex_samples in ((False, 4096), (True, 256)): means.append(render().mean())
+        print('SMOKE PAST GLASS', preferences.device, box.location.z, *means, flush=True)
+        assert numpy.isclose(*means, rtol=0.02), ('smoke past glass', preferences.device, box.location.z, means)
+lamp.use_soft_falloff = True
 preferences.device = device
 
 # What an animation changes of a lamp's shadow, of an object's hiding and color and of a material's pass index, which
