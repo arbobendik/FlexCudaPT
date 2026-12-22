@@ -2662,6 +2662,9 @@ def unread(depsgraph, hidden, limited):  # Of the scene's such settings, those i
     if depsgraph.mode == 'RENDER':
         texts += [f'the pass {p.name}' for p in (layer.bl_rna.properties if layer else ()) if
             p.identifier.startswith('use_pass_') and not p.default and getattr(layer, p.identifier)]
+        viewer = depsgraph.scene.camera  # A panorama's eyes are apart one way for all its directions
+        texts += ['spherical stereo'] * bool(render.use_multiview and render.views_format == 'STEREO_3D' and viewer and
+            viewer.type == 'CAMERA' and viewer.data.type == 'PANO' and viewer.data.stereo.use_spherical_stereo)
         if render.use_motion_blur:  # An object is blurred whole or not, line by line of the picture alike
             texts += [f"the motion blur of the shape of '{ob.name}' switched off" for ob in depsgraph.scene.objects
                 if ob.cycles.use_motion_blur and not ob.cycles.use_deform_motion]
@@ -3665,6 +3668,7 @@ class Flex(bpy.types.RenderEngine):
         if frame is None and any(update.is_updated_geometry and (isinstance(update.id, bpy.types.Volume) or
                 getattr(update.id, 'type', '') == 'VOLUME') for update in told): lattices.clear()
         viewer = depsgraph.scene_eval.camera
+        viewer, stands = vars(self).get('eye') or (viewer, viewer and viewer.matrix_world)
         panoramic = bool(viewer and viewer.type == 'CAMERA' and viewer.data.type in ('PANO', 'CUSTOM'))
         # A custom camera's script, settings and image, which its program holds
         render = depsgraph.scene_eval.render
@@ -3679,7 +3683,7 @@ class Flex(bpy.types.RenderEngine):
             and custom == self.custom
         # A camera that moved or changed changes no step, as each request carries it, unless it changed the world's box,
         # which holds its near plane's center: neither its object nor its data geometry
-        near = viewer and viewer.type == 'CAMERA' and viewer.matrix_world @ Vector((0, 0, -viewer.data.clip_start))
+        near = viewer and viewer.type == 'CAMERA' and stands @ Vector((0, 0, -viewer.data.clip_start))
         unmoved = lambda: bool(self.held and near) and all(map(numpy.array_equal, (numpy.minimum(self.held[0], near),
             numpy.maximum(self.held[1], near)), self.held[2:]))  # The box as exported, the center where it is now
         camera = lambda update: (isinstance(update.id, bpy.types.Camera)
@@ -3687,7 +3691,8 @@ class Flex(bpy.types.RenderEngine):
         # Blender reports a Grease Pencil at every frame, of which Flex draws only what geometry nodes make or instance
         updates = [update for update in told if not isinstance(update.id, bpy.types.GreasePencil) and (
             getattr(update.id, 'type', '') != 'GREASEPENCIL' or any(m.type == 'NODES' for m in update.id.modifiers))]
-        if same and all(isinstance(update.id, bpy.types.Scene) or camera(update) for update in updates):
+        if same and all(isinstance(update.id, bpy.types.Scene) or camera(update) for update in updates) and (
+                self.box == 2 ** 32 - 1 or not near or unmoved()):
             return
         # Of other data, what changed in its shading alone, as an Action's evaluation tags its users' at every frame:
         # steps the update of moves pipes after it
@@ -4168,8 +4173,7 @@ class Flex(bpy.types.RenderEngine):
         box = not moved and filled and nonzero(fold(('MULTIPLY', ('SUBTRACT', ('ADD', filled[12], 1), filled[10]),
             filled[11]))) and Boxed(scene.world)
         # Of what the box holds: the camera's near-plane center, where its rays and its medium's test start
-        corners = [scene.camera.matrix_world @ Vector((0, 0, -scene.camera.data.clip_start))] if box and scene.camera \
-            else []
+        corners = [near] if box and near else []
         def held(instance, ob):  # An object's bounds, a light's by its size
             light = ob.type == 'LIGHT' and ob.data
             r = light and max(light.shadow_soft_size, getattr(light, 'size', 0), getattr(light, 'size_y', 0), 0.01)
@@ -4639,7 +4643,7 @@ class Flex(bpy.types.RenderEngine):
             instances[index[i]][3][-1:] = numpy.array([self.slots[parent][0] + volumes[parent][1]], 'u4').view('f')
         # Of the box, the extent of what it holds but the camera's near plane's center, and its own (both before its
         # margin): a camera that moves that center within the first leaves the box as it is
-        rest = numpy.reshape(corners[bool(box and scene.camera):], (-1, 3))
+        rest = numpy.reshape(corners[bool(box and near):], (-1, 3))
         self.held = box and (numpy.min(rest, 0, initial=numpy.inf), numpy.max(rest, 0, initial=-numpy.inf),
             numpy.min(corners, 0), numpy.max(corners, 0))
         self.cuts, self.placed, self.piped = cuts, placed, piped
@@ -4784,39 +4788,71 @@ class Flex(bpy.types.RenderEngine):
     def render(self, depsgraph):
         with Reported(self): self.render_layer(depsgraph)
 
-    # Shows the result after ever larger batches of samples, until it has them all or the render is cancelled
+    # Each view of a render of several, as stereo's eyes, by its own camera and alone, else the one of no name
     def render_layer(self, depsgraph):
+        render, self.eye = depsgraph.scene.render, None
+        views = [view.name for view in (render.stereo_views if render.views_format == 'STEREO_3D' else render.views)
+            if view.use] if render.use_multiview else ['']
+        for k, view in enumerate(views):
+            if k and (self.lacking is not None or self.test_break()): return
+            self.render_view(depsgraph, view, k, len(views))
+
+    # The camera of the view rendered, its matrix and its projection, as Blender offsets, turns and shifts it for an eye
+    def viewer(self, depsgraph):
+        render, camera = depsgraph.scene.render, self.camera_override
+        x, y = render.resolution_x, render.resolution_y
+        projection = camera.calc_matrix_camera(depsgraph, x=x, y=y)
+        fit, aspect = camera.data.sensor_fit, y * render.pixel_aspect_y / (x * render.pixel_aspect_x)
+        side = 1 if fit == 'HORIZONTAL' or fit == 'AUTO' and aspect <= 1 else aspect  # What shifts are shares of
+        shift = 2 * side * (self.camera_shift_x(camera) - camera.data.shift_x)
+        if projection[3][3] == 1: projection[0][3] -= shift
+        else: projection[0][2] += shift
+        return Matrix(self.camera_model_matrix(camera)), projection, camera
+
+    # Shows the result after ever larger batches of samples, until it has them all or the render is cancelled
+    def render_view(self, depsgraph, view, k, views):
         # The scene as set: with persistent data the evaluated one keeps its first render's values of its properties
         # changed alone, such as Flex's settings, while its camera follows
         scene = depsgraph.scene
         width = self.resolution_x
         height = self.resolution_y
-        self.update_progress(0)
+        self.update_progress(k / views)
         self.update_stats('', f'{scene.name} | Syncing scene')
         self.restart()
         configured = settings(scene, False, self.device, width, height)
         self.denoising, self.manifold = configured[5], configured[12]
         kept, shutter = scene.render.use_persistent_data or self.is_animation, moments(scene)
         self.still = set()  # None from a render whose export raised at a moment
-        self.start(depsgraph, kept or bool(shutter))  # Kept for a later render or moment
+        kept = kept or k + 1 < views  # For a later render, view or moment
+        if view:
+            self.active_view_set(view)
+            matrix, _, camera = self.viewer(depsgraph)
+            self.eye = camera, matrix
+        # Past the first view what changed is piped: anew where the camera's kind or place needs it alone
+        self.start(types.SimpleNamespace(scene_eval=depsgraph.scene_eval, scene=scene, mode=depsgraph.mode, updates=[],
+            object_instances=depsgraph.object_instances, view_layer=depsgraph.view_layer) if k else depsgraph,
+            kept or bool(shutter))
         def viewed():
+            if view: return *(own or self.viewer(depsgraph)[:2]), self.camera_override
             evaluated = scene.camera.evaluated_get(depsgraph)
             return *(own or (evaluated.matrix_world.normalized(), evaluated.calc_matrix_camera(depsgraph,
                 x=scene.render.resolution_x, y=scene.render.resolution_y))), evaluated
         own = None
         if shutter:  # Objects and their data, and the camera, whose own motion blur is off
             self.still = {part for ob in scene.objects if not ob.cycles.use_motion_blur for part in (ob, ob.data)}
-            own = viewed()[:2] if scene.camera in self.still else None
+            own = viewed()[:2] if (camera.original if view else scene.camera) in self.still else None
         # Of this view layer alone, else the first of them all is written; Blender clips it to the render border
-        result = self.begin_result(0, 0, width, height, layer=depsgraph.view_layer.name)
+        result = self.begin_result(0, 0, width, height, layer=depsgraph.view_layer.name, view=view)
         border = depsgraph.scene.render
         x = int(border.use_border * border.border_min_x * width)
         y = int(border.use_border * border.border_min_y * height)
-        follows = self.is_animation and scene.frame_current == self.following and not shutter
+        animating = self.is_animation and views == 1  # Another view's samples between are none to reuse
+        follows = animating and scene.frame_current == self.following and not shutter
         self.following = scene.frame_current + scene.frame_step
         frame = scene.frame_current, scene.frame_subframe
         def move():  # To the shutter's next moment, the scene's update piped: whether anything follows the time
             self.frame_set(shutter[0][1], subframe=shutter[0][2])
+            if view and not own: self.eye = self.camera_override, self.viewer(depsgraph)[0]  # Where it is then
             follow = any(not isinstance(update.id, bpy.types.Scene) for update in self.told(depsgraph))
             if follow: self.start(depsgraph, True, frame[0])
             return follow
@@ -4827,7 +4863,7 @@ class Flex(bpy.types.RenderEngine):
         pixels = numpy.empty((result.resolution_y, result.resolution_x, 4), 'f')  # Each batch's scaled into
         def ask(most):  # A batch of at most so many samples; over a shutter of its moment's, whose sums run on
             nonlocal camera
-            chosen = sampling(scene, False, follows, self.is_animation)
+            chosen = sampling(scene, False, follows, animating)
             if moving:
                 if count == shutter[0][0] and len(shutter) > 1:
                     shutter.pop(0), move()
@@ -4848,7 +4884,7 @@ class Flex(bpy.types.RenderEngine):
             if asked: ask(min(count, RENDER_SAMPLES))
             result.layers[0].passes['Combined'].rect.foreach_set(pixels.ravel())
             self.update_result(result)
-            self.update_progress(count / scene.flex_samples)
+            self.update_progress((k + count / scene.flex_samples) / views)
             elapsed = time.perf_counter() - started
             remaining = elapsed * (scene.flex_samples / count - 1)
             self.update_memory_stats(memory_used=self.memory[0], memory_peak=self.memory[1])
