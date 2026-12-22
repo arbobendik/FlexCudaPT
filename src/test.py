@@ -519,6 +519,69 @@ for _ in range(2): module['Flex'].name_skipped(engine)
 assert len(said) == 1 and said[0][0] == {'WARNING'} and set(said[0][1].split('place: ')[1].split(', ')) == {
     "'cells' of 'skipping'", "'geometry' (Pointiness) of 'skipping'", "'wires' of 'skipping group'",
     "'flow' (Factor) of 'skipping'"}, ('skipped nodes', said)
+# UV maps read by name: a material emitting map A plus 4 times map B of a plane's three, from a group, seen straight on,
+# reads both at every pixel to the corners' values, its 1,024 samples' mean over it that at its center; beside the map
+# marked for rendering, in its place, all three at once, a second material of the mesh its own; a map the mesh lacks
+# reads 0; those past the three carried are named
+def mapped(size=32):
+    made = new('uv maps', size, 1024, (0, 0, 0))
+    made.cycles.max_bounces, made.flex_denoise = 0, False
+    made.collection.objects.link(camera := bpy.data.objects.new('uv maps', bpy.data.cameras.new('uv maps')))
+    made.camera, camera.location.z, camera.data.type, camera.data.ortho_scale = camera, 2, 'ORTHO', 2
+    sheet = bpy.data.meshes.new('uv maps')
+    sheet.from_pydata([(-1, -1, 0), (0, -1, 0), (0, 1, 0), (-1, 1, 0), (1, -1, 0), (1, 1, 0)], [], [(0, 1, 2, 3),
+        (1, 4, 5, 2)])
+    corners = {}
+    for name, (dx, dy, base) in {'one': (0.1, 0.2, 0.3), 'two': (0.2, -0.1, 0.4), 'three': (-0.1, 0.1, 0.5)}.items():
+        corners[name] = lambda x, y, dx=dx, dy=dy, base=base: (base + dx * x + dy * y, base - dy * x + dx * y)
+        sheet.uv_layers.new(name=name).uv.foreach_set('vector', numpy.array([corners[name](*sheet.vertices[v].co[:2])
+            for v in (0, 1, 2, 3, 1, 4, 5, 2)], 'f').ravel())
+    made.collection.objects.link(bpy.data.objects.new('uv maps', sheet))
+    return made, sheet, corners
+maps, sheet, corners = mapped()
+preferences = bpy.context.preferences.addons[module['__name__']].preferences
+device = preferences.device
+corners |= {'': corners['one'], 'none': lambda x, y: (0 * x, 0 * y)}
+def reading(names):  # A material emitting its maps' values summed, the kth times 4^k
+    (material := bpy.data.materials.new('uv maps')).node_tree.nodes.remove(material.node_tree.nodes['Principled BSDF'])
+    group = bpy.data.node_groups.new('uv maps', 'ShaderNodeTree')
+    group.interface.new_socket('Color', in_out='OUTPUT', socket_type='NodeSocketColor')
+    total = None
+    for k, name in enumerate(names):
+        (map := group.nodes.new('ShaderNodeUVMap')).uv_map = name
+        (scaled := group.nodes.new('ShaderNodeVectorMath')).operation = 'MULTIPLY_ADD'
+        scaled.inputs[1].default_value = (4 ** k,) * 3
+        group.links.new(map.outputs['UV'], scaled.inputs[0])
+        if total: group.links.new(total, scaled.inputs[2])
+        total = scaled.outputs[0]
+    group.links.new(total, group.nodes.new('NodeGroupOutput').inputs[0])
+    tree = material.node_tree
+    (grouped := tree.nodes.new('ShaderNodeGroup')).node_tree = group
+    emission = tree.nodes.new('ShaderNodeEmission')
+    tree.links.new(grouped.outputs[0], emission.inputs['Color'])
+    tree.links.new(emission.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+    return material
+at = (numpy.arange(32) + 0.5) / 16 - 1
+for left, right in ((('two',), ('three',)), (('', 'two'), ('two', 'three')), (('one', 'two', 'three'), ('none', 'two')),
+        (('',), ('three', ''))):
+    sheet.materials.clear()
+    for names in (left, right): sheet.materials.append(reading(names))
+    sheet.polygons.foreach_set('material_index', (0, 1))
+    due = numpy.zeros((32, 32, 3))
+    for half, names in ((at < 0, left), (at > 0, right)):
+        for k, name in enumerate(names):
+            due[:, half, :2] += 4 ** k * numpy.stack(corners[name](*numpy.meshgrid(at, at)), -1)[:, half]
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        seen = render(maps, 32)
+        assert numpy.allclose(seen, due, atol=1.5e-3 * 4 ** (max(map(len, (left, right))) - 1)), ('uv maps by name',
+            preferences.device, left, right, abs(seen - due).max(0).max(0))
+preferences.device = device
+module['SKIPPED'].clear()
+crowded = reading(('', 'one', 'two', 'three', 'four'))
+module['SIDE']['uvs'] = module['carried'](crowded, {'one'})[0]
+module['resolve'](crowded.node_tree.nodes['Material Output'].inputs['Surface'])
+assert len(module['SKIPPED']) == 1, ('uv maps past those carried', module['SKIPPED'])
+module['SIDE']['uvs'] = {'': 0}
 # A grid read in a majorant cell past its active box reads its nearest face's voxels, as the renderer extends its faces:
 # a ramp of 4 voxels 1 to 4 along x at the generated point, over the cell [1.5, 2] past it, at most the last voxel's 4
 ramped = module['Grid'](numpy.arange(1, 5, dtype='f'), [4, 1, 1], ('GENERATED',))
@@ -4759,7 +4822,9 @@ names = [instance.object.name for instance in depsgraph.object_instances]
 for instance in depsgraph.object_instances:
     looks.setdefault(instance.object.name, (instance.object.visible_camera, instance.object.visible_shadow,
         *(slot.material and slot.material.name for slot in instance.object.material_slots)))
-assert exported(depsgraph).visible == (names, looks), 'instances looked as iterated'
+found = exported(depsgraph).visible  # Past these, the attributes the materials read by name
+assert found[0] == names and {name: look[:len(looks[name])] for name, look in found[1].items()} == looks, \
+    'instances looked as iterated'
 
 # An animation's frame reusing the last frame's reservoirs reuses them against the scene they were traced in, its mean
 # within 1% of the same frame rendered alone at 256 samples: after a cube moved, reusing them at 192 samples, the
