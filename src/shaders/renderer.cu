@@ -1085,6 +1085,9 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
         CASE(COAT) break;
         CASE(SUBSURFACE) break;
         CASE(DENSE) break;
+        CASE(ROUGH_GLASS) break;
+        CASE(METAL) break;
+        CASE(RAY_LENGTH) break;
         CASE(CLOSURES) break;
         CASE(HAIR) top[-1] = op_HAIR(x, top[-1]); break;
         CASE(UV) *top++ = op_UV(x); break;
