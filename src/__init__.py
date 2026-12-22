@@ -2962,6 +2962,17 @@ def resolve(socket, groups=()):
                     ('DOT_PRODUCT', radius, numpy.ones(3))))))
             root = 'POWER', ('ADD', 9.59217, ('MULTIPLY', albedo, ('ADD', 41.6808, ('MULTIPLY', 17.7126, albedo)))), 0.5
             single = 'SUBTRACT', 1, ('POWER', ('SUBTRACT', ('ADD', 4.09712, ('MULTIPLY', 4.20863, albedo)), root), 2)
+            # A channel of no radius beside others is that diffuse too: absorbed within, it takes a Diffuse of its color
+            # beside the surface, under what a smooth face passes, 1 - Fresnel's. Of a varying radius, an Alpha, a coat
+            # or a sheen it stays a medium of the least free path, as bright by a longer walk
+            still = numpy.zeros(3) if isinstance(radius, tuple) else numpy.float32(triple(radius) < 1e-4)
+            if 0 < still.sum() < 3 and not any(nonzero(fold(x)) for x in (('SUBTRACT', 1, get('Alpha', 1)), get(
+                    'Coat Weight'), get('Sheen Weight'))):
+                path = numpy.where(still, triple(radius)[still == 0].min() / 100, triple(fold(path)))  # Through no body
+                single, normal = ('MULTIPLY', single, 1 - still), get('Normal', ('NORMAL',))
+                SIDE['beside'] = ('SUBTRACT', 1, ('DIELECTRIC', ('DOT_PRODUCT', ('INCOMING',), facing(normal)), ior)), [
+                    normal, ('MULTIPLY', ('MULTIPLY', albedo, still), ('MULTIPLY', subsurface, ('SUBTRACT', 1,
+                    metallic))), 0, *BLACK[3:]]
             # From within all of the face lets it out, as weighed() has it of several shaders
             if isinstance(subsurface, tuple) or numpy.any(subsurface != 1):
                 subsurface = 'MAXIMUM', subsurface, ('BACKFACING',)
@@ -3198,7 +3209,10 @@ def closures(socket, groups=(), weight=1):
     if node.type == 'ADD_SHADER': return [*closures(node.inputs[0], groups, weight), *closures(node.inputs[1],
         groups, weight)]
     if node.type in ('EMISSION', 'HOLDOUT') or output.type != 'SHADER': return []  # A color emits it
-    return [(weight, resolve(socket, groups))]
+    SIDE['beside'] = None
+    parts = [(weight, resolve(socket, groups))]
+    if SIDE['beside']: parts.append((('MULTIPLY', weight, SIDE['beside'][0]), SIDE['beside'][1]))
+    return parts
 # Attributes a smooth Diffuse has as BLACK has them, light not linear in them or a lobe of its own
 UNEVEN = 2, 3, 6, 7, 8, 15, 16, 19, 21, 22, 24
 # Of those of any weight, several each with its Alpha a in its weight w, as Cycles weighs them: its surface covering
@@ -3229,9 +3243,10 @@ def weighed(closures):
     if lone and len(closures) == 1: closures.append((('SUBTRACT', 1, closures[0][0]), BLACK, 1))
     return closures
 
+# What a shader's subsurface leaves diffuse beside it, as resolve() tells closures(): its weight and surface.
 # Whether resolve() resolves a material's Volume socket, where volume shaders emit; what it reads by name;
 # the groups around the node it makes the value of; and whether a shader it met lets rays in but by its subsurface
-SIDE = {'volume': False, 'reads': {}, 'groups': (), 'distance': 10, 'opens': False}
+SIDE = {'volume': False, 'reads': {}, 'groups': (), 'distance': 10, 'opens': False, 'beside': None}
 def sealed():
     SEALING['asked'] = True
     return SEALING['closed']
