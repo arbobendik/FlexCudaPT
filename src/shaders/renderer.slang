@@ -27,7 +27,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, OCCLUSION, SHADOWLESS, OUTPUTS };
+    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, OCCLUSION, SHADOWLESS, OUTPUTS, FILM };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -43,7 +43,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
 // volume or subsurface scattering, without which a scene compiles no medium; OCCLUSION the share
 // of rays about a normal that leave the hit for a distance unblocked, by its own object alone where asked;
 // SHADOWLESS, which no program takes, a scene with an object shadow rays pass by or a lamp casting none
-// OUTPUTS, which no program takes, a render giving passes beside its picture
+// OUTPUTS, which no program takes, a render giving passes beside its picture; FILM, none either, a transparent film
 struct Op { Code code; float3 value; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 static const uint CODE = 255;
@@ -123,7 +123,7 @@ struct Scene {
     uint64_t* bakeTextures; // Each bake's texture, filtered by the hardware
     uint* calls; // OptiX's alone: shade()'s calls per program at the hot call sites
     float3* lensed; // Of a custom camera, per pixel its sample's throughput; none for other cameras
-    float* clear; // Of a transparent film, per pixel its samples whose camera rays met nothing; none for another
+    float* clear; // Of a transparent film, per pixel what its camera rays passed straight, as renderer.h has it
     float4* outputs; // Of a render giving passes beside its picture, per pixel; then z of a pixel's its Depth,
     // as renderer.h has it; none for another
     uint* noise; uint noiseSize; // The blue-noise tensor, of noiseSize^2 x 32 rank pairs by layer and row,
@@ -1888,6 +1888,11 @@ struct VkScene : IScene {
     // Whether the world reads Light Path, its sky samples then asked per lobe
     [ForceInline] bool worldReadsPath() { return used(WORLD_PATH); }
     bool flagsEscapes() { return false; } // No denoising guides on Vulkan
+    // A path the walk ends in the sky as straight as the camera sent it: what passed all it met is clear of its pixel
+    [ForceInline] bool filmClear() { return used(FILM); }
+    void viewedSky(float3 through) {
+        if (scene.clear != nullptr) scene.clear[index(initialPixel)] += dot(through, float3(1.0f / 3));
+    }
     [ForceInline] bool manifoldUsed() { return used(MANIFOLD); }
     float3x3 worldNormals(uint instance_index, uint triangle_index) {
         const Corners normal = cornerNormals(scene.normals, scene.instances[instance_index], triangle_index);
