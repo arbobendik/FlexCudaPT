@@ -29,7 +29,7 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
-    FILM, SUBSURFACE, FOG_SKY, DEEP };
+    FILM, PASSED, SUBSURFACE, FOG_SKY, DEEP };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera; PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen
 // of the Sheen BSDF's Ashikhmin distribution, TOON a toon lobe; SELECT, per channel, the second value where the first
@@ -50,8 +50,9 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
 // more memory than its module's interpreter has; RAY_LENGTH Light Path's length or a depth, for which the
 // walk tells a path's straight passes from its bounces;
 // FILM, which no program takes, a transparent film, whose samples that see nothing are counted past the sums, a number
-// a pixel (a request switching it recompiles); SUBSURFACE the mark of a medium of subsurface scattering, on its
-// phase;
+// a pixel (a request switching it recompiles);
+// PASSED, which no program takes, a render giving passes beside its picture, four numbers a pixel between the sums and a
+// transparent film's; SUBSURFACE the mark of a medium of subsurface scattering, on its phase;
 // FOG_SKY, which no program takes, a scene of fog whose scattering vertices sample a mapped sky, as shadow rays may reach
 // it from there or pass what stops a path's rays; without it its phase rays alone meet that sky
 struct Op { unsigned code; union { float3 value; struct { unsigned texel, width, height; }; }; };
@@ -258,6 +259,7 @@ struct Scene {
     unsigned* calls; // Per program, shade()'s calls at the hot call sites, which choose the native ones
     float3* lensed; // Of a custom camera, per pixel its sample's throughput; none for other cameras
     unsigned* noise; unsigned noiseSize; // The blue-noise tensor, of noiseSize^2 x 32 rank pairs by layer and row,
+    float threshold; // In its padding, the alpha from which on a surface tells its depth, below 0 where a pass tells none
     unsigned long long noiseTexture; // while built; then as a layered texture of 32 layers
     float4 *albedo, *normal; // Denoised, per pixel: the guides, means of its paths' diffuse albedo (w their count) and
     float4* specular; float* depth; // normal; DLSS's too: specular albedo, roughness in the normal's w, linear depth
