@@ -170,7 +170,8 @@ float lightPath(Ray ray, int output) {
             || ray.lobe == LOBE_TOON || ray.lobe == LOBE_COAT);
         case 6: return float(ray.lobe == LOBE_REFRACT);
         case 8: return ray.length;
-        default: return ray.depth;
+        case 12: return float(uint(ray.depth) >> 16); // Its transparent passes, above its bounces
+        default: return float(uint(ray.depth) & 65535);
     }
 }
 
@@ -1685,7 +1686,7 @@ float3 occluding(float3 toward, Surface surface) {
 // Whether a shadow ray is blocked; transmitted: the light passing its occluders and media
 [noinline] bool occluded(Scene* scene, float3 from, float3 toward, float left, inout Medium medium, inout uint2 filling,
     inout uint state, Ray ray, out float3 transmitted, uint skip = NONE, uint mask = SHADOWS) {
-    float before = 0, at = 0, occluder;
+    float before = 0, at = 0, occluder, layers = 0; // Those passed, each a transparent pass to the next
     const bool shadow = (mask & ~SHADOWS) == 0; // Else a segment of SMS's, whose layers and volumes a path's ray meets
     transmitted = float3(1, 1, 1);
     // First hit from the start, lifted off its surface, a hair vertex's segment skipped;
@@ -1704,7 +1705,7 @@ float3 occluding(float3 toward, Surface surface) {
     }
     for (Hit hit = first; hit.triangle != NONE;
         before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), mask)) {
-        occluder = at - before;
+        occluder = used(RAY_LENGTH) ? at : at - before; // As Light Path tells it, from the ray's start
         const uint opaque = scene.materials[key(scene, hit)].opaque;
         if ((opaque & 1) != 0) return true;  // Shading it would pass nothing
         const bool leaves = dot(faceNormal(scene, hit), toward) > 0;
@@ -1729,7 +1730,8 @@ float3 occluding(float3 toward, Surface surface) {
         transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g}, filling,
             from, toward, before, at, state, MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
         const float3 n = smoothNormal(scene, hit);
-        const Ray shadowed = Ray(ray.camera && shadow, shadow, ray.lobe, ray.depth + 1, occluder);
+        const Ray shadowed = Ray(ray.camera && shadow, shadow, ray.lobe, ray.depth + 1 + (used(RAY_LENGTH)
+            ? layers++ * 65536 : 0), occluder);
         float3 through;
         const bool mixed = throughClosures(scene, hit, n, toward, shadowed, through);
         const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed);
@@ -1873,7 +1875,8 @@ struct VkScene : IScene {
             && (scene.materials[lightSlot(light)].opaque & 4) != 0 ? 0 : SHADOWS) ? float3(0, 0, 0)
             : transmitted;
     }
-    // A surface as SMS's walks read it (manifoldSurfaceAt): without a path's side effects
+    // A surface as SMS's walks read it (manifoldSurfaceAt): without a path's side effects, as a ray arriving along dir
+    // sees it
     FKSurface manifoldSurfaceAt(FKHit hit, float3 origin, uint init_random_state, float3 dir, float length) {
         if (!used(MANIFOLD)) return {};
         const Hit at = nativeHit(hit);
@@ -1910,6 +1913,7 @@ struct VkScene : IScene {
     [ForceInline] bool shadowFirst() { return false; }
     // Whether the world reads Light Path, its sky samples then asked per lobe
     [ForceInline] bool worldReadsPath() { return used(WORLD_PATH); }
+    [ForceInline] bool passesSeen() { return used(RAY_LENGTH); } // Its depths' transparent passes from bit 16 on
     bool flagsEscapes() { return false; } // No denoising guides on Vulkan
     [ForceInline] bool manifoldUsed() { return used(MANIFOLD); }
     float3x3 worldNormals(uint instance_index, uint triangle_index) {
@@ -1920,6 +1924,9 @@ struct VkScene : IScene {
         if (!used(MANIFOLD) || hit.instance_index == NONE || hit.is_point_light != 0) return false;
         if (used(CURVES) && scene.instances[hit.instance_index].world == STRANDS) return false;
         return (scene.materials[key(scene, nativeHit(hit))].opaque & MANIFOLD_CASTER) != 0;
+    }
+    uint manifoldMaterial(FKHit hit) {
+        return used(MANIFOLD) ? scene.materials[key(scene, nativeHit(hit))].program : 0;
     }
     FKHit sampleManifoldCaster(float3 origin, float3 axis, float3 u) {
         if (!used(MANIFOLD)) return FKHit(float2(0), NONE, NONE, 0, 0);
@@ -1975,9 +1982,10 @@ struct VkScene : IScene {
 #endif
         const Hit at = nativeHit(hit);
         const float3 n = smoothNormal(scene, at);
-        const Ray ray = Ray(camera, false, lobe, float(depth), hit.distance, width, 0,
+        Ray ray = Ray(camera, false, lobe, float(depth), hit.distance, width, 0,
             depth == 0 ? raster : float2(-1, -1));
         const float3 position = fcpt.hitPosition(scene, scene.vertices, at);
+        if (used(RAY_LENGTH)) ray.length = length(position - origin);
         const uint program = scene.materials[key(scene, at)].program;
         uint first = 0, count = 0;
         // Its closures before its own surface, which closures shaded after it wrote over (closureWeight)
@@ -2034,12 +2042,11 @@ struct VkScene : IScene {
     bool hairUsed() { return used(HAIR); }
     bool dispersionUsed() { return used(DISPERSION); }
     bool lampsUsed() { return used(LAMP); }
-    bool roughGlassUsed() { return true; }
     bool cameraMediaUsed() { return used(CAMERA_MEDIUM); }
     bool subsurfaceUsed() { return used(SUBSURFACE); }
     bool fogSkyUsed() { return used(FOG_SKY); }
     bool mediaUsed() { return used(DENSE); }
-    bool passesSeen() { return true; }
+    bool roughGlassUsed() { return used(ROUGH_GLASS); }
     // The volume alone a ray leaving one alone through the face of hit enters: its parent's, NONE for none
     uint outsideAlone(FKHit hit) { return scene.instances[hit.instance_index].parent; }
     FKMedium cameraMedium(float3 direction, float distance, out uint2 filling) {
@@ -2337,7 +2344,7 @@ struct VkScene : IScene {
         return scene.pickSlots[low];
     }
     float bdptShare(uint j) { return j == NONE ? 0 : scene.slotShares[j]; }
-    uint lampLimit(uint) { return NONE; }  // No scene tells one yet
+    uint lampLimit(uint index) { return (scene.materials[scene.count + 1 + index].opaque >> 15) - 1; }  // As adapter.cuh's
 #endif
 };
 
