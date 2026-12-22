@@ -1775,7 +1775,7 @@ bpy.context.view_layer.update()
 exporter.requests = io.BytesIO()
 Viewport.engine.start(exporter, updated(depsgraph, instance))
 assert tuple(numpy.frombuffer(exporter.requests.getvalue(), 'I', count=4)) == (flex.UPDATE, 1,
-    *exporter.slots[slot][:2]), 'instancer update'
+    exporter.slots[slot][0], 0), 'instancer update'  # Moved as it is: no triangle of its mesh again
 after = numpy.frombuffer(exporter.requests.getvalue(), 'f')[ROWS]
 assert numpy.allclose(after - before, (0, 0, 0, 1) + (0,) * 8), 'instance motion'
 # Twisted, a mesh keeps the generated coordinates of its vertices undeformed, those of a final render, though this
@@ -4622,19 +4622,21 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     strays = [stray(name) for name in ('disk', 'falloff 0', 'falloff 1', 'falloff 2')]
     assert max(strays[1:]) < 1.5 * strays[0], ('falloff samples', preferences.device, strays)
 scene.flex_samples, scene.flex_restir = 1024, True
-# Turned or moved, a spot exports anew, as its program holds its cone's axis and its rows its place, and so does a light
-# whose nodes transform between object and world, its program holding its axes
+# Turned or moved, a spot updates its rows and its steps, as its program holds its cone's axis and its rows its place,
+# and so does a light whose nodes transform between object and world, its program holding its axes
 for spot in (lights['spot'][0], lights['turned lobe'][0]):
     for other, _ in lights.values(): other.hide_render = other != spot
     bpy.context.view_layer.update()
     exporter = exported(depsgraph := bpy.context.evaluated_depsgraph_get())
-    # Anew, as an update can
-    exporter.start = lambda *given: Viewport.engine.start(exporter, *given)
-    for vector, kind in ((spot.location, flex.SCENE), (spot.rotation_euler, flex.SCENE)):
-        vector.x, exporter.requests = 0.5, io.BytesIO()
+    for vector in (spot.location, spot.rotation_euler):
+        vector.x, exporter.requests, stepped = 0.5, io.BytesIO(), []
+        exporter.start = lambda *given: (stepped.append(exporter.requests.tell()),
+            Viewport.engine.start(exporter, *given))[1]
         bpy.context.view_layer.update()
         exporter.start(updated(depsgraph, spot))
-        assert numpy.frombuffer(exporter.requests.getvalue(), 'I', count=1)[0] == kind, ('spot update', spot.name, kind)
+        sent = exporter.requests.getvalue()
+        assert sent[:4] == struct.pack('<I', flex.UPDATE) and [sent[at:at + 4] for at in stepped[1:]] == [
+            struct.pack('<I', flex.STEPS)], ('spot update', spot.name, stepped)
 # Moved, a point light updates its rows alone, kept as rendered anew
 point = lights['point'][0]
 for other, _ in lights.values(): other.hide_render = other != point
@@ -8807,21 +8809,24 @@ sent = piped(floor, material)
 assert sent[:4] == struct.pack('<I', flex.UPDATE) and struct.pack('<5f', *floor.color, 0) in sent, 'kept color'
 assert piped(material)[:4] == struct.pack('<I', flex.STEPS), 'kept color as last piped'
 
-# An area lamp scaled spreads its watts over its new area, a radiance its program holds: all anew, while one that moved
-# or turned alone pipes its rows
+# An area lamp scaled spreads its watts over its new area, a radiance its program holds: its rows, then the steps, while
+# one that moved or turned alone pipes its rows; as the exporter itself pipes the steps, by a start of their own
 scene = opened('kept area')
 scene.camera = add(bpy.data.cameras.new('kept area'), (0, 0, 3))
 panel = add(bpy.data.lights.new('kept area', 'AREA'), (0, 0, 2))
 kept = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)
 kept.start = lambda *given: Viewport.engine.start(kept, *given)
 kept.start(bpy.context.evaluated_depsgraph_get(), True)
-for name, value, due in (('location', (1, 0, 2), flex.UPDATE), ('rotation_euler', (0.3, 0.2, 0.1), flex.UPDATE),
-        ('scale', (2, 1, 1), flex.SCENE), ('scale', (1, 1, 1), flex.SCENE)):
+for name, value, due in (('location', (1, 0, 2), False), ('rotation_euler', (0.3, 0.2, 0.1), False),
+        ('scale', (2, 1, 1), True), ('scale', (1, 1, 1), True)):
     setattr(panel, name, value)
     bpy.context.view_layer.update()
-    kept.requests = io.BytesIO()
+    kept.requests, stepped = io.BytesIO(), []
+    kept.start = lambda *given: (stepped.append(kept.requests.tell()), Viewport.engine.start(kept, *given))[1]
     kept.start(updated(bpy.context.evaluated_depsgraph_get(), panel), True)
-    assert kept.requests.getvalue()[:4] == struct.pack('<I', due), ('kept area', name, value)
+    sent = kept.requests.getvalue()
+    assert sent[:4] == struct.pack('<I', flex.UPDATE) and [sent[at:at + 4] for at in stepped[1:]] == due * [
+        struct.pack('<I', flex.STEPS)], ('kept area', name, value, stepped)
 
 # A kept engine reads a ramp's table from its node as Blender evaluated it last, not from the copy its material's row
 # was made of, which Blender has freed: each of 24 edits pipes the ramp's colors

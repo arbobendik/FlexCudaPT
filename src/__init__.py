@@ -3866,6 +3866,8 @@ class Flex(bpy.types.RenderEngine):
         geometric = lambda update: update.is_updated_geometry and not camera(update) and not (
             isinstance(update.id, bpy.types.Object) and not update.id.modifiers
             and data.get(getattr(update.id.data, 'original', None)) is False)
+        bent = {update.id.name for update in updates if isinstance(update.id, bpy.types.Object) and geometric(update)} \
+            if moved else ()  # Asked of an update of moves alone
         shaded = same and self.shape and len(updates) and not moved and all(not (geometric(update)
             or update.is_updated_transform and not camera(update) or isinstance(update.id, bpy.types.Image))
             for update in updates)
@@ -4337,12 +4339,15 @@ class Flex(bpy.types.RenderEngine):
         suns = [sun for node in (output.id_data.nodes if output else ()) if node.type == 'TEX_SKY'  # Its skies' suns'
             and node.sky_type == 'MULTIPLE_SCATTERING' and node.sun_disc  # discs, lamps
             and (sun := scattered_sun(node, resolve(output.inputs['Surface'])[4]))]
+        swung = []  # The lamps moved whose programs hold their axis or area, whose steps go after the update of moves
         lights, lit, named = [], [], []  # Per point, spot or area light its rows, as renderer.h lists them, its
         # material and its object's full name and instance
         box = not moved and filled and nonzero(fold(('MULTIPLY', ('SUBTRACT', ('ADD', filled[12], 1), filled[10]),
             filled[11]))) and Boxed(scene.world)
         # Of what the box holds: the camera's near-plane center, where its rays and its medium's test start
-        corners = [near] if box and near else []
+        # Read of all again as some moved, for whether the box as exported is still theirs
+        holds = box or moved and self.box != 2 ** 32 - 1
+        corners = [near] if holds and near else []
         def held(instance, ob):  # An object's bounds, a light's by its size
             light = ob.type == 'LIGHT' and ob.data
             r = light and max(light.shadow_soft_size, getattr(light, 'size', 0), getattr(light, 'size_y', 0), 0.01)
@@ -4352,12 +4357,12 @@ class Flex(bpy.types.RenderEngine):
             ob = instance.object
             if ob.type == 'CURVES' or pathed(ob):  # Its strands: anew when it moved
                 if moved and (ob.name in moved or instance.is_instance and instance.parent.name in moved):
-                    if ~i not in self.slots: return self.start(depsgraph, keeping)
+                    if ~i not in self.slots or ob.name in bent: return self.start(depsgraph, keeping)
                     record(~i, instance, ob, (0, self.slots[~i][1], STRANDS))  # Its transform and info alone
                     for column in columns: column.append(column[0])
                 if not moved and not (ob.hide_render and not instance.is_instance): hair(i, instance, ob)
                 if ob.type == 'CURVES':
-                    box and not (ob.hide_render and not instance.is_instance) and held(instance, ob)
+                    holds and not (ob.hide_render and not instance.is_instance) and held(instance, ob)
                     continue
             # Hidden from renders as Blender's are: an object by its setting, though particles' and geometry nodes'
             # instances of it are kept, nested in collection instances too, whose members it isn't; an instancer of
@@ -4370,10 +4375,17 @@ class Flex(bpy.types.RenderEngine):
                 and (ob.particle_systems or ob.instance_type in ('VERTS', 'FACES')) or not instance.is_instance \
                 and ob.parent and ob.parent.instance_type in ('VERTS', 'FACES') \
                 or ob.type not in {'MESH', 'LIGHT', 'VOLUME'} \
-                or ob.type == 'LIGHT' and ob.data.type == 'AREA' and ob.data.cycles.is_portal \
-                or moved and ob.name not in moved and not (instance.is_instance and instance.parent.name in moved):
+                or ob.type == 'LIGHT' and ob.data.type == 'AREA' and ob.data.cycles.is_portal:
                 continue
-            if box and not (ob.type == 'LIGHT' and ob.data.type == 'SUN'): held(instance, ob)
+            if holds and not (ob.type == 'LIGHT' and ob.data.type == 'SUN'): held(instance, ob)
+            if moved and ob.name not in moved and not (instance.is_instance and instance.parent.name in moved): continue
+            # One that moved as it is, its mesh in its object's space: its transform and info alone
+            if moved and ob.type != 'LIGHT' and i in self.slots and i not in self.volumes and not {ob.name,
+                    instance.is_instance and instance.parent.name} & bent and not data.get(getattr(ob.data, 'original',
+                    None)):
+                record(i, instance, ob, (0, self.slots[i][1], False))
+                for column in columns: column.append(column[0])
+                continue
             if shaded and ob.type != 'LIGHT':  # Its rows alone, cut over its UVs as the last export's
                 SEALING['closed'] = closed(ob, ob.data)
                 for slot in ob.material_slots:  # Of those the last export cut, not its linked duplicates'
@@ -4580,13 +4592,14 @@ class Flex(bpy.types.RenderEngine):
                 if isinstance(shaped, tuple): emission = 'MULTIPLY', emission, shaped
                 # Its rows, its power that of its emission unshaped a unit away, as a hint takes
                 # it, and its cone along -z, and its emission; moved, its rows alone, but a spot's or a shaped area
-                # light's, whose program holds its axis: all anew
+                # light's, whose program holds its axis: its steps too
                 name = ob.name_full, *instance.persistent_id
                 if moved and (light.type == 'SPOT' or light.type == 'AREA' and light.spread < math.pi or axial
                         or light.type == 'AREA' and light.normalize and name in self.named and not math.isclose(
                         numpy.linalg.norm(numpy.cross(a, b)), numpy.linalg.norm(numpy.cross(*(row[:3] for row in
-                        self.lights[4 * self.named.index(name) + 1:][:2]))), rel_tol=1e-6)):  # Scaled: of its watts
-                    return self.start(depsgraph, keeping)  # another radiance
+                        self.lights[4 * self.named.index(name) + 1:][:2]))), rel_tol=1e-6)):  # Scaled: another radiance
+                    swung.append(types.SimpleNamespace(id=light, is_updated_geometry=False,
+                        is_updated_transform=False))
                 lights += [(*(SUN_FAR * z if light.type == 'SUN' else instance.matrix_world.translation), radius),
                     (*a, ellipse or soft), (*b, math.pi * lamp_power(unshaped, 1e-3 * radiance * sum(light.color)) * area),
                     (*-z, math.cos(light.spot_size / 2) if light.type == 'SPOT' else 1 if light.type == 'AREA' else -1)]
@@ -4648,7 +4661,7 @@ class Flex(bpy.types.RenderEngine):
                     fogs.append((low, high, sealing and all(stops) and not any(alone)))
             GRIDS.clear()
             record(i, instance, ob, entry, media)
-        if box and not corners: corners.append(Vector())  # The world's volume alone: a box about the origin
+        if holds and not corners: corners.append(Vector())  # The world's volume alone: a box about the origin
         if box:
             rows[box] = shaded_row(box)
         if box and not shaded:  # A margin past all it holds; its triangles in the world, generated points over it
@@ -4685,11 +4698,12 @@ class Flex(bpy.types.RenderEngine):
         # Update on stdin: slot count; per slot its first triangle and triangle count, then its arrays as in a scene, its
         # object's info and its transform's rows and adjugate; then the lamps moved: their count, each its number, rows
         if moved:
-            if varying or self.box != 2 ** 32 - 1 or not all(self.slots.get(i, ())[1:] == (count, key)
-                    for i, count, key in slots):  # Or the world's box, which what moved may leave
+            bounds_now = holds and (numpy.min(corners, 0), numpy.max(corners, 0))
+            if varying or not all(self.slots.get(i, ())[1:] == (count, key) for i, count, key in slots) or holds and \
+                    not all(map(numpy.array_equal, bounds_now, self.held[2:])):  # Or the world's box is another
                 return self.start(depsgraph, keeping)
             self.volumes.update(volumes)
-            if not set(named) <= set(self.named): return self.start(depsgraph, keeping)  # A lamp new to the scene
+            if not set(named) <= set(self.named): return self.start(depsgraph, keeping)  # A new lamp
             moves = {self.named.index(key): lights[4 * k:4 * k + 4] for k, key in enumerate(named)}  # By number
             self.requests.writelines((struct.pack('<2I', UPDATE, len(slots)), *(array for k, (i, count, _) in
                 enumerate(slots) for array in (struct.pack('<2I', self.slots[i][0], len(columns[0][k + 1])),
@@ -4698,8 +4712,11 @@ class Flex(bpy.types.RenderEngine):
                 *(struct.pack('<I', j) + numpy.array(rows, 'f').tobytes() for j, rows in moves.items())))
             for j, rows in moves.items(): self.lights[4 * j:4 * j + 4] = rows
             self.visible = visible
-            if retags: self.start(types.SimpleNamespace(scene_eval=depsgraph.scene_eval, scene=depsgraph.scene,
-                mode=depsgraph.mode, object_instances=depsgraph.object_instances, updates=retags), keeping)
+            if holds:
+                rest = numpy.reshape(corners[bool(near):], (-1, 3))
+                self.held = numpy.min(rest, 0, initial=numpy.inf), numpy.max(rest, 0, initial=-numpy.inf), *bounds_now
+            if retags or swung: self.start(types.SimpleNamespace(scene_eval=depsgraph.scene_eval, scene=depsgraph.scene,
+                mode=depsgraph.mode, object_instances=depsgraph.object_instances, updates=[*retags, *swung]), keeping)
             return
         if shaded and lights != self.lights: return self.start(depsgraph, keeping)  # Lights anew
         surface = resolve(output.inputs['Surface']) if output else BLACK
