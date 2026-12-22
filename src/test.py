@@ -3845,8 +3845,8 @@ still = render()
 scene.render.use_motion_blur = False
 assert still.any() and (still == render()).all(), 'motion blur of a still scene'
 scene.render.use_motion_blur = True
-shape('beside', lambda bm: bmesh.ops.create_grid(bm, size=0.2), (0, 9, 0))
-driven(bpy.data.objects['beside'], 'location', 'frame', 0)  # Out of view, beside an object and a camera without blur
+shape('offside', lambda bm: bmesh.ops.create_grid(bm, size=0.2), (0, 9, 0))
+driven(bpy.data.objects['offside'], 'location', 'frame', 0)  # Out of view, beside an object and a camera without blur
 for own in ob, scene.camera:
     driven(own, 'location', '(frame - 10) * 1.6', 0)
     own.cycles.use_motion_blur = False
