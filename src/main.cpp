@@ -108,6 +108,7 @@ inline std::string standins() {
 #endif
 
 int main(int, char** argv) { // Usage: renderer file parent < scenes, requests > an answer per request, sums in the file
+    serving = argv[1] && std::atoi(argv[1]); // Given the file, no probe nor helper
 #ifndef VK_VERSION_1_0
     const bool nativeHelper = argv[1] && !std::strcmp(argv[1], "native"); // NVRTC first, without a context
     if (nativeHelper) {
