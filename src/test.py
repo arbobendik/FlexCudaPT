@@ -7963,7 +7963,9 @@ def noisier():  # OSL pnoise() and the noises "simplex" and "gabor"
                 ('pnoise(P * 4 + 8, point(1000, 1000, 1000))', 'noise(P * 4 + 8)'),
                 ('pnoise(P[0] * 4 + 8, 1000)', 'noise(P[0] * 4 + 8)'),
                 ('psnoise(P * 4 + 8, 0.6, point(1000, 1000, 1000), 1000)', 'snoise(P * 4 + 8, 0.6)'),
-                ('pnoise("perlin", P * 4, 2)', 'pnoise("perlin", P * 4 + 2, 2)')):
+                ('pnoise("perlin", P * 4, 2)', 'pnoise("perlin", P * 4 + 2, 2)'),
+                # Left of the origin as right of it, of a period that does not divide 2^32 as 2 does
+                ('pnoise("perlin", P * 4, 3)', 'pnoise("perlin", P * 4 + 6, 3)')):
             seen, wanted = drawn(f'0.5 + 0.5 * {body}', 'float'), drawn(f'0.5 + 0.5 * {due}', 'float')
             assert numpy.ptp(wanted) > 0.01 and numpy.abs(seen - wanted).max() < 1e-5, ('osl pnoise', body,
                 preferences.device, numpy.abs(seen - wanted).max())
