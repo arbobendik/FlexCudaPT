@@ -63,6 +63,7 @@ static __device__ float4 fcptSceneSphere();
 static __device__ __forceinline__ constexpr bool fcptShadowFirst();
 static __device__ __forceinline__ bool fcptWorldReadsPath();
 static __device__ __forceinline__ bool fcptPassesSeen();
+static __device__ __forceinline__ bool fcptShadowsApart();
 static __device__ __forceinline__ bool fcptFlagsEscapes();
 static __device__ float4 fcptHairRecord(unsigned index);
 static __device__ float4 fcptHairTexel(unsigned image, float2 uv);
@@ -81,9 +82,9 @@ template <class V> static __device__ float3 fcptManifoldCallable(const V& v, uns
 #ifdef BDPT_MODULE
 // Bidirectional phases by sibling direct callables (adapter.cuh), so their stacks don't sum
 template <class L, class S> static __device__ unsigned fcptBdptLight(unsigned seed, unsigned last, float scale,
-    float share, float hero, float3 spectral_weight, L* lights, S* start);
+    float share, float hero, float3 spectral_weight, unsigned* parts, L* lights, S* start);
 template <class D, class L, class S> static __device__ void fcptBdptSample(const D& dom, unsigned seed, unsigned last,
-    float share, unsigned count, L* lights, const S& start, float hero, float3* color, float3* glow);
+    float share, unsigned count, L* lights, const S& start, float hero, unsigned* parts, float3* color);
 #endif
 static __device__ float fcptMajorant(unsigned filling);
 static __device__ float4 fcptMajorantCells(unsigned filling, float3 p);
