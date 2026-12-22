@@ -1290,6 +1290,12 @@ __device__ Hit nextLayer(const Scene& scene, float3 origin, float3 direction, fl
         OPTIX_RAY_FLAG_NONE, 0, 1, 0, after, layer, gather, index, u, v, instance);
     if (!optixHitObjectIsHit()) return {NONE};
     at = optixHitObjectGetRayTmax(), gather = __float_as_uint(at);
+#ifdef EXTENDED
+    if (used(CURVES)) // The hit itself, as the short ray may meet a strand's a rounding off t, or not at all
+        index = optixHitObjectGetInstanceId() + optixHitObjectGetPrimitiveIndex(),
+        instance = optixHitObjectGetInstanceIndex(),
+        u = optixHitObjectGetAttribute_0(), v = optixHitObjectGetAttribute_1();
+#endif
     optixTraverse(scene.handle, origin, direction, at * (1 - 4.76837158203125e-7f), at * (1 + 4.76837158203125e-7f), 0.0f,
         mask, OPTIX_RAY_FLAG_NONE, 0, 1, 0, after, layer, gather, index, u, v, instance);
     if (index == NONE) return {NONE};
