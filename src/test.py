@@ -130,6 +130,9 @@ def render(rendered=None, size=SIZE):  # The scene rendered, or the one given at
     rendered = rendered or scene
     bpy.ops.render.render(scene=rendered.name, write_still=True)
     return numpy.array(bpy.data.images.load(rendered.render.filepath).pixels).reshape(size, size, 4)[..., :3]
+def backends():  # Each device in turn, then the one there was before
+    yield from ('OPTIX', 'VULKAN')
+    preferences.device = device
 
 STATS = []
 def stats(*args): STATS.append(args[0])
@@ -627,11 +630,10 @@ for left, right in ((('two',), ('three',)), (('', 'two'), ('two', 'three')), (('
     for half, names in ((at < 0, left), (at > 0, right)):
         for k, name in enumerate(names):
             due[:, half, :2] += 4 ** k * numpy.stack(corners[name](*numpy.meshgrid(at, at)), -1)[:, half]
-    for preferences.device in ('OPTIX', 'VULKAN'):
+    for preferences.device in backends():
         seen = render(maps, 32)
         assert numpy.allclose(seen, due, atol=1.5e-3 * 4 ** (max(map(len, (left, right))) - 1)), ('uv maps by name',
             preferences.device, left, right, abs(seen - due).max(0).max(0))
-preferences.device = device
 module['SKIPPED'].clear()
 crowded = reading(('', 'one', 'two', 'three', 'four'))
 module['SIDE']['reads'] = module['carried'](crowded, [('one', None, {name: 2 for name in ('one', 'two', 'three',
@@ -709,11 +711,10 @@ for wanted in ((('Attribute', 'tint', 'Color'), ('Attribute', 'tint', 'Alpha'), 
     sheet.materials.append(attributed(*wanted))
     sheet.polygons.foreach_set('material_index', (0, 0))
     due = sum(4 ** k * read_at(name, output, kind) for k, (kind, name, output) in enumerate(wanted))
-    for preferences.device in ('OPTIX', 'VULKAN'):
+    for preferences.device in backends():
         seen = render(maps, 32)
         assert clear.sum() > 500 and numpy.allclose(seen[clear], due[clear], atol=0.08), ('attributes by name',
             preferences.device, wanted, abs(seen - due)[clear].max())
-preferences.device = device
 module['SKIPPED'].clear()
 module['SIDE']['reads'] = module['carried'](edged := attributed(('Attribute', 'ridge', 'Fac')), [('one', 'shade',
     {'ridge': 0})])[0]
@@ -2322,12 +2323,11 @@ bump.inputs['Distance'].default_value, bumped.camera.data.ortho_scale, sun.rotat
     math.radians(90)
 preferences = bpy.context.preferences.addons[module['__name__']].preferences
 device = preferences.device
-for preferences.device in ('OPTIX', 'VULKAN'):
+for preferences.device in backends():
     read.image = sixteen
     rendered = shaded()
     read.image = floats
     assert numpy.array_equal(rendered, shaded()), ('16-bit heights', preferences.device)
-preferences.device = device
 bpy.context.window.scene = scene
 # Files of 8 bits a channel read ahead of Blender, in threads, are its images to the bit: the scene pipes the same bytes
 # as with each decoded by Blender before, by straight alpha of any value and of 0 and 1 alone, gray, gray with alpha, a
@@ -2408,7 +2408,7 @@ mips.camera.location, mips.camera.rotation_euler, mips.camera.data.angle = (0, -
     math.pi / 2
 def far():  # Its far rows rendered
     return render(mips)[30:36, :, 0]
-for preferences.device in ('OPTIX', 'VULKAN'):
+for preferences.device in backends():
     checked = far()
     links.remove(diffuse.inputs['Color'].links[0])
     diffuse.inputs['Color'].default_value = (0.5, 0.5, 0.5, 1)
@@ -2454,7 +2454,6 @@ for preferences.device in ('OPTIX', 'VULKAN'):
         for node in (split, join, summed, *{link.from_node for link in join.inputs[0].links + join.inputs[1].links}):
             nodes.remove(node)
     nodes.remove(coords), nodes.remove(other)
-preferences.device = device
 
 # A volume varying from point to point: a pure absorber of density 2 at the top of its generated points and 0 at their
 # bottom, seen straight down through its depth of 2 against a white sky, passes exp(-2) by its density's integral, where
@@ -2477,10 +2476,9 @@ links.new(double.outputs[0], absorber.inputs['Density'])
 links.new(absorber.outputs[0], nodes['Material Output'].inputs['Volume'])
 fog.camera = add(bpy.data.cameras.new('fog camera'), (0, 0, 0), into=fog)
 fog.camera.data.type, fog.camera.data.ortho_scale, fog.camera.location = 'ORTHO', 1, (0, 0, 3)
-for preferences.device in ('OPTIX', 'VULKAN'):
+for preferences.device in backends():
     seen = render(fog).mean()
     assert abs(seen / math.exp(-2) - 1) < 0.01, ('varying absorber', preferences.device, seen)
-preferences.device = device
 # The absorber at a cost a bake takes, of density 2 z + Fac - Fac of a noise, on the cube unwrapped over [0, 1]: read
 # live at its points inside, which have no UV, it passes exp(-2) as before; baked over its UVs, every point inside would
 # read the one texel at UV (0, 0), which no face of the cube covers. The Fac - Fac pad is there only to put its cost
@@ -2501,10 +2499,9 @@ cancel.operation, padded.operation = 'SUBTRACT', 'ADD'
 links.new(noise.outputs['Fac'], cancel.inputs[0]), links.new(noise.outputs['Fac'], cancel.inputs[1])
 links.new(nodes['Math'].outputs[0], padded.inputs[0]), links.new(cancel.outputs[0], padded.inputs[1])
 links.new(padded.outputs[0], nodes['Principled Volume'].inputs['Density'])
-for preferences.device in ('OPTIX', 'VULKAN'):
+for preferences.device in backends():
     seen = render(unwrapped).mean()
     assert abs(seen / math.exp(-2) - 1) < 0.01, ('varying absorber over UVs', preferences.device, seen)
-preferences.device = device
 # The absorber under a modifier making vertices of its own, its generated points those of its evaluated mesh, exports:
 # its texture space read while that mesh lives, which the export frees before bounding the volume
 shown = bpy.context.window.scene
@@ -2547,13 +2544,12 @@ haze.collection.objects.link(sun := bpy.data.objects.new('haze sun', bpy.data.li
 sun.data.angle, sun.rotation_euler = 0, (0, math.pi / 2, 0)
 band = lambda low: numpy.mean([(1 - math.exp(-2 * (1 + v))) * math.exp((1 + v) ** 2 / 2 - 2)
     for v in numpy.linspace(low, low + 0.5, 2000)])  # Of the columns over [low, low + 0.5]
-for preferences.device in ('OPTIX', 'VULKAN'):
+for preferences.device in backends():
     seen = render(haze)[8:-8]
     seen = seen.mean((0, 2))
     ratio = seen[5 * SIZE // 8:7 * SIZE // 8].mean() / seen[SIZE // 8:3 * SIZE // 8].mean()
     expected = band(0.25) / band(-0.75)
     assert abs(ratio / expected - 1) < 0.02, ('light through a varying volume', preferences.device, ratio, expected)
-preferences.device = device
 # A volume of noise bounded by its noise's range: the scatterer of density 2 Fac of a noise over its generated points,
 # lit and seen as before, matches itself under a majorant 4 above, of density 2 (Fac + 2 x - 2 x), within 2% at 64
 # samples, where 0.3 of its majorant leaves it 6% bright
@@ -2576,10 +2572,9 @@ for pad in (False, True):
     if pad: links.new(padded.outputs[0], nodes['Math'].inputs[0])
     for preferences.device in ('OPTIX', 'VULKAN'):
         seen[pad, preferences.device] = render(noisy).mean()
-for preferences.device in ('OPTIX', 'VULKAN'):
+for preferences.device in backends():
     ratio = seen[False, preferences.device] / seen[True, preferences.device]
     assert abs(ratio - 1) < 0.02, ('volume of noise', preferences.device, ratio)
-preferences.device = device
 # An area light emits nothing behind it, however far: a disk area light 1 across, of radiance 1 on its front, facing up
 # 20 and 50 above a white diffuse floor, which only light sampling reaching past its black back lit, reads 0 there by
 # light sampling alone and with a bounce; facing down from 2 above it, the floor beneath its axis reads its irradiance
@@ -2599,7 +2594,7 @@ disk_light.shape, disk_light.size = 'DISK', 1
 behind.collection.objects.link(disk_object := bpy.data.objects.new('behind disk', disk_light))
 behind.camera = add(bpy.data.cameras.new('behind camera'), (0, 0, 0), into=behind)
 behind.camera.data.type = 'ORTHO'
-for preferences.device in ('OPTIX', 'VULKAN'):
+for preferences.device in backends():
     disk_object.rotation_euler, disk_light.energy = (math.pi, 0, 0), math.pi * math.pi / 4  # Facing up, radiance 1
     for height in (20, 50):
         disk_object.location.z, behind.camera.location.z = height, height / 2
@@ -2622,7 +2617,6 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     seen = render(behind).mean()
     assert abs(seen - 1) < 0.01, ('through an area light', preferences.device, seen)
     behind.collection.objects.unlink(dim)
-preferences.device = device
 
 # Shadow rays past a layer passing light meet what blocks them whole first: a white floor under the absorber, a pane
 # passing half and an opaque plate over the half x < 0, lit by a sun of pi straight down and seen from between floor and
@@ -2658,14 +2652,13 @@ for clear in (False, True):
         bm.from_mesh(plate.data)
         bm.faces.new([bm.verts.new(corner) for corner in ((50, 0, 0), (51, 0, 0), (50, 1, 0))]).material_index = 1
         bm.to_mesh(plate.data)
-    for preferences.device in ('OPTIX', 'VULKAN'):
+    for preferences.device in backends():
         seen = render(blocked)
         under, beside = seen[:, :SIZE // 2 - 2], seen[:, SIZE // 2 + 2:]
         assert under.max() == 0 and abs(beside.mean() / (math.exp(-2) / 2) - 1) < 0.03, ('blocked past layers',
             preferences.device, clear, under.max(), beside.mean())
         assert numpy.array_equal(shut.setdefault(preferences.device, seen), seen), ('blocked alike layer by layer',
             preferences.device)
-preferences.device = device
 
 # Light leaving a medium within a surface's margin of its face: the cube scattering all it meets, white, of density
 # 1e4, under an angle-0 sun of pi straight down and seen straight down, once, reads (1 - exp(-4e4)) / 8 = 1 / 8 by its
@@ -2679,10 +2672,9 @@ for link in thick.node_tree.nodes['Principled Volume'].inputs['Density'].links: 
 thick.node_tree.nodes['Principled Volume'].inputs['Density'].default_value = 1e4
 dense.collection.objects.link(overhead := bpy.data.objects.new('dense sun', bpy.data.lights.new('dense sun', 'SUN')))
 overhead.data.angle, overhead.data.energy = 0, math.pi
-for preferences.device in ('OPTIX', 'VULKAN'):
+for preferences.device in backends():
     seen = render(dense).mean()
     assert abs(seen * 8 - 1) < 0.02, ('light leaving a dense medium', preferences.device, seen * 8)
-preferences.device = device
 # A fog of constant gray extinction, its free flights drawn exactly, renders as tracked: Principled Volume of density 1,
 # its color and its emission (0.5) of a noise mixing two colors, lit and seen as before over 1 bounce, matches its
 # twin of density 1 + Fac - Fac, whose bound spreads so that it tracks under a majorant 2, within 2% on both backends
@@ -2705,10 +2697,9 @@ for pad in (False, True):
     if pad: links.new(padded.outputs[0], principled.inputs['Density'])
     for preferences.device in ('OPTIX', 'VULKAN'):
         seen[pad, preferences.device] = render(exact).mean(0).mean(0)
-for preferences.device in ('OPTIX', 'VULKAN'):
+for preferences.device in backends():
     ratio = seen[False, preferences.device] / seen[True, preferences.device]
     assert numpy.all(abs(ratio - 1) < 0.02), ('exact free flights', preferences.device, ratio)
-preferences.device = device
 # Shadow rays pass such a fog by its exponential alone: a box of Principled Volume of density 1, colored as the fog,
 # 1 deep over a white diffuse floor lit by a sun of pi straight down, seen straight down from under it at 1 sample
 # without bounces, reads exp(-1) in every pixel, where tracking reads 0 or 1; the export marks its majorant exact by
@@ -2767,20 +2758,18 @@ diffuse.inputs['Color'].default_value = (1, 1, 1, 1)
 white.node_tree.links.new(diffuse.outputs[0], white.node_tree.nodes['Material Output'].inputs['Surface'])
 fog.collection.objects.link(sun := bpy.data.objects.new('fog sun', bpy.data.lights.new('fog sun', 'SUN')))
 sun.data.angle, sun.data.energy = 0, 1
-for preferences.device in ('OPTIX', 'VULKAN'):
+for preferences.device in backends():
     seen = render(fog).mean()
     assert abs(seen * math.pi / math.exp(-4) - 1) < 0.02, ('floor through a varying volume', preferences.device, seen)
-preferences.device = device
 # A camera inside a varying volume: in the absorber at its center, seeing straight down a white sky from its near
 # plane at depth c, passes exp(-(1 - c)^2 / 2) of what its density, 1 - s at depth s, takes on the way out
 inside = new('inside', sky=(1, 1, 1))
 inside.collection.objects.link(bpy.data.objects.new('inside', mesh))
 inside.camera = add(bpy.data.cameras.new('inside camera'), (0, 0, 0), into=inside)
 inside.camera.data.type, inside.camera.data.ortho_scale, inside.camera.data.clip_start = 'ORTHO', 1, 0.01
-for preferences.device in ('OPTIX', 'VULKAN'):
+for preferences.device in backends():
     seen = render(inside).mean()
     assert abs(seen / math.exp(-0.99 ** 2 / 2) - 1) < 0.01, ('camera inside a varying volume', preferences.device, seen)
-preferences.device = device
 def fogged(name, scale, size=16):  # A black world's scene, no bounces, its camera looking down inside a white scatterer
     made = new(name, size, 1024, (0, 0, 0))
     made.cycles.max_bounces, made.camera = 0, bpy.data.objects.new(name, bpy.data.cameras.new(name))
@@ -2803,12 +2792,11 @@ murk = fogged('fogged camera', (1, 1, 1))
 murk.collection.objects.link(shine := bpy.data.objects.new('fogged sun', bpy.data.lights.new('fogged sun', 'SUN')))
 shine.data.angle, shine.data.energy = 0, 4 * math.pi
 due = math.exp(-0.99) * (math.exp(-0.02) - math.exp(-2)) / 2  # Of exp(0.01 - t) / (4 pi) 4 pi exp(-1 - t) on [0.01, 1]
-for preferences.device in ('OPTIX', 'VULKAN'):
+for preferences.device in backends():
     seen = [render(murk, 16) for murk.flex_restir in (False, True)]
     means, errors = [image.mean() for image in seen], [image.mean(2).std() / 16 for image in seen]
     assert all(abs(mean / due - 1) < 0.01 for mean in means), ('camera in a scattering fog', preferences.device, means)
     assert abs(means[1] - means[0]) < 3 * math.hypot(*errors), ('fog ReSTIR', preferences.device, means, errors)
-preferences.device = device
 # A camera-hidden light in the fog: seen, its surface adds exp(-0.99) to the light scattered from it, hidden nothing
 murk = fogged('hidden in fog', (3, 3, 1), 64)
 murk.camera.location.z = 0.5
@@ -2821,7 +2809,7 @@ low = (1 - t) / numpy.hypot(1 / numpy.maximum(abs(numpy.cos(phi)), abs(numpy.sin
 s = low + (1 - low) * (numpy.arange(100) + 0.5) / 100
 scattered = (numpy.exp(0.01 - t - (1 - t) / s).mean(2) * (1 - low[..., 0])).mean() * 0.99 / 2
 murk.flex_restir = False  # Pixels apart, within 3 of their standard errors
-for preferences.device in ('OPTIX', 'VULKAN'):
+for preferences.device in backends():
     seen = {}
     for hidden in (False, True):
         lamp.visible_camera = not hidden
@@ -2837,7 +2825,6 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     murk.flex_restir = False
     assert abs(reused - seen[True].mean()) < 0.002, ('hidden light in fog ReSTIR', preferences.device, reused,
         seen[True].mean())
-preferences.device = device
 
 # Path regeneration: an F12 at ReSTIR off, one path, not denoised, on OptiX launches up to 4 samples at once once its
 # tier's regenerating module compiled (main.cpp's regenerating), which a view's first F12 may end before: so the view is
@@ -3064,11 +3051,10 @@ for settings.use_adaptive_domain in (False, True):
         0) * grid[tuple(numpy.clip(i[..., k] + (c >> k & 1), 0, n[k] - 1) for k in (2, 1, 0))] for c in range(8))
     due = numpy.exp(-20 * (read * spanned).sum(-1) / 100)
     assert numpy.ptp(quarters(due)) > 0.05, ('smoke quarters', quarters(due))
-    for preferences.device in ('OPTIX', 'VULKAN'):
+    for preferences.device in backends():
         seen = quarters(render(smoke, 16).mean(2))
         assert numpy.abs(seen - quarters(due)).max() < 0.02, ('smoke', settings.use_adaptive_domain,
             preferences.device, seen, quarters(due))
-    preferences.device = device
 bpy.context.window.scene = shown
 # A fire's domain, its inflow of smoke colored (1, 0.5, 0.25) and of fire, seen straight down over the domain, per
 # quarter of the view as the CPU reads its grids linearly: through Volume Info's color and density into a Volume
@@ -3148,13 +3134,12 @@ def burning():  # Fire through Volume Info
         fire.world.node_tree.nodes['Background'].inputs['Color'].default_value = (*[float(name == 'absorbed')] * 3, 1)
         due = numpy.stack([quarters(due[..., k]) for k in range(due.shape[-1])], -1)
         assert due.max() > 0.01, (name, due)
-        for preferences.device in ('OPTIX', 'VULKAN'):
+        for preferences.device in backends():
             seen = render(fire, 16)
             seen = numpy.stack([quarters(seen[..., k]) for k in range(3)], -1)
             if name != 'absorbed': seen = (seen @ numpy.array((0.2126, 0.7152, 0.0722)))[..., None]
             tolerance = 0.02 if name == 'absorbed' else 0.04 * due.max()  # Of its transmittance, or of its glow
             assert numpy.abs(seen - due).max() < tolerance, ('fire', name, preferences.device, seen, due)
-        preferences.device = device
     bpy.context.window.scene = shown
 burning()
 # A volume object of a grid its geometry nodes make, a Volume Cube of density 1.5 + x + y / 2 over [-1, 1]^3 at 32^3 in
@@ -3282,10 +3267,9 @@ def volumed():  # Volume objects
     fade = numpy.clip(1 - (numpy.abs(local) - 1) * 31 / 2, 0, 1).prod(-1)
     due = numpy.exp(-2 * ((1.5 + clamped[..., 0] + clamped[..., 1] / 2) * fade * inside).sum(-1) * 3 / 200)
     assert numpy.ptp(quarters(due)) > 0.1, ('grid quarters', quarters(due))
-    for preferences.device in ('OPTIX', 'VULKAN'):
+    for preferences.device in backends():
         seen = quarters(render(made, 16).mean(2))
         assert numpy.abs(seen - quarters(due)).max() < 0.02, ('volume grid', preferences.device, seen, quarters(due))
-    preferences.device = device
     # The same grid made by a mesh object's geometry nodes, their output a volume alone, renders as the volume object's
     volume.hide_render = True
     made.collection.objects.link(holder := bpy.data.objects.new('grid mesh', bpy.data.meshes.new('grid mesh')))
@@ -3457,11 +3441,10 @@ def volumed():  # Volume objects
     c = numpy.stack(numpy.broadcast_arrays(0.5 + 0.4 * x, 0.5 - 0.4 * y, 0.3), -1)
     due = numpy.stack([quarters(numpy.exp(-2 * (1 - c[..., k]) * 2 * high[2] * inside)) for k in range(3)], -1)
     assert numpy.ptp(due[..., 0] - due[..., 1]) > 0.1, ('grid color', due)  # Its channels apart
-    for preferences.device in ('OPTIX', 'VULKAN'):
+    for preferences.device in backends():
         seen = render(colored, 16)
         seen = numpy.stack([quarters(seen[..., k]) for k in range(3)], -1)
         assert numpy.abs(seen - due).max() < 0.02, ('vector grid', preferences.device, seen, due)
-    preferences.device = device
     bpy.context.window.scene = shown
 volumed()
 
@@ -3488,7 +3471,7 @@ bpy.ops.render.render(write_still=True)
 # stays without a renderer through updates until a probe finds the memory, then draws as a viewport anew
 device, bpy.context.window.scene = preferences.device, scene
 depsgraph = bpy.context.evaluated_depsgraph_get()
-for preferences.device in ('OPTIX', 'VULKAN'):
+for preferences.device in backends():
     context, full = context_of(scene.camera), Viewport()
     context.region = types.SimpleNamespace(width=60000, height=60000)
     with offscreen.bind(): full.view_update(context, depsgraph), full.view_draw(context, depsgraph)
@@ -3503,7 +3486,6 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     while revive(): full.probe.wait()
     assert full.awaited and numpy.array_equal(view_of(full, depsgraph, context), view_of(Viewport(), depsgraph,
         context)) and not full.info, ('started again', preferences.device)
-preferences.device = device
 # So does one whose launch failed with little free, as OptiX's first takes its stacks; not one of another error or with
 # much free, which starts at the next update, its memory named for a launch alone
 context.region = region
@@ -3584,12 +3566,11 @@ def planckian(temperature):  # The Planckian locus's xy, as Kim et al. 2002 fit 
 for temperature in (4000, 6500, 20000):
     heated.inputs['Temperature'].default_value = temperature
     locus = *planckian(temperature), 1
-    for preferences.device in ('OPTIX', 'VULKAN'):
+    for preferences.device in backends():
         seen = render(body)
         xyz = numpy.array(Color(seen.mean((0, 1))).from_scene_linear_to_xyz_d65())
         assert numpy.allclose((*xyz[:2] / xyz.sum(), xyz[1]), locus, atol=3e-4), ('black body', temperature,
             preferences.device, xyz)
-preferences.device = device
 # An Environment Texture without a vector reads along its position from the world's origin, as in the world along the
 # ray: an emitter at (-2, -2, 2.83) seen straight down reads the texel at u 0.875, v 0.75 of a 4 x 2 image, where its
 # generated point, a direction of the +x+y+z octant, read u 0.25 to 0.5
@@ -3600,10 +3581,9 @@ texels = numpy.array([(k / 8, 1 - k / 8, (k % 3) / 2, 1) for k in range(8)], 'f'
 looked = hot.node_tree.nodes.new('ShaderNodeTexEnvironment')
 looked.image, looked.interpolation = sky, 'Closest'
 hot.node_tree.links.new(looked.outputs[0], emitting.inputs['Color'])
-for preferences.device in ('OPTIX', 'VULKAN'):
+for preferences.device in backends():
     seen = render(body).mean((0, 1))
     assert numpy.allclose(seen, texels[4 + 3, :3], atol=1e-3), ('environment by position', preferences.device, seen)
-preferences.device = device
 # A light emitting from its back alone, as a window mixing a transparent front by Backfacing, is sampled by its back's
 # power: a Lambert floor of albedo 0.8 a unit below a square of half 0.1 emitting 10 blue downward, seen straight down
 # through it, reads 0.8 * 10 F within a tenth, F the square's form factor at the floor (Hottel), at 16 samples its
@@ -3639,11 +3619,10 @@ def backlit():  # The scene: its squares, each a material of its nodes and links
     bpy.data.objects['back decoy'].location.x, bpy.data.objects['back decoy'].rotation_euler.x = 0.6, math.pi
     return lit
 backlight, form = backlit(), 4 / (2 * math.pi) * 2 * 0.1 / math.sqrt(1.01) * math.atan(0.1 / math.sqrt(1.01))
-for preferences.device in ('OPTIX', 'VULKAN'):
+for preferences.device in backends():
     blue = render(backlight)[..., 2]
     assert abs(blue.mean() / (8 * form) - 1) < 0.1 and blue.std() < 0.45 * blue.mean(), ('back light',
         preferences.device, blue.mean() / (8 * form), blue.std() / blue.mean())
-preferences.device = device
 bpy.context.window.scene = shown
 # A Principled Volume's blackbody emits per unit length that color times a black body's radiance at its temperature,
 # its exitance 5.670374419e-8 T^4 over PI, by its intensity at Blender's unit scale of 1e-6: at intensity 2 and 1500 K
@@ -3676,29 +3655,26 @@ for optical, density in ((2 * depth - depth * depth / 2, None), (depth, 1)):
     if density: glowing.node_tree.links.remove(emitter.inputs['Density'].links[0])
     if density: emitter.inputs['Density'].default_value = density
     expected = numpy.trapezoid(0.5 * numpy.exp(-optical), depth)
-    for preferences.device in ('OPTIX', 'VULKAN'):
+    for preferences.device in backends():
         seen = render(glow).mean()
         assert abs(seen / expected - 1) < 0.01, ('emitting volume', density, preferences.device, seen, expected)
-preferences.device = device
 # A camera inside the emitting volume, now of density 1, at its center seeing straight down from its near plane at depth
 # 0.01: glows by 0.5 (1 - exp(-0.99)) on its way out, where its own medium's emission dropped would leave it black
 lit = new('emitting inside', sky=(0, 0, 0))
 lit.collection.objects.link(bpy.data.objects.new('emitting inside', cube.data))
 lit.camera = inside.camera
 lit.collection.objects.link(inside.camera)
-for preferences.device in ('OPTIX', 'VULKAN'):
+for preferences.device in backends():
     seen = render(lit).mean()
     assert abs(seen / (0.5 * (1 - math.exp(-0.99))) - 1) < 0.01, ('camera inside an emitting volume',
         preferences.device, seen)
-preferences.device = device
 # The same at 4 paths a sample, ReSTIR on and off: each path's glow at its share, no reservoir stored without ReSTIR
 lit.flex_paths = 4
 for lit.flex_restir in (True, False):
-    for preferences.device in ('OPTIX', 'VULKAN'):
+    for preferences.device in backends():
         seen = render(lit).mean()
         assert abs(seen / (0.5 * (1 - math.exp(-0.99))) - 1) < 0.01, ('camera inside an emitting volume at 4 paths',
             lit.flex_restir, preferences.device, seen)
-preferences.device = device
 # The absorber of density read from an image of straight alpha, its alpha unread: its colors associated, 0.5 and 0.75
 # of white and of three quarters at alphas 0.5 and 1 across x, under its straight colors' bound of 1, seen through its
 # depth of 2 at 1024 samples against a white sky again, the floor and sun gone, its halves passing exp(-1) and
@@ -3713,12 +3689,11 @@ reader = nodes.new('ShaderNodeTexImage')
 reader.image, reader.interpolation, straight.alpha_mode = straight, 'Closest', 'STRAIGHT'
 links.new(nodes['Texture Coordinate'].outputs['Generated'], reader.inputs['Vector'])
 links.new(reader.outputs['Color'], absorber.inputs['Density'])
-for preferences.device in ('OPTIX', 'VULKAN'):
+for preferences.device in backends():
     seen = render(fog).mean((0, 2))
     halves = seen[:SIZE // 2].mean(), seen[SIZE // 2:].mean()
     assert numpy.allclose(halves, numpy.exp((-1, -1.5)), rtol=0.02), ('straight image in a volume', preferences.device,
         halves)
-preferences.device = device
 
 # White furnace: a white metal sphere of roughness 0.5 under a sky of one scatters each ray once, so a pixel it covers
 # holds GGX's single-scatter albedo under exact Smith masking at the pixel's view cosines, 0.8801 over those within its
@@ -4878,14 +4853,13 @@ def velveted():  # The Sheen BSDF's Ashikhmin distribution
         table = [albedo(mu, s) for mu in cosines]
         due = numpy.mean([numpy.where(c > 0, numpy.interp(c, cosines, table), 1) for c in (seen(dx, dy)[0]
             for dx in offsets for dy in offsets)], 0)
-        for preferences.device in ('OPTIX', 'VULKAN'):
+        for preferences.device in backends():
             image = render().mean(-1)
             for (low, high), rtol in zip(((0.9, 1), (0.4, 0.6), (0.15, 0.3)), (0.04, 0.025, 0.045)):
                 ring = (cosine > low) & (cosine <= high)
                 print('VELVET', s, preferences.device, 'at cosines', low, high, image[ring].mean(), 'albedo',
                     due[ring].mean(), flush=True)
                 assert numpy.isclose(image[ring].mean(), due[ring].mean(), rtol=rtol), ('velvet albedo', s, low)
-    preferences.device = device
 velveted()
 # A sheen bounce reads Light Path's Is Diffuse Ray and Is Reflection Ray as 1 and Is Glossy Ray as 0, as when the sheen
 # rode the diffuse lobe's samples. Its sphere fills the view and the white sky is not light-sampled, so only rays
@@ -4904,7 +4878,7 @@ def sheen_path():  # Light Path on a sheen bounce
     links.new(floor.outputs[0], nodes['Background'].inputs['Strength'])
     sheen.distribution, sheen.inputs['Roughness'].default_value = 'MICROFIBER', 0.5
     sheened.id_data.links.new(sheen.outputs[0], sheened.id_data.get_output_node('CYCLES').inputs['Surface'])
-    for preferences.device in ('OPTIX', 'VULKAN'):
+    for preferences.device in backends():
         seen = {}
         for output, least in (('Is Glossy Ray', 1), ('Is Diffuse Ray', 0), ('Is Reflection Ray', 0),
                 ('Is Glossy Ray', 0)):
@@ -4915,7 +4889,6 @@ def sheen_path():  # Light Path on a sheen bounce
         assert whole.any() and numpy.array_equal(seen['Is Diffuse Ray', 0], whole) and numpy.array_equal(seen[
             'Is Reflection Ray', 0], whole) and not seen['Is Glossy Ray', 0].any(), ('sheen path', preferences.device,
             {k: v.mean() for k, v in seen.items()})
-    preferences.device = device
 sheen_path()
 
 # A world reading Light Path lights a glossy sphere alike through its sampled sky and its escaping rays: a white sky of
@@ -4950,12 +4923,11 @@ def world_by_lobe():  # A sampled sky's world per lobe
     disk = numpy.hypot(x - SIZE / 2, y - SIZE / 2) < 0.35 * SIZE  # Inside the sphere's silhouette of radius 0.4
     for read in (path.outputs['Is Diffuse Ray'], early.outputs[0]):
         links.new(read, half.inputs[0])
-        for preferences.device in ('OPTIX', 'VULKAN'):
+        for preferences.device in backends():
             means = []
             for lit.world.flex_sample_light in (True, False):
                 means.append(render(lit).mean(2)[disk].mean())
             assert abs(means[0] / means[1] - 1) < 0.01, ('world by lobe', read.name, preferences.device, means)
-    preferences.device = device
 world_by_lobe()
 
 def mixed(name, other):  # A pane's material: Glass of IOR 1.45 mixed 0.2 with the other closure's node mixed 0.8
@@ -5019,12 +4991,11 @@ def mixed_shadows():  # A mix's shadow rays
     ray, floor = nodes.new('ShaderNodeLightPath'), nodes.new('ShaderNodeMath')  # white sky, an expression the world's
     floor.operation, floor.inputs[1].default_value = 'MAXIMUM', 1  # light sampling samples
     links.new(ray.outputs['Is Camera Ray'], floor.inputs[0]), links.new(floor.outputs[0], nodes['Background'].inputs[1])
-    for preferences.device in ('OPTIX', 'VULKAN'):
+    for preferences.device in backends():
         means = []
         for lit.world.flex_sample_light in (True, False):
             means.append(render(lit).mean())
         assert abs(means[0] / means[1] - 1) < 0.02, ('mixed shadows', preferences.device, means)
-    preferences.device = device
 mixed_shadows()
 
 # Rough metal under the white sky gives back what its microfacets lose between them, at most what it receives: a unit
@@ -5053,14 +5024,13 @@ def metal_furnace():  # Rough metal's furnace
     margin = {((1, 1, 1), 0.25): 0.0133, ((1, 1, 1), 0.5): 0.0267, ((1, 1, 1), 1): 0.0094,
         ((0.9, 0.5, 0.2), 0.25): (0.0141, 0.0078, 0.0031), ((0.9, 0.5, 0.2), 0.5): (0.0204, 0.0109, 0.0042),
         ((0.9, 0.5, 0.2), 1): (0.0082, 0.0029, 0.0009)}
-    for preferences.device in ('OPTIX', 'VULKAN'):
+    for preferences.device in backends():
         for (color, roughness), low in least.items():
             metal.inputs['Base Color'].default_value, metal.inputs['Roughness'].default_value = (*color, 1), roughness
             seen = render(lit)[facing].mean(0)
             print('METAL furnace', preferences.device, color, roughness, seen, flush=True)
             assert (seen <= 1 + numpy.array(margin[color, roughness])).all() and (seen >= numpy.array(low)
                 - margin[color, roughness]).all(), ('metal furnace', preferences.device, color, roughness, seen)
-    preferences.device = device
 metal_furnace()
 # Toon BSDFs, white on the same sphere: the diffuse returns at each view cosine its profile P there, 1 within Size's
 # cone, falling across Smooth's and none past it; the glossy its albedo, P about the mirror direction times cos over the
@@ -5083,7 +5053,7 @@ def tooned():  # Toon BSDFs
         toon.component, toon.inputs['Size'].default_value, toon.inputs['Smooth'].default_value = component, size, smooth
         due = profile(numpy.arccos(cosine), size, smooth) if component == 'DIFFUSE' else numpy.interp(cosine, cosines,
             [glossy(mu, size, smooth) for mu in cosines])
-        for preferences.device in ('OPTIX', 'VULKAN'):
+        for preferences.device in backends():
             seen = render().mean(-1)
             for low, high in ((0.9, 1), (0.4, 0.6), (0.15, 0.3)):
                 ring = (cosine > low) & (cosine <= high)
@@ -5091,7 +5061,6 @@ def tooned():  # Toon BSDFs
                     'due', due[ring].mean(), flush=True)
                 assert abs(seen[ring].mean() - due[ring].mean()) < 0.02 + 0.03 * due[ring].mean(), ('toon', component,
                     smooth, low)
-    preferences.device = device
 tooned()
 
 # Anisotropy under the white sky, seen in parallel at cosine 0.3 along x, on two rectangles 1 / 0.3 long along x, so
@@ -5887,12 +5856,11 @@ def accumulated(samples):
     scene.flex_samples = samples
     bpy.ops.render.render(scene=scene.name, write_still=True)
     return numpy.array(bpy.data.images.load(scene.render.filepath).pixels).reshape(64, 64, 4)[..., :3]
-for preferences.device in ('OPTIX', 'VULKAN'):
+for preferences.device in backends():
     reference = accumulated(1024)
     four, sixteen = (numpy.abs(accumulated(n) - reference).mean() for n in (4, 16))
     print('ACCUMULATED', preferences.device, four, sixteen, sixteen / four)
     assert sixteen / four < 0.6, ('accumulated independently', preferences.device, four, sixteen, sixteen / four)
-preferences.device = device
 # A panorama's Window coordinates are its u and v: under a world colored by them each pixel holds its own, on OptiX and
 # Vulkan
 scene = opened('panorama window', (1, 1, 1))
@@ -5902,12 +5870,11 @@ scene.camera.data.type, scene.camera.data.panorama_type = 'PANO', 'EQUIRECTANGUL
 nodes = scene.world.node_tree.nodes
 scene.world.node_tree.links.new(nodes.new('ShaderNodeTexCoord').outputs['Window'], nodes['Background'].inputs['Color'])
 window = numpy.stack(numpy.meshgrid((numpy.arange(64) + 0.5) / 64, (numpy.arange(32) + 0.5) / 32), -1)
-for preferences.device in ('OPTIX', 'VULKAN'):
+for preferences.device in backends():
     bpy.ops.render.render(scene=scene.name, write_still=True)
     error = numpy.abs(numpy.array(bpy.data.images.load(scene.render.filepath).pixels).reshape(32, 64, 4)[..., :2]
         - window).mean()
     assert error < 2e-3, ('panorama window', preferences.device, error)
-preferences.device = device
 # A custom camera's Window coordinates at its rays' first hits are its samples' raster points: Blender's basic template
 # mirrored, over a plane emitting them, each pixel holds its own (u, v), which a perspective's would mirror
 scene = opened('custom window', (0, 0, 0))
@@ -5931,13 +5898,12 @@ data.custom_shader.write(open(os.path.join(bpy.utils.system_resource('SCRIPTS'),
     .read().replace('vector(Pcam.x, Pcam.y', 'vector(-Pcam.x, Pcam.y'))
 data.cycles_custom['focal_length'] = 20.0
 window = numpy.stack(numpy.meshgrid((numpy.arange(32) + 0.5) / 32, (numpy.arange(32) + 0.5) / 32), -1)
-for preferences.device in ('OPTIX', 'VULKAN'):
+for preferences.device in backends():
     bpy.ops.render.render(scene=scene.name, write_still=True)
     seen = numpy.array(bpy.data.images.load(scene.render.filepath).pixels).reshape(32, 32, 4)[..., :2]
     error, mirrored = numpy.abs(seen - window).mean(), numpy.abs(seen - window[:, ::-1]).mean()
     print('CUSTOM WINDOW', preferences.device, error, mirrored)
     assert error < 2e-3 < mirrored, ('custom window', preferences.device, error, mirrored)
-preferences.device = device
 
 # Flex offers Blender's shading nodes, shows the panels whose settings it reads, hides those it ignores, and draws its
 # own of what it reads of a light, of an object's visibility and of a world, each property one the export reads
@@ -8561,7 +8527,7 @@ shape('guesses floor', lambda bm: bmesh.ops.create_grid(bm, size=2), (0, 0, 0))
 sheet = shape('guesses sheet', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0.5))
 sheet.inputs['Transmission Weight'].default_value, sheet.inputs['Roughness'].default_value = 1, 0.05
 device = preferences.device
-for preferences.device in ('OPTIX', 'VULKAN'):
+for preferences.device in backends():
     means, noises = [], []
     for scene.flex_manifold_guesses in (1, 4):
         pixels = render().mean(2)
@@ -8569,7 +8535,6 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     print('GUESSES', preferences.device, means, noises, flush=True)
     assert numpy.allclose(means[1], means[0], rtol=0.02) and 0 < noises[1] < noises[0] / 2, ('starting guesses',
         preferences.device, means, noises)
-preferences.device = device
 
 # What an animation changes of a lamp's shadow, of an object's hiding and color and of a material's pass index, which
 # Blender reports as a change of shading alone, reaches an engine kept from the frame before: all anew, and an object's
