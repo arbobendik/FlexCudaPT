@@ -893,11 +893,14 @@ def shaded(expression, uv, cache, memo):  # Values, as shaded, of math and linea
         memo[id(expression)] = numpy.broadcast_to(numpy.asarray(value, 'f8'), (len(uv), 3))
     return memo[id(expression)]
 
+def sampled(expression, uv, cache):  # As shaded(), each part once at the same rows whichever units of a cut it is in
+    return shaded(expression, uv, cache, cache['values'].setdefault(uv.tobytes(), {}))
+
 def strays(expression, low, span, sizes, cache):  # Per size of texels a bake over the domain may take, whether it,
     qs = [numpy.random.default_rng(0).random((64, 2)) * size - 0.5 for size in sizes]  # read back linearly, strays
     points = [low + numpy.concatenate([numpy.floor(q) + (k % 2, k // 2) + 0.5 for k in range(4)] + [q + 0.5]) / size
         * span for q, size in zip(qs, sizes)]  # past BAKE_TOLERANCE from shading live, at 64 points: around each the
-    c = shaded(expression, numpy.concatenate(points), cache, {}).reshape(len(sizes), 5, 64, 3)  # texels baked; of all
+    c = sampled(expression, numpy.concatenate(points), cache).reshape(len(sizes), 5, 64, 3)  # texels baked; of all
     xys = [(q - numpy.floor(q)).T[..., None] for q in qs]  # sizes in one evaluation
     return [(abs((c[0] * (1 - x) + c[1] * x) * (1 - y) + (c[2] * (1 - x) + c[3] * x) * y - c[4]) > BAKE_TOLERANCE)
         .any() for c, (x, y) in zip(c, xys)]
@@ -911,14 +914,14 @@ def image_lattice(expression, cache):  # Of a unit of the UV alone, what uv_doma
             memo[id(e)] = (reads if e[0] in READS and isinstance(e[-1], ImageRead) else noise if e[0] == 'NOISE'
                 else []).append(e) or [*map(walk, e[1:])]
     if walk(expression) or reads and noise: return None
-    p = (point := reads and reads[0][1]) and shaded(point, numpy.array(((0, 0), (1, 0), (0, 1))), cache, {})  # At 3 UVs
+    p = (point := reads and reads[0][1]) and sampled(point, numpy.array(((0, 0), (1, 0), (0, 1))), cache)  # At 3 UVs
     o, s = point and p[0, :2], point and numpy.array((p[1, 0], p[2, 1])) - p[0, :2]
     if not (point and s.all() and len({(tuple(r[-1].node.image.size), expression_key(r[1])) for r in reads}) == 1):
         return noise, None, None, None, False
     base = abs(s) * reads[0][-1].node.image.size  # Texels a UV; repeating with the UV where shading shows it
     q = numpy.random.default_rng(1).random((8, 2))
-    return noise, o, s, base, (base == numpy.round(base)).all() and all(numpy.allclose(shaded(expression, q, cache,
-        {}), shaded(expression, q + d, cache, {})) for d in numpy.eye(2))
+    return noise, o, s, base, (base == numpy.round(base)).all() and all(numpy.allclose(sampled(expression, q, cache),
+        sampled(expression, q + d, cache)) for d in numpy.eye(2))
 
 def uv_domain(expression, uvs, need, cache, keys):  # Of a unit of the UV alone: the low corner, span and texels of
     # the domain its bake covers, and whether it repeats there; aligned, with an odd count of samples a texel, to the
@@ -3310,6 +3313,7 @@ class Flex(bpy.types.RenderEngine):
                     unfiltered(attribute, seen)
             if cut:  # Its expressions as units, all, then its units cut
                 summaries.clear()
+                images['values'] = {}  # Of its parts by their ids, as the summaries
                 for attribute in surface: summarize(attribute, summaries, current.get('scales'))
                 surface = [attribute if k in LIVE else bake(attribute) for k, attribute in enumerate(surface)]
             if not emitted: return surface
