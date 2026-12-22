@@ -1827,10 +1827,14 @@ struct VkScene : IScene {
         Medium medium = Medium(float3(0, 0, 0), extinction);
         uint2 fill = filling;
         uint state = random_state;
+        uint mask = SHADOWS;
+#ifdef BDPT_ENTRY // Bidirectional tracing's inner edges, whose surfaces pass them as a path's ray, as SMS's segments
+        if ((lobe & LOBE_PASSING) != 0) lobe &= ~LOBE_PASSING, mask = 255 & ~LAMPED;
+#endif
         return occluded(scene, ray.origin, ray.unit_direction, l, medium, fill, state,
             Ray(lobe == LOBE_NONE, false, lobe, float(depth), length, width), transmitted,
             left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, light.instance_index != NONE
-            && (scene.materials[lightSlot(light)].opaque & 4) != 0 ? 0 : SHADOWS) ? float3(0, 0, 0)
+            && (scene.materials[lightSlot(light)].opaque & 4) != 0 ? 0 : mask) ? float3(0, 0, 0)
             : transmitted;
     }
     // A surface as SMS's walks read it (manifoldSurfaceAt): without a path's side effects, as a ray arriving along dir
@@ -1874,6 +1878,7 @@ struct VkScene : IScene {
     [ForceInline] bool shadowFirst() { return false; }
     // Whether the world reads Light Path, its sky samples then asked per lobe
     [ForceInline] bool worldReadsPath() { return used(WORLD_PATH); }
+    [ForceInline] bool shadowsApart() { return used(LIGHT_PATH); } // By Is Shadow Ray
     bool flagsEscapes() { return false; } // No denoising guides on Vulkan
     [ForceInline] bool manifoldUsed() { return used(MANIFOLD); }
     float3x3 worldNormals(uint instance_index, uint triangle_index) {
