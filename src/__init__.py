@@ -3622,25 +3622,27 @@ class Flex(bpy.types.RenderEngine):
                     mesh.loops.foreach_get('tangent', tangent)
                     mesh.loops.foreach_get('bitangent_sign', sign)
                     tangent = numpy.column_stack((tangent.reshape(-1, 3), sign))[loops].reshape(-1, 3, 4)
-                color = numpy.zeros((len(mesh.loops), 4), 'f')
+                color = numpy.zeros((len(loops), 4), 'f')
                 if (layer := mesh.color_attributes.render_color_index) >= 0:
                     attribute = mesh.color_attributes[layer]
                     values = numpy.empty((len(attribute.data), 4), 'f')
                     attribute.data.foreach_get('color', values.ravel())
-                    color = values[vertex] if attribute.domain == 'POINT' else values
+                    color = values[vertex[loops] if attribute.domain == 'POINT' else loops]
                 ob.to_mesh_clear()
             if ob.type != 'LIGHT':
-                point = co.reshape(-1, 3)[vertex[loops]].reshape(-1, 3, 3)
+                corner = vertex[loops]  # Rows of three gathered by take(), several times as fast as by an index
+                point = co.reshape(-1, 3).take(corner, 0).reshape(-1, 3, 3)
+                normal = normal.reshape(-1, 3).take(loops, 0)
                 if (filled := numpy.flatnonzero(numpy.isin(index, [k for k, slot in enumerate(slotted(ob)) if ob.type
                         == 'VOLUME' or slot.material and (out := slot.material.node_tree.get_output_node('CYCLES'))
                         and out.inputs['Volume'].is_linked]))).size:
                     positions = transformed(point.reshape(-1, 3), instance.matrix_world).reshape(-1, 3, 3)
-                    normals = turned(normal.reshape(-1, 3)[loops], instance.matrix_world)
+                    normals = turned(normal, instance.matrix_world)
                     volumes[i] = BVHTree.FromPolygons(positions.reshape(-1, 3).tolist(),
                         numpy.arange(3 * len(positions)).reshape(-1, 3).tolist()), int(filled[0])
-                uv = uv.reshape(-1, 2)[loops].reshape(-1, 3, 2)
-                orco = orco[vertex[loops]].reshape(-1, 3, 3)
-                color = color[loops].reshape(-1, 3, 4)
+                uv = uv.reshape(-1, 2).take(loops, 0).reshape(-1, 3, 2)
+                orco = orco.take(corner, 0).reshape(-1, 3, 3)
+                color = color.reshape(-1, 3, 4)
                 SEALING['closed'] = sealing
                 GRIDS.clear()
                 GRIDS.update(fluid(ob, scene.frame_current, lattices))
@@ -3731,7 +3733,7 @@ class Flex(bpy.types.RenderEngine):
             # Triangles, normals turned as the faces turn (by the renderer for those in object space), a material of its
             # row each
             for column, array in zip(columns, (positions if world else point, (normals if world else
-                normal.reshape(-1, 3)[loops]).reshape(-1, 3, 3), orco, point, uv, color, tangent,
+                normal).reshape(-1, 3, 3), orco, point, uv, color, tangent,
                 passes[numpy.minimum(index, len(passes) - 1)])): column.append(array)
             alone = [ob.type == 'VOLUME' or not ((out := slot.material and slot.material.node_tree.get_output_node(
                 'CYCLES')) and out.inputs['Surface'].is_linked) for slot in slotted(ob)] or [ob.type == 'VOLUME']
