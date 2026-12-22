@@ -339,6 +339,7 @@ __device__ float noise(float3 p, float w, int dims) {
     for (int corner = 0; corner < 1 << dims; ++corner) {
         float weight = 1, f[4];
         int x[4] = {};
+        ZEROED(f);
         for (int k = 0; k < dims; ++k) {
             const int b = corner >> k & 1;
             x[k] = int(floorf(q[k])) + b, f[k] = q[k] - floorf(q[k]) - b;
@@ -413,6 +414,7 @@ __device__ float periodic(float3 p, float w, int dims, float3 period, float wPer
     for (int corner = 0; corner < 1 << dims; ++corner) {
         float weight = 1, f[4];
         int x[4] = {};
+        ZEROED(f);
         for (int k = 0; k < dims; ++k) {
             const int b = corner >> k & 1;
             x[k] = tiled(int(floorf(q[k])) + b, t[k]), f[k] = q[k] - floorf(q[k]) - b;
