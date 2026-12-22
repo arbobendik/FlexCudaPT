@@ -8688,3 +8688,35 @@ for preferences.device in ('VULKAN', 'OPTIX'):
     print('KEPT SKY LIGHT', preferences.device, abs(shown - anew).max(), abs(shown - anew).mean(), flush=True)
     assert not held.fallen and numpy.array_equal(shown, anew), ('kept sky light', preferences.device)
 preferences.device = device
+
+# Each view layer of a render has its own picture: the first of two sees a floor glowing by 1, the second one a nearer one
+# glowing by 3, where both pictures went into the first
+scene = opened('apart', (0, 0, 0))
+scene.camera = add(bpy.data.cameras.new('apart'), (0, 0, 4))
+other, out = scene.view_layers.new('apart second'), scene.render.image_settings
+for name, z, glow in ('apart floor', 0, 1), ('apart nearer', 1, 3):
+    bsdf = shape(name, lambda bm: bmesh.ops.create_grid(bm, size=4), (0, 0, z))
+    bsdf.inputs['Base Color'].default_value, bsdf.inputs['Emission Strength'].default_value = (0, 0, 0, 1), glow
+    bsdf.inputs['Emission Color'].default_value, bsdf.inputs['Specular IOR Level'].default_value = (1, 1, 1, 1), 0
+    held, ob = bpy.data.collections.new(name), bpy.data.objects[name]
+    scene.collection.children.link(held), held.objects.link(ob), scene.collection.objects.unlink(ob)
+    for layer in scene.view_layers: layer.layer_collection.children[name].exclude = (layer == other) != (z == 1)
+out.media_type, scene.render.filepath = 'MULTI_LAYER_IMAGE', bpy.app.tempdir + 'apart.exr'
+out.exr_codec, out.color_depth, out.use_exr_interleave = 'NONE', '32', True
+bpy.ops.render.render(write_still=True)
+data, at, header = open(scene.render.filepath, 'rb').read(), 8, {}  # Its channels' names, then its rows, uncompressed
+text = lambda: data[at:data.index(b'\0', at)].decode()
+while data[at]:
+    name = text()
+    at += len(name) + 1
+    at += len(text()) + 1
+    size, = struct.unpack_from('<i', data, at)
+    header[name], at = data[at + 4:at + 4 + size], at + 4 + size
+names = [part.decode() for part in header['channels'][:-1].split(b'\0') if part.isascii() and b'.' in part]
+left, top, right, bottom = struct.unpack('<4i', header['dataWindow'])
+width, height = right - left + 1, bottom - top + 1
+rows = numpy.frombuffer(data, 'u1', offset=at + 1 + 8 * height).reshape(height, 8 + 4 * width * len(names))[:, 8:]
+means = rows.copy().view('<f4').reshape(height, len(names), width).mean((0, 2))
+seen = [means[names.index(layer.name + '.Combined.R')] for layer in scene.view_layers]
+print('LAYERS APART', *seen, flush=True)
+assert numpy.allclose(seen, (1, 3), 1e-3), ('layers apart', seen)

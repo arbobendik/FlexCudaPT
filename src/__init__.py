@@ -4735,7 +4735,8 @@ class Flex(bpy.types.RenderEngine):
         evaluated = scene.camera.evaluated_get(depsgraph)
         camera = (evaluated.matrix_world.normalized(),
             evaluated.calc_matrix_camera(depsgraph, x=scene.render.resolution_x, y=scene.render.resolution_y), evaluated)
-        result = self.begin_result(0, 0, width, height)  # Blender clips the result to the render border
+        # Of this view layer alone, else the first of them all is written; Blender clips it to the render border
+        result = self.begin_result(0, 0, width, height, layer=depsgraph.view_layer.name)
         border = depsgraph.scene.render
         x = int(border.use_border * border.border_min_x * width)
         y = int(border.use_border * border.border_min_y * height)
