@@ -1656,7 +1656,8 @@ float3 occluding(float3 toward, Surface surface) {
         transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g}, filling,
             from, toward, before, at, state, MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
         const float3 n = smoothNormal(scene, hit);
-        const Ray shadowed = Ray(ray.camera, true, ray.lobe, ray.depth + 1, occluder);
+        const bool shadow = (mask & ~SHADOWS) == 0; // Else a segment of SMS's, whose layers a path's ray meets
+        const Ray shadowed = Ray(ray.camera && shadow, shadow, ray.lobe, ray.depth + 1, occluder);
         const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed);
         float3 through = occluding(toward, surface);
         const uint program = scene.materials[key(scene, hit)].program;
