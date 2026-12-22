@@ -81,7 +81,8 @@ __device__ float lightPath(const Ray& ray, int output) {
             || ray.lobe == LOBE_TOON || ray.lobe == LOBE_COAT;
         case 6: return ray.lobe == LOBE_REFRACT;
         case 8: return ray.length;
-        default: return ray.depth;
+        case 12: return unsigned(ray.depth) >> 16; // Its transparent passes, above its bounces
+        default: return unsigned(ray.depth) & 65535;
     }
 }
 
@@ -1034,6 +1035,9 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
         CASE(COAT) break;
         CASE(SUBSURFACE) break;
         CASE(DENSE) break;
+        CASE(ROUGH_GLASS) break;
+        CASE(METAL) break;
+        CASE(RAY_LENGTH) break;
         CASE(CLOSURES) break;
         CASE(HAIR) top[-1] = op_HAIR(x, top[-1]); break;
         CASE(UV) *top++ = op_UV(x); break;
@@ -1623,7 +1627,7 @@ __device__ __forceinline__ float3 occluding(float3 toward, const Surface& surfac
 template <class M = Medium, class F = uint2>
 __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3 toward, float left, M medium,
     F filling, unsigned& state, const Ray& ray, float3& transmitted, unsigned skip = NONE, unsigned mask = SHADOWS) {
-    float before = 0, at = 0, occluder;
+    float before = 0, at = 0, occluder, layers = 0; // Those passed, each a transparent pass to the next
     float3 dropped = make_float3(0, 0, 0); // The glow passing gathers, which a shadow ray drops
     const bool shadow = !(mask & ~SHADOWS); // Else a segment of SMS's, whose layers and volumes a path's ray meets
     transmitted = make_float3(1, 1, 1);
@@ -1641,7 +1645,7 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
     }
     for (Hit hit = first; hit.triangle != NONE;
         before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), mask)) {
-        occluder = at - before;
+        occluder = used(RAY_LENGTH) ? at : at - before; // As Light Path tells it, from the ray's start
         const unsigned opaque = scene.materials[key(scene, hit)].opaque;
         if (opaque & 1) return true;  // Shading it would pass nothing
         const bool leaves = dot(faceNormal(scene, hit), toward) > 0;
@@ -1667,7 +1671,8 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
             before, at, &state, MediumRay{ray.camera, ray.lobe, unsigned(ray.depth), ray.length, ray.width}, false,
             &dropped);
         const float3 n = smoothNormal(scene, hit);
-        const Ray shadowed{ray.camera && shadow, shadow, ray.lobe, ray.depth + 1, occluder};
+        const Ray shadowed{ray.camera && shadow, shadow, ray.lobe, ray.depth + 1 + (used(RAY_LENGTH)
+            ? layers++ * 65536 : 0), occluder};
         const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed);
         float3 through = occluding(toward, surface);
         const Op* table = scene.ops + scene.materials[key(scene, hit)].program;
