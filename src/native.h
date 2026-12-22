@@ -4,6 +4,7 @@
 // with the renderer's source by NVRTC in a helper process, off the frames; the interpreter renders until they swap in.
 #include "shaders/renderer.h"
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -11,7 +12,9 @@
 #include <thread>
 #include <vector>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <malloc.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 // The programs worth native code: by shade()'s calls at the hot call sites times their length, the fewest covering 99 %
@@ -170,6 +173,43 @@ inline std::string driverVersion() { return read("/sys/module/nvidia/version"); 
 inline bool translated(const std::string& cached) { // Whether the PTX is stored, this driver's modules marked cached
     return std::filesystem::exists(cached) && std::filesystem::exists(cached + ".modules")
         && read(cached + ".modules") == driverVersion();
+}
+
+// The native sets of the cache's directory (each a PTX, its halves and its mark) bounded: the longest unused go until
+// the rest take limit bytes, none used within a day nor held by a helper. The name is of the versions that bound them:
+// sets of earlier ones are neither counted nor removed. A set's use is its files' latest time, the mark's renewed as a
+// renderer takes it
+constexpr const char* NATIVE_SET = "flex-native-bounded-";
+constexpr size_t NATIVE_BYTES = size_t(2) << 30;
+inline void boundNative(const std::string& directory, size_t limit) {
+    struct Set { std::filesystem::file_time_type used; std::string ptx; size_t bytes; };
+    std::vector<Set> sets;
+    size_t total = 0;
+    std::error_code absent;
+    const char* const parts[] = {".modules", "", ".regen", ".wave"}; // Its mark first, which a renderer takes it on
+    for (const auto& entry : std::filesystem::directory_iterator(directory, absent)) {
+        const std::string name = entry.path().filename();
+        if (!name.starts_with(NATIVE_SET) || !name.ends_with(".ptx")) continue;
+        Set set{std::filesystem::file_time_type::min(), entry.path(), 0};
+        for (const char* part : parts) {
+            const size_t bytes = std::filesystem::file_size(set.ptx + part, absent);
+            if (absent) continue;
+            set.bytes += bytes;
+            set.used = std::max(set.used, std::filesystem::last_write_time(set.ptx + part, absent));
+        }
+        sets.push_back(set), total += set.bytes;
+    }
+    std::sort(sets.begin(), sets.end(), [](const Set& a, const Set& b) { return a.used < b.used; });
+    const auto recent = std::filesystem::file_time_type::clock::now() - std::chrono::hours(24);
+    for (const Set& set : sets) {
+        if (total <= limit || set.used > recent) return;
+        const int lock = open((set.ptx + ".lock").c_str(), O_CREAT | O_RDWR, 0644);
+        if (lock >= 0 && !flock(lock, LOCK_EX | LOCK_NB)) {
+            for (const char* part : parts) std::filesystem::remove(set.ptx + part, absent);
+            total -= set.bytes;
+        }
+        if (lock >= 0) close(lock);
+    }
 }
 
 // What a native PTX is compiled from besides its programs, which its place in the cache is keyed by too: the shipped
