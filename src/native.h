@@ -285,7 +285,8 @@ inline int compileNative(const char* dir, bool extended, const char* cached, con
     const std::string include = "-I" + here, define0 = "-DNATIVE_OPS0=" + std::string(ops0) + "ULL",
         define1 = "-DNATIVE_OPS1=" + std::string(ops1) + "ULL"; // The Makefile's PTXFLAGS, the scene's steps native
     std::vector<const char*> options = {"-std=c++20", "-arch=compute_75", "--use_fast_math", "-rdc=true",
-        include.c_str(), "-DNATIVE", define0.c_str(), define1.c_str(), "-DINFINITY=__int_as_float(0x7f800000)"};
+        include.c_str(), "-DNATIVE", define0.c_str(), define1.c_str(), "-DINFINITY=__int_as_float(0x7f800000)",
+        "-DNAN=__int_as_float(0x7fc00000)"};
     if (extended) options.push_back("-DEXTENDED");
     if (std::strtoull(MANIFOLD < 64 ? ops0 : ops1, nullptr, 10) >> (MANIFOLD & 63) & 1) options.push_back("-DCASTERS");
     if (std::getenv("FLEX_NATIVE_EXACT")) options.push_back("--fmad=false"); // An identity check's, as its build
