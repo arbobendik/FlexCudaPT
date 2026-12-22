@@ -3422,6 +3422,42 @@ def replayed():  # A kept engine's rows taken again
     flex.shade, bpy.context.window.scene = shade, shown
 replayed()
 
+# A float image of halves, only its first part exact in 16 bits too: piped as halves whole though a thread still rounds
+# its last part to 16 bits once they are made, held there until then
+def lagging():  # A late thread of an image's format given up
+    shown, pool, rint, late = bpy.context.window.scene, flex.pool, numpy.rint, []
+    begun, made = threading.Event(), threading.Event()
+    texels = numpy.random.default_rng(0).random(4 * 256 ** 2, 'f').astype(numpy.float16).astype('f')
+    texels[:len(texels) // 8], texels[-1] = 0, 0.25
+    image = bpy.data.images.new('lagging', 256, 256, alpha=True, float_buffer=True)
+    image.colorspace_settings.is_data = True
+    image.pixels.foreach_set(texels)
+    principled, lagged = plane('lagging', 0), opened('lagging')
+    lagged.collection.objects.link(bpy.data.objects['lagging'])
+    bpy.context.view_layer.update()
+    read = (tree := bpy.data.materials['lagging'].node_tree).nodes.new('ShaderNodeTexImage')
+    read.image = image
+    tree.links.new(read.outputs['Color'], principled.inputs['Base Color'])
+    def rounding(x):  # The last part's result held until the halves are made
+        rounded = rint(x)
+        if x[-1] == 0.25 * 65535: begun.set(), made.wait(10)
+        return rounded
+    def mapped(f, parts):  # As the pool's, but the halves' given once the threads held have ended too
+        if f.__name__ != 'exact': return pool.map(f, parts)
+        runs = [pool.submit(f, part) for part in parts]
+        if not late:
+            late.extend(runs), begun.wait(10)
+            return (run.result() for run in runs)
+        results = [run.result() for run in runs]
+        made.set(), [run.result() for run in late]
+        return results
+    flex.pool, numpy.rint = types.SimpleNamespace(map=mapped), rounding
+    piped = exported().requests.getvalue()
+    flex.pool, numpy.rint, bpy.context.window.scene = pool, rint, shown
+    bpy.data.objects.remove(bpy.data.objects['lagging'])
+    assert late and made.is_set() and texels.astype(numpy.float16).tobytes() in piped, 'halves past a late thread'
+lagging()
+
 # A sun of angle 0 is Blender's parallel light: straight down at pi W/m^2 on white Lambertian diffuse, each pixel holds
 # its irradiance over pi, one, on both backends
 scene = new('sun', sky=(0, 0, 0))

@@ -3859,10 +3859,16 @@ class Flex(bpy.types.RenderEngine):
             apart = [1 if k > 0 and first not in read else 2 if first in image and len(entry) else 0  # An empty entry
                 for k, (first, entry) in enumerate(zip(starts, texels))]  # shares its first with the next: no image
             def compact(pixels):  # A float image's texture in the smallest format exact for it, or that its read
-                words = numpy.rint(pixels * 65535).astype('u2')  # rounds to within an ulp: 16-bit UNORM where Blender
-                if numpy.array_equal(words * (numpy.float32(1) / numpy.float32(65535)), pixels): return words, 3  # read
-                halves = pixels.astype(numpy.float16)  # k * (1 / 65535), its hardware read the correctly rounded k /
-                return (halves, 2) if numpy.array_equal(halves, pixels) else (pixels, 0)  # 65535; halves where exact
+                parts = chunks(len(pixels))  # rounds to within an ulp: 16-bit UNORM where Blender read k * (1 / 65535),
+                for form, scale, texels in ((3, numpy.float32(65535), numpy.empty(len(pixels), 'u2')),  # its hardware
+                        (2, numpy.float32(1), numpy.empty(len(pixels), numpy.float16))):  # read the correctly rounded
+                    # k / 65535; halves where exact. Its parts in threads, once the first is: each of its own format, as
+                    # some still run on when one was not exact
+                    def exact(s, form=form, scale=scale, texels=texels):
+                        texels[s] = numpy.rint(pixels[s] * scale) if form == 3 else pixels[s]
+                        return numpy.array_equal(texels[s] * (1 / scale), pixels[s])
+                    if all(map(exact, parts[:1])) and all(pool.map(exact, parts[1:])): return texels, form
+                return pixels, 0
             # Filtered in hardware, 16-bit UNORM errs by up to half its ulp and halves round to halves, which a Bump's
             # differences magnify: the images it differentiates keep floats
             derived = {entry[0] for key, entry in textures.items() if isinstance(key, tuple) and key[0] in derived}
