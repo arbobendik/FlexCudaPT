@@ -366,6 +366,8 @@ for operation, by, factor in (('SINE', 1, 7), ('COSINE', 1, 7), ('SINE', 1, 0.5)
         shaded = module['shaded'](swapped(extinction), uv, {None: None}, {})
         assert (box[0] <= shaded).all() and (shaded <= box[1]).all(), ('bounded', operation)
         assert factor > 1 or numpy.allclose(box, (shaded.min(0), shaded.max(0)), atol=1e-3), ('ends', operation, box)
+# What has no largest value is refused by the name of the node it comes from, here the last, dividing by x
+assert f"'{step.name}'" in module['limitless'](bpy.data.materials['bounded'], boxes), 'limitless node named'
 # Each step a density goes through is bounded, whole and in cells: of a = 5 P - 2, b = 0.7 + 2 P.zxy and constants, P
 # the generated point, each holds at 5,000 random points and on a lattice of 11^3 reaching the corners, its largest
 # value above the largest there by the share at most; after a step unbounded a clamp bounds it again
@@ -394,7 +396,8 @@ for tag, e, share in (('multiply add', ('MULTIPLY_ADD', a, b, 0.5), 0), ('snap',
         ('hsv', ('RGB_TO_HSV', b), 0), ('from hsv', ('HSV_TO_RGB', a), 0), ('hsl', ('RGB_TO_HSL', P), 0),
         ('from hsl', ('HSL_TO_RGB', a), 0.05), ('length', made['LENGTH'](a), 0), ('normalized', made['NORMALIZE'](a),
         0.01), ('projected', made['PROJECT'](a, ('SUBTRACT', P, 0.5)), 0.3), ('clamped', module['clamp'](('DIVIDE', 0.1,
-        ('SUBTRACT', P, 0.5))), 0)):
+        ('SUBTRACT', P, 0.5))), 0), ('smooth maximum', made['SMOOTH_MAX'](a, numpy.zeros(3), 0.4), 0.03),
+        ('smooth minimum', made['SMOOTH_MIN'](numpy.ones(3), a, 0.4), 0.03)):
     e, low, high = module['fold'](e), points.min(0), points.max(0)
     shaded, box = shade_at(e), module['bounds'](e, {'GENERATED': (low, high)}, {})
     assert (box[0] <= shaded + 1e-9).all() and (shaded <= box[1] + 1e-9).all(), ('step bounded', tag, box)
@@ -407,12 +410,60 @@ one, large = ('MULTIPLY', ('ADD', ('MULTIPLY', P, 0), 1), 1), ('MULTIPLY', P, 1e
 for tag, e, held in (('floor', ('FLOOR', ('MULTIPLY', P, 3)), (0, 3)), ('floor of one', ('FLOOR', one), (0, 1)),
         ('power', ('POWER', ('SUBTRACT', P, 2), one), (-2, 0)), ('remainder', ('SUBTRACT', large, ('SNAP', large, 0.3)),
         (-0.06, 0.36)), ('fraction', ('SUBTRACT', large, ('FLOOR', large)), (-0.06, 1.06)), ('period', ('MODULO',
-        ('ADD', ('MULTIPLY', P, 0.1), 0.5), 0.1), (0, 0.1)), ('base', ('LOGARITHM', P, one), (-math.inf, math.inf))):
+        ('ADD', ('MULTIPLY', P, 0.1), 0.5), 0.1), (0, 0.1)), ('whole by 0', ('MODULO', ('FLOOR', P), 0), (0, 0)),
+        ('base', ('LOGARITHM', P, one), (-math.inf, math.inf))):
     box = module['bounds'](e, {'GENERATED': (numpy.zeros(3), numpy.ones(3))}, {})
     assert (box[0] <= held[0]).all() and (box[1] >= held[1]).all(), ('step rounded', tag, box)
 for low, high in ((math.pi / 2, 2), (1, math.pi / 2), (-math.pi / 2, 0), (1, 2)):  # A tangent at a pole or past it
     box = module['bounds'](('TANGENT', P), {'GENERATED': (numpy.full(3, low), numpy.full(3, high))}, {})
     assert box[0][0] == -math.inf and box[1][0] == math.inf, ('tangent at a pole', low, high, box)
+# A texture as a density is bounded, against Blender's own, geometry nodes' of the same settings at 40,000 random
+# points: each output holds, and its largest value reaches at least the share of its bound, for Voronoi's distances the
+# least as cells seldom all lie far
+cloud = bpy.data.meshes.new('texture points')
+cloud.vertices.add(40000)
+cloud.vertices.foreach_set('co', numpy.random.default_rng(2).random(120000).astype('f'))
+geometry = bpy.data.node_groups.new('textures', 'GeometryNodeTree')
+for way in ('INPUT', 'OUTPUT'): geometry.interface.new_socket('Geometry', in_out=way, socket_type='NodeSocketGeometry')
+bpy.context.collection.objects.link(texturing := bpy.data.objects.new('texture points', cloud))
+texturing.modifiers.new('textures', 'NODES').node_group = geometry
+tree, socket = bpy.data.materials.new('textures').node_tree, lambda sockets, name: next(s for s in sockets
+    if s.name == name and s.enabled)
+fractal = {'Detail': 2.5, 'Roughness': 0.6, 'Lacunarity': 1.7, 'Randomness': 0.4}
+for kind, options, values, share in (*(('Voronoi', dict(voronoi_dimensions=n, feature=feature, distance=metric,
+        normalize=not detail), detail, 0.25) for n in ('2D', '3D') for feature in ('F1', 'F2', 'SMOOTH_F1',
+        'DISTANCE_TO_EDGE', 'N_SPHERE_RADIUS') for metric in ('EUCLIDEAN', 'MANHATTAN', 'CHEBYCHEV', 'MINKOWSKI')
+        for detail in ({}, fractal)), *(('Magic', dict(turbulence_depth=depth), {'Distortion': distortion}, 0.95)
+        for depth, distortion in ((0, 0.4), (2, 1), (5, -2.5))), ('Brick', {}, {'Bias': -0.4}, 0.95),
+        ('WhiteNoise', {}, {}, 0.95), ('Checker', {}, {}, 0.95), *(('Wave', dict(wave_profile=profile), {}, 0.95)
+        for profile in ('SIN', 'SAW', 'TRI'))):
+    made, nodes = [], geometry.nodes
+    for owner, start, place in (tree, 'ShaderNodeTexCoord', 'Generated'), (geometry, 'GeometryNodeInputPosition',
+            'Position'):
+        owner.nodes.clear()
+        made.append(node := owner.nodes.new(f'ShaderNodeTex{kind}'))
+        for name, value in options.items(): setattr(node, name, value)
+        for name, value in {'Scale': 25, **values}.items():
+            for s in node.inputs: s.default_value = value if s.name == name and s.enabled else s.default_value
+        owner.links.new(owner.nodes.new(start).outputs[place], node.inputs['Vector'])
+    last = nodes.new('NodeGroupInput').outputs[0]
+    for output in (outputs := [o for o in made[0].outputs if o.enabled and o.name != 'Position']):
+        stored = nodes.new('GeometryNodeStoreNamedAttribute')
+        stored.data_type, stored.inputs['Name'].default_value = 'FLOAT_VECTOR', output.name
+        geometry.links.new(socket(made[1].outputs, output.name), socket(stored.inputs, 'Value'))
+        geometry.links.new(last, stored.inputs[0])
+        last = stored.outputs[0]
+    geometry.links.new(last, nodes.new('NodeGroupOutput').inputs[0])
+    attributes = texturing.evaluated_get(bpy.context.evaluated_depsgraph_get()).data.attributes
+    for output in outputs:
+        attributes[output.name].data.foreach_get('vector', seen := numpy.empty(120000, 'f'))
+        tree.links.new(output, (sink := tree.nodes.new('ShaderNodeVectorMath')).inputs[0])
+        low, high = module['bounds'](module['fold'](module['resolve'](sink.inputs[0])), boxes, {})
+        seen, tag = seen.reshape(-1, 3), (kind, options, output.name)
+        assert (low <= seen.min(0) + 1e-4).all() and (seen.max(0) <= high + 1e-4).all(), ('texture bounded', tag, low,
+            high, seen.min(0), seen.max(0))
+        assert seen.max() >= share * high.max(), ('texture tight', tag, high, seen.max(0))
+bpy.data.objects.remove(texturing)
 # A grid read in a majorant cell past its active box reads its nearest face's voxels, as the renderer extends its faces:
 # a ramp of 4 voxels 1 to 4 along x at the generated point, over the cell [1.5, 2] past it, at most the last voxel's 4
 ramped = module['Grid'](numpy.arange(1, 5, dtype='f'), [4, 1, 1], ('GENERATED',))
