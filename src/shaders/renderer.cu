@@ -1723,6 +1723,66 @@ __device__ __forceinline__ float3 occluding(float3 toward, const Surface& surfac
         .coat_tint = used(COAT) ? float3(surface.coat_tint) : make_float3(1, 1, 1),
         .coat_normal = used(COAT) ? float3(surface.coat_normal) : make_float3(0, 0, 0)}, surface.coverage);
 }
+// Light the layer at a hit passes of a ray along toward, its surface as the ray sees it given
+__device__ __forceinline__ float3 throughLayer(const Scene& scene, Hit hit, float3 n, float3 toward, const Ray& ray,
+    const Surface& surface) {
+    float3 through = occluding(toward, surface);
+    const Op* table = scene.ops + scene.materials[key(scene, hit)].program;
+    if (used(CLOSURES) && (table->code & CODE) == CLOSURES) { // A mix's closures, each passing by its own IOR,
+        through = make_float3(0, 0, 0); // times its weight, as the walk's closures each refract by their own
+        for (unsigned k = 0; k < table->height; ++k) {
+            const float weight = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, ray,
+                false, table[k].width).emissive.x;
+            if (weight > 0)
+                through = through + occluding(toward, shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y,
+                    n, toward, ray, false, table[k].texel)) * weight;
+        }
+    }
+    return through;
+}
+// Light a hit passes for the Depth pass: transparent/portal closures by occluding(), any other by 1 - coverage
+__device__ __forceinline__ float3 depthPass(float3 toward, const Surface& surface, bool clear) {
+    return clear ? occluding(toward, surface)
+        : make_float3(1 - surface.coverage, 1 - surface.coverage, 1 - surface.coverage);
+}
+static __device__ __noinline__ float3 depthThrough(const Scene& scene, Hit hit, float3 n, float3 toward, const Ray& ray,
+    bool clear) {
+    const Op* table = scene.ops + scene.materials[key(scene, hit)].program;
+    if (used(CLOSURES) && (table->code & CODE) == CLOSURES) {
+        float3 through = make_float3(0, 0, 0);
+        for (unsigned k = 0; k < table->height; ++k) {
+            const float weight = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, ray,
+                false, table[k].width).emissive.x;
+            if (weight > 0)
+                through = through + depthPass(toward, shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y,
+                    n, toward, ray, false, table[k].texel), (table[k].code & CLEAR_CLOSURE) != 0) * weight;
+        }
+        return through;
+    }
+    return depthPass(toward, shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, ray), clear);
+}
+// A camera ray's Depth, as Blender tells it: of the first surface it meets whose alpha, 1 less the mean it passes of a
+// ray, is the view layer's threshold or more, any where that is 0, past volumes' own faces; along the view, a
+// panorama's from the camera; 0 where it meets none
+static __device__ float depthOf(const Scene& scene, const Domain& dom) {
+    const float3 dir = normalize(dom.x1 - dom.x0), forward = normalize(cross(scene.camera.y, scene.camera.x));
+    const bool panoramic = PANORAMIC(scene.camera);
+    const float far = (scene.camera.lens.far - scene.camera.lens.near) / (panoramic ? 1 : dot(dir, forward));
+    float at = length(dom.x1 - dom.x0);
+    for (Hit hit = dom.hit; hit.triangle != NONE; hit = nextLayer(scene, dom.x0, dir, far, at, key(scene, hit))) {
+        const Material& material = scene.materials[key(scene, hit)];
+        if (material.hidden & 1 || hit.instance == scene.box || material.opaque & VOLUME_ONLY) continue;
+        if (scene.threshold > 0 && !(material.opaque & 1)) {
+            const float3 n = smoothNormal(scene, hit);
+            const Ray ray{true, false, LOBE_NONE, 0, at};
+            const float3 through = depthThrough(scene, hit, n, dir, ray, (material.opaque & DEPTH_CLEAR) != 0);
+            if (1 - (through.x + through.y + through.z) / 3 < scene.threshold) continue;
+        }
+        const float3 p = dom.x0 + dir * at - scene.camera.origin;
+        return panoramic ? length(p) : dot(p, forward);
+    }
+    return 0;
+}
 // Whether a shadow ray is blocked; transmitted: the light passing its occluders and media. SMS's segments take medium
 // and filling by reference (Medium&, uint2&), as the ray leaves them
 template <class M = Medium, class F = uint2>
@@ -1781,19 +1841,7 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
         const Ray shadowed{ray.camera && shadow, shadow, ray.lobe, ray.depth + 1 + (used(RAY_LENGTH)
             ? layers++ * 65536 : 0), occluder};
         const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed);
-        float3 through = occluding(toward, surface);
-        const Op* table = scene.ops + scene.materials[key(scene, hit)].program;
-        if (used(CLOSURES) && (table->code & CODE) == CLOSURES) { // A mix's closures, each passing by its own IOR,
-            through = make_float3(0, 0, 0); // times its weight, as the walk's closures each refract by their own
-            for (unsigned k = 0; k < table->height; ++k) {
-                const float weight = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed,
-                    false, table[k].width).emissive.x;
-                if (weight > 0)
-                    through = through + occluding(toward, shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y,
-                        n, toward, shadowed, false, table[k].texel)) * weight;
-            }
-        }
-        if (!castless) transmitted = transmitted * through;
+        if (!castless) transmitted = transmitted * throughLayer(scene, hit, n, toward, shadowed, surface);
         if (encloses(scene, surface, hit.instance)) {
             medium = leaves ? outside(scene, hit, from + toward * at) : volume(surface);
             filling.x = !leaves ? fills(scene, hit.instance, hit.triangle) : outsideFills(scene, hit);
