@@ -1611,6 +1611,7 @@ float3 occluding(float3 toward, Surface surface) {
 [noinline] bool occluded(Scene* scene, float3 from, float3 toward, float left, inout Medium medium, inout uint2 filling,
     inout uint state, Ray ray, bool onSurface, out float3 transmitted, uint skip = NONE, uint mask = SHADOWS) {
     float before = 0, at = 0, occluder;
+    const bool shadow = (mask & ~SHADOWS) == 0; // Else a segment of SMS's, whose layers and volumes a path's ray meets
     transmitted = float3(1, 1, 1);
     // First hit off a surface past its margin, else from the start, a hair vertex's segment skipped;
     // where it lets light through, an instance blocking all light past it blocks the ray before any medium is
@@ -1638,11 +1639,11 @@ float3 occluding(float3 toward, Surface surface) {
             transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g},
                 filling, from, toward, before, at, state,
                 MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
-            if ((opaque & 8) == 0)
+            if ((opaque & 8) == 0 || !shadow)
                 filling.y = leaves ? scene.instances[hit.instance].parent : fills(scene, hit.instance, hit.triangle);
             continue;
         }
-        if ((opaque & 8) != 0) {  // A volume hidden from shadows: its faces and medium pass them whole
+        if ((opaque & 8) != 0 && shadow) {  // A volume hidden from shadows: its faces and medium pass them whole
             if (!leaves)
                 transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g},
                     filling, from, toward, before, at, state,
@@ -1653,7 +1654,6 @@ float3 occluding(float3 toward, Surface surface) {
         transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g}, filling,
             from, toward, before, at, state, MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
         const float3 n = smoothNormal(scene, hit);
-        const bool shadow = (mask & ~SHADOWS) == 0; // Else a segment of SMS's, whose layers a path's ray meets
         const Ray shadowed = Ray(ray.camera && shadow, shadow, ray.lobe, ray.depth + 1, occluder);
         const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed);
         float3 through = occluding(toward, surface);
