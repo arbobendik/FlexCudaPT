@@ -8608,6 +8608,24 @@ for preferences.device in ('OPTIX', 'VULKAN'):
         means = []
         for scene.flex_manifold, scene.flex_samples in ((False, 4096), (True, 256)): means.append(render().mean())
         assert numpy.isclose(*means, rtol=0.02), ('card past glass', preferences.device, card.location.z, means)
+# So does a wall its material clears by Is Shadow Ray, and a pane of glass cleared so refracts the path under the sheet as
+# it does without SMS, its light counted once
+card.visible_shadow = True
+tree = card.data.materials[0].node_tree
+mixed, clear, path = [tree.nodes.new(f'ShaderNode{kind}') for kind in ('MixShader', 'BsdfTransparent', 'LightPath')]
+tree.links.new(path.outputs['Is Shadow Ray'], mixed.inputs[0])
+tree.links.new(clear.outputs[0], mixed.inputs[2])
+tree.links.new(mixed.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+for kind in ('BsdfDiffuse', 'BsdfGlass'):
+    shader = tree.nodes.new(f'ShaderNode{kind}')
+    shader.inputs['Color'].default_value = (0, 0, 0, 1) if kind == 'BsdfDiffuse' else (1, 1, 1, 1)
+    shader.inputs['Roughness'].default_value = 0
+    tree.links.new(shader.outputs[0], mixed.inputs[1])
+    card.location = 0, 0.2, 0.2
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        means = []
+        for scene.flex_manifold, scene.flex_samples in ((False, 4096), (True, 256)): means.append(render().mean())
+        assert numpy.isclose(*means, rtol=0.02), ('layer clear to shadow rays under glass', preferences.device, kind, means)
 preferences.device = device
 
 # What an animation changes of a lamp's shadow, of an object's hiding and color and of a material's pass index, which
