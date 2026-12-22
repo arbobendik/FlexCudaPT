@@ -1344,9 +1344,30 @@ bpy.data.objects['sheet'].modifiers.clear()
 bpy.data.objects['sheet'].hide_render, bpy.data.objects['lamp'].hide_render = True, True
 bpy.data.objects['shell'].hide_render, bpy.data.objects['sss'].hide_render = False, False
 bpy.data.objects['sss'].scale, bpy.data.objects['sss'].location.z = (1, 1, 1), -0.6  # A cube, its top 0.1 below
-furnace = mis_render(bounces, False).mean()
-print('SUBSURFACE furnace', furnace, flush=True)
-assert furnace <= 1.005, 'subsurface furnace'
+# Energy conservation: white, it returns all it receives, its walk no bounce to any limit, as under Blender's defaults
+# too, of 0 volume bounces
+for preferences.device, depth, reuse, limits in (('OPTIX', bounces, False, (30, 30, 30, 30)), ('VULKAN', 12, False, (
+        4, 4, 12, 0)), ('OPTIX', 12, False, (4, 4, 12, 0)), ('OPTIX', 12, True, (4, 4, 12, 0))):
+    for name, limit in zip(('diffuse', 'glossy', 'transmission', 'volume'), limits):
+        setattr(scene.cycles, name + '_bounces', limit)
+    furnace = mis_render(depth, reuse).mean()
+    print('SUBSURFACE furnace', preferences.device, limits, 'reused' * reuse, furnace, flush=True)
+    assert abs(furnace - 1) < 0.005, ('subsurface furnace', preferences.device, limits, reuse, furnace)
+# Of a colour, its face rough, against a simulation apart from FlexKernels whose light scatters on the microsurface as
+# often as it does
+bead = shape('bead', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=192, v_segments=96, radius=0.5), (0, 0, -0.6))
+bpy.data.meshes['bead'].shade_smooth()
+bpy.data.objects['sss'].hide_render = True
+bead.inputs['Base Color'].default_value, bead.inputs['IOR'].default_value = (0.8, 0.8, 0.8, 1), 1.5
+bead.inputs['Subsurface Weight'].default_value, bead.inputs['Subsurface Scale'].default_value = 1, 0.1
+bead.inputs['Subsurface Radius'].default_value = 1, 1, 1
+for roughness, true in ((0.3, 0.8693), (1, 0.8733)):
+    bead.inputs['Roughness'].default_value = roughness
+    returned = mis_render(bounces, False).mean()
+    print('SUBSURFACE rough', roughness, returned, 'of', true, flush=True)
+    assert abs(returned / true - 1) < 0.01, ('subsurface rough', roughness, returned, true)
+scene.cycles.max_bounces = bounces
+for name in ('diffuse', 'glossy', 'transmission', 'volume'): setattr(scene.cycles, name + '_bounces', 30)
 for ob in scene.objects: ob.hide_render = ob not in shown
 scene.camera.data.angle, floor.inputs['IOR'].default_value = math.pi / 2, 1.5
 # Light sampling where the estimated diffuse share exceeds 0.04 or roughness exceeds 0.2: metal of roughness 0.3 and

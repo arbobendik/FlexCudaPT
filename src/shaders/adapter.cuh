@@ -96,7 +96,8 @@ static __device__ BSDFMaterial walkMaterial(const Surface& surface) {
         used(COAT) ? float(surface.coat.z) : 1.5f,
         used(COAT) ? float3(surface.coat_tint) : make_float3(1, 1, 1),
         used(COAT) ? float3(surface.coat_normal) : make_float3(0, 0, 0),
-        used(ROUGH_DIFFUSE) ? float(surface.diffuse_roughness) : 0.0f};
+        used(ROUGH_DIFFUSE) ? float(surface.diffuse_roughness) : 0.0f,
+        used(SUBSURFACE) && float(surface.phase) > 1 ? 1.0f : 0.0f}; // FK's PHASE_SUBSURFACE
 }
 static __device__ FKSurface walkSurface(const Scene& scene, Hit at, const Surface& surface, float3 position,
     unsigned random_state, float flight) {
@@ -191,6 +192,8 @@ static __device__ unsigned guideSlot() { // The deferred slot of the active path
 #ifdef WAVE_MODULE
     const unsigned t = threadIndex();
     return hookScene().waveResume ? hookScene().wavePerm[t] : t;
+#elif defined(BDPT_MODULE)
+    return threadIndex();
 #else
     return used(SUBSURFACE) ? hookScene().poolPixels[threadIndex()] : threadIndex();
 #endif
@@ -363,7 +366,12 @@ static __device__ __forceinline__ bool fcptLampsUsed() { return used(LAMP); }  /
 // The camera's medium crossed at a path's start only in a scene with a volume it may start in
 static __device__ __forceinline__ bool fcptCameraMediaUsed() { return used(CAMERA_MEDIUM); }
 static __device__ __forceinline__ bool fcptMediaUsed() { return used(DENSE); }  // Folding them out where none is
+// Bidirectional tracing has no walk of it yet: a medium as a volume's there (volume())
+#ifdef BDPT_MODULE
+static __device__ __forceinline__ bool fcptSubsurfaceUsed() { return false; }
+#else
 static __device__ __forceinline__ bool fcptSubsurfaceUsed() { return used(SUBSURFACE); }
+#endif
 // Whether the walk shades a light sample's emitter only once its shadow ray lets light through: on OptiX, where many
 // emitters each shaded before the test cost more than the test's branch
 static __device__ __forceinline__ constexpr bool fcptShadowFirst() { return true; }
