@@ -362,11 +362,56 @@ for operation, by, factor in (('SINE', 1, 7), ('COSINE', 1, 7), ('SINE', 1, 0.5)
     module['SIDE']['volume'] = False
     extinction = 'MULTIPLY', ('SUBTRACT', ('ADD', scatter, 1), absorption), density
     box = module['bounds'](extinction, boxes, {})
-    if by is x: assert box is None, 'unbounded divisor'
+    if by is x: assert box[1][0] == math.inf, 'unbounded divisor'
     else:
         shaded = module['shaded'](swapped(extinction), uv, {None: None}, {})
-        assert box is not None and (box[0] <= shaded).all() and (shaded <= box[1]).all(), ('bounded', operation)
+        assert (box[0] <= shaded).all() and (shaded <= box[1]).all(), ('bounded', operation)
         assert factor > 1 or numpy.allclose(box, (shaded.min(0), shaded.max(0)), atol=1e-3), ('ends', operation, box)
+# Each step a density goes through is bounded, whole and in cells: of a = 5 P - 2, b = 0.7 + 2 P.zxy and constants, P
+# the generated point, each holds at 5,000 random points and on a lattice of 11^3 reaching the corners, its largest
+# value above the largest there by the share at most; after a step unbounded a clamp bounds it again
+P, grid, eye = ('GENERATED',), numpy.linspace(0, 1, 11), numpy.eye(3)
+points = numpy.concatenate((numpy.random.default_rng(1).random((5000, 3)), numpy.stack(numpy.meshgrid(grid, grid, grid),
+    -1).reshape(-1, 3)))
+def shade_at(e):
+    if not isinstance(e, tuple): return numpy.broadcast_to(module['triple'](e), points.shape).astype('d')
+    if e == P: return points
+    parts = [shade_at(part) for part in e[1:]]
+    return numpy.broadcast_to(module['OPS'][e[0]](*parts), points.shape)
+a, b = ('SUBTRACT', ('MULTIPLY', P, 5), 2), ('ADD', ('MULTIPLY', module['vector'](*(('DOT_PRODUCT', P, eye[k])
+    for k in (2, 0, 1))), 2), 0.7)
+axis, turn, made = numpy.array((0.6, 0, 0.8)), ('DOT_PRODUCT', P, eye[0]), module['COMPOSITES']
+for tag, e, share in (('multiply add', ('MULTIPLY_ADD', a, b, 0.5), 0), ('snap', ('SNAP', a, 0.7), 0), ('snap to a '
+        'varying step', ('SNAP', a, b), 0.05), ('modulo', ('MODULO', a, 2), 0.01), ('modulo in a period', ('MODULO', P,
+        3), 0), ('floored modulo', made['FLOORED_MODULO'](a, 0.7), 0.01), ('wrap', made['WRAP'](a, 2, -0.5), 0.01),
+        ('logarithm', ('LOGARITHM', a, 2), 0), ('logarithm by base', ('LOGARITHM', b, ('ADD', P, 1.5)), 1e-5),
+        ('power varying', ('POWER', b, a), 0), ('power even', ('POWER', a, 2), 0), ('power odd', ('POWER', a, 3), 0),
+        ('power of either sign', ('POWER', a, ('MULTIPLY', P, 2)), 0), *((name.lower(), (name, a), 0) for name in (
+        'EXPONENT', 'ARCSINE', 'ARCCOSINE', 'ARCTANGENT', 'SINH', 'COSH', 'TANH')), ('tangent', ('TANGENT', P), 0),
+        ('arctan2', ('ARCTAN2', b, a), 0), ('arctan2 across', ('ARCTAN2', a, ('SUBTRACT', b, 1)), 0.01),
+        ('cross product', ('CROSS_PRODUCT', b, numpy.array((1, -2, 3))), 0), ('rotation', ('ROTATE', a, axis, 0.7), 0),
+        ('rotation varying', ('ROTATE', ('MULTIPLY', a, 1 - eye[0]), axis, ('MULTIPLY', turn, 600)), 0.05),
+        ('length', made['LENGTH'](a), 0), ('normalized', made['NORMALIZE'](a),
+        0.01), ('projected', made['PROJECT'](a, ('SUBTRACT', P, 0.5)), 0.3), ('clamped', module['clamp'](('DIVIDE', 0.1,
+        ('SUBTRACT', P, 0.5))), 0)):
+    e, low, high = module['fold'](e), points.min(0), points.max(0)
+    shaded, box = shade_at(e), module['bounds'](e, {'GENERATED': (low, high)}, {})
+    assert (box[0] <= shaded + 1e-9).all() and (shaded <= box[1] + 1e-9).all(), ('step bounded', tag, box)
+    assert box[1].max() <= shaded.max() + share * abs(shaded.max()) + 1e-6, ('step tight', tag, box, shaded.max())
+    cells = module['bounds'](e, {'GENERATED': (numpy.array((low, high / 2)), numpy.array((high, high)))}, {})
+    assert numpy.allclose([numpy.broadcast_to(v, (2, 3))[0] for v in cells], box), ('step in cells', tag, cells)
+# Where a float's rounding jumps, both sides hold: whole numbers' floors, powers by a whole exponent as computed, a
+# remainder of a large value, a period's end, a logarithm's base 1
+one, large = ('MULTIPLY', ('ADD', ('MULTIPLY', P, 0), 1), 1), ('MULTIPLY', P, 1e6)
+for tag, e, held in (('floor', ('FLOOR', ('MULTIPLY', P, 3)), (0, 3)), ('floor of one', ('FLOOR', one), (0, 1)),
+        ('power', ('POWER', ('SUBTRACT', P, 2), one), (-2, 0)), ('remainder', ('SUBTRACT', large, ('SNAP', large, 0.3)),
+        (-0.06, 0.36)), ('fraction', ('SUBTRACT', large, ('FLOOR', large)), (-0.06, 1.06)), ('period', ('MODULO',
+        ('ADD', ('MULTIPLY', P, 0.1), 0.5), 0.1), (0, 0.1)), ('base', ('LOGARITHM', P, one), (-math.inf, math.inf))):
+    box = module['bounds'](e, {'GENERATED': (numpy.zeros(3), numpy.ones(3))}, {})
+    assert (box[0] <= held[0]).all() and (box[1] >= held[1]).all(), ('step rounded', tag, box)
+for low, high in ((math.pi / 2, 2), (1, math.pi / 2), (-math.pi / 2, 0), (1, 2)):  # A tangent at a pole or past it
+    box = module['bounds'](('TANGENT', P), {'GENERATED': (numpy.full(3, low), numpy.full(3, high))}, {})
+    assert box[0][0] == -math.inf and box[1][0] == math.inf, ('tangent at a pole', low, high, box)
 # A grid read in a majorant cell past its active box reads its nearest face's voxels, as the renderer extends its faces:
 # a ramp of 4 voxels 1 to 4 along x at the generated point, over the cell [1.5, 2] past it, at most the last voxel's 4
 ramped = module['Grid'](numpy.arange(1, 5, dtype='f'), [4, 1, 1], ('GENERATED',))
