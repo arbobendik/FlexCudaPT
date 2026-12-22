@@ -35,6 +35,9 @@ def opened(name, sky=SKY):  # A new scene, the window's
     bpy.context.window.scene = made = new(name, sky=sky)
     return made
 
+def feed(node, values):  # Its inputs' values by name
+    for name, value in values.items(): node.inputs[name].default_value = value
+
 def add(data, location, rotation=(0, 0, 0), into=None):  # Linked into the scene given, else scene
     ob = bpy.data.objects.new(data.name, data)
     ob.location, ob.rotation_euler = location, rotation
@@ -104,8 +107,7 @@ volume.inputs['Density'].default_value = 0
 fog.links.new(volume.outputs['Volume'], output.inputs['Volume'])
 for name in ('cutout', 'fog'): bpy.data.objects[name].location.z = 0.5  # Between the camera and the other planes
 emitter = plane('emitter', 0, -0.75, 0.5)
-emitter.inputs['Base Color'].default_value = (0, 0, 0, 1)
-emitter.inputs['Emission Strength'].default_value = 1
+feed(emitter, {'Base Color': (0, 0, 0, 1), 'Emission Strength': 1})
 emitter.id_data.links.new(emitter.id_data.nodes.new('ShaderNodeTexImage').outputs['Color'],
     emitter.inputs['Emission Color'])
 emitter.id_data.nodes['Image Texture'].image = texture.image
@@ -203,11 +205,9 @@ for name, z in (('veiled', 0), ('veil', 0.5)):
     veil.collection.objects.link(bpy.data.objects.new(name, mesh))
     bpy.data.objects[name].location.z = z
 glass = bpy.data.materials['veil'].node_tree.nodes['Principled BSDF']
-glass.inputs['Base Color'].default_value, glass.inputs['Transmission Weight'].default_value = (1, 1, 1, 1), 1
-glass.inputs['IOR'].default_value, glass.inputs['Roughness'].default_value = 1, 0
+feed(glass, {'Base Color': (1, 1, 1, 1), 'Transmission Weight': 1, 'IOR': 1, 'Roughness': 0})
 glowing = bpy.data.materials['veiled'].node_tree.nodes['Principled BSDF']
-glowing.inputs['Base Color'].default_value, glowing.inputs['Emission Color'].default_value = (0, 0, 0, 1), (1, 1, 1, 1)
-glowing.inputs['Emission Strength'].default_value = 1
+feed(glowing, {'Base Color': (0, 0, 0, 1), 'Emission Color': (1, 1, 1, 1), 'Emission Strength': 1})
 veil.camera = add(bpy.data.cameras.new('veil camera'), (0, 0, 0), into=veil)
 veil.camera.location, veil.camera.data.angle = (0, 0, 1), math.pi / 2
 for kind in ('glass', 'cutout'):  # The cutout of alpha 0, which rays pass straight through as well
@@ -242,8 +242,7 @@ for density, passed in ((0, 1), (1, math.exp(-0.6))):
 # nothing over the depth of 0.6, the emitter reads exp(-0.6 (1, 2, 3)) per channel
 bpy.data.objects['veiled'].visible_camera = True
 coefficients = fill.node_tree.nodes.new('ShaderNodeVolumeCoefficients')
-coefficients.inputs['Absorption Coefficients'].default_value = (1, 2, 3)
-coefficients.inputs['Scatter Coefficients'].default_value = (0, 0, 0)
+feed(coefficients, {'Absorption Coefficients': (1, 2, 3), 'Scatter Coefficients': (0, 0, 0)})
 fill.node_tree.links.new(coefficients.outputs[0], fill.node_tree.nodes['Material Output'].inputs['Volume'])
 seen = render(veil, 16)[6:10, 6:10].mean((0, 1))
 assert numpy.allclose(seen, numpy.exp(-0.6 * numpy.array((1, 2, 3))), atol=0.03), ('volume coefficients', seen)
@@ -1057,10 +1056,7 @@ assert numpy.allclose(uncut[18:46, 2:30].mean((0, 1)), pixels[18:46, 2:30].mean(
 # IOR Level, as Blender's Principled defines them, the exporter folding level 1 into a factor of 2 and marking the tint
 # off their defaults, unmarked at them for the shader to compile both out
 colored.id_data.links.remove(colored.inputs['Base Color'].links[0])
-colored.inputs['Base Color'].default_value = (0, 0, 0, 1)
-colored.inputs['IOR'].default_value = 1.5
-colored.inputs['Specular IOR Level'].default_value = 1
-colored.inputs['Specular Tint'].default_value = (0, 1, 0, 1)
+feed(colored, {'Base Color': (0, 0, 0, 1), 'IOR': 1.5, 'Specular IOR Level': 1, 'Specular Tint': (0, 1, 0, 1)})
 flex = sys.modules[Viewport.engine.__module__]
 surface = flex.fold(flex.resolve(colored.outputs[0].links[0].to_socket))
 assert surface[7][0] == 'SPECULAR' and numpy.allclose(numpy.array((surface[6], surface[7][1], surface[8])),
@@ -1215,8 +1211,7 @@ for tint in ((1, 1, 1, 1), (1, 0.08, 0.375, 1)):
 scene.render.resolution_x = scene.render.resolution_y = SIZE
 # Huge, black and turned 60 degrees under the white sky, the colored plane reflects FlexLight's specular albedo at that
 # angle
-colored.inputs['Base Color'].default_value = (0, 0, 0, 1)
-colored.inputs['Specular Tint'].default_value, colored.inputs['Roughness'].default_value = (1, 1, 1, 1), 0.434
+feed(colored, {'Base Color': (0, 0, 0, 1), 'Specular Tint': (1, 1, 1, 1), 'Roughness': 0.434})
 bpy.data.objects['colored'].location, bpy.data.objects['colored'].rotation_euler = (0, 0, 0), (math.radians(60), 0, 0)
 bpy.data.objects['colored'].scale, scene.camera.data.angle = (100, 100, 1), math.radians(10)
 pixels = render()[:56]
@@ -1241,8 +1236,7 @@ scene.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0,
 scene.camera.data.angle, scene.flex_samples = math.pi / 2, 1
 floor = plane('floor', 0, 0, 4)
 dim = plane('dim', 0, 0, 1)
-dim.inputs['Base Color'].default_value, dim.inputs['Emission Color'].default_value = (0, 0, 0, 1), (1, 1, 1, 1)
-dim.inputs['Emission Strength'].default_value = 1
+feed(dim, {'Base Color': (0, 0, 0, 1), 'Emission Color': (1, 1, 1, 1), 'Emission Strength': 1})
 bpy.data.objects['dim'].location.z, bpy.data.objects['dim'].visible_camera = 0.5, False
 add(bpy.data.lights.new('bright', 'POINT'), (0, 0, -1)).data.energy = 1e6
 pixels = render()[:56]
@@ -1318,8 +1312,7 @@ translucent, diffuse, both = (nodes.new(kind) for kind in ('ShaderNodeBsdfTransl
 translucent.inputs['Color'].default_value = diffuse.inputs['Color'].default_value = (1, 1, 1, 1)
 links.new(diffuse.outputs[0], both.inputs[1]), links.new(translucent.outputs[0], both.inputs[2])
 lamp = shape('lamp', lambda bm: bmesh.ops.create_grid(bm, size=2, calc_uvs=True), (0, 0, -0.25))
-lamp.inputs['Base Color'].default_value, lamp.inputs['Emission Color'].default_value = (0, 0, 0, 1), (1, 1, 1, 1)
-lamp.inputs['Emission Strength'].default_value, lamp.inputs['IOR'].default_value = 1, 1
+feed(lamp, {'Base Color': (0, 0, 0, 1), 'Emission Color': (1, 1, 1, 1), 'Emission Strength': 1, 'IOR': 1})
 s = 2 / math.hypot(2, 0.25)
 view = 4 / math.pi * s * math.atan(s)  # Of the lamp's square from the sheet's center
 # Only a translucent color marks its program, through a mix too, so the shader compiles it out of other scenes
@@ -1334,8 +1327,7 @@ for shader, share in ((translucent, 1), (both, 0.5)):
 bpy.data.objects['lamp'].hide_render = True
 shell = shape('shell', lambda bm: [bmesh.ops.create_cube(bm, size=6), bmesh.ops.reverse_faces(bm, faces=bm.faces[:])],
     (0, 0, 0))  # Facing in
-shell.inputs['Base Color'].default_value, shell.inputs['Emission Color'].default_value = (0, 0, 0, 1), (1, 1, 1, 1)
-shell.inputs['Emission Strength'].default_value, shell.inputs['IOR'].default_value = 1, 1
+feed(shell, {'Base Color': (0, 0, 0, 1), 'Emission Color': (1, 1, 1, 1), 'Emission Strength': 1, 'IOR': 1})
 bpy.data.meshes['sheet'].shade_smooth()
 bpy.data.meshes['sheet'].normals_split_custom_set([(0.95, 0, 0.3122499)] * 4)
 for shader in (translucent, both):
@@ -1351,8 +1343,7 @@ bpy.data.meshes['sheet'].normals_split_custom_set([(0.6, 0, 0.8)] * 4)
 # box returns at most what it receives, short by the walks the bounces cut
 sss = shape('sss', lambda bm: bmesh.ops.create_cube(bm, size=1), (0, 0, 0))
 bpy.data.objects['sss'].scale = (4, 4, 0.05)
-sss.inputs['Subsurface Weight'].default_value, sss.inputs['Subsurface Scale'].default_value = 1, 0.1
-sss.inputs['Base Color'].default_value, sss.inputs['Subsurface Radius'].default_value = (1, 1, 1, 1), (1, 1, 1)
+feed(sss, {'Subsurface Weight': 1, 'Subsurface Scale': 0.1, 'Base Color': (1, 1, 1, 1), 'Subsurface Radius': (1, 1, 1)})
 links.new(sss.outputs[0], nodes['Material Output'].inputs['Surface'])  # The sheet's too
 bpy.data.meshes['sheet'].materials[0] = bpy.data.objects['sss'].active_material
 for name, hidden in (('shell', True), ('lamp', False), ('sheet', True)): bpy.data.objects[name].hide_render = hidden
@@ -1400,8 +1391,7 @@ floor.inputs['Roughness'].default_value, bpy.data.objects['dim'].location.z = 1,
 scene.camera.data.angle = math.pi / 2
 # Rough IOR-1 transmission has the same masking in shadow visibility and BSDF paths, including partial coverage.
 bpy.data.objects['cutout'].hide_render, bpy.data.objects['cutout'].location.z = False, 0.25
-cutout.inputs['Base Color'].default_value = (1, 1, 1, 1)
-cutout.inputs['Transmission Weight'].default_value, cutout.inputs['Roughness'].default_value = 1, 1
+feed(cutout, {'Base Color': (1, 1, 1, 1), 'Transmission Weight': 1, 'Roughness': 1})
 mesh = bpy.data.objects['cutout'].data
 mesh.shade_smooth()
 mesh.normals_split_custom_set([(0.6, 0, 0.8)] * len(mesh.loops))
@@ -1414,9 +1404,7 @@ for reuse in (False, True):
 # here, and the light it passes not black
 alpha.image.pixels.foreach_set((0, 0, 0, 0.5))
 bpy.data.objects['cutout'].hide_render, bpy.data.objects['cutout'].visible_camera = False, False
-cutout.inputs['Transmission Weight'].default_value, cutout.inputs['Roughness'].default_value = 1, 1
-cutout.inputs['IOR'].default_value, cutout.inputs['Base Color'].default_value = 1, (1, 1, 1, 1)
-cutout.inputs['Metallic'].default_value = 0.5
+feed(cutout, {'Transmission Weight': 1, 'Roughness': 1, 'IOR': 1, 'Base Color': (1, 1, 1, 1), 'Metallic': 0.5})
 metal = mis_render(0, False)
 cutout.inputs['Base Color'].default_value, cutout.inputs['Metallic'].default_value = (0.25, 0.25, 0.25, 1), 0
 assert metal.mean() > 0.05 and numpy.isclose(mis_render(0, False).mean(), metal.mean(), rtol=0.01), (
@@ -1430,8 +1418,7 @@ scene.world.node_tree.nodes['Background'].inputs['Color'].default_value = (1, 1,
 scene.camera.data.angle, scene.flex_samples = 0.1, 16
 glass = shape('slab', lambda bm: bmesh.ops.create_cube(bm, size=1), (0, 0, 0))
 bpy.data.objects['slab'].scale = (4, 4, 0.5)
-glass.inputs['Transmission Weight'].default_value, glass.inputs['Roughness'].default_value = 1, 0
-glass.inputs['Base Color'].default_value, glass.inputs['IOR'].default_value = (1, 1, 1, 1), 1
+feed(glass, {'Transmission Weight': 1, 'Roughness': 0, 'Base Color': (1, 1, 1, 1), 'IOR': 1})
 absorption = glass.id_data.nodes.new('ShaderNodeVolumeAbsorption')
 absorption.inputs['Color'].default_value = (*COLOR, 1)
 glass.id_data.links.new(absorption.outputs[0], glass.id_data.nodes['Material Output'].inputs['Volume'])
@@ -1452,8 +1439,7 @@ assert numpy.allclose(pixels.mean((0, 1)), numpy.exp(numpy.array(COLOR) - 1) ** 
     'camera in a volume of a later slot'
 mesh.polygons[0].material_index = 0
 inner = plane('inner', 0, 0, 1)
-inner.inputs['Base Color'].default_value, inner.inputs['Emission Color'].default_value = (0, 0, 0, 1), (1, 1, 1, 1)
-inner.inputs['Emission Strength'].default_value = 1
+feed(inner, {'Base Color': (0, 0, 0, 1), 'Emission Color': (1, 1, 1, 1), 'Emission Strength': 1})
 bpy.data.objects['inner'].location.z = -0.15
 pixels = render()[24:40, 24:40]
 assert numpy.allclose(pixels.mean((0, 1)), numpy.exp(numpy.array(COLOR) - 1) ** 0.15, rtol=0.02), \
@@ -1594,8 +1580,7 @@ scene.render.use_border = False
 scene.camera.data.angle, scene.flex_samples = math.pi / 2, 512
 scene.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
 bokeh = plane('bokeh', 0, size=0.125)
-bokeh.inputs['Base Color'].default_value, bokeh.inputs['Emission Color'].default_value = (0, 0, 0, 1), (1, 1, 1, 1)
-bokeh.inputs['Emission Strength'].default_value = 1
+feed(bokeh, {'Base Color': (0, 0, 0, 1), 'Emission Color': (1, 1, 1, 1), 'Emission Strength': 1})
 dof = scene.camera.data.dof
 dof.aperture_fstop = fstop = scene.camera.data.lens * 1e-3  # Radius 0.5, measurable at 64 pixels
 
@@ -2046,8 +2031,7 @@ for output, target in ((power.nodes.new('ShaderNodeTexCoord').outputs['UV'], map
         (mapping.outputs['Vector'], image.inputs['Vector']), (image.outputs['Color'], exponent.inputs[0]),
         (exponent.outputs[0], power.nodes['Principled BSDF'].inputs['Emission Color'])):
     power.links.new(output, target)
-power.nodes['Principled BSDF'].inputs['Base Color'].default_value = (0, 0, 0, 1)
-power.nodes['Principled BSDF'].inputs['Emission Strength'].default_value = 1
+feed(power.nodes['Principled BSDF'], {'Base Color': (0, 0, 0, 1), 'Emission Strength': 1})
 bpy.data.meshes['edge'].materials[0] = material
 for smooth in (False, True):
     if smooth:  # Detail over 16 texels, spread over the whole range
@@ -2167,8 +2151,7 @@ procedural = bpy.data.materials.new('procedural')
 pn, pl = procedural.node_tree.nodes, procedural.node_tree.links
 pnoise = pn.new('ShaderNodeTexNoise')
 pnoise.noise_dimensions, pnoise.inputs['Scale'].default_value = '4D', 10
-pn['Principled BSDF'].inputs['Base Color'].default_value = (0, 0, 0, 1)
-pn['Principled BSDF'].inputs['Emission Strength'].default_value = 1
+feed(pn['Principled BSDF'], {'Base Color': (0, 0, 0, 1), 'Emission Strength': 1})
 pl.new(pnoise.outputs['Color'], pn['Principled BSDF'].inputs['Emission Color'])
 bpy.data.meshes['edge'].materials[0] = procedural
 view_of(held := Viewport(), bpy.context.evaluated_depsgraph_get())
@@ -2602,8 +2585,7 @@ bm = bmesh.new()
 bmesh.ops.create_grid(bm, size=500)
 bm.to_mesh(data)
 data.materials.append(white := bpy.data.materials.new('behind floor'))
-white.node_tree.nodes['Principled BSDF'].inputs['Base Color'].default_value = (1, 1, 1, 1)
-white.node_tree.nodes['Principled BSDF'].inputs['IOR'].default_value = 1
+feed(white.node_tree.nodes['Principled BSDF'], {'Base Color': (1, 1, 1, 1), 'IOR': 1})
 behind.collection.objects.link(bpy.data.objects.new('behind floor', data))
 disk_light = bpy.data.lights.new('behind disk', 'AREA')
 disk_light.shape, disk_light.size = 'DISK', 1
@@ -3037,8 +3019,7 @@ domain.data.materials.append(soot := bpy.data.materials.new('smoke'))
 nodes = soot.node_tree.nodes
 nodes.remove(nodes['Principled BSDF'])
 volume = nodes.new('ShaderNodeVolumePrincipled')
-volume.inputs['Color'].default_value, volume.inputs['Density'].default_value = (0, 0, 0, 1), 20
-volume.inputs['Density Attribute'].default_value = 'density'
+feed(volume, {'Color': (0, 0, 0, 1), 'Density': 20, 'Density Attribute': 'density'})
 soot.node_tree.links.new(volume.outputs[0], nodes['Material Output'].inputs['Volume'])
 quarters = lambda image: image.reshape(2, len(image) // 2, 2, len(image) // 2).mean((1, 3))
 u = (numpy.arange(32) + 0.5) / 32 * 4 - 2  # Down 32 x 32 points across the view at 200 depths
@@ -3142,8 +3123,7 @@ def burning():  # Fire through Volume Info
             volume.inputs['Density'].default_value = 0
             if name == 'flame': links.new(info.outputs['Flame'], volume.inputs['Emission Strength'])
             else:
-                volume.inputs['Blackbody Intensity'].default_value = 1
-                volume.inputs['Temperature'].default_value = 1000
+                feed(volume, {'Blackbody Intensity': 1, 'Temperature': 1000})
             links.new(volume.outputs[0], output)
         fire.world.node_tree.nodes['Background'].inputs['Color'].default_value = (*[float(name == 'absorbed')] * 3, 1)
         due = numpy.stack([quarters(due[..., k]) for k in range(due.shape[-1])], -1)
@@ -3190,8 +3170,7 @@ def volumed():  # Volume objects
     nodes = absorber.node_tree.nodes
     nodes.remove(nodes['Principled BSDF'])
     principled = nodes.new('ShaderNodeVolumePrincipled')
-    principled.inputs['Color'].default_value, principled.inputs['Density'].default_value = (0, 0, 0, 1), 2
-    principled.inputs['Density Attribute'].default_value = 'density'
+    feed(principled, {'Color': (0, 0, 0, 1), 'Density': 2, 'Density Attribute': 'density'})
     absorber.node_tree.links.new(principled.outputs[0], nodes['Material Output'].inputs['Volume'])
     def caught(change):  # A depsgraph stand-in of the updates the change makes, as Blender tells them
         updates = []
@@ -3233,8 +3212,7 @@ def volumed():  # Volume objects
     wide.interface.new_socket('Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
     line, spheres = wide.nodes.new('GeometryNodeMeshLine'), wide.nodes.new('GeometryNodePointsToVolume')
     line.inputs['Count'].default_value, line.inputs['Offset'].default_value = 2, (6, 6, 6)
-    spheres.inputs['Resolution Mode'].default_value, spheres.inputs['Voxel Size'].default_value = 'Size', 0.01
-    spheres.inputs['Radius'].default_value = 0.05
+    feed(spheres, {'Resolution Mode': 'Size', 'Voxel Size': 0.01, 'Radius': 0.05})
     wide.links.new(line.outputs[0], spheres.inputs['Points'])
     wide.links.new(spheres.outputs[0], wide.nodes.new('NodeGroupOutput').inputs[0])
     made.collection.objects.link(spread := bpy.data.objects.new('grid wide', bpy.data.volumes.new('grid wide')))
@@ -3719,8 +3697,7 @@ scene.world.node_tree.nodes['Background'].inputs['Color'].default_value = (1, 1,
 scene.camera.location, scene.camera.rotation_euler, scene.camera.data.angle = (0, 0, 3), (0, 0, 0), 0.8
 furnace = shape('furnace', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=64, v_segments=32, radius=1), (0, 0, 0))
 bpy.data.meshes['furnace'].shade_smooth()
-furnace.inputs['Base Color'].default_value, furnace.inputs['Metallic'].default_value = (1, 1, 1, 1), 1
-furnace.inputs['Roughness'].default_value = 0.5
+feed(furnace, {'Base Color': (1, 1, 1, 1), 'Metallic': 1, 'Roughness': 0.5})
 disk = render().mean(2)
 corner = numpy.linspace(-1, 1, SIZE + 1) * math.tan(0.4)  # Pixel corners' rays, as the camera's angle spreads them
 x, y = numpy.meshgrid(corner, corner)
@@ -3759,8 +3736,7 @@ noise = metal.id_data.nodes.new('ShaderNodeTexNoise')
 metal.id_data.links.new(noise.outputs['Color'], metal.inputs['Base Color'])
 glass = shape('glass', lambda bm: bmesh.ops.create_cube(bm, size=0.8, calc_uvs=True), (0.8, 0, 0.4),
     (0, 0, math.radians(30)))
-glass.inputs['Transmission Weight'].default_value, glass.inputs['Roughness'].default_value = 1, 0
-glass.inputs['IOR'].default_value = 1.45
+feed(glass, {'Transmission Weight': 1, 'Roughness': 0, 'IOR': 1.45})
 absorption = glass.id_data.nodes.new('ShaderNodeVolumeAbsorption')
 absorption.inputs['Color'].default_value, absorption.inputs['Density'].default_value = (0.8, 0.4, 0.2, 1), 2
 glass.id_data.links.new(absorption.outputs[0], glass.id_data.nodes['Material Output'].inputs['Volume'])
@@ -4076,8 +4052,7 @@ scene = new('world box', 16, 64, (1, 1, 1))
 scene.camera = add(bpy.data.cameras.new('world box'), (0, 0, 0))
 scene.camera.data.angle = 0.1
 target = plane('world target', 0, size=4)
-target.inputs['Base Color'].default_value, target.inputs['Emission Color'].default_value = (0, 0, 0, 1), (1, 1, 1, 1)
-target.inputs['Emission Strength'].default_value = 1
+feed(target, {'Base Color': (0, 0, 0, 1), 'Emission Color': (1, 1, 1, 1), 'Emission Strength': 1})
 bpy.data.objects['world target'].location.z = -2
 plane('world far', 0, size=4).inputs['Base Color'].default_value = (0, 0, 0, 1)
 bpy.data.objects['world far'].location.z, bpy.data.objects['world far'].visible_camera = -10, False
@@ -4728,8 +4703,7 @@ for location, rotation, scale, points in (((0, 0, 0), (0, 0, 0), 0.9, ((0.518, 0
         ((0.7, 0, 0), (0.0349, 0, 0), 0.85, ((0.518, 0.556), None, (0.523, 0.512), (0.455, 0.425)))):
     mapping, image, curve = node('ShaderNodeMapping'), node('ShaderNodeTexImage'), node('ShaderNodeRGBCurve')
     mapping.vector_type, image.image, curve.inputs['Fac'].default_value = 'TEXTURE', wood, 0.9
-    mapping.inputs['Location'].default_value, mapping.inputs['Rotation'].default_value = location, rotation
-    mapping.inputs['Scale'].default_value = (scale, scale, 1)
+    feed(mapping, {'Location': location, 'Rotation': rotation, 'Scale': (scale, scale, 1)})
     for k, point in enumerate(points):
         if point: curve.mapping.curves[k].points.new(*point)
     curve.mapping.update()
@@ -4825,8 +4799,7 @@ for preferences.device in ('OPTIX', 'VULKAN'):
             expected[ring].mean(), flush=True)
         assert numpy.isclose(pixels[ring].mean(), expected[ring].mean(), rtol=0.03), ('sheen albedo',
             preferences.device)
-sheened.inputs['Base Color'].default_value, sheened.inputs['IOR'].default_value = (1, 1, 1, 1), 1
-sheened.inputs['Sheen Weight'].default_value, sheened.inputs['Sheen Roughness'].default_value = 1, 0.5
+feed(sheened, {'Base Color': (1, 1, 1, 1), 'IOR': 1, 'Sheen Weight': 1, 'Sheen Roughness': 0.5})
 sheened.id_data.links.new(sheened.outputs[0], sheened.id_data.get_output_node('CYCLES').inputs['Surface'])
 # The furnace twice, sized by 16 independent renders (the sphere alone in a different cell of a 4 x 4 canvas each): with
 # ReSTIR, as the scenes render, within 3 SD of one image, 0.014, of 1, which guards against reuse adding or losing
@@ -4913,8 +4886,7 @@ def world_by_lobe():  # A sampled sky's world per lobe
     mesh.shade_smooth()
     mesh.materials.append(glossy := bpy.data.materials.new('world by lobe'))
     bsdf = glossy.node_tree.nodes['Principled BSDF']
-    bsdf.inputs['Base Color'].default_value, bsdf.inputs['Roughness'].default_value = (1, 1, 1, 1), 0.4
-    bsdf.inputs['IOR'].default_value = 1.5
+    feed(bsdf, {'Base Color': (1, 1, 1, 1), 'Roughness': 0.4, 'IOR': 1.5})
     lit.collection.objects.link(bpy.data.objects.new('world by lobe', mesh))
     nodes, links = lit.world.node_tree.nodes, lit.world.node_tree.links
     half = nodes.new('ShaderNodeMath')
@@ -5076,12 +5048,10 @@ ortho('anisotropic', (10 * math.sqrt(0.91), 0, 3), 2.4, (math.acos(0.3), 0, math
 stretched = lambda bm: bmesh.ops.scale(bm, vec=(1 / 0.3, 1, 1), verts=bmesh.ops.create_grid(bm, size=0.5,
     calc_uvs=True)['verts'])
 radial = shape('radial', stretched, (0, -0.6, 0))
-radial.inputs['Base Color'].default_value, radial.inputs['Metallic'].default_value = (1, 1, 1, 1), 1
-radial.inputs['Roughness'].default_value, radial.inputs['Anisotropic'].default_value = 0.5, 1
+feed(radial, {'Base Color': (1, 1, 1, 1), 'Metallic': 1, 'Roughness': 0.5, 'Anisotropic': 1})
 glossy = shape('glossy', stretched, (0, 0.6, 0)).id_data
 turned, tangent = glossy.nodes.new('ShaderNodeBsdfGlossy'), glossy.nodes.new('ShaderNodeTangent')
-turned.inputs['Color'].default_value, turned.inputs['Roughness'].default_value = (1, 1, 1, 1), 0.5
-turned.inputs['Anisotropy'].default_value, turned.inputs['Rotation'].default_value = math.sqrt(0.1) - 1, 0.25
+feed(turned, {'Color': (1, 1, 1, 1), 'Roughness': 0.5, 'Anisotropy': math.sqrt(0.1) - 1, 'Rotation': 0.25})
 tangent.direction_type = 'UV_MAP'
 glossy.links.new(tangent.outputs[0], turned.inputs['Tangent'])
 glossy.links.new(turned.outputs[0], glossy.get_output_node('CYCLES').inputs['Surface'])
@@ -5120,8 +5090,7 @@ scene.flex_restir = False
 ortho('flatwall', (4, 0, 0), 1.6, (math.pi / 2, 0, math.pi / 2))
 wall = shape('flatwall', lambda bm: [setattr(v, 'co', (0, v.co.x, v.co.y))
     for v in bmesh.ops.create_grid(bm, size=1, calc_uvs=True)['verts']], (0, 0, 0))
-wall.inputs['Base Color'].default_value, wall.inputs['Metallic'].default_value = (1, 1, 1, 1), 1
-wall.inputs['Roughness'].default_value, wall.inputs['Anisotropic'].default_value = 0.5, 0.8
+feed(wall, {'Base Color': (1, 1, 1, 1), 'Metallic': 1, 'Roughness': 0.5, 'Anisotropic': 0.8})
 pixels = render().mean(-1)
 albedo = anisotropic(0.25 / math.sqrt(0.28), 0.25 * math.sqrt(0.28), 1)
 print('ANISOTROPIC flat wall', pixels.mean(), 'albedo', albedo, flush=True)
@@ -6134,8 +6103,7 @@ def alphas():
             if alpha is None: part.inputs['Color'].default_value = (0.5, 0.5, 0.5, 1)
             else:
                 parts.append(part)
-                part.inputs['Specular IOR Level'].default_value = 0
-                part.inputs['Emission Color'].default_value = (0, 0, 1, 1)
+                feed(part, {'Specular IOR Level': 0, 'Emission Color': (0, 0, 1, 1)})
                 if alpha == 'image':
                     read = tree.nodes.new('ShaderNodeTexImage')
                     read.image = picture
@@ -6150,8 +6118,7 @@ def alphas():
             sun.energy, floor.inputs['Emission Strength'].default_value = 3 * (kind != 'through'), kind == 'through'
             floor.inputs['Base Color'].default_value = (*(kind != 'seen',) * 3, 1)
             for part in parts:
-                part.inputs['Base Color'].default_value = (kind == 'seen', 0, 0, 1)
-                part.inputs['Emission Strength'].default_value = kind == 'seen'
+                feed(part, {'Base Color': (kind == 'seen', 0, 0, 1), 'Emission Strength': kind == 'seen'})
             for plate in plates: plate.visible_camera = kind != 'lit'
             seen = render(lit, 48)
             seen = numpy.array([seen[:, 8 * x + 1:8 * x + 7].mean((0, 1)) for x in range(6)])
@@ -6171,8 +6138,7 @@ scene.flex_samples = 64
 scene.camera = add(bpy.data.cameras.new('clip'), (0, 0, 2))
 plane('wall', 0, 0, 4).inputs['Base Color'].default_value = (0, 0, 0, 1)
 glow = plane('glow', 0, 0, 8)
-glow.inputs['Base Color'].default_value, glow.inputs['Emission Color'].default_value = (0, 0, 0, 1), (1, 1, 1, 1)
-glow.inputs['Emission Strength'].default_value = 1
+feed(glow, {'Base Color': (0, 0, 0, 1), 'Emission Color': (1, 1, 1, 1), 'Emission Strength': 1})
 murk = shape('murk', lambda bm: bmesh.ops.create_cube(bm, size=2), (0, 0, 0)).id_data
 murk.nodes.remove(murk.nodes['Principled BSDF'])
 absorb = murk.nodes.new('ShaderNodeVolumeAbsorption')
@@ -6548,8 +6514,7 @@ for preferences.device in ('VULKAN', 'OPTIX'):
 scene = opened('leak', sky=(0, 0, 0))
 scene.cycles.max_bounces, scene.flex_denoise = 8, False
 leak_white = bpy.data.materials.new('leak white')
-leak_white.node_tree.nodes['Principled BSDF'].inputs['Base Color'].default_value = (1, 1, 1, 1)
-leak_white.node_tree.nodes['Principled BSDF'].inputs['Roughness'].default_value = 1
+feed(leak_white.node_tree.nodes['Principled BSDF'], {'Base Color': (1, 1, 1, 1), 'Roughness': 1})
 def leak_mesh(name, make, smooth, tilt=None):  # Of the white material, smooth or flat, its normals tilt if given
     data, bm = bpy.data.meshes.new(name), bmesh.new()
     make(bm), bm.to_mesh(data), bm.free()
@@ -6637,8 +6602,7 @@ strand.materials.append(white)
 held = add(strand, (0, 0, 0))
 enclosure = shape('enclosure', lambda bm: [bmesh.ops.create_cube(bm, size=150),
     bmesh.ops.reverse_faces(bm, faces=bm.faces[:])], (0, 0, 0))  # Facing in, black, emitting 1
-enclosure.inputs['Base Color'].default_value, enclosure.inputs['Emission Color'].default_value = (0, 0, 0, 1), (1,) * 4
-enclosure.inputs['Emission Strength'].default_value, enclosure.inputs['IOR'].default_value = 1, 1
+feed(enclosure, {'Base Color': (0, 0, 0, 1), 'Emission Color': (1,) * 4, 'Emission Strength': 1, 'IOR': 1})
 background = scene.world.node_tree.nodes['Background'].inputs['Color']
 for seen, offset, roughness, scene.flex_samples in ((0, 0, 0.3, 256), (85, 2, 0.1, 16384), (85, 2, 0.3, 16384),
         (89, 2, 0.1, 16384)):
@@ -7753,8 +7717,7 @@ inner = (fresnel(numpy.cos(angles), 1 / 1.5) * numpy.sin(2 * angles)).sum() * ma
 furnace = render().mean(-1)[facing > 0.15].mean()
 print('COAT furnace', furnace, flush=True)
 assert 1 - 1e-6 <= furnace <= 1, 'coat furnace'
-coat.inputs['Base Color'].default_value = (0.8, 0.2, 0.05, 1)
-coat.inputs['Coat Tint'].default_value = (0.9, 0.5, 0.3, 1)
+feed(coat, {'Base Color': (0.8, 0.2, 0.05, 1), 'Coat Tint': (0.9, 0.5, 0.3, 1)})
 returned = numpy.mean([fresnel(cosines(dx, dy))[..., None] + (1 - fresnel(cosines(dx, dy)))[..., None] * numpy.array(
     (0.9, 0.5, 0.3)) ** 2 * (a := numpy.array((0.8, 0.2, 0.05))) * (1 - inner) / (1 - a * inner) for dx in offsets
     for dy in offsets], 0)
@@ -7882,8 +7845,7 @@ strip.materials.append(emitter)
 scene.collection.objects.link(bpy.data.objects.new('strip', strip))
 nodes = emitter.node_tree.nodes
 surface, coordinate = nodes['Principled BSDF'], nodes.new('ShaderNodeSeparateXYZ')
-surface.inputs['Base Color'].default_value, surface.inputs['IOR'].default_value = (0, 0, 0, 1), 1
-surface.inputs['Emission Color'].default_value = (1, 1, 1, 1)
+feed(surface, {'Base Color': (0, 0, 0, 1), 'IOR': 1, 'Emission Color': (1, 1, 1, 1)})
 emitter.node_tree.links.new(nodes.new('ShaderNodeTexCoord').outputs['Generated'], coordinate.inputs[0])
 low, high = sorted(e[0] for e in ends)
 def landed(o, d, n, inside=False, w=1.0, skip=-1, depth=6):  # Every branch to the strip: its x and weight each
@@ -8377,8 +8339,7 @@ preferences.device = 'OPTIX'
 # scattering fog, in-scattering gone at 0 volume bounces
 panes, fogged = looking('panes'), looking('fogged')
 clear, refracting = surfaced('clear', 'ShaderNodeBsdfRefraction')
-refracting.inputs['Color'].default_value, refracting.inputs['Roughness'].default_value = (1, 1, 1, 1), 0
-refracting.inputs['IOR'].default_value = 1.0001
+feed(refracting, {'Color': (1, 1, 1, 1), 'Roughness': 0, 'IOR': 1.0001})
 for k in range(4): held(panes, f'pane {k}', clear, (0, 0, -k))
 held(panes, 'behind', glow, (0, 0, -4))
 fog = bpy.data.materials.new('fog')
