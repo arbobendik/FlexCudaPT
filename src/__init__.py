@@ -2192,9 +2192,10 @@ CLOSURES = {'emission': ('EMISSION', lambda a: {}), 'background': ('BACKGROUND',
     'microfacet': (lambda a: ('BSDF_GLOSSY', 'BSDF_REFRACTION', 'BSDF_GLASS')[a[6]],
         lambda a: {'Normal': a[1], 'Roughness': ('POWER', a[3], 0.5), **({'IOR': a[5]} if a[6] else {})})}
 # Of a closure, its node's options other than a Multiscatter GGX distribution: the Sheen BSDF's and Toon BSDF's
-OPTIONS = {'ashikhmin_velvet': {'distribution': 'ASHIKHMIN'}, 'diffuse_toon': {'component': 'DIFFUSE'},
-    'glossy_toon': {'component': 'GLOSSY'}, 'conductor_bsdf': {'fresnel_type': 'F82'},
-    'microfacet_f82_tint': {'fresnel_type': 'F82'}, 'coefficients': {'phase': 'HENYEY_GREENSTEIN'}}
+OPTIONS = {'ashikhmin_velvet': {'distribution': 'ASHIKHMIN', 'sigma': True},  # Its Roughness a sigma, past 1 too
+    'diffuse_toon': {'component': 'DIFFUSE'}, 'glossy_toon': {'component': 'GLOSSY'},
+    'conductor_bsdf': {'fresnel_type': 'F82'}, 'microfacet_f82_tint': {'fresnel_type': 'F82'},
+    'coefficients': {'phase': 'HENYEY_GREENSTEIN'}}
 NODES['GIVEN'] = lambda node, inputs, index: node.value  # A closure's argument, as an input linked to its value
 def linked(source):  # A stand-in input linked to the output of a stand-in node
     taker = Default(source.outputs[0].name, source.outputs[0].type, None)
@@ -2788,7 +2789,8 @@ def resolve(socket, groups=()):
         if name not in node.inputs and name not in hidden: return default
         input = next(input for input in node.inputs if input.name == name)
         value = resolve(input, groups)
-        if name not in SHARES or not input.is_linked or unit(input, groups) or name != 'Alpha' and floating(value):
+        if name not in SHARES or hasattr(node, 'sigma') or not input.is_linked or unit(input, groups) or \
+                name != 'Alpha' and floating(value):
             return value  # A float image's as it is, but an Alpha's: its limit would bake it anew, where it's plain
         return fold(('MAXIMUM', 0, value) if name == 'Sheen Weight' else clamp(value))
     if node.type == 'GROUP_INPUT': value = resolve(groups[-1].inputs[index], groups[:-1])
