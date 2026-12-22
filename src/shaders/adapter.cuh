@@ -372,6 +372,7 @@ static __device__ __forceinline__ bool fcptLampsUsed() { return used(LAMP); }  /
 // The camera's medium crossed at a path's start only in a scene with a volume it may start in
 static __device__ __forceinline__ bool fcptCameraMediaUsed() { return used(CAMERA_MEDIUM); }
 static __device__ __forceinline__ bool fcptMediaUsed() { return used(DENSE); }  // Folding them out where none is
+static __device__ __forceinline__ bool fcptSubsurfaceUsed() { return used(SUBSURFACE); }
 // Whether the walk shades a light sample's emitter only once its shadow ray lets light through: on OptiX, where many
 // emitters each shaded before the test cost more than the test's branch
 static __device__ __forceinline__ constexpr bool fcptShadowFirst() { return true; }
@@ -391,8 +392,7 @@ static __device__ __forceinline__ bool fcptWorldReadsPath() { return used(WORLD_
 static __device__ __forceinline__ bool fcptFlagsEscapes() { return used(GUIDED); }
 // Whether a material reads Light Path, its depth and length then told without the clear surfaces a path passed
 static __device__ __forceinline__ bool fcptPathTold() { return used(LIGHT_PATH); }
-// No scene has the walk of subsurface scattering as yet, nor its pool
-static __device__ __forceinline__ bool fcptSubsurfaceUsed() { return false; }
+// Its walk is held in no pool as yet
 static __device__ __forceinline__ bool fcptPools() { return false; }
 // The emission a camera ray meets, past what it passes straight too, for a render's Emission, as the picture has it:
 // times a custom camera's throughput
