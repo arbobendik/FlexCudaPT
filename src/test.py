@@ -8583,6 +8583,19 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     print('GUESSES', preferences.device, means, noises, flush=True)
     assert numpy.allclose(means[1], means[0], rtol=0.02) and 0 < noises[1] < noises[0] / 2, ('starting guesses',
         preferences.device, means, noises)
+# Glass SMS can't follow, of a dispersion or a color by the ray's length or kind, casts none: on and off bit for bit
+# alike; of a constant dispersion it casts
+path = sheet.id_data.nodes.new('ShaderNodeLightPath')
+sheet.inputs['Transmission Dispersion Scale'].default_value = 0.5
+for preferences.device in ('OPTIX', 'VULKAN'):
+    for output, name in ((None, ''), ('Ray Length', 'Transmission Dispersion Scale'), ('Is Diffuse Ray', 'Base Color')):
+        link = output and sheet.id_data.links.new(path.outputs[output], sheet.inputs[name])
+        scene.flex_manifold = False
+        plain = render()
+        scene.flex_manifold = True
+        assert numpy.array_equal(render(), plain) == bool(link) and plain.max() > 0, ('glass casting',
+            preferences.device, name)
+        if link: sheet.id_data.links.remove(link)
 preferences.device = device
 
 # What an animation changes of a lamp's shadow, of an object's hiding and color and of a material's pass index, which

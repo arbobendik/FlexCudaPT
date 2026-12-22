@@ -3911,13 +3911,15 @@ class Flex(bpy.types.RenderEngine):
             opaque = scalar(9) == 1 and (scalar(6) not in (None, 1) or scalar(5) == 0) and (not prefix or shut)
             # A caster of manifold sampling, whose paths through it the walk drops for SMS's: only where SMS evaluates
             # the very BSDF the walk would there, whatever the point: one closure covering whole, of transmission,
-            # ior and low roughness constant, its normal neither mapped nor bumped, isotropic and uncoated, reading of the
-            # Light Path the camera's and shadow rays' flags and the ray's length alone: SMS sums x's lobes, their kinds
+            # ior, dispersion and low roughness constant, its normal neither mapped nor bumped, isotropic and uncoated,
+            # reading of the Light Path the camera's and shadow rays' flags and the ray's length alone: SMS sums x's lobes,
+            # their kinds
             caster = (not prefix and scalar(9) == 1 and scalar(5) not in (None, 0) and scalar(6) not in (None, 1)
                 and scalar(3) is not None and scalar(3) <= 0.15 and isinstance(surface[0], tuple)
                 and surface[0] == ('NORMAL',) and not (len(surface) > 16 and marks(surface[16], 'ANISOTROPIC'))
                 and not (len(surface) > 25 and marks(surface[25], 'COAT'))
-                and not any(e[0] == 'LIGHT_PATH' and e[1] not in (0, 1, 8) for e in walked(surface)))
+                and not any(e[0] == 'LIGHT_PATH' and e[1] not in (0, 1, 8) or e[0] == 'DISPERSION' and isinstance(
+                    e[1], tuple) for e in walked(surface)))
             solid = opaque and scalar(5) == 0 and not any(len(surface) > k and marks(surface[k], name)
                 for k, name in ((13, 'TRANSLUCENT'), (20, 'HAIR')))
             hints[first] = max(emitted, 1e-6 if isinstance(surface[4], tuple) else 0)
