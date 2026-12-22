@@ -128,11 +128,11 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'DISPERSION': lambda k: k, 'WORLD_PATH': None, 'TRIANGLE': None, 'NOISE_EXTRA': None,
     'COAT': lambda coat: coat, 'LOOP': None, 'CARRIED': None, 'NEXT': None, 'GUIDED': None, 'DLSS_GUIDED': None, 'FOOTPRINT': None,
     'LAMP': None, 'CLOSURES': None, 'IES': None, 'CAMERA_MEDIUM': None, 'MANIFOLD': None, 'DENSE': lambda density: density,
-    'FOG_SKY': None, 'DEEP': None}
+    'SUBSURFACE': lambda g: g, 'FOG_SKY': None, 'DEEP': None}
 NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT',
-    'DENSE')
+    'DENSE', 'SUBSURFACE')
 # Surface: expressions of its normal, albedo, metallic, roughness, emissive, transparency, ior, specular tint, specular
 # level, coverage, absorption, density, scattering color, translucent color, sheen color and roughness, and anisotropy,
 # its rotation and tangent, the last six of which a program carries only marked
@@ -3190,7 +3190,9 @@ def shade(material, program, filler=False):
     volume, glow = (filled[10:13], filled[4]) if filled else (surface[10:13], 0)
     MEDIA[media_key(material)] = *volume, glow
     if len(fogs) > 1: volume, filled[16] = scattering(filled, fogs)
-    phase = filled and nonzero(filled[16]) and ('PHASE', filled[16])  # Its phase's asymmetry, marked, else none
+    # Its phase's asymmetry, marked, or FlexKernels' PHASE_SUBSURFACE of a subsurface's medium, marked too, else none
+    phase = nonzero(filled[16]) and ('PHASE', filled[16]) if filled else nonzero(fold(surface[11])) and ('SUBSURFACE',
+        ('PHASE', 2 ** -11))
     # Displacement as a Bump of its height along the normal, as Flex moves no geometry
     displaced = lambda surface: surface
     if output and output.inputs['Displacement'].is_linked:
@@ -3321,10 +3323,10 @@ def settings(scene, viewport, device, width, height):
         [*UPSCALES].index(scene.flex_preview_denoising_upscale_quality) if upscaled else 0, width, height
 
 # What bidirectional tracing cannot trace as path tracing does, where a scene has it, path tracing then traced in its
-# place: strands, a program reading the Light Path node (Light Falloff's too, by the ray's length), an object hidden
+# place: strands, subsurface scattering, a program reading the Light Path node (Light Falloff's too, by the ray's length), an object hidden
 # from the camera (but a lamp, which camera rays may see or not in both) or from shadows or a lamp casting none, an
 # orthographic, panoramic or custom camera, and DLSS's frames, whose samples all sit at one offset
-FALLBACKS = ('hair, Light Path and Light Falloff nodes, objects hidden', 'from the camera or shadows, lamps without '
+FALLBACKS = ('hair, subsurface scattering, Light Path and Light Falloff', 'nodes, objects hidden from the camera or shadows, lamps without '
     'shadows,', 'orthographic, panoramic and custom cameras, and DLSS')
 
 # The scene's samples of a view and of one reusing the last one's reservoirs, then the distance and the cosine of the
@@ -4675,6 +4677,7 @@ class Flex(bpy.types.RenderEngine):
     def unidirectional(self, ortho, panoramic, dlss):
         reasons = [reason for reason, has in (
             ('hair', any(-2 ** 31 < i < 0 for i in self.slots)),
+            ('subsurface scattering', any(code & CODE == CODES['SUBSURFACE'] for code in self.shape[0])),
             ('Light Path or Light Falloff nodes', any(c & CODE == CODES['LIGHT_PATH'] for c in self.shape[0])),
             ('objects hidden from the camera or shadows', any(not shadowed or not seen and getattr(
                 bpy.data.objects.get(name), 'type', None) != 'LIGHT' for name, (seen, shadowed, *_) in
