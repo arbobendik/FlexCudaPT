@@ -748,9 +748,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // last view starting over ended with, against the scene they were traced in, and jumps by that view's camera.
     // DLSS's Upscale Mode and the output's size, DLSS's upscaled, apart from the scene's settings: the host's alone, as
     // is whether it traces bidirectionally, by its own module, without ReSTIR, regeneration or waves (bit 0), whether its
-    // scene has volumes (bit 1) and, past them, the light paths per sample asked
+    // scene has volumes (bit 1) and, past them, the light paths per sample asked; and whether its film is transparent
     struct View {
-        unsigned width, height; Settings settings; unsigned box, bidirectional, upscale, outputWidth, outputHeight;
+        unsigned width, height; Settings settings; unsigned box, bidirectional, film, upscale, outputWidth,
+            outputHeight;
         Camera camera; Projection projection;
     } view{};
     struct { unsigned samples, reuse; float distance, cosine; unsigned persist, launches; View view; } request;
@@ -1293,12 +1294,14 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 for (void* array : {(void*)scene.accumulation, (void*)scene.previousHead, (void*)scene.initialHead,
                     (void*)scene.temporalHead, (void*)scene.shifts, (void*)scene.queue, (void*)anchor})
                     release((CUdeviceptr)array);
+                if (scene.clear) release((CUdeviceptr)scene.clear);
                 cuMemHostUnregister(sums); // The first view's not registered yet: refused
                 CHECK(munmap(sums, shown * sizeof(float4)));
                 pixels = request.view.width * request.view.height;
                 shown = request.view.outputWidth * request.view.outputHeight;
                 reservoirs = request.view.settings.restir ? pixels : 1;
                 loadView(scene, pixels, reservoirs);
+                scene.clear = request.view.film ? zeros<float>(pixels) : nullptr;
                 CHECK(ftruncate(shared, shown * sizeof(float4)));
                 sums = (float4*)mmap(nullptr, shown * sizeof(float4), PROT_WRITE, MAP_SHARED, shared, 0);
                 CHECK(sums == MAP_FAILED);
@@ -1378,6 +1381,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             scene.camera = view.camera, scene.cameraProjection = view.projection;
             scene.settings = view.settings, scene.box = view.box;
             CHECK(cuMemsetD32((CUdeviceptr)scene.accumulation, 0, 4 * pixels));
+            if (scene.clear) CHECK(cuMemsetD32((CUdeviceptr)scene.clear, 0, pixels));
             if (view.settings.denoise) for (CUdeviceptr guide : {(CUdeviceptr)scene.albedo, (CUdeviceptr)scene.normal})
                 CHECK(cuMemsetD32(guide, 0, 4 * pixels));
         }
@@ -1540,6 +1544,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // The reservoirs it ends with kept for the next sample's temporal reuse, and after the last for the anchor
             const bool kept = temporal || done + 1 == samples;
             if (!kept) framed.previousHead = nullptr;
+            if (warm) framed.clear = nullptr; // Its colours dropped too
             for (Record& record : records) record.data = framed;
             Scene& anchored = records[0].data;
             anchored.handle = scene.anchorHandle, anchored.vertices = scene.anchorVertices;
@@ -1707,8 +1712,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         std::fwrite(&waved, sizeof(waved), 1, stdout); // And those in waves, and the wave modules begun
         std::fwrite(&waveModules, sizeof(waveModules), 1, stdout);
         std::fwrite(&temporals, sizeof(temporals), 1, stdout); // And those that reuse reservoirs
+        std::fwrite(&done, sizeof(done), 1, stdout); // And all it has
         if (!launched) continue;
-        // Raw linear sums with the sample count in w, rows top to bottom, denoised if so set: once the view has its
+        // Raw linear sums with the sample count in w, less on a transparent film those seeing nothing, by the pixel an
+        // upscaled one lies in, never denoised; rows top to bottom, denoised if so set: once the view has its
         // samples, or every time at a denoise level above 1, continuing the sequence of the frame last denoised if the
         // view reused its reservoirs
         CUdeviceptr result = (CUdeviceptr)scene.accumulation;
@@ -1758,6 +1765,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         CHECK(cuMemcpyDtoH(sums, result, shown * sizeof(float4)));
         if (denoise) for (size_t i = 0; i < shown; ++i) sums[i] = {sums[i].x * done, sums[i].y * done,
             sums[i].z * done, float(done)};
+        if (scene.clear) {
+            std::vector<float> clear(pixels);
+            CHECK(cuMemcpyDtoH(clear.data(), (CUdeviceptr)scene.clear, pixels * sizeof(float)));
+            for (size_t i = 0; i < shown; ++i) sums[i].w = done - clear[i / view.outputWidth * view.height
+                / view.outputHeight * view.width + i % view.outputWidth * view.width / view.outputWidth];
+        }
     }
 #ifndef VK_VERSION_1_0
     std::error_code absent; // At the end, the helper's directory, unless a running helper removes it on reading it
