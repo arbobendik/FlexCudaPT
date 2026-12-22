@@ -148,6 +148,21 @@ assert counts[0] == 1 and counts[-1] == scene.flex_samples and all(
     0 < batch <= 64 for batch in numpy.diff([0, *counts])), 'sample progress'
 assert len(counts) <= 10, 'batched progress'
 assert all('Remaining:' in message and 'samples/s' in message for message in progress), 'performance stats'
+@contextlib.contextmanager
+def cached(name, samples, restir=True):  # Under an empty cache of its own, its path given: a floor under a sun on OptiX
+    global scene
+    with tempfile.TemporaryDirectory() as path:
+        was, os.environ['OPTIX_CACHE_PATH'], preferences.device = os.environ.get('OPTIX_CACHE_PATH'), path, 'OPTIX'
+        scene = opened(name, (0, 0, 0))
+        scene.camera = add(bpy.data.cameras.new(name), (0, 0, 2))
+        scene.flex_samples, scene.flex_denoise, scene.flex_restir = samples, False, restir
+        plane(name, 0, 0, 2)
+        add(bpy.data.lights.new(name, 'SUN'), (0, 0, 0)).data.energy = 3
+        yield path
+        preferences.device = device
+        if was is None: del os.environ['OPTIX_CACHE_PATH']
+        else: os.environ['OPTIX_CACHE_PATH'] = was
+
 # With persistent data the engine keeps its scene between renders, which still take Flex's settings as since changed
 # alone: raising the samples renders what a render without persistent data does
 shot = lambda: bpy.ops.render.render(scene=scene.name, write_still=True) and bpy.data.images.load(scene.render.filepath)
@@ -8028,14 +8043,9 @@ with tempfile.TemporaryDirectory() as cache:
 # kept engine's F12 after an edit of a material no ray meets renders the same to rounding, opening neither cached half
 # (inotify's IN_OPEN on each); after an edit of the one seen, it chooses anew, rendering as an F12 anew does; and a
 # scene of fewer rows to a kept engine renders as one anew, the programs it kept made no source of them
-with tempfile.TemporaryDirectory() as natives:
-    cache_was, os.environ['OPTIX_CACHE_PATH'], preferences.device = os.environ.get('OPTIX_CACHE_PATH'), natives, 'OPTIX'
-    scene = opened('natives', (0, 0, 0))
-    scene.camera = add(bpy.data.cameras.new('natives'), (0, 0, 2))
-    scene.flex_samples, scene.flex_denoise, scene.flex_restir = 64, False, False
-    seen, unseen = plane('natives seen', 0, 0, 2), plane('natives unseen', 0, 0, 2)
+with cached('natives', 64, False) as natives:
+    seen, unseen = bpy.data.materials['natives'].node_tree.nodes['Principled BSDF'], plane('natives unseen', 0, 0, 2)
     bpy.data.objects['natives unseen'].location.z = -1  # Under the floor, which hides it from every ray
-    add(bpy.data.lights.new('natives', 'SUN'), (0, 0, 0)).data.energy = 3
     choices = lambda: sorted(name for name in os.listdir(natives) if name.endswith('.ptx'))
     close = lambda a, b: numpy.mean(numpy.abs(a - b) > 1e-3) < 0.005
     def stored(known):  # The helpers' PTX once one more than those known is stored, all their modules cached
@@ -8069,19 +8079,10 @@ with tempfile.TemporaryDirectory() as natives:
     fewer = render()
     scene.render.use_persistent_data = False
     assert close(fewer, render()), 'natives over fewer rows'
-    preferences.device = device
-    if cache_was is None: del os.environ['OPTIX_CACHE_PATH']
-    else: os.environ['OPTIX_CACHE_PATH'] = cache_was
 
 # A renderer as a viewport's leaves its op set; as the add-on starts after an update, its stand-in is compiled into the
 # cache, here an empty one, and the update noted, so that the next start has nothing to do
-with tempfile.TemporaryDirectory() as cold, tempfile.TemporaryDirectory() as renewed:
-    cache_was, os.environ['OPTIX_CACHE_PATH'], preferences.device = os.environ.get('OPTIX_CACHE_PATH'), cold, 'OPTIX'
-    scene = opened('recent sets', (0, 0, 0))
-    scene.camera = add(bpy.data.cameras.new('recent sets'), (0, 0, 2))
-    scene.flex_samples, scene.flex_denoise = 4, False
-    plane('recent sets', 0, 0, 2)
-    add(bpy.data.lights.new('recent sets', 'SUN'), (0, 0, 0)).data.energy = 3
+with cached('recent sets', 4) as cold, tempfile.TemporaryDirectory() as renewed:
     awaiting, flex.subprocess = flex.subprocess, types.SimpleNamespace(PIPE=subprocess.PIPE, DEVNULL=subprocess.DEVNULL,
         run=subprocess.run, Popen=lambda command, **options: subprocess.Popen(command[:3], **options))  # Not headless
     render()
@@ -8110,20 +8111,11 @@ with tempfile.TemporaryDirectory() as cold, tempfile.TemporaryDirectory() as ren
     print('RECENT SET TAKEN', before, after, since, flush=True)
     assert len(before) == 1 and all(after.get(key, 0) > since for key in before) and [length(key) for key in after
         ].count(length(next(iter(before)))) == 1, ('recent set taken from the cache', before, after, since)
-    preferences.device = device
-    if cache_was is None: del os.environ['OPTIX_CACHE_PATH']
-    else: os.environ['OPTIX_CACHE_PATH'] = cache_was
 
 # A render as of Blender's window starts on the stand-in in an empty cache; ended before its scene's own module has
 # compiled, it leaves that to a helper outliving it, one however many such renders follow, so that a later one, of the
 # same mean, finds it in OptiX's cache
-with tempfile.TemporaryDirectory() as cold:
-    cache_was, os.environ['OPTIX_CACHE_PATH'], preferences.device = os.environ.get('OPTIX_CACHE_PATH'), cold, 'OPTIX'
-    scene = opened('own module', (0, 0, 0))
-    scene.camera = add(bpy.data.cameras.new('own module'), (0, 0, 2))
-    scene.flex_samples, scene.flex_denoise = 4, False
-    plane('own module', 0, 0, 2)
-    add(bpy.data.lights.new('own module', 'SUN'), (0, 0, 0)).data.energy = 3
+with cached('own module', 4) as cold:
     awaiting, flex.subprocess = flex.subprocess, types.SimpleNamespace(PIPE=subprocess.PIPE, DEVNULL=subprocess.DEVNULL,
         run=subprocess.run, Popen=lambda command, **options: subprocess.Popen(command[:3], **options))  # Not headless
     runtime, os.environ['XDG_RUNTIME_DIR'] = os.environ.get('XDG_RUNTIME_DIR'), cold  # No other scene's helper there
@@ -8137,23 +8129,14 @@ with tempfile.TemporaryDirectory() as cold:
     assert len(left) == 1 and os.path.exists(os.path.join(cold, 'flex-own.modules')), ('own module left', left,
         os.listdir(cold))
     assert numpy.allclose(first.mean((0, 1)), render().mean((0, 1)), rtol=0.01), 'own module'
-    preferences.device = device
     if runtime is None: del os.environ['XDG_RUNTIME_DIR']
     else: os.environ['XDG_RUNTIME_DIR'] = runtime
-    if cache_was is None: del os.environ['OPTIX_CACHE_PATH']
-    else: os.environ['OPTIX_CACHE_PATH'] = cache_was
 
 # A native helper holds none of its renderer's descriptors, which one outliving it would keep open, their readers
 # waiting on it (Blender on its answers, a caller on Blender's output): each helper of a fresh cache, its renderer kept,
 # reads /dev/null, writes /dev/null and logs to the cache's flex-helper.log, sharing no pipe, socket or memfd with it
-with tempfile.TemporaryDirectory() as natives:
-    cache_was, os.environ['OPTIX_CACHE_PATH'], preferences.device = os.environ.get('OPTIX_CACHE_PATH'), natives, 'OPTIX'
-    scene = opened('helper pipes', (0, 0, 0))
-    scene.camera = add(bpy.data.cameras.new('helper pipes'), (0, 0, 2))
-    scene.flex_samples, scene.flex_denoise, scene.flex_restir = 64, False, False
+with cached('helper pipes', 64, False) as natives:
     scene.render.use_persistent_data = True  # Its helper compiling as its renderer lives
-    plane('helper pipes', 0, 0, 2)
-    add(bpy.data.lights.new('helper pipes', 'SUN'), (0, 0, 0)).data.energy = 3
     render()
     leads = [lead for pid in subprocess.run(('pgrep', '-f', natives), capture_output=True, text=True).stdout.split()
         if len(lead := subprocess.run(['readlink'] + [f'/proc/{pid}/fd/{fd}' for fd in range(3)], capture_output=True,
@@ -8169,22 +8152,14 @@ with tempfile.TemporaryDirectory() as natives:
     for _ in range(300):  # Its PTX stored, the helper's work done before its cache goes
         if any(name.endswith('.ptx') for name in os.listdir(natives)): break
         time.sleep(1)
-    scene.render.use_persistent_data, preferences.device = False, device
-    if cache_was is None: del os.environ['OPTIX_CACHE_PATH']
-    else: os.environ['OPTIX_CACHE_PATH'] = cache_was
+    scene.render.use_persistent_data = False
 
 # A native PTX stored without its modules in OptiX's cache, its helper killed between the two, or with another driver's,
 # as after an update, whose entries OptiX keys by the driver, goes native by the second render however short the first:
 # the first starts a helper, which outlives its renderer, compiles no source again and marks the modules cached for this
 # driver; the second takes the PTX's module from OptiX's cache, where a hit sets an entry's time anew. A mark whose PTX
 # is gone counts for nothing: its source is compiled again
-with tempfile.TemporaryDirectory() as natives:
-    cache_was, os.environ['OPTIX_CACHE_PATH'], preferences.device = os.environ.get('OPTIX_CACHE_PATH'), natives, 'OPTIX'
-    scene = opened('untranslated', (0, 0, 0))
-    scene.camera = add(bpy.data.cameras.new('untranslated'), (0, 0, 2))
-    scene.flex_samples, scene.flex_denoise, scene.flex_restir = 64, False, True
-    plane('untranslated', 0, 0, 2)
-    add(bpy.data.lights.new('untranslated', 'SUN'), (0, 0, 0)).data.energy = 3
+with cached('untranslated', 64) as natives:
     driver = open('/sys/module/nvidia/version').read()
     def marked():  # Its mark once it names this driver, or after 280 s; the cache's helper then ended
         for _ in range(280):
@@ -8217,9 +8192,6 @@ with tempfile.TemporaryDirectory() as natives:
         after, own = entries(), f'ptx-{os.path.getsize(ptx)}-'
         assert any(key.startswith(own) and at > since for key, at in after.items() if key in before), (
             'native by the second render', kept, mark, before, after, since)
-    preferences.device = device
-    if cache_was is None: del os.environ['OPTIX_CACHE_PATH']
-    else: os.environ['OPTIX_CACHE_PATH'] = cache_was
 
 # The OptiX denoiser on the fog scene: its F12 finite and its mean within 4 errors of the undenoised 16-sample frame's,
 # the errors measured from a headless viewport's 4-sample increments, past the shift it was measured to make; then a
