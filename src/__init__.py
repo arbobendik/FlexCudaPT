@@ -2579,6 +2579,8 @@ def skipped(node, output='', value=None):  # The value read in its place, record
 # it reads of the color marked for rendering. A name all its meshes mark for rendering is that map or color. Of each
 # material that names any, as the export finds them: per node type, name and output what it reads, None without room or
 # of a kind not carried, and per name and part (0 its value, 1 and 2 its alpha, 1 or 0 of a mesh without it) its numbers
+# Of a material that runs out of them, an attribute of one value on all its meshes is that constant, and those varying
+# least, still without room, their mean, ('MEAN', value), named in the report
 CARRIED, SIZES = {}, {'FLOAT': 1, 'INT': 1, 'INT8': 1, 'BOOLEAN': 1, 'FLOAT2': 2, 'FLOAT_VECTOR': 3, 'FLOAT_COLOR': 4,
     'BYTE_COLOR': 4}
 def nodes_of(material):  # Its nodes not muted, and its groups', each group once
@@ -2593,9 +2595,10 @@ def asked_name(node):  # The name it reads by, '' without
     return node.uv_map if node.type == 'UVMAP' else node.layer_name if node.type == 'VERTEX_COLOR' else \
         node.attribute_name if node.type == 'ATTRIBUTE' and node.attribute_type == 'GEOMETRY' else ''
 
-def carrying(material): return CARRIED.get(getattr(material, 'original', None), ({}, []))
+def carrying(material): return CARRIED.get(getattr(material, 'original', None), ({}, [], set()))
 
-def carried(material, meshes):  # Per mesh its marked UV map and color and its attributes' sizes, 0 of one not carried
+def carried(material, meshes, spread={}):  # Per mesh its marked UV map and color and its attributes' sizes, 0 of one
+    # not carried; per name the least, largest and mean of its attribute's values, as fours() gives them, where run out
     reads, wants, asked, uv, color = {}, {}, {}, False, set()  # color: the outputs read, alpha 1
     unit = lambda k: ('VERTEX_ALPHA',) if k == 5 else ('DOT_PRODUCT', ('VERTEX_COLOR',) if k > 1 else ('UV',),
         numpy.eye(3)[k - 2 if k > 1 else k])
@@ -2617,13 +2620,14 @@ def carried(material, meshes):  # Per mesh its marked UV map and color and its a
         elif outputs > 1 and sizes and all(marked == name or marked is None and name not in held for _, marked, held in
                 meshes) and not (lacking and outputs == 4 and 3 in linked):  # Its alpha 1 there, a column's without 0
             color, value = color | {k // (outputs - 1) for k in linked}, [2, 3, 4]
-        elif sizes and 0 not in sizes:
+        elif sizes and 0 not in sizes and not (name in spread and numpy.array_equal(*spread[name][:2])):
             if linked - {outputs - 1} or outputs == 1: wants[name, 0] = min(max(sizes), 3) if len(sizes) == 1 else 3
             if outputs > 1 and outputs - 1 in linked and (4 in sizes or outputs == 2 and lacking):
                 wants[name, 1 + (outputs == 2)] = 1
         asked[kind, name] = outputs, sizes, value
     free, places = {k for k in range(6) if not (uv if k < 2 else k // 5 in color)}, {}
-    for (name, part), size in sorted(wants.items(), key=lambda want: (-want[1], want[0])):  # The largest first
+    varied = {name: (most - least).sum() for name, (least, most, _) in spread.items()}
+    for (name, part), size in sorted(wants.items(), key=lambda want: (-varied.get(want[0][0], 0), -want[1], want[0])):
         at = next((at for at in ([2, 3, 4], [0, 1], [2, 3], [4, 5]) if len(at) == size and free.issuperset(at)),
             sorted(free)[-size:])
         if len(at) == size: places[name, part], free = at, free - {*at}
@@ -2639,9 +2643,21 @@ def carried(material, meshes):  # Per mesh its marked UV map and color and its a
             else: reads[kind, name, k] = 0 if not sizes else read if k < 2 or not read or sizes == \
                 {1} else unit(at[0]) if sizes == {2} else None if 2 in sizes else ('DOT_PRODUCT', read, numpy.full(3,
                 1 / 3))
-    return reads, [(name, part, at) for (name, part), at in places.items()]
+            if value or name not in spread or 0 in sizes or kind == 'UVMAP' and uv: continue
+            least, most, mean = spread[name]
+            same = numpy.array_equal(least, most) and not (outputs == 2 and lacking)
+            four = least if same else mean
+            four = four[3] if k == outputs - 1 and k else four[:3] if k < 2 else four[0] if sizes == {2} else \
+                four[:3].mean()
+            if same or reads[kind, name, k] is None: reads[kind, name, k] = four if same else ('MEAN', four)
+    return reads, [(name, part, at) for (name, part), at in places.items()], {name for name, _ in wants if len(places) <
+        len(wants)}
 
 def sized(layer): return layer and layer.domain != 'EDGE' and SIZES.get(layer.data_type) or 0
+
+# Names Cycles gives values of its own where a mesh has no such attribute, which Flex doesn't
+STANDARD = {'N', 'P', 'generated', 'uv', 'tangent', 'undeformed', 'undisplaced', 'pointiness', 'random_per_island',
+    'curve_intercept', 'curve_length', 'curve_random', 'particle', 'radius', 'shadow_transparency'}
 
 def fours(layer):  # An attribute's values, per element 4 numbers as Cycles' Attribute node reads them: one number
     # thrice, two and 0, three, each alpha 1, or a color; none of another kind
@@ -2664,6 +2680,7 @@ def reading(kind, plain):  # Of a node type reading by name, what the export fou
         if SIDE['volume'] or key not in SIDE['reads'] or GRIDS and key[1] in GRIDS['names']: return plain(node, inputs,
             index)
         value = SIDE['reads'][key]
+        if isinstance(value, tuple) and value[0] == 'MEAN': return skipped(node, key[1], value[1])
         return skipped(node, key[1], ('UV',) if kind == 'UVMAP' else int(index == 3)) if value is None else value
     return read
 NODES.update({kind: reading(kind, NODES.get(kind, lambda *_: ('UV',))) for kind in ('UVMAP', 'VERTEX_COLOR',
@@ -3419,9 +3436,28 @@ class Flex(bpy.types.RenderEngine):
                         and slot.material.original in naming):
                     found.append((next((layer.name for layer in own.uv_layers if layer.active_render), None)
                         if ob.type == 'MESH' else None, own.color_attributes[color].name if color >= 0 else None,
-                        {name: sized(own.attributes[name]) for name in names if own and name in own.attributes}))
+                        {name: sized(own.attributes.get(name)) for name in names if own and (name in own.attributes or
+                        name in STANDARD)}))
         CARRIED.clear(), CARRIED.update((material, carried(material, found)) for material, (_, found) in naming.items())
-        visible[2].update((material.name, maps) for material, (_, maps) in CARRIED.items())
+        visible[2].update((material.name, places) for material, (_, places, _) in CARRIED.items())
+        # Of those that ran out of numbers, their attributes' values, read once more over their meshes
+        short, meshes = {material: {name: [] for name in names} for material, (*_, names) in CARRIED.items() if
+            names}, set()
+        for instance in depsgraph.object_instances if short else ():
+            ob = instance.object
+            if not ob.data or (at := (ob.name, ob.data.as_pointer())) in meshes: continue
+            meshes.add(at)
+            for material in {slot.material.original for slot in ob.material_slots if slot.material} & short.keys():
+                for name, values in short[material].items():
+                    full = fours(ob.data.attributes.get(name) if ob.type in ('MESH', 'CURVES') else None)
+                    if full is None or not len(full): full = numpy.array([(0, 0, 0, 1)], 'f')
+                    values.append((full.min(0), full.max(0), full.sum(0, 'd'), len(full)))
+        for material, attributes in short.items():
+            spread = {name: (numpy.min([v[0] for v in values], 0), numpy.max([v[1] for v in values], 0), sum(v[2]
+                for v in values) / sum(v[3] for v in values)) for name, values in attributes.items()}
+            CARRIED[material] = carried(material, naming[material][1], spread)
+            visible[2][material.name] = CARRIED[material][1], [(name, *map(numpy.ndarray.tolist, spread[name]))
+                for name in sorted(spread)]
         trees = (*bpy.data.node_groups, *(material.node_tree for material in (*bpy.data.materials, *bpy.data.worlds)))
         references = {node.object.name for tree in trees if tree for node in tree.nodes
             if node.type == 'TEX_COORD' and node.object}
