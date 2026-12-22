@@ -913,6 +913,33 @@ for socket, front in ((seen.outputs['Backfacing'], (0, (0.8, 0.5, 0.2))), (other
             module['resolve'](exits)[:6]]
         assert numpy.allclose(surface[5], passed) and numpy.allclose(surface[1], color), ('its scale', side, surface)
 
+# The Normal node: its Normal output its stored direction, its Dot output the cosine of its input to it, both of length
+# 1 whatever theirs, an unlinked input its own value, not the surface's normal; of the surface's, seen from its front
+# and back, linked; a keyframed direction read each frame; none named as unknown
+def directed():  # The Normal node
+    tree, fold = bpy.data.materials.new('directed').node_tree, module['fold']
+    node, taker, given, geometry = (tree.nodes.new('ShaderNode' + kind) for kind in ('Normal', 'VectorMath',
+        'CombineXYZ', 'NewGeometry'))
+    def read(output):  # What an input linked to the output reads
+        tree.links.new(output, taker.inputs[0])
+        return fold(module['resolve'](taker.inputs[0]))
+    module['SKIPPED'].clear()
+    node.outputs['Normal'].default_value, node.inputs[0].default_value = (0, 1.5, 2), (0, 0, 0.5)
+    assert numpy.allclose(read(node.outputs['Normal']), (0, 0.6, 0.8)), ('normal node', read(node.outputs['Normal']))
+    assert numpy.allclose(read(node.outputs['Dot']), 0.8), ('normal node unlinked', read(node.outputs['Dot']))
+    for k, value in enumerate((-3, 4, 0)): given.inputs[k].default_value = value
+    tree.links.new(given.outputs[0], node.inputs[0])
+    assert numpy.allclose(read(node.outputs['Dot']), 0.48), ('normal node linked', read(node.outputs['Dot']))
+    tree.links.new(geometry.outputs['Normal'], node.inputs[0])
+    for back, due in ((0, -0.64), (1, 0.64)):
+        cosine = fold(module['mapped'](read(node.outputs['Dot']), lambda e: {('NORMAL',): numpy.array((0.6, 0, -0.8)),
+            ('BACKFACING',): back}.get(e) if len(e) == 1 else None, {}))
+        assert numpy.allclose(cosine, due), ('normal node of the normal', back, cosine)
+    node.outputs['Normal'].keyframe_insert('default_value', frame=1)
+    assert 'ANIMATED' in repr(read(node.outputs['Dot'])), ('normal node keyframed', read(node.outputs['Dot']))
+    assert not module['SKIPPED'], ('normal node unknown', module['SKIPPED'])
+directed()
+
 gpu.init()
 bpy.context.window.scene = scene
 depsgraph = bpy.context.evaluated_depsgraph_get()
