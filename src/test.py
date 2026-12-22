@@ -1771,6 +1771,13 @@ def generated_of(piped, i):  # Generated coordinates of the mesh entry of instan
     first, count = numpy.frombuffer(piped, 'I', count=2, offset=instances + 208 * k)
     return numpy.frombuffer(piped, 'f', count=9 * count, offset=instances + 208 * header[9] + 36 * (2 * header[8]
         + first)).reshape(-1, 3)
+def rows_of(piped):  # The material rows of the triangles' slots, five words each
+    header = numpy.frombuffer(piped, 'I', count=11)
+    at = 44 + 16 * header[2]
+    at += tables(piped, at) + 208 * header[9] + 4 * 67 * header[8]  # Past the instances and the triangles' columns
+    at += 4 + 64 * int(numpy.frombuffer(piped, 'I', count=1, offset=at)[0])  # the lights
+    at += 4 + 4 * int(numpy.frombuffer(piped, 'I', count=1, offset=at)[0])  # and the majorant cells
+    return numpy.frombuffer(piped, 'I', count=5 * header[8], offset=at).reshape(-1, 5)
 generated = generated_of(exporter.requests.getvalue(), next(i for i, item in enumerate(depsgraph.object_instances)
     if item.object.original == twisted))
 mesh = twisted.data
@@ -1836,10 +1843,7 @@ header = numpy.frombuffer(piped, 'I', count=11)
 at = 44 + 16 * header[2]
 at += tables(piped, at)
 entries = numpy.frombuffer(piped, 'I', count=52 * header[9], offset=at).reshape(-1, 52)[:, :2]
-at += 208 * header[9] + 4 * 67 * header[8]  # Past the instances and the triangles' columns
-at += 4 + 64 * int(numpy.frombuffer(piped, 'I', count=1, offset=at)[0])  # the lights
-at += 4 + 4 * int(numpy.frombuffer(piped, 'I', count=1, offset=at)[0])  # and the majorant cells
-rows = numpy.frombuffer(piped, 'I', count=5 * header[8], offset=at).reshape(-1, 5)
+rows = rows_of(piped)
 alone = {names[i]: bool(numpy.all(rows[first:first + count, 3] % 32 >= 16)) for i, (first, count) in
     zip(exporter.slots, entries) if names[i] in ('lone c', 'lone d')}
 assert alone == {'lone c': False, 'lone d': True} and {names[i] for i in exporter.alone} == {'lone d'}, ('lone index',
@@ -3908,6 +3912,74 @@ for device in ('OPTIX', 'VULKAN'):
         for i, ob in enumerate(layers): ob.hide_render, ob.location.z = i >= n, 1 + i * spacing
         assert numpy.isclose(render().mean() / open_, 0.5 ** n, rtol=0.02), f'layers {device} {n} {spacing}'
 
+# No face meets its own rays: a white ball of flat faces, turned, 1000 units off the origin, reads a sky of 1 in every
+# pixel, seen without bounces
+scene = new('ball', sky=(1, 1, 1))
+scene.flex_restir, scene.flex_denoise, scene.cycles.max_bounces = False, False, 0
+white = shape('ball', lambda bm: bmesh.ops.create_icosphere(bm, subdivisions=4, radius=1), (360, 480, 800),
+    (0.3, 0.5, 0.7))
+white.inputs['Base Color'].default_value, white.inputs['Roughness'].default_value = (1, 1, 1, 1), 1
+white.inputs['IOR'].default_value = 1
+scene.camera = add(bpy.data.cameras.new('ball'), (360, 480, 803))
+for device in ('OPTIX', 'VULKAN'):
+    preferences.device = device
+    seen = render()
+    assert abs(seen - 1).max() < 1e-4, ('ball', device, seen.min(), seen.max(), seen.mean())
+# Nor do long thin faces, whose corners tell a hit's distance worst: a rod and a cable 0.1 thick, of faces 1 : 100 and
+# 1 : 1000, long in the mesh or by the object's scale and turned by the object, or long and turned in the mesh, each seen
+# aslant from three sides, white without bounces and clear in the two its faces take, through a transparent pane, as the
+# camera's own hits are taken from the corners
+def thin_faces():
+    global scene
+    scene = new('thin', sky=(1, 1, 1))
+    scene.flex_restir, scene.flex_denoise = False, False
+    turned = Matrix.Rotation(0.7, 4, 'Z') @ Matrix.Rotation(0.5, 4, 'Y') @ Matrix.Rotation(0.3, 4, 'X')
+    surface = shape('thin', lambda bm: bmesh.ops.create_cube(bm, size=0.1), (0, 0, 0)).inputs
+    surface['Base Color'].default_value = 1, 1, 1, 1
+    rod, scene.camera = bpy.data.objects['thin'], add(bpy.data.cameras.new('thin'), (0, 0, 0))
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 0.04
+    tree = shape('thin pane', lambda bm: bmesh.ops.create_grid(bm, size=0.5), (0, 0, 0)).id_data
+    pane = bpy.data.objects['thin pane']
+    tree.links.new(tree.nodes.new('ShaderNodeBsdfTransparent').outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+    cube, missed = rod.data, []
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for clear in (False, True):
+            surface['Transmission Weight'].default_value, scene.cycles.max_bounces = clear, 2 * clear
+            surface['Roughness'].default_value, surface['IOR'].default_value = not clear, 1.0001 if clear else 1
+            for length, way in ((100, 'mesh'), (1000, 'mesh'), (1000, 'scaled'), (100, 'applied'), (1000, 'applied')):
+                rod.data, long = cube.copy(), Matrix.Diagonal((length, 1, 1, 1))
+                own, rod.matrix_world = {'mesh': (long, turned), 'scaled': (Matrix(), turned @ long),
+                    'applied': (turned @ long, Matrix())}[way]
+                rod.data.transform(own)
+                for toward in ((0.3, 0.4, 1), (-0.9, 0.2, 1), (0.1, -0.8, 1)):
+                    aim = (turned.to_3x3() @ Vector(toward)).normalized()
+                    facing = aim.to_track_quat('Z', 'Y').to_matrix().to_4x4()
+                    for ob, away in ((pane, 2), (scene.camera, 3)):
+                        ob.matrix_world = Matrix.Translation(turned @ Vector((0.13, 0, 0.05)) + away * aim) @ facing
+                    seen = render()
+                    print('THIN FACES', module['device'](), 'clear' if clear else 'white', length, way,
+                        toward, seen.min(), seen.mean(), flush=True)
+                    if abs(seen - 1).max() >= 1e-3:
+                        missed.append((module['device'](), clear, length, way, toward, seen.mean()))
+    assert not missed, ('thin faces', missed)
+thin_faces()
+
+# Rays start on their side of a face its shaded normals point through: a clear block, also mirrored, passes a sky of 1 in
+# the two bounces its faces take, of which a start on the other side costs one
+scene = new('block', sky=(1, 1, 1))
+scene.flex_restir, scene.flex_denoise, scene.cycles.max_bounces = False, False, 2
+clear = shape('block', lambda bm: bmesh.ops.create_cube(bm, size=2), (0, 0, 0)).inputs
+clear['Base Color'].default_value, clear['Roughness'].default_value = (1, 1, 1, 1), 0
+clear['Transmission Weight'].default_value, clear['IOR'].default_value = 1, 1.0001
+block = bpy.data.objects['block']
+block.data.shade_smooth()
+block.data.normals_split_custom_set([-face.normal for face in block.data.polygons for _ in face.loop_indices])
+scene.camera = add(bpy.data.cameras.new('block'), (0.3, 0.2, 4))
+for device, block.scale.x in (('OPTIX', 1), ('OPTIX', -1), ('VULKAN', 1), ('VULKAN', -1)):
+    preferences.device = device
+    seen = render()
+    assert abs(seen - 1).max() < 1e-3, ('block', device, block.scale.x, seen.min(), seen.max(), seen.mean())
+
 # Camera rays through three overlapping camera-hidden point lights of radius 1, as the Junkshop scene's, under reuse:
 # their spheres cross where two surfaces lie 1e-4 apart, which once held a ray between them forever, on both backends
 scene = new('hidden lights')
@@ -5025,6 +5097,39 @@ def mixed_opacity():  # A mix's opaque mark
     assert marks == {'mixed opacity ShaderNodeBsdfTransparent': 0, 'mixed opacity ShaderNodeBsdfGlass': 1}, \
         ('mixed opacity', marks)
 mixed_opacity()
+
+# Only what no light passes whatever the point is marked solid, bit 7: not a surface of an alpha or a transmission, a
+# value's or a node's, nor hair's fibers, and a value edited marks it anew; also where the object casts no shadows
+def solid_marks():
+    global scene
+    shown, kept = scene, bpy.context.window.scene
+    scene = opened('solid')
+    surface, material = plane('solid', 0), bpy.data.materials['solid']
+    marks = [(exporter := exported()).shape[1][-1][1] >> 7]
+    exporter.start = lambda *args: Viewport.engine.start(exporter, *args)
+    for name, value in (('Alpha', 0.5), ('Alpha', 1), ('Transmission Weight', 0.5), ('Transmission Weight', 0)):
+        surface.inputs[name].default_value, exporter.requests = value, io.BytesIO()
+        Viewport.engine.start(exporter, updated(bpy.context.evaluated_depsgraph_get(), material,
+            is_updated_transform=False))
+        marks.append(exporter.shape[1][-1][1] >> 7)
+    for bpy.data.objects['solid'].visible_shadow in (False, True):  # As piped
+        marks.append(set(rows_of(exported().requests.getvalue())[:, 3] >> 7 & 1) == {1})
+    noise = material.node_tree.nodes.new('ShaderNodeTexNoise')
+    for name in ('Alpha', 'Transmission Weight'):
+        link = material.node_tree.links.new(noise.outputs['Fac'], surface.inputs[name])
+        marks.append(exported().shape[1][-1][1] >> 7), material.node_tree.links.remove(link)
+    mix, other = (material.node_tree.nodes.new(f'ShaderNode{kind}') for kind in ('MixShader', 'BsdfPrincipled'))
+    for k, node in enumerate((surface, other), 1): material.node_tree.links.new(node.outputs[0], mix.inputs[k])
+    material.node_tree.links.new(mix.outputs[0], material.node_tree.nodes['Material Output'].inputs['Surface'])
+    for alpha in (1, 0.5):  # Two closures mixed, each whole or each passing half the light
+        for node in (surface, other): node.inputs['Alpha'].default_value = alpha
+        marks.append(exported().shape[1][-1][1] >> 7)
+    material.node_tree.links.new(material.node_tree.nodes.new('ShaderNodeBsdfHairPrincipled').outputs[0],
+        material.node_tree.nodes['Material Output'].inputs['Surface'])
+    marks.append(exported().shape[1][-1][1] >> 7)
+    scene, bpy.context.window.scene = shown, kept
+    assert marks == [1, 0, 1, 0, 1, 1, 1, 0, 0, 1, 0, 0], ('solid marks', marks)
+solid_marks()
 
 # Shadow rays pass a mix by each closure's own IOR, as its bounces do: a white floor under a pane of Glass of IOR 1.45
 # mixed 0.2 with Transparent in a white sky, seen from under the pane by an orthographic camera, reads alike within 2%
