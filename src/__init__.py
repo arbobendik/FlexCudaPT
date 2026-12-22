@@ -3973,6 +3973,10 @@ class Flex(bpy.types.RenderEngine):
                 surface[:1]) if e[0] == 'BUMP' for f in walked(e[2:5]))  # Its noises' scales and kinds and its bumps'
             # strengths constant, two bumps at most, none in another's height; read as any other's while the setting is off
             if mapped: unfiltered(surface[0], set(), 'exact')
+            # A bump's heights, differences over far less than a texel, never through a texture's weights of 8 bits; but
+            # a baked gradient (its height 0), which is none
+            for e in walked(surface):
+                if e[0] == 'BUMP' and isinstance(e[2], tuple): unfiltered(e[2:5], set(), 'exact')
             emit(surface, [], textures, texels, alpha, uses, keys=keyed)
             load = CODES['LOAD']
             # The slots a step reads, by a LOAD or as its operand, and keeps its result in, numbered once per value
