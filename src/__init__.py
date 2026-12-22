@@ -3531,11 +3531,13 @@ class _ViewportReader:  # Reads viewport answers off the UI thread so view_draw(
                 while not self.closed and self.pending is None: self.cond.wait()
                 if self.closed: return
                 width, height, settings, start, key = self.pending
-            answer, lacking = self.answers.read(32), b''  # Nothing but its sums follows an answer
+            answer = self.answers.read(36)
+            lacking = self.answers.read(length) if len(answer) == 36 and (
+                length := struct.unpack('<I2f6I', answer)[-1]) else b''
             elapsed = time.monotonic() - start
             with self.cond:
                 self.pending, self.result = None, (answer, lacking, width, height, settings, elapsed, key)
-                eof, closed = len(answer) < 32, self.closed
+                eof, closed = len(answer) < 36, self.closed
                 self.cond.notify_all()
             if eof or closed or self.engine() is None: return
 
@@ -4894,11 +4896,14 @@ class Flex(bpy.types.RenderEngine):
 
     def answer(self, width, height, settings, raw=None):
         # Launches, memory, the denoising run, the view's samples run regenerating, those in waves, the wave modules
-        # begun, the samples that reused reservoirs and its sums; none if the renderer stopped, which fails the render
-        answer = self.answers.read(32) if raw is None else raw[0]
-        if len(answer) < 32: return self.stopped(answer)
-        launched, *self.memory, denoised, self.regenerated, self.waved, self.wave_modules, self.temporals = \
-            struct.unpack('<I2fIIIII', answer)
+        # begun, the samples that reused reservoirs, the bytes of what the compiler said of a program of the scene's own
+        # that failed, and its sums; none if the renderer stopped, which fails the render
+        answer, lacking = (self.answers.read(36), None) if raw is None else raw
+        if len(answer) < 36: return self.stopped(answer)
+        launched, *self.memory, denoised, self.regenerated, self.waved, self.wave_modules, self.temporals, length = \
+            struct.unpack('<I2f6I', answer)
+        if length: self.report({'WARNING'}, "Flex: a program of the scene's own doesn't compile, so a built-in one draws "
+            + 'in its place, slower: ' + (self.answers.read(length) if lacking is None else lacking).decode(errors='replace'))
         shown = settings[-2:]  # The output's size, DLSS's upscaled; the traced where the renderer could not start DLSS,
         if denoised != settings[5]:  # which it then ran none of
             global dlss
