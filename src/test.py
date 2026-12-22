@@ -5326,7 +5326,7 @@ flex.Flex.answer, preferences.device = answer, device
 
 # A frame whose values changed from the last one's is as bright as alone, each channel within 2%, reusing one sample
 # from frame to frame: a closed room's walls, its emitter and its lamp's color at the same power; a world's strength,
-# color and pictures exchanged, and a ramp's color; a constant fog's density and color; a glass's
+# color and pictures exchanged and its cells resized, and a ramp's color; a constant fog's density and color; a glass's
 # dispersion. Weighed and read as if the last frame had had this one's values, light came out up to 6 times too bright.
 # So it reuses none; one whose materials, a bake among them, are sent again alike does, its mean over 16 first frames
 # within 2%, as all its frames start from the first one's samples, whose mean is off by 2.5% at a time
@@ -5409,6 +5409,11 @@ def changing():
     check('world darkening', (nodes['Background'].inputs['Strength'], 'default_value', halving))
     check('world turning', (first.inputs[1], 'default_value', turning[:5]))
     check('world pictures exchanged', exchange)
+    spare = nodes.new('ShaderNodeTexEnvironment')  # Read by nothing, the largest sets the sky's cells alone
+    sizes = [bpy.data.images.new(f'changing {width}', width, width // 2) for width in (64, 256)]
+    def resize(scene, *_): spare.image = sizes[scene.frame_current % 2]
+    check('world cells resized', resize)
+    nodes.remove(spare)
     check('ramp darkening', (ramp.color_ramp.elements[1], 'color', grey(halving)))
 
     set_up('changing fog', (0, -4, 1), (1.45, 0, 0), (0.2, 0.2, 0.2))
