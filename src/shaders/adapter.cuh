@@ -434,11 +434,15 @@ static __device__ __noinline__ SlangMatrix<float, 4, 4> mappedNormal(const Scene
     SlangMatrix<float, 4, 4> mapped{};
     if (!(scene.materials[key(scene, at)].opaque & MAPPED)) return mapped;
     Slopes slopes;
-    slopes.axis = 0, slopes.noise = 0;
     const float3 smooth = smoothNormal(scene, at);
-    const float3 n = shade<false, true>(scene, at.instance, at.triangle, at.uv.x, at.uv.y, smooth, -smooth,
-        Ray{false, false, LOBE_NONE, 1.0f, arriving}, false, NONE, &slopes).normal;
-    mapped.rows[0] = make_float4(n.x, n.y, n.z, slopes.noise);
+    float3 n;
+    for (slopes.halfway = used(BUMP); ; slopes.halfway = false) { // At half the length first, for a Bump's step
+        slopes.axis = slopes.bump = 0;
+        n = shade<false, true>(scene, at.instance, at.triangle, at.uv.x, at.uv.y, smooth, -smooth, Ray{false, false,
+            LOBE_NONE, 1.0f, slopes.halfway ? arriving / 2 : arriving}, false, NONE, &slopes).normal;
+        if (!slopes.halfway) break;
+    }
+    mapped.rows[0] = make_float4(n.x, n.y, n.z, 0);
     for (int k = 0; k < 3; ++k) {
         const float3 d = (slopes.d[0][k] - n * dot(n, slopes.d[0][k])) / length(slopes.raw);
         mapped.rows[k + 1] = make_float4(d.x, d.y, d.z, 0);
