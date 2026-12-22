@@ -3515,9 +3515,14 @@ class Flex(bpy.types.RenderEngine):
         # Each instance by its object's name, and each object's looks, its camera and shadow visibility and its slots'
         # materials, which an update of moves or of the steps alone keeps as last piped: any of them changed, all anew.
         # Read as the instances are iterated, past which an instance's object is not valid
-        visible = [], {}, {}  # And the attributes its materials read by name, which its triangles carry
-        naming, meshes = {material: (names, []) for material in bpy.data.materials if (names := {asked_name(node)
-            for node in nodes_of(material)} - {''})}, set()
+        # And the attributes its materials read by name, which its triangles carry, and the maps their tangents follow;
+        # then the world's name, of which Blender reports nothing once it is taken off
+        world = depsgraph.scene_eval.world
+        shading = {material: [*nodes_of(material)] for material in bpy.data.materials}
+        visible = [], {}, {}, {material.name: maps for material, nodes in shading.items() if (maps := [node.uv_map
+            for node in nodes if node.type == 'NORMAL_MAP'])}, world and world.name
+        naming, meshes = {material: (names, []) for material, nodes in shading.items() if (names := {*map(asked_name,
+            nodes)} - {''})}, set()
         tints = {}  # Each object's color and pass index, which its info tells: another, piped with it as if it moved
         for instance in depsgraph.object_instances:
             ob = instance.object
