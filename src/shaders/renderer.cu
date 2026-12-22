@@ -884,10 +884,11 @@ OP op_IMAGE(const Shading& x, unsigned code, const Op& op, float3 a) { // An ima
     float4 color;
     if (code == IMAGE || code == ALPHA)
         color = texel(scene, op, image, int(floorf(px)), int(floorf(py)));
-    if ((code == IMAGE_LINEAR || code == ALPHA_LINEAR) && op.height >> 31) // In hardware, by its texture at the level
-        color = tex2DLod<float4>(scene.images[2 * op.texel + 1], a.x, a.y, x.ray.width > 0 // of its cone, its texels
-            ? x.ray.level + log2f(float(op.width & 0xFFFFF) * (op.height & 0xFFFFFF)) / 2 // and the change of its
-            + (int(op.width) >> 20) / 64.0f : 0); // point by the UVs
+    const bool exact = op.width >> 20 == 2047; // Of a mip scale of 2047, by its four texels below in floats
+    if ((code == IMAGE_LINEAR || code == ALPHA_LINEAR) && op.height >> 31 && !exact) // In hardware, by its texture at
+        color = tex2DLod<float4>(scene.images[2 * op.texel + 1], a.x, a.y, x.ray.width > 0 // the level of its cone, its
+            ? x.ray.level + log2f(float(op.width & 0xFFFFF) * (op.height & 0xFFFFFF)) / 2 // texels and the change of
+            + (int(op.width) >> 20) / 64.0f : 0); // its point by the UVs
     else if (code == IMAGE_LINEAR || code == ALPHA_LINEAR) {
         px -= 0.5f; py -= 0.5f;
         const int i = int(floorf(px)), j = int(floorf(py));
