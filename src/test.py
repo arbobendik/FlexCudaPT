@@ -2235,6 +2235,50 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     assert numpy.array_equal(rendered, shaded()), ('16-bit heights', preferences.device)
 preferences.device = device
 bpy.context.window.scene = scene
+# Files of 8 bits a channel read ahead of Blender, in threads, are its images to the bit: the scene pipes the same bytes
+# as with each decoded by Blender before, by straight alpha of any value and of 0 and 1 alone, gray, gray with alpha, a
+# palette with transparent entries, and JPEG. Left to Blender: 16 bits, a file cut off, one missing, and alpha
+# premultiplied or ignored, by which it changes the colors
+random, files = numpy.random.default_rng(0), opened('files')
+def png(name, kind, rows, depth=8, extra=b'', cut=None):  # Of PNG's kind of colors, its rows' bytes in the last axis
+    data = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 13, len(rows), depth, kind, 0, 0, 0)) + extra \
+        + chunk(b'IDAT', zlib.compress(b''.join(b'\0' + row.tobytes() for row in rows))) + chunk(b'IEND', b'')
+    open(bpy.app.tempdir + name, 'wb').write(data[:cut])
+    return bpy.data.images.load(bpy.app.tempdir + name, check_existing=False)
+levels = random.integers(0, 256, (11, 13, 4), 'u1')
+masked = numpy.dstack((levels[..., :3], levels[..., 3] // 128 * 255))
+photo = bpy.data.images.new('photo', 40, 24)
+photo.pixels.foreach_set(random.random(4 * 40 * 24, 'f'))
+photo.file_format = 'JPEG'
+photo.save(filepath=bpy.app.tempdir + 'photo.jpg')
+own = [png('straight.png', 6, levels), png('masked.png', 6, masked), png('gray.png', 0, levels[..., :1]), png(
+    'mist.png', 4, levels[..., :2]), png('palette.png', 3, levels[..., :1] % 5, extra=chunk(b'PLTE', levels[0, :5,
+    :3].tobytes()) + chunk(b'tRNS', b'\xff\0\x40')), bpy.data.images.load(bpy.app.tempdir + 'photo.jpg')]
+others = [png('deep.png', 2, levels[..., :3].repeat(2, 2), 16), png('cut.png', 6, levels, cut=300), *(png(
+    mode + '.png', 6, levels) for mode in ('PREMUL', 'NONE')), png('missing.png', 6, levels)]
+others[2].alpha_mode, others[3].alpha_mode = 'PREMUL', 'NONE'
+os.remove(bpy.app.tempdir + 'missing.png')
+data = bpy.data.meshes.new('files')
+data.from_pydata([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2)])
+data.uv_layers.new()
+add(data, (0, 0, 0), into=files)
+for image in own + others:
+    data.materials.append(bpy.data.materials.new(image.name))
+    tree = data.materials[-1].node_tree
+    (read := tree.nodes.new('ShaderNodeTexImage')).image = image
+    for output, input in (('Color', 'Base Color'), ('Alpha', 'Alpha')):
+        tree.links.new(read.outputs[output], tree.nodes['Principled BSDF'].inputs[input])
+reader, taken = module['File'].read, []
+def noted(file):  # Its images taken ahead, none where Blender is to read them
+    taken.append(reader(file) and os.path.basename(file.path))
+    return taken[-1] and file
+module['File'].read = noted
+ahead = exported().requests.getvalue()
+assert {*taken} == {None, *(os.path.basename(image.filepath) for image in own)}, ('files read ahead', taken)
+taken.clear(), [image.pixels[:1] for image in own]  # Now each decoded by Blender
+assert exported().requests.getvalue() == ahead and not {*taken} - {None}, 'files read ahead as Blender decodes them'
+module['File'].read = reader
+bpy.context.window.scene = scene
 # An engine persistent data keeps renders on the device the preference changed to since, as a new engine does
 scene.render.use_persistent_data, preferences.device = True, 'OPTIX'
 optix = numpy.array(shot().pixels)
