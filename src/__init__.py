@@ -3246,7 +3246,7 @@ def shade(material, program, filler=False):
     # Its closures, where its Mix and Add Shaders keep more than one of weight not 0: each one's surface and weight
     # programs first, which the CLOSURES steps starting its own program name, with their count
     mixed = weighed(closures(output.inputs['Surface']) if output and not filler else ())
-    prefix, shut = [], True  # Shut: every closure opaque, a shadow ray then passing none of the mix
+    prefix, shut, glass = [], True, False  # Shut: every closure opaque, a shadow ray then passing none of the mix
     for weight, part, alpha in mixed if len(mixed) > 1 else ():
         parts = composed(displaced(part))[1]
         # Its normal not shaded: its slot keeps its material and weight, the walk bends it by the row's. Its other
@@ -3258,12 +3258,13 @@ def shade(material, program, filler=False):
         parts[0] = ('NORMAL',)
         reads = [*parts, alpha]
         closure = program(program(parts, reads, emitted=False), reads, cut=False)
-        shut = shut and bool(closure[2] & 1)
+        shut, glass = shut and bool(closure[2] & 1), glass or bool(closure[2] & 64)
         prefix.append((CODES['CLOSURES'], closure[1], program([*BLACK[:4], weight, *BLACK[5:]])[1], len(mixed)))
     whole = attribute[:]  # Covering whole, its closures' Alphas in their weights
     if prefix and any(nonzero(fold(('SUBTRACT', 1, alpha))) for *_, alpha in mixed): whole[9] = 1
     # Cut first, so the bakes the cut makes come before the row
     row = program(program(whole, attribute, emitted=False), attribute, cut=False, prefix=prefix, shut=shut)
+    row = *row[:2], row[2] | 512 * glass  # Smooth glass among its closures
     # Light sampling reads the emission alone, its colors associated as in the row's program
     return *row, program([*BLACK[:4], base[4], *BLACK[5:]], [*base, *volume])[1]
 
@@ -3335,7 +3336,8 @@ def settings(scene, viewport, device, width, height):
     bounces, *limits = light_paths(scene)
     return q.restir, q.decorrelation, q.neighbors, bounces, q.paths, (device == 'OPTIX') * q.denoise * (
         0 if chosen and not upscaled else 1 + viewport + upscaled), 1 << q.noise_size.bit_length() - 1, *limits, \
-        q.manifold * q.manifold_guesses, q.light_paths and 1 | min(q.light_path_count, 1 << 29) << 2, \
+        q.manifold * q.manifold_guesses, (q.light_paths or q.manifold) and q.light_paths | min(q.light_path_count,
+        1 << 29) << 2, \
         [*UPSCALES].index(scene.flex_preview_denoising_upscale_quality) if upscaled else 0, width, height
 
 # What bidirectional tracing cannot trace as path tracing does, where a scene has it, path tracing then traced in its
@@ -3522,12 +3524,14 @@ class Flex(bpy.types.RenderEngine):
         self.tints = {}  # Of each object the renderer was last started on, its color and pass index
         self.skipped = set()  # Of SKIPPED, those reported
         self.fallen = []  # Why the last view was path traced where bidirectional tracing was asked, as reported
+        self.lit = False  # Whether the last view was traced bidirectionally for its caustics, as reported
         self.slots = {}  # First triangle, triangle count and key of each instance exported, by its index
         self.varying = set()  # Of those, the ones whose volume varies: their bounds, made where they are, made anew
         self.alone = set()  # Of those, the volumes alone, which the camera's second slot may start in
         self.parents = {}  # Of each volume, the innermost larger one of its kind holding it
         self.volumes = {}  # Of each instance exported filling a volume, by its index: its triangles' BVH in the world and
         # its first triangle of a material filling it
+        self.unsolved = set()  # Of those, the ones within smooth glass, bumped or mixed, that manifold sampling can't solve
         self.box = 2 ** 32 - 1  # The instance of the world's box, none without a world volume
         self.held = None  # Of the world's box: what it holds but the camera, and its extent
         self.panoramic = False  # Whether the scene's camera is panoramic, which a step tells the renderer
@@ -3965,13 +3969,14 @@ class Flex(bpy.types.RenderEngine):
             opaque = scalar(9) == 1 and (scalar(6) not in (None, 1) or scalar(5) == 0) and (not prefix or shut)
             # A caster of manifold sampling, whose paths through it the walk drops for SMS's: only where SMS evaluates
             # the very BSDF the walk would there, whatever the point: one closure covering whole, of transmission,
-            # ior and low roughness constant, its normal neither mapped nor bumped, isotropic and uncoated
-            caster = (not prefix and scalar(9) == 1 and scalar(5) not in (None, 0) and scalar(6) not in (None, 1)
+            # ior and low roughness constant, its normal neither mapped nor bumped, isotropic and uncoated. Glass so but
+            # mapped, bumped or mixed (shade()) is marked in bit 9: its caustics are bidirectional tracing's (ask())
+            glassy = (not prefix and scalar(9) == 1 and scalar(5) not in (None, 0) and scalar(6) not in (None, 1)
                 and scalar(3) is not None and scalar(3) <= 0.15 and isinstance(surface[0], tuple)
-                and surface[0] == ('NORMAL',) and not (len(surface) > 16 and marks(surface[16], 'ANISOTROPIC'))
+                and not (len(surface) > 16 and marks(surface[16], 'ANISOTROPIC'))
                 and not (len(surface) > 25 and marks(surface[25], 'COAT')))
             hints[first] = max(emitted, 1e-6 if isinstance(surface[4], tuple) else 0)
-            return hints[first], first, int(opaque) | (64 * int(caster))
+            return hints[first], first, int(opaque) | (glassy and (64 if surface[0] == ('NORMAL',) else 512))
         rows = {None: program(GRAY)}  # Rows of the surface each material renders; an empty slot renders gray
         subsurface = set()  # Materials whose subsurface scattering asked for their object's closedness: on open objects
         variant = lambda material: (material, None) if material in subsurface and not SEALING['closed'] else material
@@ -4031,6 +4036,7 @@ class Flex(bpy.types.RenderEngine):
                 rows[key or keyed(*context)] = record
             return rows
         slots, volumes = [], {}  # Index, triangle count and key of each instance exported; BVHs of those filling volumes
+        unsolved = set()  # Of those, the ones within smooth glass whose caustics manifold sampling can't solve
         lone, centers, blocks = set(), {}, {}  # Of those, the volumes alone, whose medium adds to the one around it;
         # their boxes' centers and whether volume objects; their rows, which a linked duplicate or strands don't pipe
         varying = set()  # Those whose volume varies, bounded inside where they are: moved, exported anew
@@ -4418,6 +4424,7 @@ class Flex(bpy.types.RenderEngine):
             if i in volumes:  # A volume alone, no surface bounding it: bit 16, its faces the walk's second slot's alone
                 materials[-1][:, 3] += 16 * numpy.array(alone)[numpy.minimum(index, len(alone) - 1)]  # Bits unset as yet
                 lone.update((i,) * all(alone)), blocks.update({i: materials[-1]})
+                unsolved.update((i,) * any(int(row[2]) & 512 for row in shades))
                 low, high = extent(positions)
                 centers[i] = (low + high) / 2, ob.type == 'VOLUME', float(numpy.prod(high - low))
                 # Of one a surface bounds, its inner shell's faces, bit 32, by material slot: past most of 32 of the
@@ -4618,7 +4625,7 @@ class Flex(bpy.types.RenderEngine):
         for i in [i for i in lone if not centers[i][1] and holding(volumes[i][0], i, centers)]:
             lone.discard(i), numpy.subtract(blocks[i][:, 3], 16, blocks[i][:, 3],
                 where=blocks[i][:, 3] % 32 >= 16)
-        self.alone = lone
+        self.alone, self.unsolved = lone, unsolved
         # Of each volume, the innermost larger other of its kind (alone or not) holding its box's center: its parent,
         # the key of its first triangle filling one, which leaving the volume enters
         self.parents = {i: parent for i in centers if (parent := parent_of(i, centers, volumes, lone)) is not None}
@@ -4710,10 +4717,6 @@ class Flex(bpy.types.RenderEngine):
         # from the origin, the shift in their direction
         # Bidirectional without ReSTIR, where the scene allows it, else path tracing as set
         self.name_skipped()
-        if settings[13] and self.unidirectional(ortho, panorama(camera, width, height)[0] != 0, settings[5] == 3):
-            settings = (*settings[:13], 0, *settings[14:])
-        elif settings[13]: settings = (0, 0, *settings[2:13], settings[13] | 2 * bool(self.volumes or self.box !=
-            2 ** 32 - 1), *settings[14:])  # And whether the scene has volumes, which light paths start in
         center = (-x * projection[0][3] - y * projection[1][3] if ortho
             else x * projection[0][2] + y * projection[1][2] - back)
         # Rays start on the near plane, at its depth along the view: the clip start, which a viewport's orthographic one
@@ -4724,6 +4727,17 @@ class Flex(bpy.types.RenderEngine):
         # The volume the rays start in: of an instance filling one that a ray up from the near plane's center leaves an
         # odd number of times, its first triangle of a material filling it, or none
         held = [(i, first) for i, (tree, first) in self.volumes.items() if inside(tree, matrix.translation - back * near)]
+        # From within a medium behind glass that manifold sampling can't solve, all light comes through that glass: with
+        # caustics on by light paths too, whose weights count none twice
+        lit = settings[12] and not settings[13] & 1 and any(i in self.unsolved for i, _ in held)
+        settings = (*settings[:13], settings[13] | 1 if settings[13] & 1 or lit else 0, *settings[14:])
+        if settings[13] and self.unidirectional(ortho, panorama(camera, width, height)[0] != 0, settings[5] == 3):
+            settings = (*settings[:13], 0, *settings[14:])
+        elif settings[13]: settings = (0, 0, *settings[2:13], settings[13] | 2 * bool(self.volumes or self.box !=
+            2 ** 32 - 1), *settings[14:])  # And whether the scene has volumes, which light paths start in
+        if (lit := bool(lit and settings[13])) and not self.lit: self.report({'INFO'}, 'Flex: traced bidirectionally for '
+            'High Fidelity Caustics, as the camera is in a medium within smooth glass that is bumped or mixed')
+        self.lit = lit
         held = [(i, first) for i, first in held if not any(self.parents.get(j) == i for j, _ in held)]  # Innermost
         medium = next((self.slots[i][0] + first for i, first in held if i not in self.alone), 2 ** 32 - 1)
         alone = next((self.slots[i][0] + first for i, first in held if i in self.alone), 2 ** 32 - 1)  # Its own slot
