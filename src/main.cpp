@@ -180,6 +180,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         if (std::filesystem::exists(argv[4])) std::filesystem::remove_all(argv[2], absent);
         else if (*argv[2]) failed = compileNative(argv[2], argv[3][0] == '1', argv[4], argv[5], argv[6]);
         if (failed && !own) return failed;
+        boundNative(std::filesystem::path(argv[4]).parent_path(), NATIVE_BYTES); // Its own set held, so kept
         if (decided.exchange(true)) return 0; // Its renderer gone, not the survivor: no GPU context, no modules
         // Its PTX stored, one helper's GPU context at a time for the user, whoever its renderer and whatever its
         // cache, the survivor among them: by a lock of the shared directory. It waits holding no GPU memory, and
@@ -368,6 +369,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         std::string ptx;
         OptixModule regenModule; std::string regenPtx; // Its regenerating raygen's and walk's, of the native PTX's half
         std::string cached; // A native tier's PTX in the cache, which keys its programs, options and op set
+        int held = -1; // That PTX, open and locked shared while the tier lives, so that boundNative leaves its set
         struct Wave { OptixModule module; OptixProgramGroup groups[6]; OptixPipeline pipeline; bool failed; };
         Wave waves[2]; std::string wavePtx; // One wave module per ReSTIR mode (off/on, bound in params.restir)
         // Its bidirectional module, of the built-in PTX at the tier's op set, compiled once a bidirectional view asks:
@@ -712,6 +714,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         if (tier->regenModule) CHECK(optixModuleDestroy(tier->regenModule));
         for (Tier::Wave& w : tier->waves) if (w.module) CHECK(optixModuleDestroy(w.module));
         if (tier->bdpt.module) CHECK(optixModuleDestroy(tier->bdpt.module));
+        if (tier->held >= 0) close(tier->held);
         delete tier;
     };
     std::future<void> linking; // A module's programs and pipeline, compiled at once, linked beside its scene's load
@@ -983,7 +986,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         char key[17]; // Its source's, of this build, its options and its op set
         std::snprintf(key, sizeof(key), "%016zx", std::hash<std::string>{}(text + char('0' + 2 * exact + rare)
             + words[0] + ',' + words[1] + nativeBuild()));
-        cached = cache + "/flex-native-" + key + ".ptx";
+        cached = cache + "/" + NATIVE_SET + key + ".ptx";
         char dir[] = "/tmp/flex-native-XXXXXX";
         if (programs.empty() || stored() || !mkdtemp(dir)) return false;
         helping = dir;
@@ -1039,9 +1042,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 if (regenerating && !native->regenPtx.empty() && !native->regenModule) beginRegen(*native);
                 return;
             }
-            if (FILE* file = std::fopen(cached.c_str(), "rb")) {
-                std::fclose(file);
-                native = new Tier{.params = special->params, .ptx = read(cached), .cached = cached};
+            const int held = open(cached.c_str(), O_RDONLY | O_CLOEXEC);
+            flock(held, LOCK_SH | LOCK_NB);
+            if (const std::string ptx = read(cached); !ptx.empty()) {
+                std::error_code absent; // Its use, by which boundNative keeps it
+                std::filesystem::last_write_time(cached + ".modules",
+                    std::filesystem::file_time_type::clock::now(), absent);
+                native = new Tier{.params = special->params, .ptx = ptx, .cached = cached, .held = held};
                 give(begin(*native));
                 native->regenPtx = read(cached + ".regen"); // Its regenerating half
                 // Its wavefront half, which a trial compiles as it wants waves
@@ -1049,7 +1056,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 // Its regenerating module begun beside its own, so that a regenerating view's launches regenerate as
                 // the native tier takes over, not a module's compile later
                 if (regenerating && !native->regenPtx.empty()) beginRegen(*native);
-            }
+            } else if (held >= 0) close(held);
         };
         int status;
         // Its native modules compiled and cached by its helper, which compiles the tier's wave half on: adopted now
