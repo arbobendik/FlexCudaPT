@@ -782,6 +782,15 @@ for value.outputs[0].default_value, due in ((1.5, 1), (-0.5, 0), (0.25, 0.25)):
     weights = [constant(weight) for weight, *_ in mixed]
     assert numpy.allclose((constant(surface[9]), constant(surface[4])), (due, 2 * due)) and min(weights) >= 0 and \
         numpy.isclose(sum(weights), 1), ('alpha beyond', value.outputs[0].default_value, surface[9], weights)
+# So of a Principled's other shares, metallic, transmission, roughness and more; its sheen's weight has no most
+for name in (shares := module['SHARES'] - {'Alpha'}): solid.inputs[name].default_value = 0.5
+for name in sorted(shares):
+    link, seen = beyond.links.new(value.outputs[0], solid.inputs[name]), []
+    folded = lambda part: [*map(folded, part)] if isinstance(part, list) else module['fold'](part)
+    for value.outputs[0].default_value in (1, 1.5, 0, -0.5):
+        seen.append(repr(folded(module['resolve'](faded.inputs[1]))))
+    assert (seen[0] == seen[1]) == (name != 'Sheen Weight') and seen[2] == seen[3] != seen[0], ('share beyond', name)
+    beyond.links.remove(link)
 # A color in a shader's place, linked itself or out of a group, emits and is no closure: a Principled beside it is alone
 swatch = bpy.data.node_groups.new('colored', 'ShaderNodeTree')
 swatch.interface.new_socket('Color', in_out='OUTPUT', socket_type='NodeSocketColor')

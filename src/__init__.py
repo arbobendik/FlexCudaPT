@@ -150,6 +150,9 @@ LIVE = (10, 11, 12, 19)
 # reflect nothing, and rays pass through a portal without a position or direction; any other shader is diffuse. The
 # Translucent BSDF's color, which its diffuse lobe transmits, is the surface's translucent color, and the Sheen BSDF's
 # color the surface's sheen color, over a black base.
+# Inputs of theirs counting within 0 and 1 alone, as Cycles', but the sheen's weight, which has no most
+SHARES = {'Alpha', 'Metallic', 'Roughness', 'Transmission Weight', 'Subsurface Weight', 'Sheen Weight',
+    'Sheen Roughness', 'Coat Weight', 'Coat Roughness'}
 SHADERS = {'BSDF_PRINCIPLED': ('Base Color', 'Metallic', 'Roughness', 'Emission Color', 'Emission Strength',
         'Transmission Weight', 'IOR'), 'BSDF_METALLIC': ('Base Color', 1, 'Roughness', 0, 0, 0, 1.5),
     'EEVEE_SPECULAR': ('Base Color', 0, 'Roughness', 'Emissive Color', 1, 'Transparency', 1.5),
@@ -2550,19 +2553,22 @@ def animated(socket):  # Whether the socket's value is keyframed or driven, whic
     bag = data and data.action and anim_utils.action_get_channelbag_for_slot(data.action, data.action_slot)
     return bool(data and (data.drivers.find(path) or bag and bag.fcurves.find(path)))
 
+def floating(value):  # Whether it reads a float image, whose pixels its bounds take, too many to at each export
+    return any(isinstance(x, ImageRead) and x.node.image and x.node.image.is_float for e in walked([value])
+        for x in e[1:])
+
 def unit(socket, groups):  # Whether its value stays within 0 and 1, by the output linked, or by its bounds
     node, name = next(((link.from_node, link.from_socket.name) for link in socket.links if link.is_valid and not (
         link.is_muted or link.from_node.mute)), (None, ''))
     if node and (node.type == 'FRESNEL' or node.type == 'LAYER_WEIGHT' and not node.inputs['Normal'].is_linked or
         (node.type, name[:3]) in (('NEW_GEOMETRY', 'Bac'), ('LIGHT_PATH', 'Is ')) or node.type == 'TEX_IMAGE' and
-        node.image and node.image.source == 'FILE' and node.image.file_format == 'PNG' and not node.image.is_dirty and
-        node.image.colorspace_settings.name in ('sRGB', 'Non-Color')): return True
+        node.image and node.image.source == 'FILE' and node.image.file_format in ('PNG', 'JPEG') and not
+        node.image.is_dirty and node.image.colorspace_settings.name in ('sRGB', 'Non-Color')): return True
     if node and node.type == 'MIX' and node.clamp_factor and node.data_type in ('FLOAT', 'RGBA') and node.blend_type \
             == 'MIX':  # Between its two
         return all(unit(input, groups) for input in node.inputs if input.enabled and input.name in 'AB')
     value = fold(resolve(socket, groups))
-    if any(isinstance(x, ImageRead) and x.node.image and x.node.image.is_float for e in walked([value]) for x in e[1:]):
-        return False  # Its pixels, which its bounds take, too many to read at each export
+    if floating(value): return False
     box = bounds(value, {}, {})
     return (box[0] >= 0).all() and (box[1] <= 1).all()
 
@@ -2703,8 +2709,13 @@ def resolve(socket, groups=()):
     # An input an option hides reads as under the option showing it, the closest Flex renders: Subsurface Scattering's
     # IOR and roughness, which Christensen-Burley and Random Walk (Skin) hide, as Random Walk reads them
     hidden = ('IOR', 'Roughness') if node.type == 'SUBSURFACE_SCATTERING' else ()
-    get = lambda name, default=0: next(resolve(input, groups) for input in node.inputs if input.name == name) \
-        if name in node.inputs or name in hidden else default
+    def get(name, default=0):
+        if name not in node.inputs and name not in hidden: return default
+        input = next(input for input in node.inputs if input.name == name)
+        value = resolve(input, groups)
+        if name not in SHARES or not input.is_linked or unit(input, groups) or name != 'Alpha' and floating(value):
+            return value  # A float image's as it is, but an Alpha's: its limit would bake it anew, where it's plain
+        return fold(('MAXIMUM', 0, value) if name == 'Sheen Weight' else clamp(value))
     if node.type == 'GROUP_INPUT': value = resolve(groups[-1].inputs[index], groups[:-1])
     elif node.mute or not (node.type in NODES or node.type == 'GROUP' or output.type == 'SHADER'):
         if not node.mute and node.type not in ('VALUE', 'RGB'): skipped(node)
@@ -2825,7 +2836,6 @@ def resolve(socket, groups=()):
         # Transmitting and refracting by the share of the energy not metallic, as Cycles' shaders mix it. A volume
         # shader's Alpha is its Draine phase's α, which covers nothing
         alpha = 1 if hasattr(node, 'phase') else get('Alpha', 1)
-        if 'Alpha' in node.inputs and not unit(node.inputs['Alpha'], groups): alpha = clamp(alpha)  # As Cycles
         value = [get('Normal', ('NORMAL',)), albedo, metallic, roughness,
             ('MULTIPLY', ('MULTIPLY', emissive, strength), alpha), ('MULTIPLY', transparency, ('SUBTRACT', 1,
             metallic)), ('ADD', 1, ('MULTIPLY', ('SUBTRACT', ior, 1), ('SUBTRACT', 1, metallic))),
@@ -3060,6 +3070,8 @@ class Default:  # An input at its value, linked to nothing, as resolve() reads i
     links, is_output, enabled, id_data = (), False, True, types.SimpleNamespace(animation_data=None)
     def __init__(self, name, type, value): self.name, self.type, self.default_value = name, type, value
     def path_from_id(self, prop): return prop
+    @property
+    def is_linked(self): return bool(self.links)
 class Inputs(list):  # A node's inputs, by order and by name
     def __contains__(self, name): return any(input.name == name for input in self)
     def __getitem__(self, key): return next(i for i in self if i.name == key) if isinstance(key, str) else \
