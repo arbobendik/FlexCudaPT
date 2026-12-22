@@ -58,10 +58,12 @@ template <class F> __device__ float3 each(float3 a, float3 b, F f) {
 __device__ float3 floorf(float3 a) { return make_float3(floorf(a.x), floorf(a.y), floorf(a.z)); }
 __device__ float3 fabsf(float3 a) { return make_float3(fabsf(a.x), fabsf(a.y), fabsf(a.z)); }
 __device__ int rem(int a, int b) { return a % b; } // Slang's % is undefined of negative numbers on Vulkan
-// shared.h's parameters: a structure, a scalar a function changes, an array it changes
+// shared.h's parameters: a structure, a scalar a function changes, an array it changes, one it fills
 #define IN(T) const T&
 #define REF(T) T&
 #define INOUT
+#define OUT
+#define ZEROED(array)
 #include "shared.h"
 __device__ float3 fromHsl(float3 c) {
     const float3 n = make_float3(fabsf(c.x * 6 - 3) - 1, 2 - fabsf(c.x * 6 - 2), 2 - fabsf(c.x * 6 - 4));

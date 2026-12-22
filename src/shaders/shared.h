@@ -90,7 +90,8 @@ __device__ void pcg(INOUT unsigned v[4], int dims) {
     for (int k = 0; k < dims; ++k) v[k] &= 0x7FFFFFFF;
 }
 // Voronoi cell's point offset into o, and its color: lookup3 in 1D, signed PCG in 2D to 4D
-__device__ float3 site(const int c[4], int dims, INOUT float o[4]) {
+__device__ float3 site(const int c[4], int dims, OUT float o[4]) {
+    ZEROED(o);
     if (dims == 1) return make_float3(o[0] = hashed(1, c[0]), hashed(2, c[0], 1), hashed(2, c[0], 2));
     unsigned v[4] = {unsigned(c[0]), unsigned(c[1]), unsigned(c[2]), unsigned(c[3])}, u[4] = {v[0], v[1], 0, 0};
     pcg(v, dims);
@@ -145,11 +146,12 @@ __device__ Cell voronoi(const float q[4], int dims, float3 kind, float3 extra) {
 }
 // From the point to the point of the cell at offset from its own
 __device__ void vectorTo(const int cell[4], const float local[4], int dims, float randomness, const int offset[4],
-    INOUT float v[4]) {
+    OUT float v[4]) {
     int c[4] = {};
     float o[4];
     for (int k = 0; k < dims; ++k) c[k] = cell[k] + offset[k];
     site(c, dims, o);
+    ZEROED(v);
     for (int k = 0; k < dims; ++k) v[k] = offset[k] + o[k] * randomness - local[k];
 }
 // Distance of a point to its Voronoi cell's edge, or the cell's n-sphere radius

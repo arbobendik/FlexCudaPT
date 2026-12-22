@@ -176,6 +176,8 @@ float cospi(float x) { return cos(PI * (x - 2 * round(x / 2))); }
 #define IN(T) const T
 #define REF(T) inout T
 #define INOUT inout
+#define OUT out
+#define ZEROED(array) array = {0, 0, 0, 0} // Slang takes no parameter out only partly filled
 #include "shared.h"
 float3 fromHsl(float3 c) {
     const float3 n = float3(abs(c.x * 6 - 3) - 1, 2 - abs(c.x * 6 - 2), 2 - abs(c.x * 6 - 4));
