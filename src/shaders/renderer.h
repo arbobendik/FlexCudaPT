@@ -81,6 +81,7 @@ template <bool, typename T, typename E> struct OptField { using type = T; };
 template <typename T, typename E> struct OptField<false, T, E> { using type = E; };
 template <int Tag, typename T, int Num = 0, int Den = 1> struct ConstV {
     constexpr ConstV() = default; __device__ constexpr ConstV(T) {} __device__ ConstV& operator=(T) { return *this; }
+    template <int A, int B, int C> __device__ constexpr ConstV(ConstV<A, T, B, C>) { static_assert(Num * C == B * Den); }
     __device__ constexpr operator T() const { return T(Num) / Den; }
 };
 template <int Tag, int X, int Y = X, int Z = X, int Den = 1> struct ConstF3 {
@@ -107,7 +108,8 @@ template <int Tag, int X, int Y = X, int Z = X, int Den = 1> struct ConstF3 {
 #define FALSE_B(t) bool
 #endif
 struct Surface {
-    float3 normal, albedo; float metallic, roughness; float3 emissive; float transparency, ior;
+    float3 normal, albedo; OPT_V(METAL, float, 36, 0) metallic; float roughness; float3 emissive;
+    float transparency, ior;
     OPT_F3(SPECULAR, 1, 1) tint; OPT_V(SPECULAR, float, 2, 1) level; float coverage; float3 absorption; float density;
     float3 scatter; OPT_F3(TRANSLUCENT, 3, 0) translucent; OPT_F3(SHEEN, 4, 0) sheen;
     OPT_V(SHEEN, float, 5, 1, 2) sheen_roughness; OPT_V(ANISOTROPIC, float, 6, 0) anisotropy;
@@ -122,7 +124,8 @@ struct Surface {
 // its dispersion, k = Scale / Abbe, none at 0; and its coat's weight, none at 0, roughness, IOR, tint and normal, the
 // shading normal at 0
 struct BSDFMaterial {
-    float3 albedo, emissive; float roughness, metallic, transmission, ior; ONE_F3(18) absorption;
+    float3 albedo, emissive; float roughness; OPT_V(METAL, float, 37, 0) metallic; float transmission, ior;
+    ONE_F3(18) absorption;
     OPT_F3(SPECULAR, 19, 1) specular_tint{1, 1, 1}; OPT_V(SPECULAR, float, 20, 1) specular_level = 1;
     OPT_F3(TRANSLUCENT, 21, 0) translucent{0, 0, 0}; OPT_F3(SHEEN, 22, 0) sheen{0, 0, 0};
     OPT_V(SHEEN, float, 23, 1, 2) sheen_roughness = 0.5f; OPT_V(ANISOTROPIC, float, 24, 0) anisotropy = 0;
