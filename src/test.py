@@ -6560,6 +6560,57 @@ bsdf.inputs['Base Color'].default_value, bsdf.inputs['Specular IOR Level'].defau
 bpy.data.meshes['limited sky'].shade_smooth()
 limited('sky', scene.world, [(n, 2 / 3 * (1 - 0.4 ** (min(n, 6) + 1))) for n in (1024, 0, 1, 2, 3)])
 preferences.device = device
+
+# Each view of a render of several is the picture its own camera gives alone: stereo's eyes 1 apart, parallel, and off
+# their axes, turned in by a shift alone, so that what lies at the convergence distance is at the same place in both; and
+# two cameras named by the views' suffixes, one far off, in a world of fog, which holds them both, also where they go
+# while the shutter is open; blurred alike too
+def eyed():
+    global scene
+    scene, sides = opened('eyes', (0.2, 0.3, 0.5)), ('_L', '_R')
+    render_, scene.flex_samples, scene.flex_denoise = scene.render, 16, False
+    square = shape('eyes', lambda bm: bmesh.ops.create_cube(bm, size=0.8), (0, 0, 0))
+    square.inputs['Emission Strength'].default_value = 1
+    slide = bpy.data.objects['eyes'].driver_add('location', 1).driver
+    fog = scene.world.node_tree.nodes.new('ShaderNodeVolumeScatter')
+    fog.inputs['Density'].default_value = 0.05
+    middle = add(bpy.data.cameras.new('eyes'), (0, 0, 3))
+    apart = [add(bpy.data.cameras.new('eyes' + side), (0, 0, 3)) for side in sides]
+    travel = [camera.driver_add('location', 2).driver for camera in apart]
+    stereo, sensor = middle.data.stereo, middle.data.lens / middle.data.sensor_width
+    stereo.interocular_distance, stereo.pivot, stereo.convergence_distance = 1, 'CENTER', 3
+    render_.image_settings.views_format = 'INDIVIDUAL'
+    read = lambda path: numpy.array(bpy.data.images.load(path).pixels).reshape(SIZE, SIZE, 4)[..., :3]
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for case, foggy, blurred in (('PARALLEL', False, False), ('OFFAXIS', False, True), ('CAMERAS', True, False),
+                ('TRAVEL', True, True)):
+            for link in fog.outputs[0].links: scene.world.node_tree.links.remove(link)
+            if foggy: scene.world.node_tree.links.new(fog.outputs[0], scene.world.node_tree.nodes['World Output'].inputs[
+                'Volume'])
+            render_.use_motion_blur, slide.expression = blurred, 'frame * 0.2' if blurred else '0'
+            own = case in ('CAMERAS', 'TRAVEL')
+            for camera, away, x, shift in zip(apart, travel, (-0.5, 0.5), (0.5 / 3 * sensor, -0.5 / 3 * sensor)):
+                camera.location.x = 9 * x if own else x
+                away.expression = f'{6 - x if own else 3} + (frame - 1) * {8 * (case == "TRAVEL")}'
+                camera.data.shift_x = shift if case == 'OFFAXIS' else 0
+            render_.use_multiview, alone = False, []
+            for scene.camera in apart: alone.append(render())
+            render_.use_multiview, render_.views_format = True, 'MULTIVIEW' if own else 'STEREO_3D'
+            if not own: scene.camera, stereo.convergence_mode = middle, case
+            bpy.ops.render.render(scene=scene.name, write_still=True)
+            seen = [read(render_.filepath.replace('.exr', side + '.exr')) for side in sides]
+            print('EYES', preferences.device, case, [float(numpy.abs(a - b).max()) for a, b in zip(seen, alone)],
+                [float(a.mean()) for a in seen], flush=True)
+            assert numpy.allclose(seen, alone, atol=1e-4) and numpy.min(seen, (1, 2)).max() > 0 and numpy.abs(
+                seen[0] - seen[1]).max() > 0.1, ('views', preferences.device, case)
+eyed()
+# Of a panorama whose eyes turn with the direction seen, spherical stereo, which Flex does not trace, the report names it
+scene.render.views_format, scene.camera = 'STEREO_3D', bpy.data.objects['eyes']
+for scene.camera.data.type, spherical in (('PANO', True), ('PANO', False), ('PERSP', True)):
+    scene.camera.data.stereo.use_spherical_stereo = spherical
+    assert ('spherical stereo' in module['unread'](types.SimpleNamespace(scene=scene, mode='RENDER'), [], [])) == (
+        spherical and scene.camera.data.type == 'PANO'), ('spherical stereo named', scene.camera.data.type, spherical)
+preferences.device = device
 # A panorama's Window coordinates are its u and v: under a world colored by them each pixel holds its own, on OptiX and
 # Vulkan
 scene = opened('panorama window', (1, 1, 1))
