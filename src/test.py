@@ -912,13 +912,13 @@ for name in sorted(shares):
         seen.append(repr(folded(module['resolve'](faded.inputs[1]))))
     assert (seen[0] == seen[1]) == (name != 'Sheen Weight') and seen[2] == seen[3] != seen[0], ('share beyond', name)
     beyond.links.remove(link)
-# A color in a shader's place, linked itself or out of a group, emits and is no closure: a Principled beside it is alone
+# A color in a shader's place, linked itself or out of a group, emits and is no closure: a Diffuse beside it is alone
 swatch = bpy.data.node_groups.new('colored', 'ShaderNodeTree')
 swatch.interface.new_socket('Color', in_out='OUTPUT', socket_type='NodeSocketColor')
 swatch.links.new(swatch.nodes.new('ShaderNodeRGB').outputs[0], swatch.nodes.new('NodeGroupOutput').inputs[0])
 (grouped := beyond.nodes.new('ShaderNodeGroup')).node_tree = swatch
-# A new Principled: the one above is left transmitting, whose rest of the weight a black Diffuse takes
-beyond.links.new(beyond.nodes.new('ShaderNodeBsdfPrincipled').outputs[0], faded.inputs[1])
+# A Diffuse: the Principled above is left transmitting, whose rest of the weight a black Diffuse takes
+beyond.links.new(beyond.nodes.new('ShaderNodeBsdfDiffuse').outputs[0], faded.inputs[1])
 for node in (beyond.nodes.new('ShaderNodeRGB'), grouped):
     beyond.links.new(node.outputs[0], faded.inputs[2])
     mixed = module['weighed'](module['closures'](beyond.nodes['Material Output'].inputs['Surface']))
@@ -5883,7 +5883,8 @@ for unsampled.world.flex_sample_light, sampled in ((True, (4, 2)), (False, (0, 0
 # A material's Mix and Add Shaders keep their closures, each its surface and weight programs, which CLOSURES steps
 # starting its own program name with their count: Diffuse and Glossy mixed by 0.3 two of weights 0.7 and 0.3, by 0 one
 # (none named), added two of weight 1, mixed again with a third three, by a texture two of weights read per hit, and an
-# Emission mixed in none of its own; without mixes no step
+# Emission mixed in none of its own, a smooth Diffuse then drawn as one surface, but others, whose roughness, metallic,
+# IOR and size the Emission would fade, beside a black Diffuse of its weight; without mixes no step
 def closured(link):  # The plane's closures as piped: per CLOSURES step its weight program's pushed values, or None
     shown, mixes, bm = bpy.context.window.scene, opened('closures'), bmesh.new()
     bmesh.ops.create_grid(bm, size=0.5, calc_uvs=True)
@@ -5937,13 +5938,18 @@ textured = closured(mixed(lambda nodes, links, to: links.new(nodes.new('ShaderNo
 assert [count for count, _ in textured] == [2, 2] and all(w is None for _, w in textured), ('closures per hit',
     textured)
 assert closured(mixed(0.5, 'ShaderNodeBsdfDiffuse', 'ShaderNodeEmission')) == [], 'closures emission'
+for kind in ('Principled', 'Glossy', 'Toon'):
+    beside = closured(mixed(0.3, f'ShaderNodeBsdf{kind}', 'ShaderNodeEmission'))
+    assert [count for count, _ in beside] == [2, 2] and 0.7 in beside[0][1] and 0.3 in beside[1][1], (
+        'closures beside an emission', kind, beside)
 assert closured(lambda nodes, links, to: links.new(nodes.new('ShaderNodeBsdfDiffuse').outputs[0], to)) == [], \
     'closures none'
 
 # A Mix Shader's closures shade as Cycles sums them, not as one surface of their mixed attributes: a red Diffuse and a
 # smooth white Glossy mixed by 0.5, lit by a slanting sun and seen straight down, render half of each alone's light per
 # channel, green near none as the Glossy reflects the sun away; mixed attributes, half metallic with the diffuse
-# albedo (1, 0.5, 0.5), show green. On both backends, 16 pixels a side
+# albedo (1, 0.5, 0.5), show green. And the Glossy mixed by 0.5 with an Emission of strength 0 half of its light, where
+# faded to half metallic of roughness 0.525 it shows the sun. On both backends, 16 pixels a side
 def mixshaded():
     shown, lit, was = bpy.context.window.scene, opened('mix shaded', sky=(0, 0, 0)), preferences.device
     lit.flex_restir, lit.flex_samples = False, 64
@@ -5965,15 +5971,20 @@ def mixshaded():
     diffuse.inputs['Color'].default_value, glossy.inputs['Roughness'].default_value = (1, 0, 0, 1), 0.05
     glossy.inputs['Color'].default_value = (1, 1, 1, 1)
     links.new(diffuse.outputs[0], mix.inputs[1]), links.new(glossy.outputs[0], mix.inputs[2])
-    mix.inputs[0].default_value = 0.5
+    (dark := nodes.new('ShaderNodeEmission')).inputs['Strength'].default_value = 0
+    dimmed = nodes.new('ShaderNodeMixShader')
+    links.new(glossy.outputs[0], dimmed.inputs[1]), links.new(dark.outputs[0], dimmed.inputs[2])
+    mix.inputs[0].default_value = dimmed.inputs[0].default_value = 0.5
     for preferences.device in ('OPTIX', 'VULKAN'):
         seen = {}
-        for name, shader in (('diffuse', diffuse), ('glossy', glossy), ('mix', mix)):
+        for name, shader in (('diffuse', diffuse), ('glossy', glossy), ('mix', mix), ('dimmed', dimmed)):
             links.new(shader.outputs[0], nodes['Material Output'].inputs['Surface'])
             seen[name] = render(lit, 16).mean((0, 1))
         due = (seen['diffuse'] + seen['glossy']) / 2
         assert numpy.isfinite(seen['mix']).all() and seen['diffuse'][0] > 0.1 and numpy.all(numpy.abs(seen['mix']
             - due) < 0.01 + 0.03 * due), ('mix shaded', preferences.device, seen)
+        assert numpy.all(numpy.abs(seen['dimmed'] - seen['glossy'] / 2) < 0.01), ('dimmed glossy', preferences.device,
+            seen)
     preferences.device = was
     bpy.context.window.scene = shown
 mixshaded()
