@@ -270,4 +270,4 @@ struct Scene {
     float* pickCdf; unsigned* pickSlots; unsigned pickCount; float* slotShares;
 };
 // A wave path's state, the walk's WaveState exactly (checked where it is stored), and the key of a path that ended
-constexpr unsigned WAVE_STATE_BYTES = 256, WAVE_RESTIR_BYTES = 240, WAVE_ENDED = 0xFFFFFFFFu;
+constexpr unsigned WAVE_STATE_BYTES = 240, WAVE_RESTIR_BYTES = 128, WAVE_ENDED = 0xFFFFFFFFu;
