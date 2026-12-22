@@ -32,11 +32,9 @@ static __device__ uint4 fcptReservoirTemporal(int2 q, unsigned layer) { // Layer
 static __device__ void fcptStoreDuplication(int2 p, uint4 value) {
     if (onImage(p)) hookScene().duplication[pixelIndex(p)] = __uint_as_float(value.x);
 }
-static __device__ Shift texelShift(uint4 v) {
-    return {make_float3(__uint_as_float(v.x), __uint_as_float(v.y), __uint_as_float(v.z)), __uint_as_float(v.w)};
-}
-static __device__ void fcptStoreShiftData(int2 p, unsigned layer, uint4 value) {
-    if (onImage(p)) hookScene().shifts[3 * pixelIndex(p) + layer] = texelShift(value);
+static __device__ void fcptStoreShiftData(int2 p, unsigned layer, uint4 v) {
+    if (onImage(p)) hookScene().shifts[3 * pixelIndex(p) + layer] = {make_float3(__uint_as_float(v.x),
+        __uint_as_float(v.y), __uint_as_float(v.z)), __uint_as_float(v.w)};
 }
 // The queue by global atomics, once per workgroup and bin
 static __device__ unsigned fcptQueueCountAdd(unsigned bin, unsigned jobs) {
