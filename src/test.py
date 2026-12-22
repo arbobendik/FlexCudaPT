@@ -558,7 +558,7 @@ dim.data.cycles.max_bounces, matte.displacement_method = 2, 'BOTH'
 dim.data.update_tag()
 matte.node_tree.links.new(matte.node_tree.nodes.new('ShaderNodeDisplacement').outputs[0], matte.node_tree.nodes[
     'Material Output'].inputs['Displacement'])
-due = {'the sky behind clear surfaces of a transparent film', 'transparent glass of the film',
+due = {'transparent glass of the film',
     '1 objects hidden from diffuse rays', '1 objects hidden from volume rays', "the bounces of lamp 'passing lamp'",
     "the displacement of 'passing over' (drawn as a bump)"}
 assert named('VIEWPORT') == due, ('passed over', module['SKIPPED'])
@@ -8986,8 +8986,9 @@ preferences.device = device
 
 # On a transparent film (Film > Transparent) the sky a camera ray meets leaves the picture, its share of the pixel off
 # the alpha: with it added back as the sky's 1 the picture is the opaque film's, whose alpha is 1; the sky lights and is
-# mirrored as before. Without and with ReSTIR, by two paths a sample, bidirectionally and denoised, whose alpha is the
-# samples', in an F12 and a viewport, of a square and a mirror
+# mirrored as before. So behind what the camera's ray passes straight: a card of holes, two layers of Alpha 0.4, whose
+# alpha is 1 - 0.6^2, and a tinted transparent surface, whose alpha is 1 less its tint's mean. Without and with ReSTIR,
+# by two paths a sample, bidirectionally and denoised, whose alpha is the samples', in an F12 and a viewport
 # An edge's pixel whose own samples all missed may hold the light of a neighbour's through ReSTIR, as the opaque film's
 # does, and the denoiser changes each picture's edges by up to 0.15 of its own
 def filmed():
@@ -8997,6 +8998,18 @@ def filmed():
     shape('filmed', lambda bm: bmesh.ops.create_grid(bm, size=0.51), (0.3, 0.2, 0))
     glossy = shape('filmed mirror', lambda bm: bmesh.ops.create_grid(bm, size=0.3), (-0.5, -0.5, 0.1))
     glossy.inputs['Metallic'].default_value, glossy.inputs['Roughness'].default_value = 1, 0
+    holes = shape('filmed card', lambda bm: bmesh.ops.create_grid(bm, size=0.1), (0.2, 0.9, 0))
+    checker = holes.id_data.nodes.new('ShaderNodeTexChecker')
+    checker.inputs['Scale'].default_value = 4
+    holes.id_data.links.new(checker.outputs['Fac'], holes.inputs['Alpha'])
+    for z in (0, 0.2):
+        shape(f'filmed veil {z}', lambda bm: bmesh.ops.create_grid(bm, size=0.25), (0.45, -0.65, z)).inputs[
+            'Alpha'].default_value = 0.4
+    pane = shape('filmed pane', lambda bm: bmesh.ops.create_grid(bm, size=0.25), (-0.65, 0.45, 0)).id_data
+    clear = pane.nodes.new('ShaderNodeBsdfTransparent')
+    clear.inputs['Color'].default_value = (0.9, 0.6, 0.3, 1)
+    pane.links.new(clear.outputs[0], pane.nodes['Material Output'].inputs['Surface'])
+    about = lambda x, y, r: tuple(slice(int(32 + 32 * c / 1.08) - r, int(32 + 32 * c / 1.08) + r) for c in (y, x))
     def seen(transparent):  # The F12's four channels and the viewport's
         scene.render.film_transparent = transparent
         render()
@@ -9017,10 +9030,23 @@ def filmed():
                 assert alpha.min() == 0 and alpha.max() == 1 and 0.2 < alpha.mean() < 0.5 and numpy.all(clear[alpha[
                     ..., 0] == 0] == 0) | denoise | restir and numpy.any((alpha > 0) & (alpha < 1)), (*at,
                     'alpha', alpha.mean())
+                for name, at_x, at_y, due in ('veil', 0.45, -0.65, 0.64), ('pane', -0.65, 0.45, 0.4):
+                    seen_alpha = alpha[about(at_x, at_y, 4)].mean()
+                    assert abs(seen_alpha - due) < 0.04, (*at, name, seen_alpha, due)
                 off = numpy.abs(clear[..., :3] + 1 - alpha - opaque[..., :3])
+                off[about(-0.65, 0.45, 10)] = 0  # Whose sky is tinted, its alpha the tint's mean
                 print('FILM', *at[1:], 'alpha', alpha.mean(), 'off by', off.max(), off.mean(), flush=True)
                 assert off.max() < (0.3 if denoise else 1e-3) and off.mean() < (0.01 if denoise else 1e-4), (*at,
                     'color', off.max(), off.mean())
+    # Alike under a black world and without bounces, where a ray at its last vertex has no light left to find
+    scene.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
+    scene.cycles.max_bounces, scene.flex_denoise, scene.flex_restir = 0, False, False
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for scene.flex_light_paths in (False, True):
+            alpha = seen(True)[0][..., 3]
+            found = [alpha[about(x, y, 4)].mean() for x, y in ((0.45, -0.65), (-0.65, 0.45), (0.9, 0.9))]
+            assert numpy.allclose(found, (0.64, 0.4, 0), atol=0.04), ('filmed in the dark', preferences.device,
+                scene.flex_light_paths, found)
     scene, preferences.device = kept, device
     bpy.context.window.scene = scene
 filmed()

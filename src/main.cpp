@@ -897,6 +897,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             | (unsigned long long)outputs << (OUTPUTS & 63);
         return params;
     };
+    const auto filmed = [](Params params, bool film) { // Of a request's transparent film, as the steps have it
+        params.ops[FILM >> 6] = params.ops[FILM >> 6] & ~(1ull << (FILM & 63))
+            | (unsigned long long)film << (FILM & 63);
+        return params;
+    };
 #ifndef VK_VERSION_1_0
     // Of params, the ops of a request's denoising, as the steps have them: its guides, DLSS's too
     const auto guided = [](Params params, unsigned denoise) {
@@ -1274,8 +1279,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             request.view.outputHeight = request.view.height;
 #endif
         {
-            Params next = giving(manifolded(special->params, hasManifold, request.view.settings.manifold),
-                request.view.outputs);
+            Params next = giving(filmed(manifolded(special->params, hasManifold,
+                request.view.settings.manifold), request.view.film), request.view.outputs);
 #ifndef VK_VERSION_1_0
             next = guided(next, request.view.settings.denoise);
 #endif
@@ -1318,7 +1323,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 shown = request.view.outputWidth * request.view.outputHeight;
                 reservoirs = request.view.settings.restir ? pixels : 1;
                 loadView(scene, pixels, reservoirs);
-                scene.clear = request.view.film ? zeros<float>(pixels) : nullptr;
+                scene.clear = request.view.film ? zeros<float>(2 * pixels) : nullptr;
                 scene.outputs = request.view.outputs ? zeros<float4>(2 * pixels) : nullptr;
                 const unsigned threshold = request.view.outputs - 1;
                 std::memcpy(&scene.threshold, &threshold, sizeof(threshold));

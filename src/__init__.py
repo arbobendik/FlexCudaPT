@@ -129,7 +129,7 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'COAT': lambda coat: coat, 'LOOP': None, 'CARRIED': None, 'NEXT': None, 'GUIDED': None, 'DLSS_GUIDED': None, 'FOOTPRINT': None,
     'LAMP': None, 'CLOSURES': None, 'IES': None, 'CAMERA_MEDIUM': None, 'MANIFOLD': None,
     'DENSE': lambda density: density, 'OCCLUSION': None, 'SHADOWLESS': None,
-    'ROUGH_DIFFUSE': lambda roughness: roughness, 'OUTPUTS': None}
+    'ROUGH_DIFFUSE': lambda roughness: roughness, 'OUTPUTS': None, 'FILM': None}
 NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT',
@@ -2667,8 +2667,8 @@ PASSES = {'use_pass_z': ('Depth', 'Z', 'VALUE'), 'use_pass_emit': ('Emission', '
 def unread(depsgraph, hidden, limited):  # Of the scene's such settings, those it has: the kinds each object is hidden
     # from and the lamps of fewer bounces than its own given; motion blur's and passes a final render's alone
     render, layer = depsgraph.scene.render, getattr(depsgraph, 'view_layer', None)
-    texts = ['the sky behind clear surfaces of a transparent film'] * render.film_transparent + ['transparent glass of '
-        'the film'] * (render.film_transparent and depsgraph.scene.cycles.film_transparent_glass)
+    texts = ['transparent glass of the film'] * (render.film_transparent
+        and depsgraph.scene.cycles.film_transparent_glass)
     if depsgraph.mode == 'RENDER':
         texts += [f'the pass {p.name}' for p in (layer.bl_rna.properties if layer else ()) if
             p.identifier.startswith('use_pass_') and not p.default and p.identifier not in
@@ -4595,7 +4595,8 @@ class Flex(bpy.types.RenderEngine):
             ('WORLD_PATH', world_path), ('GUIDED', self.denoising), ('DLSS_GUIDED', self.denoising == 3),
             ('LAMP', lights), ('CAMERA_MEDIUM', media or box), ('DENSE', media or box),
             ('MANIFOLD', has_caster and self.manifold != 0), ('SHADOWLESS', bypassed),
-            ('OUTPUTS', depsgraph.mode == 'RENDER' and [p for p in PASSES if getattr(depsgraph.view_layer, p)])) if any]
+            ('OUTPUTS', depsgraph.mode == 'RENDER' and [p for p in PASSES if getattr(depsgraph.view_layer, p)]),
+            ('FILM', depsgraph.scene.render.film_transparent)) if any]
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
             if self.varying or shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != \
                     self.hairs or any(  # textures, and hair tables,
