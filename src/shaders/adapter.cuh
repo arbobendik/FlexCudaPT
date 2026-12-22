@@ -93,7 +93,8 @@ static __device__ BSDFMaterial walkMaterial(const Surface& surface) {
         used(COAT) ? float(surface.coat.x) : 0.0f, used(COAT) ? float(surface.coat.y) : 0.03f,
         used(COAT) ? float(surface.coat.z) : 1.5f,
         used(COAT) ? float3(surface.coat_tint) : make_float3(1, 1, 1),
-        used(COAT) ? float3(surface.coat_normal) : make_float3(0, 0, 0)};
+        used(COAT) ? float3(surface.coat_normal) : make_float3(0, 0, 0),
+        used(ROUGH_DIFFUSE) ? float(surface.diffuse_roughness) : 0.0f};
 }
 static __device__ FKSurface walkSurface(const Scene& scene, Hit at, const Surface& surface, float3 position,
     unsigned random_state, float flight) {
@@ -329,6 +330,7 @@ static __device__ __forceinline__ bool fcptLampsUsed() { return used(LAMP); }  /
 static __device__ __forceinline__ bool fcptCameraMediaUsed() { return used(CAMERA_MEDIUM); }
 static __device__ __forceinline__ bool fcptMediaUsed() { return used(DENSE); }  // Folding them out where none is
 static __device__ __forceinline__ bool fcptRoughGlassUsed() { return used(ROUGH_GLASS); }
+static __device__ __forceinline__ bool fcptRoughDiffuseUsed() { return used(ROUGH_DIFFUSE); }
 // Whether the walk shades a light sample's emitter only once its shadow ray lets light through: on OptiX, where many
 // emitters each shaded before the test cost more than the test's branch
 static __device__ __forceinline__ constexpr bool fcptShadowFirst() { return true; }
