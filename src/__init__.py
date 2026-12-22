@@ -3518,8 +3518,7 @@ class Flex(bpy.types.RenderEngine):
         self.pace = 0  # Seconds a sample of the viewport's last redraw, none before
         self.lacking = None  # Once it stopped, the MiB of GPU memory the viewport's next one awaits, 0 for none
         process = subprocess.Popen((BINARY + '-vulkan' * (self.device == 'VULKAN'), str(self.shared.fileno()),
-            str(os.getpid())) + ('headless',) * bpy.app.background,
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, pass_fds=(self.shared.fileno(),),
+            str(os.getpid())), stdin=subprocess.PIPE, stdout=subprocess.PIPE, pass_fds=(self.shared.fileno(),),
             env={**os.environ, 'FLEX_NOISE': noises()})
         self.requests = process.stdin
         self.answers = process.stdout
