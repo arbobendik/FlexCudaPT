@@ -3276,6 +3276,24 @@ def volumed():  # Volume objects
     bpy.context.window.scene = shown
 volumed()
 
+# A renderer that fails while the scene is still written to it, here for want of a GPU, tells why and fails the F12
+# alone: cut off, the write left the render without a result, on which OpenEXR crashes Blender, so in one of its own
+for backend in ('OPTIX', 'VULKAN'):
+    stopped = subprocess.run([bpy.app.binary_path, '-b', '--factory-startup', '--python-exit-code', '1', '--python-expr',
+        f"""
+import bpy, os, addon_utils
+addon_utils.enable('{module['__name__']}', default_set=True)
+bpy.context.preferences.addons['{module['__name__']}'].preferences.device = '{backend}'
+os.environ.update(CUDA_VISIBLE_DEVICES='', VK_DRIVER_FILES='/none')
+bpy.ops.mesh.primitive_grid_add(x_subdivisions=500, y_subdivisions=500)  # Megabytes, which no pipe holds
+scene = bpy.context.scene
+scene.render.engine, scene.render.filepath = 'FLEX', '{bpy.app.tempdir}stopped'
+scene.render.image_settings.file_format = 'OPEN_EXR'
+bpy.ops.render.render(write_still=True)
+"""], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    assert stopped.returncode == 1 and 'cuInit(0) failed' in stopped.stdout and 'Flex: the renderer stopped' \
+        in stopped.stdout, ('renderer stopped as written to', backend, stopped.returncode, stopped.stdout[-300:])
+
 # An animation reads a volume's grid at every frame past its first: lattice() leaves every view layer's objects read, as
 # Blender crashes copying a scene whose are not, so in a Blender of its own, by an engine that reads the grid alone
 animated = subprocess.run([bpy.app.binary_path, '-b', '--factory-startup', '--python-exit-code', '1', '--python-expr',
