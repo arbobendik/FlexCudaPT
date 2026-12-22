@@ -654,8 +654,8 @@ SLOPED = ('NORMAL', 'UV', 'POSITION', 'GENERATED', 'OBJECT', 'VERTEX_COLOR', 'VE
 SLOPES, SLOPE_SLOTS = 10, 4  # Values on the stack, and slots, it follows them through, as the shader's
 # Marks of a material's faces past tabled()'s 1 to 32, each a bit of its own: a caster of manifold sampling, a surface
 # passing no light whatever the point, a caster whose normal is mapped or bumped
-CASTER, SOLID, MAPPED = 64, 128, 256
-assert len({1, 2, 4, 8, 16, 32, CASTER, SOLID, MAPPED}) == 9
+CASTER, SOLID, MAPPED, ENTERS = 64, 128, 256, 512  # The last of a subsurface's, read by the exporter alone
+assert len({1, 2, 4, 8, 16, 32, CASTER, SOLID, MAPPED, ENTERS}) == 10
 READ_COSTS = {'IMAGE_LINEAR': 5, 'IMAGE_CUBIC': 17}  # Texel fetches of the reads a unit over UV space may take
 # Largest change of an expression of math on the point inputs per unit of one of them, as its derivative halfway along
 # all, the noises in it held (their frequencies count of their own); infinite unless it's a function of the inputs
@@ -3253,7 +3253,8 @@ def shade(material, program, filler=False):
     filled = filling and resolve(filling)
     SIDE['volume'] = False
     volume, glow = (filled[10:13], filled[4]) if filled else (surface[10:13], 0)
-    phase = filled and nonzero(filled[16]) and ('PHASE', filled[16])  # Its phase's asymmetry, marked, else none
+    # Its phase's asymmetry, marked, or FlexKernels' mark of a subsurface's medium, else none
+    phase = nonzero(filled[16]) and ('PHASE', filled[16]) if filled else nonzero(fold(surface[11])) and ('PHASE', 2)
     MEDIA[media_key(material)] = *volume, glow
     # Displacement as a Bump of its height along the normal, as Flex moves no geometry
     displaced = lambda surface: surface
@@ -4049,8 +4050,10 @@ class Flex(bpy.types.RenderEngine):
             solid = opaque and scalar(5) == 0 and not any(len(surface) > k and marks(surface[k], name)
                 for k, name in ((13, 'TRANSLUCENT'), (20, 'HAIR')))
             hints[first] = max(emitted, 1e-6 if isinstance(surface[4], tuple) else 0)
+            enters = len(surface) > 21 and marks(surface[21], 'PHASE') and not isinstance(
+                surface[21][1], tuple) and numpy.max(triple(surface[21][1])) == 2
             return hints[first], first, int(opaque) | (CASTER * int(caster)) | (SOLID * int(solid)) \
-                | (MAPPED * int(caster and mapped))
+                | (MAPPED * int(caster and mapped)) | (ENTERS * int(enters))
         rows = {None: program(GRAY)}  # Rows of the surface each material renders; an empty slot renders gray
         subsurface = set()  # Materials whose subsurface scattering asked for their object's closedness: on open objects
         variant = lambda material: (material, None) if material in subsurface and not SEALING['closed'] else material
@@ -4587,7 +4590,7 @@ class Flex(bpy.types.RenderEngine):
         world = program(surface)
         materials += [[(*world[:2], 0, 0, world[1])], *lit]
         self.lensing = program(lensed(viewer, *resolution))[1] if custom else 0  # The custom camera's, run per sample
-        has_caster = any(int(row[2]) & 64 for row in rows.values())
+        has_caster, entered = (any(int(row[2]) & bit for row in rows.values()) for bit in (CASTER, ENTERS))
         shape = [op[0] for op in ops + aside[0]], [(row[1], row[2], row[0] > 0, *row[3:]) for row in rows.values()], \
             textures
         if not shaded:  # The texels the materials' programs read first, then those only bakes read, flagged in bit 30;
@@ -4653,7 +4656,7 @@ class Flex(bpy.types.RenderEngine):
             ('LAMP', lights), ('CAMERA_MEDIUM', media or box), ('DENSE', media or box),
             ('MANIFOLD', has_caster and self.manifold != 0), ('SHADOWLESS', bypassed),
             ('OUTPUTS', depsgraph.mode == 'RENDER' and [p for p in PASSES if getattr(depsgraph.view_layer, p)]),
-            ('FILM', depsgraph.scene.render.film_transparent)) if any]
+            ('FILM', depsgraph.scene.render.film_transparent), ('SUBSURFACE', entered)) if any]
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
             if self.varying or shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != \
                     self.hairs or any(  # textures, and hair tables,
@@ -4766,10 +4769,13 @@ class Flex(bpy.types.RenderEngine):
                 self.visible[1].items())),  # A lamp hidden from the camera alike in both, as camera rays see no lamp
             ('lamps without shadows', self.shadowless), ('orthographic cameras', ortho),
             ('panoramic and custom cameras', panoramic), ('DLSS', dlss)) if has]
-        if reasons != self.fallen:  # Said once per change
-            self.fallen = reasons
+        dim = not reasons and any(int(row[1]) & ENTERS for row in self.shape[1])
+        if (told := reasons + dim * ['subsurface scattering']) != self.fallen:  # Said once per change
+            self.fallen = told
             if reasons: self.report({'WARNING'}, 'Flex: path traced, not bidirectionally, as the scene has ' +
                 ', '.join(reasons))
+            elif dim: self.report({'WARNING'}, 'Flex: subsurface scattering is too dark traced bidirectionally, its '
+                'light ending at the volume bounces')
         return reasons
 
     def trace(self, width, height, sampling, launches, settings, *view):

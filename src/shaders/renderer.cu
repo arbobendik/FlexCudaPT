@@ -1850,8 +1850,12 @@ __device__ float3 exponential(float3 a) { return make_float3(expf(a.x), expf(a.y
 using Medium = FKMedium;
 // Of the volume filling the inside of a surface, behind its faces
 __device__ Medium volume(const Surface& surface) {
+    float phase = surface.phase;
+#ifdef BDPT_MODULE
+    if (phase > 1) phase = 0; // Subsurface scattering, isotropic
+#endif
     return {surface.scatter * surface.density,
-        (surface.scatter + make_float3(1, 1, 1) - surface.absorption) * surface.density, surface.phase};
+        (surface.scatter + make_float3(1, 1, 1) - surface.absorption) * surface.density, phase};
 }
 // Of the volume behind a face of an instance's triangle: of one varying or alone (bit 16), its material's key, else NONE
 __device__ unsigned fills(const Scene& scene, unsigned instance, unsigned triangle) {
