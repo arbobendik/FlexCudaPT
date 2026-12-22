@@ -392,6 +392,17 @@ inline void layout(VkCommandBuffer commands, VkImage image, VkImageLayout from, 
         nullptr, 0, nullptr, 1, &barrier);
 }
 
+// Of a buffer's region into an array's image of the layout given, for the shaders to read
+inline CUresult pour(VkBuffer from, CUarray array, const VkBufferImageCopy& region,
+    VkImageLayout was = VK_IMAGE_LAYOUT_UNDEFINED) {
+    return run([&](VkCommandBuffer commands) {
+        layout(commands, array->image, was, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, array->level);
+        vkCmdCopyBufferToImage(commands, from, array->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        layout(commands, array->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            array->level);
+    });
+}
+
 // Of host rows into an array's image, as loader.h pipes them, of no gaps: through the staging buffer a run of rows at a
 // time, for the shaders to read; or of a device array's rows, as bakes are, at once
 inline CUresult cuMemcpy2D(const CUDA_MEMCPY2D* copy) {
@@ -413,33 +424,18 @@ inline CUresult cuMemcpy2D(const CUDA_MEMCPY2D* copy) {
     const CUarray array = copy->dstArray;
     if (copy->srcMemoryType == CU_MEMORYTYPE_DEVICE) {
         const auto [from, offset] = find(copy->srcDevice);
-        return run([&](VkCommandBuffer commands) {
-            layout(commands, array->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                array->level);
-            const VkBufferImageCopy region{.bufferOffset = offset,
-                .bufferRowLength = uint32_t(copy->srcPitch / (copy->WidthInBytes / array->extent.width)),
-                .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, array->level, 0, 1},
-                .imageExtent = {array->extent.width, uint32_t(copy->Height), 1}};
-            vkCmdCopyBufferToImage(commands, from.buffer, array->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
-                &region);
-            layout(commands, array->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, array->level);
-        });
+        return pour(from.buffer, array, {.bufferOffset = offset,
+            .bufferRowLength = uint32_t(copy->srcPitch / (copy->WidthInBytes / array->extent.width)),
+            .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, array->level, 0, 1},
+            .imageExtent = {array->extent.width, uint32_t(copy->Height), 1}});
     }
     const size_t rows = STAGING / copy->WidthInBytes;
     for (size_t row = 0; row < copy->Height; row += rows) {
         const uint32_t count = uint32_t(std::min(rows, copy->Height - row));
         std::memcpy(vulkan.mapped, (const char*)copy->srcHost + row * copy->srcPitch, count * copy->WidthInBytes);
-        if (CUresult result = run([&](VkCommandBuffer commands) {
-            layout(commands, array->image, row ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
-                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, array->level);
-            const VkBufferImageCopy region{.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, array->level, 0, 1},
-                .imageOffset = {0, int32_t(row), 0}, .imageExtent = {array->extent.width, count, 1}};
-            vkCmdCopyBufferToImage(commands, vulkan.staging, array->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
-                &region);
-            layout(commands, array->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, array->level);
-        })) return result;
+        if (CUresult result = pour(vulkan.staging, array, {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT,
+            array->level, 0, 1}, .imageOffset = {0, int32_t(row), 0}, .imageExtent = {array->extent.width, count, 1}},
+            row ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED)) return result;
     }
     return 0;
 }
@@ -450,15 +446,9 @@ inline CUresult cuArray3DCreate(CUarray* array, const CUDA_ARRAY3D_DESCRIPTOR* d
 // Of a device array's layers into a layered array's image, at once
 inline CUresult cuMemcpy3D(const CUDA_MEMCPY3D* copy) {
     const auto [from, offset] = find(copy->srcDevice);
-    const VkImage image = copy->dstArray->image;
-    return run([&](VkCommandBuffer commands) {
-        layout(commands, image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        const VkBufferImageCopy region{.bufferOffset = offset,
-            .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, uint32_t(copy->Depth)},
-            .imageExtent = {copy->dstArray->extent.width, uint32_t(copy->Height), 1}};
-        vkCmdCopyBufferToImage(commands, from.buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-        layout(commands, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    });
+    return pour(from.buffer, copy->dstArray, {.bufferOffset = offset,
+        .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, uint32_t(copy->Depth)},
+        .imageExtent = {copy->dstArray->extent.width, uint32_t(copy->Height), 1}});
 }
 
 inline CUresult cuArrayDestroy(CUarray array) {

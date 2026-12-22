@@ -38,6 +38,24 @@ inline std::string cacheFile(bool bidirectional = false) {
     mkdir(directory.c_str(), 0700);
     return directory + (bidirectional ? "/flex-vulkan-bdpt.bin" : "/flex-vulkan.bin");
 }
+// A cache of the file's data, of none where the file is missing or of another key
+inline VkPipelineCache readCache(const std::string& path, uint64_t key) {
+    std::vector<char> data;
+    if (FILE* file = std::fopen(path.c_str(), "rb")) {
+        uint64_t held = 0;
+        std::fseek(file, 0, SEEK_END);
+        data.resize(std::max(std::ftell(file) - long(sizeof(held)), 0l));
+        std::fseek(file, 0, SEEK_SET);
+        if (!std::fread(&held, sizeof(held), 1, file) || held != key) data.clear();
+        data.resize(std::fread(data.data(), 1, data.size(), file));
+        std::fclose(file);
+    }
+    const VkPipelineCacheCreateInfo info{.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+        .initialDataSize = data.size(), .pInitialData = data.data()};
+    VkPipelineCache cache;
+    vkCreatePipelineCache(vulkan.device, &info, nullptr, &cache);
+    return cache;
+}
 struct OptixProgramGroup_t { OptixModule module; unsigned program; };
 // In a helper renderer (main.cpp's "compile"), the file its pipelines' cache goes to, for the renderer spawning it
 inline const char* helping = nullptr;
@@ -85,19 +103,7 @@ inline OptixResult optixModuleCreate(OptixDeviceContext, const OptixModuleCompil
         .key = 0xcbf29ce484222325ull, .bidirectional = bidirectional};
     for (size_t k = 0; k < size; ++k) // FNV-1a of the SPIR-V
         (*module)->key = ((*module)->key ^ (unsigned char)input[k]) * 0x100000001b3ull;
-    std::vector<char> data;
-    if (FILE* file = std::fopen(cacheFile(bidirectional).c_str(), "rb")) {
-        uint64_t key = 0;
-        std::fseek(file, 0, SEEK_END);
-        data.resize(std::max(std::ftell(file) - long(sizeof(key)), 0l));
-        std::fseek(file, 0, SEEK_SET);
-        if (!std::fread(&key, sizeof(key), 1, file) || key != (*module)->key) data.clear();
-        data.resize(std::fread(data.data(), 1, data.size(), file));
-        std::fclose(file);
-    }
-    const VkPipelineCacheCreateInfo cache{.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
-        .initialDataSize = data.size(), .pInitialData = data.data()};
-    vkCreatePipelineCache(vulkan.device, &cache, nullptr, &(*module)->cache);
+    (*module)->cache = readCache(cacheFile(bidirectional), (*module)->key);
     if (bidirectional)
         return vkCreateShaderModule(vulkan.device, &info, nullptr, &(*module)->shader) ? OPTIX_ERROR_INVALID_INPUT
             : OPTIX_SUCCESS;
@@ -198,19 +204,8 @@ inline OptixResult optixPipelineCreate(OptixDeviceContext, const OptixPipelineCo
             return OPTIX_ERROR_PIPELINE_LINK_ERROR; // A helper not started fails the compile
         create(0);
         waitpid(helper, nullptr, 0);
-        std::vector<char> data;
-        if (FILE* file = std::fopen(helped.c_str(), "rb")) { // After its key, as the cache file
-            std::fseek(file, 0, SEEK_END);
-            data.resize(std::max(std::ftell(file) - long(sizeof(module->key)), 0l));
-            std::fseek(file, sizeof(module->key), SEEK_SET);
-            data.resize(std::fread(data.data(), 1, data.size(), file));
-            std::fclose(file);
-        }
+        VkPipelineCache cache = readCache(helped, module->key); // After its key, as the cache file
         std::remove(helped.c_str());
-        const VkPipelineCacheCreateInfo given{.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
-            .initialDataSize = data.size(), .pInitialData = data.data()};
-        VkPipelineCache cache;
-        vkCreatePipelineCache(vulkan.device, &given, nullptr, &cache);
         vkMergePipelineCaches(vulkan.device, module->cache, 1, &cache);
         vkDestroyPipelineCache(vulkan.device, cache, nullptr);
         create(1), create(2);
