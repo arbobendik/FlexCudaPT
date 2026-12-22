@@ -1974,6 +1974,9 @@ NODES = {'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs
     'NEW_GEOMETRY': lambda node, inputs, index: {0: ('POSITION',), 1: facing(('NORMAL',)), 4: ('INCOMING',),
         6: ('BACKFACING',)}.get(index) or resolve(node.outputs[index]),
     'FRESNEL': fresnel, 'LAYER_WEIGHT': layer_weight, 'BUMP': bump, 'LIGHT_FALLOFF': light_falloff,
+    # Its direction, which its Normal output stores, or the cosine of its input to it, of length 1 both
+    'NORMAL': lambda node, inputs, index: ('DOT_PRODUCT', normalize(inputs[0]), normalize(resolve(node.outputs[0])))
+        if index else normalize(resolve(node.outputs[0])),
     'DISPLACEMENT': lambda node, inputs, index: ('MULTIPLY', inputs[3], ('MULTIPLY', ('SUBTRACT', *inputs[:2]),
         inputs[2])),
     'VERTEX_COLOR': lambda node, inputs, index: ('VERTEX_ALPHA',) if index else ('VERTEX_COLOR',),
@@ -2770,6 +2773,7 @@ def resolve(socket, groups=()):
     if not link:  # A virtual socket has no value; an animated one is left to the interpreter, never baked
         value = triple(getattr(socket, 'default_value', 0))
         value = ('ANIMATED', value) if hasattr(socket, 'default_value') and animated(socket) else value
+        if hasattr(socket, 'node') and socket.node.type == 'NORMAL': return value  # Its own, not the surface's normal
         named = {'Normal': ('NORMAL',), 'Coat Normal': ('NORMAL',), 'UV': ('UV',), 'Tangent': radial('Z')}
         if socket.is_output and socket.node.type in NODES and socket.name not in named and not (socket.node.type ==
                 'ATTRIBUTE' and (SIDE['volume'] or not socket.node.attribute_name)):  # A volume of no such grid: 0
