@@ -900,6 +900,15 @@ for size, passed, color in ((0, 0, (0.8, 0.5, 0.2)), (0.1, 1, 1)):
     wax.inputs['Subsurface Scale'].default_value = size
     surface = module['fold'](module['resolve'](exits))
     assert numpy.allclose(surface[5], passed) and numpy.allclose(surface[1], color), ('subsurface weight', size, surface)
+# Of a scale that varies, as an image's, the diffuse where it is 0 and the medium elsewhere, from within the medium alike
+seen, other = waxen.nodes.new('ShaderNodeNewGeometry'), waxen.nodes.new('ShaderNodeInvert')
+waxen.links.new(seen.outputs['Backfacing'], other.inputs['Color'])
+for socket, front in ((seen.outputs['Backfacing'], (0, (0.8, 0.5, 0.2))), (other.outputs[0], (1, 1))):
+    waxen.links.new(socket, wax.inputs['Subsurface Scale'])
+    for side, (passed, color) in enumerate((front, (1, 1))):
+        surface = [module['fold'](module['moved_to'](value, side, {}, 'BACKFACING')) for value in
+            module['resolve'](exits)[:6]]
+        assert numpy.allclose(surface[5], passed) and numpy.allclose(surface[1], color), ('its scale', side, surface)
 
 gpu.init()
 bpy.context.window.scene = scene

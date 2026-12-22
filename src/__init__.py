@@ -2879,6 +2879,9 @@ def resolve(socket, groups=()):
             'Subsurface Scale'))) if nonzero(subsurface) else 0
         if nonzero(radius) and sealed():  # Of no radius it stays the diffuse it is the limit of
             path = 'MAXIMUM', 1e-4, radius
+            if isinstance(radius, tuple):  # There alone, where an image gives one, seen from outside: light within leaves
+                subsurface = fold(('MULTIPLY', subsurface, ('MAXIMUM', ('BACKFACING',), ('LESS_THAN', 1e-4,
+                    ('DOT_PRODUCT', radius, numpy.ones(3))))))
             root = 'POWER', ('ADD', 9.59217, ('MULTIPLY', albedo, ('ADD', 41.6808, ('MULTIPLY', 17.7126, albedo)))), 0.5
             single = 'SUBTRACT', 1, ('POWER', ('SUBTRACT', ('ADD', 4.09712, ('MULTIPLY', 4.20863, albedo)), root), 2)
             # FlexKernels tints what refracts by the albedo, which the medium's color carries here alone
