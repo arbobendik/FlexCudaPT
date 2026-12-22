@@ -230,6 +230,7 @@ class Viewport:  # Stands in for the engine instance Blender creates for a viewp
     view_update = engine.view_update
     def view_draw(self, *given): assert self.engine.view_draw(self, *given) is None, 'Blender takes no value of it'
     stopped = engine.stopped
+    extent = engine.extent
     visible = ()
     shared = open(os.memfd_create('flex'), 'rb', 0)
     mapped = None  # The sums' map answer() reads, as the engine's own __init__ sets it before spawning
@@ -258,7 +259,7 @@ def repiped(exporter, depsgraph):  # The exporter's scene piped anew from the de
 
 def updated(depsgraph, id, **flags):  # A depsgraph stand-in updating the id alone, moved, unless the flags given say
     return types.SimpleNamespace(scene_eval=depsgraph.scene_eval, object_instances=depsgraph.object_instances,
-        scene=depsgraph.scene, mode=depsgraph.mode, updates=[types.SimpleNamespace(id=id,
+        objects=depsgraph.objects, scene=depsgraph.scene, mode=depsgraph.mode, updates=[types.SimpleNamespace(id=id,
         **{'is_updated_geometry': False, 'is_updated_transform': True, 'is_updated_shading': False, **flags})])
 def compiled(nodes, name, source):  # A Script node of a new text of the OSL source, compiled as Blender compiles it
     script = nodes.new('ShaderNodeScript')
@@ -3473,7 +3474,7 @@ for preferences.device in ('OPTIX', 'VULKAN'):
         space_data=types.SimpleNamespace(camera=scene.camera, clip_end=1000))
     full = Viewport()
     with offscreen.bind(): full.view_update(context, depsgraph), full.view_draw(context, depsgraph)
-    has, needs = float(full.info.split()[5]), float(full.info.split()[-1])
+    has, needs = float(full.info.split()[5]), float(full.info.split()[13])
     assert 0 < has < needs and needs >= 60000 ** 2 * 16 / 2 ** 30, ('full card', preferences.device, full.info)
     context.region, requests, revive = region, full.requests, lambda: flex.revive(lambda: full)
     assert revive() and full.probe.wait() and revive() and not hasattr(full, 'awaited'), 'awaits memory'
@@ -3493,6 +3494,28 @@ for error, free, lacks, named in ((719, 1024, True, True), (719, 20480, False, T
     told.trace = lambda *_: told.stopped(struct.pack('<i3f', error, 22528, free, 0))  # Its renderer's last words
     told.view_draw(context, depsgraph)
     assert told.visible is None and bool(told.lacking) == lacks and ('GiB' in told.info) == named, (error, told.info)
+# One that lacks memory tries the scene again once edited to take other memory, by an object's geometry or one gone or
+# hidden, not once an object moved, was selected, which tells the scene alone, or colored, which tells its geometry
+def lacking():
+    extra = bpy.data.objects.new('lacked', bpy.data.meshes.new('lacked'))
+    scene.collection.objects.link(extra)
+    for target, flags, tries in ((scene, {}, False), (extra, {}, False), (extra, {'is_updated_geometry': True}, False),
+            (extra.data, {'is_updated_geometry': True}, True), ('hidden', {}, True), ('gone', {}, True)):
+        told, started = Viewport(), []
+        told.trace = lambda *_: told.stopped(struct.pack('<i3f', 2, 500, 7500, 1e6))
+        told.spawn = lambda: started.append(True)
+        told.view_draw(context, bpy.context.evaluated_depsgraph_get())
+        if target == 'hidden': extra.hide_viewport = True
+        if target == 'gone': bpy.data.objects.remove(extra)
+        depsgraph = bpy.context.evaluated_depsgraph_get()
+        told.view_update(context, updated(depsgraph, scene if isinstance(target, str) else target, **{
+            'is_updated_transform': False, **flags}))
+        flex.revive(lambda: told)
+        assert hasattr(told, 'awaited') == tries and not started, ('tries again', target, flags)
+        if tries: told.view_update(context, depsgraph)
+        assert bool(started) == tries and bool(told.info) != tries, ('a renderer for the edited scene', target)
+        if target == 'hidden': extra.hide_viewport = False
+lacking()
 
 # An animation reads a volume's grid at every frame past its first: lattice() leaves every view layer's objects read, as
 # Blender crashes copying a scene whose are not, so in a Blender of its own, by an engine that reads the grid alone
