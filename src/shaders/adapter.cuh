@@ -280,9 +280,10 @@ static __device__ unsigned closureSlots() {
 }
 // The surface as the walk's loop shades a hit; the initial pass's own guiding the denoiser. Where its material keeps
 // several closures, each one's material and weight shaded at the hit into the thread's slots, which the walk reads
-// through fkClosureMaterial and fkClosureWeight until the next hit's
+// through fkClosureMaterial and fkClosureWeight until the next hit's. passed counts the clear surfaces the path met, no
+// bounces of Ray Depth, length is Ray Length since it last scattered, past them (fcptPathTold)
 static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 origin, unsigned random_state, float width,
-    unsigned depth, unsigned lobe, float3 dir, float2 raster) {
+    unsigned depth, unsigned lobe, float3 dir, float2 raster, unsigned passed, float length) {
     const Scene& scene = hookScene();
     const bool camera = lobe == LOBE_NONE; // As far as it passed straight, past a cutout too
 #ifdef BDPT_MODULE // A light path's vertex, flagged LOBE_LIGHT by bidirectional tracing, which no camera path reaches
@@ -291,7 +292,8 @@ static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 ori
 #endif
     const Hit at = nativeHit(hit);
     const float3 n = smoothNormal(scene, at);
-    const Ray ray{camera, false, lobe, float(depth), hit.distance, width, 0,
+    const Ray ray{camera, false, lobe, float(used(LIGHT_PATH) ? depth - passed : depth),
+        used(LIGHT_PATH) ? fmaxf(length, hit.distance) : hit.distance, width, 0,
         depth == 0 ? raster : make_float2(-1, -1)};
     const float3 position = hitPosition(scene, scene.vertices, at);
     FKSurface surface = walkSurface(scene, at, shade<true>(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
@@ -348,16 +350,16 @@ static __device__ unsigned fcptShadowless(FKHit hit, FKHit light) {
 static __device__ __forceinline__ bool fcptWorldReadsPath() { return used(WORLD_PATH); }
 // Whether the walk flags an escape's lobe, for the denoising guides following escapes: where they are compiled in
 static __device__ __forceinline__ bool fcptFlagsEscapes() { return used(GUIDED); }
+// Whether a material reads Light Path, its depth and length then told without the clear surfaces a path passed
+static __device__ __forceinline__ bool fcptPathTold() { return used(LIGHT_PATH); }
 static __device__ __forceinline__ bool fcptManifoldUsed() { return used(MANIFOLD); }
 // Side-effect-free surface evaluation for manifold walks (no denoising guides or closure slot writes), as a ray arriving
-// along dir sees it; its length, read where steps read it, measured from the last clear layer it passes, as the walk's
+// along dir sees it, of its length since it last scattered, past clear layers, as the walk's
 static __device__ __noinline__ FKSurface fcptSurfaceAt(FKHit hit, float3 origin, unsigned random_state, float3 dir, float length) {
     if (!used(MANIFOLD)) return FKSurface{};
     const Scene& scene = hookScene();
     const Hit at = nativeHit(hit);
     const float3 n = smoothNormal(scene, at);
-    if (used(LIGHT_PATH) && length > 0) traverse(scene, hitPosition(scene, scene.vertices, at), -dir, length, length,
-        key(scene, at), 0, 255);
     return walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
         Ray{false, false, LOBE_NONE, 1.0f, length}), hitPosition(scene, scene.vertices, at), random_state, 0);
 }
