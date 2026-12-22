@@ -948,6 +948,23 @@ for size, passed in ((0, 0), (0.1, 1)):
     surface = module['fold'](module['resolve'](exits))
     assert numpy.allclose(surface[5], passed) and numpy.allclose(surface[1], (0.8, 0.5, 0.2)), (
         'subsurface weight', size, surface)
+# Of a radius with channels of 0 beside others, those absorbed within, not a medium of the least free path, and a
+# Diffuse of their color beside it, under what the face passes, from outside alone; but one surface as it was, passing
+# by its Alpha alone, where it has one, a coat or a sheen
+wax.inputs['Subsurface Radius'].default_value = 1, 0.2, 0
+for _ in range(2):  # Each time it is asked
+    parts = module['weighed'](module['closures'](exits))
+    assert len(parts) == 2, ('a channel of no radius beside others', parts)
+    (_, body, _), (weight, matte, _) = parts
+    assert numpy.allclose(module['fold'](body[12]) > 0, (1, 1, 0)) and numpy.allclose(module['fold'](body[5]), 1) \
+        and numpy.allclose(module['fold'](matte[1]), (0, 0, 0.2)) and not matte[11], ('its diffuse', body, matte)
+    assert not numpy.any(module['fold'](module['moved_to'](weight, 1, {}, 'BACKFACING'))), ('its weight', weight)
+for name, value, usual in (('Alpha', 0.5, 1), ('Coat Weight', 1, 0), ('Sheen Weight', 1, 0)):
+    wax.inputs[name].default_value = value
+    parts = module['closures'](exits)
+    wax.inputs[name].default_value = usual
+    assert len(parts) == 1 and numpy.all(module['fold'](parts[0][1][12]) > 0), ('no radius beside', name, parts)
+wax.inputs['Subsurface Radius'].default_value = 1, 0.2, 0.1
 # Of a scale that varies, as an image's, the diffuse where it is 0 and the medium elsewhere, from within the medium alike
 seen, other = waxen.nodes.new('ShaderNodeNewGeometry'), waxen.nodes.new('ShaderNodeInvert')
 waxen.links.new(seen.outputs['Backfacing'], other.inputs['Color'])
@@ -1394,6 +1411,14 @@ for preferences.device, depth, reuse, limits in (('OPTIX', bounces, False, (30, 
     furnace = mis_render(depth, reuse).mean()
     print('SUBSURFACE furnace', preferences.device, limits, 'reused' * reuse, furnace, flush=True)
     assert abs(furnace - 1) < 0.005, ('subsurface furnace', preferences.device, limits, reuse, furnace)
+# So of a radius with a channel of 0, diffuse there under the face's reflection: in each channel, smooth or rough
+sss.inputs['Subsurface Radius'].default_value = 1, 0.2, 0
+for roughness, off in ((0, 0.01), (0.5, 0.02), (1, 0.03)):
+    sss.inputs['Roughness'].default_value = roughness
+    furnace = mis_render(12, False).mean((0, 1))[:3]
+    print('SUBSURFACE furnace of a radius of 0 in blue, roughness', roughness, furnace, flush=True)
+    assert numpy.allclose(furnace, 1, atol=off), ('subsurface furnace, a channel of no radius', roughness, furnace)
+sss.inputs['Subsurface Radius'].default_value, sss.inputs['Roughness'].default_value = (1, 1, 1), 0.5
 # Of a colour, its face rough, against a simulation apart from FlexKernels whose light scatters on the microsurface as
 # often as it does
 bead = shape('bead', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=192, v_segments=96, radius=0.5), (0, 0, -0.6))
