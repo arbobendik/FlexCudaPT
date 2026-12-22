@@ -27,7 +27,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL };
+    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -812,6 +812,7 @@ float footprint(Scene* scene, Ray ray, float3 position, bool world) { // The wor
         CASE(DENSE) break;
         CASE(ROUGH_GLASS) break;
         CASE(METAL) break;
+        CASE(RAY_LENGTH) break;
         CASE(CLOSURES) break;
         CASE(HAIR) stack[top - 1] = normalize(transform(scene, tbn[0], 1, info)) * stack[top - 1].x; break; // Its fiber
         CASE(UV) stack[top++] = float3(at.u, at.v, 0); break;
@@ -1793,7 +1794,7 @@ struct VkScene : IScene {
         const Hit at = nativeHit(hit);
         const float3 n = smoothNormal(scene, at);
         float seen = length;
-        if (used(LIGHT_PATH) && length > 0) traverse(scene, fcpt.hitPosition(scene, scene.vertices, at), -dir, length,
+        if (used(RAY_LENGTH) && length > 0) traverse(scene, fcpt.hitPosition(scene, scene.vertices, at), -dir, length,
             seen, key(scene, at), 0, 255);
         return walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
             Ray(false, false, LOBE_NONE, 1.0f, seen)), fcpt.hitPosition(scene, scene.vertices, at), init_random_state);
