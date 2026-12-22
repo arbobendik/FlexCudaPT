@@ -5257,7 +5257,9 @@ names = [instance.object.name for instance in depsgraph.object_instances]
 for instance in depsgraph.object_instances:
     looks.setdefault(instance.object.name, (instance.object.visible_camera, instance.object.visible_shadow,
         *(slot.material and slot.material.name for slot in instance.object.material_slots)))
-assert exported(depsgraph).visible == (names, looks), 'instances looked as iterated'
+found = exported(depsgraph).visible  # Past these, the attributes the materials read by name
+assert found[0] == names and {name: look[:len(looks[name])] for name, look in found[1].items()} == looks, \
+    'instances looked as iterated'
 
 # An animation's frame reusing the last frame's reservoirs reuses them against the scene they were traced in, its mean
 # within 1% of the same frame rendered alone at 256 samples: after a cube moved, reusing them at 192 samples, the
