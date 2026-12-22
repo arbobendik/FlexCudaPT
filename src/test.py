@@ -126,7 +126,8 @@ STATS = []
 def stats(*args): STATS.append(args[0])
 bpy.app.handlers.render_stats.append(stats)
 # As shipped a render in the background starts on the stand-in too, no third argument asking its renderer to await the
-# scene's own module. Every render here does, by that argument: no row's tier hangs on a compile's speed
+# scene's own module. Every render here does, by that argument, but the row of that module's own: no other's tier hangs
+# on a compile's speed
 flex, COMMANDS = sys.modules[bpy.types.RenderEngine.bl_rna_get_subclass_py('FLEX').__module__], []
 def awaited(command, **options):
     COMMANDS.append(command)
@@ -8583,18 +8584,22 @@ with tempfile.TemporaryDirectory() as cold, tempfile.TemporaryDirectory() as ren
     if cache_was is None: del os.environ['OPTIX_CACHE_PATH']
     else: os.environ['OPTIX_CACHE_PATH'] = cache_was
 
-# A render as of Blender's window starts on the stand-in in an empty cache; ended before its scene's own module has
-# compiled, it leaves that to a helper outliving it, one however many such renders follow, so that a later one, of the
-# same mean, finds it in OptiX's cache
+# A background render started as the add-on ships it, by its own command, starts on the stand-in in an empty cache; ended
+# before its scene's own module has compiled, it leaves that to a helper outliving it, one however many such renders
+# follow, so that a later one finds it in OptiX's cache. Both pictures, of a noise texture's gloss under a block lit by a
+# sun, are one, pixel by pixel to rounding
 with tempfile.TemporaryDirectory() as cold:
     cache_was, os.environ['OPTIX_CACHE_PATH'], preferences.device = os.environ.get('OPTIX_CACHE_PATH'), cold, 'OPTIX'
     scene = opened('own module', (0, 0, 0))
     scene.camera = add(bpy.data.cameras.new('own module'), (0, 0, 2))
     scene.flex_samples, scene.flex_denoise = 4, False
-    plane('own module', 0, 0, 2)
+    glossy = plane('own module', 0, 0, 2)
+    noise = glossy.id_data.nodes.new('ShaderNodeTexNoise')
+    glossy.id_data.links.new(noise.outputs['Color'], glossy.inputs['Base Color'])
+    glossy.inputs['Roughness'].default_value = 0.3
+    shape('own module block', lambda bm: bmesh.ops.create_cube(bm, size=0.5), (0.3, 0.2, 0.25))
     add(bpy.data.lights.new('own module', 'SUN'), (0, 0, 0)).data.energy = 3
-    awaiting, flex.subprocess = flex.subprocess, types.SimpleNamespace(PIPE=subprocess.PIPE, DEVNULL=subprocess.DEVNULL,
-        run=subprocess.run, Popen=lambda command, **options: subprocess.Popen(command[:3], **options))  # Not headless
+    awaiting, flex.subprocess = flex.subprocess, subprocess
     runtime, os.environ['XDG_RUNTIME_DIR'] = os.environ.get('XDG_RUNTIME_DIR'), cold  # No other scene's helper there
     first, *_ = render(), render(), render()
     time.sleep(1)
@@ -8605,7 +8610,9 @@ with tempfile.TemporaryDirectory() as cold:
     flex.subprocess = awaiting
     assert len(left) == 1 and os.path.exists(os.path.join(cold, 'flex-own.modules')), ('own module left', left,
         os.listdir(cold))
-    assert numpy.allclose(first.mean((0, 1)), render().mean((0, 1)), rtol=0.01), 'own module'
+    own = render()
+    print('OWN MODULE', first.mean((0, 1)), own.mean((0, 1)), numpy.abs(first - own).max(), flush=True)
+    assert first.std() > 0.01 and close(first, own), ('own module', first.mean((0, 1)), own.mean((0, 1)))
     preferences.device = device
     if runtime is None: del os.environ['XDG_RUNTIME_DIR']
     else: os.environ['XDG_RUNTIME_DIR'] = runtime
