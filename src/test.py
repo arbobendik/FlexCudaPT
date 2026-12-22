@@ -5587,19 +5587,23 @@ mixshaded()
 
 # Light passes a surface of several closures by their weights times what each passes, by a light sample's shadow ray as
 # along a path: strips of Transparent added to a black Diffuse pass its colour, white and tinted, mixed with it its
-# weight, whatever the closures' weights sum to beside an Emission, here of no strength, and two Transparents added the
-# sum of theirs. As shares of their weights' sum the shadow rays passed half of the first two, 0.5 for 0.3 of the fourth
-# and a third of the last. Against the floor past the strips: lit by a sun straight above, the strips hidden from the
-# camera, then glowing, seen through them
+# weight, whatever the closures' weights sum to beside an Emission, left alone by one, two Transparents added the sum of
+# theirs, and a black clear Principled of Alpha 0.5, mixed by half with an Emission, a quarter. As shares of their
+# weights' sum the shadow rays passed half of the first two, 0.5 for 0.3 of the fourth and a third of the sixth; the
+# one left alone, blended with the Emission, passed 0.35 for 0.5 and reflected. Against the floor past the strips: lit
+# by a sun straight above, the strips hidden from the camera, then glowing, seen through them; and over a black floor
+# their Emissions glow by their weights
 def passed():
     clear, black, glow = ('BsdfTransparent', 1, 1, 1), ('BsdfDiffuse', 0, 0, 0), ('Emission', 1, 1, 1)
+    veil = 'BsdfPrincipled', 0, 0, 0
     strips = (((clear, black), None, 1), ((('BsdfTransparent', 0.8, 0.4, 0.2), black), None, (0.8, 0.4, 0.2)),
-        ((clear, black), 0.7, 0.3), ((glow, ((clear, black), 0.5)), 0.6, 0.3),
-        ((((('BsdfTransparent', 0.5, 0.5, 0.5), ('BsdfTransparent', 0.3, 0.3, 0.3)), None), black), None, 0.8))
+        ((clear, black), 0.7, 0.3), ((glow, ((clear, black), 0.5)), 0.6, 0.3), ((glow, clear), 0.5, 0.5),
+        ((((('BsdfTransparent', 0.5, 0.5, 0.5), ('BsdfTransparent', 0.3, 0.3, 0.3)), None), black), None, 0.8),
+        ((glow, veil), 0.5, 0.25))
     shown, lit, was = bpy.context.window.scene, opened('passed', sky=(0, 0, 0)), preferences.device
-    lit.flex_restir, lit.flex_samples, lit.render.resolution_x, lit.render.resolution_y = False, 256, 48, 48
-    lit.camera = add(bpy.data.cameras.new('passed'), (2.5, 0, 5), into=lit)
-    lit.camera.data.type, lit.camera.data.ortho_scale = 'ORTHO', 6
+    lit.flex_restir, lit.flex_samples, lit.render.resolution_x, lit.render.resolution_y = False, 256, 64, 64
+    lit.camera = add(bpy.data.cameras.new('passed'), (3.5, 0, 5), into=lit)
+    lit.camera.data.type, lit.camera.data.ortho_scale = 'ORTHO', 8
     sun = add(bpy.data.lights.new('passed', 'SUN'), (0, 0, 3), into=lit).data
     def strip(name, x, z, width):  # A sheet along y of a width along x, its material's nodes and links
         mesh = bpy.data.meshes.new(name)
@@ -5610,33 +5614,103 @@ def passed():
     def shaded(tree, shader, factor):  # The output of a shader, or of two added, or mixed by the factor
         if isinstance(shader[0], str):
             node = tree.nodes.new('ShaderNode' + shader[0])
-            node.inputs['Color'].default_value = (*shader[1:], 1)
-            if shader is glow: node.inputs['Strength'].default_value = 0
+            node.inputs[0].default_value = (*shader[1:], 1)
+            if shader is glow: glows.append(node.inputs['Strength'])
+            if shader is veil:
+                for name, value in (('Transmission Weight', 1), ('IOR', 1), ('Alpha', 0.5)):
+                    node.inputs[name].default_value = value
             return node.outputs[0]
         both = tree.nodes.new('ShaderNodeAddShader' if factor is None else 'ShaderNodeMixShader')
         if factor is not None: both.inputs[0].default_value = factor
         for socket, part in zip((*both.inputs,)[-2:], shader):
             tree.links.new(shaded(tree, *(part if isinstance(part[0], tuple) else (part, None))), socket)
         return both.outputs[0]
-    floor = strip('passed floor', 2.5, 0, 8)[1].nodes['Principled BSDF']
-    plates = []
+    floor = strip('passed floor', 3.5, 0, 10)[1].nodes['Principled BSDF']
+    plates, glows = [], []
     for x, (shader, factor, _) in enumerate(strips):
         plate, tree = strip(f'passed {x}', x, 1, 1)
         tree.links.new(shaded(tree, shader, factor), tree.nodes['Material Output'].inputs['Surface'])
         plates.append(plate)
     due = numpy.array([numpy.broadcast_to(share, 3) for *_, share in strips])
+    own = numpy.array((0, 0, 0, 0.4, 0.5, 0, 0.5))[:, None].repeat(3, 1)  # Their Emissions' weights
     for preferences.device in ('OPTIX', 'VULKAN'):
-        for sun.energy, floor.inputs['Emission Strength'].default_value, tolerance in ((3, 0, 0.003), (0, 1, 0.02)):
-            for plate in plates: plate.visible_camera = not sun.energy
-            seen = render(lit, 48)
-            strips_seen = numpy.array([seen[:, 8 * x + 1:8 * x + 7].mean((0, 1)) for x in range(6)])
-            shares = strips_seen[:5] / strips_seen[5]
-            print('PASSED', preferences.device, 'light samples' if sun.energy else 'paths', shares.round(4).tolist(),
-                flush=True)
-            assert numpy.allclose(shares, due, atol=tolerance), ('passed', preferences.device, sun.energy, shares)
+        for kind, share, tolerance in (('light samples', due, 0.003), ('paths', due, 0.02), ('glow', own, 0.02)):
+            sun.energy, floor.inputs['Emission Strength'].default_value = 3 * (kind == 'light samples'), kind == 'paths'
+            floor.inputs['Base Color'].default_value = (*(kind != 'glow',) * 3, 1)
+            for strength in glows: strength.default_value = kind == 'glow'
+            for plate in plates: plate.visible_camera = kind != 'light samples'
+            seen = render(lit, 64)
+            seen = numpy.array([seen[:, 8 * x + 1:8 * x + 7].mean((0, 1)) for x in range(8)])
+            seen = seen[:7] if kind == 'glow' else seen[:7] / seen[7]
+            print('PASSED', preferences.device, kind, seen.round(4).tolist(), flush=True)
+            assert numpy.allclose(seen, share, atol=tolerance), ('passed', preferences.device, kind, seen)
     preferences.device = was
     bpy.context.window.scene = shown
 passed()
+
+# A mix covers and passes by its shaders' weights times their Alphas, whether seen, lit or shadowing: strips of two
+# Principleds, no specular, mixed at Alpha 0, which leaves nothing of them, mixed 0.75 to 0.25 at Alphas 0.5 and 1,
+# added at 0.5 and 0.75, one of 0.5 mixed with a Transparent of grey 0.5, two of an image's alpha of 0.5. Black, they
+# pass the light of a sun straight above and that of the glowing floor seen through them, their shares of the bare
+# floor's past them; over a black floor, red and glowing blue, they reflect a sun of 3 W / m^2 and glow by what they
+# cover. Seen, they stood solid, their Alphas ignored
+def alphas():
+    strips = ((0.5, 0, 0, 1, 0), (0.25, 0.5, 1, 0.375, 0.625), (None, 0.5, 0.75, 0.75, 1.25), (0.5, 0.5, None, 0.5,
+        0.25), (0.5, 'image', 'image', 0.5, 0.5))  # The factor, None added; the Alphas; what it passes and covers
+    shown, lit, was = bpy.context.window.scene, opened('alphas', sky=(0, 0, 0)), preferences.device
+    lit.flex_restir, lit.flex_samples, lit.render.resolution_x, lit.render.resolution_y = False, 256, 48, 48
+    lit.camera = add(bpy.data.cameras.new('alphas'), (2.5, 0, 5), into=lit)
+    lit.camera.data.type, lit.camera.data.ortho_scale = 'ORTHO', 6
+    sun = add(bpy.data.lights.new('alphas', 'SUN'), (0, 0, 3), into=lit).data
+    picture = bpy.data.images.new('alphas', 1, 1, alpha=True)
+    picture.pixels.foreach_set((1, 1, 1, 0.5))
+    def strip(x, z, width):  # A sheet along y of a width along x, and its material's tree
+        mesh = bpy.data.meshes.new('alphas')
+        mesh.from_pydata([(x + a * width / 2, b * 4, z) for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))], [],
+            [(0, 1, 2, 3)])
+        mesh.materials.append(material := bpy.data.materials.new('alphas'))
+        return add(mesh, (0, 0, 0), into=lit), material.node_tree
+    floor = strip(2.5, 0, 8)[1].nodes['Principled BSDF']
+    floor.inputs['Specular IOR Level'].default_value = 0
+    plates, parts = [], []
+    for x, (factor, *both, _, _) in enumerate(strips):
+        plate, tree = strip(x, 1, 1)
+        plates.append(plate)
+        joined = tree.nodes.new('ShaderNodeAddShader' if factor is None else 'ShaderNodeMixShader')
+        if factor is not None: joined.inputs[0].default_value = factor
+        for socket, alpha in zip((*joined.inputs,)[-2:], both):
+            part = tree.nodes.new('ShaderNodeBsdfTransparent' if alpha is None else 'ShaderNodeBsdfPrincipled')
+            tree.links.new(part.outputs[0], socket)
+            if alpha is None: part.inputs['Color'].default_value = (0.5, 0.5, 0.5, 1)
+            else:
+                parts.append(part)
+                part.inputs['Specular IOR Level'].default_value = 0
+                part.inputs['Emission Color'].default_value = (0, 0, 1, 1)
+                if alpha == 'image':
+                    read = tree.nodes.new('ShaderNodeTexImage')
+                    read.image = picture
+                    tree.links.new(read.outputs['Alpha'], part.inputs['Alpha'])
+                else: part.inputs['Alpha'].default_value = alpha
+        tree.links.new(joined.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+    passes, covers = numpy.array([shares for *_, shares, _ in strips]), numpy.array([share for *_, share in strips])
+    due = {'lit': passes[:, None].repeat(3, 1), 'through': passes[:, None].repeat(3, 1),
+        'seen': covers[:, None] * (3 / math.pi, 0, 1)}
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for kind, share in due.items():
+            sun.energy, floor.inputs['Emission Strength'].default_value = 3 * (kind != 'through'), kind == 'through'
+            floor.inputs['Base Color'].default_value = (*(kind != 'seen',) * 3, 1)
+            for part in parts:
+                part.inputs['Base Color'].default_value = (kind == 'seen', 0, 0, 1)
+                part.inputs['Emission Strength'].default_value = kind == 'seen'
+            for plate in plates: plate.visible_camera = kind != 'lit'
+            seen = render(lit, 48)
+            seen = numpy.array([seen[:, 8 * x + 1:8 * x + 7].mean((0, 1)) for x in range(6)])
+            seen = seen[:5] if kind == 'seen' else seen[:5] / seen[5]
+            print('ALPHAS', preferences.device, kind, seen.round(4).tolist(), flush=True)
+            assert numpy.allclose(seen, share, atol=0.02), ('alphas', preferences.device, kind, seen)
+    preferences.device = was
+    bpy.context.window.scene = shown
+alphas()
 
 # Camera rays start at the clip start: an emitter shows through a perspective camera past a black plane nearer than it.
 # And they start in the volume there, not the camera's: in an absorbing cube with the near plane below it, through
