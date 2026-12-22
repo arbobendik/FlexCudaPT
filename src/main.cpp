@@ -71,14 +71,17 @@ inline std::string cacheDirectory() { // OptiX's
     return set ? set : "/var/tmp/OptixCache_" + std::string(getpwuid(getuid())->pw_name);
 }
 #ifndef VK_VERSION_1_0
-// A process behind all else, ended once a tenth of the main memory is left
-inline void recede() {
-    nice(19), std::thread([] {
+// A process behind all else, ended once a tenth of the main memory is left, what it leaves unfinished removed
+inline void recede(const std::vector<std::string>& unfinished = {}) {
+    nice(19), std::thread([unfinished] {
         for (;; std::this_thread::sleep_for(std::chrono::seconds(1))) {
             const std::string memory = read("/proc/meminfo");
             const auto size = [&](const std::string& name) {
                 return std::atol(memory.c_str() + memory.find(name) + name.size()); };
-            if (!memory.empty() && size("MemAvailable:") < size("MemTotal:") / 10) std::_Exit(0);
+            if (memory.empty() || size("MemAvailable:") >= size("MemTotal:") / 10) continue;
+            std::error_code absent;
+            for (const std::string& path : unfinished) std::filesystem::remove_all(path, absent);
+            std::_Exit(0);
         }
     }).detach();
 }
@@ -134,8 +137,14 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         // renderer ends. One waiting for another of its op set, or finding the survivor taken, leaves, its partial
         // PTX (store()'s, named by its pid) removed first; one finding it taken while compiling stores its PTX first
         static std::atomic<bool> holding = false, decided = false; // Its op set's lock; its end or modules chosen, once
-        std::thread([parent = std::atoi(argv[7]), cached = std::string(argv[4]),
-                survivor = (shared / "flex-helper-survivor.lock").string()] {
+        // For a renderer that ended before its scene's own module had compiled, that one too, or without a directory it
+        // alone: as the survivor, or where one is not at all, the scene's next short render trying again; behind all
+        // else, ended once a tenth of the main memory is left
+        const std::string survivor = (shared / "flex-helper-survivor.lock").string();
+        const bool own = argv[3][2] == '1';
+        const std::string partial = "." + std::to_string(getpid()), ptx = argv[4]; // Of its PTX, as store() names them
+        if (own) recede({argv[2], ptx + partial, ptx + ".regen" + partial, ptx + ".wave" + partial});
+        else std::thread([parent = std::atoi(argv[7]), cached = std::string(argv[4]), survivor] {
             for (;; std::this_thread::sleep_for(std::chrono::seconds(1))) {
                 if (getppid() == parent) continue;
                 const int file = holding ? open(survivor.c_str(), O_CREAT | O_RDWR, 0644) : -1;
@@ -158,20 +167,24 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             }
             return file >= 0;
         };
+        if (own && !locked(survivor, 0)) return std::filesystem::remove_all(argv[2], absent), 0;
         // One helper per op set: another one compiling the same key, this one waits for it to end, then leaves if it
         // marked the modules cached, else (killed first, as on new steps) does the rest itself: a PTX stored without
         // them, or with another driver's, is not compiled again
-        if (!locked(std::string(argv[4]) + ".lock", 2) || translated(argv[4]))
+        if (!locked(std::string(argv[4]) + ".lock", 2) || (!own && translated(argv[4])))
             return std::filesystem::remove_all(argv[2], absent), 0;
         holding = true;
-        std::filesystem::remove(std::string(argv[4]) + ".modules", absent); // Another driver's, or of a PTX gone
+        if (!translated(argv[4])) // Another driver's mark, or of a PTX gone
+            std::filesystem::remove(std::string(argv[4]) + ".modules", absent);
+        int failed = 0;
         if (std::filesystem::exists(argv[4])) std::filesystem::remove_all(argv[2], absent);
-        else if (const int failed = compileNative(argv[2], argv[3][0] == '1', argv[4], argv[5], argv[6])) return failed;
+        else if (*argv[2]) failed = compileNative(argv[2], argv[3][0] == '1', argv[4], argv[5], argv[6]);
+        if (failed && !own) return failed;
         if (decided.exchange(true)) return 0; // Its renderer gone, not the survivor: no GPU context, no modules
         // Its PTX stored, one helper's GPU context at a time for the user, whoever its renderer and whatever its
         // cache, the survivor among them: by a lock of the shared directory. It waits holding no GPU memory, and
-        // leaves the modules to the renderers if the wait runs out
-        if (!locked(shared / "flex-helper.lock", 1)) return 0;
+        // leaves the modules to the renderers if the wait runs out. The scene's own module's keeps no other waiting
+        if (!own && !locked(shared / "flex-helper.lock", 1)) return 0;
     }
 #endif
 #ifndef VK_VERSION_1_0
@@ -210,24 +223,28 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         // compiles it with, so that the next renderer finds it in the cache and waves at once
         const bool rare = argv[3][0] == '1';
         const unsigned mode = argv[3][1] == '1';
-        const std::string ptxs[4] = {read(argv[4]), read(argv[4] + std::string(".regen")), std::string(
+        std::string ptxs[5] = {read(argv[4]), read(argv[4] + std::string(".regen")), std::string(
             (const char*)(rare ? build_extended_regen_ptx : build_regen_ptx), rare ? build_extended_regen_ptx_len
             : build_regen_ptx_len), read(argv[4] + std::string(".wave"))};
+        if (argv[3][2] == '1') ptxs[4].assign((const char*)(rare ? build_extended_ptx : build_shaders_ptx),
+            rare ? build_extended_ptx_len : build_shaders_ptx_len); // The scene's own
+        if (!*argv[2] && mode) ptxs[2].clear(); // A ReSTIR view regenerates none
         const Params words{{std::strtoull(argv[5], nullptr, 10), std::strtoull(argv[6], nullptr, 10)}};
         const OptixModuleCompileBoundValueEntry bound[] = {{0, sizeof(words.ops), &words},
             {offsetof(Params, restir), sizeof(mode), &mode}};
         const OptixModuleCompileOptions options{.boundValues = bound, .numBoundValues = 1};
         const OptixModuleCompileOptions waved{.maxRegisterCount = WAVE_REGISTERS, .boundValues = bound,
             .numBoundValues = 2};
-        OptixModule modules[4]{};
+        OptixModule modules[5]{};
         // Their compiles' tasks on every core, as the renderer's workers run them: each task run leaves more for the
         // rest. The native tier's own modules first, the cache told as they end (the .ptx.modules mark, which a
-        // renderer adopts the tier on, its modules then in the cache), its wavefront half's after them
+        // renderer adopts the tier on, its modules then in the cache), its wavefront half's after them; before them all
+        // the scene's own, which the next render of a short one takes first
         std::vector<OptixTask> tasks;
         std::mutex mutex;
         std::condition_variable changed;
-        for (const unsigned wave : {0u, 1u}) {
-            for (unsigned k = 0; k < 4; ++k) if (!ptxs[k].empty() && (k == 3) == wave) {
+        for (const unsigned turn : {4u, 0u, 3u}) {
+            for (unsigned k = 0; k < 5; ++k) if (!ptxs[k].empty() && (k < 3 ? 0 : k) == turn) {
                 OptixTask first;
                 CHECK(optixModuleCreateWithTasks(context, k == 3 ? &waved : &options, &compile, ptxs[k].data(),
                     ptxs[k].size(), nullptr, nullptr, &modules[k], &first));
@@ -249,7 +266,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 }
             });
             for (std::thread& thread : threads) thread.join();
-            if (!wave)
+            if (!turn && (!ptxs[0].empty() || !*argv[2])) // Not of native programs whose compile failed
                 if (FILE* mark = std::fopen((std::string(argv[4]) + ".modules").c_str(), "wb"))
                     std::fputs(driverVersion().c_str(), mark), std::fclose(mark);
         }
@@ -946,6 +963,40 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (last) drop(last);
         }
     };
+#ifndef VK_VERSION_1_0
+    const auto stored = [&] { return (kept && kept->cached == cached) || translated(cached); };
+    // The scene's native programs, chosen by their calls so far: whether they need a helper, their source in its
+    // directory, their modules not cached
+    const auto choose = [&] {
+        std::vector<unsigned> calls(loaded.rows);
+        CHECK(cuMemcpyDtoH(calls.data(), (CUdeviceptr)scene.calls, calls.size() * sizeof(unsigned)));
+        const std::vector<unsigned> programs = chooseNative(loaded.ops, calls);
+        const bool exact = std::getenv("FLEX_NATIVE_EXACT"), rare = extended(special->params);
+        const std::string text = generateNative(loaded.ops, programs, exact);
+        const std::string words[2] = {std::to_string(special->params.ops[0]),
+            std::to_string(special->params.ops[1])}; // Of its op set, which its module binds
+        char key[17]; // Its source's, of this build, its options and its op set
+        std::snprintf(key, sizeof(key), "%016zx", std::hash<std::string>{}(text + char('0' + 2 * exact + rare)
+            + words[0] + ',' + words[1] + nativeBuild()));
+        cached = cache + "/flex-native-" + key + ".ptx";
+        char dir[] = "/tmp/flex-native-XXXXXX";
+        if (programs.empty() || stored() || !mkdtemp(dir)) return false;
+        helping = dir;
+        FILE* file = std::fopen((helping + "/native.cuh").c_str(), "wb");
+        std::fwrite(text.data(), 1, text.size(), file), std::fclose(file);
+        return true;
+    };
+    const auto assist = [&](bool own) { // The helper started for them; own: also for the scene's module, or it alone
+        std::string words[2] = {std::to_string(special->params.ops[0]), std::to_string(special->params.ops[1])};
+        char self[] = "/proc/self/exe", mode[] = "native", options[] = {char('0' + extended(special->params)),
+            char('0' + (scene.settings.restir != 0)), char('0' + own), 0}; // Extended, the view's ReSTIR mode
+        std::string parent = std::to_string(getpid()); // Which the helper ends with
+        char* args[] = {self, mode, helping.data(), options, cached.data(), words[0].data(), words[1].data(),
+            parent.data(), nullptr};
+        if (posix_spawn(&helper, self, nullptr, nullptr, args, environ))
+            helper = 0, std::filesystem::remove_all(helping); // None started (this build replaced), none left
+    };
+#endif
     const auto swapNative = [&] { // The native tier once compiled: at a frame's start, or before a batch
         if (native && pipeline == special->pipeline && compiled(native->module)) { // Linked once, a kept tier already
             if (!native->pipeline) linked(*native);
@@ -959,7 +1010,18 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (interim) drop(interim), interim = nullptr;
         }
     };
-    for (unsigned done = 0, launched, kind; receive(&kind, sizeof(kind), 1); std::fflush(stdout)) {
+    const auto ended = [&]() -> bool { // The pipe, and with it the renderer, as receive() ends it
+#ifndef VK_VERSION_1_0
+        // The scene's module still compiling: left to a helper that outlives the renderer, with the native programs its
+        // launches would have chosen, so that the caches hold them for the next render, not a stand-in's again
+        if (special && !compiled(special->module)) {
+            if (counted < NATIVE_AFTER || !choose()) helping.clear(), cached = cache + "/flex-own";
+            assist(true);
+        }
+#endif
+        std::_Exit(0);
+    };
+    for (unsigned done = 0, launched, kind; std::fread(&kind, sizeof(kind), 1, stdin) || ended(); std::fflush(stdout)) {
         // At a frame's start, every launch before it ended: the scene's module swapped in once compiled, its renders
         // a stand-in's to rounding; those of earlier op sets dropped once compiled
         swapSpecial();
@@ -994,34 +1056,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         if (chosen && !helper && !native && !cached.empty() && std::filesystem::exists(cached)) adopt();
         if (!chosen && counted >= NATIVE_AFTER && special && pipeline == special->pipeline) {
             chosen = true;
-            std::vector<unsigned> calls(loaded.rows); // Chosen by their calls so far
-            CHECK(cuMemcpyDtoH(calls.data(), (CUdeviceptr)scene.calls, calls.size() * sizeof(unsigned)));
-            const std::vector<unsigned> programs = chooseNative(loaded.ops, calls);
-            const bool exact = std::getenv("FLEX_NATIVE_EXACT"), rare = extended(special->params);
-            const std::string text = generateNative(loaded.ops, programs, exact);
-            std::string words[2] = {std::to_string(special->params.ops[0]),
-                std::to_string(special->params.ops[1])}; // Of its op set, which its module binds
-            char key[17]; // Its source's, of this build, its options and its op set
-            std::snprintf(key, sizeof(key), "%016zx", std::hash<std::string>{}(text + char('0' + 2 * exact + rare)
-                + words[0] + ',' + words[1] + nativeBuild()));
-            cached = cache + "/flex-native-" + key + ".ptx";
-            char dir[] = "/tmp/flex-native-XXXXXX";
-            if (!programs.empty() && ((kept && kept->cached == cached) || translated(cached))) {
+            if (choose()) assist(false); // Compiled by the helper, which outlives this renderer
+            else if (stored()) {
                 adopt(); // Its modules OptiX's cache holds, loaded behind launches only between frames: awaited here
                 std::unique_lock lock(workers.mutex); // up to NATIVE_WAIT ms, so this frame takes the native tier
                 workers.changed.wait_for(lock, std::chrono::milliseconds(NATIVE_WAIT),
                     [&] { return !native || (compiled(native->module) && settled(native->regenModule)); });
-            } else if (!programs.empty() && mkdtemp(dir)) { // Else compiled by the helper, which outlives this renderer
-                helping = dir;
-                FILE* file = std::fopen((helping + "/native.cuh").c_str(), "wb");
-                std::fwrite(text.data(), 1, text.size(), file), std::fclose(file);
-                char self[] = "/proc/self/exe", mode[] = "native", options[] = {char('0' + rare),
-                    char('0' + (scene.settings.restir != 0)), 0}; // Extended, the view's ReSTIR mode (its wave half's)
-                std::string parent = std::to_string(getpid()); // Which the helper ends with
-                char* args[] = {self, mode, dir, options, cached.data(), words[0].data(), words[1].data(),
-                    parent.data(), nullptr};
-                if (posix_spawn(&helper, self, nullptr, nullptr, args, environ))
-                    helper = 0, std::filesystem::remove_all(helping); // None started (this build replaced), none left
             }
         }
         swapNative();
