@@ -59,6 +59,15 @@ def plane(name, x, y=0, size=1):  # Square at height 0 with a Principled BSDF, r
     bsdf.inputs['IOR'].default_value = 1  # Pure colors: no specular
     return bsdf
 
+def square(name, into, size=1, mapped=False):  # Of a material, in the scene given: its material's nodes and links
+    bm = bmesh.new()
+    if mapped: bm.loops.layers.uv.new()  # Its UVs made, as calc_uvs fills a layer alone, so reads vary with them
+    bmesh.ops.create_grid(bm, size=size, calc_uvs=True)
+    bm.to_mesh(mesh := bpy.data.meshes.new(name))
+    into.collection.objects.link(bpy.data.objects.new(name, mesh))
+    mesh.materials.append(material := bpy.data.materials.new(name))
+    return material.node_tree.nodes, material.node_tree.links
+
 # The camera looks down on [-1, 1]^2: sky above and below the planes, colored plane left, textured plane right, light
 # behind the camera, black plane emitting the texture at the bottom center.
 scene.camera = add(bpy.data.cameras.new('camera'), (0, 0, 1))
@@ -5985,12 +5994,8 @@ for unsampled.world.flex_sample_light, sampled in ((True, (4, 2)), (False, (0, 0
 # Emission mixed in none of its own, a smooth Diffuse then drawn as one surface, but others, whose roughness, metallic,
 # IOR and size the Emission would fade, beside a black Diffuse of its weight; without mixes no step
 def closured(link):  # The plane's closures as piped: per CLOSURES step its weight program's pushed values, or None
-    shown, mixes, bm = bpy.context.window.scene, opened('closures'), bmesh.new()
-    bmesh.ops.create_grid(bm, size=0.5, calc_uvs=True)
-    bm.to_mesh(mesh := bpy.data.meshes.new('closured'))
-    mixes.collection.objects.link(bpy.data.objects.new('closured', mesh))
-    mesh.materials.append(material := bpy.data.materials.new('closured'))
-    nodes, links = material.node_tree.nodes, material.node_tree.links
+    shown, mixes = bpy.context.window.scene, opened('closures')
+    nodes, links = square('closured', mixes, 0.5)
     nodes.remove(nodes['Principled BSDF'])
     link(nodes, links, nodes['Material Output'].inputs['Surface'])
     piped = exported().requests.getvalue()
@@ -6058,12 +6063,7 @@ def mixshaded():
     lit.camera.data.type, lit.camera.data.ortho_scale, lit.camera.location = 'ORTHO', 1, (0, 0, 5)
     lit.collection.objects.link(sun := bpy.data.objects.new('mix shaded sun', bpy.data.lights.new('sun', 'SUN')))
     sun.rotation_euler, sun.data.energy = (0.6, 0, 0), 3
-    bm = bmesh.new()
-    bmesh.ops.create_grid(bm, size=1, calc_uvs=True)
-    bm.to_mesh(mesh := bpy.data.meshes.new('mix shaded'))
-    lit.collection.objects.link(bpy.data.objects.new('mix shaded', mesh))
-    mesh.materials.append(material := bpy.data.materials.new('mix shaded'))
-    nodes, links = material.node_tree.nodes, material.node_tree.links
+    nodes, links = square('mix shaded', lit)
     nodes.remove(nodes['Principled BSDF'])
     diffuse, glossy, mix = (nodes.new(kind) for kind in ('ShaderNodeBsdfDiffuse', 'ShaderNodeBsdfGlossy',
         'ShaderNodeMixShader'))
@@ -6829,12 +6829,7 @@ preferences.device = 'OPTIX'
 # compiled by Blender's own compiler, its sockets made from its parameters, its main code run on expressions
 def scripted():  # OSL scripts
     shown, osl = bpy.context.window.scene, opened('osl')
-    bm = bmesh.new()
-    bmesh.ops.create_grid(bm, size=1, calc_uvs=True)
-    bm.to_mesh(mesh := bpy.data.meshes.new('scripted'))
-    osl.collection.objects.link(bpy.data.objects.new('scripted', mesh))
-    mesh.materials.append(material := bpy.data.materials.new('scripted'))
-    nodes, links = material.node_tree.nodes, material.node_tree.links
+    nodes, links = square('scripted', osl)
     x = nodes.new('ShaderNodeSeparateXYZ')
     links.new(nodes.new('ShaderNodeTexCoord').outputs['Generated'], x.inputs[0])
     script = compiled(nodes, 'ramp.osl', 'shader ramp(float Fac = 0.5, color A = color(1, 0, 0),\n'
@@ -6846,7 +6841,7 @@ def scripted():  # OSL scripts
     links.new(script.outputs['Color'], nodes['Principled BSDF'].inputs['Base Color'])
     piped = exported().requests.getvalue()
     nodes.remove(script)
-    math = lambda operation, a, b, vector=False: operated(operation, a, b, vector=vector, tree=material.node_tree)
+    math = lambda operation, a, b, vector=False: operated(operation, a, b, vector=vector, tree=nodes.id_data)
     t = math('MAXIMUM', math('MINIMUM', math('SUBTRACT', math('MULTIPLY', x.outputs['X'], 2), 0.5), 1), 0)
     mixed = math('ADD', math('MULTIPLY', (1, 0, 0), math('SUBTRACT', 1, t), True), math('MULTIPLY', (0, 0, 1), t,
         True), True)
@@ -6902,12 +6897,7 @@ for name, edges in (('tilted', (2 * across, 0.3 * across + 1.5 * up)), ('mirrore
 def branched():  # A Script node's ifs and loops
     shown, chosen, was = bpy.context.window.scene, opened('branched', sky=(0, 0, 0)), preferences.device
     chosen.flex_samples, chosen.flex_restir = 64, False  # Each pixel's own samples
-    bm = bmesh.new()
-    bmesh.ops.create_grid(bm, size=0.5, calc_uvs=True)
-    bm.to_mesh(mesh := bpy.data.meshes.new('branched'))
-    chosen.collection.objects.link(bpy.data.objects.new('branched', mesh))
-    mesh.materials.append(material := bpy.data.materials.new('branched'))
-    nodes, links = material.node_tree.nodes, material.node_tree.links
+    nodes, links = square('branched', chosen, 0.5)
     x, light = nodes.new('ShaderNodeSeparateXYZ'), nodes.new('ShaderNodeEmission')
     links.new(nodes.new('ShaderNodeTexCoord').outputs['Generated'], x.inputs[0])
     links.new(light.outputs[0], nodes['Material Output'].inputs['Surface'])
@@ -7033,12 +7023,7 @@ branched()
 # attribute or space Flex lacks is refused by name
 def globaled():  # OSL globals
     shown, osl = bpy.context.window.scene, opened('osl globals')
-    bm = bmesh.new()
-    bmesh.ops.create_grid(bm, size=1, calc_uvs=True)
-    bm.to_mesh(mesh := bpy.data.meshes.new('globaled'))
-    osl.collection.objects.link(bpy.data.objects.new('globaled', mesh))
-    mesh.materials.append(material := bpy.data.materials.new('globaled'))
-    nodes, links = material.node_tree.nodes, material.node_tree.links
+    nodes, links = square('globaled', osl)
     light = nodes.new('ShaderNodeEmission')
     links.new(light.outputs[0], nodes['Material Output'].inputs['Surface'])
     def scripted(body):  # The light's color a script's Color, its export's bytes
@@ -7057,10 +7042,10 @@ def globaled():  # OSL globals
     links.new(geometry.outputs['Incoming'], turned.inputs[0])
     moved.vector_type, moved.convert_from, moved.convert_to = 'POINT', 'WORLD', 'OBJECT'
     links.new(geometry.outputs['Position'], next(socket for socket in moved.inputs if socket.enabled))
-    math = functools.partial(operated, tree=material.node_tree)  # A Math node of the sockets or values given
+    math = functools.partial(operated, tree=nodes.id_data)  # A Math node of the sockets or values given
     path, gray, split, read = (nodes.new(kind) for kind in ('ShaderNodeLightPath', 'ShaderNodeRGBToBW',
         'ShaderNodeSeparateXYZ', 'ShaderNodeAttribute'))
-    mesh.color_attributes.new('Col', 'FLOAT_COLOR', 'POINT')
+    bpy.data.meshes['globaled'].color_attributes.new('Col', 'FLOAT_COLOR', 'POINT')
     read.attribute_name = 'Col'
     links.new(geometry.outputs['Position'], gray.inputs[0])
     links.new(geometry.outputs['Position'], split.inputs[0])
@@ -7223,12 +7208,7 @@ globaled()
 # anisotropic microfacet are refused by name
 def closured():  # OSL closures
     shown, osl = bpy.context.window.scene, opened('osl closures')
-    bm = bmesh.new()
-    bmesh.ops.create_grid(bm, size=1, calc_uvs=True)
-    bm.to_mesh(mesh := bpy.data.meshes.new('closured'))
-    osl.collection.objects.link(bpy.data.objects.new('closured', mesh))
-    mesh.materials.append(material := bpy.data.materials.new('closured'))
-    nodes, links = material.node_tree.nodes, material.node_tree.links
+    nodes, links = square('closured', osl)
     output = nodes['Material Output'].inputs['Surface']
     nodes.remove(nodes['Principled BSDF'])
     tint = (0.2, 0.4, 0.6, 1)
@@ -7336,13 +7316,7 @@ closured()
 # Texture node; other options refused by name
 def textured():  # OSL texture()
     shown, osl = bpy.context.window.scene, opened('osl texture')
-    bm = bmesh.new()
-    bm.loops.layers.uv.new()  # Its grid's UVs made, as calc_uvs fills a layer alone, so reads vary with them
-    bmesh.ops.create_grid(bm, size=1, calc_uvs=True)
-    bm.to_mesh(mesh := bpy.data.meshes.new('textured'))
-    osl.collection.objects.link(bpy.data.objects.new('textured', mesh))
-    mesh.materials.append(material := bpy.data.materials.new('textured'))
-    nodes, links = material.node_tree.nodes, material.node_tree.links
+    nodes, links = square('textured', osl, mapped=True)
     light = nodes.new('ShaderNodeEmission')
     links.new(light.outputs[0], nodes['Material Output'].inputs['Surface'])
     made = bpy.data.images.new('osl texture', 4, 4)
@@ -7554,12 +7528,7 @@ def noised():  # OSL noise()
     lit.render.resolution_x = lit.render.resolution_y = 32
     lit.camera = add(bpy.data.cameras.new('osl noise camera'), (0, 0, 0), into=lit)
     lit.camera.data.type, lit.camera.data.ortho_scale, lit.camera.location = 'ORTHO', 2, (0, 0, 1)
-    bm = bmesh.new()
-    bmesh.ops.create_grid(bm, size=1, calc_uvs=True)
-    bm.to_mesh(mesh := bpy.data.meshes.new('osl noise'))
-    lit.collection.objects.link(bpy.data.objects.new('osl noise', mesh))
-    mesh.materials.append(material := bpy.data.materials.new('osl noise'))
-    nodes, links = material.node_tree.nodes, material.node_tree.links
+    nodes, links = square('osl noise', lit)
     light = nodes.new('ShaderNodeEmission')
     links.new(light.outputs[0], nodes['Material Output'].inputs['Surface'])
     position, x = nodes.new('ShaderNodeNewGeometry').outputs['Position'], nodes.new('ShaderNodeSeparateXYZ')
@@ -7575,7 +7544,7 @@ def noised():  # OSL noise()
             else 'Vector'])
         return node.outputs[output]
     calculated = lambda kind, operation, *operands: operated(operation, *operands, vector=kind ==
-        'ShaderNodeVectorMath', tree=material.node_tree)  # A math node's result of sockets or constants
+        'ShaderNodeVectorMath', tree=nodes.id_data)  # A math node's result of sockets or constants
     scaled = calculated('ShaderNodeVectorMath', 'SCALE', position, None, None, 4)
     floored = calculated('ShaderNodeVectorMath', 'FLOOR', scaled)
     xy = [calculated('ShaderNodeMath', 'MULTIPLY', x.outputs[axis], 4) for axis in ('X', 'Y')]
@@ -7635,12 +7604,7 @@ def noisier():  # OSL pnoise() and the noises "simplex" and "gabor"
     lit.render.resolution_x = lit.render.resolution_y = 32
     lit.camera = add(bpy.data.cameras.new('osl noisier camera'), (0, 0, 0), into=lit)
     lit.camera.data.type, lit.camera.data.ortho_scale, lit.camera.location = 'ORTHO', 2, (0, 0, 1)
-    bm = bmesh.new()
-    bmesh.ops.create_grid(bm, size=1, calc_uvs=True)
-    bm.to_mesh(mesh := bpy.data.meshes.new('osl noisier'))
-    lit.collection.objects.link(bpy.data.objects.new('osl noisier', mesh))
-    mesh.materials.append(material := bpy.data.materials.new('osl noisier'))
-    nodes, links = material.node_tree.nodes, material.node_tree.links
+    nodes, links = square('osl noisier', lit)
     light = nodes.new('ShaderNodeEmission')
     links.new(light.outputs[0], nodes['Material Output'].inputs['Surface'])
     def drawn(body, kind='color'):  # The plane lit by a script's value of the kind
@@ -7689,13 +7653,8 @@ def lensed():  # OSL camera scripts
     lit.render.resolution_x = lit.render.resolution_y = 32
     lit.camera = add(bpy.data.cameras.new('osl camera'), (0, 0, 0), into=lit)
     lit.camera.location = 0, 0, 1
-    bm = bmesh.new()
-    bmesh.ops.create_grid(bm, size=1, calc_uvs=True)
-    bm.to_mesh(mesh := bpy.data.meshes.new('osl camera plane'))
-    plane = bpy.data.objects.new('osl camera plane', mesh)
-    lit.collection.objects.link(plane)
-    mesh.materials.append(material := bpy.data.materials.new('osl camera plane'))
-    nodes, links = material.node_tree.nodes, material.node_tree.links
+    nodes, links = square('osl camera plane', lit)
+    plane = bpy.data.objects['osl camera plane']
     light, shifted = nodes.new('ShaderNodeEmission'), nodes.new('ShaderNodeVectorMath')
     shifted.operation, shifted.inputs[1].default_value, shifted.inputs[2].default_value = 'MULTIPLY_ADD', (1, 1, 1), \
         (1, 1, 1)
