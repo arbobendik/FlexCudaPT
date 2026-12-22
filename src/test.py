@@ -985,24 +985,29 @@ def directed():  # The Normal node
 directed()
 
 gpu.init()
+def context_of(camera, size=SIZE, moved=Matrix()):  # A viewport's of the camera's view, moved in the camera's space
+    return types.SimpleNamespace(region=types.SimpleNamespace(width=size, height=size), region_data=
+        types.SimpleNamespace(view_matrix=moved @ camera.matrix_world.inverted(), window_matrix=camera
+        .calc_matrix_camera(bpy.context.evaluated_depsgraph_get(), x=size, y=size), view_perspective='CAMERA'),
+        space_data=types.SimpleNamespace(camera=camera, clip_end=1000))
+def spaced(size=SIZE):  # The bound screen in pixel space, as in a viewport
+    gpu.matrix.load_matrix(Matrix.Identity(4))
+    gpu.matrix.load_projection_matrix(Matrix.Translation((-1, -1, 0)) @ Matrix.Diagonal((2 / size, 2 / size, 1, 1)))
+def screened(size=SIZE):  # The bound screen's pixels
+    return numpy.array(gpu.state.active_framebuffer_get().read_color(0, 0, size, size, 4, 0, 'FLOAT').to_list())
 bpy.context.window.scene = scene
 depsgraph = bpy.context.evaluated_depsgraph_get()
 viewport = Viewport()
 offscreen = gpu.types.GPUOffScreen(SIZE, SIZE, format='RGBA32F')
 region = types.SimpleNamespace(width=SIZE, height=SIZE)
-region_data = types.SimpleNamespace(view_matrix=scene.camera.matrix_world.inverted(),
-    window_matrix=scene.camera.calc_matrix_camera(depsgraph, x=SIZE, y=SIZE), view_perspective='CAMERA')
-context = types.SimpleNamespace(region=region, region_data=region_data,
-    space_data=types.SimpleNamespace(camera=scene.camera, clip_end=1000))
+context = context_of(scene.camera)
 with offscreen.bind():
-    gpu.matrix.load_matrix(Matrix.Identity(4))
-    # Pixel space, as in a viewport
-    gpu.matrix.load_projection_matrix(Matrix.Translation((-1, -1, 0)) @ Matrix.Diagonal((2 / SIZE, 2 / SIZE, 1, 1)))
+    spaced()
     viewport.view_update(context, depsgraph)
     viewport.view_draw(context, depsgraph)
     assert 0 < viewport.memory[0] <= viewport.memory[1], 'memory stats'
     while viewport.__dict__.pop('redraw', False): viewport.view_draw(context, depsgraph)  # Until the sample limit
-    drawn = numpy.array(gpu.state.active_framebuffer_get().read_color(0, 0, SIZE, SIZE, 4, 0, 'FLOAT').to_list())
+    drawn = screened()
     assert (viewport.texture.width, viewport.texture.height) == (SIZE, SIZE), 'viewport traced at its size, no DLSS'
     # Slow samples are each shown as traced, quick ones four at a time, as are those whose paths regenerate
     asked, seconds = [], 0.26
@@ -2100,20 +2105,16 @@ assert struct.unpack('<I', steps[:4])[0] == flex.STEPS and first >> 31 and width
 # from its texture, on both backends
 previews = scene.flex_samples, scene.flex_denoise, scene.flex_restir
 scene.flex_samples, scene.flex_denoise, scene.flex_restir = 2, False, False
-def view_of(viewport, update, view=None, camera=None):  # The viewport's draw of the camera's view, or the view given,
-    # to its sample limit once updated as given
+def view_of(viewport, update, view=None, camera=None, size=SIZE):  # The viewport's draw of the camera's view, or the
+    # view given, to its sample limit once updated as given
     depsgraph = bpy.context.evaluated_depsgraph_get()
-    camera = camera or scene.camera  # The scene's unless given
-    view = view or types.SimpleNamespace(region=region, region_data=types.SimpleNamespace(view_matrix=camera
-        .matrix_world.inverted(), window_matrix=camera.calc_matrix_camera(depsgraph, x=SIZE, y=SIZE),
-        view_perspective='CAMERA'), space_data=types.SimpleNamespace(camera=camera, clip_end=1000))
-    with offscreen.bind():
-        gpu.matrix.load_matrix(Matrix.Identity(4))
-        gpu.matrix.load_projection_matrix(Matrix.Translation((-1, -1, 0)) @ Matrix.Diagonal((2 / SIZE, 2 / SIZE, 1, 1)))
+    view = view or context_of(camera or scene.camera, size)  # The scene's unless given
+    with (offscreen if size == SIZE else gpu.types.GPUOffScreen(size, size, format='RGBA32F')).bind():
+        spaced(size)
         viewport.view_update(view, update)
         viewport.view_draw(view, depsgraph)
         while viewport.__dict__.pop('redraw', False): viewport.view_draw(view, depsgraph)
-        return numpy.array(gpu.state.active_framebuffer_get().read_color(0, 0, SIZE, SIZE, 4, 0, 'FLOAT').to_list())
+        return screened(size)
 def edited(target):  # The material's value edited, as Blender's editors tag it: an update of it alone
     target.update_tag()
     return updated(bpy.context.evaluated_depsgraph_get(), target, is_updated_transform=False)
@@ -3482,11 +3483,8 @@ bpy.ops.render.render(write_still=True)
 device, bpy.context.window.scene = preferences.device, scene
 depsgraph = bpy.context.evaluated_depsgraph_get()
 for preferences.device in ('OPTIX', 'VULKAN'):
-    context = types.SimpleNamespace(region=types.SimpleNamespace(width=60000, height=60000), region_data=
-        types.SimpleNamespace(view_matrix=scene.camera.matrix_world.inverted(), window_matrix=scene.camera
-        .calc_matrix_camera(depsgraph, x=SIZE, y=SIZE), view_perspective='CAMERA'),
-        space_data=types.SimpleNamespace(camera=scene.camera, clip_end=1000))
-    full = Viewport()
+    context, full = context_of(scene.camera), Viewport()
+    context.region = types.SimpleNamespace(width=60000, height=60000)
     with offscreen.bind(): full.view_update(context, depsgraph), full.view_draw(context, depsgraph)
     has, needs = float(full.info.split()[5]), float(full.info.split()[13])
     assert 0 < has < needs and needs >= 60000 ** 2 * 16 / 2 ** 30, ('full card', preferences.device, full.info)
@@ -4001,17 +3999,6 @@ material.node_tree.links.new(tint.outputs['Color'], material.node_tree.nodes['Pr
 material.node_tree.nodes['Principled BSDF'].inputs['Metallic'].default_value = 1
 bpy.data.objects['glowing'].location.z, reuse, scene.flex_restir = 1, scene.flex_restir, False
 depsgraph = bpy.context.evaluated_depsgraph_get()
-context = types.SimpleNamespace(region=region, region_data=types.SimpleNamespace(view_matrix=scene.camera.matrix_world
-    .inverted(), window_matrix=scene.camera.calc_matrix_camera(depsgraph, x=SIZE, y=SIZE), view_perspective='CAMERA'),
-    space_data=types.SimpleNamespace(camera=scene.camera, clip_end=1000))
-def sky_drawn(viewport, updated):  # The viewport's draw to its sample limit once updated by the depsgraph given
-    with offscreen.bind():
-        gpu.matrix.load_matrix(Matrix.Identity(4))
-        gpu.matrix.load_projection_matrix(Matrix.Translation((-1, -1, 0)) @ Matrix.Diagonal((2 / SIZE, 2 / SIZE, 1, 1)))
-        viewport.view_update(context, updated)
-        viewport.view_draw(context, bpy.context.evaluated_depsgraph_get())
-        while viewport.__dict__.pop('redraw', False): viewport.view_draw(context, bpy.context.evaluated_depsgraph_get())
-        return numpy.array(gpu.state.active_framebuffer_get().read_color(0, 0, SIZE, SIZE, 4, 0, 'FLOAT').to_list())
 def watched(f, *args):  # f(*args), its renderers killed if it takes past 60 s
     watchdog = threading.Timer(60, subprocess.run, (('pkill', '-P', str(os.getpid()), 'renderer'),))
     watchdog.start()
@@ -4028,11 +4015,11 @@ for device in ('OPTIX', 'VULKAN'):
     assert numpy.allclose(shown, render(), atol=2e-3), ('kept sky', device)
     assert (abs(shown - before) > 4e-3).any(-1).mean() > 0.1, ('kept sky unchanged', device, abs(shown - before).max())
     roughness.default_value = 0.1
-    sky_drawn(kept := Viewport(), bpy.context.evaluated_depsgraph_get())
+    view_of(kept := Viewport(), bpy.context.evaluated_depsgraph_get())
     roughness.default_value = 0.6
     depsgraph = bpy.context.evaluated_depsgraph_get()
     edit = updated(depsgraph, material, is_updated_transform=False)
-    assert numpy.allclose(watched(sky_drawn, kept, edit), sky_drawn(Viewport(), depsgraph), atol=2e-3), \
+    assert numpy.allclose(watched(view_of, kept, edit), view_of(Viewport(), depsgraph), atol=2e-3), \
         ('kept sky viewport', device)
 bpy.data.objects['glowing'].location.z, scene.flex_restir = 0, reuse
 
@@ -4129,9 +4116,8 @@ for device in ('OPTIX', 'VULKAN'):
     haze.inputs['Density'].default_value, bpy.data.objects['world target'].hide_render = 1, False
     bpy.context.window.scene = scene
     depsgraph, outside = bpy.context.evaluated_depsgraph_get(), Viewport()
-    context = types.SimpleNamespace(region=region, region_data=types.SimpleNamespace(view_matrix=Matrix.Translation(
-        (0, 0, -5)), window_matrix=scene.camera.calc_matrix_camera(depsgraph, x=SIZE, y=SIZE),
-        view_perspective='CAMERA'), space_data=types.SimpleNamespace(camera=scene.camera, clip_end=1000))
+    context = context_of(scene.camera)
+    context.region_data.view_matrix = Matrix.Translation((0, 0, -5))
     drawn = view_of(outside, depsgraph, context)
     assert numpy.allclose(drawn[..., :3].mean((0, 1)), numpy.exp(-(2 - c + m) * s), atol=0.01), \
         ('world box outside', device, drawn[..., :3].mean((0, 1)))
@@ -4150,7 +4136,7 @@ updating(handled)
 with offscreen.bind():
     gpu.state.active_framebuffer_get().clear(color=(0, 0, 0, 0))
     failing.view_draw(context, bpy.context.evaluated_depsgraph_get())
-    blank = numpy.array(gpu.state.active_framebuffer_get().read_color(0, 0, SIZE, SIZE, 4, 0, 'FLOAT').to_list())
+    blank = screened()
 assert raised and failing.visible is None and not failing.requests.getvalue() and not blank.any(), 'failed export'
 failing.requests, failing.answers = pipes
 scene.world.node_tree.links.remove(glow.outputs[0].links[0])
@@ -7706,18 +7692,9 @@ def lensed():  # OSL camera scripts
         'direction = normalize'))
     halved = numpy.concatenate((numpy.zeros_like(perspective[:, :16]), perspective[:, 16:] / 2), 1)
     data.cycles_custom['focal_length'], depsgraph = data.lens, bpy.context.evaluated_depsgraph_get()
-    view = types.SimpleNamespace(region=types.SimpleNamespace(width=32, height=32), region_data=types.SimpleNamespace(
-        view_matrix=lit.camera.matrix_world.inverted(), window_matrix=lit.camera.calc_matrix_camera(depsgraph, x=32,
-        y=32), view_perspective='CAMERA'), space_data=types.SimpleNamespace(camera=lit.camera, clip_end=1000))
     for preferences.device in ('OPTIX', 'VULKAN'):
-        engine, offscreen = Viewport(), gpu.types.GPUOffScreen(32, 32, format='RGBA32F')
-        with offscreen.bind():
-            gpu.matrix.load_matrix(Matrix.Identity(4))
-            gpu.matrix.load_projection_matrix(Matrix.Translation((-1, -1, 0)) @ Matrix.Diagonal((2 / 32, 2 / 32, 1, 1)))
-            engine.view_update(view, depsgraph)
-            engine.view_draw(view, depsgraph)
-            while engine.__dict__.pop('redraw', False): engine.view_draw(view, depsgraph)  # Until the sample limit
-            drawn = numpy.array(gpu.state.active_framebuffer_get().read_color(0, 0, 32, 32, 4, 0, 'FLOAT').to_list())
+        engine = Viewport()
+        drawn = view_of(engine, depsgraph, camera=lit.camera, size=32)
         engine.requests.close()
         print('VIEWPORT', preferences.device, numpy.abs(drawn[..., :3] - halved).mean(), numpy.abs(perspective
             - halved).mean())  # Its error, and a plain view's
@@ -8012,20 +7989,13 @@ with tempfile.TemporaryDirectory() as cache:
             return made
         def drawn(made, engine, count, update=None):  # Image means of the engine's first count draws of the camera's
             depsgraph = bpy.context.evaluated_depsgraph_get()  # view, 4 samples each, after its view_update
-            view = types.SimpleNamespace(region=types.SimpleNamespace(width=SIZE, height=SIZE),
-                region_data=types.SimpleNamespace(view_matrix=made.camera.matrix_world.inverted(),
-                window_matrix=made.camera.calc_matrix_camera(depsgraph, x=SIZE, y=SIZE), view_perspective='CAMERA'),
-                space_data=types.SimpleNamespace(camera=made.camera, clip_end=1000))
-            means = []
+            view, means = context_of(made.camera), []
             with offscreen.bind():
-                gpu.matrix.load_matrix(Matrix.Identity(4))
-                gpu.matrix.load_projection_matrix(Matrix.Translation((-1, -1, 0)) @ Matrix.Diagonal((2 / SIZE,
-                    2 / SIZE, 1, 1)))
+                spaced()
                 engine.view_update(view, update or depsgraph)
                 for _ in range(count):
                     engine.view_draw(view, depsgraph)
-                    frame = numpy.array(gpu.state.active_framebuffer_get().read_color(0, 0, SIZE, SIZE, 4, 0,
-                        'FLOAT').to_list())[..., :3]
+                    frame = screened()[..., :3]
                     assert numpy.isfinite(frame).all(), ('interim content', made.name)
                     means.append(frame.reshape(-1, 3).mean(0))
             return numpy.array(means)
@@ -8322,19 +8292,12 @@ def denoised():  # The OptiX denoiser
     def drawn(engine, shifts):  # The engine's frames after a draw at each shift of the camera's view along x
         frames = []
         with offscreen.bind():
-            gpu.matrix.load_matrix(Matrix.Identity(4))
-            gpu.matrix.load_projection_matrix(Matrix.Translation((-1, -1, 0)) @ Matrix.Diagonal((2 / SIZE, 2 / SIZE,
-                1, 1)))
+            spaced()
             for shift in shifts:
-                view = types.SimpleNamespace(region=types.SimpleNamespace(width=SIZE, height=SIZE),
-                    region_data=types.SimpleNamespace(view_matrix=Matrix.Translation((-shift, 0, 0))
-                    @ fog.camera.matrix_world.inverted(), window_matrix=fog.camera.calc_matrix_camera(depsgraph,
-                    x=SIZE, y=SIZE), view_perspective='CAMERA'), space_data=types.SimpleNamespace(camera=fog.camera,
-                    clip_end=1000))
+                view = context_of(fog.camera, moved=Matrix.Translation((-shift, 0, 0)))
                 if not frames: engine.view_update(view, depsgraph)
                 engine.view_draw(view, depsgraph)
-                frames.append(numpy.array(gpu.state.active_framebuffer_get().read_color(0, 0, SIZE, SIZE, 4, 0,
-                    'FLOAT').to_list())[..., :3])
+                frames.append(screened()[..., :3])
         engine.requests.close()
         return frames
     fog.flex_denoise = False
