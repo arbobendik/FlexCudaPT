@@ -427,6 +427,9 @@ static __device__ SlangMatrix<float, 3, 3> fcptWorldNormals(unsigned instance, u
     const Corners normal = cornerNormals(hookScene().normals, hookScene().instances[instance], triangle);
     return makeMatrix<float, 3, 3>(normal[0], normal[1], normal[2]);
 }
+// A caster's mapped normal and its derivatives, as SMS's walks read it: none of the casters maps its normal, their
+// vertex normals SMS's own
+static __device__ SlangMatrix<float, 4, 4> fcptManifoldNormal(FKHit, float) { return SlangMatrix<float, 4, 4>{}; }
 static __device__ bool fcptIsManifoldCaster(FKHit hit) {
     if (!used(MANIFOLD) || hit.instance_index == NONE || hit.is_point_light) return false;
     const Scene& scene = hookScene();

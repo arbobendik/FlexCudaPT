@@ -1910,6 +1910,8 @@ struct VkScene : IScene {
         const Corners normal = cornerNormals(scene.normals, scene.instances[instance_index], triangle_index);
         return float3x3(normal[0], normal[1], normal[2]);
     }
+    // A caster's mapped normal and its derivatives: none maps its normal, their vertex normals SMS's own
+    float4x4 manifoldNormal(FKHit hit, float length) { return float4x4(0); }
     bool isManifoldCaster(FKHit hit) {
         if (!used(MANIFOLD) || hit.instance_index == NONE || hit.is_point_light != 0) return false;
         if (used(CURVES) && scene.instances[hit.instance_index].world == STRANDS) return false;
