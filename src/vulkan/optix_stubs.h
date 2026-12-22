@@ -270,8 +270,9 @@ inline OptixResult optixLaunch(OptixPipeline pipeline, CUstream, CUdeviceptr, si
     const Launch launch{sbt->raygenRecord, width, height, depth};
     const bool row = height == 1 && depth == 1;
     // The pass by its record's place: main.cpp's passes precede the walk's callables, one record each; the temporal
-    // round's count and queue run in the second pipeline, its shifts and reuse in the third
-    const unsigned program = sbt->callablesRecordBase ? unsigned(std::size(PROGRAMS)
+    // round's count and queue run in the second pipeline, its shifts and reuse in the third; a bidirectional pipeline
+    // has the first alone
+    const unsigned program = pipeline->queue && sbt->callablesRecordBase ? unsigned(std::size(PROGRAMS)
         - (sbt->callablesRecordBase - sbt->raygenRecord) / sbt->callablesRecordStrideInBytes) : ~0u;
     const VkPipeline bound = program == PASS_TEMPORAL_COUNT || program == PASS_TEMPORAL_PREPASS ? pipeline->queue
         : program == PASS_TEMPORAL_SHIFT || program == PASS_TEMPORAL ? pipeline->temporal : pipeline->pipeline;
