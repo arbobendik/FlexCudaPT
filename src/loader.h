@@ -125,6 +125,13 @@ template <typename T> void update(T* array, size_t first, size_t count, void* da
     receive(data, sizeof(T), count);
     CHECK(cuMemcpyHtoD((CUdeviceptr)(array + first), data, count * sizeof(T)));
 }
+// The same, and whether any differs from the last, on the device alone and read back
+template <typename T> bool renew(T* array, size_t first, size_t count) {
+    std::vector<T> last(count), next(count);
+    if (count) CHECK(cuMemcpyDtoH(last.data(), (CUdeviceptr)(array + first), count * sizeof(T)));
+    update(array, first, count, next.data());
+    return std::memcmp(last.data(), next.data(), count * sizeof(T)) != 0;
+}
 
 inline float3 operator+(float3 a, float3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 inline float3 operator-(float3 a, float3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
@@ -294,7 +301,10 @@ struct Loaded { std::vector<CUdeviceptr> arrays; std::vector<float3> vertices; s
     std::vector<float4> lamps; // The lamps' rows, which the light tree bounds
     size_t piped{}, baked{}; bool shrunk{}; // The piped texels, the bakes' room past them, and whether it was let go
     std::vector<bool> blockers; // Per instance, whether its every triangle blocks shadow rays
-    bool deformed{}; // Whether an update since last asked changed a mesh in its own space, not only moved its instances
+    bool deformed{}; // Whether an update since last asked changed a mesh in its own space, not only moved its
+    // instances, or a texture, or what its materials read of the mesh or of its object
+    std::vector<Op> sent; // The materials' steps as last piped, which the kept ones' bakes mark since
+    unsigned changed{}; // What the last steps changed, not only sent again: a material's (1), the world's (2)
     struct { unsigned count, ops, texels, baked, bakes, rows, only, triangles, instances, images; } header; }; // Its counts
 
 // Of an image's texels in its format, a level's of half its width and height, odd ones floored, each texel the mean of
@@ -634,6 +644,7 @@ inline void loadSteps(Scene& scene, Loaded& loaded) {
     receive(&header, sizeof(header), 1);
     loaded.ops.resize(header.ops), loaded.rows = header.rows, scene.count = header.count;
     receive(loaded.ops.data(), sizeof(Op), header.ops); // The materials' programs, then the bakes', apart
+    loaded.sent.assign(loaded.ops.begin(), loaded.ops.begin() + loaded.rows);
     scene.ops = (Op*)allocate(header.rows * sizeof(Op), loaded.ops.data());
     loaded.bakeOps = allocate((header.ops - header.rows) * sizeof(Op), loaded.ops.data() + header.rows);
     // Then the hair tables, of their roughness, radial roughness, offset, coat, IOR, Random Roughness, level count and
@@ -762,13 +773,21 @@ inline void updateSteps(Scene& scene, Loaded& loaded) {
     for (unsigned table[2]; receive(table, sizeof(table), 1) && table[1];)
         if (table[0] >> 31) only.resize(std::max<size_t>(only.size(), (table[0] & ~(1u << 31)) + table[1])),
             receive(only.data() + (table[0] & ~(1u << 31)), sizeof(float4), table[1]);
-        else update(scene.texels, table[0], table[1], std::vector<float4>(table[1]).data());
+        else loaded.deformed |= renew(scene.texels, table[0], table[1]); // Tables, as ramps'
     std::unordered_map<unsigned, float> hints;
     for (std::pair<unsigned, float> hint; receive(&hint, sizeof(hint), 1) && hint.first != ~0u;)
         hints[hint.first] = hint.second;
     for (Material& material : loaded.materials) material.emitted = hints.at(material.program);
+    const unsigned world = loaded.materials[scene.count].program; // Its steps until the next program's first
+    unsigned end = loaded.rows;
+    for (const auto& [first, hint] : hints) if (first > world) end = std::min(end, first);
+    loaded.changed = 0;
+    for (unsigned k = 0; k < loaded.rows; ++k)
+        if (std::memcmp(&loaded.sent[k], &loaded.ops[k], sizeof(Op))) loaded.changed |= k >= world && k < end ? 2 : 1;
+    loaded.sent.assign(loaded.ops.begin(), loaded.ops.begin() + loaded.rows);
     receive(&count, sizeof(count), 1);
     loaded.rebakes = read<unsigned>(count);
+    loaded.deformed |= count > 0;
     receive(&scene.environmentWidth, sizeof(unsigned), 2);
     if (count) // Those bakes' programs and texels for their pass alone, as a scene's
         loaded.bakeOps = allocate((loaded.ops.size() - loaded.rows) * sizeof(Op), loaded.ops.data() + loaded.rows),
@@ -801,10 +820,10 @@ inline void updateScene(OptixDeviceContext context, Scene& scene, Loaded& loaded
         update(scene.normals, 3 * first, 3 * range.count, scratch.data());
         update(scene.generated, 3 * first, 3 * range.count, scratch.data());
         update(scene.objects, 3 * first, 3 * range.count, scratch.data());
-        update(scene.uvs, 3 * first, 3 * range.count, scratch.data());
-        update(scene.colors, 3 * first, 3 * range.count, scratch.data());
+        loaded.deformed |= renew(scene.uvs, 3 * first, 3 * range.count);
+        loaded.deformed |= renew(scene.colors, 3 * first, 3 * range.count);
         update(scene.tangents, 3 * first, 3 * range.count, scratch.data());
-        update(scene.passes, first, range.count, scratch.data());
+        loaded.deformed |= renew(scene.passes, first, range.count);
         Info info; // Its object's info
         receive(&info, sizeof(Info), 1);
         float rows[21]; // Its transform's rows and adjugate, of no use to a mesh in world space
@@ -813,6 +832,7 @@ inline void updateScene(OptixDeviceContext context, Scene& scene, Loaded& loaded
         if (range.count || entry.world == STRANDS) { // Of strands, piped without arrays
             if (entry.world != 1) std::copy_n(rows, 12, entry.matrix), std::copy_n(rows + 12, 9, entry.adjugate);
             const unsigned attributes = entry.info.attributes; // Its instancer attributes as last piped
+            loaded.deformed |= std::memcmp(entry.info.color, info.color, 5 * sizeof(float)) != 0; // Its color and index
             entry.info = info, entry.info.attributes = attributes;
             CHECK(cuMemcpyHtoD((CUdeviceptr)&scene.instances[instance], &entry, sizeof(Instance)));
         }
