@@ -602,6 +602,9 @@ for name, (kind, domain) in kinds.items():
     given[name] = numpy.column_stack((values[:, :3], values[:, 3] if size == 4 else numpy.ones(len(values)))), domain
 sheet.color_attributes.render_color_index = sheet.color_attributes.find('shade')
 sheet.attributes.new('ridge', 'FLOAT', 'EDGE')
+sheet.color_attributes.new('white', 'FLOAT_COLOR', 'CORNER').data.foreach_set('color', numpy.ones(4 * len(sheet.loops)))
+given['white'] = numpy.ones((len(sheet.loops), 4)), 'CORNER'
+given['one'] = numpy.array([(*item.vector, 0, 1) for item in sheet.uv_layers['one'].uv]), 'CORNER'
 def attributed(*wanted):  # A material emitting the values (type, name, output) summed, the kth times 4^k
     tree = (material := bpy.data.materials.new('attributes')).node_tree
     total = None
@@ -638,7 +641,9 @@ for wanted in ((('Attribute', 'tint', 'Color'), ('Attribute', 'tint', 'Alpha'), 
         (('VertexColor', 'tint', 'Color'), ('VertexColor', 'tint', 'Alpha'), ('Attribute', 'pair', 'Fac')),
         (('Attribute', 'arrow', 'Vector'), ('Attribute', 'arrow', 'Fac'), ('Attribute', 'flag', 'Color')),
         (('Attribute', 'count', 'Fac'), ('Attribute', 'number', 'Color'), ('Attribute', 'flag', 'Alpha')),
-        (('Attribute', 'none', 'Color'), ('Attribute', 'none', 'Alpha'), ('VertexColor', 'none', 'Alpha'))):
+        (('Attribute', 'none', 'Color'), ('Attribute', 'none', 'Alpha'), ('VertexColor', 'none', 'Alpha')),
+        (('VertexColor', 'shade', 'Color'), ('UVMap', 'one', 'UV'), ('Attribute', 'white', 'Color'))):
+    # The last beside the UV map and the color marked for rendering, no number left for it: of one value, a constant
     sheet.materials.clear()
     sheet.materials.append(attributed(*wanted))
     sheet.polygons.foreach_set('material_index', (0, 0))
