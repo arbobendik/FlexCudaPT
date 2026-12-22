@@ -3386,16 +3386,17 @@ PANORAMAS = ('EQUIRECTANGULAR', 'EQUIANGULAR_CUBEMAP_FACE', 'MIRRORBALL', 'FISHE
 # over u and v, or a fisheye's field of view, focal length or polynomial and frame, zeros past them) and shift; a
 # custom camera's the number after them, its program's first step (lensing) and no shift
 CUSTOM = len(PANORAMAS) + 1
+# A fisheye's frame in millimetres: the sensor's width or height along the side its fit names, the larger by
+# default, the other side by the image's aspect
+def framed(data, width, height):
+    across = data.sensor_fit == 'HORIZONTAL' or data.sensor_fit == 'AUTO' and width >= height
+    fit = data.sensor_height if data.sensor_fit == 'VERTICAL' else data.sensor_width
+    return (fit, fit * height / width) if across else (fit * width / height, fit)
 def panorama(camera, width, height, lensing=0):
     data = camera and camera.type == 'CAMERA' and camera.data
     if data and data.type == 'CUSTOM': return CUSTOM, lensing, *[0.0] * 9
     if not data or data.type != 'PANO': return 0, *[0.0] * 10
-    radius = data.central_cylindrical_radius
-    # A fisheye's frame in millimetres: the sensor's width or height along the side its fit names, the larger by
-    # default, the other side by the image's aspect
-    across = data.sensor_fit == 'HORIZONTAL' or data.sensor_fit == 'AUTO' and width >= height
-    fit = data.sensor_height if data.sensor_fit == 'VERTICAL' else data.sensor_width
-    frame = (fit, fit * height / width) if across else (fit * width / height, fit)
+    radius, frame = data.central_cylindrical_radius, framed(data, width, height)
     ranges = {'EQUIRECTANGULAR': (data.longitude_min - data.longitude_max, -data.longitude_min,
         data.latitude_min - data.latitude_max, math.pi / 2 - data.latitude_min), 'CENTRAL_CYLINDRICAL': (
         -data.central_cylindrical_range_u_min, -data.central_cylindrical_range_u_max,
@@ -3446,10 +3447,7 @@ def script(data):  # What a custom camera runs: its bytecode, else its text or f
 thin = lambda camera: types.SimpleNamespace(type='CAMERA', data=types.SimpleNamespace(type='PERSP',  # A custom
     dof=camera.data.dof, lens=camera.data.lens), matrix_world=camera.matrix_world)  # camera's as a thin lens
 def lensed(camera, width, height):
-    data = camera.data
-    across = data.sensor_fit == 'HORIZONTAL' or data.sensor_fit == 'AUTO' and width >= height
-    fit = data.sensor_height if data.sensor_fit == 'VERTICAL' else data.sensor_width
-    frame = (fit, fit * height / width) if across else (fit * width / height, fit)
+    data, frame = camera.data, framed(camera.data, width, height)
     radius, focus, _, _, ratio = lens(thin(camera))
     focus = focus if data.dof.use_dof else data.dof.focus_distance
     sample = ('INCOMING',)
@@ -4909,21 +4907,22 @@ class FlexPreferences(bpy.types.AddonPreferences):  # The API the renderer trace
             button.enabled = key in runnable
             button.prop_enum(self, 'device', key)
 
-class RENDER_PT_flex(bpy.types.Panel):  # Render properties of the Flex engine, the viewport's and renders' below
-    bl_label = 'Flex'
+class Properties:  # A panel of the Properties editor, drawn for the Flex engine where the context has what it shows
     bl_space_type = 'PROPERTIES'
     bl_region_type = 'WINDOW'
-    bl_context = 'render'
+    shows = 'scene'
 
     @classmethod
-    def poll(cls, context): return context.engine == Flex.bl_idname
+    def poll(cls, context): return context.engine == Flex.bl_idname and getattr(context, cls.shows)
+
+class RENDER_PT_flex(Properties, bpy.types.Panel):  # Render properties of the Flex engine, the viewport's and renders'
+    bl_label = 'Flex'  # below
+    bl_context = 'render'
 
     def draw(self, context): pass
 
-class Sampling:  # Quality settings of the viewport or of renders, as Cycles' Sampling panel has them
+class Sampling(Properties):  # Quality settings of the viewport or of renders, as Cycles' Sampling panel has them
     bl_parent_id = 'RENDER_PT_flex'
-    bl_space_type = 'PROPERTIES'
-    bl_region_type = 'WINDOW'
     bl_context = 'render'
 
     def draw(self, context):
@@ -4966,14 +4965,10 @@ class RENDER_PT_flex_render(Sampling, bpy.types.Panel):
     bl_label = 'Render'
     viewport = False
 
-class DATA_PT_flex_light(bpy.types.Panel):  # A light's settings the engine reads, of its type
+class DATA_PT_flex_light(Properties, bpy.types.Panel):  # A light's settings the engine reads, of its type
     bl_label = 'Light'
-    bl_space_type = 'PROPERTIES'
-    bl_region_type = 'WINDOW'
     bl_context = 'data'
-
-    @classmethod
-    def poll(cls, context): return context.engine == Flex.bl_idname and context.light
+    shows = 'light'
 
     def draw(self, context):
         light = context.light
@@ -4986,16 +4981,15 @@ class DATA_PT_flex_light(bpy.types.Panel):  # A light's settings the engine read
                 and (name != 'temperature' or light.use_temperature): self.layout.prop(light, name)
         self.layout.prop(light, 'use_shadow', text='Cast Shadow')
 
-class DATA_PT_flex_lens(bpy.types.Panel):  # A panorama's or custom camera's settings, Blender's, which its lens panel
-    bl_label = 'Projection'  # draws for Blender's own engine alone
-    bl_space_type = 'PROPERTIES'
-    bl_region_type = 'WINDOW'
+class DATA_PT_flex_lens(Properties, bpy.types.Panel):  # A panorama's or custom camera's settings, Blender's, which its
+    bl_label = 'Projection'  # lens panel draws for Blender's own engine alone
     bl_context = 'data'
     bl_parent_id = 'DATA_PT_lens'
+    shows = 'camera'
 
     @classmethod
     def poll(cls, context):
-        return context.engine == Flex.bl_idname and context.camera and context.camera.type in ('PANO', 'CUSTOM')
+        return super().poll(context) and context.camera.type in ('PANO', 'CUSTOM')
 
     def draw(self, context):
         camera = context.camera
@@ -5017,14 +5011,10 @@ class DATA_PT_flex_lens(bpy.types.Panel):  # A panorama's or custom camera's set
                 }.get(camera.panorama_type, ()):
             self.layout.prop(camera, name)
 
-class OBJECT_PT_flex_visibility(bpy.types.Panel):  # An object's visibility the engine reads
+class OBJECT_PT_flex_visibility(Properties, bpy.types.Panel):  # An object's visibility the engine reads
     bl_label = 'Visibility'
-    bl_space_type = 'PROPERTIES'
-    bl_region_type = 'WINDOW'
     bl_context = 'object'
-
-    @classmethod
-    def poll(cls, context): return context.engine == Flex.bl_idname and context.object
+    shows = 'object'
 
     def draw(self, context):
         self.layout.use_property_split = True
@@ -5035,14 +5025,10 @@ class OBJECT_PT_flex_visibility(bpy.types.Panel):  # An object's visibility the 
         rays.prop(context.object, 'visible_camera', text='Camera')
         rays.prop(context.object, 'visible_shadow', text='Shadow')
 
-class WORLD_PT_flex(bpy.types.Panel):  # The world's settings of the Flex engine
+class WORLD_PT_flex(Properties, bpy.types.Panel):  # The world's settings of the Flex engine
     bl_label = 'Flex'
-    bl_space_type = 'PROPERTIES'
-    bl_region_type = 'WINDOW'
     bl_context = 'world'
-
-    @classmethod
-    def poll(cls, context): return context.engine == Flex.bl_idname and context.world
+    shows = 'world'
 
     def draw(self, context):
         self.layout.use_property_split = True
@@ -5173,6 +5159,7 @@ CLASSES = (FlexPreferences, Flex, RENDER_PT_flex, RENDER_PT_flex_viewport, RENDE
     RENDER_PT_flex_viewport_restir, RENDER_PT_flex_render_restir, DATA_PT_flex_light, DATA_PT_flex_lens,
     OBJECT_PT_flex_visibility, WORLD_PT_flex)
 
+QUIET = dict.fromkeys(('stdin', 'stdout', 'stderr'), subprocess.DEVNULL)  # Of a process neither fed nor heard
 # Timer: starts the renderer of a viewport that stopped anew once a probe finds the GPU memory it lacks, or for a scene
 # edited to take other memory, but not while it plays, as each try may take seconds
 def revive(engine):
@@ -5182,8 +5169,7 @@ def revive(engine):
         self.lacking = 0
         return self.tag_update()
     if not self.probe or self.probe.poll(): self.probe = subprocess.Popen((BINARY + '-vulkan' * (self.device ==
-        'VULKAN'), 'free', str(self.lacking)), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL)
+        'VULKAN'), 'free', str(self.lacking)), **QUIET)
     return 5
 
 # Timer: once make install has replaced this build, has Blender unregister, reload and register the extension
@@ -5199,12 +5185,11 @@ def register():
     readers = concurrent.futures.ThreadPoolExecutor(8)
     global runnable  # Started without a file, a renderer exits once its device is up, failing without one
     runnable = tuple(key for key, suffix in BACKENDS if not subprocess.run((BINARY + suffix,),
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode)
+        **QUIET).returncode)
     global dlss
-    dlss = subprocess.run((BINARY, 'dlss'), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL).returncode if 'OPTIX' in runnable else 2
-    if 'OPTIX' in runnable and not bpy.app.background: subprocess.Popen((BINARY, 'sets'), stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # The last scenes' stand-ins, after an update
+    dlss = subprocess.run((BINARY, 'dlss'), **QUIET).returncode if 'OPTIX' in runnable else 2
+    if 'OPTIX' in runnable and not bpy.app.background:  # The last scenes' stand-ins, after an update
+        subprocess.Popen((BINARY, 'sets'), **QUIET)
     bpy.app.timers.register(reload, persistent=True)
     for name, prop in PROPERTIES.items(): setattr(bpy.types.Scene, name, prop)
     for name, prop in WORLD_PROPERTIES.items(): setattr(bpy.types.World, name, prop)
