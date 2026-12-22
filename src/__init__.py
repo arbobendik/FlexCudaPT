@@ -2574,10 +2574,13 @@ def skipped(node, output='', value=None):  # The value read in its place, record
     SKIPPED[f"'{node.name}'" + (f' ({output})' if output else '') + f" of '{owner.name}'"] = True
     return value
 
-# Of a material that names UV maps, as the export finds them: per name, '' that of the map marked for rendering, the
-# place of its corners' values in a triangle's columns: 0 its UVs, 1 and 2 its colors' first and last two, where the
-# material reads no color; and per place its map's name. A name all the material's meshes mark for rendering is that map
-CARRIED = {}
+# UV maps, colors and any other of a mesh's attributes a material reads by name, in the 6 numbers its triangles' corners
+# carry: their UVs' (0, 1), unless it reads the map marked for rendering too, and their color's (2 to 5), but for those
+# it reads of the color marked for rendering. A name all its meshes mark for rendering is that map or color. Of each
+# material that names any, as the export finds them: per node type, name and output what it reads, None without room or
+# of a kind not carried, and per name and part (0 its value, 1 and 2 its alpha, 1 or 0 of a mesh without it) its numbers
+CARRIED, SIZES = {}, {'FLOAT': 1, 'INT': 1, 'INT8': 1, 'BOOLEAN': 1, 'FLOAT2': 2, 'FLOAT_VECTOR': 3, 'FLOAT_COLOR': 4,
+    'BYTE_COLOR': 4}
 def nodes_of(material):  # Its nodes not muted, and its groups', each group once
     trees = [material.node_tree] if material and material.node_tree else []
     for tree in trees:
@@ -2586,26 +2589,85 @@ def nodes_of(material):  # Its nodes not muted, and its groups', each group once
             if node.type == 'GROUP' and node.node_tree and node.node_tree not in trees: trees.append(node.node_tree)
             yield node
 
-def uv_maps(material): return CARRIED.get(getattr(material, 'original', None), ({'': 0}, ['']))
+def asked_name(node):  # The name it reads by, '' without
+    return node.uv_map if node.type == 'UVMAP' else node.layer_name if node.type == 'VERTEX_COLOR' else \
+        node.attribute_name if node.type == 'ATTRIBUTE' and node.attribute_type == 'GEOMETRY' else ''
 
-def carried(material, rendered):  # The names of the maps its meshes mark for rendering, None one without
-    names, colored = set(), False
+def carrying(material): return CARRIED.get(getattr(material, 'original', None), ({}, []))
+
+def carried(material, meshes):  # Per mesh its marked UV map and color and its attributes' sizes, 0 of one not carried
+    reads, wants, asked, uv, color = {}, {}, {}, False, set()  # color: the outputs read, alpha 1
+    unit = lambda k: ('VERTEX_ALPHA',) if k == 5 else ('DOT_PRODUCT', ('VERTEX_COLOR',) if k > 1 else ('UV',),
+        numpy.eye(3)[k - 2 if k > 1 else k])
+    whole = lambda at: ('UV',) if at == [0, 1] else ('VERTEX_COLOR',) if at == [2, 3, 4] else ('MULTIPLY',
+        ('VERTEX_COLOR',), numpy.array((1, 1, 0))) if at == [2, 3] else vector(*map(unit, at), *[0] * (3 - len(at)))
     for node in nodes_of(material):
-        colored |= node.type in ('VERTEX_COLOR', 'ATTRIBUTE', 'SCRIPT')
-        if node.type == 'UVMAP' and node.outputs['UV'].is_linked: names.add(node.uv_map)
-        elif node.type == 'SCRIPT' or node.type == 'ATTRIBUTE' and node.attribute_name == 'surface_uv_coordinate' or \
-                node.type == 'TEX_COORD' and node.outputs['UV'].is_linked or node.type == 'TEX_IMAGE' and not \
-                node.inputs['Vector'].is_linked: names.add('')
-    same = {name: '' if rendered == {name} else name for name in names or {''}}
-    places = sorted({*same.values()})[:1 if colored else 3]
-    return {name: places.index(place) for name, place in same.items() if place in places}, places
+        name, linked = asked_name(node), {k for k, output in enumerate(node.outputs) if output.is_linked}
+        if node.type == 'SCRIPT': uv, color = True, {0, 1}
+        if node.type == 'TEX_COORD' and node.outputs['UV'].is_linked or node.type == 'TEX_IMAGE' and not \
+                node.inputs['Vector'].is_linked or name == 'surface_uv_coordinate' or node.type == 'UVMAP' and linked \
+                and not name: uv = True
+        elif node.type == 'VERTEX_COLOR' and not name: color |= linked
+        elif name and linked: asked[node.type, name] = linked | asked.get((node.type, name), set())
+    for (kind, name), linked in asked.items():
+        outputs = {'UVMAP': 1, 'VERTEX_COLOR': 2, 'ATTRIBUTE': 4}[kind]  # The last its alpha, but of a UV Map node
+        sizes = {sizes[name] for *_, sizes in meshes if name in sizes}
+        lacking, value = any(name not in sizes for *_, sizes in meshes), None
+        if outputs != 2 and meshes and all(marked == name for marked, *_ in meshes): uv, value = True, [0, 1]
+        elif outputs > 1 and sizes and all(marked == name or marked is None and name not in held for _, marked, held in
+                meshes) and not (lacking and outputs == 4 and 3 in linked):  # Its alpha 1 there, a column's without 0
+            color, value = color | {k // (outputs - 1) for k in linked}, [2, 3, 4]
+        elif sizes and 0 not in sizes:
+            if linked - {outputs - 1} or outputs == 1: wants[name, 0] = min(max(sizes), 3) if len(sizes) == 1 else 3
+            if outputs > 1 and outputs - 1 in linked and (4 in sizes or outputs == 2 and lacking):
+                wants[name, 1 + (outputs == 2)] = 1
+        asked[kind, name] = outputs, sizes, value
+    free, places = {k for k in range(6) if not (uv if k < 2 else k // 5 in color)}, {}
+    for (name, part), size in sorted(wants.items(), key=lambda want: (-want[1], want[0])):  # The largest first
+        at = next((at for at in ([2, 3, 4], [0, 1], [2, 3], [4, 5]) if len(at) == size and free.issuperset(at)),
+            sorted(free)[-size:])
+        if len(at) == size: places[name, part], free = at, free - {*at}
+    for (kind, name), (outputs, sizes, value) in asked.items():
+        at = value or places.get((name, 0))
+        read = at and (unit(at[0]) if sizes == {1} else whole(at))
+        for k in range(outputs):
+            if 0 in sizes: reads[kind, name, k] = None
+            elif k == outputs - 1 and k:
+                at = places.get((name, 1 + (outputs == 2)))
+                reads[kind, name, k] = ('VERTEX_ALPHA',) if value == [2, 3, 4] else at and unit(at[0]) if (name, 1 + (
+                    outputs == 2)) in wants else int(outputs == 4 or bool(sizes))
+            else: reads[kind, name, k] = 0 if not sizes else read if k < 2 or not read or sizes == \
+                {1} else unit(at[0]) if sizes == {2} else None if 2 in sizes else ('DOT_PRODUCT', read, numpy.full(3,
+                1 / 3))
+    return reads, [(name, part, at) for (name, part), at in places.items()]
 
-def uv_map(node, inputs, index):  # Of a UV Map node, from where uv_maps() has its map's values, else the rendered one's
-    place = SIDE['uvs'].get(node.uv_map)
-    if place is None: return skipped(node, node.uv_map, ('UV',))
-    return (('UV',), ('MULTIPLY', ('VERTEX_COLOR',), numpy.array((1, 1, 0))), vector(('DOT_PRODUCT', ('VERTEX_COLOR',),
-        numpy.eye(3)[2]), ('VERTEX_ALPHA',), 0))[place]
-NODES['UVMAP'] = uv_map
+def sized(layer): return layer and layer.domain != 'EDGE' and SIZES.get(layer.data_type) or 0
+
+def fours(layer):  # An attribute's values, per element 4 numbers as Cycles' Attribute node reads them: one number
+    # thrice, two and 0, three, each alpha 1, or a color; none of another kind
+    if not (size := sized(layer)): return None
+    values = numpy.empty((len(layer.data), size), {'INT': 'i', 'INT8': 'b', 'BOOLEAN': '?'}.get(layer.data_type, 'f'))
+    layer.data.foreach_get('value' if size == 1 else 'color' if size == 4 else 'vector', values.ravel())
+    full = numpy.zeros((len(values), 4), 'f')
+    full[:, 3], full[:, :3 if size == 1 else size] = 1, values
+    return full
+
+def fill(columns, places, values):  # Of a material's corners or strands, their 6 numbers, with what it reads by name
+    for name, part, at in places:
+        full = values(name)
+        columns[:, at] = part == 1 if full is None else full[:, 3:] if part else full[:, :len(at)]
+    return columns
+
+def reading(kind, plain):  # Of a node type reading by name, what the export found for the material resolved
+    def read(node, inputs, index):
+        key = kind, asked_name(node), index
+        if SIDE['volume'] or key not in SIDE['reads'] or GRIDS and key[1] in GRIDS['names']: return plain(node, inputs,
+            index)
+        value = SIDE['reads'][key]
+        return skipped(node, key[1], ('UV',) if kind == 'UVMAP' else int(index == 3)) if value is None else value
+    return read
+NODES.update({kind: reading(kind, NODES.get(kind, lambda *_: ('UV',))) for kind in ('UVMAP', 'VERTEX_COLOR',
+    'ATTRIBUTE')})
 
 def resolve(socket, groups=()):
     link = next((link for link in socket.links  # Invalid links close a cycle
@@ -2973,8 +3035,8 @@ def weighed(closures):
     if lone and len(closures) == 1: closures.append((('SUBTRACT', 1, closures[0][0]), BLACK, 1))
     return closures
 
-# Whether resolve() resolves a material's Volume socket, where volume shaders emit; and the places of its UV maps
-SIDE = {'volume': False, 'uvs': {'': 0}}
+# Whether resolve() resolves a material's Volume socket, where volume shaders emit; and what it reads by name
+SIDE = {'volume': False, 'reads': {}}
 def sealed():
     SEALING['asked'] = True
     return SEALING['closed']
@@ -3000,7 +3062,7 @@ DEFAULT_VOLUME.links = [types.SimpleNamespace(is_valid=True, is_muted=False, fro
     ('Temperature', 'VALUE', 1000), ('Temperature Attribute', 'STRING', 'temperature')))))]
 # filler: a volume object's: no surface, and the default volume where no Volume output is linked
 def shade(material, program, filler=False):
-    SIDE['uvs'] = uv_maps(material)[0]
+    SIDE['reads'] = carrying(material)[0]
     output = material and material.node_tree.get_output_node('CYCLES')
     if not output and not filler: return program(BLACK)
     filling = output.inputs['Volume'] if output and output.inputs['Volume'].is_linked else filler and DEFAULT_VOLUME
@@ -3344,9 +3406,9 @@ class Flex(bpy.types.RenderEngine):
         # Each instance by its object's name, and each object's looks, its camera and shadow visibility and its slots'
         # materials, which an update of moves or of the steps alone keeps as last piped: any of them changed, all anew.
         # Read as the instances are iterated, past which an instance's object is not valid
-        visible = [], {}, {}  # And the UV maps its materials read by name, which its triangles carry
-        naming, meshes = {material: set() for material in bpy.data.materials if any(node.type == 'UVMAP' and node.uv_map
-            for node in nodes_of(material))}, set()
+        visible = [], {}, {}  # And the attributes its materials read by name, which its triangles carry
+        naming, meshes = {material: (names, []) for material in bpy.data.materials if (names := {asked_name(node)
+            for node in nodes_of(material)} - {''})}, set()
         for instance in depsgraph.object_instances:
             ob = instance.object
             visible[0].append(ob.name)
@@ -3355,11 +3417,14 @@ class Flex(bpy.types.RenderEngine):
             # Each mesh of an object, as geometry nodes instance several under its name
             if naming and ob.data and (at := (ob.name, ob.data.as_pointer())) not in meshes:
                 meshes.add(at)
-                for slot in ob.material_slots:
-                    if slot.material and slot.material.original in naming: naming[slot.material.original].add(next((
-                        layer.name for layer in ob.data.uv_layers if layer.active_render), None) if ob.type == 'MESH'
-                        else None)
-        CARRIED.clear(), CARRIED.update((material, carried(material, names)) for material, names in naming.items())
+                own = ob.data if ob.type in ('MESH', 'CURVES') else None
+                color = getattr(own and own.color_attributes, 'render_color_index', -1)  # Curves mark none
+                for names, found in (naming[slot.material.original] for slot in ob.material_slots if slot.material
+                        and slot.material.original in naming):
+                    found.append((next((layer.name for layer in own.uv_layers if layer.active_render), None)
+                        if ob.type == 'MESH' else None, own.color_attributes[color].name if color >= 0 else None,
+                        {name: sized(own.attributes[name]) for name in names if own and name in own.attributes}))
+        CARRIED.clear(), CARRIED.update((material, carried(material, found)) for material, (_, found) in naming.items())
         visible[2].update((material.name, maps) for material, (_, maps) in CARRIED.items())
         trees = (*bpy.data.node_groups, *(material.node_tree for material in (*bpy.data.materials, *bpy.data.worlds)))
         references = {node.object.name for tree in trees if tree for node in tree.nodes
@@ -3685,10 +3750,10 @@ class Flex(bpy.types.RenderEngine):
         digest = lambda a: a is not None and hashlib.sha1(numpy.ascontiguousarray(a).tobytes()).digest()
         def keyed(material, filler, closed, sealed, cut):
             output = material and material.node_tree and material.node_tree.get_output_node('CYCLES')
-            SIDE['uvs'] = uv_maps(material)[0]
+            SIDE['reads'] = carrying(material)[0]
             parts = [resolve(output.inputs[name]) if output.inputs[name].is_linked and not SIDE.update(volume=name ==
                 'Volume') else None for name in ('Surface', 'Volume', 'Displacement')] if output else None
-            SIDE.update(volume=False, uvs={'': 0})
+            SIDE.update(volume=False, reads={})
             return (material, filler, closed, sealed, tuple(INSTANCER.items()), digest(cut.get('uv')),
                 digest(cut.get('triangles')), repr(cut.get('scales')), parts and expression_key(listed(parts)))
         spots = lambda: (len(ops), len(aside[0]), len(bakes), len(placed), len(again), baked[0])
@@ -3710,7 +3775,7 @@ class Flex(bpy.types.RenderEngine):
                 len(current.get('made', ()))), dict(HAIRS)
             SEALING['asked'] = False
             row = shade(material, program, filler)
-            SIDE['uvs'] = {'': 0}
+            SIDE['reads'] = {}
             if SEALING['asked']: subsurface.add(material)
             if recording and HAIRS == hairs: spans.append((key, context, (at, spots(), [{k: v for k, v in d.items()
                 if k not in b or b[k] is not v} for d, b in zip(ledgers(), before[0])], (derived - before[2],
@@ -3762,13 +3827,18 @@ class Flex(bpy.types.RenderEngine):
             # strand its count, material's slot, and at its root the UV and color of the surface it grows from
             for system, modifier in pathed(ob):  # As evaluated
                 settings = system.settings
-                maps = uv_maps(ob.material_slots[settings.material - 1].material if 0 < settings.material <= len(
+                places = carrying(ob.material_slots[settings.material - 1].material if 0 < settings.material <= len(
                     ob.material_slots) else None)[1]
                 def rooted(name, particle, k):  # The UV at a strand's root in the map of the name, zero without it
                     at = next((n for n, layer in enumerate(ob.data.uv_layers) if (layer.name == name if name else
                         layer.active_render)), None if name else 0)
                     return system.uv_on_emitter(modifier, particle=particle, particle_no=k, uv_no=at) \
                         if ob.data.uv_layers and at is not None else (0, 0)
+                def four(name, particle, k):  # As fours(), at a strand's root the UV map or color of the name, if any
+                    layers = ob.data.color_attributes
+                    return numpy.array([(*rooted(name, particle, k), 0, 1)]) if name in ob.data.uv_layers else \
+                        numpy.array([(*system.mcol_on_emitter(modifier, particle=particle, particle_no=k,
+                        vcol_no=layers.find(name)), 1)]) if name in layers else None
                 # Of the render's steps in a render, children alone if any, but parents shown too
                 steps = 2 ** (settings.render_step if depsgraph.mode == 'RENDER' else settings.display_step) + 1
                 parents, children = len(system.particles), len(system.child_particles)
@@ -3785,11 +3855,11 @@ class Flex(bpy.types.RenderEngine):
                     counts.append(n)
                     index.append(settings.material - 1)
                     particle = system.particles[min(k, parents - 1)]  # A child's by its number, its parent iterated past
-                    uvs.append(rooted(maps[0], particle, k))
-                    colors.append((*rooted(maps[1], particle, k), *(rooted(maps[2], particle, k) if len(maps) > 2
-                        else (0, 0))) if len(maps) > 1 else (*system.mcol_on_emitter(modifier, particle=particle,
-                        particle_no=k, vcol_no=max(ob.data.color_attributes.render_color_index, 0)), 1)
-                        if ob.data.color_attributes else (0,) * 4)
+                    uvs.append(rooted('', particle, k))
+                    colors.append((*system.mcol_on_emitter(modifier, particle=particle, particle_no=k, vcol_no=max(
+                        ob.data.color_attributes.render_color_index, 0)), 1) if ob.data.color_attributes else (0,) * 4)
+                    six = fill(numpy.array([(*uvs[-1], *colors[-1])]), places, lambda name: four(name, particle, k))
+                    uvs[-1], colors[-1] = six[0, :2], six[0, 2:]
             if ob.type == 'CURVES' and len(ob.data.curves):  # Its points by curve and their radius (Blender's default
                 # without), its own space
                 curves, offsets = ob.data, numpy.empty(len(ob.data.curves) + 1, 'i')
@@ -3808,11 +3878,15 @@ class Flex(bpy.types.RenderEngine):
                     return values.reshape(-1, n)[offsets[:-1] if points else slice(None)]
                 colors.append(begun(curves.color_attributes[curves.color_attributes.render_color_index]
                     if curves.color_attributes else None, 'color', 4))
-                for k, slot in enumerate(ob.material_slots):  # And the maps its materials read by name
-                    for place, name in enumerate(uv_maps(slot.material)[1]):
-                        if name: (colors[-1][:, 2 * place - 2:2 * place] if place else uvs[-1])[index[-1] == k] = begun(
-                            layer if (layer := curves.attributes.get(name)) and layer.data_type == 'FLOAT2' else None,
-                            'vector', 2)[index[-1] == k]
+                six = numpy.column_stack((uvs[-1], colors[-1]))
+                def rooted(name, of):  # As fours(), of the curves given
+                    layer = curves.attributes.get(name)
+                    full = fours(layer)
+                    return full if full is None else full[offsets[:-1][of] if layer.domain == 'POINT' else of]
+                for k, slot in enumerate(ob.material_slots):  # And what its materials read by name
+                    of = index[-1] == k
+                    six[of] = fill(six[of], carrying(slot.material)[1], lambda name: rooted(name, of))
+                uvs[-1], colors[-1] = six[:, :2], six[:, 2:]
             count = numpy.hstack([[], *counts]).astype('I')  # Per strand its points
             strand = numpy.repeat(numpy.arange(len(count), dtype='I'), count)
             p = numpy.concatenate([numpy.empty((0, 4)), *paths], dtype='f')
@@ -3931,7 +4005,7 @@ class Flex(bpy.types.RenderEngine):
                 faces = numpy.zeros(len(mesh.polygons), 'i')
                 if 'material_index' in mesh.attributes:
                     mesh.attributes['material_index'].data.foreach_get('value', faces)
-                index = faces[index]
+                polygon, index = index, faces[index]
                 mesh.vertices.foreach_get('co', co)
                 if len(vertex): mesh.attributes['.corner_vert'].data.foreach_get('value', vertex)  # None without faces
                 mesh.corner_normals.foreach_get('vector', normal)
@@ -3946,11 +4020,8 @@ class Flex(bpy.types.RenderEngine):
                     (0, 0, 1))
                 render = next((layer for layer in mesh.uv_layers if layer.active_render), None)  # As Cycles renders
                 if render: render.uv.foreach_get('vector', uv)
-                others = [(k, place, mesh.uv_layers.get(name)) for k, slot in enumerate(slotted(ob)) for place, name
-                    in enumerate(uv_maps(slot.material)[1]) if name]  # Of its slots, maps read by name, none's zero
-                for n, (k, place, layer) in enumerate(others):
-                    others[n] = k, place, (values := numpy.zeros(2 * len(mesh.loops), 'f'))
-                    if layer: layer.uv.foreach_get('vector', values)
+                others = {name: (mesh.attributes[name].domain, fours(mesh.attributes[name])) for slot in slotted(ob)
+                    for name, *_ in carrying(slot.material)[1] if name in mesh.attributes}  # Read by name
                 reading = any(map(reads_tangent, (slot.material for slot in slotted(ob))))  # Else no tangents
                 if reading and not render:  # Cycles makes default tangents from spherical coordinates of the positions
                     p = co.reshape(-1, 3)[vertex]
@@ -3995,9 +4066,14 @@ class Flex(bpy.types.RenderEngine):
                 uv = uv.reshape(-1, 2).take(loops, 0).reshape(-1, 3, 2)
                 orco = orco.take(corner, 0).reshape(-1, 3, 3)
                 color = color.reshape(-1, 3, 4)
-                for k, place, values in others if ob.type != 'VOLUME' else ():
-                    (color[..., 2 * place - 2:2 * place] if place else uv)[index == k] = values.reshape(-1, 2).take(
-                        loops, 0).reshape(-1, 3, 2)[index == k]
+                for k, slot in enumerate(slotted(ob)) if ob.type != 'VOLUME' else ():
+                    if not (carries := carrying(slot.material)[1]): continue
+                    own = numpy.flatnonzero(numpy.repeat(index == k, 3))  # The corners of its triangles
+                    picks = {'POINT': corner[own], 'CORNER': loops[own], 'FACE': polygon[own // 3]}
+                    six = fill(numpy.column_stack((uv.reshape(-1, 2)[own], color.reshape(-1, 4)[own])), carries,
+                        lambda name: others[name][1][picks[others[name][0]]] if name in others else None)
+                    uv, color = uv.copy(), color.copy()  # As others' may be shared
+                    uv.reshape(-1, 2)[own], color.reshape(-1, 4)[own] = six[:, :2], six[:, 2:]
                 SEALING['closed'] = sealing
                 GRIDS.clear()
                 GRIDS.update(fluid(ob, scene.frame_current, lattices))
@@ -4011,9 +4087,11 @@ class Flex(bpy.types.RenderEngine):
                     t = uv[mask]
                     flat = numpy.abs((t[:, 1, 0] - t[:, 0, 0]) * (t[:, 2, 1] - t[:, 0, 1]) - (t[:, 1, 1] - t[:, 0, 1])
                         * (t[:, 2, 0] - t[:, 0, 0])).sum() / 2
+                    # Nothing over them where a color or another attribute, no UV map, takes their numbers
+                    laid = all(at == [0, 1] or at[0] > 1 for *_, at in carrying(slot.material)[1])
                     current.update(triangles=sum(slot[1] for slot in slots) + numpy.nonzero(mask)[0], uv=t, made=[],
-                        scales=not trivial(slot.material) and {'UV': 1, **(not moved and 0 < flat <= 1 and 0 <= t.min()
-                        and t.max() <= 1 and {'GENERATED': stretch(orco[mask], t)} or {})})
+                        scales=laid and not trivial(slot.material) and {'UV': 1, **(not moved and 0 < flat <= 1
+                        and 0 <= t.min() and t.max() <= 1 and {'GENERATED': stretch(orco[mask], t)} or {})})
                     cuts[(slot.material, ob.name)] = dict(current)
                     row = shaded_row(slot.material, ob.type == 'VOLUME')
                     rows[(slot.material, ob.name) if current['made'] or GRIDS else variant(slot.material)] = row
