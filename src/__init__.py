@@ -4056,8 +4056,8 @@ class Flex(bpy.types.RenderEngine):
                     (0, 0, 1))
                 render = next((layer for layer in mesh.uv_layers if layer.active_render), None)  # As Cycles renders
                 if render: render.uv.foreach_get('vector', uv)
-                others = {name: (mesh.attributes[name].domain, fours(mesh.attributes[name])) for slot in slotted(ob)
-                    for name, *_ in carrying(slot.material)[1] if name in mesh.attributes}  # Read by name
+                others = {name: (layer.domain, fours(layer)) for name in {name for slot in slotted(ob)
+                    for name, *_ in carrying(slot.material)[1]} if sized(layer := mesh.attributes.get(name))}
                 reading = any(map(reads_tangent, (slot.material for slot in slotted(ob))))  # Else no tangents
                 if reading and not render:  # Cycles makes default tangents from spherical coordinates of the positions
                     p = co.reshape(-1, 3)[vertex]
@@ -4102,14 +4102,16 @@ class Flex(bpy.types.RenderEngine):
                 uv = uv.reshape(-1, 2).take(loops, 0).reshape(-1, 3, 2)
                 orco = orco.take(corner, 0).reshape(-1, 3, 3)
                 color = color.reshape(-1, 3, 4)
+                numbers = [*uv.reshape(-1, 2).T, *color.reshape(-1, 4).T]  # The six of each corner
                 for k, slot in enumerate(slotted(ob)) if ob.type != 'VOLUME' else ():
                     if not (carries := carrying(slot.material)[1]): continue
-                    own = numpy.flatnonzero(numpy.repeat(index == k, 3))  # The corners of its triangles
-                    picks = {'POINT': corner[own], 'CORNER': loops[own], 'FACE': polygon[own // 3]}
-                    six = fill(numpy.column_stack((uv.reshape(-1, 2)[own], color.reshape(-1, 4)[own])), carries,
-                        lambda name: others[name][1][picks[others[name][0]]] if name in others else None)
-                    uv, color = uv.copy(), color.copy()  # As others' may be shared
-                    uv.reshape(-1, 2)[own], color.reshape(-1, 4)[own] = six[:, :2], six[:, 2:]
+                    own = slice(None) if (index == k).all() else numpy.repeat(index == k, 3).nonzero()[0]  # Its corners
+                    for name, part, at in carries:
+                        domain, full = others.get(name, ('', None))
+                        if domain: full = full.take((corner if domain == 'POINT' else loops if domain == 'CORNER' else
+                            numpy.repeat(polygon, 3))[own], 0)
+                        for c, n in zip([3] if part else range(3), at):
+                            numbers[n][own] = part == 1 if full is None else full[:, c]
                 SEALING['closed'] = sealing
                 GRIDS.clear()
                 GRIDS.update(fluid(ob, scene.frame_current, lattices))
