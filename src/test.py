@@ -8020,11 +8020,42 @@ with tempfile.TemporaryDirectory() as cold, tempfile.TemporaryDirectory() as upd
     os.environ['OPTIX_CACHE_PATH'] = updated
     render()
     after, flex.subprocess = entries(), awaiting
+    for pid in subprocess.run(('pgrep', '-f', f'{cold}|{updated}'), capture_output=True, text=True).stdout.split():
+        os.kill(int(pid), 9)  # The helpers these renders left, of these directories' paths alone
     length = lambda key: key.split('-')[1]
     print('RECENT SET TAKEN', before, after, since, flush=True)
     assert len(before) == 1 and all(after.get(key, 0) > since for key in before) and [length(key) for key in after
         ].count(length(next(iter(before)))) == 1, ('recent set taken from the cache', before, after, since)
     preferences.device = device
+    if cache_was is None: del os.environ['OPTIX_CACHE_PATH']
+    else: os.environ['OPTIX_CACHE_PATH'] = cache_was
+
+# A render as of Blender's window starts on the stand-in in an empty cache; ended before its scene's own module has
+# compiled, it leaves that to a helper outliving it, one however many such renders follow, so that a later one, of the
+# same mean, finds it in OptiX's cache
+with tempfile.TemporaryDirectory() as cold:
+    cache_was, os.environ['OPTIX_CACHE_PATH'], preferences.device = os.environ.get('OPTIX_CACHE_PATH'), cold, 'OPTIX'
+    scene = opened('own module', (0, 0, 0))
+    scene.camera = add(bpy.data.cameras.new('own module'), (0, 0, 2))
+    scene.flex_samples, scene.flex_denoise = 4, False
+    plane('own module', 0, 0, 2)
+    add(bpy.data.lights.new('own module', 'SUN'), (0, 0, 0)).data.energy = 3
+    awaiting, flex.subprocess = flex.subprocess, types.SimpleNamespace(PIPE=subprocess.PIPE, DEVNULL=subprocess.DEVNULL,
+        run=subprocess.run, Popen=lambda command, **options: subprocess.Popen(command[:3], **options))  # Not headless
+    runtime, os.environ['XDG_RUNTIME_DIR'] = os.environ.get('XDG_RUNTIME_DIR'), cold  # No other scene's helper there
+    first, *_ = render(), render(), render()
+    time.sleep(1)
+    left = subprocess.run(('pgrep', '-f', cold + '/flex-own'), capture_output=True, text=True).stdout.split()
+    for _ in range(300):
+        if os.path.exists(os.path.join(cold, 'flex-own.modules')): break
+        time.sleep(1)
+    flex.subprocess = awaiting
+    assert len(left) == 1 and os.path.exists(os.path.join(cold, 'flex-own.modules')), ('own module left', left,
+        os.listdir(cold))
+    assert numpy.allclose(first.mean((0, 1)), render().mean((0, 1)), rtol=0.01), 'own module'
+    preferences.device = device
+    if runtime is None: del os.environ['XDG_RUNTIME_DIR']
+    else: os.environ['XDG_RUNTIME_DIR'] = runtime
     if cache_was is None: del os.environ['OPTIX_CACHE_PATH']
     else: os.environ['OPTIX_CACHE_PATH'] = cache_was
 
