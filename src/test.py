@@ -3658,6 +3658,17 @@ for device, block.scale.x in (('OPTIX', 1), ('OPTIX', -1), ('VULKAN', 1), ('VULK
     seen = render()
     assert abs(seen - 1).max() < 1e-3, ('block', device, block.scale.x, seen.min(), seen.max(), seen.mean())
 
+# No light passes a closed room's joints: turned and 1000 units off the origin, it holds less than 1e-5 of a sky of 1e6,
+# where rays leaving walls past 1e-4 let in 6e-2; the rounding of the room's own transform lets in 2e-6
+scene = new('room', sky=(1e6, 1e6, 1e6))
+scene.flex_restir, scene.flex_denoise, scene.cycles.max_bounces = False, False, 4
+shape('room', lambda bm: bmesh.ops.create_cube(bm, size=4), (360, 480, 800), (0.3, 0.5, 0.7))
+scene.camera = add(bpy.data.cameras.new('room'), (360, 480, 800))
+for device in ('OPTIX', 'VULKAN'):
+    preferences.device = device
+    seen = render()
+    assert seen.mean() < 10, ('room', device, (seen > 0).sum(), seen.mean())
+
 # Camera rays through three overlapping camera-hidden point lights of radius 1, as the Junkshop scene's, under reuse:
 # their spheres cross where two surfaces lie 1e-4 apart, which once held a ray between them forever, on both backends
 scene = new('hidden lights')
