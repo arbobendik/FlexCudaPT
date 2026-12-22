@@ -27,7 +27,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, FOG_SKY, DEEP };
+    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, SUBSURFACE, FOG_SKY, DEEP };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -40,7 +40,8 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
 // the start of a material's program whose Mix and Add Shaders keep several, which shading passes; IES an IES profile's
 // intensity along a vector, its counts, wrap flags, angles and intensities floats from texel on; CAMERA_MEDIUM, which no
 // program takes, a scene with a volume or a world volume the camera may start in; DENSE a material's density, of a
-// volume or subsurface scattering, without which a scene compiles no medium
+// volume or subsurface scattering, without which a scene compiles no medium; SUBSURFACE, last, the mark of a medium of
+// subsurface scattering, on its phase
 struct Op { Code code; float3 value; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 static const uint CODE = 255;
@@ -814,6 +815,7 @@ float footprint(Scene* scene, Ray ray, float3 position, bool world) { // The wor
         CASE(TOON) break;
         CASE(DISPERSION) break;
         CASE(COAT) break;
+        CASE(SUBSURFACE) break;
         CASE(DENSE) break;
         CASE(CLOSURES) break;
         CASE(HAIR) stack[top - 1] = normalize(transform(scene, tbn[0], 1, info)) * stack[top - 1].x; break; // Its fiber
@@ -1727,7 +1729,7 @@ float3 occluding(float3 toward, Surface surface) {
         }
         transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g}, filling,
             from, toward, before, at, state, MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
-        if (castless && scene.instances[hit.instance].world != 1) continue;
+        if (castless && !used(SUBSURFACE) && scene.instances[hit.instance].world != 1) continue;
         const float3 n = smoothNormal(scene, hit);
         const Ray shadowed = Ray(ray.camera && shadow, shadow, ray.lobe, ray.depth + 1, occluder);
         float3 through;
@@ -1981,6 +1983,7 @@ struct VkScene : IScene {
         const uint program = scene.materials[key(scene, at)].program;
         uint first = 0, count = 0;
         // Its closures before its own surface, which closures shaded after it wrote over (closureWeight)
+        float total = 0;
         if (used(CLOSURES) && (scene.ops[program].code & CODE) == CLOSURES) {
             first = closureFirst, count = asuint(scene.ops[program].value.z);
 #ifdef BDPT_ENTRY // A light path's vertex's into the invocation's second slots, past every invocation's first, so
@@ -1989,14 +1992,26 @@ struct VkScene : IScene {
 #endif
             for (uint k = 0; k < count; ++k) {
                 const Op closure = scene.ops[program + k];
-                scene.closures[first + k].weight = closureWeight(scene, at, n, dir, ray, asuint(closure.value.y));
+                const float w = closureWeight(scene, at, n, dir, ray, asuint(closure.value.y));
+                scene.closures[first + k].weight = w;
                 scene.closures[first + k].material = walkMaterial(shade(scene, at.instance, at.triangle, at.uv.x,
                     at.uv.y, n, dir, ray, false, asuint(closure.value.x)));
+                total += w;
             }
         }
         FKSurface surface = walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
             ray), position, init_random_state, dir, hit.distance);
         surface.closure_offset = first, surface.closure_count = count;
+        if (used(CLOSURES) && used(SUBSURFACE) && surface.encloses && !surface.alone && count > 0 && total > 0) {
+            float u = draw(init_random_state, 0x80000002u).value * total;
+            uint pick = 0;
+            while (pick + 1 < count && u >= scene.closures[first + pick].weight)
+                u -= scene.closures[first + pick++].weight;
+            const Surface chosen = shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir, ray, false,
+                asuint(scene.ops[program + pick].value.x));
+            if (encloses(scene, chosen, at.instance)) surface.volume = volume(chosen);
+            else { surface.volume = NO_MEDIUM; surface.fills = NONE; }
+        }
         return surface;
     }
     // Its size: stored negative, it marks an extinction drawn exactly, which FlexKernels' track() reads by its sign
@@ -2036,7 +2051,7 @@ struct VkScene : IScene {
     bool lampsUsed() { return used(LAMP); }
     bool roughGlassUsed() { return true; }
     bool cameraMediaUsed() { return used(CAMERA_MEDIUM); }
-    bool subsurfaceUsed() { return true; }
+    bool subsurfaceUsed() { return used(SUBSURFACE); }
     bool fogSkyUsed() { return used(FOG_SKY); }
     bool mediaUsed() { return used(DENSE); }
     bool passesSeen() { return true; }
