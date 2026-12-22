@@ -902,6 +902,11 @@ waxen.links.new(wax.outputs[0], exits)
 over.outputs[0].default_value = 0.5
 shares = [*map(numpy.mean, sided(module['resolve'](exits)[5]))]
 assert numpy.allclose(shares, (0.5, 1)), ('subsurface by half', shares)
+# Glowing, its face emits outward alone, or the light within would meet its emission again at each turn
+wax.inputs['Emission Strength'].default_value, glows = 0.7, []
+module['shade'](bpy.data.materials['waxen'], lambda surface, *_, **marks: glows.append(surface) or (0, 0, 0))
+glow = [*map(numpy.mean, sided(glows[-1][4]))]
+assert numpy.allclose(glow, (0.7, 0)), ('subsurface glowing', glow)
 
 gpu.init()
 bpy.context.window.scene = scene

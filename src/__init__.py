@@ -3182,6 +3182,9 @@ def shade(material, program, filler=False):
     if not output and not filler: return program(BLACK)
     filling = output.inputs['Volume'] if output and output.inputs['Volume'].is_linked else filler and DEFAULT_VOLUME
     surface = resolve(output.inputs['Surface']) if output and not filler else BLACK
+    # A face emits outward alone over subsurface scattering, whose light would meet it again at each turn from within
+    if not filling and nonzero(fold(surface[11])) and nonzero(fold(surface[4])):
+        surface = [*surface[:4], ('MULTIPLY', surface[4], ('SUBTRACT', 1, ('BACKFACING',))), *surface[5:]]
     # Its volume, or the medium its subsurface scattering fills
     SIDE['volume'] = True
     filled = filling and resolve(filling)
