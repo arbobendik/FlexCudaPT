@@ -541,6 +541,8 @@ def named(mode):  # What an export of the kind of render names
         object_instances=graph.object_instances, view_layer=passing.view_layers[0]))
     return set(module['SKIPPED'])
 assert named('RENDER') == set(), ('nothing passed over', module['SKIPPED'])
+passing.cycles.film_transparent_glass = True  # Of an opaque film, which it changes nothing of
+assert named('RENDER') == set(), ('glass of an opaque film', module['SKIPPED'])
 passing.render.film_transparent = passing.render.use_motion_blur = passing.view_layers[0].use_pass_emit = True
 shy.visible_diffuse = shy.visible_volume_scatter = False
 dim.data.cycles.max_bounces, matte.displacement_method = 2, 'BOTH'
@@ -548,9 +550,9 @@ dim.data.update_tag()
 matte.node_tree.nodes['Principled BSDF'].inputs['Diffuse Roughness'].default_value = 0.5
 matte.node_tree.links.new(matte.node_tree.nodes.new('ShaderNodeDisplacement').outputs[0], matte.node_tree.nodes[
     'Material Output'].inputs['Displacement'])
-due = {'transparent film', '1 objects hidden from diffuse rays', '1 objects hidden from volume rays',
-    "the bounces of lamp 'passing lamp'", "the displacement of 'passing over' (drawn as a bump)",
-    "'Principled BSDF' (Diffuse Roughness) of 'passing over'"}
+due = {'the sky behind clear surfaces of a transparent film', 'transparent glass of the film',
+    '1 objects hidden from diffuse rays', '1 objects hidden from volume rays', "the bounces of lamp 'passing lamp'",
+    "the displacement of 'passing over' (drawn as a bump)", "'Principled BSDF' (Diffuse Roughness) of 'passing over'"}
 assert named('VIEWPORT') == due, ('passed over', module['SKIPPED'])
 assert named('RENDER') == due | {'motion blur', 'the pass Emission'}, ('passed over', module['SKIPPED'])
 bpy.context.window.scene = scene
