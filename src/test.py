@@ -1506,7 +1506,10 @@ assert flex.settings(split, False, 'OPTIX', 64, 64)[12] == 1 and flex.settings(s
 assert not flex.settings(split, False, 'OPTIX', 64, 64)[14], 'opaque film by default'
 split.render.film_transparent = True  # The same of both, its place before the output's size and scale
 assert flex.settings(split, False, 'OPTIX', 64, 64)[14] and flex.settings(split, True, 'VULKAN', 64, 64)[14] and \
-    flex.settings(split, False, 'OPTIX', 64, 32)[15:] == (0, 64, 32), 'transparent film'
+    flex.settings(split, False, 'OPTIX', 64, 32)[15:] == (0, 0, 64, 32), 'transparent film'
+split.view_layers[0].use_pass_z, split.view_layers[0].pass_alpha_threshold = True, 0.25
+assert flex.settings(split, False, 'OPTIX', 64, 64, split.view_layers[0])[15] == 0x3e800001 and not flex.settings(split,
+    True, 'OPTIX', 64, 64)[15], 'passes of a render alone'
 split.flex_manifold_guesses = 3
 assert flex.settings(split, False, 'OPTIX', 64, 64)[12] == 3, 'caustics by three starting guesses'
 for viewport, prefix in ((True, 'flex_preview_'), (False, 'flex_')):
