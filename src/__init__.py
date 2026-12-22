@@ -3958,10 +3958,10 @@ class Flex(bpy.types.RenderEngine):
                 point = co.reshape(-1, 3).take(corner, 0).reshape(-1, 3, 3)
                 normal = normal.reshape(-1, 3).take(loops, 0)
                 if filled.size:
-                    positions = transformed(point.reshape(-1, 3), instance.matrix_world).reshape(-1, 3, 3)
+                    positions = transformed(co, instance.matrix_world)
                     normals = turned(normal, instance.matrix_world)
-                    volumes[i] = BVHTree.FromPolygons(positions.reshape(-1, 3).tolist(),
-                        numpy.arange(3 * len(positions)).reshape(-1, 3).tolist()), int(filled[0])
+                    volumes[i] = BVHTree.FromPolygons(positions.tolist(), corner.reshape(-1, 3).tolist()), int(filled[0])
+                    positions = positions.take(corner, 0).reshape(-1, 3, 3)
                 uv = uv.reshape(-1, 2).take(loops, 0).reshape(-1, 3, 2)
                 orco = orco.take(corner, 0).reshape(-1, 3, 3)
                 color = color.reshape(-1, 3, 4)
