@@ -4015,8 +4015,9 @@ class Flex(bpy.types.RenderEngine):
             if ob.type == 'LIGHT':  # Lights shine down -z
                 light = ob.data
                 # A sphere's radius, unscaled as Cycles', else an area light's half axes, x and y, in the world, its
-                # front facing -(a x b), and the area of either; a sun's sphere SUN_FAR away along +z
-                radius = SUN_FAR * math.sin(max(light.angle, SUN_MIN_ANGLE) / 2) if light.type == 'SUN' \
+                # front facing -(a x b), and the area of either; a sun's sphere SUN_FAR away along +z, never
+                # as large: at 180 degrees rounding would take the scene into it, all around lit
+                radius = SUN_FAR * min(math.sin(max(light.angle, SUN_MIN_ANGLE) / 2), 1 - 1e-6) if light.type == 'SUN' \
                     else max(light.shadow_soft_size, 0.01) * (light.type != 'AREA')
                 size = (light.size, light.size_y if light.shape in {'RECTANGLE', 'ELLIPSE'} else light.size) \
                     if light.type == 'AREA' else (0, 0)
@@ -4030,7 +4031,7 @@ class Flex(bpy.types.RenderEngine):
                 # Sun irradiance, else watts, by the exposure; unless normalized, by Cycles' area of the light as well:
                 # a sphere's, 4 of a point; a sun's of its angle, 1 of a parallel one; the area light's
                 radiance = light.energy * 2 ** light.exposure \
-                    * (1 / (math.pi * math.tan(max(light.angle, SUN_MIN_ANGLE) / 2) ** 2) if light.type == 'SUN'
+                    * (1 / (math.pi * math.sin(max(light.angle, SUN_MIN_ANGLE) / 2) ** 2) if light.type == 'SUN'
                     else 1 / math.pi / area)
                 if not light.normalize:
                     radiance *= area if light.type == 'AREA' else (math.pi * math.sin(light.angle / 2) ** 2 or 1) \
