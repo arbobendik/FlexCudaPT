@@ -1235,6 +1235,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 if (scene.environmentCdf) std::replace(loaded.arrays.begin(), loaded.arrays.end(),
                     (CUdeviceptr)scene.environmentCdf, next), release((CUdeviceptr)scene.environmentCdf);
                 else loaded.arrays.push_back(next);
+                stale |= scene.cdfWidth != luminance.w + 1 || scene.cdfHeight != luminance.h; // Other cells, which the
+                // last frame's sky samples were not drawn from
                 scene.environmentCdf = (float2*)next, scene.cdfWidth = luminance.w + 1, scene.cdfHeight = luminance.h;
             }
             unsigned long long* trails;
