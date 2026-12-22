@@ -350,9 +350,11 @@ class Folded:  # A sky table of an expression of one sky read alone: its values 
             if e[0] in READS and not isinstance(e[-1], ImageRead)}
         if last and all(numpy.array_equal(last.get(node), held) for node, held in self.tables.items()):
             return self.values
-        expression, read, made = self.expression, self.read, {}  # Of each part once, as shaded() memoizes them
-        swapped = lambda e: made.get(id(e)) or made.setdefault(id(e), ('IMAGE_LINEAR', ('UV',), read[-1]) if e is read
-            else (e[0], *map(swapped, e[1:]))) if isinstance(e, tuple) else e
+        expression, read, made = self.expression, self.read, {}  # Of each part once, as shaded() memoizes them; every
+        # read of a sky is that one, though it may be another tuple of its key
+        swapped = lambda e: made.get(id(e)) or made.setdefault(id(e), ('IMAGE_LINEAR', ('UV',), read[-1]) if e[0] in
+            READS and getattr(e[-1], 'type', None) == 'TEX_SKY' else (e[0], *map(swapped, e[1:]))) if isinstance(e,
+            tuple) else e
         h, w = texels_of(read[-1], cache := {None: None})[0].shape[:2]
         uv = numpy.stack(numpy.meshgrid((numpy.arange(w) + 0.5) / w, (numpy.arange(h) + 0.5) / h), -1).reshape(-1, 2)
         self.values = numpy.concatenate((shaded(swapped(expression), uv, cache, {}).reshape(h, w, 3), numpy.ones((h, w,

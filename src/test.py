@@ -3839,6 +3839,31 @@ bpy.context.view_layer.update()
 exporter.start(updated(depsgraph, skies.world, is_updated_transform=False, is_updated_shading=True))
 assert struct.unpack_from('<I', exporter.requests.getvalue())[0] == flex.SCENE and any(math.isclose(rows[0][2] / 1e9,
     math.sin(0.9), rel_tol=1e-5) for rows in suns(exporter)), 'sky sun elevation'
+# Mixed with another such sky, whose light its emission less that of its disc dark holds twice, each sun is half as
+# strong, the same every way in the table it folds into; an update of a value evaluates no sky's table anew, one of a
+# sky its own alone
+mix, other = nodes.new('ShaderNodeMix'), nodes.new('ShaderNodeTexSky')
+alone = suns(exported())[1][2][3]  # Past the lamp's
+mix.data_type, mix.inputs[0].default_value, other.sun_elevation, other.sun_rotation = 'RGBA', 0.5, 0.4, 2
+for source, target in ((sky.outputs[0], mix.inputs[6]), (other.outputs[0], mix.inputs[7]),
+        (mix.outputs[2], nodes['Background'].inputs['Color'])): skies.world.node_tree.links.new(source, target)
+mixed = [rows for rows in suns(exported()) if rows[0][3] > 1e6]
+assert len(mixed) == 2 and any(math.isclose(rows[2][3], alone / 2, rel_tol=1e-3) for rows in mixed), ('mixed skies',
+    alone, [rows[2][3] for rows in mixed])
+flat = [f.values for f in flex.FOLDED.values() if isinstance(f.expression[1], numpy.ndarray)]  # The suns' programs'
+assert len(flat) == 2 and all(values[0, 0, 0] > 0 and numpy.allclose(values, values[0, 0], rtol=1e-3) for values in
+    flat), 'mixed suns the same every way'
+sky.sun_disc = other.sun_disc = False
+data.materials.append(bpy.data.materials.new('beside skies'))
+exporter = exported()
+exporter.start, exporter.requests = lambda depsgraph, *_: Viewport.engine.start(exporter, depsgraph), io.BytesIO()
+for change, id, held in ((lambda: setattr(data.materials[0].node_tree.nodes['Principled BSDF'].inputs['Roughness'],
+        'default_value', 0.3), data.materials[0], 2), (lambda: setattr(other, 'air_density', 2), skies.world, 1)):
+    before = [folded.values for folded in flex.FOLDED.values()]
+    change()
+    Viewport.engine.start(exporter, updated(bpy.context.evaluated_depsgraph_get(), id, is_updated_transform=False))
+    after = [folded.values for folded in flex.FOLDED.values()]
+    assert len(before) == 2 and sum(any(a is b for b in before) for a in after) == held, ('mixed skies held', held)
 bpy.context.window.scene = scene
 
 # A chain of mixes, each multiplying the last into itself at a factor of a half, which keeps it in both of the mix's
