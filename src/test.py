@@ -3628,6 +3628,36 @@ for device in ('OPTIX', 'VULKAN'):
         for i, ob in enumerate(layers): ob.hide_render, ob.location.z = i >= n, 1 + i * spacing
         assert numpy.isclose(render().mean() / open_, 0.5 ** n, rtol=0.02), f'layers {device} {n} {spacing}'
 
+# No face meets its own rays: a white ball of flat faces, turned, 1000 units off the origin, reads a sky of 1 in every
+# pixel, seen without bounces
+scene = new('ball', sky=(1, 1, 1))
+scene.flex_restir, scene.flex_denoise, scene.cycles.max_bounces = False, False, 0
+white = shape('ball', lambda bm: bmesh.ops.create_icosphere(bm, subdivisions=4, radius=1), (360, 480, 800),
+    (0.3, 0.5, 0.7))
+white.inputs['Base Color'].default_value, white.inputs['Roughness'].default_value = (1, 1, 1, 1), 1
+white.inputs['IOR'].default_value = 1
+scene.camera = add(bpy.data.cameras.new('ball'), (360, 480, 803))
+for device in ('OPTIX', 'VULKAN'):
+    preferences.device = device
+    seen = render()
+    assert abs(seen - 1).max() < 1e-4, ('ball', device, seen.min(), seen.max(), seen.mean())
+
+# Rays start on their side of a face its shaded normals point through: a clear block, also mirrored, passes a sky of 1 in
+# the two bounces its faces take, of which a start on the other side costs one
+scene = new('block', sky=(1, 1, 1))
+scene.flex_restir, scene.flex_denoise, scene.cycles.max_bounces = False, False, 2
+clear = shape('block', lambda bm: bmesh.ops.create_cube(bm, size=2), (0, 0, 0)).inputs
+clear['Base Color'].default_value, clear['Roughness'].default_value = (1, 1, 1, 1), 0
+clear['Transmission Weight'].default_value, clear['IOR'].default_value = 1, 1.0001
+block = bpy.data.objects['block']
+block.data.shade_smooth()
+block.data.normals_split_custom_set([-face.normal for face in block.data.polygons for _ in face.loop_indices])
+scene.camera = add(bpy.data.cameras.new('block'), (0.3, 0.2, 4))
+for device, block.scale.x in (('OPTIX', 1), ('OPTIX', -1), ('VULKAN', 1), ('VULKAN', -1)):
+    preferences.device = device
+    seen = render()
+    assert abs(seen - 1).max() < 1e-3, ('block', device, block.scale.x, seen.min(), seen.max(), seen.mean())
+
 # Camera rays through three overlapping camera-hidden point lights of radius 1, as the Junkshop scene's, under reuse:
 # their spheres cross where two surfaces lie 1e-4 apart, which once held a ray between them forever, on both backends
 scene = new('hidden lights')

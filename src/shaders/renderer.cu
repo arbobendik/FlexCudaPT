@@ -50,6 +50,9 @@ constexpr unsigned LOBE_ESCAPE = 8u;  // Flagging an escape's lobe, for the deno
 constexpr unsigned LOBE_LIGHT = 16u;
 #endif
 constexpr float BIAS = 0.0000152587890625f;
+// A hit at o + t d on a triangle of corners v errs off its face by LIFT (sum of |v|'s largest, |o|'s and t) at most, in
+// float's rounding u = 2^-24 of each step: o + t d's sum, v - o, and two of t's quotient => LIFT = 4 u.
+constexpr float LIFT = 4 * 5.9604645e-8f;
 // Share of a ray cone's width a mip level covers, 2^-1.5
 constexpr float CONE_SHARE = 0.35355339f;
 // Ray a surface or the world is shaded for: from the camera or a shadow ray, its lobe, bounce and length,
@@ -1266,6 +1269,7 @@ struct Domain {
 // Nearest hit of a ray within far and its distance, NONE on a miss
 // Rays start past near; leaving the skipped triangle, back by near, to keep triangles there
 constexpr float MARGIN = 1e-4f;  // A surface's, rays leaving it start past
+__device__ float extent(float3 v) { return fabsf(v.x) + fabsf(v.y) + fabsf(v.z); }
 __device__ Hit traverse(const Scene& scene, float3 origin, float3 direction, float far, float& distance,
     unsigned skip = NONE, float near = MARGIN, unsigned mask = 255 & ~LAMPED) {
     const float back = skip == NONE || skip > scene.count ? 0 : near;
