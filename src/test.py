@@ -3851,6 +3851,64 @@ for restir in (False, True):
     assert numpy.allclose(blocks(vulkan), blocks(optix), rtol=rtol, atol=atol), \
         f'blocks {restir}: {numpy.abs(blocks(vulkan) - blocks(optix)).max()}'
 
+# Motion blur: a square of emission 1 and side 0.4 that crosses 0.8 of a black view within the shutter, as its object,
+# its vertices or the camera moves, shows in each column the share of the shutter it covers that for, whichever part
+# of the frame the shutter opens over, on both backends, with and without ReSTIR; past a marker switching to another
+# camera, of the shutter's part on its side. A render ends back at its frame, a cancelled one too; and where nothing
+# follows the time it is the same to the bit as without
+shown, scene = bpy.context.window.scene, opened('blur', sky=(0, 0, 0))  # The window's, whose frame a render takes
+scene.frame_set(10)
+scene.flex_samples, scene.flex_denoise, scene.render.use_motion_blur = 256, False, True
+scene.render.motion_blur_shutter = 0.5
+scene.camera = add(bpy.data.cameras.new('blurring'), (0, 0, 2))
+scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 2
+square = shape('blur', lambda bm: bmesh.ops.create_grid(bm, size=0.2), (0, 0, 0))
+for name, value in (('Base Color', (0, 0, 0, 1)), ('Specular IOR Level', 0), ('Emission Color', (1, 1, 1, 1)),
+        ('Emission Strength', 1)): square.inputs[name].default_value = value
+ob = bpy.data.objects['blur']
+ob.shape_key_add(name='Basis')
+key = ob.shape_key_add(name='aside')
+key.value = 0  # Blender's new one is 1
+for point in key.data: point.co.x += 0.8
+def driven(owner, path, at, *index):  # The value of owner over the frames, none without
+    if owner.animation_data and owner.animation_data.drivers: owner.driver_remove(path, *index)
+    if at: owner.driver_add(path, *index).driver.expression = at
+columns = (numpy.arange(SIZE) + 0.5) / SIZE * 2 - 1
+def cut(at):  # The frame a marker switches at from a camera seeing nothing, none without
+    scene.timeline_markers.clear()
+    for frame, camera in ((1, away), (at, scene.camera)) if at else ():
+        scene.timeline_markers.new(str(frame), frame=frame).camera = camera
+away = add(bpy.data.cameras.new('away'), (0, 0, -9))
+for backend, restir, position, mover, at in (*((backend, restir, 'CENTER', 'object', None) for backend in ('OPTIX',
+        'VULKAN') for restir in (False, True)), *((backend, True, *rest) for backend in ('OPTIX', 'VULKAN') for rest in ((
+        'START', 'vertices', None), ('END', 'camera', None), ('CENTER', 'object', 10)))):
+    preferences.device, scene.flex_restir, scene.render.motion_blur_position = backend, restir, position
+    driven(ob, 'location', '(frame - 10) * 1.6' if mover == 'object' else '', 0)
+    driven(key.id_data, 'key_blocks["aside"].value', '(frame - 10) * 2' if mover == 'vertices' else '')
+    driven(scene.camera, 'location', '(10 - frame) * 1.6' if mover == 'camera' else '', 0)
+    cut(at)
+    low, high = (0, 0.4) if at else {'CENTER': (-0.4, 0.4), 'START': (0, 0.8), 'END': (-0.8, 0)}[position]
+    due = numpy.clip(numpy.minimum(columns + 0.2, high) - numpy.maximum(columns - 0.2, low), 0, None) / (high - low)
+    seen = render()[SIZE // 2 - 2:SIZE // 2 + 2].mean((0, 2))
+    print('MOTION BLUR', backend, restir, position, mover, at, numpy.abs(seen - due).max(), seen.sum() / due.sum(),
+        flush=True)
+    assert numpy.abs(seen - due).max() < 0.05 and numpy.isclose(seen.sum(), due.sum(), rtol=0.01), ('motion blur',
+        backend, restir, position, mover, at, seen, due)
+    assert (scene.frame_current, scene.frame_subframe) == (10, 0), 'motion blur leaves the frame'
+calls = iter((False, False, False))
+module['Flex'].test_break = lambda self: next(calls, True)
+render()
+del module['Flex'].test_break
+assert not next(calls, None) and (scene.frame_current, scene.frame_subframe) == (10, 0), 'cancelled motion blur'
+driven(ob, 'location', '', 0)
+add(bpy.data.lights.new('blurring', 'SUN'), (0, 0, 1)).data.energy, scene.camera.location.x = 2, 0
+square.inputs['Base Color'].default_value = (0.5, 0.5, 0.5, 1)
+still = [render() for preferences.device in ('OPTIX', 'VULKAN')]
+scene.render.use_motion_blur = False
+assert min(seen.max() for seen in still) > 0 and numpy.array_equal(still, [render() for preferences.device in ('OPTIX',
+    'VULKAN')]), 'motion blur of a still scene'
+preferences.device, bpy.context.window.scene = device, shown
+
 # Stacked planes of half coverage, coincident or closer than shadow rays used to step over, each let half of the light
 # of an emitter so small that light sampling alone carries it through to the floor below them, on both backends
 scene = new('layers', sky=(0, 0, 0))
