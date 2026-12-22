@@ -24,16 +24,18 @@ inline size_t memory_used = 0, memory_peak = 0; // Of the scene's allocations
 inline size_t memory_had = 0, memory_free = 0; // The device's free before any scene, and as last seen
 
 // Ends on a fatal error, asked: the bytes it found no memory for. A renderer tells the extension why in place of an
-// answer, unbuffered as one may be half written: the error and the MiB free before the scene, now, and asked for. Its
-// answers end at once, by which the extension reports it stopped, while a reader in its place, its threads and memory
-// gone, takes its input to the end: a write cut off would leave Blender no result
+// answer, unbuffered as one may be half written: the error and the MiB the scene took, OptiX's stacks among them, but
+// others' memory freed meanwhile, those free and those asked for. Its answers end at once, by which the extension
+// reports it stopped, while a reader in its place, its threads and memory gone, takes its input to the end: a write cut
+// off would leave Blender no result
 [[noreturn]] inline void fail(int error, size_t asked = 0) {
     static std::atomic_flag failed;
     while (failed.test_and_set()) pause(); // Another thread's failure ends this one
     if (size_t total; serving) {
         cuMemGetInfo(&memory_free, &total); // As last seen where the error broke the context
-        const struct { int error; float had, free, asked; } words{error, memory_had / 1048576.0f,
-            memory_free / 1048576.0f, asked / 1048576.0f};
+        const size_t taken = std::max(memory_had - std::min(memory_had, memory_free), memory_used);
+        const struct { int error; float taken, free, asked; } words{error, taken / 1048576.0f, memory_free / 1048576.0f,
+            asked / 1048576.0f};
         const int none = open("/dev/null", O_WRONLY);
         if (write(1, &words, sizeof(words)) == sizeof(words) && dup2(none, 1) == 1)
             execl("/bin/sh", "sh", "-c", "cat; exit 1", nullptr);
