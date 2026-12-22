@@ -327,7 +327,7 @@ static __device__ __noinline__ FKSurface fcptSurfaceAt(FKHit hit, float3 origin,
     const Scene& scene = hookScene();
     const Hit at = nativeHit(hit);
     const float3 n = smoothNormal(scene, at);
-    if (used(LIGHT_PATH) && length > 0) traverse(scene, hitPosition(scene, scene.vertices, at), -dir, length, length,
+    if (used(RAY_LENGTH) && length > 0) traverse(scene, hitPosition(scene, scene.vertices, at), -dir, length, length,
         key(scene, at), 0, 255);
     return walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
         Ray{false, false, LOBE_NONE, 1.0f, length}), hitPosition(scene, scene.vertices, at), random_state);
