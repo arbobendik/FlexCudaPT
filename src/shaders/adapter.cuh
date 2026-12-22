@@ -96,7 +96,8 @@ static __device__ BSDFMaterial walkMaterial(const Surface& surface) {
         used(COAT) ? float(surface.coat.x) : 0.0f, used(COAT) ? float(surface.coat.y) : 0.03f,
         used(COAT) ? float(surface.coat.z) : 1.5f,
         used(COAT) ? float3(surface.coat_tint) : make_float3(1, 1, 1),
-        used(COAT) ? float3(surface.coat_normal) : make_float3(0, 0, 0)};
+        used(COAT) ? float3(surface.coat_normal) : make_float3(0, 0, 0),
+        used(ROUGH_DIFFUSE) ? float(surface.diffuse_roughness) : 0.0f};
 }
 static __device__ FKSurface walkSurface(const Scene& scene, Hit at, const Surface& surface, float3 position,
     unsigned random_state, float3 dir, float distance) {
@@ -334,6 +335,7 @@ static __device__ __forceinline__ bool fcptSubsurfaceUsed() { return used(SUBSUR
 static __device__ __forceinline__ bool fcptFogSkyUsed() { return used(FOG_SKY); }
 static __device__ __forceinline__ bool fcptMediaUsed() { return used(DENSE); }  // Folding them out where none is
 static __device__ __forceinline__ bool fcptRoughGlassUsed() { return used(ROUGH_GLASS); }
+static __device__ __forceinline__ bool fcptRoughDiffuseUsed() { return used(ROUGH_DIFFUSE); }
 // The sphere about the scene's triangles and strands (main.cpp's boundingSphere): its center and radius,
 // 0 where neither a bidirectional view nor a flat lamp asks for it
 static __device__ float4 fcptSceneSphere() {
