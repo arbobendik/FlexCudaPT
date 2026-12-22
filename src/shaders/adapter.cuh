@@ -449,7 +449,7 @@ static __device__ float3 fcptHitPosition(FKHit hit) {
 static __device__ SlangMatrix<float, 3, 3> fcptWorldTriangle(unsigned instance, unsigned triangle) {
     if (triangle == NONE) {  // A lamp's: its center and half axes' ends
         const float3 c = fcptLight(instance).position;
-        const float4 a = fcptLightShape(instance, 0), b = fcptLightShape(instance, 1);
+        const float4 a = hookScene().lamps[4 * instance + 1], b = hookScene().lamps[4 * instance + 2];
         return makeMatrix<float, 3, 3>(c, c + make_float3(a.x, a.y, a.z), c + make_float3(b.x, b.y, b.z));
     }
     const Corners corner = corners(hookScene().vertices, hookScene().instances[instance], triangle);
@@ -489,7 +489,6 @@ static __device__ FKLight fcptLight(unsigned index) {
     const float4 lamp = hookScene().lamps[4 * index];
     return {make_float3(lamp.x, lamp.y, lamp.z), 0, {}, 0, lamp.w};
 }
-static __device__ float4 fcptLightShape(unsigned index, unsigned row) { return hookScene().lamps[4 * index + 1 + row]; }
 static __device__ unsigned fcptTriangleOffset(unsigned instance) { return hookScene().instances[instance].first; }
 static __device__ __noinline__ float3 fcptCalculatePointLightContrib(unsigned index, float3 dir, unsigned depth,
     unsigned lobe, float length) {  // A lamp's, by its program, as the world's, kept out of the walk's hit path; none
@@ -611,8 +610,7 @@ static __device__ Shift fcptWalk(FKDomain dom, const Reservoir& r, bool replay, 
 }
 // A regenerating launch's first walks, by the walk's instance that regenerates
 static __device__ Shift fcptWalkRegen(FKDomain dom, Reservoir r, float scale, Selection* sel) {
-    const Domain native = nativeDomain(dom);
-    return optixDirectCall<Shift>(0, &native, &r, scale, sel); // Its pipeline's one callable
+    return fcptWalk(dom, r, false, scale, sel); // Its pipeline's one callable
 }
 static __device__ Shift fcptShiftPrevious(FKDomain dom, Reservoir r) {
     // Nothing to shift, or nothing seen there
@@ -656,12 +654,10 @@ static __device__ uint4 fcptDuplication(int2 q) {
     return make_uint4(__float_as_uint(hookScene().duplication[pixelIndex(q)]), 0, 0, 0);
 }
 static_assert(sizeof(Shift) == SHIFT_BYTES, "the shifts the host allocates");
-static __device__ uint4 shiftTexel(const Shift& shift) {
+static __device__ uint4 fcptShiftData(int2 p, unsigned layer) {
+    const Shift& shift = hookScene().shifts[3 * pixelIndex(p) + layer];
     return make_uint4(__float_as_uint(shift.f.x), __float_as_uint(shift.f.y), __float_as_uint(shift.f.z),
         __float_as_uint(shift.jac));
-}
-static __device__ uint4 fcptShiftData(int2 p, unsigned layer) {
-    return shiftTexel(hookScene().shifts[3 * pixelIndex(p) + layer]);
 }
 // The temporal round's shifts in the spatial round's first two slots and its neighbours, a pixel index, -1 for none,
 // in the third: all three free until the spatial round's prepass rewrites them
