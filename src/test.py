@@ -8002,13 +8002,29 @@ def veiled():
         card.inputs['Emission Strength'].default_value, card.inputs['Metallic'].default_value = 0, 1
         sky.default_value, scene.camera.location.z, scene.camera.rotation_euler.x = (1, 1, 1, 1), 1, 0
         for ob in (veil, boxed):
-            ob.visible_shadow = ob.visible_diffuse = False
+            ob.visible_diffuse = False
             veil.hide_render, boxed.hide_render = ob != veil, ob != boxed
-            for due in (0.8, 0.8 * 2 / 3):
+            for due, ob.visible_shadow in ((0.8, False), (0.8, True), (0.8 * 2 / 3, True), (0.8 * 2 / 3, False)):
                 if due < 0.8: world.links.new(height.outputs['Z'], sky)
                 seen = render(size=SIZE).mean()
-                assert abs(seen / due - 1) < 0.02, (ob.name, preferences.device, seen, due)
+                assert abs(seen / due - 1) < 0.02, (ob.name, ob.visible_shadow, preferences.device, seen, due)
             world.links.remove(sky.links[0])
+        # Half clear and casting shadows: hidden from diffuse rays the floor is lit as without it, from glossy ones as
+        # by an ordinary pane, as noisy too; at a path's last bounce as well
+        veil.hide_render, boxed.hide_render, veil.visible_shadow = False, True, True
+        card.inputs['Alpha'].default_value = 0.5
+        world.links.new(height.outputs['Z'], sky)
+        for scene.cycles.max_bounces in (0, 12, 1):
+            seen = {}
+            for hidden in (None, 'glossy', 'diffuse'):
+                for kind in kinds: setattr(veil, 'visible_' + kind, kind != hidden)
+                seen[hidden] = render(size=SIZE)
+            assert abs(seen['diffuse'].mean() / (0.8 * 2 / 3) - 1) < 0.02 and all(abs(of(seen['glossy'])
+                / of(seen[None]) - 1) < 0.05 for of in (numpy.mean, numpy.std)), ('half clear veil',
+                scene.cycles.max_bounces, preferences.device,
+                {hidden: (image.mean(), image.std()) for hidden, image in seen.items()})
+        card.inputs['Alpha'].default_value = 1
+        world.links.remove(sky.links[0])
     preferences.device = device
     scene = bpy.context.window.scene = kept
 veiled()

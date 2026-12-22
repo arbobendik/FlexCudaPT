@@ -1868,21 +1868,25 @@ float3 occluding(float3 toward, Surface surface) {
         used(COAT) ? surface.coat.z : 1.5f, used(COAT) ? surface.coat_tint : float3(1),
         used(COAT) ? surface.coat_normal : float3(0), 0), surface.coverage);
 }
-// Whether a shadow ray is blocked; transmitted: the light passing its occluders and media
+// Whether a shadow ray is blocked; transmitted: the light passing its occluders and media. With veiled, a kind's bit of
+// opaque: past the objects hidden from rays of the kind alone, their media too
 [noinline] bool occluded(Scene* scene, float3 from, float3 toward, float left, inout Medium medium, inout uint2 filling,
-    inout uint state, Ray ray, out float3 transmitted, uint skip = NONE, uint mask = SHADOWS) {
+    inout uint state, Ray ray, out float3 transmitted, uint skip = NONE, uint mask = SHADOWS, uint veil = 0) {
+    const uint veiled = used(VEILED) ? veil : 0;
     float before = 0, at = 0, occluder;
     transmitted = float3(1, 1, 1);
     // First hit from the start, lifted off its surface, a hair vertex's segment skipped;
     // where it lets light through, an instance blocking all light past it blocks the ray before any medium is
     // tracked or layer shaded, else the layers start at it, whose distance is known: no ray more than finding it anew
     Hit first = traverse(scene, from, toward, left, at, skip, 0, mask);
-    if (first.triangle != NONE && (scene.materials[key(scene, first)].opaque & 1) == 0) {
-        RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
-        query.TraceRayInline(RaytracingAccelerationStructure(scene.handle), RAY_FLAG_NONE, BLOCKERS,
-            RayDesc(from, at * (1 - 4.76837158203125e-7f), toward, left));
-        query.Proceed();
-        if (query.CommittedStatus() != COMMITTED_NOTHING) return true;
+    if (first.triangle != NONE && (veiled != 0 || (scene.materials[key(scene, first)].opaque & 1) == 0)) {
+        if (veiled == 0) {
+            RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
+            query.TraceRayInline(RaytracingAccelerationStructure(scene.handle), RAY_FLAG_NONE, BLOCKERS,
+                RayDesc(from, at * (1 - 4.76837158203125e-7f), toward, left));
+            query.Proceed();
+            if (query.CommittedStatus() != COMMITTED_NOTHING) return true;
+        }
         // The hit itself where the short ray loses a strand's, as nextLayer() keeps it
         const Hit again = nextLayer(scene, from, toward, left, at, NONE, mask, true);
         if (!used(CURVES) || again.triangle != NONE && key(scene, again) <= key(scene, first)) first = again;
@@ -1891,6 +1895,12 @@ float3 occluding(float3 toward, Surface surface) {
         before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), mask)) {
         occluder = at - before;
         const uint opaque = scene.materials[key(scene, hit)].opaque;
+        if (veiled != 0 && (opaque & veiled) == 0) {
+            transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g},
+                filling, from, toward, before, at, state,
+                MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
+            continue;
+        }
         if ((opaque & 1) != 0) return true;  // Shading it would pass nothing
         const bool leaves = dot(faceNormal(scene, hit), toward) > 0;
         if ((opaque & 16) != 0) {  // A volume alone's face: past it its second slot alone changes, entered or left;
@@ -1899,7 +1909,8 @@ float3 occluding(float3 toward, Surface surface) {
                 filling, from, toward, before, at, state,
                 MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
             if ((opaque & 8) == 0)
-                filling.y = leaves ? scene.instances[hit.instance].parent : fills(scene, hit.instance, hit.triangle);
+                filling.y = !leaves ? fills(scene, hit.instance, hit.triangle)
+                    : veiled != 0 ? NONE : scene.instances[hit.instance].parent;
             continue;
         }
         if ((opaque & 8) != 0) {  // A volume hidden from shadows: its faces and medium pass them whole
@@ -1907,7 +1918,7 @@ float3 occluding(float3 toward, Surface surface) {
                 transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g},
                     filling, from, toward, before, at, state,
                     MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
-            medium = leaves ? outside(scene, hit, from + toward * at) : NO_MEDIUM, filling.x = NONE;
+            medium = leaves && veiled == 0 ? outside(scene, hit, from + toward * at) : NO_MEDIUM, filling.x = NONE;
             continue;
         }
         transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g}, filling,
@@ -1932,7 +1943,7 @@ float3 occluding(float3 toward, Surface surface) {
         }
         transmitted = transmitted * through;
         if (encloses(scene, surface, hit.instance)) {
-            medium = leaves ? outside(scene, hit, from + toward * at) : volume(surface);
+            medium = !leaves ? volume(surface) : veiled != 0 ? NO_MEDIUM : outside(scene, hit, from + toward * at);
             filling.x = leaves ? NONE : fills(scene, hit.instance, hit.triangle);
         }
         if (rgb_to_greyscale(transmitted) <= 0)
@@ -2316,6 +2327,20 @@ struct VkScene : IScene {
 #else
     bool subsurfaceUsed() { return used(SUBSURFACE); }
 #endif
+    bool veiledUsed() { return used(VEILED); }
+    // What the objects hidden from a path's rays of a kind let through of a vertex's shadow ray, its lobe and depth
+    float3 veilTransmittance(FKRay ray, float l, uint kind, uint lobe, uint depth, FKHit light, uint random_state) {
+        const uint hidden = veils(Ray(false, false, kind, 1.0f, 0.0f));
+        if (hidden == 0 || light.instance_index != NONE && (scene.materials[lightSlot(light)].opaque & 4) != 0)
+            return float3(1, 1, 1);  // Of a kind none are hidden from; or a lamp casting none, past all
+        float3 transmitted;
+        Medium medium = NO_MEDIUM;
+        uint2 filling = uint2(NONE, NONE);
+        uint state = random_state;
+        return occluded(scene, ray.origin, ray.unit_direction, l, medium, filling, state,
+            Ray(lobe == LOBE_NONE, false, lobe, float(depth), 0.0f), transmitted, NONE, SHADOWS, hidden)
+            ? float3(0, 0, 0) : transmitted;
+    }
     // The volume alone a ray leaving one alone through the face of hit enters: its parent's, NONE for none
     uint outsideAlone(FKHit hit) { return scene.instances[hit.instance_index].parent; }
     FKMedium cameraMedium(float3 direction, float distance, out uint2 filling) {

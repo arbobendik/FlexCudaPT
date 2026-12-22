@@ -399,6 +399,18 @@ static __device__ unsigned fcptShadowless(FKHit hit, FKHit light) {
     if (!(material.opaque & 10)) return 0;
     return lit && !light.is_point_light && light.instance_index == hit.instance_index && material.emitted > 0 ? 2 : 1;
 }
+static __device__ __forceinline__ bool fcptVeiledUsed() { return used(VEILED); }
+// What the objects hidden from a path's rays of a kind let through of a vertex's shadow ray, of its lobe and depth
+static __device__ __noinline__ float3 fcptVeilTransmittance(FKRay ray, float l, unsigned kind, unsigned lobe,
+    unsigned depth, FKHit light, unsigned random_state) {
+    const unsigned hidden = veils(Ray{false, false, kind, 1.0f, 0.0f});
+    if (!hidden || light.instance_index != NONE && hookScene().materials[fcptLightSlot(light)].opaque & 4)
+        return make_float3(1, 1, 1);  // Of a kind none are hidden from; or a lamp casting none, past all
+    float3 transmitted;
+    return occluded(hookScene(), ray.origin, ray.unit_direction, l, Medium{}, make_uint2(NONE, NONE), random_state,
+        Ray{lobe == LOBE_NONE, false, lobe, float(depth), 0.0f}, transmitted, NONE, SHADOWS, hidden)
+        ? make_float3(0, 0, 0) : transmitted;
+}
 // Whether the world reads Light Path, so that a sky sample asks it as each lobe's ray at the next depth sees it
 static __device__ __forceinline__ bool fcptWorldReadsPath() { return used(WORLD_PATH); }
 // Whether the walk flags an escape's lobe, for the denoising guides following escapes: where they are compiled in
