@@ -247,9 +247,9 @@ class Viewport:  # Stands in for the engine instance Blender creates for a viewp
     def bind_display_space_shader(self, scene): pass
     def unbind_display_space_shader(self): pass
 
-def exported(depsgraph=None):  # An exporter stand-in, the scene piped into its requests from the depsgraph
-    exporter = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0, manifold=0)  # Its views not
-    # denoised, nor their caustics sampled
+def exported(depsgraph=None, manifold=0):  # An exporter stand-in, the scene piped into its requests from the depsgraph,
+    # its views not denoised, its caustics' starting guesses
+    exporter = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0, manifold=manifold)
     Viewport.engine.start(exporter, depsgraph or bpy.context.evaluated_depsgraph_get())
     return exporter
 
@@ -2384,6 +2384,32 @@ scene.render.use_persistent_data = False
 assert numpy.array_equal(switched, numpy.array(shot().pixels)) and not numpy.array_equal(switched, optix), \
     'device switch'
 preferences.device = device
+
+# A glass sheet bumped by a noise of its object's coordinates: a caster of SMS, marked, its normal's steps ended by the
+# bump's, while caustics are on; none while they are off, nor a diffuse one
+bumped = new('bumped caster')
+data, bm = bpy.data.meshes.new('bumped sheet'), bmesh.new()
+bmesh.ops.create_grid(bm, size=1), bm.to_mesh(data)
+bumped.collection.objects.link(bpy.data.objects.new('bumped sheet', data))
+data.materials.append(glass := bpy.data.materials.new('bumped glass'))
+nodes, links, principled = glass.node_tree.nodes, glass.node_tree.links, glass.node_tree.nodes['Principled BSDF']
+principled.inputs['Transmission Weight'].default_value, principled.inputs['Roughness'].default_value = 1, 0.025
+links.new((bump := nodes.new('ShaderNodeBump')).outputs['Normal'], principled.inputs['Normal'])
+links.new((noise := nodes.new('ShaderNodeTexNoise')).outputs['Fac'], bump.inputs['Height'])
+links.new(nodes.new('ShaderNodeTexCoord').outputs['Object'], noise.inputs['Vector'])
+def casting(manifold=1):  # The sheet's marks as a caster and as one of a bent normal, and the steps LAST ends one at
+    bpy.context.window.scene = bumped
+    engine = exported(manifold=manifold)
+    steps = engine.requests.getvalue()
+    codes = numpy.frombuffer(steps, '<u4', 4 * struct.unpack('<11I', steps[:44])[2], 44)[::4]
+    return max(int(row[1]) & (flex.CASTER | flex.MAPPED) for row in engine.shape[1]), [[*flex.OPS][c & 255]
+        for c in codes if c & flex.LAST]
+assert casting() == (flex.CASTER | flex.MAPPED, ['BUMP']), 'bumped glass a caster'
+assert casting(0) == (0, []), 'bumped glass as any surface with caustics off'
+principled.inputs['Transmission Weight'].default_value = 0
+assert casting() == (0, []), 'bumped diffuse sheet no caster'
+principled.inputs['Transmission Weight'].default_value = 1
+bpy.context.window.scene = scene
 # Mips: a diffuse plane of a checker of single texels, 1024 a side over 100 units, under a sky of one, seen 10 degrees
 # below the horizon from a unit above at 4 samples. Its far rows, where a pixel spans tens of texels, read its base
 # color at the level the ray's cone covers (emission reads level 0): they spread across pixels as the same plane of the
