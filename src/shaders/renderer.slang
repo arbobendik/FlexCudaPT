@@ -27,7 +27,8 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH };
+    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
+    FILM };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -41,7 +42,9 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
 // intensity along a vector, its counts, wrap flags, angles and intensities floats from texel on; CAMERA_MEDIUM, which no
 // program takes, a scene with a volume or a world volume the camera may start in; DENSE a material's density, of a
 // volume or subsurface scattering, without which a scene compiles no medium; ROUGH_GLASS a share transmitted by a rough
-// surface, without which none meets its facets again; METAL a material's metal, which only CUDA's programs of one scene fold
+// surface, without which none meets its facets again; METAL a material's metal, which only CUDA's programs of one scene fold;
+// FILM, which no program takes, a transparent film, whose samples that see nothing are counted past the sums, a number
+// a pixel (a request switching it recompiles)
 struct Op { Code code; float3 value; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 static const uint CODE = 255;
@@ -2204,9 +2207,14 @@ struct VkScene : IScene {
         return uint4(asuint(scene.temporal[index(q)].f), asuint(scene.temporal[index(q)].jac));
     }
     bool restirUsed() { return scene.settings.restir != 0; }
-    // The world seen along a path whose camera ray hits nothing, at its share of the pixel's paths; none blind
+    // The world seen along a path whose camera ray hits nothing, at its share of the pixel's paths; none blind, nor on
+    // a transparent film, which counts it as clear
     float3 missed(int2 p, FKDomain dom, float scale) {
         if (dom.spread < 0) return float3(0, 0, 0);
+        if (used(FILM)) {
+            ((float*)(scene.accumulation + scene.width * scene.height))[index(p)] += 1.0f / scene.settings.paths;
+            return float3(0, 0, 0);
+        }
         return environment(scene, normalize(dom.x1 - dom.x0), Ray(true, false, LOBE_NONE, 1, 0)) / scene.settings.paths;
     }
     // Added to the pixel's sum: the initial pass's with its sample counted, the spatial pass's without; through a
