@@ -657,6 +657,10 @@ def jacobian(expression, input, around=0.5):
         triple(value) - triple(values[3])) for value in values[:3]) * 1e3
     return JACOBIANS[key]
 
+# An object's adjugate, its sign that of no mirroring: normals and faces, crossed in the object, stay outward through it
+def adjugate(matrix):
+    return numpy.array(matrix.to_3x3().adjugated(), 'f') * numpy.float32(-1 if matrix.is_negative else 1)
+
 # Largest change of a point input per unit of its triangles' UVs, its corners' values as values and theirs as uvs: of
 # its derivative along the UVs, by its Frobenius norm, the 90th percentile over the triangles that have area in UV,
 # weighted by that area as their texels are: a sliver's derivative is only as exact as its UVs' last bits, which
@@ -668,7 +672,7 @@ def transformed(points, matrix):
     return numpy.stack([p[:, 0] * m[j, 0] + p[:, 1] * m[j, 1] + p[:, 2] * m[j, 2] + m[j, 3] for j in range(3)], 1)
 
 def turned(normals, matrix):
-    n, a = normals.reshape(-1, 3).astype('d'), numpy.array(matrix.to_3x3().adjugated(), 'f').astype('d')
+    n, a = normals.reshape(-1, 3).astype('d'), adjugate(matrix).astype('d')
     v = numpy.stack([n[:, 0] * a[0, j] + n[:, 1] * a[1, j] + n[:, 2] * a[2, j] for j in range(3)], 1)
     return v / numpy.sqrt(v[:, :1] * v[:, :1] + v[:, 1:2] * v[:, 1:2] + v[:, 2:3] * v[:, 2:3])
 
@@ -3727,7 +3731,7 @@ class Flex(bpy.types.RenderEngine):
                 lambda h, c: (h * 37 + c) & 0xFFFFFFFF, ob.name.encode(), 0), 0)
             matrix = instance.matrix_world
             instances.append((*entry, numpy.concatenate((numpy.array(matrix, 'f')[:3].ravel(),
-                numpy.array(matrix.to_3x3().adjugated(), 'f').ravel(), [*matrix.translation, *ob.color,
+                adjugate(matrix).ravel(), [*matrix.translation, *ob.color,
                 ob.pass_index, random, *numpy.array(matrix.to_3x3()).T.ravel()],
                 numpy.array([attributed(instance)], 'u4').view('f'), numpy.array((*media[0], media[1]), 'f'),
                 numpy.array([media[2] if len(media) > 2 else 2 ** 32 - 1, 2 ** 32 - 1], 'u4').view('f')),
@@ -4290,12 +4294,16 @@ class Flex(bpy.types.RenderEngine):
                     color = values[vertex[loops] if attribute.domain == 'POINT' else loops]
                 ob.to_mesh_clear()
             if ob.type != 'LIGHT':
+                filled = numpy.flatnonzero(numpy.isin(index, [k for k, slot in enumerate(slotted(ob)) if ob.type
+                    == 'VOLUME' or slot.material and (out := slot.material.node_tree.get_output_node('CYCLES'))
+                    and out.inputs['Volume'].is_linked]))
+                if filled.size and instance.matrix_world.is_negative:  # In world space: its faces' corners turned round
+                    loops, tangent = loops.reshape(-1, 3)[:, ::-1].ravel(), tangent[:, ::-1]
+                    color = color.reshape(-1, 3, 4)[:, ::-1].reshape(-1, 4)
                 corner = vertex[loops]  # Rows of three gathered by take(), several times as fast as by an index
                 point = co.reshape(-1, 3).take(corner, 0).reshape(-1, 3, 3)
                 normal = normal.reshape(-1, 3).take(loops, 0)
-                if (filled := numpy.flatnonzero(numpy.isin(index, [k for k, slot in enumerate(slotted(ob)) if ob.type
-                        == 'VOLUME' or slot.material and (out := slot.material.node_tree.get_output_node('CYCLES'))
-                        and out.inputs['Volume'].is_linked]))).size:
+                if filled.size:
                     positions = transformed(co, instance.matrix_world)
                     normals = turned(normal, instance.matrix_world)
                     volumes[i] = BVHTree.FromPolygons(positions.tolist(), corner.reshape(-1, 3).tolist(),
