@@ -8551,3 +8551,19 @@ floor.color, tinted.inputs['IOR'].default_value = (0.25, 0.5, 0.75, 1), 1.7
 sent = piped(floor, material)
 assert sent[:4] == struct.pack('<I', flex.UPDATE) and struct.pack('<5f', *floor.color, 0) in sent, 'kept color'
 assert piped(material)[:4] == struct.pack('<I', flex.STEPS), 'kept color as last piped'
+
+# An area lamp scaled spreads its watts over its new area, a radiance its program holds: all anew, while one that moved
+# or turned alone pipes its rows
+scene = opened('kept area')
+scene.camera = add(bpy.data.cameras.new('kept area'), (0, 0, 3))
+panel = add(bpy.data.lights.new('kept area', 'AREA'), (0, 0, 2))
+kept = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)
+kept.start = lambda graph, keeping=False: Viewport.engine.start(kept, graph, keeping)
+kept.start(bpy.context.evaluated_depsgraph_get(), True)
+for name, value, due in (('location', (1, 0, 2), flex.UPDATE), ('rotation_euler', (0.3, 0.2, 0.1), flex.UPDATE),
+        ('scale', (2, 1, 1), flex.SCENE), ('scale', (1, 1, 1), flex.SCENE)):
+    setattr(panel, name, value)
+    bpy.context.view_layer.update()
+    kept.requests = io.BytesIO()
+    kept.start(updated(bpy.context.evaluated_depsgraph_get(), panel), True)
+    assert kept.requests.getvalue()[:4] == struct.pack('<I', due), ('kept area', name, value)
