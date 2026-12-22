@@ -1,12 +1,16 @@
 // The world's luminance distribution over an equirectangular map of halves, in cells of scale x scale texels, at
 // most 1024 a row
-// cells[y / scale][x / scale] = sum over its texels (x, y) of LUMINANCE * sine
+// cells[y / scale][x / scale] = sum over its texels (x, y) of MEAN * sine
+// MEAN = LUMINANCE's over the texel, linear between the texels' centers as the world's images are read: 3 / 4 of its
+// own and 1 / 8 of each neighbour's, along x and along y; by the center alone, rays met a sun's light past its texel
+// by chance only
 // LUMINANCE = 0.299 * r + 0.587 * g + 0.114 * b, sine = sin(PI * (y + 0.5) / height)
 // Per cell (x, y): rows[y] = sum over x of cells[y][x], total = sum over y of rows[y]
 // => data[y][x] = (sum over x' <= x of cells[y][x'] / rows[y], cells[y][x] / rows[y])
 // => data[y][w] = (sum over y' <= y of rows[y'] / total, rows[y] / total)
 // Sums in double in texel order, each value then a float; a sum of 0 taken as 1, so an empty row reads 0
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -15,12 +19,21 @@ struct LuminanceCDF {
         h = width ? (height + scale - 1) / scale : 0;
     std::vector<double> cells = std::vector<double>(size_t(w) * h);
     void add(const float4* rows, unsigned first, unsigned count) { // The map's rows from first on
+        std::vector<double> line(w); // A row's light by cell, linear along it
         for (unsigned y = first; y < first + count; ++y) {
-            const double sine = std::sin(M_PI * (y + 0.5) / height);
+            const float4* const row = rows + size_t(y - first) * width;
+            const auto at = [row](unsigned x) {
+                return 0.299 * double(row[x].x) + 0.587 * double(row[x].y) + 0.114 * double(row[x].z); };
+            std::ranges::fill(line, 0);
+            double before = at(width - 1), here = at(0);
             for (unsigned x = 0; x < width; ++x) {
-                const float4 a = rows[size_t(y - first) * width + x];
-                double& cell = cells[size_t(y / scale) * w + x / scale];
-                cell = cell + (0.299 * double(a.x) + 0.587 * double(a.y) + 0.114 * double(a.z)) * sine;
+                const double after = at(x + 1 < width ? x + 1 : 0);
+                line[x / scale] += 0.75 * here + 0.125 * (before + after), before = here, here = after;
+            }
+            for (int near = -1; near < 2; ++near) { // The rows it reaches, past a pole its own
+                const unsigned v = std::clamp(int(y) + near, 0, int(height) - 1);
+                const double share = (near ? 0.125 : 0.75) * std::sin(M_PI * (v + 0.5) / height);
+                for (unsigned x = 0; x < w; ++x) cells[size_t(v / scale) * w + x] += share * line[x];
             }
         }
     }
