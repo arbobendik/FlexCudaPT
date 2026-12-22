@@ -45,6 +45,7 @@ static __device__ __forceinline__ bool fcptMediaUsed();
 static __device__ __forceinline__ bool fcptRoughGlassUsed();
 static __device__ __forceinline__ constexpr bool fcptShadowFirst();
 static __device__ __forceinline__ bool fcptWorldReadsPath();
+static __device__ __forceinline__ bool fcptShadowsApart();
 static __device__ __forceinline__ bool fcptFlagsEscapes();
 static __device__ float4 fcptHairRecord(unsigned index);
 static __device__ float4 fcptHairTexel(unsigned image, float2 uv);
