@@ -1687,7 +1687,7 @@ def severed(socket, groups):
     if not (link := linked_by(socket)): return False
     node = link.from_node
     if node.mute or node.type == 'REROUTE': return any(severed(passed, groups) for passed in passing(link))
-    if node.type == 'SHADERTORGB': return True
+    if node.type == 'SHADERTORGB': return bool(skipped(node, value=True))
     index = [*node.outputs].index(link.from_socket) if node.type in ('GROUP', 'GROUP_INPUT') else 0
     if node.type == 'GROUP_INPUT': return bool(groups) and severed(groups[-1].inputs[index], groups[:-1])
     inner = node.type == 'GROUP' and node.node_tree and next((inner for inner in node.node_tree.nodes if inner.type
@@ -1920,8 +1920,9 @@ NODES = {'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs
     'BLACKBODY': lambda node, inputs, index: blackbody(inputs[0], node),
     'TEX_SKY': lambda node, inputs, index: ('IMAGE_LINEAR', ('EQUIRECTANGULAR', point_of(node, (*inputs,
         ('POSITION',))[0], ('POSITION',)), *(1,)[:node.sky_type == 'HOSEK_WILKIE']), node) if node.sky_type in
-        ('HOSEK_WILKIE', 'MULTIPLE_SCATTERING') else 0,  # Along its direction, sky()'s rows, or scattered_sky()'s
-    # equirectangular image, its vector disabled under a sun disc; other skies black
+        ('HOSEK_WILKIE', 'MULTIPLE_SCATTERING') else skipped(node, node.sky_type, 0),
+    # Along its direction, sky()'s rows, or scattered_sky()'s equirectangular image, its vector disabled under a sun
+    # disc; other skies black
     'WAVELENGTH': wavelength,
     'HUE_SAT': lambda node, inputs, index: hue_saturation(*inputs),
     'SEPARATE_COLOR': lambda node, inputs, index: ('DOT_PRODUCT', MODES[node.mode][0](inputs[0]), numpy.eye(3)[index]),
@@ -2611,6 +2612,14 @@ def unit(socket, groups):  # Whether its value stays within 0 and 1, by the outp
     box = bounds(value, {}, {})
     return (box[0] >= 0).all() and (box[1] <= 1).all()
 
+SKIPPED = {}  # Nodes and outputs Flex does not know, as read, by the words the render's report names them in
+def skipped(node, output='', value=None):  # The value read in its place, recorded
+    tree = original(node).id_data
+    owner = next((owner for owner in (*bpy.data.materials, *bpy.data.worlds, *bpy.data.lights) if owner.node_tree
+        == tree), tree)
+    SKIPPED[f"'{node.name}'" + (f' ({output})' if output else '') + f" of '{owner.name}'"] = True
+    return value
+
 def resolve(socket, groups=()):
     link = fed(socket, groups)
     if not link and socket.type == 'SHADER': return BLACK
@@ -2618,8 +2627,11 @@ def resolve(socket, groups=()):
         value = triple(getattr(socket, 'default_value', 0))
         value = ('ANIMATED', value) if hasattr(socket, 'default_value') and animated(socket) else value
         if hasattr(socket, 'node') and socket.node.type == 'NORMAL': return value  # Its own, not the surface's normal
-        return {'Normal': ('NORMAL',), 'Coat Normal': ('NORMAL',), 'UV': ('UV',), 'Tangent': radial('Z')}.get(
-            socket.name, value)
+        named = {'Normal': ('NORMAL',), 'Coat Normal': ('NORMAL',), 'UV': ('UV',), 'Tangent': radial('Z')}
+        if socket.is_output and socket.node.type in NODES and socket.name not in named and not (socket.node.type ==
+                'ATTRIBUTE' and (SIDE['volume'] or not socket.node.attribute_name)):  # A volume of no such grid: 0
+            skipped(socket.node, socket.name)
+        return named.get(socket.name, value)
     node, output = link.from_node, link.from_socket
     index = [*node.outputs].index(output)
     # An input an option hides reads as under the option showing it, the closest Flex renders: Subsurface Scattering's
@@ -2635,6 +2647,7 @@ def resolve(socket, groups=()):
         return fold(('MAXIMUM', 0, value) if name == 'Sheen Weight' else clamp(value))
     if node.type == 'GROUP_INPUT': value = resolve(groups[-1].inputs[index], groups[:-1])
     elif node.mute or not (node.type in NODES or node.type == 'GROUP' or output.type == 'SHADER'):
+        if not node.mute and node.type not in ('VALUE', 'RGB', 'UVMAP'): skipped(node)
         value = ([resolve(passed.from_socket, groups) for passed in node.internal_links if passed.to_socket == output]
             or [resolve(output)])[0]
     elif node.type == 'GROUP':
@@ -2650,6 +2663,7 @@ def resolve(socket, groups=()):
         if node.type in ('MATH', 'MIX_RGB') and node.use_clamp or node.type == 'MIX' and node.clamp_result:
             value = clamp(value)
     else:  # Alpha covers a share of the shader, emitting by it; the rest passes rays straight through, as in Cycles
+        if node.type in ('HOLDOUT', 'LIGHT_ACCUMULATION'): skipped(node)
         albedo, metallic, roughness, emissive, strength, transparency, ior, absorption, density, scatter = (get(source)
             if isinstance(source, str) else source for source in SHADERS.get(node.type, ('Color', 0, 1, 0, 0, 0, 1))
             + VOLUMES.get(node.type, (1, 0, 0)))
@@ -3299,6 +3313,7 @@ class Flex(bpy.types.RenderEngine):
         if source is self: return
         self.visible = None  # Names of the instances the renderer was last started on, none before
         self.tints = {}  # Of each object the renderer was last started on, its color and pass index
+        self.skipped = set()  # Of SKIPPED, those reported
         self.fallen = []  # Why the last view was path traced where bidirectional tracing was asked, as reported
         self.slots = {}  # First triangle, triangle count and key of each instance exported, by its index
         self.varying = set()  # Of those, the ones whose volume varies: their bounds, made where they are, made anew
@@ -3449,8 +3464,8 @@ class Flex(bpy.types.RenderEngine):
                 for slot in ob.material_slots])))
         ops, hints = [], {}  # Steps of all programs; the light power hint of each by its first
         aside, tilings = ([], {}), {}  # The bakes' steps and hints, apart, which the renderer frees once baked; tiles
-        HAIRS.clear(), PROGRAMS.clear(), shaded or (FOLDED.clear(), SOURCES.clear())  # An update keeps each folded
-        # chain's table, its key
+        HAIRS.clear(), PROGRAMS.clear(), SKIPPED.clear()
+        shaded or (FOLDED.clear(), SOURCES.clear())  # An update keeps each folded chain's table, its key
         textures = dict(self.shape[2]) if shaded else {}  # First texel, width, height and mean per image and ramp
         texels = [numpy.ones(4, 'f')]  # Linear floats after a white texel: the renderer loads no empty array
         majorants = [numpy.zeros(1, 'f')]  # The varying volumes' majorant cells, after a 0 for the same reason
@@ -3697,7 +3712,7 @@ class Flex(bpy.types.RenderEngine):
             return (material, filler, closed, sealed, tuple(INSTANCER.items()), digest(cut.get('uv')),
                 digest(cut.get('triangles')), repr(cut.get('scales')), parts and expression_key(listed(parts)))
         spots = lambda: (len(ops), len(aside[0]), len(bakes), len(placed), len(again), baked[0])
-        ledgers = lambda: (hints, aside[1], textures, tilings, units, SOURCES, MEDIA, FOLDED, PROGRAMS)
+        ledgers = lambda: (hints, aside[1], textures, tilings, units, SOURCES, MEDIA, FOLDED, PROGRAMS, SKIPPED)
         kept, spans = self.kept if shaded else {}, []
         # Its row, apart for open objects of a material with subsurface scattering
         def shaded_row(material, filler=False):
@@ -4359,6 +4374,12 @@ class Flex(bpy.types.RenderEngine):
         self.ask(width, height, sampling, launches, settings, *view)
         return self.answer(width, height, settings)
 
+    def name_skipped(self):  # Said once each
+        if new := [text for text in SKIPPED if text not in self.skipped]:
+            self.skipped.update(new)
+            self.report({'WARNING'}, 'Flex: rendered without nodes it does not know, an input or a constant read in '
+                'their place: ' + ', '.join(new))
+
     def ask(self, width, height, sampling, launches, settings, matrix, projection, camera=None, clip_end=None):
         right = matrix.col[0].xyz
         up = matrix.col[1].xyz
@@ -4368,6 +4389,7 @@ class Flex(bpy.types.RenderEngine):
         ortho = projection[3][3] == 1  # Orthographic: rays along the view from points across it and its shift; else
         # from the origin, the shift in their direction
         # Bidirectional without ReSTIR, where the scene allows it, else path tracing as set
+        self.name_skipped()
         if settings[13] and self.unidirectional(ortho, panorama(camera, width, height)[0] != 0, settings[5] == 3):
             settings = (*settings[:13], 0, *settings[14:])
         elif settings[13]: settings = (0, 0, *settings[2:13], settings[13] | 2 * bool(self.volumes or self.box !=
