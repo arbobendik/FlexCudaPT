@@ -567,7 +567,7 @@ float noise(float3 p, float w, int dims) {
 }
 #ifdef EXTENDED
 // The lattice coordinate x wrapped into [0, n), n = floor(period) where n >= 1: x - n floor(x / n) = (x % n + n) % n
-int tiled(int x, float period) { const int n = int(floor(period)); return n >= 1 ? (x % n + n) % n : x; }
+int tiled(int x, float period) { const int n = int(floor(period)); return n >= 1 ? (rem(x, n) + n) % n : x; }
 // Signed gradient noise as noise()'s general loop, equal to it where no period applies, of corners tiled by the periods
 float periodic(float3 p, float w, int dims, float3 period, float wPeriod) {
     const float q[4] = {wrapped(p.x), wrapped(p.y), wrapped(p.z), wrapped(w)};
