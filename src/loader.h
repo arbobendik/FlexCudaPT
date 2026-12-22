@@ -90,9 +90,9 @@ template <typename T> T* zeros(size_t count) {
     return (T*)ptr;
 }
 
-// Per pixel arrays of a view; film: 1 where its film is transparent, its clear samples counted past the sums, else 0
-inline void loadView(Scene& scene, size_t pixels, size_t reservoirs, unsigned film) {
-    scene.accumulation = (float4*)zeros<float>((4 + film) * pixels);
+// Per pixel arrays of a view, its sums of so many numbers
+inline void loadView(Scene& scene, size_t pixels, size_t reservoirs, size_t summed) {
+    scene.accumulation = (float4*)zeros<float>(summed);
     scene.previousHead = (uint4*)zeros<char>(reservoirs * (RESERVOIR_BYTES + sizeof(float)));
     scene.previous = (ReservoirTail*)(scene.previousHead + reservoirs);
     scene.previousBounces = (unsigned*)(scene.previous + reservoirs);
