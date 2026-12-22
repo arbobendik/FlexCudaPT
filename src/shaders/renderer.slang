@@ -1898,8 +1898,7 @@ struct VkScene : IScene {
         uint state = random_state;
         const bool blocked = occluded(scene, ray.origin, ray.unit_direction, l, medium, filling, state,
             Ray(depth == 0, false, lobe, float(depth), length, width), transmitted,
-            left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, light.instance_index != NONE
-            && (scene.materials[lightSlot(light)].opaque & 4) != 0 ? 0 : SHADOWS);
+            left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, 255 & ~LAMPED);
         extinction = medium.extinction;
         return blocked ? float3(0, 0, 0) : transmitted;
     }
