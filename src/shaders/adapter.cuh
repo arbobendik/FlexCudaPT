@@ -330,7 +330,8 @@ static __device__ __forceinline__ bool fcptSubsurfaceUsed() { return true; }
 static __device__ __forceinline__ bool fcptFogSkyUsed() { return used(FOG_SKY); }
 static __device__ __forceinline__ bool fcptMediaUsed() { return used(DENSE); }  // Folding them out where none is
 static __device__ __forceinline__ bool fcptPassesSeen() { return true; }
-// The sphere about the scene's triangles and strands (main.cpp's boundingSphere): its center and radius
+// The sphere about the scene's triangles and strands (main.cpp's boundingSphere): its center and radius,
+// 0 where neither a bidirectional view nor a flat lamp asks for it
 static __device__ float4 fcptSceneSphere() {
     const Scene& scene = hookScene();
     return make_float4(scene.sphereCenter.x, scene.sphereCenter.y, scene.sphereCenter.z, scene.sphereRadius);
