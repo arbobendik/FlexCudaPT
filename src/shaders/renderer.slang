@@ -55,7 +55,7 @@ static const uint LEFT = 1u << 30;
 // slot in bits 13 on
 static const uint FROM = 1u << 29;
 static const uint FIRST = 1u << 28;
-static const uint KEEP = 1u << 27;
+static const uint KEEP = 1u << 27, LAST = 1u << 26;
 struct Surface {
     float3 normal, albedo; float metallic, roughness; float3 emissive; float transparency, ior; float3 tint;
     float level, coverage; float3 absorption; float density; float3 scatter, translucent, sheen; float sheen_roughness;
@@ -63,7 +63,7 @@ struct Surface {
     float dispersion; float3 coat, coat_tint, coat_normal; float diffuse_roughness;
 };
 // Visibility bit of shadow rays; bits 6 and 7 of SceneMaterial.opaque mark casters and surfaces passing no light
-static const uint SHADOWS = 1, MANIFOLD_CASTER = 64, SOLID = 128;
+static const uint SHADOWS = 1, MANIFOLD_CASTER = 64, SOLID = 128, MAPPED = 256;
 static const uint LOBE_SAMPLED = 7; // The lobe of a light's sample, of no kind of ray, nor a camera's
 static const uint BLOCKERS = 4; // Visibility bit of instances whose every triangle blocks shadow rays
 struct SceneMaterial { float emitted; uint program, hidden, opaque, emission; };
@@ -791,16 +791,26 @@ float footprint(Scene* scene, Ray ray, float3 position, bool world) { // The wor
     return length(position - c.origin) * (length(normalize(plane + dx) - d) + length(normalize(plane + dy) - d)) / 2;
 }
 #endif
-// Surface the program resolves to at the point
-[noinline] Surface shade(Scene* scene, uint program, float3 normal, float3x3 tbn, Point point, float3 incoming,
-    bool backfacing, Ray ray, Info info, float material = 0) {
+// Derivatives of a program's values along its point's s, t and the length of the segment arriving (shade<true>): of
+// the stack's and slots' values, the operands before a step and the stack's height then, the raw normal, and the edge
+// a Bump's shift moves the point along (0 none) and the derivative of its offset by the length over the edge's
+static const int SLOPES = 10, SLOPE_SLOTS = 4; // Values and slots followed (Python's)
+struct Slopes { float3 d[SLOPES][3], kept[SLOPE_SLOTS][3], in[5], raw; int at, axis; float along, noise; }; static Slopes slopes;
+// Surface the program resolves to at the point; SLOPED, its values' derivatives too, in slopes
+[noinline] Surface shade<let SLOPED : bool>(Scene* scene, uint program, float3 normal, float3x3 tbn, Point point,
+    float3 incoming, bool backfacing, Ray ray, Info info, float material = 0) {
     Point at = point;
     float3 stack[STACK], saved[SLOTS];
     float diffuse_roughness = 0;
     int top = 0, left = 0; // Runs its loop has left, from back: its values carried in the last slots, the first
     Op* back = scene.ops + program; // not 0 when done
     for (Op* op = scene.ops + program; op.code != END; ++op) {
-        const Code code = Code(uint(op.code) & CODE); switch (code) {
+        const Code code = Code(uint(op.code) & CODE);
+        if (SLOPED) {
+            slopes.at = top;
+            for (int k = 0; k < 5; ++k) slopes.in[k] = top >= 5 - k ? stack[top + k - 5] : float3(0, 0, 0);
+        }
+        switch (code) {
         CASE(PUSH) stack[top++] = op.value; break;
         CASE(STORE) saved[asuint(op.value.x)] = stack[top - 1]; break;
         CASE(LOAD) stack[top++] = saved[asuint(op.value.x)]; break;
@@ -1063,7 +1073,10 @@ float footprint(Scene* scene, Ray ray, float3 position, bool world) { // The wor
             stack[top - 1] = float3(0.5f * (d.x + 1), 0.5f * (d.z + 1), 0);
         } break;
         CASE(DIELECTRIC) --top; stack[top - 1] = float3(1, 1, 1) * fresnel(abs(stack[top - 1].x), 1, stack[top].x); break;
-    } if ((uint(op.code) & KEEP) != 0) saved[uint(op.code) >> 13 & 31] = stack[top - 1]; } // Kept in its slot
+    } if (SLOPED) slope(scene, point, normal, tbn, ray, info, *op, stack, top, saved);
+    if (SLOPED && (uint(op.code) & LAST) != 0) break; // Its normal alone
+    if ((uint(op.code) & KEEP) != 0) saved[uint(op.code) >> 13 & 31] = stack[top - 1]; } // Kept in its slot
+    if (SLOPED) slopes.raw = stack[0];
     return Surface(normalize(stack[0]), stack[1], stack[2].x, stack[3].x, stack[4], stack[5].x, stack[6].x, stack[7],
         stack[8].x, stack[9].x, stack[10], stack[11].x, stack[12],
         used(TRANSLUCENT) && top > 13 ? stack[13] : float3(0, 0, 0), used(SHEEN) && top > 15 ? stack[14]
@@ -1206,7 +1219,7 @@ Surface shade(Scene* scene, uint instance, uint triangle, float s, float t, floa
         const Instance placed = scene.instances[instance]; // by its emitter's texture space
         const float3 low = float3(placed.texspace[0], placed.texspace[1], placed.texspace[2]);
         const float3 size = float3(placed.texspace[3], placed.texspace[4], placed.texspace[5]);
-        return shade(scene, program, normal, float3x3(along, cross(n, along), n), Point(root[1].x, root[1].y,
+        return shade<false>(scene, program, normal, float3x3(along, cross(n, along), n), Point(root[1].x, root[1].y,
             (o - low) / (2 * size) + 0.5f, o, root[2], place(placed, o), s, t, triangle, instance), -direction, false,
             ray, placed.info);
     }
@@ -1227,10 +1240,108 @@ Surface shade(Scene* scene, uint instance, uint triangle, float s, float t, floa
     Ray cone = ray;
     cone.level = log2(ray.width * CONE_SHARE * sqrt(abs(((uv[1].x - uv[0].x) * (uv[2].y - uv[0].y) - (uv[2].x - uv[0].x)
         * (uv[1].y - uv[0].y)) / dot(face, direction))));
-    return shade(scene, program, normal,
+    return shade<false>(scene, program, normal,
         tangentSpace(scene.tangents + 3 * triangle, normalize(a + (b - a) * s + (c - a) * t), s, t),
         at(scene, instance, triangle, s, t), -direction,
         dot(vertex.face(), direction) > 0, cone, object, scene.passes[triangle]);
+}
+// transform()'s modes 2 and 5 before they normalize: v by the inverse of the axes' transpose, or by their transpose
+float3 unnormalized(Info info, float3 v, int mode) {
+    const float3 x = float3(info.axes[0], info.axes[1], info.axes[2]), y = float3(info.axes[3], info.axes[4],
+        info.axes[5]), z = float3(info.axes[6], info.axes[7], info.axes[8]);
+    return mode == 5 ? float3(dot(x, v), dot(y, v), dot(z, v))
+        : (cross(y, z) * v.x + cross(z, x) * v.y + cross(x, y) * v.z) / dot(x, cross(y, z));
+}
+// The derivatives of a step's result from its operands' as they were before it, along s, t and the length: exact where
+// it is a function of the point's barycentrics, the length and its operands alone; a step none follows for, NaN
+[ForceInline] void slope(Scene* scene, Point p, float3 normal, float3x3 tbn, Ray ray, Info info, Op op,
+    float3 stack[STACK], int top, float3 saved[SLOTS]) {
+    const uint c = uint(op.code), slot = c >> 8 & 31;
+    const Code code = Code(c & CODE); // As BINARY reads its operands:
+    const bool own = (c & IMMEDIATE) != 0, from = (c & FROM) != 0, left = (c & LEFT) != 0, first = (c & FIRST) != 0;
+    const int o = slopes.at; // The stack's height before the step
+    const float3 zero = float3(0, 0, 0), nan = float3(1, 1, 1) * asfloat(0x7FC00000u);
+    float3 r[3] = {nan, nan, nan}; // Its result's
+    const Instance instance = scene.instances[p.instance];
+    const uint triangle = p.triangle;
+    switch (code) {
+    case SPECULAR: case TRANSLUCENT: case SHEEN: case ANISOTROPIC: case PHASE: case VELVET: case TOON:
+    case DISPERSION: case COAT: case CLOSURES: case LOOP: case NEXT: return; // Marks, and loops' moves
+    case STORE: for (int k = 0; k < 3; ++k) slopes.kept[asuint(op.value.x)][k] = slopes.d[top - 1][k]; return;
+    case LOAD: for (int k = 0; k < 3; ++k) r[k] = slopes.kept[asuint(op.value.x)][k]; break;
+    case PUSH: case LESS_THAN: case FLOOR: r[0] = r[1] = r[2] = zero; break;
+    case UV: case POSITION: case GENERATED: case OBJECT: case VERTEX_COLOR: case VERTEX_ALPHA: { // Linear in the
+        float3 a[3]; // barycentrics, of their corners; at a shifted point along the length too
+        const Corners corner = corners(scene.vertices, instance, triangle);
+        for (int k = 0; k < 3; ++k) {
+            const float2 uv = scene.uvs[3 * triangle + k];
+            const float4 color = scene.colors[3 * triangle + k];
+            a[k] = code == UV ? float3(uv, 0) : code == POSITION ? corner[k] : code == GENERATED
+                ? scene.generated[3 * triangle + k] : code == OBJECT ? scene.objects[3 * triangle + k]
+                : code == VERTEX_COLOR ? color.xyz : float3(1, 1, 1) * color.w;
+        }
+        r[0] = a[1] - a[0], r[1] = a[2] - a[0];
+        r[2] = slopes.axis == 1 ? r[0] * slopes.along : slopes.axis == 2 ? r[1] * slopes.along : zero;
+    } break;
+    case NORMAL: r = normalSlope(scene, p, normal); break;
+    case ADD: case SUBTRACT: case MULTIPLY: case DIVIDE: case DOT_PRODUCT: case CROSS_PRODUCT: case MAXIMUM:
+    case MINIMUM: {
+        const int at = o - 2 + int(own) + int(from);
+        const float3 a = own && left ? op.value : from && first ? saved[slot] : slopes.in[at - o + 5];
+        const float3 b = own && !left ? op.value : from && !first ? saved[slot] : slopes.in[4], q = stack[top - 1];
+        for (int k = 0; k < 3; ++k) {
+            const float3 da = own && left ? zero : from && first ? slopes.kept[slot][k] : slopes.d[at][k];
+            const float3 db = own && !left ? zero : from && !first ? slopes.kept[slot][k] : slopes.d[o - 1][k];
+            r[k] = code == ADD ? da + db : code == SUBTRACT ? da - db : code == MULTIPLY ? da * b + a * db
+                : code == DIVIDE ? safeDivide(da - q * db, b) : code == CROSS_PRODUCT ? cross(da, b) + cross(a, db)
+                : code == DOT_PRODUCT ? float3(1, 1, 1) * (dot(da, b) + dot(a, db))
+                : code == MAXIMUM ? select(a < b, db, da) : select(b < a, db, da);
+        }
+    } break;
+    case MULTIPLY_ADD: for (int k = 0; k < 3; ++k)
+        r[k] = slopes.d[o - 3][k] * slopes.in[3] + slopes.in[2] * slopes.d[o - 2][k] + slopes.d[o - 1][k]; break;
+    case SELECT:
+        for (int k = 0; k < 3; ++k) r[k] = select(slopes.in[2] != zero, slopes.d[o - 2][k], slopes.d[o - 1][k]); break;
+    case TRANSFORM: { // Affine but where it normalizes (modes 2 and 5)
+        const int mode = int(slopes.in[4].x);
+        for (int k = 0; k < 3; ++k)
+            r[k] = mode == 2 || mode == 5 ? unit(stack[top - 1], unnormalized(info, slopes.d[o - 2][k], mode),
+                1 / length(unnormalized(info, slopes.in[3], mode)))
+                : transform(scene, slopes.d[o - 2][k], mode < 2 ? 1 : mode < 5 ? 4 : mode < 8 ? 7 : 9, info);
+    } break;
+    case IMAGE: case ALPHA: case IMAGE_LINEAR: case ALPHA_LINEAR: case IMAGE_CUBIC: case ALPHA_CUBIC: case BAKED: {
+        float3 g[2];
+        imageSlope(scene, code, op, slopes.in[4], g);
+        for (int k = 0; k < 3; ++k) r[k] = g[0] * slopes.d[o - 1][k].x + g[1] * slopes.d[o - 1][k].y;
+    } break;
+    case NORMAL_MAP: { // tbn's rows: the tangent, linear in the barycentrics, its bitangent and the object's normal
+        const float3 v = slopes.in[4] * 2 - float3(1, 1, 1), n = stack[top - 1];
+        const float3 m = tbn[0] * v.x + tbn[1] * v.y + tbn[2] * v.z, mapped = transform(scene, m, 2, info);
+        if (!isfinite(dot(mapped, mapped))) { r = normalSlope(scene, p, normal); break; } // Its fallback
+        float4* t = scene.tangents + 3 * triangle;
+        float3* corner = scene.normals + 3 * triangle;
+        const float3 a = objectNormal(scene, instance, corner[0]), b = objectNormal(scene, instance, corner[1]);
+        const float3 cn = objectNormal(scene, instance, corner[2]);
+        const float inverse = 1 / length(a + (b - a) * p.s + (cn - a) * p.t);
+        for (int k = 0; k < 3; ++k) {
+            const float3 dt = k == 2 ? zero : t[k + 1].xyz - t[0].xyz, dv = slopes.d[o - 1][k] * 2;
+            const float3 dn = k == 2 ? zero : unit(tbn[2], (k != 0 ? cn : b) - a, inverse);
+            const float3 dm = tbn[0] * dv.x + dt * v.x + tbn[1] * dv.y
+                + (cross(dn, tbn[0]) + cross(tbn[2], dt)) * (t[0].w * v.y) + tbn[2] * dv.z + dn * v.z;
+            r[k] = unit(n, unnormalized(info, dm, 2), 1 / length(unnormalized(info, m, 2)));
+        }
+    } break;
+    default: break;
+    }
+    for (int k = 0; k < 3; ++k) slopes.d[top - 1][k] = r[k];
+    if ((c & KEEP) != 0) for (int k = 0; k < 3; ++k) slopes.kept[c >> 13 & 31][k] = r[k];
+}
+float3 unit(float3 n, float3 change, float inverse) { return (change - n * dot(n, change)) * inverse; }
+// The point's smooth normal's derivatives, as smoothNormal() interpolates it, unmoved by a shift
+Array<float3, 3> normalSlope(Scene* scene, Point p, float3 normal) {
+    const Corners n = cornerNormals(scene.normals, scene.instances[p.instance], p.triangle);
+    const float inverse = 1 / length(n[0] + (n[1] - n[0]) * p.s + (n[2] - n[0]) * p.t);
+    return {unit(normal, n[1] - n[0], inverse), unit(normal, n[2] - n[0], inverse), float3(0, 0, 0)};
 }
 
 // ReSTIR PT Enhanced (Lin, Kettunen and Wyman 2026), paths in primary sample space
@@ -1587,7 +1698,8 @@ Domain pixelDomain(Scene* scene, Camera camera, Projection projection, int pixel
         uint state = stream(seed, STREAM_JITTER);
         const float3 sample = float3(random(state), random(state), random(state));
         const Info info = {{0, 0, 0}, {0, 0, 0, 0}, 0, 0, {1, 0, 0, 0, 1, 0, 0, 0, 1}};
-        const Surface lens = shade(scene, uint(projection.range[0]), sample, float3x3(float3(0), float3(0), float3(0)),
+        const Surface lens = shade<false>(scene, uint(projection.range[0]), sample, float3x3(float3(0), float3(0),
+            float3(0)),
             Point(u, v, float3(0), float3(0), float4(0), float3(u, v, 0), 0, 0, NONE, 0), sample, false,
             Ray(true, false, LOBE_NONE, 0, 0), info);
         origin = camera.origin + world(camera, float3(lens.albedo.z, -lens.albedo.x, lens.albedo.y));
@@ -1634,7 +1746,7 @@ float3 environment(Scene* scene, float3 direction, Ray ray, uint world = 0) {
         0.5f + atan2(direction.z, sqrt(direction.x * direction.x + direction.y * direction.y)) / PI, direction,
         direction, float4(0, 0, 0, 0), direction, 0, 0, NONE, NONE);
     const Info info = {{0, 0, 0}, {0, 0, 0, 0}, 0, 0, {1, 0, 0, 0, 1, 0, 0, 0, 1}};
-    return shade(scene, scene.materials[scene.count + world].program, direction,
+    return shade<false>(scene, scene.materials[scene.count + world].program, direction,
         float3x3(float3(0), float3(0), float3(0)), point, -direction, false, ray, info).emissive;
 }
 
@@ -1661,7 +1773,7 @@ bool encloses(Scene* scene, Surface surface, uint instance) {
     const float3 low = float3(instance.texspace[0], instance.texspace[1], instance.texspace[2]);
     const float3 size = float3(instance.texspace[3], instance.texspace[4], instance.texspace[5]);
     const Point point = Point(0, 0, (o - low) / (2 * size) + 0.5f, o, float4(0), p, 0, 0, NONE, filled);
-    const Surface surface = shade(scene, scene.materials[material].program, -direction,
+    const Surface surface = shade<false>(scene, scene.materials[material].program, -direction,
         float3x3(float3(1, 0, 0), float3(0, 1, 0), -direction), point, -direction, false, ray, instance.info);
     glow = surface.glow;
     return volume(surface);
@@ -1951,8 +2063,27 @@ struct VkScene : IScene {
         const Corners normal = cornerNormals(scene.normals, scene.instances[instance_index], triangle_index);
         return float3x3(normal[0], normal[1], normal[2]);
     }
-    // A caster's mapped normal and its derivatives: none maps its normal, their vertex normals SMS's own
-    float4x4 manifoldNormal(FKHit hit, float length) { return float4x4(0); }
+    // A caster's mapped normal and its derivatives along the hit's barycentrics and the length of the segment arriving,
+    // shaded at the hit as shade() of a triangle, shade<true>; of casters whose normal is mapped (MAPPED), else none
+    float4x4 manifoldNormal(FKHit hit, float arriving) {
+        if (!used(MANIFOLD) || !used(NORMAL_MAP) && !used(BUMP)) return float4x4(0);
+        const Hit on = nativeHit(hit);
+        const uint instance = on.instance, triangle = on.triangle;
+        if ((scene.materials[key(scene, instance, triangle)].opaque & MAPPED) == 0) return float4x4(0);
+        const Instance placed = scene.instances[instance];
+        const float s = on.uv.x, t = on.uv.y;
+        const float3 smooth = smoothNormal(scene, on);
+        const float3 a = objectNormal(scene, placed, scene.normals[3 * triangle]), c = objectNormal(scene, placed,
+            scene.normals[3 * triangle + 2]), b = objectNormal(scene, placed, scene.normals[3 * triangle + 1]);
+        slopes.axis = 0, slopes.noise = 0;
+        const float3 n = shade<true>(scene, scene.materials[key(scene, instance, triangle)].program, smooth,
+            tangentSpace(scene.tangents + 3 * triangle, normalize(a + (b - a) * s + (c - a) * t), s, t),
+            at(scene, instance, triangle, s, t), -smooth, dot(corners(scene.vertices, placed, triangle).face(),
+            -smooth) > 0, Ray(false, false, LOBE_NONE, 1, arriving), placed.info, scene.passes[triangle]).normal;
+        float4x4 mapped = float4x4(float4(n, slopes.noise), float4(0), float4(0), float4(0));
+        for (int k = 0; k < 3; ++k) mapped[k + 1] = float4(unit(n, slopes.d[0][k], 1 / length(slopes.raw)), 0);
+        return mapped;
+    }
     bool isManifoldCaster(FKHit hit) {
         if (!used(MANIFOLD) || hit.instance_index == NONE || hit.is_point_light != 0) return false;
         if (used(CURVES) && scene.instances[hit.instance_index].world == STRANDS) return false;
@@ -2440,7 +2571,7 @@ void bake(uint3 p, Scene* scene) {
         if (p.x >= width || p.y >= (height & 0xFFFFFF)) return;
         Point point = {};
         point.u = (p.x + 0.5f) / width; point.v = (p.y + 0.5f) / (height & 0xFFFFFF);
-        const float3 c = shade(scene, program, float3(0, 0, 1), float3x3(float3(0), float3(0), float3(0)), point,
+        const float3 c = shade<false>(scene, program, float3(0, 0, 1), float3x3(float3(0), float3(0), float3(0)), point,
             float3(0, 0, 1), false, Ray(false, false, LOBE_NONE, 0, 0), info).albedo;
         texels[p.y * width + p.x] = uint2(f32tof16(c.x) | f32tof16(c.y) << 16, f32tof16(c.z) | f32tof16(1.0f) << 16);
         return;
@@ -2474,8 +2605,8 @@ void bake(uint3 p, Scene* scene) {
     const float det = e.x * f.y - e.y * f.x;
     const Point point = at(scene, unit.instance, unit.triangle, (c.x * f.y - c.y * f.x) / det,
         (e.x * c.y - e.y * c.x) / det);
-    const float3 albedo = shade(scene, program, float3(0, 0, 1), float3x3(float3(0), float3(0), float3(0)), point,
-        float3(0, 0, 1), false, Ray(false, false, LOBE_NONE, 0, 0), info).albedo;
+    const float3 albedo = shade<false>(scene, program, float3(0, 0, 1), float3x3(float3(0), float3(0), float3(0)),
+        point, float3(0, 0, 1), false, Ray(false, false, LOBE_NONE, 0, 0), info).albedo;
     texels[y * width + x] =
         uint2(f32tof16(albedo.x) | f32tof16(albedo.y) << 16, f32tof16(albedo.z) | f32tof16(1.0f) << 16);
 }
