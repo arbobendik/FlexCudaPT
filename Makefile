@@ -86,8 +86,10 @@ build/renderer-vulkan: src/main.cpp src/loader.h src/environment.h src/shaders/r
 	src/vulkan/optix_stubs.h src/vulkan/vector_types.h build/vulkan/shaders.h $(OPTIX_PATH)/include/optix.h
 	$(CXX) -Isrc/vulkan -I$(OPTIX_PATH)/include -Ibuild/vulkan $(CXXFLAGS) -ffp-contract=off $< -o $@ -lvulkan
 
-# Uninitialized values, and in the text shared with CUDA integers as conditions and comma operators
-WARNINGS := 41035,30081,41024
+# A Vulkan module by its defines and folders, its entry (none: all) and its name; no warnings of uninitialized values,
+# nor, in the text shared with CUDA, of integers as conditions and comma operators
+SPIRV = $(SLANGC) -warnings-disable 41035,30081,41024 -O2 $1 -Isrc/shaders/flexkernels $< $2 -target spirv \
+	-o build/vulkan/$3.spv
 # Under the name of the PTX, which the host loads; shading fills its program's stack before reading it
 build/vulkan/shaders.h: src/shaders/renderer.slang src/shaders/renderer.h src/shaders/shared.h \
 	src/shaders/flexkernels/pathtracer.slang-module \
@@ -95,22 +97,17 @@ build/vulkan/shaders.h: src/shaders/renderer.slang src/shaders/renderer.h src/sh
 	src/shaders/flexkernels/bdpt/pathtracer.slang-module \
 	$(SLANGC)
 	mkdir -p build/vulkan
-	$(SLANGC) -warnings-disable $(WARNINGS) -O2 -Isrc/shaders/flexkernels $< -target spirv -o build/vulkan/shaders.spv
-	$(SLANGC) -warnings-disable $(WARNINGS) -O2 -DEXTENDED -Isrc/shaders/flexkernels $< -target spirv -o build/vulkan/extended.spv
+	$(call SPIRV,,,shaders)
+	$(call SPIRV,-DEXTENDED,,extended)
 	# The temporal round's count and queue alone, the second pipeline's, and its queued shifts and reuse alone, the
 	# third's: what each entry reaches
-	$(SLANGC) -warnings-disable $(WARNINGS) -O2 -Isrc/shaders/flexkernels $< -entry queue -target spirv -o build/vulkan/queue.spv
-	$(SLANGC) -warnings-disable $(WARNINGS) -O2 -DEXTENDED -Isrc/shaders/flexkernels $< -entry queue -target spirv \
-		-o build/vulkan/extended_queue.spv
-	$(SLANGC) -warnings-disable $(WARNINGS) -O2 -Isrc/shaders/flexkernels $< -entry temporal -target spirv \
-		-o build/vulkan/temporal.spv
-	$(SLANGC) -warnings-disable $(WARNINGS) -O2 -DEXTENDED -Isrc/shaders/flexkernels $< -entry temporal -target spirv \
-		-o build/vulkan/extended_temporal.spv
+	$(call SPIRV,,-entry queue,queue)
+	$(call SPIRV,-DEXTENDED,-entry queue,extended_queue)
+	$(call SPIRV,,-entry temporal,temporal)
+	$(call SPIRV,-DEXTENDED,-entry temporal,extended_temporal)
 	# The bidirectional entry alone, against FlexKernels' bidirectional module, the fourth pipeline's
-	$(SLANGC) -warnings-disable $(WARNINGS) -O2 -DBDPT_ENTRY -Isrc/shaders/flexkernels/bdpt -Isrc/shaders/flexkernels $< \
-		-entry bidirectional -target spirv -o build/vulkan/bdpt.spv
-	$(SLANGC) -warnings-disable $(WARNINGS) -O2 -DEXTENDED -DBDPT_ENTRY -Isrc/shaders/flexkernels/bdpt \
-		-Isrc/shaders/flexkernels $< -entry bidirectional -target spirv -o build/vulkan/extended_bdpt.spv
+	$(call SPIRV,-DBDPT_ENTRY -Isrc/shaders/flexkernels/bdpt,-entry bidirectional,bdpt)
+	$(call SPIRV,-DEXTENDED -DBDPT_ENTRY -Isrc/shaders/flexkernels/bdpt,-entry bidirectional,extended_bdpt)
 	{ $(foreach n,shaders extended queue extended_queue temporal extended_temporal bdpt extended_bdpt, \
 		$(call EMBED,build_$n_ptx,build/vulkan/$n.spv);) $(foreach n,start sweep, \
 		$(call EMBED,build_noise_$n_spv,src/shaders/flexkernels/noise-$n.spv);) } > $@
