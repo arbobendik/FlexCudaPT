@@ -213,7 +213,7 @@ static __device__ void guide(const Scene& scene, const FKSurface& s, float3 dir,
     const Weights w = hair ? Weights{} : normalWeights(dir, s.smooth_n, m, front ? 1 : m.ior, front ? m.ior : 1);
     const float3 tint = make_float3(sqrtf(m.albedo.x), sqrtf(m.albedo.y), sqrtf(m.albedo.z)); // A crossing's
     const float3 albedos[] = {m.albedo * w.diffuse_weight, w.F, tint * w.refract_weight, w.sheen, w.coat,
-        m.translucent * w.diffuse_weight, w.toon};
+        m.translucent * w.translucent_weight, w.toon};
     const float roughnesses[] = {1, m.roughness, m.roughness, 1, m.coat_roughness, 1, 1};
     float3 diffuse = make_float3(0, 0, 0), specular = make_float3(0, 0, 0);
     const bool dlss = used(DLSS_GUIDED) && scene.settings.denoise == 3; // DLSS's too: the closures' roughness
