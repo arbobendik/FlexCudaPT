@@ -236,6 +236,7 @@ class Viewport:  # Stands in for the engine instance Blender creates for a viewp
     mapped = None  # The sums' map answer() reads, as the engine's own __init__ sets it before spawning
     skipped = set()  # Of SKIPPED, those reported
     fallen = []  # Why its views are path traced where bidirectional tracing was asked
+    lit, unsolved = False, ()  # Nor any glass traced bidirectionally for its caustics
     pace = 0  # As spawn sets it
     texture = None  # As the engine's own __init__ sets it
     spawn = __init__ = engine.spawn
@@ -2366,6 +2367,40 @@ scene.render.use_persistent_data = False
 assert numpy.array_equal(switched, numpy.array(shot().pixels)) and not numpy.array_equal(switched, optix), \
     'device switch'
 preferences.device = device
+
+# High Fidelity Caustics from within fog filling a box of bumped glass, which manifold sampling can't solve: traced
+# bidirectionally, the picture Bidirectional's to the bit, of the path tracer's light, as the picture must not change where a
+# camera passes the glass; from outside the path tracer's to the bit, and from within flat glass, which it solves, its own
+bumped = new('bumped glass', 32, 256, (0.2, 0.2, 0.2))
+bumped.flex_restir = False
+data, bm = bpy.data.meshes.new('bumped box'), bmesh.new()
+bmesh.ops.create_cube(bm, size=2), bm.to_mesh(data)
+data.materials.append(bpy.data.materials.new('bumped box'))
+tree = data.materials[0].node_tree
+nodes, links, glass, out = tree.nodes, tree.links, tree.nodes['Principled BSDF'], tree.nodes['Material Output']
+glass.inputs['Transmission Weight'].default_value, glass.inputs['Roughness'].default_value = 1, 0.1
+(fog := nodes.new('ShaderNodeVolumeScatter')).inputs['Density'].default_value = 0.5
+links.new(fog.outputs[0], out.inputs['Volume'])
+(bump := nodes.new('ShaderNodeBump')).inputs['Distance'].default_value = 0.1
+links.new((noise := nodes.new('ShaderNodeTexNoise')).outputs['Fac'], bump.inputs['Height'])
+links.new(nodes.new('ShaderNodeTexCoord').outputs['Object'], noise.inputs['Vector'])
+add(data, (0, 0, 0), into=bumped)
+(sun := bpy.data.lights.new('bumped sun', 'SUN')).energy, sun.angle = 3, 1
+add(sun, (0, 0, 3), into=bumped)
+bumped.camera = add(bpy.data.cameras.new('bumped camera'), (0, 0, -0.5), (math.radians(120), 0, 0), bumped)
+def caustics(manifold, light):
+    bumped.flex_manifold, bumped.flex_light_paths = manifold, light
+    return render(bumped, 32)
+assert not numpy.array_equal(caustics(True, False), caustics(False, True)), 'caustics of flat glass solved'
+links.new(bump.outputs['Normal'], glass.inputs['Normal'])
+asked, paths, plain = caustics(True, False), caustics(False, True), caustics(False, False)
+assert numpy.array_equal(asked, paths) and not numpy.array_equal(asked, plain), 'caustics within bumped glass by light paths'
+apart = (asked - plain).mean(2)
+error = apart.std() / 32
+assert error < 0.02 * plain.mean() and abs(apart.mean()) < 3 * error, \
+    f'light within bumped glass: {asked.mean()} by light paths, {plain.mean()} by paths alone, error {error}'
+bumped.camera.location.y = -4
+assert numpy.array_equal(caustics(True, False), caustics(False, False)), 'bumped glass from outside path traced'
 # Mips: a diffuse plane of a checker of single texels, 1024 a side over 100 units, under a sky of one, seen 10 degrees
 # below the horizon from a unit above at 4 samples. Its far rows, where a pixel spans tens of texels, read its base
 # color at the level the ray's cone covers (emission reads level 0): they spread across pixels as the same plane of the
