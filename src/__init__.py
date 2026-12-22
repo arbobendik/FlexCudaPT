@@ -3134,15 +3134,21 @@ def closures(socket, groups=(), weight=1):
         groups, weight)]
     if node.type in ('EMISSION', 'HOLDOUT') or output.type != 'SHADER': return []  # A color emits it
     return [(weight, resolve(socket, groups))]
+# Attributes a smooth Diffuse has as BLACK has them, light not linear in them or a lobe of its own
+UNEVEN = 2, 3, 6, 7, 8, 15, 16, 19, 21, 22, 24
 # Of those of any weight, several each with its Alpha a in its weight w, as Cycles weighs them: its surface covering
 # whole at w a, all beside one Transparent of the sum of w (1 - a); and each one's Alpha, which its colors associate by.
-# So one alone that transmits, an Emission or none having the rest of the weight, as the row would transmit by the
-# weight's root too, beside a black Diffuse of that rest where still alone; but by weights of 0 and 1 alone, a side
-# each, the row does as well, and a subsurface keeps it, whose light would meet the black Diffuse again on its way out
+# So one alone, an Emission or none having the rest of the weight, that transmits, as the row would transmit by the
+# weight's root too, or is of UNEVEN attributes, which the row would fade by the weight, beside a black Diffuse of that
+# rest where still alone; but by weights of 0 and 1 alone, a side each, the row does as well, and a subsurface keeps it,
+# whose light would meet the black Diffuse again on its way out, as does hair
 def weighed(closures):
-    some = lambda value: isinstance(fold(value), tuple) or numpy.any(fold(value))
+    some = lambda value: isinstance(value, list) or isinstance(fold(value), tuple) or numpy.any(fold(value))
+    has = lambda part, k: len(part) > k and part[k] is not None and some(part[k] if k > 18 else ('SUBTRACT', part[k],
+        BLACK[k]))
     closures = [(weight, part, part[9]) for weight, part in closures if some(weight)]
-    lone = len(closures) == 1 and some(closures[0][1][5]) and not some(closures[0][1][11]) and any(
+    lone = len(closures) == 1 and not some(closures[0][1][11]) and (some(closures[0][1][5]) or not has(closures[0][1],
+        20) and any(has(closures[0][1], k) for k in UNEVEN)) and any(
         some(('MULTIPLY', side, ('SUBTRACT', 1, side))) for side in (moved_to(closures[0][0], side, {}, 'BACKFACING')
         for side in (0, 1)))
     if (lone or len(closures) > 1) and any(some(('SUBTRACT', 1, alpha)) for *_, alpha in closures):
