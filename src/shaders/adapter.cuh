@@ -67,8 +67,12 @@ static __device__ float geometryOffsetAt(const Scene& scene, Hit at, float3 face
     const float along = dot(shaded, face), lift = LIFT * size / fmaxf(fabsf(along), 0.0625f);
     if (passes) return copysignf(lift, along);
     const Corners normal = cornerNormals(scene.normals, scene.instances[at.instance], at.triangle);
-    return copysignf(fmaxf(lift, geometryOffset(corner[0], corner[1], corner[2], normal[0], normal[1], normal[2], face,
-        make_float3(1 - at.uv.x - at.uv.y, at.uv.x, at.uv.y), position)), along);
+    const float3 *n = normal.p, uvw = make_float3(1 - at.uv.x - at.uv.y, at.uv.x, at.uv.y), first = normal[0];
+    // Where all three corners have one normal, it is turned once
+    const bool flat = n[0].x == n[1].x && n[0].y == n[1].y && n[0].z == n[1].z
+        && n[0].x == n[2].x && n[0].y == n[2].y && n[0].z == n[2].z;
+    return copysignf(fmaxf(lift, geometryOffset(corner[0], corner[1], corner[2], first, flat ? first : normal[1],
+        flat ? first : normal[2], face, uvw, position)), along);
 }
 // A shaded surface as the walk takes it, unfaced, its material as the walk's BSDF takes it, absorbing nothing (FK's
 // walk keeps FlexLight's absorption; the renderer's media absorb); shading takes no random number. Rays leave a
