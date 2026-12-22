@@ -374,8 +374,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         std::string cached; // A native tier's PTX in the cache, which keys its programs, options and op set
         struct Wave { OptixModule module; OptixProgramGroup groups[6]; OptixPipeline pipeline; bool failed; };
         Wave waves[2]; std::string wavePtx; // One wave module per ReSTIR mode (off/on, bound in params.restir)
-        // Its bidirectional module, of the built-in PTX at the tier's op set, compiled once a bidirectional view asks:
-        // its raygen, sample callable, any-hit and lamps' and strands' intersection programs and its own pipeline
+        // The bidirectional module, of the built-in PTX at the op set, compiled once a bidirectional view asks, held by
+        // the scene's own tier alone: its raygen, sample callable, any-hit and lamps' and strands' intersection
+        // programs and its own pipeline
         struct Bdpt { OptixModule module; OptixProgramGroup groups[5]; OptixPipeline pipeline; bool failed; } bdpt;
 
     };
@@ -636,10 +637,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         return true;
     };
 #endif
-    // A bidirectional view's module on the tier, of the built-in PTX at its op set, begun on the view's first launch
-    // and awaited there, as no launch of the view traces another way; then its programs and pipeline, linked once.
-    // False where it failed to compile: the view path traced, as where waves fail
-    const auto bidirectionalModule = [&](Tier& tier) {
+    // A bidirectional view's module, of the built-in PTX at the op set, begun on the view's first launch and awaited
+    // there, as no launch of the view traces another way; then its programs and pipeline, linked once. The scene's own
+    // tier keeps it, whichever tier launches (its strands' and lamps' groups named), else each compiled it anew. False
+    // where it failed to compile: the view path traced, as where waves fail
+    const auto bidirectionalModule = [&](Tier& tier, const Tier& launching) {
         Tier::Bdpt& b = tier.bdpt;
         if (b.failed) return false;
         if (!b.module) {
@@ -666,11 +668,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             .hitgroup = {.moduleAH = b.module, .entryFunctionNameAH = "__anyhit__skip"}};
         CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr, &b.groups[1]));
         skip.hitgroup.moduleIS = b.module, skip.hitgroup.entryFunctionNameIS = "__intersection__lamp";
-        if (tier.groups[PASSES + 3]) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
-            &b.groups[2]));
+        if (launching.groups[PASSES + 3]) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr,
+            nullptr, &b.groups[2]));
         skip.hitgroup.entryFunctionNameIS = "__intersection__strand";
-        if (tier.groups[PASSES + 4]) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
-            &b.groups[3]));
+        if (launching.groups[PASSES + 4]) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr,
+            nullptr, &b.groups[3]));
         OptixProgramGroupDesc sample{.kind = OPTIX_PROGRAM_GROUP_KIND_CALLABLES,
             .callables = {.moduleDC = b.module, .entryFunctionNameDC = "__direct_callable__bdpt"}};
         CHECK(optixProgramGroupCreate(context, &sample, 1, &groupOptions, nullptr, nullptr, &b.groups[4]));
@@ -705,10 +707,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 if (w.pipeline) CHECK(optixPipelineDestroy(w.pipeline));
                 for (OptixProgramGroup group : w.groups) if (group) CHECK(optixProgramGroupDestroy(group));
             }
-            if (tier->bdpt.pipeline) CHECK(optixPipelineDestroy(tier->bdpt.pipeline));
-            for (OptixProgramGroup group : tier->bdpt.groups) if (group) CHECK(optixProgramGroupDestroy(group));
             for (OptixProgramGroup group : tier->groups) if (group) CHECK(optixProgramGroupDestroy(group));
         }
+        if (tier->bdpt.pipeline) CHECK(optixPipelineDestroy(tier->bdpt.pipeline)); // Which a tier not linked can hold
+        for (OptixProgramGroup group : tier->bdpt.groups) if (group) CHECK(optixProgramGroupDestroy(group));
         CHECK(optixModuleDestroy(tier->module));
         if (tier->regenModule) CHECK(optixModuleDestroy(tier->regenModule));
         for (Tier::Wave& w : tier->waves) if (w.module) CHECK(optixModuleDestroy(w.module));
@@ -1554,12 +1556,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             records[PASS_INITIAL + 1].data.guiding = walk[0].data.guiding = walk[3].data.guiding
                 = records[RECORD_REGEN_WALK].data.guiding = records[RECORD_REGEN_SMS].data.guiding
                 = records[RECORD_REGEN_RAYGEN].data.guiding = view.settings.denoise != 0 && !warm;
-            const bool bidirectional = view.bidirectional && bidirectionalModule(*current);
+            const bool bidirectional = view.bidirectional && bidirectionalModule(*special, *current);
             if (bidirectional) { // Its module's raygen on the scene of the frame
                 records[RECORD_BIDIRECTIONAL].data = framed;
                 // Its camera paths sum the guides
                 records[RECORD_BIDIRECTIONAL].data.guiding = view.settings.denoise != 0;
-                CHECK(optixSbtRecordPackHeader(current->bdpt.groups[0], &records[RECORD_BIDIRECTIONAL]));
+                CHECK(optixSbtRecordPackHeader(special->bdpt.groups[0], &records[RECORD_BIDIRECTIONAL]));
             }
             CHECK(cuMemcpyHtoD(table, records, sizeof(records)));
 #ifndef VK_VERSION_1_0
@@ -1576,7 +1578,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     CHECK(cuMemsetD32((CUdeviceptr)scene.queue, 0, QUEUE_HEADER));
                 sbt.raygenRecord = table + (pass + 1) * sizeof(Record);
                 if (pass == PASS_INITIAL && bidirectional) { // Bidirectional, by its module's pipeline
-                    const Tier::Bdpt& b = current->bdpt;
+                    const Tier::Bdpt& b = special->bdpt;
                     std::copy(hit, hit + 3, bdptHit); // Its hit programs' headers, the data the scene's
                     CHECK(optixSbtRecordPackHeader(b.groups[1], &bdptHit[0]));
                     for (unsigned k = 1; k < 3; ++k) // The strands', the lamps'
@@ -1701,7 +1703,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 OPTIX_BUILD_OPERATION_BUILD, anchorTop, loaded);
         }
         std::fwrite(&launched, sizeof(launched), 1, stdout);
-        counted += launched;
+        if (!view.bidirectional || special->bdpt.failed) counted += launched; // Bidirectional ones call no program
         const float memory[] = {float(memory_used) / (1024 * 1024), float(memory_peak) / (1024 * 1024)};
         std::fwrite(memory, sizeof(memory), 1, stdout);
         std::fwrite(&view.settings.denoise, sizeof(view.settings.denoise), 1, stdout);
