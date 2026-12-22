@@ -9024,3 +9024,67 @@ def filmed():
     scene, preferences.device = kept, device
     bpy.context.window.scene = scene
 filmed()
+# A final render's Depth pass, as Blender defines it: over a floor 4 below the camera its depth along the view at every
+# pixel, not its distance, but for a panoramic camera; 1e10 past the floor's edge; the depth of a pane 1 nearer from the
+# view layer's alpha threshold on, by an alpha and by a mix of shaders, of any at 0; not averaged at the floor's edge
+# by several samples and paths, with ReSTIR and bidirectionally; the picture as without the pass
+def layers(path):  # The channels of a render's uncompressed 32-bit EXR of several layers, by name, top row first
+    data, at, header = open(path, 'rb').read(), 8, {}
+    text = lambda: data[at:data.index(b'\0', at)].decode()
+    while data[at]:
+        name = text()
+        at += len(name) + 1
+        at += len(text()) + 1
+        size, = struct.unpack_from('<i', data, at)
+        header[name], at = data[at + 4:at + 4 + size], at + 4 + size
+    names = [part.decode() for part in header['channels'][:-1].split(b'\0') if part.isascii() and b'.' in part]
+    left, top, right, bottom = struct.unpack('<4i', header['dataWindow'])
+    width, height = right - left + 1, bottom - top + 1
+    rows = numpy.frombuffer(data, 'u1', offset=at + 1 + 8 * height).reshape(height, 8 + 4 * width * len(names))[:, 8:]
+    return {name.split('.', 1)[1]: x for name, x in zip(names, rows.copy().view('<f4').reshape(height, len(names),
+        width).swapaxes(0, 1))}
+def layered():
+    global scene
+    kept, device, scene = scene, preferences.device, opened('layered', sky=(0.3, 0.3, 0.3))
+    scene.camera = add(bpy.data.cameras.new('layered'), (0, 0, 4))
+    scene.camera.data.angle = math.pi / 2
+    shape('layered floor', lambda bm: bmesh.ops.create_grid(bm, size=3), (0, 0, 0))
+    glass = shape('layered pane', lambda bm: bmesh.ops.create_grid(bm, size=1.5), (0, 0, 1))
+    tree, pane = glass.id_data, bpy.data.objects['layered pane']
+    mix, clear = tree.nodes.new('ShaderNodeMixShader'), tree.nodes.new('ShaderNodeBsdfTransparent')
+    tree.links.new(clear.outputs[0], mix.inputs[1]), tree.links.new(glass.outputs[0], mix.inputs[2])
+    layer, out = scene.view_layers[0], scene.render.image_settings
+    out.media_type, scene.render.filepath = 'MULTI_LAYER_IMAGE', bpy.app.tempdir + 'layered.exr'
+    out.exr_codec, out.color_depth, out.use_exr_interleave = 'NONE', '32', True
+    def told(depth=True):
+        layer.use_pass_z = depth
+        bpy.ops.render.render(write_still=True)
+        return layers(scene.render.filepath)
+    middle = numpy.s_[20:-20, 20:-20]  # Within the pane, which spans half the picture, the floor three quarters
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for tag, restir, paths, light_paths in (('plain', False, 1, False), ('paths', False, 2, False), ('restir', True,
+                1, False), ('bidirectional', False, 1, True)):
+            scene.flex_samples, scene.flex_restir, scene.flex_paths = 32, restir, paths
+            scene.flex_light_paths = light_paths
+            for alpha, threshold, mixed, due in ((None, 0.5, False, 4), (0.3, 0.5, False, 4), (0.7, 0.5, False, 3),
+                    (0.3, 0, False, 3), (0.3, 0.5, True, 4), (0.7, 0.5, True, 3)):
+                pane.hide_render, layer.pass_alpha_threshold = alpha is None, threshold
+                glass.inputs['Alpha'].default_value = 1 if mixed else alpha or 1
+                mix.inputs[0].default_value = alpha or 1
+                tree.links.new((mix if mixed else glass).outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+                depth, at = told()['Depth.Z'], (preferences.device, tag, alpha, threshold, mixed)
+                print('DEPTH', *at, depth[middle].min(), depth[middle].max(), depth[0, 0], flush=True)
+                assert numpy.allclose(depth[middle], due, rtol=1e-4) and depth[0, 0] == numpy.float32(1e10), ('depth',
+                    *at)
+                assert alpha or numpy.all(numpy.isclose(depth, 4, rtol=1e-4) | (depth == depth[0, 0])), ('edges', *at)
+            seen, bare = told(), told(False)
+            assert 'Depth.Z' not in bare and all(numpy.allclose(bare[c], seen[c], 1e-4, 1e-5) for c
+                in bare), ('picture', *at)
+        scene.camera.data.type, pane.hide_render = 'PANO', True
+        depth = told()['Depth.Z']
+        assert abs(depth.min() - 4) < 0.02 and 5 < depth[depth < 1e9].max() < math.sqrt(16 + 18) + 0.01, ('panorama',
+            preferences.device, depth.min())
+        scene.camera.data.type = 'PERSP'
+    scene, preferences.device = kept, device
+    bpy.context.window.scene = scene
+layered()
