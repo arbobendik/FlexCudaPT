@@ -2661,8 +2661,8 @@ def unit(socket, groups):  # Whether its value stays within 0 and 1, by the outp
 SKIPPED = {}  # Nodes and outputs Flex does not know, as read, and settings that change a picture and it passes over, by
 # the words the render's report names them in
 KINDS = 'diffuse', 'glossy', 'transmission', 'volume_scatter'  # Of rays an object may be hidden from
-def unread(depsgraph, hidden, limited):  # Of the scene's such settings, those it has: the kinds each object is hidden
-    # from and the lamps of fewer bounces than its own given; motion blur's and passes a final render's alone
+def unread(depsgraph, hidden):  # Of the scene's such settings, those it has: the kinds each object is hidden
+    # from given; motion blur's and passes a final render's alone
     render, layer = depsgraph.scene.render, getattr(depsgraph, 'view_layer', None)
     texts = ['transparent film'] * render.film_transparent
     if depsgraph.mode == 'RENDER':
@@ -2676,7 +2676,7 @@ def unread(depsgraph, hidden, limited):  # Of the scene's such settings, those i
                 'VOLUME' and ob.data.is_sequence or any(m.type == 'FLUID' and m.fluid_type == 'DOMAIN'
                 for m in ob.modifiers)]
     texts += [f"{hidden.count(kind)} objects hidden from {kind.split('_')[0]} rays" for kind in KINDS if kind in hidden]
-    return dict.fromkeys(texts + [f"the bounces of lamp '{name}'" for name in limited], True)
+    return dict.fromkeys(texts, True)
 def skipped(node, output='', value=None):  # The value read in its place, recorded
     tree = original(node).id_data
     owner = next((owner for owner in (*bpy.data.materials, *bpy.data.worlds, *bpy.data.lights) if owner.node_tree
@@ -3603,7 +3603,8 @@ class Flex(bpy.types.RenderEngine):
         naming, meshes = {material: (names, []) for material, nodes in shading.items() if (names := {*map(asked_name,
             nodes)} - {''})}, set()
         tints = {}  # Each object's color and pass index, which its info tells: another, piped with it as if it moved
-        hidden, limited, most = [], [], depsgraph.scene.cycles.max_bounces  # What unread() names
+        hidden, most = [], depsgraph.scene.cycles.max_bounces  # What unread() names; a path's bounces, which limits
+        limit = lambda lamp: lamp.cycles.max_bounces if lamp.cycles.max_bounces < most else None  # of lamps lie under
         for instance in depsgraph.object_instances:
             ob = instance.object
             visible[0].append(ob.name)
@@ -3612,10 +3613,9 @@ class Flex(bpy.types.RenderEngine):
                 slots = [slot.material for slot in ob.material_slots]
                 visible[1][ob.name] = (ob.visible_camera, ob.visible_shadow, *(m and m.name for m in slots), *(m and
                     m.pass_index for m in slots), ob.hide_render, ob.show_instancer_for_render, ob.type == 'LIGHT'
-                    and ob.data.use_shadow)
+                    and ob.data.use_shadow, ob.type == 'LIGHT' and limit(ob.data))
                 tints[ob.name] = *ob.color, ob.pass_index
                 hidden += [kind for kind in KINDS if not getattr(ob, 'visible_' + kind)]
-                limited += [ob.name] * (ob.type == 'LIGHT' and ob.data.cycles.max_bounces < most)
             # Each mesh of an object, as geometry nodes instance several under its name
             if naming and ob.data and (at := (ob.name, ob.data.as_pointer())) not in meshes:
                 meshes.add(at)
@@ -3743,7 +3743,7 @@ class Flex(bpy.types.RenderEngine):
                 for slot in ob.material_slots])))
         ops, hints = [], {}  # Steps of all programs; the light power hint of each by its first
         aside, tilings = ([], {}), {}  # The bakes' steps and hints, apart, which the renderer frees once baked; tiles
-        HAIRS.clear(), PROGRAMS.clear(), SKIPPED.clear(), SKIPPED.update(unread(depsgraph, hidden, limited))
+        HAIRS.clear(), PROGRAMS.clear(), SKIPPED.clear(), SKIPPED.update(unread(depsgraph, hidden))
         if vars(self).get('still') and not (moved or shaded):  # Exported whole, where they are at this moment
             SKIPPED['the motion blur switched off on objects'] = True
         shaded or (FOLDED.clear(), SOURCES.clear())  # An update keeps each folded chain's table, its key
@@ -4408,6 +4408,10 @@ class Flex(bpy.types.RenderEngine):
                     # None behind the light or along its plane, where the tangent turns negative
                     shaped = 'MULTIPLY', ('MAXIMUM', ('MULTIPLY', ('SUBTRACT', math.tan(half), tangent),
                         1 / (math.tan(half) - half) if half > 0.05 else 3 / half ** 3), 0), shaped
+                # None past its limit of bounces: its light samples ask it at the depth of the ray after their surface,
+                # an output of Light Path no node has, by which bidirectional tracing tells its read from a node's
+                last = None if isinstance(light, types.SimpleNamespace) else limit(light)
+                if last is not None: shaped = 'MULTIPLY', ('LESS_THAN', ('LIGHT_PATH', 10), last + 1.5), shaped
                 if isinstance(shaped, tuple): emission = 'MULTIPLY', emission, shaped
                 # Its rows, its power that of its emission unshaped a unit away, as a hint takes
                 # it, and its cone along -z, and its emission; moved, its rows alone, but a spot's or a shaped area
@@ -4422,7 +4426,9 @@ class Flex(bpy.types.RenderEngine):
                     (*a, ellipse or soft), (*b, math.pi * lamp_power(unshaped, 1e-3 * radiance * sum(light.color)) * area),
                     (*-z, math.cos(light.spot_size / 2) if light.type == 'SPOT' else 1 if light.type == 'AREA' else -1)]
                 named.append(name)
-                if not moved: lit.append(tabled([program([*BLACK[:4], emission, *BLACK[5:]])], ob))
+                if not moved:
+                    lit.append(tabled([program([*BLACK[:4], emission, *BLACK[5:]])], ob))
+                    if last is not None: lit[-1][:, 3] |= last + 1 << 8  # Which bidirectional tracing reads there
                 continue
             passes = numpy.array([slot.material and slot.material.pass_index or 0 for slot in ob.material_slots] or [0])
             world = i in volumes  # In world space: filling a volume, kept apart
