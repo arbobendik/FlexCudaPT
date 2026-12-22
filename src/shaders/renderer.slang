@@ -1482,9 +1482,11 @@ float spread(Projection p, float u, float v, float du, float dv) {
     return max(length(normalize(panorama(p, u + du, v)) - d), length(normalize(panorama(p, u, v + dv)) - d));
 }
 
-// Camera and primary hit of a pixel by its seed's jitter and lens point; on a miss x1 is one along the ray
-Domain pixelDomain(Scene* scene, Camera camera, Projection projection, int pixel, uint3 size, uint seed) {
-    const float2 jitter = drawPair(seed, NOISE_CAMERA_X);
+// Camera and primary hit of a pixel by its seed's jitter and lens point, or by both centers; on a miss x1 is one along
+// the ray
+Domain pixelDomain(Scene* scene, Camera camera, Projection projection, int pixel, uint3 size, uint seed,
+    bool center = false) {
+    const float2 jitter = center ? float2(0.5f, 0.5f) : drawPair(seed, NOISE_CAMERA_X);
     const float x = pixel % size.x + jitter.x;
     const float y = pixel / size.x + jitter.y;
     const float3 plane = camera.x * (2 * x / size.x - 1) + camera.y * (1 - 2 * y / size.y) + camera.z;
@@ -1508,7 +1510,7 @@ Domain pixelDomain(Scene* scene, Camera camera, Projection projection, int pixel
         blind = all(lens.emissive == float3(0, 0, 0)) || !isfinite(dot(direction, direction));
         through = lens.emissive;
     }
-    if (camera.lens.aperture > 0) {
+    if (camera.lens.aperture > 0 && !center) {
         const float2 point = aperture(camera.lens, seed);
         const float3 offset = normalize(camera.x) * point.x + normalize(camera.y) * point.y;
         const float3 forward = normalize(cross(camera.y, camera.x));
@@ -2035,6 +2037,13 @@ struct VkScene : IScene {
     FKDomain previousDomain(int2 q, uint seed) {
         return fkDomain(pixelDomain(previousScene(), scene.previousCamera, scene.previousCameraProjection,
             index(q), uint3(renderSize(), 1), seed));
+    }
+    // As adapter.cuh's fcptCenterDomain
+    FKDomain centerDomain(int2 p, bool previous) {
+        const uint3 size = uint3(renderSize(), 1);
+        return fkDomain(previous
+            ? pixelDomain(previousScene(), scene.previousCamera, scene.previousCameraProjection, index(p), size, 0, true)
+            : pixelDomain(scene, scene.camera, scene.cameraProjection, index(p), size, 0, true));
     }
     uint restirNeighbours() { return scene.settings.neighbors; }
     Reservoir loadReservoir(uint4* heads, ReservoirTail* tails, uint* bounces, uint i) {
