@@ -28,7 +28,7 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, SUBSURFACE, FOG_SKY, DEEP };
+    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH, SUBSURFACE, FOG_SKY, DEEP };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera; PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen
 // of the Sheen BSDF's Ashikhmin distribution, TOON a toon lobe; SELECT, per channel, the second value where the first
@@ -43,8 +43,11 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
 // passes: its closure's surface program, its weight program and the closures' count; IES an IES profile's intensity
 // along a vector, its counts, wrap flags, angles and intensities floats from texel on; CAMERA_MEDIUM, which no program
 // takes, a scene with a volume or a world volume the camera may start in; DENSE a material's density, of a volume or
-// subsurface scattering, without which a scene compiles no medium; DEEP, which none takes, a scene whose programs need
-// more memory than its module's interpreter has; SUBSURFACE the mark of a medium of subsurface
+// subsurface scattering, without which a scene compiles no medium; ROUGH_GLASS a share transmitted by a rough
+// surface, without which none meets its facets again, as what a cutout passes is smooth; METAL a material's metal,
+// without which a program compiled for a scene knows it as 0; DEEP, which none takes, a scene whose programs need
+// more memory than its module's interpreter has; RAY_LENGTH Light Path's length or a depth, for which the
+// walk tells a path's straight passes from its bounces; SUBSURFACE the mark of a medium of subsurface
 // scattering, on its phase;
 // FOG_SKY, which no program takes, a scene of fog whose scattering vertices sample a mapped sky, as shadow rays may reach
 // it from there or pass what stops a path's rays; without it its phase rays alone meet that sky
