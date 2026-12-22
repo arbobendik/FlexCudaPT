@@ -1167,7 +1167,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 }
                 if (!kept) bakes.clear(), placed.clear(), baked.clear();
                 for (Op& op : std::span(loaded.ops.data(), loaded.rows)) {
-                    if ((op.code & CODE) != BAKED) continue;
+                    if ((op.code & CODE) != BAKED || op.height >> 26 & 1) continue; // Bit 26: read from its room
                     const unsigned width = op.width, height = op.height & 0xFFFFFF;
                     const auto [at, fresh] = placed.try_emplace(keyed(op), unsigned(bakes.size()));
                     if (fresh) {
@@ -1198,7 +1198,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     objects.data());
                 CHECK(cuMemcpyHtoD((CUdeviceptr)scene.ops, loaded.ops.data(), loaded.rows * sizeof(Op)));
                 const bool chained = std::ranges::any_of(std::span(loaded.ops).subspan(loaded.rows), [](const Op& op) {
-                    return (op.code & CODE) == BAKED; }); // A bake reading another's room, which keeps it
+                    return (op.code & CODE) == BAKED; }) // A bake reading another's room, which keeps it, as a read
+                    || std::ranges::any_of(std::span(loaded.ops.data(), loaded.rows), [](const Op& op) {
+                    return (op.code & CODE) == BAKED && op.height >> 26 & 1; }); // in software from it does
                 if (!loaded.shrunk && loaded.baked && !chained) room(loaded.piped); // Read through textures alone now
             }
             std::vector<Material> materials = loaded.materials;

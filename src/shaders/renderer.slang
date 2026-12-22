@@ -953,7 +953,8 @@ float footprint(Scene* scene, Ray ray, float3 position, bool world) { // The wor
             float y = (repeat ? wrap(stack[top - 1].y) : stack[top - 1].y) * (height & 0xFFFFFF);
             float4 color;
             if (code == IMAGE || code == ALPHA) color = texel(scene, *op, image, int(floor(x)), int(floor(y)));
-            if ((code == IMAGE_LINEAR || code == ALPHA_LINEAR) && height >> 31 != 0) // In hardware, by its
+            const bool exact = width >> 20 == 2047; // Of a mip scale of 2047, by its four texels below in floats
+            if ((code == IMAGE_LINEAR || code == ALPHA_LINEAR) && height >> 31 != 0 && !exact) // In hardware, by its
                 color = filtered[NonUniformResourceIndex(uint(scene.images[2 * asuint(op.value.x) + 1]))].SampleLevel(
                     samplers[height >> 24 & 3], stack[top - 1].xy, ray.width > 0 ? ray.level + log2(float(width
                     & 0xFFFFF) * (height & 0xFFFFFF)) / 2 + (int(width) >> 20) / 64.0f : 0); // extension, at the level

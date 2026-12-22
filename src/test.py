@@ -2379,6 +2379,36 @@ scene.render.use_persistent_data = False
 assert numpy.array_equal(switched, numpy.array(shot().pixels)) and not numpy.array_equal(switched, optix), \
     'device switch'
 preferences.device = device
+
+# A glass sheet SMS could cast caustics of but for its normal map or bump: the map's image reads filtered in software,
+# their mip scale 2047, and a bump's baked gradient read from its room, bit 26 of its height, so its normal is exactly
+# bilinear in its point; a diffuse sheet's read at level 0 (2048) and through the bake's texture
+exact = new('exact')
+data, bm = bpy.data.meshes.new('exact sheet'), bmesh.new()
+bm.loops.layers.uv.new(), bmesh.ops.create_grid(bm, size=1, calc_uvs=True), bm.to_mesh(data)
+exact.collection.objects.link(bpy.data.objects.new('exact sheet', data))
+data.materials.append(glass := bpy.data.materials.new('exact glass'))
+nodes, links, principled = glass.node_tree.nodes, glass.node_tree.links, glass.node_tree.nodes['Principled BSDF']
+principled.inputs['Transmission Weight'].default_value, principled.inputs['Roughness'].default_value = 1, 0.05
+read, mapped = nodes.new('ShaderNodeTexImage'), nodes.new('ShaderNodeNormalMap')
+read.image = bpy.data.images.new('exact map', 4, 4)
+read.image.pixels.foreach_set(numpy.random.default_rng(2).random(64).astype('f'))
+links.new(read.outputs['Color'], mapped.inputs['Color']), links.new(mapped.outputs['Normal'], principled.inputs['Normal'])
+def piped(name):  # Of the scene's steps of the name as piped, their widths and heights
+    bpy.context.window.scene = exact
+    steps = exported().requests.getvalue()
+    ops = numpy.frombuffer(steps, '<u4', 4 * struct.unpack('<11I', steps[:44])[2], 44).reshape(-1, 4)
+    return [(int(op[2]), int(op[3])) for op in ops if op[0] & 255 == [*flex.OPS].index(name)]
+assert {width >> 20 for width, _ in piped('IMAGE_LINEAR')} == {2047}, 'glass normal map read in software'
+principled.inputs['Transmission Weight'].default_value = 0
+assert {width >> 20 for width, _ in piped('IMAGE_LINEAR')} == {2048}, 'diffuse normal map read at level 0'
+links.new((bump := nodes.new('ShaderNodeBump')).outputs['Normal'], principled.inputs['Normal'])
+links.new(nodes.new('ShaderNodeTexNoise').outputs['Fac'], bump.inputs['Height'])
+assert {height >> 26 & 1 for _, height in piped('BAKED')} == {0}, 'diffuse bump baked into a texture'
+principled.inputs['Transmission Weight'].default_value = 1
+assert {height >> 26 & 1 for _, height in piped('BAKED')} == {1}, 'glass bump baked, read in software'
+bpy.context.window.scene = scene
+
 # Mips: a diffuse plane of a checker of single texels, 1024 a side over 100 units, under a sky of one, seen 10 degrees
 # below the horizon from a unit above at 4 samples. Its far rows, where a pixel spans tens of texels, read its base
 # color at the level the ray's cone covers (emission reads level 0): they spread across pixels as the same plane of the
