@@ -372,6 +372,27 @@ for operation, by, factor in (('SINE', 1, 7), ('COSINE', 1, 7), ('SINE', 1, 0.5)
         assert factor > 1 or numpy.allclose(box, (shaded.min(0), shaded.max(0)), atol=1e-3), ('ends', operation, box)
 # What has no largest value is refused by the name of the node it comes from, here the last, dividing by x
 assert f"'{step.name}'" in module['limitless'](bpy.data.materials['bounded'], boxes), 'limitless node named'
+# A keyed density is a constant one at each frame, so that nothing tracks the volume, and one a varying density is
+# multiplied by bounds it as a constant does: both had no largest value, which made their export raise
+keyed = bpy.data.materials.new('keyed fog')
+node, factor = (keyed.node_tree.nodes.new(kind) for kind in ('ShaderNodeVolumeScatter', 'ShaderNodeValue'))
+keyed.node_tree.links.new(node.outputs[0], keyed.node_tree.nodes['Material Output'].inputs['Volume'])
+node.inputs['Density'].keyframe_insert('default_value', frame=1)
+node.inputs['Color'].default_value, factor.outputs[0].default_value = (1, 1, 1, 1), 3
+factor.outputs[0].keyframe_insert('default_value', frame=1)
+def largest():
+    module['SIDE']['volume'] = True
+    volume = module['resolve'](keyed.node_tree.nodes['Material Output'].inputs['Volume'])[10:13]
+    module['SIDE']['volume'] = False
+    module['MEDIA'][module['media_key'](keyed)] = *volume, 0
+    return module['medium'](keyed, {**boxes, 'POSITION': boxes['GENERATED']})
+assert largest() == 0, ('keyed density, a constant', largest())
+product, spread = (keyed.node_tree.nodes.new(kind) for kind in ('ShaderNodeMath', 'ShaderNodeSeparateXYZ'))
+product.operation = 'MULTIPLY'
+for a, b in ((keyed.node_tree.nodes.new('ShaderNodeTexCoord').outputs['Generated'], spread.inputs[0]),
+        (spread.outputs[0], product.inputs[0]), (factor.outputs[0], product.inputs[1]),
+        (product.outputs[0], node.inputs['Density'])): keyed.node_tree.links.new(a, b)
+assert abs(largest() - 3) < 1e-4, ('keyed factor of a varying density', largest())
 # Each step a density goes through is bounded, whole and in cells: of a = 5 P - 2, b = 0.7 + 2 P.zxy and constants, P
 # the generated point, each holds at 5,000 random points and on a lattice of 11^3 reaching the corners, its largest
 # value above the largest there by the share at most; after a step unbounded a clamp bounds it again
