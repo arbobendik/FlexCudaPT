@@ -558,10 +558,11 @@ for left, right in ((('two',), ('three',)), (('', 'two'), ('two', 'three')), (('
 preferences.device = device
 module['SKIPPED'].clear()
 crowded = reading(('', 'one', 'two', 'three', 'four'))
-module['SIDE']['uvs'] = module['carried'](crowded, {'one'})[0]
+module['SIDE']['reads'] = module['carried'](crowded, [('one', None, {name: 2 for name in ('one', 'two', 'three',
+    'four')})])[0]
 module['resolve'](crowded.node_tree.nodes['Material Output'].inputs['Surface'])
 assert len(module['SKIPPED']) == 1, ('uv maps past those carried', module['SKIPPED'])
-module['SIDE']['uvs'] = {'': 0}
+module['SIDE']['reads'] = {}
 # Each mesh of an object by its own marked map, as geometry nodes instance two under its name: a material naming the map
 # marked on one of them alone reads it on both. And strands by the map named, per curve or at its root. The lamp before
 # the meshes stays in the scene's list
