@@ -81,7 +81,8 @@ __device__ float lightPath(const Ray& ray, int output) {
             || ray.lobe == LOBE_TOON || ray.lobe == LOBE_COAT;
         case 6: return ray.lobe == LOBE_REFRACT;
         case 8: return ray.length;
-        default: return ray.depth;
+        case 12: return unsigned(ray.depth) >> 16; // Its transparent passes, above its bounces
+        default: return unsigned(ray.depth) & 65535;
     }
 }
 
@@ -1726,7 +1727,7 @@ __device__ __forceinline__ float3 occluding(float3 toward, const Surface& surfac
 template <class M = Medium, class F = uint2>
 __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3 toward, float left, M medium,
     F filling, unsigned& state, const Ray& ray, float3& transmitted, unsigned skip = NONE, unsigned mask = SHADOWS) {
-    float before = 0, at = 0, occluder;
+    float before = 0, at = 0, occluder, layers = 0; // Those passed, each a transparent pass to the next
     float3 dropped = make_float3(0, 0, 0); // The glow passing gathers, which a shadow ray drops
     const bool shadow = !(mask & ~SHADOWS); // Else a segment of SMS's, whose layers and volumes a path's ray meets
     transmitted = make_float3(1, 1, 1);
@@ -1744,7 +1745,7 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
     }
     for (Hit hit = first; hit.triangle != NONE;
         before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), mask)) {
-        occluder = at - before;
+        occluder = used(RAY_LENGTH) ? at : at - before; // As Light Path tells it, from the ray's start
         const unsigned opaque = scene.materials[key(scene, hit)].opaque;
         if (opaque & 1) return true;  // Shading it would pass nothing
         const bool leaves = dot(faceNormal(scene, hit), toward) > 0;
@@ -1770,7 +1771,8 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
             before, at, &state, MediumRay{ray.camera, ray.lobe, unsigned(ray.depth), ray.length, ray.width}, false,
             &dropped);
         const float3 n = smoothNormal(scene, hit);
-        const Ray shadowed{ray.camera && shadow, shadow, ray.lobe, ray.depth + 1, occluder};
+        const Ray shadowed{ray.camera && shadow, shadow, ray.lobe, ray.depth + 1 + (used(RAY_LENGTH)
+            ? layers++ * 65536 : 0), occluder};
         const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed);
         float3 through = occluding(toward, surface);
         const Op* table = scene.ops + scene.materials[key(scene, hit)].program;
@@ -2002,8 +2004,21 @@ extern "C" __global__ void __raygen__wave() {
 }
 #elif defined(BDPT_MODULE) // The bidirectional module: FlexKernels' bdpt over the pixels, each its own camera and
 // light paths and their connections, the latter splatted onto the pixels they reach (adapter.cuh's fcptSplat)
-// The bidirectional sample in a direct callable, its raygen calling it: OptiX's compile of the whole path inlined
-// into the raygen itself grew without end on scenes of many program ops (Showcase), a callable's compiles as the walk's
+// The bidirectional sample in a direct callable, its light and camera phases in two sibling callables so their stacks
+// don't sum in one frame; its raygen calls the outer sample callable
+template <unsigned N, class T> struct Param;
+template <unsigned N, class R, class A, class... B> struct Param<N, R(A, B...)> : Param<N - 1, R(B...)> {};
+template <class R, class A, class... B> struct Param<0, R(A, B...)> { using type = A; };
+extern "C" __device__ unsigned __direct_callable__bdpt_light(unsigned seed, unsigned last, float scale, float share,
+    float hero, float3 spectral_weight,
+    Param<6, decltype(bdpt_light_hook)>::type lights, Param<7, decltype(bdpt_light_hook)>::type start) {
+    return bdpt_light_hook(seed, last, scale, share, hero, spectral_weight, lights, start);
+}
+extern "C" __device__ void __direct_callable__bdpt_sample(const Param<0, decltype(bdpt_sample_hook)>::type* dom,
+    unsigned seed, unsigned last, float share, unsigned count, Param<5, decltype(bdpt_sample_hook)>::type lights,
+    const Param<6, decltype(bdpt_sample_hook)>::type* start, float hero, float3* color, float3* glow) {
+    bdpt_sample_hook(*dom, seed, last, share, count, lights, *start, hero, color, glow);
+}
 extern "C" __device__ void __direct_callable__bdpt(uint3 index) { bdpt_hook(index); }
 extern "C" __global__ void __raygen__bdpt() { optixDirectCall<void, uint3>(0, optixGetLaunchIndex()); }
 #else
