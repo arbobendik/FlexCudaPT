@@ -8031,7 +8031,7 @@ with tempfile.TemporaryDirectory() as cache:
         offscreen = gpu.types.GPUOffScreen(SIZE, SIZE, format='RGBA32F')
         class Spawned(Viewport):  # On OptiX in an empty cache of its own: the interim stands in unless headless
             def __init__(self, headless, copy):
-                self.device = 'OPTIX'
+                self.device, self.lacking = 'OPTIX', None  # As spawn sets them
                 process = subprocess.Popen((flex.BINARY, str(self.shared.fileno()), str(os.getpid()))
                     + ('headless',) * headless, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     pass_fds=(self.shared.fileno(),), env={**os.environ, 'OPTIX_CACHE_PATH': copy})
