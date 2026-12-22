@@ -1851,6 +1851,15 @@ def known(tree):  # Every node of the tree one Flex renders, its groups' within;
         or node.type == 'GROUP' and known(node.node_tree) or any(output.type == 'SHADER' for output in node.outputs)
         for node in tree.nodes)
 
+# Of an ambient occlusion node: the share of its samples' rays about the normal that meet nothing within its distance,
+# of 0 the world's, inward where inside. Its samples, not one, as what follows need not be linear in the share
+def occlusion(node, inputs, index):
+    color, distance, normal = inputs
+    if not isinstance(distance, tuple) and not triple(distance).any(): distance = SIDE['distance']
+    share = 'OCCLUSION', ('MULTIPLY', facing(normal), -1 if node.inside else 1), vector(distance, node.only_local,
+        node.samples)
+    return share if index else ('MULTIPLY', color, share)
+
 def fresnel(node, inputs, index):  # Of a fresnel node, as Cycles'
     eta = 'MAXIMUM', inputs[0], 1e-5
     return 'DIELECTRIC', ('DOT_PRODUCT', ('INCOMING',), facing(inputs[1])), mix(eta, ('DIVIDE', 1, eta),
@@ -1978,6 +1987,7 @@ NODES = {'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs
     # Its direction, which its Normal output stores, or the cosine of its input to it, of length 1 both
     'NORMAL': lambda node, inputs, index: ('DOT_PRODUCT', normalize(inputs[0]), normalize(resolve(node.outputs[0])))
         if index else normalize(resolve(node.outputs[0])),
+    'AMBIENT_OCCLUSION': occlusion,
     'DISPLACEMENT': lambda node, inputs, index: ('MULTIPLY', inputs[3], ('MULTIPLY', ('SUBTRACT', *inputs[:2]),
         inputs[2])),
     'VERTEX_COLOR': lambda node, inputs, index: ('VERTEX_ALPHA',) if index else ('VERTEX_COLOR',),
@@ -3158,7 +3168,7 @@ def weighed(closures):
 
 # Whether resolve() resolves a material's Volume socket, where volume shaders emit; what it reads by name;
 # and the groups around the node it makes the value of
-SIDE = {'volume': False, 'reads': {}, 'groups': ()}
+SIDE = {'volume': False, 'reads': {}, 'groups': (), 'distance': 10}
 def sealed():
     SEALING['asked'] = True
     return SEALING['closed']
@@ -3662,6 +3672,7 @@ class Flex(bpy.types.RenderEngine):
             or image.use_deinterlace)})
         self.panoramic, self.custom = panoramic, custom
         scene = depsgraph.scene_eval
+        SIDE['distance'] = scene.world.light_settings.distance if scene.world else 10  # Blender's default
         # Per object, after none for a scene without triangles, in the renderer's order: vertices, normals, texture
         # coordinates (the points in the mesh's texture space), object coordinates (the points in the object's space),
         # UVs, colors of the render color attributes (zero without, as Cycles' missing ones), MikkTSpace tangents and
@@ -3908,6 +3919,12 @@ class Flex(bpy.types.RenderEngine):
                     break
                 spilled = max(crowded, key=lambda s: last[s] - stored[s])
                 uses[next(key for key, slot in slots.items() if slot == spilled)][0] = 1
+            asked, runs = 0, 1  # Its ambient occlusions at a hit, a loop's times its runs: of shares OptiX keeps 16
+            for code, count, *_ in ops[first:]:
+                name = NAMES[code & CODE]
+                runs = count if name == 'LOOP' else 1 if name == 'NEXT' else runs
+                asked += runs * (name == 'OCCLUSION')
+            if asked > 16: SKIPPED["a material's ambient occlusions past 16 at a hit, on OptiX"] = True
             ops[first:first] = prefix
             # Opaque where it covers and passes nothing whatever the point: coverage 1, and ior not 1 or transparency 0;
             # a mix where its closures each are, its row's blended ior passing for none of theirs
