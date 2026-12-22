@@ -8596,6 +8596,18 @@ for preferences.device in ('OPTIX', 'VULKAN'):
         assert numpy.array_equal(render(), plain) == bool(link) and plain.max() > 0, ('glass casting',
             preferences.device, name)
         if link: sheet.id_data.links.remove(link)
+# An object hidden from shadow rays blocks a caustic as it does a path, below the glass and above it: on and off of one
+# mean, off's paths finding a larger lamp by chance, enough of them and none reused that 2 % is over 3.5 of its errors
+scene.flex_restir, lamp.shadow_soft_size = False, 0.4
+sheet.inputs['Transmission Dispersion Scale'].default_value = 0
+shape('guesses card', lambda bm: bmesh.ops.create_grid(bm, size=0.35), (0, 0, 0)).inputs['Base Color'].default_value = (0, 0, 0, 1)
+card = bpy.data.objects['guesses card']
+card.visible_shadow = card.visible_camera = False
+for preferences.device in ('OPTIX', 'VULKAN'):
+    for card.location in ((0, 0.2, 0.2), (0.1, 0.1, 1)):
+        means = []
+        for scene.flex_manifold, scene.flex_samples in ((False, 4096), (True, 256)): means.append(render().mean())
+        assert numpy.isclose(*means, rtol=0.02), ('card past glass', preferences.device, card.location.z, means)
 preferences.device = device
 
 # What an animation changes of a lamp's shadow, of an object's hiding and color and of a material's pass index, which
