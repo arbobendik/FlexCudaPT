@@ -8721,6 +8721,49 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     print('GUESSES', preferences.device, means, noises, flush=True)
     assert numpy.allclose(means[1], means[0], rtol=0.02) and 0 < noises[1] < noises[0] / 2, ('starting guesses',
         preferences.device, means, noises)
+# Glass SMS can't follow, of a dispersion or a color by the ray's length or kind, casts none: on and off bit for bit
+# alike; of a constant dispersion it casts
+path = sheet.id_data.nodes.new('ShaderNodeLightPath')
+sheet.inputs['Transmission Dispersion Scale'].default_value = 0.5
+for preferences.device in ('OPTIX', 'VULKAN'):
+    for output, name in ((None, ''), ('Ray Length', 'Transmission Dispersion Scale'), ('Is Diffuse Ray', 'Base Color')):
+        link = output and sheet.id_data.links.new(path.outputs[output], sheet.inputs[name])
+        scene.flex_manifold = False
+        plain = render()
+        scene.flex_manifold = True
+        assert numpy.array_equal(render(), plain) == bool(link) and plain.max() > 0, ('glass casting',
+            preferences.device, name)
+        if link: sheet.id_data.links.remove(link)
+# An object hidden from shadow rays blocks a caustic as it does a path, below the glass and above it: on and off of one
+# mean, off's paths finding a larger lamp by chance, enough of them and none reused that 2 % is over 3.5 of its errors
+scene.flex_restir, lamp.shadow_soft_size = False, 0.4
+sheet.inputs['Transmission Dispersion Scale'].default_value = 0
+shape('guesses card', lambda bm: bmesh.ops.create_grid(bm, size=0.35), (0, 0, 0)).inputs['Base Color'].default_value = (0, 0, 0, 1)
+card = bpy.data.objects['guesses card']
+card.visible_shadow = card.visible_camera = False
+for preferences.device in ('OPTIX', 'VULKAN'):
+    for card.location in ((0, 0.2, 0.2), (0.1, 0.1, 1)):
+        means = []
+        for scene.flex_manifold, scene.flex_samples in ((False, 4096), (True, 256)): means.append(render().mean())
+        assert numpy.isclose(*means, rtol=0.02), ('card past glass', preferences.device, card.location.z, means)
+# So does a wall its material clears by Is Shadow Ray, and a pane of glass cleared so refracts the path under the sheet as
+# it does without SMS, its light counted once
+card.visible_shadow = True
+tree = card.data.materials[0].node_tree
+mixed, clear, path = [tree.nodes.new(f'ShaderNode{kind}') for kind in ('MixShader', 'BsdfTransparent', 'LightPath')]
+tree.links.new(path.outputs['Is Shadow Ray'], mixed.inputs[0])
+tree.links.new(clear.outputs[0], mixed.inputs[2])
+tree.links.new(mixed.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+for kind in ('BsdfDiffuse', 'BsdfGlass'):
+    shader = tree.nodes.new(f'ShaderNode{kind}')
+    shader.inputs['Color'].default_value = (0, 0, 0, 1) if kind == 'BsdfDiffuse' else (1, 1, 1, 1)
+    shader.inputs['Roughness'].default_value = 0
+    tree.links.new(shader.outputs[0], mixed.inputs[1])
+    card.location = 0, 0.2, 0.2
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        means = []
+        for scene.flex_manifold, scene.flex_samples in ((False, 4096), (True, 256)): means.append(render().mean())
+        assert numpy.isclose(*means, rtol=0.02), ('layer clear to shadow rays under glass', preferences.device, kind, means)
 preferences.device = device
 
 # What an animation changes of a lamp's shadow, of an object's hiding and color and of a material's pass index, which

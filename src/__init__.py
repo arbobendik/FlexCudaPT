@@ -3965,11 +3965,15 @@ class Flex(bpy.types.RenderEngine):
             opaque = scalar(9) == 1 and (scalar(6) not in (None, 1) or scalar(5) == 0) and (not prefix or shut)
             # A caster of manifold sampling, whose paths through it the walk drops for SMS's: only where SMS evaluates
             # the very BSDF the walk would there, whatever the point: one closure covering whole, of transmission,
-            # ior and low roughness constant, its normal neither mapped nor bumped, isotropic and uncoated
+            # ior, dispersion and low roughness constant, its normal neither mapped nor bumped, isotropic and uncoated,
+            # reading of the Light Path the camera's and shadow rays' flags and the ray's length alone: SMS sums x's lobes,
+            # their kinds
             caster = (not prefix and scalar(9) == 1 and scalar(5) not in (None, 0) and scalar(6) not in (None, 1)
                 and scalar(3) is not None and scalar(3) <= 0.15 and isinstance(surface[0], tuple)
                 and surface[0] == ('NORMAL',) and not (len(surface) > 16 and marks(surface[16], 'ANISOTROPIC'))
-                and not (len(surface) > 25 and marks(surface[25], 'COAT')))
+                and not (len(surface) > 25 and marks(surface[25], 'COAT'))
+                and not any(e[0] == 'LIGHT_PATH' and e[1] not in (0, 1, 8) or e[0] == 'DISPERSION' and isinstance(
+                    e[1], tuple) for e in walked(surface)))
             solid = opaque and scalar(5) == 0 and not any(len(surface) > k and marks(surface[k], name)
                 for k, name in ((13, 'TRANSLUCENT'), (20, 'HAIR')))
             hints[first] = max(emitted, 1e-6 if isinstance(surface[4], tuple) else 0)
@@ -4413,9 +4417,6 @@ class Flex(bpy.types.RenderEngine):
                 passes[numpy.minimum(index, len(passes) - 1)])): column.append(array)
             alone = [ob.type == 'VOLUME' or not ((out := slot.material and slot.material.node_tree.get_output_node(
                 'CYCLES')) and out.inputs['Surface'].is_linked) for slot in slotted(ob)] or [ob.type == 'VOLUME']
-            # SMS walks an object's casters by the roughness and ior of the one it seeds on: of several, none casts
-            if len({row[1] for row in shades if int(row[2]) & 64}) > 1:
-                shades = [(*row[:2], int(row[2]) & ~64, *row[3:]) for row in shades]
             materials.append(tabled(shades, ob, i in volumes and not ob.visible_shadow)[index])
             if i in volumes:  # A volume alone, no surface bounding it: bit 16, its faces the walk's second slot's alone
                 materials[-1][:, 3] += 16 * numpy.array(alone)[numpy.minimum(index, len(alone) - 1)]  # Bits unset as yet

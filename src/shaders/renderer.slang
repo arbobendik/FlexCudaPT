@@ -1656,7 +1656,8 @@ float3 occluding(float3 toward, Surface surface) {
         transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g}, filling,
             from, toward, before, at, state, MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
         const float3 n = smoothNormal(scene, hit);
-        const Ray shadowed = Ray(ray.camera, true, ray.lobe, ray.depth + 1, occluder);
+        const bool shadow = (mask & ~SHADOWS) == 0; // Else a segment of SMS's, whose layers a path's ray meets
+        const Ray shadowed = Ray(ray.camera && shadow, shadow, ray.lobe, ray.depth + 1, occluder);
         const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed);
         float3 through = occluding(toward, surface);
         const uint program = scene.materials[key(scene, hit)].program;
@@ -1805,13 +1806,17 @@ struct VkScene : IScene {
             && (scene.materials[lightSlot(light)].opaque & 4) != 0 ? 0 : SHADOWS) ? float3(0, 0, 0)
             : transmitted;
     }
-    // A surface as SMS's walks read it (manifoldSurfaceAt): without a path's side effects
-    FKSurface manifoldSurfaceAt(FKHit hit, float3 origin, uint init_random_state) {
+    // A surface as SMS's walks read it (manifoldSurfaceAt): without a path's side effects, as a ray arriving along dir
+    // sees it; its length, read where steps read it, measured from the last clear layer it passes, as the walk's
+    FKSurface manifoldSurfaceAt(FKHit hit, float3 origin, uint init_random_state, float3 dir, float length) {
         if (!used(MANIFOLD)) return {};
         const Hit at = nativeHit(hit);
         const float3 n = smoothNormal(scene, at);
-        return walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, -n,
-            Ray(false, false, LOBE_NONE, 1.0f, 0.0f)), fcpt.hitPosition(scene, scene.vertices, at), init_random_state,
+        float seen = length;
+        if (used(LIGHT_PATH) && length > 0) traverse(scene, fcpt.hitPosition(scene, scene.vertices, at), -dir, length,
+            seen, key(scene, at), 0, 255);
+        return walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
+            Ray(false, false, LOBE_NONE, 1.0f, seen)), fcpt.hitPosition(scene, scene.vertices, at), init_random_state,
             0);
     }
     // A light sample's emission: its emission program toward the face, and its smooth normal, all the walk reads of it
@@ -1852,6 +1857,9 @@ struct VkScene : IScene {
         if (used(CURVES) && scene.instances[hit.instance_index].world == STRANDS) return false;
         return (scene.materials[key(scene, nativeHit(hit))].opaque & MANIFOLD_CASTER) != 0;
     }
+    uint manifoldMaterial(FKHit hit) {
+        return used(MANIFOLD) ? scene.materials[key(scene, nativeHit(hit))].program : 0;
+    }
     FKHit sampleManifoldCaster(float3 origin, float3 axis, float3 u) {
         if (!used(MANIFOLD)) return FKHit(float2(0), NONE, NONE, 0, 0);
         const float3 up = abs(axis.z) < 0.999f ? float3(0, 0, 1) : float3(1, 0, 0);
@@ -1861,7 +1869,7 @@ struct VkScene : IScene {
         const float phi = 2.0f * PI * u.z;
         const float3 dir = (t1 * cos(phi) + t2 * sin(phi)) * sin_t + axis * cos_t;
         float3 pos = origin; float total = 0; uint skip = NONE;
-        for (uint hop = 0; hop < 16u; ++hop) {
+        for (uint hop = 0; hop < 32u; ++hop) {
             float d = 0;
             const Hit h = traverse(scene, pos, dir, POW32, d, skip, hop > 0 ? MARGIN : 0, 255 & ~LAMPED);
             if (h.triangle == NONE) return FKHit(float2(0), NONE, NONE, 0, 0);
@@ -1891,8 +1899,7 @@ struct VkScene : IScene {
         uint state = random_state;
         const bool blocked = occluded(scene, ray.origin, ray.unit_direction, l, medium, filling, state,
             Ray(depth == 0, false, lobe, float(depth), length, width), transmitted,
-            left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, light.instance_index != NONE
-            && (scene.materials[lightSlot(light)].opaque & 4) != 0 ? 0 : SHADOWS);
+            left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, 255 & ~LAMPED);
         extinction = medium.extinction;
         return blocked ? float3(0, 0, 0) : transmitted;
     }

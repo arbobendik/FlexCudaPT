@@ -332,14 +332,17 @@ static __device__ __forceinline__ bool fcptWorldReadsPath() { return used(WORLD_
 // Whether the walk flags an escape's lobe, for the denoising guides following escapes: where they are compiled in
 static __device__ __forceinline__ bool fcptFlagsEscapes() { return used(GUIDED); }
 static __device__ __forceinline__ bool fcptManifoldUsed() { return used(MANIFOLD); }
-// Side-effect-free surface evaluation for manifold walks (no denoising guides or closure slot writes)
-static __device__ __noinline__ FKSurface fcptSurfaceAt(FKHit hit, float3 origin, unsigned random_state) {
+// Side-effect-free surface evaluation for manifold walks (no denoising guides or closure slot writes), as a ray arriving
+// along dir sees it; its length, read where steps read it, measured from the last clear layer it passes, as the walk's
+static __device__ __noinline__ FKSurface fcptSurfaceAt(FKHit hit, float3 origin, unsigned random_state, float3 dir, float length) {
     if (!used(MANIFOLD)) return FKSurface{};
     const Scene& scene = hookScene();
     const Hit at = nativeHit(hit);
     const float3 n = smoothNormal(scene, at);
-    return walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, -n,
-        Ray{false, false, LOBE_NONE, 1.0f, 0.0f}), hitPosition(scene, scene.vertices, at), random_state, 0);
+    if (used(LIGHT_PATH) && length > 0) traverse(scene, hitPosition(scene, scene.vertices, at), -dir, length, length,
+        key(scene, at), 0, 255);
+    return walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
+        Ray{false, false, LOBE_NONE, 1.0f, length}), hitPosition(scene, scene.vertices, at), random_state, 0);
 }
 static __device__ SlangMatrix<float, 3, 3> fcptWorldNormals(unsigned instance, unsigned triangle) {
     const Corners normal = cornerNormals(hookScene().normals, hookScene().instances[instance], triangle);
@@ -350,6 +353,11 @@ static __device__ bool fcptIsManifoldCaster(FKHit hit) {
     const Scene& scene = hookScene();
     if (STRAND(scene, hit.instance_index)) return false;
     return (scene.materials[key(scene, nativeHit(hit))].opaque & MANIFOLD_CASTER) != 0;
+}
+// A caster's material by its program, which one object's slots may differ in
+static __device__ unsigned fcptManifoldMaterial(FKHit hit) {
+    if (!used(MANIFOLD)) return 0;
+    return hookScene().materials[key(hookScene(), nativeHit(hit))].program;
 }
 // Light-axis-localized mixture-cone caster seeding (Snell cone + medium cone + full sphere for strict support)
 static __device__ __noinline__ FKHit fcptSampleManifoldCaster(float3 origin, float3 axis, float3 u) {
@@ -362,7 +370,7 @@ static __device__ __noinline__ FKHit fcptSampleManifoldCaster(float3 origin, flo
     const float3 dir = (t1 * cosf(phi) + t2 * sinf(phi)) * sin_t + axis * cos_t;
     const Scene& scene = hookScene();
     float3 pos = origin; float total = 0; unsigned skip = NONE;
-    for (unsigned hop = 0; hop < 16u; ++hop) {
+    for (unsigned hop = 0; hop < 32u; ++hop) {
         float d = 0;
         const Hit h = traverse(scene, pos, dir, 4294967296.0f, d, skip, hop ? MARGIN : 0, 255 & ~LAMPED);
         if (h.triangle == NONE) return FKHit{{}, NONE, NONE, 0, 0};
@@ -396,8 +404,7 @@ static __device__ __noinline__ float3 fcptManifoldSegment(FKRay ray, float l, fl
     uint2 fill = *filling;
     const bool blocked = occluded<Medium&, uint2&>(hookScene(), ray.origin, ray.unit_direction, l, medium, fill,
         random_state, Ray{depth == 0, false, lobe, float(depth), length, width}, transmitted,
-        left.instance_index != NONE ? key(hookScene(), nativeHit(left)) : NONE,
-        light.instance_index != NONE && hookScene().materials[fcptLightSlot(light)].opaque & 4 ? 0 : SHADOWS);
+        left.instance_index != NONE ? key(hookScene(), nativeHit(left)) : NONE, 255 & ~LAMPED);
     *extinction = medium.extinction, *filling = fill;
     return blocked ? make_float3(0, 0, 0) : transmitted;
 }
