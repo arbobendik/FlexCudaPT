@@ -3450,23 +3450,31 @@ def volumed():  # Volume objects
 volumed()
 
 # A renderer that fails while the scene is still written to it, here for want of a GPU, tells why and fails the F12
-# alone: cut off, the write left the render without a result, on which OpenEXR crashes Blender, so in one of its own
-for backend in ('OPTIX', 'VULKAN'):
+# alone: cut off, the write left the render without a result, on which OpenEXR crashes Blender, so in one of its own. So
+# does one killed from outside, and one the system can't start
+gone = 'Flex: the renderer stopped, crashed, killed or unable to start'
+for backend, told, cause in ((backend, *case) for backend in ('OPTIX', 'VULKAN') for case in (
+        ('cuInit(0) failed', "os.environ.update(CUDA_VISIBLE_DEVICES='', VK_DRIVER_FILES='/none')"),
+        (gone, "flex.subprocess.Popen = lambda *args, **options: (process := popen(*args, **options), time.sleep(0.2), "
+            "process.kill())[0]"),
+        (gone, "flex.BINARY = '/none'"))):
     stopped = subprocess.run([bpy.app.binary_path, '-b', '--factory-startup', '--python-exit-code', '1', '--python-expr',
         f"""
-import bpy, os, addon_utils
+import bpy, os, sys, time, addon_utils
 addon_utils.enable('{module['__name__']}', default_set=True)
 bpy.context.preferences.addons['{module['__name__']}'].preferences.device = '{backend}'
-os.environ.update(CUDA_VISIBLE_DEVICES='', VK_DRIVER_FILES='/none')
+flex = sys.modules['{module['__name__']}']
+popen = flex.subprocess.Popen
+{cause}
 bpy.ops.mesh.primitive_grid_add(x_subdivisions=500, y_subdivisions=500)  # Megabytes, which no pipe holds
 scene = bpy.context.scene
 scene.render.engine, scene.render.filepath = 'FLEX', '{bpy.app.tempdir}stopped'
 scene.render.image_settings.file_format = 'OPEN_EXR'
 bpy.ops.render.render(write_still=True)
 """], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    assert stopped.returncode == 1 and 'cuInit(0) failed' in stopped.stdout and 'Flex: the renderer stopped' \
-        in stopped.stdout and not os.path.exists(bpy.app.tempdir + 'stopped.exr'), (
-        'renderer stopped as written to', backend, stopped.returncode, stopped.stdout[-300:])
+    assert stopped.returncode == 1 and told in stopped.stdout and 'Flex: the renderer stopped' in stopped.stdout \
+        and not os.path.exists(bpy.app.tempdir + 'stopped.exr'), ('renderer stopped as written to', backend, cause,
+        stopped.returncode, stopped.stdout[-300:])
 
 # A viewport whose view the GPU has no memory for, here of more pixels than any holds, tells what it has and needs and
 # stays without a renderer through updates until a probe finds the memory, then draws as a viewport anew
@@ -8422,7 +8430,7 @@ with tempfile.TemporaryDirectory() as cold, tempfile.TemporaryDirectory() as ren
     plane('recent sets', 0, 0, 2)
     add(bpy.data.lights.new('recent sets', 'SUN'), (0, 0, 0)).data.energy = 3
     awaiting, flex.subprocess = flex.subprocess, types.SimpleNamespace(PIPE=subprocess.PIPE, DEVNULL=subprocess.DEVNULL,
-        run=subprocess.run, Popen=lambda command, **options: subprocess.Popen(command[:3], **options))  # Not headless
+        run=subprocess.run, Popen=lambda command, **options: subprocess.Popen(command[:-1], **options))  # Not headless
     render()
     kept = open(os.path.join(cold, 'flex-sets')).read().split('\n')
     def started():  # Seconds the add-on's start takes, and the cache's size after it
@@ -8464,7 +8472,7 @@ with tempfile.TemporaryDirectory() as cold:
     plane('own module', 0, 0, 2)
     add(bpy.data.lights.new('own module', 'SUN'), (0, 0, 0)).data.energy = 3
     awaiting, flex.subprocess = flex.subprocess, types.SimpleNamespace(PIPE=subprocess.PIPE, DEVNULL=subprocess.DEVNULL,
-        run=subprocess.run, Popen=lambda command, **options: subprocess.Popen(command[:3], **options))  # Not headless
+        run=subprocess.run, Popen=lambda command, **options: subprocess.Popen(command[:-1], **options))  # Not headless
     runtime, os.environ['XDG_RUNTIME_DIR'] = os.environ.get('XDG_RUNTIME_DIR'), cold  # No other scene's helper there
     first, *_ = render(), render(), render()
     time.sleep(1)
