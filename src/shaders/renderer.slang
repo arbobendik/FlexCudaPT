@@ -92,6 +92,7 @@ static const uint PASS_INITIAL = 0, PASS_TEMPORAL_COUNT = 1, PASS_TEMPORAL_PREPA
 // Workgroups of a launch one high per row of them, the least count in x Vulkan guarantees, as FlexKernels' queue
 // decodes them and optix_stubs.h dispatches them
 static const uint ROW_GROUPS = 65535;
+static const uint POOL_BYTES = 320; // Of a slot, as in renderer.h
 struct ClosureSlot { Material material; float weight; }; // A closure of a hit: its material and its weight there
 // Split from 16-byte header
 struct ReservoirTail { float3 f; float jac; uint4 rc; float3 dir, radiance; };
@@ -135,12 +136,11 @@ struct Scene {
     float4* albedo; float4* normal; float4* specular; float* depth; // OptiX's alone: the denoisers' guides
     float2* specularFlow; float4* deferred; float4* mirrors; float2 jitter; float2 previousJitter; uint guiding;
     ClosureSlot* closures; uint closureCount; // Per launched thread its hit's closures as shaded
-#ifdef BDPT_ENTRY // The bidirectional entry's alone, so that the other entries' Scene stays as it was
     uint items; float4* regenerated; // OptiX's alone: path regeneration's
     float3 sphereCenter; float sphereRadius; // A bidirectional view's sphere about the scene, as renderer.h has it
     uint starts[4]; // And where its light paths start, as renderer.h has it
     float* pickCdf; uint* pickSlots; uint pickCount; float* slotShares;
-#endif
+    uint8_t* pool; uint* poolHeld; uint* poolPixels; uint* poolCounts; uint poolItems; // Of a pool's paths
 };
 // The images' textures, bindless: RGBA8 ones as their bytes, others as their floats' words
 [[vk::binding(0, 0)]] Texture2D<uint4> textures[];
@@ -1635,6 +1635,7 @@ float2 rasterOf(Camera camera, Projection projection, float3 o, float3 dir, floa
     const float2 raster = project(camera, projection, q, uint3(size, 1));
     return all(raster >= float2(0)) && raster.x < size.x && raster.y < size.y ? raster : float2(-1, -1);
 }
+#endif
 // Adds v to *p atomically, its word compared and swapped: no float atomics asked of the device
 void atomicAddFloat(float* p, float v) {
     if (v == 0) return;
@@ -1647,7 +1648,6 @@ void atomicAddFloat(float* p, float v) {
         seen = was;
     }
 }
-#endif
 
 // A panorama's direction at u, v of its window, whether it sees there and a pixel's angle, as renderer.cu's
 float2 fisheyeFrame(Projection p) {
@@ -2106,13 +2106,13 @@ struct VkScene : IScene {
     void viewedLight(float3 light) {
         if (scene.outputs == nullptr) return; // A warm-up's
         if (scene.lensed != nullptr) light *= scene.lensed[index(initialPixel)];
-        float4* told = scene.outputs + index(initialPixel);
-        told.x += light.x, told.y += light.y, told.z += light.z;
+        float* told = (float*)(scene.outputs + index(initialPixel)); // Atomically, as a pool's slots share pixels
+        for (uint k = 0; k < 3; ++k) atomicAddFloat(told + k, light[k]);
     }
     // A path the walk ends in the sky as straight as the camera sent it: what passed all it met is clear of its pixel
     [ForceInline] bool filmClear() { return used(FILM); }
     void viewedSky(float3 through) {
-        if (scene.clear != nullptr) scene.clear[index(initialPixel)] += dot(through, float3(1.0f / 3));
+        if (scene.clear != nullptr) atomicAddFloat(scene.clear + index(initialPixel), dot(through, float3(1.0f / 3)));
     }
     [ForceInline] bool manifoldUsed() { return used(MANIFOLD); }
     float3x3 worldNormals(uint instance_index, uint triangle_index) {
@@ -2519,12 +2519,39 @@ struct VkScene : IScene {
         return uint4(asuint(scene.temporal[index(q)].f), asuint(scene.temporal[index(q)].jac));
     }
     bool restirUsed() { return scene.settings.restir != 0; }
+#ifndef BDPT_ENTRY
+    // The pool of a scene of subsurface scattering: a slot's path between two launches, a launch index its slot
+    bool pools() { return used(SUBSURFACE); }
+    HeldPath* pooled(uint slot) {
+        static_assert(sizeof(HeldPath) <= POOL_BYTES, "a pool's path within its slot");
+        return (HeldPath*)(scene.pool + slot * POOL_BYTES);
+    }
+    bool poolLoad(uint slot, out HeldPath held) {
+        held = *pooled(slot);
+        return scene.poolHeld[slot] != 0;
+    }
+    void poolSave(uint slot, HeldPath held, bool on) {
+        if (on) {
+            *pooled(slot) = held;
+            InterlockedAdd(scene.poolCounts[1], 1);
+        }
+        scene.poolHeld[slot] = on ? 1 : 0;
+    }
+    void poolPixel(uint slot, uint pixel) { initialPixel = int2(pixel % scene.width, pixel / scene.width); }
+    override uint takeItem() {
+        uint item;
+        InterlockedAdd(scene.poolCounts[0], 1, item);
+        return item < scene.poolItems ? item : NONE;
+    }
+#else
+    bool pools() { return false; }
+#endif
     // The world seen along a path whose camera ray hits nothing, at its share of the pixel's paths; none blind, nor on
     // a transparent film, which counts it as clear
     float3 missed(int2 p, FKDomain dom, float scale) {
         if (dom.spread < 0) return float3(0, 0, 0);
         if (scene.clear != nullptr) {
-            scene.clear[index(p)] += 1.0f / scene.settings.paths;
+            atomicAddFloat(scene.clear + index(p), 1.0f / scene.settings.paths); // As a pool's slots share pixels
             return float3(0, 0, 0);
         }
         return environment(scene, normalize(dom.x1 - dom.x0), Ray(true, false, LOBE_NONE, 1, 0)) / scene.settings.paths;
@@ -2537,7 +2564,10 @@ struct VkScene : IScene {
         for (uint k = 0; k < 4; ++k) atomicAddFloat(sum + k, color[k]);
 #else
         const float3 through = scene.lensed != nullptr ? scene.lensed[index(p)] : float3(1, 1, 1);
-        scene.accumulation[index(p)] += float4(color.xyz * through, color.w);
+        if (used(SUBSURFACE)) { // A pool's slots may hold several paths of a pixel
+            float* sum = (float*)(scene.accumulation + index(p));
+            for (uint k = 0; k < 4; ++k) atomicAddFloat(sum + k, k < 3 ? color[k] * through[k] : color.w);
+        } else scene.accumulation[index(p)] += float4(color.xyz * through, color.w);
 #endif
     }
 #ifdef BDPT_ENTRY
@@ -2751,7 +2781,15 @@ void run(uint3 thread, uint3 group, uint index) {
     if (any(p >= size)) return;
     closureFirst = ((p.z * size.y + p.y) * size.x + p.x) * scene.closureCount;
     switch (launch.record.program) {
-        case PASS_INITIAL: initialPixel = int2(thread.xy), restir_initial(VkScene(scene), thread); break;
+        case PASS_INITIAL: // In a pool of paths with subsurface scattering, the thread its slot
+#ifndef BDPT_ENTRY
+            if (used(SUBSURFACE)) {
+                pool(VkScene(scene), p.x);
+                break;
+            }
+#endif
+            initialPixel = int2(thread.xy), restir_initial(VkScene(scene), thread);
+            break;
         case PASS_SHIFT: restir_shift(VkScene(scene), uint3(group.xy, 0), index); break; // Jobs of the queue, 64 a bin
         case PASS_SPATIAL: restir_spatial(VkScene(scene), thread); break;
         case PASS_BAKE: if (used(BAKED)) bake(p, scene); break; // Only for scenes that bake

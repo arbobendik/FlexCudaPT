@@ -282,6 +282,11 @@ struct Scene {
     // whether the scene has volumes (bit 0) and, past it, the light paths per sample asked; the rest from the light
     // tree: its emitters' CDF by power, each one's slot, their count, and per light slot its chance
     float* pickCdf; unsigned* pickSlots; unsigned pickCount; float* slotShares;
+    // A scene of subsurface scattering's pool of paths, which its initial pass runs in: each slot's path between launches,
+    // whether it holds one, that path's pixel; and the launch's items taken and slots left with a path
+    unsigned char* pool; unsigned *poolHeld, *poolPixels, *poolCounts; unsigned poolItems;
 };
+// The pool's slots and the bytes of each, enough for FlexKernels' HeldPath on either device (checked where it is read)
+constexpr unsigned POOL_SLOTS = 1 << 17, POOL_LEAST = 1024, POOL_BYTES = 320;
 // A wave path's state, the walk's WaveState exactly (checked where it is stored), and the key of a path that ended
 constexpr unsigned WAVE_STATE_BYTES = 240, WAVE_RESTIR_BYTES = 128, WAVE_ENDED = 0xFFFFFFFFu;

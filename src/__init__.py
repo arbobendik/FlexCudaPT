@@ -3393,7 +3393,7 @@ FALLBACKS = ('hair, Light Path and Light Falloff nodes, objects hidden', 'from t
 # The scene's samples of a view and of one reusing the last one's reservoirs, then the distance and the cosine of the
 # angle its camera moves and turns at most from the last one's to reuse them and continue its denoised sequence; a view
 # following none jumps, and whether the view is a frame of an animation reusing samples, whose reservoirs persist
-def sampling(scene, viewport, follows, animating=False):  # A frame's later moments end it with 2 in place of that
+def sampling(scene, viewport, follows, animating=False):  # A frame's moments end it with 3, then 2, in place of that
     q = quality(scene, viewport)
     return q.samples, q.reuse_samples if q.restir and q.reuse else q.samples, q.jump_distance if follows else -1, \
         math.cos(q.jump_angle), animating and q.reuse
@@ -4904,7 +4904,7 @@ class Flex(bpy.types.RenderEngine):
                 if count == shutter[0][0] and len(shutter) > 1:
                     shutter.pop(0), move()
                     camera = viewed()
-                chosen, most = (*chosen[:-1], 2 * (count > 0)), min(most, shutter[0][0] - count)
+                chosen, most = (*chosen[:-1], 3 - (count > 0)), min(most, shutter[0][0] - count)
             self.ask(width, height, chosen, most, configured, *camera)
         asked = not self.test_break()
         if asked: ask(1)
