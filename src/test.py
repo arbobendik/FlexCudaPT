@@ -377,7 +377,8 @@ def shade_at(e):
     if not isinstance(e, tuple): return numpy.broadcast_to(module['triple'](e), points.shape).astype('d')
     if e == P: return points
     parts = [shade_at(part) for part in e[1:]]
-    return numpy.broadcast_to(module['OPS'][e[0]](*parts), points.shape)
+    return numpy.broadcast_to([module['OPS'][e[0]](*row) for row in zip(*parts)] if 'HSL' in e[0]
+        else module['OPS'][e[0]](*parts), points.shape)
 a, b = ('SUBTRACT', ('MULTIPLY', P, 5), 2), ('ADD', ('MULTIPLY', module['vector'](*(('DOT_PRODUCT', P, eye[k])
     for k in (2, 0, 1))), 2), 0.7)
 axis, turn, made = numpy.array((0.6, 0, 0.8)), ('DOT_PRODUCT', P, eye[0]), module['COMPOSITES']
@@ -391,7 +392,8 @@ for tag, e, share in (('multiply add', ('MULTIPLY_ADD', a, b, 0.5), 0), ('snap',
         ('arctan2', ('ARCTAN2', b, a), 0), ('arctan2 across', ('ARCTAN2', a, ('SUBTRACT', b, 1)), 0.01),
         ('cross product', ('CROSS_PRODUCT', b, numpy.array((1, -2, 3))), 0), ('rotation', ('ROTATE', a, axis, 0.7), 0),
         ('rotation varying', ('ROTATE', ('MULTIPLY', a, 1 - eye[0]), axis, ('MULTIPLY', turn, 600)), 0.05),
-        ('length', made['LENGTH'](a), 0), ('normalized', made['NORMALIZE'](a),
+        ('hsv', ('RGB_TO_HSV', b), 0), ('from hsv', ('HSV_TO_RGB', a), 0), ('hsl', ('RGB_TO_HSL', P), 0),
+        ('from hsl', ('HSL_TO_RGB', a), 0.05), ('length', made['LENGTH'](a), 0), ('normalized', made['NORMALIZE'](a),
         0.01), ('projected', made['PROJECT'](a, ('SUBTRACT', P, 0.5)), 0.3), ('clamped', module['clamp'](('DIVIDE', 0.1,
         ('SUBTRACT', P, 0.5))), 0)):
     e, low, high = module['fold'](e), points.min(0), points.max(0)
