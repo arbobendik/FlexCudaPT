@@ -41,11 +41,15 @@ static __device__ __noinline__ float3 fcptShadowTransmittanceIn(FKRay ray, float
     unsigned random_state, unsigned depth, unsigned lobe, bool surface, float length, float width, FKHit left,
     FKHit light) {
     float3 transmitted;
+    unsigned mask = SHADOWS;
+#ifdef BDPT_MODULE // Bidirectional tracing's inner edges, whose surfaces pass them as a path's ray, as SMS's segments
+    if (lobe & LOBE_PASSING) lobe &= ~LOBE_PASSING, mask = 255 & ~LAMPED;
+#endif
     return occluded(hookScene(), ray.origin, ray.unit_direction, l, Medium{make_float3(0, 0, 0), extinction}, filling,
         random_state, Ray{lobe == LOBE_NONE, false, lobe, float(depth), length, width}, transmitted,
         left.instance_index != NONE ? key(hookScene(), nativeHit(left)) : NONE,  // A light casting none: past all
         light.instance_index != NONE && hookScene().materials[fcptLightSlot(light)].opaque & 4 ? 0
-        : SHADOWS)
+        : mask)
         ? make_float3(0, 0, 0) : transmitted;
 }
 // FlexLight's geometry offset of a triangle's point at position, along its smooth normal, by its corners' normals' tilt
@@ -341,6 +345,7 @@ static __device__ float4 fcptSceneSphere() {
 static __device__ __forceinline__ constexpr bool fcptShadowFirst() { return true; }
 // Whether the world reads Light Path, so that a sky sample asks it as each lobe's ray at the next depth sees it
 static __device__ __forceinline__ bool fcptWorldReadsPath() { return used(WORLD_PATH); }
+static __device__ __forceinline__ bool fcptShadowsApart() { return used(LIGHT_PATH); } // By Is Shadow Ray
 // Whether a program reads a ray's length or depth, which straight passes neither start anew nor add to: the walk hands
 // surfaceAtPath where the ray set out and, with every depth, its transparent passes in the bits from 16 on
 static __device__ __forceinline__ bool fcptPassesSeen() { return used(RAY_LENGTH); }
@@ -651,14 +656,14 @@ static __device__ Shift fcptShiftPrevious(FKDomain dom, Reservoir r) {
 #ifdef BDPT_MODULE
 // Bidirectional phases in sibling direct callables (slots 1 and 2) so OptiX takes max, not sum, of their stacks
 template <class L, class S> static __device__ unsigned fcptBdptLight(unsigned seed, unsigned last, float scale,
-    float share, float hero, float3 spectral_weight, L* lights, S* start) {
-    return optixDirectCall<unsigned, unsigned, unsigned, float, float, float, float3, L*, S*>(
-        1, seed, last, scale, share, hero, spectral_weight, lights, start);
+    float share, float hero, float3 spectral_weight, unsigned* parts, L* lights, S* start) {
+    return optixDirectCall<unsigned, unsigned, unsigned, float, float, float, float3, unsigned*, L*, S*>(
+        1, seed, last, scale, share, hero, spectral_weight, parts, lights, start);
 }
 template <class D, class L, class S> static __device__ void fcptBdptSample(const D& dom, unsigned seed, unsigned last,
-    float share, unsigned count, L* lights, const S& start, float hero, float3* color, float3* glow) {
-    optixDirectCall<void, const D*, unsigned, unsigned, float, unsigned, L*, const S*, float, float3*, float3*>(
-        2, &dom, seed, last, share, count, lights, &start, hero, color, glow);
+    float share, unsigned count, L* lights, const S& start, float hero, unsigned* parts, float3* color) {
+    optixDirectCall<void, const D*, unsigned, unsigned, float, unsigned, L*, const S*, float, unsigned*, float3*>(
+        2, &dom, seed, last, share, count, lights, &start, hero, parts, color);
 }
 #endif
 static __device__ unsigned fcptSamples() { return hookScene().settings.paths; }

@@ -13,6 +13,7 @@ static __device__ unsigned fkBlueNoiseSize() { return 512; }
 // Nor shade a surface, whose closures these would read
 static __device__ BSDFMaterial fkClosureMaterial(unsigned, unsigned) { return {}; }
 static __device__ float fkClosureWeight(unsigned, unsigned) { return 0; }
+static __device__ __forceinline__ bool fcptRoughGlassUsed() { return false; }
 static __device__ uint3 pixel() {
     return make_uint3(blockIdx.x * blockDim.x + threadIdx.x, blockIdx.y * blockDim.y + threadIdx.y, blockIdx.z);
 }
