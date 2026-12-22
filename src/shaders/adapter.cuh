@@ -42,6 +42,14 @@ static __device__ __forceinline__ FKHit fcptTraverseInstanceBVH(FKRay ray, bool 
 static __device__ __noinline__ float3 fcptShadowTransmittanceIn(FKRay ray, float l, float3 extinction, uint2 filling,
     unsigned random_state, unsigned depth, unsigned lobe, bool surface, float length, float width, FKHit left,
     FKHit light) {
+#ifdef BDPT_MODULE // Bidirectional tracing's by its callable (renderer.cu), the module's one copy
+    return optixDirectCall<float3, FKRay, float, float3, uint2, unsigned, unsigned, unsigned, bool, float, float, FKHit,
+        FKHit>(BDPT_SHADOW, ray, l, extinction, filling, random_state, depth, lobe, surface, length, width, left, light);
+}
+static __device__ __forceinline__ float3 shadowTransmittance(FKRay ray, float l, float3 extinction, uint2 filling,
+    unsigned random_state, unsigned depth, unsigned lobe, bool surface, float length, float width, FKHit left,
+    FKHit light) {
+#endif
     float3 transmitted;
     return occluded(hookScene(), ray.origin, ray.unit_direction, l, Medium{make_float3(0, 0, 0), extinction}, filling,
         random_state, Ray{lobe == LOBE_NONE, false, lobe, float(depth), length, width}, transmitted,
@@ -282,6 +290,13 @@ static __device__ unsigned closureSlots() {
 // through fkClosureMaterial and fkClosureWeight until the next hit's
 static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 origin, unsigned random_state, float width,
     unsigned depth, unsigned lobe, float3 dir, float2 raster) {
+#ifdef BDPT_MODULE // Bidirectional tracing's by its callable, as its shadow rays'
+    return optixDirectCall<FKSurface, FKHit, float3, unsigned, float, unsigned, unsigned, float3, float2>(BDPT_SURFACE,
+        hit, origin, random_state, width, depth, lobe, dir, raster);
+}
+static __device__ __forceinline__ FKSurface surfaceAtPath(FKHit hit, float3 origin, unsigned random_state, float width,
+    unsigned depth, unsigned lobe, float3 dir, float2 raster) {
+#endif
     const Scene& scene = hookScene();
     const bool camera = lobe == LOBE_NONE; // As far as it passed straight, past a cutout too
 #ifdef BDPT_MODULE // A light path's vertex, flagged LOBE_LIGHT by bidirectional tracing, which no camera path reaches

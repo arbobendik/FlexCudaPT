@@ -1873,7 +1873,7 @@ extern "C" __global__ void __raygen__wave() {
 // The bidirectional sample in a direct callable, its raygen calling it: OptiX's compile of the whole path inlined
 // into the raygen itself grew without end on scenes of many program ops (Showcase), a callable's compiles as the walk's
 extern "C" __device__ void __direct_callable__bdpt(uint3 index) { bdpt_hook(index); }
-extern "C" __global__ void __raygen__bdpt() { optixDirectCall<void, uint3>(0, optixGetLaunchIndex()); }
+extern "C" __global__ void __raygen__bdpt() { optixDirectCall<void, uint3>(BDPT_SAMPLE, optixGetLaunchIndex()); }
 #else
 // A regenerating launch's initial pass, which takes its further paths, and its first walks, the walk's instance that
 // regenerates: the regenerating module's alone
@@ -1884,7 +1884,7 @@ extern "C" __device__ Shift __direct_callable__regen(const Domain* dom, const Re
 }
 #endif
 
-#ifdef EXTENDED
+#if defined(EXTENDED) && !defined(BDPT_MODULE) // Which traces no caustic by SMS
 // SMS's direct callable: FlexKernels' manifoldSample compiled once beside the walk that calls it (adapter.cuh), its
 // record holding that walk's scene; none without MANIFOLD. The mean over the starting guesses asked, the first by the
 // walk's own seed. Its vertex the type manifold_hook takes
@@ -1904,3 +1904,18 @@ extern "C" __device__ float3 __direct_callable__manifold(const FirstParameter<de
 
 // Fraction of the 17 x 17 neighborhood sharing each pixel's sample (Sec. 5): a kernel of passes.cu's, no program
 #include "adapter.cuh"
+
+#ifdef BDPT_MODULE
+// The shading of a path's hit and a shadow ray in callables of their own too: OptiX compiles a copy of either at each of
+// the sample's ten calls else, the most of the module
+extern "C" __device__ FKSurface __direct_callable__bdptSurface(FKHit hit, float3 origin, unsigned random_state,
+    float width, unsigned depth, unsigned lobe, float3 dir, float2 raster) {
+    return surfaceAtPath(hit, origin, random_state, width, depth, lobe, dir, raster);
+}
+extern "C" __device__ float3 __direct_callable__bdptShadow(FKRay ray, float l, float3 extinction, uint2 filling,
+    unsigned random_state, unsigned depth, unsigned lobe, bool surface, float length, float width, FKHit left,
+    FKHit light) {
+    return shadowTransmittance(ray, l, extinction, filling, random_state, depth, lobe, surface, length, width, left,
+        light);
+}
+#endif

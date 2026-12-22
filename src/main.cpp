@@ -376,8 +376,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         struct Wave { OptixModule module; OptixProgramGroup groups[6]; OptixPipeline pipeline; bool failed; };
         Wave waves[2]; std::string wavePtx; // One wave module per ReSTIR mode (off/on, bound in params.restir)
         // Its bidirectional module, of the built-in PTX at the tier's op set, compiled once a bidirectional view asks:
-        // its raygen, sample callable, any-hit and lamps' and strands' intersection programs and its own pipeline
-        struct Bdpt { OptixModule module; OptixProgramGroup groups[5]; OptixPipeline pipeline; bool failed; } bdpt;
+        // its raygen, any-hit, lamps' and strands' intersection programs and callables and its own pipeline
+        struct Bdpt { OptixModule module; OptixProgramGroup groups[4 + BDPT_CALLABLES]; OptixPipeline pipeline; bool failed; } bdpt;
 
     };
     // SBT records carrying scene: first the anchor's, scene in the BVH, triangles and lights its reservoirs were last
@@ -405,10 +405,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         .callablesRecordCount = 4};
     const CUdeviceptr regenHitBase = allocate(sizeof(waveHit)), waveHitBase = allocate(sizeof(waveHit));
     const CUdeviceptr bdptHitBase = allocate(sizeof(bdptHit));
-    // The bidirectional pipeline's one callable's record, its sample's (__direct_callable__bdpt), the scene its hooks
-    // read the raygen's
-    Record bdptSample{};
-    const CUdeviceptr bdptSampleBase = allocate(sizeof(bdptSample));
+    // The bidirectional pipeline's callables' records, by BdptCallable, the scene their hooks read the raygen's
+    Record bdptCallables[BDPT_CALLABLES]{};
+    const CUdeviceptr bdptCallablesBase = allocate(sizeof(bdptCallables));
     // OptiX's compile tasks, taken by a worker on every core while any is given: the renderer's for its lifetime, never
     // freed, as its workers wait on it to the end
     struct Workers {
@@ -513,16 +512,14 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // The walk's stack beside the passes', which OptiX's default leaves out
     // SMS's callable, which the walk's call (sms, else none): its own stack on top of theirs
     const auto stacked = [&](OptixPipeline pipeline, const OptixProgramGroup* programs, unsigned made,
-        OptixProgramGroup sms = nullptr) {
+        std::initializer_list<OptixProgramGroup> called = {}) { // Direct callables one of the programs' calls
         OptixStackSizes sizes{};
         for (unsigned k = 0; k < made; ++k) CHECK(optixUtilAccumulateStackSizes(programs[k], &sizes, pipeline));
         unsigned traversal, state, continuation;
         CHECK(optixUtilComputeStackSizes(&sizes, 1, 0, 1, &traversal, &state, &continuation));
-        if (sms) {
-            OptixStackSizes own{};
-            CHECK(optixUtilAccumulateStackSizes(sms, &own, pipeline));
-            state += own.dssDC;
-        }
+        OptixStackSizes own{};
+        for (OptixProgramGroup group : called) if (group) CHECK(optixUtilAccumulateStackSizes(group, &own, pipeline));
+        state += own.dssDC; // The largest of them
         CHECK(optixPipelineSetStackSize(pipeline, traversal, state, continuation, 2));
     };
     // SMS's direct callable, of a module compiled with MANIFOLD: the one copy of FlexKernels' manifoldSample
@@ -567,7 +564,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         for (unsigned k = 0; k < PASSES + 4 + strands; ++k) if (tier.groups[k]) programs[made++] = tier.groups[k];
         if (tier.groups[GROUP_TIER_SMS]) programs[made++] = tier.groups[GROUP_TIER_SMS];
         CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &tier.pipeline));
-        stacked(tier.pipeline, programs, made, tier.groups[GROUP_TIER_SMS]);
+        stacked(tier.pipeline, programs, made, {tier.groups[GROUP_TIER_SMS]});
     };
 #ifndef VK_VERSION_1_0
     // Regenerating launches' own pipeline, linked on the tier's first regenerating launch alone, as linking it moves
@@ -601,7 +598,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         if (sms) programs[made++] = sms;
         OptixPipeline& own = w ? w->pipeline : tier.regen;
         CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &own));
-        stacked(own, programs, made, sms);
+        stacked(own, programs, made, {sms});
     };
     // The wave module, begun once a view's switch asks for waves, off the launch's path as the regenerating one: from
     // the embedded wave PTX on the special tier, the native PTX's .wave half on a native one, none without it
@@ -675,14 +672,18 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         skip.hitgroup.entryFunctionNameIS = "__intersection__strand";
         if (tier.groups[PASSES + 4]) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
             &b.groups[3]));
-        OptixProgramGroupDesc sample{.kind = OPTIX_PROGRAM_GROUP_KIND_CALLABLES,
-            .callables = {.moduleDC = b.module, .entryFunctionNameDC = "__direct_callable__bdpt"}};
-        CHECK(optixProgramGroupCreate(context, &sample, 1, &groupOptions, nullptr, nullptr, &b.groups[4]));
-        OptixProgramGroup programs[5];
+        const char* callables[BDPT_CALLABLES] = {"__direct_callable__bdpt", "__direct_callable__bdptSurface",
+            "__direct_callable__bdptShadow"};
+        for (unsigned k = 0; k < BDPT_CALLABLES; ++k) {
+            OptixProgramGroupDesc callable{.kind = OPTIX_PROGRAM_GROUP_KIND_CALLABLES,
+                .callables = {.moduleDC = b.module, .entryFunctionNameDC = callables[k]}};
+            CHECK(optixProgramGroupCreate(context, &callable, 1, &groupOptions, nullptr, nullptr, &b.groups[4 + k]));
+        }
+        OptixProgramGroup programs[std::size(b.groups)];
         unsigned made = 0;
         for (OptixProgramGroup group : b.groups) if (group) programs[made++] = group;
         CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &b.pipeline));
-        stacked(b.pipeline, programs, made);
+        stacked(b.pipeline, programs, made, {b.groups[4 + BDPT_SURFACE], b.groups[4 + BDPT_SHADOW]});
         return true;
     };
     Tier* current = nullptr; // The tier launches take
@@ -1585,13 +1586,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     for (unsigned k = 1; k < 3; ++k) // The strands', the lamps'
                         if (b.groups[4 - k]) CHECK(optixSbtRecordPackHeader(b.groups[4 - k], &bdptHit[k]));
                     CHECK(cuMemcpyHtoD(bdptHitBase, bdptHit, sizeof(bdptHit)));
-                    bdptSample.data = records[RECORD_BIDIRECTIONAL].data;
-                    CHECK(optixSbtRecordPackHeader(b.groups[4], &bdptSample));
-                    CHECK(cuMemcpyHtoD(bdptSampleBase, &bdptSample, sizeof(bdptSample)));
+                    for (unsigned k = 0; k < BDPT_CALLABLES; ++k) {
+                        bdptCallables[k].data = records[RECORD_BIDIRECTIONAL].data;
+                        CHECK(optixSbtRecordPackHeader(b.groups[4 + k], &bdptCallables[k]));
+                    }
+                    CHECK(cuMemcpyHtoD(bdptCallablesBase, bdptCallables, sizeof(bdptCallables)));
                     const OptixShaderBindingTable own{.raygenRecord = table + RECORD_BIDIRECTIONAL * sizeof(Record),
                         .hitgroupRecordBase = bdptHitBase, .hitgroupRecordStrideInBytes = sizeof(HitRecord),
-                        .hitgroupRecordCount = 3, .callablesRecordBase = bdptSampleBase,
-                        .callablesRecordStrideInBytes = sizeof(bdptSample), .callablesRecordCount = 1}; // Its sample's
+                        .hitgroupRecordCount = 3, .callablesRecordBase = bdptCallablesBase,
+                        .callablesRecordStrideInBytes = sizeof(Record), .callablesRecordCount = BDPT_CALLABLES};
                     CHECK(optixLaunch(b.pipeline, nullptr, launch, sizeof(params), &own, view.width, view.height, 1));
                     continue;
                 }

@@ -59,6 +59,8 @@ constexpr const char* PROGRAMS[] = {"__raygen__initial", "__raygen__temporal_cou
 enum Pass : unsigned { PASS_INITIAL, PASS_TEMPORAL_COUNT, PASS_TEMPORAL_PREPASS, PASS_TEMPORAL_SHIFT, PASS_TEMPORAL,
     PASS_COUNT, PASS_PREPASS, PASS_SHIFT, PASS_SPATIAL, PASS_DUPLICATES, PASS_BAKE, PASS_LIGHTS, PASS_DENOISE };
 static_assert(sizeof(PROGRAMS) / sizeof(*PROGRAMS) == PASS_DENOISE + 1, "a pass named per program");
+// The bidirectional module's direct callables: the sample its raygen calls, a hit's shading and a shadow ray it calls
+enum BdptCallable : unsigned { BDPT_SAMPLE, BDPT_SURFACE, BDPT_SHADOW, BDPT_CALLABLES };
 // The shift queue: dispatch size, jobs per bin and jobs written per bin of 40 bins, then the jobs
 constexpr unsigned QUEUE_HEADER = 3 + 2 * 40;
 // Path regeneration's samples per launch at most: a walk whose path ends takes the next of their paths
