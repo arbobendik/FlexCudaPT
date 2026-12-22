@@ -41,6 +41,9 @@ def add(data, location, rotation=(0, 0, 0), into=None):  # Linked into the scene
     (into or scene).collection.objects.link(ob)
     return ob
 
+def ortho(name, location, scale, rotation=(0, 0, 0), into=None):  # The scene's camera, parallel rays a scale wide
+    viewer = add(bpy.data.cameras.new(name), location, rotation, into)
+    viewer.data.type, viewer.data.ortho_scale, (into or scene).camera = 'ORTHO', scale, viewer
 def shape(name, create, location, rotation=(0, 0, 0)):  # Of a bmesh operator's shape, with a Principled BSDF, returned
     data = bpy.data.meshes.new(name)
     bm = bmesh.new()
@@ -2264,8 +2267,7 @@ for name, value in (('Scale', 0.15), ('Detail', 5), ('Roughness', 0.25), ('Lacun
     noise.inputs[name].default_value = value
 links.new(noise.outputs['Fac'], bump.inputs['Height'])
 bump.inputs['Distance'].default_value = 50
-bumped.camera = add(bpy.data.cameras.new('bumped camera'), (0, 0, 0), into=bumped)
-bumped.camera.location, bumped.camera.data.type, bumped.camera.data.ortho_scale = (0.1, 0.1, 1), 'ORTHO', 2 * 64 / 3488
+ortho('bumped camera', (0.1, 0.1, 1), 2 * 64 / 3488, into=bumped)
 sun = bpy.data.objects.new('bumped sun', bpy.data.lights.new('bumped sun', 'SUN'))
 bumped.collection.objects.link(sun)
 sun.data.energy, sun.rotation_euler = 5, (math.radians(75), 0, math.radians(30))
@@ -2474,8 +2476,7 @@ links.new(nodes.new('ShaderNodeTexCoord').outputs['Generated'], depth.inputs[0])
 links.new(depth.outputs['Z'], double.inputs[0])
 links.new(double.outputs[0], absorber.inputs['Density'])
 links.new(absorber.outputs[0], nodes['Material Output'].inputs['Volume'])
-fog.camera = add(bpy.data.cameras.new('fog camera'), (0, 0, 0), into=fog)
-fog.camera.data.type, fog.camera.data.ortho_scale, fog.camera.location = 'ORTHO', 1, (0, 0, 3)
+ortho('fog camera', (0, 0, 3), 1, into=fog)
 for preferences.device in backends():
     seen = render(fog).mean()
     assert abs(seen / math.exp(-2) - 1) < 0.01, ('varying absorber', preferences.device, seen)
@@ -2641,8 +2642,7 @@ pane = sheet('blocked pane', 8, (0, 0, 1.2), 'ShaderNodeBsdfTransparent', 0.5)
 plate = sheet('blocked plate', 8, (-4, 0, 1.5), 'ShaderNodeBsdfDiffuse', 1)
 add(bpy.data.lights.new('blocked sun', 'SUN'), (0, 0, 0), into=blocked).data.energy = math.pi
 bpy.data.lights['blocked sun'].angle = 0
-blocked.camera = add(bpy.data.cameras.new('blocked camera'), (0, 0, -1.1), into=blocked)
-blocked.camera.data.type, blocked.camera.data.ortho_scale = 'ORTHO', 1.5
+ortho('blocked camera', (0, 0, -1.1), 1.5, into=blocked)
 blocked.camera.data.clip_start = 0.01
 shut = {}
 for clear in (False, True):
@@ -2765,8 +2765,8 @@ for preferences.device in backends():
 # plane at depth c, passes exp(-(1 - c)^2 / 2) of what its density, 1 - s at depth s, takes on the way out
 inside = new('inside', sky=(1, 1, 1))
 inside.collection.objects.link(bpy.data.objects.new('inside', mesh))
-inside.camera = add(bpy.data.cameras.new('inside camera'), (0, 0, 0), into=inside)
-inside.camera.data.type, inside.camera.data.ortho_scale, inside.camera.data.clip_start = 'ORTHO', 1, 0.01
+ortho('inside camera', (0, 0, 0), 1, into=inside)
+inside.camera.data.clip_start = 0.01
 for preferences.device in backends():
     seen = render(inside).mean()
     assert abs(seen / math.exp(-0.99 ** 2 / 2) - 1) < 0.01, ('camera inside a varying volume', preferences.device, seen)
@@ -3002,8 +3002,7 @@ assert lit[0][1] == 16 and numpy.array_equal(lit[0][0], lit[1][0]), ('lamps in w
 shown = bpy.context.window.scene
 smoke = opened('smoke', (1, 1, 1))
 smoke.render.resolution_x = smoke.render.resolution_y = 16
-smoke.camera = add(bpy.data.cameras.new('smoke'), (0, 0, 0), into=smoke)
-smoke.camera.location.z, smoke.camera.data.type, smoke.camera.data.ortho_scale = 2, 'ORTHO', 4
+ortho('smoke', (0, 0, 2), 4, into=smoke)
 for name, size in (('smoke domain', 2), ('smoke inflow', 0.4)):
     bm = bmesh.new()
     bmesh.ops.create_cube(bm, size=size)
@@ -3549,8 +3548,7 @@ assert not animated.returncode and animated.stdout.count('READ True') == 3, ('gr
 shown = bpy.context.window.scene
 body = opened('black body')
 body.world.node_tree.nodes['Background'].inputs['Color'].default_value, body.flex_samples = (0, 0, 0, 1), 4
-body.camera = add(bpy.data.cameras.new('black body'), (0, 0, 0), into=body)
-body.camera.location.z, body.camera.data.type, body.camera.data.ortho_scale = 2, 'ORTHO', 1  # Filled by the emitter
+ortho('black body', (0, 0, 2), 1, into=body)  # Filled by the emitter
 glowing = bpy.data.meshes.new('black body')
 bm = bmesh.new()
 bmesh.ops.create_grid(bm, size=2)
@@ -3785,8 +3783,7 @@ shown, scene = bpy.context.window.scene, opened('blur', sky=(0, 0, 0))  # The wi
 scene.frame_set(10)
 scene.flex_samples, scene.flex_denoise, scene.render.use_motion_blur = 256, False, True
 scene.render.motion_blur_shutter = 0.5
-scene.camera = add(bpy.data.cameras.new('blurring'), (0, 0, 2))
-scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 2
+ortho('blurring', (0, 0, 2), 2)
 square = shape('blur', lambda bm: bmesh.ops.create_grid(bm, size=0.2), (0, 0, 0))
 for name, value in (('Base Color', (0, 0, 0, 1)), ('Specular IOR Level', 0), ('Emission Color', (1, 1, 1, 1)),
         ('Emission Strength', 1)): square.inputs[name].default_value = value
@@ -3845,8 +3842,7 @@ preferences.device, bpy.context.window.scene = device, shown
 # of an emitter so small that light sampling alone carries it through to the floor below them, on both backends
 scene = new('layers', sky=(0, 0, 0))
 scene.flex_samples, scene.flex_restir = 1024, False
-scene.camera = add(bpy.data.cameras.new('layers'), (0, 0, 0.5))
-scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 1
+ortho('layers', (0, 0, 0.5), 1)
 grid = lambda size: lambda bm: bmesh.ops.create_grid(bm, size=size / 2)
 shape('floor', grid(4), (0, 0, 0)).inputs['Roughness'].default_value = 1
 light = shape('light', grid(0.01), (0, 0, 2))
@@ -4018,8 +4014,7 @@ scatterer = medium.node_tree.nodes.new('ShaderNodeVolumeScatter')
 scatterer.inputs['Density'].default_value = 0.1
 medium.node_tree.links.new(scatterer.outputs[0], medium.node_tree.nodes['Material Output'].inputs['Volume'])
 add(slab, (0, 0, 0)).scale = (10, 10, 0.1)
-scene.camera = add(bpy.data.cameras.new('phase'), (0, 0, 1))
-scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 1
+ortho('phase', (0, 0, 1), 1)
 beam = add(bpy.data.lights.new('phase sun', 'SUN'), (0, 0, -1), (math.pi * 5 / 6, 0, 0))  # Shining up 30 degrees off
 beam.data.energy, beam.data.angle = 100, 0
 due = (1 - 0.6 ** 2) / (1 + 0.6 ** 2 - 2 * 0.6 * math.cos(math.pi / 6)) ** 1.5
@@ -4286,8 +4281,7 @@ lagging()
 # its irradiance over pi, one, on both backends
 scene = new('sun', sky=(0, 0, 0))
 scene.flex_samples = 64
-scene.camera = add(bpy.data.cameras.new('sun'), (0, 0, 1))
-scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 1
+ortho('sun', (0, 0, 1), 1)
 floor = plane('sun floor', 0, size=4)
 floor.inputs['Base Color'].default_value, floor.inputs['Roughness'].default_value = (1, 1, 1, 1), 1
 sun = add(bpy.data.lights.new('sun', 'SUN'), (0, 0, 2)).data
@@ -4418,8 +4412,7 @@ def candelas(packed, h, v):
 # 2 along z by the -z of the incoming direction in its space, each ring's quadrant for those two; on both backends
 scene = opened('lights', sky=(0, 0, 0))
 scene.flex_samples = 1024  # The spread's narrow beam within 2% of its truth at the ring around its peak
-scene.camera = add(bpy.data.cameras.new('lights'), (0, 0, 10))
-scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 6
+ortho('lights', (0, 0, 10), 6)
 floor = plane('lights floor', 0, size=8)
 floor.inputs['Base Color'].default_value, floor.inputs['Roughness'].default_value = (0.8, 0.8, 0.8, 1), 1
 x, y = numpy.meshgrid(*[((numpy.arange(SIZE) + 0.5) / SIZE - 0.5) * 6] * 2)
@@ -4868,9 +4861,7 @@ velveted()
 def sheen_path():  # Light Path on a sheen bounce
     lit = new('sheen path', sky=(1, 1, 1))
     lit.flex_samples, lit.flex_restir, lit.world.flex_sample_light = 16, False, False
-    lit.camera = bpy.data.objects.new('sheen path', bpy.data.cameras.new('sheen path'))
-    lit.camera.location, lit.camera.data.type, lit.camera.data.ortho_scale = (0, 0, 3), 'ORTHO', 1
-    lit.collection.objects.link(lit.camera)
+    ortho('sheen path', (0, 0, 3), 1, into=lit)
     lit.collection.objects.link(bpy.data.objects.new('sheen path', bpy.data.meshes['sheened']))
     nodes, links = lit.world.node_tree.nodes, lit.world.node_tree.links
     ray, floor = nodes.new('ShaderNodeLightPath'), nodes.new('ShaderNodeMath')
@@ -4900,9 +4891,7 @@ sheen_path()
 def world_by_lobe():  # A sampled sky's world per lobe
     lit = new('world by lobe', sky=(1, 1, 1))
     lit.flex_samples, lit.flex_restir = 256, False
-    lit.camera = bpy.data.objects.new('world by lobe', bpy.data.cameras.new('world by lobe'))
-    lit.camera.location, lit.camera.data.type, lit.camera.data.ortho_scale = (0, 0, 3), 'ORTHO', 1
-    lit.collection.objects.link(lit.camera)
+    ortho('world by lobe', (0, 0, 3), 1, into=lit)
     bm = bmesh.new()
     bmesh.ops.create_uvsphere(bm, u_segments=64, v_segments=32, radius=0.4)
     bm.to_mesh(mesh := bpy.data.meshes.new('world by lobe')), bm.free()
@@ -4972,9 +4961,7 @@ mixed_opacity()
 def mixed_shadows():  # A mix's shadow rays
     lit = new('mixed shadows', sky=(1, 1, 1))
     lit.flex_samples, lit.flex_restir = 256, False
-    lit.camera = bpy.data.objects.new('mixed shadows', bpy.data.cameras.new('mixed shadows'))
-    lit.camera.location, lit.camera.data.type, lit.camera.data.ortho_scale = (0, 0, 0.5), 'ORTHO', 1
-    lit.collection.objects.link(lit.camera)
+    ortho('mixed shadows', (0, 0, 0.5), 1, into=lit)
     bm = bmesh.new()
     bmesh.ops.create_grid(bm, size=2)
     bm.to_mesh(floor := bpy.data.meshes.new('mixed shadows floor')), bm.free()
@@ -5070,8 +5057,7 @@ tooned()
 # BSDF of the same roughnesses by its own mapping, along its UV map's tangent turned by a quarter, the other's throughout
 scene = new('anisotropic', sky=(1, 1, 1))
 scene.flex_restir = False  # Path traced: the BSDF alone, without reuse between pixels whose tangents differ
-scene.camera = add(bpy.data.cameras.new('anisotropic'), (10 * math.sqrt(0.91), 0, 3), (math.acos(0.3), 0, math.pi / 2))
-scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 2.4
+ortho('anisotropic', (10 * math.sqrt(0.91), 0, 3), 2.4, (math.acos(0.3), 0, math.pi / 2))
 stretched = lambda bm: bmesh.ops.scale(bm, vec=(1 / 0.3, 1, 1), verts=bmesh.ops.create_grid(bm, size=0.5,
     calc_uvs=True)['verts'])
 radial = shape('radial', stretched, (0, -0.6, 0))
@@ -5116,8 +5102,7 @@ for name, ring, expected in (('along', inside & (numpy.abs(numpy.cos(bearing)) >
 # cosine 1, finite throughout
 scene = new('flatwall', sky=(1, 1, 1))
 scene.flex_restir = False
-scene.camera = add(bpy.data.cameras.new('flatwall'), (4, 0, 0), (math.pi / 2, 0, math.pi / 2))
-scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 1.6
+ortho('flatwall', (4, 0, 0), 1.6, (math.pi / 2, 0, math.pi / 2))
 wall = shape('flatwall', lambda bm: [setattr(v, 'co', (0, v.co.x, v.co.y))
     for v in bmesh.ops.create_grid(bm, size=1, calc_uvs=True)['verts']], (0, 0, 0))
 wall.inputs['Base Color'].default_value, wall.inputs['Metallic'].default_value = (1, 1, 1, 1), 1
@@ -5596,8 +5581,7 @@ changing()
 # An orthographic view projects in parallel: two unit squares, one 3 units further, cover alike (64 / 3)^2 pixels in a
 # final render through an ORTHO camera and in an orthographic viewport, which as in modeling sees behind its pivot too
 scene = opened('ortho')
-scene.camera = add(bpy.data.cameras.new('ortho'), (0, 0, 2))
-scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 3
+ortho('ortho', (0, 0, 2), 3)
 for name, location, size in (('near', (-0.6, 0, 0), 1), ('far', (0.6, 0, -3), 1), ('behind', (0, 0.9, 3), 0.4)):
     square = plane(name, 0, 0, size)
     square.inputs['Base Color'].default_value, square.inputs['Emission Strength'].default_value = (0, 0, 0, 1), 1
@@ -6067,8 +6051,7 @@ def passed():
         ((glow, veil), 0.5, 0.25))
     shown, lit, was = bpy.context.window.scene, opened('passed', sky=(0, 0, 0)), preferences.device
     lit.flex_restir, lit.flex_samples, lit.render.resolution_x, lit.render.resolution_y = False, 256, 64, 64
-    lit.camera = add(bpy.data.cameras.new('passed'), (3.5, 0, 5), into=lit)
-    lit.camera.data.type, lit.camera.data.ortho_scale = 'ORTHO', 8
+    ortho('passed', (3.5, 0, 5), 8, into=lit)
     sun = add(bpy.data.lights.new('passed', 'SUN'), (0, 0, 3), into=lit).data
     def shaded(tree, shader, factor):  # The output of a shader, or of two added, or mixed by the factor
         if isinstance(shader[0], str):
@@ -6118,8 +6101,7 @@ def alphas():
         0.25), (0.5, 'image', 'image', 0.5, 0.5))  # The factor, None added; the Alphas; what it passes and covers
     shown, lit, was = bpy.context.window.scene, opened('alphas', sky=(0, 0, 0)), preferences.device
     lit.flex_restir, lit.flex_samples, lit.render.resolution_x, lit.render.resolution_y = False, 256, 48, 48
-    lit.camera = add(bpy.data.cameras.new('alphas'), (2.5, 0, 5), into=lit)
-    lit.camera.data.type, lit.camera.data.ortho_scale = 'ORTHO', 6
+    ortho('alphas', (2.5, 0, 5), 6, into=lit)
     sun = add(bpy.data.lights.new('alphas', 'SUN'), (0, 0, 3), into=lit).data
     picture = bpy.data.images.new('alphas', 1, 1, alpha=True)
     picture.pixels.foreach_set((1, 1, 1, 0.5))
@@ -6562,8 +6544,7 @@ def leak_mesh(name, make, smooth, tilt=None):  # Of the white material, smooth o
     return add(data, (0, 0, 0))
 lamp = add(bpy.data.lights.new('leak light', 'POINT'), (-1, 5, 0))
 lamp.data.energy, lamp.data.shadow_soft_size, lamp.visible_camera = 100, 0.05, False
-scene.camera = add(bpy.data.cameras.new('leak camera'), (3, 0, 0), (math.radians(90), 0, math.radians(90)))
-scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 2
+ortho('leak camera', (3, 0, 0), 2, (math.radians(90), 0, math.radians(90)))
 def grid(bm):  # 2 x 2 in the x = 0 plane, facing +x
     bmesh.ops.create_grid(bm, x_segments=8, y_segments=8, size=1)
     bmesh.ops.rotate(bm, verts=bm.verts, matrix=Matrix.Rotation(math.radians(90), 3, 'Y'))
@@ -6624,8 +6605,8 @@ for k in (1, 64):
 # albedo 1 there too, by every way within 1%
 scene = opened('enclosed hair')
 scene.flex_denoise, scene.flex_restir = False, False
-scene.camera = add(bpy.data.cameras.new('enclosed hair'), (0, -50, 0), (math.pi / 2, 0, 0))
-scene.camera.data.type, scene.camera.data.ortho_scale, scene.camera.data.clip_end = 'ORTHO', 1, 200
+ortho('enclosed hair', (0, -50, 0), 1, (math.pi / 2, 0, 0))
+scene.camera.data.clip_end = 200
 strand = bpy.data.hair_curves.new('white strand')
 strand.add_curves([4])
 strand.points.foreach_set('position', [c for z in range(4) for c in (0, 0, 20 * z - 30)])  # 1 of 60 seen at 89
@@ -6685,8 +6666,7 @@ slab.visible_camera = False  # Its face toward the wall at y = 0, solidified beh
 matte, diffuse = surfaced('matte', 'ShaderNodeBsdfDiffuse')
 diffuse.inputs['Color'].default_value = (0.8, 0.8, 0.8, 1)
 gridded('slab wall', 6, matte, (0, 1.5, 0), (math.pi / 2, 0, 0))
-scene.camera = add(bpy.data.cameras.new('emissive slab'), (0, -3, 0), (math.pi / 2, 0, 0))
-scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 8
+ortho('emissive slab', (0, -3, 0), 8, (math.pi / 2, 0, 0))
 c = (numpy.arange(SIZE) + 0.5) / SIZE * 8 - 4
 x, z = (a.ravel() for a in numpy.meshgrid(c, c))
 wall = numpy.column_stack((x, numpy.full(x.size, 1.5), z))
@@ -6858,8 +6838,7 @@ def branched():  # A Script node's ifs and loops
         links.new(script.outputs['Color'], light.inputs['Color'])
     lit('    float y = 0, z = 3, w;\n    if (Fac < 0.5) y = 2 * Fac; else { y = 1 - Fac; z = 4; }\n'
         '    if (Fac < 0.5) w = 0.25; else w = exp(1000 * (0.5 - Fac)) / 2;\n    Color = color(y, z / 8, w);\n')
-    chosen.camera = add(bpy.data.cameras.new('branched camera'), (0, 0, 0), into=chosen)
-    chosen.camera.data.type, chosen.camera.data.ortho_scale, chosen.camera.location = 'ORTHO', 1, (0, 0, 1)
+    ortho('branched camera', (0, 0, 1), 1, into=chosen)
     f = (numpy.arange(SIZE) + 0.5) / SIZE
     due = numpy.stack((numpy.where(f < 0.5, 2 * f, 1 - f), numpy.where(f < 0.5, 3 / 8, 4 / 8)), 1)
     left, right = numpy.r_[3:SIZE // 2 - 3], numpy.r_[SIZE // 2 + 3:SIZE - 3]  # Off the edges and the switch
@@ -7385,8 +7364,7 @@ stepped()
 def triangled():  # OSL triangle globals
     shown, lit, was = bpy.context.window.scene, opened('osl triangle', sky=(0, 0, 0)), preferences.device
     lit.flex_restir = False
-    lit.camera = add(bpy.data.cameras.new('osl triangle camera'), (0, 0, 0), into=lit)
-    lit.camera.data.type, lit.camera.data.ortho_scale, lit.camera.location = 'ORTHO', 2, (0, 0, 5)
+    ortho('osl triangle camera', (0, 0, 5), 2, into=lit)
     corners = numpy.array(((-0.9, -0.7, 0), (0.8, -0.6, 0), (-0.2, 0.9, 0)))
     mesh = bpy.data.meshes.new('osl triangle')
     mesh.from_pydata(corners.tolist(), [], [(0, 1, 2)])
@@ -7476,8 +7454,7 @@ def noised():  # OSL noise()
     shown, lit, was = bpy.context.window.scene, opened('osl noise', sky=(0, 0, 0)), preferences.device
     lit.flex_restir, lit.flex_samples = False, 16
     lit.render.resolution_x = lit.render.resolution_y = 32
-    lit.camera = add(bpy.data.cameras.new('osl noise camera'), (0, 0, 0), into=lit)
-    lit.camera.data.type, lit.camera.data.ortho_scale, lit.camera.location = 'ORTHO', 2, (0, 0, 1)
+    ortho('osl noise camera', (0, 0, 1), 2, into=lit)
     nodes, links = square('osl noise', lit)
     light = nodes.new('ShaderNodeEmission')
     links.new(light.outputs[0], nodes['Material Output'].inputs['Surface'])
@@ -7552,8 +7529,7 @@ def noisier():  # OSL pnoise() and the noises "simplex" and "gabor"
     shown, lit, was = bpy.context.window.scene, opened('osl noisier', sky=(0, 0, 0)), preferences.device
     lit.flex_restir, lit.flex_samples = False, 16
     lit.render.resolution_x = lit.render.resolution_y = 32
-    lit.camera = add(bpy.data.cameras.new('osl noisier camera'), (0, 0, 0), into=lit)
-    lit.camera.data.type, lit.camera.data.ortho_scale, lit.camera.location = 'ORTHO', 2, (0, 0, 1)
+    ortho('osl noisier camera', (0, 0, 1), 2, into=lit)
     nodes, links = square('osl noisier', lit)
     light = nodes.new('ShaderNodeEmission')
     links.new(light.outputs[0], nodes['Material Output'].inputs['Surface'])
@@ -7848,8 +7824,8 @@ for scene.flex_restir in (False, True):
 # without ReSTIR; without dispersion, the d line's alone
 scene = opened('prism', sky=(0, 0, 0))
 scene.render.resolution_x = scene.render.resolution_y = 32
-scene.camera = add(bpy.data.cameras.new('prism'), (-3, 0, 0), (math.pi / 2, 0, -math.pi / 2))
-scene.camera.data.type, scene.camera.data.ortho_scale, scene.flex_samples = 'ORTHO', 0.2, 1024
+ortho('prism', (-3, 0, 0), 0.2, (math.pi / 2, 0, -math.pi / 2))
+scene.flex_samples = 1024
 scene.flex_restir, scene.cycles.max_bounces = False, 16
 turn, corners = math.asin(0.75) - math.pi / 6, [(0, 3 ** -0.5), (-0.5, -0.5 * 3 ** -0.5), (0.5, -0.5 * 3 ** -0.5)]
 def prismed(bm):  # Its x, z corners around the centroid, along y
