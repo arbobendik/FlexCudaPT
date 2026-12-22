@@ -15,6 +15,10 @@ template <int T, int X, int Y, int Z, int D> static __device__ float3 _slang_sel
     ConstF3<T, X, Y, Z, D> a, float3 b) { return _slang_select(c, float3(a), b); }
 template <int T, int X, int Y, int Z, int D> static __device__ float3 _slang_select(bool c, float3 a,
     ConstF3<T, X, Y, Z, D> b) { return _slang_select(c, a, float3(b)); }
+#define COMPARE(op) template <int T, int X, int Y, int Z, int D> static __device__ bool3 operator op( \
+    ConstF3<T, X, Y, Z, D> a, float3 b) { return {a.x op b.x, a.y op b.y, a.z op b.z}; }
+COMPARE(>) COMPARE(==)
+#undef COMPARE
 #endif
 struct FKHit { float2 uv; unsigned instance_index, triangle_index, is_point_light; float distance; };
 struct FKRay { float3 origin, unit_direction; };
