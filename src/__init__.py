@@ -4305,12 +4305,16 @@ class Flex(bpy.types.RenderEngine):
                 # Its rows, its power that of its emission unshaped a unit away, as a hint takes
                 # it, and its cone along -z, and its emission; moved, its rows alone, but a spot's or a shaped area
                 # light's, whose program holds its axis: all anew
-                if moved and (light.type == 'SPOT' or light.type == 'AREA' and light.spread < math.pi or axial):
-                    return self.start(depsgraph, keeping)
+                name = ob.name_full, *instance.persistent_id
+                if moved and (light.type == 'SPOT' or light.type == 'AREA' and light.spread < math.pi or axial
+                        or light.type == 'AREA' and light.normalize and name in self.named and not math.isclose(
+                        numpy.linalg.norm(numpy.cross(a, b)), numpy.linalg.norm(numpy.cross(*(row[:3] for row in
+                        self.lights[4 * self.named.index(name) + 1:][:2]))), rel_tol=1e-6)):  # Scaled: of its watts
+                    return self.start(depsgraph, keeping)  # another radiance
                 lights += [(*(SUN_FAR * z if light.type == 'SUN' else instance.matrix_world.translation), radius),
                     (*a, ellipse or soft), (*b, math.pi * lamp_power(unshaped, 1e-3 * radiance * sum(light.color)) * area),
                     (*-z, math.cos(light.spot_size / 2) if light.type == 'SPOT' else 1 if light.type == 'AREA' else -1)]
-                named.append((ob.name_full, *instance.persistent_id))
+                named.append(name)
                 if not moved: lit.append(tabled([program([*BLACK[:4], emission, *BLACK[5:]])], ob))
                 continue
             passes = numpy.array([slot.material and slot.material.pass_index or 0 for slot in ob.material_slots] or [0])
