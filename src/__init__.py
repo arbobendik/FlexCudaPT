@@ -126,6 +126,8 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'DISPERSION': lambda k: k, 'WORLD_PATH': None, 'TRIANGLE': None, 'NOISE_EXTRA': None,
     'COAT': lambda coat: coat, 'LOOP': None, 'CARRIED': None, 'NEXT': None, 'GUIDED': None, 'DLSS_GUIDED': None, 'FOOTPRINT': None,
     'LAMP': None, 'CLOSURES': None, 'IES': None, 'CAMERA_MEDIUM': None, 'MANIFOLD': None}
+NAMES = [*OPS]  # Of each step by its code, and back
+CODES = {name: code for code, name in enumerate(OPS)}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT')
 # Surface: expressions of its normal, albedo, metallic, roughness, emissive, transparency, ior, specular tint, specular
 # level, coverage, absorption, density, scattering color, translucent color, sheen color and roughness, and anisotropy,
@@ -1214,7 +1216,7 @@ def emit(expression, ops, textures, texels, alphas, uses, slots=None, shift=None
     key = shift, expression_key(expression, keys)
     if name != 'SHIFT' and key in (uses if slots is None else slots):
         if slots is None: uses[key][0] += 1
-        else: ops.append(([*OPS].index('LOAD'), slots[key], 0, 0))
+        else: ops.append((CODES['LOAD'], slots[key], 0, 0))
         return uses[key][1]
     if name == 'UNASSOCIATE':
         return emit(('DIVIDE', *operands) if operands[1][-1].key in alphas else operands[0], ops, textures, texels,
@@ -1231,9 +1233,9 @@ def emit(expression, ops, textures, texels, alphas, uses, slots=None, shift=None
                 raise ValueError('Flex: a loop step of no run, too many or no such values, nested or of a shared tag')
             for k, part in enumerate(operands[3:]):
                 emit(part, ops, textures, texels, alphas, uses, slots, shift, keys)
-                if k + 1 == operands[2]: ops.append(([*OPS].index('LOOP'), operands[1], operands[2], 0))
-            ops.append(([*OPS].index('NEXT'), 0, operands[2], 0))
-        ops.append(([*OPS].index('CARRIED'), operands[0], 0, 0))
+                if k + 1 == operands[2]: ops.append((CODES['LOOP'], operands[1], operands[2], 0))
+            ops.append((CODES['NEXT'], 0, operands[2], 0))
+        ops.append((CODES['CARRIED'], operands[0], 0, 0))
         if slots is None: uses[key] = [1, numpy.ones(3)]
         elif uses[key][0] > 1: slots[key] = len(slots); ops[-1] = (*ops[-1], None, slots[key])
         return numpy.ones(3)
@@ -1257,7 +1259,7 @@ def emit(expression, ops, textures, texels, alphas, uses, slots=None, shift=None
     values = [operand if k == own else uses[shift, expression_key(operand, keys)][1] if k == kept
         else emit(operand, ops, textures, texels, alphas, uses, slots, operands[0] if name == 'SHIFTED' and k
         else shift, keys) for k, operand in enumerate(operands)]
-    code = [*OPS].index(name) | (own is not None) * (IMMEDIATE | LEFT * (own == 0)) | (kept is not None) * (FROM
+    code = CODES[name] | (own is not None) * (IMMEDIATE | LEFT * (own == 0)) | (kept is not None) * (FROM
         | FIRST * (kept == 0))
     ops.append((code, *(payload[:3] if own is None else triple(operands[own]).astype('f').view('I')))
         + (() if kept is None else (held[kept], None)))
@@ -3056,7 +3058,7 @@ def shade(material, program, filler=False):
         reads = [*parts, alpha]
         closure = program(program(parts, reads, emitted=False), reads, cut=False)
         shut = shut and bool(closure[2] & 1)
-        prefix.append(([*OPS].index('CLOSURES'), closure[1], program([*BLACK[:4], weight, *BLACK[5:]])[1], len(mixed)))
+        prefix.append((CODES['CLOSURES'], closure[1], program([*BLACK[:4], weight, *BLACK[5:]])[1], len(mixed)))
     whole = attribute[:]  # Covering whole, its closures' Alphas in their weights
     if prefix and any(nonzero(fold(('SUBTRACT', 1, alpha))) for *_, alpha in mixed): whole[9] = 1
     # Cut first, so the bakes the cut makes come before the row
@@ -3625,7 +3627,7 @@ class Flex(bpy.types.RenderEngine):
             if len(surface) == 16 and not marks(surface[14], 'SHEEN'): surface = surface[:14]
             if len(surface) == 14 and not marks(surface[13], 'TRANSLUCENT'): surface = surface[:13]
             emit(surface, [], textures, texels, alpha, uses, keys=keyed)
-            load = [*OPS].index('LOAD')
+            load = CODES['LOAD']
             # The slots a step reads, by a LOAD or as its operand, and keeps its result in, numbered once per value
             reads = lambda op: [op[1]] if op[0] == load else [op[4]] if len(op) > 4 and op[4] is not None else []
             keeps = lambda op: [op[5]] if len(op) > 4 and op[5] is not None else []
@@ -3637,10 +3639,10 @@ class Flex(bpy.types.RenderEngine):
                 slots.clear()
                 emitted = emit(surface, ops, textures, texels, alpha, uses, slots, keys=keyed)
                 last = {slot: k for k, op in enumerate(ops[first:], first) for slot in reads(op)}
-                ends = [k for k in range(first, len(ops)) if ops[k][0] == [*OPS].index('NEXT')]  # Each loop's: what it
-                for start, end in zip([k for k in range(first, len(ops)) if ops[k][0] == [*OPS].index('LOOP')], ends):
+                ends = [k for k in range(first, len(ops)) if ops[k][0] == CODES['NEXT']]  # Each loop's: what it
+                for start, end in zip([k for k in range(first, len(ops)) if ops[k][0] == CODES['LOOP']], ends):
                     last.update({s: end for s, k in last.items() if start < k < end})  # reads kept to its last run
-                carried = max([op[2] for op in ops[first:] if op[0] == [*OPS].index('LOOP')], default=0)
+                carried = max([op[2] for op in ops[first:] if op[0] == CODES['LOOP']], default=0)
                 taken, renamed, stored, crowded = set(), {}, {}, set()
                 for k in range(first, len(ops)):
                     for slot in keeps(ops[k]):
@@ -4166,7 +4168,7 @@ class Flex(bpy.types.RenderEngine):
             textures
         if not shaded:  # The texels the materials' programs read first, then those only bakes read, flagged in bit 30;
             starts = numpy.cumsum([0, *map(len, texels)])[:-1] // 4  # the images they read apart, by their index,
-            read = {texel for code, texel, _, height in ops if [*OPS][code & CODE] in (*READS, 'GRID', 'IES')  # in 31
+            read = {texel for code, texel, _, height in ops if NAMES[code & CODE] in (*READS, 'GRID', 'IES')  # in 31
                 and not height >> 28 & 1}
             image = {entry[0]: entry[1:3] for key, entry in textures.items() if isinstance(key, tuple)}  # Width, height
             apart = [1 if k > 0 and first not in read else 2 if first in image and len(entry) else 0  # An empty entry
@@ -4188,14 +4190,14 @@ class Flex(bpy.types.RenderEngine):
             formats = {first: compact(entry) for first, entry, side in zip(starts, texels, apart)  # Bits 26 and 27: 2
                 if side == 2 and not image[first][1] >> 26 & 1 and first not in derived}  # halves, 3 16-bit UNORM
             form = lambda first: formats[first][1] << 26 if first in formats else 0
-            chained = {texel for code, texel, width, _ in ops if [*OPS][code & CODE] in ('IMAGE_LINEAR', 'ALPHA_LINEAR')
+            chained = {texel for code, texel, width, _ in ops if NAMES[code & CODE] in ('IMAGE_LINEAR', 'ALPHA_LINEAR')
                 and width >> 20 != 2048}  # Read by a ray's cone at some level: a mip chain, flagged in bit 31 of width
             at, counts = {}, [0, 0, 0]
             for first, entry, side in zip(starts, texels, apart):
                 at[first], counts[side] = (counts[side], side), counts[side] + (len(entry) // 4 if side < 2 else 1)
             def relocated(ops):  # Of their reads' and tiles' firsts, those piped apart flagged
                 return [(code, at[texel][0], width, height | at[texel][1] << 30 | form(texel))
-                    if (code == 0 or [*OPS][code & CODE] in (*READS, 'GRID', 'IES')) and not height >> 28 & 1
+                    if (code == 0 or NAMES[code & CODE] in (*READS, 'GRID', 'IES')) and not height >> 28 & 1
                     else (code, texel, width, height)
                     for code, texel, width, height in ops]
             ops[:], aside[0][:] = relocated(ops), relocated(aside[0])
@@ -4212,11 +4214,11 @@ class Flex(bpy.types.RenderEngine):
                 entry for entry, side in zip(texels, apart) if side == 1]
         piped, rows = self.piped if shaded else counts[0], len(ops)
         bakes, again = [k + rows for k in bakes], [k + rows for k in again]  # The bakes' steps after the materials'
-        ops = [(code, texel + piped, width, height & ~(1 << 28)) if (code == 0 or [*OPS][code & CODE] in READS)
+        ops = [(code, texel + piped, width, height & ~(1 << 28)) if (code == 0 or NAMES[code & CODE] in READS)
             and height >> 28 & 1 else (code, texel, width, height) for code, texel, width, height in ops + aside[0]]
         if not shaded: self.meshed = bool(varying or lone), sum(map(len, hairs)), bool(volumes)
         sole, strands, media = self.meshed  # Steps alone read no mesh: as in the scene last piped
-        ops += [([*OPS].index(name), 0, 0, 0) for name, any in (('MEDIUM', sole),
+        ops += [(CODES[name], 0, 0, 0) for name, any in (('MEDIUM', sole),
             ('CURVES', strands), ('WORLD', box), ('SKY', grid[0]), ('PANORAMA', panoramic),
             ('WORLD_PATH', world_path), ('GUIDED', self.denoising), ('DLSS_GUIDED', self.denoising == 3),
             ('LAMP', lights), ('CAMERA_MEDIUM', media or box), ('MANIFOLD', has_caster and self.manifold != 0)) if any]
@@ -4228,7 +4230,7 @@ class Flex(bpy.types.RenderEngine):
                     or any(entry[2] >> 26 & 2 for key, entry in textures.items()  # and no image a Bump now
                     if isinstance(key, tuple) and key[0] in derived):  # differentiates stays compacted
                 return self.start(depsgraph, keeping)
-            read = {texel for code, texel, *_ in ops if [*OPS][code & CODE][:5] in ('IMAGE', 'ALPHA')}  # The tables
+            read = {texel for code, texel, *_ in ops if NAMES[code & CODE][:5] in ('IMAGE', 'ALPHA')}  # The tables
             tables = {key: [] for key, entry in textures.items()
                 if not isinstance(key, (tuple, Bake)) and entry[0] in read}
             # read, rebuilt from their evaluated nodes; their means, which the hints take, as the renderer has them
@@ -4327,7 +4329,7 @@ class Flex(bpy.types.RenderEngine):
     def unidirectional(self, ortho, panoramic, dlss):
         reasons = [reason for reason, has in (
             ('hair', any(-2 ** 31 < i < 0 for i in self.slots)),
-            ('Light Path or Light Falloff nodes', any(c & CODE == [*OPS].index('LIGHT_PATH') for c in self.shape[0])),
+            ('Light Path or Light Falloff nodes', any(c & CODE == CODES['LIGHT_PATH'] for c in self.shape[0])),
             ('objects hidden from the camera or shadows', any(not shadowed or not seen and getattr(
                 bpy.data.objects.get(name), 'type', None) != 'LIGHT' for name, (seen, shadowed, *_) in
                 self.visible[1].items())),  # A lamp hidden from the camera alike in both, as camera rays see no lamp
