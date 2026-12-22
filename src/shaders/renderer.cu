@@ -1261,6 +1261,43 @@ template <bool HOT> __device__ __forceinline__ Surface occludedShade(const Scene
         return surface;
     }
 }
+__device__ float splineSlope(float t, int k) { // spline()'s derivative
+    return k == 0 ? -(1 - t) * (1 - t) / 2 : k == 1 ? t * (1.5f * t - 2) : k == 2 ? t * (1 - 1.5f * t) + 0.5f
+        : t * t / 2;
+}
+// Of an image's read or a bake's at the point a, the derivatives of its color along a.x and a.y: exactly those of its
+// four texels' bilinear blend or sixteen's spline, as read in software; through a texture's 8-bit weights, NaN
+__device__ void imageSlope(const Shading& x, unsigned code, const Op& op, float3 a, float3 g[2]) {
+    const bool baked = code == BAKED, alpha = code == ALPHA || code == ALPHA_LINEAR || code == ALPHA_CUBIC;
+    const int width = baked ? op.width : op.width & 0xFFFFF, height = op.height & 0xFFFFFF;
+    const bool repeat = !baked && (op.height >> 24 & 3) == 0, linear = code == IMAGE_LINEAR || code == ALPHA_LINEAR;
+    const unsigned long long image = !baked && op.height >> 31 ? x.scene.images[2 * op.texel] : 0;
+    const float px = (repeat ? wrap(a.x) : a.x) * width - 0.5f, py = (repeat ? wrap(a.y) : a.y) * height - 0.5f;
+    const int i = int(floorf(px)), j = int(floorf(py));
+    const auto at = [&](int u, int v) {
+        if (!baked) {
+            const float4 c = texel(x.scene, op, image, u, v);
+            return alpha ? make_float3(1, 1, 1) * c.w : make_float3(c.x, c.y, c.z);
+        }
+        const auto edged = [&](int k, int n) { return op.height >> 29 & 1 ? (k % n + n) % n : min(max(k, 0), n - 1); };
+        const ushort4 h = ((const ushort4*)(x.scene.texels + op.texel))[edged(v, height) * width + edged(u, width)];
+        return make_float3(__half2float(__ushort_as_half(h.x)), __half2float(__ushort_as_half(h.y)),
+            __half2float(__ushort_as_half(h.z)));
+    };
+    g[0] = g[1] = make_float3(0, 0, 0);
+    if (baked ? op.height >> 27 & 1 : linear && op.height >> 31 && op.width >> 20 != 2047)
+        g[0] = g[1] = make_float3(NAN, NAN, NAN);
+    else if (baked || linear) {
+        const float fx = px - i, fy = py - j;
+        g[0] = mix(at(i + 1, j) - at(i, j), at(i + 1, j + 1) - at(i, j + 1), fy) * width;
+        g[1] = (mix(at(i, j + 1), at(i + 1, j + 1), fx) - mix(at(i, j), at(i + 1, j), fx)) * height;
+    } else if (code == IMAGE_CUBIC || code == ALPHA_CUBIC)
+        for (int k = 0; k < 16; ++k) {
+            const float3 c = at(i + k % 4 - 1, j + k / 4 - 1);
+            g[0] = g[0] + c * (splineSlope(px - i, k % 4) * spline(py - j, k / 4) * width);
+            g[1] = g[1] + c * (spline(px - i, k % 4) * splineSlope(py - j, k / 4) * height);
+        }
+}
 // Surface of an instance's triangle at its barycentrics; at a hot call site, as there
 template <bool HOT = false> __device__ __forceinline__ Surface shade(const Scene& scene, unsigned instance,
     unsigned triangle, float s, float t, float3 normal, float3 direction, const Ray& ray, bool emission = false,
