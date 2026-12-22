@@ -3,6 +3,7 @@
 #include "native.h"
 #include "environment.h"
 #include <cstdio>
+#include <fstream>
 int main() {
     std::vector<Op> ops(29, Op{});
     for (unsigned k = 0; k < 13; ++k) ops[k].code = ops[14 + k].code = PUSH;
@@ -27,5 +28,32 @@ int main() {
         && near(row[8].y, 0.75 * high / (0.875 * high + 0.125 * low)) && cdf[8].y > 0 && cdf[2 * 9 + 8].y > 0;
     std::printf("world CDF of a sun past a half's range: cell %g, beside it %g, row %g%s\n", row[3].y, row[4].y,
         row[8].y, sun ? "" : "  FAILED");
-    return !same || !sun;
+    // The cache's native sets, 1000 bytes each, under falling limits: the oldest goes first, but not one a helper holds
+    // nor one used within a day, over the limit or not; an earlier version's are neither counted nor removed
+    using Clock = std::filesystem::file_time_type::clock;
+    char directory[] = "/tmp/flex-bound-XXXXXX";
+    const std::string sets = std::string(mkdtemp(directory)) + "/" + NATIVE_SET;
+    const std::string held = sets + "held.ptx", used = sets + "used.ptx";
+    const std::string ptxs[] = {directory + std::string("/flex-native-0.ptx"), held, used, sets + "3.ptx",
+        sets + "2.ptx"};
+    const char* const parts[] = {"", ".regen", ".wave", ".modules"};
+    for (unsigned days = 6; const std::string& ptx : ptxs) {
+        for (const char* part : parts) {
+            std::ofstream(ptx + part) << std::string(250, ' ');
+            std::filesystem::last_write_time(ptx + part, Clock::now() - std::chrono::hours(24 * days));
+        }
+        --days;
+    }
+    std::filesystem::last_write_time(used + ".modules", Clock::now()); // As a renderer takes it
+    flock(open((held + ".lock").c_str(), O_CREAT | O_RDWR, 0644), LOCK_EX);
+    std::string bounds; // Per limit, each set's files left
+    for (const size_t limit : {4000, 3500, 0}) {
+        boundNative(directory, limit), bounds += ' ';
+        for (const std::string& ptx : ptxs) bounds += std::to_string(std::count_if(std::begin(parts), std::end(parts),
+            [&](const char* part) { return std::filesystem::exists(ptx + part); }));
+    }
+    const bool bounded = bounds == " 44444 44404 44400";
+    std::filesystem::remove_all(directory);
+    std::printf("native sets kept under three limits:%s%s\n", bounds.c_str(), bounded ? "" : "  FAILED");
+    return !same || !sun || !bounded;
 }
