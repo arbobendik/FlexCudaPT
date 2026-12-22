@@ -225,6 +225,7 @@ class Viewport:  # Stands in for the engine instance Blender creates for a viewp
     trace = engine.trace
     ask = engine.ask  # trace's two halves, which an F12 calls apart
     answer = engine.answer
+    unidirectional = engine.unidirectional
     name_skipped = engine.name_skipped
     view_update = engine.view_update
     view_draw = engine.view_draw
@@ -232,6 +233,7 @@ class Viewport:  # Stands in for the engine instance Blender creates for a viewp
     shared = open(os.memfd_create('flex'), 'rb', 0)
     mapped = None  # The sums' map answer() reads, as the engine's own __init__ sets it before spawning
     skipped = set()  # Of SKIPPED, those reported
+    fallen = []  # Why its views are path traced where bidirectional tracing was asked
     pace = 0  # As spawn sets it
     texture = None  # As the engine's own __init__ sets it
     __init__ = engine.spawn
@@ -8609,3 +8611,25 @@ for name, changed in (('tangents', bpy.data.materials['kept maps']), ('world', s
     kept.requests = io.BytesIO()
     kept.start(updated(bpy.context.evaluated_depsgraph_get(), changed, is_updated_transform=False), True)
     assert kept.requests.getvalue()[:4] == struct.pack('<I', flex.SCENE), ('kept maps', name)
+
+# A kept viewport traces light paths from its world's image as one anew, bit for bit, once a material's value changed,
+# which leaves the world as it was, on both backends
+scene = opened('kept sky light')
+scene.camera = add(bpy.data.cameras.new('kept sky light'), (0, 0, 3))
+picture = scene.world.node_tree.nodes.new('ShaderNodeTexEnvironment')
+picture.image = bpy.data.images.new('kept sky light', 8, 4, float_buffer=True)
+picture.image.pixels.foreach_set([c for k in range(32) for c in (k % 5, k % 3, k % 7, 1)])
+scene.world.node_tree.links.new(picture.outputs['Color'], scene.world.node_tree.nodes['Background'].inputs[0])
+ground = shape('kept sky light', lambda bm: bmesh.ops.create_grid(bm, size=2), (0, 0, 0)).inputs['Base Color']
+shape('kept sky roof', lambda bm: bmesh.ops.create_cube(bm, size=1), (0.7, 0, 1))
+scene.flex_samples, scene.flex_denoise, scene.flex_restir, scene.flex_light_paths = 4, False, False, True
+device = preferences.device
+for preferences.device in ('VULKAN', 'OPTIX'):
+    ground.default_value = (0.8, 0.8, 0.8, 1)
+    view_of(held := Viewport(), bpy.context.evaluated_depsgraph_get())
+    ground.default_value = (0.2, 0.5, 0.8, 1)
+    shown = view_of(held, edited(bpy.data.materials['kept sky light']))
+    anew = view_of(Viewport(), bpy.context.evaluated_depsgraph_get())
+    print('KEPT SKY LIGHT', preferences.device, abs(shown - anew).max(), abs(shown - anew).mean(), flush=True)
+    assert not held.fallen and numpy.array_equal(shown, anew), ('kept sky light', preferences.device)
+preferences.device = device
