@@ -204,7 +204,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     CUcontext cuda;
     OptixDeviceContext context;
     CHECK(cuInit(0));
-    CHECK(cuCtxCreate(&cuda, nullptr, 0, 0));
+    CHECK_OF(cuCtxCreate(&cuda, nullptr, 0, 0), size_t(512) << 20); // About what it takes
+    if (size_t total; true) CHECK(cuMemGetInfo(&memory_had, &total));
+    memory_free = memory_had;
+    if (argv[1] && !std::strcmp(argv[1], "free")) // Probe: whether its device has the MiB given free
+        return memory_had >> 20 < std::strtoull(argv[2], nullptr, 10);
     CHECK(optixInit());
     CHECK(optixDeviceContextCreate(cuda, nullptr, &context));
     // Require RT cores
