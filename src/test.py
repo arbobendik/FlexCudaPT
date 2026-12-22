@@ -8853,3 +8853,32 @@ def filmed():
     scene, preferences.device = kept, device
     bpy.context.window.scene = scene
 filmed()
+
+# Traced bidirectionally, a wall right before a light keeps all its light: a sphere lamp of radius 0.05 in a box,
+# touching its wall, or a glowing face 2e-5 off it, lights the box and nothing of the room around it, exactly 0 on both
+# devices, where light paths starting within 1e-4 of the wall passed it, 6.8e-4 of the lamp's and all of the face's
+# near side's. A glowing face or an area lamp lying in the wall still lights the box as path traced
+scene = opened('touched', (0, 0, 0))
+scene.camera = add(bpy.data.cameras.new('touched view'), (0, 0, 0), (math.pi / 2, 0, -math.pi / 2))
+for name, size in (('touched box', 1), ('touched room', 4)):
+    shape(name, lambda bm: bmesh.ops.create_cube(bm, size=size), (-0.5, 0, 0))
+glow = shape('touched glow', lambda bm: bmesh.ops.create_grid(bm, size=0.1), (0, 0, 0), (0, math.pi / 2, 0))
+glow.inputs['Base Color'].default_value, glow.inputs['Emission Color'].default_value = (0, 0, 0, 1), (1, 1, 1, 1)
+glow.inputs['Emission Strength'].default_value = 20
+ball, panel = (add(bpy.data.lights.new(f'touched {kind}', kind), (0, 0, 0), (0, math.pi / 2, 0)) for kind in ('POINT',
+    'AREA'))
+ball.data.energy, ball.data.shadow_soft_size, ball.data.use_soft_falloff = 100, 0.05, False
+panel.data.energy, panel.data.size = 10, 0.2
+lights = ball, bpy.data.objects['touched glow'], panel
+scene.flex_denoise, scene.flex_restir = False, False
+for preferences.device in ('OPTIX', 'VULKAN'):
+    for light, x, outside in ((0, -0.050001, True), (1, -2e-5, True), (1, 0, False), (2, 0, False)):
+        for k, ob in enumerate(lights): ob.hide_render = k != light
+        lights[light].location.x, scene.camera.location.x, seen = x, -0.9, []
+        for scene.flex_light_paths in (False, True): seen.append(render())
+        scene.camera.location.x = 0.5
+        past = render().max() if outside else 0
+        print('TOUCHED', preferences.device, light, x, *(float(pixels.mean()) for pixels in seen), past, flush=True)
+        assert not numpy.array_equal(*seen) and numpy.isclose(seen[1].mean(), seen[0].mean(), rtol=0.02) and past == 0, (
+            'light at a wall', preferences.device, light, x)
+preferences.device = device
