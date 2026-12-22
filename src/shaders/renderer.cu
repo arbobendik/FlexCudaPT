@@ -45,6 +45,7 @@ constexpr unsigned LOBE_NONE = 3u;
 constexpr unsigned LOBE_SHEEN_VELVET = 4u;  // The sheen or velvet lobe, which Light Path reads as a diffuse reflection
 constexpr unsigned LOBE_COAT = 5u;  // The coat's, a glossy reflection
 constexpr unsigned LOBE_TOON = 6u;  // The toon lobe, which Light Path reads as a diffuse reflection
+constexpr unsigned LOBE_SAMPLED = 7u;  // A light's sample, of no kind of ray, nor a camera's
 constexpr unsigned LOBE_ESCAPE = 8u;  // Flagging an escape's lobe, for the denoising guides (FlexKernels' walk)
 #ifdef BDPT_MODULE // Flagging a light path's vertex's lobe, which no camera path reaches (FlexKernels' bdpt)
 constexpr unsigned LOBE_LIGHT = 16u;
@@ -1018,6 +1019,8 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
         CASE(DISPERSION) break;
         CASE(COAT) break;
         CASE(DENSE) break;
+        CASE(ROUGH_GLASS) break;
+        CASE(METAL) break;
         CASE(CLOSURES) break;
         CASE(HAIR) top[-1] = op_HAIR(x, top[-1]); break;
         CASE(UV) *top++ = op_UV(x); break;
