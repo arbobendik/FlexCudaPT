@@ -19,7 +19,8 @@ VIEWPORT_SAMPLES = 4  # Per redraw
 RENDER_SAMPLES = 64  # At most, per update of a final render
 SLOTS = 32  # Values a program keeps for reuse, as the shader's
 SHALLOW = 40, 16  # The values on the stack and those kept that a scene's module has room for, but for one marked DEEP
-MAX_BOUNCES = 30  # Of each kind a path takes at most: FlexKernels' LAST_VERTEX, past which no path goes
+MAX_BOUNCES = 30  # Of a path with ReSTIR or of Bidirectional at most: FlexKernels' LAST_VERTEX, past which none goes
+KIND_BOUNCES = 31  # The most of one kind the walk counts, from which on it limits none
 # Operations of two operands whose step takes a constant one as its own value, flagged IMMEDIATE, and LEFT if the first
 IMMEDIATES = ('ADD', 'SUBTRACT', 'MULTIPLY', 'DOT_PRODUCT', 'MAXIMUM', 'LOGARITHM', 'DIVIDE', 'POWER', 'MINIMUM',
     'LESS_THAN', 'MODULO', 'ARCTAN2', 'CROSS_PRODUCT')
@@ -3230,11 +3231,12 @@ def quality(scene, viewport): return types.SimpleNamespace(**{name[5:]: getattr(
     for name in QUALITY})
 
 # The scene's Cycles light paths, which the viewport and renders share, as Blender holds them: the bounces of a path,
-# then of its diffuse, glossy, transmission, volume and transparent ones, each at most MAX_BOUNCES
-def light_paths(scene):
+# at most MAX_BOUNCES where ReSTIR resamples it, then of its diffuse, glossy, transmission, volume and transparent ones,
+# each at most KIND_BOUNCES
+def light_paths(scene, restir=False):
     c = scene.cycles
-    return tuple(min(getattr(c, name), MAX_BOUNCES) for name in ('max_bounces', 'diffuse_bounces', 'glossy_bounces',
-        'transmission_bounces', 'volume_bounces', 'transparent_max_bounces'))
+    return min(c.max_bounces, MAX_BOUNCES if restir else c.max_bounces), *(min(getattr(c, name), KIND_BOUNCES) for name
+        in ('diffuse_bounces', 'glossy_bounces', 'transmission_bounces', 'volume_bounces', 'transparent_max_bounces'))
 
 # The scene's settings of the renderer, in its order, for an output of width x height, which denoises on OptiX alone;
 # the viewport denoises every result, with DLSS at its Upscale Mode where it runs, else not at all, as Cycles, which
@@ -3244,7 +3246,7 @@ def settings(scene, viewport, device, width, height):
     q = quality(scene, viewport)
     chosen = viewport and scene.flex_preview_denoiser == 'DLSS'
     upscaled = chosen and not dlss and min(width, height) >= 32
-    bounces, *limits = light_paths(scene)
+    bounces, *limits = light_paths(scene, q.restir)
     return q.restir, q.decorrelation, q.neighbors, bounces, q.paths, (device == 'OPTIX') * q.denoise * (
         0 if chosen and not upscaled else 1 + viewport + upscaled), 1 << q.noise_size.bit_length() - 1, *limits, \
         q.manifold * q.manifold_guesses, q.light_paths and 1 | min(q.light_path_count, 1 << 29) << 2, \
@@ -4719,6 +4721,9 @@ class Flex(bpy.types.RenderEngine):
         if takers: takers.append((self.requests, self.process))
         configured = settings(scene, False, self.device, width, height)
         self.denoising, self.manifold = configured[5], configured[12]
+        if not k and (configured[0] or configured[13]) and scene.cycles.max_bounces > MAX_BOUNCES:
+            self.report({'WARNING'}, f'Flex: traced at most {MAX_BOUNCES} bounces of the {scene.cycles.max_bounces} asked, '
+                'the most with ReSTIR or Bidirectional')
         if view:
             self.active_view_set(view)
             matrix, _, camera = self.viewer(depsgraph)
@@ -4893,7 +4898,7 @@ class Sampling:  # Quality settings of the viewport or of renders, as Cycles' Sa
 
 def capped(self, context):  # Drawn below Cycles' Max Bounces: the most the walk takes
     if context.engine == Flex.bl_idname:
-        self.layout.label(text=f'Flex traces at most {MAX_BOUNCES} bounces of each kind', icon='INFO')
+        self.layout.label(text=f'Flex traces at most {MAX_BOUNCES} bounces with ReSTIR or Bidirectional', icon='INFO')
 
 class RENDER_PT_flex_viewport(Sampling, bpy.types.Panel):
     bl_label = 'Viewport'
