@@ -5342,6 +5342,59 @@ def mixshaded():
     bpy.context.window.scene = shown
 mixshaded()
 
+# Light passes a surface of several closures by their weights times what each passes, by a light sample's shadow ray as
+# along a path: strips of Transparent added to a black Diffuse pass its colour, white and tinted, mixed with it its
+# weight, whatever the closures' weights sum to beside an Emission, here of no strength, and two Transparents added the
+# sum of theirs. As shares of their weights' sum the shadow rays passed half of the first two, 0.5 for 0.3 of the fourth
+# and a third of the last. Against the floor past the strips: lit by a sun straight above, the strips hidden from the
+# camera, then glowing, seen through them
+def passed():
+    clear, black, glow = ('BsdfTransparent', 1, 1, 1), ('BsdfDiffuse', 0, 0, 0), ('Emission', 1, 1, 1)
+    strips = (((clear, black), None, 1), ((('BsdfTransparent', 0.8, 0.4, 0.2), black), None, (0.8, 0.4, 0.2)),
+        ((clear, black), 0.7, 0.3), ((glow, ((clear, black), 0.5)), 0.6, 0.3),
+        ((((('BsdfTransparent', 0.5, 0.5, 0.5), ('BsdfTransparent', 0.3, 0.3, 0.3)), None), black), None, 0.8))
+    shown, lit, was = bpy.context.window.scene, opened('passed', sky=(0, 0, 0)), preferences.device
+    lit.flex_restir, lit.flex_samples, lit.render.resolution_x, lit.render.resolution_y = False, 256, 48, 48
+    lit.camera = add(bpy.data.cameras.new('passed'), (2.5, 0, 5), into=lit)
+    lit.camera.data.type, lit.camera.data.ortho_scale = 'ORTHO', 6
+    sun = add(bpy.data.lights.new('passed', 'SUN'), (0, 0, 3), into=lit).data
+    def strip(name, x, z, width):  # A sheet along y of a width along x, its material's nodes and links
+        mesh = bpy.data.meshes.new(name)
+        mesh.from_pydata([(x + a * width / 2, b * 4, z) for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))], [],
+            [(0, 1, 2, 3)])
+        mesh.materials.append(material := bpy.data.materials.new(name))
+        return add(mesh, (0, 0, 0), into=lit), material.node_tree
+    def shaded(tree, shader, factor):  # The output of a shader, or of two added, or mixed by the factor
+        if isinstance(shader[0], str):
+            node = tree.nodes.new('ShaderNode' + shader[0])
+            node.inputs['Color'].default_value = (*shader[1:], 1)
+            if shader is glow: node.inputs['Strength'].default_value = 0
+            return node.outputs[0]
+        both = tree.nodes.new('ShaderNodeAddShader' if factor is None else 'ShaderNodeMixShader')
+        if factor is not None: both.inputs[0].default_value = factor
+        for socket, part in zip((*both.inputs,)[-2:], shader):
+            tree.links.new(shaded(tree, *(part if isinstance(part[0], tuple) else (part, None))), socket)
+        return both.outputs[0]
+    floor = strip('passed floor', 2.5, 0, 8)[1].nodes['Principled BSDF']
+    plates = []
+    for x, (shader, factor, _) in enumerate(strips):
+        plate, tree = strip(f'passed {x}', x, 1, 1)
+        tree.links.new(shaded(tree, shader, factor), tree.nodes['Material Output'].inputs['Surface'])
+        plates.append(plate)
+    due = numpy.array([numpy.broadcast_to(share, 3) for *_, share in strips])
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for sun.energy, floor.inputs['Emission Strength'].default_value, tolerance in ((3, 0, 0.003), (0, 1, 0.02)):
+            for plate in plates: plate.visible_camera = not sun.energy
+            seen = render(lit, 48)
+            strips_seen = numpy.array([seen[:, 8 * x + 1:8 * x + 7].mean((0, 1)) for x in range(6)])
+            shares = strips_seen[:5] / strips_seen[5]
+            print('PASSED', preferences.device, 'light samples' if sun.energy else 'paths', shares.round(4).tolist(),
+                flush=True)
+            assert numpy.allclose(shares, due, atol=tolerance), ('passed', preferences.device, sun.energy, shares)
+    preferences.device = was
+    bpy.context.window.scene = shown
+passed()
+
 # Camera rays start at the clip start: an emitter shows through a perspective camera past a black plane nearer than it.
 # And they start in the volume there, not the camera's: in an absorbing cube with the near plane below it, through
 # either camera, a floor shines unattenuated. And they end at the clip end: the emitter past it vanishes from either,
