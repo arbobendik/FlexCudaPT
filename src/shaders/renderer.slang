@@ -2079,6 +2079,7 @@ struct VkScene : IScene {
     // anchor's, whose scene it shifts into
     bool sceneUnchanged() { return scene.sample > 0; }
     bool previousScenes() { return true; }
+    bool reservoirsKept() { return scene.previousHead != nullptr; } // None in a frame nobody reads them of
     Shift shiftPrevious(FKDomain dom, Reservoir r) {
         Selection sel = {};
         // Nothing to shift, or nothing seen there
@@ -2151,7 +2152,10 @@ struct VkScene : IScene {
         const int q = asint(scene.shifts[3 * index(p) + 2].f.x);
         return q < 0 ? int2(-1) : int2(q % int(scene.width), q / int(scene.width));
     }
-    uint4 reservoirTemporal(int2 q, uint layer) { return scene.temporalHead[index(q)]; }
+    uint4 reservoirTemporal(int2 q, uint layer) { // Layer 1: its integrand and densities
+        if (layer == 0) return scene.temporalHead[index(q)];
+        return uint4(asuint(scene.temporal[index(q)].f), asuint(scene.temporal[index(q)].jac));
+    }
     bool restirUsed() { return scene.settings.restir != 0; }
     // The world seen along a path whose camera ray hits nothing, at its share of the pixel's paths; none blind
     float3 missed(int2 p, FKDomain dom, float scale) {

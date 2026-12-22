@@ -593,6 +593,7 @@ static __device__ bool fcptSceneUnchanged() { // A view's later frames, but wher
         || scene.jitter.y != scene.previousJitter.y));
 }
 static __device__ bool fcptPreviousScenes() { return true; }
+static __device__ bool fcptReservoirsKept() { return hookScene().previousHead; } // None in a frame nobody reads them of
 // The walk as the callables run it: generating, or replaying in this scene or the previous frame's
 static __device__ Shift fcptWalk(FKDomain dom, Reservoir r, bool replay, float scale, Selection* sel) {
     const Domain native = nativeDomain(dom);

@@ -24,8 +24,10 @@ static __device__ Reservoir fcptLoadReservoirTemporal(int2 p) {
 static __device__ uint4 fcptReservoirPrevious(int2 q, unsigned layer) {
     return hookScene().previousHead[pixelIndex(q)];
 }
-static __device__ uint4 fcptReservoirTemporal(int2 q, unsigned layer) {
-    return hookScene().temporalHead[pixelIndex(q)];
+static __device__ uint4 fcptReservoirTemporal(int2 q, unsigned layer) { // Layer 1: its integrand and densities
+    if (!layer) return hookScene().temporalHead[pixelIndex(q)];
+    const ReservoirTail& t = hookScene().temporal[pixelIndex(q)];
+    return make_uint4(__float_as_uint(t.f.x), __float_as_uint(t.f.y), __float_as_uint(t.f.z), __float_as_uint(t.jac));
 }
 static __device__ void fcptStoreDuplication(int2 p, uint4 value) {
     if (onImage(p)) hookScene().duplication[pixelIndex(p)] = __uint_as_float(value.x);
