@@ -9069,8 +9069,7 @@ def layers(path):  # The channels of a render's uncompressed 32-bit EXR of sever
     left, top, right, bottom = struct.unpack('<4i', header['dataWindow'])
     width, height = right - left + 1, bottom - top + 1
     rows = numpy.frombuffer(data, 'u1', offset=at + 1 + 8 * height).reshape(height, 8 + 4 * width * len(names))[:, 8:]
-    return {name.split('.', 1)[1]: x for name, x in zip(names, rows.copy().view('<f4').reshape(height, len(names),
-        width).swapaxes(0, 1))}
+    return dict(zip(names, rows.copy().view('<f4').reshape(height, len(names), width).swapaxes(0, 1)))
 def layered():
     global scene
     kept, device, scene = scene, preferences.device, opened('layered', sky=(0.3, 0.3, 0.3))
@@ -9088,7 +9087,7 @@ def layered():
     def told(depth=True):
         layer.use_pass_z = layer.use_pass_emit = depth
         bpy.ops.render.render(write_still=True)
-        return layers(scene.render.filepath)
+        return {name.split('.', 1)[1]: x for name, x in layers(scene.render.filepath).items()}
     middle = numpy.s_[20:-20, 20:-20]  # Within the pane, which spans half the picture, the floor three quarters
     for preferences.device in ('OPTIX', 'VULKAN'):
         for tag, restir, paths, light_paths in (('plain', False, 1, False), ('paths', False, 2, False), ('restir', True,
@@ -9132,3 +9131,30 @@ def layered():
     scene, preferences.device = kept, device
     bpy.context.window.scene = scene
 layered()
+
+# Each view layer of a render has its own picture and passes: the first of two sees a floor glowing by 1, the second one
+# nearer glowing by 3, with Depth and Emission in the second alone, where both pictures went into the first
+def apart():
+    global scene
+    kept, scene = scene, opened('apart', sky=(0, 0, 0))
+    scene.camera = add(bpy.data.cameras.new('apart'), (0, 0, 4))
+    other, out = scene.view_layers.new('apart second'), scene.render.image_settings
+    for name, z, glow in ('apart floor', 0, 1), ('apart nearer', 1, 3):
+        bsdf = shape(name, lambda bm: bmesh.ops.create_grid(bm, size=4), (0, 0, z))
+        bsdf.inputs['Base Color'].default_value, bsdf.inputs['Emission Strength'].default_value = (0, 0, 0, 1), glow
+        bsdf.inputs['Specular IOR Level'].default_value = 0
+        held = bpy.data.collections.new(name)
+        scene.collection.children.link(held), held.objects.link(ob := bpy.data.objects[name])
+        scene.collection.objects.unlink(ob)
+        for layer in scene.view_layers: layer.layer_collection.children[name].exclude = (layer == other) != (z == 1)
+    other.use_pass_z = other.use_pass_emit = True
+    out.media_type, scene.render.filepath = 'MULTI_LAYER_IMAGE', bpy.app.tempdir + 'apart.exr'
+    out.exr_codec, out.color_depth, out.use_exr_interleave = 'NONE', '32', True
+    bpy.ops.render.render(write_still=True)
+    seen = {name: x.mean() for name, x in layers(scene.render.filepath).items()}
+    first = scene.view_layers[0].name
+    assert {name.split('.')[1] for name in seen if name.startswith(first)} == {'Combined'}, ('layers', [*seen])
+    assert numpy.allclose([seen[f'{name}.R'] for name in (first + '.Combined', other.name + '.Combined', other.name
+        + '.Emission')], (1, 3, 3), 1e-3) and abs(seen[other.name + '.Depth.Z'] - 3) < 1e-3, ('layers apart', seen)
+    scene = bpy.context.window.scene = kept
+apart()

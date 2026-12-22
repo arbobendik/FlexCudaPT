@@ -4817,7 +4817,8 @@ class Flex(bpy.types.RenderEngine):
         configured = settings(scene, False, self.device, width, height, layer)
         given = [name for name in PASSES if getattr(layer, name)]
         for name, channels, _ in map(PASSES.get, given): self.add_pass(name, len(channels), channels, layer=layer.name)
-        result = self.begin_result(0, 0, width, height)  # Blender clips the result to the render border
+        # Of this view layer alone, else the first of them all is written; Blender clips it to the render border
+        result = self.begin_result(0, 0, width, height, layer=layer.name)
         border = depsgraph.scene.render
         x = int(border.use_border * border.border_min_x * width)
         y = int(border.use_border * border.border_min_y * height)
