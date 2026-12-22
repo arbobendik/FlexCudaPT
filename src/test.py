@@ -527,7 +527,7 @@ for _ in range(2): module['Flex'].name_skipped(engine)
 assert len(said) == 1 and said[0][0] == {'WARNING'} and set(said[0][1].split('place: ')[1].split(', ')) == {
     "'cells' of 'skipping'", "'geometry' (Pointiness) of 'skipping'", "'wires' of 'skipping group'",
     "'flow' (Factor) of 'skipping'"}, ('skipped nodes', said)
-# So are the settings that change a picture and Flex passes over, an object's motion blur switched off and passes in a
+# So are the settings that change a picture and Flex passes over, a shape's motion blur switched off and passes in a
 # final render alone: an object hidden from kinds of rays, a lamp of fewer bounces than the scene, a displacement drawn
 # as a bump and a diffuse roughness; and none of a scene without them
 bpy.context.window.scene = passing = new('passing over')
@@ -543,7 +543,7 @@ def named(mode):  # What an export of the kind of render names
     return set(module['SKIPPED'])
 assert named('RENDER') == set(), ('nothing passed over', module['SKIPPED'])
 passing.render.film_transparent = passing.render.use_motion_blur = passing.view_layers[0].use_pass_emit = True
-shy.visible_diffuse = shy.visible_volume_scatter = shy.cycles.use_motion_blur = False
+shy.visible_diffuse = shy.visible_volume_scatter = shy.cycles.use_deform_motion = False
 dim.data.cycles.max_bounces, matte.displacement_method = 2, 'BOTH'
 dim.data.update_tag()
 matte.node_tree.nodes['Principled BSDF'].inputs['Diffuse Roughness'].default_value = 0.5
@@ -553,8 +553,8 @@ due = {'transparent film', '1 objects hidden from diffuse rays', '1 objects hidd
     "the bounces of lamp 'passing lamp'", "the displacement of 'passing over' (drawn as a bump)",
     "'Principled BSDF' (Diffuse Roughness) of 'passing over'"}
 assert named('VIEWPORT') == due, ('passed over', module['SKIPPED'])
-assert named('RENDER') == due | {"the motion blur switched off on 'passing over'", 'the pass Emission'}, ('passed over',
-    module['SKIPPED'])
+assert named('RENDER') == due | {"the motion blur of the shape of 'passing over' switched off", 'the pass Emission'}, (
+    'passed over', module['SKIPPED'])
 bpy.context.window.scene = scene
 # UV maps read by name: a material emitting map A plus 4 times map B of a plane's three, from a group, seen straight on,
 # reads both at every pixel to the corners' values, its 1,024 samples' mean over it that at its center; beside the map
@@ -3831,9 +3831,17 @@ assert not next(calls, None) and (scene.frame_current, scene.frame_subframe) == 
 driven(ob, 'location', '', 0)
 add(bpy.data.lights.new('blurring', 'SUN'), (0, 0, 1)).data.energy, scene.camera.location.x = 2, 0
 square.inputs['Base Color'].default_value = (0.5, 0.5, 0.5, 1)
+scene.flex_restir = False  # Each sample alone, so that moments change none
 still = render()
 scene.render.use_motion_blur = False
 assert still.any() and (still == render()).all(), 'motion blur of a still scene'
+scene.render.use_motion_blur = True
+shape('beside', lambda bm: bmesh.ops.create_grid(bm, size=0.2), (0, 9, 0))
+driven(bpy.data.objects['beside'], 'location', 'frame', 0)  # Out of view, beside an object and a camera without blur
+for own in ob, scene.camera:
+    driven(own, 'location', '(frame - 10) * 1.6', 0)
+    own.cycles.use_motion_blur = False
+    assert numpy.allclose(still, render(), atol=2e-3), ('no motion blur of', own.name)
 preferences.device, bpy.context.window.scene = device, shown
 
 # Stacked planes of half coverage, coincident or closer than shadow rays used to step over, each let half of the light
