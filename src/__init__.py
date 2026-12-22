@@ -1239,12 +1239,14 @@ def differentiated(expression, seen=None, height=False):  # Images read in a Bum
         bump = isinstance(expression, tuple) and expression[0] == 'BUMP'
         for k, part in enumerate(expression): yield from differentiated(part, seen, height or bump and 2 <= k <= 4)
 
-def unfiltered(expression, seen):  # Marks the image reads in an expression to read at level 0
+# Marks the image reads in an expression to read at level 0, or with mark 'exact' its image reads and bakes to filter in
+# software, by four texels and float weights, so the value is exactly bilinear in the point
+def unfiltered(expression, seen, mark='unfiltered'):
     if id(expression) in seen: return
     seen.add(id(expression))
-    if isinstance(expression, ImageRead): expression.unfiltered = True
+    if isinstance(expression, (ImageRead, Bake)): setattr(expression, mark, True)
     elif isinstance(expression, (list, tuple)):
-        for part in expression: unfiltered(part, seen)
+        for part in expression: unfiltered(part, seen, mark)
 
 # Appends the steps of an expression to ops, operands first, a surface's seven before an end; returns its value under
 # textures of their mean. Without slots it counts in uses each expression met at the point it is read at, a height
@@ -1297,8 +1299,9 @@ def emit(expression, ops, textures, texels, alphas, uses, slots=None, shift=None
         point = mapped(operands[0], lambda e: getattr(e[2], 'source', None) if e[0] == 'BAKED' else None, {})
         scale = 0 if getattr(source, 'unfiltered', False) or not math.isclose(*(jacobian(point, 'UV', around)
             for around in (0.25, 0.75)), rel_tol=1e-3) else jacobian(point, 'UV')
-        payload = (payload[0], payload[1] | (min(max(round(64 * math.log2(scale)), -2047), 2047) if 0 < scale < math.inf
-            else -2048) % 4096 << 20, *payload[2:])
+        payload = (payload[0], payload[1] | (2047 if getattr(source, 'exact', False) else min(max(round(64 * math.log2(
+            scale)), -2047), 2046) if 0 < scale < math.inf else -2048) % 4096 << 20, *payload[2:])  # 2047: in software
+    if name == 'BAKED' and getattr(source, 'exact', False): payload = (*payload[:2], payload[2] | 1 << 26, *payload[3:])
     own = next((k for k in (1, 0) if name in IMMEDIATES and not isinstance(operands[k], tuple)), None)  # Its constant
     held = [slots.get((shift, expression_key(operand, keys))) if slots is not None and name in IMMEDIATES and k != own
         and isinstance(operand, tuple) and operand[0] != 'SHIFT' else None for k, operand in enumerate(operands)]
@@ -3942,6 +3945,20 @@ class Flex(bpy.types.RenderEngine):
             if len(surface) == 19 and not marks(surface[16], 'ANISOTROPIC'): surface = surface[:16]
             if len(surface) == 16 and not marks(surface[14], 'SHEEN'): surface = surface[:14]
             if len(surface) == 14 and not marks(surface[13], 'TRANSLUCENT'): surface = surface[:13]
+            # A caster of manifold sampling, whose paths through it the walk drops for SMS's: only where SMS evaluates
+            # the very BSDF the walk would there, whatever the point: one closure covering whole, of transmission,
+            # ior, dispersion and low roughness constant, isotropic and uncoated, reading of the Light Path the camera's
+            # and shadow rays' flags and the ray's length alone: SMS sums x's lobes, their kinds; and its normal neither
+            # mapped nor bumped; where it is, the reads of its normal filtered in software, exactly bilinear in its point
+            scalar = lambda k: (lambda x: None if isinstance(x, tuple) else numpy.float32(triple(x)[0]))(
+                surface[k][1] if isinstance(surface[k], tuple) and surface[k][0] == 'ROUGH_DIFFUSE' else surface[k])
+            glassy = (not prefix and scalar(9) == 1 and scalar(5) not in (None, 0) and scalar(6) not in (None, 1)
+                and scalar(3) is not None and scalar(3) <= 0.15 and not (len(surface) > 16
+                and marks(surface[16], 'ANISOTROPIC')) and not (len(surface) > 25 and marks(surface[25], 'COAT'))
+                and not any(e[0] == 'LIGHT_PATH' and e[1] not in (0, 1, 8) or e[0] == 'DISPERSION' and isinstance(
+                    e[1], tuple) for e in walked(surface)))
+            plain = isinstance(surface[0], tuple) and surface[0] == ('NORMAL',)
+            if glassy and isinstance(surface[0], tuple) and not plain: unfiltered(surface[0], set(), 'exact')
             emit(surface, [], textures, texels, alpha, uses, keys=keyed)
             load = CODES['LOAD']
             # The slots a step reads, by a LOAD or as its operand, and keeps its result in, numbered once per value
@@ -3983,20 +4000,8 @@ class Flex(bpy.types.RenderEngine):
             ops[first:first] = prefix
             # Opaque where it covers and passes nothing whatever the point: coverage 1, and ior not 1 or transparency 0;
             # a mix where its closures each are, its row's blended ior passing for none of theirs
-            scalar = lambda k: (lambda x: None if isinstance(x, tuple) else numpy.float32(triple(x)[0]))(
-                surface[k][1] if isinstance(surface[k], tuple) and surface[k][0] == 'ROUGH_DIFFUSE' else surface[k])
             opaque = scalar(9) == 1 and (scalar(6) not in (None, 1) or scalar(5) == 0) and (not prefix or shut)
-            # A caster of manifold sampling, whose paths through it the walk drops for SMS's: only where SMS evaluates
-            # the very BSDF the walk would there, whatever the point: one closure covering whole, of transmission,
-            # ior, dispersion and low roughness constant, its normal neither mapped nor bumped, isotropic and uncoated,
-            # reading of the Light Path the camera's and shadow rays' flags and the ray's length alone: SMS sums x's lobes,
-            # their kinds
-            caster = (not prefix and scalar(9) == 1 and scalar(5) not in (None, 0) and scalar(6) not in (None, 1)
-                and scalar(3) is not None and scalar(3) <= 0.15 and isinstance(surface[0], tuple)
-                and surface[0] == ('NORMAL',) and not (len(surface) > 16 and marks(surface[16], 'ANISOTROPIC'))
-                and not (len(surface) > 25 and marks(surface[25], 'COAT'))
-                and not any(e[0] == 'LIGHT_PATH' and e[1] not in (0, 1, 8) or e[0] == 'DISPERSION' and isinstance(
-                    e[1], tuple) for e in walked(surface)))
+            caster = glassy and plain
             solid = opaque and scalar(5) == 0 and not any(len(surface) > k and marks(surface[k], name)
                 for k, name in ((13, 'TRANSLUCENT'), (20, 'HAIR')))
             hints[first] = max(emitted, 1e-6 if isinstance(surface[4], tuple) else 0)
@@ -4565,7 +4570,8 @@ class Flex(bpy.types.RenderEngine):
                 if side == 2 and not image[first][1] >> 26 & 1 and first not in derived}  # halves, 3 16-bit UNORM
             form = lambda first: formats[first][1] << 26 if first in formats else 0
             chained = {texel for code, texel, width, _ in ops if NAMES[code & CODE] in ('IMAGE_LINEAR', 'ALPHA_LINEAR')
-                and width >> 20 != 2048}  # Read by a ray's cone at some level: a mip chain, flagged in bit 31 of width
+                and width >> 20 not in (2047, 2048)}  # Read by a ray's cone at some level: a mip chain, flagged in bit
+            # 31 of width
             at, counts = {}, [0, 0, 0]
             for first, entry, side in zip(starts, texels, apart):
                 at[first], counts[side] = (counts[side], side), counts[side] + (len(entry) // 4 if side < 2 else 1)
