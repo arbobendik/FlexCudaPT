@@ -792,6 +792,36 @@ def dangling():
     nodes['Value'].outputs[0].default_value = 0.2
     assert numpy.allclose(value(), 0.2), ('fed through a reroute and a muted node', value())
 dangling()
+# So does one its link leads to a Shader to RGB, which Cycles, without such a node, leaves out: directly, into a group,
+# whose inner input then keeps its own value, not the group's, and out of one; it is named
+def unshaded():
+    nodes, links = (tree := bpy.data.materials.new('unshaded').node_tree).nodes, tree.links
+    group = bpy.data.node_groups.new('unshaded', 'ShaderNodeTree')
+    for way in ('INPUT', 'OUTPUT'): group.interface.new_socket('Value', in_out=way, socket_type='NodeSocketFloat')
+    entry, leave, raised = (group.nodes.new(kind) for kind in ('NodeGroupInput', 'NodeGroupOutput', 'ShaderNodeMath'))
+    raised.inputs[0].default_value, raised.inputs[1].default_value = 0.125, 0.25
+    group.links.new(entry.outputs[0], raised.inputs[0]), group.links.new(raised.outputs[0], leave.inputs[0])
+    (grouped := nodes.new('ShaderNodeGroup')).node_tree, made = group, nodes.new('ShaderNodeShaderToRGB')
+    grouped.inputs[0].default_value, (rough := nodes['Principled BSDF'].inputs['Roughness']).default_value = 1, 0.75
+    value = lambda: float(numpy.ravel(module['fold'](module['resolve'](rough)))[0])
+    module['SKIPPED'].clear()
+    links.new(grouped.outputs[0], rough)
+    assert numpy.isclose(value(), 1.25) and not module['SKIPPED'], ('a group unlinked', value())
+    links.new(made.outputs[0], grouped.inputs[0])
+    assert numpy.isclose(value(), 0.375) and len(module['SKIPPED']) == 1, ('shader to rgb into a group', value())
+    links.new(made.outputs[0], rough)
+    assert numpy.isclose(value(), 0.75), ('shader to rgb', value())
+    group.links.new(group.nodes.new('ShaderNodeShaderToRGB').outputs[0], leave.inputs[0])
+    links.new(grouped.outputs[0], rough)
+    assert numpy.isclose(value(), 0.75), ('shader to rgb out of a group', value())
+    group.interface.new_socket('Vector', in_out='INPUT', socket_type='NodeSocketVector')
+    grain, key = group.nodes.new('ShaderNodeTexNoise'), lambda: module['expression_key'](module['resolve'](rough))
+    group.links.new(grain.outputs[0], leave.inputs[0])
+    own = key()
+    group.links.new(entry.outputs['Vector'], grain.inputs['Vector'])
+    links.new(made.outputs[0], grouped.inputs['Vector'])
+    assert key() == own, "a texture's point from a shader to rgb outside its group"
+unshaded()
 # And a linked Alpha, as Cycles': of 1.5, or -0.5, a Principled glowing by 2 covers and glows whole, or not at all, and
 # mixed by half with a Transparent has half the weight, or none, the other shares passing
 (solid := beyond.nodes.new('ShaderNodeBsdfPrincipled')).inputs['Emission Strength'].default_value = 2
