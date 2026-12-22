@@ -130,7 +130,7 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'COAT': lambda coat: coat, 'LOOP': None, 'CARRIED': None, 'NEXT': None, 'GUIDED': None, 'DLSS_GUIDED': None, 'FOOTPRINT': None,
     'LAMP': None, 'CLOSURES': None, 'IES': None, 'CAMERA_MEDIUM': None, 'MANIFOLD': None, 'DENSE': lambda density: density,
     'ROUGH_GLASS': lambda share: share, 'METAL': lambda metallic: metallic, 'RAY_LENGTH': lambda length: length,
-    'FILM': None,
+    'FILM': None, 'PASSED': None,
     'FOG_SKY': None, 'SUBSURFACE': lambda g: g, 'DEEP': None}
 NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
@@ -2693,6 +2693,9 @@ def unit(socket, groups):  # Whether its value stays within 0 and 1, by the outp
 SKIPPED = {}  # Nodes and outputs Flex does not know, as read, and settings that change a picture and it passes over, by
 # the words the render's report names them in
 KINDS = 'diffuse', 'glossy', 'transmission', 'volume_scatter'  # Of rays an object may be hidden from
+# The passes a final render gives beside its picture, by the view layer's setting: name, channels and kind, as Blender's
+# own engine has them
+PASSES = {'use_pass_z': ('Depth', 'Z', 'VALUE')}
 def unread(depsgraph, hidden):  # Of the scene's such settings, those it has: the kinds each object is hidden
     # from given; motion blur's and passes a final render's alone
     render, layer = depsgraph.scene.render, getattr(depsgraph, 'view_layer', None)
@@ -2700,7 +2703,8 @@ def unread(depsgraph, hidden):  # Of the scene's such settings, those it has: th
         'the film'] * (render.film_transparent and depsgraph.scene.cycles.film_transparent_glass)
     if depsgraph.mode == 'RENDER':
         texts += [f'the pass {p.name}' for p in (layer.bl_rna.properties if layer else ()) if
-            p.identifier.startswith('use_pass_') and not p.default and getattr(layer, p.identifier)]
+            p.identifier.startswith('use_pass_') and not p.default and p.identifier not in PASSES
+            and getattr(layer, p.identifier)]
         viewer = depsgraph.scene.camera  # A panorama's eyes are apart one way for all its directions
         texts += ['spherical stereo'] * bool(render.use_multiview and render.views_format == 'STEREO_3D' and viewer and
             viewer.type == 'CAMERA' and viewer.data.type == 'PANO' and viewer.data.stereo.use_spherical_stereo)
@@ -3398,8 +3402,9 @@ def light_paths(scene):
 # The scene's settings of the renderer, in its order, for an output of width x height, which denoises on OptiX alone;
 # the viewport denoises every result, with DLSS at its Upscale Mode where it runs, else not at all, as Cycles, which
 # DLSS does from 32 x 32; then whether it traces bidirectionally, as asked (trace() decides against the scene,
-# unidirectional()), and whether the film is transparent
-def settings(scene, viewport, device, width, height):
+# unidirectional()), whether the film is transparent, and, giving the passes of a render's view layer, 1 and the bits
+# of the alpha from which on they tell a surface
+def settings(scene, viewport, device, width, height, layer=None):
     q = quality(scene, viewport)
     chosen = viewport and scene.flex_preview_denoiser == 'DLSS'
     upscaled = chosen and not dlss and min(width, height) >= 32
@@ -3407,8 +3412,9 @@ def settings(scene, viewport, device, width, height):
     return q.restir, q.decorrelation, q.neighbors, bounces, q.paths, (device == 'OPTIX') * q.denoise * (
         0 if chosen and not upscaled else 1 + viewport + upscaled), 1 << q.noise_size.bit_length() - 1, *limits, \
         q.manifold * q.manifold_guesses, q.light_paths and 1 | min(q.light_path_count, 1 << 29) << 2, \
-        scene.render.film_transparent, [*UPSCALES].index(scene.flex_preview_denoising_upscale_quality) if upscaled \
-        else 0, width, height
+        scene.render.film_transparent, 1 + struct.unpack('I', struct.pack('f', layer.pass_alpha_threshold))[0] if any(
+        getattr(layer, name, False) for name in PASSES) else 0, [*UPSCALES].index(
+        scene.flex_preview_denoising_upscale_quality) if upscaled else 0, width, height
 
 # What bidirectional tracing cannot trace as path tracing does, where a scene has it, path tracing then traced in its
 # place: strands, a program reading the Light Path node (Light Falloff's too, by the ray's length) but for its Is Shadow
@@ -3648,7 +3654,8 @@ class Flex(bpy.types.RenderEngine):
         self.following = None  # The frame after the last one rendered, which reuses its reservoirs in an animation
         self.shared = open(os.memfd_create('flex'), 'rb', 0)  # In memory file the renderer leaves its sums in
         self.mapped = None  # Its map as last read, kept while the sums' size holds: a new one faults its pages in anew
-        self.spawn()
+        # No renderer before restart(), as Blender makes engines to ask them the passes alone (update_render_passes)
+        self.process = self.lacking = None
 
     # The engine keeps the renderer's pipes, taken off the Popen, kept for whether it still runs: once the engine drops
     # them, the renderer reads the end of its input and exits.
@@ -3667,9 +3674,10 @@ class Flex(bpy.types.RenderEngine):
         self.process = process
 
     # A renderer on the device the preference changed to since, as an engine persistent data keeps may see, or after one
-    # that stopped or was ended, piped the whole scene, with no reservoirs of a frame before to reuse
+    # that stopped or was ended, piped the whole scene, with no reservoirs of a frame before to reuse; an engine's first
     def restart(self):
-        if self.device != device() or self.lacking is not None or self.process.poll() is not None:
+        if not self.process: self.spawn()
+        elif self.device != device() or self.lacking is not None or self.process.poll() is not None:
             self.spawn()
             self.visible = self.following = None
             self.update_stats('', '')  # What was said over a viewport of the one before
@@ -4751,6 +4759,7 @@ class Flex(bpy.types.RenderEngine):
             ('WORLD_PATH', world_path), ('GUIDED', self.denoising), ('DLSS_GUIDED', self.denoising == 3),
             ('LAMP', lights), ('CAMERA_MEDIUM', media or box), ('DENSE', media or box),
             ('MANIFOLD', has_caster and self.manifold != 0), ('FILM', depsgraph.scene.render.film_transparent),
+            ('PASSED', depsgraph.mode == 'RENDER' and any(getattr(depsgraph.view_layer, p) for p in PASSES)),
             ('FOG_SKY', bared and grid[0] and (media or box or any(op[0] & CODE == CODES['DENSE'] for op in ops))), ('DEEP', deep(ops))) if any]
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
             if self.varying or shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != \
@@ -4917,9 +4926,9 @@ class Flex(bpy.types.RenderEngine):
         radius, focus, blades, rotation, ratio = lens(camera)
         if mirrored: y, rotation = -y, -rotation
         # Request on stdin: sampling, launches, size, settings, the volume the camera is in, the world's box, whether
-        # it traces bidirectionally, whether its film is transparent, the camera's origin and its ray direction per NDC
-        # x, per NDC y and at the center (orthographic: the rays' offsets), then the thin lens and whether orthographic,
-        # the near and far planes' depths, and its panorama.
+        # it traces bidirectionally, whether its film is transparent, whether it gives passes, the camera's origin and
+        # its ray direction per NDC x, per NDC y and at the center (orthographic: the rays' offsets), then the thin lens
+        # and whether orthographic, the near and far planes' depths, and its panorama.
         self.requests.write(struct.pack(f'<3I2f{7 + len(settings)}I20fI10f', REQUEST, *sampling, launches,
             width, height, *settings[:12], medium, alone, settings[12], self.box, *settings[13:], *matrix.translation,
             *x, *y, *center, radius, focus, blades, rotation, ratio, ortho, near, far, *panorama(camera, width, height,
@@ -4940,10 +4949,12 @@ class Flex(bpy.types.RenderEngine):
         if denoised != settings[5]:  # which it then ran none of
             global dlss
             dlss, shown = 1, (width, height)
-        if self.mapped is None or len(self.mapped) != 16 * shown[0] * shown[1]:
-            self.mapped = mmap.mmap(self.shared.fileno(), 16 * shown[0] * shown[1], access=mmap.ACCESS_READ)
-        return launched, numpy.frombuffer(self.mapped, 'f').reshape(-1, shown[0], 4)[
-            ::1 if self.mirrored else -1]
+        size = 16 * shown[0] * shown[1] * (2 if settings[15] else 1)  # Its passes after its sums
+        if self.mapped is None or len(self.mapped) != size:
+            self.mapped = mmap.mmap(self.shared.fileno(), size, access=mmap.ACCESS_READ)
+        sums, *self.told_passes = numpy.frombuffer(self.mapped, 'f').reshape(-1, shown[1], shown[0], 4)[
+            :, ::1 if self.mirrored else -1]
+        return launched, sums
 
     # Says why the renderer stopped, by its last words, if any: its error and the MiB of the GPU's memory the scene
     # took, that were free and that it asked for. Where those were too few, a viewport awaits what it needed, while a
@@ -4961,7 +4972,7 @@ class Flex(bpy.types.RenderEngine):
             else: text += f' on error {error}' + launch * f', {free / 1024:.2f} GiB of the graphics card free'
         if self.device in refusals and not self.lacking: text = refusal(self.device)
         if self.lacking and self not in viewports and (running := [viewport for viewport in [*viewports]
-                if viewport.process.poll() is None]):
+                if viewport.process and viewport.process.poll() is None]):
             yielding.update([*viewports])
             for viewport in running: viewport.process.kill(), viewport.process.wait()
             takers.append((self.requests, self.process))
@@ -5006,7 +5017,9 @@ class Flex(bpy.types.RenderEngine):
         self.update_stats('', f'{scene.name} | Syncing scene')
         self.restart()
         if takers: takers.append((self.requests, self.process))
-        configured = settings(scene, False, self.device, width, height)
+        layer = depsgraph.view_layer
+        configured = settings(scene, False, self.device, width, height, layer)
+        given = [PASSES[name] for name in PASSES if getattr(layer, name)]
         self.denoising, self.manifold = configured[5], configured[12]
         kept, shutter = scene.render.use_persistent_data or self.is_animation, moments(scene)
         self.still = set()  # None from a render whose export raised at a moment
@@ -5029,7 +5042,8 @@ class Flex(bpy.types.RenderEngine):
             self.still = {part for ob in scene.objects if not ob.cycles.use_motion_blur for part in (ob, ob.data)}
             own = viewed()[:2] if (camera.original if view else scene.camera) in self.still else None
         # Of this view layer alone, else the first of them all is written; Blender clips it to the render border
-        result = self.begin_result(0, 0, width, height, layer=depsgraph.view_layer.name, view=view)
+        for name, channels, _ in given: self.add_pass(name, len(channels), channels, layer=layer.name)
+        result = self.begin_result(0, 0, width, height, layer=layer.name, view=view)
         border = depsgraph.scene.render
         x = int(border.use_border * border.border_min_x * width)
         y = int(border.use_border * border.border_min_y * height)
@@ -5056,17 +5070,20 @@ class Flex(bpy.types.RenderEngine):
                     shutter.pop(0), move()
                     camera = viewed()
                 chosen, most = (*chosen[:-1], 2 * (count > 0)), min(most, shutter[0][0] - count)
-            self.ask(width, height, chosen, most, settings(scene, False, self.device, width, height), *camera)
+            self.ask(width, height, chosen, most, configured, *camera)
         asked, launched = not self.test_break(), 0
         if asked: ask(1)
         while asked:
-            launched, sums = self.answer(width, height, settings(scene, False, self.device, width, height))
+            launched, sums = self.answer(width, height, configured)
             if sums is None or count and not launched: break
             count = self.count
             shown = sums[y:y + result.resolution_y, x:x + result.resolution_x]  # In threads, numpy freeing the GIL
             [*pool.map(lambda rows: numpy.multiply(shown[rows], 1 / count, out=pixels[rows]), chunks(len(pixels)))]
             # The next batch asked for before this one is shown, the renderer tracing it meanwhile into the sums,
             # read already
+            for name, *_ in given:  # The first sample's depth, 1e10 where it met nothing
+                depth = self.told_passes[0][y:y + result.resolution_y, x:x + result.resolution_x, 3]
+                result.layers[0].passes[name].rect.foreach_set(numpy.where(depth, depth, numpy.float32(1e10)).ravel())
             asked = not self.test_break()
             if asked: ask(min(count, RENDER_SAMPLES))
             result.layers[0].passes['Combined'].rect.foreach_set(pixels.ravel())
@@ -5085,6 +5102,11 @@ class Flex(bpy.types.RenderEngine):
         self.end_result(result, cancel=launched is None)
         if launched is None and not self.test_break(): self.render_view(depsgraph, view, k, views)  # The viewports' memory
             # free: this view again, those before it done
+
+    def update_render_passes(self, scene, layer):  # Those the compositor offers of the layer
+        self.register_pass(scene, layer, 'Combined', 4, 'RGBA', 'COLOR')
+        for name, channels, kind in (PASSES[p] for p in PASSES if getattr(layer, p)):
+            self.register_pass(scene, layer, name, len(channels), channels, kind)
 
     # What may change the memory a view takes beside its objects' geometry, whose data an update tells, unlike selecting
     def extent(self, context, depsgraph):
@@ -5306,6 +5328,21 @@ class WORLD_PT_flex(bpy.types.Panel):  # The world's settings of the Flex engine
         self.layout.use_property_split = True
         self.layout.prop(context.world, 'flex_sample_light')
 
+class VIEWLAYER_PT_flex(bpy.types.Panel):  # The passes a render gives beside its picture
+    bl_label = 'Passes'
+    bl_space_type = 'PROPERTIES'
+    bl_region_type = 'WINDOW'
+    bl_context = 'view_layer'
+
+    @classmethod
+    def poll(cls, context): return context.engine == Flex.bl_idname
+
+    def draw(self, context):
+        self.layout.use_property_split = True
+        column = self.layout.column(heading='Include')
+        for name, (text, *_) in PASSES.items(): column.prop(context.view_layer, name, text=text)
+        self.layout.prop(context.view_layer, 'pass_alpha_threshold')
+
 class ReSTIR(Sampling):  # ReSTIR settings of the viewport or of renders
     bl_label = 'ReSTIR'
 
@@ -5435,7 +5472,7 @@ WORLD_PROPERTIES = {'flex_sample_light': bpy.props.BoolProperty(name='Sample Wor
     default=True, update=lambda world, _: world.update_tag())}  # Its change an update of the world, exported anew
 CLASSES = (FlexPreferences, Flex, RENDER_PT_flex, RENDER_PT_flex_viewport, RENDER_PT_flex_render,
     RENDER_PT_flex_viewport_restir, RENDER_PT_flex_render_restir, DATA_PT_flex_light, DATA_PT_flex_lens,
-    OBJECT_PT_flex_visibility, WORLD_PT_flex)
+    OBJECT_PT_flex_visibility, WORLD_PT_flex, VIEWLAYER_PT_flex)
 
 # Timer: starts the renderer of a viewport that stopped anew once a probe finds the GPU memory it lacks, or for a scene
 # edited to take other memory, but not while it plays, as each try may take seconds
