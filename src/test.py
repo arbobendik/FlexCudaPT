@@ -854,6 +854,19 @@ for node in (beyond.nodes.new('ShaderNodeRGB'), grouped):
     beyond.links.new(node.outputs[0], faded.inputs[2])
     mixed = module['weighed'](module['closures'](beyond.nodes['Material Output'].inputs['Surface']))
     assert len(mixed) == 1 and numpy.allclose(constant(mixed[0][0]), 0.5), ('a color for a shader', node.type, mixed)
+# Subsurface scattering of a closed mesh by a weight linked past 1 is of weight 1, all of it passing its face white, and
+# of a scale of 0 the diffuse it is the limit of
+module['SEALING']['closed'] = True
+waxen = bpy.data.materials.new('waxen').node_tree
+wax, exits = waxen.nodes['Principled BSDF'], waxen.nodes['Material Output'].inputs['Surface']
+wax.inputs['Base Color'].default_value = 0.8, 0.5, 0.2, 1
+over = waxen.nodes.new('ShaderNodeValue')
+over.outputs[0].default_value = 2
+waxen.links.new(over.outputs[0], wax.inputs['Subsurface Weight'])
+for size, passed, color in ((0, 0, (0.8, 0.5, 0.2)), (0.1, 1, 1)):
+    wax.inputs['Subsurface Scale'].default_value = size
+    surface = module['fold'](module['resolve'](exits))
+    assert numpy.allclose(surface[5], passed) and numpy.allclose(surface[1], color), ('subsurface weight', size, surface)
 
 gpu.init()
 bpy.context.window.scene = scene
