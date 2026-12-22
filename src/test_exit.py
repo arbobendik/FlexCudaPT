@@ -31,7 +31,8 @@ alive = lambda pid: os.path.exists(f'/proc/{pid}')  # Not yet reaped: the user's
 failed = []
 for device in ('OPTIX', 'VULKAN'):
     for point, (marker, delay) in POINTS.items():
-        with tempfile.TemporaryDirectory() as cache:  # Shader caches empty: a cold compile, long enough to be killed in
+        # Shader caches empty: a cold compile, long enough to be killed in; its helper may write there still
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as cache:
             blender = subprocess.Popen(('blender', '-b', '--python-expr', f'DEVICE = {device!r}\n' + DRIVER),
                 stdout=subprocess.PIPE, text=True, env={**os.environ, 'OPTIX_CACHE_PATH': cache,
                 'BLENDER_USER_RESOURCES': os.path.join(os.path.dirname(__file__), '..', 'build', 'blender'),
@@ -46,5 +47,6 @@ for device in ('OPTIX', 'VULKAN'):
             print(device, point, 'renderers', renderers, 'left after a second', left, flush=True)
             if not line or not renderers or left: failed.append((device, point))
             for pid in left: os.kill(pid, signal.SIGKILL)  # Ours, which the test must not leave running
+            subprocess.run(('pkill', '-KILL', '-f', cache))  # Nor that helper, which outlives its renderer
 assert not failed, f'renderers outliving their Blender: {failed}'
 print('renderers end with their Blender')
