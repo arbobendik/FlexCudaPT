@@ -1147,6 +1147,46 @@ Point shifted(Scene* scene, Point point, Ray ray, int axis) {
         axis == 1 ? point.s + step / length(vertex[1] - vertex[0]) : point.s,
         axis == 2 ? point.t + step / length(vertex[2] - vertex[0]) : point.t);
 }
+float splineSlope(float t, int k) { // spline()'s derivative
+    return k == 0 ? -(1 - t) * (1 - t) / 2 : k == 1 ? t * (1.5f * t - 2) : k == 2 ? t * (1 - 1.5f * t) + 0.5f
+        : t * t / 2;
+}
+// Of an image's read or a bake's at the point a, the derivatives of its color along a.x and a.y, by its texels' blend
+void imageSlope(Scene* scene, Code code, Op op, float3 a, out float3 g[2]) {
+    const uint width = asuint(op.value.y), height = asuint(op.value.z);
+    const bool baked = code == BAKED, alpha = code == ALPHA || code == ALPHA_LINEAR || code == ALPHA_CUBIC;
+    const int w = int(baked ? width : width & 0xFFFFF), h = int(height & 0xFFFFFF);
+    const bool repeat = !baked && (height >> 24 & 3) == 0, linear = code == IMAGE_LINEAR || code == ALPHA_LINEAR;
+    const uint image = !baked && height >> 31 != 0 ? uint(scene.images[2 * asuint(op.value.x)]) : 0;
+    const float px = (repeat ? wrap(a.x) : a.x) * w - 0.5f, py = (repeat ? wrap(a.y) : a.y) * h - 0.5f;
+    const int i = int(floor(px)), j = int(floor(py));
+    float3 c[16];
+    for (int k = 0; k < (linear || baked ? 4 : 16); ++k) {
+        const int u = linear || baked ? i + k % 2 : i + k % 4 - 1, v = linear || baked ? j + k / 2 : j + k / 4 - 1;
+        if (baked) {
+            const bool repeating = (height >> 29 & 1) != 0;
+            const uint t = (repeating ? (rem(v, h) + h) % h : min(max(v, 0), h - 1)) * w
+                + (repeating ? (rem(u, w) + w) % w : min(max(u, 0), w - 1));
+            const uint4 pair = scene.texels[asuint(op.value.x) + t / 2];
+            const uint2 half = t % 2 == 0 ? pair.xy : pair.zw;
+            c[k] = float3(f16tof32(half.x), f16tof32(half.x >> 16), f16tof32(half.y));
+        } else {
+            const float4 t = texel(scene, op, image, u, v);
+            c[k] = alpha ? float3(1, 1, 1) * t.w : t.xyz;
+        }
+    }
+    g[0] = g[1] = float3(0, 0, 0); // In software: exact; through a texture's filtering: NaN
+    if (baked ? (height >> 27 & 1) != 0 : linear && height >> 31 != 0 && width >> 20 != 2047)
+        g[0] = g[1] = float3(1, 1, 1) * asfloat(0x7FC00000u);
+    else if (baked || linear) {
+        g[0] = lerp(c[1] - c[0], c[3] - c[2], py - j) * w;
+        g[1] = (lerp(c[2], c[3], px - i) - lerp(c[0], c[1], px - i)) * h;
+    } else if (code == IMAGE_CUBIC || code == ALPHA_CUBIC)
+        for (int k = 0; k < 16; ++k) {
+            g[0] += c[k] * (splineSlope(px - i, k % 4) * spline(py - j, k / 4) * w);
+            g[1] += c[k] * (spline(px - i, k % 4) * splineSlope(py - j, k / 4) * h);
+        }
+}
 // Surface of an instance's triangle at its barycentrics
 Surface shade(Scene* scene, uint instance, uint triangle, float s, float t, float3 normal, float3 direction, Ray ray,
     bool emission = false, uint other = NONE) { // Or another program at the hit: a closure's
