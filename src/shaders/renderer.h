@@ -51,8 +51,8 @@ struct Op { unsigned code; union { float3 value; struct { unsigned texel, width,
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 constexpr unsigned CODE = 255, IMMEDIATE = 1u << 31, LEFT = 1u << 30;
 // With FROM an operand, the first with FIRST, is read from the slot in bits 8 on; with KEEP the result is kept in the
-// slot in bits 13 on
-constexpr unsigned FROM = 1u << 29, FIRST = 1u << 28, KEEP = 1u << 27;
+// slot in bits 13 on; with LAST it ends the normal of a caster whose normal is mapped
+constexpr unsigned FROM = 1u << 29, FIRST = 1u << 28, KEEP = 1u << 27, LAST = 1u << 26;
 // Raygen programs of a frame's passes, numbered as renderer.slang's main runs them: each round's count, queue and
 // queued shifts before its reuse pass, the temporal round's, then the spatial round's
 constexpr const char* PROGRAMS[] = {"__raygen__initial", "__raygen__temporal_count", "__raygen__temporal_prepass",
@@ -134,8 +134,8 @@ struct BSDFMaterial {
 // through, the triangle's instance in the bits above: 2^31 of them, 8 times what one OptiX acceleration structure takes.
 // Opaque ones block shadow rays whatever the point; bit 1 marks a surface they pass whole, its instance outside their
 // mask, bit 2 a light whose shadow rays pass all. Light sampling shades the program of its emission alone.
-// Bit 6 marks casters, bit 7 surfaces passing no light whatever the point
-constexpr unsigned SHADOWS = 1, MANIFOLD_CASTER = 64, SOLID = 128; // Visibility bit of shadow rays, marks
+// Bit 6 marks casters, bit 7 surfaces passing no light whatever the point, bit 8 casters whose normal is mapped
+constexpr unsigned SHADOWS = 1, MANIFOLD_CASTER = 64, SOLID = 128, MAPPED = 256; // Visibility bit of shadow rays, marks
 constexpr unsigned BLOCKERS = 4; // Visibility bit of instances whose every triangle blocks shadow rays
 struct Material { float emitted; unsigned program, hidden, opaque, emission; };
 // A closure of a hit as the walk weighs it: its material and its weight there
