@@ -372,6 +372,48 @@ ramped = module['Grid'](numpy.arange(1, 5, dtype='f'), [4, 1, 1], ('GENERATED',)
 box = module['bounds'](('GRID', ('GENERATED',), ramped), {'GENERATED': (numpy.full(3, 1.5), numpy.full(3, 2.0)),
     'CELL': True}, {})
 assert box[1][0] == 4, ('grid cell past its box', box)
+# Volumes under an Add or Mix Shader absorb and scatter what each does per unit length, summed or by its share, their
+# asymmetries weighed by what each scatters: absorption beside scattering, two scatterers, gray and coloured, of like
+# and other densities
+summed = bpy.data.materials.new('summed volumes').node_tree
+for kind, shares in (('Add', (1, 1)), ('Mix', (0.25, 0.75))):
+    combined = summed.nodes.new(f'ShaderNode{kind}Shader')
+    if kind == 'Mix': combined.inputs[0].default_value = shares[1]
+    summed.links.new(combined.outputs[0], summed.nodes['Material Output'].inputs['Volume'])
+    for volumes in ((('Absorption', (0.5, 0.5, 0.5), 1, 0), ('Scatter', (1, 1, 1), 1, 0.8)), (('Absorption', (0.5, 0.5,
+            0.5), 1, 0), ('Scatter', (1, 1, 1), 0.1, 0.8)), (('Scatter', (1, 1, 1), 1, 0), ('Scatter', (1, 1, 1), 0.1,
+            0.8)), (('Scatter', (1, 0.5, 0), 2, -0.3), ('Scatter', (0.2, 0.4, 0.9), 1, 0.6))):
+        absorbs, scatters, turned = numpy.zeros(3), numpy.zeros(3), 0
+        for (name, color, density, g), socket, share in zip(volumes, [*combined.inputs][-2:], shares):
+            node = summed.nodes.new('ShaderNodeVolume' + name)
+            node.inputs['Color'].default_value, node.inputs['Density'].default_value = (*color, 1), density
+            if name == 'Scatter': node.inputs['Anisotropy'].default_value = g
+            summed.links.new(node.outputs[0], socket)
+            if name == 'Scatter': scatters += share * density * numpy.array(color)
+            else: absorbs += share * density * (1 - numpy.array(color))
+            turned += share * density * numpy.mean(color) * g
+        module['SIDE']['volume'] = True
+        volume = [module['fold'](x) for x in module['resolve'](summed.nodes['Material Output'].inputs['Volume'])]
+        module['SIDE']['volume'] = False
+        assert numpy.allclose((1 - volume[10]) * volume[11], absorbs) and numpy.allclose(volume[12] * volume[11],
+            scatters) and numpy.allclose(volume[16], turned / scatters.mean()), ('summed volumes', kind, volumes,
+            volume[10:13], volume[16])
+# By a linked factor as well: scatterers of density 0.2 and 0.8 mixed by the generated x, beside one of 0.4, scatter
+# 0.75 where x is 1 / 4
+(outer := summed.nodes.new('ShaderNodeAddShader')), summed.links.new(outer.outputs[0], summed.nodes[
+    'Material Output'].inputs['Volume']), summed.links.new(combined.outputs[0], outer.inputs[1])
+point, x = summed.nodes.new('ShaderNodeTexCoord'), summed.nodes.new('ShaderNodeSeparateXYZ')
+summed.links.new(point.outputs['Generated'], x.inputs[0]), summed.links.new(x.outputs[0], combined.inputs[0])
+for density, socket in zip((0.4, 0.2, 0.8), (outer.inputs[0], *[*combined.inputs][-2:])):
+    node = summed.nodes.new('ShaderNodeVolumeScatter')
+    node.inputs['Color'].default_value, node.inputs['Density'].default_value = (1, 1, 1, 1), density
+    summed.links.new(node.outputs[0], socket)
+module['SIDE']['volume'] = True
+absorption, density, scatter = module['resolve'](summed.nodes['Material Output'].inputs['Volume'])[10:13]
+module['SIDE']['volume'] = False
+shaded = module['shaded'](swapped(module['fold'](('MULTIPLY', scatter, density))), numpy.array([[0.25, 0.5]]), {None:
+    None}, {})
+assert numpy.allclose(shaded, 0.75), ('volumes summed by a linked factor', shaded)
 
 gpu.init()
 bpy.context.window.scene = scene
