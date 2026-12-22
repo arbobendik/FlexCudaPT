@@ -1608,11 +1608,35 @@ for devices.device in ('OPTIX', 'VULKAN'):
         devices.device, flat, blurred)
     scene.camera.data.type = 'PERSP'
 devices.device = 'OPTIX'
-# The renderer's backend: the chosen one where it runs, else OptiX where it runs, else the one that runs
+# The renderer's backend: the picked one, whether it runs or not; while none is, OptiX where it runs, else the one that
+# runs. One picked that doesn't run fails the F12 and tells why, no picture of the other's saved
 started = flex.runnable
-for flex.runnable, devices.device, used in ((('OPTIX', 'VULKAN'), 'VULKAN', 'VULKAN'), (('OPTIX', 'VULKAN'), 'OPTIX',
-        'OPTIX'), (('OPTIX',), 'VULKAN', 'OPTIX'), (('VULKAN',), 'OPTIX', 'VULKAN'), ((), 'VULKAN', 'VULKAN')):
-    assert flex.device() == used, ('backend', flex.runnable, devices.device, flex.device())
+for flex.runnable, picked, used in ((('OPTIX', 'VULKAN'), 'VULKAN', 'VULKAN'), (('OPTIX', 'VULKAN'), None, 'OPTIX'),
+        (('OPTIX',), 'VULKAN', 'VULKAN'), (('VULKAN',), 'OPTIX', 'OPTIX'), (('VULKAN',), None, 'VULKAN')):
+    if picked: devices.device = picked
+    else: devices.property_unset('device')
+    assert flex.device() == used, ('backend', flex.runnable, picked, flex.device())
+for picked, other, hidden in (('VULKAN', 'OPTIX', {'VK_DRIVER_FILES': '/none'}), ('OPTIX', 'VULKAN',
+        {'CUDA_VISIBLE_DEVICES': ''})):
+    for name in (picked, None):  # Picked, then not: the other's then
+        told = subprocess.run([bpy.app.binary_path, '-b', '--factory-startup', '--python-exit-code', '1', '--python-expr',
+            f"""
+import bpy, sys, addon_utils
+addon_utils.enable('{flex.__name__}', default_set=True)
+if {name!r}: bpy.context.preferences.addons['{flex.__name__}'].preferences.device = {name!r}
+flex, scene = sys.modules['{flex.__name__}'], bpy.context.scene
+popen = flex.subprocess.Popen
+flex.subprocess.Popen = lambda command, **options: print('DRAWN BY', command[3], flush=True) or popen(command, **options)
+scene.render.engine, scene.render.filepath, scene.flex_samples = 'FLEX', '{bpy.app.tempdir}picked', 1
+scene.render.resolution_x = scene.render.resolution_y = 8
+bpy.ops.render.render(write_still=True)
+"""], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env={**os.environ, **hidden})
+        drew = 'renderer' + '-vulkan' * ((name or other) == 'VULKAN')
+        assert f'/{drew}\n' in told.stdout and told.returncode == bool(name) and ('is chosen in the '
+            "add-on's preferences, but no graphics card here starts it: cuInit(0) failed" in told.stdout) == bool(name), (
+            'a backend that does not run', picked, name, told.returncode, told.stdout[-600:])
+        assert os.path.exists(bpy.app.tempdir + 'picked.png') != bool(name), ('its picture', picked, name)
+        if not name: os.remove(bpy.app.tempdir + 'picked.png')
 flex.runnable, devices.device = started, 'OPTIX'
 # Node regressions compared to Cycles through emission, independently of the engines' different BSDFs
 for ob in scene.objects: ob.hide_render = ob != scene.camera
