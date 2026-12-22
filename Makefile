@@ -20,9 +20,9 @@ build/bluenoise: tools/bluenoise.cpp src/shaders/flexkernels/noise.cpp
 		-I$(SLANG_PATH)/include $< -o $@
 
 # What the native programs' helper compiles with NVRTC, which it ships: the renderer's source and the headers it reads
-build/native: src/shaders/renderer.cu src/shaders/renderer.h src/shaders/adapter.h src/shaders/adapter.cuh \
-	src/shaders/reuse.cuh src/shaders/flexkernels/pathtracer.cuh src/shaders/flexkernels/regen.cuh \
-	src/shaders/flexkernels/wave.cuh | $(OPTIX_PATH)/include/optix.h
+build/native: src/shaders/renderer.cu src/shaders/renderer.h src/shaders/shared.h src/shaders/adapter.h \
+	src/shaders/adapter.cuh src/shaders/reuse.cuh src/shaders/flexkernels/pathtracer.cuh \
+	src/shaders/flexkernels/regen.cuh src/shaders/flexkernels/wave.cuh | $(OPTIX_PATH)/include/optix.h
 	rm -rf $@ && mkdir -p $@/flexkernels
 	cp $(filter-out %pathtracer.cuh %regen.cuh %wave.cuh,$^) $(SLANG_PATH)/include/slang-cuda-prelude.h \
 		$(CUDA_PATH)/include/cuda_fp16.h \
@@ -42,10 +42,10 @@ build/renderer: src/main.cpp src/loader.h src/environment.h src/native.h src/dls
 
 # The walk's CUDA reads Slang's prelude from the Slang it pins
 PTXFLAGS = -std=c++20 -ptx -arch=compute_75 --use_fast_math -rdc=true -I$(OPTIX_PATH)/include -I$(SLANG_PATH)/include
-SHADER_SOURCES := src/shaders/renderer.cu src/shaders/renderer.h src/shaders/adapter.h src/shaders/adapter.cuh \
-	src/shaders/reuse.cuh src/shaders/flexkernels/pathtracer.cuh src/shaders/flexkernels/regen.cuh src/shaders/noise.cu \
-	src/shaders/flexkernels/wave.cuh src/shaders/flexkernels/bdpt.cuh \
-	src/shaders/flexkernels/noise.cuh \
+SHADER_SOURCES := src/shaders/renderer.cu src/shaders/renderer.h src/shaders/shared.h src/shaders/adapter.h \
+	src/shaders/adapter.cuh src/shaders/reuse.cuh src/shaders/flexkernels/pathtracer.cuh \
+	src/shaders/flexkernels/regen.cuh src/shaders/noise.cu src/shaders/flexkernels/wave.cuh \
+	src/shaders/flexkernels/bdpt.cuh src/shaders/flexkernels/noise.cuh \
 	src/shaders/passes.cu src/shaders/flexkernels/passes.cuh src/shaders/gather.cu src/shaders/sortpaths.cu $(SLANGC) \
 	$(OPTIX_PATH)/include/optix.h
 # renderer.cu under the macros its variant's name holds
@@ -86,27 +86,30 @@ build/renderer-vulkan: src/main.cpp src/loader.h src/environment.h src/shaders/r
 	src/vulkan/optix_stubs.h src/vulkan/vector_types.h build/vulkan/shaders.h $(OPTIX_PATH)/include/optix.h
 	$(CXX) -Isrc/vulkan -I$(OPTIX_PATH)/include -Ibuild/vulkan $(CXXFLAGS) -ffp-contract=off $< -o $@ -lvulkan
 
+# Uninitialized values, and in the text shared with CUDA integers as conditions and comma operators
+WARNINGS := 41035,30081,41024
 # Under the name of the PTX, which the host loads; shading fills its program's stack before reading it
-build/vulkan/shaders.h: src/shaders/renderer.slang src/shaders/renderer.h src/shaders/flexkernels/pathtracer.slang-module \
+build/vulkan/shaders.h: src/shaders/renderer.slang src/shaders/renderer.h src/shaders/shared.h \
+	src/shaders/flexkernels/pathtracer.slang-module \
 	src/shaders/flexkernels/noise-start.spv src/shaders/flexkernels/noise-sweep.spv \
 	src/shaders/flexkernels/bdpt/pathtracer.slang-module \
 	$(SLANGC)
 	mkdir -p build/vulkan
-	$(SLANGC) -warnings-disable 41035 -O2 -Isrc/shaders/flexkernels $< -target spirv -o build/vulkan/shaders.spv
-	$(SLANGC) -warnings-disable 41035 -O2 -DEXTENDED -Isrc/shaders/flexkernels $< -target spirv -o build/vulkan/extended.spv
+	$(SLANGC) -warnings-disable $(WARNINGS) -O2 -Isrc/shaders/flexkernels $< -target spirv -o build/vulkan/shaders.spv
+	$(SLANGC) -warnings-disable $(WARNINGS) -O2 -DEXTENDED -Isrc/shaders/flexkernels $< -target spirv -o build/vulkan/extended.spv
 	# The temporal round's count and queue alone, the second pipeline's, and its queued shifts and reuse alone, the
 	# third's: what each entry reaches
-	$(SLANGC) -warnings-disable 41035 -O2 -Isrc/shaders/flexkernels $< -entry queue -target spirv -o build/vulkan/queue.spv
-	$(SLANGC) -warnings-disable 41035 -O2 -DEXTENDED -Isrc/shaders/flexkernels $< -entry queue -target spirv \
+	$(SLANGC) -warnings-disable $(WARNINGS) -O2 -Isrc/shaders/flexkernels $< -entry queue -target spirv -o build/vulkan/queue.spv
+	$(SLANGC) -warnings-disable $(WARNINGS) -O2 -DEXTENDED -Isrc/shaders/flexkernels $< -entry queue -target spirv \
 		-o build/vulkan/extended_queue.spv
-	$(SLANGC) -warnings-disable 41035 -O2 -Isrc/shaders/flexkernels $< -entry temporal -target spirv \
+	$(SLANGC) -warnings-disable $(WARNINGS) -O2 -Isrc/shaders/flexkernels $< -entry temporal -target spirv \
 		-o build/vulkan/temporal.spv
-	$(SLANGC) -warnings-disable 41035 -O2 -DEXTENDED -Isrc/shaders/flexkernels $< -entry temporal -target spirv \
+	$(SLANGC) -warnings-disable $(WARNINGS) -O2 -DEXTENDED -Isrc/shaders/flexkernels $< -entry temporal -target spirv \
 		-o build/vulkan/extended_temporal.spv
 	# The bidirectional entry alone, against FlexKernels' bidirectional module, the fourth pipeline's
-	$(SLANGC) -warnings-disable 41035 -O2 -DBDPT_ENTRY -Isrc/shaders/flexkernels/bdpt -Isrc/shaders/flexkernels $< \
+	$(SLANGC) -warnings-disable $(WARNINGS) -O2 -DBDPT_ENTRY -Isrc/shaders/flexkernels/bdpt -Isrc/shaders/flexkernels $< \
 		-entry bidirectional -target spirv -o build/vulkan/bdpt.spv
-	$(SLANGC) -warnings-disable 41035 -O2 -DEXTENDED -DBDPT_ENTRY -Isrc/shaders/flexkernels/bdpt \
+	$(SLANGC) -warnings-disable $(WARNINGS) -O2 -DEXTENDED -DBDPT_ENTRY -Isrc/shaders/flexkernels/bdpt \
 		-Isrc/shaders/flexkernels $< -entry bidirectional -target spirv -o build/vulkan/extended_bdpt.spv
 	{ $(foreach n,shaders extended queue extended_queue temporal extended_temporal bdpt extended_bdpt, \
 		$(call EMBED,build_$n_ptx,build/vulkan/$n.spv);) $(foreach n,start sweep, \
