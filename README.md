@@ -31,8 +31,8 @@ Sample World Light is off in its Flex panel of the world properties. Script node
 math; a script using what Flex does not translate yet (branches, loops, globals, closures, textures) is refused by name.
 Panoramic cameras, a volume object's vector grids and true displacement are not supported; displacement shades as a
 bump. Max samples, max bounces, paths per sample and, with OptiX, denoising are set in the Flex panel of the render
-properties; its ReSTIR subpanel toggles ReSTIR, its biased decorrelation, the number of spatial neighbors and the reuse
-of the last view's samples up to a camera jump.
+properties; its ReSTIR subpanel toggles ReSTIR, on in the viewport and off in renders until ticked, its biased
+decorrelation, the number of spatial neighbors and the reuse of the last view's samples up to a camera jump.
 Camera properties include Cycles' depth of field and aperture settings, used in final renders and rendered camera views.
 The extension's preferences choose OptiX or Vulkan, which traces with ray queries on any GPU that has them and does not
 denoise. `make test` installs the build into Blender resources of its own and renders scenes headlessly with OptiX and

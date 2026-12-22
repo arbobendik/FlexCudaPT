@@ -5101,7 +5101,7 @@ QUALITY = {
     'flex_denoise': bpy.props.BoolProperty(name='Denoise',
         description='Denoise the result with the OptiX denoiser'),
     'flex_restir': bpy.props.BoolProperty(name='ReSTIR',
-        description='Reuse paths across pixels and samples with ReSTIR PT Enhanced', default=True),
+        description='Reuse paths across pixels and samples with ReSTIR PT Enhanced'),
     'flex_decorrelation': bpy.props.BoolProperty(name='Decorrelation', description='Reuse samples '
         'repeated across the neighborhood less over time. Biased: trades correlation artifacts for energy loss'),
     'flex_neighbors': bpy.props.IntProperty(name='Spatial Neighbors',
@@ -5120,6 +5120,7 @@ QUALITY = {
 PREFIXES = ('flex_', 'flex_preview_')  # Of renders' quality settings and of the viewport's copies
 PROPERTIES = {prefix + name[5:]: prop.function(**prop.keywords) for prefix in PREFIXES
     for name, prop in QUALITY.items()}
+PROPERTIES['flex_preview_restir'].keywords['default'] = True  # Off in renders
 # The viewport's denoiser, of those the renderer has, and DLSS's Upscale Mode, by Cycles' factor: as Cycles has them
 DENOISERS = (('OPTIX', 'OptiX', 'Use the OptiX AI denoiser with GPU acceleration, only available on NVIDIA GPUs'),
     ('DLSS', 'DLSS', 'Use NVIDIA DLSS Ray Reconstruction'))

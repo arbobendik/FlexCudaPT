@@ -20,7 +20,7 @@ def new(name, size=SIZE, samples=256, sky=SKY):  # Scene Flex renders into an EX
     scene.render.engine = 'FLEX'
     lightpaths(scene)
     scene.render.resolution_x = scene.render.resolution_y = size
-    scene.flex_samples = samples
+    scene.flex_samples, scene.flex_restir = samples, True
     scene.render.image_settings.file_format = 'OPEN_EXR'
     scene.render.filepath = bpy.app.tempdir + name + '.exr'
     scene.world = bpy.data.worlds.new('sky')
@@ -1530,14 +1530,18 @@ lit.cycles.diffuse_bounces = 40
 assert flex.light_paths(untouched) == (12, 4, 4, 12, 0, 8) and flex.light_paths(lit) == (16, 30, 30, 30, 30, 30) \
     and flex.settings(lit, True, 'VULKAN', 8, 8)[3:12] == (16, 1, 0, 512, 30, 30, 30, 30, 30) \
     and all(getattr(bpy.types, name).poll(context) for name in flex.LIGHT_PATH_PANELS), 'light paths'
+# A new scene renders without ReSTIR, its viewport with it
+assert [quality(untouched, viewport).restir for viewport in (False, True)] == [False, True], 'ReSTIR by default'
 bpy.data.scenes.remove(untouched)
-# A scene saved before the viewport's copies opens with them as the settings it was traced with
+# A scene saved before the viewport's copies opens with them as the settings it was traced with, and with ReSTIR for its
+# renders as it was set
 saved, path = new('saved'), bpy.app.tempdir + 'saved.blend'
 saved.flex_paths = 7
 for name in flex.QUALITY: saved.property_unset('flex_preview_' + name[5:])
 bpy.data.libraries.write(path, {saved})
 assert not subprocess.run([bpy.app.binary_path, '-b', path, '--python-exit-code', '1', '--python-expr',
-    'import bpy, sys; sys.exit(bpy.data.scenes["saved"].flex_preview_paths != 7)']).returncode, 'older copies'
+    'import bpy, sys; s = bpy.data.scenes["saved"]; sys.exit(s.flex_preview_paths != 7 or not s.flex_restir)'
+    ]).returncode, 'older copies'
 # One saved since keeps its viewport's own, its defaults too
 fresh, path = new('fresh'), bpy.app.tempdir + 'fresh.blend'
 fresh.flex_paths = 7
@@ -2208,7 +2212,7 @@ def summarized(expression, table, scales, depth=[0]):  # The top expressions sum
     depth[0] -= 1
     return value
 bumped = bpy.data.scenes.new('bumped')
-bumped.render.engine, bumped.flex_samples = 'FLEX', 256
+bumped.render.engine, bumped.flex_samples, bumped.flex_restir = 'FLEX', 256, True
 lightpaths(bumped)
 bumped.render.resolution_x = bumped.render.resolution_y = 128
 bumped.render.image_settings.file_format, bumped.render.filepath = 'OPEN_EXR', bpy.app.tempdir + 'bumped.exr'
