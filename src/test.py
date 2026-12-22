@@ -228,7 +228,9 @@ class Viewport:  # Stands in for the engine instance Blender creates for a viewp
     unidirectional = engine.unidirectional
     name_skipped = engine.name_skipped
     view_update = engine.view_update
-    view_draw = engine.view_draw
+    def view_draw(self, *given): assert self.engine.view_draw(self, *given) is None, 'Blender takes no value of it'
+    stopped = engine.stopped
+    extent = engine.extent
     visible = ()
     shared = open(os.memfd_create('flex'), 'rb', 0)
     mapped = None  # The sums' map answer() reads, as the engine's own __init__ sets it before spawning
@@ -236,8 +238,10 @@ class Viewport:  # Stands in for the engine instance Blender creates for a viewp
     fallen = []  # Why its views are path traced where bidirectional tracing was asked
     pace = 0  # As spawn sets it
     texture = None  # As the engine's own __init__ sets it
-    __init__ = engine.spawn
+    spawn = __init__ = engine.spawn
     def tag_redraw(self): self.redraw = True
+    def tag_update(self): self.awaited = True
+    def update_stats(self, _, info): self.info = info  # What the viewport shows over its view
     # A report printed, as Blender prints a viewport engine's, which has no reports list to take it
     def report(self, types, message): print(*types, message, sep=': ')
     def bind_display_space_shader(self, scene): pass
@@ -255,7 +259,7 @@ def repiped(exporter, depsgraph):  # The exporter's scene piped anew from the de
 
 def updated(depsgraph, id, **flags):  # A depsgraph stand-in updating the id alone, moved, unless the flags given say
     return types.SimpleNamespace(scene_eval=depsgraph.scene_eval, object_instances=depsgraph.object_instances,
-        scene=depsgraph.scene, mode=depsgraph.mode, updates=[types.SimpleNamespace(id=id,
+        objects=depsgraph.objects, scene=depsgraph.scene, mode=depsgraph.mode, updates=[types.SimpleNamespace(id=id,
         **{'is_updated_geometry': False, 'is_updated_transform': True, 'is_updated_shading': False, **flags})])
 def compiled(nodes, name, source):  # A Script node of a new text of the OSL source, compiled as Blender compiles it
     script = nodes.new('ShaderNodeScript')
@@ -3432,7 +3436,62 @@ scene.render.image_settings.file_format = 'OPEN_EXR'
 bpy.ops.render.render(write_still=True)
 """], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     assert stopped.returncode == 1 and 'cuInit(0) failed' in stopped.stdout and 'Flex: the renderer stopped' \
-        in stopped.stdout, ('renderer stopped as written to', backend, stopped.returncode, stopped.stdout[-300:])
+        in stopped.stdout and not os.path.exists(bpy.app.tempdir + 'stopped.exr'), (
+        'renderer stopped as written to', backend, stopped.returncode, stopped.stdout[-300:])
+
+# A viewport whose view the GPU has no memory for, here of more pixels than any holds, tells what it has and needs and
+# stays without a renderer through updates until a probe finds the memory, then draws as a viewport anew
+device, bpy.context.window.scene = preferences.device, scene
+depsgraph = bpy.context.evaluated_depsgraph_get()
+for preferences.device in ('OPTIX', 'VULKAN'):
+    context = types.SimpleNamespace(region=types.SimpleNamespace(width=60000, height=60000), region_data=
+        types.SimpleNamespace(view_matrix=scene.camera.matrix_world.inverted(), window_matrix=scene.camera
+        .calc_matrix_camera(depsgraph, x=SIZE, y=SIZE), view_perspective='CAMERA'),
+        space_data=types.SimpleNamespace(camera=scene.camera, clip_end=1000))
+    full = Viewport()
+    with offscreen.bind(): full.view_update(context, depsgraph), full.view_draw(context, depsgraph)
+    has, needs = float(full.info.split()[5]), float(full.info.split()[13])
+    assert 0 < has < needs and needs >= 60000 ** 2 * 16 / 2 ** 30, ('full card', preferences.device, full.info)
+    context.region, requests, revive = region, full.requests, lambda: flex.revive(lambda: full)
+    assert revive() and full.probe.wait() and revive() and not hasattr(full, 'awaited'), 'awaits memory'
+    view_of(full, depsgraph, context)
+    assert full.requests is requests and full.visible is None, 'no renderer without memory'
+    full.probe.wait()
+    full.lacking = 1
+    while revive(): full.probe.wait()
+    assert full.awaited and numpy.array_equal(view_of(full, depsgraph, context), view_of(Viewport(), depsgraph,
+        context)) and not full.info, ('started again', preferences.device)
+preferences.device = device
+# So does one whose launch failed with little free, as OptiX's first takes its stacks; not one of another error or with
+# much free, which starts at the next update, its memory named for a launch alone
+context.region = region
+for error, free, lacks, named in ((719, 1024, True, True), (719, 20480, False, True), (7200, 1024, False, False)):
+    told = Viewport()
+    told.trace = lambda *_: told.stopped(struct.pack('<i3f', error, 22528, free, 0))  # Its renderer's last words
+    told.view_draw(context, depsgraph)
+    assert told.visible is None and bool(told.lacking) == lacks and ('GiB' in told.info) == named, (error, told.info)
+# One that lacks memory tries the scene again once edited to take other memory, by an object's geometry or one gone or
+# hidden, not once an object moved, was selected, which tells the scene alone, or colored, which tells its geometry
+def lacking():
+    extra = bpy.data.objects.new('lacked', bpy.data.meshes.new('lacked'))
+    scene.collection.objects.link(extra)
+    for target, flags, tries in ((scene, {}, False), (extra, {}, False), (extra, {'is_updated_geometry': True}, False),
+            (extra.data, {'is_updated_geometry': True}, True), ('hidden', {}, True), ('gone', {}, True)):
+        told, started = Viewport(), []
+        told.trace = lambda *_: told.stopped(struct.pack('<i3f', 2, 500, 7500, 1e6))
+        told.spawn = lambda: started.append(True)
+        told.view_draw(context, bpy.context.evaluated_depsgraph_get())
+        if target == 'hidden': extra.hide_viewport = True
+        if target == 'gone': bpy.data.objects.remove(extra)
+        depsgraph = bpy.context.evaluated_depsgraph_get()
+        told.view_update(context, updated(depsgraph, scene if isinstance(target, str) else target, **{
+            'is_updated_transform': False, **flags}))
+        flex.revive(lambda: told)
+        assert hasattr(told, 'awaited') == tries and not started, ('tries again', target, flags)
+        if tries: told.view_update(context, depsgraph)
+        assert bool(started) == tries and bool(told.info) != tries, ('a renderer for the edited scene', target)
+        if target == 'hidden': extra.hide_viewport = False
+lacking()
 
 # An animation reads a volume's grid at every frame past its first: lattice() leaves every view layer's objects read, as
 # Blender crashes copying a scene whose are not, so in a Blender of its own, by an engine that reads the grid alone
