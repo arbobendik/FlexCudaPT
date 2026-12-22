@@ -43,6 +43,8 @@ static __device__ __forceinline__ bool fcptLampsUsed();
 static __device__ __forceinline__ bool fcptCameraMediaUsed();
 static __device__ __forceinline__ bool fcptMediaUsed();
 static __device__ __forceinline__ bool fcptRoughGlassUsed();
+static __device__ __forceinline__ bool fcptRoughDiffuseUsed();
+#define FK_ROUGH_DIFFUSE fcptRoughDiffuseUsed()
 static __device__ __forceinline__ constexpr bool fcptShadowFirst();
 static __device__ __forceinline__ bool fcptWorldReadsPath();
 static __device__ __forceinline__ bool fcptPassesSeen();
