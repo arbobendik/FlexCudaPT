@@ -239,12 +239,16 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         // Their compiles' tasks on every core, as the renderer's workers run them: each task run leaves more for the
         // rest. The native tier's own modules first, the cache told as they end (the .ptx.modules mark, which a
         // renderer adopts the tier on, its modules then in the cache), its wavefront half's after them; before them all
-        // the scene's own, which the next render of a short one takes first
+        // the scene's own, which the next render of a short one takes first. Of a scene with a volume or a world volume
+        // (options[3]), whose modules are the largest, one after another, as several at once take their memory together,
+        // gigabytes each: the cache told once it holds what the view's launches take, the native tier's module, without
+        // ReSTIR its regenerating half's too
+        const bool single = argv[3][3] == '1';
         std::vector<OptixTask> tasks;
         std::mutex mutex;
         std::condition_variable changed;
-        for (const unsigned turn : {4u, 0u, 3u}) {
-            for (unsigned k = 0; k < 5; ++k) if (!ptxs[k].empty() && (k < 3 ? 0 : k) == turn) {
+        for (const unsigned turn : {4u, 0u, 1u, 2u, 3u}) {
+            for (unsigned k = 0; k < 5; ++k) if (!ptxs[k].empty() && (k < 3 && !single ? 0 : k) == turn) {
                 OptixTask first;
                 CHECK(optixModuleCreateWithTasks(context, k == 3 ? &waved : &options, &compile, ptxs[k].data(),
                     ptxs[k].size(), nullptr, nullptr, &modules[k], &first));
@@ -266,11 +270,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 }
             });
             for (std::thread& thread : threads) thread.join();
-            if (!turn && (!ptxs[0].empty() || !*argv[2])) // Not of native programs whose compile failed
+            for (OptixModule& module : modules) if (module) CHECK(optixModuleDestroy(std::exchange(module, nullptr)));
+            if (turn == (single && !mode) && (!ptxs[0].empty() || !*argv[2])) // Not of native programs that failed
                 if (FILE* mark = std::fopen((std::string(argv[4]) + ".modules").c_str(), "wb"))
                     std::fputs(driverVersion().c_str(), mark), std::fclose(mark);
         }
-        for (OptixModule module : modules) if (module) CHECK(optixModuleDestroy(module));
         CHECK(optixDeviceContextDestroy(context));
         CHECK(cuCtxDestroy(cuda));
         return 0;
@@ -989,7 +993,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     const auto assist = [&](bool own) { // The helper started for them; own: also for the scene's module, or it alone
         std::string words[2] = {std::to_string(special->params.ops[0]), std::to_string(special->params.ops[1])};
         char self[] = "/proc/self/exe", mode[] = "native", options[] = {char('0' + extended(special->params)),
-            char('0' + (scene.settings.restir != 0)), char('0' + own), 0}; // Extended, the view's ReSTIR mode
+            char('0' + (scene.settings.restir != 0)), char('0' + own),
+            char('0' + (special->params.ops[CAMERA_MEDIUM >> 6] >> (CAMERA_MEDIUM & 63) & 1)), 0};
+            // Extended, the view's ReSTIR mode, and whether a volume or world volume may hold its camera: one by one
         std::string parent = std::to_string(getpid()); // Which the helper ends with
         char* args[] = {self, mode, helping.data(), options, cached.data(), words[0].data(), words[1].data(),
             parent.data(), nullptr};
