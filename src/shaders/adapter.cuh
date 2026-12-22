@@ -286,9 +286,10 @@ static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 ori
 #endif
     const Hit at = nativeHit(hit);
     const float3 n = smoothNormal(scene, at);
-    const Ray ray{camera, false, lobe, float(depth), hit.distance, width, 0,
+    Ray ray{camera, false, lobe, float(depth), hit.distance, width, 0,
         depth == 0 ? raster : make_float2(-1, -1)};
     const float3 position = hitPosition(scene, scene.vertices, at);
+    if (used(RAY_LENGTH)) ray.length = length(position - origin);
     FKSurface surface = walkSurface(scene, at, shade<true>(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
         ray), position, random_state, dir, hit.distance);
     const Op* table = scene.ops + scene.materials[key(scene, at)].program;
@@ -323,13 +324,12 @@ static __device__ float fkClosureWeight(unsigned offset, unsigned k) { return ho
 static __device__ __forceinline__ bool fcptHairUsed() { return used(HAIR); }
 static __device__ __forceinline__ bool fcptDispersionUsed() { return used(DISPERSION); }
 static __device__ __forceinline__ bool fcptLampsUsed() { return used(LAMP); }  // Folding lamps out where none is
-static __device__ __forceinline__ bool fcptRoughGlassUsed() { return true; }
 // The camera's medium crossed at a path's start only in a scene with a volume it may start in
 static __device__ __forceinline__ bool fcptCameraMediaUsed() { return used(CAMERA_MEDIUM); }
 static __device__ __forceinline__ bool fcptSubsurfaceUsed() { return used(SUBSURFACE); }
 static __device__ __forceinline__ bool fcptFogSkyUsed() { return used(FOG_SKY); }
 static __device__ __forceinline__ bool fcptMediaUsed() { return used(DENSE); }  // Folding them out where none is
-static __device__ __forceinline__ bool fcptPassesSeen() { return true; }
+static __device__ __forceinline__ bool fcptRoughGlassUsed() { return used(ROUGH_GLASS); }
 // The sphere about the scene's triangles and strands (main.cpp's boundingSphere): its center and radius,
 // 0 where neither a bidirectional view nor a flat lamp asks for it
 static __device__ float4 fcptSceneSphere() {
@@ -341,10 +341,14 @@ static __device__ float4 fcptSceneSphere() {
 static __device__ __forceinline__ constexpr bool fcptShadowFirst() { return true; }
 // Whether the world reads Light Path, so that a sky sample asks it as each lobe's ray at the next depth sees it
 static __device__ __forceinline__ bool fcptWorldReadsPath() { return used(WORLD_PATH); }
+// Whether a program reads a ray's length or depth, which straight passes neither start anew nor add to: the walk hands
+// surfaceAtPath where the ray set out and, with every depth, its transparent passes in the bits from 16 on
+static __device__ __forceinline__ bool fcptPassesSeen() { return used(RAY_LENGTH); }
 // Whether the walk flags an escape's lobe, for the denoising guides following escapes: where they are compiled in
 static __device__ __forceinline__ bool fcptFlagsEscapes() { return used(GUIDED); }
 static __device__ __forceinline__ bool fcptManifoldUsed() { return used(MANIFOLD); }
-// Side-effect-free surface evaluation for manifold walks (no denoising guides or closure slot writes)
+// Side-effect-free surface evaluation for manifold walks (no denoising guides or closure slot writes), as a ray arriving
+// along dir sees it
 static __device__ __noinline__ FKSurface fcptSurfaceAt(FKHit hit, float3 origin, unsigned random_state, float3 dir, float length) {
     if (!used(MANIFOLD)) return FKSurface{};
     const Scene& scene = hookScene();
@@ -362,6 +366,11 @@ static __device__ bool fcptIsManifoldCaster(FKHit hit) {
     const Scene& scene = hookScene();
     if (STRAND(scene, hit.instance_index)) return false;
     return (scene.materials[key(scene, nativeHit(hit))].opaque & MANIFOLD_CASTER) != 0;
+}
+// A caster's material by its program, which one object's slots may differ in
+static __device__ unsigned fcptManifoldMaterial(FKHit hit) {
+    if (!used(MANIFOLD)) return 0;
+    return hookScene().materials[key(hookScene(), nativeHit(hit))].program;
 }
 // Light-axis-localized mixture-cone caster seeding (Snell cone + medium cone + full sphere for strict support)
 static __device__ __noinline__ FKHit fcptSampleManifoldCaster(float3 origin, float3 axis, float3 u) {
@@ -848,8 +857,10 @@ static __device__ unsigned fcptBdptPick(float u) {
     return scene.pickSlots[low];
 }
 static __device__ float fcptBdptShare(unsigned j) { return j == NONE ? 0 : hookScene().slotShares[j]; }
-// The most bounces a lamp's light takes, NONE without a limit, which no scene tells yet
-static __device__ unsigned fcptLampLimit(unsigned) { return NONE; }
+// The most bounces a lamp's light takes, NONE without a limit: one more in its material's bits from 15 on
+static __device__ unsigned fcptLampLimit(unsigned index) {
+    return (hookScene().materials[hookScene().count + 1 + index].opaque >> 15) - 1;
+}
 // A light path's contribution to the pixel at raster, of the 1 px box filter the camera's jitter draws: added to its
 // sum, its samples not counted, as every pixel's sample traces one light path
 static __device__ void fcptSplat(float2 raster, float3 value) {
