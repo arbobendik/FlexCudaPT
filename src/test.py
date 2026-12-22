@@ -5395,6 +5395,70 @@ def passed():
     bpy.context.window.scene = shown
 passed()
 
+# A mix covers and passes by its shaders' weights times their Alphas, whether seen, lit or shadowing: strips of two
+# Principleds, no specular, mixed at Alpha 0, which leaves nothing of them, mixed 0.75 to 0.25 at Alphas 0.5 and 1,
+# added at 0.5 and 0.75, one of 0.5 mixed with a Transparent of grey 0.5, two of an image's alpha of 0.5. Black, they
+# pass the light of a sun straight above and that of the glowing floor seen through them, their shares of the bare
+# floor's past them; over a black floor, red and glowing blue, they reflect a sun of 3 W / m^2 and glow by what they
+# cover. Seen, they stood solid, their Alphas ignored
+def alphas():
+    strips = ((0.5, 0, 0, 1, 0), (0.25, 0.5, 1, 0.375, 0.625), (None, 0.5, 0.75, 0.75, 1.25), (0.5, 0.5, None, 0.5,
+        0.25), (0.5, 'image', 'image', 0.5, 0.5))  # The factor, None added; the Alphas; what it passes and covers
+    shown, lit, was = bpy.context.window.scene, opened('alphas', sky=(0, 0, 0)), preferences.device
+    lit.flex_restir, lit.flex_samples, lit.render.resolution_x, lit.render.resolution_y = False, 256, 48, 48
+    lit.camera = add(bpy.data.cameras.new('alphas'), (2.5, 0, 5), into=lit)
+    lit.camera.data.type, lit.camera.data.ortho_scale = 'ORTHO', 6
+    sun = add(bpy.data.lights.new('alphas', 'SUN'), (0, 0, 3), into=lit).data
+    picture = bpy.data.images.new('alphas', 1, 1, alpha=True)
+    picture.pixels.foreach_set((1, 1, 1, 0.5))
+    def strip(x, z, width):  # A sheet along y of a width along x, and its material's tree
+        mesh = bpy.data.meshes.new('alphas')
+        mesh.from_pydata([(x + a * width / 2, b * 4, z) for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))], [],
+            [(0, 1, 2, 3)])
+        mesh.materials.append(material := bpy.data.materials.new('alphas'))
+        return add(mesh, (0, 0, 0), into=lit), material.node_tree
+    floor = strip(2.5, 0, 8)[1].nodes['Principled BSDF']
+    floor.inputs['Specular IOR Level'].default_value = 0
+    plates, parts = [], []
+    for x, (factor, *both, _, _) in enumerate(strips):
+        plate, tree = strip(x, 1, 1)
+        plates.append(plate)
+        joined = tree.nodes.new('ShaderNodeAddShader' if factor is None else 'ShaderNodeMixShader')
+        if factor is not None: joined.inputs[0].default_value = factor
+        for socket, alpha in zip((*joined.inputs,)[-2:], both):
+            part = tree.nodes.new('ShaderNodeBsdfTransparent' if alpha is None else 'ShaderNodeBsdfPrincipled')
+            tree.links.new(part.outputs[0], socket)
+            if alpha is None: part.inputs['Color'].default_value = (0.5, 0.5, 0.5, 1)
+            else:
+                parts.append(part)
+                part.inputs['Specular IOR Level'].default_value = 0
+                part.inputs['Emission Color'].default_value = (0, 0, 1, 1)
+                if alpha == 'image':
+                    read = tree.nodes.new('ShaderNodeTexImage')
+                    read.image = picture
+                    tree.links.new(read.outputs['Alpha'], part.inputs['Alpha'])
+                else: part.inputs['Alpha'].default_value = alpha
+        tree.links.new(joined.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+    passes, covers = numpy.array([shares for *_, shares, _ in strips]), numpy.array([share for *_, share in strips])
+    due = {'lit': passes[:, None].repeat(3, 1), 'through': passes[:, None].repeat(3, 1),
+        'seen': covers[:, None] * (3 / math.pi, 0, 1)}
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for kind, share in due.items():
+            sun.energy, floor.inputs['Emission Strength'].default_value = 3 * (kind != 'through'), kind == 'through'
+            floor.inputs['Base Color'].default_value = (*(kind != 'seen',) * 3, 1)
+            for part in parts:
+                part.inputs['Base Color'].default_value = (kind == 'seen', 0, 0, 1)
+                part.inputs['Emission Strength'].default_value = kind == 'seen'
+            for plate in plates: plate.visible_camera = kind != 'lit'
+            seen = render(lit, 48)
+            seen = numpy.array([seen[:, 8 * x + 1:8 * x + 7].mean((0, 1)) for x in range(6)])
+            seen = seen[:5] if kind == 'seen' else seen[:5] / seen[5]
+            print('ALPHAS', preferences.device, kind, seen.round(4).tolist(), flush=True)
+            assert numpy.allclose(seen, share, atol=0.02), ('alphas', preferences.device, kind, seen)
+    preferences.device = was
+    bpy.context.window.scene = shown
+alphas()
+
 # Camera rays start at the clip start: an emitter shows through a perspective camera past a black plane nearer than it.
 # And they start in the volume there, not the camera's: in an absorbing cube with the near plane below it, through
 # either camera, a floor shines unattenuated. And they end at the clip end: the emitter past it vanishes from either,

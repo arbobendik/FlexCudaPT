@@ -2942,8 +2942,18 @@ def closures(socket, groups=(), weight=1):
             *closures(node.inputs[2], groups, ('MULTIPLY', weight, factor))]
     if node.type == 'ADD_SHADER': return [*closures(node.inputs[0], groups, weight), *closures(node.inputs[1],
         groups, weight)]
-    if node.type in ('EMISSION', 'HOLDOUT'): return []
+    if node.type in ('EMISSION', 'HOLDOUT') or output.type != 'SHADER': return []  # A color emits it
     return [(weight, resolve(socket, groups))]
+# Of those of any weight, several each with its Alpha a in its weight w, as Cycles weighs them: its surface covering
+# whole at w a, all beside one Transparent of the sum of w (1 - a); and each one's Alpha, which its colors associate by
+def weighed(closures):
+    some = lambda value: isinstance(fold(value), tuple) or numpy.any(fold(value))
+    closures = [(weight, part, part[9]) for weight, part in closures if some(weight)]
+    if len(closures) < 2 or not any(some(('SUBTRACT', 1, alpha)) for *_, alpha in closures): return closures
+    clear = 0
+    for weight, _, alpha in closures: clear = 'ADD', clear, ('MULTIPLY', weight, ('SUBTRACT', 1, alpha))
+    return [closure for closure in (*((('MULTIPLY', weight, alpha), [*part[:9], 1, *part[10:]], alpha)
+        for weight, part, alpha in closures), (clear, [('NORMAL',), 1, 0, 0, 0, 1, *BLACK[6:]], 1)) if some(closure[0])]
 
 # Whether resolve() resolves a material's Volume socket, where volume shaders emit; and the places of its UV maps
 SIDE = {'volume': False, 'uvs': {'': 0}}
@@ -3012,10 +3022,9 @@ def shade(material, program, filler=False):
     base, attribute = composed(surface)
     # Its closures, where its Mix and Add Shaders keep more than one of weight not 0: each one's surface and weight
     # programs first, which the CLOSURES steps starting its own program name, with their count
-    mixed = [(weight, part) for weight, part in (closures(output.inputs['Surface']) if output and not filler else ())
-        if isinstance(fold(weight), tuple) or numpy.any(fold(weight))]
+    mixed = weighed(closures(output.inputs['Surface']) if output and not filler else ())
     prefix, shut = [], True  # Shut: every closure opaque, a shadow ray then passing none of the mix
-    for weight, part in mixed if len(mixed) > 1 else ():
+    for weight, part, alpha in mixed if len(mixed) > 1 else ():
         parts = composed(displaced(part))[1]
         # Its normal not shaded: its slot keeps its material and weight, the walk bends it by the row's. Its other
         # reads of a key its normal reads stay at level 0, as when they loaded the normal's
@@ -3024,11 +3033,14 @@ def shade(material, program, filler=False):
         for e in walked(parts[1:]):
             if e[0] in READS and expression_key(e, memo) in normal: unfiltered(e, set())
         parts[0] = ('NORMAL',)
-        closure = program(program(parts, emitted=False), parts, cut=False)
+        reads = [*parts, alpha]
+        closure = program(program(parts, reads, emitted=False), reads, cut=False)
         shut = shut and bool(closure[2] & 1)
         prefix.append((CODES['CLOSURES'], closure[1], program([*BLACK[:4], weight, *BLACK[5:]])[1], len(mixed)))
+    whole = attribute[:]  # Covering whole, its closures' Alphas in their weights
+    if prefix and any(nonzero(fold(('SUBTRACT', 1, alpha))) for *_, alpha in mixed): whole[9] = 1
     # Cut first, so the bakes the cut makes come before the row
-    row = program(program(attribute, emitted=False), attribute, cut=False, prefix=prefix, shut=shut)
+    row = program(program(whole, attribute, emitted=False), attribute, cut=False, prefix=prefix, shut=shut)
     # Light sampling reads the emission alone, its colors associated as in the row's program
     return *row, program([*BLACK[:4], base[4], *BLACK[5:]], [*base, *volume])[1]
 
