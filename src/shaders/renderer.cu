@@ -51,8 +51,10 @@ constexpr unsigned LOBE_LIGHT = 16u;
 #endif
 constexpr float BIAS = 0.0000152587890625f;
 // A hit at o + t d on a triangle of corners v errs off its face by LIFT (sum of |v|'s largest, |o|'s and t) at most, in
-// float's rounding u = 2^-24 of each step: o + t d's sum, v - o, and two of t's quotient => LIFT = 4 u.
-constexpr float LIFT = 4 * 5.9604645e-8f;
+// float's rounding u = 2^-24 of each step: o + t d's sum, v - o, and two of t's quotient => LIFT = 4 u. On a solid
+// surface the walk takes it RETREAT (|o| + t) before the hit, on the segment just crossed free of hits, four times what
+// it may err by; one passing light keeps its point, which the layers and media behind it are measured from
+constexpr float LIFT = 4 * 5.9604645e-8f, RETREAT = 4 * LIFT;
 // Share of a ray cone's width a mip level covers, 2^-1.5
 constexpr float CONE_SHARE = 0.35355339f;
 // Ray a surface or the world is shaded for: from the camera or a shadow ray, its lobe, bounce and length,
@@ -1270,6 +1272,11 @@ struct Domain {
 // Rays start past near; leaving the skipped triangle, back by near, to keep triangles there
 constexpr float MARGIN = 1e-4f;  // A surface's, rays leaving it start past
 __device__ float extent(float3 v) { return fabsf(v.x) + fabsf(v.y) + fabsf(v.z); }
+// How far before the hit the walk takes it, half the way at most, so that the ray keeps its direction
+__device__ float retreat(const Scene& scene, Hit hit, float3 origin, float distance) {
+    return hit.triangle != NONE && scene.materials[key(scene, hit)].opaque & SOLID
+        ? fminf(RETREAT * (extent(origin) + distance), distance / 2) : 0;
+}
 __device__ Hit traverse(const Scene& scene, float3 origin, float3 direction, float far, float& distance,
     unsigned skip = NONE, float near = MARGIN, unsigned mask = 255 & ~LAMPED) {
     const float back = skip == NONE || skip > scene.count ? 0 : near;
@@ -1491,16 +1498,21 @@ __device__ Domain pixelDomain(const Scene& scene, VIEWING(camera), int pixel, ui
         if (first) at = __uint_as_float(__float_as_uint(at) - 1);
         hit = nextLayer(scene, origin, direction, reach, at, first ? NONE : key(scene, hit));
     }
+    float3 end = start + direction;
+    if (hit.triangle != NONE) {
+        end = hitPosition(scene, scene.vertices, hit);
+        const float distance = length(end - start);
+        end = end - (end - start) * (retreat(scene, hit, start, distance) / distance);
+    }
     // A pixel's cone: from the lens a point spreading by the angle the pixel spans, orthographic a pixel wide
     const float across = 2 * length(camera.x) / size.x;
 #ifdef EXTENDED // A panorama's by its pixel's span, a custom camera's a radian's share of a pixel
-    return {start, hit.triangle == NONE ? start + direction : hitPosition(scene, scene.vertices, hit), hit,
-        camera.lens.ortho ? across : 0, camera.lens.ortho ? 0 : blind ? -1 : custom ? 1.0f / size.x // Blind: -1
-        : PANORAMIC(camera) ? spread(cameraProjection, u, v, 1.0f / size.x, 1.0f / size.y) : across / length(plane),
-        custom ? make_float2(u, v) : make_float2(-1, -1), through};
+    return {start, end, hit, camera.lens.ortho ? across : 0, camera.lens.ortho ? 0 : blind ? -1 // Blind: -1
+        : custom ? 1.0f / size.x : PANORAMIC(camera) ? spread(cameraProjection, u, v, 1.0f / size.x, 1.0f / size.y)
+        : across / length(plane), custom ? make_float2(u, v) : make_float2(-1, -1), through};
 #else
-    return {start, hit.triangle == NONE ? start + direction : hitPosition(scene, scene.vertices, hit), hit,
-        camera.lens.ortho ? across : 0, camera.lens.ortho ? 0 : across / length(plane), make_float2(-1, -1)};
+    return {start, end, hit, camera.lens.ortho ? across : 0, camera.lens.ortho ? 0 : across / length(plane),
+        make_float2(-1, -1)};
 #endif
 }
 
@@ -1807,7 +1819,8 @@ extern "C" __global__ void __raygen__denoise() {
     const float3 before = dom.hit.triangle == NONE ? last.origin + dom.x1 - dom.x0
         : hitPosition(scene, scene.previousVertices, dom.hit);
     const float2 then = project(VIEW(last), before, size);
-    scene.flow[index] = project(VIEW(scene.camera), dom.x1, size) - then;
+    scene.flow[index] = project(VIEW(scene.camera), dom.hit.triangle == NONE ? dom.x1
+        : hitPosition(scene, scene.vertices, dom.hit), size) - then;
     const int x = int(floorf(then.x)), y = int(floorf(then.y));
     const float3 back = cross(last.x, last.y);
     scene.trust[index] = (PANORAMIC(scene.denoisedCamera) || dot(back, before - last.origin) * dot(back, last.z) > 0.0f)
