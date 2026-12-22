@@ -27,7 +27,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, OCCLUSION };
+    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, OCCLUSION, SHADOWLESS };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -41,7 +41,8 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
 // intensity along a vector, its counts, wrap flags, angles and intensities floats from texel on; CAMERA_MEDIUM, which no
 // program takes, a scene with a volume or a world volume the camera may start in; DENSE a material's density, of a
 // volume or subsurface scattering, without which a scene compiles no medium; OCCLUSION the share
-// of rays about a normal that leave the hit for a distance unblocked, by its own object alone where asked
+// of rays about a normal that leave the hit for a distance unblocked, by its own object alone where asked;
+// SHADOWLESS, which no program takes, a scene with an object shadow rays pass by or a lamp casting none
 struct Op { Code code; float3 value; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 static const uint CODE = 255;
@@ -2004,6 +2005,16 @@ struct VkScene : IScene {
     bool hairUsed() { return used(HAIR); }
     bool dispersionUsed() { return used(DISPERSION); }
     bool lampsUsed() { return used(LAMP); }
+    bool shadowlessUsed() { return used(SHADOWLESS); }
+    // Whether shadow rays to a light, none the sky, pass the surface hit whole, 1, and it glows, of its object, 2
+    uint shadowless(FKHit hit, FKHit light) {
+        const bool lit = light.instance_index != NONE;
+        if (lit && (scene.materials[lightSlot(light)].opaque & 4) != 0) return 1;  // A lamp casting none, past all
+        const SceneMaterial material = scene.materials[key(scene, nativeHit(hit))];
+        if ((material.opaque & 10) == 0) return 0;
+        return lit && light.is_point_light == 0 && light.instance_index == hit.instance_index
+            && material.emitted > 0 ? 2 : 1;
+    }
     bool cameraMediaUsed() { return used(CAMERA_MEDIUM); }
     bool mediaUsed() { return used(DENSE); }
     // The volume alone a ray leaving one alone through the face of hit enters: its parent's, NONE for none
