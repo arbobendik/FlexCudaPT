@@ -558,6 +558,45 @@ module['SIDE']['uvs'] = module['carried'](crowded, {'one'})[0]
 module['resolve'](crowded.node_tree.nodes['Material Output'].inputs['Surface'])
 assert len(module['SKIPPED']) == 1, ('uv maps past those carried', module['SKIPPED'])
 module['SIDE']['uvs'] = {'': 0}
+# Each mesh of an object by its own marked map, as geometry nodes instance two under its name: a material naming the map
+# marked on one of them alone reads it on both. And strands by the map named, per curve or at its root. The lamp before
+# the meshes stays in the scene's list
+bpy.context.window.scene = nested = new('uv maps nested')
+nested.collection.objects.link(bpy.data.objects.new('uv maps lamp', bpy.data.lights.new('uv maps lamp', 'POINT')))
+random, (held, plain) = numpy.random.default_rng(1), (reading((name,)) for name in ('one', 'two'))
+tree, due = bpy.data.node_groups.new('uv maps', 'GeometryNodeTree'), []
+for way in ('INPUT', 'OUTPUT'): tree.interface.new_socket('Geometry', in_out=way, socket_type='NodeSocketGeometry')
+tree.links.new((joined := tree.nodes.new('GeometryNodeJoinGeometry')).outputs[0], tree.nodes.new('NodeGroupOutput')
+    .inputs[0])
+for marked in ('one', 'two'):
+    (mesh := bpy.data.meshes.new('uv maps nested')).from_pydata([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2)])
+    mesh.materials.append(held)
+    for name in ('one', 'two'):
+        values = random.random(6).astype('f')
+        mesh.uv_layers.new(name=name).uv.foreach_set('vector', values)
+        if name == 'one': due.append(values)
+    mesh.uv_layers[marked].active_render = True
+    if marked == 'two':
+        (source := tree.nodes.new('GeometryNodeObjectInfo')).inputs[0].default_value = bpy.data.objects.new('two', mesh)
+        instanced = tree.nodes.new('GeometryNodeGeometryToInstance')
+        tree.links.new(source.outputs['Geometry'], instanced.inputs[0]), tree.links.new(instanced.outputs[0],
+            joined.inputs[0])
+    else: nested.collection.objects.link(nest := bpy.data.objects.new('uv maps nested', mesh))
+tree.links.new(tree.nodes.new('NodeGroupInput').outputs[0], joined.inputs[0])
+nest.modifiers.new('nested', 'NODES').node_group = tree
+(strands := bpy.data.hair_curves.new('uv maps')).add_curves([2] * 3)
+strands.points.foreach_set('position', random.random(18))
+for name, domain, count in (('surface_uv_coordinate', 'CURVE', 3), ('one', 'CURVE', 3), ('two', 'POINT', 6)):
+    values = random.random(2 * count).astype('f')
+    strands.attributes.new(name, 'FLOAT2', domain).data.foreach_set('vector', values)
+    if name != 'surface_uv_coordinate': due.extend(values.reshape(3, -1)[[0, 2] if name == 'one' else [1], :2])
+strands.attributes.new('material_index', 'INT', 'CURVE').data.foreach_set('value', (0, 1, 0))
+for material in (held, plain): strands.materials.append(material)
+nested.collection.objects.link(bpy.data.objects.new('uv maps strands', strands))
+piped = (exporter := exported()).requests.getvalue()
+assert [values.tobytes() in piped for values in due] == [True] * 5, ('uv maps nested', due)
+assert [name for name, *_ in exporter.named] == ['uv maps lamp'], ('uv maps lamp', exporter.named)
+bpy.context.window.scene = scene
 # A grid read in a majorant cell past its active box reads its nearest face's voxels, as the renderer extends its faces:
 # a ramp of 4 voxels 1 to 4 along x at the generated point, over the cell [1.5, 2] past it, at most the last voxel's 4
 ramped = module['Grid'](numpy.arange(1, 5, dtype='f'), [4, 1, 1], ('GENERATED',))
