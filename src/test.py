@@ -691,6 +691,31 @@ for value.outputs[0].default_value, due in ((1.5, 0), (-0.5, 1), (0.25, 0.75)):
 beyond.links.new(muted.outputs[0], faded.inputs[0])
 glow = module['fold'](module['resolve'](beyond.nodes['Material Output'].inputs['Surface'])[4])
 assert numpy.allclose(glow, 0), ('muted factor beyond', glow)
+# And a linked Alpha, as Cycles': of 1.5, or -0.5, a Principled glowing by 2 covers and glows whole, or not at all, and
+# mixed by half with a Transparent has half the weight, or none, the other shares passing
+(solid := beyond.nodes.new('ShaderNodeBsdfPrincipled')).inputs['Emission Strength'].default_value = 2
+beyond.links.new(value.outputs[0], solid.inputs['Alpha'])
+beyond.links.new(solid.outputs[0], faded.inputs[1])
+beyond.links.remove(faded.inputs[0].links[0])
+faded.inputs[0].default_value = 0.5
+constant = lambda value: numpy.ravel(module['fold'](value))[0]
+for value.outputs[0].default_value, due in ((1.5, 1), (-0.5, 0), (0.25, 0.25)):
+    surface = module['resolve'](faded.inputs[1])
+    mixed = module['weighed'](module['closures'](beyond.nodes['Material Output'].inputs['Surface']))
+    weights = [constant(weight) for weight, *_ in mixed]
+    assert numpy.allclose((constant(surface[9]), constant(surface[4])), (due, 2 * due)) and min(weights) >= 0 and \
+        numpy.isclose(sum(weights), 1), ('alpha beyond', value.outputs[0].default_value, surface[9], weights)
+# A color in a shader's place, linked itself or out of a group, emits and is no closure: a Principled beside it is alone
+swatch = bpy.data.node_groups.new('colored', 'ShaderNodeTree')
+swatch.interface.new_socket('Color', in_out='OUTPUT', socket_type='NodeSocketColor')
+swatch.links.new(swatch.nodes.new('ShaderNodeRGB').outputs[0], swatch.nodes.new('NodeGroupOutput').inputs[0])
+(grouped := beyond.nodes.new('ShaderNodeGroup')).node_tree = swatch
+# A new Principled: the one above is left transmitting, whose rest of the weight a black Diffuse takes
+beyond.links.new(beyond.nodes.new('ShaderNodeBsdfPrincipled').outputs[0], faded.inputs[1])
+for node in (beyond.nodes.new('ShaderNodeRGB'), grouped):
+    beyond.links.new(node.outputs[0], faded.inputs[2])
+    mixed = module['weighed'](module['closures'](beyond.nodes['Material Output'].inputs['Surface']))
+    assert len(mixed) == 1 and numpy.allclose(constant(mixed[0][0]), 0.5), ('a color for a shader', node.type, mixed)
 # Subsurface scattering of a closed mesh by a weight linked past 1 is of weight 1, all of it passing its face white, and
 # of a scale of 0 the diffuse it is the limit of
 module['SEALING']['closed'] = True
