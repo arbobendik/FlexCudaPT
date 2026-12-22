@@ -332,14 +332,17 @@ static __device__ __forceinline__ bool fcptWorldReadsPath() { return used(WORLD_
 // Whether the walk flags an escape's lobe, for the denoising guides following escapes: where they are compiled in
 static __device__ __forceinline__ bool fcptFlagsEscapes() { return used(GUIDED); }
 static __device__ __forceinline__ bool fcptManifoldUsed() { return used(MANIFOLD); }
-// Side-effect-free surface evaluation for manifold walks (no denoising guides or closure slot writes)
-static __device__ __noinline__ FKSurface fcptSurfaceAt(FKHit hit, float3 origin, unsigned random_state) {
+// Side-effect-free surface evaluation for manifold walks (no denoising guides or closure slot writes), as a ray arriving
+// along dir sees it; its length, read where steps read it, measured from the last clear layer it passes, as the walk's
+static __device__ __noinline__ FKSurface fcptSurfaceAt(FKHit hit, float3 origin, unsigned random_state, float3 dir, float length) {
     if (!used(MANIFOLD)) return FKSurface{};
     const Scene& scene = hookScene();
     const Hit at = nativeHit(hit);
     const float3 n = smoothNormal(scene, at);
-    return walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, -n,
-        Ray{false, false, LOBE_NONE, 1.0f, 0.0f}), hitPosition(scene, scene.vertices, at), random_state, 0);
+    if (used(LIGHT_PATH) && length > 0) traverse(scene, hitPosition(scene, scene.vertices, at), -dir, length, length,
+        key(scene, at), 0, 255);
+    return walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
+        Ray{false, false, LOBE_NONE, 1.0f, length}), hitPosition(scene, scene.vertices, at), random_state, 0);
 }
 static __device__ SlangMatrix<float, 3, 3> fcptWorldNormals(unsigned instance, unsigned triangle) {
     const Corners normal = cornerNormals(hookScene().normals, hookScene().instances[instance], triangle);
