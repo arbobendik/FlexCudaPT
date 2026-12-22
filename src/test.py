@@ -527,9 +527,9 @@ for _ in range(2): module['Flex'].name_skipped(engine)
 assert len(said) == 1 and said[0][0] == {'WARNING'} and set(said[0][1].split('place: ')[1].split(', ')) == {
     "'cells' of 'skipping'", "'geometry' (Pointiness) of 'skipping'", "'wires' of 'skipping group'",
     "'flow' (Factor) of 'skipping'"}, ('skipped nodes', said)
-# So are the settings that change a picture and Flex passes over, motion blur and passes in a final render alone: an
-# object hidden from kinds of rays, a lamp of fewer bounces than the scene, a displacement drawn as a bump and a diffuse
-# roughness; and none of a scene without them
+# So are the settings that change a picture and Flex passes over, an object's motion blur switched off and passes in a
+# final render alone: an object hidden from kinds of rays, a lamp of fewer bounces than the scene, a displacement drawn
+# as a bump and a diffuse roughness; and none of a scene without them
 bpy.context.window.scene = passing = new('passing over')
 data = bpy.data.meshes.new('passing over')
 data.from_pydata([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2)])
@@ -543,7 +543,7 @@ def named(mode):  # What an export of the kind of render names
     return set(module['SKIPPED'])
 assert named('RENDER') == set(), ('nothing passed over', module['SKIPPED'])
 passing.render.film_transparent = passing.render.use_motion_blur = passing.view_layers[0].use_pass_emit = True
-shy.visible_diffuse = shy.visible_volume_scatter = False
+shy.visible_diffuse = shy.visible_volume_scatter = shy.cycles.use_motion_blur = False
 dim.data.cycles.max_bounces, matte.displacement_method = 2, 'BOTH'
 dim.data.update_tag()
 matte.node_tree.nodes['Principled BSDF'].inputs['Diffuse Roughness'].default_value = 0.5
@@ -553,7 +553,8 @@ due = {'transparent film', '1 objects hidden from diffuse rays', '1 objects hidd
     "the bounces of lamp 'passing lamp'", "the displacement of 'passing over' (drawn as a bump)",
     "'Principled BSDF' (Diffuse Roughness) of 'passing over'"}
 assert named('VIEWPORT') == due, ('passed over', module['SKIPPED'])
-assert named('RENDER') == due | {'motion blur', 'the pass Emission'}, ('passed over', module['SKIPPED'])
+assert named('RENDER') == due | {"the motion blur switched off on 'passing over'", 'the pass Emission'}, ('passed over',
+    module['SKIPPED'])
 bpy.context.window.scene = scene
 # UV maps read by name: a material emitting map A plus 4 times map B of a plane's three, from a group, seen straight on,
 # reads both at every pixel to the corners' values, its 1,024 samples' mean over it that at its center; beside the map
@@ -1750,7 +1751,7 @@ bpy.context.view_layer.update()
 exporter.requests = io.BytesIO()
 Viewport.engine.start(exporter, updated(depsgraph, instance))
 assert tuple(numpy.frombuffer(exporter.requests.getvalue(), 'I', count=4)) == (flex.UPDATE, 1,
-    *exporter.slots[slot][:2]), 'instancer update'
+    exporter.slots[slot][0], 0), 'instancer update'  # Moved as it is: no triangle of its mesh again
 after = numpy.frombuffer(exporter.requests.getvalue(), 'f')[ROWS]
 assert numpy.allclose(after - before, (0, 0, 0, 1) + (0,) * 8), 'instance motion'
 # Twisted, a mesh keeps the generated coordinates of its vertices undeformed, those of a final render, though this
@@ -2295,7 +2296,7 @@ other.image, read.image = halves, sixteen  # update starts anew, as an export an
 links.new(other.outputs['Color'], bump.inputs['Height'])
 export = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)
 # As the engine starts anew
-export.start = lambda depsgraph, keeping=False: Viewport.engine.start(export, depsgraph, keeping)
+export.start = lambda *given: Viewport.engine.start(export, *given)
 Viewport.engine.start(export, bpy.context.evaluated_depsgraph_get())
 links.new(read.outputs['Color'], bump.inputs['Height'])
 links.new(other.outputs['Color'], nodes['Principled BSDF'].inputs['Base Color'])
@@ -4128,7 +4129,7 @@ def cameraed():  # A moved camera's updates
     for ob in (moving.camera, *meshes): moving.collection.objects.link(ob)
     color = meshes[0].data.materials[0].node_tree.nodes['Principled BSDF'].inputs['Base Color']
     exporter, kinds = exported(), []
-    exporter.start = lambda depsgraph, keeping=False: Viewport.engine.start(exporter, depsgraph, keeping)
+    exporter.start = lambda *given: Viewport.engine.start(exporter, *given)
     def piped():  # The kind start() pipes first on the updates Blender reports, each message's kind in kinds
         run = lambda _, graph: Viewport.engine.start(exporter, graph)
         kinds[:], exporter.requests = [], types.SimpleNamespace(write=len, writelines=lambda parts: kinds.append(
@@ -4523,7 +4524,7 @@ for spot in (lights['spot'][0], lights['turned lobe'][0]):
     bpy.context.view_layer.update()
     exporter = exported(depsgraph := bpy.context.evaluated_depsgraph_get())
     # Anew, as an update can
-    exporter.start = lambda depsgraph, keeping=False: Viewport.engine.start(exporter, depsgraph, keeping)
+    exporter.start = lambda *given: Viewport.engine.start(exporter, *given)
     for vector, kind in ((spot.location, flex.SCENE), (spot.rotation_euler, flex.SCENE)):
         vector.x, exporter.requests = 0.5, io.BytesIO()
         bpy.context.view_layer.update()
@@ -4534,7 +4535,7 @@ point = lights['point'][0]
 for other, _ in lights.values(): other.hide_render = other != point
 bpy.context.view_layer.update()
 exporter = exported(depsgraph := bpy.context.evaluated_depsgraph_get())
-exporter.start = lambda depsgraph, keeping=False: Viewport.engine.start(exporter, depsgraph, keeping)
+exporter.start = lambda *given: Viewport.engine.start(exporter, *given)
 exporter.requests = io.BytesIO()
 point.location.x += 0.5
 bpy.context.view_layer.update()
@@ -4605,7 +4606,7 @@ bm.to_mesh(data := bpy.data.meshes.new('sky cube'))
 cube, lamp = bpy.data.objects.new('sky cube', data), bpy.data.objects.new(sky.name, bpy.data.lights.new('l', 'POINT'))
 for ob in (cube, lamp): skies.collection.objects.link(ob)
 exporter = exported(depsgraph := bpy.context.evaluated_depsgraph_get())
-exporter.start = lambda depsgraph, keeping=False: Viewport.engine.start(exporter, depsgraph, keeping)
+exporter.start = lambda *given: Viewport.engine.start(exporter, *given)
 for ob, count in ((cube, 0), (lamp, 2)):
     exporter.requests, ob.location.x = io.BytesIO(), 3
     bpy.context.view_layer.update()
@@ -5240,7 +5241,7 @@ scene.render.use_persistent_data = False
 # A camera moved, its lens changed with it, adds no step to a value edited in the same update: a kept export pipes the
 # steps, not the scene
 moving = exported()
-moving.start = lambda depsgraph, keeping=False: Viewport.engine.start(moving, depsgraph, keeping)
+moving.start = lambda *given: Viewport.engine.start(moving, *given)
 moving.requests, run = io.BytesIO(), lambda _, graph: Viewport.engine.start(moving, graph, True)
 scene.camera.location.x, scene.camera.data.lens = 0.1, scene.camera.data.lens + 1
 floor.inputs['Base Color'].default_value = (0.6, 0.3, 0.2, 1)
@@ -5275,7 +5276,7 @@ focus = bpy.data.objects.new('focus', None)
 scene.collection.objects.link(focus)
 def piped(edit):  # What a kept export pipes for the edit
     kept = exported()
-    kept.start = lambda depsgraph, keeping=False: Viewport.engine.start(kept, depsgraph, keeping)
+    kept.start = lambda *given: Viewport.engine.start(kept, *given)
     kept.requests, run = io.BytesIO(), lambda _, graph: Viewport.engine.start(kept, graph, True)
     updating(run, edit)
     return kept.requests.getvalue()[:4]
@@ -8665,7 +8666,7 @@ told.links.new(info.outputs['Color'], tinted.inputs['Base Color'])
 told.links.new(info.outputs['Material Index'], tinted.inputs['Roughness'])
 floor, material = bpy.data.objects['looks floor'], bpy.data.materials['looks floor']
 kept = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)
-kept.start = lambda graph, keeping=False: Viewport.engine.start(kept, graph, keeping)
+kept.start = lambda *given: Viewport.engine.start(kept, *given)
 def piped(*ids, moved=False):  # What the kept engine pipes once Blender reports the ids, changed in shading alone, or
     # the first moved
     bpy.context.view_layer.update()
@@ -8692,7 +8693,7 @@ scene = opened('kept area')
 scene.camera = add(bpy.data.cameras.new('kept area'), (0, 0, 3))
 panel = add(bpy.data.lights.new('kept area', 'AREA'), (0, 0, 2))
 kept = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)
-kept.start = lambda graph, keeping=False: Viewport.engine.start(kept, graph, keeping)
+kept.start = lambda *given: Viewport.engine.start(kept, *given)
 kept.start(bpy.context.evaluated_depsgraph_get(), True)
 for name, value, due in (('location', (1, 0, 2), flex.UPDATE), ('rotation_euler', (0.3, 0.2, 0.1), flex.UPDATE),
         ('scale', (2, 1, 1), flex.SCENE), ('scale', (1, 1, 1), flex.SCENE)):
@@ -8711,7 +8712,7 @@ ramp, waves = tree.nodes.new('ShaderNodeValToRGB'), tree.nodes.new('ShaderNodeTe
 tree.links.new(waves.outputs[0], ramp.inputs[0])
 tree.links.new(ramp.outputs[0], tree.nodes['Principled BSDF'].inputs['Base Color'])
 kept = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)
-kept.start = lambda graph, keeping=False: Viewport.engine.start(kept, graph, keeping)
+kept.start = lambda *given: Viewport.engine.start(kept, *given)
 kept.start(bpy.context.evaluated_depsgraph_get(), True)
 missed = []
 for k in range(24):
@@ -8734,7 +8735,7 @@ bump = mapped.id_data.nodes.new('ShaderNodeNormalMap')
 bump.inputs['Color'].default_value, bump.uv_map = (0.7, 0.5, 1, 1), first.name
 mapped.id_data.links.new(bump.outputs[0], mapped.inputs['Normal'])
 kept = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)
-kept.start = lambda graph, keeping=False: Viewport.engine.start(kept, graph, keeping)
+kept.start = lambda *given: Viewport.engine.start(kept, *given)
 kept.start(bpy.context.evaluated_depsgraph_get(), True)
 bump.uv_map = 'turned'
 for name, changed in (('tangents', bpy.data.materials['kept maps']), ('world', scene)):
