@@ -3345,11 +3345,12 @@ def settings(scene, viewport, device, width, height):
         [*UPSCALES].index(scene.flex_preview_denoising_upscale_quality) if upscaled else 0, width, height
 
 # What bidirectional tracing cannot trace as path tracing does, where a scene has it, path tracing then traced in its
-# place: strands, a program reading the Light Path node (Light Falloff's too, by the ray's length), an object hidden
-# from the camera (but a lamp, which camera rays may see or not in both) or from shadows or a lamp casting none, an
-# orthographic, panoramic or custom camera, and DLSS's frames, whose samples all sit at one offset
-FALLBACKS = ('hair, Light Path and Light Falloff nodes, objects hidden', 'from the camera or shadows, lamps without '
-    'shadows,', 'orthographic, panoramic and custom cameras, and DLSS')
+# place: strands, a program reading the Light Path node (Light Falloff's too, by the ray's length) but for its Is Shadow
+# Ray, an object hidden from the camera (but a lamp, which camera rays may see or not in both) or from shadows or a lamp
+# casting none, an orthographic, panoramic or custom camera, and DLSS's frames, whose samples all sit at one offset
+SHADOW_RAY = int(numpy.float32(1).view('I'))  # Its output's number, as pushed before Light Path's step
+FALLBACKS = ('hair, Light Path nodes but for Is Shadow Ray, Light', 'Falloff nodes, objects hidden from the camera or '
+    'shadows,', 'lamps without shadows,', 'orthographic, panoramic and custom cameras, and DLSS')
 
 # The scene's samples of a view and of one reusing the last one's reservoirs, then the distance and the cosine of the
 # angle its camera moves and turns at most from the last one's to reuse them and continue its denoised sequence; a view
@@ -4545,6 +4546,8 @@ class Flex(bpy.types.RenderEngine):
         has_caster = any(int(row[2]) & 64 for row in rows.values())
         shape = [op[0] for op in ops + aside[0]], [(row[1], row[2], row[0] > 0, *row[3:]) for row in rows.values()], \
             textures
+        self.rays = any(op[0] & CODE == CODES['LIGHT_PATH'] and push[1] != SHADOW_RAY  # Read past Is Shadow Ray
+            for steps in [ops + aside[0]] for push, op in zip(steps, steps[1:]))
         if not shaded:  # The texels the materials' programs read first, then those only bakes read, flagged in bit 30;
             starts = numpy.cumsum([0, *map(len, texels)])[:-1] // 4  # the images they read apart, by their index,
             read = {texel for code, texel, _, height in ops if NAMES[code & CODE] in (*READS, 'GRID', 'IES')  # in 31
@@ -4710,7 +4713,7 @@ class Flex(bpy.types.RenderEngine):
     def unidirectional(self, ortho, panoramic, dlss):
         reasons = [reason for reason, has in (
             ('hair', any(-2 ** 31 < i < 0 for i in self.slots)),
-            ('Light Path or Light Falloff nodes', any(c & CODE == CODES['LIGHT_PATH'] for c in self.shape[0])),
+            ('Light Path nodes but for Is Shadow Ray or Light Falloff nodes', self.rays),
             ('objects hidden from the camera or shadows', any(not shadowed or not seen and getattr(
                 bpy.data.objects.get(name), 'type', None) != 'LIGHT' for name, (seen, shadowed, *_) in
                 self.visible[1].items())),  # A lamp hidden from the camera alike in both, as camera rays see no lamp
