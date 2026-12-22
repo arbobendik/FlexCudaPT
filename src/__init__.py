@@ -15,7 +15,8 @@ SPREAD_ZERO = math.radians(5)  # An area light's spread of 0, a parallel beam no
 # Directions evenly over the sphere, a Fibonacci lattice's 64, over which a light reading its incoming direction emits
 SPHERE = [numpy.array((math.sqrt(1 - z * z) * math.cos(k * math.pi * (3 - math.sqrt(5))), math.sqrt(1 - z * z)
     * math.sin(k * math.pi * (3 - math.sqrt(5))), z)) for k in range(64) for z in [1 - (2 * k + 1) / 64]]
-VIEWPORT_SAMPLES = 4  # Per redraw
+VIEWPORT_SAMPLES = 4  # Per redraw, one where a sample takes longer than SLOW_SAMPLE seconds
+SLOW_SAMPLE = 0.25
 RENDER_SAMPLES = 64  # At most, per update of a final render
 SLOTS = 32  # Values a program keeps for reuse, as the shader's
 SHALLOW = 40, 16  # The values on the stack and those kept that a scene's module has room for, but for one marked DEEP
@@ -3594,7 +3595,10 @@ class Flex(bpy.types.RenderEngine):
     # The engine keeps the renderer's pipes, taken off the Popen, kept for whether it still runs: once the engine drops
     # them, the renderer reads the end of its input and exits.
     def spawn(self):
+        if (requests := getattr(self, 'requests', None)) and hasattr(requests, 'closed') and not requests.closed:
+            requests.close()
         self.device = device()  # That of the renderer, which the preference may change since
+        self.pace = 0  # Seconds a sample of the viewport's last redraw, none before
         self.lacking = None  # Once it stopped, the MiB of GPU memory the viewport's next one awaits, 0 for none
         end = time.monotonic() + 10  # Those of engines Blender freed end first, as at a render of another scene before:
         while any(not engine() and process.poll() is None for engine, process in renderers) and time.monotonic() < end:
@@ -4969,15 +4973,17 @@ class Flex(bpy.types.RenderEngine):
         if (context.region_data.view_matrix.determinant() < 0) != self.upended:  # In or out of a mirrored camera's view
             self.view_update(context, depsgraph)  # without an update from Blender: the scene's programs turned over
             if self.visible is None: return
-        region = context.region
-        scene = depsgraph.scene
+        region, scene = context.region, depsgraph.scene
         camera = context.space_data.camera if context.region_data.view_perspective == 'CAMERA' else None
+        cam_eval = camera.evaluated_get(depsgraph) if camera else None
         # Traced below its size by DLSS's factor
         shown = settings(scene, True, self.device, region.width, region.height)
         factor = [*UPSCALES.values()][shown[-3]]
-        launched, sums = self.trace(max(1, int(region.width / factor)), max(1, int(region.height / factor)),
-            sampling(scene, True, True), VIEWPORT_SAMPLES, shown, context.region_data.view_matrix.inverted(),
-            context.region_data.window_matrix, camera.evaluated_get(depsgraph) if camera else None,
+        w, h = max(1, int(region.width / factor)), max(1, int(region.height / factor))
+        start = time.monotonic()
+        launches = 1 if not self.texture or self.pace >= SLOW_SAMPLE else VIEWPORT_SAMPLES
+        launched, sums = self.trace(w, h, sampling(scene, True, True), launches, shown,
+            context.region_data.view_matrix.inverted(), context.region_data.window_matrix, cam_eval,
             context.space_data.clip_end)
         if sums is None:  # Stopped: nothing to trace until a renderer is started
             self.visible, self.probe, self.edited = None, None, False
@@ -4986,6 +4992,7 @@ class Flex(bpy.types.RenderEngine):
             if self.lacking: bpy.app.timers.register(functools.partial(revive, weakref.ref(self)))
             return
         if launched:
+            self.pace = (time.monotonic() - start) / launched
             pixels = (sums * (1 / sums[0, 0, 3])).ravel()
             self.texture = gpu.types.GPUTexture(sums.shape[1::-1], format='RGBA32F',
                 data=gpu.types.Buffer('FLOAT', len(pixels), pixels))
