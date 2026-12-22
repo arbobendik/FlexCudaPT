@@ -266,6 +266,16 @@ def repiped(exporter, depsgraph):  # The exporter's scene piped anew from the de
     exporter.visible, exporter.requests = (), io.BytesIO()
     Viewport.engine.start(exporter, depsgraph)
 
+def keeping():  # An exporter stand-in of a kept engine, which starts anew where the engine would, its scene piped
+    kept = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0, manifold=0)
+    kept.start = lambda *given: Viewport.engine.start(kept, *given)
+    kept.start(bpy.context.evaluated_depsgraph_get(), True)
+    return kept
+def resent(kept, depsgraph):  # What a kept engine pipes for the depsgraph's updates
+    kept.requests = io.BytesIO()
+    kept.start(depsgraph, True)
+    return kept.requests.getvalue()
+
 def updated(depsgraph, id, **flags):  # A depsgraph stand-in updating the id alone, moved, unless the flags given say
     return types.SimpleNamespace(scene_eval=depsgraph.scene_eval, object_instances=depsgraph.object_instances,
         objects=depsgraph.objects, scene=depsgraph.scene, mode=depsgraph.mode, updates=[types.SimpleNamespace(id=id,
@@ -1992,10 +2002,9 @@ plain = bpy.data.materials.new('plain')
 plain.node_tree.nodes.new('ShaderNodeTexImage').image = steps.image
 plain.node_tree.links.new(plain.node_tree.nodes['Image Texture'].outputs['Color'],
     plain.node_tree.nodes['Principled BSDF'].inputs['Base Color'])
-bpy.data.meshes['edge'].materials[0], exporter = plain, types.SimpleNamespace(visible=(), requests=io.BytesIO(),
-    denoising=0)
+bpy.data.meshes['edge'].materials[0] = plain
 uvs.foreach_set('uv', uv)
-Viewport.engine.start(exporter, bpy.context.evaluated_depsgraph_get())
+exporter = exported()
 assert not exporter.placed, 'plain images bake nothing'
 # Each image the materials read goes apart from the texels, in its own array, read by its index: flagged in bit 31
 entries = [entry for key, entry in exporter.shape[2].items() if isinstance(key, tuple) and not entry[2] >> 30 & 1]
@@ -2033,18 +2042,17 @@ assert numpy.percentile(numpy.abs(render() - baked).max(-1), 99) < 0.0018, 'bake
 # Once baked, what only bakes read is freed: the image the power reads through its bake alone isn't among the texels the
 # renderer keeps, but read live as well, as a base color, its 4 MiB of RGBA8 are
 def resident():  # The texels the export pipes for the renderer to keep once baked, in MiB, of the scene: those with
-    bpy.context.window.scene, exporter = scene, types.SimpleNamespace(visible=(), requests=io.BytesIO(),
-        denoising=0)  # the steps
+    bpy.context.window.scene = scene  # the steps
     scene.update_tag()  # Its settings as last set; and each image's apart, four RGBA8 texels a float4
-    Viewport.engine.start(exporter, bpy.context.evaluated_depsgraph_get())
+    exporter = exported()
     images = sum(-(-width * (height & 0xFFFFFF) // (4 if height >> 26 & 1 else 1)) for key, (_, width, height, _) in
         exporter.shape[2].items() if isinstance(key, tuple) and height >> 31)
     return (struct.unpack('<11I', exporter.requests.getvalue()[:44])[3] + images) * 16 / 2 ** 20
 module['BAKE_TOLERANCE'] = tolerance  # As the planner has it again
 # A mirrored image's bake, past its edge where the doubled UV reads its reflection, renders as its read live, all but 1%
 # of pixels within 0.0018 as above: main planned its bake from an extended read, so it didn't bake once repeating
-image.extension, exporter = 'MIRROR', types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)
-Viewport.engine.start(exporter, bpy.context.evaluated_depsgraph_get())
+image.extension = 'MIRROR'
+exporter = exported()
 assert [key[0] for _, key, *_ in exporter.placed] == [None], 'mirrored image bakes'
 baked, module['BAKE_TOLERANCE'] = render(), -1  # Every bake strays
 assert numpy.percentile(numpy.abs(render() - baked).max(-1), 99) < 0.0018, 'baked mirror'
@@ -2159,8 +2167,8 @@ power.nodes['Principled BSDF'].inputs['Base Color'].default_value = (0, 0, 0, 1)
 # The image alone, scaled by an emission strength, only restates it: no unit bakes it again
 power.links.new(image.outputs['Color'], power.nodes['Principled BSDF'].inputs['Emission Color'])
 power.nodes['Principled BSDF'].inputs['Emission Strength'].default_value = 1.8
-module['BAKE_TOLERANCE'], exporter = tolerance, types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)
-Viewport.engine.start(exporter, bpy.context.evaluated_depsgraph_get())
+module['BAKE_TOLERANCE'] = tolerance
+exporter = exported()
 assert not exporter.placed, 'an image scaled bakes nothing'
 # A trivial tree, its image read at the UV into Transmission, which the export makes math of the image, bakes nothing
 power.links.new(power.nodes['Texture Coordinate'].outputs['UV'], image.inputs['Vector'])
@@ -2237,9 +2245,8 @@ sine.operation, module['summarize'] = 'SINE', summarized
 sine_scaled = nodes.new('ShaderNodeMath')
 sine_scaled.operation, sine_scaled.inputs[1].default_value = 'MULTIPLY', 10
 links.new(axis.outputs['X'], sine_scaled.inputs[0]), links.new(sine_scaled.outputs[0], sine.inputs[0])
-exporter = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)
 bpy.context.window.scene = bumped
-Viewport.engine.start(exporter, bpy.context.evaluated_depsgraph_get())
+exporter = exported()
 assert len(bumps) == 2, 'bump gradient'  # Its height's and its gradient's
 at = numpy.array((0.3, 0.6, 0.5))
 gradient = flex.fold(flex.moved_to(bumps[1], at, {}, 'GENERATED'))
@@ -2294,9 +2301,8 @@ halves.pixels.foreach_set((numpy.rint(pixels * 1024) / 1024).clip(0, 1).astype('
 read = nodes.new('ShaderNodeTexImage')
 links.new(read.outputs['Color'], nodes['Principled BSDF'].inputs['Base Color'])
 def stored(image):  # The format the export stores the image in, as the materials read it
-    read.image, export = image, types.SimpleNamespace(visible=(), requests=io.BytesIO(),
-        denoising=0)  # Anew, not an update
-    Viewport.engine.start(export, bpy.context.evaluated_depsgraph_get())
+    read.image = image
+    export = exported()  # Anew, not an update
     return next(entry for key, entry in export.shape[2].items() if key == (image, read.extension))[2] >> 26 & 3
 assert [stored(image) for image in (sixteen, halves, floats)] == [3, 2, 0], '16-bit heights stored'
 other = nodes.new('ShaderNodeTexImage')  # The halves under the Bump, then an edit swapping the two images' links: the
@@ -4698,8 +4704,7 @@ for _ in range(20):
     last = mix.outputs[2]
 chain.id_data.links.new(last, chain.inputs['Base Color'])
 start = time.perf_counter()
-Viewport.engine.start(types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0),
-    bpy.context.evaluated_depsgraph_get())
+exported()
 assert time.perf_counter() - start < 1, 'shared expressions once'
 # An image read at a point of such a chain on the UV: measuring how fast the point moves along the UV, its parts
 # taken at a UV each once and shared still, its export takes linear time too
@@ -4716,8 +4721,7 @@ image.image = texture.image
 read.id_data.links.new(last, image.inputs['Vector'])
 read.id_data.links.new(image.outputs['Color'], read.inputs['Base Color'])
 start = time.perf_counter()
-Viewport.engine.start(types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0),
-    bpy.context.evaluated_depsgraph_get())
+exported()
 assert time.perf_counter() - start < 1, 'shared points once'
 
 # Classroom's schoolDesk_wood rebuilt: one image three times under mappings and curves, mixed by the object's random
@@ -4763,8 +4767,7 @@ link(mixes[1], overlay.inputs[6]), link(attribute.outputs['Color'], overlay.inpu
 link(mixes[1], bump.inputs['Strength']), link(overlay.outputs[2], diffuse.inputs['Color'])
 link(bump.outputs['Normal'], diffuse.inputs['Normal'])
 link(diffuse.outputs['BSDF'], tree.get_output_node('CYCLES').inputs['Surface'])
-Viewport.engine.start(types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0),
-    bpy.context.evaluated_depsgraph_get())
+exported()
 pixels = render()
 assert numpy.isfinite(pixels).all() and pixels.mean() > 0, 'values a program keeps for reuse'
 
@@ -8584,18 +8587,14 @@ told, info = tinted.id_data, tinted.id_data.nodes.new('ShaderNodeObjectInfo')
 told.links.new(info.outputs['Color'], tinted.inputs['Base Color'])
 told.links.new(info.outputs['Material Index'], tinted.inputs['Roughness'])
 floor, material = bpy.data.objects['looks floor'], bpy.data.materials['looks floor']
-kept = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)
-kept.start = lambda *given: Viewport.engine.start(kept, *given)
 def piped(*ids, moved=False):  # What the kept engine pipes once Blender reports the ids, changed in shading alone, or
     # the first moved
     bpy.context.view_layer.update()
     graph = updated(bpy.context.evaluated_depsgraph_get(), ids[0], is_updated_transform=moved)
     graph.updates += [types.SimpleNamespace(id=id, is_updated_geometry=False, is_updated_transform=False) for id in
         ids[1:]]
-    kept.requests = io.BytesIO()
-    kept.start(graph, True)
-    return kept.requests.getvalue()
-kept.start(bpy.context.evaluated_depsgraph_get(), True)
+    return resent(kept, graph)
+kept = keeping()
 for changed, name, value in ((lamp, 'use_shadow', False), (material, 'pass_index', 3), (floor, 'hide_render', True),
         (floor, 'hide_render', False)):
     setattr(changed, name, value)
@@ -8611,16 +8610,13 @@ assert piped(material)[:4] == struct.pack('<I', flex.STEPS), 'kept color as last
 scene = opened('kept area')
 scene.camera = add(bpy.data.cameras.new('kept area'), (0, 0, 3))
 panel = add(bpy.data.lights.new('kept area', 'AREA'), (0, 0, 2))
-kept = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)
-kept.start = lambda *given: Viewport.engine.start(kept, *given)
-kept.start(bpy.context.evaluated_depsgraph_get(), True)
+kept = keeping()
 for name, value, due in (('location', (1, 0, 2), flex.UPDATE), ('rotation_euler', (0.3, 0.2, 0.1), flex.UPDATE),
         ('scale', (2, 1, 1), flex.SCENE), ('scale', (1, 1, 1), flex.SCENE)):
     setattr(panel, name, value)
     bpy.context.view_layer.update()
-    kept.requests = io.BytesIO()
-    kept.start(updated(bpy.context.evaluated_depsgraph_get(), panel), True)
-    assert kept.requests.getvalue()[:4] == struct.pack('<I', due), ('kept area', name, value)
+    assert resent(kept, updated(bpy.context.evaluated_depsgraph_get(), panel))[:4] == struct.pack('<I', due), (
+        'kept area', name, value)
 
 # A kept engine reads a ramp's table from its node as Blender evaluated it last, not from the copy its material's row
 # was made of, which Blender has freed: each of 24 edits pipes the ramp's colors
@@ -8630,16 +8626,11 @@ tree = shape('kept ramp', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0
 ramp, waves = tree.nodes.new('ShaderNodeValToRGB'), tree.nodes.new('ShaderNodeTexNoise')
 tree.links.new(waves.outputs[0], ramp.inputs[0])
 tree.links.new(ramp.outputs[0], tree.nodes['Principled BSDF'].inputs['Base Color'])
-kept = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)
-kept.start = lambda *given: Viewport.engine.start(kept, *given)
-kept.start(bpy.context.evaluated_depsgraph_get(), True)
+kept = keeping()
 missed = []
 for k in range(24):
     ramp.color_ramp.elements[1].color = end = (k / 24, 1 - k / 24, 0.5, 1)
-    update = edited(bpy.data.materials['kept ramp'])
-    kept.requests = io.BytesIO()
-    kept.start(update, True)
-    if struct.pack('<4f', *end) not in kept.requests.getvalue(): missed.append(k)
+    if struct.pack('<4f', *end) not in resent(kept, edited(bpy.data.materials['kept ramp'])): missed.append(k)
 assert not missed, ('kept ramp', missed)
 
 # A normal map set to another UV map, whose tangents its triangles carry, and the world taken off, of which Blender
@@ -8653,16 +8644,13 @@ turned.uv.foreach_set('vector', [c for corner in first.uv for c in (corner.vecto
 bump = mapped.id_data.nodes.new('ShaderNodeNormalMap')
 bump.inputs['Color'].default_value, bump.uv_map = (0.7, 0.5, 1, 1), first.name
 mapped.id_data.links.new(bump.outputs[0], mapped.inputs['Normal'])
-kept = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)
-kept.start = lambda *given: Viewport.engine.start(kept, *given)
-kept.start(bpy.context.evaluated_depsgraph_get(), True)
+kept = keeping()
 bump.uv_map = 'turned'
 for name, changed in (('tangents', bpy.data.materials['kept maps']), ('world', scene)):
     if name == 'world': scene.world = None
     bpy.context.view_layer.update()
-    kept.requests = io.BytesIO()
-    kept.start(updated(bpy.context.evaluated_depsgraph_get(), changed, is_updated_transform=False), True)
-    assert kept.requests.getvalue()[:4] == struct.pack('<I', flex.SCENE), ('kept maps', name)
+    sent = resent(kept, updated(bpy.context.evaluated_depsgraph_get(), changed, is_updated_transform=False))
+    assert sent[:4] == struct.pack('<I', flex.SCENE), ('kept maps', name)
 
 # A kept viewport traces light paths from its world's image as one anew, bit for bit, once a material's value changed,
 # which leaves the world as it was, on both backends
