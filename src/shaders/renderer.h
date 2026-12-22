@@ -80,7 +80,8 @@ template <int Tag, int X, int Y = X, int Z = X, int Den = 1> struct ConstF3 {
     constexpr ConstF3() = default; __device__ constexpr ConstF3(float3) {}
     __device__ constexpr ConstF3(float, float, float) {}
     template <int T, int A, int B, int C, int D> __device__ constexpr ConstF3(ConstF3<T, A, B, C, D>) {}
-    __device__ constexpr operator float3() const { return float3{x, y, z}; }
+    // Not constexpr: NVCC would keep the constant float3 in memory, read at run time, its 0 never folded
+    __device__ operator float3() const { float3 v; v.x = x, v.y = y, v.z = z; return v; }
     __device__ ConstF3& operator=(float3) { return *this; }
 #define C3OP(op) __device__ friend float3 operator op(ConstF3, float3 b) { return {x op b.x, y op b.y, z op b.z}; } \
     __device__ friend float3 operator op(float3 a, ConstF3) { return {a.x op x, a.y op y, a.z op z}; }
