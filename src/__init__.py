@@ -3308,7 +3308,7 @@ def light_paths(scene):
 # The scene's settings of the renderer, in its order, for an output of width x height, which denoises on OptiX alone;
 # the viewport denoises every result, with DLSS at its Upscale Mode where it runs, else not at all, as Cycles, which
 # DLSS does from 32 x 32; then whether it traces bidirectionally, as asked (trace() decides against the scene,
-# unidirectional())
+# unidirectional()), and whether the film is transparent
 def settings(scene, viewport, device, width, height):
     q = quality(scene, viewport)
     chosen = viewport and scene.flex_preview_denoiser == 'DLSS'
@@ -3317,7 +3317,8 @@ def settings(scene, viewport, device, width, height):
     return q.restir, q.decorrelation, q.neighbors, bounces, q.paths, (device == 'OPTIX') * q.denoise * (
         0 if chosen and not upscaled else 1 + viewport + upscaled), 1 << q.noise_size.bit_length() - 1, *limits, \
         q.manifold * q.manifold_guesses, q.light_paths and 1 | min(q.light_path_count, 1 << 29) << 2, \
-        [*UPSCALES].index(scene.flex_preview_denoising_upscale_quality) if upscaled else 0, width, height
+        scene.render.film_transparent, [*UPSCALES].index(scene.flex_preview_denoising_upscale_quality) if upscaled \
+        else 0, width, height
 
 # What bidirectional tracing cannot trace as path tracing does, where a scene has it, path tracing then traced in its
 # place: strands, a program reading the Light Path node (Light Falloff's too, by the ray's length), an object hidden
@@ -3500,6 +3501,7 @@ class Flex(bpy.types.RenderEngine):
         self.waved = 0  # Of the view's samples, those it ran in waves, as last answered
         self.temporals = 0  # Of the view's samples, those that reused reservoirs, as last answered
         self.wave_modules = 0  # The wave modules the renderer began since it started, as last answered
+        self.count = 0  # The view's samples, as last answered
         self.following = None  # The frame after the last one rendered, which reuses its reservoirs in an animation
         self.shared = open(os.memfd_create('flex'), 'rb', 0)  # In memory file the renderer leaves its sums in
         self.mapped = None  # Its map as last read, kept while the sums' size holds: a new one faults its pages in anew
@@ -4677,9 +4679,9 @@ class Flex(bpy.types.RenderEngine):
         medium = next((self.slots[i][0] + first for i, first in held if i not in self.alone), 2 ** 32 - 1)
         alone = next((self.slots[i][0] + first for i, first in held if i in self.alone), 2 ** 32 - 1)  # Its own slot
         # Request on stdin: sampling, launches, size, settings, the volume the camera is in, the world's box, whether
-        # it traces bidirectionally, the camera's origin and its ray direction per NDC x, per NDC y and at the center
-        # (orthographic: the rays' offsets), then the thin lens and whether orthographic, the near and far planes'
-        # depths, and its panorama.
+        # it traces bidirectionally, whether its film is transparent, the camera's origin and its ray direction per NDC
+        # x, per NDC y and at the center (orthographic: the rays' offsets), then the thin lens and whether orthographic,
+        # the near and far planes' depths, and its panorama.
         self.requests.write(struct.pack(f'<3I2f{7 + len(settings)}I20fI10f', REQUEST, *sampling, launches,
             width, height, *settings[:12], medium, alone, settings[12], self.box, *settings[13:], *matrix.translation,
             *x, *y, *center, *lens(camera), ortho, near, far, *panorama(camera, width, height, self.lensing)))
@@ -4687,11 +4689,12 @@ class Flex(bpy.types.RenderEngine):
 
     def answer(self, width, height, settings):
         # Launches, memory, the denoising run, the view's samples run regenerating, those in waves, the wave modules
-        # begun, the samples that reused reservoirs and its sums; none if the renderer stopped, which fails the render
-        answer = self.answers.read(32)
-        if len(answer) < 32: return self.stopped(answer)
-        launched, *self.memory, denoised, self.regenerated, self.waved, self.wave_modules, self.temporals = \
-            struct.unpack('<I2fIIIII', answer)
+        # begun, the samples that reused reservoirs, all it has and its sums; none if the renderer stopped, which fails
+        # the render
+        answer = self.answers.read(36)
+        if len(answer) < 36: return self.stopped(answer)
+        launched, *self.memory, denoised, self.regenerated, self.waved, self.wave_modules, self.temporals, \
+            self.count = struct.unpack('<I2f6I', answer)
         shown = settings[-2:]  # The output's size, DLSS's upscaled; the traced where the renderer could not start DLSS,
         if denoised != settings[5]:  # which it then ran none of
             global dlss
@@ -4746,7 +4749,7 @@ class Flex(bpy.types.RenderEngine):
         while asked:
             launched, sums = self.answer(width, height, settings(scene, False, self.device, width, height))
             if sums is None or count and not launched: break
-            count = int(sums[0, 0, 3])
+            count = self.count
             shown = sums[y:y + result.resolution_y, x:x + result.resolution_x]  # In threads, numpy freeing the GIL
             [*pool.map(lambda rows: numpy.multiply(shown[rows], 1 / count, out=pixels[rows]), chunks(len(pixels)))]
             # The next batch asked for before this one is shown, the renderer tracing it meanwhile into the sums,
@@ -4794,7 +4797,7 @@ class Flex(bpy.types.RenderEngine):
             return
         if launched:
             if self.texture: self.pace = (time.monotonic() - start) / launched  # Past the first, which awaits the scene
-            pixels = (sums * (1 / sums[0, 0, 3])).ravel()
+            pixels = (sums * (1 / self.count)).ravel()
             self.texture = gpu.types.GPUTexture(sums.shape[1::-1], format='RGBA32F',
                 data=gpu.types.Buffer('FLOAT', len(pixels), pixels))
             self.tag_redraw()
@@ -4828,7 +4831,8 @@ class RENDER_PT_flex(bpy.types.Panel):  # Render properties of the Flex engine, 
     @classmethod
     def poll(cls, context): return context.engine == Flex.bl_idname
 
-    def draw(self, context): pass
+    def draw(self, context):
+        self.layout.prop(context.scene.render, 'film_transparent', text='Transparent Background')
 
 class Sampling:  # Quality settings of the viewport or of renders, as Cycles' Sampling panel has them
     bl_parent_id = 'RENDER_PT_flex'
