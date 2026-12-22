@@ -27,7 +27,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE };
+    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, FILM };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -40,7 +40,8 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
 // the start of a material's program whose Mix and Add Shaders keep several, which shading passes; IES an IES profile's
 // intensity along a vector, its counts, wrap flags, angles and intensities floats from texel on; CAMERA_MEDIUM, which no
 // program takes, a scene with a volume or a world volume the camera may start in; DENSE a material's density, of a
-// volume or subsurface scattering, without which a scene compiles no medium
+// volume or subsurface scattering, without which a scene compiles no medium; FILM, which no program takes, a
+// transparent film, whose samples that see nothing are counted past the sums, a number a pixel
 struct Op { Code code; float3 value; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 static const uint CODE = 255;
@@ -753,8 +754,8 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
 #ifndef EXTENDED // Nor varying media, strands, panoramas, a hit's triangle and the rarer noises
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
     && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && code != LOOP && code != CARRIED && code != NEXT \
-    && code != FOOTPRINT && code != IES && code != MANIFOLD \
-    && used(code)) // Nor loops, nor a footprint, nor IES profiles, nor manifold caustics
+    && code != FOOTPRINT && code != IES && code != MANIFOLD && code != FILM \
+    && used(code)) // Nor loops, nor a footprint, nor IES profiles, nor manifold caustics, nor a transparent film
 #endif
 #define PANORAMIC(projection) (used(PANORAMA) && projection.type != 0)
 #define CASE(code) case code: if (!used(code)) break;
@@ -2168,9 +2169,14 @@ struct VkScene : IScene {
         return uint4(asuint(scene.temporal[index(q)].f), asuint(scene.temporal[index(q)].jac));
     }
     bool restirUsed() { return scene.settings.restir != 0; }
-    // The world seen along a path whose camera ray hits nothing, at its share of the pixel's paths; none blind
+    // The world seen along a path whose camera ray hits nothing, at its share of the pixel's paths; none blind, nor on
+    // a transparent film, which counts it as clear
     float3 missed(int2 p, FKDomain dom, float scale) {
         if (dom.spread < 0) return float3(0, 0, 0);
+        if (used(FILM)) {
+            ((float*)(scene.accumulation + scene.width * scene.height))[index(p)] += 1.0f / scene.settings.paths;
+            return float3(0, 0, 0);
+        }
         return environment(scene, normalize(dom.x1 - dom.x0), Ray(true, false, LOBE_NONE, 1, 0)) / scene.settings.paths;
     }
     // Added to the pixel's sum: the initial pass's with its sample counted, the spatial pass's without; through a
