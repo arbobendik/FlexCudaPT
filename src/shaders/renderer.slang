@@ -1811,10 +1811,12 @@ struct VkScene : IScene {
     // lamps but one left
     FKHit traverseInstanceBVH(FKRay ray, bool consider_point_lights, float max_len, bool surface, FKHit left,
         bool viewed) {
+        const float near = left.instance_index == NONE ? 0 : left.distance != 0 ? MARGIN
+            : min(MARGIN, 4 * RETREAT * extent(ray.origin));
         float distance = 0;
         Hit hit = surface ? traverse(scene, ray.origin, ray.unit_direction, max_len, distance,
             left.is_point_light != 0 ? lightSlot(left) : left.instance_index != NONE && left.distance >= MARGIN
-            ? key(scene, nativeHit(left)) : NONE, left.instance_index == NONE ? 0 : MARGIN, 255)
+            ? key(scene, nativeHit(left)) : NONE, near, 255)
             : traverse(scene, ray.origin, ray.unit_direction, max_len, distance,
             left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, 0, 255);
         for (bool first = true; viewed && hit.triangle != NONE && scene.materials[key(scene, hit)].hidden % 2 != 0;

@@ -13,18 +13,20 @@ static __device__ unsigned fkBlueNoise(unsigned x, unsigned y, unsigned t) {
 static __device__ unsigned fkBlueNoiseSize() { return params.noise ? params.noise : 512; }
 static __device__ Hit nativeHit(FKHit hit) { return {hit.triangle_index, hit.instance_index, hit.uv}; }
 // A miss has no instance, as the walk tests it; every lamp but one left met. Off a surface from its lifted start; past
-// a margin from a straight pass, skipping the face it leaves by, if it was reached past that margin; from no
-// margin, as from a medium's vertex, skipping the face it starts on, if any. Seen straight from the camera, hidden
-// layers passed as pixelDomain passes them
+// a margin from a straight pass, skipping the face it leaves by, if it was reached past that margin; past the
+// start's rounding alone, down to a cosine of 1/16, off what is left at distance 0, a light path's light, as a wall
+// right before it would let its light pass; from no margin off a medium's vertex, skipping the face it starts on, if any.
+// Seen straight from the camera, hidden layers passed as pixelDomain passes them
 // Inlined as the one walk had it, whose caller it was alone, beside the regenerating walk's calls
 static __device__ __forceinline__ FKHit fcptTraverseInstanceBVH(FKRay ray, bool consider_point_lights, float max_len,
     bool surface, FKHit left, bool viewed) {
     const Scene& scene = hookScene();
+    const float near = left.instance_index == NONE ? 0 : left.distance != 0 ? MARGIN
+        : fminf(MARGIN, 4 * RETREAT * extent(ray.origin));
     float distance = 0;
     Hit hit = surface ? traverse(scene, ray.origin, ray.unit_direction, max_len, distance, left.is_point_light
         ? fcptLightSlot(left) : left.instance_index != NONE && left.distance >= MARGIN ? key(scene, nativeHit(left))
-        : NONE, left.instance_index == NONE ? 0 : MARGIN, 255) : traverse(scene, ray.origin, ray.unit_direction,
-        max_len, distance,
+        : NONE, near, 255) : traverse(scene, ray.origin, ray.unit_direction, max_len, distance,
         left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, 0, 255);
     for (bool first = true; viewed && hit.triangle != NONE && scene.materials[key(scene, hit)].hidden & 1;
         first = false) {
