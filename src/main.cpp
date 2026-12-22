@@ -456,6 +456,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #ifdef VK_VERSION_1_0 // On OptiX the plain PTX takes them too: the extended one's noises need several times the memory
             || params.ops[VEILED >> 6] >> (VEILED & 63) & 1 // Or objects hidden from kinds of rays
 #endif
+            || params.ops[OCCLUSION >> 6] >> (OCCLUSION & 63) & 1 // Or ambient occlusion
             || params.ops[MANIFOLD >> 6] >> (MANIFOLD & 63) & 1;
     };
     const auto begin = [&](Tier& tier) { // Its module created: its compile's first task

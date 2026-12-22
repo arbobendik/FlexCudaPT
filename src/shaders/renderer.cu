@@ -621,8 +621,8 @@ __device__ bool used(unsigned code) {
 #else // Nor varying media, strands, panoramas, a hit's triangle and the rarer noises
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
     && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && code != LOOP && code != CARRIED && code != NEXT \
-    && code != FOOTPRINT && code != IES && code != MANIFOLD \
-    && used(code)) // Nor loops, nor a footprint, nor IES profiles, nor manifold caustics
+    && code != FOOTPRINT && code != IES && code != MANIFOLD && code != OCCLUSION \
+    && used(code)) // Nor loops, footprints, IES profiles, manifold caustics or ambient occlusion
 #define STRAND(scene, i) false
 #define VIEW(camera) camera
 #define VIEWING(camera) const Camera& camera
@@ -770,6 +770,20 @@ OP op_OBJECT_INFO(const Shading& x, float3 a) { // Its location, color, alpha, p
 }
 #ifdef EXTENDED
 OP op_TRIANGLE(const Shading& x, float3 a) { return triangled(x.scene, x.point, x.backfacing, int(a.x)); }
+// Its rays by a direct callable past the pipeline's others (main.cpp), as OptiX inlines at each of its calls whatever
+// traces; linked, and its stack taken, by scenes with the step alone
+#if defined(BDPT_MODULE)
+constexpr unsigned OCCLUSION_CALLABLE = 1;
+#elif defined(REGEN_MODULE) || defined(WAVE_MODULE)
+constexpr unsigned OCCLUSION_CALLABLE = 2;
+#else
+constexpr unsigned OCCLUSION_CALLABLE = 4;
+#endif
+OP op_OCCLUSION(const Shading& x, float3 n, float3 b) { // Its distance, whether its own object alone blocks it, samples
+    return make_float3(1, 1, 1) * optixDirectCall<float, const Scene*, const Point*, float3, float3, float3, float3>(
+        OCCLUSION_CALLABLE, &x.scene, &x.point, x.position, n, b, x.ray.camera && !x.ray.shadow ? x.incoming
+        : make_float3(0, 0, 0));
+}
 // Width of OSL's derivatives at a hit, as Cycles' compact ray differentials: a camera ray's change over one pixel,
 // across and down, averaged, orthographic its pixel's, perspective its direction's times its length
 // dD = (|normalize(plane + dx) - D| + |normalize(plane + dy) - D|) / 2, plane = D |z|^2 / (D . z) => width = t dD;
@@ -1008,6 +1022,11 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
     int left = 0; const Op* back = nullptr; // Runs its loop has left, from back: its values in the last slots, 0 done
     for (const Op* op = scene.ops + program; op->code; ++op) { const unsigned code = op->code & CODE;
         // Asked before the switch, whose compile a case more turns over in scenes without the step too
+#ifdef EXTENDED
+        if (used(OCCLUSION) && code == OCCLUSION) {
+            --top; top[-1] = op_OCCLUSION(x, top[-1], *top);
+        } else
+#endif
         if (used(ROUGH_DIFFUSE) && code == ROUGH_DIFFUSE) {
             diffuse_roughness = top[-1].y;
         } else
@@ -1960,6 +1979,38 @@ extern "C" __device__ Shift __direct_callable__regen(const Domain* dom, const Re
 #endif
 
 #ifdef EXTENDED
+// Share of the rays from the hit about the normal, by its cosine, that meet nothing shadow rays meet within a distance,
+// as Blender's Ambient Occlusion of that many samples: p(direction) = cos / PI => their mean. Sample k of n lies at
+// sin^2 = (k + u) / n, a golden step of azimuth on. Its random numbers are the hit's own, so a replayed or reused path,
+// or a bump's shifted point, reads the same at a hit again; at a camera ray's its direction's too (view), as a pixel of
+// a triangle ten million pixels wide holds few barycentrics. Volumes, the world's box among them, block none
+extern "C" __device__ float __direct_callable__occlusion(const Scene* seen, const Point* shaded, float3 from,
+    float3 normal, float3 asked, float3 view) {
+    if (!used(OCCLUSION)) return 1;
+    const Scene& scene = *seen;
+    const Point& point = *shaded;
+    const float far = asked.x;
+    const bool local = asked.y != 0;
+    const int samples = int(asked.z);
+    if (point.triangle == NONE || !(far > 0)) return 1; // The world and a volume's inside have none
+    float3 u = white(make_float3(point.s, point.t, float(point.triangle)), 4, true, float(point.instance));
+    if (dot(view, view) > 0) u = white(u + view, 3, true, 0); // Hashed anew, as their sums may cancel
+    const float3 n = normalize(normal), x = normalize(cross(fabsf(n.x) > 0.5f ? make_float3(0, 1, 0)
+        : make_float3(1, 0, 0), n)), y = cross(n, x);
+    int open = 0;
+    for (int k = 0; k < samples; ++k) {
+        const float s = (k + u.x) / samples, r = sqrtf(s), turn = u.y + k * 0.618034f;
+        const float phi = 2 * PI * (turn - floorf(turn));
+        const float3 toward = normalize(x * (r * cosf(phi)) + y * (r * sinf(phi)) + n * sqrtf(fmaxf(1 - s, 0.0f)));
+        float at = 0;
+        Hit hit = traverse(scene, from, toward, far, at, key(scene, point.instance, point.triangle), 0, SHADOWS);
+        while (hit.triangle != NONE && (local && hit.instance != point.instance || hit.instance == scene.box
+            || scene.materials[key(scene, hit)].opaque & 16))
+            hit = nextLayer(scene, from, toward, far, at, key(scene, hit), SHADOWS);
+        open += hit.triangle == NONE;
+    }
+    return float(open) / samples;
+}
 // SMS's direct callable: FlexKernels' manifoldSample compiled once beside the walk that calls it (adapter.cuh), its
 // record holding that walk's scene; none without MANIFOLD. The mean over the starting guesses asked, the first by the
 // walk's own seed. Its vertex the type manifold_hook takes

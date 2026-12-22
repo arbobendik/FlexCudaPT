@@ -63,6 +63,7 @@ constexpr Emitter EMITTERS[] = {E(PUSH, 'p', 0, ""), E(STORE, 's', 0, ""), E(LOA
     E(SELECT, 'f', 3, ""), E(ROTATE, 'f', 3, ""), E(BRICK, 'f', 4, ""), E(NOISE, 'f', 4, ""),
     E(VORONOI, 'f', 5, ""), E(HAIR, 'f', 1, "x"), E(OBJECT_INFO, 'f', 1, "x"), E(INSTANCER, 'f', 1, "x"),
     E(LIGHT_PATH, 'f', 1, "x"), E(NORMAL_MAP, 'f', 1, "x"), E(TRANSFORM, 'f', 2, "x"), E(BUMP, 'f', 5, "x"),
+    E(OCCLUSION, 'f', 2, "x"),
     E(BAKED, 'f', 1, "xo"), E(GRID, 'f', 1, "xo"), E(EQUIRECTANGULAR, 'f', 1, "o"), E(IMAGE, 'i', 1, "xco"),
     E(ALPHA, 'i', 1, "xco"), E(IMAGE_LINEAR, 'i', 1, "xco"), E(ALPHA_LINEAR, 'i', 1, "xco"),
     E(IMAGE_CUBIC, 'i', 1, "xco"), E(ALPHA_CUBIC, 'i', 1, "xco"), E(IES, 'f', 1, "xo")};
