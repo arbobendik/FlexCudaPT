@@ -1444,6 +1444,12 @@ def media(a, b, factor):  # Two surfaces whose volumes add or mix as light meets
 def mix(a, b, factor):  # Expression of a fading into b, surfaces attribute by attribute
     if isinstance(a, list):
         a, b = media(*coated(a, b), factor)
+        # Into subsurface scattering light passes untinted: the albedo and the translucent color are what does not
+        # pass's alone, weighed by it
+        shares = [fold(('SUBTRACT', 1, x[5])) for x in (a, b)]
+        if len(a) > 11 and not SIDE['volume'] and nonzero(fold(a[11])) and repr(shares[0]) != repr(shares[1]):
+            a, b = ([('DIVIDE', ('MULTIPLY', x[k], share), mix(*shares, factor)) if k in (1, 13) else x[k]
+                for k in range(len(x))] for x, share in zip((a, b), shares))
         f = 0.5 if isinstance(factor, tuple) else float(numpy.mean(factor))  # A varying factor joins hair halfway
         return hairy([None if x is None else mix(x, y, factor) for x, y in zip(a, b)], a, b, 1 - f, f)
     return 'ADD', ('MULTIPLY', a, ('SUBTRACT', 1, factor)), ('MULTIPLY', b, factor)
@@ -2941,7 +2947,8 @@ def resolve(socket, groups=()):
                 strength = 1
         # Subsurface scattering as the medium its share transmitted enters: of mean free path the radius by the scale
         # per channel, the color's albedo by Chiang et al.'s inversion, whose slab reflects that color; on closed meshes
-        # alone, as an open one, a leaf, would fill the space behind it, and keeps its diffuse
+        # alone, as an open one, a leaf, would fill the space behind it, and keeps its diffuse. Approximation: what its
+        # Alpha lets pass crosses the medium too
         sss = node.type == 'SUBSURFACE_SCATTERING'
         subsurface = 1 if sss else get('Subsurface Weight')
         radius = fold(('MULTIPLY', get('Radius' if sss else 'Subsurface Radius'), get('Scale' if sss else
@@ -2953,8 +2960,7 @@ def resolve(socket, groups=()):
                     ('DOT_PRODUCT', radius, numpy.ones(3))))))
             root = 'POWER', ('ADD', 9.59217, ('MULTIPLY', albedo, ('ADD', 41.6808, ('MULTIPLY', 17.7126, albedo)))), 0.5
             single = 'SUBTRACT', 1, ('POWER', ('SUBTRACT', ('ADD', 4.09712, ('MULTIPLY', 4.20863, albedo)), root), 2)
-            # FlexKernels tints what refracts by the albedo, which the medium's color carries here alone
-            transparency, albedo = mix(transparency, 1, subsurface), mix(albedo, 1, subsurface)
+            transparency = mix(transparency, 1, subsurface)
             absorption = 'SUBTRACT', 1, ('DIVIDE', ('SUBTRACT', 1, single), path)
             density, scatter = 1, ('DIVIDE', single, path)
         # The specular level scales the reflectance at normal incidence of the share not transmitted, as Cycles'; a
