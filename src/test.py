@@ -603,6 +603,11 @@ sheet.color_attributes.render_color_index = sheet.color_attributes.find('shade')
 sheet.attributes.new('ridge', 'FLOAT', 'EDGE')
 sheet.color_attributes.new('white', 'FLOAT_COLOR', 'CORNER').data.foreach_set('color', numpy.ones(4 * len(sheet.loops)))
 given['white'] = numpy.ones((len(sheet.loops), 4)), 'CORNER'
+for name in ('gray', 'pale'):  # Of three equal components
+    values = numpy.column_stack((numpy.repeat(random.random((len(sheet.vertices), 1)), 3, 1),
+        numpy.ones(len(sheet.vertices))))
+    sheet.color_attributes.new(name, 'FLOAT_COLOR', 'POINT').data.foreach_set('color', values.ravel())
+    given[name], kinds[name] = (values, 'POINT'), ('FLOAT_COLOR', 'POINT')
 given['one'] = numpy.array([(*item.vector, 0, 1) for item in sheet.uv_layers['one'].uv]), 'CORNER'
 def attributed(*wanted):  # A material emitting the values (type, name, output) summed, the kth times 4^k
     tree = (material := bpy.data.materials.new('attributes')).node_tree
@@ -641,8 +646,10 @@ for wanted in ((('Attribute', 'tint', 'Color'), ('Attribute', 'tint', 'Alpha'), 
         (('Attribute', 'arrow', 'Vector'), ('Attribute', 'arrow', 'Fac'), ('Attribute', 'flag', 'Color')),
         (('Attribute', 'count', 'Fac'), ('Attribute', 'number', 'Color'), ('Attribute', 'flag', 'Alpha')),
         (('Attribute', 'none', 'Color'), ('Attribute', 'none', 'Alpha'), ('VertexColor', 'none', 'Alpha')),
+        (('VertexColor', 'gray', 'Color'), ('Attribute', 'tint', 'Color'), ('Attribute', 'pale', 'Fac')),
         (('VertexColor', 'shade', 'Color'), ('UVMap', 'one', 'UV'), ('Attribute', 'white', 'Color'))):
-    # The last beside the UV map and the color marked for rendering, no number left for it: of one value, a constant
+    # Three colors' nine numbers have room as two are gray, of one number each. The last beside the UV map and the
+    # color marked for rendering, no number left for it: of one value, a constant
     sheet.materials.clear()
     sheet.materials.append(attributed(*wanted))
     sheet.polygons.foreach_set('material_index', (0, 0))
