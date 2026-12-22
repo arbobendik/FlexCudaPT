@@ -1015,6 +1015,7 @@ with offscreen.bind():
     origin = placed.inverted().translation
     viewport.trace = lambda w, h, s, launches, *view: (launches, numpy.full((h, w, 4),
         (*((view[1].translation - origin).length,) * 3, 1), 'f'))
+    viewport.count = 1
     for x in (0.25, 0.75):
         region_data.view_matrix = Matrix.Translation((-x, 0, 0)) @ placed
         viewport.view_draw(context, depsgraph)
