@@ -479,10 +479,9 @@ def chunks(n):  # Slices over n values, whole texels, about one per thread
     step = -(-n // os.cpu_count() // 16) * 16
     return [slice(i, i + step) for i in range(0, n, step)]
 
-def counted(levels):  # Counts of each level by channel of RGBA8 texels, sorted in parts in threads
-    parts = pool.map(lambda s: [numpy.diff(numpy.sort(levels[s][c::4], kind='stable').searchsorted(LEVELS),
-        append=len(levels[s]) // 4) for c in range(4)], chunks(len(levels)))
-    return [sum(counts) for counts in zip(*parts)]
+def counted(levels):  # Counts of each level by channel of RGBA8 texels, sorted
+    return [numpy.diff(numpy.sort(levels[c::4], kind='stable').searchsorted(LEVELS), append=len(levels) // 4)
+        for c in range(4)]
 
 # First texel, width, height, its top byte the extension and above it whether RGBA8 and, in bit 29, sRGB, and linear
 # mean of an image node's image or of a node's color table, added as linear floats at first use; those Blender reads as
@@ -512,19 +511,23 @@ def texture(source, textures, texels):
         pixels = pixels.ravel()
         srgb = not (ramp or image.is_float or image.colorspace_settings.is_data)
         straight = not ramp and image.alpha_mode == 'STRAIGHT' and not image.colorspace_settings.is_data
-        levels = numpy.empty(len(pixels), 'u1')  # Rounded: read only where they are k / 255 exactly
-        list(pool.map(lambda s: numpy.add(pixels[s] * 255, numpy.float32(0.5), out=levels[s], casting='unsafe'),
-            chunks(len(pixels))))
-        # Colors associated by alpha, as Cycles keeps them, in linear light: in RGBA8 exactly by alphas of 0 and 1
-        # alone, a byte image's texels being k / 255 exactly
-        packed = not ramp and (not image.is_float or numpy.array_equal(levels * (numpy.float32(1) / numpy.float32(
-            255)), pixels)) and not (straight and ((levels[3::4] > 0) & (levels[3::4] < 255)).any())
+        levels = numpy.zeros(-(-len(pixels) // 16) * 16, 'u1')  # Rounded, in whole float4s: read only where they are
+        # k / 255 exactly. Colors associated by alpha, as Cycles keeps them, in linear light: in RGBA8 exactly by alphas
+        # of 0 and 1 alone, a byte image's texels being k / 255 exactly
+        def part(s):  # Of its texels, in a thread, the count of each level by channel, None where not exact in RGBA8
+            numpy.add(pixels[s] * 255, numpy.float32(0.5), out=(texels := levels[:len(pixels)][s]), casting='unsafe')
+            if image.is_float and not numpy.array_equal(texels * (numpy.float32(1) / numpy.float32(255)), pixels[s]) \
+                or straight and ((texels[3::4] > 0) & (texels[3::4] < 255)).any(): return None
+            if straight: texels.reshape(-1, 4)[texels[3::4] == 0, :3] = 0
+            return counted(texels)
+        parts = [] if ramp else chunks(len(pixels))  # The first alone, which most images not exact fail at
+        counts = [*map(part, parts[:1])]
+        if None not in counts: counts += pool.map(part, parts[1:])
+        packed = not ramp and None not in counts
         if packed:  # Its mean in linear light by the count of each level, decoding no texel
-            if straight: levels.reshape(-1, 4)[levels[3::4] == 0, :3] = 0
-            red, green, blue, alphas = counted(levels)
             k = numpy.arange(256) / 255
-            mean = numpy.array([counts @ (decode(k) if srgb and i < 3 else k) for i, counts in
-                enumerate((red, green, blue, alphas))]) / (len(levels) // 4)
+            mean = numpy.array([sum(channel) @ (decode(k) if srgb and i < 3 else k) for i, channel in
+                enumerate(zip(*counts))]) / (len(pixels) // 4)
         else:
             rgb = pixels.reshape(-1, 4)[:, :3]  # Decoded in parts in threads
             if srgb: list(pool.map(lambda s: rgb.__setitem__(s, decode(rgb[s])), chunks(len(rgb))))
@@ -535,7 +538,7 @@ def texture(source, textures, texels):
         extension = key[1] if not ramp else 'EXTEND' if source.type == 'TEX_SKY' else 'REPEAT'  # A sky's poles apart
         textures[key] = (sum(map(len, texels)) // 4, width, height | ('REPEAT', 'EXTEND', 'CLIP', 'MIRROR').index(
             extension) << 24 | packed << 26 | (packed and srgb) << 29, mean)
-        texels.append(numpy.concatenate((levels, numpy.zeros(-len(levels) % 16, 'u1'))).view('f') if packed else pixels)
+        texels.append(levels.view('f') if packed else pixels)
     return textures[key]
 
 class Key(tuple):  # An expression's key, of its parts' keys: equal keys made one by a table and each hashed once, as a
