@@ -589,6 +589,10 @@ static __device__ bool fcptStoredDomainInitial(int2 p, unsigned seed, FKDomain* 
     if (!onImage(p)) return false;
     const Domain own = pixelDomain(hookScene(), VIEW(hookScene().camera), pixelIndex(p), imageSize(), seed,
         hookScene().jitter);
+    if (used(PASSED) && hookScene().threshold >= 0) {
+        float& told = hookScene().accumulation[hookScene().width * hookScene().height + pixelIndex(p)].w;
+        if (told == 0) told = depthOf(hookScene(), own);
+    }
 #ifdef EXTENDED // A custom camera's throughput of the pixel's own sample, in a launch over the image its own thread's
     const uint3 at = optixGetLaunchIndex();
     if (hookScene().lensed && optixGetLaunchDimensions().y > 1 && int(at.x) == p.x && int(at.y) == p.y)
@@ -707,8 +711,8 @@ static __device__ __forceinline__ bool fcptRestirUsed() { return hookScene().set
 static __device__ float3 fcptMissed(int2 p, FKDomain dom, float scale) {
     if (dom.spread < 0) return make_float3(0, 0, 0);
     const Scene& scene = hookScene();
-    if (used(FILM)) atomicAdd((float*)(scene.accumulation + scene.width * scene.height) + pixelIndex(p),
-        1.0f / scene.settings.paths);
+    if (used(FILM)) atomicAdd((float*)(scene.accumulation + (used(PASSED) ? 2 : 1) * scene.width * scene.height)
+        + pixelIndex(p), 1.0f / scene.settings.paths);
     const float3 dir = normalize(dom.x1 - dom.x0);
     float3 seen = environment(scene, dir, {true, false, LOBE_NONE, 1, 0});
     if (used(FILM)) seen = make_float3(0, 0, 0); // No conditional, whose copy turns the compile over without it too
