@@ -22,7 +22,7 @@ build/bluenoise: tools/bluenoise.cpp src/shaders/flexkernels/noise.cpp
 # What the native programs' helper compiles with NVRTC, which it ships: the renderer's source and the headers it reads
 build/native: src/shaders/renderer.cu src/shaders/renderer.h src/shaders/adapter.h src/shaders/adapter.cuh \
 	src/shaders/reuse.cuh src/shaders/flexkernels/pathtracer.cuh src/shaders/flexkernels/regen.cuh \
-	src/shaders/flexkernels/wave.cuh
+	src/shaders/flexkernels/wave.cuh | $(OPTIX_PATH)/include/optix.h
 	rm -rf $@ && mkdir -p $@/flexkernels
 	cp $(filter-out %pathtracer.cuh %regen.cuh %wave.cuh,$^) $(SLANG_PATH)/include/slang-cuda-prelude.h \
 		$(CUDA_PATH)/include/cuda_fp16.h \
