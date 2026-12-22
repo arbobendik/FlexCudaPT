@@ -1853,7 +1853,10 @@ extern "C" __global__ void __raygen__wave() {
 }
 #elif defined(BDPT_MODULE) // The bidirectional module: FlexKernels' bdpt over the pixels, each its own camera and
 // light paths and their connections, the latter splatted onto the pixels they reach (adapter.cuh's fcptSplat)
-extern "C" __global__ void __raygen__bdpt() { bdpt_hook(optixGetLaunchIndex()); }
+// The bidirectional sample in a direct callable, its raygen calling it: OptiX's compile of the whole path inlined
+// into the raygen itself grew without end on scenes of many program ops (Showcase), a callable's compiles as the walk's
+extern "C" __device__ void __direct_callable__bdpt(uint3 index) { bdpt_hook(index); }
+extern "C" __global__ void __raygen__bdpt() { optixDirectCall<void, uint3>(0, optixGetLaunchIndex()); }
 #else
 // A regenerating launch's initial pass, which takes its further paths, and its first walks, the walk's instance that
 // regenerates: the regenerating module's alone
