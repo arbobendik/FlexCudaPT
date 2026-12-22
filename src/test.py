@@ -563,6 +563,104 @@ module['SIDE']['reads'] = module['carried'](crowded, [('one', None, {name: 2 for
 module['resolve'](crowded.node_tree.nodes['Material Output'].inputs['Surface'])
 assert len(module['SKIPPED']) == 1, ('uv maps past those carried', module['SKIPPED'])
 module['SIDE']['reads'] = {}
+# Any attribute read by name, as Cycles' nodes read it: each kind, on points, faces or corners, up to three a material,
+# or the color marked for rendering, by the Color Attribute and the Attribute node; a mesh without it reads 0,
+# and alpha 0 by the first, 1 by the second; one on edges, which isn't carried, is named
+random = numpy.random.default_rng(2)
+kinds = {'number': ('FLOAT', 'POINT'), 'count': ('INT', 'FACE'), 'flag': ('BOOLEAN', 'FACE'), 'arrow': ('FLOAT_VECTOR',
+    'CORNER'), 'pair': ('FLOAT2', 'POINT'), 'tint': ('FLOAT_COLOR', 'POINT'), 'shade': ('BYTE_COLOR', 'CORNER')}
+given = {}
+for name, (kind, domain) in kinds.items():
+    layer = (sheet.color_attributes if 'COLOR' in kind else sheet.attributes).new(name, kind, domain)
+    size = {'FLOAT2': 2, 'FLOAT_VECTOR': 3}.get(kind, 4 if 'COLOR' in kind else 1)
+    layer.data.foreach_set('value' if size == 1 else 'color' if size == 4 else 'vector', random.integers(0, 2, size
+        * len(layer.data)) if size == 1 and kind != 'FLOAT' else random.random(size * len(layer.data)))
+    values = numpy.array([(item.value,) * 3 if size == 1 else (*(item.color if size == 4 else item.vector), 0, 0)[:4]
+        for item in layer.data], 'd')
+    given[name] = numpy.column_stack((values[:, :3], values[:, 3] if size == 4 else numpy.ones(len(values)))), domain
+sheet.color_attributes.render_color_index = sheet.color_attributes.find('shade')
+sheet.attributes.new('ridge', 'FLOAT', 'EDGE')
+def attributed(*wanted):  # A material emitting the values (type, name, output) summed, the kth times 4^k
+    tree = (material := bpy.data.materials.new('attributes')).node_tree
+    total = None
+    for k, (kind, name, output) in enumerate(wanted):
+        node = tree.nodes.new('ShaderNode' + kind)
+        setattr(node, {'Attribute': 'attribute_name', 'VertexColor': 'layer_name', 'UVMap': 'uv_map'}[kind], name)
+        (scaled := tree.nodes.new('ShaderNodeVectorMath')).operation = 'MULTIPLY_ADD'
+        scaled.inputs[1].default_value = (4 ** k,) * 3
+        tree.links.new(node.outputs[output], scaled.inputs[0])
+        if total: tree.links.new(total, scaled.inputs[2])
+        total = scaled.outputs[0]
+    tree.links.new(total, (emission := tree.nodes.new('ShaderNodeEmission')).inputs['Color'])
+    tree.links.new(emission.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+    return material
+clear = numpy.zeros((32, 32), bool)
+def read_at(name, output, kind):  # Due at the pixels: along the triangles its faces split into, by their corners'
+    if name not in given: return numpy.full((32, 32, 3), float(output == 'Alpha' and kind == 'Attribute'))
+    (values, domain), seen = given[name], numpy.zeros((32, 32, 4))
+    sheet.calc_loop_triangles()
+    x, y = numpy.meshgrid(at, at)
+    for triangle in sheet.loop_triangles:
+        a, b, c = (numpy.array(sheet.vertices[v].co[:2]) for v in triangle.vertices)
+        s, t = (numpy.linalg.inv(numpy.column_stack((b - a, c - a))) @ numpy.stack((x - a[0], y - a[1])).reshape(2, -1)
+            ).reshape(2, 32, 32)
+        weights = numpy.stack((1 - s - t, s, t), -1)
+        rows = values[[triangle.polygon_index] * 3 if domain == 'FACE' else [*(triangle.vertices if domain == 'POINT'
+            else triangle.loops)]]
+        seen = numpy.where((weights > 0).all(-1, keepdims=True), weights @ rows, seen)
+        clear[(weights > 0.08).all(-1)] = True  # Pixels no edge crosses
+    return numpy.repeat(seen[..., 3:], 3, -1) if output == 'Alpha' else numpy.repeat(seen[..., :1] if kinds[name][0]
+        == 'FLOAT2' else seen[..., :3].mean(-1, keepdims=True), 3, -1) if output == 'Fac' else seen[..., :3]
+for wanted in ((('Attribute', 'tint', 'Color'), ('Attribute', 'tint', 'Alpha'), ('Attribute', 'pair', 'Vector')),
+        (('VertexColor', 'shade', 'Color'), ('VertexColor', 'shade', 'Alpha'), ('Attribute', 'number', 'Fac')),
+        (('VertexColor', 'tint', 'Color'), ('VertexColor', 'tint', 'Alpha'), ('Attribute', 'pair', 'Fac')),
+        (('Attribute', 'arrow', 'Vector'), ('Attribute', 'arrow', 'Fac'), ('Attribute', 'flag', 'Color')),
+        (('Attribute', 'count', 'Fac'), ('Attribute', 'number', 'Color'), ('Attribute', 'flag', 'Alpha')),
+        (('Attribute', 'none', 'Color'), ('Attribute', 'none', 'Alpha'), ('VertexColor', 'none', 'Alpha'))):
+    sheet.materials.clear()
+    sheet.materials.append(attributed(*wanted))
+    sheet.polygons.foreach_set('material_index', (0, 0))
+    due = sum(4 ** k * read_at(name, output, kind) for k, (kind, name, output) in enumerate(wanted))
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        seen = render(maps, 32)
+        assert clear.sum() > 500 and numpy.allclose(seen[clear], due[clear], atol=0.08), ('attributes by name',
+            preferences.device, wanted, abs(seen - due)[clear].max())
+preferences.device = device
+module['SKIPPED'].clear()
+module['SIDE']['reads'] = module['carried'](edged := attributed(('Attribute', 'ridge', 'Fac')), [('one', 'shade',
+    {'ridge': 0})])[0]
+module['resolve'](edged.node_tree.nodes['Material Output'].inputs['Surface'])
+assert len(module['SKIPPED']) == 1, ('attribute on edges', module['SKIPPED'])
+# The alpha of the marked color by an Attribute node, beside a mesh without any: its own number, 1 there
+assert module['carried'](attributed(('Attribute', 'shade', 'Alpha')), [('one', 'shade', {'shade': 4}), ('one', None,
+    {})])[1] == [('shade', 1, [5])], 'alpha beside a mesh without colors'
+module['SIDE']['reads'] = {}
+# A color taking the UVs' numbers, beside the color marked for rendering, is no place to bake over: a costly noise of it
+# is shaded live, its row shared by the objects of the material, where one of a UV map there bakes
+shown, scene = bpy.context.window.scene, opened('painted')
+scene.camera = add(bpy.data.cameras.new('painted'), (0, 0, 3))
+def painted(kind, name):  # Bakes and steps of two sheets whose material reads a noise of it and the marked color
+    tree = (material := bpy.data.materials.new('painted')).node_tree
+    marked, named, noise = (tree.nodes.new('ShaderNode' + n) for n in ('VertexColor', kind, 'TexNoise'))
+    setattr(named, 'layer_name' if kind == 'VertexColor' else 'uv_map', name)
+    marked.layer_name, bsdf = 'marked', tree.nodes['Principled BSDF']
+    for output, socket in ((marked.outputs['Color'], bsdf.inputs['Base Color']), (named.outputs[0], noise.inputs[
+            'Vector']), (noise.outputs[0], bsdf.inputs['Roughness'])): tree.links.new(output, socket)
+    for ob in sheets: ob.data.materials.clear(), ob.data.materials.append(material)
+    return struct.unpack('<11I', exported().requests.getvalue()[:44])[5:1:-3]
+sheets = []
+for k in range(2):
+    data = bpy.data.meshes.new('painted')
+    data.from_pydata([(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)], [], [(0, 1, 2, 3)])
+    data.uv_layers.new(name='laid').uv.foreach_set('vector', (0, 0, 1, 0, 1, 1, 0, 1))
+    for name in ('marked', 'other'): data.color_attributes.new(name, 'FLOAT_COLOR', 'CORNER').data.foreach_set('color',
+        random.random(16) * 0.9 + 0.1 * k)
+    data.color_attributes.render_color_index = 0
+    sheets.append(add(data, (2 * k, 0, 0)))
+(bakes, steps), (laid, _) = painted('VertexColor', 'other'), painted('UVMap', 'laid')
+sheets[1].hide_render = True
+assert bakes == 0 < laid and steps == painted('VertexColor', 'other')[1], ('noise of a color', bakes, laid, steps)
+bpy.context.window.scene = scene = shown
 # Each mesh of an object by its own marked map, as geometry nodes instance two under its name: a material naming the map
 # marked on one of them alone reads it on both. And strands by the map named, per curve or at its root. The lamp before
 # the meshes stays in the scene's list
