@@ -427,9 +427,28 @@ static __device__ SlangMatrix<float, 3, 3> fcptWorldNormals(unsigned instance, u
     const Corners normal = cornerNormals(hookScene().normals, hookScene().instances[instance], triangle);
     return makeMatrix<float, 3, 3>(normal[0], normal[1], normal[2]);
 }
-// A caster's mapped normal and its derivatives, as SMS's walks read it: none of the casters maps its normal, their
-// vertex normals SMS's own
-static __device__ SlangMatrix<float, 4, 4> fcptManifoldNormal(FKHit, float) { return SlangMatrix<float, 4, 4>{}; }
+// A caster's mapped normal and its derivatives along the hit's barycentrics and the length of the segment arriving, as
+// shaded SLOPED on a path arriving along it; of casters whose normal is mapped (MAPPED), else none (vertex normals)
+// Out of line and apart from OptiX's calls, which it would inline into every caller, its arrays on the stack each time
+static __device__ __noinline__ SlangMatrix<float, 4, 4> mappedNormal(const Scene& scene, Hit at, float arriving) {
+    SlangMatrix<float, 4, 4> mapped{};
+    if (!(scene.materials[key(scene, at)].opaque & MAPPED)) return mapped;
+    Slopes slopes;
+    slopes.axis = 0, slopes.noise = 0;
+    const float3 smooth = smoothNormal(scene, at);
+    const float3 n = shade<false, true>(scene, at.instance, at.triangle, at.uv.x, at.uv.y, smooth, -smooth,
+        Ray{false, false, LOBE_NONE, 1.0f, arriving}, false, NONE, &slopes).normal;
+    mapped.rows[0] = make_float4(n.x, n.y, n.z, slopes.noise);
+    for (int k = 0; k < 3; ++k) {
+        const float3 d = (slopes.d[0][k] - n * dot(n, slopes.d[0][k])) / length(slopes.raw);
+        mapped.rows[k + 1] = make_float4(d.x, d.y, d.z, 0);
+    }
+    return mapped;
+}
+static __device__ SlangMatrix<float, 4, 4> fcptManifoldNormal(FKHit hit, float arriving) {
+    if (!used(NORMAL_MAP) && !used(BUMP)) return {};
+    return mappedNormal(hookScene(), nativeHit(hit), arriving);
+}
 static __device__ bool fcptIsManifoldCaster(FKHit hit) {
     if (!used(MANIFOLD) || hit.instance_index == NONE || hit.is_point_light) return false;
     const Scene& scene = hookScene();
