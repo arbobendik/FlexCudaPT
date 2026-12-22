@@ -241,6 +241,7 @@ struct Scene {
     unsigned long long* bakeTextures; // Each bake's texture, filtered by the hardware, which its readers take
     unsigned* calls; // Per program, shade()'s calls at the hot call sites, which choose the native ones
     float3* lensed; // Of a custom camera, per pixel its sample's throughput; none for other cameras
+    float* clear; // Of a transparent film, per pixel its samples whose camera rays met nothing; none for another
     unsigned* noise; unsigned noiseSize; // The blue-noise tensor, of noiseSize^2 x 32 rank pairs by layer and row,
     unsigned long long noiseTexture; // while built; then as a layered texture of 32 layers
     float4 *albedo, *normal; // Denoised, per pixel: the guides, means of its paths' diffuse albedo (w their count) and
