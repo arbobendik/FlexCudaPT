@@ -2651,7 +2651,8 @@ KINDS = 'diffuse', 'glossy', 'transmission', 'volume_scatter'  # Of rays an obje
 def unread(depsgraph, hidden, limited):  # Of the scene's such settings, those it has: the kinds each object is hidden
     # from and the lamps of fewer bounces than its own given; motion blur and passes a final render's alone
     render, layer = depsgraph.scene.render, getattr(depsgraph, 'view_layer', None)
-    texts = ['transparent film'] * render.film_transparent
+    texts = ['the sky behind clear surfaces of a transparent film'] * render.film_transparent + ['transparent glass of '
+        'the film'] * (render.film_transparent and depsgraph.scene.cycles.film_transparent_glass)
     if depsgraph.mode == 'RENDER':
         texts += ['motion blur'] * render.use_motion_blur + [f'the pass {p.name}' for p in (layer.bl_rna.properties
             if layer else ()) if p.identifier.startswith('use_pass_') and not p.default
