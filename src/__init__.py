@@ -28,6 +28,7 @@ CODE, IMMEDIATE, LEFT = 255, 1 << 31, 1 << 30
 # Of those, one whose operand is kept in a slot reads it there, flagged FROM, and FIRST if the first, its slot in bits 8
 # on; any step keeping its result in a slot, flagged KEEP, its slot in bits 13 on
 FROM, FIRST, KEEP = 1 << 29, 1 << 28, 1 << 27
+LAST = 1 << 26  # Of the step ending the mapped normal of a caster of manifold sampling, where its derivatives stop
 LEVELS = numpy.arange(256, dtype='u1')
 BINARY = os.path.join(os.path.dirname(__file__), 'renderer')
 MODIFIED = os.path.getmtime(__file__)
@@ -645,6 +646,16 @@ POINTS = ('GENERATED', 'UV')  # What units read: undeformed, so no motion bakes 
 # no normal
 MOVED = ('UV', 'GENERATED', 'OBJECT', 'POSITION', 'VERTEX_COLOR', 'VERTEX_ALPHA', 'CAMERA_POINT', 'WINDOW', 'FOOTPRINT',
     'CARRIED')
+# Steps whose derivatives along the point and the length of the segment arriving the renderer takes (its slope()), of
+# which a caster's mapped or bumped normal is made for SMS
+SLOPED = ('NORMAL', 'UV', 'POSITION', 'GENERATED', 'OBJECT', 'VERTEX_COLOR', 'VERTEX_ALPHA', 'ADD', 'SUBTRACT',
+    'MULTIPLY', 'DIVIDE', 'DOT_PRODUCT', 'CROSS_PRODUCT', 'MAXIMUM', 'MINIMUM', 'LESS_THAN', 'FLOOR', 'MULTIPLY_ADD',
+    'SELECT', 'TRANSFORM', *READS, 'UNASSOCIATE', 'NORMAL_MAP', 'NOISE', 'SHIFT', 'SHIFTED', 'BUMP')
+SLOPES, SLOPE_SLOTS = 10, 4  # Values on the stack, and slots, it follows them through, as the shader's
+# Marks of a material's faces past tabled()'s 1 to 32, each a bit of its own: a caster of manifold sampling, a surface
+# passing no light whatever the point, a caster whose normal is mapped or bumped
+CASTER, SOLID, MAPPED = 64, 128, 256
+assert len({1, 2, 4, 8, 16, 32, CASTER, SOLID, MAPPED}) == 9
 READ_COSTS = {'IMAGE_LINEAR': 5, 'IMAGE_CUBIC': 17}  # Texel fetches of the reads a unit over UV space may take
 # Largest change of an expression of math on the point inputs per unit of one of them, as its derivative halfway along
 # all, the noises in it held (their frequencies count of their own); infinite unless it's a function of the inputs
@@ -2281,14 +2292,16 @@ class Elements:  # An array's values, element by element
 class Entries(Elements):  # A matrix's 16 values, row by row: points are rows, by it from the right, as OSL's
     pass
 
-def depth(values):  # Of the values, the deepest step's depth from its deepest leaf, counted without recursion
+def depth(values, stacked=False):  # Of the values, the deepest step's depth from its deepest leaf, counted without
+    # recursion; or the most values the steps have on the stack at once, at most
     deep, pending = {}, [value for value in values if isinstance(value, tuple)]
     while pending:
         waiting = [p for p in pending[-1][1:] if isinstance(p, tuple) and id(p) not in deep]
         if waiting: pending += waiting
         else:
             e = pending.pop()
-            deep[id(e)] = 1 + max((deep[id(p)] for p in e[1:] if isinstance(p, tuple)), default=0)
+            deep[id(e)] = max((k + deep.get(id(p), 1) for k, p in enumerate(e[1:])), default=1) if stacked else 1 + max(
+                (deep[id(p)] for p in e[1:] if isinstance(p, tuple)), default=0)
     return max(deep.values(), default=0)
 
 def translated(node, inputs, scope=None):  # Of a Script node, its outputs by name as expressions of its inputs: its
@@ -3958,7 +3971,14 @@ class Flex(bpy.types.RenderEngine):
                 and not any(e[0] == 'LIGHT_PATH' and e[1] not in (0, 1, 8) or e[0] == 'DISPERSION' and isinstance(
                     e[1], tuple) for e in walked(surface)))
             plain = isinstance(surface[0], tuple) and surface[0] == ('NORMAL',)
-            if glassy and isinstance(surface[0], tuple) and not plain: unfiltered(surface[0], set(), 'exact')
+            mapped = glassy and isinstance(surface[0], tuple) and not plain and all(e[0] in SLOPED and not (
+                e[0] == 'NOISE' and any(isinstance(x, tuple) for x in e[2:4]) or e[0] == 'BUMP' and isinstance(e[5],
+                tuple)) for e in walked(surface[:1])) and depth(surface[:1], True) <= SLOPES and any(e[0] in (
+                'NORMAL_MAP', 'BUMP') for e in walked(surface[:1])) and self.manifold != 0 and len(
+                {id(e) for e in walked(surface[:1]) if e[0] == 'BUMP'}) <= 2 and not any(f[0] == 'BUMP' for e in walked(
+                surface[:1]) if e[0] == 'BUMP' for f in walked(e[2:5]))  # Its noises' scales and kinds and its bumps'
+            # strengths constant, two bumps at most, none in another's height; read as any other's while the setting is off
+            if mapped: unfiltered(surface[0], set(), 'exact')
             emit(surface, [], textures, texels, alpha, uses, keys=keyed)
             load = CODES['LOAD']
             # The slots a step reads, by a LOAD or as its operand, and keeps its result in, numbered once per value
@@ -4001,11 +4021,17 @@ class Flex(bpy.types.RenderEngine):
             # Opaque where it covers and passes nothing whatever the point: coverage 1, and ior not 1 or transparency 0;
             # a mix where its closures each are, its row's blended ior passing for none of theirs
             opaque = scalar(9) == 1 and (scalar(6) not in (None, 1) or scalar(5) == 0) and (not prefix or shut)
-            caster = glassy and plain
+            if mapped:  # Its normal's steps, the first, and their slots
+                emit(surface[0], steps := [], textures, texels, alpha, uses, {}, keys=keyed)
+                end = first + len(steps) - 1
+                mapped = all(not code & KEEP or code >> 13 & 31 < SLOPE_SLOTS for code, *_ in ops[first:end + 1])
+                if mapped: ops[end] = (ops[end][0] | LAST, *ops[end][1:])
+            caster = glassy and (plain or mapped)
             solid = opaque and scalar(5) == 0 and not any(len(surface) > k and marks(surface[k], name)
                 for k, name in ((13, 'TRANSLUCENT'), (20, 'HAIR')))
             hints[first] = max(emitted, 1e-6 if isinstance(surface[4], tuple) else 0)
-            return hints[first], first, int(opaque) | (64 * int(caster)) | (128 * int(solid))
+            return hints[first], first, int(opaque) | (CASTER * int(caster)) | (SOLID * int(solid)) \
+                | (MAPPED * int(caster and mapped))
         rows = {None: program(GRAY)}  # Rows of the surface each material renders; an empty slot renders gray
         subsurface = set()  # Materials whose subsurface scattering asked for their object's closedness: on open objects
         variant = lambda material: (material, None) if material in subsurface and not SEALING['closed'] else material

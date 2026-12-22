@@ -255,9 +255,9 @@ class Viewport:  # Stands in for the engine instance Blender creates for a viewp
     def bind_display_space_shader(self, scene): pass
     def unbind_display_space_shader(self): pass
 
-def exported(depsgraph=None):  # An exporter stand-in, the scene piped into its requests from the depsgraph
-    exporter = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0, manifold=0)  # Its views not
-    # denoised, nor their caustics sampled
+def exported(depsgraph=None, manifold=0):  # An exporter stand-in, the scene piped into its requests from the depsgraph,
+    # its views not denoised, its caustics' starting guesses
+    exporter = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0, manifold=manifold)
     Viewport.engine.start(exporter, depsgraph or bpy.context.evaluated_depsgraph_get())
     return exporter
 
@@ -2397,19 +2397,33 @@ read, mapped = nodes.new('ShaderNodeTexImage'), nodes.new('ShaderNodeNormalMap')
 read.image = bpy.data.images.new('exact map', 4, 4)
 read.image.pixels.foreach_set(numpy.random.default_rng(2).random(64).astype('f'))
 links.new(read.outputs['Color'], mapped.inputs['Color']), links.new(mapped.outputs['Normal'], principled.inputs['Normal'])
-def piped(name):  # Of the scene's steps of the name as piped, their widths and heights
+def piped(name, manifold=1):  # Of the scene's steps of the name as piped, their widths and heights
     bpy.context.window.scene = exact
-    steps = exported().requests.getvalue()
+    steps = exported(manifold=manifold).requests.getvalue()
     ops = numpy.frombuffer(steps, '<u4', 4 * struct.unpack('<11I', steps[:44])[2], 44).reshape(-1, 4)
     return [(int(op[2]), int(op[3])) for op in ops if op[0] & 255 == [*flex.OPS].index(name)]
+# Its marks as a caster and as one whose normal is mapped, and the steps LAST ends such a normal at
+def casting(manifold=1):
+    engine = exported(manifold=manifold)
+    steps = engine.requests.getvalue()
+    codes = numpy.frombuffer(steps, '<u4', 4 * struct.unpack('<11I', steps[:44])[2], 44)[::4]
+    return max(int(row[1]) & (flex.CASTER | flex.MAPPED) for row in engine.shape[1]), [[*flex.OPS][c & 255]
+        for c in codes if c & flex.LAST]
 assert {width >> 20 for width, _ in piped('IMAGE_LINEAR')} == {2047}, 'glass normal map read in software'
+assert casting() == (flex.CASTER | flex.MAPPED, ['NORMAL_MAP']), 'glass of a normal map a caster'
+assert {width >> 20 for width, _ in piped('IMAGE_LINEAR', 0)} == {2048} and casting(0) == (0, []), \
+    'glass of a normal map as any surface with caustics off'
 principled.inputs['Transmission Weight'].default_value = 0
 assert {width >> 20 for width, _ in piped('IMAGE_LINEAR')} == {2048}, 'diffuse normal map read at level 0'
+assert casting() == (0, []), 'diffuse sheet no caster'
 links.new((bump := nodes.new('ShaderNodeBump')).outputs['Normal'], principled.inputs['Normal'])
 links.new(nodes.new('ShaderNodeTexNoise').outputs['Fac'], bump.inputs['Height'])
 assert {height >> 26 & 1 for _, height in piped('BAKED')} == {0}, 'diffuse bump baked into a texture'
 principled.inputs['Transmission Weight'].default_value = 1
 assert {height >> 26 & 1 for _, height in piped('BAKED')} == {1}, 'glass bump baked, read in software'
+assert casting() == (flex.CASTER | flex.MAPPED, ['BUMP']), 'glass of a bump a caster'
+assert {height >> 26 & 1 for _, height in piped('BAKED', 0)} == {0} and casting(0) == (0, []), \
+    'glass of a bump as any surface with caustics off'
 bpy.context.window.scene = scene
 
 # Mips: a diffuse plane of a checker of single texels, 1024 a side over 100 units, under a sky of one, seen 10 degrees
