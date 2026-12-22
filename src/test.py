@@ -542,6 +542,8 @@ def named(mode):  # What an export of the kind of render names
         object_instances=graph.object_instances, view_layer=passing.view_layers[0]))
     return set(module['SKIPPED'])
 assert named('RENDER') == set(), ('nothing passed over', module['SKIPPED'])
+passing.cycles.film_transparent_glass = True  # Of an opaque film, which it changes nothing of
+assert named('RENDER') == set(), ('glass of an opaque film', module['SKIPPED'])
 passing.render.film_transparent = passing.render.use_motion_blur = passing.view_layers[0].use_pass_emit = True
 shy.visible_diffuse = shy.visible_volume_scatter = shy.cycles.use_deform_motion = False
 dim.data.cycles.max_bounces, matte.displacement_method = 2, 'BOTH'
@@ -549,9 +551,9 @@ dim.data.update_tag()
 matte.node_tree.nodes['Principled BSDF'].inputs['Diffuse Roughness'].default_value = 0.5
 matte.node_tree.links.new(matte.node_tree.nodes.new('ShaderNodeDisplacement').outputs[0], matte.node_tree.nodes[
     'Material Output'].inputs['Displacement'])
-due = {'transparent film', '1 objects hidden from diffuse rays', '1 objects hidden from volume rays',
-    "the bounces of lamp 'passing lamp'", "the displacement of 'passing over' (drawn as a bump)",
-    "'Principled BSDF' (Diffuse Roughness) of 'passing over'"}
+due = {'the sky behind clear surfaces of a transparent film', 'transparent glass of the film',
+    '1 objects hidden from diffuse rays', '1 objects hidden from volume rays', "the bounces of lamp 'passing lamp'",
+    "the displacement of 'passing over' (drawn as a bump)", "'Principled BSDF' (Diffuse Roughness) of 'passing over'"}
 assert named('VIEWPORT') == due, ('passed over', module['SKIPPED'])
 assert named('RENDER') == due | {"the motion blur of the shape of 'passing over' switched off", 'the pass Emission'}, (
     'passed over', module['SKIPPED'])
@@ -1503,6 +1505,10 @@ assert flex.settings(split, False, 'OPTIX', 64, 64)[12] == 0 and not split.flex_
 split.flex_manifold = True
 assert flex.settings(split, False, 'OPTIX', 64, 64)[12] == 1 and flex.settings(split, True, 'OPTIX', 64, 64)[12] == 0, \
     'caustics checked'
+assert not flex.settings(split, False, 'OPTIX', 64, 64)[14], 'opaque film by default'
+split.render.film_transparent = True  # The same of both, its place before the output's size and scale
+assert flex.settings(split, False, 'OPTIX', 64, 64)[14] and flex.settings(split, True, 'VULKAN', 64, 64)[14] and \
+    flex.settings(split, False, 'OPTIX', 64, 32)[15:] == (0, 64, 32), 'transparent film'
 split.flex_manifold_guesses = 3
 assert flex.settings(split, False, 'OPTIX', 64, 64)[12] == 3, 'caustics by three starting guesses'
 for viewport, prefix in ((True, 'flex_preview_'), (False, 'flex_')):
@@ -9264,3 +9270,46 @@ for devices.device in ('OPTIX', 'VULKAN'):
     seen = render().mean()
     assert abs(seen / 0.25 - 1) < 0.01, ('shadow rays passed, bidirectionally', devices.device, seen)
 devices.device = 'OPTIX'
+# On a transparent film (Film > Transparent) the sky a camera ray meets leaves the picture, its share of the pixel off
+# the alpha: with it added back as the sky's 1 the picture is the opaque film's, whose alpha is 1; the sky lights and is
+# mirrored as before. Without and with ReSTIR, by two paths a sample, bidirectionally, over a shutter the square moves in
+# and denoised, whose alpha is the samples', in an F12 and a viewport, of a square and a mirror
+# An edge's pixel whose own samples all missed may hold the light of a neighbour's through ReSTIR, as the opaque film's
+# does, and the denoiser changes each picture's edges by up to 0.15 of its own
+def filmed():
+    global scene
+    kept, device, scene = scene, preferences.device, opened('filmed', sky=(1, 1, 1))
+    scene.camera = add(bpy.data.cameras.new('filming'), (0, 0, 3))
+    shape('filmed', lambda bm: bmesh.ops.create_grid(bm, size=0.51), (0.3, 0.2, 0))
+    bpy.data.objects['filmed'].driver_add('location', 0).driver.expression = 'frame * 0.4 - 0.1'
+    glossy = shape('filmed mirror', lambda bm: bmesh.ops.create_grid(bm, size=0.3), (-0.5, -0.5, 0.1))
+    glossy.inputs['Metallic'].default_value, glossy.inputs['Roughness'].default_value = 1, 0
+    def seen(transparent):  # The F12's four channels and the viewport's
+        scene.render.film_transparent = transparent
+        render()
+        image = numpy.array(bpy.data.images.load(scene.render.filepath).pixels).reshape(SIZE, SIZE, 4)
+        view_of(view := Viewport(), bpy.context.evaluated_depsgraph_get())
+        assert not view.fallen, ('filmed', 'path traced', view.fallen)
+        return image, numpy.array(view.texture.read().to_list()).reshape(SIZE, SIZE, 4)  # Not drawn over the last one
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for tag, restir, paths, light_paths, denoise in (('plain', False, 1, False, False), ('restir', True, 1, False,
+                False), ('paths', False, 2, False, False), ('bidirectional', False, 1, True, False), ('moving', False, 1,
+                False, False), ('denoised', False, 1, False, True))[:6 if preferences.device == 'OPTIX' else 5]:
+            scene.render.use_motion_blur = tag == 'moving'
+            for name, value in (('samples', 32), ('restir', restir), ('paths', paths), ('light_paths', light_paths),
+                    ('denoise', denoise)):
+                setattr(scene, 'flex_' + name, value), setattr(scene, 'flex_preview_' + name, value)
+            for where, opaque, clear in zip(('render', 'viewport'), seen(False), seen(True)):
+                alpha, at = clear[..., 3:], ('filmed', preferences.device, tag, where)
+                assert where == 'viewport' or numpy.all(opaque[..., 3] == 1), (*at, 'opaque', opaque[..., 3].min())
+                assert alpha[0, 0] == alpha[-1, 0] == 0, (*at, 'first pixel')  # Of sky, no count of the samples
+                assert alpha.min() == 0 and alpha.max() == 1 and 0.2 < alpha.mean() < 0.5 and numpy.all(clear[alpha[
+                    ..., 0] == 0] == 0) | denoise | restir and numpy.any((alpha > 0) & (alpha < 1)), (*at,
+                    'alpha', alpha.mean())
+                off = numpy.abs(clear[..., :3] + 1 - alpha - opaque[..., :3])
+                print('FILM', *at[1:], 'alpha', alpha.mean(), 'off by', off.max(), off.mean(), flush=True)
+                assert off.max() < (0.3 if denoise else 1e-3) and off.mean() < (0.01 if denoise else 1e-4), (*at,
+                    'color', off.max(), off.mean())
+    scene, preferences.device = kept, device
+    bpy.context.window.scene = scene
+filmed()
