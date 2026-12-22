@@ -743,6 +743,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // samples at most; otherwise all of the view's arrays are freed and allocated zeroed. So does the view after a new
     // scene, persisting the last one only if it has as many triangles. A persisted view starts from the reservoirs the
     // last view starting over ended with, against the scene they were traced in, and jumps by that view's camera.
+    // persist: 1 where its reservoirs run on over an animation's frames, 2 at a later moment of a frame's shutter
     // DLSS's Upscale Mode and the output's size, DLSS's upscaled, apart from the scene's settings: the host's alone, as
     // is whether it traces bidirectionally, by its own module, without ReSTIR, regeneration or waves (bit 0), whether its
     // scene has volumes (bit 1) and, past them, the light paths per sample asked; and whether its film is transparent
@@ -1259,7 +1260,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         }
         receive(&request, sizeof(request), 1);
         // Whether its reservoirs run on from sample to sample, over an animation's frames
-        const bool persist = request.persist && request.view.settings.restir;
+        const bool persist = request.persist == 1 && request.view.settings.restir;
 #ifdef DLSS
         if (!ngx && request.view.settings.denoise == 3) // Undenoised at its traced size, as the answer tells
             request.view.settings.denoise = 0, request.view.outputWidth = request.view.width,
@@ -1282,6 +1283,14 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         // to (a reused one's its reuse samples, which may pass the samples): the view anew, not persisted
         const bool fewer = done > (reused ? request.reuse : request.samples);
         if (fewer || std::memcmp(&view, &request.view, sizeof(View))) {
+            // A later moment of the shutter (persist 2), the scene or camera moved since: the view anew, its reservoirs
+            // empty, but its sums, guides, samples and random numbers run on, so that they average over the moments
+            const unsigned past = request.persist == 2 && !fewer ? done : 0, drawn = scene.frame;
+            const auto running = [&] { return std::array{(CUdeviceptr)scene.accumulation, (CUdeviceptr)scene.clear,
+                view.settings.denoise ? (CUdeviceptr)scene.albedo : 0, view.settings.denoise ? (CUdeviceptr)scene.normal
+                : 0}; };
+            std::vector<CUdeviceptr> held;
+            if (past) for (const CUdeviceptr array : running()) held.push_back(array ? copy(array) : 0);
             const Camera &last = anchorCamera, &next = request.view.camera;
             reused = !fewer && !stale && length(next.origin - last.origin) <= request.distance
                 && dot(next.z, last.z) >= request.cosine * length(next.z) * length(last.z)
@@ -1382,6 +1391,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (scene.clear) CHECK(cuMemsetD32((CUdeviceptr)scene.clear, 0, pixels));
             if (view.settings.denoise) for (CUdeviceptr guide : {(CUdeviceptr)scene.albedo, (CUdeviceptr)scene.normal})
                 CHECK(cuMemsetD32(guide, 0, 4 * pixels));
+            if (past) done = past, scene.frame = drawn;
+            for (unsigned k = 0; k < held.size(); ++k) if (held[k]) { // The film's a number a pixel
+                CHECK(cuMemcpyDtoD(running()[k], held[k], pixels * (k == 1 ? sizeof(float) : sizeof(float4))));
+                release(held[k]);
+            }
         }
         // A ReSTIR frame per sample: its passes in order over the pixels times their depth, none of depth 0, then its
         // camera is the one the next frame reprojects from. Without ReSTIR only the initial pass runs, the duplication
