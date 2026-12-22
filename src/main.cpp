@@ -115,11 +115,14 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             return file >= 0;
         };
         // One helper per op set: another one compiling the same key, this one waits for it to end, then leaves if it
-        // stored the PTX, else (killed first, as on new steps) compiles it itself
-        if (!locked(std::string(argv[4]) + ".lock", 2) || std::filesystem::exists(argv[4]))
+        // marked the modules cached, else (killed first, as on new steps) does the rest itself: a PTX stored without
+        // them, or with another driver's, is not compiled again
+        if (!locked(std::string(argv[4]) + ".lock", 2) || translated(argv[4]))
             return std::filesystem::remove_all(argv[2], absent), 0;
         holding = true;
-        if (const int failed = compileNative(argv[2], argv[3][0] == '1', argv[4], argv[5], argv[6])) return failed;
+        std::filesystem::remove(std::string(argv[4]) + ".modules", absent); // Another driver's, or of a PTX gone
+        if (std::filesystem::exists(argv[4])) std::filesystem::remove_all(argv[2], absent);
+        else if (const int failed = compileNative(argv[2], argv[3][0] == '1', argv[4], argv[5], argv[6])) return failed;
         if (decided.exchange(true)) return 0; // Its renderer gone, not the survivor: no GPU context, no modules
         // Its PTX stored, one helper's GPU context at a time for the user, whoever its renderer and whatever its
         // cache, the survivor among them: by a lock of the shared directory. It waits holding no GPU memory, and
@@ -191,7 +194,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             });
             for (std::thread& thread : threads) thread.join();
             if (!wave)
-                if (FILE* mark = std::fopen((std::string(argv[4]) + ".modules").c_str(), "wb")) std::fclose(mark);
+                if (FILE* mark = std::fopen((std::string(argv[4]) + ".modules").c_str(), "wb"))
+                    std::fputs(driverVersion().c_str(), mark), std::fclose(mark);
         }
         for (OptixModule module : modules) if (module) CHECK(optixModuleDestroy(module));
         CHECK(optixDeviceContextDestroy(context));
@@ -882,7 +886,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         };
         int status;
         // Its native modules compiled and cached by its helper, which compiles the tier's wave half on: adopted now
-        if (helper && !native && std::filesystem::exists(cached + ".modules")) adopt();
+        if (helper && !native && translated(cached)) adopt();
         if (helper && waitpid(helper, &status, WNOHANG) == helper) {
             helper = 0, std::filesystem::remove_all(helping); // Its PTX in the cache; its directory gone,
             // however it ran
@@ -904,12 +908,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 + words[0] + ',' + words[1] + nativeBuild()));
             cached = cache + "/flex-native-" + key + ".ptx";
             char dir[] = "/tmp/flex-native-XXXXXX";
-            if (!programs.empty() && std::filesystem::exists(cached)) {
+            if (!programs.empty() && ((kept && kept->cached == cached) || translated(cached))) {
                 adopt(); // Its modules OptiX's cache holds, loaded behind launches only between frames: awaited here
                 std::unique_lock lock(workers.mutex); // up to NATIVE_WAIT ms, so this frame takes the native tier
                 workers.changed.wait_for(lock, std::chrono::milliseconds(NATIVE_WAIT),
                     [&] { return !native || (compiled(native->module) && settled(native->regenModule)); });
-            } else if (!programs.empty() && mkdtemp(dir)) { // Else compiled by the helper
+            } else if (!programs.empty() && mkdtemp(dir)) { // Else compiled by the helper, which outlives this renderer
                 helping = dir;
                 FILE* file = std::fopen((helping + "/native.cuh").c_str(), "wb");
                 std::fwrite(text.data(), 1, text.size(), file), std::fclose(file);
