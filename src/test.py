@@ -3008,13 +3008,26 @@ for name, size in (('smoke domain', 2), ('smoke inflow', 0.4)):
 domain, inflow = bpy.data.objects['smoke domain'], bpy.data.objects['smoke inflow']
 domain.rotation_euler.z, domain.scale.y, inflow.parent, inflow.location = 0.5, 1.5, domain, (0.5, -0.5, -0.6)
 inflow.hide_render = True
-settings = domain.modifiers.new('fluid', 'FLUID')
-settings.fluid_type = 'DOMAIN'
-settings = settings.domain_settings
-settings.domain_type, settings.resolution_max, settings.cache_type = 'GAS', 32, 'REPLAY'
-flow = inflow.modifiers.new('fluid', 'FLUID')
-flow.fluid_type = 'FLOW'
-flow.flow_settings.flow_type, flow.flow_settings.flow_behavior = 'SMOKE', 'INFLOW'
+# A gas simulated in the domain as frames play, let in by the inflow: its settings and the inflow's
+def simulated(domain, inflow, kind):
+    settings, flow = (ob.modifiers.new('fluid', 'FLUID') for ob in (domain, inflow))
+    settings.fluid_type, flow.fluid_type = 'DOMAIN', 'FLOW'
+    settings, flow = settings.domain_settings, flow.flow_settings
+    settings.domain_type, settings.resolution_max, settings.cache_type = 'GAS', 32, 'REPLAY'
+    flow.flow_type, flow.flow_behavior = kind, 'INFLOW'
+    return settings, flow
+# Of a domain's grids their values at the world's points, read linearly, extended at its faces and none past them
+def voxels(evaluated, points):
+    n = numpy.array(evaluated.modifiers['fluid'].domain_settings.domain_resolution)
+    inverse = numpy.array(evaluated.matrix_world.inverted())
+    low, high = numpy.array(evaluated.bound_box).min(0), numpy.array(evaluated.bound_box).max(0)
+    g = (points @ inverse[:3, :3].T + inverse[:3, 3] - low) / (high - low)
+    x = g * n - 0.5
+    i = numpy.floor(x).astype(int)
+    return lambda values: sum(numpy.prod([numpy.where(c >> k & 1, x[..., k] - i[..., k], 1 - x[..., k] + i[..., k])
+        for k in range(3)], 0) * values.reshape(n[::-1])[tuple(numpy.clip(i[..., k] + (c >> k & 1), 0, n[k] - 1)
+        for k in (2, 1, 0))] for c in range(8)) * ((g >= 0) & (g <= 1)).all(-1)
+settings, _ = simulated(domain, inflow, 'SMOKE')
 domain.data.materials.append(soot := bpy.data.materials.new('smoke'))
 nodes = soot.node_tree.nodes
 nodes.remove(nodes['Principled BSDF'])
@@ -3027,9 +3040,7 @@ world = numpy.stack(numpy.broadcast_arrays(u[None, :, None], u[:, None, None], (
 for settings.use_adaptive_domain in (False, True):
     settings.cache_directory = bpy.app.tempdir + f'smoke {settings.use_adaptive_domain}'
     for frame in range(1, 9): smoke.frame_set(frame)
-    evaluated = domain.evaluated_get(bpy.context.evaluated_depsgraph_get())
-    inverse = numpy.array(evaluated.matrix_world.inverted())  # Turned and stretched once evaluated
-    local = world @ inverse[:3, :3].T + inverse[:3, 3]
+    evaluated = domain.evaluated_get(bpy.context.evaluated_depsgraph_get())  # Turned and stretched once evaluated
     grids = evaluated.modifiers['fluid'].domain_settings
     n = numpy.array(grids.domain_resolution)
     grid = numpy.array(grids.density_grid).reshape(n[::-1])
@@ -3038,13 +3049,7 @@ for settings.use_adaptive_domain in (False, True):
         / n[2 - k] for k in (2, 1, 0)])
     centroid = low + weights * (high - low)
     assert abs(centroid[:2] - (0.5, -0.5)).max() < 0.1 and centroid[2] < 0, ('smoke inflow', centroid)
-    g = (local - low) / (high - low)  # Read linearly, extended at its faces
-    spanned = ((g >= 0) & (g <= 1)).all(-1)
-    x = g * n - 0.5
-    i = numpy.floor(x).astype(int)
-    read = sum(numpy.prod([numpy.where(c >> k & 1, x[..., k] - i[..., k], 1 - x[..., k] + i[..., k]) for k in range(3)],
-        0) * grid[tuple(numpy.clip(i[..., k] + (c >> k & 1), 0, n[k] - 1) for k in (2, 1, 0))] for c in range(8))
-    due = numpy.exp(-20 * (read * spanned).sum(-1) / 100)
+    due = numpy.exp(-20 * voxels(evaluated, world)(grid).sum(-1) / 100)
     assert numpy.ptp(quarters(due)) > 0.05, ('smoke quarters', quarters(due))
     for preferences.device in backends():
         seen = quarters(render(smoke, 16).mean(2))
@@ -3071,31 +3076,15 @@ def burning():  # Fire through Volume Info
         fire.collection.objects.link(bpy.data.objects.new(name, mesh))
     domain, inflow = bpy.data.objects['fire domain'], bpy.data.objects['fire inflow']
     inflow.parent, inflow.location, inflow.hide_render = domain, (0.4, -0.4, -0.6), True
-    settings = domain.modifiers.new('fluid', 'FLUID')
-    settings.fluid_type = 'DOMAIN'
-    settings = settings.domain_settings
-    settings.domain_type, settings.resolution_max, settings.cache_type = 'GAS', 32, 'REPLAY'
-    settings.cache_directory = bpy.app.tempdir + 'fire'
-    flow = inflow.modifiers.new('fluid', 'FLUID')
-    flow.fluid_type = 'FLOW'
-    flow.flow_settings.flow_type, flow.flow_settings.flow_behavior = 'BOTH', 'INFLOW'
-    flow.flow_settings.smoke_color = (1, 0.5, 0.25)
+    settings, flow = simulated(domain, inflow, 'BOTH')
+    settings.cache_directory, flow.smoke_color = bpy.app.tempdir + 'fire', (1, 0.5, 0.25)
     for frame in range(1, 9): fire.frame_set(frame)
     evaluated = domain.evaluated_get(bpy.context.evaluated_depsgraph_get())
     grids = evaluated.modifiers['fluid'].domain_settings
-    n = numpy.array(grids.domain_resolution)
-    low, high = numpy.array(evaluated.bound_box).min(0), numpy.array(evaluated.bound_box).max(0)
-    inverse = numpy.array(evaluated.matrix_world.inverted())
     u = (numpy.arange(96) + 0.5) / 96 * 2 - 1  # Down 96 x 96 points across the view at 200 depths, as T^4 needs
     view = numpy.stack(numpy.broadcast_arrays(u[None, :, None], u[:, None, None], (numpy.arange(200) + 0.5) / 100 - 1),
         -1)
-    g = (view @ inverse[:3, :3].T + inverse[:3, 3] - low) / (high - low)
-    inside = ((g >= 0) & (g <= 1)).all(-1)
-    x = g * n - 0.5
-    i = numpy.floor(x).astype(int)
-    linear = lambda values: sum(numpy.prod([numpy.where(c >> k & 1, x[..., k] - i[..., k], 1 - x[..., k] + i[..., k])
-        for k in range(3)], 0) * values.reshape(n[::-1])[tuple(numpy.clip(i[..., k] + (c >> k & 1), 0, n[k] - 1)
-        for k in (2, 1, 0))] for c in range(8)) * inside
+    linear = voxels(evaluated, view)
     rgba = numpy.array(grids.color_grid).reshape(-1, 4)
     alpha = linear(rgba[:, 3])
     color = numpy.stack([numpy.divide(linear(rgba[:, k]), alpha, out=numpy.zeros_like(alpha), where=alpha > 0)
@@ -4652,30 +4641,25 @@ bpy.context.window.scene = scene
 scene = opened('chain')
 scene.camera = add(bpy.data.cameras.new('chain'), (0, 0, 2))
 chain = plane('chain', 0, 0)
-last = chain.id_data.nodes.new('ShaderNodeTexNoise').outputs['Color']
-for _ in range(20):
-    mix = chain.id_data.nodes.new('ShaderNodeMix')  # Its color sockets: A 6, B 7, the result 2
-    mix.data_type, mix.blend_type, mix.inputs[7].default_value = 'RGBA', 'MULTIPLY', (0.9, 0.8, 0.7, 1)
-    mix.inputs['Factor'].default_value = 0.5  # 1 by default, whose fold leaves the last in one term alone
-    chain.id_data.links.new(last, mix.inputs[6])
-    last = mix.outputs[2]
-chain.id_data.links.new(last, chain.inputs['Base Color'])
+def multiplied(last):  # The output's color through 20 mixes, the last one's
+    for _ in range(20):
+        mix = last.id_data.nodes.new('ShaderNodeMix')  # Its color sockets: A 6, B 7, the result 2
+        mix.data_type, mix.blend_type, mix.inputs[7].default_value = 'RGBA', 'MULTIPLY', (0.9, 0.8, 0.7, 1)
+        mix.inputs['Factor'].default_value = 0.5  # 1 by default, whose fold leaves the last in one term alone
+        last.id_data.links.new(last, mix.inputs[6])
+        last = mix.outputs[2]
+    return last
+chain.id_data.links.new(multiplied(chain.id_data.nodes.new('ShaderNodeTexNoise').outputs['Color']),
+    chain.inputs['Base Color'])
 start = time.perf_counter()
 exported()
 assert time.perf_counter() - start < 1, 'shared expressions once'
 # An image read at a point of such a chain on the UV: measuring how fast the point moves along the UV, its parts
 # taken at a UV each once and shared still, its export takes linear time too
 read = plane('read', 2, 0)
-last = read.id_data.nodes.new('ShaderNodeTexCoord').outputs['UV']
-for _ in range(20):
-    mix = read.id_data.nodes.new('ShaderNodeMix')
-    mix.data_type, mix.blend_type, mix.inputs[7].default_value = 'RGBA', 'MULTIPLY', (0.9, 0.8, 0.7, 1)
-    mix.inputs['Factor'].default_value = 0.5
-    read.id_data.links.new(last, mix.inputs[6])
-    last = mix.outputs[2]
 image = read.id_data.nodes.new('ShaderNodeTexImage')
 image.image = texture.image
-read.id_data.links.new(last, image.inputs['Vector'])
+read.id_data.links.new(multiplied(read.id_data.nodes.new('ShaderNodeTexCoord').outputs['UV']), image.inputs['Vector'])
 read.id_data.links.new(image.outputs['Color'], read.inputs['Base Color'])
 start = time.perf_counter()
 exported()
@@ -6759,6 +6743,8 @@ scripted()
 # width, area(P) its square
 footprint = {('FOOTPRINT',): numpy.full(3, 0.25), ('TRIANGLE', 0): numpy.array([0, 0, 1.0]),
     ('TRIANGLE', 2): numpy.array([2.0, 0, 0]), ('TRIANGLE', 3): numpy.array([0.5, 3.0, 0])}
+# An expression's value at a hit of the position P, or of all its coordinates p
+hit = lambda e, p: module['fold'](module['mapped'](e, lambda e: numpy.zeros(3) + p if e == ('POSITION',) else None, {}))
 derived = lambda name, e: module['fold'](module['mapped'](module['DERIVED'][name](e, lambda e, t: module['derivative'](
     e, t, print)), lambda e: next((v for k, v in footprint.items() if e == k), None), {}))  # Not by hash: numpy
 # constants in the expression's steps
@@ -6989,7 +6975,7 @@ def globaled():  # OSL globals
         script = compiled(nodes, 'hue.osl', f'shader hue(output color Color = 0) {{\n    Color = {body};\n}}\n')
         color = translated(script)['Color']
         for p in ((1.5, 0.8, 0.4), (0.25, 0.6, 0.5)):
-            at = module['fold'](module['mapped'](color, lambda e: numpy.array(p) if e == ('POSITION',) else None, {}))
+            at = hit(color, p)
             assert numpy.allclose(at, due(p), atol=1e-6), ('osl hue', body, p, at, due(p))
     # round() as C's roundf in the shader's floats: 0.49999997 to 0, though 0.49999997 + 0.5 is 1 as a float; 2.5 to 3
     rounded = module['OSL']['round'](('POSITION',))
@@ -7030,7 +7016,7 @@ def globaled():  # OSL globals
             if value > 0.5: break
             if value < 0.1: continue
             value = value * 2
-        at = module['fold'](module['mapped'](color, lambda e: numpy.full(3, p) if e == ('POSITION',) else None, {}))
+        at = hit(color, p)
         assert numpy.all(at == value), ('osl break per hit', p, at, value)
     # A point turned by rotate(), by a matrix of OSL's, at points of P as Rodrigues' rotation turns it; a matrix's
     # elements and a point it scales and moves, its w divided out, matrices' products, quotients and negation
@@ -7041,7 +7027,7 @@ def globaled():  # OSL globals
         script = compiled(nodes, 'turned.osl', 'shader turned(output color Color = 0) {\n    ' + body + '\n}\n')
         color = translated(script)['Color']
         for p in ((0.3, -0.2, 0.7), (1.5, 0.25, -2)):
-            at = module['fold'](module['mapped'](color, lambda e: numpy.array(p) if e == ('POSITION',) else None, {}))
+            at = hit(color, p)
             k, v = numpy.array((1, 2, 2)) / 3, numpy.array(p) - (0, 0, 1)
             a = numpy.array(((1, 2, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0.5, 0, 0, 1)))
             q = numpy.r_[p, 1] @ -(a.T @ a / 2)  # Its matrices' products as numpy's
@@ -7072,8 +7058,7 @@ def globaled():  # OSL globals
             f'    float k[6] = {{0, 0, 1, 0.5, 0.5, 2}};\n    Color = spline("{basis}", P[0], k);\n}}\n')
         color = translated(script)['Color']
         for p in (0.1, 0.4, 0.5, 0.9, 1.2):  # Off its segments' ends, where float and double may differ
-            value = module['fold'](module['mapped'](color, lambda e: numpy.full(3, p) if e == ('POSITION',) else None,
-                {}))
+            value = hit(color, p)
             assert numpy.allclose(value, at(min(p, 1)), rtol=0, atol=1e-6), ('osl spline', basis, p, value)
     # A function returning per hit where the shader exits otherwise: after it, the shader goes on where it returned
     script = compiled(nodes, 'left.osl', 'void f(output color c, float x) {\n    if (x > 0.5) { c = 0.5; return; }\n'
@@ -7081,7 +7066,7 @@ def globaled():  # OSL globals
         '    Color = c + 1;\n}\n')
     color = translated(script)['Color']
     for p, value in ((0.25, 0), (0.75, 1.5)):
-        at = module['fold'](module['mapped'](color, lambda e: numpy.full(3, p) if e == ('POSITION',) else None, {}))
+        at = hit(color, p)
         assert numpy.all(at == value), ('osl return or exit', p, at, value)
     # What Flex lacks raises in the export, which Blender reports on stderr from a depsgraph handler and goes on from
     for body, named in (('Color = Ps;', 'the global Ps'), ('getattribute("geom:name", Color);',
