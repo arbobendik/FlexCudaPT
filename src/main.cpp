@@ -383,7 +383,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         Wave waves[2]; std::string wavePtx; // One wave module per ReSTIR mode (off/on, bound in params.restir)
         // Its bidirectional module, of the built-in PTX at the tier's op set, compiled once a bidirectional view asks:
         // its raygen, sample callable, any-hit and lamps' and strands' intersection programs and its own pipeline
-        struct Bdpt { OptixModule module; OptixProgramGroup groups[5]; OptixPipeline pipeline; bool failed; } bdpt;
+        struct Bdpt { OptixModule module; OptixProgramGroup groups[7]; OptixPipeline pipeline; bool failed; } bdpt;
         std::future<void> linking; // Async link before swapping, so optixPipelineCreate never stalls a frame
     };
     // SBT records carrying scene: first the anchor's, scene in the BVH, triangles and lights its reservoirs were last
@@ -411,9 +411,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         .callablesRecordCount = 4};
     const CUdeviceptr regenHitBase = allocate(sizeof(waveHit)), waveHitBase = allocate(sizeof(waveHit));
     const CUdeviceptr bdptHitBase = allocate(sizeof(bdptHit));
-    // The bidirectional pipeline's callables' records, its sample's alone (__direct_callable__bdpt), the scene its hooks read
+    // The bidirectional pipeline's callables' records: outer sample, light phase, camera phase, the scene their hooks read
     // the raygen's
-    Record bdptCalled[1]{};
+    Record bdptCalled[3]{};
     const CUdeviceptr bdptCalledBase = allocate(sizeof(bdptCalled));
     // OptiX's compile tasks, taken by a worker on every core while any is given: the renderer's for its lifetime, never
     // freed, as its workers wait on it to the end
@@ -523,8 +523,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         workers.changed.wait(lock, [&] { return compiled(tier.module); });
     };
     // The walk's stack beside the passes', which OptiX's default leaves out
-    // SMS's callable, which the walk's call (sms, else none), or two of which one is called at a time (sms and other):
-    // the larger's own stack on top of theirs
+    // SMS's callable, which the walk's call (sms, else none), or bidirectional's two phases, one of which its sample calls
+    // at a time (sms and other): the larger's own stack on top of theirs
     const auto stacked = [&](OptixPipeline pipeline, const OptixProgramGroup* programs, unsigned made,
         OptixProgramGroup sms = nullptr, OptixProgramGroup other = nullptr,
         bool optional = false) {
@@ -731,11 +731,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         OptixProgramGroupDesc sample{.kind = OPTIX_PROGRAM_GROUP_KIND_CALLABLES,
             .callables = {.moduleDC = b.module, .entryFunctionNameDC = "__direct_callable__bdpt"}};
         CHECK(optixProgramGroupCreate(context, &sample, 1, &groupOptions, nullptr, nullptr, &b.groups[4]));
-        OptixProgramGroup programs[5];
+        sample.callables.entryFunctionNameDC = "__direct_callable__bdpt_light";
+        CHECK(optixProgramGroupCreate(context, &sample, 1, &groupOptions, nullptr, nullptr, &b.groups[5]));
+        sample.callables.entryFunctionNameDC = "__direct_callable__bdpt_sample";
+        CHECK(optixProgramGroupCreate(context, &sample, 1, &groupOptions, nullptr, nullptr, &b.groups[6]));
+        OptixProgramGroup programs[7];
         unsigned made = 0;
         for (OptixProgramGroup group : b.groups) if (group) programs[made++] = group;
         CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &b.pipeline));
-        stacked(b.pipeline, programs, made);
+        stacked(b.pipeline, programs, made, b.groups[5], b.groups[6]);
         return true;
     };
     Tier* current = nullptr; // The tier launches take
@@ -1733,7 +1737,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     for (unsigned k = 1; k < 3; ++k) // The strands', the lamps'
                         if (b.groups[4 - k]) CHECK(optixSbtRecordPackHeader(b.groups[4 - k], &bdptHit[k]));
                     CHECK(cuMemcpyHtoD(bdptHitBase, bdptHit, sizeof(bdptHit)));
-                    for (unsigned k = 0; k < 1; ++k) {
+                    for (unsigned k = 0; k < 3; ++k) {
                         bdptCalled[k].data = records[RECORD_BIDIRECTIONAL].data;
                         CHECK(optixSbtRecordPackHeader(b.groups[4 + k], &bdptCalled[k]));
                     }
@@ -1741,7 +1745,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     const OptixShaderBindingTable own{.raygenRecord = table + RECORD_BIDIRECTIONAL * sizeof(Record),
                         .hitgroupRecordBase = bdptHitBase, .hitgroupRecordStrideInBytes = sizeof(HitRecord),
                         .hitgroupRecordCount = 3, .callablesRecordBase = bdptCalledBase,
-                        .callablesRecordStrideInBytes = sizeof(Record), .callablesRecordCount = 1};
+                        .callablesRecordStrideInBytes = sizeof(Record), .callablesRecordCount = 3};
                     CHECK(launchFitting(b.pipeline, nullptr, launch, sizeof(params), &own, view.width, view.height, 1));
                     continue;
                 }
