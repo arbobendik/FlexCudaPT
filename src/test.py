@@ -7609,6 +7609,33 @@ def occluded():
     scene = bpy.context.window.scene = kept
 occluded()
 
+# A ray that passes a cutout stays of its kind: a camera's meets the card and the world behind it as a camera's ray, not
+# a transmitted one, as Blender's Light Path tells them
+def behind():
+    global scene
+    kept, scene = scene, opened('behind', sky=(1, 1, 1))
+    scene.flex_samples, scene.flex_denoise = 4, False
+    scene.camera = add(bpy.data.cameras.new('behind view'), (0, 0, 2))
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 0.1
+    pane = shape('cutout', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 1)).id_data
+    pane.links.new(pane.nodes.new('ShaderNodeBsdfTransparent').outputs[0], pane.nodes['Material Output'].inputs[
+        'Surface'])
+    card = shape('behind', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0)).id_data
+    glow = card.nodes.new('ShaderNodeEmission')
+    card.links.new(glow.outputs[0], card.nodes['Material Output'].inputs['Surface'])
+    world = scene.world.node_tree
+    for bpy.data.objects['behind'].hide_render, tree, strength in ((False, card, glow.inputs['Strength']), (True, world,
+            world.nodes['Background'].inputs['Strength'])):
+        path = tree.nodes.new('ShaderNodeLightPath')
+        for output, due in (('Is Camera Ray', 1), ('Is Transmission Ray', 0)):
+            tree.links.new(path.outputs[output], strength)
+            for preferences.device in ('OPTIX', 'VULKAN'):
+                seen = render(size=SIZE).mean()
+                assert abs(seen - due) < 1e-3, ('behind a cutout', tree.name, output, preferences.device, seen)
+    preferences.device = device
+    scene = bpy.context.window.scene = kept
+behind()
+
 # A Script node's rarer noises render as the renderer defines them: periodic "perlin" and "uperlin" as noise() where
 # the period exceeds the plane, repeating by the period, "simplex", "usimplex" and "gabor" at constant points as a
 # CPU evaluation of the same definition gives them, the renders' pixels checked to read a constant color exactly
