@@ -150,6 +150,8 @@ float cospi(float x) { return cos(PI * (x - 2 * round(x / 2))); }
 
 // Share of a ray cone's width a mip level covers, 2^-1.5
 static const float CONE_SHARE = 0.35355339;
+// A hit's rounding off its face, as in renderer.cu
+static const float LIFT = 4 * 5.9604645e-8f;
 // Ray a surface or the world is shaded for: from the camera or a shadow ray, its lobe, bounce and length,
 // and its cone: its width where it hits and the mip level of the hit's UVs that width covers
 struct Ray { bool camera, shadow; uint lobe; float depth, length, width = 0, level = 0;
@@ -1692,14 +1694,24 @@ float3 occluding(float3 toward, Surface surface) {
 }
 
 static const float MARGIN = 1e-4f; // A surface's, rays leaving it start past
+float extent(float3 v) { return abs(v.x) + abs(v.y) + abs(v.z); }
 Hit nativeHit(FKHit hit) { return Hit(hit.triangle_index, hit.instance_index, hit.uv); }
-// Geometry offset of a triangle's point along its smooth normal by its corners' normals' tilt; none on a strand
-float geometryOffsetAt(Scene* scene, Hit at, float3 face, float3 position) {
+// Geometry offset of a triangle's point along its smooth normal by its corners' normals' tilt, at least its hit's
+// rounding, that alone where light passes, from flight = |o| + t away; none on a strand; negative where the shaded
+// normal points through the face
+float geometryOffsetAt(Scene* scene, Hit at, float3 face, float3 position, float3 shaded, float flight, bool passes) {
     if (used(CURVES) && scene.instances[at.instance].world == STRANDS) return 0;
     const Corners corner = corners(scene.vertices, scene.instances[at.instance], at.triangle);
+    const float3 reach = max(max(abs(corner.p[0]), abs(corner.p[1])), abs(corner.p[2]));
+    float size = flight;
+    for (int k = 0; k < 12; k += 4) size += dot(abs(float3(corner.instance.matrix[k], corner.instance.matrix[k + 1],
+        corner.instance.matrix[k + 2])), reach) + abs(corner.instance.matrix[k + 3]);
+    const float along = dot(shaded, face), lift = LIFT * size / max(abs(along), 0.0625f);
+    if (passes) return along < 0 ? -lift : lift;
     const Corners normal = cornerNormals(scene.normals, scene.instances[at.instance], at.triangle);
-    return geometryOffset(corner[0], corner[1], corner[2], normal[0], normal[1], normal[2], face,
-        float3(1 - at.uv.x - at.uv.y, at.uv.x, at.uv.y), position);
+    const float offset = max(lift, geometryOffset(corner[0], corner[1], corner[2], normal[0], normal[1], normal[2],
+        face, float3(1 - at.uv.x - at.uv.y, at.uv.x, at.uv.y), position));
+    return along < 0 ? -offset : offset;
 }
 // The surface as the walk takes it: unfaced, offset only where it lets no light through
 Material walkMaterial(Surface surface) {
@@ -1713,14 +1725,15 @@ Material walkMaterial(Surface surface) {
         used(COAT) ? surface.coat.x : 0, used(COAT) ? surface.coat.y : 0.03f, used(COAT) ? surface.coat.z : 1.5f,
         used(COAT) ? surface.coat_tint : float3(1, 1, 1), used(COAT) ? surface.coat_normal : float3(0, 0, 0)};
 }
-FKSurface walkSurface(Scene* scene, Hit at, Surface surface, float3 position, uint random_state) {
+FKSurface walkSurface(Scene* scene, Hit at, Surface surface, float3 position, uint random_state, float flight) {
     const float3 face = faceNormal(scene, at);
     const Material material = walkMaterial(surface);
     const bool enclosed = encloses(scene, surface, at.instance);  // The medium it fills, only where it encloses one
     const Medium filled = enclosed ? volume(surface) : Medium(float3(0, 0, 0), float3(0, 0, 0));
     const bool hair = used(HAIR) && dot(surface.hair, surface.hair) > 0;  // Its fiber, which rays leave from the vertex
     const bool passes = surface.transparency > 0 || used(TRANSLUCENT) && rgb_to_greyscale(surface.translucent) > 0;
-    FKSurface walked = {surface.normal, face, hair || passes ? 0.0f : geometryOffsetAt(scene, at, face, position),
+    FKSurface walked = {surface.normal, face, hair ? 0.0f : geometryOffsetAt(scene, at, face, position,
+        surface.normal, flight, passes),
         material, false, random_state,
         surface.coverage, enclosed, filled,
         enclosed ? fills(scene, at.instance, at.triangle) : NONE, surface.hair};
@@ -1787,7 +1800,8 @@ struct VkScene : IScene {
         const Hit at = nativeHit(hit);
         const float3 n = smoothNormal(scene, at);
         return walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, -n,
-            Ray(false, false, LOBE_NONE, 1.0f, 0.0f)), fcpt.hitPosition(scene, scene.vertices, at), init_random_state);
+            Ray(false, false, LOBE_NONE, 1.0f, 0.0f)), fcpt.hitPosition(scene, scene.vertices, at), init_random_state,
+            0);
     }
     // A light sample's emission: its emission program toward the face, and its smooth normal, all the walk reads of it
     FKSurface lightSurfaceAt(FKHit hit, float3 point, uint init_random_state, float3 dir, uint depth, float length) {
@@ -1883,8 +1897,9 @@ struct VkScene : IScene {
         const float3 n = smoothNormal(scene, at);
         const Ray ray = Ray(depth == 0, false, lobe, float(depth), hit.distance, width, 0,
             depth == 0 ? raster : float2(-1, -1));
+        const float3 position = fcpt.hitPosition(scene, scene.vertices, at);
         FKSurface surface = walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
-            ray), hitPosition(scene, scene.vertices, at), init_random_state);
+            ray), position, init_random_state, extent(position - dir * hit.distance) + hit.distance);
         const uint program = scene.materials[key(scene, at)].program;
         if (used(CLOSURES) && (scene.ops[program].code & CODE) == CLOSURES) {
             surface.closure_offset = closureFirst, surface.closure_count = asuint(scene.ops[program].value.z);
