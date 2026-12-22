@@ -377,38 +377,63 @@ __device__ float3 box(float3 n, float blend) {
     if (n.y < (1 - limit) * (n.x + n.z)) return make_float3(ramp(n.x, n.z), 0, 1 - ramp(n.x, n.z));
     return (n * (2 - limit) + make_float3(1, 1, 1) * (limit - 1)) / (2 * limit - 1);
 }
+// A value and its derivatives along a point's barycentrics s, t and the length of the segment arriving: the noise
+// below run on it gives its derivatives by its own steps (slope()'s NOISE)
+struct Sloped {
+    float v; float3 d;
+    Sloped() = default;
+    __device__ Sloped(float v, float3 d = make_float3(0, 0, 0)) : v(v), d(d) {}
+};
+struct Sloped3 { Sloped x, y, z; };
+__device__ Sloped operator+(Sloped a, Sloped b) { return {a.v + b.v, a.d + b.d}; }
+__device__ Sloped operator-(Sloped a, Sloped b) { return {a.v - b.v, a.d - b.d}; }
+__device__ Sloped operator-(Sloped a) { return {-a.v, a.d * -1.0f}; }
+__device__ Sloped operator*(Sloped a, Sloped b) { return {a.v * b.v, a.d * b.v + b.d * a.v}; }
+__device__ Sloped operator/(Sloped a, Sloped b) { return {a.v / b.v, (a.d - b.d * (a.v / b.v)) / b.v}; }
+__device__ Sloped& operator+=(Sloped& a, Sloped b) { return a = a + b; }
+__device__ Sloped& operator*=(Sloped& a, Sloped b) { return a = a * b; }
+__device__ bool operator>(Sloped a, float b) { return a.v > b; }
+__device__ bool operator>=(Sloped a, float b) { return a.v >= b; }
+__device__ float floorf(Sloped a) { return floorf(a.v); }
+__device__ Sloped fabsf(Sloped a) { return a.v < 0 ? -a : a; }
+__device__ Sloped fmodf(Sloped a, float b) { return {fmodf(a.v, b), a.d}; }
+__device__ Sloped fminf(Sloped a, float b) { return a.v < b ? a : Sloped(b); }
+__device__ Sloped fmaxf(Sloped a, float b) { return a.v > b ? a : Sloped(b); }
+__device__ Sloped3 operator*(Sloped3 p, float k) { return {p.x * k, p.y * k, p.z * k}; }
 // Gradient of a lattice point picked by its hash, at the offset f from it
-__device__ float gradient(unsigned h, const float* f, int dims) {
+template <class T> __device__ T gradient(unsigned h, const T* f, int dims) {
     if (dims == 1) return (h & 8 ? -1 : 1) * float(1 + (h & 7)) * f[0];
     if (dims == 2) return (h & 1 ? -1 : 1) * f[(h & 7) >= 4] + (h & 2 ? -2 : 2) * f[(h & 7) < 4];
     if (dims == 3) h &= 15;
-    const float u = f[(h & 31) >= (dims == 3 ? 8 : 24)], v = dims == 3 ? f[h < 4 ? 1 : h == 12 || h == 14 ? 0 : 2]
-        : f[(h & 31) < 16 ? 1 : 2], s = dims == 3 ? 0 : f[(h & 31) < 8 ? 2 : 3];
+    const T u = f[(h & 31) >= (dims == 3 ? 8 : 24)], v = dims == 3 ? f[h < 4 ? 1 : h == 12 || h == 14 ? 0 : 2]
+        : f[(h & 31) < 16 ? 1 : 2], s = dims == 3 ? T(0) : f[(h & 31) < 8 ? 2 : 3];
     return (h & 1 ? -u : u) + (h & 2 ? -v : v) + (h & 4 ? -s : s);
 }
-__device__ float fade(float t) { return t * t * t * (t * (t * 6 - 15) + 10); }
+template <class T> __device__ T fade(T t) { return t * t * t * (t * (t * 6 - 15) + 10); }
 // Repeats every 100000, half a cell off past a million, for float precision
-__device__ float wrapped(float x) { return fmodf(x, 100000) + 0.5f * (fabsf(x) >= 1000000); }
+template <class T> __device__ T wrapped(T x) { return fmodf(x, 100000) + 0.5f * (fabsf(x) >= 1000000); }
 // Signed Perlin noise of p's first components and w: lattice gradients blended by faded distances
-__device__ float noise(float3 p, float w, int dims) {
-    p = make_float3(wrapped(p.x), wrapped(p.y), wrapped(p.z)), w = wrapped(w);
+template <class P, class T> __device__ T noise(P p, T w, int dims) { // P float3 of T floats, or Sloped3
+    p = P{wrapped(p.x), wrapped(p.y), wrapped(p.z)}, w = wrapped(w);
     if (dims == 3) {
         const float3 low = make_float3(floorf(p.x), floorf(p.y), floorf(p.z));
-        float sum = 0;
+        T sum = 0;
         for (unsigned corner = 0; corner < 8; ++corner) {
-            const float3 d = make_float3(corner & 1, corner >> 1 & 1, corner >> 2), f = p - low - d;
+            const float3 d = make_float3(corner & 1, corner >> 1 & 1, corner >> 2);
+            const P f = P{p.x - low.x - d.x, p.y - low.y - d.y, p.z - low.z - d.z};
             const unsigned h = jenkins(3, int(low.x) + int(d.x), int(low.y) + int(d.y), int(low.z) + int(d.z)) & 15;
-            const float u = h < 8 ? f.x : f.y, v = h < 4 ? f.y : h == 12 || h == 14 ? f.x : f.z;
-            const float weight = (d.x ? fade(f.x + 1) : 1 - fade(f.x))
+            const T u = h < 8 ? f.x : f.y, v = h < 4 ? f.y : h == 12 || h == 14 ? f.x : f.z;
+            const T weight = (d.x ? fade(f.x + 1) : 1 - fade(f.x))
                 * (d.y ? fade(f.y + 1) : 1 - fade(f.y)) * (d.z ? fade(f.z + 1) : 1 - fade(f.z));
             sum += weight * ((h & 1 ? -u : u) + (h & 2 ? -v : v));
         }
         return 0.9820f * sum;
     }
-    const float q[4] = {p.x, p.y, p.z, w}, scales[4] = {0.25f, 0.6616f, 0.9820f, 0.8344f};
-    float sum = 0;
+    const T q[4] = {p.x, p.y, p.z, w};
+    const float scales[4] = {0.25f, 0.6616f, 0.9820f, 0.8344f};
+    T sum = 0;
     for (int corner = 0; corner < 1 << dims; ++corner) {
-        float weight = 1, f[4];
+        T weight = 1, f[4];
         int x[4] = {};
         for (int k = 0; k < dims; ++k) {
             const int b = corner >> k & 1;
@@ -420,22 +445,24 @@ __device__ float noise(float3 p, float w, int dims) {
     return scales[dims - 1] * sum;
 }
 // Fractal noise: octaves up to the detail as fBm, multifractal, hetero terrain, hybrid or ridged multifractal
-__device__ __noinline__ float fractal(float3 p, float3 params, float3 extra, float w, int dims) {
+template <class P, class T> __device__ __noinline__ T fractal(P p, float3 params, float3 extra, T w, int dims) {
     const float detail = fminf(fmaxf(params.x, 0), 15), roughness = fmaxf(params.y, 0), lacunarity = params.z;
     const float offset = extra.x, gain = extra.y, rmd = detail - floorf(detail);
     const int octaves = int(detail), type = int(extra.z);
     if (type < 2) {
-        float scale = 1, amp = 1, maxamp = 0, sum = 0;
+        float scale = 1, amp = 1, maxamp = 0;
+        T sum = 0;
         for (int i = 0; i <= octaves; ++i, amp *= roughness, scale *= lacunarity) {
             sum += noise(p * scale, w * scale, dims) * amp;
             maxamp += amp;
         }
-        const float whole = type ? sum : 0.5f * sum / maxamp + 0.5f;
+        const T whole = type ? sum : 0.5f * sum / maxamp + 0.5f;
         if (rmd == 0) return whole;
         sum += noise(p * scale, w * scale, dims) * amp;
         return whole * (1 - rmd) + (type ? sum : 0.5f * sum / (maxamp + amp) + 0.5f) * rmd;
     }
-    float value = 0, pwr = 1, weight = 1, signal;
+    float pwr = 1;
+    T value = 0, weight = 1, signal;
     switch (type) {
         case 2:
             value = 1;
@@ -1013,10 +1040,12 @@ OP op_DIELECTRIC(float3 a, float3 b) { return make_float3(1, 1, 1) * fresnel(fab
 #endif
 // Derivatives of a program's values along its point's s, t and the length of the segment arriving (shade() SLOPED): of
 // the stack's and slots' values, of the operands before a step and the stack's height then, the raw normal, and the edge
-// a Bump's shift moves the point along (0 none) and the derivative of its offset by the length over the edge's
+// a Bump's shift moves the point along (0 none) and the derivative of its offset by the length over the edge's;
+// of up to two Bumps the height's slopes halfway along the step, the next one's place and whether this pass keeps them
 constexpr int SLOPES = 10, SLOPE_SLOTS = 4; // Values and slots followed (Python's), few, as on each thread's stack
-struct Slopes { float3 d[SLOPES][3], kept[SLOPE_SLOTS][3], in[5], raw; int at, axis; float along, noise; };
-__device__ void slope(Slopes& s, const Shading& x, const Op& op, const float3* stack, int top, const float3* saved);
+struct Slopes { float3 d[SLOPES][3], kept[SLOPE_SLOTS][3], in[5], raw; int at, axis, bump;
+    float along, middle[2][2]; bool halfway; };
+__device__ void slope(Slopes& s, const Shading& x, const Op& op, float3* stack, int top, const float3* saved);
 // Surface the program resolves to at the point; at a hot call site, counted, and a native program's own code if any;
 // SLOPED, its values' derivatives too
 template <bool HOT = false, bool SLOPED = false> __device__ SHADE_INLINE Surface shade(const Scene& scene,
@@ -1367,7 +1396,7 @@ __device__ float3 unnormalized(const Info& info, float3 v, int mode) {
 }
 // The derivatives of a step's result from its operands' as they were before it, along s, t and the length: exact where
 // it is a function of the point's barycentrics, the length and its operands alone; a step none follows for, NaN
-__device__ void slope(Slopes& s, const Shading& x, const Op& op, const float3* stack, int top, const float3* saved) {
+__device__ void slope(Slopes& s, const Shading& x, const Op& op, float3* stack, int top, const float3* saved) {
     const unsigned code = op.code & CODE, slot = op.code >> 8 & 31;
     const bool own = op.code & IMMEDIATE, from = op.code & FROM, left = op.code & LEFT, first = op.code & FIRST;
     const int o = s.at; // The stack's height before the step
@@ -1408,6 +1437,55 @@ __device__ void slope(Slopes& s, const Shading& x, const Op& op, const float3* s
         affine(pick(c[0]), pick(c[1]), pick(c[2]));
     } break;
     case NORMAL: normal(); break;
+    case SHIFT: { // To a point along an edge, its offset 1e-4 max(length, 1e-3) over the edge's length (shifted())
+        const Corners c = corners(scene.vertices, instance, triangle);
+        s.axis = int(in(o - 1).x), s.along = (x.ray.length > 1e-3f ? 1e-4f : 0) / length(c[s.axis] - c[0]);
+    } return; // Its index left on the stack
+    case SHIFTED: for (int k = 0; k < 3; ++k) r[k] = d[o - 1][k]; s.axis = 0; break;
+    case NOISE: { // By the noise's own steps on its point and w, of their derivatives; its scales and kind constant
+        const auto at = [&](int i, int c) {
+            const auto of = [c](float3 v) { return c == 0 ? v.x : c == 1 ? v.y : v.z; };
+            return Sloped(of(in(i)), make_float3(of(d[i][0]), of(d[i][1]), of(d[i][2])));
+        };
+        const Sloped n = fractal(Sloped3{at(o - 4, 0), at(o - 4, 1), at(o - 4, 2)}, in(o - 3), in(o - 2), at(o - 1, 0),
+            int(in(o - 1).y));
+        r[0] = make_float3(1, 1, 1) * n.d.x, r[1] = make_float3(1, 1, 1) * n.d.y, r[2] = make_float3(1, 1, 1) * n.d.z;
+    } break;
+    case BUMP: { // op_BUMP's normal, but its height's gain along either edge integrated from its exact slopes, by
+        // Simpson's rule over the step: as a difference of nearly equal heights its rounding would hide each solution
+        // among many beside it. The slopes halfway are those a first pass kept, at half the length arriving
+        const Corners c = corners(scene.vertices, instance, triangle);
+        const float3 n = in(o - 5), strength = in(o - 1), eu = c[1] - c[0], ev = c[2] - c[0];
+        const float iu = 1 / length(eu), iv = 1 / length(ev), step = 1e-4f * fmaxf(x.ray.length, 1e-3f);
+        // Per unit of length: at the shifted points by how the gains grow with the length, 1e-4 of which is their
+        // offset, as a baked gradient tells it too; that has none at the point itself, its height 0 there: as halfway
+        float u0 = d[o - 4][0].x * iu, v0 = d[o - 4][1].x * iv;
+        const float u1 = d[o - 3][2].x / 1e-4f, v1 = d[o - 2][2].x / 1e-4f;
+        float* middle = s.middle[s.bump++ & 1];
+        if (s.halfway) middle[0] = u1, middle[1] = v1;
+        if (u0 == 0 && v0 == 0) u0 = middle[0], v0 = middle[1];
+        float hu = (u0 + 4 * middle[0] + u1) / 6, hv = (v0 + 4 * middle[1] + v1) / 6;
+        const float grow = x.ray.length > 1e-3f ? 1 / x.ray.length : 0, keep = fmaxf(strength.x, 0);
+        const float3 u = eu * iu, v = ev * iv, rx = cross(v, n), ry = cross(n, u);
+        const float det = dot(u, rx), sign = det > 0 ? 1 : det < 0 ? -1 : 0;
+        // Where the slopes at both ends alone sum to a gain over 15 MANIFOLD_EPS off, Simpson's may err by one: they
+        // jump in between, as at a texel's edge, or wave within the step. There the difference itself
+        if (x.ray.length <= 1e-3f || (fabsf(hu - (u0 + u1) / 2) * length(rx) + fabsf(hv - (v0 + v1) / 2) * length(ry))
+            * fabsf(strength.y) > 1.5e-4f * fabsf(det))
+            hu = (in(o - 3).x - in(o - 4).x) / step, hv = (in(o - 2).x - in(o - 4).x) / step;
+        const float3 bent = n * fabsf(det) - (hu * rx + hv * ry) * (strength.y * sign);
+        const float3 b = dot(bent, bent) > 0 ? normalize(bent) : n;
+        const float3 m = b * keep + n * (1 - keep), unbent = stack[top - 1] = normalize(m);
+        for (int k = 0; k < 3; ++k) { // The gains' exact derivatives, along the length by the step's growth
+            const float3 dn = d[o - 5][k], drx = cross(v, dn), dry = cross(dn, u);
+            const float du = k == 2 ? (u1 - hu) * grow : (d[o - 3][k].x - d[o - 4][k].x) / step;
+            const float dv = k == 2 ? (v1 - hv) * grow : (d[o - 2][k].x - d[o - 4][k].x) / step;
+            const float3 dbent = dn * fabsf(det) + n * (sign * dot(u, drx))
+                - (du * rx + hu * drx + dv * ry + hv * dry) * (strength.y * sign);
+            r[k] = dot(bent, bent) > 0 ? unit(unbent, unit(b, dbent, 1 / length(bent)) * keep + dn * (1 - keep),
+                1 / length(m)) : dn;
+        }
+    } break;
     case ADD: case SUBTRACT: case MULTIPLY: case DIVIDE: case DOT_PRODUCT: case CROSS_PRODUCT: case MAXIMUM:
     case MINIMUM: { // As BINARY reads its operands
         const int at = o - 2 + own + from;
