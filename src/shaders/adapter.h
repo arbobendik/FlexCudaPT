@@ -40,21 +40,22 @@ static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 ori
 static __device__ __forceinline__ bool fcptHairUsed();
 static __device__ __forceinline__ bool fcptDispersionUsed();
 static __device__ __forceinline__ bool fcptLampsUsed();
-static __device__ __forceinline__ bool fcptRoughGlassUsed();
 static __device__ __forceinline__ bool fcptCameraMediaUsed();
 static __device__ __forceinline__ bool fcptSubsurfaceUsed();
 static __device__ __forceinline__ bool fcptFogSkyUsed();
 static __device__ __forceinline__ bool fcptMediaUsed();
-static __device__ __forceinline__ bool fcptPassesSeen();
+static __device__ __forceinline__ bool fcptRoughGlassUsed();
 static __device__ float4 fcptSceneSphere();
 static __device__ __forceinline__ constexpr bool fcptShadowFirst();
 static __device__ __forceinline__ bool fcptWorldReadsPath();
+static __device__ __forceinline__ bool fcptPassesSeen();
 static __device__ __forceinline__ bool fcptFlagsEscapes();
 static __device__ float4 fcptHairRecord(unsigned index);
 static __device__ float4 fcptHairTexel(unsigned image, float2 uv);
 static __device__ __forceinline__ bool fcptManifoldUsed();
 static __device__ SlangMatrix<float, 3, 3> fcptWorldNormals(unsigned instance, unsigned triangle);
 static __device__ bool fcptIsManifoldCaster(FKHit hit);
+static __device__ unsigned fcptManifoldMaterial(FKHit hit);
 static __device__ __noinline__ FKHit fcptSampleManifoldCaster(float3 origin, float3 axis, float3 u);
 static __device__ __noinline__ float3 fcptManifoldSegment(FKRay ray, float l, float3* extinction, uint2* filling,
     unsigned random_state, unsigned depth, unsigned lobe, bool surface, float length, float width, FKHit left,
@@ -174,6 +175,7 @@ static __device__ CameraPdf fcptCameraPdf(float3 x0, float3 dir);
 static __device__ uint4 fcptBdptLights();
 static __device__ unsigned fcptBdptPick(float u);
 static __device__ float fcptBdptShare(unsigned j);
+static __device__ unsigned fcptLampLimit(unsigned index);
 #endif
 #ifdef WAVE_MODULE // The wave walk alone, a module of its own, compiled only when a view's switch asks for waves
 #include "flexkernels/wave.cuh"
