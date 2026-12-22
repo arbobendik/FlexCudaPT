@@ -526,6 +526,34 @@ for _ in range(2): module['Flex'].name_skipped(engine)
 assert len(said) == 1 and said[0][0] == {'WARNING'} and set(said[0][1].split('place: ')[1].split(', ')) == {
     "'cells' of 'skipping'", "'geometry' (Pointiness) of 'skipping'", "'wires' of 'skipping group'",
     "'flow' (Factor) of 'skipping'"}, ('skipped nodes', said)
+# So are the settings that change a picture and Flex passes over, motion blur and passes in a final render alone: an
+# object hidden from kinds of rays, a lamp of fewer bounces than the scene, a displacement drawn as a bump and a diffuse
+# roughness; and none of a scene without them
+bpy.context.window.scene = passing = new('passing over')
+data = bpy.data.meshes.new('passing over')
+data.from_pydata([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2)])
+data.materials.append(matte := bpy.data.materials.new('passing over'))
+passing.collection.objects.link(shy := bpy.data.objects.new('passing over', data))
+passing.collection.objects.link(dim := bpy.data.objects.new('passing lamp', bpy.data.lights.new('passing lamp', 'SUN')))
+def named(mode):  # What an export of the kind of render names
+    graph = bpy.context.evaluated_depsgraph_get()
+    exported(types.SimpleNamespace(scene_eval=graph.scene_eval, scene=graph.scene, mode=mode, updates=[],
+        object_instances=graph.object_instances, view_layer=passing.view_layers[0]))
+    return set(module['SKIPPED'])
+assert named('RENDER') == set(), ('nothing passed over', module['SKIPPED'])
+passing.render.film_transparent = passing.render.use_motion_blur = passing.view_layers[0].use_pass_emit = True
+shy.visible_diffuse = shy.visible_volume_scatter = False
+dim.data.cycles.max_bounces, matte.displacement_method = 2, 'BOTH'
+dim.data.update_tag()
+matte.node_tree.nodes['Principled BSDF'].inputs['Diffuse Roughness'].default_value = 0.5
+matte.node_tree.links.new(matte.node_tree.nodes.new('ShaderNodeDisplacement').outputs[0], matte.node_tree.nodes[
+    'Material Output'].inputs['Displacement'])
+due = {'transparent film', '1 objects hidden from diffuse rays', '1 objects hidden from volume rays',
+    "the bounces of lamp 'passing lamp'", "the displacement of 'passing over' (drawn as a bump)",
+    "'Principled BSDF' (Diffuse Roughness) of 'passing over'"}
+assert named('VIEWPORT') == due, ('passed over', module['SKIPPED'])
+assert named('RENDER') == due | {'motion blur', 'the pass Emission'}, ('passed over', module['SKIPPED'])
+bpy.context.window.scene = scene
 # UV maps read by name: a material emitting map A plus 4 times map B of a plane's three, from a group, seen straight on,
 # reads both at every pixel to the corners' values, its 1,024 samples' mean over it that at its center; beside the map
 # marked for rendering, in its place, all three at once, a second material of the mesh its own; a map the mesh lacks
