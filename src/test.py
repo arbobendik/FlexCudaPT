@@ -983,6 +983,14 @@ def directed():  # The Normal node
     assert 'ANIMATED' in repr(read(node.outputs['Dot'])), ('normal node keyframed', read(node.outputs['Dot']))
     assert not module['SKIPPED'], ('normal node unknown', module['SKIPPED'])
 directed()
+waxen.links.remove(wax.inputs['Subsurface Scale'].links[0])
+# Mixed with a surface without, its medium stays whole: the share entering it meets all of it
+alone = module['fold'](module['resolve'](exits))[10:13]
+halved = waxen.nodes.new('ShaderNodeMixShader')
+for node, socket in ((waxen.nodes.new('ShaderNodeBsdfDiffuse'), halved.inputs[1]), (wax, halved.inputs[2]), (halved,
+        exits)): waxen.links.new(node.outputs[0], socket)
+halved = module['fold'](module['resolve'](exits))[10:13]
+assert all(map(numpy.allclose, alone, halved)), ('subsurface mixed', alone, halved)
 
 gpu.init()
 bpy.context.window.scene = scene
