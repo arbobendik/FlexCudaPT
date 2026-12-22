@@ -1432,14 +1432,14 @@ static __device__ __forceinline__ float2 aperture(const Lens& lens, float2 lens_
 }
 __device__ float2 aperture(const Lens& lens, unsigned seed) { return aperture(lens, drawPair(seed, NOISE_LENS_X)); }
 
-// Camera and primary hit of a pixel by its seed's jitter and lens point; on a miss x1 is one along the ray. A DLSS
-// frame's samples all at its offset from their centers
+// Camera and primary hit of a pixel by its seed's jitter and lens point, or by both centers; on a miss x1 is one along
+// the ray. A DLSS frame's samples all at its offset from their centers
 __device__ Domain pixelDomain(const Scene& scene, VIEWING(camera), int pixel, uint3 size, unsigned seed,
-    float2 offset) {
+    float2 offset, bool center = false) {
     unsigned state = stream(seed, STREAM_JITTER);
     const bool dlss = used(DLSS_GUIDED) && scene.settings.denoise == 3;
     const float2 jitter = dlss ? make_float2(0.5f - offset.x, 0.5f - offset.y)
-        : drawPair(seed, NOISE_CAMERA_X);
+        : center ? make_float2(0.5f, 0.5f) : drawPair(seed, NOISE_CAMERA_X);
     const float x = pixel % size.x + jitter.x;
     const float y = pixel / size.x + jitter.y;
     const float3 plane = camera.x * (2 * x / size.x - 1) + camera.y * (1 - 2 * y / size.y) + camera.z;
@@ -1465,7 +1465,7 @@ __device__ Domain pixelDomain(const Scene& scene, VIEWING(camera), int pixel, ui
         through = lens.emissive;
     }
 #endif
-    if (camera.lens.aperture > 0) {
+    if (camera.lens.aperture > 0 && !center) {
         const float2 point = aperture(camera.lens, seed);
         const float3 offset = normalize(camera.x) * point.x + normalize(camera.y) * point.y;
         const float3 forward = normalize(cross(camera.y, camera.x));

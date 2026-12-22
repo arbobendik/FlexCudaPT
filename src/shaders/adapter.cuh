@@ -574,6 +574,13 @@ static __device__ FKDomain fcptPreviousDomain(int2 q, unsigned seed) {
     return fkDomain(pixelDomain(previousScene(), VIEW(hookScene().previousCamera), pixelIndex(q), imageSize(), seed,
         hookScene().previousJitter));
 }
+// By no sample's seed: what finds a pixel's history must depend on none of the samples reused
+static __device__ FKDomain fcptCenterDomain(int2 p, bool previous) {
+    const Scene& scene = hookScene();
+    return fkDomain(previous ? pixelDomain(previousScene(), VIEW(scene.previousCamera), pixelIndex(p), imageSize(), 0,
+        scene.previousJitter, true)
+        : pixelDomain(scene, VIEW(scene.camera), pixelIndex(p), imageSize(), 0, scene.jitter, true));
+}
 static __device__ float2 fcptPixelOf(float3 position, bool previous) {
     return previous ? project(VIEW(hookScene().previousCamera), position, imageSize())
         : project(VIEW(hookScene().camera), position, imageSize());
