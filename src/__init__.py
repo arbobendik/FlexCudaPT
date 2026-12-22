@@ -334,7 +334,7 @@ def scattered_sun(node, emission):  # The instance of a sun lamp of the sky's su
     up = Vector((-math.cos(elevation) * math.sin(rotation), math.cos(elevation) * math.cos(rotation),
         math.sin(elevation)))
     return types.SimpleNamespace(is_instance=False, matrix_world=up.to_track_quat('Z', 'Y').to_matrix().to_4x4(),
-        object=types.SimpleNamespace(name=node.name, name_full=node.name_full, type='LIGHT', data=light,
+        object=types.SimpleNamespace(name=node.name, name_full=node.name, type='LIGHT', data=light,
         hide_render=False, particle_systems=[], instance_type='NONE', parent=None, show_instancer_for_render=True,
         modifiers=[], material_slots=[], visible_camera=True, visible_shadow=True, color=(1, 1, 1, 1), pass_index=0),
         persistent_id=())
