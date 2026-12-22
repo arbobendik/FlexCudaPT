@@ -28,7 +28,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
-    FILM };
+    FILM, PASSED };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -44,7 +44,9 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
 // volume or subsurface scattering, without which a scene compiles no medium; ROUGH_GLASS a share transmitted by a rough
 // surface, without which none meets its facets again; METAL a material's metal, which only CUDA's programs of one scene fold;
 // FILM, which no program takes, a transparent film, whose samples that see nothing are counted past the sums, a number
-// a pixel (a request switching it recompiles)
+// a pixel (a request switching it recompiles);
+// PASSED, which no program takes, a render giving passes beside its picture, four numbers a pixel between the sums and a
+// transparent film's
 struct Op { Code code; float3 value; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 static const uint CODE = 255;
@@ -125,6 +127,7 @@ struct Scene {
     uint* calls; // OptiX's alone: shade()'s calls per program at the hot call sites
     float3* lensed; // Of a custom camera, per pixel its sample's throughput; none for other cameras
     uint* noise; uint noiseSize; // The blue-noise tensor, of noiseSize^2 x 32 rank pairs by layer and row,
+    float threshold; // The alpha from which on a surface tells its depth, negative where a pass tells none
     uint64_t noiseTexture; // while built; then as a layered texture of 32 layers
     float4* albedo; float4* normal; float4* specular; float* depth; // OptiX's alone: the denoisers' guides
     float2* specularFlow; float4* deferred; float4* mirrors; float2 jitter; float2 previousJitter; uint guiding;
@@ -1620,6 +1623,45 @@ float3 occluding(float3 toward, Surface surface) {
         used(COAT) ? surface.coat.z : 1.5f, used(COAT) ? surface.coat_tint : float3(1),
         used(COAT) ? surface.coat_normal : float3(0)), surface.coverage);
 }
+// Light the layer at a hit passes of a ray along toward, its surface as the ray sees it given
+[ForceInline] float3 throughLayer(Scene* scene, Hit hit, float3 n, float3 toward, Ray ray, Surface surface) {
+    float3 through = occluding(toward, surface);
+    const uint program = scene.materials[key(scene, hit)].program;
+    if (used(CLOSURES) && (scene.ops[program].code & CODE) == CLOSURES) { // A mix's closures, each passing by its
+        through = float3(0); // own IOR, times its weight, as the walk's closures each refract by their own
+        for (uint k = 0; k < asuint(scene.ops[program].value.z); ++k) {
+            const Op closure = scene.ops[program + k];
+            // A value of its own: read where it was shaded, the SPIR-V build read it after the next shade() too,
+            // from its returned surface the material's had overwritten
+            const float weight = max(shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward,
+                ray, false, asuint(closure.value.y)).emissive.x, 0.0f);
+            if (weight > 0) through += occluding(toward, shade(scene, hit.instance, hit.triangle, hit.uv.x,
+                hit.uv.y, n, toward, ray, false, asuint(closure.value.x))) * weight;
+        }
+    }
+    return through;
+}
+// A camera ray's Depth, as renderer.cu's depthOf
+float depthOf(Scene* scene, Domain dom) {
+    const float3 dir = normalize(dom.x1 - dom.x0), forward = normalize(cross(scene.camera.y, scene.camera.x));
+    const bool panoramic = PANORAMIC(scene.cameraProjection);
+    const float far = (scene.camera.lens.far - scene.camera.lens.near) / (panoramic ? 1 : dot(dir, forward));
+    float at = length(dom.x1 - dom.x0);
+    for (Hit hit = dom.hit; hit.triangle != NONE; hit = nextLayer(scene, dom.x0, dir, far, at, key(scene, hit))) {
+        const SceneMaterial material = scene.materials[key(scene, hit)];
+        if (material.hidden % 2 != 0 || (material.opaque & 16) != 0) continue;
+        if (scene.threshold > 0 && (material.opaque & 1) == 0) {
+            const float3 n = smoothNormal(scene, hit);
+            const Ray ray = Ray(true, false, LOBE_NONE, 0, at);
+            const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, dir, ray);
+            const float3 through = throughLayer(scene, hit, n, dir, ray, surface);
+            if (1 - (through.x + through.y + through.z) / 3 < scene.threshold) continue;
+        }
+        const float3 p = dom.x0 + dir * at - scene.camera.origin;
+        return panoramic ? length(p) : dot(p, forward);
+    }
+    return 0;
+}
 // Whether a shadow ray is blocked; transmitted: the light passing its occluders and media
 [noinline] bool occluded(Scene* scene, float3 from, float3 toward, float left, inout Medium medium, inout uint2 filling,
     inout uint state, Ray ray, out float3 transmitted, uint skip = NONE, uint mask = SHADOWS) {
@@ -1669,21 +1711,7 @@ float3 occluding(float3 toward, Surface surface) {
         const Ray shadowed = Ray(ray.camera && shadow, shadow, ray.lobe, ray.depth + 1 + (used(RAY_LENGTH)
             ? layers++ * 65536 : 0), occluder);
         const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed);
-        float3 through = occluding(toward, surface);
-        const uint program = scene.materials[key(scene, hit)].program;
-        if (used(CLOSURES) && (scene.ops[program].code & CODE) == CLOSURES) { // A mix's closures, each passing by its
-            through = float3(0); // own IOR, times its weight, as the walk's closures each refract by their own
-            for (uint k = 0; k < asuint(scene.ops[program].value.z); ++k) {
-                const Op closure = scene.ops[program + k];
-                // A value of its own: read where it was shaded, the SPIR-V build read it after the next shade() too,
-                // from its returned surface the material's had overwritten
-                const float weight = max(shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward,
-                    shadowed, false, asuint(closure.value.y)).emissive.x, 0.0f);
-                if (weight > 0) through += occluding(toward, shade(scene, hit.instance, hit.triangle, hit.uv.x,
-                    hit.uv.y, n, toward, shadowed, false, asuint(closure.value.x))) * weight;
-            }
-        }
-        transmitted = transmitted * through;
+        transmitted = transmitted * throughLayer(scene, hit, n, toward, shadowed, surface);
         if (encloses(scene, surface, hit.instance)) {
             medium = leaves ? outside(scene, hit, from + toward * at) : volume(surface);
             filling.x = leaves ? NONE : fills(scene, hit.instance, hit.triangle);
@@ -2119,6 +2147,10 @@ struct VkScene : IScene {
         if (!onImage(p)) return false;
         const Domain own = pixelDomain(scene, scene.camera, scene.cameraProjection, index(p), uint3(renderSize(), 1),
             seed);
+        if (used(PASSED) && scene.threshold >= 0) {
+            float4* told = scene.accumulation + scene.width * scene.height + index(p);
+            if (told.w == 0) told.w = depthOf(scene, own);
+        }
         // A custom camera's throughput of the pixel's own sample, by its own thread in the initial pass
         if (scene.lensed != nullptr && all(p == initialPixel)) scene.lensed[index(p)] = own.throughput;
         dom = fkDomain(own);
@@ -2212,7 +2244,8 @@ struct VkScene : IScene {
     float3 missed(int2 p, FKDomain dom, float scale) {
         if (dom.spread < 0) return float3(0, 0, 0);
         if (used(FILM)) {
-            ((float*)(scene.accumulation + scene.width * scene.height))[index(p)] += 1.0f / scene.settings.paths;
+            ((float*)(scene.accumulation + (used(PASSED) ? 2 : 1) * scene.width * scene.height))[index(p)]
+                += 1.0f / scene.settings.paths;
             return float3(0, 0, 0);
         }
         return environment(scene, normalize(dom.x1 - dom.x0), Ray(true, false, LOBE_NONE, 1, 0)) / scene.settings.paths;
