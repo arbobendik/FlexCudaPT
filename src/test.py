@@ -15,7 +15,8 @@ def lightpaths(scene):  # Cycles' light paths as Flex traced before reading them
     c.max_bounces = 16
     for name in ('diffuse', 'glossy', 'transmission', 'volume', 'transparent_max'): setattr(c, name + '_bounces', 30)
 
-def new(name, size=SIZE, samples=256, sky=SKY):  # Scene Flex renders into an EXR, size x size pixels, under the sky
+# Scene Flex renders into an EXR, size x size pixels, under the sky, seen by a camera at the point given, turned so
+def new(name, size=SIZE, samples=256, sky=SKY, at=None, turned=(0, 0, 0)):
     scene = bpy.data.scenes.new(name)
     scene.render.engine = 'FLEX'
     lightpaths(scene)
@@ -25,14 +26,15 @@ def new(name, size=SIZE, samples=256, sky=SKY):  # Scene Flex renders into an EX
     scene.render.filepath = bpy.app.tempdir + name + '.exr'
     scene.world = bpy.data.worlds.new('sky')
     scene.world.node_tree.nodes['Background'].inputs['Color'].default_value = (*sky, 1)
+    if at: scene.camera = add(bpy.data.cameras.new(name), at, turned, scene)
     return scene
 
 scene = new('test')
 scene.render.use_border = True
 scene.render.border_max_y = 0.875  # Leaves the top eighth unrendered
 
-def opened(name, sky=SKY):  # A new scene, the window's
-    bpy.context.window.scene = made = new(name, sky=sky)
+def opened(name, sky=SKY, **camera):  # A new scene, the window's
+    bpy.context.window.scene = made = new(name, sky=sky, **camera)
     return made
 
 def feed(node, values):  # Its inputs' values by name
@@ -168,8 +170,7 @@ def cached(name, samples, restir=True):  # Under an empty cache of its own, its 
     global scene
     with tempfile.TemporaryDirectory() as path:
         was, os.environ['OPTIX_CACHE_PATH'], preferences.device = os.environ.get('OPTIX_CACHE_PATH'), path, 'OPTIX'
-        scene = opened(name, (0, 0, 0))
-        scene.camera = add(bpy.data.cameras.new(name), (0, 0, 2))
+        scene = opened(name, (0, 0, 0), at=(0, 0, 2))
         scene.flex_samples, scene.flex_denoise, scene.flex_restir = samples, False, restir
         plane(name, 0, 0, 2)
         add(bpy.data.lights.new(name, 'SUN'), (0, 0, 0)).data.energy = 3
@@ -749,8 +750,7 @@ assert module['carried'](attributed(('Attribute', 'shade', 'Alpha')), [('one', '
 module['SIDE']['reads'] = {}
 # A color taking the UVs' numbers, beside the color marked for rendering, is no place to bake over: a costly noise of it
 # is shaded live, its row shared by the objects of the material, where one of a UV map there bakes
-shown, scene = bpy.context.window.scene, opened('painted')
-scene.camera = add(bpy.data.cameras.new('painted'), (0, 0, 3))
+shown, scene = bpy.context.window.scene, opened('painted', at=(0, 0, 3))
 def painted(kind, name):  # Bakes and steps of two sheets whose material reads a noise of it and the marked color
     tree = (material := bpy.data.materials.new('painted')).node_tree
     marked, named, noise = (tree.nodes.new('ShaderNode' + n) for n in ('VertexColor', kind, 'TexNoise'))
@@ -3808,10 +3808,9 @@ for device in ('OPTIX', 'VULKAN'):
 
 # Camera rays through three overlapping camera-hidden point lights of radius 1, as the Junkshop scene's, under reuse:
 # their spheres cross where two surfaces lie 1e-4 apart, which once held a ray between them forever, on both backends
-scene = new('hidden lights')
+scene = new('hidden lights', at=(0, 0, 0))
 scene.render.resolution_x, scene.render.resolution_y = 1280, 720
 scene.flex_samples, scene.flex_restir, scene.flex_neighbors, scene.cycles.max_bounces = 64, True, 3, 16
-scene.camera = add(bpy.data.cameras.new('hidden lights'), (0, 0, 0))
 scene.camera.matrix_world = Matrix(((0.776316, 0.127446, 0.617326, 4.49636),
     (0.630344, -0.157011, -0.760272, -8.036633), (3.4e-05, 0.979339, -0.202225, 0.634935), (0, 0, 0, 1)))
 scene.camera.data.lens, scene.camera.data.sensor_width = 24.972034, 32
@@ -3828,11 +3827,10 @@ for device in ('OPTIX', 'VULKAN'):
 # A Hosek-Wilkie sky seen straight up through a narrow lens holds the model's zenith radiance: (0.0112, 0.0230, 0.0441)
 # by the published formula at turbidity 2.9, ground albedo 0.3 and the sun 18.5 degrees up, as Blender's node scales it
 # (by 2 pi / 683), evaluated apart from Flex
-scene = new('sky texture', samples=16)
+scene = new('sky texture', samples=16, at=(0, 0, 0), turned=(math.pi, 0, 0))
 dome = scene.world.node_tree.nodes.new('ShaderNodeTexSky')
 dome.sky_type, dome.turbidity, dome.ground_albedo, dome.sun_direction = 'HOSEK_WILKIE', 2.9, 0.3, (-0.946, 0.062, 0.318)
 scene.world.node_tree.links.new(dome.outputs['Color'], scene.world.node_tree.nodes['Background'].inputs['Color'])
-scene.camera = add(bpy.data.cameras.new('sky texture'), (0, 0, 0), (math.pi, 0, 0))
 scene.camera.data.angle = 0.01
 for device in ('OPTIX', 'VULKAN'):
     preferences.device = device
@@ -3996,8 +3994,7 @@ for device in ('OPTIX', 'VULKAN'):
 #   past a unit of fog of 0.5 per unit length, added to the world's medium inside it: exp(-(2 - c) s - 0.5)
 #   a view moved out of the box, above it, meets the medium at its face, m past the near plane: exp(-(2 - c + m) s)
 # and a world of density 0 renders as one of no volume, exactly
-scene = new('world box', 16, 64, (1, 1, 1))
-scene.camera = add(bpy.data.cameras.new('world box'), (0, 0, 0))
+scene = new('world box', 16, 64, (1, 1, 1), at=(0, 0, 0))
 scene.camera.data.angle = 0.1
 target = plane('world target', 0, size=4)
 feed(target, {'Base Color': (0, 0, 0, 1), 'Emission Color': (1, 1, 1, 1), 'Emission Strength': 1})
@@ -4511,8 +4508,7 @@ for device in ('OPTIX', 'VULKAN'):
 
 # A mesh renders with the UV map marked for rendering, as in Cycles, not the one selected for editing: a plane's render
 # map of a quarter everywhere is the one it exports
-scene = opened('render uv')
-scene.camera = add(bpy.data.cameras.new('render uv'), (0, 0, 2))
+scene = opened('render uv', at=(0, 0, 2))
 plane('render uv', 0, 0)
 mesh = bpy.data.meshes['render uv']
 quarter = mesh.uv_layers.new(name='render')
@@ -4597,8 +4593,7 @@ bpy.context.window.scene = scene
 # A chain of mixes, each multiplying the last into itself at a factor of a half, which keeps it in both of the mix's
 # terms, shares the first one's expression 2^20 times: folding, keying and summarizing each shared part once, and
 # emitting its steps by keys hashed once, its export takes linear time, not exponential
-scene = opened('chain')
-scene.camera = add(bpy.data.cameras.new('chain'), (0, 0, 2))
+scene = opened('chain', at=(0, 0, 2))
 chain = plane('chain', 0, 0)
 def multiplied(last):  # The output's color through 20 mixes, the last one's
     for _ in range(20):
@@ -4627,8 +4622,7 @@ assert time.perf_counter() - start < 1, 'shared points once'
 # Classroom's schoolDesk_wood rebuilt: one image three times under mappings and curves, mixed by the object's random
 # number, overlaid with a color attribute and bumping its diffuse shader by the mix. It keeps 37 values for reuse but
 # never more than 6 at once, so its slots are taken again as their last loads pass, and it exports and renders
-scene = opened('slots')
-scene.camera = add(bpy.data.cameras.new('slots'), (0, 0, 2))
+scene = opened('slots', at=(0, 0, 2))
 desk = plane('desk', 0, 0)
 tree, mesh = desk.id_data, bpy.data.objects['desk'].data
 tree.nodes.remove(desk)
@@ -4704,8 +4698,7 @@ assert numpy.allclose(kept, folded, atol=2e-3), ('values computed again past the
 # Sheen under the white sky, on a sphere seen from 10 away: alone, a Sheen BSDF of roughness 0.5 returns at each
 # view cosine its albedo there, by midpoint quadrature over the hemisphere, rising toward the rim where a diffuse stays
 # flat; over the Principled BSDF's white diffuse by weight 1, what it receives, held as below
-scene = new('sheen', sky=(1, 1, 1))
-scene.camera = add(bpy.data.cameras.new('sheen'), (0, 0, 10))
+scene = new('sheen', sky=(1, 1, 1), at=(0, 0, 10))
 scene.camera.data.angle = 2 * math.atan(0.12)
 sheened = shape('sheened', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=128, v_segments=64, radius=1), (0, 0, 0))
 bpy.data.meshes['sheened'].shade_smooth()
@@ -5041,8 +5034,7 @@ assert numpy.isfinite(pixels).all() and numpy.isclose(pixels.mean(), albedo, rto
 # every frame, two objects' moves, a material's value, then a deformation, a light's change and objects removed and
 # added. The user's persistent data reads as it was, during the job too, so saved files never hold Flex's; the engine
 # is let go once a job is done or cancelled; and a user's own persistent data stays on
-scene = opened('frames')
-scene.camera = add(bpy.data.cameras.new('frames'), (0, 0, 2))
+scene = opened('frames', at=(0, 0, 2))
 scene.flex_samples, scene.flex_restir, scene.flex_denoise = 16, False, False  # No reservoirs carried between frames
 scene.frame_start, scene.frame_end = 1, 2
 bpy.context.preferences.edit.keyframe_new_interpolation_type = 'CONSTANT'
@@ -5126,8 +5118,7 @@ scene.render.use_persistent_data = False
 # another object's camera visibility together, fewer samples than it last traced, and the camera moved and its lens
 # changed with a value; and a lamp hidden from the camera in fog, which it sees through the fog until hidden, unlike the
 # lamp seen
-scene = opened('kept')
-scene.camera = add(bpy.data.cameras.new('kept'), (0, 0, 2))
+scene = opened('kept', at=(0, 0, 2))
 scene.flex_samples, scene.flex_denoise, scene.render.use_persistent_data = 16, False, True
 floor = plane('kept floor', 0, 0, 2)
 plane('kept cover', -0.3, -0.3, 0.6)
@@ -5180,8 +5171,7 @@ paint.id_data.animation_data_clear()
 scene.render.use_persistent_data = False
 # But a camera whose near plane the world's box holds, which moves with it, and a custom camera's focus object, whose
 # depth its program holds, change what a kept export pipes: the scene anew
-scene = opened('boxed near plane')
-scene.camera = add(bpy.data.cameras.new('boxed near plane'), (0, 0, 2))
+scene = opened('boxed near plane', at=(0, 0, 2))
 plane('boxed floor', 0)
 haze = scene.world.node_tree.nodes.new('ShaderNodeVolumeAbsorption')
 scene.world.node_tree.links.new(haze.outputs[0], scene.world.node_tree.nodes['World Output'].inputs['Volume'])
@@ -5241,8 +5231,7 @@ assert found[0] == names and {name: look[:len(looks[name])] for name, look in fo
 # within 1% of the same frame rendered alone at 256 samples: after a cube moved, reusing them at 192 samples, the
 # instances' transforms as they were; after the visible cube switched, a scene of as many triangles numbered anew, not
 # reusing them, where reusing them against the new triangles left the whole frame 4% bright
-scene = opened('reused')
-scene.camera = add(bpy.data.cameras.new('reused'), (0, -4, 3), (0.93, 0, 0))
+scene = opened('reused', at=(0, -4, 3), turned=(0.93, 0, 0))
 scene.flex_samples, scene.flex_reuse_samples, scene.flex_reuse, scene.flex_denoise = 256, 192, True, False
 scene.frame_start, scene.frame_end = 1, 2
 shown = shape('shown', lambda bm: bmesh.ops.create_cube(bm, size=1), (0.8, 0, 0.5))  # Linked before the floor, the
@@ -5528,9 +5517,8 @@ assert all(abs(n - area) < 0.1 * area for n in drawn[:2]) and drawn[2] > 0.5 * (
 # centroid within half a pixel of its center's, the white world 1 elsewhere, on OptiX. Equirectangular, u and v
 # its longitude to the right and latitude over their ranges; central cylindrical, its angle to the right and the height
 # it crosses a cylinder of the radius at over theirs
-scene = opened('panorama', (1, 1, 1))
+scene = opened('panorama', (1, 1, 1), at=(0, 0, 0), turned=(math.pi / 2, 0, 0))  # Forward y, left -x, up z
 scene.render.resolution_x, scene.render.resolution_y, scene.flex_samples = 128, 64, 16
-scene.camera = add(bpy.data.cameras.new('panorama'), (0, 0, 0), (math.pi / 2, 0, 0))  # Forward y, left -x, up z
 lens = scene.camera.data
 lens.type, lens.longitude_min, lens.longitude_max = 'PANO', -math.pi / 2, math.pi
 lens.latitude_min, lens.latitude_max = -math.pi / 4, math.pi / 2
@@ -5626,14 +5614,13 @@ def expected_panorama(lens, width, height, fine=8):
     far = lambda e: numpy.maximum(abs(e[:-1]), abs(e[1:]))
     nearest, farthest = numpy.hypot(*numpy.meshgrid(near(x), near(y))), numpy.hypot(*numpy.meshgrid(far(x), far(y)))
     return numpy.nan_to_num(color).mean((1, 3)), farthest < radius, nearest > radius
-scene = opened('fisheye')
+scene = opened('fisheye', at=(0, 0, 0), turned=(math.pi / 2, 0, 0))
 scene.flex_samples, scene.flex_denoise = 1024, False
 nodes, links = scene.world.node_tree.nodes, scene.world.node_tree.links
 coded = nodes.new('ShaderNodeVectorMath')
 coded.operation, coded.inputs[1].default_value, coded.inputs[2].default_value = 'MULTIPLY_ADD', (0.5,) * 3, (0.5,) * 3
 links.new(nodes.new('ShaderNodeTexCoord').outputs['Generated'], coded.inputs[0])
 links.new(coded.outputs[0], nodes['Background'].inputs['Color'])
-scene.camera = add(bpy.data.cameras.new('fisheye'), (0, 0, 0), (math.pi / 2, 0, 0))
 lens = scene.camera.data
 lens.type = 'PANO'
 preferences.device = 'OPTIX'
@@ -5694,10 +5681,9 @@ preferences.device = device
 # An animation's frame reusing the last one's reservoirs reprojects them through its panorama: an equirectangular
 # camera, a fisheye equidistant, equisolid or lens polynomial one, a mirror ball (back-projected inside its circle) or
 # a cubemap face, turned 5 degrees between frames, renders the second within 1% of that frame alone, on OptiX and Vulkan
-scene = opened('turned panorama')
+scene = opened('turned panorama', at=(0, -4, 3))
 scene.flex_samples, scene.flex_reuse_samples, scene.flex_reuse, scene.flex_denoise = 256, 192, True, False
 scene.frame_start, scene.frame_end = 1, 2
-scene.camera = add(bpy.data.cameras.new('turned panorama'), (0, -4, 3))
 scene.camera.data.type, scene.camera.data.fisheye_fov = 'PANO', math.radians(200)
 keys(scene.camera, 'rotation_euler', (0.93, 0, 0), (0.93, 0, math.radians(5)))
 turned = shape('turned cube', lambda bm: bmesh.ops.create_cube(bm, size=1), (0.8, 0, 0.5))
@@ -5745,9 +5731,8 @@ preferences.device, flex.Flex.answer = device, trace
 # Temporal reuse runs on a viewport's view's first frame and through an animation's frames, never across a still
 # image's samples: they accumulate independently, its error at 16 samples half that at 4 as for independent samples
 # (the chain of reuse it replaced kept 0.7 of it), on OptiX and Vulkan
-scene = opened('accumulated')
+scene = opened('accumulated', at=(0, -4, 3), turned=(0.93, 0, 0))
 scene.flex_denoise, scene.render.resolution_x, scene.render.resolution_y = False, 64, 64
-scene.camera = add(bpy.data.cameras.new('accumulated'), (0, -4, 3), (0.93, 0, 0))
 scene.camera.data.lens = 20
 shape('accumulated cube', lambda bm: bmesh.ops.create_cube(bm, size=1), (0.8, 0, 0.5))
 shape('accumulated floor', lambda bm: bmesh.ops.create_grid(bm, size=3), (0, 0, 0))
@@ -5762,9 +5747,8 @@ for preferences.device in backends():
     assert sixteen / four < 0.6, ('accumulated independently', preferences.device, four, sixteen, sixteen / four)
 # A panorama's Window coordinates are its u and v: under a world colored by them each pixel holds its own, on OptiX and
 # Vulkan
-scene = opened('panorama window', (1, 1, 1))
+scene = opened('panorama window', (1, 1, 1), at=(0, 0, 0), turned=(math.pi / 2, 0, 0))
 scene.render.resolution_x, scene.render.resolution_y, scene.flex_samples = 64, 32, 64
-scene.camera = add(bpy.data.cameras.new('panorama window'), (0, 0, 0), (math.pi / 2, 0, 0))
 scene.camera.data.type, scene.camera.data.panorama_type = 'PANO', 'EQUIRECTANGULAR'
 nodes = scene.world.node_tree.nodes
 scene.world.node_tree.links.new(nodes.new('ShaderNodeTexCoord').outputs['Window'], nodes['Background'].inputs['Color'])
@@ -5774,10 +5758,9 @@ for preferences.device in backends():
     assert error < 2e-3, ('panorama window', preferences.device, error)
 # A custom camera's Window coordinates at its rays' first hits are its samples' raster points: Blender's basic template
 # mirrored, over a plane emitting them, each pixel holds its own (u, v), which a perspective's would mirror
-scene = opened('custom window', (0, 0, 0))
+scene = opened('custom window', (0, 0, 0), at=(0, 0, 0))
 scene.render.resolution_x = scene.render.resolution_y = 32
 scene.flex_samples, scene.flex_restir = 64, False
-scene.camera = add(bpy.data.cameras.new('custom window'), (0, 0, 0))
 mesh = meshed('custom window', bmesh.ops.create_grid, size=10)
 scene.collection.objects.link(screen := bpy.data.objects.new('custom window', mesh))
 screen.location.z = -1
@@ -6057,9 +6040,8 @@ alphas()
 # And they start in the volume there, not the camera's: in an absorbing cube with the near plane below it, through
 # either camera, a floor shines unattenuated. And they end at the clip end: the emitter past it vanishes from either,
 # and past a perspective one's at a clip range as wide as 1e6. On both backends
-scene = new('clip', sky=(0, 0, 0))
+scene = new('clip', sky=(0, 0, 0), at=(0, 0, 2))
 scene.flex_samples = 64
-scene.camera = add(bpy.data.cameras.new('clip'), (0, 0, 2))
 plane('wall', 0, 0, 4).inputs['Base Color'].default_value = (0, 0, 0, 1)
 glow = plane('glow', 0, 0, 8)
 feed(glow, {'Base Color': (0, 0, 0, 1), 'Emission Color': (1, 1, 1, 1), 'Emission Strength': 1})
@@ -6092,8 +6074,7 @@ preferences.device = 'OPTIX'  # The default again, for the tests below
 # Instances of one mesh pipe its arrays once: a collection instanced three times, one of them turned and stretched,
 # exports one mesh and three instances, and renders exactly as three copies of their own of it do, which the renderer
 # traces alike
-scene = opened('instances')
-scene.camera = add(bpy.data.cameras.new('instances'), (0, 0, 2))
+scene = opened('instances', at=(0, 0, 2))
 plane('shared', 0, 0, 0.4)
 shared, ob = bpy.data.collections.new('shared'), bpy.data.objects['shared']
 scene.collection.objects.unlink(ob), shared.objects.link(ob)
@@ -6289,8 +6270,7 @@ assert len(read) > 10 and all(numpy.allclose(tint, where, atol=1e-5) for tint, w
 
 # A leaf card, open and lit only from behind, passes at most a thousandth of what the same panel gives it from the front,
 # though its shading normals lean 15 degrees: a bounce arriving behind a shading normal keeps the face's sides
-scene = opened('leaf', (0, 0, 0))
-scene.camera = add(bpy.data.cameras.new('leaf'), (0, 0, 0.5))
+scene = opened('leaf', (0, 0, 0), at=(0, 0, 0.5))
 scene.render.resolution_x = scene.render.resolution_y = 128
 def lum():  # The scene rendered at its own size, its pixels' mean of the channels
     return render(scene, 128).mean(2)
@@ -6316,8 +6296,7 @@ devices.device = 'OPTIX'
 # Rays reach a mesh in its own space through its instance's transform, its normals turned by the adjugate: a smooth
 # sphere turned and stretched unevenly under the sun shades as a copy of it with the transform applied to its mesh does,
 # on both backends
-scene = opened('turned', (0, 0, 0))
-scene.camera = add(bpy.data.cameras.new('turned view'), (0, 0, 4))
+scene = opened('turned', (0, 0, 0), at=(0, 0, 4))
 add(bpy.data.lights.new('turned sun', 'SUN'), (0, 0, 5), (0.5, 0.3, 0)).data.energy = math.pi
 shape('turned', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=48, v_segments=24, radius=1), (0, 0, 0),
     (0.4, 0.3, 0.2))
@@ -6345,8 +6324,7 @@ preferences.device = 'OPTIX'
 
 # An object of no triangles adds none: a mesh of points alone, linked before a plane and placed apart from it, leaves
 # the render the plane's alone
-scene = opened('none')
-scene.camera = add(bpy.data.cameras.new('none'), (0, 0, 2))
+scene = opened('none', at=(0, 0, 2))
 points = bpy.data.meshes.new('points')
 points.from_pydata([(0, 0, 0), (0.1, 0, 0), (0, 0.1, 0)], [], [])
 add(points, (0.5, 0, 0))
@@ -6402,9 +6380,8 @@ preferences.device = 'OPTIX'
 # material changes: a kept viewport, piped steps alone, which read no mesh, draws as a viewport anew, bit for bit, on both
 # backends. So where denoising is on as the value changes, whose marks are more than the scene's, then off again, which
 # pipes nothing
-scene = opened('kept strands', sky=(0, 0, 0))
+scene = opened('kept strands', sky=(0, 0, 0), at=(0, 0, 3))
 scene.flex_samples, scene.flex_denoise, scene.flex_restir = 2, False, False
-scene.camera = add(bpy.data.cameras.new('kept strands'), (0, 0, 3))
 add(bpy.data.lights.new('kept strands', 'POINT'), (1, 1, 2)).data.energy = 100
 floor = shape('strands floor', lambda bm: bmesh.ops.create_grid(bm, size=2), (0, 0, -1)).inputs['Base Color']
 thick = bpy.data.hair_curves.new('kept strands')
@@ -7313,9 +7290,8 @@ triangled()
 # of direction over one pixel, across and down, averaged, times its length, not its cone's width; under a 90 degree
 # lens over a plane 5 below the cone's is 10 / SIZE everywhere, Cycles' 0.82 of it at the corners
 def footprinted():  # OSL derivatives off a perspective camera's center
-    shown, lit, was = bpy.context.window.scene, opened('osl footprint', sky=(0, 0, 0)), preferences.device
+    shown, lit, was = bpy.context.window.scene, opened('osl footprint', sky=(0, 0, 0), at=(0, 0, 0)), preferences.device
     lit.flex_restir = False
-    lit.camera = add(bpy.data.cameras.new('osl footprint camera'), (0, 0, 0), into=lit)
     lit.camera.data.lens, lit.camera.data.sensor_width, lit.camera.data.sensor_fit = 18, 36, 'HORIZONTAL'
     lit.camera.location = (0, 0, 5)
     mesh = bpy.data.meshes.new('osl footprint')
@@ -7472,10 +7448,9 @@ noisier()
 # its point, at the same jittered pixel points; its throughput weighs each sample, none leaving a pixel black; its
 # aperture point and focus distance focus as the thin lens does, the image's mean alike
 def lensed():  # OSL camera scripts
-    shown, lit, was = bpy.context.window.scene, opened('osl camera', sky=(0, 0, 0)), preferences.device
+    shown, lit, was = bpy.context.window.scene, opened('osl camera', sky=(0, 0, 0), at=(0, 0, 0)), preferences.device
     lit.flex_restir, lit.flex_samples, preferences.device = False, 16, 'OPTIX'
     lit.render.resolution_x = lit.render.resolution_y = 32
-    lit.camera = add(bpy.data.cameras.new('osl camera'), (0, 0, 0), into=lit)
     lit.camera.location = 0, 0, 1
     nodes, links = square('osl camera plane', lit)
     plane = bpy.data.objects['osl camera plane']
@@ -7603,8 +7578,7 @@ assert drawn == ['custom_mode', 'custom_shader', 'object.camera_custom_update', 
 # within 3 SD of one image plus its mean's offset, as 16 independent renders (the sphere alone in a different cell of
 # an 8 x 2 canvas each) spread; the plain smooth dielectric reads the same offsets, 1.4% at the rim's ring, the facets'
 # and the pixels', not the coat's. The furnace read exactly 1 in all 16, held by a float's resolution of the mean
-scene = new('coat', sky=(1, 1, 1))
-scene.camera = add(bpy.data.cameras.new('coat'), (0, 0, 10))
+scene = new('coat', sky=(1, 1, 1), at=(0, 0, 10))
 scene.camera.data.angle, scene.flex_restir, scene.cycles.max_bounces = 2 * math.atan(0.12), False, 16
 coat = shape('coat', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=128, v_segments=64, radius=1), (0, 0, 0))
 bpy.data.meshes['coat'].shade_smooth()
@@ -7638,8 +7612,7 @@ for low, high, rtol in ((0.9, 1, (0.01, 0.03, 0.04)), (0.4, 0.6, (0.01, 0.03, 0.
 # A Ray Portal BSDF with neither position nor direction linked lets rays on as they were, tinted by its color: in front
 # of the white sky it reads that color. The Refraction BSDF renders as the Glass BSDF, with Fresnel reflection, which a
 # surface needs to keep the light it does not transmit: a closed sphere of it under the white sky is the glass one
-scene = new('portal', samples=64, sky=(1, 1, 1))
-scene.camera = add(bpy.data.cameras.new('portal view'), (0, 0, 1))
+scene = new('portal', samples=64, sky=(1, 1, 1), at=(0, 0, 1))
 scene.camera.data.angle, scene.flex_restir = 0.5, False
 portal = shape('portal', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0)).id_data
 gate = portal.nodes.new('ShaderNodeBsdfRayPortal')
@@ -7675,8 +7648,7 @@ assert numpy.array_equal(*renders) and 0.99 <= renders[0][24:40, 24:40].mean() <
 # dispersive glass sphere under the white sky, each path one wavelength drawn by FK's signed CIE weights, reads per
 # channel what the same sphere without dispersion reads: without ReSTIR within 0.006, 4 SD of one image's channel at
 # 1024 samples; with it, whose reuse spreads a wavelength's color over neighbours, in luminance within 0.015, 4 SD
-scene = opened('dispersion', sky=(1, 1, 1))
-scene.camera = add(bpy.data.cameras.new('dispersion'), (0, 0, 4))
+scene = opened('dispersion', sky=(1, 1, 1), at=(0, 0, 4))
 scene.camera.data.angle, scene.flex_samples, scene.cycles.max_bounces = 2 * math.atan(0.3), 1024, 16
 spread = shape('dispersive', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=64, v_segments=32, radius=1),
     (0, 0, 0))
@@ -8160,8 +8132,7 @@ preferences.device = device
 # cells, that of many more samples within its noise, at 1, 4 and 16 samples
 def blued():  # A sphere under the sky, through a lens out of focus: every draw, the camera's and lens's too
     shown, device, preferences.device = bpy.context.window.scene, preferences.device, 'OPTIX'
-    scene = opened('blue noise')
-    scene.camera = add(bpy.data.cameras.new('blue noise camera'), (0, 0, 0), into=scene)
+    scene = opened('blue noise', at=(0, 0, 0))
     scene.camera.location, scene.camera.data.dof.use_dof = (0, -4, 0), True
     scene.camera.rotation_euler = (math.pi / 2, 0, 0)
     scene.camera.data.dof.focus_distance, scene.camera.data.dof.aperture_fstop = 2, 0.5
@@ -8318,8 +8289,7 @@ assert expected.tobytes() in exported().requests.getvalue(), 'strand roots'
 
 # An image edited in memory keeps its texels past an export in background mode, which frees the images' buffers: a
 # second render reads it as the first did
-scene = new('edited image', 16, 4)
-scene.camera = add(bpy.data.cameras.new('edited image'), (0, 0, 1))
+scene = new('edited image', 16, 4, at=(0, 0, 1))
 scene.camera.data.angle = math.pi / 2
 altered = plane('edited', 0, size=4)
 altered.inputs['Base Color'].default_value, altered.inputs['Emission Strength'].default_value = (0, 0, 0, 1), 1
@@ -8334,8 +8304,7 @@ assert numpy.allclose(first, second, rtol=1e-3) and first[..., 1].min() > 0.5 > 
 
 # Caustics by specular manifold sampling of a lamp above a sheet of glass, on the floor under it, by 1 and by 4 starting
 # guesses on both devices: of one mean, 4's noise between neighbouring pixels lower
-scene = opened('guesses', (0, 0, 0))
-scene.camera = add(bpy.data.cameras.new('guesses'), (0, -1.3, 0.4), (1.25, 0, 0))
+scene = opened('guesses', (0, 0, 0), at=(0, -1.3, 0.4), turned=(1.25, 0, 0))
 scene.camera.data.angle, scene.flex_manifold = 0.3, True
 lamp = add(bpy.data.lights.new('guesses', 'POINT'), (0.2, 0.1, 1.5)).data
 lamp.energy, lamp.shadow_soft_size = 50, 0.15
@@ -8355,8 +8324,7 @@ for preferences.device in backends():
 # What an animation changes of a lamp's shadow, of an object's hiding and color and of a material's pass index, which
 # Blender reports as a change of shading alone, reaches an engine kept from the frame before: all anew, and an object's
 # color beside a material's value as its info, before the steps
-scene = opened('kept looks')
-scene.camera = add(bpy.data.cameras.new('kept looks'), (0, 0, 3))
+scene = opened('kept looks', at=(0, 0, 3))
 lamp = add(bpy.data.lights.new('kept looks', 'SUN'), (0, 0, 2)).data
 tinted = shape('looks floor', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0))
 told, info = tinted.id_data, tinted.id_data.nodes.new('ShaderNodeObjectInfo')
@@ -8383,8 +8351,7 @@ assert piped(material)[:4] == struct.pack('<I', flex.STEPS), 'kept color as last
 
 # An area lamp scaled spreads its watts over its new area, a radiance its program holds: all anew, while one that moved
 # or turned alone pipes its rows
-scene = opened('kept area')
-scene.camera = add(bpy.data.cameras.new('kept area'), (0, 0, 3))
+scene = opened('kept area', at=(0, 0, 3))
 panel = add(bpy.data.lights.new('kept area', 'AREA'), (0, 0, 2))
 kept = keeping()
 for name, value, due in (('location', (1, 0, 2), flex.UPDATE), ('rotation_euler', (0.3, 0.2, 0.1), flex.UPDATE),
@@ -8396,8 +8363,7 @@ for name, value, due in (('location', (1, 0, 2), flex.UPDATE), ('rotation_euler'
 
 # A kept engine reads a ramp's table from its node as Blender evaluated it last, not from the copy its material's row
 # was made of, which Blender has freed: each of 24 edits pipes the ramp's colors
-scene = opened('kept ramp')
-scene.camera = add(bpy.data.cameras.new('kept ramp'), (0, 0, 3))
+scene = opened('kept ramp', at=(0, 0, 3))
 tree = shape('kept ramp', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0)).id_data
 ramp, waves = tree.nodes.new('ShaderNodeValToRGB'), tree.nodes.new('ShaderNodeTexNoise')
 tree.links.new(waves.outputs[0], ramp.inputs[0])
@@ -8411,8 +8377,7 @@ assert not missed, ('kept ramp', missed)
 
 # A normal map set to another UV map, whose tangents its triangles carry, and the world taken off, of which Blender
 # reports the scene alone, pipe a kept engine's scene anew
-scene = opened('kept maps')
-scene.camera = add(bpy.data.cameras.new('kept maps'), (0, 0, 3))
+scene = opened('kept maps', at=(0, 0, 3))
 mapped = shape('kept maps', lambda bm: bmesh.ops.create_grid(bm, size=1, calc_uvs=True), (0, 0, 0))
 turned = bpy.data.meshes['kept maps'].uv_layers.new(name='turned')
 first = bpy.data.meshes['kept maps'].uv_layers[0]
@@ -8430,8 +8395,7 @@ for name, changed in (('tangents', bpy.data.materials['kept maps']), ('world', s
 
 # A kept viewport traces light paths from its world's image as one anew, bit for bit, once a material's value changed,
 # which leaves the world as it was, on both backends
-scene = opened('kept sky light')
-scene.camera = add(bpy.data.cameras.new('kept sky light'), (0, 0, 3))
+scene = opened('kept sky light', at=(0, 0, 3))
 picture = scene.world.node_tree.nodes.new('ShaderNodeTexEnvironment')
 picture.image = bpy.data.images.new('kept sky light', 8, 4, float_buffer=True)
 picture.image.pixels.foreach_set([c for k in range(32) for c in (k % 5, k % 3, k % 7, 1)])
@@ -8452,8 +8416,7 @@ preferences.device = device
 
 # Each view layer of a render has its own picture: the first of two sees a floor glowing by 1, the second one a nearer one
 # glowing by 3, where both pictures went into the first
-scene = opened('apart', (0, 0, 0))
-scene.camera = add(bpy.data.cameras.new('apart'), (0, 0, 4))
+scene = opened('apart', (0, 0, 0), at=(0, 0, 4))
 other, out = scene.view_layers.new('apart second'), scene.render.image_settings
 for name, z, glow in ('apart floor', 0, 1), ('apart nearer', 1, 3):
     bsdf = shape(name, lambda bm: bmesh.ops.create_grid(bm, size=4), (0, 0, z))
