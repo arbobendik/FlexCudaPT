@@ -3408,12 +3408,13 @@ def settings(scene, viewport, device, width, height):
         [*UPSCALES].index(scene.flex_preview_denoising_upscale_quality) if upscaled else 0, width, height
 
 # What bidirectional tracing cannot trace as path tracing does, where a scene has it, path tracing then traced in its
-# place: strands, a program reading the Light Path node (Light Falloff's too, by the ray's length), an object hidden
-# from the camera (but a lamp, which camera rays may see or not in both) or from shadows or a lamp casting none, an
-# orthographic, panoramic or custom camera, and DLSS's frames, whose samples all sit at one offset
-LIMITED = int(numpy.float32(10).view('I'))  # LIGHT_DEPTH's number, as pushed before Light Path's step
-FALLBACKS = ('hair, Light Path and Light Falloff nodes, objects hidden', 'from the camera or shadows, lamps without '
-    'shadows,', 'orthographic, panoramic and custom cameras, and DLSS')
+# place: strands, a program reading the Light Path node (Light Falloff's too, by the ray's length) but for its Is Shadow
+# Ray, an object hidden from the camera (but a lamp, which camera rays may see or not in both) or from shadows or a lamp
+# casting none, an orthographic, panoramic or custom camera, and DLSS's frames, whose samples all sit at one offset
+SHADOW_RAY, LIMITED = (int(numpy.float32(k).view('I')) for k in (1, 10))  # Its output's number, and LIGHT_DEPTH's, as
+# pushed before Light Path's step
+FALLBACKS = ('hair, Light Path nodes but for Is Shadow Ray, Light', 'Falloff nodes, objects hidden from the camera or '
+    'shadows,', 'lamps without shadows,', 'orthographic, panoramic and custom cameras, and DLSS')
 
 # The scene's samples of a view and of one reusing the last one's reservoirs, then the distance and the cosine of the
 # angle its camera moves and turns at most from the last one's to reuse them and continue its denoised sequence; a view
@@ -4025,8 +4026,9 @@ class Flex(bpy.types.RenderEngine):
             plain = surface
             if nonzero(surface[11]): surface = [*surface[:11], ('DENSE', surface[11]), *surface[12:]]
             # Its share transmitted where it is rough too, and its metal: code compiled for a scene marking neither leaves
-            # out what rough glass and metal alone need
-            if nonzero(surface[5]) and nonzero(surface[3]):
+            # out what rough glass and metal alone need; brushed metal's facets pass light on as rough glass's do
+            if nonzero(surface[3]) and (nonzero(surface[5]) or nonzero(surface[2]) and len(surface) > 16
+                    and marks(surface[16], 'ANISOTROPIC')):
                 surface = [*surface[:5], ('ROUGH_GLASS', surface[5]), *surface[6:]]
             if nonzero(surface[2]): surface = [*surface[:2], ('METAL', surface[2]), *surface[3:]]
             # Its translucent color, sheen and anisotropy only marked: scenes without them run programs that compile
@@ -4686,6 +4688,8 @@ class Flex(bpy.types.RenderEngine):
                 SKIPPED[f"High Fidelity Caustics of '{material.name}' (path traced, for its bent normal)"] = True
         shape = [op[0] for op in ops + aside[0]], [(row[1], row[2], row[0] > 0, *row[3:]) for row in rows.values()], \
             textures
+        self.rays = any(op[0] & CODE == CODES['LIGHT_PATH'] and push[1] not in (SHADOW_RAY, LIMITED)  # Past Is Shadow Ray
+            for steps in [ops + aside[0]] for push, op in zip(steps, steps[1:]))
         if not shaded:  # The texels the materials' programs read first, then those only bakes read, flagged in bit 30;
             starts = numpy.cumsum([0, *map(len, texels)])[:-1] // 4  # the images they read apart, by their index,
             read = {texel for code, texel, _, height in ops if NAMES[code & CODE] in (*READS, 'GRID', 'IES')  # in 31
@@ -4853,7 +4857,7 @@ class Flex(bpy.types.RenderEngine):
     def unidirectional(self, ortho, panoramic, dlss):
         reasons = [reason for reason, has in (
             ('hair', any(-2 ** 31 < i < 0 for i in self.slots)),
-            ('Light Path or Light Falloff nodes', any(c & CODE == CODES['LIGHT_PATH'] for c in self.shape[0])),
+            ('Light Path nodes but for Is Shadow Ray or Light Falloff nodes', self.rays),
             ('objects hidden from the camera or shadows', any(not shadowed or not seen and getattr(
                 bpy.data.objects.get(name), 'type', None) != 'LIGHT' for name, (seen, shadowed, *_) in
                 self.visible[1].items())),  # A lamp hidden from the camera alike in both, as camera rays see no lamp
