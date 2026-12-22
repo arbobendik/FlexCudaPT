@@ -1390,6 +1390,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 framed.temporalBounces = scene.temporalBounces;
             else framed.temporal = scene.initial, framed.temporalHead = scene.initialHead,
                 framed.temporalBounces = scene.initialBounces;
+            // The reservoirs it ends with kept for the next sample's temporal reuse, and after the last for the anchor
+            const bool kept = temporal || done + 1 == samples;
+            if (!kept) framed.previousHead = nullptr;
             for (Record& record : records) record.data = framed;
             Scene& anchored = records[0].data;
             anchored.handle = scene.anchorHandle, anchored.vertices = scene.anchorVertices;
@@ -1418,7 +1421,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // A view's later frames keep its camera and scene, where the temporal round's queue finds no job: only a
             // view's first frame launches its count, queue and queued shifts, where the round queues them
             for (unsigned pass = 0; pass < PASSES; ++pass) if (depths[pass] && (QUEUED_TEMPORAL && reproject
-                || pass < PASS_TEMPORAL_COUNT || pass > PASS_TEMPORAL_SHIFT) && (pass != PASS_TEMPORAL || temporal)) {
+                || pass < PASS_TEMPORAL_COUNT || pass > PASS_TEMPORAL_SHIFT) && (pass != PASS_TEMPORAL || temporal)
+                && (pass != PASS_DUPLICATES || kept)) { // The duplication map read with the reservoirs kept alone
                 if (pass == PASS_TEMPORAL_COUNT || pass == PASS_COUNT)
                     CHECK(cuMemsetD32((CUdeviceptr)scene.queue, 0, QUEUE_HEADER));
                 sbt.raygenRecord = table + (pass + 1) * sizeof(Record);
