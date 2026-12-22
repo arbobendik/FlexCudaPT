@@ -7147,6 +7147,11 @@ def closured():  # OSL closures
     tint = module['fold'](translated(script)['BSDF'])[7]
     assert isinstance(tint, tuple) and tint[0] == 'SPECULAR' and numpy.allclose(tint[1], (0.1, 0.2, 0.9)), (
         'osl f82 tint', tint)
+    # A velvet's sigma as given, past 1 too; a sheen's roughness at most 1
+    for closure, due in (('Tint * ashikhmin_velvet(N, 1.5)', 1.5), ('sheen_bsdf(N, Tint, 1.5)', 1)):
+        rough = module['fold'](translated(compiled(nodes, 'rough.osl', 'shader rough(color Tint = color(0.2, 0.4, '
+            '0.6), output closure color BSDF = 0) {\n    BSDF = ' + closure + ';\n}\n'))['BSDF'][15])
+        assert numpy.allclose(rough, due), ('osl sheen past 1', closure, rough)
     bpy.context.window.scene = shown
 closured()
 
