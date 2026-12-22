@@ -1961,7 +1961,11 @@ extern "C" __global__ void __raygen__bdpt() { optixDirectCall<void, uint3>(0, op
 #else
 // A regenerating launch's initial pass, which takes its further paths, and its first walks, the walk's instance that
 // regenerates: the regenerating module's alone
-extern "C" __global__ void __raygen__regen() { restir_initial_regen_hook(optixGetLaunchIndex()); }
+static __device__ void beginTold(); // adapter.cuh's
+extern "C" __global__ void __raygen__regen() {
+    beginTold();
+    restir_initial_regen_hook(optixGetLaunchIndex());
+}
 extern "C" __device__ Shift __direct_callable__regen(const Domain* dom, const Reservoir* r, float scale,
     Selection* sel) {
     return walk_regen_hook(fkDomain(*dom), *r, scale, sel);
