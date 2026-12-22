@@ -387,6 +387,9 @@ static __device__ __forceinline__ bool fcptWorldReadsPath() { return used(WORLD_
 static __device__ __forceinline__ bool fcptFlagsEscapes() { return used(GUIDED); }
 // Whether a material reads Light Path, its depth and length then told without the clear surfaces a path passed
 static __device__ __forceinline__ bool fcptPathTold() { return used(LIGHT_PATH); }
+// No scene has the walk of subsurface scattering as yet, nor its pool
+static __device__ __forceinline__ bool fcptSubsurfaceUsed() { return false; }
+static __device__ __forceinline__ bool fcptPools() { return false; }
 // The emission a camera ray meets, past what it passes straight too, for a render's Emission, as the picture has it:
 // times a custom camera's throughput
 static __device__ __forceinline__ bool fcptPassUsed() { return used(OUTPUTS); }
