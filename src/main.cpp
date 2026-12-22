@@ -551,7 +551,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             .callables = {.moduleDC = tier.module, .entryFunctionNameDC = "__direct_callable__walk"}};
         CHECK(optixProgramGroupCreate(context, &callable, 1, &groupOptions, nullptr, nullptr,
             &tier.groups[PASSES + 1]));
-        callable.callables.entryFunctionNameDC = "__direct_callable__first";
+        if (!tier.quick) callable.callables.entryFunctionNameDC = "__direct_callable__first"; // Else one for both
         CHECK(optixProgramGroupCreate(context, &callable, 1, &groupOptions, nullptr, nullptr,
             &tier.groups[PASSES + 2]));
         const bool lamped = tier.params.ops[LAMP >> 6] >> (LAMP & 63) & 1; // Lamps met, of a scene with lamps alone

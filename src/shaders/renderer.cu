@@ -1761,7 +1761,14 @@ __device__ __forceinline__ Medium cameraMedium(const Scene& scene, float3 direct
 // The walk as direct callables the passes call, one per replay; their records hold the scene the hooks
 // read: the first pass's, the pass's; then the shift's, the pass's and the anchor's
 static __device__ FKDomain fkDomain(const Domain& dom);
-#if !defined(REGEN_MODULE) && !defined(WAVE_MODULE) && !defined(BDPT_MODULE)
+#ifdef STANDIN // One walk for both, half as much to compile: its first frames wait for it; a replay gives no selection
+extern "C" __device__ Shift __direct_callable__walk(const Domain* dom, const Reservoir* r, float scale,
+    Selection* sel) {
+    Selection none;
+    none.sums = false;
+    return walk_hook(fkDomain(*dom), *r, !sel, scale, sel ? sel : &none);
+}
+#elif !defined(REGEN_MODULE) && !defined(WAVE_MODULE) && !defined(BDPT_MODULE)
 extern "C" __device__ Shift __direct_callable__first(const Domain* dom, const Reservoir* r, float scale,
     Selection* sel) {
     return walk_hook(fkDomain(*dom), *r, false, scale, sel);
