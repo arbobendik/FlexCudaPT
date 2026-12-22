@@ -18,7 +18,7 @@ SPHERE = [numpy.array((math.sqrt(1 - z * z) * math.cos(k * math.pi * (3 - math.s
 VIEWPORT_SAMPLES = 4  # Per redraw, one where a sample takes longer than SLOW_SAMPLE seconds
 SLOW_SAMPLE = 0.25
 RENDER_SAMPLES = 64  # At most, per update of a final render
-MOMENTS = 64  # At most, of a shutter a final render blurs what moves over
+MOMENTS, MOMENT_SAMPLES = 64, 16  # Of a shutter a final render blurs over, more where each has so many samples
 SLOTS = 32  # Values a program keeps for reuse, as the shader's
 MAX_BOUNCES = 30  # Of each kind a path takes at most: FlexKernels' LAST_VERTEX, past which no path goes
 # Operations of two operands whose step takes a constant one as its own value, flagged IMMEDIATE, and LEFT if the first
@@ -2695,9 +2695,9 @@ def unread(depsgraph, hidden, limited):  # Of the scene's such settings, those i
         texts += [f'the pass {p.name}' for p in (layer.bl_rna.properties if layer else ()) if
             p.identifier.startswith('use_pass_') and not p.default and p.identifier not in
             PASSES and getattr(layer, p.identifier)]
-        if render.use_motion_blur:  # Every object is blurred, line by line of the picture alike
-            texts += [f"the motion blur switched off on '{ob.name}'" for ob in depsgraph.scene.objects
-                if not (ob.cycles.use_motion_blur and ob.cycles.use_deform_motion)]
+        if render.use_motion_blur:  # An object is blurred whole or not, line by line of the picture alike
+            texts += [f"the motion blur of the shape of '{ob.name}' switched off" for ob in depsgraph.scene.objects
+                if ob.cycles.use_motion_blur and not ob.cycles.use_deform_motion]
             texts += ['rolling shutter'] * (depsgraph.scene.cycles.rolling_shutter_type != 'NONE')
             texts += [f"the motion blur within volume '{ob.name}'" for ob in depsgraph.scene.objects if ob.type ==
                 'VOLUME' and ob.data.is_sequence or any(m.type == 'FLUID' and m.fluid_type == 'DOMAIN'
@@ -3395,13 +3395,15 @@ def sampling(scene, viewport, follows, animating=False):  # A frame's later mome
 
 # The moments a frame's motion blur samples its shutter at, in a shuffled order: per moment the samples of the frame
 # done once it ends, its frame and subframe. Each is drawn at random within the share of the shutter's light its samples
-# are of all, by the shutter's curve, so the mean over them is that over the shutter, however few they are. A shutter
-# reaching over a marker that switches the camera is open on the frame's side of it alone
+# are of all, by the shutter's curve, so the mean over them is that over the shutter, however few they are. A single
+# picture shows what moves as so many copies, which more samples past MOMENTS * MOMENT_SAMPLES bring closer together. A
+# shutter reaching over a marker that switches the camera is open on the frame's side of it alone
 def moments(scene):
     render, samples = scene.render, scene.flex_samples
     if not render.use_motion_blur: return []
-    ends, random = numpy.arange(min(samples, MOMENTS) + 1) * samples // min(samples, MOMENTS), numpy.random.default_rng(
-        scene.frame_current % 2 ** 32)  # Alike every time the frame is rendered
+    many = min(samples, max(MOMENTS, samples // MOMENT_SAMPLES))
+    ends, random = numpy.arange(many + 1) * samples // many, numpy.random.default_rng(scene.frame_current % 2 ** 32)
+    # Alike every time the frame is rendered
     counts = numpy.diff(ends)
     curve, x = render.motion_blur_shutter_curve, numpy.linspace(0, 1, 257)
     curve.initialize()
@@ -3611,6 +3613,11 @@ class Flex(bpy.types.RenderEngine):
             self.visible = self.following = None
             self.update_stats('', '')  # What was said over a viewport of the one before
 
+    def told(self, depsgraph):  # What it reports as changed, but for what stays as at the frame over a shutter
+        still = vars(self).get('still')
+        return [update for update in depsgraph.updates if update.id.original not in still] if still else \
+            depsgraph.updates
+
     # Starts the renderer on the exported scene when what it renders changed. Blender also reports selection, scene
     # settings and cameras, which need none. Objects that only moved or deformed update their triangles in place, as
     # FlexLight updates the slots of its instances, while they keep their count and the key of their materials: camera
@@ -3679,11 +3686,12 @@ class Flex(bpy.types.RenderEngine):
         trees = (*bpy.data.node_groups, *(material.node_tree for material in (*bpy.data.materials, *bpy.data.worlds)))
         references = {node.object.name for tree in trees if tree for node in tree.nodes
             if node.type == 'TEX_COORD' and node.object}
-        changed = {update.id.name for update in depsgraph.updates}
+        told = Flex.told(self, depsgraph)
+        changed = {update.id.name for update in told}
         # Kept: each volume grid read and its frame; read anew on another frame or once a volume's geometry changed
         lattices = vars(self).setdefault('lattices', {})
         if frame is None and any(update.is_updated_geometry and (isinstance(update.id, bpy.types.Volume) or
-                getattr(update.id, 'type', '') == 'VOLUME') for update in depsgraph.updates): lattices.clear()
+                getattr(update.id, 'type', '') == 'VOLUME') for update in told): lattices.clear()
         viewer = depsgraph.scene_eval.camera
         panoramic = bool(viewer and viewer.type == 'CAMERA' and viewer.data.type in ('PANO', 'CUSTOM'))
         # A custom camera's script, settings and image, which its program holds
@@ -3705,7 +3713,7 @@ class Flex(bpy.types.RenderEngine):
         camera = lambda update: (isinstance(update.id, bpy.types.Camera)
             or getattr(update.id, 'type', '') == 'CAMERA') and (self.box == 2 ** 32 - 1 or unmoved())
         # Blender reports a Grease Pencil at every frame, of which Flex draws only what geometry nodes make or instance
-        updates = [update for update in depsgraph.updates if not isinstance(update.id, bpy.types.GreasePencil) and (
+        updates = [update for update in told if not isinstance(update.id, bpy.types.GreasePencil) and (
             getattr(update.id, 'type', '') != 'GREASEPENCIL' or any(m.type == 'NODES' for m in update.id.modifiers))]
         if same and all(isinstance(update.id, bpy.types.Scene) or camera(update) for update in updates):
             return
@@ -3771,6 +3779,8 @@ class Flex(bpy.types.RenderEngine):
         ops, hints = [], {}  # Steps of all programs; the light power hint of each by its first
         aside, tilings = ([], {}), {}  # The bakes' steps and hints, apart, which the renderer frees once baked; tiles
         HAIRS.clear(), PROGRAMS.clear(), SKIPPED.clear(), SKIPPED.update(unread(depsgraph, hidden, limited))
+        if vars(self).get('still') and not (moved or shaded):  # Exported whole, where they are at this moment
+            SKIPPED['the motion blur switched off on objects'] = True
         shaded or (FOLDED.clear(), SOURCES.clear())  # An update keeps each folded chain's table, its key
         textures = dict(self.shape[2]) if shaded else {}  # First texel, width, height and mean per image and ramp
         texels = [numpy.ones(4, 'f')]  # Linear floats after a white texel: the renderer loads no empty array
@@ -4661,7 +4671,7 @@ class Flex(bpy.types.RenderEngine):
             # light power hint, until a first of 2^32 - 1; then the count and programs of the bakes to run again; then
             # the world's grid where the world or a node group changed, else none, its last bake kept
             regrid = grid if any(isinstance(update.id, (bpy.types.World, bpy.types.NodeTree))
-                for update in depsgraph.updates) else (0, 0)
+                for update in told) else (0, 0)
             def anew(key):  # An image only bakes read, read again as piped
                 texture(types.SimpleNamespace(type='TEX_IMAGE', image=key[0], extension=key[1]), {}, data := [])
                 return data
@@ -4850,11 +4860,16 @@ class Flex(bpy.types.RenderEngine):
         configured = settings(scene, False, self.device, width, height)
         self.denoising, self.manifold = configured[5], configured[12]
         kept, shutter = scene.render.use_persistent_data or self.is_animation, moments(scene)
+        self.still = set()  # None from a render whose export raised at a moment
         self.start(depsgraph, kept or bool(shutter))  # Kept for a later render or moment
         def viewed():
             evaluated = scene.camera.evaluated_get(depsgraph)
-            return evaluated.matrix_world.normalized(), evaluated.calc_matrix_camera(depsgraph,
-                x=scene.render.resolution_x, y=scene.render.resolution_y), evaluated
+            return *(own or (evaluated.matrix_world.normalized(), evaluated.calc_matrix_camera(depsgraph,
+                x=scene.render.resolution_x, y=scene.render.resolution_y))), evaluated
+        own = None
+        if shutter:  # Objects and their data, and the camera, whose own motion blur is off
+            self.still = {part for ob in scene.objects if not ob.cycles.use_motion_blur for part in (ob, ob.data)}
+            own = viewed()[:2] if scene.camera in self.still else None
         layer = depsgraph.view_layer
         configured = settings(scene, False, self.device, width, height, layer)
         given = [name for name in PASSES if getattr(layer, name)]
@@ -4869,7 +4884,7 @@ class Flex(bpy.types.RenderEngine):
         frame = scene.frame_current, scene.frame_subframe
         def move():  # To the shutter's next moment, the scene's update piped: whether anything follows the time
             self.frame_set(shutter[0][1], subframe=shutter[0][2])
-            follow = any(not isinstance(update.id, bpy.types.Scene) for update in depsgraph.updates)
+            follow = any(not isinstance(update.id, bpy.types.Scene) for update in self.told(depsgraph))
             if follow: self.start(depsgraph, True, frame[0])
             return follow
         moving = bool(shutter) and move()
@@ -4912,6 +4927,7 @@ class Flex(bpy.types.RenderEngine):
             told = self.outputs[0][y:y + result.resolution_y, x:x + result.resolution_x]
             result.layers[0].passes[PASSES[name][0]].rect.foreach_set((told[..., 3:] if name == 'use_pass_z' else
                 told[..., :3] / count).ravel())
+        self.still = set()
         if shutter:  # Back at the frame, its scene piped for a later render's updates
             self.frame_set(frame[0], subframe=frame[1])
             if moving and kept and self.lacking is None: self.start(depsgraph, True, frame[0])
