@@ -57,7 +57,8 @@ struct Surface {
     float anisotropy, anisotropic_rotation; float3 tangent, glow, hair; float phase, velvet; float3 toon;
     float dispersion; float3 coat, coat_tint, coat_normal;
 };
-static const uint SHADOWS = 1, MANIFOLD_CASTER = 64; // Visibility bit of shadow rays; bit 6 of SceneMaterial.opaque marks casters
+// Visibility bit of shadow rays; bits 6 and 7 of SceneMaterial.opaque mark casters and surfaces passing no light
+static const uint SHADOWS = 1, MANIFOLD_CASTER = 64, SOLID = 128;
 static const uint BLOCKERS = 4; // Visibility bit of instances whose every triangle blocks shadow rays
 struct SceneMaterial { float emitted; uint program, hidden, opaque, emission; };
 struct Info { float location[3], color[4], index, random, axes[9]; uint attributes; };
@@ -150,8 +151,8 @@ float cospi(float x) { return cos(PI * (x - 2 * round(x / 2))); }
 
 // Share of a ray cone's width a mip level covers, 2^-1.5
 static const float CONE_SHARE = 0.35355339;
-// A hit's rounding off its face, as in renderer.cu
-static const float LIFT = 4 * 5.9604645e-8f;
+// A hit's rounding off its face and what the walk takes it before the hit by, as in renderer.cu
+static const float LIFT = 4 * 5.9604645e-8f, RETREAT = 4 * LIFT;
 // Ray a surface or the world is shaded for: from the camera or a shadow ray, its lobe, bounce and length,
 // and its cone: its width where it hits and the mip level of the hit's UVs that width covers
 struct Ray { bool camera, shadow; uint lobe; float depth, length, width = 0, level = 0;
@@ -1531,12 +1532,17 @@ Domain pixelDomain(Scene* scene, Camera camera, Projection projection, int pixel
         if (first) at = asfloat(asuint(at) - 1);
         hit = nextLayer(scene, origin, direction, reach, at, first ? NONE : key(scene, hit));
     }
+    float3 end = start + direction;
+    if (hit.triangle != NONE) {
+        end = hitPosition(scene, scene.vertices, hit);
+        const float distance = length(end - start);
+        end -= (end - start) * (retreat(scene, hit, start, distance) / distance);
+    }
     // A pixel's cone: from the lens a point spreading by the angle the pixel spans, orthographic a pixel wide
     const float across = 2 * length(camera.x) / size.x;
-    return Domain(start, hit.triangle == NONE ? start + direction : hitPosition(scene, scene.vertices, hit),
-        hit, camera.lens.ortho != 0 ? across : 0, camera.lens.ortho != 0 ? 0 : blind ? -1 : custom ? 1.0f / size.x
-        : PANORAMIC(projection) ? spread(projection, u, v, 1.0f / size.x, 1.0f / size.y) : across / length(plane),
-        custom ? float2(u, v) : float2(-1, -1), through);
+    return Domain(start, end, hit, camera.lens.ortho != 0 ? across : 0, camera.lens.ortho != 0 ? 0 : blind ? -1
+        : custom ? 1.0f / size.x : PANORAMIC(projection) ? spread(projection, u, v, 1.0f / size.x, 1.0f / size.y)
+        : across / length(plane), custom ? float2(u, v) : float2(-1, -1), through);
     // Blind: -1; a panorama's cone by its pixel's span, a custom camera's a radian's share of a pixel
 }
 
@@ -1695,6 +1701,11 @@ float3 occluding(float3 toward, Surface surface) {
 
 static const float MARGIN = 1e-4f; // A surface's, rays leaving it start past
 float extent(float3 v) { return abs(v.x) + abs(v.y) + abs(v.z); }
+// How far before the hit the walk takes it, half the way at most, so that the ray keeps its direction
+float retreat(Scene* scene, Hit hit, float3 origin, float distance) {
+    return hit.triangle != NONE && (scene.materials[key(scene, hit)].opaque & SOLID) != 0
+        ? min(RETREAT * (extent(origin) + distance), distance / 2) : 0;
+}
 Hit nativeHit(FKHit hit) { return Hit(hit.triangle_index, hit.instance_index, hit.uv); }
 // Geometry offset of a triangle's point along its smooth normal by its corners' normals' tilt, at least its hit's
 // rounding, that alone where light passes, from flight = |o| + t away; none on a strand; negative where the shaded
@@ -1779,7 +1790,8 @@ struct VkScene : IScene {
         // At its FK number, where the scene has lamps
         const bool lamp = used(LAMP) && hit.triangle != NONE && scene.instances[hit.instance].world == LAMPS;
         return FKHit(hit.uv, hit.triangle == NONE ? NONE : lamp ? hit.triangle - scene.instances[hit.instance].first
-            : hit.instance, lamp ? 0 : hit.triangle, uint(lamp), distance);
+            : hit.instance, lamp ? 0 : hit.triangle, uint(lamp), lamp ? distance
+            : distance - retreat(scene, hit, ray.origin, distance));
     }
     // Transmittance toward the light, zero if blocked
     float3 shadowTransmittanceIn(FKRay ray, float l, float3 extinction, uint2 filling, uint random_state, uint depth,
@@ -2353,7 +2365,8 @@ void denoise(uint3 p, uint3 size, Scene* scene) {
     const float3 before = dom.hit.triangle == NONE ? last.origin + dom.x1 - dom.x0
         : hitPosition(scene, scene.previousVertices, dom.hit);
     const float2 then = project(last, scene.denoisedCameraProjection, before, size);
-    scene.flow[index] = project(scene.camera, scene.cameraProjection, dom.x1, size) - then;
+    scene.flow[index] = project(scene.camera, scene.cameraProjection, dom.hit.triangle == NONE ? dom.x1
+        : hitPosition(scene, scene.vertices, dom.hit), size) - then;
     const int x = int(floor(then.x)), y = int(floor(then.y));
     const float3 back = cross(last.x, last.y);
     scene.trust[index] = float(dot(back, before - last.origin) * dot(back, last.z) > 0.0f && x >= 0 && y >= 0

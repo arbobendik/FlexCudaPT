@@ -4772,6 +4772,31 @@ def mixed_opacity():  # A mix's opaque mark
         ('mixed opacity', marks)
 mixed_opacity()
 
+# Only what no light passes whatever the point is marked solid, bit 7: not a surface of an alpha or a transmission, a
+# value's or a node's, nor hair's fibers, and a value edited marks it anew
+def solid_marks():
+    global scene
+    shown, kept = scene, bpy.context.window.scene
+    scene = opened('solid')
+    surface, material = plane('solid', 0), bpy.data.materials['solid']
+    marks = [(exporter := exported()).shape[1][-1][1] >> 7]
+    exporter.start = lambda *args: Viewport.engine.start(exporter, *args)
+    for name, value in (('Alpha', 0.5), ('Alpha', 1), ('Transmission Weight', 0.5), ('Transmission Weight', 0)):
+        surface.inputs[name].default_value, exporter.requests = value, io.BytesIO()
+        Viewport.engine.start(exporter, updated(bpy.context.evaluated_depsgraph_get(), material,
+            is_updated_transform=False))
+        marks.append(exporter.shape[1][-1][1] >> 7)
+    noise = material.node_tree.nodes.new('ShaderNodeTexNoise')
+    for name in ('Alpha', 'Transmission Weight'):
+        link = material.node_tree.links.new(noise.outputs['Fac'], surface.inputs[name])
+        marks.append(exported().shape[1][-1][1] >> 7), material.node_tree.links.remove(link)
+    material.node_tree.links.new(material.node_tree.nodes.new('ShaderNodeBsdfHairPrincipled').outputs[0],
+        material.node_tree.nodes['Material Output'].inputs['Surface'])
+    marks.append(exported().shape[1][-1][1] >> 7)
+    scene, bpy.context.window.scene = shown, kept
+    assert marks == [1, 0, 1, 0, 1, 0, 0, 0], ('solid marks', marks)
+solid_marks()
+
 # Shadow rays pass a mix by each closure's own IOR, as its bounces do: a white floor under a pane of Glass of IOR 1.45
 # mixed 0.2 with Transparent in a white sky, seen from under the pane by an orthographic camera, reads alike within 2%
 # with Sample World Light and without, on both backends; shadow rays that took the mix's blended IOR of 1.09, or its
