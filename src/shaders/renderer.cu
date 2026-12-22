@@ -1626,17 +1626,15 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
         const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed);
         float3 through = occluding(toward, surface);
         const Op* table = scene.ops + scene.materials[key(scene, hit)].program;
-        if (used(CLOSURES) && (table->code & CODE) == CLOSURES) { // A mix's closures, each passing by its own IOR, by
-            float total = 0; // its weight's share, as the walk's closures each refract by their own
-            through = make_float3(0, 0, 0);
+        if (used(CLOSURES) && (table->code & CODE) == CLOSURES) { // A mix's closures, each passing by its own IOR,
+            through = make_float3(0, 0, 0); // times its weight, as the walk's closures each refract by their own
             for (unsigned k = 0; k < table->height; ++k) {
                 const float weight = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed,
                     false, table[k].width).emissive.x;
                 if (weight > 0)
                     through = through + occluding(toward, shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y,
-                        n, toward, shadowed, false, table[k].texel)) * weight, total += weight;
+                        n, toward, shadowed, false, table[k].texel)) * weight;
             }
-            through = total > 0 ? through * (1 / total) : make_float3(0, 0, 0);
         }
         transmitted = transmitted * through;
         if (encloses(scene, surface, hit.instance)) {

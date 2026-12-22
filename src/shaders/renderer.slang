@@ -1654,17 +1654,16 @@ float3 occluding(float3 toward, Surface surface) {
         float3 through = occluding(toward, surface);
         const uint program = scene.materials[key(scene, hit)].program;
         if (used(CLOSURES) && (scene.ops[program].code & CODE) == CLOSURES) { // A mix's closures, each passing by its
-            float4 sum = float4(0); // own IOR, by its weight's share, as the walk's closures each refract by their own:
-            for (uint k = 0; k < asuint(scene.ops[program].value.z); ++k) { // the light passed, then the weights
+            through = float3(0); // own IOR, times its weight, as the walk's closures each refract by their own
+            for (uint k = 0; k < asuint(scene.ops[program].value.z); ++k) {
                 const Op closure = scene.ops[program + k];
                 // A value of its own: read where it was shaded, the SPIR-V build read it after the next shade() too,
                 // from its returned surface the material's had overwritten
                 const float weight = max(shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward,
                     shadowed, false, asuint(closure.value.y)).emissive.x, 0.0f);
-                if (weight > 0) sum += float4(occluding(toward, shade(scene, hit.instance, hit.triangle, hit.uv.x,
-                    hit.uv.y, n, toward, shadowed, false, asuint(closure.value.x))), 1) * weight;
+                if (weight > 0) through += occluding(toward, shade(scene, hit.instance, hit.triangle, hit.uv.x,
+                    hit.uv.y, n, toward, shadowed, false, asuint(closure.value.x))) * weight;
             }
-            through = sum.w > 0 ? sum.xyz / sum.w : float3(0);
         }
         transmitted = transmitted * through;
         if (encloses(scene, surface, hit.instance)) {
