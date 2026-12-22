@@ -1647,6 +1647,26 @@ float3 occluding(float3 toward, Surface surface) {
         used(COAT) ? surface.coat.z : 1.5f, used(COAT) ? surface.coat_tint : float3(1),
         used(COAT) ? surface.coat_normal : float3(0), 0), surface.coverage);
 }
+// A layer as a ray toward meets it, and the light it passes of the ray
+[ForceInline] Surface layerAt(Scene* scene, Hit hit, float3 toward, Ray ray, out float3 through) {
+    const float3 n = smoothNormal(scene, hit);
+    const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, ray);
+    through = occluding(toward, surface);
+    const uint program = scene.materials[key(scene, hit)].program;
+    if (used(CLOSURES) && (scene.ops[program].code & CODE) == CLOSURES) { // A mix's closures, each passing by its
+        through = float3(0); // own IOR, times its weight, as the walk's closures each refract by their own
+        for (uint k = 0; k < asuint(scene.ops[program].value.z); ++k) {
+            const Op closure = scene.ops[program + k];
+            // A value of its own: read where it was shaded, the SPIR-V build read it after the next shade() too,
+            // from its returned surface the material's had overwritten
+            const float weight = max(shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward,
+                ray, false, asuint(closure.value.y)).emissive.x, 0.0f);
+            if (weight > 0) through += occluding(toward, shade(scene, hit.instance, hit.triangle, hit.uv.x,
+                hit.uv.y, n, toward, ray, false, asuint(closure.value.x))) * weight;
+        }
+    }
+    return surface;
+}
 // Whether a shadow ray is blocked; transmitted: the light passing its occluders and media
 [noinline] bool occluded(Scene* scene, float3 from, float3 toward, float left, inout Medium medium, inout uint2 filling,
     inout uint state, Ray ray, out float3 transmitted, uint skip = NONE, uint mask = SHADOWS) {
@@ -1691,24 +1711,10 @@ float3 occluding(float3 toward, Surface surface) {
         }
         transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g}, filling,
             from, toward, before, at, state, MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
-        const float3 n = smoothNormal(scene, hit);
         const bool shadow = (mask & ~SHADOWS) == 0; // Else a segment of SMS's, whose layers a path's ray meets
         const Ray shadowed = Ray(ray.camera && shadow, shadow, ray.lobe, ray.depth + 1, occluder);
-        const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed);
-        float3 through = occluding(toward, surface);
-        const uint program = scene.materials[key(scene, hit)].program;
-        if (used(CLOSURES) && (scene.ops[program].code & CODE) == CLOSURES) { // A mix's closures, each passing by its
-            through = float3(0); // own IOR, times its weight, as the walk's closures each refract by their own
-            for (uint k = 0; k < asuint(scene.ops[program].value.z); ++k) {
-                const Op closure = scene.ops[program + k];
-                // A value of its own: read where it was shaded, the SPIR-V build read it after the next shade() too,
-                // from its returned surface the material's had overwritten
-                const float weight = max(shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward,
-                    shadowed, false, asuint(closure.value.y)).emissive.x, 0.0f);
-                if (weight > 0) through += occluding(toward, shade(scene, hit.instance, hit.triangle, hit.uv.x,
-                    hit.uv.y, n, toward, shadowed, false, asuint(closure.value.x))) * weight;
-            }
-        }
+        float3 through;
+        const Surface surface = layerAt(scene, hit, toward, shadowed, through);
         transmitted = transmitted * through;
         if (encloses(scene, surface, hit.instance)) {
             medium = leaves ? outside(scene, hit, from + toward * at) : volume(surface);

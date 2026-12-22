@@ -1670,6 +1670,25 @@ __device__ __forceinline__ float3 occluding(float3 toward, const Surface& surfac
         .coat_tint = used(COAT) ? float3(surface.coat_tint) : make_float3(1, 1, 1),
         .coat_normal = used(COAT) ? float3(surface.coat_normal) : make_float3(0, 0, 0)}, surface.coverage);
 }
+// A layer as a ray toward meets it, and the light it passes of the ray
+__device__ __forceinline__ Surface layerAt(const Scene& scene, Hit hit, float3 toward, const Ray& ray,
+    float3& through) {
+    const float3 n = smoothNormal(scene, hit);
+    const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, ray);
+    through = occluding(toward, surface);
+    const Op* table = scene.ops + scene.materials[key(scene, hit)].program;
+    if (used(CLOSURES) && (table->code & CODE) == CLOSURES) { // A mix's closures, each passing by its own IOR,
+        through = make_float3(0, 0, 0); // times its weight, as the walk's closures each refract by their own
+        for (unsigned k = 0; k < table->height; ++k) {
+            const float weight = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, ray,
+                false, table[k].width).emissive.x;
+            if (weight > 0)
+                through = through + occluding(toward, shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y,
+                    n, toward, ray, false, table[k].texel)) * weight;
+        }
+    }
+    return surface;
+}
 // Whether a shadow ray is blocked; transmitted: the light passing its occluders and media. SMS's segments take medium
 // and filling by reference (Medium&, uint2&), as the ray leaves them
 template <class M = Medium, class F = uint2>
@@ -1716,22 +1735,10 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
         transmitted = transmitted * passing_hook({medium.scatter, medium.extinction, medium.g}, filling, from, toward,
             before, at, &state, MediumRay{ray.camera, ray.lobe, unsigned(ray.depth), ray.length, ray.width}, false,
             &dropped);
-        const float3 n = smoothNormal(scene, hit);
         const bool shadow = !(mask & ~SHADOWS); // Else a segment of SMS's, whose layers a path's ray meets
         const Ray shadowed{ray.camera && shadow, shadow, ray.lobe, ray.depth + 1, occluder};
-        const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed);
-        float3 through = occluding(toward, surface);
-        const Op* table = scene.ops + scene.materials[key(scene, hit)].program;
-        if (used(CLOSURES) && (table->code & CODE) == CLOSURES) { // A mix's closures, each passing by its own IOR,
-            through = make_float3(0, 0, 0); // times its weight, as the walk's closures each refract by their own
-            for (unsigned k = 0; k < table->height; ++k) {
-                const float weight = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed,
-                    false, table[k].width).emissive.x;
-                if (weight > 0)
-                    through = through + occluding(toward, shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y,
-                        n, toward, shadowed, false, table[k].texel)) * weight;
-            }
-        }
+        float3 through;
+        const Surface surface = layerAt(scene, hit, toward, shadowed, through);
         transmitted = transmitted * through;
         if (encloses(scene, surface, hit.instance)) {
             medium = leaves ? outside(scene, hit, from + toward * at) : volume(surface);
