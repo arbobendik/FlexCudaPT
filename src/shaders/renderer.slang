@@ -1856,6 +1856,9 @@ struct VkScene : IScene {
         if (used(CURVES) && scene.instances[hit.instance_index].world == STRANDS) return false;
         return (scene.materials[key(scene, nativeHit(hit))].opaque & MANIFOLD_CASTER) != 0;
     }
+    uint manifoldMaterial(FKHit hit) {
+        return used(MANIFOLD) ? scene.materials[key(scene, nativeHit(hit))].program : 0;
+    }
     FKHit sampleManifoldCaster(float3 origin, float3 axis, float3 u) {
         if (!used(MANIFOLD)) return FKHit(float2(0), NONE, NONE, 0, 0);
         const float3 up = abs(axis.z) < 0.999f ? float3(0, 0, 1) : float3(1, 0, 0);
