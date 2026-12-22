@@ -34,7 +34,6 @@ __device__ float3 cross(float3 a, float3 b) {
 }
 __device__ float3 normalize(float3 a) { return a * rnorm3df(a.x, a.y, a.z); }
 __device__ float length(float3 a) { return sqrtf(dot(a, a)); }
-__device__ bool operator==(float3 a, float3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
 // Repeats into [0, 1)
 __device__ float wrap(float coordinate) { return fminf(coordinate - floorf(coordinate), 0x1.fffffep-1f); }
 
@@ -1530,7 +1529,6 @@ __device__ float3 environment(const Scene& scene, float3 direction, const Ray& r
         point, -direction, false, ray, Info{{}, {}, 0, 0, {1, 0, 0, 0, 1, 0, 0, 0, 1}}).emissive;
 }
 
-__device__ float3 exponential(float3 a) { return make_float3(expf(a.x), expf(a.y), expf(a.z)); }
 // Scattering and extinction coefficients and Henyey-Greenstein g of a medium, none by default
 using Medium = FKMedium;
 // Of the volume filling the inside of a surface, behind its faces
