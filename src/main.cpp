@@ -507,10 +507,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         unsigned count = 0;
         CHECK(optixTaskExecute(begin(tier), more, std::size(more), &count));
     };
-    const auto finish = [&](const Tier& tier) {
-        std::unique_lock lock(workers.mutex);
-        workers.changed.wait(lock, [&] { return compiled(tier.module); });
-    };
     // The walk's stack beside the passes', which OptiX's default leaves out
     // SMS's callable, which the walk's call (sms, else none): its own stack on top of theirs
     const auto stacked = [&](OptixPipeline pipeline, const OptixProgramGroup* programs, unsigned made,
@@ -937,6 +933,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         const bool another = !special || std::memcmp(&next, &special->params, PARAMS_SIZE);
         Tier* last = nullptr; // The last op set's stand-in: dropped once replaced
         bool early = false; // Its module compiled at once, as Vulkan's: its pipeline linked as the rest loads
+        std::future<void> standing; // Its stand-in's compile begun
         if (another) { // Another op set
 #ifndef VK_VERSION_1_0
             if (tiered) remember(next);
@@ -950,25 +947,25 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             last = std::exchange(interim, nullptr);
             if ((early = compiled(special->module) && !special->pipeline))
                 linking = std::async(std::launch::async, [&linked, tier = special] { linked(*tier); });
+            // Its module from the stand-in PTX, quicker, begun beside the rest's load, but after up to CACHED_WAIT ms
+            // for its own compiled, as one OptiX's cache holds is in some 0.02 s: no stand-in begun beside it
+            else if (tiered) standing = std::async(std::launch::async, [&, tier = special] {
+                std::unique_lock lock(workers.mutex);
+                if (workers.changed.wait_for(lock, std::chrono::milliseconds(CACHED_WAIT),
+                    [&] { return compiled(tier->module); })) return;
+                lock.unlock();
+                interim = new Tier{.params = tier->params, .quick = true}, give(begin(*interim));
+            });
         }
         meanwhile();
         if (another) {
-            std::unique_lock lock(workers.mutex); // Until its first task ran, which OptiX's cache holding it compiles
-            workers.changed.wait(lock, [&] { // in some 0.02 s, else in some 2 s, beside the stand-in's
-                OptixModuleCompileState state;
-                CHECK(optixModuleGetCompilationState(special->module, &state));
-                return state != OPTIX_MODULE_COMPILE_STATE_NOT_STARTED;
-            }); // And up to CACHED_WAIT ms for it compiled, as one OptiX's cache holds is: no stand-in begun beside it
-            workers.changed.wait_for(lock, std::chrono::milliseconds(CACHED_WAIT),
-                [&] { return compiled(special->module); });
+            if (standing.valid()) standing.wait();
+            std::unique_lock lock(workers.mutex); // The first compiled, its own or the stand-in's
+            workers.changed.wait(lock, [&] {
+                return compiled(special->module) || (interim && compiled(interim->module)); });
             lock.unlock();
-            // Its module from the stand-in PTX, quicker, stands in once its own's first task ran (one OptiX's cache
-            // holds is taken at once)
-            if (tiered && !compiled(special->module))
-                interim = new Tier{.params = next, .quick = true}, give(begin(*interim));
             if (interim && compiled(special->module)) retiring.push_back(std::exchange(interim, nullptr)); // Not needed
-            if (interim) finish(*interim), linked(*interim);
-            if (!interim) finish(*special);
+            if (interim) linked(*interim);
             if (early) linking.wait(); // Linked early
             if (compiled(special->module) && !special->pipeline) linked(*special);
             use(compiled(special->module) ? *special : *interim);
