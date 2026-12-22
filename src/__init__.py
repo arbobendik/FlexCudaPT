@@ -3986,8 +3986,10 @@ class Flex(bpy.types.RenderEngine):
                 and not (len(surface) > 25 and marks(surface[25], 'COAT'))
                 and not any(e[0] == 'LIGHT_PATH' and e[1] not in (0, 1, 8) or e[0] == 'DISPERSION' and isinstance(
                     e[1], tuple) for e in walked(surface)))
+            solid = opaque and scalar(5) == 0 and not any(len(surface) > k and marks(surface[k], name)
+                for k, name in ((13, 'TRANSLUCENT'), (20, 'HAIR')))
             hints[first] = max(emitted, 1e-6 if isinstance(surface[4], tuple) else 0)
-            return hints[first], first, int(opaque) | (64 * int(caster))
+            return hints[first], first, int(opaque) | (64 * int(caster)) | (128 * int(solid))
         rows = {None: program(GRAY)}  # Rows of the surface each material renders; an empty slot renders gray
         subsurface = set()  # Materials whose subsurface scattering asked for their object's closedness: on open objects
         variant = lambda material: (material, None) if material in subsurface and not SEALING['closed'] else material
