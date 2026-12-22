@@ -58,6 +58,7 @@ constexpr unsigned LOBE_SAMPLED = 7u;  // A light's sample, of no kind of ray, n
 constexpr unsigned LOBE_ESCAPE = 8u;  // Flagging an escape's lobe, for the denoising guides (FlexKernels' walk)
 #ifdef BDPT_MODULE // Flagging a light path's vertex's lobe, which no camera path reaches (FlexKernels' bdpt)
 constexpr unsigned LOBE_LIGHT = 16u;
+constexpr unsigned LOBE_PASSING = 32u; // And a shadow query's where surfaces pass it as a path's ray
 #endif
 constexpr float BIAS = 0.0000152587890625f;
 // A hit at o + t d on a triangle of corners v errs off its face by LIFT (sum of |v|'s largest, |o|'s and t) at most, in
@@ -1989,14 +1990,14 @@ template <unsigned N, class T> struct Param;
 template <unsigned N, class R, class A, class... B> struct Param<N, R(A, B...)> : Param<N - 1, R(B...)> {};
 template <class R, class A, class... B> struct Param<0, R(A, B...)> { using type = A; };
 extern "C" __device__ unsigned __direct_callable__bdpt_light(unsigned seed, unsigned last, float scale, float share,
-    float hero, float3 spectral_weight,
-    Param<6, decltype(bdpt_light_hook)>::type lights, Param<7, decltype(bdpt_light_hook)>::type start) {
-    return bdpt_light_hook(seed, last, scale, share, hero, spectral_weight, lights, start);
+    float hero, float3 spectral_weight, unsigned* parts,
+    Param<7, decltype(bdpt_light_hook)>::type lights, Param<8, decltype(bdpt_light_hook)>::type start) {
+    return bdpt_light_hook(seed, last, scale, share, hero, spectral_weight, parts, lights, start);
 }
 extern "C" __device__ void __direct_callable__bdpt_sample(const Param<0, decltype(bdpt_sample_hook)>::type* dom,
     unsigned seed, unsigned last, float share, unsigned count, Param<5, decltype(bdpt_sample_hook)>::type lights,
-    const Param<6, decltype(bdpt_sample_hook)>::type* start, float hero, float3* color, float3* glow) {
-    bdpt_sample_hook(*dom, seed, last, share, count, lights, *start, hero, color, glow);
+    const Param<6, decltype(bdpt_sample_hook)>::type* start, float hero, unsigned* parts, float3* color) {
+    bdpt_sample_hook(*dom, seed, last, share, count, lights, *start, hero, parts, color);
 }
 extern "C" __device__ void __direct_callable__bdpt(uint3 index) { bdpt_hook(index); }
 extern "C" __global__ void __raygen__bdpt() { optixDirectCall<void, uint3>(0, optixGetLaunchIndex()); }
