@@ -5706,6 +5706,48 @@ for device in ('OPTIX', 'VULKAN'):
 lamp.location = (1, 5, 0)
 for device in ('OPTIX', 'VULKAN'):
     assert render_on(device).mean() > 0.01, ('wedge wall lit', device)
+# A strand close behind a clear sheet keeps all light off the floor in its shadow, as a sliver of a mesh does: a single
+# segment 0.2 long, 3 to 7 mm above the floor, the sheet 1 mm above it, a parallel sun 60 degrees off the vertical along
+# it, black sky, no bounce; and all 64 times as large. Seen 0.075 along it, the camera blind to both, either shadow is
+# exactly 0, and between them the floor reads 0.8 cos(60) / PI
+def faced(name, kind):  # A material of a shader of the kind alone
+    made = bpy.data.materials.new(name)
+    made.node_tree.links.new(made.node_tree.nodes.new(kind).outputs[0], made.node_tree.nodes['Material Output'].inputs[
+        'Surface'])
+    return made
+def flat(name, material, k, *corners):  # A mesh of one face, scaled by k
+    data = bpy.data.meshes.new(name)
+    data.from_pydata([[c * k for c in corner] for corner in corners], [], [range(len(corners))])
+    data.materials.append(material)
+    return add(data, (0, 0, 0))
+diffuse, clear = faced('strand floor', 'ShaderNodeBsdfDiffuse'), faced('strand sheet', 'ShaderNodeBsdfTransparent')
+for k in (1, 64):
+    scene = opened(f'strand shadow {k}', sky=(0, 0, 0))
+    scene.cycles.max_bounces, scene.flex_denoise = 0, False
+    for z, material in ((0, diffuse), (0.001, clear)):
+        flat('strand floor', material, k, (-1, -1, z), (1, -1, z), (1, 1, z), (-1, 1, z))
+    shading = bpy.data.hair_curves.new('shading strand')
+    shading.add_curves([2])
+    shading.set_types(type='POLY')
+    shading.points.foreach_set('position', (-0.1 * k, 0, 0.005 * k, 0.1 * k, 0, 0.005 * k))
+    (shading.attributes.get('radius') or shading.attributes.new('radius', 'FLOAT', 'POINT')).data.foreach_set('value',
+        [0.002 * k] * 2)
+    shading.materials.append(diffuse)
+    add(shading, (0, 0, 0)).visible_camera = False
+    flat('sliver', diffuse, k, *((x, y, 0.005) for x, y in ((-0.1, 0.098), (0.1, 0.098), (0.1, 0.102), (-0.1, 0.102)))
+        ).visible_camera = False
+    sun = add(bpy.data.lights.new('strand sun', 'SUN'), (0, 0, k), (0, math.radians(60), 0)).data
+    sun.angle, sun.energy = 0, 1
+    scene.camera = add(bpy.data.cameras.new('strand shadow'), (0, 0, 0.5 * k))
+    view = scene.camera.data
+    view.type, view.ortho_scale, view.clip_start, view.clip_end = 'ORTHO', 0.003 * k, 0.01 * k, k
+    for device in ('OPTIX', 'VULKAN'):
+        seen = []
+        for y in (0, 0.1, 0.05):
+            scene.camera.location = 0.075 * k, y * k, 0.5 * k
+            seen.append(render_on(device))
+        assert seen[0].max() == seen[1].max() == 0 and numpy.allclose(seen[2], 0.4 / math.pi, rtol=1e-3), (
+            'strand shadow', k, device, [(pixels > 0).mean() for pixels in seen], [pixels.max() for pixels in seen])
 # Hair in a closed enclosure of radiance 1: one straight white strand (Principled Hair of color white), seen across,
 # scatters all it receives, as white Chiang conserves energy, so its pixels read its albedo, 1, whichever way a path
 # counts the light: both ways weighed (an emitting shell, bounces on), light sampling alone (the shell, no bounce) and

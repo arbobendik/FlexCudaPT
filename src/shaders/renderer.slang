@@ -1278,14 +1278,14 @@ Hit nextLayer(Scene* scene, float3 origin, float3 direction, float far, inout fl
     RayQuery<RAY_FLAG_NONE> query;
     query.TraceRayInline(RaytracingAccelerationStructure(scene.handle), RAY_FLAG_NONE, mask,
         RayDesc(origin, at * (1 - 4.76837158203125e-7f), direction, far));
-    float2 uv = float2(0, 0);
+    float2 uv = float2(0, 0), met = uv; // The committed hit's, uv any candidate's
     while (query.Proceed()) {
         const float t = candidate(scene, query, after, query.CommittedStatus() == COMMITTED_NOTHING ? far
             : query.CommittedRayT(), uv);
         if (t >= 0 && pastLayer(t, scene.instances[query.CandidateInstanceIndex()].key
             + query.CandidatePrimitiveIndex(), at, after))
             if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) query.CommitNonOpaqueTriangleHit();
-            else query.CommitProceduralPrimitiveHit(t);
+            else query.CommitProceduralPrimitiveHit(t), met = uv;
     }
     if (query.CommittedStatus() == COMMITTED_NOTHING) return Hit(NONE, NONE, float2(0, 0));
     const float t = query.CommittedRayT();
@@ -1294,6 +1294,12 @@ Hit nextLayer(Scene* scene, float3 origin, float3 direction, float far, inout fl
     gather.TraceRayInline(RaytracingAccelerationStructure(scene.handle), RAY_FLAG_NONE, mask,
         RayDesc(origin, t * (1 - 4.76837158203125e-7f), direction, t * (1 + 4.76837158203125e-7f)));
     uint lowest = NONE; // Number of the hit kept
+    if (used(CURVES)) { // The hit itself, as the short ray may meet a strand's a rounding off t, or not at all
+        const uint instance = query.CommittedInstanceIndex();
+        lowest = scene.instances[instance].key + query.CommittedPrimitiveIndex();
+        hit = Hit(scene.instances[instance].first + query.CommittedPrimitiveIndex(), instance,
+            query.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? query.CommittedTriangleBarycentrics() : met);
+    }
     while (gather.Proceed()) {
         const uint instance = gather.CandidateInstanceIndex();
         const uint number = scene.instances[instance].key + gather.CandidatePrimitiveIndex();
