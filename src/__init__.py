@@ -627,6 +627,9 @@ def turned(normals, matrix):
     v = numpy.stack([n[:, 0] * a[0, j] + n[:, 1] * a[1, j] + n[:, 2] * a[2, j] for j in range(3)], 1)
     return v / numpy.sqrt(v[:, :1] * v[:, :1] + v[:, 1:2] * v[:, 1:2] + v[:, 2:3] * v[:, 2:3])
 
+def extent(points):  # The corners of the box of points, by column: a reduce over rows of three takes them one at a time
+    return [numpy.array([f(points[..., k]) for k in range(3)]) for f in (numpy.min, numpy.max)]
+
 def stretch(values, uvs):
     edges = lambda a: numpy.stack((a[:, 1] - a[:, 0], a[:, 2] - a[:, 0]), 2)
     area = numpy.abs(numpy.linalg.det(edges(uvs)))
@@ -3612,8 +3615,9 @@ class Flex(bpy.types.RenderEngine):
                 rest.vertices.foreach_get('co' if rest is not mesh else 'undeformed_co', orco)
                 orco = (orco.reshape(-1, 3) - rest.texspace_location) / (2 * numpy.array(rest.texspace_size)) + 0.5
                 space = numpy.array(rest.texspace_location), numpy.array(rest.texspace_size)  # Read while it lives
-                totals = numpy.empty(len(mesh.polygons), 'i')  # Corners per face, read at once
-                mesh.polygons.foreach_get('loop_total', totals)
+                totals = numpy.empty(len(mesh.polygons), 'i')  # Corners per face, by their firsts, read at once
+                mesh.polygons.foreach_get('loop_start', totals)
+                totals = numpy.diff(totals, append=len(mesh.loops))
                 if (totals > 4).any():
                     bm = bmesh.new()
                     bm.from_mesh(mesh)
@@ -3625,7 +3629,8 @@ class Flex(bpy.types.RenderEngine):
                 loops, index = (numpy.empty(n * len(mesh.loop_triangles), 'i') for n in (3, 1))
                 co, vertex = numpy.empty(3 * len(mesh.vertices), 'f'), numpy.empty(len(mesh.loops), 'i')
                 normal, uv = numpy.empty(3 * len(mesh.loops), 'f'), numpy.zeros(2 * len(mesh.loops), 'f')
-                mesh.loop_triangles.foreach_get('loops', loops)
+                if (totals == 3).all(): loops = numpy.arange(len(loops), dtype='i')  # As Blender's, whose read is slow
+                else: mesh.loop_triangles.foreach_get('loops', loops)
                 mesh.loop_triangle_polygons.foreach_get('value', index)  # Each triangle's face, then its material index
                 faces = numpy.zeros(len(mesh.polygons), 'i')
                 if 'material_index' in mesh.attributes:
@@ -3634,8 +3639,10 @@ class Flex(bpy.types.RenderEngine):
                 mesh.vertices.foreach_get('co', co)
                 if len(vertex): mesh.attributes['.corner_vert'].data.foreach_get('value', vertex)  # None without faces
                 mesh.corner_normals.foreach_get('vector', normal)
-                none = ~normal.reshape(-1, 3).any(1)  # Corners without a normal, a sliver's: their face normal,
-                zero = numpy.flatnonzero(none[loops])  # from their triangle's corners: no renderer reads a zero one
+                # Corners without a normal, a sliver's: their face normal, from their triangle's corners: no renderer
+                # reads a zero one
+                none = (normal[::3] == 0) & (normal[1::3] == 0) & (normal[2::3] == 0)
+                zero = numpy.flatnonzero(none[loops])
                 p = co.reshape(-1, 3)[vertex[loops.reshape(-1, 3)[zero // 3]]]
                 face = numpy.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
                 norms = numpy.linalg.norm(face, axis=1, keepdims=True)  # Zero-area faces fall back to +Z, not NaN
@@ -3675,7 +3682,8 @@ class Flex(bpy.types.RenderEngine):
                         and out.inputs['Volume'].is_linked]))).size:
                     positions = transformed(co, instance.matrix_world)
                     normals = turned(normal, instance.matrix_world)
-                    volumes[i] = BVHTree.FromPolygons(positions.tolist(), corner.reshape(-1, 3).tolist()), int(filled[0])
+                    volumes[i] = BVHTree.FromPolygons(positions.tolist(), corner.reshape(-1, 3).tolist(),
+                        all_triangles=True), int(filled[0])
                     positions = positions.take(corner, 0).reshape(-1, 3, 3)
                 uv = uv.reshape(-1, 2).take(loops, 0).reshape(-1, 3, 2)
                 orco = orco.take(corner, 0).reshape(-1, 3, 3)
@@ -3782,7 +3790,7 @@ class Flex(bpy.types.RenderEngine):
             if i in volumes:  # A volume alone, no surface bounding it: bit 16, its faces the walk's second slot's alone
                 materials[-1][:, 3] += 16 * numpy.array(alone)[numpy.minimum(index, len(alone) - 1)]  # Bits unset as yet
                 lone.update((i,) * all(alone)), blocks.update({i: materials[-1]})
-                low, high = positions.reshape(-1, 3).min(0), positions.reshape(-1, 3).max(0)
+                low, high = extent(positions)
                 centers[i] = (low + high) / 2, ob.type == 'VOLUME', float(numpy.prod(high - low))
                 # Of one a surface bounds, its inner shell's faces, bit 32, by material slot: past most of 32 of the
                 # slot's faces, every axis meets the same mesh again (a cavity it encloses), which leaving through them
@@ -3793,10 +3801,10 @@ class Flex(bpy.types.RenderEngine):
             media = ((0,) * 6, 0)
             if i in volumes:  # Its volumes' bound inside its points: in the world, its object and their generated
                 # points
-                inside = co.reshape(-1, 3).min(0), co.reshape(-1, 3).max(0)
+                inside = extent(co.reshape(-1, 3))
                 spaced = [(k - space[0]) / (2 * space[1]) + 0.5 for k in inside]
-                boxes = {'POSITION': (positions.reshape(-1, 3).min(0), positions.reshape(-1, 3).max(0)),
-                    'OBJECT': inside, 'GENERATED': (numpy.minimum(*spaced), numpy.maximum(*spaced))}
+                boxes = {'POSITION': (low, high), 'OBJECT': inside, 'GENERATED': (numpy.minimum(*spaced),
+                    numpy.maximum(*spaced))}
                 filling = [slotted(ob)[k].material for k in sorted(set(index.tolist())) if k < len(slotted(ob))
                     and (slotted(ob)[k].material or ob.type == 'VOLUME')]
                 kinds = [medium(material, boxes) for material in filling]
