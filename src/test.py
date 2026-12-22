@@ -1250,13 +1250,15 @@ if flex.dlss < 2:
         ('DLSS settings', flex.dlss)
     split.flex_preview_denoiser = 'OPTIX'
 module['quality'] = lambda scene, viewport: quality(scene, False)
-# Cycles' light paths, the viewport's and renders' alike, as Blender holds them, each count at most the walk's; their
-# panels drawn for Flex
+# Cycles' light paths, the viewport's and renders' alike, as Blender holds them, each kind's count at most the walk's and
+# a path's at most 30 with ReSTIR alone; their panels drawn for Flex
 untouched, lit = bpy.data.scenes.new('untouched'), new('lit')
 lit.cycles.diffuse_bounces = 40
-assert flex.light_paths(untouched) == (12, 4, 4, 12, 0, 8) and flex.light_paths(lit) == (16, 30, 30, 30, 30, 30) \
-    and flex.settings(lit, True, 'VULKAN', 8, 8)[3:12] == (16, 1, 0, 512, 30, 30, 30, 30, 30) \
+assert flex.light_paths(untouched) == (12, 4, 4, 12, 0, 8) and flex.light_paths(lit) == (16, 31, 30, 30, 30, 30) \
+    and flex.settings(lit, True, 'VULKAN', 8, 8)[3:12] == (16, 1, 0, 512, 31, 30, 30, 30, 30) \
     and all(getattr(bpy.types, name).poll(context) for name in flex.LIGHT_PATH_PANELS), 'light paths'
+lit.cycles.max_bounces = 1024
+assert [flex.light_paths(lit, restir)[0] for restir in (False, True)] == [1024, 30], 'bounces without and with ReSTIR'
 bpy.data.scenes.remove(untouched)
 # A scene saved before the viewport's copies opens with them as the settings it was traced with
 saved, path = new('saved'), bpy.app.tempdir + 'saved.blend'
