@@ -27,7 +27,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, SUBSURFACE, FOG_SKY, DEEP };
+    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH, SUBSURFACE, FOG_SKY, DEEP };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -40,8 +40,9 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
 // the start of a material's program whose Mix and Add Shaders keep several, which shading passes; IES an IES profile's
 // intensity along a vector, its counts, wrap flags, angles and intensities floats from texel on; CAMERA_MEDIUM, which no
 // program takes, a scene with a volume or a world volume the camera may start in; DENSE a material's density, of a
-// volume or subsurface scattering, without which a scene compiles no medium; SUBSURFACE, last, the mark of a medium of
-// subsurface scattering, on its phase
+// volume or subsurface scattering, without which a scene compiles no medium; ROUGH_GLASS a share transmitted by a rough
+// surface, without which none meets its facets again; METAL a material's metal, which only CUDA's programs of one scene fold;
+// SUBSURFACE, last, the mark of a medium of subsurface scattering, on its phase
 struct Op { Code code; float3 value; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 static const uint CODE = 255;
@@ -817,6 +818,9 @@ float footprint(Scene* scene, Ray ray, float3 position, bool world) { // The wor
         CASE(COAT) break;
         CASE(SUBSURFACE) break;
         CASE(DENSE) break;
+        CASE(ROUGH_GLASS) break;
+        CASE(METAL) break;
+        CASE(RAY_LENGTH) break;
         CASE(CLOSURES) break;
         CASE(HAIR) stack[top - 1] = normalize(transform(scene, tbn[0], 1, info)) * stack[top - 1].x; break; // Its fiber
         CASE(UV) stack[top++] = float3(at.u, at.v, 0); break;
