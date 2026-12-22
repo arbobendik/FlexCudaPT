@@ -464,6 +464,37 @@ for kind, options, values, share in (*(('Voronoi', dict(voronoi_dimensions=n, fe
             high, seen.min(0), seen.max(0))
         assert seen.max() >= share * high.max(), ('texture tight', tag, high, seen.max(0))
 bpy.data.objects.remove(texturing)
+# Nodes and outputs Flex does not know are named by the render's report, once each, in a group by the group: not muted
+# ones, known ones, or a volume's attribute of a grid it lacks
+sources = bpy.data.materials.new('skipping'), bpy.data.node_groups.new('skipping group', 'ShaderNodeTree')
+sources[1].interface.new_socket('Value', in_out='OUTPUT', socket_type='NodeSocketFloat')
+puts = {}
+for tree, kind, name, output, target in ((sources[0].node_tree, 'TexGabor', 'cells', 'Value', 'Roughness'),
+        (sources[0].node_tree, 'Bevel', 'muted', 'Normal', 'Normal'), (sources[0].node_tree, 'NewGeometry', 'geometry',
+        'Pointiness', 'Metallic'), (sources[0].node_tree, 'Value', 'value', 'Value', 'IOR'), (sources[1], 'Wireframe',
+        'wires', 'Factor', None), (sources[0].node_tree, 'Attribute', 'flow', 'Fac', 'Alpha')):
+    puts[name] = tree.nodes.new(f'ShaderNode{kind}')
+    puts[name].name, puts[name].mute = name, name == 'muted'
+    if target: tree.links.new(puts[name].outputs[output], tree.nodes['Principled BSDF'].inputs[target])
+puts['flow'].attribute_name = 'flow'
+sources[1].links.new(puts['wires'].outputs[0], sources[1].nodes.new('NodeGroupOutput').inputs[0])
+tree = sources[0].node_tree
+(grouped := tree.nodes.new('ShaderNodeGroup')).node_tree = sources[1]
+tree.links.new(grouped.outputs[0], tree.nodes['Principled BSDF'].inputs['Coat Weight'])
+tree.links.new(tree.nodes.new('ShaderNodeVolumeScatter').outputs[0], tree.nodes['Material Output'].inputs['Volume'])
+(lacking := tree.nodes.new('ShaderNodeAttribute')).attribute_name = 'density'
+tree.links.new(lacking.outputs['Fac'], tree.nodes['Volume Scatter'].inputs['Density'])
+module['SKIPPED'].clear()
+for name in ('Surface', 'Volume'):
+    module['SIDE']['volume'] = name == 'Volume'
+    module['resolve'](tree.nodes['Material Output'].inputs[name])
+module['SIDE']['volume'] = False
+said, engine = [], types.SimpleNamespace(skipped=set())
+engine.report = lambda kind, text: said.append((kind, text))
+for _ in range(2): module['Flex'].name_skipped(engine)
+assert len(said) == 1 and said[0][0] == {'WARNING'} and set(said[0][1].split('place: ')[1].split(', ')) == {
+    "'cells' of 'skipping'", "'geometry' (Pointiness) of 'skipping'", "'wires' of 'skipping group'",
+    "'flow' (Factor) of 'skipping'"}, ('skipped nodes', said)
 # A grid read in a majorant cell past its active box reads its nearest face's voxels, as the renderer extends its faces:
 # a ramp of 4 voxels 1 to 4 along x at the generated point, over the cell [1.5, 2] past it, at most the last voxel's 4
 ramped = module['Grid'](numpy.arange(1, 5, dtype='f'), [4, 1, 1], ('GENERATED',))
