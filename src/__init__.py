@@ -3636,10 +3636,10 @@ class Flex(bpy.types.RenderEngine):
                 if (filled := numpy.flatnonzero(numpy.isin(index, [k for k, slot in enumerate(slotted(ob)) if ob.type
                         == 'VOLUME' or slot.material and (out := slot.material.node_tree.get_output_node('CYCLES'))
                         and out.inputs['Volume'].is_linked]))).size:
-                    positions = transformed(point.reshape(-1, 3), instance.matrix_world).reshape(-1, 3, 3)
+                    positions = transformed(co, instance.matrix_world)
                     normals = turned(normal, instance.matrix_world)
-                    volumes[i] = BVHTree.FromPolygons(positions.reshape(-1, 3).tolist(),
-                        numpy.arange(3 * len(positions)).reshape(-1, 3).tolist()), int(filled[0])
+                    volumes[i] = BVHTree.FromPolygons(positions.tolist(), corner.reshape(-1, 3).tolist()), int(filled[0])
+                    positions = positions.take(corner, 0).reshape(-1, 3, 3)
                 uv = uv.reshape(-1, 2).take(loops, 0).reshape(-1, 3, 2)
                 orco = orco.take(corner, 0).reshape(-1, 3, 3)
                 color = color.reshape(-1, 3, 4)
