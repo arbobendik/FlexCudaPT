@@ -4891,6 +4891,27 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     assert counts[-1] == scene.flex_samples, ('emitters changed, traced anew', preferences.device, counts)
 glow.id_data.animation_data_clear()
 glow.default_value = 0
+# A cube before black: the pixels its outline covers partly reuse as much light as they have alone, the camera still,
+# where history dropped by the samples that missed the cube left them darker by a tenth and more
+scene.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
+bpy.data.objects['reused floor'].hide_render = True
+for animated in bpy.data.objects: animated.animation_data_clear()
+scene.frame_end, scene.flex_reuse_samples = 8, 1
+for frame in range(1, 9):
+    hidden.inputs['Roughness'].default_value = 1 - 0.01 * frame  # Its steps alone, for the scene to change
+    hidden.inputs['Roughness'].keyframe_insert('default_value', frame=frame)
+for preferences.device in ('OPTIX', 'VULKAN'):
+    scene.flex_samples = 1024
+    alone, light = render().mean(-1), []
+    lit = numpy.pad(alone > 1e-4, 1)
+    edge = lit[1:-1, 1:-1] & ~(lit[:-2, 1:-1] & lit[2:, 1:-1] & lit[1:-1, :-2] & lit[1:-1, 2:])
+    for scene.flex_samples in range(16, 28):  # Each another first frame, whose reservoirs the others start from
+        bpy.ops.render.render(animation=True, scene=scene.name)
+        assert reusing[-1] == 1, ('outline reuses', preferences.device, reusing[-1])
+        light += [numpy.array(bpy.data.images.load(scene.render.frame_path(frame=frame)).pixels).reshape(SIZE, SIZE, 4)[
+            edge, :3].sum() / 3 / alone[edge].sum() for frame in range(3, 9)]
+    print('OUTLINE REUSED', preferences.device, edge.sum(), numpy.mean(light), numpy.reshape(light, (12, -1)).mean(1))
+    assert abs(numpy.mean(light) - 1) < 0.06, ('outline reused', preferences.device, numpy.mean(light))
 flex.Flex.answer, preferences.device = answer, device
 
 # An orthographic view projects in parallel: two unit squares, one 3 units further, cover alike (64 / 3)^2 pixels in a
