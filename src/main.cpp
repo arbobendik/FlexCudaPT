@@ -461,6 +461,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             || params.ops[IES >> 6] >> (IES & 63) & 1 // Or an IES profile
             || params.ops[FILM >> 6] >> (FILM & 63) & 1 // Or a transparent film
             || params.ops[OCCLUSION >> 6] >> (OCCLUSION & 63) & 1 // Or ambient occlusion
+            || params.ops[PASSED >> 6] >> (PASSED & 63) & 1 // Or passes beside its picture
             || params.ops[MANIFOLD >> 6] >> (MANIFOLD & 63) & 1;
     };
     const auto begin = [&](Tier& tier) { // Its module created: its compile's first task
