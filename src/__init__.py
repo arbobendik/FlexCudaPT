@@ -5190,6 +5190,8 @@ class OBJECT_PT_flex_visibility(bpy.types.Panel):  # An object's visibility the 
         rays = self.layout.column(heading='Ray Visibility')
         rays.prop(context.object, 'visible_camera', text='Camera')
         rays.prop(context.object, 'visible_shadow', text='Shadow')
+        if context.object.type != 'LIGHT':  # A lamp's, which Flex passes over
+            for kind in KINDS[:3]: rays.prop(context.object, 'visible_' + kind, text=kind.capitalize())
 
 class WORLD_PT_flex(bpy.types.Panel):  # The world's settings of the Flex engine
     bl_label = 'Flex'
