@@ -1027,14 +1027,14 @@ GLOW_COLLISIONS = 4
 def limitless(material, boxes):  # Of such a volume, the first node of no largest value of those it is made of, as words
     def first(socket):  # Its node where its value is limitless and none of its inputs' is
         link = fed(socket)
-        if not link or socket.type != 'SHADER' and all(numpy.isfinite(v).all() for v in bounds(fold(resolve(socket)),
-                boxes, {})): return None
+        if not link or socket.type != 'SHADER' and all(numpy.isfinite(v).all() for v in bounds(fold(unanimated(resolve(
+                socket))), boxes, {})): return None
         inner = next(filter(None, map(first, link.from_node.inputs)), None)
         return inner or (link.from_node if socket.type != 'SHADER' else None)
     node = first(material.node_tree.get_output_node('CYCLES').inputs['Volume'])
     return f": node '{node.name}' reaches any value, so limit it by a Clamp node after it" if node else ''
 def medium(material, boxes):
-    absorption, density, scatter, glow = MEDIA.get(media_key(material), (0, 0, 0, 0))
+    absorption, density, scatter, glow = map(unanimated, MEDIA.get(media_key(material), (0, 0, 0, 0)))
     extinction = 'SUBTRACT', ('ADD', scatter, 1), absorption  # Over the density
     # Principled Volume's, s + k max(0, 1 - s) of its color s and k = 1 - A, bounded as max(s, k + s (1 - k)): equal
     # for k in [0, 1], above it elsewhere, of s once, so tight for a constant k, where its parts bounded apart lose that
