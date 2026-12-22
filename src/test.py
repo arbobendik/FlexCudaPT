@@ -883,6 +883,8 @@ swatch = bpy.data.node_groups.new('colored', 'ShaderNodeTree')
 swatch.interface.new_socket('Color', in_out='OUTPUT', socket_type='NodeSocketColor')
 swatch.links.new(swatch.nodes.new('ShaderNodeRGB').outputs[0], swatch.nodes.new('NodeGroupOutput').inputs[0])
 (grouped := beyond.nodes.new('ShaderNodeGroup')).node_tree = swatch
+# A new Principled: the one above is left transmitting, whose rest of the weight a black Diffuse takes
+beyond.links.new(beyond.nodes.new('ShaderNodeBsdfPrincipled').outputs[0], faded.inputs[1])
 for node in (beyond.nodes.new('ShaderNodeRGB'), grouped):
     beyond.links.new(node.outputs[0], faded.inputs[2])
     mixed = module['weighed'](module['closures'](beyond.nodes['Material Output'].inputs['Surface']))
