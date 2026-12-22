@@ -3614,6 +3614,7 @@ class Flex(bpy.types.RenderEngine):
             or update.is_updated_transform and not camera(update) or isinstance(update.id, bpy.types.Image))
             for update in updates)
         self.visible, self.tints = None, tints  # Until piped: an export that raises exports anew next
+        tagged = {update.id.original for update in updates if isinstance(update.id, bpy.types.Material)}
         # The files of its materials' images, read ahead in threads, as Blender decodes one after another; Blender reads
         # those of other kinds, packed, tiled or missing, edited or decoded already, and those whose alpha it changes
         AHEAD.clear()
@@ -3914,7 +3915,9 @@ class Flex(bpy.types.RenderEngine):
             recording, at = (shaded or keeping) and not GRIDS, spots()
             context = recording and (material, filler, SEALING['closed'], material in subsurface, dict(current))
             key = shaded and recording and keyed(*context)
-            if key in kept and kept[key][0] == at:
+            # Not where Blender evaluated its nodes anew, whose copies its row holds are freed: a ramp's or curves'
+            # values are no part of its key
+            if key in kept and kept[key][0] == at and getattr(material, 'original', None) not in tagged:
                 lists, dicts, sets, made, row, baked[0] = kept[key][1:]
                 for target, items in zip((ops, aside[0], bakes, placed, again), lists): target.extend(items)
                 for target, items in zip(ledgers(), dicts): target.update(items)
