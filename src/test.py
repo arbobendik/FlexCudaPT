@@ -763,11 +763,35 @@ for node, socket in ((value, faded.inputs[0]), (beyond.nodes.new('ShaderNodeEmis
 for value.outputs[0].default_value, due in ((1.5, 0), (-0.5, 1), (0.25, 0.75)):
     glow = module['fold'](module['resolve'](beyond.nodes['Material Output'].inputs['Surface'])[4])
     assert numpy.allclose(glow, due), ('factor beyond', value.outputs[0].default_value, glow)
-# So does a muted Fresnel's, which passes its IOR of 1.5 on
+# So does a muted Fresnel's, which passes its IOR of 1.5 on, as linked
 (muted := beyond.nodes.new('ShaderNodeFresnel')).mute = True
+value.outputs[0].default_value = 1.5
+beyond.links.new(value.outputs[0], muted.inputs['IOR'])
 beyond.links.new(muted.outputs[0], faded.inputs[0])
 glow = module['fold'](module['resolve'](beyond.nodes['Material Output'].inputs['Surface'])[4])
 assert numpy.allclose(glow, 0), ('muted factor beyond', glow)
+# An input keeps its own value where its link begins at nothing, through reroutes and muted nodes, whose own inputs'
+# values do not count, as Blender drops such links, and a texture its default point; and no such node is named
+def dangling():
+    nodes, links = (tree := bpy.data.materials.new('dangling').node_tree).nodes, tree.links
+    unread, raised, rough = (nodes.new(f'ShaderNode{kind}') for kind in ('UVMap', 'Math', 'BsdfPrincipled'))
+    unread.mute, unread.uv_map, raised.mute, raised.inputs[0].default_value = True, 'none', True, 0.3
+    rough.inputs['Roughness'].default_value = 0.7
+    links.new(unread.outputs[0], (first := nodes.new('NodeReroute')).inputs[0])
+    (read := nodes.new('ShaderNodeTexImage')).image = bpy.data.images.new('dangling', 1, 1)
+    links.new(read.outputs[0], (taker := nodes.new('ShaderNodeMath')).inputs[0])
+    key = lambda: module['expression_key'](module['resolve'](taker.inputs[0]))
+    own, value = key(), lambda: module['fold'](module['resolve'](rough.inputs['Roughness']))
+    module['SKIPPED'].clear()
+    for source in (raised, unread, first, nodes.new('NodeReroute')):
+        links.new(source.outputs[0], rough.inputs['Roughness']), links.new(source.outputs[0], read.inputs[0])
+        assert numpy.allclose(value(), 0.7) and key() == own, ('fed by nothing', source.name, value())
+    links.new(first.outputs[0], raised.inputs[0]), links.new(raised.outputs[0], rough.inputs['Roughness'])
+    assert numpy.allclose(value(), 0.7) and not module['SKIPPED'], ('fed by nothing twice', value(), module['SKIPPED'])
+    links.new(nodes.new('ShaderNodeValue').outputs[0], first.inputs[0])
+    nodes['Value'].outputs[0].default_value = 0.2
+    assert numpy.allclose(value(), 0.2), ('fed through a reroute and a muted node', value())
+dangling()
 # And a linked Alpha, as Cycles': of 1.5, or -0.5, a Principled glowing by 2 covers and glows whole, or not at all, and
 # mixed by half with a Transparent has half the weight, or none, the other shares passing
 (solid := beyond.nodes.new('ShaderNodeBsdfPrincipled')).inputs['Emission Strength'].default_value = 2
