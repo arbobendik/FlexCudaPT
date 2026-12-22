@@ -879,6 +879,29 @@ def bounds(expression, boxes, memo):
             columns = [product([v[..., k:k + 1] for v in parts[0]], 2 * (OPS[name](axis, *map(triple, operands[1:])),))
                 for k, axis in enumerate(numpy.eye(3))]
             box = tuple(map(sum, zip(*columns)))
+    elif name in ('RGB_TO_HSV', 'RGB_TO_HSL'):  # Its hue within 1, its saturation too of a color none negative, of HSL
+        # none above 1, for HSV 1 - min / max
+        (least, high), (low, most) = ([v.min(-1) for v in parts[0]], [v.max(-1) for v in parts[0]])
+        zero, one = numpy.zeros_like(low), numpy.ones_like(low)
+        if name == 'RGB_TO_HSV':
+            value, positive = (low, most), least >= 0
+            tints = (1 - numpy.where(low > 0, numpy.minimum(high / low, 1), 1),
+                1 - numpy.where(most > 0, least / most, 1))
+        else:
+            value, positive = [numpy.minimum((least + low) / 2, 1), numpy.minimum((high + most) / 2, 1)], (least >= 0) \
+                & (most <= 1)
+            tints = zero, one
+        box = [numpy.stack(v, -1) for v in zip((zero, one), pick(positive, tints, (-math.inf, math.inf)), value)]
+    elif name in ('HSV_TO_RGB', 'HSL_TO_RGB'):  # v (1 - s w), and l + (w - 1 / 2) s (1 - |2 l - 1|), over w in [0, 1]
+        s, v = ([x[..., k:k + 1] for x in parts[0]] for k in (1, 2))
+        if name == 'HSV_TO_RGB':
+            faded = product(s, (0, 1))
+            box = product(v, (1 - faded[1], 1 - faded[0]))
+        else:
+            most = numpy.maximum(*map(abs, s)) / 2
+            box = hull(*(l + sign * most * abs(1 - abs(2 * l - 1)) for l in (*v, numpy.clip(0.5, *v))
+                for sign in (1, -1)))
+        box = [numpy.repeat(x, 3, -1) for x in box]
     elif name == 'LESS_THAN': box = numpy.zeros(3), numpy.ones(3)  # A comparison
     elif name == 'SELECT': box = numpy.minimum(parts[1][0], parts[2][0]), numpy.maximum(parts[1][1], parts[2][1])
     else: box = unbounded
