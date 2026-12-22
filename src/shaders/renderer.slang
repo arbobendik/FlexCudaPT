@@ -28,7 +28,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, OCCLUSION, SHADOWLESS, ROUGH_DIFFUSE,
-    OUTPUTS, FILM };
+    OUTPUTS, FILM, SUBSURFACE };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -45,7 +45,8 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
 // of rays about a normal that leave the hit for a distance unblocked, by its own object alone where asked;
 // SHADOWLESS, which no program takes, a scene with an object shadow rays pass by or a lamp casting none
 // ROUGH_DIFFUSE the diffuse's roughness, beside the specular's in its slot;
-// OUTPUTS, which no program takes, a render giving passes beside its picture; FILM, none either, a transparent film
+// OUTPUTS, which no program takes, a render giving passes beside its picture; FILM, none either, a transparent film;
+// SUBSURFACE, which no program takes, a scene with subsurface scattering, whose walk is compiled in
 struct Op { Code code; float3 value; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 static const uint CODE = 255;
@@ -2293,6 +2294,7 @@ struct VkScene : IScene {
     }
     bool cameraMediaUsed() { return used(CAMERA_MEDIUM); }
     bool mediaUsed() { return used(DENSE); }
+    bool subsurfaceUsed() { return used(SUBSURFACE); }
     // The volume alone a ray leaving one alone through the face of hit enters: its parent's, NONE for none
     uint outsideAlone(FKHit hit) { return scene.instances[hit.instance_index].parent; }
     FKMedium cameraMedium(float3 direction, float distance, out uint2 filling) {
