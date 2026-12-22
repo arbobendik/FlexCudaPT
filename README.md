@@ -5,8 +5,8 @@ C++, CUDA and Slang. It reuses paths across pixels and samples with NVIDIA's ReS
 shades with FlexLight's BSDF, which makes it about 4x faster than Cycles and lets it converge around 60x faster in equal
 time.
 
-Requires an RTX GPU or a GPU with Vulkan ray queries, CUDA, the Vulkan headers and loader, Blender, Python 3, Make, Git,
-curl and xxd. The first build fetches the [OptiX 9.1 headers](https://github.com/NVIDIA/optix-dev/tree/v9.1.0) and
+Requires an RTX GPU or a GPU with Vulkan ray queries, CUDA, the Vulkan headers and loader, Blender, Python 3, Make, Git
+and curl. The first build fetches the [OptiX 9.1 headers](https://github.com/NVIDIA/optix-dev/tree/v9.1.0) and
 [Slang 2026.19](https://github.com/shader-slang/slang/releases/tag/v2026.19).
 
 ```sh
