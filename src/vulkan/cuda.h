@@ -272,6 +272,21 @@ inline CUresult cuMemFree(CUdeviceptr ptr) {
     return 0;
 }
 
+inline CUresult cuMemGetInfo(size_t* free, size_t* total) { // Of the device's own memory, all where it tells no budget
+    if (!vulkan.physical) return VK_ERROR_INITIALIZATION_FAILED;
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+    VkPhysicalDeviceMemoryProperties2 memory{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2,
+        .pNext = &budget};
+    vkGetPhysicalDeviceMemoryProperties2(vulkan.physical, &memory);
+    const uint32_t heap = memory.memoryProperties.memoryTypes[memoryType(~0u, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)]
+        .heapIndex;
+    *total = memory.memoryProperties.memoryHeaps[heap].size;
+    const size_t most = budget.heapBudget[heap];
+    *free = most ? most - std::min(most, size_t(budget.heapUsage[heap])) : *total;
+    return VK_SUCCESS;
+}
+
 inline CUresult cuMemGetAddressRange(CUdeviceptr* base, size_t* bytes, CUdeviceptr ptr) {
     const auto [allocation, offset] = find(ptr);
     *bytes = allocation.bytes;
