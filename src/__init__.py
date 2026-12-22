@@ -2373,6 +2373,22 @@ def animated(socket):  # Whether the socket's value is keyframed or driven, whic
     bag = data and data.action and anim_utils.action_get_channelbag_for_slot(data.action, data.action_slot)
     return bool(data and (data.drivers.find(path) or bag and bag.fcurves.find(path)))
 
+def unit(socket, groups):  # Whether its value stays within 0 and 1, by the output linked, or by its bounds
+    node, name = next(((link.from_node, link.from_socket.name) for link in socket.links if link.is_valid and not (
+        link.is_muted or link.from_node.mute)), (None, ''))
+    if node and (node.type == 'FRESNEL' or node.type == 'LAYER_WEIGHT' and not node.inputs['Normal'].is_linked or
+        (node.type, name[:3]) in (('NEW_GEOMETRY', 'Bac'), ('LIGHT_PATH', 'Is ')) or node.type == 'TEX_IMAGE' and
+        node.image and node.image.source == 'FILE' and node.image.file_format == 'PNG' and not node.image.is_dirty and
+        node.image.colorspace_settings.name in ('sRGB', 'Non-Color')): return True
+    if node and node.type == 'MIX' and node.clamp_factor and node.data_type in ('FLOAT', 'RGBA') and node.blend_type \
+            == 'MIX':  # Between its two
+        return all(unit(input, groups) for input in node.inputs if input.enabled and input.name in 'AB')
+    value = fold(resolve(socket, groups))
+    if any(isinstance(x, ImageRead) and x.node.image and x.node.image.is_float for e in walked([value]) for x in e[1:]):
+        return False  # Its pixels, which its bounds take, too many to read at each export
+    box = bounds(value, {}, {})
+    return box is not None and (box[0] >= 0).all() and (box[1] <= 1).all()
+
 def resolve(socket, groups=()):
     link = next((link for link in socket.links  # Invalid links close a cycle
         if link.is_valid and not (socket.is_output or link.is_muted)), None)
@@ -2398,7 +2414,9 @@ def resolve(socket, groups=()):
         value = resolve(inner.inputs[index], (*groups, node))
     elif node.type in NODES:
         inputs = [resolve(input, groups) for input in node.inputs if input.enabled]
-        if node.type == 'MIX_RGB' or node.type == 'MIX' and node.clamp_factor: inputs[0] = clamp(inputs[0])
+        # A shader mix's factor too, but one within 0 and 1
+        if node.type == 'MIX_RGB' or node.type == 'MIX' and node.clamp_factor or node.type == 'MIX_SHADER' and \
+                not unit(node.inputs[0], groups): inputs[0] = clamp(inputs[0])
         value = NODES[node.type](node, inputs, index)
         if node.type in ('MATH', 'MIX_RGB') and node.use_clamp or node.type == 'MIX' and node.clamp_result:
             value = clamp(value)

@@ -414,6 +414,21 @@ module['SIDE']['volume'] = False
 shaded = module['shaded'](swapped(module['fold'](('MULTIPLY', scatter, density))), numpy.array([[0.25, 0.5]]), {None:
     None}, {})
 assert numpy.allclose(shaded, 0.75), ('volumes summed by a linked factor', shaded)
+# A Mix Shader's linked factor counts within 0 and 1 alone, as shares do: of 1.5, or -0.5, it leaves an emission of 1
+# faded with a transparent surface 0, or 1, never below or above
+beyond = bpy.data.materials.new('factor beyond').node_tree
+faded, value = beyond.nodes.new('ShaderNodeMixShader'), beyond.nodes.new('ShaderNodeValue')
+for node, socket in ((value, faded.inputs[0]), (beyond.nodes.new('ShaderNodeEmission'), faded.inputs[1]),
+        (beyond.nodes.new('ShaderNodeBsdfTransparent'), faded.inputs[2]),
+        (faded, beyond.nodes['Material Output'].inputs['Surface'])): beyond.links.new(node.outputs[0], socket)
+for value.outputs[0].default_value, due in ((1.5, 0), (-0.5, 1), (0.25, 0.75)):
+    glow = module['fold'](module['resolve'](beyond.nodes['Material Output'].inputs['Surface'])[4])
+    assert numpy.allclose(glow, due), ('factor beyond', value.outputs[0].default_value, glow)
+# So does a muted Fresnel's, which passes its IOR of 1.5 on
+(muted := beyond.nodes.new('ShaderNodeFresnel')).mute = True
+beyond.links.new(muted.outputs[0], faded.inputs[0])
+glow = module['fold'](module['resolve'](beyond.nodes['Material Output'].inputs['Surface'])[4])
+assert numpy.allclose(glow, 0), ('muted factor beyond', glow)
 
 gpu.init()
 bpy.context.window.scene = scene
