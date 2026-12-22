@@ -8030,7 +8030,7 @@ with tempfile.TemporaryDirectory() as natives:
 
 # A renderer as a viewport's leaves its op set; as the add-on starts after an update, its stand-in is compiled into the
 # cache, here an empty one, and the update noted, so that the next start has nothing to do
-with tempfile.TemporaryDirectory() as cold, tempfile.TemporaryDirectory() as updated:
+with tempfile.TemporaryDirectory() as cold, tempfile.TemporaryDirectory() as renewed:
     cache_was, os.environ['OPTIX_CACHE_PATH'], preferences.device = os.environ.get('OPTIX_CACHE_PATH'), cold, 'OPTIX'
     scene = opened('recent sets', (0, 0, 0))
     scene.camera = add(bpy.data.cameras.new('recent sets'), (0, 0, 2))
@@ -8043,23 +8043,23 @@ with tempfile.TemporaryDirectory() as cold, tempfile.TemporaryDirectory() as upd
     kept = open(os.path.join(cold, 'flex-sets')).read().split('\n')
     def started():  # Seconds the add-on's start takes, and the cache's size after it
         start = time.monotonic()
-        assert not subprocess.run((flex.BINARY, 'sets'), env={**os.environ, 'OPTIX_CACHE_PATH': updated}).returncode
-        return time.monotonic() - start, sum(entry.stat().st_size for entry in os.scandir(updated))
-    open(os.path.join(updated, 'flex-sets'), 'w').write('\n'.join(('before', *kept[1:])))
+        assert not subprocess.run((flex.BINARY, 'sets'), env={**os.environ, 'OPTIX_CACHE_PATH': renewed}).returncode
+        return time.monotonic() - start, sum(entry.stat().st_size for entry in os.scandir(renewed))
+    open(os.path.join(renewed, 'flex-sets'), 'w').write('\n'.join(('before', *kept[1:])))
     warmed, idle = started(), started()
     print('RECENT SETS', kept, warmed, idle, flush=True)
-    assert len(kept) == 3 and open(os.path.join(updated, 'flex-sets')).read().split('\n') == kept, 'recent sets'
+    assert len(kept) == 3 and open(os.path.join(renewed, 'flex-sets')).read().split('\n') == kept, 'recent sets'
     assert warmed[1] > 1 << 20 and idle[1] == warmed[1] and idle[0] < 1, ('recent sets compiled', warmed, idle)
     # Such a renderer takes that stand-in from the cache, where a hit sets an entry's time anew, compiling none
     def entries():  # OptiX's cache: each entry's key, of its PTX's length first, and time
-        with contextlib.closing(sqlite3.connect(os.path.join(updated, 'optix7cache.db'))) as cache:
+        with contextlib.closing(sqlite3.connect(os.path.join(renewed, 'optix7cache.db'))) as cache:
             return dict(cache.execute('select key, timestamp from cache_info'))
     before, since = entries(), int(time.time())
     time.sleep(1.1)  # Times in whole seconds
-    os.environ['OPTIX_CACHE_PATH'] = updated
+    os.environ['OPTIX_CACHE_PATH'] = renewed
     render()
     after, flex.subprocess = entries(), awaiting
-    for pid in subprocess.run(('pgrep', '-f', f'{cold}|{updated}'), capture_output=True, text=True).stdout.split():
+    for pid in subprocess.run(('pgrep', '-f', f'{cold}|{renewed}'), capture_output=True, text=True).stdout.split():
         os.kill(int(pid), 9)  # The helpers these renders left, of these directories' paths alone
     length = lambda key: key.split('-')[1]
     print('RECENT SET TAKEN', before, after, since, flush=True)
@@ -8474,3 +8474,36 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     assert numpy.allclose(means[1], means[0], rtol=0.02) and 0 < noises[1] < noises[0] / 2, ('starting guesses',
         preferences.device, means, noises)
 preferences.device = device
+
+# What an animation changes of a lamp's shadow, of an object's hiding and color and of a material's pass index, which
+# Blender reports as a change of shading alone, reaches an engine kept from the frame before: all anew, and an object's
+# color beside a material's value as its info, before the steps
+scene = opened('kept looks')
+scene.camera = add(bpy.data.cameras.new('kept looks'), (0, 0, 3))
+lamp = add(bpy.data.lights.new('kept looks', 'SUN'), (0, 0, 2)).data
+tinted = shape('looks floor', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0))
+told, info = tinted.id_data, tinted.id_data.nodes.new('ShaderNodeObjectInfo')
+told.links.new(info.outputs['Color'], tinted.inputs['Base Color'])
+told.links.new(info.outputs['Material Index'], tinted.inputs['Roughness'])
+floor, material = bpy.data.objects['looks floor'], bpy.data.materials['looks floor']
+kept = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)
+kept.start = lambda graph, keeping=False: Viewport.engine.start(kept, graph, keeping)
+def piped(*ids, moved=False):  # What the kept engine pipes once Blender reports the ids, changed in shading alone, or
+    # the first moved
+    bpy.context.view_layer.update()
+    graph = updated(bpy.context.evaluated_depsgraph_get(), ids[0], is_updated_transform=moved)
+    graph.updates += [types.SimpleNamespace(id=id, is_updated_geometry=False, is_updated_transform=False) for id in
+        ids[1:]]
+    kept.requests = io.BytesIO()
+    kept.start(graph, True)
+    return kept.requests.getvalue()
+kept.start(bpy.context.evaluated_depsgraph_get(), True)
+for changed, name, value in ((lamp, 'use_shadow', False), (material, 'pass_index', 3), (floor, 'hide_render', True),
+        (floor, 'hide_render', False)):
+    setattr(changed, name, value)
+    sent = piped(changed)
+    assert sent[:4] == struct.pack('<I', flex.SCENE), ('kept looks', name, value, sent[:4])
+floor.color, tinted.inputs['IOR'].default_value = (0.25, 0.5, 0.75, 1), 1.7
+sent = piped(floor, material)
+assert sent[:4] == struct.pack('<I', flex.UPDATE) and struct.pack('<5f', *floor.color, 0) in sent, 'kept color'
+assert piped(material)[:4] == struct.pack('<I', flex.STEPS), 'kept color as last piped'

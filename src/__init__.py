@@ -3455,6 +3455,7 @@ class Flex(bpy.types.RenderEngine):
         super().__init__(source)
         if source is self: return
         self.visible = None  # Names of the instances the renderer was last started on, none before
+        self.tints = {}  # Of each object the renderer was last started on, its color and pass index
         self.skipped = set()  # Of SKIPPED, those reported
         self.fallen = []  # Why the last view was path traced where bidirectional tracing was asked, as reported
         self.slots = {}  # First triangle, triangle count and key of each instance exported, by its index
@@ -3517,11 +3518,17 @@ class Flex(bpy.types.RenderEngine):
         visible = [], {}, {}  # And the attributes its materials read by name, which its triangles carry
         naming, meshes = {material: (names, []) for material in bpy.data.materials if (names := {asked_name(node)
             for node in nodes_of(material)} - {''})}, set()
+        tints = {}  # Each object's color and pass index, which its info tells: another, piped with it as if it moved
         for instance in depsgraph.object_instances:
             ob = instance.object
             visible[0].append(ob.name)
-            if ob.name not in visible[1]: visible[1][ob.name] = (ob.visible_camera, ob.visible_shadow, *(slot.material
-                and slot.material.name for slot in ob.material_slots))
+            if ob.name not in visible[1]:  # Its materials' pass indices, whether renders hide it or its instancer and a
+                # lamp's shadow too, whose animation Blender reports as a change of shading alone
+                slots = [slot.material for slot in ob.material_slots]
+                visible[1][ob.name] = (ob.visible_camera, ob.visible_shadow, *(m and m.name for m in slots), *(m and
+                    m.pass_index for m in slots), ob.hide_render, ob.show_instancer_for_render, ob.type == 'LIGHT'
+                    and ob.data.use_shadow)
+                tints[ob.name] = *ob.color, ob.pass_index
             # Each mesh of an object, as geometry nodes instance several under its name
             if naming and ob.data and (at := (ob.name, ob.data.as_pointer())) not in meshes:
                 meshes.add(at)
@@ -3594,7 +3601,7 @@ class Flex(bpy.types.RenderEngine):
             bpy.types.Camera, bpy.types.Object, bpy.types.Action, bpy.types.Image)) and not update.is_updated_geometry
             and not update.is_updated_transform]
         moved = same and all(isinstance(update.id, (bpy.types.Scene, bpy.types.Camera, bpy.types.Object,
-            bpy.types.Action)) or update in retags for update in updates) and (not retags
+            bpy.types.Action)) or update in retags for update in updates) and (not retags or tints != self.tints
             or any(update.is_updated_transform and not camera(update) for update in updates)) and changed
         # Materials' values alone changed, as an animated one's by frame: the steps go anew, while they keep their shape
         # Blender 5.3 also flags an object's geometry where only a value of its material changed: not geometry where
@@ -3606,7 +3613,7 @@ class Flex(bpy.types.RenderEngine):
         shaded = same and self.shape and len(updates) and not moved and all(not (geometric(update)
             or update.is_updated_transform and not camera(update) or isinstance(update.id, bpy.types.Image))
             for update in updates)
-        self.visible = None  # Until piped: an export that raises exports anew next
+        self.visible, self.tints = None, tints  # Until piped: an export that raises exports anew next
         # The files of its materials' images, read ahead in threads, as Blender decodes one after another; Blender reads
         # those of other kinds, packed, tiled or missing, edited or decoded already, and those whose alpha it changes
         AHEAD.clear()
