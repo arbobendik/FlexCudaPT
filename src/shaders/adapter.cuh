@@ -287,6 +287,11 @@ static __device__ unsigned closureSlots() {
 // beside it of each thread of a regenerating launch the pixel and the sample it walks
 struct Told { unsigned pixel, sample; unsigned long long depth; };
 static __device__ Told* told() { return (Told*)(hookScene().outputs + hookScene().width * hookScene().height); }
+#ifdef REGEN_MODULE
+static __device__ void beginTold() { // The thread's first item, of the launch's first sample
+    if (used(OUTPUTS) && hookScene().outputs) told()[threadIndex()].sample = hookScene().frame;
+}
+#endif
 // A render's Depth, as Blender tells it, of what the walk shades as the camera's ray meets it: of the pixel's first
 // sample meeting one, the first surface whose alpha, 1 less the mean it passes of a ray, is the view layer's threshold
 // or more, of any at 0, past volumes' own faces; along the view, a panorama's from the camera
