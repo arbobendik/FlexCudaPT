@@ -74,8 +74,12 @@ PTX += regen extended_regen
 PTX += wave extended_wave
 # The bidirectional raygen alone, a module of its own, compiled by a renderer only for a bidirectional view
 PTX += bdpt extended_bdpt
+# A file's bytes as an array of the name and their count, as xxd -i declares them, but left to the assembler: as numbers,
+# the shaders took the compiler 12 GB
+EMBED = printf 'extern unsigned char $1[];\nunsigned $1_len = %u;\n__asm__(".pushsection .rodata\\n.balign 16\\n$1: \
+.incbin \\"$2\\"\\n.popsection");\n' $$(stat -c %s $2)
 build/shaders.h: $(PTX:%=build/%.ptx)
-	for ptx in $^; do xxd -i $$ptx || exit 1; done > $@
+	{ $(foreach f,$^,$(call EMBED,$(subst /,_,$(subst .,_,$f)),$f);) } > $@
 
 # The same host on Vulkan, which src/vulkan stands in for CUDA and OptiX on
 build/renderer-vulkan: src/main.cpp src/loader.h src/environment.h src/shaders/renderer.h src/vulkan/cuda.h \
@@ -104,16 +108,9 @@ build/vulkan/shaders.h: src/shaders/renderer.slang src/shaders/renderer.h src/sh
 		-entry bidirectional -target spirv -o build/vulkan/bdpt.spv
 	$(SLANGC) -warnings-disable 41035 -O2 -DEXTENDED -DBDPT_ENTRY -Isrc/shaders/flexkernels/bdpt \
 		-Isrc/shaders/flexkernels $< -entry bidirectional -target spirv -o build/vulkan/extended_bdpt.spv
-	xxd -i -n build_shaders_ptx build/vulkan/shaders.spv > $@
-	xxd -i -n build_extended_ptx build/vulkan/extended.spv >> $@
-	xxd -i -n build_queue_ptx build/vulkan/queue.spv >> $@
-	xxd -i -n build_extended_queue_ptx build/vulkan/extended_queue.spv >> $@
-	xxd -i -n build_noise_start_spv src/shaders/flexkernels/noise-start.spv >> $@
-	xxd -i -n build_noise_sweep_spv src/shaders/flexkernels/noise-sweep.spv >> $@
-	xxd -i -n build_temporal_ptx build/vulkan/temporal.spv >> $@
-	xxd -i -n build_extended_temporal_ptx build/vulkan/extended_temporal.spv >> $@
-	xxd -i -n build_bdpt_ptx build/vulkan/bdpt.spv >> $@
-	xxd -i -n build_extended_bdpt_ptx build/vulkan/extended_bdpt.spv >> $@
+	{ $(foreach n,shaders extended queue extended_queue temporal extended_temporal bdpt extended_bdpt, \
+		$(call EMBED,build_$n_ptx,build/vulkan/$n.spv);) $(foreach n,start sweep, \
+		$(call EMBED,build_noise_$n_spv,src/shaders/flexkernels/noise-$n.spv);) } > $@
 	printf '#define build_standin_ptx build_shaders_ptx\n' >> $@ # Its own stand-in: Vulkan has no inlining to undo
 	printf '#define build_standin_ptx_len build_shaders_ptx_len\n' >> $@
 	printf '#define build_extended_standin_ptx build_extended_ptx\n' >> $@
