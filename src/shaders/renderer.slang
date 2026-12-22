@@ -765,6 +765,8 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
     && code != FOOTPRINT && code != IES && code != MANIFOLD \
     && used(code)) // Nor loops, nor a footprint, nor IES profiles, nor manifold caustics
 #endif
+// Asked by the kernels past the namespace, where the macro's names are not known (fkRoughGlassUsed)
+bool frosted() { return used(ROUGH_GLASS); }
 #define PANORAMIC(projection) (used(PANORAMA) && projection.type != 0)
 #define CASE(code) case code: if (!used(code)) break;
 // An operation on a and b, each on the stack, the step's own value or read from a slot; the n on the stack replaced
@@ -1841,10 +1843,14 @@ struct VkScene : IScene {
         Medium medium = Medium(float3(0, 0, 0), extinction);
         uint2 fill = filling;
         uint state = random_state;
+        uint mask = SHADOWS;
+#ifdef BDPT_ENTRY // Bidirectional tracing's inner edges, whose surfaces pass them as a path's ray, as SMS's segments
+        if ((lobe & LOBE_PASSING) != 0) lobe &= ~LOBE_PASSING, mask = 255 & ~LAMPED;
+#endif
         return occluded(scene, ray.origin, ray.unit_direction, l, medium, fill, state,
             Ray(lobe == LOBE_NONE, false, lobe, float(depth), length, width), transmitted,
             left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, light.instance_index != NONE
-            && (scene.materials[lightSlot(light)].opaque & 4) != 0 ? 0 : SHADOWS) ? float3(0, 0, 0)
+            && (scene.materials[lightSlot(light)].opaque & 4) != 0 ? 0 : mask) ? float3(0, 0, 0)
             : transmitted;
     }
     // A surface as SMS's walks read it (manifoldSurfaceAt): without a path's side effects, as a ray arriving along dir
@@ -1885,6 +1891,7 @@ struct VkScene : IScene {
     [ForceInline] bool shadowFirst() { return false; }
     // Whether the world reads Light Path, its sky samples then asked per lobe
     [ForceInline] bool worldReadsPath() { return used(WORLD_PATH); }
+    [ForceInline] bool shadowsApart() { return used(LIGHT_PATH); } // By Is Shadow Ray
     [ForceInline] bool passesSeen() { return used(RAY_LENGTH); } // Its depths' transparent passes from bit 16 on
     bool flagsEscapes() { return false; } // No denoising guides on Vulkan
     [ForceInline] bool manifoldUsed() { return used(MANIFOLD); }
@@ -2018,7 +2025,6 @@ struct VkScene : IScene {
     bool subsurfaceUsed() { return used(SUBSURFACE); }
     bool fogSkyUsed() { return used(FOG_SKY); }
     bool mediaUsed() { return used(DENSE); }
-    bool roughGlassUsed() { return used(ROUGH_GLASS); }
     // The volume alone a ray leaving one alone through the face of hit enters: its parent's, NONE for none
     uint outsideAlone(FKHit hit) { return scene.instances[hit.instance_index].parent; }
     FKMedium cameraMedium(float3 direction, float distance, out uint2 filling) {
@@ -2499,6 +2505,8 @@ export public Material fkClosureMaterial(uint offset, uint k) {
     return fcpt.launch.record.scene.closures[offset + k].material;
 }
 export public float fkClosureWeight(uint offset, uint k) { return fcpt.launch.record.scene.closures[offset + k].weight; }
+// Whether some surface transmits and is rough, whose facets the kernels then bounce light between
+export public bool fkRoughGlassUsed() { return fcpt.frosted(); }
 export public uint fkBlueNoiseSize() {
     const uint size = fcpt.launch.record.scene.noiseSize;
     return size != 0 ? size : 512;
