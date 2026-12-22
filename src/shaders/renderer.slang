@@ -177,6 +177,11 @@ float cospi(float x) { return cos(PI * (x - 2 * round(x / 2))); }
 #define REF(T) inout T
 #define INOUT inout
 #include "shared.h"
+float3 fromHsl(float3 c) {
+    const float3 n = float3(abs(c.x * 6 - 3) - 1, 2 - abs(c.x * 6 - 2), 2 - abs(c.x * 6 - 4));
+    const float chroma = (1 - abs(2 * c.z - 1)) * c.y;
+    return (min(max(n, 0), 1) - 0.5f) * chroma + c.z;
+}
 float3 logarithm(float3 a, float3 b) { return float3(logarithm(a.x, b.x), logarithm(a.y, b.y), logarithm(a.z, b.z)); }
 float3 power(float3 a, float3 b) { return float3(power(a.x, b.x), power(a.y, b.y), power(a.z, b.z)); }
 #ifdef EXTENDED

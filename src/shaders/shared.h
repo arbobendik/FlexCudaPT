@@ -3,7 +3,7 @@ static const float CONE_SHARE = 0.35355339f;
 // Ray a surface or the world is shaded for: from the camera or a shadow ray, its lobe, bounce and length,
 // and its cone: its width where it hits and the mip level of the hit's UVs that width covers
 struct Ray { bool camera, shadow; unsigned lobe; float depth, length, width, level;
-    float2 raster = make_float2(-1, -1); }; // Its sample's raster point at a camera ray's first hit, (-1, -1) else
+    float2 raster = {-1, -1}; }; // Its sample's raster point at a camera ray's first hit, (-1, -1) else
 __device__ float lightPath(IN(Ray) ray, int output) {
     switch (output) {
         case 0: return ray.camera;
@@ -49,11 +49,6 @@ __device__ float3 toHsl(float3 c) {
     const float h = c.x == high ? (c.y - c.z) / delta + (c.y < c.z ? 6 : 0) : c.y == high ? (c.z - c.x) / delta + 2
         : (c.x - c.y) / delta + 4;
     return make_float3(h / 6, l > 0.5f ? delta / (2 - high - low) : delta / (high + low), l);
-}
-__device__ float3 fromHsl(float3 c) {
-    const float3 n = make_float3(fabsf(c.x * 6 - 3) - 1, 2 - fabsf(c.x * 6 - 2), 2 - fabsf(c.x * 6 - 4));
-    const float chroma = (1 - fabsf(2 * c.z - 1)) * c.y;
-    return (fminf(fmaxf(n, 0), 1) - make_float3(0.5f, 0.5f, 0.5f)) * chroma + make_float3(c.z, c.z, c.z);
 }
 __device__ unsigned rotate(unsigned x, int k) { return x << k | x >> (32 - k); }
 // Bob Jenkins' lookup3 hash of n keys

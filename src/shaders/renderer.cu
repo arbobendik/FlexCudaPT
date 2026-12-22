@@ -57,14 +57,17 @@ template <class F> __device__ float3 each(float3 a, float3 b, F f) {
 // Per component, as Slang's own
 __device__ float3 floorf(float3 a) { return make_float3(floorf(a.x), floorf(a.y), floorf(a.z)); }
 __device__ float3 fabsf(float3 a) { return make_float3(fabsf(a.x), fabsf(a.y), fabsf(a.z)); }
-__device__ float3 fminf(float3 a, float b) { return make_float3(fminf(a.x, b), fminf(a.y, b), fminf(a.z, b)); }
-__device__ float3 fmaxf(float3 a, float b) { return make_float3(fmaxf(a.x, b), fmaxf(a.y, b), fmaxf(a.z, b)); }
 __device__ int rem(int a, int b) { return a % b; } // Slang's % is undefined of negative numbers on Vulkan
 // shared.h's parameters: a structure, a scalar a function changes, an array it changes
 #define IN(T) const T&
 #define REF(T) T&
 #define INOUT
 #include "shared.h"
+__device__ float3 fromHsl(float3 c) {
+    const float3 n = make_float3(fabsf(c.x * 6 - 3) - 1, 2 - fabsf(c.x * 6 - 2), 2 - fabsf(c.x * 6 - 4));
+    const float chroma = (1 - fabsf(2 * c.z - 1)) * c.y;
+    return each(n, [&](float a) { return (fminf(fmaxf(a, 0), 1) - 0.5f) * chroma + c.z; });
+}
 // Texel of the op's image by its extension; RGBA8 as k / 255, sRGB decoded to linear
 __device__ float4 texel(const Scene& scene, const Op& op, unsigned long long image, int x, int y) {
     const int width = op.width & 0xFFFFF, height = op.height & 0xFFFFFF, extension = op.height >> 24 & 3;
