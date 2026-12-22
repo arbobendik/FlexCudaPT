@@ -66,6 +66,9 @@ enum { SCENE, REQUEST, UPDATE, STEPS };
 // The wave module's registers a thread: less of the walk's state spills; the native helper's compile of it alike
 constexpr unsigned WAVE_REGISTERS = 192;
 
+// Whether an op set traces ambient occlusion, whose step two built-in PTXs alone hold (Makefile): a stand-in, which is
+// then the scene's own module too, and a bidirectional one; none regenerates or waves, as its native ones do
+inline bool occludes(const Params& params) { return params.ops[OCCLUSION >> 6] >> (OCCLUSION & 63) & 1; }
 inline std::string cacheDirectory() { // OptiX's
     const char* set = std::getenv("OPTIX_CACHE_PATH");
     return set ? set : "/var/tmp/OptixCache_" + std::string(getpwuid(getuid())->pw_name);
@@ -233,8 +236,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             : build_regen_ptx_len), read(argv[4] + std::string(".wave"))};
         if (argv[3][2] == '1') ptxs[4].assign((const char*)(rare ? build_extended_ptx : build_shaders_ptx),
             rare ? build_extended_ptx_len : build_shaders_ptx_len); // The scene's own
-        if (!*argv[2] && mode) ptxs[2].clear(); // A ReSTIR view regenerates none
         const Params words{{std::strtoull(argv[5], nullptr, 10), std::strtoull(argv[6], nullptr, 10)}};
+        if (occludes(words) && !ptxs[4].empty())
+            ptxs[4].assign((const char*)build_extended_standin_occlusion_ptx, build_extended_standin_occlusion_ptx_len);
+        if (!*argv[2] && mode || occludes(words)) ptxs[2].clear(); // A ReSTIR view regenerates none
         const OptixModuleCompileBoundValueEntry bound[] = {{0, sizeof(words.ops), &words},
             {offsetof(Params, restir), sizeof(mode), &mode}};
         const OptixModuleCompileOptions options{.boundValues = bound, .numBoundValues = 1};
@@ -293,9 +298,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             const OptixModuleCompileBoundValueEntry bound{0, sizeof(params.ops), &params};
             const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
             OptixModule module;
-            CHECK(optixModuleCreate(context, &options, &compile, (const char*)(rare ? build_extended_standin_ptx
-                : build_standin_ptx), rare ? build_extended_standin_ptx_len : build_standin_ptx_len, nullptr, nullptr,
-                &module));
+            const bool step = occludes(params);
+            CHECK(optixModuleCreate(context, &options, &compile, (const char*)(step
+                ? build_extended_standin_occlusion_ptx : rare ? build_extended_standin_ptx : build_standin_ptx), step
+                ? build_extended_standin_occlusion_ptx_len : rare ? build_extended_standin_ptx_len
+                : build_standin_ptx_len, nullptr, nullptr, &module));
             CHECK(optixModuleDestroy(module));
         }
         std::vector<std::string> sets = recentSets(); // As scenes opened meanwhile left them
@@ -455,6 +462,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             || params.ops[FOOTPRINT >> 6] >> (FOOTPRINT & 63) & 1
             || params.ops[IES >> 6] >> (IES & 63) & 1 // Or an IES profile
             || params.ops[VEILED >> 6] >> (VEILED & 63) & 1 // Or objects hidden from kinds of rays
+            || params.ops[OCCLUSION >> 6] >> (OCCLUSION & 63) & 1 // Or ambient occlusion
             || params.ops[MANIFOLD >> 6] >> (MANIFOLD & 63) & 1;
     };
     const auto begin = [&](Tier& tier) { // Its module created: its compile's first task
@@ -462,12 +470,14 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
         OptixTask first;
         const bool rare = extended(tier.params);
+        const bool step = occludes(tier.params);
         const bool quick = tier.quick || tier.params.ops[DEEP >> 6] >> (DEEP & 63) & 1; // Whose programs need the stand-in's larger memory
         const unsigned char* ptx[2][2] = {{build_shaders_ptx, build_standin_ptx}, {build_extended_ptx,
             build_extended_standin_ptx}};
         const unsigned lengths[2][2] = {{build_shaders_ptx_len, build_standin_ptx_len}, {build_extended_ptx_len,
             build_extended_standin_ptx_len}};
-        const unsigned length = lengths[rare][quick];
+        if (step) ptx[1][0] = ptx[1][1] = build_extended_standin_occlusion_ptx; // Which alone has it, of as much
+        const unsigned length = step ? build_extended_standin_occlusion_ptx_len : lengths[rare][quick];
         CHECK(optixModuleCreateWithTasks(context, &options, &compile, tier.ptx.empty()
             ? (const char*)ptx[rare][quick] : tier.ptx.data(), tier.ptx.empty() ? length
             : tier.ptx.size(), nullptr, nullptr, &tier.module, &first));
@@ -495,6 +505,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         const OptixModuleCompileBoundValueEntry bound{0, sizeof(tier.params.ops), &tier.params};
         const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
         const bool rare = extended(tier.params), own = !tier.regenPtx.empty();
+        if (!own && occludes(tier.params)) return;
         const char* ptx = own ? tier.regenPtx.data() : (const char*)(rare ? build_extended_regen_ptx : build_regen_ptx);
         const size_t length = own ? tier.regenPtx.size() : rare ? build_extended_regen_ptx_len : build_regen_ptx_len;
         OptixTask first;
@@ -627,8 +638,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // the embedded wave PTX on the special tier, the native PTX's .wave half on a native one, none without it
     const auto beginWave = [&](Tier& tier, bool restir) {
         Tier::Wave& w = tier.waves[restir];
-        if (w.module || w.failed) return;
         const bool native = !tier.ptx.empty(), rare = extended(tier.params);
+        if (w.module || w.failed || !native && occludes(tier.params)) return;
         ++waveModules;
         const char* ptx = native ? tier.wavePtx.data() : (const char*)(rare ? build_extended_wave_ptx : build_wave_ptx);
         const size_t length = native ? tier.wavePtx.size() : rare ? build_extended_wave_ptx_len : build_wave_ptx_len;
@@ -669,11 +680,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         if (!b.module) {
             const OptixModuleCompileBoundValueEntry bound{0, sizeof(tier.params.ops), &tier.params};
             const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
-            const bool rare = extended(tier.params);
+            const bool rare = extended(tier.params), step = occludes(tier.params);
             OptixTask first = nullptr;
-            if (optixModuleCreateWithTasks(context, &options, &compile, (const char*)(rare ? build_extended_bdpt_ptx
-                : build_bdpt_ptx), rare ? build_extended_bdpt_ptx_len : build_bdpt_ptx_len, nullptr, nullptr, &b.module,
-                &first)) return !(b.failed = true);
+            if (optixModuleCreateWithTasks(context, &options, &compile, (const char*)(step
+                ? build_extended_bdpt_occlusion_ptx : rare ? build_extended_bdpt_ptx : build_bdpt_ptx), step
+                ? build_extended_bdpt_occlusion_ptx_len : rare ? build_extended_bdpt_ptx_len : build_bdpt_ptx_len,
+                nullptr, nullptr, &b.module, &first)) return !(b.failed = true);
             if (first) give(first);
         }
         {
@@ -992,7 +1004,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             lock.unlock();
             // Its module from the stand-in PTX, quicker, stands in once its own's first task ran (one OptiX's cache
             // holds is taken at once)
-            if (tiered && !compiled(special->module))
+            if (tiered && !occludes(next) && !compiled(special->module))
                 interim = new Tier{.params = next, .quick = true}, give(begin(*interim));
             if (interim && compiled(special->module)) retiring.push_back(std::exchange(interim, nullptr)); // Not needed
             if (interim) finish(*interim), linked(*interim);
