@@ -22,14 +22,15 @@ constexpr unsigned ROW_GROUPS = 65535;
 // A module: its shader, op mask and the pipeline cache its pipeline is made through, read from the cache file of this
 // release's SPIR-V, keyed by its hash
 // A bidirectional module's shader alone, renderer.slang's bdpt entry, its pipeline the one, of its own cache file
-struct OptixModule_t { VkShaderModule shader, queue, temporal; Params params; VkPipelineCache cache; uint64_t key;
+struct OptixModule_t { VkShaderModule shader, queue, temporal, pool; Params params; VkPipelineCache cache; uint64_t key;
     bool extended, bidirectional; };
-// The temporal round's count and queue, and its shifts and reuse, compiled from their entries alone (shaders.h); the
-// bidirectional entry's
+// The temporal round's count and queue, its shifts and reuse, and the pool of a scene of subsurface scattering, compiled
+// from their entries alone (shaders.h); the bidirectional entry's
 extern unsigned char build_shaders_ptx[], build_extended_ptx[], build_queue_ptx[], build_extended_queue_ptx[],
-    build_temporal_ptx[], build_extended_temporal_ptx[], build_bdpt_ptx[], build_extended_bdpt_ptx[];
+    build_temporal_ptx[], build_extended_temporal_ptx[], build_pooled_ptx[], build_extended_pooled_ptx[],
+    build_bdpt_ptx[], build_extended_bdpt_ptx[];
 extern unsigned int build_queue_ptx_len, build_extended_queue_ptx_len, build_temporal_ptx_len,
-    build_extended_temporal_ptx_len;
+    build_extended_temporal_ptx_len, build_pooled_ptx_len, build_extended_pooled_ptx_len;
 // One file, beside OptiX's disk cache, of one release's pipelines: the SPIR-V's FNV-1a hash, then the cache's data,
 // whose header the driver checks against its own and device. Another release's or driver's loads as no data
 inline std::string cacheFile(bool bidirectional = false) {
@@ -42,7 +43,7 @@ struct OptixProgramGroup_t { OptixModule module; unsigned program; };
 // In a helper renderer (main.cpp's "compile"), the file its pipelines' cache goes to, for the renderer spawning it
 inline const char* helping = nullptr;
 // Its pipeline, the temporal round's count and queue apart in a second, its shifts and reuse in a third
-struct OptixPipeline_t { VkPipelineLayout layout; VkPipeline pipeline, queue, temporal; };
+struct OptixPipeline_t { VkPipelineLayout layout; VkPipeline pipeline, queue, temporal, pool = VK_NULL_HANDLE; };
 
 inline OptixResult optixInit() { return OPTIX_SUCCESS; }
 
@@ -111,6 +112,13 @@ inline OptixResult optixModuleCreate(OptixDeviceContext, const OptixModuleCompil
         .codeSize = queue.size() * 4, .pCode = queue.data()};
     const VkShaderModuleCreateInfo reused{.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
         .codeSize = temporal.size() * 4, .pCode = temporal.data()};
+    if ((*module)->params.ops[SUBSURFACE >> 6] >> (SUBSURFACE & 63) & 1) {
+        std::vector<uint32_t> pool((extended ? build_extended_pooled_ptx_len : build_pooled_ptx_len) / 4);
+        std::memcpy(pool.data(), extended ? build_extended_pooled_ptx : build_pooled_ptx, pool.size() * 4);
+        const VkShaderModuleCreateInfo pooled{.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+            .codeSize = pool.size() * 4, .pCode = pool.data()};
+        if (vkCreateShaderModule(vulkan.device, &pooled, nullptr, &(*module)->pool)) return OPTIX_ERROR_INVALID_INPUT;
+    }
     return vkCreateShaderModule(vulkan.device, &info, nullptr, &(*module)->shader)
         || vkCreateShaderModule(vulkan.device, &queued, nullptr, &(*module)->queue)
         || vkCreateShaderModule(vulkan.device, &reused, nullptr, &(*module)->temporal) ? OPTIX_ERROR_INVALID_INPUT
@@ -166,17 +174,17 @@ inline OptixResult optixPipelineCreate(OptixDeviceContext, const OptixPipelineCo
     const VkSpecializationMapEntry entries[] = {{0, 0, 8}, {1, 8, 8}};
     const VkSpecializationInfo specialization{2, entries, sizeof(Params), &groups[0]->module->params};
     const OptixModule module = groups[0]->module;
-    const VkShaderModule shaders[] = {module->shader, module->queue, module->temporal};
-    VkComputePipelineCreateInfo info[3];
-    for (int k = 0; k < 3; ++k) info[k] = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+    const VkShaderModule shaders[] = {module->shader, module->queue, module->temporal, module->pool};
+    VkComputePipelineCreateInfo info[4];
+    for (int k = 0; k < 4; ++k) info[k] = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
         .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT,
         .module = shaders[k], .pName = "main", .pSpecializationInfo = &specialization}, // Each module's own entry
         .layout = (*pipeline)->layout};
     // The main pipeline compiled alone in this process while a helper renderer compiles the temporal round's two at
     // once: compiled beside another in one process, the driver can leave the main pipeline a binary blind to its
     // parameters. Their binaries come back through the cache's data, so here they are found at once
-    VkPipeline made[3];
-    VkResult results[3];
+    VkPipeline made[4]{};
+    VkResult results[4]{};
     const auto create = [&](int k) {
         results[k] = vkCreateComputePipelines(vulkan.device, module->cache, 1, &info[k], nullptr, &made[k]);
     };
@@ -214,8 +222,10 @@ inline OptixResult optixPipelineCreate(OptixDeviceContext, const OptixPipelineCo
         vkMergePipelineCaches(vulkan.device, module->cache, 1, &cache);
         vkDestroyPipelineCache(vulkan.device, cache, nullptr);
         create(1), create(2);
+        if (module->pool) create(3);
         (*pipeline)->pipeline = made[0], (*pipeline)->queue = made[1], (*pipeline)->temporal = made[2];
-        if (results[0] || results[1] || results[2])
+        (*pipeline)->pool = made[3];
+        if (results[0] || results[1] || results[2] || results[3])
             return OPTIX_ERROR_PIPELINE_LINK_ERROR;
     }
     // The cache saved whole after the key, through a file of its own renamed into place: two renderers saving at once
@@ -238,6 +248,7 @@ inline OptixResult optixModuleDestroy(OptixModule module) {
     vkDestroyShaderModule(vulkan.device, module->shader, nullptr);
     vkDestroyShaderModule(vulkan.device, module->queue, nullptr);
     vkDestroyShaderModule(vulkan.device, module->temporal, nullptr);
+    vkDestroyShaderModule(vulkan.device, module->pool, nullptr);
     vkDestroyPipelineCache(vulkan.device, module->cache, nullptr);
     delete module;
     return OPTIX_SUCCESS;
@@ -250,6 +261,7 @@ inline OptixResult optixPipelineDestroy(OptixPipeline pipeline) {
     vkDestroyPipeline(vulkan.device, pipeline->pipeline, nullptr);
     vkDestroyPipeline(vulkan.device, pipeline->queue, nullptr);
     vkDestroyPipeline(vulkan.device, pipeline->temporal, nullptr);
+    vkDestroyPipeline(vulkan.device, pipeline->pool, nullptr);
     vkDestroyPipelineLayout(vulkan.device, pipeline->layout, nullptr);
     delete pipeline;
     return OPTIX_SUCCESS;
@@ -270,12 +282,13 @@ inline OptixResult optixLaunch(OptixPipeline pipeline, CUstream, CUdeviceptr, si
     const Launch launch{sbt->raygenRecord, width, height, depth};
     const bool row = height == 1 && depth == 1;
     // The pass by its record's place: main.cpp's passes precede the walk's callables, one record each; the temporal
-    // round's count and queue run in the second pipeline, its shifts and reuse in the third; a bidirectional pipeline
-    // has the first alone
+    // round's count and queue run in the second pipeline, its shifts and reuse in the third, the initial
+    // pass of a scene of subsurface scattering in the fourth; a bidirectional pipeline has the first alone
     const unsigned program = pipeline->queue && sbt->callablesRecordBase ? unsigned(std::size(PROGRAMS)
         - (sbt->callablesRecordBase - sbt->raygenRecord) / sbt->callablesRecordStrideInBytes) : ~0u;
     const VkPipeline bound = program == PASS_TEMPORAL_COUNT || program == PASS_TEMPORAL_PREPASS ? pipeline->queue
-        : program == PASS_TEMPORAL_SHIFT || program == PASS_TEMPORAL ? pipeline->temporal : pipeline->pipeline;
+        : program == PASS_TEMPORAL_SHIFT || program == PASS_TEMPORAL ? pipeline->temporal
+        : program == PASS_INITIAL && pipeline->pool ? pipeline->pool : pipeline->pipeline;
     const unsigned groups = (width + WORKGROUP * WORKGROUP - 1) / (WORKGROUP * WORKGROUP); // Of a row
     return run([&](VkCommandBuffer commands) {
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, bound);

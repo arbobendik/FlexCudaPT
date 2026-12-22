@@ -103,12 +103,17 @@ build/vulkan/shaders.h: src/shaders/renderer.slang src/shaders/renderer.h src/sh
 		-o build/vulkan/temporal.spv
 	$(SLANGC) -warnings-disable 41035 -O2 -DEXTENDED -Isrc/shaders/flexkernels $< -entry temporal -target spirv \
 		-o build/vulkan/extended_temporal.spv
-	# The bidirectional entry alone, against FlexKernels' bidirectional module, the fourth pipeline's
+	# The pool of paths of a scene of subsurface scattering alone, the fourth's
+	$(SLANGC) -warnings-disable 41035 -O2 -Isrc/shaders/flexkernels $< -entry pooled -target spirv -o build/vulkan/pooled.spv
+	$(SLANGC) -warnings-disable 41035 -O2 -DEXTENDED -Isrc/shaders/flexkernels $< -entry pooled -target spirv \
+		-o build/vulkan/extended_pooled.spv
+	# The bidirectional entry alone, against FlexKernels' bidirectional module, a pipeline's of its own
 	$(SLANGC) -warnings-disable 41035 -O2 -DBDPT_ENTRY -Isrc/shaders/flexkernels/bdpt -Isrc/shaders/flexkernels $< \
 		-entry bidirectional -target spirv -o build/vulkan/bdpt.spv
 	$(SLANGC) -warnings-disable 41035 -O2 -DEXTENDED -DBDPT_ENTRY -Isrc/shaders/flexkernels/bdpt \
 		-Isrc/shaders/flexkernels $< -entry bidirectional -target spirv -o build/vulkan/extended_bdpt.spv
-	{ $(foreach n,shaders extended queue extended_queue temporal extended_temporal bdpt extended_bdpt, \
+	{ $(foreach n,shaders extended queue extended_queue temporal extended_temporal pooled extended_pooled bdpt \
+		extended_bdpt, \
 		$(call EMBED,build_$n_ptx,build/vulkan/$n.spv);) $(foreach n,start sweep, \
 		$(call EMBED,build_noise_$n_spv,src/shaders/flexkernels/noise-$n.spv);) } > $@
 	printf '#define build_standin_ptx build_shaders_ptx\n' >> $@ # Its own stand-in: Vulkan has no inlining to undo

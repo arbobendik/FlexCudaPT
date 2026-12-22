@@ -2792,14 +2792,8 @@ void run(uint3 thread, uint3 group, uint index) {
     if (any(p >= size)) return;
     closureFirst = ((p.z * size.y + p.y) * size.x + p.x) * scene.closureCount;
     switch (launch.record.program) {
-        case PASS_INITIAL: // In a pool of paths with subsurface scattering, the thread its slot
-#ifndef BDPT_ENTRY
-            if (used(SUBSURFACE)) {
-                pool(VkScene(scene), p.x);
-                break;
-            }
-#endif
-            initialPixel = int2(thread.xy), restir_initial(VkScene(scene), thread);
+        case PASS_INITIAL: // With subsurface scattering the pool's instead
+            if (!used(SUBSURFACE)) initialPixel = int2(thread.xy), restir_initial(VkScene(scene), thread);
             break;
         case PASS_SHIFT: restir_shift(VkScene(scene), uint3(group.xy, 0), index); break; // Jobs of the queue, 64 a bin
         case PASS_SPATIAL: restir_spatial(VkScene(scene), thread); break;
@@ -2809,6 +2803,20 @@ void run(uint3 thread, uint3 group, uint index) {
     }
 }
 }
+
+#ifndef BDPT_ENTRY
+// The initial pass of a scene of subsurface scattering in a fourth pipeline, a pool of paths, the thread its slot: a walk
+// of its own, which beside the main module's took their compile past 16 GiB
+namespace fcpt {
+void runPool(uint3 group, uint index) {
+    const uint slot = (group.y * ROW_GROUPS + group.x) * 64 + index;
+    Scene* scene = &launch.record.scene;
+    if (slot >= launch.width) return;
+    closureFirst = slot * scene.closureCount;
+    if (used(SUBSURFACE)) pool(VkScene(scene), slot);
+}
+}
+#endif
 
 // FlexKernels' blue-noise hooks: the tensor's rank pair at texel (x, y) of layer t, white without one, and its side
 export public uint fkBlueNoise(uint x, uint y, uint t) {
@@ -2864,6 +2872,10 @@ void queue(uint3 thread : SV_DispatchThreadID, uint3 group : SV_GroupID, uint in
 void temporal(uint3 thread : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
     fcpt.runTemporal(thread, group, index);
 }
+#ifndef BDPT_ENTRY
+[shader("compute")] [numthreads(8, 8, 1)]
+void pooled(uint3 group : SV_GroupID, uint index : SV_GroupIndex) { fcpt.runPool(group, index); }
+#endif
 #ifdef BDPT_ENTRY
 [shader("compute")] [numthreads(8, 8, 1)]
 void bidirectional(uint3 thread : SV_DispatchThreadID) { fcpt.runBdpt(thread); }
