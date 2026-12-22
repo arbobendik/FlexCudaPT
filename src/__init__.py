@@ -3285,13 +3285,17 @@ class Boxed:  # The world as its box's material: its volume, behind faces passin
 
 BACKENDS = (('OPTIX', ''), ('VULKAN', '-vulkan'))  # The renderer of each, by the suffix of its binary
 runnable = ()  # The backends whose renderer starts on this machine, which register finds
+refusals = {}  # Of the others, why, in the words their renderer ended with
+def refusal(backend): return f'Flex: {dict(OPTIX="OptiX", VULKAN="Vulkan")[backend]} is chosen in the add-on\'s ' \
+    f'preferences, but no graphics card here starts it: {refusals[backend]}'
 dlss = 2  # Its DLSS, which register finds: 0 runs, 1 built with it but this machine lacks it, 2 built without
 def noises():  # The directory the blue-noise tensors are stored in, the add-on's user data
     try: return bpy.utils.extension_path_user(__package__, create=True)
     except ValueError: return bpy.utils.user_resource('DATAFILES', path='flex', create=True)
-def device():  # The chosen backend where it runs, else OptiX where it runs, else the one that runs
-    chosen = bpy.context.preferences.addons[__package__].preferences.device
-    return chosen if chosen in runnable or not runnable else 'OPTIX' if 'OPTIX' in runnable else runnable[0]
+def device():  # The backend picked, which its render says where it doesn't run; until one is, the default or what runs
+    preferences = bpy.context.preferences.addons[__package__].preferences
+    return preferences.device if preferences.is_property_set('device') or preferences.device in runnable \
+        or not runnable else runnable[0]
 
 # Whether the point lies in the closed mesh of the BVH: a ray up from it crosses it an odd number of times, stepping a
 # float's precision past each crossing
@@ -4810,6 +4814,7 @@ class Flex(bpy.types.RenderEngine):
             if error in OUT_OF_MEMORY or launch and free < STACKS: self.lacking, text = int(needed) + 1, 'Flex: the ' \
                 f'graphics card has {had / 1024:.2f} GiB free, this scene needs at least {needed / 1024:.2f} GiB'
             else: text += f' on error {error}' + launch * f', {free / 1024:.2f} GiB of the graphics card free'
+        if self.device in refusals and not self.lacking: text = refusal(self.device)
         self.report({'ERROR'}, text)
         # Shown over a viewport, whose reports go to the terminal alone
         self.update_stats('', text + bool(self.lacking) * '; starts again once that is free or its shading is switched')
@@ -4988,7 +4993,8 @@ class FlexPreferences(bpy.types.AddonPreferences):  # The API the renderer trace
 
     def draw(self, context):  # Those this machine runs selectable alone
         if not runnable: self.layout.label(text='No backend runs on this machine', icon='ERROR')
-        elif device() != self.device: self.layout.label(text='Renders on %s: the chosen one does not start here'
+        elif device() in refusals: self.layout.label(text=refusal(device()), icon='ERROR')
+        elif device() != self.device: self.layout.label(text='Renders on %s: the default one does not start here'
             % self.bl_rna.properties['device'].enum_items[device()].name, icon='INFO')
         row = self.layout.row()
         for key, _ in BACKENDS:
@@ -5284,9 +5290,13 @@ def register():
     global pool, readers  # Images' per-texel work, in numpy calls freeing the GIL, until unregistered; and their files,
     pool = concurrent.futures.ThreadPoolExecutor(os.cpu_count())  # so many at once, as each takes 8 bytes a pixel
     readers = concurrent.futures.ThreadPoolExecutor(8)
-    global runnable  # Started without a file, a renderer exits once its device is up, failing without one
-    runnable = tuple(key for key, suffix in BACKENDS if not subprocess.run((BINARY + suffix,),
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode)
+    # Started without a file, a renderer exits once its device is up, failing without one
+    tried = {key: subprocess.run((BINARY + suffix,), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE, text=True) for key, suffix in BACKENDS}
+    global runnable
+    runnable = tuple(key for key, run in tried.items() if not run.returncode)
+    refusals.clear(), refusals.update((key, run.stderr.strip().rpartition('\n')[2]) for key, run in tried.items()
+        if run.returncode)
     global dlss
     dlss = subprocess.run((BINARY, 'dlss'), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL).returncode if 'OPTIX' in runnable else 2
