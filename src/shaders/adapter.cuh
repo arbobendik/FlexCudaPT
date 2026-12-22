@@ -278,6 +278,34 @@ static __device__ unsigned closureSlots() {
     const uint3 i = optixGetLaunchIndex(), n = optixGetLaunchDimensions();
     return ((i.z * n.y + i.y) * n.x + i.x) * hookScene().closureCount;
 }
+// Past a render's outputs per pixel: each pixel's Depth and its sample, the first one's kept as the largest number, and
+// beside it of each thread of a regenerating launch the pixel and the sample it walks
+struct Told { unsigned pixel, sample; unsigned long long depth; };
+static __device__ Told* told() { return (Told*)(hookScene().outputs + hookScene().width * hookScene().height); }
+// A render's Depth, as Blender tells it, of what the walk shades as the camera's ray meets it: of the pixel's first
+// sample meeting one, the first surface whose alpha, 1 less the mean it passes of a ray, is the view layer's threshold
+// or more, of any at 0, past volumes' own faces; along the view, a panorama's from the camera
+static __device__ void tellDepth(const Scene& scene, const FKSurface& s, unsigned opaque, float3 dir, float3 position) {
+#ifdef REGEN_MODULE
+    const unsigned i = told()[threadIndex()].pixel, sample = told()[threadIndex()].sample;
+#else
+    const unsigned i = guideSlot(), sample = scene.frame;
+#endif
+    if (opaque & 16 || told()[i].depth >> 32 >= ~sample) return; // Told by this sample, nearer, or an earlier one
+    const bool clear = scene.threshold > 0 && !(opaque & 1); // Else none a shadow ray passes, or any told
+    float3 through = clear ? occluderTransmittance(dir, s.smooth_n, s.material, s.coverage) : make_float3(0, 0, 0);
+    if (clear && used(CLOSURES) && s.closure_count) {
+        through = make_float3(0, 0, 0);
+        for (unsigned k = 0; k < s.closure_count; ++k) {
+            const ClosureSlot& c = scene.closures[s.closure_offset + k];
+            through = through + occluderTransmittance(dir, s.smooth_n, c.material, 1) * c.weight;
+        }
+    }
+    if (1 - (through.x + through.y + through.z) / 3 < scene.threshold) return;
+    const float3 p = position - scene.camera.origin;
+    const float depth = PANORAMIC(scene.camera) ? length(p) : dot(p, normalize(cross(scene.camera.y, scene.camera.x)));
+    atomicMax(&told()[i].depth, (unsigned long long)~sample << 32 | __float_as_uint(depth));
+}
 // The surface as the walk's loop shades a hit; the initial pass's own guiding the denoiser. Where its material keeps
 // several closures, each one's material and weight shaded at the hit into the thread's slots, which the walk reads
 // through fkClosureMaterial and fkClosureWeight until the next hit's. passed counts the clear surfaces the path met, no
@@ -316,6 +344,8 @@ static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 ori
 #ifdef BDPT_MODULE // A light path's vertex writes no guides
     if (light) return surface;
 #endif
+    if (used(OUTPUTS) && scene.outputs && camera)
+        tellDepth(scene, surface, scene.materials[key(scene, at)].opaque, dir, position);
     if (used(GUIDED) && scene.guiding)
         guide(scene, surface, dir, hit.distance, depth, lobe, hitPosition(scene, scene.vertices, at));
     return surface;
@@ -599,6 +629,9 @@ static __device__ bool fcptStoredDomainInitial(int2 p, unsigned seed, FKDomain* 
 #endif
     }
     if (!onImage(p)) return false;
+#ifdef REGEN_MODULE
+    if (used(OUTPUTS) && hookScene().outputs) told()[threadIndex()].pixel = pixelIndex(p);
+#endif
     const Domain own = pixelDomain(hookScene(), VIEW(hookScene().camera), pixelIndex(p), imageSize(), seed,
         hookScene().jitter);
 #ifdef EXTENDED // A custom camera's throughput of the pixel's own sample, in a launch over the image its own thread's
@@ -754,6 +787,10 @@ static __device__ unsigned fcptQueuedShifts(unsigned index) { return hookScene()
 static __device__ bool fcptRegenerates() { return hookScene().items != 0; }
 static __device__ unsigned fcptTakeItem() {
     const unsigned item = atomicAdd(hookScene().queue, 1u);
+#ifdef REGEN_MODULE
+    if (used(OUTPUTS) && hookScene().outputs)
+        told()[threadIndex()].sample = hookScene().frame + item / (hookScene().width * hookScene().height);
+#endif
     return item < hookScene().items ? item : NONE;
 }
 static __device__ void fcptStorePathColor(unsigned item, float4 color) { hookScene().regenerated[item] = color; }

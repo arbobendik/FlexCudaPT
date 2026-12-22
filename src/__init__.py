@@ -2671,7 +2671,8 @@ def unread(depsgraph, hidden, limited):  # Of the scene's such settings, those i
         'the film'] * (render.film_transparent and depsgraph.scene.cycles.film_transparent_glass)
     if depsgraph.mode == 'RENDER':
         texts += [f'the pass {p.name}' for p in (layer.bl_rna.properties if layer else ()) if
-            p.identifier.startswith('use_pass_') and not p.default and getattr(layer, p.identifier)]
+            p.identifier.startswith('use_pass_') and not p.default and p.identifier not in
+            PASSES and getattr(layer, p.identifier)]
         if render.use_motion_blur:  # Every object is blurred, line by line of the picture alike
             texts += [f"the motion blur switched off on '{ob.name}'" for ob in depsgraph.scene.objects
                 if not (ob.cycles.use_motion_blur and ob.cycles.use_deform_motion)]
@@ -4811,6 +4812,10 @@ class Flex(bpy.types.RenderEngine):
             evaluated = scene.camera.evaluated_get(depsgraph)
             return evaluated.matrix_world.normalized(), evaluated.calc_matrix_camera(depsgraph,
                 x=scene.render.resolution_x, y=scene.render.resolution_y), evaluated
+        layer = depsgraph.view_layer
+        configured = settings(scene, False, self.device, width, height, layer)
+        given = [name for name in PASSES if getattr(layer, name)]
+        for name, channels, _ in map(PASSES.get, given): self.add_pass(name, len(channels), channels, layer=layer.name)
         result = self.begin_result(0, 0, width, height)  # Blender clips the result to the render border
         border = depsgraph.scene.render
         x = int(border.use_border * border.border_min_x * width)
@@ -4836,11 +4841,11 @@ class Flex(bpy.types.RenderEngine):
                     shutter.pop(0), move()
                     camera = viewed()
                 chosen, most = (*chosen[:-1], 2 * (count > 0)), min(most, shutter[0][0] - count)
-            self.ask(width, height, chosen, most, settings(scene, False, self.device, width, height), *camera)
+            self.ask(width, height, chosen, most, configured, *camera)
         asked = not self.test_break()
         if asked: ask(1)
         while asked:
-            launched, sums = self.answer(width, height, settings(scene, False, self.device, width, height))
+            launched, sums = self.answer(width, height, configured)
             if sums is None or count and not launched: break
             count = self.count
             shown = sums[y:y + result.resolution_y, x:x + result.resolution_x]  # In threads, numpy freeing the GIL
@@ -4858,10 +4863,19 @@ class Flex(bpy.types.RenderEngine):
             self.update_stats(f'Mem:{self.memory[0]:.2f}M, Peak:{self.memory[1]:.2f}M',
                 f'Remaining:{remaining:.1f}s | {scene.name}, {depsgraph.view_layer.name} | '
                 f'Sample {count}/{scene.flex_samples} | {count / elapsed:.2f} samples/s')
+        # Its passes, of what the last batch left, none asked for since; none of a render cancelled before its first
+        for name in given if count and sums is not None else ():
+            told = self.outputs[0][y:y + result.resolution_y, x:x + result.resolution_x, 3:]
+            result.layers[0].passes[PASSES[name][0]].rect.foreach_set(told.ravel())
         if shutter:  # Back at the frame, its scene piped for a later render's updates
             self.frame_set(frame[0], subframe=frame[1])
             if moving and kept and self.lacking is None: self.start(depsgraph, True, frame[0])
         self.end_result(result)
+
+    def update_render_passes(self, scene, layer):  # Those the compositor offers of the layer
+        self.register_pass(scene, layer, 'Combined', 4, 'RGBA', 'COLOR')
+        for name, channels, kind in (PASSES[p] for p in PASSES if getattr(layer, p)):
+            self.register_pass(scene, layer, name, len(channels), channels, kind)
 
     # What may change the memory a view takes beside its objects' geometry, whose data an update tells, unlike selecting
     def extent(self, context, depsgraph):
@@ -5068,6 +5082,21 @@ class WORLD_PT_flex(bpy.types.Panel):  # The world's settings of the Flex engine
         self.layout.use_property_split = True
         self.layout.prop(context.world, 'flex_sample_light')
 
+class VIEWLAYER_PT_flex(bpy.types.Panel):  # The passes a render gives beside its picture
+    bl_label = 'Passes'
+    bl_space_type = 'PROPERTIES'
+    bl_region_type = 'WINDOW'
+    bl_context = 'view_layer'
+
+    @classmethod
+    def poll(cls, context): return context.engine == Flex.bl_idname
+
+    def draw(self, context):
+        self.layout.use_property_split = True
+        column = self.layout.column(heading='Include')
+        for name, (text, *_) in PASSES.items(): column.prop(context.view_layer, name, text=text)
+        self.layout.prop(context.view_layer, 'pass_alpha_threshold')
+
 class ReSTIR(Sampling):  # ReSTIR settings of the viewport or of renders
     bl_label = 'ReSTIR'
 
@@ -5191,7 +5220,7 @@ WORLD_PROPERTIES = {'flex_sample_light': bpy.props.BoolProperty(name='Sample Wor
     default=True, update=lambda world, _: world.update_tag())}  # Its change an update of the world, exported anew
 CLASSES = (FlexPreferences, Flex, RENDER_PT_flex, RENDER_PT_flex_viewport, RENDER_PT_flex_render,
     RENDER_PT_flex_viewport_restir, RENDER_PT_flex_render_restir, DATA_PT_flex_light, DATA_PT_flex_lens,
-    OBJECT_PT_flex_visibility, WORLD_PT_flex)
+    OBJECT_PT_flex_visibility, WORLD_PT_flex, VIEWLAYER_PT_flex)
 
 # Timer: starts the renderer of a viewport that stopped anew once a probe finds the GPU memory it lacks, or for a scene
 # edited to take other memory, but not while it plays, as each try may take seconds

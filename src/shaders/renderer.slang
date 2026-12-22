@@ -1948,6 +1948,23 @@ struct VkScene : IScene {
         extinction = medium.extinction;
         return blocked ? float3(0, 0, 0) : transmitted;
     }
+    // A render's Depth, as adapter.cuh's tellDepth: past the outputs per pixel, of its first sample meeting a surface
+    void tellDepth(FKSurface s, uint opaque, float3 dir, float3 position) {
+        uint4* told = (uint4*)(scene.outputs + scene.width * scene.height) + index(initialPixel);
+        if ((opaque & 16) != 0 || told.w != 0) return;
+        const bool clear = scene.threshold > 0 && (opaque & 1) == 0;
+        float3 through = clear ? occluderTransmittance(dir, s.smooth_n, s.material, s.coverage) : float3(0);
+        if (clear && used(CLOSURES) && s.closure_count != 0) {
+            through = float3(0);
+            for (uint k = 0; k < s.closure_count; ++k)
+                through += occluderTransmittance(dir, s.smooth_n, scene.closures[s.closure_offset + k].material, 1)
+                    * scene.closures[s.closure_offset + k].weight;
+        }
+        if (1 - (through.x + through.y + through.z) / 3 < scene.threshold) return;
+        const float3 p = position - scene.camera.origin;
+        told.z = asuint(PANORAMIC(scene.cameraProjection) ? length(p)
+            : dot(p, normalize(cross(scene.camera.y, scene.camera.x)))), told.w = 1;
+    }
     // The surface at a path's hit; where its material keeps several closures, each one's material and weight shaded
     // at the hit into the invocation's slots, which the walk reads through fkClosureMaterial and fkClosureWeight
     FKSurface surfaceAtPath(FKHit hit, float3 origin, uint init_random_state, float width, uint depth, uint lobe,
@@ -1979,6 +1996,11 @@ struct VkScene : IScene {
                     at.uv.x, at.uv.y, n, dir, ray, false, asuint(closure.value.y)).emissive.x};
             }
         }
+#ifdef BDPT_ENTRY
+        if (light) return surface;
+#endif
+        if (used(OUTPUTS) && scene.outputs != nullptr && camera && initialPixel.x >= 0)
+            tellDepth(surface, scene.materials[key(scene, at)].opaque, dir, position);
         return surface;
     }
     // Its size: stored negative, it marks an extinction drawn exactly, which FlexKernels' track() reads by its sign
