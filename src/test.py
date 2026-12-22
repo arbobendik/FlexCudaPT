@@ -9084,7 +9084,7 @@ preferences.device = device
 # the view at every pixel, not its distance, but for a panoramic camera; 1e10 past the floor's edge; the depth of a pane
 # 1 nearer from the view layer's alpha threshold on, by an alpha and by a mix of shaders, of any at 0; not averaged at
 # the floor's edge by several samples and paths, with ReSTIR and bidirectionally; of the floor's emission what the pane
-# lets through, none of the sky; the picture as without the passes
+# lets through, none of the sky; the picture as without the passes. So of a kept scene, moved and changed
 def layers(path):  # The channels of a render's uncompressed 32-bit EXR of several layers, by name, top row first
     data, at, header = open(path, 'rb').read(), 8, {}
     text = lambda: data[at:data.index(b'\0', at)].decode()
@@ -9143,6 +9143,16 @@ def layered():
             seen, bare = told(), told(False)
             assert not {'Depth.Z', 'Emission.R'} & {*bare} and all(numpy.allclose(bare[c], seen[c], 1e-4, 1e-5) for c
                 in bare), ('picture', *at)
+        # A kept scene's pane moved and its floor's glow changed in one update
+        scene.render.use_persistent_data, scene.flex_light_paths = True, False
+        told()
+        pane.location.z, floor.inputs['Emission Strength'].default_value = 2, 1
+        seen = told()
+        depth, light = seen['Depth.Z'][middle], seen['Emission.R'][middle].mean()
+        assert numpy.allclose(depth, 2, rtol=1e-4) and abs(light - 0.3) < 0.06, ('moved', preferences.device,
+            depth.max(), light)
+        pane.location.z, floor.inputs['Emission Strength'].default_value = 1, 2
+        scene.render.use_persistent_data = False
         scene.camera.data.type, pane.hide_render = 'PANO', True
         depth = told()['Depth.Z']
         assert abs(depth.min() - 4) < 0.02 and 5 < depth[depth < 1e9].max() < math.sqrt(16 + 18) + 0.01, ('panorama',
