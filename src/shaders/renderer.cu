@@ -49,6 +49,7 @@ constexpr unsigned LOBE_SAMPLED = 7u;  // A light's sample, of no kind of ray, n
 constexpr unsigned LOBE_ESCAPE = 8u;  // Flagging an escape's lobe, for the denoising guides (FlexKernels' walk)
 #ifdef BDPT_MODULE // Flagging a light path's vertex's lobe, which no camera path reaches (FlexKernels' bdpt)
 constexpr unsigned LOBE_LIGHT = 16u;
+constexpr unsigned LOBE_PASSING = 32u; // And a shadow query's where surfaces pass it as a path's ray
 #endif
 constexpr float BIAS = 0.0000152587890625f;
 // A hit at o + t d on a triangle of corners v errs off its face by LIFT (sum of |v|'s largest, |o|'s and t) at most, in

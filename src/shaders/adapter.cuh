@@ -43,11 +43,15 @@ static __device__ __noinline__ float3 fcptShadowTransmittanceIn(FKRay ray, float
     unsigned random_state, unsigned depth, unsigned lobe, bool surface, float length, float width, FKHit left,
     FKHit light) {
     float3 transmitted;
+    unsigned mask = SHADOWS;
+#ifdef BDPT_MODULE // Bidirectional tracing's inner edges, whose surfaces pass them as a path's ray, as SMS's segments
+    if (lobe & LOBE_PASSING) lobe &= ~LOBE_PASSING, mask = 255 & ~LAMPED;
+#endif
     return occluded(hookScene(), ray.origin, ray.unit_direction, l, Medium{make_float3(0, 0, 0), extinction}, filling,
         random_state, Ray{lobe == LOBE_NONE, false, lobe, float(depth), length, width}, transmitted,
         left.instance_index != NONE ? key(hookScene(), nativeHit(left)) : NONE,  // A light casting none: past all
         light.instance_index != NONE && hookScene().materials[fcptLightSlot(light)].opaque & 4 ? 0
-        : SHADOWS)
+        : mask)
         ? make_float3(0, 0, 0) : transmitted;
 }
 // FlexLight's geometry offset of a triangle's point at position, along its smooth normal, by its corners' normals' tilt
@@ -331,6 +335,7 @@ static __device__ __forceinline__ bool fcptRoughGlassUsed() { return used(ROUGH_
 static __device__ __forceinline__ constexpr bool fcptShadowFirst() { return true; }
 // Whether the world reads Light Path, so that a sky sample asks it as each lobe's ray at the next depth sees it
 static __device__ __forceinline__ bool fcptWorldReadsPath() { return used(WORLD_PATH); }
+static __device__ __forceinline__ bool fcptShadowsApart() { return used(LIGHT_PATH); } // By Is Shadow Ray
 // Whether the walk flags an escape's lobe, for the denoising guides following escapes: where they are compiled in
 static __device__ __forceinline__ bool fcptFlagsEscapes() { return used(GUIDED); }
 static __device__ __forceinline__ bool fcptManifoldUsed() { return used(MANIFOLD); }
