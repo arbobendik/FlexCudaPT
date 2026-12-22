@@ -867,6 +867,13 @@ for size, passed, color in ((0, 0, (0.8, 0.5, 0.2)), (0.1, 1, 1)):
     wax.inputs['Subsurface Scale'].default_value = size
     surface = module['fold'](module['resolve'](exits))
     assert numpy.allclose(surface[5], passed) and numpy.allclose(surface[1], color), ('subsurface weight', size, surface)
+# Mixed with a surface without, its medium stays whole: the share entering it meets all of it
+alone = module['fold'](module['resolve'](exits))[10:13]
+halved = waxen.nodes.new('ShaderNodeMixShader')
+for node, socket in ((waxen.nodes.new('ShaderNodeBsdfDiffuse'), halved.inputs[1]), (wax, halved.inputs[2]), (halved,
+        exits)): waxen.links.new(node.outputs[0], socket)
+halved = module['fold'](module['resolve'](exits))[10:13]
+assert all(map(numpy.allclose, alone, halved)), ('subsurface mixed', alone, halved)
 
 gpu.init()
 bpy.context.window.scene = scene

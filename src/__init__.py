@@ -1405,7 +1405,12 @@ def hairy(surface, a, b, wa, wb):  # The surface of a and b, its hair theirs joi
 def media(a, b, factor):  # Two surfaces whose volumes add or mix as light meets them: where their densities differ, of
     # density 1 and coefficients per unit length; their asymmetries weighed by what each scatters, an approximation: one
     # Henyey-Greenstein phase of the two's mean cosine, not the two phases
-    if not SIDE['volume']: return a, b
+    if len(a) < 12: return a, b  # Coats
+    # On a surface the share entering a subsurface meets its whole medium: a surface without one takes the other's
+    if not SIDE['volume']:
+        filled = [nonzero(fold(x[11])) for x in (a, b)]
+        return [[*x[:10], *y[10:13], *x[13:]] if of == [False, True] else x for x, y, of in ((a, b, filled),
+            (b, a, filled[::-1]))]
     if repr(fold(a[11])) != repr(fold(b[11])): a, b = ([*x[:10], ('SUBTRACT', 1, ('MULTIPLY', x[11], ('SUBTRACT', 1,
         x[10]))), 1, ('MULTIPLY', x[11], x[12]), *x[13:]] for x in (a, b))
     if not any(nonzero(fold(x[16])) for x in (a, b)): return a, b
@@ -1427,8 +1432,8 @@ def added(a, b):  # Of an add shader: two surfaces summed, attribute by attribut
         for x in (a, b)]  # Volumes add by media() alone
     kept = lambda x, y: y if bare == [True, False] else x if bare == [False, True] else mix(x, y, 0.5)
     return hairy([None if x is None else kept(x, y) if k in (2, 3, 7, 8, 10, 12, *range(15, 20)) else
-        ('SUBTRACT', ('ADD', x, y), 1) if k in (6, 9) else ('ADD', x, y) for k, (x, y) in enumerate(zip(a, b))],
-        a, b, 1, 1)
+        ('SUBTRACT', ('ADD', x, y), 1) if k in (6, 9) else x if k == 11 and not SIDE['volume'] else
+        ('ADD', x, y) for k, (x, y) in enumerate(zip(a, b))], a, b, 1, 1)
 
 def clamp(value):
     return 'SUBTRACT', 1, ('MAXIMUM', 0, ('SUBTRACT', 1, ('MAXIMUM', 0, value)))
