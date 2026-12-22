@@ -1986,7 +1986,8 @@ Material walkMaterial(Surface surface) {
         used(TOON) ? surface.toon : float3(0, 0, 0), used(DISPERSION) ? surface.dispersion : 0,
         used(COAT) ? surface.coat.x : 0, used(COAT) ? surface.coat.y : 0.03f, used(COAT) ? surface.coat.z : 1.5f,
         used(COAT) ? surface.coat_tint : float3(1, 1, 1), used(COAT) ? surface.coat_normal : float3(0, 0, 0),
-        used(ROUGH_DIFFUSE) ? surface.diffuse_roughness : 0};
+        used(ROUGH_DIFFUSE) ? surface.diffuse_roughness : 0,
+        used(SUBSURFACE) && surface.phase > 1 ? 1 : 0}; // FK's PHASE_SUBSURFACE
 }
 FKSurface walkSurface(Scene* scene, Hit at, Surface surface, float3 position, uint random_state, float flight) {
     const float3 face = faceNormal(scene, at);
