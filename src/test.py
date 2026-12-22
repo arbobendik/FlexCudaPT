@@ -1077,6 +1077,15 @@ programs = [(setattr(closest, 'displacement_method', method), repr(flex.shade(cl
     marks))))[1] for method in ('BUMP', 'DISPLACEMENT')]
 assert 'BUMP' in programs[0] and programs[0] == programs[1], 'displacement as bump'
 links.remove(out.inputs['Displacement'].links[0])
+# A Bump of a noise at a constant point, as reef's water reads an attribute Flex doesn't read, is its plain normal, as
+# op_BUMP bends it by no difference; of a noise at the UV, still a bump
+flat, height, value = (nodes.new(kind) for kind in ('ShaderNodeBsdfDiffuse', 'ShaderNodeTexNoise', 'ShaderNodeValue'))
+links.new(value.outputs[0], height.inputs['Vector'])
+links.new(height.outputs['Fac'], (bump := nodes.new('ShaderNodeBump')).inputs['Height'])
+links.new(bump.outputs[0], flat.inputs['Normal'])
+assert surface_of(flat)[0] == ('NORMAL',), 'bump of a height no point moves'
+links.new(nodes.new('ShaderNodeTexCoord').outputs['UV'], height.inputs['Vector'])
+assert surface_of(flat)[0][0] == 'BUMP', 'bump of a height at the UV'
 metal = nodes.new('ShaderNodeBsdfMetallic')
 metal.fresnel_type, metal.inputs['IOR'].default_value, metal.inputs['Extinction'].default_value = \
     'PHYSICAL_CONDUCTOR', (0.2, 1.5, 3), (3.9, 0, 1)
