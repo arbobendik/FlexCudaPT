@@ -45,6 +45,8 @@ static __device__ __forceinline__ bool fcptSubsurfaceUsed();
 static __device__ __forceinline__ bool fcptFogSkyUsed();
 static __device__ __forceinline__ bool fcptMediaUsed();
 static __device__ __forceinline__ bool fcptRoughGlassUsed();
+static __device__ __forceinline__ bool fcptRoughDiffuseUsed();
+#define FK_ROUGH_DIFFUSE fcptRoughDiffuseUsed()
 static __device__ float4 fcptSceneSphere();
 static __device__ __forceinline__ constexpr bool fcptShadowFirst();
 static __device__ __forceinline__ bool fcptWorldReadsPath();
