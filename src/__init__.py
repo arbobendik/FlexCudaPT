@@ -130,7 +130,7 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'COAT': lambda coat: coat, 'LOOP': None, 'CARRIED': None, 'NEXT': None, 'GUIDED': None, 'DLSS_GUIDED': None, 'FOOTPRINT': None,
     'LAMP': None, 'CLOSURES': None, 'IES': None, 'CAMERA_MEDIUM': None, 'MANIFOLD': None,
     'DENSE': lambda density: density, 'OCCLUSION': None, 'SHADOWLESS': None,
-    'ROUGH_DIFFUSE': lambda roughness: roughness, 'OUTPUTS': None, 'FILM': None}
+    'ROUGH_DIFFUSE': lambda roughness: roughness, 'OUTPUTS': None, 'FILM': None, 'SUBSURFACE': None}
 NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT',

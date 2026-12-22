@@ -51,6 +51,7 @@ static __device__ __forceinline__ bool fcptPassUsed();
 static __device__ void fcptViewedLight(float3 light);
 static __device__ __forceinline__ bool fcptFilmClear();
 static __device__ void fcptViewedSky(float3 through);
+static __device__ __forceinline__ bool fcptSubsurfaceUsed();
 static __device__ __forceinline__ constexpr bool fcptShadowFirst();
 static __device__ __forceinline__ bool fcptShadowlessUsed();
 static __device__ unsigned fcptShadowless(FKHit hit, FKHit light);
