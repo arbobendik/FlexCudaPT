@@ -564,6 +564,14 @@ unbent = "'Principled BSDF' (an IOR of 1, clear on a transparent film) of 'passi
 for pane['IOR'].default_value, passing.render.film_transparent, says in ((1.45, True, False), (1, True, True), (1,
         False, False)):
     assert (unbent in named('VIEWPORT')) == says, ('pane of IOR 1', module['SKIPPED'])
+# A Sky Texture's sun and a world's volume, whose box and lamp are the export's own, no objects of Blender's, export
+for kind, input, node_input in (('ShaderNodeTexSky', 'Background', 'Color'), ('ShaderNodeVolumeScatter', 'World Output',
+        'Volume')):
+    bpy.context.window.scene = made = new('export stand-ins ' + kind)
+    made.collection.objects.link(bpy.data.objects.new('export stand-ins', data))
+    tree = made.world.node_tree
+    tree.links.new(tree.nodes.new(kind).outputs[0], tree.nodes[input].inputs[node_input])
+    assert struct.unpack('<I', exported().requests.getvalue()[:4]) == (module['SCENE'],), ('export stand-ins', kind)
 bpy.context.window.scene = scene
 # UV maps read by name: a material emitting map A plus 4 times map B of a plane's three, from a group, seen straight on,
 # reads both at every pixel to the corners' values, its 1,024 samples' mean over it that at its center; beside the map
