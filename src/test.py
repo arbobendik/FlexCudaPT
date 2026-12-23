@@ -8565,6 +8565,52 @@ def stilled():
     preferences.device = device
     scene = bpy.context.window.scene = kept
 stilled()
+# Wax of a free path of 0.0002 in a ball of radius 0.5, some 20 of which light wanders at color 0.8, gives back its
+# color, as the diffuse it nears does, whatever the index n of the face it lies behind; under a coat, here of no gloss,
+# a channel of no radius beside others does so too. Due by hand: seen whole from far away, at every angle c alike, a
+# ball in a sky of 1 returns E + (1 - E) color, E the integral of 2 c F(c) dc by Fresnel's equations; to 0.01, of which
+# the fit of the medium's albedo takes 0.008
+def waxed():
+    global scene
+    kept, scene = scene, opened('waxed', (1, 1, 1))
+    scene.cycles.max_bounces, scene.cycles.volume_bounces = 12, 0
+    scene.flex_samples, scene.flex_denoise, scene.flex_restir = 1024, False, False
+    scene.render.resolution_x = scene.render.resolution_y = 16
+    scene.camera = add(bpy.data.cameras.new('waxed'), (0, 0, 3))
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 1.25
+    ball = shape('waxed', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=96, v_segments=48, radius=0.5), (0, 0, 0))
+    bpy.data.meshes['waxed'].shade_smooth()
+    disc = 48 * 0.25 * math.sin(math.tau / 96) / 1.25 ** 2  # Of the picture, the rest the sky's 1
+    ball.inputs['Roughness'].default_value, ball.inputs['Subsurface Scale'].default_value = 0, 0.0002
+    c = (numpy.arange(4096) + 0.5) / 4096
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for weight, color, n in ((0, (0.2, 0.5, 0.8), 1.5), *((1, (0.2, 0.5, 0.8), n) for n in (1.5, 1, 1.33, 1.4,
+                1.8)), (1, (1, 1, 1), 1.5), ('coated', (0.5, 0.5, 0.5), 1)):
+            coated = weight == 'coated'
+            ball.inputs['Subsurface Weight'].default_value, ball.inputs['Subsurface Radius'].default_value = \
+                weight and 1, (500, 100, 0) if coated else (1, 1, 1)
+            ball.inputs['Coat Weight'].default_value, ball.inputs['Coat IOR'].default_value = coated, 1
+            ball.inputs['Base Color'].default_value, ball.inputs['IOR'].default_value = (*color, 1), n
+            back = 1 - (1 - render(scene, 16).mean((0, 1))) / disc
+            g = numpy.sqrt(n * n - 1 + c * c)
+            gloss = (c * (((c - g) / (c + g)) ** 2 + ((n * n * c - g) / (n * n * c + g)) ** 2)).mean()
+            due = gloss + (1 - gloss) * numpy.array(color)
+            print('WAXED', flex.device(), weight, n, color, back, due, flush=True)
+            assert flex.device() == preferences.device, ('another device drew', flex.device())
+            assert numpy.allclose(back[2 * coated:], due[2 * coated:], atol=0.01), ('color of wax', flex.device(),
+                weight, n, color, back, due)
+        # Its light is the same with Blender's own limit of 0 volume bounces, set above, as with 12: gray and usual skin
+        ball.inputs['Coat Weight'].default_value, ball.inputs['IOR'].default_value = 0, 1.4
+        for color, radius in (((0.5, 0.5, 0.5), (1, 1, 1)), ((0.8, 0.5, 0.4), (250, 50, 25))):
+            ball.inputs['Base Color'].default_value = *color, 1
+            ball.inputs['Subsurface Radius'].default_value = radius
+            lit = []
+            for scene.cycles.volume_bounces in (12, 0): lit.append(render(scene, 16).mean((0, 1)))
+            print('WAXED', flex.device(), 'volume bounces 12 and 0', color, radius, *lit, flush=True)
+            assert numpy.allclose(*lit, atol=1e-3), ('wax by volume bounces', flex.device(), color, *lit)
+    preferences.device = device
+    scene = bpy.context.window.scene = kept
+waxed()
 
 # A Script node's rarer noises render as the renderer defines them: periodic "perlin" and "uperlin" as noise() where
 # the period exceeds the plane, repeating by the period, "simplex", "usimplex" and "gabor" at constant points as a
