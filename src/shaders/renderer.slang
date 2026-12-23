@@ -28,7 +28,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
-    FILM, PASSED, ROUGH_DIFFUSE };
+    FILM, PASSED, ROUGH_DIFFUSE, VEILED };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -68,6 +68,10 @@ struct Surface {
 static const uint SHADOWS = 1, MANIFOLD_CASTER = 64, SOLID = 128;
 static const uint LOBE_SAMPLED = 7; // The lobe of a light's sample, of no kind of ray, nor a camera's
 static const uint BLOCKERS = 4; // Visibility bit of instances whose every triangle blocks shadow rays
+// The first of the bits of SceneMaterial.opaque that hide an object from kinds of rays, and of its instance's
+// visibility bits that show it to them, where such an instance has VEILS, and the mark
+// of an open mesh so hidden
+static const uint VEIL = 1024, KINDS = 8, VEILS = 128, OPENED = 16384;
 struct SceneMaterial { float emitted; uint program, hidden, opaque, emission; };
 struct Info { float location[3], color[4], index, random, axes[9]; uint attributes; };
 struct LightNode { float3 low, high, w; float phi, cos_theta_o; uint child, instance; uint8_t leaf; uint2 padding; };
@@ -765,7 +769,7 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
 #ifndef EXTENDED // Nor varying media, strands, panoramas, a hit's triangle and the rarer noises
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
     && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && code != LOOP && code != CARRIED && code != NEXT \
-    && code != FOOTPRINT && code != IES && code != MANIFOLD \
+    && code != FOOTPRINT && code != IES && code != MANIFOLD && code != VEILED \
     && used(code)) // Nor loops, nor a footprint, nor IES profiles, nor manifold caustics
 #endif
 #define PANORAMIC(projection) (used(PANORAMA) && projection.type != 0)
@@ -1671,20 +1675,25 @@ float depthOf(Scene* scene, Domain dom) {
 }
 // Whether a shadow ray is blocked; transmitted: the light passing its occluders and media
 [noinline] bool occluded(Scene* scene, float3 from, float3 toward, float left, inout Medium medium, inout uint2 filling,
-    inout uint state, Ray ray, out float3 transmitted, uint skip = NONE, uint mask = SHADOWS) {
+    inout uint state, Ray ray, out float3 transmitted, uint skip = NONE, uint rays = SHADOWS, uint veils = 0) {
+    const uint veil = used(VEILED) ? veils : 0; // Bits of opaque: past what has none of them
+    const uint mask = veil != 0 ? VEILS : rays;
+    bool entered = false;
     float before = 0, at = 0, occluder, layers = 0; // Those passed, each a transparent pass to the next
-    const bool shadow = (mask & ~SHADOWS) == 0; // Else a segment of SMS's, whose layers and volumes a path's ray meets
+    const bool shadow = (rays & ~SHADOWS) == 0; // Else a segment of SMS's, whose layers and volumes a path's ray meets
     transmitted = float3(1, 1, 1);
     // First hit from the start, lifted off its surface, a hair vertex's segment skipped;
     // where it lets light through, an instance blocking all light past it blocks the ray before any medium is
     // tracked or layer shaded, else the layers start at it, whose distance is known: no ray more than finding it anew
     Hit first = traverse(scene, from, toward, left, at, skip, 0, mask);
-    if (first.triangle != NONE && (scene.materials[key(scene, first)].opaque & 1) == 0) {
-        RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
-        query.TraceRayInline(RaytracingAccelerationStructure(scene.handle), RAY_FLAG_NONE, BLOCKERS,
-            RayDesc(from, at * (1 - 4.76837158203125e-7f), toward, left));
-        query.Proceed();
-        if (query.CommittedStatus() != COMMITTED_NOTHING) return true;
+    if (first.triangle != NONE && (veil != 0 || (scene.materials[key(scene, first)].opaque & 1) == 0)) {
+        if (!used(VEILED) || mask == SHADOWS) { // Not where the ray passes what may block shadow rays
+            RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
+            query.TraceRayInline(RaytracingAccelerationStructure(scene.handle), RAY_FLAG_NONE, BLOCKERS,
+                RayDesc(from, at * (1 - 4.76837158203125e-7f), toward, left));
+            query.Proceed();
+            if (query.CommittedStatus() != COMMITTED_NOTHING) return true;
+        }
         // The hit itself where the short ray loses a strand's, as nextLayer() keeps it
         const Hit again = nextLayer(scene, from, toward, left, at, NONE, mask, true);
         if (!used(CURVES) || again.triangle != NONE && key(scene, again) <= key(scene, first)) first = again;
@@ -1693,15 +1702,26 @@ float depthOf(Scene* scene, Domain dom) {
         before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), mask)) {
         occluder = used(RAY_LENGTH) ? at : at - before; // As Light Path tells it, from the ray's start
         const uint opaque = scene.materials[key(scene, hit)].opaque;
+        if (veil != 0 && ((opaque & veil) == 0 || (opaque & 2) != 0)) { // Or shadow rays do
+            transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g},
+                filling, from, toward, before, at, state,
+                MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
+            continue;
+        }
         if ((opaque & 1) != 0) return true;  // Shading it would pass nothing
         const bool leaves = dot(faceNormal(scene, hit), toward) > 0;
+        // The first face of a body that hides from a path's rays and is left, never entered: the ray starts within it
+        const bool within = veil != 0 && leaves && !entered;
+        entered = true;
+        if (within) before = 0, filling.y = (opaque & 16) != 0 ? fills(scene, hit.instance, hit.triangle) : NONE;
         if ((opaque & 16) != 0) {  // A volume alone's face: past it its second slot alone changes, entered or left;
             // one hidden from shadows leaves it as it is. One slot: one entered inside another replaces it
             transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g},
                 filling, from, toward, before, at, state,
                 MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
             if ((opaque & 8) == 0 || !shadow)
-                filling.y = leaves ? scene.instances[hit.instance].parent : fills(scene, hit.instance, hit.triangle);
+                filling.y = !leaves ? fills(scene, hit.instance, hit.triangle)
+                    : veil != 0 ? NONE : scene.instances[hit.instance].parent;
             continue;
         }
         if ((opaque & 8) != 0 && shadow) {  // A volume hidden from shadows: its faces and medium pass them whole
@@ -1709,7 +1729,7 @@ float depthOf(Scene* scene, Domain dom) {
                 transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g},
                     filling, from, toward, before, at, state,
                     MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
-            medium = leaves ? outside(scene, hit, from + toward * at) : NO_MEDIUM, filling.x = NONE;
+            medium = leaves && veil == 0 ? outside(scene, hit, from + toward * at) : NO_MEDIUM, filling.x = NONE;
             continue;
         }
         transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g}, filling,
@@ -1718,9 +1738,15 @@ float depthOf(Scene* scene, Domain dom) {
         const Ray shadowed = Ray(ray.camera && shadow, shadow, ray.lobe, ray.depth + 1 + (used(RAY_LENGTH)
             ? layers++ * 65536 : 0), occluder);
         const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed);
+        if (within && encloses(scene, surface, hit.instance)) {
+            const Medium held = volume(surface);
+            transmitted = transmitted * passing(VkScene(scene), {held.scatter, held.extinction, held.g},
+                uint2(fills(scene, hit.instance, hit.triangle), NONE), from, toward, 0, at, state,
+                MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
+        }
         transmitted = transmitted * throughLayer(scene, hit, n, toward, shadowed, surface);
         if (encloses(scene, surface, hit.instance)) {
-            medium = leaves ? outside(scene, hit, from + toward * at) : volume(surface);
+            medium = !leaves ? volume(surface) : veil != 0 ? NO_MEDIUM : outside(scene, hit, from + toward * at);
             filling.x = leaves ? NONE : fills(scene, hit.instance, hit.triangle);
         }
         if (rgb_to_greyscale(transmitted) <= 0)
@@ -1817,26 +1843,75 @@ struct VkScene : IScene {
         return lamp.triangle != NONE ? FKDomain(dom.x0, dom.x0 + t * dir, FKHit(float2(0),
             lamp.triangle - scene.instances[lamp.instance].first, 0, 1, t), dom.width, dom.spread, dom.raster) : own;
     }
+    bool veiledUsed() { return used(VEILED); }
+    // The visibility bits of a ray by the last bounce of its path, 0 a diffuse one, 6 glossy, 12 transmitted, 18 a
+    // volume's, past them the camera's: of all but the objects hidden from it
+    uint seen(uint kind) { return used(VEILED) && kind <= 18 ? KINDS << kind / 6 | LAMPED : 255; }
     // Nearest hit, from past a surface's margin or from a medium's vertex or a lamp; from the camera past hidden layers;
     // the lamps but one left
     FKHit traverseInstanceBVH(FKRay ray, bool consider_point_lights, float max_len, bool surface, FKHit left,
-        bool viewed) {
+        bool viewed, uint kind) {
+        const uint mask = seen(kind);
         float distance = 0;
         Hit hit = traverse(scene, ray.origin, ray.unit_direction, max_len, distance,
             left.is_point_light != 0 ? lightSlot(left) : left.instance_index != NONE && (!surface
             || left.distance >= MARGIN) ? key(scene, nativeHit(left)) : NONE,
-            surface && left.instance_index != NONE ? MARGIN : 0, 255);
-        for (bool first = true; viewed && hit.triangle != NONE && scene.materials[key(scene, hit)].hidden % 2 != 0;
-            first = false) {
+            surface && left.instance_index != NONE ? MARGIN : 0, mask);
+        const uint veil = used(VEILED) && kind <= 18 ? VEIL << kind / 6 : 0;  // Of lamps, one instance all
+        for (bool first = true; (viewed || veil != 0) && hit.triangle != NONE
+            && (viewed && scene.materials[key(scene, hit)].hidden % 2 != 0
+            || (scene.materials[key(scene, hit)].opaque & veil) != 0); first = false) {
             if (first) distance = asfloat(asuint(distance) - 1);
             hit = nextLayer(scene, ray.origin, ray.unit_direction, max_len, distance, first ? NONE : key(scene, hit),
-                255);
+                mask);
         }
         // At its FK number, where the scene has lamps
         const bool lamp = used(LAMP) && hit.triangle != NONE && scene.instances[hit.instance].world == LAMPS;
         return FKHit(hit.uv, hit.triangle == NONE ? NONE : lamp ? hit.triangle - scene.instances[hit.instance].first
             : hit.instance, lamp ? 0 : hit.triangle, uint(lamp), lamp ? distance
             : distance - retreat(scene, hit, ray.origin, distance));
+    }
+    // What objects hidden from a path's rays of a kind let through of its vertex's shadow ray, of the lobe and depth given
+    float3 veilTransmittance(FKRay ray, float l, uint kind, uint lobe, uint depth, FKHit light, uint random_state) {
+        if (!used(VEILED) || light.instance_index != NONE && (light.is_point_light != 0 || lightSlot(light) != NONE)
+            && (scene.materials[lightSlot(light)].opaque & 4) != 0) return float3(1);  // Or a light casting none
+        float3 transmitted;
+        Medium medium = NO_MEDIUM;
+        uint2 filling = uint2(NONE, NONE);
+        uint state = random_state;
+        return occluded(scene, ray.origin, ray.unit_direction, l, medium, filling, state, Ray(lobe == LOBE_NONE, false,
+            lobe, float(depth), 0.0f), transmitted, NONE, SHADOWS, VEIL << kind / 6) ? float3(0) : transmitted;
+    }
+    // Whether a ray starts within a body, a medium's or a transmitting one, hidden from its kind: the first face of such
+    // a one along it is left
+    bool insideVeiled(FKRay ray, uint kind) {
+        if (!used(VEILED)) return false;
+        float at = 0;
+        for (Hit hit = traverse(scene, ray.origin, ray.unit_direction, POW32, at, NONE, 0, VEILS); hit.triangle != NONE;
+            hit = nextLayer(scene, ray.origin, ray.unit_direction, POW32, at, key(scene, hit), VEILS)) {
+            const uint opaque = scene.materials[key(scene, hit)].opaque;
+            if ((opaque & VEIL << kind / 6) == 0 || (opaque & 1) != 0
+                || used(CURVES) && scene.instances[hit.instance].world == STRANDS) continue;
+            const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, smoothNormal(scene,
+                hit), ray.unit_direction, Ray(false, false, LOBE_NONE, 1.0f, at));
+            if ((opaque & 16) != 0 || surface.transparency > 0 && (opaque & OPENED) == 0
+                || encloses(scene, surface, hit.instance))
+                return dot(faceNormal(scene, hit), ray.unit_direction) > 0;
+        }
+        return false;
+    }
+    // A light sample's ray to the sky for the lobe sampled: a diffuse one's a shadow ray, else past what is hidden from
+    // its kind, as the ray the lobe sends there
+    float3 lobeTransmittance(FKRay ray, float3 extinction, uint2 filling, uint random_state, uint depth, uint lobe,
+        uint sampled, uint kind, bool surface, float length, float width) {
+        if (!used(VEILED)) return float3(1);
+        float3 transmitted;
+        Medium medium = Medium(float3(0, 0, 0), extinction);
+        uint2 fill = filling;
+        uint state = random_state;
+        return occluded(scene, ray.origin, ray.unit_direction, POW32, medium, fill, state, Ray(kind == 0
+            && lobe == LOBE_NONE, false, kind == 0 ? lobe : sampled, float(depth), length, width), transmitted, NONE,
+            kind == 0 ? SHADOWS : seen(kind) & ~LAMPED) ? float3(0) : transmitted;
     }
     // Transmittance toward the light, zero if blocked
     float3 shadowTransmittanceIn(FKRay ray, float l, float3 extinction, uint2 filling, uint random_state, uint depth,
@@ -1926,7 +2001,9 @@ struct VkScene : IScene {
             const uint opq = scene.materials[key(scene, h)].opaque;
             if (!(used(CURVES) && scene.instances[h.instance].world == STRANDS) && (opq & MANIFOLD_CASTER) != 0)
                 return FKHit(h.uv, h.instance, h.triangle, 0, total);
-            if ((opq & 1) != 0) return FKHit(float2(0), NONE, NONE, 0, 0);
+            // Past what diffuse or a medium's rays may pass: a seed alone, whose chain's own rays are held to their kinds
+            if ((opq & 1) != 0 && !(used(VEILED) && (opq & (VEIL | VEIL << 3)) != 0))
+                return FKHit(float2(0), NONE, NONE, 0, 0);
             pos = pos + dir * d;
             skip = d >= MARGIN ? key(scene, h) : NONE;
         }
@@ -1946,9 +2023,13 @@ struct VkScene : IScene {
         float3 transmitted;
         Medium medium = Medium(float3(0, 0, 0), extinction);
         uint state = random_state;
+        uint mask = 255 & ~LAMPED;
+        if (used(VEILED))  // By the kind of its ray, x's lobes taken for diffuse ones; to a light by the shadow rays' switch
+            mask = seen(left.instance_index != NONE ? lobe == LOBE_REFRACT ? 12 : 6 : surface ? 0 : 18) & ~LAMPED
+                | (light.instance_index != NONE ? SHADOWS : 0);
         const bool blocked = occluded(scene, ray.origin, ray.unit_direction, l, medium, filling, state,
             Ray(lobe == LOBE_NONE, false, lobe, float(depth), length, width), transmitted,
-            left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, 255 & ~LAMPED);
+            left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, mask);
         extinction = medium.extinction;
         return blocked ? float3(0, 0, 0) : transmitted;
     }
@@ -2057,6 +2138,11 @@ struct VkScene : IScene {
     uint lightSlot(FKHit hit) {
         return hit.is_point_light != 0 ? scene.count + 1 + hit.instance_index
             : used(CURVES) && scene.instances[hit.instance_index].world == STRANDS ? NONE : key(scene, nativeHit(hit));
+    }
+    // The kinds of rays a light is hidden from, a bit each from a diffuse one's on
+    uint lightHidden(FKHit light) {
+        const uint slot = used(VEILED) && light.instance_index != NONE ? lightSlot(light) : NONE;
+        return slot != NONE ? scene.materials[slot].opaque / VEIL % 16 : 0;
     }
     uint4 lightTrail(uint j) {
         const uint64_t trail = scene.trails[j];
