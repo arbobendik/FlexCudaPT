@@ -3963,7 +3963,7 @@ def filled():
     def rendered():
         bpy.ops.render.render(scene=scene.name, write_still=True)
         return numpy.array(bpy.data.images.load(scene.render.filepath).pixels)
-    def filler(spare=2000):  # Leaves so many MiB, until its input ends
+    def filler(spare):  # Leaves so many MiB, until its input ends
         program = subprocess.Popen(('python3', '-c', """if True:
             import ctypes, sys
             cuda, context, had, total, at = ctypes.CDLL('libcuda.so.1'), *(ctypes.c_size_t() for _ in range(4))
@@ -3985,7 +3985,7 @@ def filled():
     assert numpy.array_equal(rendered(), alone), 'render on the card freed'
     view = Viewport()
     before = view_of(view, bpy.context.evaluated_depsgraph_get())
-    full = filler()
+    full = filler(spare)
     assert numpy.array_equal(rendered(), alone), 'render beside a viewport on a full card'
     full.communicate()
     assert numpy.array_equal(view_of(view, bpy.context.evaluated_depsgraph_get()), before), 'viewport after it'
