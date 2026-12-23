@@ -1861,6 +1861,12 @@ struct VkScene : IScene {
     [ForceInline] bool worldReadsPath() { return used(WORLD_PATH); }
     [ForceInline] bool shadowsApart() { return used(LIGHT_PATH); } // By Is Shadow Ray
     bool flagsEscapes() { return false; } // No denoising guides on Vulkan
+    // Past cutouts and clear panes of IOR 1 a transparent film shows no sky either, counting the share they let through
+    [ForceInline] bool clears(float share) {
+        if (!used(FILM)) return false;
+        if (share > 0) ((float*)(scene.accumulation + scene.width * scene.height))[index(initialPixel)] += share;
+        return true;
+    }
     [ForceInline] bool manifoldUsed() { return used(MANIFOLD); }
     float3x3 worldNormals(uint instance_index, uint triangle_index) {
         const Corners normal = cornerNormals(scene.normals, scene.instances[instance_index], triangle_index);
