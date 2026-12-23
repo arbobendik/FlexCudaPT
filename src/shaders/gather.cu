@@ -2,6 +2,7 @@
 // of no domain (w 0) none: a module of its own, which leaves the reuse passes' as they were
 #include "renderer.h"
 __constant__ const Scene* gatherScene;
+__constant__ float4* gatherPartings; // Of a scene with dispersive glass, its light's partings' sums, else none
 extern "C" __global__ void gather() {
     const Scene& scene = *gatherScene;
     const unsigned pixels = scene.width * scene.height, i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -12,6 +13,15 @@ extern "C" __global__ void gather() {
         if (color.w != 0) sum = make_float4(sum.x + color.x, sum.y + color.y, sum.z + color.z, sum.w + color.w);
     }
     scene.accumulation[i] = sum;
+    if (gatherPartings) { // Theirs past the items' colours
+        sum = gatherPartings[i];
+        for (unsigned item = scene.items + i; item < 2 * scene.items; item += pixels) {
+            const float4 parting = scene.regenerated[item];
+            if (parting.w != 0)
+                sum = make_float4(sum.x + parting.x, sum.y + parting.y, sum.z + parting.z, sum.w + parting.w);
+        }
+        gatherPartings[i] = sum;
+    }
     if (scene.regenAlbedo) {
         const float4 ba = scene.regenAlbedo[i], bn = scene.regenNormal[i];
         if (ba.w != 0) {
