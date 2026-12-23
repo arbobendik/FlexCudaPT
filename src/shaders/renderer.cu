@@ -1925,7 +1925,7 @@ extern "C" __global__ void __raygen__denoise() {
     float4 sum = scene.accumulation[index];
     if (used(DISPERSION)) { // Joined with what the light parts by, a mean of its own samples
         const float4 parting = scene.accumulation[(used(PASSED) ? 2 : 1) * size.x * size.y + index];
-        const float share = parting.w > 0 ? sum.w / parting.w : 0;
+        const float share = parting.w > 0 ? fminf(sum.w, scene.sample) / parting.w : 0; // As main.cpp's join
         sum.x += parting.x * share, sum.y += parting.y * share, sum.z += parting.z * share;
     }
     scene.mean[index] = make_float4(sum.x / sum.w, sum.y / sum.w, sum.z / sum.w, 1.0f);

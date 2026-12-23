@@ -836,7 +836,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         if (parted) CHECK(cuMemcpyDtoH(partings.data(), (CUdeviceptr)(scene.accumulation + planes * pixels), pixels
             * sizeof(float4)));
         for (size_t i = 0; i < partings.size(); ++i) if (const float4& own = partings[i]; own.w > 0) {
-            const float share = light[i].w / own.w;
+            const float share = std::min(light[i].w, float(scene.sample)) / own.w; // Of a shutter's moment, its own
             light[i] = {light[i].x + own.x * share, light[i].y + own.y * share, light[i].z + own.z * share, light[i].w};
         }
     };
@@ -1527,6 +1527,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #ifdef DLSS
         if (view.settings.denoise == 3) { // A DLSS frame of each request: its samples alone, at its offset
             CHECK(cuMemsetD32((CUdeviceptr)scene.accumulation, 0, 4 * pixels));
+            if (parted) CHECK(cuMemsetD32((CUdeviceptr)(scene.accumulation + planes * pixels), 0, 4 * pixels));
             for (CUdeviceptr guide : {(CUdeviceptr)scene.albedo, (CUdeviceptr)scene.normal,
                 (CUdeviceptr)scene.specular}) CHECK(cuMemsetD32(guide, 0, 4 * pixels));
             CHECK(cuMemsetD32((CUdeviceptr)scene.depth, 0, pixels));
