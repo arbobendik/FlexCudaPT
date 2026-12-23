@@ -684,6 +684,10 @@ float spline(float t, int k) {
     return k == 0 ? (1 - t) * (1 - t) * (1 - t) / 6 : k == 1 ? (t * t * (3 * t - 6) + 4) / 6
         : k == 2 ? (t * (t * (3 - 3 * t) + 3) + 1) / 6 : t * t * t / 6;
 }
+float splineSlope(float t, int k) { // Their derivatives
+    return k == 0 ? (t - 1) * (1 - t) / 2 : k == 1 ? t * (3 * t - 4) / 2 : k == 2
+        ? (t * (2 - 3 * t) + 1) / 2 : t * t / 2;
+}
 #ifdef EXTENDED
 float iesCubic(float a, float b, float c, float d, float x) { // Catmull-Rom between b and c
     return 0.5f * (((d + 3.0f * (b - c) - a) * x + (2.0f * a - 5.0f * b + 4.0f * c - d)) * x + (c - a)) * x + b;
@@ -1329,6 +1333,28 @@ float3 unnormalized(Info info, float3 v, int mode) {
         slopes.along = (ray.length > 1e-3f ? 1e-4f : 0) / length(corner[slopes.axis] - corner[0]);
     } return; // Its index left on the stack
     case SHIFTED: for (int k = 0; k < 3; ++k) r[k] = slopes.d[o - 1][k]; slopes.axis = 0; break;
+    case IMAGE_LINEAR: case IMAGE_CUBIC: { // Of its texels' weights, at full resolution; its value by them too, as the
+        // hardware's filter, whose weights have 8 bits, would scatter one solution's walks
+        const float3 a = slopes.in[4];
+        const uint width = asuint(op.value.y), height = asuint(op.value.z);
+        const bool repeat = (height >> 24 & 3) == 0, cubic = code == IMAGE_CUBIC;
+        const uint image = height >> 31 != 0 ? uint(scene.images[2 * asuint(op.value.x)]) : 0;
+        const float w = width & 0xFFFFF, h = height & 0xFFFFFF;
+        const float px = (repeat ? wrap(a.x) : a.x) * w - 0.5f, py = (repeat ? wrap(a.y) : a.y) * h - 0.5f;
+        const float fx = px - floor(px), fy = py - floor(py);
+        const int n = cubic ? 4 : 2, i = int(floor(px)) - int(cubic), j = int(floor(py)) - int(cubic);
+        float3 value = zero, du = zero, dv = zero;
+        for (int k = 0; k < n * n; ++k) {
+            const float3 t = texel(scene, op, image, i + k % n, j + k / n).xyz;
+            const float wx = cubic ? spline(fx, k % n) : k % n != 0 ? fx : 1 - fx;
+            const float wy = cubic ? spline(fy, k / n) : k / n != 0 ? fy : 1 - fy;
+            value += t * (wx * wy);
+            du += t * ((cubic ? splineSlope(fx, k % n) : k % n != 0 ? 1.0f : -1.0f) * wy * w);
+            dv += t * ((cubic ? splineSlope(fy, k / n) : k / n != 0 ? 1.0f : -1.0f) * wx * h);
+        }
+        stack[top - 1] = value;
+        for (int k = 0; k < 3; ++k) r[k] = du * slopes.d[o - 1][k].x + dv * slopes.d[o - 1][k].y;
+    } break;
     case NOISE: // By the noise's own steps on its point and w, of their derivatives; its scales and kind constant
         for (int k = 0; k < 3; ++k)
             r[k] = float3(1, 1, 1) * fwd_diff(fractal)(diffPair(slopes.in[1], slopes.d[o - 4][k]),
