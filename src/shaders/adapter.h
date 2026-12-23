@@ -54,6 +54,7 @@ static __device__ __forceinline__ bool fcptWorldReadsPath();
 static __device__ __forceinline__ bool fcptPassesSeen();
 static __device__ __forceinline__ bool fcptShadowsApart();
 static __device__ __forceinline__ bool fcptFlagsEscapes();
+static __device__ __forceinline__ bool fcptClears(float share);
 static __device__ float4 fcptHairRecord(unsigned index);
 static __device__ float4 fcptHairTexel(unsigned image, float2 uv);
 static __device__ __forceinline__ bool fcptManifoldUsed();
