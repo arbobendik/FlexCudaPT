@@ -2698,7 +2698,7 @@ def soft_behind_clear():
     tree = shape('soft behind pane', lambda bm: bmesh.ops.create_grid(bm, size=2), (0, 0, 1.4)).id_data
     pane = bpy.data.objects['soft behind pane']
     light = add(bpy.data.lights.new('hidden lamp', 'AREA'), (0, 0, 1.6))  # From every ray, facing the floor
-    light.data.size, light.data.energy, light.data.use_soft_falloff = 4, 100, True
+    light.data.size, light.data.energy = 4, 100
     shape('hidden sheet', lambda bm: bmesh.ops.create_grid(bm, size=2), (0, 0, 1.6))
     sheet = bpy.data.objects['hidden sheet']
     sheet.visible_shadow = False  # By which alone it would keep the lamp's light away
