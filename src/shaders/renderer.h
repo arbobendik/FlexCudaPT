@@ -157,7 +157,7 @@ struct BSDFMaterial {
 // through, the triangle's instance in the bits above: 2^31 of them, 8 times what one OptiX acceleration structure takes.
 // Opaque ones block shadow rays whatever the point; bit 1 marks a surface they pass whole, its instance outside their
 // mask, bit 2 a light whose shadow rays pass all. Light sampling shades the program of its emission alone.
-// Bit 6 marks casters, bit 7 surfaces passing no light whatever the point
+// Bit 6 marks casters, bit 7 surfaces passing no light whatever the point, bit 9 ones whose program reads Is Shadow Ray
 constexpr unsigned SHADOWS = 1, MANIFOLD_CASTER = 64, SOLID = 128; // Visibility bit of shadow rays, marks
 constexpr unsigned BLOCKERS = 4; // Visibility bit of instances whose every triangle blocks shadow rays
 // Bits 10 to 13 of opaque mark an object hidden from diffuse, glossy, transmitted and volume scattered rays, whose

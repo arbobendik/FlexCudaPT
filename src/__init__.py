@@ -4168,7 +4168,7 @@ class Flex(bpy.types.RenderEngine):
             # One that shadow rays pass otherwise than paths, by Is Shadow Ray
             told = any(op[0] & CODE == CODES['LIGHT_PATH'] and push[1] == SHADOW_RAY for push, op in zip(ops[first:],
                 ops[first + 1:]))
-            return hints[first], first, int(opaque) | 64 * int(caster) | 128 * int(solid) | 256 * int(told)
+            return hints[first], first, int(opaque) | 64 * int(caster) | 128 * int(solid) | 512 * int(told)
         spared = set()  # Glass whose bent normal leaves its caustics to paths, by its first step
         rows = {None: program(GRAY)}  # Rows of the surface each material renders; an empty slot renders gray
         subsurface = set()  # Materials whose subsurface scattering asked for their object's closedness: on open objects
@@ -4258,7 +4258,7 @@ class Flex(bpy.types.RenderEngine):
                 or rows.setdefault(variant(material), shaded_row(material)) for material in [slot.material
                 for slot in ob.material_slots] or [None]]
             current.clear()
-            leaks.append(not ob.visible_shadow or any(int(row[2]) & 256 for row in shades))
+            leaks.append(not ob.visible_shadow or any(int(row[2]) & 512 for row in shades))
             if shaded or (key := ('STRANDS', ob.name)) in entries:  # Its rows alone, or its strands piped once
                 return shaded or record(~i, instance, ob, entries[key], media=spaces[key])
             paths, counts, index, uvs, colors = [], [], [], [], []  # Per path or object its points and radius, per
@@ -4638,7 +4638,7 @@ class Flex(bpy.types.RenderEngine):
             materials.append(tabled(shades, ob, i in volumes and not ob.visible_shadow)[index])
             if veil(ob) and ob.type == 'MESH' and not closed(ob, ob.data): materials[-1][:, 3] += 16384  # Bit 14: open
             stops = [int(row[2]) & 1 for row in shades]
-            leaks.append(not ob.visible_shadow or any(int(row[2]) & 256 for row in shades))
+            leaks.append(not ob.visible_shadow or any(int(row[2]) & 512 for row in shades))
             if all(stops) and not leaks[-1] and not all(int(row[2]) & 128 for row in shades):
                 clear.add(key), sheets.append(around(instance, ob))
             if i in volumes:  # A volume alone, no surface bounding it: bit 16, its faces the walk's second slot's alone
