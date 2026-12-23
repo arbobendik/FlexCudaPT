@@ -1025,6 +1025,12 @@ OP op_DIELECTRIC(float3 a, float3 b) { return make_float3(1, 1, 1) * fresnel(fab
 #include "native.cuh"
 #endif
 // Surface the program resolves to at the point; at a hot call site, counted, and a native program's own code if any
+#ifdef INTERPRETER_CALLED
+struct Asked { // Of the interpreter called
+    const Scene* scene; unsigned program; bool world; unsigned instance, triangle; float s, t; float3 position, normal, incoming;
+    Ray ray;
+};
+#endif
 // CALLED: by the direct callable below instead, one copy of the interpreter and of its memory, as OptiX writes in both at
 // each of its calls; world: of the world's program, which its point doesn't tell
 template <bool HOT = false, bool CALLED = false> __device__ SHADE_INLINE Surface shade(const Scene& scene,
@@ -1038,9 +1044,14 @@ template <bool HOT = false, bool CALLED = false> __device__ SHADE_INLINE Surface
     if (HOT) atomicAdd(scene.calls + program, 1u);
 #endif
 #ifdef INTERPRETER_CALLED
-    if constexpr (CALLED) return optixDirectCall<Surface, const Scene*, unsigned, bool, unsigned, unsigned, float, float,
-        float3, float3, float3, Ray>(((const Scene*)optixGetSbtDataPointer())->interpreter, &scene, program, world,
-        point.instance, point.triangle, point.s, point.t, point.position, normal, incoming, ray);
+    if constexpr (CALLED) {
+        const Asked asked{&scene, program, world, point.instance, point.triangle, point.s, point.t, point.position, normal,
+            incoming, ray};
+        Surface surface;
+        optixDirectCall<void, const Asked*, Surface*>(((const Scene*)optixGetSbtDataPointer())->interpreter, &asked,
+            &surface);
+        return surface;
+    }
 #endif
     float3 stack[STACK], *top = stack, saved[SLOTS];
     float diffuse_roughness = 0;
@@ -1645,11 +1656,11 @@ __device__ Medium inside(const Scene& scene, unsigned material, float3 p, float3
 #ifdef INTERPRETER_CALLED
 // The interpreter as a callable: a program at a hit, or without a triangle of the world toward position or, there, of the
 // medium filling the instance. Its record's scene its caller's place alone, as scene is the caller's own
-extern "C" __device__ Surface __direct_callable__interpreter(const Scene* scene, unsigned program, bool world,
-    unsigned instance, unsigned triangle, float s, float t, float3 position, float3 normal, float3 incoming, Ray ray) {
-    return shade<false, false>(*scene, world ? worldAt(program, position, ray) : triangle == NONE
-        ? insideAt(*scene, program, instance, position, -incoming, ray)
-        : hitAt(*scene, program, instance, triangle, s, t, normal, -incoming, ray));
+extern "C" __device__ void __direct_callable__interpreter(const Asked* a, Surface* surface) {
+    const Scene& scene = *a->scene;
+    *surface = shade<false, false>(scene, a->world ? worldAt(a->program, a->position, a->ray) : a->triangle == NONE
+        ? insideAt(scene, a->program, a->instance, a->position, -a->incoming, a->ray)
+        : hitAt(scene, a->program, a->instance, a->triangle, a->s, a->t, a->normal, -a->incoming, a->ray));
 }
 #endif
 // Medium entered leaving a volume through the face of hit at p: none through its inner shell (bit 32), a cavity it
