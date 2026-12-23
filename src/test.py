@@ -5408,6 +5408,48 @@ def metal_furnace():  # Rough metal's furnace
                 - margin[color, roughness]).all(), ('metal furnace', preferences.device, color, roughness, seen)
     preferences.device = device
 metal_furnace()
+
+# Rough white glass takes no light: whatever its facets stop bounces on until it leaves, so a ball and a pane of it
+# under a white sky of 1 read 1 in every pixel, of roughness 0.3 and 1, path traced by as many bounces as asked, and
+# bidirectionally as path traced by 30
+def rough_glass():  # Rough glass's furnace
+    shown, was, drew = bpy.context.window.scene, flex.Flex.answer, set()  # The devices that drew, and why path traced
+    flex.Flex.answer = lambda self, *args: (drew.add((self.device, *self.fallen)), was(self, *args))[1]
+    cases = []
+    for name, create in (('ball', lambda bm: bmesh.ops.create_icosphere(bm, subdivisions=4, radius=1)), ('pane',
+            lambda bm: bmesh.ops.scale(bm, vec=(3, 3, 0.2), verts=bmesh.ops.create_cube(bm, size=1)['verts']))):
+        lit = opened('rough glass ' + name, (1, 1, 1))
+        lit.render.resolution_x = lit.render.resolution_y = 32
+        lit.flex_restir, lit.flex_denoise, lit.flex_samples = False, False, 1024
+        for kind in ('max', 'glossy', 'transmission'): setattr(lit.cycles, kind + '_bounces', 1024)
+        bm = bmesh.new()
+        create(bm)
+        bm.to_mesh(mesh := bpy.data.meshes.new(lit.name))
+        mesh.materials.append(material := bpy.data.materials.new(lit.name))
+        glass = material.node_tree.nodes.new('ShaderNodeBsdfGlass')
+        glass.inputs['Color'].default_value, glass.inputs['IOR'].default_value = (1, 1, 1, 1), 1.5
+        material.node_tree.links.new(glass.outputs[0], material.node_tree.nodes['Material Output'].inputs['Surface'])
+        lit.collection.objects.link(bpy.data.objects.new(lit.name, mesh))
+        lit.camera = add(bpy.data.cameras.new(lit.name), (0, -2, 3), (math.atan2(2, 3), 0, 0), into=lit)
+        lit.camera.data.angle = 0.6  # In perspective, or light paths fall back
+        cases.append((lit, glass.inputs['Roughness']))
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for lit, roughness in cases:
+            for roughness.default_value in (0.3, 1):
+                pictures = []
+                for lit.flex_light_paths, lit.cycles.max_bounces in ((False, 1024), (False, 30), (True, 1024)):
+                    drew.clear()
+                    pictures.append(seen := render(lit, 32))
+                    print('ROUGH GLASS', *drew, lit.name, round(roughness.default_value, 1), 'light paths',
+                        lit.flex_light_paths, lit.cycles.max_bounces, 'mean', seen.mean(), 'from', seen.min(), 'to',
+                        seen.max(), flush=True)
+                    assert drew == {(preferences.device,)}, (lit.name, *drew)
+                whole, ended, light = pictures  # Light paths take 30 bounces at most: past them as much light is lost
+                assert abs(whole - 1).max() < 0.01 and abs(light - ended).max() < 0.03 and abs(light.mean() - ended.mean()
+                    ) < 0.001, (lit.name, preferences.device, roughness.default_value, [(seen.mean(), seen.min(),
+                    seen.max()) for seen in pictures])
+    flex.Flex.answer, preferences.device, bpy.context.window.scene = was, device, shown
+rough_glass()
 # Four faces under light whose due value is known by hand, on both backends. White under a white sky, seen at a cosine of
 # 0.5: metal that transmits too stays opaque metal, and half metal, half glass their mean, as Principled blends them, none
 # more than it receives. Closed clear glass of colour C straight on, thin and thick: sqrt(C) at each crossing and nothing
