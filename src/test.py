@@ -7994,6 +7994,81 @@ def behind():
     scene = bpy.context.window.scene = kept
 behind()
 
+# Panes a ray passes straight neither end nor bend it, as Cycles counts: behind 0, 1 and 2 of them Light Path's Ray
+# Length is the way from the last bounce, Ray Depth that of the bounces alone, one more to the world, and Transparent
+# Depth that of the panes, for a card and the world, of a camera's ray and of one off a mirror, by path tracing with
+# ReSTIR and without and asked for bidirectionally. A sun's shadow ray from a white floor reads them alike at the
+# farther of two panes, tinted by half the output: 1.5 from the floor, one bounce deeper, one pane before it
+def paned():
+    global scene
+    was, drew = flex.Flex.answer, set()  # The devices that drew, and why path traced
+    flex.Flex.answer = lambda self, *args: (drew.add((self.device, *self.fallen)), was(self, *args))[1]
+    kept, scene = scene, opened('passed', sky=(0, 0, 0))
+    scene.flex_samples, scene.flex_denoise = 4, False
+    def drawn():  # The picture, by the device asked alone, path traced for a reason where asked for bidirectionally
+        drew.clear()
+        picture = render()
+        assert {name for name, *_ in drew} == {preferences.device} and all(bool(why) == scene.flex_light_paths
+            for _, *why in drew), ('behind panes', 'drawn by', preferences.device, scene.flex_light_paths, drew)
+        return picture
+    scene.camera = add(bpy.data.cameras.new('passed view'), (0, 0, 0.5))
+    scene.camera.data.type, scene.camera.data.ortho_scale, scene.camera.data.clip_start = 'ORTHO', 0.1, 0.001
+    trees = []
+    for name, height, kind in (('passed near', 1, 'Transparent'), ('passed far', 1.5, 'Transparent'), ('passed card', 2,
+            'Emission'), ('passed floor', 0, 'Diffuse')):
+        trees.append(shape(name, lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, height)).id_data)
+        node = trees[-1].nodes.new('ShaderNodeEmission' if kind == 'Emission' else f'ShaderNodeBsdf{kind}')
+        node.inputs['Color'].default_value = 1, 1, 1, 1
+        trees[-1].links.new(node.outputs[0], trees[-1].nodes['Material Output'].inputs['Surface'])
+    near, far, card = (bpy.data.objects[name] for name in ('passed near', 'passed far', 'passed card'))
+    _, tint, glow, floor = (tree.nodes[-1] for tree in trees)
+    world = scene.world.node_tree
+    background = world.nodes['Background']
+    background.inputs['Color'].default_value = 1, 1, 1, 1
+    mirror = trees[3].nodes.new('ShaderNodeBsdfAnisotropic')
+    mirror.inputs['Color'].default_value, mirror.inputs['Roughness'].default_value = (1, 1, 1, 1), 0
+    surface = trees[3].nodes['Material Output'].inputs['Surface']
+    lengths, depths, passes = 'Ray Length', 'Ray Depth', 'Transparent Depth'
+    trees[3].links.new(mirror.outputs[0], surface)
+    paths = [tree.nodes.new('ShaderNodeLightPath') for tree in (trees[2], world, trees[1])]
+    for mirrored in (False, True):  # The camera looks up at the card, 1.5 away, or down, the card 2 off the mirror
+        scene.camera.rotation_euler = (0 if mirrored else math.pi), 0, 0
+        for panes in range(3):
+            near.hide_render, far.hide_render = panes < 1, panes < 2
+            for output, due in ((lengths, 2 if mirrored else 1.5), (depths, int(mirrored)), (passes, panes)):
+                for card.hide_render in (False, True)[:1 if output == lengths else 2]:
+                    shader = world if card.hide_render else trees[2]
+                    strength = (background if card.hide_render else glow).inputs['Strength']
+                    link = shader.links.new(paths[card.hide_render].outputs[output], strength)
+                    due_here = due + (card.hide_render and output == depths)
+                    # Asked for bidirectionally once, as every scene here falls back alike
+                    for scene.flex_restir, scene.flex_light_paths in ((False, False), (True, False), (True, True))[:3
+                            if mirrored and panes == 2 and output == lengths else 2]:
+                        for preferences.device in ('OPTIX', 'VULKAN'):
+                            seen = drawn()
+                            assert numpy.abs(seen - due_here).max() < 4e-3, ('behind panes', mirrored, panes,
+                                card.hide_render, output, scene.flex_restir, scene.flex_light_paths,
+                                preferences.device, due_here, seen.mean())
+                    shader.links.remove(link)
+                    background.inputs['Strength'].default_value = 0
+    trees[3].links.new(floor.outputs[0], surface)
+    add(bpy.data.lights.new('passed sun', 'SUN'), (0, 0, 0)).data.angle = 0
+    scene.flex_light_paths, half = False, trees[1].nodes.new('ShaderNodeMath')
+    half.operation, half.inputs[1].default_value = 'MULTIPLY', 0.5
+    for scene.flex_restir in (False, True):
+        for preferences.device in ('OPTIX', 'VULKAN'):
+            whole = drawn()
+            trees[1].links.new(half.outputs[0], tint.inputs['Color'])
+            for output, due in ((lengths, 1.5), (depths, 1), (passes, 1)):
+                trees[1].links.new(paths[2].outputs[output], half.inputs[0])
+                seen = 2 * (drawn() / whole)
+                assert whole.min() > 0.1 and numpy.abs(seen - due).max() < 4e-3, ('a shadow ray behind a pane', output,
+                    scene.flex_restir, preferences.device, due, seen.mean())
+            trees[1].links.remove(tint.inputs['Color'].links[0])
+    flex.Flex.answer, preferences.device = was, device
+    scene = bpy.context.window.scene = kept
+paned()
+
 # A Script node's rarer noises render as the renderer defines them: periodic "perlin" and "uperlin" as noise() where
 # the period exceeds the plane, repeating by the period, "simplex", "usimplex" and "gabor" at constant points as a
 # CPU evaluation of the same definition gives them, the renders' pixels checked to read a constant color exactly
