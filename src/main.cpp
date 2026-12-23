@@ -859,7 +859,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     size_t pixels = 1, reservoirs = 1; // The view's pixels, and of them those with reservoirs: one without ReSTIR
     bool regenerating = false, waveEligible = false; // Whether the view's launches regenerate or can wave
     // The initial pass by tiles, those beside one another together as far as their last seconds allow, the first
-    // sample's each alone
+    // sample's each alone; a tile of more by its starting guesses, each launch giving the sample its share along the
+    // same paths
     std::vector<float> seconds; // Of each tile, 0 not launched yet
     unsigned across = 0, down = 0; // Of the view they are of
     const auto tiled = [&](const OptixShaderBindingTable& table) {
@@ -872,23 +873,32 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             while (++last < columns && tile[first] && tile[last] && sum + tile[last] < LAUNCH_SECONDS)
                 sum += tile[last];
             const unsigned left = first * TILE, top = row * TILE, width = std::min(last * TILE, view.width) - left;
-            const unsigned height = std::min(TILE, view.height - top);
-            const auto began = std::chrono::steady_clock::now();
+            const unsigned height = std::min(TILE, view.height - top), all = std::max(view.settings.manifold, 1u);
+            float each = sum / all, whole = 0; // Seconds a guess by the last launch, and of all
+            // The first launch of a few guesses, a new tile's of one, and each later one of at most eight times the last's
+            for (unsigned guess = 0, guesses = 0; guess < all; guess += guesses) {
+                const unsigned most = guesses ? 8 * guesses : each > 0 ? 8 : 1;
+                guesses = std::clamp(unsigned(LAUNCH_SECONDS / std::max(each, 1e-6f)), 1u, std::min(most, all - guess));
+                const auto began = std::chrono::steady_clock::now();
 #ifdef VK_VERSION_1_0
-            CHECK(launchTile(pipeline, &table, view.width, view.height, 1, left, top, width, height));
+                CHECK(launchTile(pipeline, &table, view.width, view.height, 1, left, top, width, height, guess,
+                    guesses));
 #else
-            params.left = left, params.top = top, params.width = view.width, params.height = view.height;
-            CHECK(cuMemcpyHtoD(launch, &params, sizeof(params)));
-            CHECK(launchFitting(pipeline, nullptr, launch, launchSize, &table, width, height, 1));
-            CHECK(cuStreamSynchronize(nullptr));
+                params.left = left, params.top = top, params.width = view.width, params.height = view.height;
+                params.guess = guess, params.guesses = guesses;
+                CHECK(cuMemcpyHtoD(launch, &params, sizeof(params)));
+                CHECK(launchFitting(pipeline, nullptr, launch, launchSize, &table, width, height, 1));
+                CHECK(cuStreamSynchronize(nullptr));
 #endif
-            const float took = std::chrono::duration<float>(std::chrono::steady_clock::now() - began).count();
-            std::fill(tile + first, tile + last, std::max(took / (last - first), 1e-6f));
-            if (std::getenv("FLEX_TILES")) std::fprintf(stderr, "tile %u %u %u %u %.4f s\n", left, top, width, height,
-                took);
+                const float took = std::chrono::duration<float>(std::chrono::steady_clock::now() - began).count();
+                each = took / guesses, whole += took;
+                if (std::getenv("FLEX_TILES")) std::fprintf(stderr, "tile %u %u %u %u %.4f s %u\n", left, top, width,
+                    height, took, guesses);
+            }
+            std::fill(tile + first, tile + last, std::max(whole / (last - first), 1e-6f));
         }
 #ifndef VK_VERSION_1_0
-        params.left = params.top = params.width = params.height = 0;
+        params.left = params.top = params.width = params.height = params.guess = params.guesses = 0;
         CHECK(cuMemcpyHtoD(launch, &params, sizeof(params)));
 #endif
     };
