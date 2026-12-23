@@ -10133,6 +10133,44 @@ for preferences.device in ('OPTIX', 'VULKAN'):
         for scene.flex_manifold, scene.flex_samples in ((False, 4096), (True, 256)): means.append(render().mean())
         print('SMOKE ABOVE GLASS', preferences.device, lamp.use_soft_falloff, *means, flush=True)
         assert numpy.isclose(*means, rtol=0.02), ('smoke above glass', preferences.device, lamp.use_soft_falloff, means)
+# Under a fine relief a caustic's trials end before they find it again, and the paths that meet the lamp bring what is
+# missing, or each of its caustics would count twice or half: of one mean with paths alone through waves of 16 turns and
+# through 4608 facets, which wavefronts walk too, each path's way through the glass kept between their launches; so too
+# past a sheet half clear between floor and glass, which a path passes straight, its way still counted from the floor
+slopes = numpy.stack((-0.4 * numpy.cos(16 * x), -0.4 * numpy.sin(16 * y), numpy.ones((64, 64))), 2)
+slopes /= numpy.linalg.norm(slopes, axis=2, keepdims=True)
+read.image.pixels.foreach_set(numpy.dstack((slopes / 2 + 0.5, numpy.ones((64, 64)))).astype('f').ravel())
+read.image.update()
+def faceted(bm):
+    bmesh.ops.create_grid(bm, x_segments=48, y_segments=48, size=1)
+    for v in bm.verts: v.co.z = 0.01 * math.sin(41 * v.co.x + 17 * v.co.y) * math.cos(37 * v.co.y)
+glass = shape('guesses facets', faceted, (0, 0, 0.5))
+glass.inputs['Transmission Weight'].default_value, glass.inputs['Roughness'].default_value = 1, 0.05
+veil = shape('guesses veil', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0.25))
+veil.inputs['Alpha'].default_value, veil.inputs['Specular IOR Level'].default_value = 0.5, 0
+scene.render.use_persistent_data, flex.Flex.answer = True, counted
+for shown, hid, veiled in (('waves', 'facets', False), ('facets', 'waves', False), ('facets', 'waves', True)):
+    bpy.data.objects['guesses ' + shown].hide_render, bpy.data.objects['guesses ' + hid].hide_render = False, True
+    bpy.data.objects['guesses veil'].hide_render = not veiled
+    for preferences.device, wave in (('OPTIX', 'off'), ('OPTIX', '8'), ('VULKAN', 'off')):
+        if wave == '8' and shown == 'waves': continue  # Launched by tiles, never waved
+        means, os.environ['FLEX_WAVE'] = [], wave
+        scene.render.use_persistent_data = False
+        render()
+        scene.render.use_persistent_data = True
+        for scene.flex_manifold, scene.flex_samples in ((False, 4096), (True, 1024)):
+            began = time.time()
+            while True:  # Until the wave module it began walks the view, each time anew
+                scene.camera.data.angle += 1e-5
+                means.append(render().mean())
+                if wave == 'off' or answers[-1][1] or time.time() - began > 180: break
+                means.pop()
+                time.sleep(2)
+        print('CAPPED CAUSTIC', shown, veiled, preferences.device, wave, answers[-1][1], *means, flush=True)
+        assert numpy.isclose(*means, rtol=0.02) and (answers[-1][1] > 0) == (wave == '8'), ('caustic of a fine relief',
+            shown, veiled, preferences.device, wave, answers[-1], means)
+os.environ.pop('FLEX_WAVE')
+scene.render.use_persistent_data, flex.Flex.answer = False, untapped
 preferences.device = device
 
 # An object hidden from a kind of ray is met by the others alone, on both devices, but in fog on Vulkan alone: a wall
