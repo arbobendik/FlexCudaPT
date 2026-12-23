@@ -292,6 +292,9 @@ static __device__ unsigned guideSlot() { // The deferred slot of the active path
     return threadIndex();
 #endif
 }
+static __device__ float* clearSamples() { // A transparent film's, a pixel each (loadView)
+    return (float*)(hookScene().accumulation + (used(PASSED) ? 2 : 1) * hookScene().width * hookScene().height);
+}
 static __device__ unsigned guided() { // The pixel the initial pass's thread walks
 #ifdef REGEN_MODULE
     return hookScene().seen[threadIndex()];
@@ -450,6 +453,18 @@ static __device__ __forceinline__ bool fcptShadowsApart() { return used(LIGHT_PA
 static __device__ __forceinline__ bool fcptPassesSeen() { return used(RAY_LENGTH); }
 // Whether the walk flags an escape's lobe, for the denoising guides following escapes: where they are compiled in
 static __device__ __forceinline__ bool fcptFlagsEscapes() { return used(GUIDED); }
+// Past cutouts and clear panes of IOR 1 a transparent film shows no sky either, counting the share they let through
+static __device__ __forceinline__ bool fcptClears(float share) {
+    if (!used(FILM)) return false;
+#ifdef REGEN_MODULE
+    const unsigned i = __float_as_uint(clearSamples()[hookScene().width * hookScene().height + threadIndex()]);
+#else
+    const unsigned i = guideSlot();
+#endif
+    if (share > 0) atomicAdd(clearSamples() + i, share);
+    if (used(GUIDED) && share > 0 && hookScene().guiding) escaped(hookScene(), make_float3(0, 0, 0)); // Its guides end
+    return true;
+}
 static __device__ __forceinline__ bool fcptManifoldUsed() { return used(MANIFOLD); }
 static __device__ __forceinline__ bool fcptPassUsed() { return used(PASSED); }
 // Side-effect-free surface evaluation for manifold walks (no denoising guides or closure slot writes), as a ray arriving
@@ -709,6 +724,9 @@ static __device__ bool fcptStoredDomainInitial(int2 p, unsigned seed, FKDomain* 
         hookScene().deferred[pixelIndex(p)] = make_float4(1, 1, 1, 1);
 #endif
     }
+#ifdef REGEN_MODULE
+    if (used(FILM)) clearSamples()[hookScene().width * hookScene().height + threadIndex()] = __uint_as_float(pixelIndex(p));
+#endif
     if (!onImage(p)) return false;
     const Domain own = pixelDomain(hookScene(), VIEW(hookScene().camera), pixelIndex(p), imageSize(), seed,
         hookScene().jitter);
@@ -836,8 +854,7 @@ static __device__ __forceinline__ bool fcptRestirUsed() { return hookScene().set
 static __device__ float3 fcptMissed(int2 p, FKDomain dom, float scale) {
     if (dom.spread < 0) return make_float3(0, 0, 0);
     const Scene& scene = hookScene();
-    if (used(FILM)) atomicAdd((float*)(scene.accumulation + (used(PASSED) ? 2 : 1) * scene.width * scene.height)
-        + pixelIndex(p), 1.0f / scene.settings.paths);
+    if (used(FILM)) atomicAdd(clearSamples() + pixelIndex(p), 1.0f / scene.settings.paths);
     const float3 dir = normalize(dom.x1 - dom.x0);
     float3 seen = environment(scene, dir, {true, false, LOBE_NONE, 1, 0});
     if (used(FILM)) seen = make_float3(0, 0, 0); // No conditional, whose copy turns the compile over without it too
