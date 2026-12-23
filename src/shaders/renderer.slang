@@ -28,7 +28,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
-    FILM, PASSED, ROUGH_DIFFUSE, VEILED, SUBSURFACE, FOG_SKY, SHADOWLESS, DEEP };
+    FILM, PASSED, ROUGH_DIFFUSE, VEILED, SUBSURFACE, FOG_SKY, UNSEEN, SHADOWLESS, DEEP };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -1287,7 +1287,7 @@ float candidate(Scene* scene, inout RayQuery<RAY_FLAG_NONE> query, uint skip, fl
 
 // Nearest hit of a ray within far and its distance, NONE on a miss
 // Rays start past near; leaving the skipped triangle, back by near, to keep triangles there. Gone: how far the ray came
-// straight from the surface it left last, which a soft lamp's disk faces; not past a lamp hidden from the ray (nextLayer)
+// straight from the surface it left last, which a soft lamp's disk faces; past a layer hidden from it as well
 Hit traverse(Scene* scene, float3 origin, float3 direction, float far, inout float distance, uint skip = NONE,
     float near = 1e-4f, uint mask = 255 & ~LAMPED, float gone = 0) {
     const float back = skip == NONE || skip > scene.count ? 0 : near;
@@ -1900,12 +1900,21 @@ struct VkScene : IScene {
             left.is_point_light != 0 ? lightSlot(left) : left.instance_index != NONE && (!surface
             || left.distance >= MARGIN) ? key(scene, nativeHit(left)) : NONE,
             surface && left.instance_index != NONE ? MARGIN : 0, mask, gone);
-        for (bool first = true; viewed && hit.triangle != NONE && scene.materials[key(scene, hit)].hidden % 2 != 0;
-            first = false) {
-            if (first) distance = asfloat(asuint(distance) - 1);
-            hit = nextLayer(scene, ray.origin, ray.unit_direction, max_len, distance, first ? NONE : key(scene, hit),
-                mask);
-        }
+        const uint veil = used(VEILED) && kind <= 18 ? VEIL << kind / 6 : 0;  // Of lamps, one instance all
+        bool first = true, straight = used(LAMP) && gone > 0; // From what is hidden on, a soft lamp's disk facing as
+        while ((viewed || veil != 0) && hit.triangle != NONE && (viewed && scene.materials[key(scene, hit)].hidden % 2
+            != 0 || (scene.materials[key(scene, hit)].opaque & veil) != 0)) // before; by layers where that ends
+            if (straight) {
+                const float last = distance, past = last * (1 - 4.76837158203125e-7f);
+                hit = traverse(scene, ray.origin + ray.unit_direction * past, ray.unit_direction, max_len - past,
+                    distance, key(scene, hit), 0, mask, gone + past);
+                distance += past, straight = distance > last, first = true;
+            } else {
+                if (first) distance = asfloat(asuint(distance) - 1);
+                hit = nextLayer(scene, ray.origin, ray.unit_direction, max_len, distance, first ? NONE
+                    : key(scene, hit), mask);
+                first = false;
+            }
         // At its FK number, where the scene has lamps
         const bool lamp = used(LAMP) && hit.triangle != NONE && scene.instances[hit.instance].world == LAMPS;
         return FKHit(hit.uv, hit.triangle == NONE ? NONE : lamp ? hit.triangle - scene.instances[hit.instance].first
@@ -2186,7 +2195,11 @@ struct VkScene : IScene {
         return hit.is_point_light != 0 ? scene.count + 1 + hit.instance_index
             : used(CURVES) && scene.instances[hit.instance_index].world == STRANDS ? NONE : key(scene, nativeHit(hit));
     }
-    uint lightHidden(FKHit light) { return 0; } // No lamp is hidden from a kind of ray yet
+    // The kinds of rays a light is hidden from, a bit each from a diffuse one's on
+    uint lightHidden(FKHit light) {
+        const uint slot = used(VEILED) && light.instance_index != NONE ? lightSlot(light) : NONE;
+        return slot != NONE ? scene.materials[slot].opaque / VEIL % 16 : 0;
+    }
     uint4 lightTrail(uint j) {
         const uint64_t trail = scene.trails[j];
         return uint4(uint(trail), uint(trail >> 32), 0, 0);
