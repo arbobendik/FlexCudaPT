@@ -143,32 +143,6 @@ float4 texel(Scene* scene, Op op, uint image, int x, int y) {
     const float4 c = float4(b) * (1.0f / 255);
     return (asuint(op.value.z) >> 29 & 1) != 0 ? float4(decode(c.x), decode(c.y), decode(c.z), c.w) : c;
 }
-// v from object to world or back, or from world to camera or back, by mode: point, direction or normal
-float3 transform(Scene* scene, float3 v, int mode, Info info) {
-    const float3 x = float3(info.axes[0], info.axes[1], info.axes[2]), y = float3(info.axes[3], info.axes[4], info.axes[5]);
-    const float3 z = float3(info.axes[6], info.axes[7], info.axes[8]);
-    const float3 t = float3(info.location[0], info.location[1], info.location[2]);
-    const Camera c = scene.camera;
-    const float3 r = normalize(c.x), u = normalize(c.y), f = normalize(cross(c.y, c.x));
-    const float3 i = cross(y, z) / dot(x, cross(y, z)), j = cross(z, x) / dot(x, cross(y, z));
-    const float3 k = cross(x, y) / dot(x, cross(y, z)); // The rows of the axes' inverse
-    if (mode == 3) v = v - t;
-    if (mode == 6) v = v - c.origin;
-    switch (mode) {
-        case 0: return x * v.x + y * v.y + z * v.z + t;
-        case 1: return x * v.x + y * v.y + z * v.z;
-        case 2: return normalize(i * v.x + j * v.y + k * v.z);
-        case 3: case 4: return float3(dot(i, v), dot(j, v), dot(k, v));
-        case 5: return normalize(float3(dot(x, v), dot(y, v), dot(z, v)));
-        case 6: case 7: return float3(dot(r, v), dot(u, v), dot(f, v));
-        case 8: return c.origin + r * v.x + u * v.y + f * v.z;
-        default: return r * v.x + u * v.y + f * v.z;
-    }
-}
-// Point shaded: UV, generated and object points, color, position, barycentrics, triangle and instance
-struct Point {
-    float u, v; float3 generated, object; float4 color; float3 position; float s, t; uint triangle, instance;
-};
 // Whether the scene's programs take the step
 [vk::constant_id(0)] const uint64_t OPS0 = 0xFFFFFFFFFFFFFFFFull;
 [vk::constant_id(1)] const uint64_t OPS1 = 0xFFFFFFFFFFFFFFFFull;
@@ -179,7 +153,27 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
     && code != FOOTPRINT && code != IES && code != MANIFOLD \
     && used(code)) // Nor loops, nor a footprint, nor IES profiles, nor manifold caustics
 #endif
-#define PANORAMIC(projection) (used(PANORAMA) && projection.type != 0)
+#define PANORAMA_OF(projection) (used(PANORAMA) && projection.type != 0)
+#define PANORAMIC(camera) PANORAMA_OF(camera##Projection)
+#define SCENE Scene*
+#define ROW(name, n) name[n]
+#define MAKE(type, ...) type(__VA_ARGS__)
+#define SUBSCRIPT __subscript(int k) -> float3 { get
+#define END_SUBSCRIPT }
+#define READS
+#define OUT_(T) out T
+#define LOCAL
+#define __forceinline__
+#define asinf asin
+#define acosf acos
+#define atanf atan
+#define atan2f atan2
+#define tanf tan
+#define STRAND(scene, i) (used(CURVES) && scene.instances[i].world == STRANDS)
+#define VIEW(camera) camera, camera##Projection
+#define VIEWING(camera) Camera camera, Projection camera##Projection
+typealias float2_p = float2*; typealias float3_p = float3*; typealias float4_p = float4*;
+#include "scene.h"
 #define CASE(code) case code: if (!used(code)) break;
 // An operation on a and b, each on the stack, the step's own value or read from a slot; the n on the stack replaced
 #define BINARY(name, result) CASE(name) { const uint c = uint(op.code); const bool own = (c & IMMEDIATE) != 0; \
@@ -245,9 +239,9 @@ float footprint(Scene* scene, Ray ray, float3 position, bool world) { // The wor
             const float3 forward = normalize(cross(c.y, c.x));
             const float3 q = c.lens.ortho != 0 ? d - c.z : d * (dot(c.z, forward) / dot(d, forward)) - c.z; // On its
             // image plane
-            const float2 uv = code == WINDOW && PANORAMIC(scene.cameraProjection)
+            const float2 uv = code == WINDOW && PANORAMIC(scene.camera)
                 && scene.cameraProjection.type != CUSTOM_CAMERA ? unpanorama(scene.cameraProjection, local(c, d))
-                : code == WINDOW && PANORAMIC(scene.cameraProjection) && ray.raster.x >= 0 ? ray.raster // A custom
+                : code == WINDOW && PANORAMIC(scene.camera) && ray.raster.x >= 0 ? ray.raster // A custom
                 : float2(dot(q, c.x) / dot(c.x, c.x) + 1, dot(q, c.y) / dot(c.y, c.y) + 1) / 2; // camera's first hit
             stack[top++] = code == CAMERA_POINT ? float3(dot(d, normalize(c.x)), dot(d, normalize(c.y)),
                 dot(d, forward)) : float3(uv, 0);
@@ -487,84 +481,12 @@ float3x3 tangentSpace(float4* p, float3 n, float s, float t) {
     const float3 tangent = a + (b - a) * s + (p[2].xyz - a) * t;
     return float3x3(tangent, cross(n, tangent) * p[0].w, n);
 }
-float3 place(Instance instance, float3 p) { // Through the instance's transform
-    return float3(instance.matrix[0] * p.x + instance.matrix[1] * p.y + instance.matrix[2] * p.z + instance.matrix[3],
-        instance.matrix[4] * p.x + instance.matrix[5] * p.y + instance.matrix[6] * p.z + instance.matrix[7],
-        instance.matrix[8] * p.x + instance.matrix[9] * p.y + instance.matrix[10] * p.z + instance.matrix[11]);
-}
-float3 turn(Instance instance, float3 n) { // Through the instance's adjugate, normalized
-    return normalize(float3(n.x * instance.adjugate[0] + n.y * instance.adjugate[3] + n.z * instance.adjugate[6],
-        n.x * instance.adjugate[1] + n.y * instance.adjugate[4] + n.z * instance.adjugate[7],
-        n.x * instance.adjugate[2] + n.y * instance.adjugate[5] + n.z * instance.adjugate[8]));
-}
-// Corner normal in its object's space, mirrored where the transform mirrors faces
-float3 objectNormal(Scene* scene, Instance instance, float3 n) {
-    return instance.world != 0 ? transform(scene, n, 5, instance.info) : n * sign(instance.matrix[0]
-        * instance.adjugate[0] + instance.matrix[1] * instance.adjugate[3] + instance.matrix[2] * instance.adjugate[6]);
-}
-// A triangle's corners and normals in the world, placed and turned by the instance
-struct Corners {
-    float3* p; Instance instance; bool normal;
-    __subscript(int k) -> float3 { get { return normal ? turn(instance, p[k]) : place(instance, p[k]); } }
-    float3 at(float s, float t) { return place(instance, p[0] + (p[1] - p[0]) * s + (p[2] - p[0]) * t); }
-    float3 face() { return turn(instance, cross(p[1] - p[0], p[2] - p[0])); }
-};
-Corners corners(float3* vertices, Instance instance, uint triangle) {
-    return Corners(vertices + 3 * triangle, instance, false);
-}
-Corners cornerNormals(float3* normals, Instance instance, uint triangle) {
-    return Corners(normals + 3 * triangle, instance, true);
-}
-// Instance of a triangle by its number in the scene's order
-uint owner(Scene* scene, uint number) { return scene.materials[number].hidden >> 1; }
-// Number of an instance's triangle in the scene's order, and the triangle a number names
-uint key(Scene* scene, uint instance, uint triangle) {
-    return scene.instances[instance].key + triangle - scene.instances[instance].first;
-}
-uint key(Scene* scene, Hit hit) { return key(scene, hit.instance, hit.triangle); }
-Hit owned(Scene* scene, uint key) {
-    const uint instance = owner(scene, key);
-    return Hit(scene.instances[instance].first + key - scene.instances[instance].key, instance, float2(0, 0));
-}
-// Of a triangle of an instance at its barycentrics
-Point at(Scene* scene, uint instance, uint triangle, float s, float t) {
-    float2* uv = scene.uvs + 3 * triangle;
-    const Corners vertex = corners(scene.vertices, scene.instances[instance], triangle);
-    float3* generated = scene.generated + 3 * triangle;
-    float3* object = scene.objects + 3 * triangle;
-    float4* color = scene.colors + 3 * triangle;
-    return Point(uv[0].x + (uv[1].x - uv[0].x) * s + (uv[2].x - uv[0].x) * t,
-        uv[0].y + (uv[1].y - uv[0].y) * s + (uv[2].y - uv[0].y) * t,
-        generated[0] + (generated[1] - generated[0]) * s + (generated[2] - generated[0]) * t,
-        object[0] + (object[1] - object[0]) * s + (object[2] - object[0]) * t,
-        color[0] + (color[1] - color[0]) * s + (color[2] - color[0]) * t,
-        vertex.at(s, t), s, t, triangle, instance);
-}
-// A strand segment's point and normal in its object, at its uv as hit
-float3 strandPoint(Scene* scene, uint segment, float2 uv, out float3 n) {
-    const uint code = asuint(uv.y), p = scene.segments[2 * segment];
-    const float theta = (code >> 16) * (PI / 65535), phi = ((code & 65535) / 65535.0f - 0.5f) * (2 * PI);
-    const float4 a = scene.points[p], b = scene.points[p + 1];
-    n = float3(sin(theta) * cos(phi), sin(theta) * sin(phi), cos(theta));
-    return a.xyz + (b.xyz - a.xyz) * uv.x + n * (a.w + (b.w - a.w) * uv.x);
-}
-// Along an edge only when a bump program asks for its height or position; the world's point stays fixed
-Point shifted(Scene* scene, Point point, Ray ray, int axis) {
-    if (point.triangle == NONE || used(CURVES) && scene.instances[point.instance].world == STRANDS) return point;
-    const Corners vertex = corners(scene.vertices, scene.instances[point.instance], point.triangle);
-    const float step = 1e-4f * max(ray.length, 1e-3f);
-    return at(scene, point.instance, point.triangle,
-        axis == 1 ? point.s + step / length(vertex[1] - vertex[0]) : point.s,
-        axis == 2 ? point.t + step / length(vertex[2] - vertex[0]) : point.t);
-}
 // Surface of an instance's triangle at its barycentrics
 Surface shade(Scene* scene, uint instance, uint triangle, float s, float t, float3 normal, float3 direction, Ray ray,
     bool emission = false, uint other = NONE) { // Or another program at the hit: a closure's
     if (used(CURVES) && scene.instances[instance].world == STRANDS) { // A strand's segment, its frame along its axis
-        float3 n; // and normal
-        const float3 o = strandPoint(scene, triangle, float2(s, t), n);
-        const uint p = scene.segments[2 * triangle];
-        const float3 along = normalize(scene.points[p + 1].xyz - scene.points[p].xyz);
+        float3 n, along; // and normal
+        const float3 o = strandPoint(scene, triangle, float2(s, t), n, along);
         uint program = other != NONE ? other : emission ? scene.materials[key(scene, instance, triangle)].emission
             : scene.materials[key(scene, instance, triangle)].program;
         float4* root = scene.strands + 3 * scene.segments[2 * triangle + 1]; // Its UV and color, and generated point
@@ -749,47 +671,6 @@ Hit nextLayer(Scene* scene, float3 origin, float3 direction, float far, inout fl
 bool pastLayer(float t, uint triangle, float at, uint after) { return t > at || (t == at && triangle > after); }
 
 
-float3 hitPosition(Scene* scene, float3* vertices, Hit hit) { // Of those vertices
-    float3 n;
-    if (used(CURVES) && scene.instances[hit.instance].world == STRANDS)
-        return place(scene.instances[hit.instance], strandPoint(scene, hit.triangle, hit.uv, n));
-    return corners(vertices, scene.instances[hit.instance], hit.triangle).at(hit.uv.x, hit.uv.y);
-}
-
-float3 faceNormal(Scene* scene, uint instance, uint triangle) {
-    return corners(scene.vertices, scene.instances[instance], triangle).face();
-}
-
-// Of a hit, a strand's as smooth
-float3 faceNormal(Scene* scene, Hit hit) {
-    float3 n;
-    if (used(CURVES) && scene.instances[hit.instance].world == STRANDS)
-        return strandPoint(scene, hit.triangle, hit.uv, n), turn(scene.instances[hit.instance], n);
-    return faceNormal(scene, hit.instance, hit.triangle);
-}
-
-float3 smoothNormal(Scene* scene, Hit hit) {
-    if (used(CURVES) && scene.instances[hit.instance].world == STRANDS) return faceNormal(scene, hit);
-    const Corners normals = cornerNormals(scene.normals, scene.instances[hit.instance], hit.triangle);
-    return normalize(normals[0] * (1 - hit.uv.x - hit.uv.y) + normals[1] * hit.uv.x + normals[2] * hit.uv.y);
-}
-
-// Uniform point of the aperture, squeezed horizontally by ratio
-// Disk: CDF(radius) = radius^2 / aperture^2 = u => radius = aperture * sqrt(u)
-// Polygon: a blade's triangle of height aperture * cos(half), its width 2 * x * tan(half) growing with x
-// CDF(x) = x^2 / (aperture * cos(half))^2 = u => x = radius * cos(half), y uniform across the width
-// => y = radius * (2 * (sector - floor(sector)) - 1) * sin(half)
-float2 aperture(Lens lens, float2 lens_uv) {
-    float angle = 2 * PI * lens_uv.x;
-    float radius = lens.aperture * sqrt(lens_uv.y), x = radius, y = 0;
-    if (lens.blades >= 3) {
-        const float sector = angle * lens.blades / (2 * PI), half = PI / lens.blades;
-        x = radius * cos(half);
-        y = radius * (2 * (sector - floor(sector)) - 1) * sin(half);
-        angle = 2 * half * floor(sector) + lens.rotation;
-    }
-    return float2((x * cos(angle) - y * sin(angle)) / lens.ratio, x * sin(angle) + y * cos(angle));
-}
 float2 aperture(Lens lens, uint seed) { return aperture(lens, drawPair(seed, NOISE_LENS_X)); }
 #ifdef BDPT_ENTRY
 // A bidirectional view's camera, perspective alone, as renderer.cu's adapter.cuh has it (pbrt-v3's PerspectiveCamera):
@@ -823,89 +704,6 @@ void atomicAddFloat(float* p, float v) {
 }
 #endif
 
-// A panorama's direction at u, v of its window, whether it sees there and a pixel's angle, as renderer.cu's
-float2 fisheyeFrame(Projection p) {
-    return p.type == 6 ? float2(p.range[5], p.range[6]) : float2(p.range[2], p.range[3]);
-}
-float fisheyeAngle(Projection p, float radius) {
-    const float r[8] = p.range;
-    if (p.type == 6) return -(r[0] + radius * (r[1] + radius * (r[2] + radius * (r[3] + radius * r[4]))));
-    return p.type == 4 ? radius * r[0] / 2 : 2 * asin(min(radius / (2 * r[1]), 1.0f));
-}
-float3 panorama(Projection p, float u, float v) {
-    const float r[8] = p.range;
-    if (p.type == 7) {
-        const float theta = r[0] + (r[1] - r[0]) * u;
-        return float3(cos(theta), sin(theta), r[2] + (r[3] - r[2]) * v);
-    }
-    if (p.type == 2) return float3(1, -tan((u - 0.5f) * PI / 2), tan((v - 0.5f) * PI / 2));
-    if (p.type == 3) {
-        const float x = (u - 0.5f) * r[2], y = (v - 0.5f) * r[3], c = sqrt(max(1 - x * x - y * y, 0.0f));
-        return float3(2 * c * c - 1, -2 * c * x, 2 * c * y);
-    }
-    if (p.type >= 4 && p.type <= 6) {
-        const float2 f = fisheyeFrame(p);
-        const float x = (u - 0.5f) * f.x, y = (v - 0.5f) * f.y, radius = sqrt(x * x + y * y);
-        const float theta = fisheyeAngle(p, radius), s = radius > 0 ? sin(theta) / radius : 0;
-        return float3(cos(theta), -x * s, y * s);
-    }
-    const float phi = r[0] * u + r[1], theta = r[2] * v + r[3];
-    return float3(sin(theta) * cos(phi), sin(theta) * sin(phi), cos(theta));
-}
-bool panoramaSees(Projection p, float u, float v) {
-    const float r[8] = p.range;
-    if (p.type == 3) return (u - 0.5f) * (u - 0.5f) * r[2] * r[2] + (v - 0.5f) * (v - 0.5f) * r[3] * r[3] <= 1;
-    if (p.type < 4 || p.type > 6) return true;
-    const float2 f = fisheyeFrame(p);
-    const float x = (u - 0.5f) * f.x, y = (v - 0.5f) * f.y, radius = sqrt(x * x + y * y);
-    if (p.type == 6) return fisheyeAngle(p, radius) <= r[7] / 2;
-    return p.type == 4 ? radius <= 1 : radius <= 2 * r[1] && 2 * asin(radius / (2 * r[1])) <= r[0] / 2;
-}
-float3 world(Camera c, float3 d) {
-    return normalize(cross(c.y, c.x)) * d.x - normalize(c.x) * d.y + normalize(c.y) * d.z;
-}
-float3 local(Camera c, float3 d) {
-    return float3(dot(d, normalize(cross(c.y, c.x))), -dot(d, normalize(c.x)), dot(d, normalize(c.y)));
-}
-// Its window's u, v a direction is seen at, (-1, -1) for none
-float2 unpanorama(Projection p, float3 d) {
-    const float r[8] = p.range;
-    if (p.type == 2) {
-        if (d.x <= 0) return float2(-1, -1);
-        return float2(0.5f - atan(d.y / d.x) * 2 / PI, 0.5f + atan(d.z / d.x) * 2 / PI);
-    }
-    if (p.type == 3) {
-        const float3 n = normalize(d) + float3(1, 0, 0);
-        const float l = length(n);
-        if (l == 0) return float2(-1, -1);
-        return float2(0.5f - n.y / l / r[2], 0.5f + n.z / l / r[3]);
-    }
-    if (p.type >= 4 && p.type <= 6) {
-        const float theta = acos(min(max(d.x / length(d), -1.0f), 1.0f)), side = sqrt(d.y * d.y + d.z * d.z);
-        if (theta > (p.type == 6 ? r[7] : r[0]) / 2) return float2(-1, -1);
-        float radius = p.type == 4 ? 2 * theta / r[0] : p.type == 5 ? 2 * r[1] * sin(theta / 2)
-            : r[1] != 0 ? -theta / r[1] : 0;
-        if (p.type == 6) {
-            for (int i = 0; i < 8; ++i) {
-                const float slope = -(r[1] + radius * (2 * r[2] + radius * (3 * r[3] + radius * 4 * r[4])));
-                if (slope == 0) break;
-                radius -= (fisheyeAngle(p, radius) - theta) / slope;
-            }
-        }
-        const float2 f = fisheyeFrame(p);
-        const float s = side > 0 ? radius / side : 0;
-        return float2(0.5f - d.y * s / f.x, 0.5f + d.z * s / f.y);
-    }
-    const float phi = atan2(d.y, d.x);
-    if (p.type == 7) return float2((phi - r[0]) / (r[1] - r[0]),
-        (d.z / sqrt(d.x * d.x + d.y * d.y) - r[2]) / (r[3] - r[2]));
-    return float2((phi - r[1]) / r[0], (acos(d.z / length(d)) - r[3]) / r[2]);
-}
-float spread(Projection p, float u, float v, float du, float dv) {
-    const float3 d = normalize(panorama(p, u, v));
-    return max(length(normalize(panorama(p, u + du, v)) - d), length(normalize(panorama(p, u, v + dv)) - d));
-}
-
 // Camera and primary hit of a pixel by its seed's jitter and lens point, or by both centers; on a miss x1 is one along
 // the ray
 Domain pixelDomain(Scene* scene, Camera camera, Projection projection, int pixel, uint3 size, uint seed,
@@ -917,9 +715,9 @@ Domain pixelDomain(Scene* scene, Camera camera, Projection projection, int pixel
     float3 direction = camera.lens.ortho != 0 ? normalize(cross(camera.y, camera.x)) : normalize(plane);
     float3 origin = camera.lens.ortho != 0 ? camera.origin + plane : camera.origin;
     const float u = x / size.x + projection.shift[0], v = 1 - y / size.y + projection.shift[1];
-    const bool custom = PANORAMIC(projection) && projection.type == CUSTOM_CAMERA;
-    if (PANORAMIC(projection) && !custom) direction = normalize(world(camera, panorama(projection, u, v)));
-    bool blind = PANORAMIC(projection) && !custom && !panoramaSees(projection, u, v); // Off its circle or disc: black
+    const bool custom = PANORAMA_OF(projection) && projection.type == CUSTOM_CAMERA;
+    if (PANORAMA_OF(projection) && !custom) direction = normalize(world(camera, panorama(projection, u, v)));
+    bool blind = PANORAMA_OF(projection) && !custom && !panoramaSees(projection, u, v); // Off its circle or disc: black
     float3 through = float3(1, 1, 1);
     if (custom) { // Its program's ray at the raster point u, v up from the bottom left and three uniforms, from its
         // space (x right, y up, z forward) into the world's by the panorama frame's (x forward, y left, z up)
@@ -941,7 +739,7 @@ Domain pixelDomain(Scene* scene, Camera camera, Projection projection, int pixel
         direction = normalize(direction * (camera.lens.focus / dot(direction, forward)) - offset);
         origin = origin + offset;
     }
-    const float along = PANORAMIC(projection) ? 1 : dot(direction, normalize(cross(camera.y, camera.x))); // Clipped:
+    const float along = PANORAMA_OF(projection) ? 1 : dot(direction, normalize(cross(camera.y, camera.x))); // Clipped:
     // from the near plane to the far, along a panorama's rays
     origin = origin + direction * (camera.lens.near / along);
     const float reach = blind ? 0 : (camera.lens.far - camera.lens.near) / along;
@@ -957,7 +755,7 @@ Domain pixelDomain(Scene* scene, Camera camera, Projection projection, int pixel
     const float across = 2 * length(camera.x) / size.x;
     return Domain(start, hit.triangle == NONE ? start + direction : hitPosition(scene, scene.vertices, hit),
         hit, camera.lens.ortho != 0 ? across : 0, camera.lens.ortho != 0 ? 0 : blind ? -1 : custom ? 1.0f / size.x
-        : PANORAMIC(projection) ? spread(projection, u, v, 1.0f / size.x, 1.0f / size.y) : across / length(plane),
+        : PANORAMA_OF(projection) ? spread(projection, u, v, 1.0f / size.x, 1.0f / size.y) : across / length(plane),
         custom ? float2(u, v) : float2(-1, -1), through);
     // Blind: -1; a panorama's cone by its pixel's span, a custom camera's a radian's share of a pixel
 }
@@ -1656,25 +1454,6 @@ struct VkScene : IScene {
     float bdptShare(uint j) { return j == NONE ? 0 : scene.slotShares[j]; }
 #endif
 };
-
-// Pixel coordinates a camera sees a position at
-float2 project(Camera camera, Projection projection, float3 position, uint3 size) {
-    const float3 d = position - camera.origin;
-    if (PANORAMIC(projection) && projection.type == CUSTOM_CAMERA) return float2(-1, -1); // None to reproject
-    if (PANORAMIC(projection)) {
-        const float2 uv = unpanorama(projection, local(camera, d));
-        return float2((uv.x - projection.shift[0]) * size.x, (1 - uv.y + projection.shift[1]) * size.y);
-    }
-    if (camera.lens.ortho != 0)
-        return float2((1 + dot(d - camera.z, camera.x) / dot(camera.x, camera.x)) * 0.5f * size.x,
-            (1 - dot(d - camera.z, camera.y) / dot(camera.y, camera.y)) * 0.5f * size.y);
-    // d = (x * u + y * v + z) * s, det = dot(cross(x, y), z)
-    // depth = dot(cross(x, y), d) = s * det, dot(cross(d, y), z) = u * s * det, dot(cross(x, d), z) = v * s * det
-    // => u = dot(cross(d, y), z) / depth, v = dot(cross(x, d), z) / depth
-    const float depth = dot(cross(camera.x, camera.y), d);
-    return float2((1 + dot(cross(d, camera.y), camera.z) / depth) * 0.5f * size.x,
-        (1 - dot(cross(camera.x, d), camera.z) / depth) * 0.5f * size.y);
-}
 
 
 // A texel of the bake the frame numbers, its top bit the pass: the albedo the program's surface takes there
