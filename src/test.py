@@ -10635,21 +10635,24 @@ sent = piped(floor, material)
 assert sent[:4] == struct.pack('<I', flex.UPDATE) and struct.pack('<5f', *floor.color, 0) in sent, 'kept color'
 assert piped(material)[:4] == struct.pack('<I', flex.STEPS), 'kept color as last piped'
 
-# An area lamp scaled spreads its watts over its new area, a radiance its program holds: all anew, while one that moved
-# or turned alone pipes its rows
+# An area lamp scaled spreads its watts over its new area, a radiance its program holds: its rows, then the steps, while
+# one that moved or turned alone pipes its rows; as the exporter itself pipes the steps, by a start of their own
 scene = opened('kept area')
 scene.camera = add(bpy.data.cameras.new('kept area'), (0, 0, 3))
 panel = add(bpy.data.lights.new('kept area', 'AREA'), (0, 0, 2))
 kept = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)
 kept.start = lambda *given: Viewport.engine.start(kept, *given)
 kept.start(bpy.context.evaluated_depsgraph_get(), True)
-for name, value, due in (('location', (1, 0, 2), flex.UPDATE), ('rotation_euler', (0.3, 0.2, 0.1), flex.UPDATE),
-        ('scale', (2, 1, 1), flex.SCENE), ('scale', (1, 1, 1), flex.SCENE)):
+for name, value, due in (('location', (1, 0, 2), False), ('rotation_euler', (0.3, 0.2, 0.1), False),
+        ('scale', (2, 1, 1), True), ('scale', (1, 1, 1), True)):
     setattr(panel, name, value)
     bpy.context.view_layer.update()
-    kept.requests = io.BytesIO()
+    kept.requests, stepped = io.BytesIO(), []
+    kept.start = lambda *given: (stepped.append(kept.requests.tell()), Viewport.engine.start(kept, *given))[1]
     kept.start(updated(bpy.context.evaluated_depsgraph_get(), panel), True)
-    assert kept.requests.getvalue()[:4] == struct.pack('<I', due), ('kept area', name, value)
+    sent = kept.requests.getvalue()
+    assert sent[:4] == struct.pack('<I', flex.UPDATE) and [sent[at:at + 4] for at in stepped[1:]] == due * [
+        struct.pack('<I', flex.STEPS)], ('kept area', name, value, stepped)
 
 # A final render of an engine kept, as an animation's next frame, lights by an area lamp scaled and a spot turned since
 # as one anew does: the steps their programs need follow their rows in an export of its own
