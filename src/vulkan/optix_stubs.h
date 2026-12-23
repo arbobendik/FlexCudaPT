@@ -14,7 +14,7 @@
 #include <unistd.h>
 
 // What a launch pushes: the address of its record and its size
-struct Launch { CUdeviceptr record; unsigned width, height, depth; };
+struct Launch { CUdeviceptr record; unsigned width, height, depth, guess, guesses; };
 constexpr unsigned WORKGROUP = 8; // Square, as renderer.slang's main runs, its threads in a row for launches one high
 // Workgroups of a launch one high per row of them, as renderer.slang's ROW_GROUPS: the least count in x Vulkan guarantees
 constexpr unsigned ROW_GROUPS = 65535;
@@ -269,10 +269,12 @@ inline OptixResult optixSbtRecordPackHeader(OptixProgramGroup group, void* heade
     return OPTIX_SUCCESS;
 }
 
-// Of a launch of the size a tile across x down at left, top, or all of it where across is 0
+// Of a launch of the size a tile across x down at left, top, or all of it where across is 0, of SMS's starting guesses
+// those from guess on
 inline OptixResult launchTile(OptixPipeline pipeline, const OptixShaderBindingTable* sbt, unsigned width,
-    unsigned height, unsigned depth, unsigned left = 0, unsigned top = 0, unsigned across = 0, unsigned down = 0) {
-    const Launch launch{sbt->raygenRecord, width, height, depth};
+    unsigned height, unsigned depth, unsigned left = 0, unsigned top = 0, unsigned across = 0, unsigned down = 0,
+    unsigned guess = 0, unsigned guesses = 0) {
+    const Launch launch{sbt->raygenRecord, width, height, depth, guess, guesses};
     const bool row = height == 1 && depth == 1;
     // The pass by its record's place: main.cpp's passes precede the walk's callables, one record each; the temporal
     // round's count and queue run in the second pipeline, its shifts and reuse in the third; a bidirectional pipeline
