@@ -4796,6 +4796,9 @@ def replayed():  # A kept engine's rows taken again
         source = nodes.new('ShaderNodeTexNoise' if x < 0 else 'ShaderNodeTexImage')
         if x > 0: source.image = image
         material.node_tree.links.new(source.outputs['Color'], nodes['Principled BSDF'].inputs['Base Color'])
+        if x < 0:  # Bumped too, which its row alone tells the shaders
+            material.node_tree.links.new(source.outputs[0], (bump := nodes.new('ShaderNodeBump')).inputs['Height'])
+            material.node_tree.links.new(bump.outputs[0], nodes['Principled BSDF'].inputs['Normal'])
     principled = bpy.data.materials['replayed image'].node_tree.nodes['Principled BSDF']
     class Exporter:  # A kept engine without a renderer: its scene piped into its requests, exported anew by itself
         start, visible, requests, denoising = Viewport.engine.start, (), None, 0  # Its views not denoised
