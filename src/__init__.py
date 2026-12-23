@@ -135,7 +135,7 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'FILM': None, 'PASSED': None,
     'ROUGH_DIFFUSE': lambda roughness: roughness, 'VEILED': None, 'SUBSURFACE': lambda g: g, 'OCCLUSION': None,
     'THIN': lambda k: k, 'FOG_SKY': None, 'UNSEEN': None, 'RELIEF': None,
-    'SHADOWLESS': None, 'DEEP': None}
+    'SHADOWLESS': None, 'DEEP': None, 'MAPPED_CASTER': None}
 NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT',
@@ -4832,6 +4832,7 @@ class Flex(bpy.types.RenderEngine):
         for key, row in rows.items():
             if int(row[1]) in spared and (material := key[0] if isinstance(key, tuple) else key):
                 SKIPPED[f"High Fidelity Caustics of '{material.name}' (path traced, for its bent normal)"] = True
+        has_mapped = any(int(row[2]) & MAPPED for row in rows.values())
         shape = [op[0] for op in ops + aside[0]], [(row[1], row[2], row[0] > 0, *row[3:]) for row in rows.values()], \
             textures
         self.rays = any(op[0] & CODE == CODES['LIGHT_PATH'] and push[1] not in (SHADOW_RAY, LIMITED)  # Past Is Shadow Ray
@@ -4900,7 +4901,8 @@ class Flex(bpy.types.RenderEngine):
             ('VEILED', veiled or unshadowed and (grid[0] or has_caster and self.manifold != 0)),
             ('FOG_SKY', bared and grid[0] and (media or box or any(op[0] & CODE == CODES['DENSE'] for op in ops))),
             ('SHADOWLESS', bypassed),
-            ('UNSEEN', lights and unseen), ('RELIEF', relief), ('DEEP', deep(ops))) if any]
+            ('UNSEEN', lights and unseen), ('RELIEF', relief), ('DEEP', deep(ops)),
+            ('MAPPED_CASTER', has_mapped and self.manifold != 0)) if any]
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
             if self.varying or shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != \
                     self.hairs or any(  # textures, and hair tables,
