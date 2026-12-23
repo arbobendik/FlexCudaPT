@@ -30,7 +30,7 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
     FILM, PASSED, ROUGH_DIFFUSE, VEILED, SUBSURFACE, OCCLUSION, THIN, FOG_SKY,
-    UNSEEN, RELIEF, SHADOWLESS, DEEP, MAPPED_CASTER };
+    UNSEEN, RELIEF, SHADOWLESS, DEEP, MAPPED_CASTER, SUNWARD };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera; PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen
 // of the Sheen BSDF's Ashikhmin distribution, TOON a toon lobe; SELECT, per channel, the second value where the first
@@ -68,6 +68,8 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
 // it from there or pass what stops a path's rays; without it its phase rays alone meet that sky
 // MAPPED_CASTER, which no program takes, a scene with a caster of caustics whose normal is mapped or bumped, for whose
 // derivatives a program of its own compiles
+// SUNWARD, which no program takes, a scene with glass of a bent normal whose caustics are asked for but left to paths,
+// under a mapped sky: fog's paths aim at its sun through that glass; its texel the glass's IOR, as a float's bits
 struct Op { unsigned code; union { float3 value; struct { unsigned texel, width, height; }; }; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 constexpr unsigned CODE = 255, IMMEDIATE = 1u << 31, LEFT = 1u << 30;
@@ -170,7 +172,7 @@ struct BSDFMaterial {
 // mask, bit 2 a light whose shadow rays pass all. Light sampling shades the program of its emission alone.
 // Bit 6 marks casters, bit 7 surfaces passing no light whatever the point, bit 8 casters whose normal is mapped, bit 9
 // ones whose program reads Is Shadow Ray
-constexpr unsigned SHADOWS = 1, MANIFOLD_CASTER = 64, SOLID = 128, MAPPED = 256; // Visibility bit of shadow rays, marks
+constexpr unsigned SHADOWS = 1, MANIFOLD_CASTER = 64, SOLID = 128, MAPPED = 256, BENT = 32768; // Visibility bit of shadow rays, marks
 constexpr unsigned BLOCKERS = 4; // Visibility bit of instances whose every triangle blocks shadow rays
 // Bits 10 to 13 of opaque mark an object hidden from diffuse, glossy, transmitted and volume scattered rays, whose
 // visibility bits, from KINDS on in that order, its instance lacks, having VEILS; bit 14 one of an open mesh,
@@ -314,6 +316,8 @@ struct Scene {
 #endif
     float3 sphereCenter; float sphereRadius; // A bidirectional view's sphere about the scene's triangles and strands,
     // whose disc its light paths from the world start on (FlexKernels' sceneSphere): last, so that no field moves
+    float3 sunAim; float sunWidth, sunShare, sunIor; // The mapped sky's sun: toward it, the squared half-width of the lobe
+    // paths aim into, the share of them that do, 0 for none; and the IOR of the glass they aim through (fcptAim)
     unsigned starts[4]; // And where they start (FlexKernels' bdptLights): the sun's lamp, NONE for none, and the
     // shares of light paths starting from the sky and from the sun, by the power each sends into the sphere, then
     // whether the scene has volumes (bit 0) and, past it, the light paths per sample asked; the rest from the light
