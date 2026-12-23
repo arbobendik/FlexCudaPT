@@ -10,7 +10,8 @@
 // exporter finds them enough (its SHALLOW); a scene marked DEEP is drawn by the stand-in's
 #if defined(NATIVE) && defined(NATIVE_OPS0)
 constexpr bool SHALLOW = !HAS_OP(DEEP);
-#elif defined(STANDIN) || defined(REGEN_MODULE) || defined(WAVE_MODULE) || defined(BDPT_MODULE)
+#elif defined(STANDIN) || defined(MAPPED_CASTERS) || defined(REGEN_MODULE) || defined(WAVE_MODULE) || \
+    defined(BDPT_MODULE)
 constexpr bool SHALLOW = false;
 #else
 constexpr bool SHALLOW = true;
@@ -649,6 +650,13 @@ __device__ bool used(unsigned code) {
     return params.ops[code >> 6] >> (code & 63) & 1;
 #endif
 }
+// A caster of a mapped normal: its derivatives' code in the programs of scenes with one alone, the Makefile's mapped and
+// the scene's native
+#if defined(MAPPED_CASTERS) || defined(HAS_OP)
+#define NORMALS_SLOPED used(MAPPED_CASTER)
+#else
+#define NORMALS_SLOPED false
+#endif
 #ifdef EXTENDED // Whether an instance holds strands; a camera with its panorama
 #define STRAND(scene, i) (scene.instances[i].world == STRANDS)
 #define VIEW(camera) camera, camera##Projection
