@@ -81,6 +81,7 @@ static __device__ float fcptMajorantCell(unsigned filling, unsigned cell);
 static __device__ __forceinline__ bool fcptVaryingUsed();
 static __device__ FKMedium fcptOutsideMedium(FKHit hit);
 static __device__ unsigned fcptOutsideAlone(FKHit hit);
+static __device__ unsigned fcptOutsideFills(FKHit hit);
 static __device__ __noinline__ FKMedium fcptCameraMedium(float3 direction, float distance, uint2* filling);
 struct MediumRay;  // FlexKernels' path a varying medium is shaded for, which mediumAt takes
 static __device__ __noinline__ FKMedium fcptMediumAt(unsigned filling, float3 p, float3 dir, MediumRay ray, float3* glow);
