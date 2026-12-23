@@ -656,7 +656,8 @@ MOVED = ('UV', 'GENERATED', 'OBJECT', 'POSITION', 'VERTEX_COLOR', 'VERTEX_ALPHA'
 # which a caster's mapped or bumped normal is made for SMS
 SLOPED = ('NORMAL', 'UV', 'POSITION', 'GENERATED', 'OBJECT', 'VERTEX_COLOR', 'VERTEX_ALPHA', 'ADD', 'SUBTRACT',
     'MULTIPLY', 'DIVIDE', 'DOT_PRODUCT', 'CROSS_PRODUCT', 'MAXIMUM', 'MINIMUM', 'LESS_THAN', 'FLOOR', 'MULTIPLY_ADD',
-    'SELECT', 'TRANSFORM', 'NORMAL_MAP', 'NOISE', 'SHIFT', 'SHIFTED', 'BUMP')
+    'SELECT', 'TRANSFORM', 'NORMAL_MAP', 'NOISE', 'SHIFT', 'SHIFTED', 'BUMP',
+    'IMAGE_LINEAR', 'IMAGE_CUBIC')
 SLOPES, SLOPE_SLOTS = 10, 4  # Values on the stack, and slots, it follows them through, as the shader's
 CASTER, MAPPED = 64, 256  # Marks of a material's faces: a caster of manifold sampling, one of a mapped or bumped normal
 READ_COSTS = {'IMAGE_LINEAR': 5, 'IMAGE_CUBIC': 17}  # Texel fetches of the reads a unit over UV space may take
