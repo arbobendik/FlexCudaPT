@@ -4141,7 +4141,7 @@ class Flex(bpy.types.RenderEngine):
                 surface = [attribute if k in LIVE else bake(attribute) for k, attribute in enumerate(surface)]
             if not emitted: return surface
             surface, first = fold(unanimated(surface)), len(ops)
-            if surface[0] != ('NORMAL',) and relieved(fold((reads or surface)[0])): relief[first] = True  # Unbaked
+            if relieved(surface[0]) and relieved(fold((reads or surface)[0])): relief[first] = True  # Unbaked
             # Its volume's density, or its subsurface scattering's: scenes marking none compile media out
             plain = surface
             if nonzero(surface[11]): surface = [*surface[:11], ('DENSE', surface[11]), *surface[12:]]
