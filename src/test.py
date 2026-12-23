@@ -336,14 +336,16 @@ narrow.operation, narrow.inputs[1].default_value = 'MAXIMUM', 0
 assert emitted() == 1e-3, ('narrow lamp power', emitted())
 nodes['Emission'].inputs['Color'].default_value = (0, 0, 0, 1)
 assert emitted() == 0, ('dark lamp power', emitted())
-# One render starts one renderer per engine, though Blender calls an engine's constructor twice
-def spawns():  # One renderer per engine
+# One render starts one renderer, of three view layers too, though Blender calls an engine's constructor twice and makes
+# engines to ask them each layer's passes
+def spawns():
     counts, spawn = {}, Viewport.engine.spawn
     def counted(engine): counts[id(engine)] = counts.get(id(engine), 0) + 1; spawn(engine)
     Viewport.engine.spawn = counted
     made = new('spawns', 4, 1)
     made.collection.objects.link(camera := bpy.data.objects.new('spawns', bpy.data.cameras.new('spawns')))
     made.camera = camera
+    for name in ('second', 'third'): made.view_layers.new(name)
     render(made, 4)
     Viewport.engine.spawn = spawn
     assert list(counts.values()) == [1], ('renderers per engine', counts)
