@@ -9471,6 +9471,42 @@ with tempfile.TemporaryDirectory() as cache:
     contented()
     preferences.device = was
 
+# A program that puts more on the stack than a scene's module has room for marks the scene DEEP and draws as calculated:
+# the sum of sines each added to the ones after it, all of them waiting there, 45 deep; of 5 it marks none
+def deep_sums():
+    global scene
+    kept, device = scene, preferences.device
+    for many in (5, 45):
+        scene = opened(f'deep {many}', (0, 0, 0))
+        scene.flex_samples, scene.flex_denoise = 256, False
+        scene.camera = add(bpy.data.cameras.new('deep'), (0, 0, 2))
+        scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 2
+        bsdf = shape('deep', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0))
+        nodes, links = bsdf.id_data.nodes, bsdf.id_data.links
+        glow, split = nodes.new('ShaderNodeEmission'), nodes.new('ShaderNodeSeparateXYZ')
+        links.new(nodes.new('ShaderNodeNewGeometry').outputs['Position'], split.inputs[0])
+        rest = None
+        for k in range(many, 0, -1):
+            wave, scaled, total = (nodes.new('ShaderNodeMath') for _ in range(3))
+            scaled.operation, wave.operation, scaled.inputs[1].default_value = 'MULTIPLY', 'SINE', k / many
+            links.new(split.outputs['X'], scaled.inputs[0])
+            links.new(scaled.outputs[0], wave.inputs[0])
+            links.new(wave.outputs[0], total.inputs[0])
+            if rest: links.new(rest.outputs[0], total.inputs[1])
+            else: total.inputs[1].default_value = many
+            rest = total
+        links.new(rest.outputs[0], glow.inputs['Strength'])
+        links.new(glow.outputs[0], nodes['Material Output'].inputs[0])
+        piped = numpy.frombuffer(exported().requests.getvalue(), 'u4')
+        marked = [*flex.OPS].index('DEEP') in piped[11:11 + 4 * piped[2]:4] & flex.CODE
+        x = (numpy.arange(SIZE * 16) + 0.5) / (SIZE * 8) - 1
+        due = (many + sum(numpy.sin(k / many * x) for k in range(1, many + 1))).reshape(SIZE, 16).mean(1)
+        for preferences.device in ('OPTIX', 'VULKAN'):
+            seen = render()[..., 0].mean(0)
+            print('DEEP', many, preferences.device, marked, abs(seen / due - 1).max(), flush=True)
+            assert marked == (many == 45) and numpy.allclose(seen, due, rtol=5e-3), ('deep', many, preferences.device)
+    scene, bpy.context.window.scene, preferences.device = kept, kept, device
+deep_sums()
 # A scene's own program that doesn't compile is told with the compiler's words, by the render whose renderer sees its helper
 # end or by the next one, while the built-in program draws on
 def told_own():

@@ -490,10 +490,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         const bool step = occludes(tier.params);
         const unsigned char* ptx[2][2] = {{build_shaders_ptx, build_standin_ptx}, {step
             ? build_extended_standin_occlusion_ptx : build_extended_ptx, build_extended_standin_ptx}};
+        const bool quick = tier.quick || has(tier.params, DEEP); // Whose programs need the stand-in's larger memory
         const unsigned lengths[2][2] = {{build_shaders_ptx_len, build_standin_ptx_len}, {step
             ? build_extended_standin_occlusion_ptx_len : build_extended_ptx_len, build_extended_standin_ptx_len}};
         CHECK(optixModuleCreateWithTasks(context, &options, &compile, tier.ptx.empty()
-            ? (const char*)ptx[rare][tier.quick] : tier.ptx.data(), tier.ptx.empty() ? lengths[rare][tier.quick]
+            ? (const char*)ptx[rare][quick] : tier.ptx.data(), tier.ptx.empty() ? lengths[rare][quick]
             : tier.ptx.size(), nullptr, nullptr, &tier.module, &first));
         return first;
     };
