@@ -10183,6 +10183,51 @@ for scene.cycles.max_bounces in (0, 12):
     told(f'panel hidden from all but diffuse rays, {scene.cycles.max_bounces} bounces', alone)
     shown(panel, 'visible_diffuse')
     told(f'panel hidden from diffuse rays, {scene.cycles.max_bounces} bounces', 0)
+# A rough metal ball in a black box that the camera and shadow rays pass: each ray it reflects ends at the box, so that
+# the sky, sampled by its map, brings none, but all once the box is hidden from glossy rays too. A lamp outside lights it
+# past the box, under a sky of one color not sampled, whose program leaves out what hidden objects need: as with it, for
+# an object elsewhere hidden from a kind of ray
+staged('kinds veil', samples=1024)
+ball = sheet_of('kinds veil ball', 0.12, (0, 0, 0), kind='BsdfAnisotropic', Roughness=0.3, Color=gray(1))
+ball.data = bpy.data.meshes.new('kinds veil ball')
+bm = bmesh.new()
+bmesh.ops.create_uvsphere(bm, u_segments=64, v_segments=32, radius=0.2)
+bm.to_mesh(ball.data)
+ball.data.materials.append(bpy.data.materials['kinds veil ball'])
+box = shape('kinds veil box', lambda bm: bmesh.ops.create_cube(bm, size=4), (0, 0, 0))
+box.inputs['Base Color'].default_value, box.inputs['Specular IOR Level'].default_value = gray(0), 0
+box = bpy.data.objects['kinds veil box']
+box.visible_camera = False
+picture = scene.world.node_tree.nodes.new('ShaderNodeTexEnvironment')
+picture.image = bpy.data.images.new('kinds veil', 8, 4, float_buffer=True)
+picture.image.pixels.foreach_set([c for k in range(32) for c in (*(0.5 + k % 5 / 4,) * 3, 1)])
+sky = scene.world.node_tree.links.new(picture.outputs['Color'], scene.world.node_tree.nodes['Background'].inputs[0])
+marked = lambda: [*flex.OPS].index('VEILED') in (lambda piped: piped[11:11 + 4 * piped[2]:4] & flex.CODE)(
+    numpy.frombuffer(exported().requests.getvalue(), 'u4'))
+far = sheet_of('kinds veil far', 1, (50, 0, 0), Color=gray(0))
+shown(far, 'visible_glossy')
+for scene.flex_restir in (False, True):
+    shown(box, shadow=False)
+    far.hide_render = far.hide_viewport = True
+    assert marked(), 'a sampled sky past a box without a shadow'
+    told(f'metal ball in a box, sky sampled, ReSTIR {scene.flex_restir}', 0, 1e-6)
+    box.hide_render, preferences.device = True, 'OPTIX'
+    alone, box.hide_render = render().mean(), False
+    shown(box, 'visible_glossy', shadow=False)
+    assert marked() and alone > 0.3, ('metal ball under the sky', alone)
+    told(f'metal ball in a box hidden from glossy rays, ReSTIR {scene.flex_restir}', alone)
+scene.world.node_tree.links.remove(sky)
+lamp = add(bpy.data.lights.new('kinds veil', 'POINT'), (0, 0, 3)).data
+lamp.energy = 4 * math.pi ** 2 * 9
+shown(box, shadow=False)
+for scene.flex_restir in (False, True):
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        far.hide_render = far.hide_viewport = False
+        assert marked(), 'an object hidden from glossy rays'
+        due, far.hide_render, far.hide_viewport = render().mean(), True, True
+        assert not marked() and due > 0.1, ('a sky of one color past a box without a shadow', due)
+        told(f'metal ball in a box, a lamp outside, ReSTIR {scene.flex_restir}', due, devices=(preferences.device,))
+scene.flex_restir = False
 # Two panes at one place, each passing half, pass a quarter, with an object elsewhere hidden from a kind of ray
 staged('kinds panes', 0)
 sheet_of('kinds panes floor', 0.12, (0, 0, 0), Color=gray(0.8))
