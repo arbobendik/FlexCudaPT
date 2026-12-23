@@ -1643,8 +1643,8 @@ bool encloses(Scene* scene, Surface surface, uint instance) {
     return volume(surface);
 }
 // Medium entered leaving a volume through the face of hit at p: none through its inner shell (bit 32), a cavity it
-// encloses; else its parent's at p; else the world's inside its box, else none. A parent is taken constant, its
-// value at p, until the path's next face
+// encloses; else its parent's at p; else the world's inside its box, else none. Of one that varies
+// its value at p, whose key outsideFills() gives
 Medium outside(Scene* scene, Hit hit, float3 p) {
     const uint instance = hit.instance, parent = scene.instances[instance].parent;
     float3 glow;
@@ -1655,6 +1655,13 @@ Medium outside(Scene* scene, Hit hit, float3 p) {
     const uint first = scene.instances[scene.box].first;
     return volume(shade(scene, scene.box, first, 0, 0, cornerNormals(scene.normals, scene.instances[scene.box],
         first)[0], float3(0, 0, 1), Ray(false, false, LOBE_NONE, 0.0f, 0.0f)));
+}
+// The key of the medium outside() enters where it varies, the parent's, a varying world's box too, which a path goes on
+// tracked by past the face; else NONE
+uint outsideFills(Scene* scene, Hit hit) {
+    const uint parent = scene.instances[hit.instance].parent;
+    return used(MEDIUM) && (scene.materials[key(scene, hit)].opaque & 32) == 0 && parent != NONE
+        && scene.instances[owner(scene, parent)].majorant != 0 ? parent : NONE;
 }
 
 // Light a shaded occluder passes toward the light: FlexKernels' occluderTransmittance of its material
@@ -1764,7 +1771,8 @@ float depthOf(Scene* scene, Domain dom) {
                 transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g},
                     filling, from, toward, before, at, state,
                     MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
-            medium = leaves && veil == 0 ? outside(scene, hit, from + toward * at) : NO_MEDIUM, filling.x = NONE;
+            medium = leaves && veil == 0 ? outside(scene, hit, from + toward * at) : NO_MEDIUM;
+            filling.x = leaves && veil == 0 ? outsideFills(scene, hit) : NONE;
             continue;
         }
         transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g}, filling,
@@ -1782,7 +1790,7 @@ float depthOf(Scene* scene, Domain dom) {
         transmitted = transmitted * throughLayer(scene, hit, n, toward, shadowed, surface);
         if (encloses(scene, surface, hit.instance)) {
             medium = !leaves ? volume(surface) : veil != 0 ? NO_MEDIUM : outside(scene, hit, from + toward * at);
-            filling.x = leaves ? NONE : fills(scene, hit.instance, hit.triangle);
+            filling.x = !leaves ? fills(scene, hit.instance, hit.triangle) : veil != 0 ? NONE : outsideFills(scene, hit);
         }
         if (rgb_to_greyscale(transmitted) <= 0)
             return true;
@@ -2131,6 +2139,8 @@ struct VkScene : IScene {
     FKMedium outsideMedium(FKHit hit) {
         return outside(scene, nativeHit(hit), hitPosition(scene, scene.vertices, nativeHit(hit)));
     }
+    // The key of that medium where it varies, else NONE
+    uint outsideFills(FKHit hit) { return fcpt.outsideFills(scene, nativeHit(hit)); }
     // Whether hair is compiled in
     bool hairUsed() { return used(HAIR); }
     bool dispersionUsed() { return used(DISPERSION); }

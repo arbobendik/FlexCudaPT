@@ -1591,8 +1591,8 @@ __device__ Medium inside(const Scene& scene, unsigned material, float3 p, float3
     return volume(surface);
 }
 // Medium entered leaving a volume through the face of hit at p: none through its inner shell (bit 32), a cavity it
-// encloses; else its parent's at p; else the world's inside its box, else none. A parent is taken constant, its
-// value at p, until the path's next face
+// encloses; else its parent's at p; else the world's inside its box, else none. Of one that varies
+// its value at p, whose key outsideFills() gives
 __device__ Medium outside(const Scene& scene, Hit hit, float3 p) {
     const unsigned instance = hit.instance, parent = scene.instances[instance].parent;
     float3 glow;
@@ -1603,6 +1603,13 @@ __device__ Medium outside(const Scene& scene, Hit hit, float3 p) {
     const unsigned first = scene.instances[scene.box].first;
     return volume(shade(scene, scene.box, first, 0, 0, cornerNormals(scene.normals, scene.instances[scene.box],
         first)[0], make_float3(0, 0, 1), Ray{false, false, LOBE_NONE, 0.0f, 0.0f}));
+}
+// The key of the medium outside() enters where it varies, the parent's, a varying world's box too, which a path goes on
+// tracked by past the face; else NONE
+__device__ unsigned outsideFills(const Scene& scene, Hit hit) {
+    const unsigned parent = scene.instances[hit.instance].parent;
+    return used(MEDIUM) && !(scene.materials[key(scene, hit)].opaque & 32) && parent != NONE
+        && scene.instances[owner(scene, parent)].majorant != 0 ? parent : NONE;
 }
 
 // Light a shaded occluder passes toward the light: FlexKernels' occluderTransmittance of its material
@@ -1720,7 +1727,8 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
                 transmitted = transmitted * passing_hook({medium.scatter, medium.extinction, medium.g}, filling, from,
                     toward, before, at, &state,
                     MediumRay{ray.camera, ray.lobe, unsigned(ray.depth), ray.length, ray.width}, false, &dropped);
-            medium = leaves && !veil ? outside(scene, hit, from + toward * at) : Medium{}, filling.x = NONE;
+            medium = leaves && !veil ? outside(scene, hit, from + toward * at) : Medium{};
+            filling.x = leaves && !veil ? outsideFills(scene, hit) : NONE;
             continue;
         }
         transmitted = transmitted * passing_hook({medium.scatter, medium.extinction, medium.g}, filling, from, toward,
@@ -1739,7 +1747,7 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
         transmitted = transmitted * throughLayer(scene, hit, n, toward, shadowed, surface);
         if (encloses(scene, surface, hit.instance)) {
             medium = !leaves ? volume(surface) : veil ? Medium{} : outside(scene, hit, from + toward * at);
-            filling.x = leaves ? NONE : fills(scene, hit.instance, hit.triangle);
+            filling.x = !leaves ? fills(scene, hit.instance, hit.triangle) : veil ? NONE : outsideFills(scene, hit);
         }
         if (rgb_to_greyscale(transmitted) <= 0)
             return true;
