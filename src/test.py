@@ -8761,14 +8761,15 @@ def stilled():
     kept, scene = scene, opened('stilled', (1, 1, 1))
     scene.cycles.max_bounces, scene.flex_samples, scene.flex_denoise, scene.flex_restir = 12, 1024, False, False
     scene.camera = add(bpy.data.cameras.new('stilled'), (0, 0, 3))
-    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 0.6
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 1.25  # All of it, so at every angle alike
+    disc = 48 * 0.25 * math.sin(math.tau / 96) / 1.25 ** 2  # Of the picture, the rest the sky's 1
     ball = shape('stilled', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=96, v_segments=48, radius=0.5), (0, 0, 0))
     bpy.data.meshes['stilled'].shade_smooth()
     ball.inputs['Subsurface Scale'].default_value, ball.inputs['IOR'].default_value = 0.1, 1
     def seen(color, weight, radius):
         ball.inputs['Base Color'].default_value, ball.inputs['Subsurface Weight'].default_value = (*3 * (color,), 1), weight
         ball.inputs['Subsurface Radius'].default_value = radius
-        pixels = render(scene, 16).mean((0, 1))
+        pixels = 1 - (1 - render(scene, 16).mean((0, 1))) / disc
         print('STILLED', flex.device(), color, weight, radius, pixels, flush=True)
         assert flex.device() == preferences.device, ('another device drew', flex.device())
         return pixels
