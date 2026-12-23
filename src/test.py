@@ -4078,6 +4078,56 @@ for own in ob, scene.camera:
     driven(own, 'location', '(frame - 10) * 1.6', 0)
     own.cycles.use_motion_blur = False
     assert numpy.allclose(still, render(), atol=2e-3), ('no motion blur of', own.name)
+# Each moment pipes what moved alone, all of them less than a fifth of what the scene itself takes, beside a floor
+# of 20,000 triangles that stands: a cube that moves, one that bends by a shape key, one within the world's fog, and a
+# spot light, whose program holds its axis; the floor itself, moved as it is, by its transform alone; and the picture is to the bit the one with the whole scene piped each time
+def piped_moments():
+    global scene
+    scene = opened('piped moments', (0.2, 0.2, 0.2))
+    scene.frame_set(10)
+    scene.camera = add(bpy.data.cameras.new('piped moments'), (0, -5, 3), (1.1, 0, 0))
+    scene.flex_samples, scene.flex_denoise = 16, False
+    scene.render.use_motion_blur, scene.render.motion_blur_shutter = True, 1
+    shape('piped floor', lambda bm: bmesh.ops.create_grid(bm, x_segments=100, y_segments=100, size=4), (0, 0, 0))
+    shape('piped cube', lambda bm: bmesh.ops.create_cube(bm, size=1), (0, 0, 0.8))
+    cube, spot = bpy.data.objects['piped cube'], add(bpy.data.lights.new('piped spot', 'SPOT'), (1, 0, 4))
+    spot.data.energy = 300
+    cube.shape_key_add(name='Basis')
+    key = cube.shape_key_add(name='aside')
+    key.data[0].co.x += 0.8
+    links, fog = scene.world.node_tree.links, scene.world.node_tree.nodes.new('ShaderNodeVolumeScatter')
+    fog.inputs['Density'].default_value = 0.05
+    spawn, start, sent = flex.Flex.spawn, flex.Flex.start, []
+    def counting(self):
+        spawn(self)
+        pipe = self.requests
+        size = lambda data: memoryview(data).nbytes
+        self.requests = types.SimpleNamespace(flush=pipe.flush, close=pipe.close, write=lambda data: (sent.append(size(
+            data)), pipe.write(data)), writelines=lambda parts: [(sent.append(size(part)), pipe.write(part)) for part in
+            parts])
+    def anew(self, *given, **options):  # Each moment's scene whole, as if none had been piped
+        self.visible = None
+        return start(self, *given, **options)
+    flex.Flex.spawn = counting
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for case, owner, path, moves in (('object', cube, 'location', (0.4, 0)), ('vertices', cube.data.shape_keys,
+                'key_blocks["aside"].value', (0.5,)), ('fog', cube, 'location', (0.4, 0)), ('spot', spot, 'location',
+                (0.4, 0)), ('spot turning', spot, 'rotation_euler', (0.2, 0)), ('floor', bpy.data.objects['piped floor'],
+                'location', (0.1, 2))):
+            driven(owner, path, f'(frame - 10) * {moves[0]} + 0.5', *moves[1:])
+            if case == 'fog': links.new(fog.outputs[0], scene.world.node_tree.nodes['World Output'].inputs['Volume'])
+            sent[:], once = [], render()
+            moments = sum(sent)
+            flex.Flex.start = anew
+            sent[:], whole = [], render()
+            flex.Flex.start = start
+            print('PIPED MOMENTS', preferences.device, case, moments, sum(sent), numpy.abs(once - whole).max(), flush=True)
+            assert moments < 1.2 * sum(sent) / 17, ('bytes piped', preferences.device, case, moments, sum(sent))
+            assert numpy.array_equal(once, whole), ('moments piped', preferences.device, case, once - whole)
+            driven(owner, path, '', *moves[1:])
+            for link in fog.outputs[0].links: links.remove(link)
+    flex.Flex.spawn = spawn
+piped_moments()
 preferences.device, bpy.context.window.scene = device, shown
 
 # Stacked planes of half coverage, coincident or closer than shadow rays used to step over, each let half of the light
