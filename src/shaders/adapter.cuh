@@ -514,6 +514,8 @@ static __device__ __forceinline__ bool fcptVaryingUsed() { return used(MEDIUM); 
 static __device__ FKMedium fcptOutsideMedium(FKHit hit) {
     return outside(hookScene(), nativeHit(hit), fcptHitPosition(hit));
 }
+// The key of that medium where it varies, else NONE
+static __device__ unsigned fcptOutsideFills(FKHit hit) { return outsideFills(hookScene(), nativeHit(hit)); }
 // The volume alone a ray leaving one alone through the face of hit enters: its parent's, NONE for none
 static __device__ unsigned fcptOutsideAlone(FKHit hit) { return hookScene().instances[hit.instance_index].parent; }
 static __device__ __noinline__ FKMedium fcptCameraMedium(float3 direction, float distance, uint2* filling) {
