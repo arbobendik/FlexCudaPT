@@ -93,8 +93,8 @@ constexpr unsigned REGENERATED = 4;
 struct Params {
     unsigned long long ops[2]; unsigned noise, restir;
 #if !defined(__CUDACC__) && !defined(__CUDACC_RTC__) || defined(MAPPED_CASTERS)
-    unsigned left, top, width, height;
-#endif
+    unsigned left, top, width, height, guess, guesses; // Of a view, a tile, and of SMS's starting guesses those of its
+#endif // launch, 0 for all
 };
 // What a material's program leaves on the stack, from the bottom
 #if defined(NATIVE) && defined(NATIVE_OPS0)
