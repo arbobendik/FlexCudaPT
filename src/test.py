@@ -10709,6 +10709,26 @@ for name, value, due in (('location', (1, 0, 2), False), ('rotation_euler', (0.3
     assert sent[:4] == struct.pack('<I', flex.UPDATE) and [sent[at:at + 4] for at in stepped[1:]] == due * [
         struct.pack('<I', flex.STEPS)], ('kept area', name, value, stepped)
 
+# A final render of an engine kept, as an animation's next frame, lights by an area lamp scaled and a spot turned since
+# as one anew does: the steps their programs need follow their rows in an export of its own
+scene = opened('kept lamps')
+shape('kept lamps', lambda bm: bmesh.ops.create_grid(bm, size=2), (0, 0, 0))
+scene.camera = add(bpy.data.cameras.new('kept lamps'), (0, 0, 4))
+scene.flex_samples, scene.flex_denoise, scene.flex_restir, scene.render.use_persistent_data = 64, False, False, True
+panel, spot = (add(bpy.data.lights.new(f'kept {kind}', kind), (x, 0, 1)) for kind, x in (('AREA', -0.5), ('SPOT', 0.5)))
+panel.data.energy, panel.data.size, spot.data.energy, spot.data.shadow_soft_size = 10, 0.3, 40, 0.1
+for preferences.device in ('OPTIX', 'VULKAN'):
+    panel.scale, spot.rotation_euler, scene.render.use_persistent_data = (1, 1, 1), (0, 0, 0), True
+    before, panel.scale = render(), (4, 1, 1)
+    scaled, spot.rotation_euler = render(), (0, 0.7, 0)
+    turned = render()
+    scene.render.use_persistent_data = False
+    anew = render()
+    print('KEPT LAMPS', preferences.device, *(x.mean() for x in (before, scaled, turned, anew)), flush=True)
+    assert numpy.allclose(turned, anew, atol=1e-3) and min(abs(before - scaled).mean(), abs(scaled - turned).mean()
+        ) > 0.01, ('kept lamps', preferences.device)
+preferences.device = device
+
 # A kept engine reads a ramp's table from its node as Blender evaluated it last, not from the copy its material's row
 # was made of, which Blender has freed: each of 24 edits pipes the ramp's colors
 scene = opened('kept ramp')
