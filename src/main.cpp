@@ -1050,6 +1050,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 interim = new Tier{.params = next, .quick = true}, give(begin(*interim));
             if (interim && compiled(special->module)) retiring.push_back(std::exchange(interim, nullptr)); // Not needed
             if (interim) finish(*interim), linked(*interim);
+#ifndef VK_VERSION_1_0
+            size_t free = 0, total;
+            if (interim) CHECK(cuMemGetInfo(&free, &total));
+            if (interim && stacks > stacks_held + free) finish(*special); // Whose stacks may fit where its don't
+#endif
             if (!interim) finish(*special);
             if (early) linking.wait(); // Linked early
             if (compiled(special->module) && !special->pipeline) linked(*special);
