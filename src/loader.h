@@ -23,15 +23,17 @@
 inline bool serving = false; // Whether this process is a renderer, no probe or helper, whose input may be a renderer's
 inline size_t memory_used = 0, memory_peak = 0; // Of the scene's allocations
 inline size_t memory_had = 0, memory_free = 0; // The device's free before any scene, and as last seen
+inline size_t stacks = 0, stacks_held = 0; // The bytes the largest stacks linked so far take of it, and those launched
 
-// Ends on a fatal error, asked: the bytes it found no memory for. A renderer tells the extension why in place of an
-// answer, unbuffered as one may be half written: the error and the MiB the scene took, OptiX's stacks among them, but
-// others' memory freed meanwhile, those free and those asked for. Its answers end at once, by which the extension
-// reports it stopped, while a reader in its place, its threads and memory gone, takes its input to the end: a write cut
-// off would leave Blender no result
+// Ends on a fatal error, asked: the bytes it found no memory for, a launch's those of the stacks it is the first to
+// take. A renderer tells the extension why in place of an answer, unbuffered as one may be half written: the error
+// and the MiB the scene took, OptiX's stacks among them, but others' memory freed meanwhile, those free and those
+// asked for. Its answers end at once, by which the extension reports it stopped, while a reader in its place, its
+// threads and memory gone, takes its input to the end: a write cut off would leave Blender no result
 [[noreturn]] inline void fail(int error, size_t asked = 0) {
     static std::atomic_flag failed;
     while (failed.test_and_set()) pause(); // Another thread's failure ends this one
+    if (error == 719 && !asked && stacks > stacks_held) asked = stacks - stacks_held;
     if (size_t total; serving) {
         cuMemGetInfo(&memory_free, &total); // As last seen where the error broke the context
         const size_t taken = std::max(memory_had - std::min(memory_had, memory_free), memory_used);

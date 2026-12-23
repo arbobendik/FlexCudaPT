@@ -3873,12 +3873,13 @@ def yielded():
     scene.render.use_persistent_data = False
 yielded()
 preferences.device = device
-# So does one whose launch failed with little free, as OptiX's first takes its stacks; not one of another error or with
-# much free, which starts at the next update, its memory named for a launch alone
-context.region = region
-for error, free, lacks, named in ((719, 1024, True, True), (719, 20480, False, True), (7200, 1024, False, False)):
+# So does one whose launch failed with little free, as OptiX's first takes its stacks, or less than those it told; not
+# one of another error or with much free, which starts at the next update, its memory named for a launch alone
+# ntext.region = region
+for error, free, asked, lacks, named in ((719, 1024, 0, True, True), (719, 20480, 0, False, True), (719, 9216, 9688,
+        True, True), (719, 9216, 4096, False, True), (7200, 1024, 0, False, False)):
     told = Viewport()
-    told.trace = lambda *_: told.stopped(struct.pack('<i3f', error, 22528, free, 0))  # Its renderer's last words
+    told.trace = lambda *_: told.stopped(struct.pack('<i3f', error, 22528, free, asked))  # Its last words
     told.view_draw(context, depsgraph)
     assert told.visible is None and bool(told.lacking) == lacks and ('GiB' in told.info) == named, (error, told.info)
 # One that lacks memory tries the scene again once edited to take other memory, by an object's geometry or one gone or
