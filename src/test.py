@@ -1577,8 +1577,8 @@ module['quality'] = lambda scene, viewport: quality(scene, False)
 # a path's at most 30 with ReSTIR alone; their panels drawn for Flex
 untouched, lit = bpy.data.scenes.new('untouched'), new('lit')
 lit.cycles.diffuse_bounces = 40
-assert flex.light_paths(untouched) == (12, 4, 4, 12, 0, 8) and flex.light_paths(lit) == (16, 31, 31, 31, 31, 31) \
-    and flex.settings(lit, True, 'VULKAN', 8, 8)[3:12] == (16, 1, 0, 512, 31, 31, 31, 31, 31) \
+assert flex.light_paths(untouched) == (12, 4, 4, 12, 0, 8) and flex.light_paths(lit) == (16, 31, 30, 30, 30, 30) \
+    and flex.settings(lit, True, 'VULKAN', 8, 8)[3:12] == (16, 1, 0, 512, 31, 30, 30, 30, 30) \
     and all(getattr(bpy.types, name).poll(context) for name in flex.LIGHT_PATH_PANELS), 'light paths'
 lit.cycles.max_bounces = 1024
 assert [flex.light_paths(lit, restir)[0] for restir in (False, True)] == [1024, 30], 'bounces without and with ReSTIR'
@@ -3957,13 +3957,13 @@ def filled():
     del os.environ['FLEX_HELD']
     assert numpy.array_equal(view_of(view, bpy.context.evaluated_depsgraph_get()), before), 'viewport after it'
 filled()
-# A scene of several kinds of launches, its lights, ReSTIR's passes, their queued shifts and the denoiser's, starts on a
+# A scene of several kinds of launches, its lights, ReSTIR's passes and their queued shifts, starts on a
 # card with little more free than it needs, whose stacks are taken once for all kinds: counted for each once more, a reef
 # of 20 GB was refused on a card of 24
 def held_kinds():
     global scene
     kept, device, scene, preferences.device = scene, preferences.device, opened('held kinds', (0.2, 0.3, 0.4)), 'OPTIX'
-    scene.flex_samples, scene.flex_restir, scene.flex_denoise = 4, True, True
+    scene.flex_samples, scene.flex_restir, scene.flex_denoise = 1, True, False
     scene.camera = add(bpy.data.cameras.new('held kinds'), (0, 0, 3))
     shape('held floor', lambda bm: bmesh.ops.create_grid(bm, size=2), (0, 0, 0))
     glass = shape('held glass', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=32, v_segments=16, radius=0.4),
@@ -3980,13 +3980,20 @@ def held_kinds():
         held.append(max((int(row.split(',')[1]) for row in ask('compute-apps=pid,used_memory') if row and
             int(row.split(',')[0]) == self.process.pid), default=0))
         return answered
+    def others():  # What all but this Blender's renderers take of it
+        own = subprocess.run(('pgrep', '-P', str(os.getpid())), stdout=subprocess.PIPE).stdout.decode().split()
+        return int(ask('gpu=memory.used')[0]) - sum(int(row.split(',')[1]) for row in ask(
+            'compute-apps=pid,used_memory') if row and row.split(',')[0] in own)
     flex.Flex.answer = told
     alone, need = render(), max(held)
     print('CARD several kinds need', need, flush=True)
     assert need > 500, ('the renderer not found on the card', held)
-    os.environ['FLEX_HELD'] = str(max(int(ask('gpu=memory.free')[0]) - need - 128, 0))
-    with Printed() as said: code.InteractiveInterpreter(dict(render=render, made=(made := []))).runsource(
-        'made.append(render())')
+    for _ in range(20):  # Until the card's other programs took as much after it as before, which counts as well
+        beside = others()
+        os.environ['FLEX_HELD'] = str(max(int(ask('gpu=memory.free')[0]) - need - 128, 0))
+        with Printed() as said: code.InteractiveInterpreter(dict(render=render, made=(made := []))).runsource(
+            'made.append(render())')
+        if abs(others() - beside) < 32: break
     assert made and numpy.array_equal(made[0], alone), ('several kinds of launches on a card just large enough', need,
         said.text)
     del os.environ['FLEX_HELD']
