@@ -2014,11 +2014,24 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         CHECK(cuMemcpyDtoH(sums, result, shown * sizeof(float4)));
         stacks_held = stacks; // Their launches ended well
         if (denoise && parted && view.settings.denoise < 3) {
-            std::vector<float4> above(2 * pixels);
-            CHECK(cuMemcpyDtoH(above.data(), denoised + pixels * sizeof(float4), 2 * pixels * sizeof(float4)));
-            const float4* below = above.data() + pixels;
-            for (size_t i = 0; i < pixels; ++i) sums[i] = {sums[i].x + above[i].x - below[i].x,
-                sums[i].y + above[i].y - below[i].y, sums[i].z + above[i].z - below[i].z, sums[i].w};
+            // Each layer's channels scaled as a whole to what the denoiser got, which ends more of single bright pixels
+            // the fewer the samples: of two layers nearly as bright, apart, that would leave a color of its own
+            std::vector<float4> layers[2]{std::vector<float4>(2 * pixels), std::vector<float4>(2 * pixels)};
+            CHECK(cuMemcpyDtoH(layers[0].data(), (CUdeviceptr)(scene.mean + pixels), 2 * pixels * sizeof(float4)));
+            CHECK(cuMemcpyDtoH(layers[1].data(), denoised + pixels * sizeof(float4), 2 * pixels * sizeof(float4)));
+            for (unsigned part = 0; part < 2; ++part) {
+                double whole[2][3]{};
+                for (unsigned k = 0; k < 2; ++k) for (size_t i = part * pixels; i < (part + 1) * pixels; ++i)
+                    whole[k][0] += layers[k][i].x, whole[k][1] += layers[k][i].y, whole[k][2] += layers[k][i].z;
+                float scale[3];
+                for (unsigned c = 0; c < 3; ++c)
+                    scale[c] = whole[1][c] > 0 ? (part ? -1 : 1) * whole[0][c] / whole[1][c] : 0;
+                for (size_t i = 0; i < pixels; ++i) {
+                    const float4& light = layers[1][part * pixels + i];
+                    sums[i] = {sums[i].x + scale[0] * light.x, sums[i].y + scale[1] * light.y,
+                        sums[i].z + scale[2] * light.z, sums[i].w};
+                }
+            }
         }
         if (!denoise) join(sums);
         else for (size_t i = 0; i < shown; ++i) sums[i] = {sums[i].x * done, sums[i].y * done,
