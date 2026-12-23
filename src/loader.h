@@ -270,7 +270,8 @@ inline LightNode* loadLights(const std::vector<float3>& vertices, const std::vec
     for (unsigned i = 0; i < instances.size(); ++i) for (unsigned m = instances[i].first; m < instances[i].first +
         instances[i].count; ++m) {
         const unsigned t = instances[i].key + m - instances[i].first;
-        if (!(materials[t].emitted > 0) || instances[i].world >= STRANDS) continue; // Strands sampled by no light
+        if (!(materials[t].emitted > 0) || instances[i].world >= STRANDS)
+            continue; // Strands sampled by no light
         const float3 a = place(instances[i], vertices[3 * m]), b = place(instances[i], vertices[3 * m + 1]);
         const float3 c = place(instances[i], vertices[3 * m + 2]), n = cross(b - a, c - a);
         if (length(n) > 0)
@@ -625,6 +626,9 @@ inline unsigned long long buildScene(OptixDeviceContext context, const float3* v
         placed[i].instanceId = instances[i].key, placed[i].visibilityMask = instances[i].world == LAMPS ? LAMPED
             : instances[i].count && loaded.materials[instances[i].key].opaque & 2 ? 255 & ~SHADOWS & ~LAMPED
             : 255 & ~LAMPED; // Hidden from shadows; the lamps apart
+        const unsigned kinds = instances[i].count && instances[i].world != LAMPS
+            ? loaded.materials[instances[i].key].opaque / VEIL % 16 : 0; // And from the kinds of rays it is hidden from
+        placed[i].visibilityMask &= ~(kinds ? kinds * KINDS : VEILS);
         if (i >= loaded.blockers.size() || !loaded.blockers[i]) placed[i].visibilityMask &= ~BLOCKERS;
         placed[i].sbtOffset = instances[i].world >= STRANDS ? instances[i].world - 1 : 0; // Strands and lamps by theirs
         placed[i].traversableHandle = meshes.at(instances[i].first | (instances[i].world >= STRANDS) << 31).handle;
