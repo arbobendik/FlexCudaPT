@@ -9631,14 +9631,15 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     for scene.flex_manifold, scene.flex_samples in ((False, 4096), (True, 256)): means.append(render().mean())
     print('SMOKE PAST GLASS', preferences.device, *means, flush=True)
     assert numpy.isclose(*means, rtol=0.02), ('smoke past glass', preferences.device, means)
-# And above it, on the way from the glass to the lamp, a ball, which a path past the smoke's faces meets once
-box.location, lamp.use_soft_falloff = (0.1, 0.1, 1), False
+# And above it, on the way from the glass to the lamp, a ball, which a path past the smoke's faces meets once, or a soft
+# one's disk, which faces where the path left the glass, not the smoke
+box.location = 0.1, 0.1, 1
 for preferences.device in ('OPTIX', 'VULKAN'):
-    means = []
-    for scene.flex_manifold, scene.flex_samples in ((False, 4096), (True, 256)): means.append(render().mean())
-    print('SMOKE ABOVE GLASS', preferences.device, *means, flush=True)
-    assert numpy.isclose(*means, rtol=0.02), ('smoke above glass', preferences.device, means)
-lamp.use_soft_falloff = True
+    for lamp.use_soft_falloff in (False, True):
+        means = []
+        for scene.flex_manifold, scene.flex_samples in ((False, 4096), (True, 256)): means.append(render().mean())
+        print('SMOKE ABOVE GLASS', preferences.device, lamp.use_soft_falloff, *means, flush=True)
+        assert numpy.isclose(*means, rtol=0.02), ('smoke above glass', preferences.device, lamp.use_soft_falloff, means)
 preferences.device = device
 
 # An object hidden from a kind of ray is met by the others alone, on both devices: a wall whose light a floor and fog lose,
