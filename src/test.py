@@ -1252,8 +1252,8 @@ def mis_render(bounces, reuse):
 
 # MIS preserves the rough BSDF's energy and the smooth dielectric's delta reflection, with and without reuse: a path's
 # last ray too meets the light that shines, as Cycles' does, of which the floor mirrors its Fresnel share, looked at
-# straight ((1.5 - 1) / (1.5 + 1))^2 = 0.04 of the emitter's 1, which hidden from glossy rays it lacks; the emitter black
-# else, a bounce more brings nothing
+# straight ((1.5 - 1) / (1.5 + 1))^2 = 0.04 of the emitter's 1, which hidden from glossy rays it lacks; the emitter
+# black else, a bounce more brings nothing
 bpy.data.objects['bright'].hide_render = True
 dim.id_data.links.remove(dim.inputs['Emission Color'].links[0])
 floor.inputs['IOR'].default_value = 1.5
@@ -1273,9 +1273,9 @@ for roughness in (0, 1):
             print('DELTA REFLECTION', bright, more, flush=True)
             assert abs(bright - 0.04) < 2e-3 and abs(more) < 2e-3, ('MIS delta reflection', bright, more)
 # Even with strongly tilted shading normals MIS keeps the BSDF's energy: in a box emitting white the white floor reads
-# white, with the light that directions sent to a face's wrong side carry on to, and by light samples alone: such normals
-# stand for grooves, whose sides of albedo 1 lose nothing of what they send one another until it leaves, so that of a
-# radiance of 1 from every way 1 leaves, not the (1 + cos) / 2 that one side alone sends above the mesh
+# white, with the light that directions sent to a face's wrong side carry on to, and by light samples alone: such
+# normals stand for grooves, whose sides of albedo 1 lose nothing of what they send one another until it leaves, so
+# that of a radiance of 1 from every way 1 leaves, not the (1 + cos) / 2 that one side alone sends above the mesh
 scene.camera.data.angle = 0.3
 floor.inputs['IOR'].default_value = 1
 mesh = bpy.data.objects['floor'].data
