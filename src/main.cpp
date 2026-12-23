@@ -1597,10 +1597,16 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             restir * scene.settings.decorrelation, 0};
         const unsigned jobs[] = {(2 * pixels + 63) / 64 * 64 + 64 * 40, (3 * pixels + 63) / 64 * 64 + 64 * 40};
         scene.width = view.width, scene.height = view.height;
-        // The closure slots of the largest launch's threads, each its scene's most closures: the queued shifts' jobs
-        // only where ReSTIR runs them, else a pixel's thread, the regenerating launch's too (width x height x 1)
+        // The closure slots of the largest launch's threads, each its scene's most closures: a pixel's thread, the
+        // regenerating launch's too (width x height x 1), and the queued shifts', which take no more at once: three a
+        // pixel would hold slots for all, gigabytes of them
+#ifdef VK_VERSION_1_0
+        const size_t shifting = jobs[1];
+#else
+        const size_t shifting = std::max<size_t>(pixels / 64, 1) * 64;
+#endif
         const size_t threads = std::max(pixels * *std::max_element(depths, depths + PASSES),
-            jobs[1] * size_t(restir != 0)) * (view.bidirectional ? 2 : 1); // A bidirectional launch's light paths'
+            shifting * size_t(restir != 0)) * (view.bidirectional ? 2 : 1); // A bidirectional launch's light paths'
         // vertices in a second slot each
         if (scene.closureCount && threads * scene.closureCount > closureSlots) {
             if (scene.closures) release((CUdeviceptr)scene.closures);
@@ -1903,7 +1909,14 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     unsigned counts[40], groups = 0; // read back, as no OptiX launch takes its size from the device
                     CHECK(cuMemcpyDtoH(counts, (CUdeviceptr)(scene.queue + 3), sizeof(counts)));
                     for (const unsigned count : counts) groups += (count + 63) / 64;
-                    if (groups) CHECK(launchFitting(pipeline, nullptr, launch, launchSize, &sbt, groups * 64, 1, 1));
+                    // In turns of as many threads as have closure slots, each from the job its record names on
+                    for (size_t first = 0; first < size_t(groups) * 64; first += shifting) {
+                        const unsigned from = first;
+                        CHECK(cuMemcpyHtoD(sbt.raygenRecord + offsetof(Record, data) + offsetof(Scene, items), &from,
+                            sizeof(from)));
+                        CHECK(launchFitting(pipeline, nullptr, launch, launchSize, &sbt,
+                            std::min(shifting, size_t(groups) * 64 - first), 1, 1));
+                    }
                     continue;
                 }
 #endif
