@@ -5119,6 +5119,82 @@ def metal_furnace():  # Rough metal's furnace
                 - margin[color, roughness]).all(), ('metal furnace', preferences.device, color, roughness, seen)
     preferences.device = device
 metal_furnace()
+# Four faces under light whose due value is known by hand, on both backends. White under a white sky, seen at a cosine of
+# 0.5: metal that transmits too stays opaque metal, and half metal, half glass their mean, as Principled blends them, none
+# more than it receives. Closed clear glass of colour C straight on, thin and thick: sqrt(C) at each crossing and nothing
+# along the way, R + (1 - R) C for the R = 0.04 its faces reflect, all orders summed. A white matte face of a normal
+# painted into it, under a sun of irradiance pi square to its rays: the cosine of the normal that faces the view, 0 with
+# the sun behind the face; path traced and bidirectionally
+def known_faces():
+    was, drew = module['Flex'].answer, set()  # The devices that drew, and why path traced where light paths are asked
+    module['Flex'].answer = lambda self, *args: (drew.add((self.device, *self.fallen)), was(self, *args))[1]
+    def staged(name, sky, toward, samples, angle=0):  # Orthographic unless of an angle, which light paths need
+        lit = new(name, 32, samples, (sky,) * 3)
+        lit.cycles.max_bounces, lit.flex_restir, lit.flex_denoise = 12, False, False
+        lit.camera = bpy.data.objects.new(name, bpy.data.cameras.new(name))
+        lit.collection.objects.link(lit.camera)
+        lit.camera.data.type, lit.camera.data.ortho_scale = 'PERSP' if angle else 'ORTHO', 0.1
+        if angle: lit.camera.data.angle = angle
+        lit.camera.location = Vector(toward) * 5
+        lit.camera.rotation_euler = Vector(toward).to_track_quat('Z', 'Y').to_euler()
+        return lit
+    def faced(lit, name, create):
+        bm = bmesh.new()
+        create(bm)
+        bm.to_mesh(mesh := bpy.data.meshes.new(name))
+        mesh.materials.append(material := bpy.data.materials.new(name))
+        lit.collection.objects.link(ob := bpy.data.objects.new(name, mesh))
+        return ob, material.node_tree.nodes['Principled BSDF']
+    def drawn(lit, *what):
+        drew.clear()
+        seen = render(lit, 32).mean((0, 1))
+        print('KNOWN FACES', drew, *what, seen, flush=True)
+        assert drew == {(preferences.device,)}, ('another device drew, or paths in place of light paths', drew)
+        return seen
+    square = lambda bm: bmesh.ops.create_grid(bm, size=1)
+    blend, clear = staged('metal and glass', 1, (0.75 ** 0.5, 0, 0.5), 1024), staged('coloured glass', 1, (0, 0, 1), 1024)
+    _, mixed = faced(blend, 'metal and glass', square)
+    mixed.inputs['Base Color'].default_value = (1, 1, 1, 1)
+    slab, glass = faced(clear, 'coloured glass', lambda bm: bmesh.ops.create_cube(bm, size=2))
+    glass.inputs['Base Color'].default_value, glass.inputs['Roughness'].default_value = (0.25, 0.5, 1, 1), 0
+    glass.inputs['Transmission Weight'].default_value = 1
+    views = {name: staged(name, 0, toward, 16, 0.02) for name, toward in (('painted away', (-0.6, 0, 0.8)),
+        ('painted toward', (0.8, 0, 0.6)))}
+    suns = {}
+    for name, lit in views.items():  # The normal turned by 120 degrees off the face, and by 100
+        _, bsdf = faced(lit, name, square)
+        tree, turn = bsdf.id_data, math.radians(120 if name == 'painted away' else 100)
+        matte, normal = tree.nodes.new('ShaderNodeBsdfDiffuse'), tree.nodes.new('ShaderNodeCombineXYZ')
+        matte.inputs['Color'].default_value = (1, 1, 1, 1)
+        normal.inputs['X'].default_value, normal.inputs['Z'].default_value = math.sin(turn), math.cos(turn)
+        tree.links.new(normal.outputs[0], matte.inputs['Normal'])
+        tree.links.new(matte.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+        suns[name] = bpy.data.objects.new(name, bpy.data.lights.new(name, 'SUN'))
+        suns[name].data.energy, suns[name].data.angle = math.pi, 0
+        lit.collection.objects.link(suns[name])
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for roughness in (0.62, 1):
+            mixed.inputs['Roughness'].default_value, seen = roughness, {}
+            for metallic, transmission in ((1, 0), (0, 1), (1, 1), (0.5, 1)):
+                mixed.inputs['Metallic'].default_value = metallic
+                mixed.inputs['Transmission Weight'].default_value = transmission
+                seen[metallic, transmission] = drawn(blend, 'roughness', roughness, 'metallic', metallic, 'transmission',
+                    transmission)[0]
+            assert max(seen.values()) < 1.01 and abs(seen[1, 1] - seen[1, 0]) < 0.005 and abs(seen[0.5, 1]
+                - (seen[1, 0] + seen[0, 1]) / 2) < 0.01, ('metal and glass', preferences.device, roughness, seen)
+        for slab.scale.z in (0.1, 1):
+            seen, due = drawn(clear, 'coloured glass', slab.scale.z), 0.04 + 0.96 * numpy.array((0.25, 0.5, 1))
+            assert numpy.allclose(seen, due, atol=0.01), ('coloured glass', preferences.device, slab.scale.z, seen, due)
+        for name, toward, due in (('painted away', (-0.8, 0, 0.6), 0.8 * math.sin(math.radians(60)) + 0.6 * 0.5),
+                ('painted away', (-0.8, 0, -0.6), 0), ('painted toward', (0.8, 0, 0.6), 0.8 * math.cos(math.radians(10))
+                - 0.6 * math.sin(math.radians(10)))):
+            suns[name].rotation_euler = Vector(toward).to_track_quat('Z', 'Y').to_euler()
+            for views[name].flex_light_paths in (False, True):
+                seen = drawn(views[name], name, toward, 'bidirectional', views[name].flex_light_paths, 'due', due)
+                assert abs(seen - due).max() < 0.01, (name, preferences.device, views[name].flex_light_paths, toward, seen,
+                    due)
+    preferences.device, module['Flex'].answer = device, was
+known_faces()
 # Toon BSDFs, white on the same sphere: the diffuse returns at each view cosine its profile P there, 1 within Size's
 # cone, falling across Smooth's and none past it; the glossy its albedo, P about the mirror direction times cos over the
 # solid angle P weighs, by midpoint quadrature over the hemisphere; on both backends
