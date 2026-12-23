@@ -2719,8 +2719,7 @@ def veil(ob):  # The kinds an object or a lamp is hidden from, as bits 10 to 13 
         'visible_' + kind, True))  # The sky's sun and the world's box, stand-ins, from none
 def unread(depsgraph):  # Of the scene's such settings, those it has; motion blur's and passes a final render's alone
     render, layer = depsgraph.scene.render, getattr(depsgraph, 'view_layer', None)
-    texts = ['transparent glass of the film'] * (render.film_transparent
-        and depsgraph.scene.cycles.film_transparent_glass)
+    texts = ['transparent glass of the film'] * (render.film_transparent and depsgraph.scene.cycles.film_transparent_glass)
     if depsgraph.mode == 'RENDER':
         texts += [f'the pass {p.name}' for p in (layer.bl_rna.properties if layer else ()) if
             p.identifier.startswith('use_pass_') and not p.default and p.identifier not in PASSES
