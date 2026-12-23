@@ -9487,7 +9487,8 @@ def mirrored_cameras():
             ..., :3]
     def compare(case, scales=((-1, 1, 1),), above=1, **asked):  # The mirrored's and its counterpart's pictures
         for scale in scales:
-            camera.scale, parent.scale, seen = scale, (above, 1, 1), picture(**asked)
+            camera.scale, parent.scale = scale, (above, 1, 1)
+            seen = picture(**asked)  # A statement of its own: a tuple's values stand before its first target is set
             camera.scale.y, data.shift_y, data.dof.aperture_rotation = -scale[1], -data.shift_y, \
                 -data.dof.aperture_rotation
             heights = data.latitude_min, data.latitude_max
