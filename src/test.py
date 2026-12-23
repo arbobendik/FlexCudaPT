@@ -528,8 +528,9 @@ assert len(said) == 1 and said[0][0] == {'WARNING'} and set(said[0][1].split('pl
     "'cells' of 'skipping'", "'geometry' (Pointiness) of 'skipping'", "'wires' of 'skipping group'",
     "'flow' (Factor) of 'skipping'"}, ('skipped nodes', said)
 # So are the settings that change a picture and Flex passes over, a shape's motion blur switched off and passes in a
-# final render alone: a lamp hidden from kinds of rays, a lamp of fewer bounces than the scene and a displacement
-# drawn as a bump; and none of a scene without them
+# final render alone: a lamp of fewer bounces than the scene and a displacement
+# drawn as a bump;
+# not an object nor a lamp hidden from kinds of rays; and none of a scene without them
 bpy.context.window.scene = passing = new('passing over')
 data = bpy.data.meshes.new('passing over')
 data.from_pydata([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2)])
@@ -551,8 +552,7 @@ dim.data.update_tag()
 matte.node_tree.links.new(matte.node_tree.nodes.new('ShaderNodeDisplacement').outputs[0], matte.node_tree.nodes[
     'Material Output'].inputs['Displacement'])
 due = {'the sky behind clear surfaces of a transparent film', 'transparent glass of the film',
-    '1 lamps hidden from diffuse rays', '1 lamps hidden from volume rays', "the bounces of lamp 'passing lamp'",
-    "the displacement of 'passing over' (drawn as a bump)"}
+    "the bounces of lamp 'passing lamp'", "the displacement of 'passing over' (drawn as a bump)"}
 assert named('VIEWPORT') == due, ('passed over', module['SKIPPED'])
 assert named('RENDER') == due | {"the motion blur of the shape of 'passing over' switched off", 'the pass Emission'}, (
     'passed over', module['SKIPPED'])
