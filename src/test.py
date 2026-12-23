@@ -10480,6 +10480,37 @@ def mirrored_cameras():
     preferences.device = device
 mirrored_cameras()
 
+# The mark that asks for the kernels' code of bumps, without a card: of a normal a bump bends or a vector scales, in a mix
+# or a sum of closures too; of none whose closures all have the surface's own, whatever mixes them
+scene = opened('relief')
+shape('relief', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0))
+tree = bpy.data.materials['relief'].node_tree
+plain, other, bump, scaled, tilted, wave, backs = (tree.nodes.new('ShaderNode' + kind) for kind in ('BsdfDiffuse',
+    'BsdfGlossy', 'Bump', 'NewGeometry', 'VectorMath', 'TexWave', 'NewGeometry'))
+mixed, twice, summed = (tree.nodes.new('ShaderNode' + kind) for kind in ('MixShader', 'MixShader', 'AddShader'))
+tilted.operation, tilted.inputs[1].default_value = 'MULTIPLY', (1, 1, 0.5)
+for output, input in ((plain.outputs[0], mixed.inputs[1]), (other.outputs[0], mixed.inputs[2]), (mixed.outputs[0],
+        twice.inputs[1]), (plain.outputs[0], twice.inputs[2]), (mixed.outputs[0], summed.inputs[0]), (other.outputs[0],
+        summed.inputs[1]), (wave.outputs[0], bump.inputs['Height']), (scaled.outputs['Normal'], tilted.inputs[0])):
+    tree.links.new(output, input)
+def marked():  # Whether the scene's steps hold the mark
+    steps = numpy.frombuffer(exported().requests.getvalue(), 'I')
+    return bool((steps[11:11 + 4 * steps[2]:4] & module['CODE'] == module['CODES']['RELIEF']).any())
+for normal, due in ((None, False), (bump.outputs[0], True), (tilted.outputs[0], True)):
+    if normal: tree.links.new(normal, other.inputs['Normal'])
+    for factor in (0.3, backs.outputs['Backfacing'], wave.outputs[0]):
+        for shader in (mixed, twice):
+            if isinstance(factor, float):
+                [tree.links.remove(link) for link in shader.inputs[0].links]
+                shader.inputs[0].default_value = factor
+            else: tree.links.new(factor, shader.inputs[0])
+        for surface in (other, mixed, twice, summed):
+            tree.links.new(surface.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+            bpy.context.view_layer.update()
+            seen = marked()
+            print('RELIEF', normal and normal.node.type, factor, surface.type, seen, flush=True)
+            assert seen == due, ('mark of a bent normal', normal and normal.node.type, factor, surface.type, seen)
+
 # White balls one in the other, half translucent and half transparent, under a white sky send on all they get: 1. Every
 # bounce of theirs crosses a wall, a transmission: path traced without diffuse bounces they lose none, nor traced
 # bidirectionally, on both backends; from inside, a crossing taken for a diffuse bounce ended the path
