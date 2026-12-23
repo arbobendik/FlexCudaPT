@@ -9500,7 +9500,9 @@ def mirrored_cameras():
             data.latitude_min, data.latitude_max = heights
             off = float(abs(seen - due).max())
             print('MIRRORED', preferences.device, case, scale, above, seen.mean(), due.mean(), off, flush=True)
-            assert due.max() > 0.5 and off == 0, ('mirrored', preferences.device, case, scale, above, off)
+            # Light paths add to the picture in the order they come, no two pictures alike in their last bits
+            assert due.max() > 0.5 and off <= 1e-5 * (case == 'bidirectional'), ('mirrored', preferences.device, case,
+                scale, above, off)
         return seen
 
     data.angle, data.shift_x, data.shift_y = 1.2, 0.05, 0.1
