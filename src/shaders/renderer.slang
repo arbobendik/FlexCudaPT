@@ -2032,7 +2032,8 @@ struct VkScene : IScene {
             surface.relief_n = n;
             if (used(CLOSURES)) for (uint k = 0; k < surface.closure_count; ++k) {
                 const Material closure = scene.closures[surface.closure_offset + k].material;
-                if (closure.metallic > 0 || closure.transmission > 0 || isTranslucent(closure)) surface.relief_n = float3(0);
+                if (closure.metallic > 0 || closure.transmission > 0 || rgb_to_greyscale(closure.translucent) > 0)
+                    surface.relief_n = float3(0);
             }
         }
         return surface;
