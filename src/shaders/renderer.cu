@@ -1924,6 +1924,9 @@ extern "C" __global__ void __raygen__denoise() {
     const Scene& scene = *(Scene*)optixGetSbtDataPointer();
     const float4 sum = scene.accumulation[index];
     scene.mean[index] = make_float4(sum.x / sum.w, sum.y / sum.w, sum.z / sum.w, 1.0f);
+    if (used(DISPERSION) && scene.settings.denoise < 3) // What the weights are found from (main.cpp)
+        scene.mean[size.x * size.y + index] = make_float4(fmaxf(sum.x, 0) / sum.w, fmaxf(sum.y, 0) / sum.w,
+            fmaxf(sum.z, 0) / sum.w, 1.0f);
     const Domain dom = pixelDomain(scene, VIEW(scene.camera), index, size, index, scene.jitter);
     const Camera& last = scene.denoisedCamera;
 #ifdef EXTENDED
