@@ -70,15 +70,26 @@ inline std::string cacheDirectory() { // OptiX's
     const char* set = std::getenv("OPTIX_CACHE_PATH");
     return set ? set : "/var/tmp/OptixCache_" + std::string(getpwuid(getuid())->pw_name);
 }
+// The main memory /proc/meminfo tells by a name, in MiB; below 0 where it tells none
+inline long mainMemory(const std::string& name) {
+    const std::string memory = read("/proc/meminfo");
+    const size_t at = memory.find(name);
+    return at == std::string::npos ? -1 : std::atol(memory.c_str() + at + name.size()) / 1024;
+}
+// Whether another of OptiX's compile tasks may run beside those that do: a module's come by the dozen, each of a large
+// scene's took up to TASK_MEMORY, and one on every thread filled the machine. As many as the memory now free holds,
+// each counted whole though those running took part of theirs, an eighth of all the memory left to others; one always
+constexpr long TASK_MEMORY = 1536; // MiB
+inline bool taskFits(unsigned running) {
+    const long left = mainMemory("MemAvailable:") - mainMemory("MemTotal:") / 8;
+    return !running || left >= TASK_MEMORY * (running + 1l);
+}
 #ifndef VK_VERSION_1_0
 // A process behind all else, ended once a tenth of the main memory is left, what it leaves unfinished removed
 inline void recede(const std::vector<std::string>& unfinished = {}) {
     nice(19), std::thread([unfinished] {
         for (;; std::this_thread::sleep_for(std::chrono::seconds(1))) {
-            const std::string memory = read("/proc/meminfo");
-            const auto size = [&](const std::string& name) {
-                return std::atol(memory.c_str() + memory.find(name) + name.size()); };
-            if (memory.empty() || size("MemAvailable:") >= size("MemTotal:") / 10) continue;
+            if (mainMemory("MemAvailable:") >= mainMemory("MemTotal:") / 10) continue;
             std::error_code absent;
             for (const std::string& path : unfinished) std::filesystem::remove_all(path, absent);
             std::_Exit(0);
@@ -264,7 +275,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             for (unsigned k = 0; k < std::max(1u, std::thread::hardware_concurrency()); ++k) threads.emplace_back([&] {
                 std::unique_lock lock(mutex);
                 while (true) {
-                    changed.wait(lock, [&] { return !tasks.empty() || !running; });
+                    changed.wait(lock, [&] { return tasks.empty() ? !running : taskFits(running); });
                     if (tasks.empty()) return;
                     const OptixTask task = tasks.back();
                     tasks.pop_back(), ++running, lock.unlock();
@@ -423,10 +434,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // the raygen's, then the callable apart's
     Record bdptCalled[2]{};
     const CUdeviceptr bdptCalledBase = allocate(sizeof(bdptCalled));
-    // OptiX's compile tasks, taken by a worker on every core while any is given: the renderer's for its lifetime, never
-    // freed, as its workers wait on it to the end
+    // OptiX's compile tasks, taken by a worker on every core while any is given and the main memory holds it
+    // (taskFits): the renderer's for its lifetime, never freed, as its workers wait on it to the end
     struct Workers {
-        std::vector<OptixTask> tasks; std::mutex mutex; std::condition_variable changed;
+        std::vector<OptixTask> tasks; std::mutex mutex; std::condition_variable changed; unsigned running = 0;
     };
     Workers& workers = *new Workers{};
     // OptiX's disk cache, by the user's name
@@ -447,14 +458,14 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     for (unsigned k = 0; k < std::max(1u, std::thread::hardware_concurrency()); ++k) std::thread([&workers] {
         std::unique_lock lock(workers.mutex);
         while (true) {
-            workers.changed.wait(lock, [&] { return !workers.tasks.empty(); });
+            workers.changed.wait(lock, [&] { return !workers.tasks.empty() && taskFits(workers.running); });
             const OptixTask task = workers.tasks.back();
-            workers.tasks.pop_back();
+            workers.tasks.pop_back(), ++workers.running;
             lock.unlock();
             OptixTask more[16];
             unsigned count = 0;
             CHECK(optixTaskExecute(task, more, std::size(more), &count));
-            lock.lock();
+            lock.lock(), --workers.running;
             workers.tasks.insert(workers.tasks.end(), more, more + count);
             workers.changed.notify_all();
         }
