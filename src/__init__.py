@@ -2761,10 +2761,10 @@ def unread(depsgraph):  # Of the scene's such settings, those it has; motion blu
                 for m in ob.modifiers)]
     return dict.fromkeys(texts, True)
 def skipped(node, output='', value=None):  # The value read in its place, recorded
-    tree = original(node).id_data
+    tree = getattr(original(node), 'id_data', None)
     owner = next((owner for owner in (*bpy.data.materials, *bpy.data.worlds, *bpy.data.lights) if owner.node_tree
         == tree), tree)
-    SKIPPED[f"'{node.name}'" + (f' ({output})' if output else '') + f" of '{owner.name}'"] = True
+    SKIPPED[f"'{node.name}'" + (f' ({output})' if output else '') + (f" of '{owner.name}'" if owner else '')] = True
     return value
 
 # UV maps, colors and any other of a mesh's attributes a material reads by name, in the 6 numbers its triangles' corners
@@ -2925,10 +2925,17 @@ def resolve(socket, groups=()):
         if node.type in ('MATH', 'MIX_RGB') and node.use_clamp or node.type == 'MIX' and node.clamp_result:
             value = clamp(value)
     else:  # Alpha covers a share of the shader, emitting by it; the rest passes rays straight through, as in Cycles
-        if node.type in ('HOLDOUT', 'LIGHT_ACCUMULATION'): skipped(node)
+        if node.type in ('HOLDOUT', 'LIGHT_ACCUMULATION', 'BSDF_RAY_PORTAL'): skipped(node)
         albedo, metallic, roughness, emissive, strength, transparency, ior, absorption, density, scatter = (get(source)
             if isinstance(source, str) else source for source in SHADERS.get(node.type, ('Color', 0, 1, 0, 0, 0, 1))
             + VOLUMES.get(node.type, (1, 0, 0)))
+        if SIDE['film'] and node.type in ('BSDF_GLASS', 'BSDF_REFRACTION', 'BSDF_PRINCIPLED') and nonzero(transparency) \
+                and not nonzero(fold(('SUBTRACT', ior, 1))):  # A Transparent to the walk, where Blender's film stops at glass
+            skipped(node, 'an IOR of 1, clear on a transparent film')
+        if node.type == 'BSDF_REFRACTION' and nonzero(fold(('SUBTRACT', ior, 1))):  # Rendered by Glass's unified BSDF
+            skipped(node, 'Fresnel reflection, rendered as Glass BSDF')
+        if node.type in ('BSDF_PRINCIPLED', 'BSDF_GLASS') and nonzero(get('Thin Film Thickness')):
+            skipped(node, 'Thin Film')
         if node.type in ('BSDF_TRANSPARENT', 'BSDF_RAY_PORTAL'):  # Crossed once per hit, tinted by its color there,
             albedo = 'MULTIPLY', albedo, albedo  # as Cycles: squared, a crossing at IOR 1 taking the albedo's root
         if node.type == 'BSDF_METALLIC' and node.fresnel_type == 'PHYSICAL_CONDUCTOR':  # Its reflectance at normal
@@ -3043,8 +3050,10 @@ def resolve(socket, groups=()):
         anisotropy = nonzero(anisotropy) and ('ANISOTROPIC', ('DIVIDE', ('MULTIPLY', glossy, ('SUBTRACT', 2,
             absolute(glossy))), -0.9) if node.type in ('BSDF_GLOSSY', 'BSDF_GLASS') else between(anisotropy, 0, 1)) or 0
         if node.type in VOLUMES:  # A volume's is its phase's Henyey-Greenstein asymmetry, short of ±1, where its
+            phase = getattr(node, 'phase', 'HENYEY_GREENSTEIN')
+            if phase != 'HENYEY_GREENSTEIN': skipped(node, phase)
             g = fold(between(get('Anisotropy', 0), -0.999, 0.999))  # density is 0 / 0; none at 0 nor of another phase
-            anisotropy = g if nonzero(g) and getattr(node, 'phase', 'HENYEY_GREENSTEIN') == 'HENYEY_GREENSTEIN' else 0
+            anisotropy = g if nonzero(g) and phase == 'HENYEY_GREENSTEIN' else 0
         # Transmitting and refracting by the share of the energy not metallic, as Cycles' shaders mix it. A volume
         # shader's Alpha is its Draine phase's α, which covers nothing
         alpha = 1 if hasattr(node, 'phase') else get('Alpha', 1)
@@ -3394,7 +3403,7 @@ def weighed(closures):
 
 # Whether resolve() resolves a material's Volume socket, where volume shaders emit; what it reads by name;
 # the groups around the node it makes the value of; and a thin sheet's weighted closures, as resolve() tells closures()
-SIDE = {'volume': False, 'reads': {}, 'groups': (), 'distance': 10, 'parts': None, 'cleared': set()}
+SIDE = {'volume': False, 'reads': {}, 'groups': (), 'distance': 10, 'film': False, 'parts': None, 'cleared': set()}
 def sealed():
     SEALING['asked'] = True
     return SEALING['closed']
@@ -4099,6 +4108,7 @@ class Flex(bpy.types.RenderEngine):
         MIRRORED[0] = mirrored
         scene = depsgraph.scene_eval
         SIDE['distance'] = scene.world.light_settings.distance if scene.world else 10  # Blender's default
+        SIDE['film'] = depsgraph.scene.render.film_transparent
         # Per object, after none for a scene without triangles, in the renderer's order: vertices, normals, texture
         # coordinates (the points in the mesh's texture space), object coordinates (the points in the object's space),
         # UVs, colors of the render color attributes (zero without, as Cycles' missing ones), MikkTSpace tangents and
