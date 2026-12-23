@@ -3849,10 +3849,8 @@ for preferences.device in ('OPTIX', 'VULKAN'):
         halves)
 preferences.device = device
 
-# White furnace: a white metal sphere of roughness 0.5 under a sky of one scatters each ray once, so a pixel it covers
-# holds GGX's single-scatter albedo under exact Smith masking at the pixel's view cosines, 0.8801 over those within its
-# silhouette, times FlexKernels' rebounce there, m = min(1 / (1 - lost), 1 / E_up(mu)) (its pathtracer.slang's fits):
-# 0.9858, integrated numerically; and never above 1
+# White furnace: a white metal sphere of roughness 0.5 under a sky of one takes no light, however often that bounces off
+# its facets, so the pixels it covers hold 1
 for ob in scene.objects: ob.hide_render = ob != scene.camera
 scene.render.engine, scene.flex_restir, scene.flex_samples = 'FLEX', False, 64
 scene.render.use_border = False  # Whole, also where its rows run alone
@@ -3867,8 +3865,7 @@ corner = numpy.linspace(-1, 1, SIZE + 1) * math.tan(0.4)  # Pixel corners' rays,
 x, y = numpy.meshgrid(corner, corner)
 inside = 9 * (x * x + y * y) < 0.9801 * (1 + x * x + y * y)  # Within 0.99 of the center, inside the mesh's silhouette
 covered = inside[:-1, :-1] & inside[1:, :-1] & inside[:-1, 1:] & inside[1:, 1:]
-assert abs(disk[covered].mean() - 0.9858) < 0.003 and disk[covered].mean() <= 1, ('rough metal furnace',
-    disk[covered].mean())
+assert abs(disk[covered].mean() - 1) < 0.003, ('rough metal furnace', disk[covered].mean())
 
 # End-to-end parity test, run by make test: renders a scene of textures, among them one mirrored and interpolated at
 # negative coordinates, node programs, an emitter, a point light, glossy metal, glass and a volume under a sky with Flex
@@ -5368,10 +5365,10 @@ def mixed_shadows():  # A mix's shadow rays
 mixed_shadows()
 
 # Rough metal under the white sky gives back what its microfacets lose between them, at most what it receives: a unit
-# sphere of white or coloured metal seen from 10 away, its pixels of view cosine above 0.15, reads at most 1 and at
-# least the least directional albedo any view of it has (by quadrature of FlexKernels' measured E and its shipped
-# factor), each by 3 SD of one image as 16 independent renders spread (the sphere alone in a different cell of a 4 x 4
-# canvas each), per channel
+# sphere of white or coloured metal seen from 10 away reads, over its pixels of view cosine above 0.15, 1 where it is
+# white, which takes no light, and else what a walk from facet to facet of GGX's surface under Smith's masking (Heitz et
+# al. 2016) leaves of it, Schlick's Fresnel at each, to 1e-4; each by 3 SD of one image as 16 independent renders spread
+# (the sphere alone in a different cell of a 4 x 4 canvas each), per channel
 def metal_furnace():  # Rough metal's furnace
     lit = new('metal furnace', sky=(1, 1, 1))
     lit.camera = bpy.data.objects.new('metal furnace', bpy.data.cameras.new('metal furnace'))
@@ -5386,20 +5383,20 @@ def metal_furnace():  # Rough metal's furnace
     metal = material.node_tree.nodes['Principled BSDF']
     metal.inputs['Metallic'].default_value = 1
     facing = cosine > 0.15  # The sheen rows' view cosines, of the same sphere seen the same way
-    least = {((1, 1, 1), 0.25): 0.891, ((1, 1, 1), 0.5): 0.943, ((1, 1, 1), 1): 0.814,
-        ((0.9, 0.5, 0.2), 0.25): (0.801, 0.443, 0.176), ((0.9, 0.5, 0.2), 0.5): (0.837, 0.441, 0.17),
-        ((0.9, 0.5, 0.2), 1): (0.628, 0.223, 0.07)}
+    due = {((1, 1, 1), 0.25): 1, ((1, 1, 1), 0.5): 1, ((1, 1, 1), 1): 1,
+        ((0.9, 0.5, 0.2), 0.25): (0.9027, 0.5149, 0.2252), ((0.9, 0.5, 0.2), 0.5): (0.8928, 0.4848, 0.1991),
+        ((0.9, 0.5, 0.2), 1): (0.8216, 0.3226, 0.1025)}
     # 3 SD of one image per channel, as the 16 renders measured
     margin = {((1, 1, 1), 0.25): 0.0133, ((1, 1, 1), 0.5): 0.0267, ((1, 1, 1), 1): 0.0094,
         ((0.9, 0.5, 0.2), 0.25): (0.0141, 0.0078, 0.0031), ((0.9, 0.5, 0.2), 0.5): (0.0204, 0.0109, 0.0042),
         ((0.9, 0.5, 0.2), 1): (0.0082, 0.0029, 0.0009)}
     for preferences.device in ('OPTIX', 'VULKAN'):
-        for (color, roughness), low in least.items():
+        for (color, roughness), given in due.items():
             metal.inputs['Base Color'].default_value, metal.inputs['Roughness'].default_value = (*color, 1), roughness
             seen = render(lit)[facing].mean(0)
-            print('METAL furnace', preferences.device, color, roughness, seen, flush=True)
-            assert (seen <= 1 + numpy.array(margin[color, roughness])).all() and (seen >= numpy.array(low)
-                - margin[color, roughness]).all(), ('metal furnace', preferences.device, color, roughness, seen)
+            print('METAL furnace', preferences.device, color, roughness, seen, 'due', given, flush=True)
+            assert (abs(seen - given) <= margin[color, roughness]).all(), ('metal furnace', preferences.device, color,
+                roughness, seen, given)
     preferences.device = device
 metal_furnace()
 
