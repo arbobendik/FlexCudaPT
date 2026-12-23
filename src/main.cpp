@@ -1086,9 +1086,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         CHECK(cuTexObjectCreate(&scene.noiseTexture, &resource, &texture, nullptr));
         release((CUdeviceptr)scene.noise), scene.noise = nullptr;
     };
-    bool hasManifold = false, hasMapped = false;
+    bool hasManifold = false, hasMapped = false, hasBent = false;
     const auto manifolded = [&](Params params, unsigned mode) {
-        for (const auto [code, has] : {std::pair(unsigned(MANIFOLD), hasManifold), {MAPPED_CASTER, hasMapped}})
+        for (const auto [code, has] : {std::pair(unsigned(MANIFOLD), hasManifold), {MAPPED_CASTER, hasMapped}, {SUNWARD, hasBent}})
             params.ops[code >> 6] = params.ops[code >> 6] & ~(1ull << (code & 63))
                 | (unsigned long long)(has && mode != 0) << (code & 63);
         return params;
@@ -1382,6 +1382,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 [](const Material& m) { return (m.opaque & MANIFOLD_CASTER) != 0; });
             hasMapped = std::any_of(loaded.materials.begin(), loaded.materials.end(),
                 [](const Material& m) { return (m.opaque & MAPPED) != 0; });
+            hasBent = false;
+            for (const Op& op : loaded.ops)
+                if ((op.code & CODE) == SUNWARD) hasBent = true, scene.sunIor = std::bit_cast<float>(op.texel);
             if (!scene.noiseSize) noised(512); // Its prepass, the first scene's: the default side, or a request's later
             // The piped texels in a buffer of so many: the room past them, zeroed, or none
             const auto room = [&](size_t texels) {
@@ -1480,7 +1483,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 CHECK(launchFitting(pipeline, nullptr, launch, launchSize, &own, scene.count, 1, 1));
                 CHECK(cuMemcpyDtoH(materials.data(), (CUdeviceptr)scene.materials, materials.size() * sizeof(Material)));
             }
-            if (kind == SCENE) scene.environmentCdf = {}, scene.cdfWidth = scene.cdfHeight = 0; // Freed with its arrays
+            if (kind == SCENE) scene.environmentCdf = {}, scene.cdfWidth = scene.cdfHeight = 0, scene.sunShare = 0; // Freed with its arrays
             if (kind == SCENE || !(next.ops[SKY >> 6] >> (SKY & 63) & 1)) sky = 0; // Kept while its world is as it was
             if (kind != UPDATE && scene.environmentWidth) { // The world over its grid, 64 rows a launch, and its CDF
                 const unsigned width = scene.environmentWidth, height = scene.environmentHeight;
@@ -1500,6 +1503,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 }
                 release(band);
                 const std::vector<float2> cdf = luminance.finish();
+                const LuminanceCDF::Sun sun = luminance.sun(); // z up in the scene, as FlexKernels' skyFrame turns it
+                scene.sunAim = {float(-sun.x), float(sun.z), float(sun.y)}, scene.sunWidth = float(sun.width);
+                // Half of a sky that is all sun; none where that degree holds under a hundredth of the light, as of an
+                // overcast sky, whose brightest spot isn't worth the aim's rays
+                scene.sunShare = sun.share > 0.01 ? float(sun.share / 2) : 0;
                 // cells = sum of L sin over texels, each of solid angle sin (2 PI / width) (PI / height): its mean
                 // over 4 PI
                 sky = luminance.total() * M_PI / (2.0 * width * height);
