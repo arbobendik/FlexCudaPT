@@ -43,6 +43,7 @@ static __device__ __forceinline__ bool fcptThinUsed();
 static __device__ __forceinline__ bool fcptLampsUsed();
 static __device__ __forceinline__ bool fcptCameraMediaUsed();
 static __device__ __forceinline__ bool fcptSubsurfaceUsed();
+static __device__ __forceinline__ bool fcptFogSkyUsed();
 static __device__ __forceinline__ bool fcptMediaUsed();
 static __device__ __forceinline__ bool fcptRoughGlassUsed();
 static __device__ __forceinline__ bool fcptRoughDiffuseUsed();

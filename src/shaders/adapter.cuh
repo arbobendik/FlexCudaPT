@@ -416,6 +416,7 @@ static __device__ __forceinline__ bool fcptLampsUsed() { return used(LAMP); }  /
 // The camera's medium crossed at a path's start only in a scene with a volume it may start in
 static __device__ __forceinline__ bool fcptCameraMediaUsed() { return used(CAMERA_MEDIUM); }
 static __device__ __forceinline__ bool fcptSubsurfaceUsed() { return used(SUBSURFACE); }
+static __device__ __forceinline__ bool fcptFogSkyUsed() { return used(FOG_SKY); }
 static __device__ __forceinline__ bool fcptMediaUsed() { return used(DENSE); }  // Folding them out where none is
 static __device__ __forceinline__ bool fcptRoughGlassUsed() { return used(ROUGH_GLASS); }
 static __device__ __forceinline__ bool fcptRoughDiffuseUsed() { return used(ROUGH_DIFFUSE); }
