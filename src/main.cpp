@@ -372,10 +372,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // quick: from the stand-in PTX, its shading not inlined, quicker to compile, to stand in while the module of its
     // op set compiles
     // ptx: a native tier's, compiled from source with the scene's programs, else the embedded PTX
-    // Of a tier's groups past its passes' and walks': its SMS callable's, then its regenerating walk's SMS callable's
-    constexpr unsigned GROUP_TIER_SMS = PASSES + 10, GROUP_REGEN_SMS = PASSES + 11;
+    // Of a tier's groups past its passes' and walks': its SMS callable's, then its regenerating walk's SMS callable's;
+    // then those of each that find a path's light again by SMS
+    constexpr unsigned GROUP_TIER_SMS = PASSES + 10, GROUP_REGEN_SMS = PASSES + 11, GROUP_TIER_REFOUND = PASSES + 12,
+        GROUP_REGEN_REFOUND = PASSES + 13;
     struct Tier {
-        Params params; OptixModule module; OptixProgramGroup groups[PASSES + 12]; OptixPipeline pipeline, regen;
+        Params params; OptixModule module; OptixProgramGroup groups[PASSES + 14]; OptixPipeline pipeline, regen;
         bool quick;
         std::string ptx;
         OptixModule regenModule; std::string regenPtx; // Its regenerating raygen's and walk's, of the native PTX's half
@@ -384,7 +386,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         // Its callable apart, of its own module and its regenerating one; none of a scene without ambient occlusion and
         OptixProgramGroup apart, regenApart; // hidden objects
         struct Wave {
-            OptixModule module; OptixProgramGroup groups[6]; OptixPipeline pipeline; bool failed;
+            OptixModule module; OptixProgramGroup groups[7]; OptixPipeline pipeline; bool failed;
             OptixProgramGroup apart;
         };
         Wave waves[2]; std::string wavePtx; // One wave module per ReSTIR mode (off/on, bound in params.restir)
@@ -404,11 +406,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // Then the tier's SMS callable's (walk[3]); a regenerating launch's walk's, its SMS callable's and its raygen's;
     // its waves' raygen's, walk's and SMS callable's; and a bidirectional launch's raygen's: each pipeline's callables
     // adjacent, SMS's past its walks, holding the scene of the walk that calls it, then the callable
-    // apart's (Scene::apart), on the tier two: the anchor's last
-    constexpr unsigned RECORD_TIER_SMS = PASSES + 4, RECORD_TIER_APART = PASSES + 5, RECORD_REGEN_WALK = PASSES + 7,
-        RECORD_REGEN_SMS = PASSES + 8, RECORD_REGEN_APART = PASSES + 9, RECORD_REGEN_RAYGEN = PASSES + 10,
-        RECORD_WAVE_RAYGEN = PASSES + 11, RECORD_WAVE_WALK = PASSES + 12, RECORD_WAVE_SMS = PASSES + 13,
-        RECORD_WAVE_APART = PASSES + 14, RECORD_BIDIRECTIONAL = PASSES + 15, RECORDS = PASSES + 16;
+    // apart's (Scene::apart), on the tier two: the anchor's last; then that which finds a path's light again by SMS
+    constexpr unsigned RECORD_TIER_SMS = PASSES + 4, RECORD_TIER_APART = PASSES + 5, RECORD_TIER_REFOUND = PASSES + 7,
+        RECORD_REGEN_WALK = PASSES + 8, RECORD_REGEN_SMS = PASSES + 9, RECORD_REGEN_APART = PASSES + 10,
+        RECORD_REGEN_REFOUND = PASSES + 11, RECORD_REGEN_RAYGEN = PASSES + 12, RECORD_WAVE_RAYGEN = PASSES + 13,
+        RECORD_WAVE_WALK = PASSES + 14, RECORD_WAVE_SMS = PASSES + 15, RECORD_WAVE_APART = PASSES + 16,
+        RECORD_WAVE_REFOUND = PASSES + 17, RECORD_BIDIRECTIONAL = PASSES + 18, RECORDS = PASSES + 19;
     Record records[RECORDS]{};
     Record* const walk = records + PASSES + 1;
 #ifndef VK_VERSION_1_0
@@ -423,7 +426,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     OptixShaderBindingTable sbt = {.hitgroupRecordBase = allocate(sizeof(hit)),
         .hitgroupRecordStrideInBytes = sizeof(HitRecord), .hitgroupRecordCount = 3,
         .callablesRecordBase = table + (PASSES + 1) * sizeof(Record), .callablesRecordStrideInBytes = sizeof(Record),
-        .callablesRecordCount = 6};
+        .callablesRecordCount = 7};
     const CUdeviceptr regenHitBase = allocate(sizeof(waveHit)), waveHitBase = allocate(sizeof(waveHit));
     const CUdeviceptr bdptHitBase = allocate(sizeof(bdptHit));
     // The bidirectional pipeline's callables' records, its sample's (__direct_callable__bdpt), the scene its hooks read
@@ -543,26 +546,29 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         workers.changed.wait(lock, [&] { return compiled(tier.module); });
     };
     // The walk's stack beside the passes', which OptiX's default leaves out
-    // SMS's callable, which the walk's call (sms, else none): its own stack on top of theirs; on top of both the one
-    // apart's, which shading calls for ambient occlusion, once more where it shades itself, past hidden objects
+    // SMS's callables, one of which the walk's call at a time (sms and refound, else none): the larger's own stack on
+    // top of theirs; on top of both the one apart's, which shading calls for ambient occlusion, once more where it
+    // shades itself, past hidden objects
     const auto stacked = [&](OptixPipeline pipeline, const OptixProgramGroup* programs, unsigned made,
-        OptixProgramGroup sms, OptixProgramGroup apart, const Params& params) {
+        OptixProgramGroup sms, OptixProgramGroup refound, OptixProgramGroup apart, const Params& params) {
+        const OptixProgramGroup called[] = {sms, refound, apart};
         OptixStackSizes sizes{}, below{}; // Of all, and of those that call these: the walk's, whose own the largest of all
         // would tell as these' where these are larger, counted twice then
         for (unsigned k = 0; k < made; ++k) {
             CHECK(optixUtilAccumulateStackSizes(programs[k], &sizes, pipeline));
-            if (programs[k] != sms && programs[k] != apart)
+            if (std::find(called, called + 3, programs[k]) == called + 3)
                 CHECK(optixUtilAccumulateStackSizes(programs[k], &below, pipeline));
         }
         unsigned traversal, state, continuation;
         CHECK(optixUtilComputeStackSizes(&sizes, 1, 0, 1, &traversal, &state, &continuation));
         state = below.dssDC;
-        for (OptixProgramGroup called : {sms, apart, has(params, OCCLUSION) && has(params, VEILED) ? apart : nullptr})
-            if (called) {
-            OptixStackSizes own{};
-            CHECK(optixUtilAccumulateStackSizes(called, &own, pipeline));
-            state += own.dssDC;
+        unsigned own[3]{};
+        for (unsigned k = 0; k < 3; ++k) if (called[k]) {
+            OptixStackSizes its{};
+            CHECK(optixUtilAccumulateStackSizes(called[k], &its, pipeline));
+            own[k] = its.dssDC;
         }
+        state += std::max(own[0], own[1]) + (has(params, OCCLUSION) && has(params, VEILED) ? 2 : 1) * own[2];
         CHECK(optixPipelineSetStackSize(pipeline, traversal, state, continuation, 2));
 #ifndef VK_VERSION_1_0
         // A launch takes them for each of 96 warps of 32 threads a core, past the 2 KB a thread that CUDA holds from
@@ -590,6 +596,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     };
     const auto smsCallable = [&](const Params& params, OptixModule module, OptixProgramGroup& group) {
         stepCallable(MANIFOLD, "__direct_callable__manifold", params, module, group); };
+    const auto refoundCallable = [&](const Params& params, OptixModule module, OptixProgramGroup& group) {
+        stepCallable(MANIFOLD, "__direct_callable__refound", params, module, group); };
     const auto apartCallable = [&](const Params& params, OptixModule module, OptixProgramGroup& group) {
         stepCallable(has(params, VEILED) ? VEILED : OCCLUSION, "__direct_callable__apart", params, module, group); };
     const auto linked = [&](Tier& tier) { // Its programs and pipeline
@@ -619,14 +627,16 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         if (strands) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
             &tier.groups[PASSES + 4]));
         smsCallable(tier.params, tier.module, tier.groups[GROUP_TIER_SMS]);
+        refoundCallable(tier.params, tier.module, tier.groups[GROUP_TIER_REFOUND]);
         apartCallable(tier.params, tier.module, tier.apart);
-        OptixProgramGroup programs[PASSES + 8]; // Those made, in order
+        OptixProgramGroup programs[PASSES + 9]; // Those made, in order
         unsigned made = 0;
         for (unsigned k = 0; k < PASSES + 4 + strands; ++k) if (tier.groups[k]) programs[made++] = tier.groups[k];
-        if (tier.groups[GROUP_TIER_SMS]) programs[made++] = tier.groups[GROUP_TIER_SMS];
+        for (unsigned k : {GROUP_TIER_SMS, GROUP_TIER_REFOUND}) if (tier.groups[k]) programs[made++] = tier.groups[k];
         if (tier.apart) programs[made++] = tier.apart;
         CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &tier.pipeline));
-        stacked(tier.pipeline, programs, made, tier.groups[GROUP_TIER_SMS], tier.apart, tier.params);
+        stacked(tier.pipeline, programs, made, tier.groups[GROUP_TIER_SMS], tier.groups[GROUP_TIER_REFOUND], tier.apart,
+            tier.params);
     };
 #ifndef VK_VERSION_1_0
     // Regenerating launches' own pipeline, linked on the tier's first regenerating launch alone, as linking it moves
@@ -654,16 +664,17 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             &groups[at + 3]));
         OptixProgramGroup& sms = w ? w->groups[5] : tier.groups[GROUP_REGEN_SMS]; // SMS's callable, past the walk's
         smsCallable(tier.params, module, sms);
+        OptixProgramGroup& refound = w ? w->groups[6] : tier.groups[GROUP_REGEN_REFOUND];
+        refoundCallable(tier.params, module, refound);
         OptixProgramGroup& apart = w ? w->apart : tier.regenApart;
         apartCallable(tier.params, module, apart);
-        OptixProgramGroup programs[7];
+        OptixProgramGroup programs[8];
         unsigned made = 0;
         for (unsigned k = 0; k < 5; ++k) if (groups[k]) programs[made++] = groups[k];
-        if (sms) programs[made++] = sms;
-        if (apart) programs[made++] = apart;
+        for (OptixProgramGroup called : {sms, refound, apart}) if (called) programs[made++] = called;
         OptixPipeline& own = w ? w->pipeline : tier.regen;
         CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &own));
-        stacked(own, programs, made, sms, apart, tier.params);
+        stacked(own, programs, made, sms, refound, apart, tier.params);
     };
     // The wave module, begun once a view's switch asks for waves, off the launch's path as the regenerating one: from
     // the embedded wave PTX on the special tier, the native PTX's .wave half on a native one, none without it
@@ -747,7 +758,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         for (OptixProgramGroup group : b.groups) if (group) programs[made++] = group;
         if (b.apart) programs[made++] = b.apart;
         CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &b.pipeline));
-        stacked(b.pipeline, programs, made, nullptr, b.apart, tier.params);
+        stacked(b.pipeline, programs, made, nullptr, nullptr, b.apart, tier.params);
         return true;
     };
     Tier* current = nullptr; // The tier launches take
@@ -765,6 +776,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         for (unsigned k = 0; k < 3; ++k) CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 1 + !k], &walk[k]));
         if (tier.groups[GROUP_TIER_SMS])
             CHECK(optixSbtRecordPackHeader(tier.groups[GROUP_TIER_SMS], &records[RECORD_TIER_SMS]));
+        if (tier.groups[GROUP_TIER_REFOUND])
+            CHECK(optixSbtRecordPackHeader(tier.groups[GROUP_TIER_REFOUND], &records[RECORD_TIER_REFOUND]));
         // On the card at once, as the lights pass calls it before the first view's records are
         if (tier.apart) for (unsigned at : {RECORD_TIER_APART, RECORD_TIER_APART + 1}) {
             CHECK(optixSbtRecordPackHeader(tier.apart, &records[at]));
@@ -1007,10 +1020,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         }
         counted = 0, chosen = false;
     };
+    bool waveTrails = false; // Whether the waves' state holds the paths' trails through casters, behind their states
     const auto unwave = [&] { // The waves' state let go
         for (CUdeviceptr wave : {(CUdeviceptr)scene.waveState, (CUdeviceptr)scene.waveKeys,
             (CUdeviceptr)scene.wavePerm, (CUdeviceptr)scene.waveRestir}) if (wave) release(wave);
-        scene.waveState = scene.waveRestir = nullptr, scene.waveKeys = scene.wavePerm = nullptr;
+        scene.waveState = scene.waveRestir = nullptr, scene.waveKeys = scene.wavePerm = nullptr, waveTrails = false;
     };
 #endif
 #ifndef VK_VERSION_1_0
@@ -1590,11 +1604,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             bool timing = waveable && ready && trial.step < 4;
             waving = waveable && (waveDepth >= 0 || (ready && trial.step == 4 && trial.waves));
             if (timing) waving = trial.step % 2 == 0;
+            // Beside each path's state its trail through casters, of scenes with any
+            const bool trails = current->params.ops[MANIFOLD >> 6] >> (MANIFOLD & 63) & 1;
+            if (waving && trails && scene.waveState && !waveTrails) unwave();
+            const size_t stateBytes = WAVE_STATE_BYTES + (trails ? WAVE_TRAIL_BYTES : 0);
             size_t free = 0, total; // The waves' state, where it doesn't fit (FLEX_WAVE_FREE: a test's cap in MiB),
             const bool fresh = !scene.waveState || (restir && !scene.waveRestir); // A buffer still to allocate
             if (waving && fresh && !unfit) CHECK(cuMemGetInfo(&free, &total)); // regenerating, as main
             if (const char* cap = std::getenv("FLEX_WAVE_FREE")) free = std::min(free, size_t(std::atoll(cap)) << 20);
-            const size_t need = pixels * ((scene.waveState ? 0 : WAVE_STATE_BYTES + 2 * sizeof(unsigned))
+            const size_t need = pixels * ((scene.waveState ? 0 : stateBytes + 2 * sizeof(unsigned))
                 + (restir && !scene.waveRestir ? WAVE_RESTIR_BYTES : 0)) + (size_t(256) << 20);
             if (waving && fresh && !unfit && free < need) unfit = true;
             if (unfit) waving = timing = false;
@@ -1602,7 +1620,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             timing = timing && (waving || batch > 1 || restir); // A regenerating arm timed only where it regenerates: the
             // viewport's single launches and a render's last samples run, their trial step waiting
             if (timing && waving && !trial.warm) timing = false, trial.warm = true; // The waves' first, untimed
-            if (waving && !scene.waveState) scene.waveState = (unsigned char*)allocate(pixels * WAVE_STATE_BYTES),
+            if (waving && !scene.waveState) scene.waveState = (unsigned char*)allocate(pixels * stateBytes),
+                waveTrails = trails,
                 scene.waveKeys = (unsigned*)allocate(pixels * sizeof(unsigned)),
                 scene.wavePerm = (unsigned*)allocate(pixels * sizeof(unsigned));
             if (waving && restir && !scene.waveRestir)
@@ -1627,6 +1646,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 CHECK(optixSbtRecordPackHeader(current->groups[PASSES + 5], &records[RECORD_REGEN_WALK]));
             if (scene.items && current->groups[GROUP_REGEN_SMS])
                 CHECK(optixSbtRecordPackHeader(current->groups[GROUP_REGEN_SMS], &records[RECORD_REGEN_SMS]));
+            if (scene.items && current->groups[GROUP_REGEN_REFOUND])
+                CHECK(optixSbtRecordPackHeader(current->groups[GROUP_REGEN_REFOUND], &records[RECORD_REGEN_REFOUND]));
             if (scene.items && current->regenApart)
                 CHECK(optixSbtRecordPackHeader(current->regenApart, &records[RECORD_REGEN_APART]));
             if (scene.items)
@@ -1769,7 +1790,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     CHECK(optixSbtRecordPackHeader(w.groups[4], &walked));
                     if (w.groups[5]) CHECK(optixSbtRecordPackHeader(w.groups[5], &sms));
                     if (w.apart) CHECK(optixSbtRecordPackHeader(w.apart, &records[RECORD_WAVE_APART]));
-                    const unsigned called = w.apart ? 3 : w.groups[5] ? 2 : 1;
+                    if (w.groups[6]) CHECK(optixSbtRecordPackHeader(w.groups[6], &records[RECORD_WAVE_REFOUND]));
+                    const unsigned called = w.groups[6] ? 4 : w.apart ? 3 : 1;
                     OptixShaderBindingTable own = sbt; // The walk's callable, its record next, then SMS's, apart's
                     own.raygenRecord = table + RECORD_WAVE_RAYGEN * sizeof(Record);
                     own.hitgroupRecordBase = waveHitBase;
@@ -1784,7 +1806,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     for (unsigned k = 0, n = unsigned(pixels); n; ++k) {
                         wave.data.waveStop = k < unsigned(waveStops) && (!k || n >= WAVE_TAIL) ? k + 1 : WAVE_ENDED,
                             wave.data.waveResume = k; // The first wave always suspends
-                        walked.data = sms.data = wave.data; // The records, adjacent, at once: SMS's where it runs
+                        walked.data = sms.data = records[RECORD_WAVE_REFOUND].data = wave.data; // The records,
+                        // adjacent, at once: SMS's where it runs
                         CHECK(cuMemcpyHtoD(own.raygenRecord, &wave, (1 + called) * sizeof(Record)));
                         CHECK(launchFitting(w.pipeline, nullptr, launch, sizeof(params), &own,
                             k ? n : view.width, k ? 1 : view.height, 1));
@@ -1802,7 +1825,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     own.raygenRecord = table + RECORD_REGEN_RAYGEN * sizeof(Record);
                     own.hitgroupRecordBase = regenHitBase;
                     own.callablesRecordBase = table + RECORD_REGEN_WALK * sizeof(Record);
-                    own.callablesRecordCount = current->regenApart ? 3 : current->groups[GROUP_REGEN_SMS] ? 2 : 1;
+                    own.callablesRecordCount = current->groups[GROUP_REGEN_REFOUND] ? 4 : current->regenApart ? 3 : 1;
                     // Only threads the device may run at once: those of a later block would walk their own paths alone,
                     // the queue taken by then; the items past the threads' own are taken from its first word on
                     const unsigned rows = std::min(view.height, resident / view.width + 1);
