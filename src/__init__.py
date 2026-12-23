@@ -2690,10 +2690,57 @@ BODILESS = 'CAMERA', 'EMPTY'  # Objects no ray meets
 def veil(ob):  # The kinds an object or a lamp is hidden from, as bits 10 to 13 of its materials' rows
     return ob.type not in BODILESS and sum(1024 << k for k, kind in enumerate(KINDS) if not getattr(ob,
         'visible_' + kind, True))  # The sky's sun and the world's box, stand-ins, from none
-def unread(depsgraph):  # Of the scene's such settings, those it has; motion blur's and passes a final render's alone
+# Whether the scene can need OptiX's large program (extended() in main.cpp), which past objects hidden from kinds of
+# rays takes 14 GB of the card: there Flex passes over what they are hidden from and names each. Judged once an export
+# by all the data the scene uses, shown or not, and by its nodes, linked or not, not by the frame's steps, so that every
+# frame of an animation, the viewport and the render draw them alike: a panoramic or custom camera, its own or a
+# marker's; strands, but for those geometry nodes make of a mesh; a script, as only its steps tell its loops,
+# derivatives, rarer noises and reads of the triangle; ambient occlusion, an IES profile, hair; a frosted sheet; with
+# High Fidelity Caustics, a viewport's or a render's, glass; and a volume that may vary, emit or have no surface. A value
+# linked or of an animated tree may be any
+LARGE = {'SCRIPT', 'AMBIENT_OCCLUSION', 'TEX_IES', 'HAIR_INFO', 'BSDF_HAIR', 'BSDF_HAIR_PRINCIPLED'}
+EVEN = {'VOLUME_ABSORPTION', 'VOLUME_SCATTER', 'VOLUME_COEFFICIENTS', 'PRINCIPLED_VOLUME', 'ADD_SHADER', 'MIX_SHADER',
+    'VALUE', 'RGB', 'MATH', 'VECT_MATH', 'MIX', 'MIX_RGB', 'CLAMP', 'COMBINE_COLOR', 'COMBXYZ', 'BLACKBODY', 'REROUTE',
+    'FRAME', 'GROUP', 'GROUP_INPUT', 'GROUP_OUTPUT'}  # Nodes alike all over a volume
+def large(scene):
+    uses, reached = {}, [scene]
+    for data, users in bpy.data.user_map().items():
+        for user in users: uses.setdefault(user, []).append(data)
+    seen = {scene}
+    for user in reached: reached += [data for data in uses.get(user, ()) if not (data in seen or seen.add(data))]
+    def may(node, *names):  # Whether each of its inputs may be other than 0
+        return all((value := node.inputs.get(name)) and (value.is_linked or node.id_data.animation_data
+            or nonzero(value.default_value)) for name in names)
+    def feeds(owner, name):  # The nodes behind an output's socket, those of their groups too
+        tree = owner.node_tree
+        out, behind, found = tree.get_output_node('CYCLES'), {}, []
+        for link in tree.links:
+            if link.to_node == out: found += [link.from_node] * (link.to_socket.name == name)
+            else: behind.setdefault(link.to_node, []).append(link.from_node)
+        for node in found: found += [other for other in behind.get(node, ()) if other not in found]
+        return [part for node in found for part in (node, *nodes_of(node if node.type == 'GROUP' else None))]
+    def volume(owner):
+        nodes = feeds(owner, 'Volume')
+        return nodes and (isinstance(owner, bpy.types.Material) and not feeds(owner, 'Surface') or any(node.type not in
+            EVEN or may(node, 'Emission Strength') or may(node, 'Blackbody Intensity') for node in nodes))
+    caustics = any(getattr(scene, prefix + 'manifold') for prefix in PREFIXES)
+    for camera in (scene.camera, *(marker.camera for marker in scene.timeline_markers)):
+        if camera and camera.type == 'CAMERA' and camera.data.type in ('PANO', 'CUSTOM'): return True
+    for data in reached:
+        if isinstance(data, bpy.types.Object) and (data.type in ('CURVES', 'VOLUME') or any(m.type == 'FLUID'
+                and m.fluid_type == 'DOMAIN' for m in data.modifiers) or any(system.settings.type == 'HAIR'
+                and system.settings.render_type == 'PATH' for system in data.particle_systems)): return True
+        if isinstance(data, (bpy.types.Material, bpy.types.World, bpy.types.Light)) and data.node_tree and (any(
+                node.type in LARGE or node.type == 'BSDF_PRINCIPLED' and may(node, 'Thin Wall', 'Roughness',
+                'Transmission Weight') or caustics and (node.type in ('BSDF_GLASS', 'BSDF_REFRACTION')
+                or node.type == 'BSDF_PRINCIPLED' and may(node, 'Transmission Weight')) for node in nodes_of(data))
+                or not isinstance(data, bpy.types.Light) and volume(data)): return True
+    return False
+def unread(depsgraph, hidden):  # Of the scene's such settings, those it has, after the objects given whose hiding it
+    # passes over; motion blur's and passes a final render's alone
     render, layer = depsgraph.scene.render, getattr(depsgraph, 'view_layer', None)
-    texts = ['transparent glass of the film'] * (render.film_transparent
-        and depsgraph.scene.cycles.film_transparent_glass)
+    texts = [f"'{name}' hidden from {' and '.join(kinds)} rays" for name, kinds in hidden.items()] + [
+        'transparent glass of the film'] * (render.film_transparent and depsgraph.scene.cycles.film_transparent_glass)
     if depsgraph.mode == 'RENDER':
         texts += [f'the pass {p.name}' for p in (layer.bl_rna.properties if layer else ()) if
             p.identifier.startswith('use_pass_') and not p.default and p.identifier not in PASSES
@@ -3738,6 +3785,11 @@ class Flex(bpy.types.RenderEngine):
         naming, meshes = {material: (names, []) for material, nodes in shading.items() if (names := {*map(asked_name,
             nodes)} - {''})}, set()
         tints = {}  # Each object's color and pass index, which its info tells: another, piped with it as if it moved
+        # Those hidden from kinds of rays, passed over in a scene of OptiX's large program, once an export; Vulkan's
+        # takes them in its stride
+        hidden, wide = {}, functools.cache(lambda: vars(self).get('device', device()) == 'OPTIX' and large(
+            depsgraph.scene))
+        veils = lambda ob: 0 if (kinds := veil(ob)) and wide() else kinds
         for instance in depsgraph.object_instances:
             ob = instance.object
             visible[0].append(ob.name)
@@ -3746,8 +3798,10 @@ class Flex(bpy.types.RenderEngine):
                 slots = [slot.material for slot in ob.material_slots]
                 visible[1][ob.name] = (ob.visible_camera, ob.visible_shadow, *(m and m.name for m in slots), *(m and
                     m.pass_index for m in slots), ob.hide_render, ob.show_instancer_for_render, ob.type == 'LIGHT'
-                    and ob.data.use_shadow, ob.type == 'LIGHT' and limit(ob.data), veil(ob)
-                    or ob.type not in (*BODILESS, 'LIGHT') and not ob.visible_shadow)
+                    and ob.data.use_shadow, ob.type == 'LIGHT' and limit(ob.data), veils(ob)
+                    or ob.type not in (*BODILESS, 'LIGHT') and not ob.visible_shadow and not wide())
+                if veil(ob) and wide(): hidden[ob.name] = [kind.replace('_', ' ') for kind in KINDS if not getattr(ob,
+                    'visible_' + kind)]
                 tints[ob.name] = *ob.color, ob.pass_index
             # Each mesh of an object, as geometry nodes instance several under its name
             if naming and ob.data and (at := (ob.name, ob.data.as_pointer())) not in meshes:
@@ -3886,7 +3940,7 @@ class Flex(bpy.types.RenderEngine):
                 for slot in ob.material_slots])))
         ops, hints = [], {}  # Steps of all programs; the light power hint of each by its first
         aside, tilings = ([], {}), {}  # The bakes' steps and hints, apart, which the renderer frees once baked; tiles
-        HAIRS.clear(), PROGRAMS.clear(), SKIPPED.clear(), SKIPPED.update(unread(depsgraph))
+        HAIRS.clear(), PROGRAMS.clear(), SKIPPED.clear(), SKIPPED.update(unread(depsgraph, hidden))
         if vars(self).get('still') and not (moved or shaded):  # Exported whole, where they are at this moment
             SKIPPED['the motion blur switched off on objects'] = True
         shaded or (FOLDED.clear(), SOURCES.clear())  # An update keeps each folded chain's table, its key
@@ -4212,8 +4266,8 @@ class Flex(bpy.types.RenderEngine):
         # Opaque in bit 0; hidden from shadows in bit 1, an object's or a light's casting none, which bit 2 marks too;
         # one filling a volume in bit 3 instead, its faces met by shadow rays, which pass it and its medium whole
         dark = lambda ob: ob.type == 'LIGHT' and not ob.data.use_shadow
-        tabled = lambda shades, ob, filling=False: numpy.array([(*row[:2], not ob.visible_camera, veil(ob) | (8 if filling
-            else 2 | dark(ob) << 2 | int(row[2]) & 128 if not ob.visible_shadow or dark(ob) else int(row[2]) & ~(64 * (veil(ob) % 8192 > 0))),
+        tabled = lambda shades, ob, filling=False: numpy.array([(*row[:2], not ob.visible_camera, veils(ob) | (8 if filling
+            else 2 | dark(ob) << 2 | int(row[2]) & 128 if not ob.visible_shadow or dark(ob) else int(row[2]) & ~(64 * (veils(ob) % 8192 > 0))),
             row[3] if len(row) > 3 else row[1]) for row in shades])  # Per slot a material, no caster (64) where hidden
         # from rays of surfaces
         pathed = lambda ob: [(system, m) for m in ob.modifiers if ob.type == 'MESH' and m.type == 'PARTICLE_SYSTEM'
@@ -4378,7 +4432,7 @@ class Flex(bpy.types.RenderEngine):
                 current.clear()
                 continue
             key = ob.type != 'LIGHT' and not moved and (ob.data and ob.data.as_pointer(), ob.visible_camera,
-                ob.visible_shadow, veil(ob), tuple(slot.material for slot in ob.material_slots))
+                ob.visible_shadow, veils(ob), tuple(slot.material for slot in ob.material_slots))
             if key in entries:  # Another instance of a mesh, or another object linking it, with the same materials:
                 # its mesh and materials piped once
                 record(i, instance, ob, entries[key])
@@ -4601,7 +4655,7 @@ class Flex(bpy.types.RenderEngine):
             alone = [ob.type == 'VOLUME' or not ((out := slot.material and slot.material.node_tree.get_output_node(
                 'CYCLES')) and out.inputs['Surface'].is_linked) for slot in slotted(ob)] or [ob.type == 'VOLUME']
             materials.append(tabled(shades, ob, i in volumes and not ob.visible_shadow)[index])
-            if veil(ob) and ob.type == 'MESH' and not closed(ob, ob.data): materials[-1][:, 3] += 16384  # Bit 14: open
+            if veils(ob) and ob.type == 'MESH' and not closed(ob, ob.data): materials[-1][:, 3] += 16384  # Bit 14: open
             if i in volumes:  # A volume alone, no surface bounding it: bit 16, its faces the walk's second slot's alone
                 materials[-1][:, 3] += 16 * numpy.array(alone)[numpy.minimum(index, len(alone) - 1)]  # Bits unset as yet
                 lone.update((i,) * all(alone)), blocks.update({i: materials[-1]})
