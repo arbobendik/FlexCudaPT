@@ -555,6 +555,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             state += own.dssDC;
         }
         CHECK(optixPipelineSetStackSize(pipeline, traversal, state, continuation, 2));
+#ifndef VK_VERSION_1_0
+        // A launch takes them for each of 96 warps of 32 threads a core, past the 2 KB a thread that CUDA holds from
+        // the start, as measured of three programs' first launches to 1 %
+        CUdevice device;
+        int cores;
+        CHECK(cuCtxGetDevice(&device));
+        CHECK(cuDeviceGetAttribute(&cores, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, device));
+        stacks = std::max(stacks, size_t(cores) * 96 * 32 * (std::max(state + continuation, 2048u) - 2048));
+#endif
     };
     // The direct callable of a step, of a module compiled with it: MANIFOLD's, the one copy of FlexKernels'
     // manifoldSample, or the one apart, OCCLUSION's and VEILED's
@@ -1900,6 +1909,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             history = true;
         }
         CHECK(cuMemcpyDtoH(sums, result, shown * sizeof(float4)));
+        stacks_held = stacks; // Their launches ended well
         if (!denoise) join(sums);
         else for (size_t i = 0; i < shown; ++i) sums[i] = {sums[i].x * done, sums[i].y * done,
             sums[i].z * done, float(done)};
