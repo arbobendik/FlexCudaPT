@@ -4003,8 +4003,8 @@ class Flex(bpy.types.RenderEngine):
                 for k, name in ((13, 'TRANSLUCENT'), (20, 'HAIR')))
             # A caster of manifold sampling, whose paths through it the walk drops for SMS's: only where SMS evaluates
             # the very BSDF the walk would there, whatever the point: one closure covering whole, of transmission,
-            # ior, dispersion and low roughness constant, isotropic and uncoated, its normal its mesh's or mapped or bumped
-            # by steps the renderer differentiates, reading of the Light Path the camera's and shadow rays' flags and the
+            # ior, dispersion and low roughness constant, isotropic and uncoated, its normal its mesh's or mapped by
+            # steps the renderer differentiates, reading of the Light Path the camera's and shadow rays' flags and the
             # ray's length alone: SMS sums x's lobes, their kinds; as paths meet it, whatever shadow rays do
             if any(e[0] == 'LIGHT_PATH' and e[1] == 1 for e in walked(surface)):
                 surface, plain = met(surface, 0), met(plain, 0)
@@ -4015,13 +4015,11 @@ class Flex(bpy.types.RenderEngine):
                 and not any(e[0] == 'LIGHT_PATH' and e[1] not in (0, 1, 8) or e[0] == 'DISPERSION' and isinstance(
                     e[1], tuple) for e in walked(surface)))
             unbent, bent = surface[0] == ('NORMAL',) if glassy else False, [*walked(surface[:1])]
-            # Its noises' scales and kinds and its bumps' strengths constant, two bumps at most, none in another's
-            # height; as any other surface's while the setting is off
-            sloped = (glassy and not unbent and self.manifold != 0 and all(e[0] in SLOPED and not (e[0] == 'NOISE'
-                and any(isinstance(x, tuple) for x in e[2:4]) or e[0] == 'BUMP' and isinstance(e[5], tuple))
-                for e in bent) and depth(surface[:1], True) <= SLOPES and any(e[0] in ('NORMAL_MAP', 'BUMP')
-                for e in bent) and len({id(e) for e in bent if e[0] == 'BUMP'}) <= 2 and not any(f[0] == 'BUMP'
-                for e in bent if e[0] == 'BUMP' for f in walked(e[2:5])))
+            # Its noises' scales and kinds constant; as any other surface's while the setting is off, and where it is
+            # bumped: SMS seldom finds a fine relief's caustics again, whose paths alone are less noisy at equal time
+            sloped = (glassy and not unbent and self.manifold != 0 and all(e[0] in SLOPED and e[0] != 'BUMP' and not (
+                e[0] == 'NOISE' and any(isinstance(x, tuple) for x in e[2:4])) for e in bent)
+                and depth(surface[:1], True) <= SLOPES and any(e[0] == 'NORMAL_MAP' for e in bent))
             if sloped:  # Its normal's steps, the first, and their slots
                 emit(surface[0], steps := [], textures, texels, alpha, uses, {}, keys=keyed)
                 end = first + len(steps) - 1
