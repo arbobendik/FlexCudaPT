@@ -4759,13 +4759,13 @@ for device in ('OPTIX', 'VULKAN'):
         assert numpy.isfinite(seen).all() and numpy.isclose(seen.mean(), 1, rtol=0.02), \
             ('phase furnace', device, thick.inputs['Anisotropy'].default_value)
 
-# The world's volume fills a box around the objects, the lights but a sun, and the camera's near plane, BOX_MARGIN m
-# of their extent's diagonal past them. Absorbing s = (0.1, 0.2, 0.3) per unit length from the near plane at clip
+# The world's volume goes on without an end. Absorbing s = (0.1, 0.2, 0.3) per unit length from the near plane at clip
 # start c on:
 #   emitter of radiance 1 two units off: exp(-(2 - c) s)
-#   sky of 1 past the box's far face, d = 10 + m - c off: exp(-d s), 1 in a channel it leaves clear
+#   sky of 1 behind it: 0, 1 in a channel it leaves clear
 #   past a unit of fog of 0.5 per unit length, added to the world's medium inside it: exp(-(2 - c) s - 0.5)
-#   a view moved out of the box, above it, meets the medium at its face, m past the near plane: exp(-(2 - c + m) s)
+#   a view moved 5 off, far from all the scene holds: exp(-(7 - c) s)
+#   and glowing by e = (0.05, 0.1, 0.6) per unit length too, before the same sky: e / s
 # and a world of density 0 renders as one of no volume, exactly
 scene = new('world box', 16, 64, (1, 1, 1))
 scene.camera = add(bpy.data.cameras.new('world box'), (0, 0, 0))
@@ -4782,16 +4782,18 @@ absorber = fog.nodes.new('ShaderNodeVolumeAbsorption')
 absorber.inputs['Color'].default_value = (0.5, 0.5, 0.5, 1)
 fog.links.new(absorber.outputs[0], fog.nodes['Material Output'].inputs['Volume'])
 haze = scene.world.node_tree.nodes.new('ShaderNodeVolumeAbsorption')
-s, c = numpy.array((0.1, 0.2, 0.3)), scene.camera.data.clip_start
-m = flex.BOX_MARGIN * max(numpy.linalg.norm((4, 4, 10 - c)), 1)
-d = 10 + m - c
+s, c, e = numpy.array((0.1, 0.2, 0.3)), scene.camera.data.clip_start, numpy.array((0.05, 0.1, 0.6))
+glowing, both = (scene.world.node_tree.nodes.new('ShaderNode' + kind) for kind in ('Emission', 'AddShader'))
+glowing.inputs['Color'].default_value, glowing.inputs['Strength'].default_value = (*e, 1), 1
+scene.world.node_tree.links.new(glowing.outputs[0], both.inputs[0])
+scene.world.node_tree.links.new(haze.outputs[0], both.inputs[1])
 for device in ('OPTIX', 'VULKAN'):
     preferences.device = device
     bpy.data.objects['world target'].hide_render = bpy.data.objects['world fog'].hide_render = True
     clear = render(scene, 16)
     scene.world.node_tree.links.new(haze.outputs[0], scene.world.node_tree.nodes['World Output'].inputs['Volume'])
     for color, density, shown, due in (((0.9, 0.8, 0.7), 1, ('world target',), numpy.exp(-(2 - c) * s)),
-            ((0.9, 0.8, 0.7), 1, (), numpy.exp(-d * s)), ((0, 1, 1), 1, (), (numpy.exp(-d), 1, 1)),
+            ((0.9, 0.8, 0.7), 1, (), (0, 0, 0)), ((0, 1, 1), 1, (), (0, 1, 1)),
             ((0.9, 0.8, 0.7), 1, ('world target', 'world fog'), numpy.exp(-(2 - c) * s - 0.5)),
             ((0.9, 0.8, 0.7), 0, (), None)):
         haze.inputs['Color'].default_value, haze.inputs['Density'].default_value = (*color, 1), density
@@ -4799,14 +4801,20 @@ for device in ('OPTIX', 'VULKAN'):
         seen = render(scene, 16)
         assert numpy.array_equal(seen, clear) if due is None else numpy.allclose(seen.mean((0, 1)), due, atol=0.01), \
             ('world box', device, color, density, shown, seen.mean((0, 1)))
-    haze.inputs['Density'].default_value, bpy.data.objects['world target'].hide_render = 1, False
+    haze.inputs['Density'].default_value, scene.flex_samples = 1, 1024
+    scene.world.node_tree.links.new(both.outputs[0], scene.world.node_tree.nodes['World Output'].inputs['Volume'])
+    seen = render(scene, 16).mean((0, 1))
+    print('WORLD GLOW', device, seen, 'due', e / s, flush=True)
+    assert numpy.allclose(seen, e / s, rtol=0.02), ('world glow', device, seen, e / s)
+    scene.world.node_tree.links.new(haze.outputs[0], scene.world.node_tree.nodes['World Output'].inputs['Volume'])
+    bpy.data.objects['world target'].hide_render, scene.flex_samples = False, 64
     bpy.context.window.scene = scene
     depsgraph, outside = bpy.context.evaluated_depsgraph_get(), Viewport()
     context = types.SimpleNamespace(region=region, region_data=types.SimpleNamespace(view_matrix=Matrix.Translation(
         (0, 0, -5)), window_matrix=scene.camera.calc_matrix_camera(depsgraph, x=SIZE, y=SIZE),
         view_perspective='CAMERA'), space_data=types.SimpleNamespace(camera=scene.camera, clip_end=1000))
     drawn = view_of(outside, depsgraph, context)
-    assert numpy.allclose(drawn[..., :3].mean((0, 1)), numpy.exp(-(2 - c + m) * s), atol=0.01), \
+    assert numpy.allclose(drawn[..., :3].mean((0, 1)), numpy.exp(-(7 - c) * s), atol=0.01), \
         ('world box outside', device, drawn[..., :3].mean((0, 1)))
     scene.world.node_tree.links.remove(scene.world.node_tree.nodes['World Output'].inputs['Volume'].links[0])
 
@@ -11002,17 +11010,21 @@ tree = scene.world.node_tree
 tree.links.new(tree.nodes.new('ShaderNodeVolumeScatter').outputs[0], tree.nodes['World Output'].inputs['Volume'])
 bpy.context.view_layer.update()
 assert len(exported().slots) == 1, 'a world volume alone'
-# And is drawn: absorbing nothing under a sky of 1 it leaves 1
+# And is drawn: glowing by 0.5 and absorbing 1 per unit length it gives 0.5, without an end, of no sky of 1 behind it
 def empty_fog():
     global scene
     kept, device, scene = scene, preferences.device, opened('drawn fog', (1, 1, 1))
-    scene.flex_samples, scene.flex_restir, scene.flex_denoise, scene.cycles.volume_bounces = 64, False, False, 16
+    scene.flex_samples, scene.flex_restir, scene.flex_denoise = 1024, False, False
     scene.camera = add(bpy.data.cameras.new('drawn fog'), (0, 0, 0))
     tree = scene.world.node_tree
-    tree.links.new(tree.nodes.new('ShaderNodeVolumeScatter').outputs[0], tree.nodes['World Output'].inputs['Volume'])
+    dark, glow, both = (tree.nodes.new('ShaderNode' + kind) for kind in ('VolumeAbsorption', 'Emission', 'AddShader'))
+    dark.inputs['Color'].default_value, glow.inputs['Strength'].default_value = (0, 0, 0, 1), 0.5
+    for k, part in enumerate((dark, glow)): tree.links.new(part.outputs[0], both.inputs[k])
+    tree.links.new(both.outputs[0], tree.nodes['World Output'].inputs['Volume'])
     for preferences.device in ('OPTIX', 'VULKAN'):
-        seen = render()
-        assert abs(seen - 1).max() < 0.01, ('drawn fog', preferences.device, seen.min(), seen.max())
+        seen = render().mean()
+        print('DRAWN FOG', preferences.device, seen, flush=True)
+        assert abs(seen - 0.5) < 0.005, ('drawn fog', preferences.device, seen)
     scene, preferences.device = kept, device
 empty_fog()
 
