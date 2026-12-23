@@ -131,7 +131,7 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'LAMP': None, 'CLOSURES': None, 'IES': None, 'CAMERA_MEDIUM': None, 'MANIFOLD': None, 'DENSE': lambda density: density,
     'ROUGH_GLASS': lambda share: share, 'METAL': lambda metallic: metallic, 'RAY_LENGTH': lambda length: length,
     'FILM': None, 'PASSED': None,
-    'ROUGH_DIFFUSE': lambda roughness: roughness, 'VEILED': None, 'FOG_SKY': None, 'SUBSURFACE': lambda g: g,
+    'ROUGH_DIFFUSE': lambda roughness: roughness, 'VEILED': None, 'FOG_SKY': None, 'SUBSURFACE': lambda g: g, 'UNSEEN': None,
     'SHADOWLESS': None, 'DEEP': None}
 NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
@@ -2697,12 +2697,11 @@ KINDS = 'diffuse', 'glossy', 'transmission', 'volume_scatter'  # Of rays an obje
 # The passes a final render gives beside its picture, by the view layer's setting: name, channels and kind, as Blender's
 # own engine has them
 PASSES = {'use_pass_z': ('Depth', 'Z', 'VALUE')}
-BODILESS = 'LIGHT', 'CAMERA', 'EMPTY'  # Objects no ray meets, a lamp's own switches left to unread()
-def veil(ob):  # The kinds an object is hidden from, as bits 10 to 13 of its materials' rows
+BODILESS = 'CAMERA', 'EMPTY'  # Objects no ray meets
+def veil(ob):  # The kinds an object or a lamp is hidden from, as bits 10 to 13 of its materials' rows
     return ob.type not in BODILESS and sum(1024 << k for k, kind in enumerate(KINDS) if not getattr(ob,
         'visible_' + kind, True))  # The sky's sun and the world's box, stand-ins, from none
-def unread(depsgraph, hidden):  # Of the scene's such settings, those it has: the kinds each lamp is hidden
-    # from given; motion blur's and passes a final render's alone
+def unread(depsgraph):  # Of the scene's such settings, those it has; motion blur's and passes a final render's alone
     render, layer = depsgraph.scene.render, getattr(depsgraph, 'view_layer', None)
     texts = ['the sky behind clear surfaces of a transparent film'] * render.film_transparent + ['transparent glass of '
         'the film'] * (render.film_transparent and depsgraph.scene.cycles.film_transparent_glass)
@@ -2720,7 +2719,6 @@ def unread(depsgraph, hidden):  # Of the scene's such settings, those it has: th
             texts += [f"the motion blur within volume '{ob.name}'" for ob in depsgraph.scene.objects if ob.type ==
                 'VOLUME' and ob.data.is_sequence or any(m.type == 'FLUID' and m.fluid_type == 'DOMAIN'
                 for m in ob.modifiers)]
-    texts += [f"{hidden.count(kind)} lamps hidden from {kind.split('_')[0]} rays" for kind in KINDS if kind in hidden]
     return dict.fromkeys(texts, True)
 def skipped(node, output='', value=None):  # The value read in its place, recorded
     tree = original(node).id_data
@@ -3718,11 +3716,15 @@ class Flex(bpy.types.RenderEngine):
         naming, meshes = {material: (names, []) for material, nodes in shading.items() if (names := {*map(asked_name,
             nodes)} - {''})}, set()
         tints = {}  # Each object's color and pass index, which its info tells: another, piped with it as if it moved
-        hidden = []  # What unread() names
-        bypassed = False
+        # Whether some object or lamp is hidden from the camera, some from other kinds of rays, and some object from shadow
+        # rays, each asked, as two may bear one name
+        unseen = veiled = unshadowed = bypassed = False
         for instance in depsgraph.object_instances:
             ob = instance.object
             visible[0].append(ob.name)
+            unseen |= not ob.visible_camera
+            veiled = veiled or bool(veils(ob))
+            unshadowed = unshadowed or not ob.visible_shadow and ob.type not in (*BODILESS, 'LIGHT') and not wide()
             # Or a lamp casting none: its light passes shadow rays where a path that meets it is blocked
             bypassed = bypassed or (not ob.data.use_shadow if ob.type == 'LIGHT' else ob.type not in BODILESS
                 and not ob.visible_shadow)
@@ -3732,9 +3734,8 @@ class Flex(bpy.types.RenderEngine):
                 visible[1][ob.name] = (ob.visible_camera, ob.visible_shadow, *(m and m.name for m in slots), *(m and
                     m.pass_index for m in slots), ob.hide_render, ob.show_instancer_for_render, ob.type == 'LIGHT'
                     and ob.data.use_shadow, ob.type == 'LIGHT' and limit(ob.data), veil(ob)
-                    or ob.type not in BODILESS and not ob.visible_shadow)
+                    or ob.type not in (*BODILESS, 'LIGHT') and not ob.visible_shadow)
                 tints[ob.name] = *ob.color, ob.pass_index
-                hidden += [kind for kind in KINDS if ob.type == 'LIGHT' and not getattr(ob, 'visible_' + kind)]
             # Each mesh of an object, as geometry nodes instance several under its name
             if naming and ob.data and (at := (ob.name, ob.data.as_pointer())) not in meshes:
                 meshes.add(at)
@@ -3871,7 +3872,7 @@ class Flex(bpy.types.RenderEngine):
                 for slot in ob.material_slots])))
         ops, hints = [], {}  # Steps of all programs; the light power hint of each by its first
         aside, tilings = ([], {}), {}  # The bakes' steps and hints, apart, which the renderer frees once baked; tiles
-        HAIRS.clear(), PROGRAMS.clear(), SKIPPED.clear(), SKIPPED.update(unread(depsgraph, hidden))
+        HAIRS.clear(), PROGRAMS.clear(), SKIPPED.clear(), SKIPPED.update(unread(depsgraph))
         if vars(self).get('still') and not (moved or shaded):  # Exported whole, where they are at this moment
             SKIPPED['the motion blur switched off on objects'] = True
         shaded or (FOLDED.clear(), SOURCES.clear())  # An update keeps each folded chain's table, its key
@@ -4780,10 +4781,12 @@ class Flex(bpy.types.RenderEngine):
             ('LAMP', lights), ('CAMERA_MEDIUM', media or box), ('DENSE', media or box),
             ('MANIFOLD', has_caster and self.manifold != 0), ('FILM', depsgraph.scene.render.film_transparent),
             ('PASSED', depsgraph.mode == 'RENDER' and any(getattr(depsgraph.view_layer, p) for p in PASSES)),
-            # An object hidden from shadow rays alone still hides the sky from a glossy lobe's light sample
-            ('VEILED', any(looks[-1] for looks in visible[1].values())),
+            # An object hidden from shadow rays alone still hides a mapped sky from a glossy lobe's light sample, and a
+            # light from a caustic's; past those a scene of such pays for no mark
+            ('VEILED', veiled or unshadowed and (grid[0] or has_caster and self.manifold != 0)),
             ('FOG_SKY', bared and grid[0] and (media or box or any(op[0] & CODE == CODES['DENSE'] for op in ops))),
-            ('SHADOWLESS', bypassed), ('DEEP', deep(ops))) if any]
+            ('SHADOWLESS', bypassed),
+            ('UNSEEN', lights and unseen), ('DEEP', deep(ops))) if any]
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
             if self.varying or shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != \
                     self.hairs or any(  # textures, and hair tables,
