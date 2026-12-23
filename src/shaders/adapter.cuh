@@ -863,7 +863,11 @@ static __device__ float3 fcptMissed(int2 p, FKDomain dom, float scale) {
 // wave's thread its path's
 static __device__ void fcptViewedLight(unsigned item, float3 light) {
     const Scene& scene = hookScene();
+#ifdef REGEN_MODULE // Its walk always tells the item: asked, the thread's index would stay alive through all of it
+    const unsigned pixels = scene.width * scene.height, i = item % pixels;
+#else
     const unsigned pixels = scene.width * scene.height, i = item == NONE ? guideSlot() : item % pixels;
+#endif
 #ifdef EXTENDED
     if (scene.lensed) light = light * scene.lensed[i];
 #endif
