@@ -2610,7 +2610,9 @@ void lights(uint3 p, Scene* scene) {
 void denoise(uint3 p, uint3 size, Scene* scene) {
     const uint index = p.y * size.x + p.x;
     const float4 sum = scene.accumulation[index];
-    scene.mean[index] = float4(sum.xyz / sum.w, 1.0f);
+    // From 0 to 10000, as Cycles hands it to OptiX's, not below 0, as paths of one wavelength past dispersive glass
+    // leave a channel
+    scene.mean[index] = float4(clamp(sum.xyz / sum.w, 0.0f, 10000.0f), 1.0f);
     const Domain dom = pixelDomain(scene, scene.camera, scene.cameraProjection, index, size, index);
     const Camera last = scene.denoisedCamera;
     const uint seen = dom.hit.triangle == NONE ? NONE : key(scene, dom.hit);

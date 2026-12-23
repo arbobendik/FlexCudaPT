@@ -1923,7 +1923,12 @@ extern "C" __global__ void __raygen__denoise() {
     const unsigned index = p.y * size.x + p.x;
     const Scene& scene = *(Scene*)optixGetSbtDataPointer();
     const float4 sum = scene.accumulation[index];
-    scene.mean[index] = make_float4(sum.x / sum.w, sum.y / sum.w, sum.z / sum.w, 1.0f);
+    // OptiX's takes light from 0 to 10000, as Cycles hands it (filter_color_preprocess), not below 0, as paths of one
+    // wavelength past dispersive glass leave a channel; DLSS's as it is
+    const bool whole = scene.settings.denoise == 3;
+    const float least = whole ? -INFINITY : 0, most = whole ? INFINITY : 10000;
+    const auto held = [&](float light) { return fminf(fmaxf(light / sum.w, least), most); };
+    scene.mean[index] = make_float4(held(sum.x), held(sum.y), held(sum.z), 1.0f);
     const Domain dom = pixelDomain(scene, VIEW(scene.camera), index, size, index, scene.jitter);
     const Camera& last = scene.denoisedCamera;
 #ifdef EXTENDED
