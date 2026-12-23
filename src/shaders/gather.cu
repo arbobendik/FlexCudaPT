@@ -2,6 +2,7 @@
 // of no domain (w 0) none: a module of its own, which leaves the reuse passes' as they were
 #include "renderer.h"
 __constant__ const Scene* gatherScene;
+__constant__ float4* gatherPartings; // Of a scene with dispersive glass, its light's partings' sums, else none
 extern "C" __global__ void gather() {
     const Scene& scene = *gatherScene;
     const unsigned pixels = scene.width * scene.height, i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -12,6 +13,15 @@ extern "C" __global__ void gather() {
         if (color.w != 0) sum = make_float4(sum.x + color.x, sum.y + color.y, sum.z + color.z, sum.w + color.w);
     }
     scene.accumulation[i] = sum;
+    if (gatherPartings) { // Theirs past the items' colours
+        sum = gatherPartings[i];
+        for (unsigned item = scene.items + i; item < 2 * scene.items; item += pixels) {
+            const float4 parting = scene.regenerated[item];
+            if (parting.w != 0)
+                sum = make_float4(sum.x + parting.x, sum.y + parting.y, sum.z + parting.z, sum.w + parting.w);
+        }
+        gatherPartings[i] = sum;
+    }
     if (scene.regenAlbedo) {
         const float4 ba = scene.regenAlbedo[i], bn = scene.regenNormal[i];
         if (ba.w != 0) {
@@ -23,4 +33,17 @@ extern "C" __global__ void gather() {
                 n.z * keep + bn.z * share, n.w);
         }
     }
+}
+// Linear sRGB <-> D65-preserving ACES AP0 so dispersive spectral light stays non-negative through OptiX's denoiser
+extern "C" __global__ void wideGamut(const float4* src, float4* dst, unsigned pixels, int inverse) {
+    const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= pixels) return;
+    const float4 c = src[i];
+    dst[i] = inverse
+        ? make_float4(2.55248311f * c.x - 1.12950991f * c.y - 0.42297321f * c.z,
+            -0.27734416f * c.x + 1.37826659f * c.y - 0.10092244f * c.z,
+            -0.01713105f * c.x - 0.14986114f * c.y + 1.16699219f * c.z, c.w)
+        : make_float4(0.43393163f * c.x + 0.37625240f * c.y + 0.18981598f * c.z,
+            0.08861840f * c.x + 0.80927531f * c.y + 0.10210629f * c.z,
+            0.01775004f * c.x + 0.10944762f * c.y + 0.87280234f * c.z, c.w);
 }

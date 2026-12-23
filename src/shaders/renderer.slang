@@ -2101,8 +2101,7 @@ struct VkScene : IScene {
     // Past cutouts and clear panes of IOR 1 a transparent film shows no sky either, counting the share they let through
     [ForceInline] bool clears(float share) {
         if (!used(FILM)) return false;
-        if (share > 0) ((float*)(scene.accumulation + (used(PASSED) ? 2 : 1) * scene.width * scene.height))
-            [index(initialPixel)] += share;
+        if (share > 0) clearSamples()[index(initialPixel)] += share;
         return true;
     }
     [ForceInline] bool manifoldUsed() { return used(MANIFOLD); }
@@ -2481,8 +2480,7 @@ struct VkScene : IScene {
     float3 missed(int2 p, FKDomain dom, float scale) {
         if (dom.spread < 0) return float3(0, 0, 0);
         if (used(FILM)) {
-            ((float*)(scene.accumulation + (used(PASSED) ? 2 : 1) * scene.width * scene.height))[index(p)]
-                += 1.0f / scene.settings.paths;
+            clearSamples()[index(p)] += 1.0f / scene.settings.paths;
             return float3(0, 0, 0);
         }
         return environment(scene, normalize(dom.x1 - dom.x0), Ray(true, false, LOBE_NONE, 1, 0)) / scene.settings.paths;
@@ -2494,17 +2492,28 @@ struct VkScene : IScene {
         const float3 through = scene.lensed != nullptr ? scene.lensed[i] : float3(1, 1, 1);
         scene.accumulation[scene.width * scene.height + i].xyz += light * through;
     }
+    // What light parts by past dispersive glass, a pixel's sum each, then a transparent film's clear samples
+    float4* partings() { return scene.accumulation + (used(PASSED) ? 2 : 1) * scene.width * scene.height; }
+    float* clearSamples() { return (float*)(partings() + (used(DISPERSION) ? scene.width * scene.height : 0)); }
     // Added to the pixel's sum: the initial pass's with its sample counted, the spatial pass's without; through a
     // custom camera times the throughput of the pixel's own sample, stored by its own thread in the initial pass
-    void addColor(int2 p, float4 color) {
+    void addTo(float4* sums, int2 p, float4 color) {
 #ifdef BDPT_ENTRY // Atomically, as other pixels' light paths splat onto it meanwhile
-        float* sum = (float*)(scene.accumulation + index(p));
+        float* sum = (float*)(sums + index(p));
         for (uint k = 0; k < 4; ++k) atomicAddFloat(sum + k, color[k]);
 #else
         const float3 through = scene.lensed != nullptr ? scene.lensed[index(p)] : float3(1, 1, 1);
-        scene.accumulation[index(p)] += float4(color.xyz * through, color.w);
+        sums[index(p)] += float4(color.xyz * through, color.w);
 #endif
     }
+    void addColor(int2 p, float4 color) { addTo(scene.accumulation, p, color); }
+    // Light's parting in a sum of its own, with every fourth sample of the view, the first one with it, as adapter.cuh
+    [ForceInline] override bool partsApart() { return used(DISPERSION); }
+    override uint partingTurn(uint k) {
+        const uint s = k - (scene.frame - scene.sample) * scene.settings.paths;
+        return s % 4 == 0 ? s / 4 : NONE;
+    }
+    override void addParting(int2 p, float4 parting) { addTo(partings(), p, parting); }
     float4 sceneSphere() { return float4(scene.sphereCenter, scene.sphereRadius); }
 #ifdef BDPT_ENTRY
     // A light path's vertex p connected to the camera (t = 1), as adapter.cuh's fcptSampleCamera
@@ -2543,12 +2552,14 @@ struct VkScene : IScene {
         return pdf;
     }
     // A light path's contribution to the pixel at raster, of the camera's 1 px box: added to its sum, uncounted
-    void splat(float2 raster, float3 value) {
+    void splatTo(float4* sums, float2 raster, float3 value) {
         const int2 p = int2(floor(raster));
         if (!onImage(p)) return;
-        float* sum = (float*)(scene.accumulation + index(p));
+        float* sum = (float*)(sums + index(p));
         for (uint k = 0; k < 3; ++k) atomicAddFloat(sum + k, value[k]);
     }
+    void splat(float2 raster, float3 value) { splatTo(scene.accumulation, raster, value); }
+    override void splatParting(float2 raster, float3 value) { splatTo(partings(), raster, value); }
     uint4 bdptLights() { return uint4(scene.starts[0], scene.starts[1], scene.starts[2], scene.starts[3]); }
     // An emitter by u over the CDF of their power, and a slot's share of it, as adapter.cuh's
     uint bdptPick(float u) {
