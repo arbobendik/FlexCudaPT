@@ -1282,6 +1282,18 @@ __device__ float retreat(const Scene& scene, Hit hit, float3 origin, float dista
     return hit.triangle != NONE && scene.materials[key(scene, hit)].opaque & SOLID
         ? fminf(RETREAT * (extent(origin) + distance), distance / 2) : 0;
 }
+// A hit's distance along its ray as the walk takes it: to the point its barycentrics tell, which lies on the triangle
+// however thin that is, where the traversal's own distance errs by the ratio of the triangle's edges; then before it
+__device__ float settled(const Scene& scene, Hit hit, float3 origin, float3 direction, float distance) {
+    if (hit.triangle == NONE) return distance;
+    if (!STRAND(scene, hit.instance)) {
+        const Corners corner = corners(scene.vertices, scene.instances[hit.instance], hit.triangle);
+        const float3 n = corner.face();
+        const float step = dot(n, corner.at(hit.uv.x, hit.uv.y) - (origin + direction * distance)) / dot(n, direction);
+        if (fabsf(step) < distance / 2) distance += step; // Not along the face
+    }
+    return distance - retreat(scene, hit, origin, distance);
+}
 __device__ Hit traverse(const Scene& scene, float3 origin, float3 direction, float far, float& distance,
     unsigned skip = NONE, float near = MARGIN, unsigned mask = 255 & ~LAMPED) {
     const float back = skip == NONE || skip > scene.count ? 0 : near;

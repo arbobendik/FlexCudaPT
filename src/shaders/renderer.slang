@@ -1711,6 +1711,19 @@ float retreat(Scene* scene, Hit hit, float3 origin, float distance) {
     return hit.triangle != NONE && (scene.materials[key(scene, hit)].opaque & SOLID) != 0
         ? min(RETREAT * (extent(origin) + distance), distance / 2) : 0;
 }
+// A hit's distance along its ray as the walk takes it: to the point its barycentrics tell, which lies on the triangle
+// however thin that is, where the traversal's own distance errs by the ratio of the triangle's edges; then before it
+float settled(Scene* scene, Hit hit, float3 origin, float3 direction, float distance) {
+    if (hit.triangle == NONE) return distance;
+    float at = distance;
+    if (!used(CURVES) || scene.instances[hit.instance].world != STRANDS) {
+        const Corners corner = corners(scene.vertices, scene.instances[hit.instance], hit.triangle);
+        const float3 n = corner.face();
+        const float step = dot(n, corner.at(hit.uv.x, hit.uv.y) - (origin + direction * at)) / dot(n, direction);
+        if (abs(step) < at / 2) at += step; // Not along the face
+    }
+    return at - retreat(scene, hit, origin, at);
+}
 Hit nativeHit(FKHit hit) { return Hit(hit.triangle_index, hit.instance_index, hit.uv); }
 // Geometry offset of a triangle's point along its smooth normal by its corners' normals' tilt, at least its hit's
 // rounding, that alone where light passes, from flight = |o| + t away; a strand's a margin; negative where the shaded
@@ -1796,7 +1809,7 @@ struct VkScene : IScene {
         const bool lamp = used(LAMP) && hit.triangle != NONE && scene.instances[hit.instance].world == LAMPS;
         return FKHit(hit.uv, hit.triangle == NONE ? NONE : lamp ? hit.triangle - scene.instances[hit.instance].first
             : hit.instance, lamp ? 0 : hit.triangle, uint(lamp), lamp ? distance
-            : distance - retreat(scene, hit, ray.origin, distance));
+            : settled(scene, hit, ray.origin, ray.unit_direction, distance));
     }
     // Transmittance toward the light, zero if blocked
     float3 shadowTransmittanceIn(FKRay ray, float l, float3 extinction, uint2 filling, uint random_state, uint depth,

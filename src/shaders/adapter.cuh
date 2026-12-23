@@ -35,7 +35,7 @@ static __device__ __forceinline__ FKHit fcptTraverseInstanceBVH(FKRay ray, bool 
     const bool lamp = used(LAMP) && hit.triangle != NONE && scene.instances[hit.instance].world == LAMPS;
     return {hit.uv, hit.triangle == NONE ? NONE : lamp ? hit.triangle - scene.instances[hit.instance].first
         : hit.instance, lamp ? 0 : hit.triangle, lamp,
-        lamp ? distance : distance - retreat(scene, hit, ray.origin, distance)};
+        lamp ? distance : settled(scene, hit, ray.origin, ray.unit_direction, distance)};
 }
 // Blocked, all zero; the medium's scattering passing reads none of. The vertex's ray: its incoming segment and cone
 // width

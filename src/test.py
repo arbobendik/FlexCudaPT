@@ -1771,13 +1771,6 @@ def generated_of(piped, i):  # Generated coordinates of the mesh entry of instan
     first, count = numpy.frombuffer(piped, 'I', count=2, offset=instances + 208 * k)
     return numpy.frombuffer(piped, 'f', count=9 * count, offset=instances + 208 * header[9] + 36 * (2 * header[8]
         + first)).reshape(-1, 3)
-def rows_of(piped):  # The material rows of the triangles' slots, five words each
-    header = numpy.frombuffer(piped, 'I', count=11)
-    at = 44 + 16 * header[2]
-    at += tables(piped, at) + 208 * header[9] + 4 * 67 * header[8]  # Past the instances and the triangles' columns
-    at += 4 + 64 * int(numpy.frombuffer(piped, 'I', count=1, offset=at)[0])  # the lights
-    at += 4 + 4 * int(numpy.frombuffer(piped, 'I', count=1, offset=at)[0])  # and the majorant cells
-    return numpy.frombuffer(piped, 'I', count=5 * header[8], offset=at).reshape(-1, 5)
 generated = generated_of(exporter.requests.getvalue(), next(i for i, item in enumerate(depsgraph.object_instances)
     if item.object.original == twisted))
 mesh = twisted.data
@@ -1843,7 +1836,10 @@ header = numpy.frombuffer(piped, 'I', count=11)
 at = 44 + 16 * header[2]
 at += tables(piped, at)
 entries = numpy.frombuffer(piped, 'I', count=52 * header[9], offset=at).reshape(-1, 52)[:, :2]
-rows = rows_of(piped)
+at += 208 * header[9] + 4 * 67 * header[8]  # Past the instances and the triangles' columns
+at += 4 + 64 * int(numpy.frombuffer(piped, 'I', count=1, offset=at)[0])  # the lights
+at += 4 + 4 * int(numpy.frombuffer(piped, 'I', count=1, offset=at)[0])  # and the majorant cells
+rows = numpy.frombuffer(piped, 'I', count=5 * header[8], offset=at).reshape(-1, 5)
 alone = {names[i]: bool(numpy.all(rows[first:first + count, 3] % 32 >= 16)) for i, (first, count) in
     zip(exporter.slots, entries) if names[i] in ('lone c', 'lone d')}
 assert alone == {'lone c': False, 'lone d': True} and {names[i] for i in exporter.alone} == {'lone d'}, ('lone index',
@@ -5091,8 +5087,7 @@ def solid_marks():
         Viewport.engine.start(exporter, updated(bpy.context.evaluated_depsgraph_get(), material,
             is_updated_transform=False))
         marks.append(exporter.shape[1][-1][1] >> 7)
-    for bpy.data.objects['solid'].visible_shadow in (False, True):  # As piped
-        marks.append(set(rows_of(exported().requests.getvalue())[:, 3] >> 7 & 1) == {1})
+    for bpy.data.objects['solid'].visible_shadow in (False, True): marks.append(exported().shape[1][-1][1] >> 7 & 1)
     noise = material.node_tree.nodes.new('ShaderNodeTexNoise')
     for name in ('Alpha', 'Transmission Weight'):
         link = material.node_tree.links.new(noise.outputs['Fac'], surface.inputs[name])
