@@ -778,6 +778,9 @@ struct Point {
 // Whether the scene's programs take the step
 [vk::constant_id(0)] const uint64_t OPS0 = 0xFFFFFFFFFFFFFFFFull;
 [vk::constant_id(1)] const uint64_t OPS1 = 0xFFFFFFFFFFFFFFFFull;
+// The part of the passes a pipeline runs, optix_stubs.h's Part
+[vk::constant_id(2)] const uint PART = 0;
+static const uint PART_INITIAL = 0, PART_SPATIAL = 1, PART_SHIFT = 3;
 bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1) != 0; }
 #ifndef EXTENDED // Nor varying media, strands, panoramas, a hit's triangle and the rarer noises
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
@@ -2939,7 +2942,7 @@ void runTemporal(uint3 thread, uint3 group, uint index) {
     Scene* scene = &launch.record.scene;
     if (any(p >= size)) return;
     closureFirst = ((p.z * size.y + p.y) * size.x + p.x) * scene.closureCount;
-    if (launch.record.program == PASS_TEMPORAL_SHIFT) restir_temporal_shift(VkScene(scene), uint3(group.xy, 0), index);
+    if (PART == PART_SHIFT) restir_temporal_shift(VkScene(scene), uint3(group.xy, 0), index);
     else restir_temporal(VkScene(scene), thread);
 }
 void run(uint3 thread, uint3 group, uint index) {
@@ -2948,17 +2951,19 @@ void run(uint3 thread, uint3 group, uint index) {
     Scene* scene = &launch.record.scene;
     // The spatial round's count and queue: every invocation of a workgroup, past the image too, which have no job,
     // for their barriers
-    if (launch.record.program == PASS_COUNT) return restir_count(VkScene(scene), thread, index);
-    if (launch.record.program == PASS_PREPASS) return restir_prepass(VkScene(scene), thread, index);
+    if (PART == PART_SPATIAL && launch.record.program == PASS_COUNT) return restir_count(VkScene(scene), thread, index);
+    if (PART == PART_SPATIAL && launch.record.program == PASS_PREPASS)
+        return restir_prepass(VkScene(scene), thread, index);
     // The duplication over a shared tile of each workgroup's neighbourhood: every invocation, for its barrier
-    if (launch.record.program == PASS_DUPLICATES)
+    if (PART == PART_SPATIAL && launch.record.program == PASS_DUPLICATES)
         return restir_duplicates(VkScene(scene), thread, thread - group * uint3(8, 8, 1), index);
     if (any(p >= size)) return;
     closureFirst = ((p.z * size.y + p.y) * size.x + p.x) * scene.closureCount;
-    switch (launch.record.program) {
-        case PASS_INITIAL: initialPixel = int2(thread.xy), restir_initial(VkScene(scene), thread); break;
-        case PASS_SHIFT: restir_shift(VkScene(scene), uint3(group.xy, 0), index); break; // Jobs of the queue, 64 a bin
-        case PASS_SPATIAL: restir_spatial(VkScene(scene), thread); break;
+    if (PART == PART_INITIAL) initialPixel = int2(thread.xy), restir_initial(VkScene(scene), thread);
+    else if (PART == PART_SPATIAL) {
+        if (launch.record.program == PASS_SHIFT) restir_shift(VkScene(scene), uint3(group.xy, 0), index); // Jobs of the
+        else restir_spatial(VkScene(scene), thread); // queue, 64 a bin
+    } else switch (launch.record.program) {
         case PASS_BAKE: if (used(BAKED)) bake(p, scene); break; // Only for scenes that bake
         case PASS_LIGHTS: lights(p, scene); break;
         default: denoise(p, size, scene); break;
