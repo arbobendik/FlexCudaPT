@@ -4177,6 +4177,7 @@ class Flex(bpy.types.RenderEngine):
             # ior, dispersion and low roughness constant, isotropic and uncoated, its normal its mesh's or mapped or bumped
             # by steps the renderer differentiates, reading of the Light Path the camera's and shadow rays' flags and the
             # ray's length alone: SMS sums x's lobes, their kinds; as paths meet it, whatever shadow rays do
+            raw = surface[0]  # As its steps are emitted
             if any(e[0] == 'LIGHT_PATH' and e[1] == 1 for e in walked(surface)):
                 surface, plain = met(surface, 0), met(plain, 0)
             glassy = (not prefix and scalar(9) == 1 and scalar(5) not in (None, 0) and scalar(6) not in (None, 1)
@@ -4185,16 +4186,16 @@ class Flex(bpy.types.RenderEngine):
                 and not (len(surface) > 25 and marks(surface[25], 'COAT'))
                 and not any(e[0] == 'LIGHT_PATH' and e[1] not in (0, 1, 8) or e[0] == 'DISPERSION' and isinstance(
                     e[1], tuple) for e in walked(surface)))
-            unbent, bent = surface[0] == ('NORMAL',) if glassy else False, [*walked(surface[:1])]
+            unbent, bent = surface[0] == ('NORMAL',) if glassy else False, [*walked([raw])]
             # Its noises' scales and kinds and its bumps' strengths constant, two bumps at most, none in another's
             # height; as any other surface's while the setting is off
             sloped = (glassy and not unbent and self.manifold != 0 and all(e[0] in SLOPED and not (e[0] == 'NOISE'
                 and any(isinstance(x, tuple) for x in e[2:4]) or e[0] == 'BUMP' and isinstance(e[5], tuple))
-                for e in bent) and depth(surface[:1], True) <= SLOPES and any(e[0] in ('NORMAL_MAP', 'BUMP')
+                for e in bent) and depth([raw], True) <= SLOPES and any(e[0] in ('NORMAL_MAP', 'BUMP')
                 for e in bent) and len({id(e) for e in bent if e[0] == 'BUMP'}) <= 2 and not any(f[0] == 'BUMP'
                 for e in bent if e[0] == 'BUMP' for f in walked(e[2:5])))
             if sloped:  # Its normal's steps, the first, and their slots
-                emit(surface[0], steps := [], textures, texels, alpha, uses, {}, keys=keyed)
+                emit(raw, steps := [], textures, texels, alpha, uses, {}, keys=keyed)
                 end = first + len(steps) - 1
                 sloped = all(not code & KEEP or code >> 13 & 31 < SLOPE_SLOTS for code, *_ in ops[first:end + 1])
                 if sloped: ops[end] = (ops[end][0] | LAST, *ops[end][1:])
