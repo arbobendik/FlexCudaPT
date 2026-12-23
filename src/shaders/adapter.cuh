@@ -70,7 +70,7 @@ static __device__ __noinline__ float3 fcptVeilTransmittance(FKRay ray, float l, 
     unsigned depth, FKHit light, unsigned random_state) {
     if (!used(VEILED) || light.instance_index != NONE && !fcptCasts(light)) return make_float3(1, 1, 1);
     float3 transmitted;
-    return occluded(hookScene(), ray.origin, ray.unit_direction, l, Medium{}, make_uint2(NONE, NONE), random_state,
+    return occluded<true>(hookScene(), ray.origin, ray.unit_direction, l, Medium{}, make_uint2(NONE, NONE), random_state,
         Ray{lobe == LOBE_NONE, false, lobe, float(depth), 0.0f}, transmitted, NONE, SHADOWS, VEIL << kind / 6)
         ? make_float3(0, 0, 0) : transmitted;
 }
@@ -85,8 +85,9 @@ static __device__ __noinline__ bool fcptInsideVeiled(FKRay ray, unsigned kind) {
         hit = nextLayer(scene, ray.origin, ray.unit_direction, 4294967296.0f, at, key(scene, hit), VEILS)) {
         const unsigned opaque = scene.materials[key(scene, hit)].opaque;
         if (!(opaque & VEIL << kind / 6) || opaque & 1 || STRAND(scene, hit.instance)) continue;
-        const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, smoothNormal(scene, hit),
-            ray.unit_direction, Ray{false, false, LOBE_NONE, 1.0f, at});
+        Surface surface;
+        throughApart(scene, hit, smoothNormal(scene, hit), ray.unit_direction, Ray{false, false, LOBE_NONE, 1.0f, at},
+            surface);
         if (opaque & 16 || surface.transparency > 0 && !(opaque & OPENED) || encloses(scene, surface, hit.instance))
             return dot(faceNormal(scene, hit), ray.unit_direction) > 0;
     }
@@ -99,7 +100,7 @@ static __device__ __noinline__ float3 fcptLobeTransmittance(FKRay ray, float3 ex
     float width) {
     if (!used(VEILED)) return make_float3(1, 1, 1);
     float3 transmitted;
-    return occluded(hookScene(), ray.origin, ray.unit_direction, 4294967296.0f, Medium{make_float3(0, 0, 0),
+    return occluded<true>(hookScene(), ray.origin, ray.unit_direction, 4294967296.0f, Medium{make_float3(0, 0, 0),
         extinction}, filling, random_state, kind ? Ray{false, false, sampled, float(depth), length, width}
         : Ray{lobe == LOBE_NONE, false, lobe, float(depth), length, width}, transmitted, NONE,
         kind ? fcptSeen(kind) & ~LAMPED : SHADOWS) ? make_float3(0, 0, 0) : transmitted;
@@ -470,7 +471,7 @@ static __device__ __noinline__ float3 fcptManifoldSegment(FKRay ray, float l, fl
     if (used(VEILED))  // By the kind of its ray, x's lobes taken for diffuse ones; to a light by the shadow rays' switch too
         mask = fcptSeen(left.instance_index != NONE ? lobe == LOBE_REFRACT ? 12 : 6 : surface ? 0 : 18) & ~LAMPED
             | (light.instance_index != NONE ? SHADOWS : 0);
-    const bool blocked = occluded<Medium&, uint2&>(hookScene(), ray.origin, ray.unit_direction, l, medium, fill,
+    const bool blocked = occluded<true, Medium&, uint2&>(hookScene(), ray.origin, ray.unit_direction, l, medium, fill,
         random_state, Ray{lobe == LOBE_NONE, false, lobe, float(depth), length, width}, transmitted,
         left.instance_index != NONE ? key(hookScene(), nativeHit(left)) : NONE, mask);
     *extinction = medium.extinction, *filling = fill;
