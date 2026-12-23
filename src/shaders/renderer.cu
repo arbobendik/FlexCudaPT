@@ -1375,10 +1375,14 @@ struct HitData { const Instance* instances; const unsigned* segments; const floa
 extern "C" __global__ void __intersection__lamp() {
     const float4* lamp = ((const HitData*)optixGetSbtDataPointer())->lamps + 4 * optixGetPrimitiveIndex();
     const float layer = __uint_as_float(optixGetPayload_1()); // traverse()'s gone, below 0, or a layer of nextLayer()'s
-    const float t = rayLight({make_float3(lamp->x, lamp->y, lamp->z), 0, {}, 0, lamp->w}, lamp[1], lamp[2],
-        {optixGetWorldRayOrigin(), optixGetWorldRayDirection()}, optixGetRayTmax(), layer < 0 && layer > -INFINITY
-        ? -layer : 0);
-    if (t > optixGetRayTmin() && t < optixGetRayTmax()) optixReportIntersection(t, 0);
+    const float3 dir = optixGetWorldRayDirection(), a = make_float3(lamp[1].x, lamp[1].y, lamp[1].z);
+    const float3 n = cross(a, make_float3(lamp[2].x, lamp[2].y, lamp[2].z));
+    // A flat one before the face it lies on, by that much off it
+    const float before = lamp->w < 0 ? -lamp->w * length(n) / fmaxf(dot(dir, n), 1e-3f * length(n)) : 0;
+    const float t = rayLight({make_float3(lamp->x, lamp->y, lamp->z), 0, {}, 0, fmaxf(lamp->w, 0)}, lamp[1], lamp[2],
+        {optixGetWorldRayOrigin(), dir}, optixGetRayTmax() + before, layer < 0 && layer > -INFINITY ? -layer : 0);
+    if (t < 4294967296.0f && t - before > optixGetRayTmin() && t - before < optixGetRayTmax())
+        optixReportIntersection(t - before, 0);
 }
 #ifdef EXTENDED
 // Nearest hit before t past lo of a ray and a strand's segment from a to b: the union of their spheres and

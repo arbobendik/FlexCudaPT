@@ -270,7 +270,8 @@ struct Scene {
     float2* environmentCdf; unsigned cdfWidth, cdfHeight; // Its luminance CDF, its marginal in the last column
     float* cells; // The varying volumes' majorant cells, each volume's box's corners then its cells, x fastest
     float4* lamps; unsigned lampCount; // Per point, spot or area light, whose material follows the world's, its center
-    // and radius, FK's shape rows, the second's w its power, and the axis it shines along and its cone's cosine
+    // and radius, a flat one's below 0 how far off its face rays meet it, FK's shape rows, the second's w its power,
+    // and the axis it shines along and its cone's cosine
     unsigned lampsSeen; // How many of them the camera sees: none, and camera rays look for no lamp
     unsigned* queue; // The shift queue
     const Scene* anchor; // The anchor's scene, in its record

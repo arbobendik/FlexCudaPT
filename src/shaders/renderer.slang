@@ -1289,9 +1289,12 @@ float candidate(Scene* scene, inout RayQuery<RAY_FLAG_NONE> query, uint skip, fl
     if (triangular(query)) return query.CandidateTriangleRayT();
     if (scene.instances[instance].world == LAMPS) { // A lamp, as the walk meets it
         float4* lamp = scene.lamps + 4 * primitive;
-        const float s = rayLight({lamp[0].xyz, 0, float3(0), 0, lamp[0].w}, lamp[1], lamp[2],
-            FKRay(query.CandidateObjectRayOrigin(), query.CandidateObjectRayDirection()), t, gone);
-        return s > query.RayTMin() && s < t ? s : -1;
+        const float3 dir = query.CandidateObjectRayDirection(), n = cross(lamp[1].xyz, lamp[2].xyz);
+        // A flat one before the face it lies on, by that much off it
+        const float before = lamp[0].w < 0 ? -lamp[0].w * length(n) / max(dot(dir, n), 1e-3f * length(n)) : 0;
+        const float s = rayLight({lamp[0].xyz, 0, float3(0), 0, max(lamp[0].w, 0)}, lamp[1], lamp[2],
+            FKRay(query.CandidateObjectRayOrigin(), dir), t + before, gone);
+        return s < 4294967296.0f && s - before > query.RayTMin() && s - before < t ? s - before : -1;
     }
     const uint point = scene.segments[2 * (scene.instances[instance].first + primitive)];
     return used(CURVES) && apart(scene, instance, scene.instances[instance].key + primitive, skip) && strand(
@@ -2266,7 +2269,9 @@ struct VkScene : IScene {
         return scene.lights[n].child == light.triangle && scene.lights[n].instance == light.instance;
     }
     // The lamps, each at its center of its radius, shaded as emitters
-    FKLight light(uint index) { return {scene.lamps[4 * index].xyz, 0, float3(0), 0, scene.lamps[4 * index].w}; }
+    FKLight light(uint index) {
+        return {scene.lamps[4 * index].xyz, 0, float3(0), 0, max(scene.lamps[4 * index].w, 0)};
+    }
     float4 lightShape(uint index, uint row) { return scene.lamps[4 * index + 1 + row]; }
     uint triangleOffset(uint instance_index) { return scene.instances[instance_index].first; }
     // A lamp's, by its program, as the world's
