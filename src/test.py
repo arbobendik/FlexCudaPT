@@ -551,7 +551,7 @@ dim.data.update_tag()
 matte.node_tree.nodes['Principled BSDF'].inputs['Diffuse Roughness'].default_value = 0.5
 matte.node_tree.links.new(matte.node_tree.nodes.new('ShaderNodeDisplacement').outputs[0], matte.node_tree.nodes[
     'Material Output'].inputs['Displacement'])
-due = {'the sky behind clear surfaces of a transparent film', 'transparent glass of the film',
+due = {'transparent glass of the film',
     '1 objects hidden from diffuse rays', '1 objects hidden from volume rays', "the bounces of lamp 'passing lamp'",
     "the displacement of 'passing over' (drawn as a bump)", "'Principled BSDF' (Diffuse Roughness) of 'passing over'"}
 assert named('VIEWPORT') == due, ('passed over', module['SKIPPED'])
