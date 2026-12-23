@@ -1560,13 +1560,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // other cameras
             scene.lensed = view.projection.type == CUSTOM_CAMERA ? zeros<float3>(pixels) : nullptr;
             // Path regeneration where each path adds its own colour alone: without ReSTIR, at one path per pixel, not
-            // DLSS, through a camera in no medium and not a custom one, on OptiX
+            // DLSS, not through a custom camera, on OptiX
             if (scene.regenerated) release((CUdeviceptr)scene.regenerated);
 #ifndef VK_VERSION_1_0
             for (CUdeviceptr array : {(CUdeviceptr)scene.regenAlbedo, (CUdeviceptr)scene.regenNormal})
                 if (array) release(array);
             scene.regenAlbedo = scene.regenNormal = nullptr;
-            waveEligible = view.settings.paths == 1 && view.settings.denoise < 3 && !scene.lensed && view.settings.medium == NONE
+            waveEligible = view.settings.paths == 1 && view.settings.denoise < 3 && !scene.lensed
                 && !view.bidirectional; // Bidirectional views by their own module alone
             regenerating = waveEligible && !view.settings.restir;
             unwave(); // By a wave sample
