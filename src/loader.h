@@ -45,8 +45,11 @@ inline size_t counted(size_t free) {
     if (size_t total; serving) {
         // As last seen where the error broke the context
         if (size_t free; !cuMemGetInfo(&free, &total)) memory_free = counted(free);
-        const size_t taken = std::max(std::min(memory_had - std::min(memory_had, memory_free), memory_used
-            + std::max(stacks_held, stacks_taken) + (size_t(1) << 30)), memory_used);
+        size_t taken = memory_had - std::min(memory_had, memory_free);
+#ifndef VK_VERSION_1_0 // Whose threads' memory the driver alone knows
+        taken = std::min(taken, memory_used + std::max(stacks_held, stacks_taken) + (size_t(1) << 30));
+#endif
+        taken = std::max(taken, memory_used);
         const struct { int error; float taken, free, asked; } words{error, taken / 1048576.0f, memory_free / 1048576.0f,
             asked / 1048576.0f};
         const int none = open("/dev/null", O_WRONLY);
