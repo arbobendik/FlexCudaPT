@@ -9496,13 +9496,15 @@ def mirrored_cameras():
             heights = data.latitude_min, data.latitude_max
             data.latitude_min, data.latitude_max = -heights[1], -heights[0]
             due = picture(**asked)[::-1]
+            # Light paths add to the picture in the order they come: one camera drawn twice differs in its last bits,
+            # and so may the mirrored one's; all else is the same to the bit
+            twice = float(abs(picture(**asked)[::-1] - due).max()) if case == 'bidirectional' else 0
             data.shift_y, data.dof.aperture_rotation = -data.shift_y, -data.dof.aperture_rotation
             data.latitude_min, data.latitude_max = heights
             off = float(abs(seen - due).max())
-            print('MIRRORED', preferences.device, case, scale, above, seen.mean(), due.mean(), off, flush=True)
-            # Light paths add to the picture in the order they come, no two pictures alike in their last bits
-            assert due.max() > 0.5 and off <= 1e-5 * (case == 'bidirectional'), ('mirrored', preferences.device, case,
-                scale, above, off)
+            print('MIRRORED', preferences.device, case, scale, above, seen.mean(), due.mean(), off, twice, flush=True)
+            assert due.max() > 0.5 and twice < 1e-5 and off <= 1e-5 * (twice > 0), ('mirrored', preferences.device,
+                case, scale, above, off, twice)
         return seen
 
     data.angle, data.shift_x, data.shift_y = 1.2, 0.05, 0.1
