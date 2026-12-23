@@ -630,6 +630,23 @@ inline float4 boundingSphere(const Loaded& loaded) {
         std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z) / 2};
 }
 
+// Rays meet a flat lamp before the face it lies on, by FlexKernels' FACE_ROUNDING of the scene's size, as shadow rays
+// end short of it: that length below 0 in its row's radius, and its box grown by it
+inline void offFaces(const Scene& scene, const Loaded& loaded) {
+    if (!flat(loaded.lamps)) return;
+    const float4 sphere = boundingSphere(loaded);
+    const float off = 0x1p-20f * (std::max({std::abs(sphere.x), std::abs(sphere.y), std::abs(sphere.z)}) + sphere.w);
+    for (size_t k = 0; k < loaded.lamps.size(); k += 4) if (flat({&loaded.lamps[k], &loaded.lamps[k] + 4})) {
+        const float below = -off;
+        CHECK(cuMemcpyHtoD((CUdeviceptr)&scene.lamps[k].w, &below, sizeof(below)));
+        OptixAabb box = lampBox(&loaded.lamps[k].x);
+        for (float* low : {&box.minX, &box.minY, &box.minZ}) *low -= 2 * off;
+        for (float* high : {&box.maxX, &box.maxY, &box.maxZ}) *high += 2 * off;
+        CHECK(cuMemcpyHtoD(loaded.bounds + (loaded.instances.back().first + k / 4) * sizeof(OptixAabb), &box,
+            sizeof(box)));
+    }
+}
+
 // BVH rays traverse over the instances of the meshes of vertices by their transforms, each instance's id its first
 // triangle's number in the scene's order: each mesh's BVH built or refit in its own, the instances' anew in top
 inline unsigned long long buildScene(OptixDeviceContext context, const float3* vertices,
@@ -793,6 +810,7 @@ inline void loadScene(OptixDeviceContext context, Scene& scene, Loaded& loaded) 
     receive(&attributes, sizeof(unsigned), 1);
     scene.attributes = upload(read<float4>(attributes));
     receive(&scene.environmentWidth, sizeof(unsigned), 2);
+    offFaces(scene, loaded);
     scene.handle = buildScene(context, scene.vertices, instances, loaded.meshes, OPTIX_BUILD_OPERATION_BUILD,
         loaded.top, loaded);
     loaded.baking.wait(); // The hair tables baked as the rest loaded: each level's rows' and columns' images after them
@@ -914,6 +932,7 @@ inline void updateScene(OptixDeviceContext context, Scene& scene, Loaded& loaded
         const OptixAabb box = lampBox(&loaded.lamps[4 * j].x); // Its box, refit with the rest
         CHECK(cuMemcpyHtoD(loaded.bounds + (loaded.instances.back().first + j) * sizeof(OptixAabb), &box, sizeof(box)));
     }
+    offFaces(scene, loaded);
     scene.handle = buildScene(context, scene.vertices, loaded.instances, loaded.meshes, OPTIX_BUILD_OPERATION_UPDATE,
         loaded.top, loaded);
 }

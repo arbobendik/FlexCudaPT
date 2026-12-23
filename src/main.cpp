@@ -1720,11 +1720,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (!bounded && (view.bidirectional || flat(loaded.lamps))) {
                 const float4 sphere = boundingSphere(loaded);
                 scene.sphereCenter = {sphere.x, sphere.y, sphere.z}, scene.sphereRadius = sphere.w, bounded = true;
-                // Rays too meet a flat lamp before the face it lies on, by FlexKernels' FACE_ROUNDING of that size
-                const float off = -0x1p-20f * (std::max({std::abs(sphere.x), std::abs(sphere.y), std::abs(sphere.z)})
-                    + sphere.w);
-                for (size_t k = 0; k < loaded.lamps.size(); k += 4) if (flat({&loaded.lamps[k], &loaded.lamps[k] + 4}))
-                    CHECK(cuMemcpyHtoD((CUdeviceptr)&scene.lamps[k].w, &off, sizeof(off)));
             }
             if (view.bidirectional && !sphered) { // The light paths' starts by the
                 // power each sends into it: the sky's PI R^2 PI L, the sun's PI R^2 E at irradiance E = power / (4
