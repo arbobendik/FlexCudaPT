@@ -528,7 +528,7 @@ assert len(said) == 1 and said[0][0] == {'WARNING'} and set(said[0][1].split('pl
     "'cells' of 'skipping'", "'geometry' (Pointiness) of 'skipping'", "'wires' of 'skipping group'",
     "'flow' (Factor) of 'skipping'"}, ('skipped nodes', said)
 # So are the settings that change a picture and Flex passes over, a shape's motion blur switched off and passes in a
-# final render alone: an object hidden from kinds of rays, a lamp of fewer bounces than the scene and a displacement
+# final render alone: a lamp hidden from kinds of rays, a lamp of fewer bounces than the scene and a displacement
 # drawn as a bump; and none of a scene without them
 bpy.context.window.scene = passing = new('passing over')
 data = bpy.data.meshes.new('passing over')
@@ -545,13 +545,13 @@ assert named('RENDER') == set(), ('nothing passed over', module['SKIPPED'])
 passing.cycles.film_transparent_glass = True  # Of an opaque film, which it changes nothing of
 assert named('RENDER') == set(), ('glass of an opaque film', module['SKIPPED'])
 passing.render.film_transparent = passing.render.use_motion_blur = passing.view_layers[0].use_pass_emit = True
-shy.visible_diffuse = shy.visible_volume_scatter = shy.cycles.use_deform_motion = False
+shy.visible_diffuse = dim.visible_diffuse = dim.visible_volume_scatter = shy.cycles.use_deform_motion = False
 dim.data.cycles.max_bounces, matte.displacement_method = 2, 'BOTH'
 dim.data.update_tag()
 matte.node_tree.links.new(matte.node_tree.nodes.new('ShaderNodeDisplacement').outputs[0], matte.node_tree.nodes[
     'Material Output'].inputs['Displacement'])
 due = {'the sky behind clear surfaces of a transparent film', 'transparent glass of the film',
-    '1 objects hidden from diffuse rays', '1 objects hidden from volume rays', "the bounces of lamp 'passing lamp'",
+    '1 lamps hidden from diffuse rays', '1 lamps hidden from volume rays', "the bounces of lamp 'passing lamp'",
     "the displacement of 'passing over' (drawn as a bump)"}
 assert named('VIEWPORT') == due, ('passed over', module['SKIPPED'])
 assert named('RENDER') == due | {"the motion blur of the shape of 'passing over' switched off", 'the pass Emission'}, (
@@ -9269,6 +9269,118 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     print('SMOKE ABOVE GLASS', preferences.device, *means, flush=True)
     assert numpy.isclose(*means, rtol=0.02), ('smoke above glass', preferences.device, means)
 lamp.use_soft_falloff = True
+preferences.device = device
+
+# An object hidden from a kind of ray is met by the others alone, on both devices: a wall whose light a floor and fog lose,
+# a card that a mirror and a pane look past. What stands behind it: a lamp's light by the Shadow switch, whatever the
+# lamp's size; the sky by that switch on a matte floor, by the object's own Glossy on metal of any roughness, met and
+# sampled alike, also at the last bounce. Suns of irradiance pi square to their rays light albedo a to a
+hidden = 'visible_diffuse', 'visible_glossy', 'visible_transmission', 'visible_volume_scatter'
+def staged(name, tilt=None, sky=0, samples=256):
+    global scene
+    scene = opened(name, (sky,) * 3)
+    scene.flex_samples, scene.flex_denoise = samples, False
+    scene.camera = add(bpy.data.cameras.new(name), (0, 0, 1))
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 0.1
+    if tilt is not None:
+        sun = add(bpy.data.lights.new(name, 'SUN'), (0, 0, 9), (0, tilt, 0)).data
+        sun.energy, sun.angle = math.pi, 0
+def sheet_of(name, size, at, turned=(0, 0, 0), kind='BsdfDiffuse', socket='Surface', **values):
+    tree = shape(name, lambda bm: bmesh.ops.create_grid(bm, size=size / 2) if socket == 'Surface'
+        else bmesh.ops.create_cube(bm, size=size), at, turned).id_data
+    tree.nodes.remove(tree.nodes['Principled BSDF'])
+    node = tree.nodes.new('ShaderNode' + kind)
+    for key, value in values.items(): node.inputs[key].default_value = value
+    tree.links.new(node.outputs[0], tree.nodes['Material Output'].inputs[socket])
+    return bpy.data.objects[name]
+gray = lambda albedo: (albedo,) * 3 + (1,)
+def told(what, due, within=0.01):  # Of both devices, each named by the one that drew
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        seen = render().mean()
+        assert module['device']() == preferences.device, ('another device drew', module['device']())
+        print('HIDDEN KINDS', module['device'](), what, seen, due, flush=True)
+        assert abs(seen - due) < within * max(due, 0.4), ('hidden kinds', module['device'](), what, seen, due)
+def shown(ob, *kinds, shadow=True):  # Hidden from the kinds alone
+    for kind in hidden: setattr(ob, kind, kind not in kinds)
+    ob.visible_shadow = shadow
+staged('kinds floor', 0.6)
+sheet_of('kinds floor', 20, (0, 0, 0), Color=gray(0.8))
+wall = sheet_of('kinds wall', 4, (-0.3, 0, 0), (0, math.pi / 2, 0), Color=gray(0.8))
+shown(wall, 'visible_diffuse')
+told('floor beside a wall', 0.8 * math.cos(0.6))
+staged('kinds fog', 0.6, samples=1024)
+sheet_of('kinds fog', 0.5, (0, 0, 0), kind='VolumeScatter', socket='Volume', Density=2, Color=gray(1))
+wall = sheet_of('kinds fog wall', 4, (-0.3, 0, 0), (0, math.pi / 2, 0), Color=gray(0.8))
+wall.hide_render, preferences.device = True, 'OPTIX'
+alone, wall.hide_render = render().mean(), False
+shown(wall, 'visible_volume_scatter')
+told('fog beside a wall', alone, 0.02)
+wall.hide_render = True  # Nor is fog under a clear sheet within it, whose back its rays would meet, nor between two
+sheet = sheet_of('kinds fog sheet', 4, (0, 0, 0.5), kind='BsdfGlass', Roughness=0, IOR=1.5)
+shown(sheet, *hidden, shadow=False)
+sheet.visible_camera = False
+told('fog under a clear sheet', alone, 0.02)
+sheet = sheet_of('kinds fog other sheet', 4, (0, 0, -0.5), (math.pi, 0, 0), kind='BsdfGlass', Roughness=0, IOR=1.5)
+shown(sheet, *hidden, shadow=False)
+sheet.visible_camera = False
+told('fog between two clear sheets facing away', alone, 0.02)
+for name, side, kind, own, values in (('mirror', 1, 'BsdfAnisotropic', 'visible_glossy', {}), ('pane', -1, 'BsdfRefraction',
+        'visible_transmission', {'IOR': 1.0001})):  # The cards lit from below, their shadows past what is looked at
+    staged('kinds ' + name, 3 * math.pi / 4)
+    scene.camera.location.z, scene.camera.rotation_euler.x = side, (1 - side) * math.pi / 2
+    sheet_of(f'kinds {name}', 0.12, (0, 0, 0), kind=kind, Roughness=0, Color=gray(1), **values)
+    near = sheet_of(f'kinds {name} near', 1, (0, 0, 3), Color=gray(0.8))
+    sheet_of(f'kinds {name} far', 4, (0, 0, 5), Color=gray(0.4))
+    told(name + ', all seen', 0.8 * math.cos(math.pi / 4))
+    shown(near, own)
+    told(name + ', the near card hidden', 0.4 * math.cos(math.pi / 4))
+staged('kinds sky', sky=1, samples=1024)
+floor = sheet_of('kinds sky floor', 0.12, (0, 0, 0), Color=gray(0.8))
+roof = sheet_of('kinds roof', 400, (0, 0, 3), Color=gray(0))
+for scene.cycles.max_bounces in (0, 12):  # Its light sample alone, then its rays too
+    for shadow, due in ((True, 0), (False, 0.8)):
+        shown(roof, 'visible_diffuse', shadow=shadow)
+        told(f'matte floor, Shadow {shadow}, {scene.cycles.max_bounces} bounces', due)
+floor.hide_render = True
+for roughness in (0, 0.05, 0.5):
+    metal = sheet_of(f'kinds metal {roughness}', 0.12, (0, 0, 0), kind='BsdfAnisotropic', Roughness=roughness, Color=gray(1))
+    for scene.cycles.max_bounces in (0, 12):
+        roof.hide_render, preferences.device = True, 'OPTIX'
+        alone, roof.hide_render = render().mean(), False
+        shown(roof, 'visible_glossy')
+        told(f'metal {roughness}, {scene.cycles.max_bounces} bounces', alone)
+        shown(roof, shadow=False)
+        told(f'metal {roughness}, the roof seen but shadowless, {scene.cycles.max_bounces} bounces', 0)
+    metal.hide_render = True
+staged('kinds lamp', samples=1024)
+sheet_of('kinds lamp floor', 0.12, (0, 0, 0), Color=gray(0.8))
+card = sheet_of('kinds card', 1, (0, 0, 1.5), Color=gray(0))
+lamp = add(bpy.data.lights.new('kinds lamp', 'POINT'), (0, 0, 3)).data
+lamp.energy = 4 * math.pi ** 2 * 9
+for lamp.shadow_soft_size in (0, 0.02, 0.2):
+    for shadow, due in ((True, 0), (False, 0.8)):
+        shown(card, 'visible_diffuse', shadow=shadow)
+        told(f'lamp of radius {lamp.shadow_soft_size:.2f}, Shadow {shadow}', due)
+# A glowing panel hidden from other kinds of rays lights a floor as one seen by all, its light sample alone and with its
+# rays; hidden from diffuse ones not at all
+staged('kinds panel', samples=1024)
+sheet_of('kinds panel floor', 0.12, (0, 0, 0), Color=gray(0.8))
+panel = sheet_of('kinds panel', 1, (0, 0, 1.5), kind='Emission', Color=gray(1), Strength=5)
+for scene.cycles.max_bounces in (0, 12):
+    shown(panel)
+    preferences.device = 'OPTIX'
+    alone = render().mean()
+    assert abs(alone - 0.4933) < 0.01, ('hidden kinds', 'panel', alone)  # 5 * 0.8 by its form factor of 0.12332
+    shown(panel, *hidden[1:])
+    told(f'panel hidden from all but diffuse rays, {scene.cycles.max_bounces} bounces', alone)
+    shown(panel, 'visible_diffuse')
+    told(f'panel hidden from diffuse rays, {scene.cycles.max_bounces} bounces', 0)
+# Two panes at one place, each passing half, pass a quarter, with an object elsewhere hidden from a kind of ray
+staged('kinds panes', 0)
+sheet_of('kinds panes floor', 0.12, (0, 0, 0), Color=gray(0.8))
+for k in (0, 1): sheet_of(f'kinds pane {k}', 1, (0, 0, 1.5), kind='BsdfTransparent', Color=gray(0.5))
+shown(sheet_of('kinds elsewhere', 1, (50, 0, 0), Color=gray(0.8)), 'visible_glossy')
+told('two panes at one place', 0.2)
 preferences.device = device
 
 # What an animation changes of a lamp's shadow, of an object's hiding and color and of a material's pass index, which
