@@ -2675,7 +2675,7 @@ SKIPPED = {}  # Nodes and outputs Flex does not know, as read, and settings that
 KINDS = 'diffuse', 'glossy', 'transmission', 'volume_scatter'  # Of rays an object may be hidden from
 # The passes a final render gives beside its picture, by the view layer's setting: name, channels and kind, as Blender's
 # own engine has them
-PASSES = {'use_pass_z': ('Depth', 'Z', 'VALUE')}
+PASSES = {'use_pass_z': ('Depth', 'Z', 'VALUE'), 'use_pass_emit': ('Emission', 'RGB', 'COLOR')}
 def unread(depsgraph, hidden, limited):  # Of the scene's such settings, those it has: the kinds each object is hidden
     # from and the lamps of fewer bounces than its own given; motion blur's and passes a final render's alone
     render, layer = depsgraph.scene.render, getattr(depsgraph, 'view_layer', None)
@@ -4878,9 +4878,11 @@ class Flex(bpy.types.RenderEngine):
             [*pool.map(lambda rows: numpy.multiply(shown[rows], 1 / count, out=pixels[rows]), chunks(len(pixels)))]
             # The next batch asked for before this one is shown, the renderer tracing it meanwhile into the sums,
             # read already
-            for name, *_ in given:  # The first sample's depth, 1e10 where it met nothing
-                depth = self.told_passes[0][y:y + result.resolution_y, x:x + result.resolution_x, 3]
-                result.layers[0].passes[name].rect.foreach_set(numpy.where(depth, depth, numpy.float32(1e10)).ravel())
+            for name, *_ in given:  # The first sample's depth, 1e10 where it met nothing; the samples' mean of light
+                told = self.told_passes[0][y:y + result.resolution_y, x:x + result.resolution_x]
+                told = numpy.where(told[..., 3], told[..., 3], numpy.float32(1e10)) if name == 'Depth' else \
+                    told[..., :3] / numpy.float32(count)
+                result.layers[0].passes[name].rect.foreach_set(told.ravel())
             asked = not self.test_break()
             if asked: ask(min(count, RENDER_SAMPLES))
             result.layers[0].passes['Combined'].rect.foreach_set(pixels.ravel())
