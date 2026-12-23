@@ -4165,7 +4165,10 @@ class Flex(bpy.types.RenderEngine):
             solid = opaque and scalar(5) == 0 and not any(len(surface) > k and marks(surface[k], name)
                 for k, name in ((13, 'TRANSLUCENT'), (20, 'HAIR')))
             hints[first] = max(emitted, 1e-6 if isinstance(surface[4], tuple) else 0)
-            return hints[first], first, int(opaque) | (64 * int(caster)) | (128 * int(solid))
+            # One that shadow rays pass otherwise than paths, by Is Shadow Ray
+            told = any(op[0] & CODE == CODES['LIGHT_PATH'] and push[1] == SHADOW_RAY for push, op in zip(ops[first:],
+                ops[first + 1:]))
+            return hints[first], first, int(opaque) | 64 * int(caster) | 128 * int(solid) | 256 * int(told)
         spared = set()  # Glass whose bent normal leaves its caustics to paths, by its first step
         rows = {None: program(GRAY)}  # Rows of the surface each material renders; an empty slot renders gray
         subsurface = set()  # Materials whose subsurface scattering asked for their object's closedness: on open objects
@@ -4230,8 +4233,8 @@ class Flex(bpy.types.RenderEngine):
         # their boxes' centers and whether volume objects; their rows, which a linked duplicate or strands don't pipe
         varying = set()  # Those whose volume varies, bounded inside where they are: moved, exported anew
         # For the mark of fog that samples the sky: the scattering volumes, the clear sheets that pass no shadow ray and
-        # their meshes, and whether anything may pass one that it stops for a path's ray, as only a surface may that
-        # does not stop them all, or a lamp
+        # their meshes, and whether any object passes one that it stops for a path's ray: by casting no shadow or by its
+        # program, not a cutout or a lamp, which both kinds of rays pass alike
         fogs, sheets, clear, leaks = [], [], set(), []
         cuts = {}  # What each material of each object was cut over
         members = functools.cache(lambda collection: {name for ob in collection.all_objects for name in (ob.name, *(
@@ -4255,7 +4258,7 @@ class Flex(bpy.types.RenderEngine):
                 or rows.setdefault(variant(material), shaded_row(material)) for material in [slot.material
                 for slot in ob.material_slots] or [None]]
             current.clear()
-            leaks.append(not ob.visible_shadow or not all(int(row[2]) & 1 for row in shades))
+            leaks.append(not ob.visible_shadow or any(int(row[2]) & 256 for row in shades))
             if shaded or (key := ('STRANDS', ob.name)) in entries:  # Its rows alone, or its strands piped once
                 return shaded or record(~i, instance, ob, entries[key], media=spaces[key])
             paths, counts, index, uvs, colors = [], [], [], [], []  # Per path or object its points and radius, per
@@ -4550,7 +4553,6 @@ class Flex(bpy.types.RenderEngine):
                 shades = [rows.get((slot.material, ob.name), rows.get(variant(slot.material)))
                     for slot in slotted(ob)] or [rows[None]]
             if ob.type == 'LIGHT':  # Lights shine down -z
-                leaks.append(True)
                 light = ob.data
                 # A sphere's radius, unscaled as Cycles', else an area light's half axes, x and y, in the world, its
                 # front facing -(a x b), and the area of either; a sun's sphere SUN_FAR away along +z, never
@@ -4636,7 +4638,7 @@ class Flex(bpy.types.RenderEngine):
             materials.append(tabled(shades, ob, i in volumes and not ob.visible_shadow)[index])
             if veil(ob) and ob.type == 'MESH' and not closed(ob, ob.data): materials[-1][:, 3] += 16384  # Bit 14: open
             stops = [int(row[2]) & 1 for row in shades]
-            leaks.append(not ob.visible_shadow or not all(map(max, stops, alone)))
+            leaks.append(not ob.visible_shadow or any(int(row[2]) & 256 for row in shades))
             if all(stops) and not leaks[-1] and not all(int(row[2]) & 128 for row in shades):
                 clear.add(key), sheets.append(around(instance, ob))
             if i in volumes:  # A volume alone, no surface bounding it: bit 16, its faces the walk's second slot's alone

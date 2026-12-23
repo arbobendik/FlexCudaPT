@@ -11017,7 +11017,7 @@ walled()
 # Fog samples a mapped sky at its scattering vertices, FOG_SKY, but where nothing in the scene may pass a shadow ray it
 # stops for a path's ray and the fog is in a closed body that passes none or right under a clear sheet that passes none,
 # as sea under its surface: not under a sheet too high or too small or under a room's ceiling, not beside a pane clear
-# to shadow rays alone, an object that casts no shadow or a lamp, nor in the open. Subsurface scattering in a whole skin
+# to shadow rays alone or an object that casts no shadow, nor in the open. Subsurface scattering in a whole skin
 # samples none either, and a world of one color has none to sample
 def under_sky(name):  # The scene, opened under a mapped sky, bright above, black below, its fog a unit deep up to 0
     global scene
@@ -11074,6 +11074,10 @@ def fog_sky_marks():
     lamp.data.use_shadow = False
     seen['lamp'] = sampled()
     bpy.data.objects.remove(lamp)
+    leaf = shape('fog leaf', sheet, (5, 0, 0))  # A cutout, which paths and shadow rays pass alike
+    leaf.inputs['Alpha'].default_value = 0.5
+    seen['leaf'] = sampled()
+    bpy.data.objects.remove(bpy.data.objects['fog leaf'])
     pane = shape('fog pane', sheet, (5, 0, 0)).id_data  # Clear to shadow rays alone, anywhere in the scene
     mixed, black, clear, rays = (pane.nodes.new('ShaderNode' + kind) for kind in ('MixShader', 'BsdfDiffuse',
         'BsdfTransparent', 'LightPath'))
@@ -11100,14 +11104,14 @@ def fog_sky_marks():
     scene.world.node_tree.links.remove(scene.world.node_tree.nodes['Background'].inputs['Color'].links[0])
     seen['plain sky'] = sampled()
     scene, bpy.context.window.scene = shown, kept
-    due = {'open', 'high', 'narrow', 'shadowless', 'Transmission Weight', 'Alpha', 'IOR', 'lamp', 'pane', 'uncovered',
+    due = {'open', 'high', 'narrow', 'shadowless', 'Transmission Weight', 'Alpha', 'IOR', 'pane', 'uncovered',
         'thin skin'}
     assert {name for name, mark in seen.items() if mark} == due, ('fog sky marks', seen)
 fog_sky_marks()
 
 # A pool of fog under water sends a mapped sky's light back alike with the mark and without, within four errors of the
 # mean of their pixels' differences, itself under 1%, on both backends, also through a hole in the water, whose fog the
-# sky's samples reach: without them noisier, no darker
+# sky's samples reach, a soft lamp above it, which both kinds of rays pass: without them noisier, no darker
 def covered_pool():
     global scene
     shown, kept, device, rule = scene, bpy.context.window.scene, preferences.device, flex.shaded_fog
@@ -11122,6 +11126,9 @@ def covered_pool():
             context='FACES')
     for name, create in (('whole', grid), ('holed', holed)):
         water(shape('pool ' + name, create, (0, 0, 0.02)))
+        if name == 'holed':
+            lamp = add(bpy.data.lights.new('pool', 'POINT'), (0, 0, 1)).data
+            lamp.energy, lamp.shadow_soft_size = 0.1, 0.2
         for preferences.device in ('OPTIX', 'VULKAN'):
             pictures = []
             for flex.shaded_fog in (lambda *given: False, rule):
