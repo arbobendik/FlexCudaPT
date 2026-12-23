@@ -4087,9 +4087,10 @@ for device in ('OPTIX', 'VULKAN'):
     seen = render()
     assert abs(seen - 1).max() < 1e-4, ('ball', device, seen.min(), seen.max(), seen.mean())
 # Nor do long thin faces, whose corners tell a hit's distance worst: a rod and a cable 0.1 thick, of faces 1 : 100 and
-# 1 : 1000, long in the mesh or by the object's scale and turned by the object, or long and turned in the mesh, each seen
-# aslant from three sides, white without bounces and clear in the two its faces take, through a transparent pane, as the
-# camera's own hits are taken from the corners
+# 1 : 1000, long in the mesh or by the object's scale and turned by the object, or long and turned in the mesh, or
+# sheared by its parent, or scaled to reach just under and just over the 64 up to which rays start by the instance's
+# size, each seen aslant from three sides, white without bounces and clear in the two its faces take, through a
+# transparent pane, as the camera's own hits are taken from the corners
 def thin_faces():
     global scene
     scene = new('thin', sky=(1, 1, 1))
@@ -4102,21 +4103,29 @@ def thin_faces():
     tree = shape('thin pane', lambda bm: bmesh.ops.create_grid(bm, size=0.5), (0, 0, 0)).id_data
     pane = bpy.data.objects['thin pane']
     tree.links.new(tree.nodes.new('ShaderNodeBsdfTransparent').outputs[0], tree.nodes['Material Output'].inputs['Surface'])
-    cube, missed = rod.data, []
+    cube, missed, rod.parent = rod.data, [], bpy.data.objects.new('thin', None)
+    # Its thickness adds 0.2
+    under, over = (size / 0.05 / sum(map(abs, turned.to_3x3().col[0])) for size in (63.5, 64))
+    sheared = turned @ Matrix(((1, 0.7, 0.4, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1)))
     for preferences.device in ('OPTIX', 'VULKAN'):
         for clear in (False, True):
             surface['Transmission Weight'].default_value, scene.cycles.max_bounces = clear, 2 * clear
             surface['Roughness'].default_value, surface['IOR'].default_value = not clear, 1.0001 if clear else 1
-            for length, way in ((100, 'mesh'), (1000, 'mesh'), (1000, 'scaled'), (100, 'applied'), (1000, 'applied')):
+            for length, way in ((100, 'mesh'), (1000, 'mesh'), (1000, 'scaled'), (100, 'applied'), (1000, 'applied'),
+                    (100, 'sheared'), (1000, 'sheared'), (under, 'scaled'), (over, 'scaled')):
                 rod.data, long = cube.copy(), Matrix.Diagonal((length, 1, 1, 1))
-                own, rod.matrix_world = {'mesh': (long, turned), 'scaled': (Matrix(), turned @ long),
-                    'applied': (turned @ long, Matrix())}[way]
+                own, rod.matrix_parent_inverse = {'mesh': (long, turned), 'scaled': (Matrix(), turned @ long),
+                    'applied': (turned @ long, Matrix()), 'sheared': (Matrix(), sheared @ long)}[way]
                 rod.data.transform(own)
                 for toward in ((0.3, 0.4, 1), (-0.9, 0.2, 1), (0.1, -0.8, 1)):
                     aim = (turned.to_3x3() @ Vector(toward)).normalized()
                     facing = aim.to_track_quat('Z', 'Y').to_matrix().to_4x4()
+                    at = turned @ Vector((0.13, 0, 0.05))
                     for ob, away in ((pane, 2), (scene.camera, 3)):
-                        ob.matrix_world = Matrix.Translation(turned @ Vector((0.13, 0, 0.05)) + away * aim) @ facing
+                        ob.matrix_world = Matrix.Translation(at + away * aim) @ facing
+                    scene.view_layers[0].update()  # The rod is there, as a ray that misses it reads the sky's 1 too
+                    met = scene.ray_cast(scene.view_layers[0].depsgraph, at + aim, -aim)
+                    assert met[4] and met[4].name == 'thin' and (met[1] - at).length < 1e-3, ('thin', length, way, *met)
                     seen = render()
                     print('THIN FACES', module['device'](), 'clear' if clear else 'white', length, way,
                         toward, seen.min(), seen.mean(), flush=True)
