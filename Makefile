@@ -51,9 +51,11 @@ SHADER_SOURCES := src/shaders/renderer.cu src/shaders/renderer.h src/shaders/ada
 # renderer.cu under the macros its variant's name holds
 build/%.ptx: $(SHADER_SOURCES)
 	mkdir -p build
-	$(NVCC) $(PTXFLAGS) $(if $(findstring extended,$*),-DEXTENDED) $(if $(findstring standin,$*),-DSTANDIN) \
-		$(if $(findstring regen,$*),-DREGEN_MODULE) $(if $(findstring wave,$*),-DWAVE_MODULE) \
-		$(if $(findstring bdpt,$*),-DBDPT_MODULE) $(if $(findstring occlusion,$*),-DOCCLUSION_STEP) $< -o $@
+	$(NVCC) $(PTXFLAGS) $(if $(findstring extended,$*),-DEXTENDED) \
+		$(if $(findstring mapped,$*),-DEXTENDED -DMAPPED_CASTERS) \
+		$(if $(findstring standin,$*),-DSTANDIN) $(if $(findstring regen,$*),-DREGEN_MODULE) \
+		$(if $(findstring wave,$*),-DWAVE_MODULE) $(if $(findstring bdpt,$*),-DBDPT_MODULE) \
+		$(if $(findstring occlusion,$*),-DOCCLUSION_STEP) $< -o $@
 build/noise.ptx: src/shaders/noise.cu $(SHADER_SOURCES)
 	mkdir -p build
 	$(NVCC) $(PTXFLAGS) $< -o $@ && printf '\0' >> $@
@@ -68,15 +70,17 @@ PTX += gather
 # The paths' sort between a wavefront's launches, a module of its own
 PTX += sortpaths
 PTX += standin extended extended_standin
+# The extended program with the derivatives of a caster's mapped normal, of scenes with one alone
+PTX += mapped
 # The regenerating raygen and walk alone, a module of their own beside each tier's
 PTX += regen extended_regen
 # The wave raygen and walk alone, a module of its own, compiled by a renderer only when a view's switch asks
 PTX += wave extended_wave
 # The bidirectional raygen alone, a module of its own, compiled by a renderer only for a bidirectional view
 PTX += bdpt extended_bdpt
-# Both for scenes with ambient occlusion, whose step calls out of the shading: OptiX copies what calls or traces at each
+# Those of scenes with ambient occlusion, whose step calls out of the shading: OptiX copies what calls or traces at each
 # of its calls, so that the step in the extended ones made each walk ten times as long in every scene that takes them
-PTX += extended_standin_occlusion extended_bdpt_occlusion
+PTX += extended_standin_occlusion extended_bdpt_occlusion mapped_standin_occlusion
 # A file's bytes as an array of the name and their count, as xxd -i declares them, but left to the assembler: as numbers,
 # the shaders took the compiler 12 GB
 EMBED = printf 'extern unsigned char $1[];\nunsigned $1_len = %u;\n__asm__(".pushsection .rodata\\n.balign 16\\n$1: \
@@ -97,6 +101,9 @@ build/vulkan/shaders.h: src/shaders/renderer.slang src/shaders/renderer.h src/sh
 	mkdir -p build/vulkan
 	$(SLANGC) -warnings-disable 41035 -O2 -Isrc/shaders/flexkernels $< -target spirv -o build/vulkan/shaders.spv
 	$(SLANGC) -warnings-disable 41035 -O2 -DEXTENDED -Isrc/shaders/flexkernels $< -target spirv -o build/vulkan/extended.spv
+	# With the derivatives of a caster's mapped normal, of scenes with one alone
+	$(SLANGC) -warnings-disable 41035 -O2 -DEXTENDED -DMAPPED_CASTERS -Isrc/shaders/flexkernels $< -target spirv \
+		-o build/vulkan/mapped.spv
 	# The temporal round's count and queue alone, the second pipeline's, and its queued shifts and reuse alone, the
 	# third's: what each entry reaches
 	$(SLANGC) -warnings-disable 41035 -O2 -Isrc/shaders/flexkernels $< -entry queue -target spirv -o build/vulkan/queue.spv
@@ -111,7 +118,7 @@ build/vulkan/shaders.h: src/shaders/renderer.slang src/shaders/renderer.h src/sh
 		-entry bidirectional -target spirv -o build/vulkan/bdpt.spv
 	$(SLANGC) -warnings-disable 41035 -O2 -DEXTENDED -DBDPT_ENTRY -Isrc/shaders/flexkernels/bdpt \
 		-Isrc/shaders/flexkernels $< -entry bidirectional -target spirv -o build/vulkan/extended_bdpt.spv
-	{ $(foreach n,shaders extended queue extended_queue temporal extended_temporal bdpt extended_bdpt, \
+	{ $(foreach n,shaders extended mapped queue extended_queue temporal extended_temporal bdpt extended_bdpt, \
 		$(call EMBED,build_$n_ptx,build/vulkan/$n.spv);) $(foreach n,start sweep, \
 		$(call EMBED,build_noise_$n_spv,src/shaders/flexkernels/noise-$n.spv);) } > $@
 	printf '#define build_standin_ptx build_shaders_ptx\n' >> $@ # Its own stand-in: Vulkan has no inlining to undo
@@ -120,6 +127,8 @@ build/vulkan/shaders.h: src/shaders/renderer.slang src/shaders/renderer.h src/sh
 	printf '#define build_extended_standin_ptx_len build_extended_ptx_len\n' >> $@
 	printf '#define build_extended_standin_occlusion_ptx build_extended_ptx\n' >> $@ # Nor of ambient occlusion's
 	printf '#define build_extended_standin_occlusion_ptx_len build_extended_ptx_len\n' >> $@
+	printf '#define build_mapped_standin_occlusion_ptx build_mapped_ptx\n' >> $@
+	printf '#define build_mapped_standin_occlusion_ptx_len build_mapped_ptx_len\n' >> $@
 	printf '#define build_extended_bdpt_occlusion_ptx build_extended_bdpt_ptx\n' >> $@
 	printf '#define build_extended_bdpt_occlusion_ptx_len build_extended_bdpt_ptx_len\n' >> $@
 	# The Scene the shaders read, member by member at renderer.h's offsets
