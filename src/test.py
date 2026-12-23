@@ -3936,7 +3936,7 @@ def filled():
             print(free.value >> 20)"""), stdout=subprocess.PIPE, check=True).stdout
         os.environ['FLEX_HELD'] = str(max(int(free) - spare, 0))
     alone = rendered()
-    for spare in (2000, 1700, 1400, 1100, 800):  # Until the stacks no longer fit
+    for spare in range(2000, 0, -150):  # Until the stacks no longer fit
         spared(spare)
         with Printed() as said: code.InteractiveInterpreter(dict(rendered=rendered)).runsource('rendered()')
         if 'Error' in said.text: break
