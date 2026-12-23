@@ -2429,8 +2429,8 @@ assert numpy.array_equal(switched, numpy.array(shot().pixels)) and not numpy.arr
     'device switch'
 preferences.device = device
 
-# Glass whose normal is bumped leaves its caustics to paths: the report names it while High Fidelity Caustics is on, not
-# while it is off, nor glass of the mesh's own normal
+# Glass bumped by a step of no derivatives here, a Voronoi's, leaves its caustics to paths: the report names it while High
+# Fidelity Caustics is on, not while it is off, nor glass of the mesh's own normal
 bent = new('bent glass')
 data, bm = bpy.data.meshes.new('bent sheet'), bmesh.new()
 bmesh.ops.create_grid(bm, size=1), bm.to_mesh(data)
@@ -2438,14 +2438,60 @@ bent.collection.objects.link(bpy.data.objects.new('bent sheet', data))
 data.materials.append(pane := bpy.data.materials.new('bent glass'))
 principled, bump = pane.node_tree.nodes['Principled BSDF'], pane.node_tree.nodes.new('ShaderNodeBump')
 principled.inputs['Transmission Weight'].default_value, principled.inputs['Roughness'].default_value = 1, 0
-pane.node_tree.links.new(pane.node_tree.nodes.new('ShaderNodeTexNoise').outputs[0], bump.inputs['Height'])
+pane.node_tree.links.new(pane.node_tree.nodes.new('ShaderNodeTexVoronoi').outputs[0], bump.inputs['Height'])
 def named(manifold):  # Whether the export's report names the glass
     bpy.context.window.scene = bent
     exported(manifold=manifold)
     return any('High Fidelity Caustics' in text and "'bent glass'" in text for text in flex.SKIPPED)
 assert not named(1), 'glass of its mesh\'s normal, whose caustics are searched, not named'
 pane.node_tree.links.new(bump.outputs['Normal'], principled.inputs['Normal'])
-assert named(1) and not named(0), 'bumped glass named as path traced while caustics are searched'
+assert named(1) and not named(0), 'glass bumped by a Voronoi named as path traced while caustics are searched'
+bpy.context.window.scene = scene
+
+# A glass sheet whose normal an image maps: a caster of SMS, marked, its normal's steps ended by the map's, while
+# caustics are on; none while they are off, nor a diffuse one, nor one bumped, by a noise of its object's coordinates
+bumped = new('bumped caster')
+data, bm = bpy.data.meshes.new('bumped sheet'), bmesh.new()
+bmesh.ops.create_grid(bm, size=1), bm.to_mesh(data)
+bumped.collection.objects.link(bpy.data.objects.new('bumped sheet', data))
+data.materials.append(glass := bpy.data.materials.new('bumped glass'))
+nodes, links, principled = glass.node_tree.nodes, glass.node_tree.links, glass.node_tree.nodes['Principled BSDF']
+principled.inputs['Transmission Weight'].default_value, principled.inputs['Roughness'].default_value = 1, 0.025
+links.new((bump := nodes.new('ShaderNodeBump')).outputs['Normal'], principled.inputs['Normal'])
+links.new((noise := nodes.new('ShaderNodeTexNoise')).outputs['Fac'], bump.inputs['Height'])
+links.new(nodes.new('ShaderNodeTexCoord').outputs['Object'], noise.inputs['Vector'])
+def casting(manifold=1):  # The sheet's marks as a caster and as one of a bent normal, and the steps LAST ends one at
+    bpy.context.window.scene = bumped
+    engine = exported(manifold=manifold)
+    steps = engine.requests.getvalue()
+    codes = numpy.frombuffer(steps, '<u4', 4 * struct.unpack('<11I', steps[:44])[2], 44)[::4]
+    return max(int(row[1]) & (flex.CASTER | flex.MAPPED) for row in engine.shape[1]), [[*flex.OPS][c & 255]
+        for c in codes if c & flex.LAST]
+assert casting() == (0, []), 'bumped glass, whose caustics paths carry at less noise, no caster'
+assert casting(0) == (0, []), 'bumped glass as any surface with caustics off'
+links.new((mapping := nodes.new('ShaderNodeNormalMap')).outputs['Normal'], principled.inputs['Normal'])
+links.new((waves := nodes.new('ShaderNodeTexImage')).outputs['Color'], mapping.inputs['Color'])
+waves.image = bpy.data.images.new('waves', 8, 8, float_buffer=True, is_data=True)
+assert casting() == (flex.CASTER | flex.MAPPED, ['NORMAL_MAP']), 'glass of a normal map read linearly a caster'
+links.new(mapping.outputs['Normal'], bump.inputs['Normal'])
+links.new(bump.outputs['Normal'], principled.inputs['Normal'])
+assert casting() == (0, []), 'glass bumped over a normal map no caster'
+links.new(mapping.outputs['Normal'], principled.inputs['Normal'])
+waves.interpolation = 'Closest'
+assert casting() == (0, []), 'glass of a normal map in steps no caster'
+waves.interpolation = 'Linear'
+principled.inputs['Transmission Weight'].default_value = 0
+assert casting() == (0, []), 'normal mapped diffuse sheet no caster'
+principled.inputs['Transmission Weight'].default_value = 1
+# And mixed by Is Shadow Ray with a Transparent, as water is made clear to light samples: paths meet the glass alone, so
+# no closures are kept and it casts; by Is Camera Ray, which paths tell apart, it is a mix and casts none
+links.new(principled.outputs[0], (clear := nodes.new('ShaderNodeMixShader')).inputs[1])
+links.new(nodes.new('ShaderNodeBsdfTransparent').outputs[0], clear.inputs[2])
+links.new(clear.outputs[0], nodes['Material Output'].inputs['Surface'])
+links.new((rays := nodes.new('ShaderNodeLightPath')).outputs['Is Shadow Ray'], clear.inputs[0])
+assert casting() == (flex.CASTER | flex.MAPPED, ['NORMAL_MAP']), 'glass clear to shadow rays alone a caster'
+links.new(rays.outputs['Is Camera Ray'], clear.inputs[0])
+assert casting() == (0, []), 'glass clear to camera rays no caster'
 bpy.context.window.scene = scene
 # Mips: a diffuse plane of a checker of single texels, 1024 a side over 100 units, under a sky of one, seen 10 degrees
 # below the horizon from a unit above at 4 samples. Its far rows, where a pixel spans tens of texels, read its base
@@ -10126,6 +10172,106 @@ for preferences.device in ('OPTIX', 'VULKAN'):
         for scene.flex_manifold, scene.flex_samples in ((False, 4096), (True, 256)): means.append(render().mean())
         print('SMOKE ABOVE GLASS', preferences.device, lamp.use_soft_falloff, *means, flush=True)
         assert numpy.isclose(*means, rtol=0.02), ('smoke above glass', preferences.device, lamp.use_soft_falloff, means)
+# So does glass whose normal an image maps, waves read cubically: on and off of one mean, at a sixteenth of the samples
+# on's noise between neighbouring pixels lower; a view wider than a tile, whose tiles leave no pixel out, also beside a
+# material that reads Ambient Occlusion, for which one built-in program holds both
+box.hide_render = bpy.data.objects['guesses sheet'].hide_render = True
+waved = shape('guesses waves', lambda bm: bmesh.ops.create_grid(bm, size=1, calc_uvs=True), (0, 0, 0.5))
+waved.inputs['Transmission Weight'].default_value, waved.inputs['Roughness'].default_value = 1, 0.05
+nodes, links = waved.id_data.nodes, waved.id_data.links
+links.new((bent := nodes.new('ShaderNodeNormalMap')).outputs['Normal'], waved.inputs['Normal'])
+links.new((read := nodes.new('ShaderNodeTexImage')).outputs['Color'], bent.inputs['Color'])
+read.interpolation, read.image = 'Cubic', bpy.data.images.new('guesses waves', 64, 64, float_buffer=True, is_data=True)
+y, x = numpy.mgrid[:64, :64] * math.pi / 32
+slopes = numpy.stack((-0.1 * numpy.cos(2 * x + y), -0.1 * numpy.sin(2 * y - x), numpy.ones((64, 64))), 2)
+slopes /= numpy.linalg.norm(slopes, axis=2, keepdims=True)
+read.image.pixels.foreach_set(numpy.dstack((slopes / 2 + 0.5, numpy.ones((64, 64)))).astype('f').ravel())
+read.image.update()
+recess = shape('guesses recess', lambda bm: bmesh.ops.create_grid(bm, size=0.1), (0, 0, -5))  # Below the floor
+recess.id_data.links.new(recess.id_data.nodes.new('ShaderNodeAmbientOcclusion').outputs['Color'],
+    recess.inputs['Base Color'])
+recess = bpy.data.objects['guesses recess']
+recess.hide_render = True
+scene.render.resolution_x = scene.render.resolution_y = 96
+for preferences.device in ('OPTIX', 'VULKAN'):
+    means, noises = [], []
+    for scene.flex_manifold, scene.flex_samples in ((False, 4096), (True, 256)):
+        pixels = render(size=96).mean(2)
+        means.append(pixels.mean()), noises.append(numpy.diff(pixels).var())
+    print('MAPPED CAUSTIC', preferences.device, means, noises, flush=True)
+    assert numpy.isclose(*means, rtol=0.02) and 0 < noises[1] < noises[0], ('caustic of a mapped normal',
+        preferences.device, means, noises)
+    recess.hide_render = False
+    dimmed, recess.hide_render = render(size=96).mean(2), True
+    apart = numpy.abs(dimmed - pixels).reshape(4, 24, 4, 24).mean((1, 3)).max() / means[1]
+    print('MAPPED CAUSTIC beside occlusion', preferences.device, dimmed.mean(), apart, flush=True)
+    assert numpy.isclose(dimmed.mean(), means[1], rtol=0.02) and apart < 0.1, ('a mapped normal beside occlusion',
+        preferences.device, dimmed.mean(), means, apart)
+scene.render.resolution_x = scene.render.resolution_y = SIZE
+# Glass whose normal reads Is Shadow Ray exports and keeps its caustic, a path's; and 1.5 mm off the floor a bump's own
+# slope is met, a tilt of 0.3 that turns the lamp's light, not the third of it that half a step gives there
+less = nodes.new('ShaderNodeMath')
+links.new(nodes.new('ShaderNodeLightPath').outputs['Is Shadow Ray'], less.inputs[1])
+less.operation, less.inputs[0].default_value = 'SUBTRACT', 1
+links.new(less.outputs[0], bent.inputs['Strength'])
+tilted = shape('guesses tilt', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0.0015))
+tilted.inputs['Transmission Weight'].default_value, tilted.inputs['Roughness'].default_value = 1, 0.05
+place, apart, slope, bump = [tilted.id_data.nodes.new(f'ShaderNode{kind}')
+    for kind in ('TexCoord', 'SeparateXYZ', 'Math', 'Bump')]
+slope.operation, slope.inputs[1].default_value, bump.inputs['Distance'].default_value = 'MULTIPLY', 0.3, 1
+bump.inputs['Strength'].default_value = 1
+for output, input in ((place.outputs['Object'], apart.inputs[0]), (apart.outputs['X'], slope.inputs[0]),
+        (slope.outputs[0], bump.inputs['Height']), (bump.outputs[0], tilted.inputs['Normal'])):
+    tilted.id_data.links.new(output, input)
+for shown, hid in (('waves', 'tilt'), ('tilt', 'waves')):
+    bpy.data.objects['guesses ' + shown].hide_render, bpy.data.objects['guesses ' + hid].hide_render = False, True
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        means = []
+        for scene.flex_manifold, scene.flex_samples in ((False, 4096), (True, 256)): means.append(render().mean())
+        print('MAPPED CAUSTIC', shown, preferences.device, *means, flush=True)
+        assert numpy.isclose(*means, rtol=0.02), ('caustic of a normal by ray kind, or near', shown,
+            preferences.device, means)
+links.remove(bent.inputs['Strength'].links[0])
+bpy.data.objects['guesses tilt'].hide_render = True
+# Under a fine relief a caustic's trials end before they find it again, and the paths that meet the lamp bring what is
+# missing, or each of its caustics would count twice or half: of one mean with paths alone through waves of 16 turns and
+# through 4608 facets, which wavefronts walk too, each path's way through the glass kept between their launches; so too
+# past a sheet half clear between floor and glass, which a path passes straight, its way still counted from the floor
+slopes = numpy.stack((-0.4 * numpy.cos(16 * x), -0.4 * numpy.sin(16 * y), numpy.ones((64, 64))), 2)
+slopes /= numpy.linalg.norm(slopes, axis=2, keepdims=True)
+read.image.pixels.foreach_set(numpy.dstack((slopes / 2 + 0.5, numpy.ones((64, 64)))).astype('f').ravel())
+read.image.update()
+def faceted(bm):
+    bmesh.ops.create_grid(bm, x_segments=48, y_segments=48, size=1)
+    for v in bm.verts: v.co.z = 0.01 * math.sin(41 * v.co.x + 17 * v.co.y) * math.cos(37 * v.co.y)
+glass = shape('guesses facets', faceted, (0, 0, 0.5))
+glass.inputs['Transmission Weight'].default_value, glass.inputs['Roughness'].default_value = 1, 0.05
+veil = shape('guesses veil', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0.25))
+veil.inputs['Alpha'].default_value, veil.inputs['Specular IOR Level'].default_value = 0.5, 0
+scene.render.use_persistent_data, flex.Flex.answer = True, counted
+for shown, hid, veiled in (('waves', 'facets', False), ('facets', 'waves', False), ('facets', 'waves', True)):
+    bpy.data.objects['guesses ' + shown].hide_render, bpy.data.objects['guesses ' + hid].hide_render = False, True
+    bpy.data.objects['guesses veil'].hide_render = not veiled
+    for preferences.device, wave in (('OPTIX', 'off'), ('OPTIX', '8'), ('VULKAN', 'off')):
+        if wave == '8' and shown == 'waves': continue  # Launched by tiles, never waved
+        means, os.environ['FLEX_WAVE'] = [], wave
+        scene.render.use_persistent_data = False
+        render()
+        scene.render.use_persistent_data = True
+        # Off, on, then off again in what was exported on
+        for scene.flex_manifold, scene.flex_samples in ((False, 4096), (True, 1024), (False, 4096)):
+            began = time.time()
+            while True:  # Until the wave module it began walks the view, each time anew
+                scene.camera.data.angle += 1e-5
+                means.append(render().mean())
+                if wave == 'off' or answers[-1][1] or time.time() - began > 180: break
+                means.pop()
+                time.sleep(2)
+        print('CAPPED CAUSTIC', shown, veiled, preferences.device, wave, answers[-1][1], *means, flush=True)
+        assert numpy.allclose(means, means[0], rtol=0.02) and (answers[-1][1] > 0) == (wave == '8'), (
+            'caustic of a fine relief', shown, veiled, preferences.device, wave, answers[-1], means)
+os.environ.pop('FLEX_WAVE')
+scene.render.use_persistent_data, flex.Flex.answer = False, untapped
 preferences.device = device
 
 # An object hidden from a kind of ray is met by the others alone, on both devices, but in fog on Vulkan alone: a wall
@@ -10347,8 +10493,8 @@ preferences.device = device
 # A white bumped plane under a sun 3 degrees over the horizon gives back the light it receives, no more: ripples of slopes
 # up to 0.6 light a small white card facing the plane by all the plane sends up, pi of the sun's light on it, so that the
 # card reads 1; path traced and bidirectionally, on both devices, also in a frame where another material's value alone
-# changed, whose export takes the plane's row from the last frame's
-def low_sun():
+# changed, whose export takes the plane's row from the last frame's; of a white metal of roughness 0.3 too
+def low_sun(metal):
     global scene
     shown, kept = scene, bpy.context.window.scene
     scene = opened('low sun', (0, 0, 0))
@@ -10359,8 +10505,8 @@ def low_sun():
     sun.energy, sun.angle = math.pi / math.sin(math.radians(3)), 0
     for name, size, height in (('low sun plane', 400, 0), ('low sun card', 0.02, 1)):
         tree = shape(name, lambda bm: bmesh.ops.create_grid(bm, size=size / 2), (0, 0, height)).id_data
-        white = tree.nodes.new('ShaderNodeBsdfDiffuse')
-        white.inputs['Color'].default_value = 1, 1, 1, 1
+        white = tree.nodes.new('ShaderNodeBsdfAnisotropic' if metal and not height else 'ShaderNodeBsdfDiffuse')
+        white.inputs['Color'].default_value, white.inputs['Roughness'].default_value = (1, 1, 1, 1), 0.3 * metal
         tree.links.new(white.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
         if height: continue
         place, apart, bump = (tree.nodes.new(f'ShaderNode{kind}') for kind in ('NewGeometry', 'SeparateXYZ', 'Bump'))
@@ -10382,10 +10528,11 @@ def low_sun():
             for frame in (1, 2):
                 seen = numpy.array(bpy.data.images.load(scene.render.frame_path(frame=frame)).pixels).reshape(-1, 4)
                 read.append((module['device'](), scene.flex_light_paths, frame, float(seen[:, :3].mean())))
-                print('LOW SUN', *read[-1], 'due 1', flush=True)
+                print('LOW SUN', 'metal' if metal else 'matte', *read[-1], 'due 1', flush=True)
     module['Flex'].answer, preferences.device, scene, bpy.context.window.scene = was, device, shown, kept
-    assert not fell and all(abs(seen - 1) < 0.02 for *_, seen in read), ('low sun', fell, read)
-low_sun()
+    assert not fell and all(abs(seen - 1) < (0.04 if metal else 0.02) for *_, seen in read), ('low sun',
+        metal, fell, read)
+for metal in (False, True): low_sun(metal)
 
 # What an animation changes of a lamp's shadow, of an object's hiding and color and of a material's pass index, which
 # Blender reports as a change of shading alone, reaches an engine kept from the frame before: all anew, and an object's

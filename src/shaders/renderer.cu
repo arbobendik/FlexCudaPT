@@ -10,13 +10,32 @@
 // exporter finds them enough (its SHALLOW); a scene marked DEEP is drawn by the stand-in's
 #if defined(NATIVE) && defined(NATIVE_OPS0)
 constexpr bool SHALLOW = !HAS_OP(DEEP);
-#elif defined(STANDIN) || defined(REGEN_MODULE) || defined(WAVE_MODULE) || defined(BDPT_MODULE)
+#elif defined(STANDIN) || defined(MAPPED_CASTERS) || defined(REGEN_MODULE) || defined(WAVE_MODULE) || \
+    defined(BDPT_MODULE)
 constexpr bool SHALLOW = false;
 #else
 constexpr bool SHALLOW = true;
 #endif
 constexpr int STACK = SHALLOW ? 40 : 64, SLOTS = SHALLOW ? 16 : 32;
 extern "C" __constant__ Params params;
+#ifdef MAPPED_CASTERS // Launched a tile at a time (main.cpp's TILE), whose threads know their place in the view
+__device__ __forceinline__ uint3 launchIndex() {
+    const uint3 p = optixGetLaunchIndex();
+    return {p.x + params.left, p.y + params.top, p.z};
+}
+__device__ __forceinline__ uint3 launchDimensions() {
+    const uint3 size = optixGetLaunchDimensions();
+    return params.width ? uint3{params.width, params.height, size.z} : size;
+}
+#define optixGetLaunchIndex launchIndex
+#define optixGetLaunchDimensions launchDimensions
+// The share of a sample a launch gives, that of the starting guesses it runs of all, each launch along the same paths
+#define SHARE (params.guesses ? float(params.guesses) / hookScene().settings.manifold : 1)
+#define LATER (params.guess > 0) // Than the sample's first launch, which alone counts it and writes its guides
+#else
+#define SHARE 1
+#define LATER false
+#endif
 constexpr float PI = 3.14159265f;
 constexpr float INV_PI = 0.3183098861837907f;
 #ifdef STANDIN
@@ -376,38 +395,74 @@ __device__ float3 box(float3 n, float blend) {
     if (n.y < (1 - limit) * (n.x + n.z)) return make_float3(ramp(n.x, n.z), 0, 1 - ramp(n.x, n.z));
     return (n * (2 - limit) + make_float3(1, 1, 1) * (limit - 1)) / (2 * limit - 1);
 }
+// The noise below is of numbers and points of floats; in the programs of scenes with a caster of a mapped normal, whose
+// derivatives they take (MAPPED_CASTERS), of either kind, so that no other scene's change
+#ifdef MAPPED_CASTERS
+#define EITHER(...) template <__VA_ARGS__>
+// A value and its derivatives along a point's barycentrics s, t and the length of the segment arriving: the noise
+// below run on it gives its derivatives by its own steps (slope()'s NOISE)
+struct Sloped {
+    float v; float3 d;
+    Sloped() = default;
+    __device__ Sloped(float v, float3 d = make_float3(0, 0, 0)) : v(v), d(d) {}
+};
+struct Sloped3 { Sloped x, y, z; };
+__device__ Sloped operator+(Sloped a, Sloped b) { return {a.v + b.v, a.d + b.d}; }
+__device__ Sloped operator-(Sloped a, Sloped b) { return {a.v - b.v, a.d - b.d}; }
+__device__ Sloped operator-(Sloped a) { return {-a.v, a.d * -1.0f}; }
+__device__ Sloped operator*(Sloped a, Sloped b) { return {a.v * b.v, a.d * b.v + b.d * a.v}; }
+__device__ Sloped operator/(Sloped a, Sloped b) { return {a.v / b.v, (a.d - b.d * (a.v / b.v)) / b.v}; }
+__device__ Sloped& operator+=(Sloped& a, Sloped b) { return a = a + b; }
+__device__ Sloped& operator*=(Sloped& a, Sloped b) { return a = a * b; }
+__device__ bool operator>(Sloped a, float b) { return a.v > b; }
+__device__ bool operator>=(Sloped a, float b) { return a.v >= b; }
+__device__ float floorf(Sloped a) { return floorf(a.v); }
+__device__ Sloped fabsf(Sloped a) { return a.v < 0 ? -a : a; }
+__device__ Sloped fmodf(Sloped a, float b) { return {fmodf(a.v, b), a.d}; }
+__device__ Sloped fminf(Sloped a, float b) { return a.v < b ? a : Sloped(b); }
+__device__ Sloped fmaxf(Sloped a, float b) { return a.v > b ? a : Sloped(b); }
+__device__ Sloped3 operator*(Sloped3 p, float k) { return {p.x * k, p.y * k, p.z * k}; }
+__device__ Sloped3 operator-(Sloped3 p, float3 q) { return {p.x - q.x, p.y - q.y, p.z - q.z}; }
+__device__ Sloped3 make_float3(Sloped x, Sloped y, Sloped z) { return {x, y, z}; }
+#else
+#define EITHER(...)
+using Number = float;
+using Triple = float3;
+#endif
 // Gradient of a lattice point picked by its hash, at the offset f from it
-__device__ float gradient(unsigned h, const float* f, int dims) {
+EITHER(class Number) __device__ Number gradient(unsigned h, const Number* f, int dims) {
     if (dims == 1) return (h & 8 ? -1 : 1) * float(1 + (h & 7)) * f[0];
     if (dims == 2) return (h & 1 ? -1 : 1) * f[(h & 7) >= 4] + (h & 2 ? -2 : 2) * f[(h & 7) < 4];
     if (dims == 3) h &= 15;
-    const float u = f[(h & 31) >= (dims == 3 ? 8 : 24)], v = dims == 3 ? f[h < 4 ? 1 : h == 12 || h == 14 ? 0 : 2]
-        : f[(h & 31) < 16 ? 1 : 2], s = dims == 3 ? 0 : f[(h & 31) < 8 ? 2 : 3];
+    const Number u = f[(h & 31) >= (dims == 3 ? 8 : 24)], v = dims == 3 ? f[h < 4 ? 1 : h == 12 || h == 14 ? 0 : 2]
+        : f[(h & 31) < 16 ? 1 : 2], s = dims == 3 ? Number(0) : f[(h & 31) < 8 ? 2 : 3];
     return (h & 1 ? -u : u) + (h & 2 ? -v : v) + (h & 4 ? -s : s);
 }
-__device__ float fade(float t) { return t * t * t * (t * (t * 6 - 15) + 10); }
+EITHER(class Number) __device__ Number fade(Number t) { return t * t * t * (t * (t * 6 - 15) + 10); }
 // Repeats every 100000, half a cell off past a million, for float precision
-__device__ float wrapped(float x) { return fmodf(x, 100000) + 0.5f * (fabsf(x) >= 1000000); }
+EITHER(class Number) __device__ Number wrapped(Number x) { return fmodf(x, 100000) + 0.5f * (fabsf(x) >= 1000000); }
 // Signed Perlin noise of p's first components and w: lattice gradients blended by faded distances
-__device__ float noise(float3 p, float w, int dims) {
+EITHER(class Triple, class Number) __device__ Number noise(Triple p, Number w, int dims) {
     p = make_float3(wrapped(p.x), wrapped(p.y), wrapped(p.z)), w = wrapped(w);
     if (dims == 3) {
         const float3 low = make_float3(floorf(p.x), floorf(p.y), floorf(p.z));
-        float sum = 0;
+        Number sum = 0;
         for (unsigned corner = 0; corner < 8; ++corner) {
-            const float3 d = make_float3(corner & 1, corner >> 1 & 1, corner >> 2), f = p - low - d;
+            const float3 d = make_float3(corner & 1, corner >> 1 & 1, corner >> 2);
+            const Triple f = p - low - d;
             const unsigned h = jenkins(3, int(low.x) + int(d.x), int(low.y) + int(d.y), int(low.z) + int(d.z)) & 15;
-            const float u = h < 8 ? f.x : f.y, v = h < 4 ? f.y : h == 12 || h == 14 ? f.x : f.z;
-            const float weight = (d.x ? fade(f.x + 1) : 1 - fade(f.x))
+            const Number u = h < 8 ? f.x : f.y, v = h < 4 ? f.y : h == 12 || h == 14 ? f.x : f.z;
+            const Number weight = (d.x ? fade(f.x + 1) : 1 - fade(f.x))
                 * (d.y ? fade(f.y + 1) : 1 - fade(f.y)) * (d.z ? fade(f.z + 1) : 1 - fade(f.z));
             sum += weight * ((h & 1 ? -u : u) + (h & 2 ? -v : v));
         }
         return 0.9820f * sum;
     }
-    const float q[4] = {p.x, p.y, p.z, w}, scales[4] = {0.25f, 0.6616f, 0.9820f, 0.8344f};
-    float sum = 0;
+    const Number q[4] = {p.x, p.y, p.z, w};
+    const float scales[4] = {0.25f, 0.6616f, 0.9820f, 0.8344f};
+    Number sum = 0;
     for (int corner = 0; corner < 1 << dims; ++corner) {
-        float weight = 1, f[4];
+        Number weight = 1, f[4];
         int x[4] = {};
         for (int k = 0; k < dims; ++k) {
             const int b = corner >> k & 1;
@@ -419,22 +474,26 @@ __device__ float noise(float3 p, float w, int dims) {
     return scales[dims - 1] * sum;
 }
 // Fractal noise: octaves up to the detail as fBm, multifractal, hetero terrain, hybrid or ridged multifractal
-__device__ __noinline__ float fractal(float3 p, float3 params, float3 extra, float w, int dims) {
+EITHER(class Triple, class Number) __device__ __noinline__ Number fractal(Triple p, float3 params, float3 extra,
+    Number w, int dims) {
     const float detail = fminf(fmaxf(params.x, 0), 15), roughness = fmaxf(params.y, 0), lacunarity = params.z;
     const float offset = extra.x, gain = extra.y, rmd = detail - floorf(detail);
     const int octaves = int(detail), type = int(extra.z);
     if (type < 2) {
-        float scale = 1, amp = 1, maxamp = 0, sum = 0;
+        float scale = 1, amp = 1, maxamp = 0;
+        Number sum = 0;
         for (int i = 0; i <= octaves; ++i, amp *= roughness, scale *= lacunarity) {
             sum += noise(p * scale, w * scale, dims) * amp;
             maxamp += amp;
         }
-        const float whole = type ? sum : 0.5f * sum / maxamp + 0.5f;
+        const Number whole = type ? sum : 0.5f * sum / maxamp + 0.5f;
         if (rmd == 0) return whole;
         sum += noise(p * scale, w * scale, dims) * amp;
         return whole * (1 - rmd) + (type ? sum : 0.5f * sum / (maxamp + amp) + 0.5f) * rmd;
     }
-    float value = 0, pwr = 1, weight = 1, signal;
+    Number value = 0;
+    float pwr = 1;
+    Number weight = 1, signal;
     switch (type) {
         case 2:
             value = 1;
@@ -563,6 +622,12 @@ __device__ float spline(float t, int k) {
     return k == 0 ? (1 - t) * (1 - t) * (1 - t) / 6 : k == 1 ? (t * t * (3 * t - 6) + 4) / 6
         : k == 2 ? (t * (t * (3 - 3 * t) + 3) + 1) / 6 : t * t * t / 6;
 }
+#ifdef MAPPED_CASTERS
+__device__ float splineSlope(float t, int k) { // Their derivatives
+    return k == 0 ? (t - 1) * (1 - t) / 2 : k == 1 ? t * (3 * t - 4) / 2 : k == 2
+        ? (t * (2 - 3 * t) + 1) / 2 : t * t / 2;
+}
+#endif
 // Texel of the op's image by its extension; RGBA8 as k / 255, sRGB decoded to linear
 __device__ float4 texel(const Scene& scene, const Op& op, unsigned long long image, int x, int y) {
     const int width = op.width & 0xFFFFF, height = op.height & 0xFFFFFF, extension = op.height >> 24 & 3;
@@ -622,6 +687,13 @@ __device__ bool used(unsigned code) {
     return params.ops[code >> 6] >> (code & 63) & 1;
 #endif
 }
+// A caster of a mapped normal: its derivatives' code in the programs of scenes with one alone, the Makefile's mapped
+// and the scene's native
+#ifdef MAPPED_CASTERS
+#define NORMALS_SLOPED used(MAPPED_CASTER)
+#else
+#define NORMALS_SLOPED false
+#endif
 #ifdef EXTENDED // Whether an instance holds strands; a camera with its panorama
 #define STRAND(scene, i) (scene.instances[i].world == STRANDS)
 #define VIEW(camera) camera, camera##Projection
@@ -1021,10 +1093,33 @@ OP op_DIELECTRIC(float3 a, float3 b) { return make_float3(1, 1, 1) * fresnel(fab
 #ifdef NATIVE // The scene's native programs, compiled with it (native.h)
 #include "native.cuh"
 #endif
-// Surface the program resolves to at the point; at a hot call site, counted, and a native program's own code if any
-template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& scene, unsigned program, float3 normal,
-    SlangMatrix<float, 3, 3> tbn, const Point& point, float3 incoming, bool backfacing, const Ray& ray,
-    const Info& info, float material = 0) {
+// Values and slots followed by slope() (Python's), few, as on each thread's stack
+constexpr int SLOPES = 10, SLOPE_SLOTS = 4;
+#ifdef MAPPED_CASTERS
+// Derivatives of a program's values along its point's s, t and the length of the segment arriving (shade() SLOPED):
+// of the stack's and slots' values, of the operands before a step and the stack's height then, the raw normal, and
+// the edge a Bump's shift moves the point along (0 none) and the derivative of its offset by the length over the
+// edge's; of up to two Bumps the height's slopes halfway along the step, the next one's place and whether this pass
+// keeps them
+struct Slopes { float3 d[SLOPES][3], kept[SLOPE_SLOTS][3], in[5], raw; int at, axis, bump;
+    float along, middle[2][2]; bool halfway; };
+__device__ void slope(Slopes& s, const Shading& x, const Op& op, float3* stack, int top, const float3* saved);
+#define SLOPED_KIND , bool SLOPED = false
+#define SLOPED_GIVEN , Slopes* slopes = nullptr
+#define SHADED shade<HOT, SLOPED>
+#define SLOPES_ON , slopes
+#else
+#define SLOPED_KIND
+#define SLOPED_GIVEN
+#define SHADED shade<HOT>
+#define SLOPES_ON
+constexpr bool SLOPED = false;
+#endif
+// Surface the program resolves to at the point; at a hot call site, counted, and a native program's own code if any;
+// SLOPED, its values' derivatives too
+template <bool HOT = false SLOPED_KIND> __device__ SHADE_INLINE Surface shade(const Scene& scene, unsigned program,
+    float3 normal, SlangMatrix<float, 3, 3> tbn, const Point& point, float3 incoming, bool backfacing, const Ray& ray,
+    const Info& info, float material = 0 SLOPED_GIVEN) {
     Shading x{scene, program, normal, tbn, point, incoming, backfacing, ray, info, material};
     x.at(point);
 #ifdef NATIVE // Counted no more once native
@@ -1032,10 +1127,16 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
 #else
     if (HOT) atomicAdd(scene.calls + program, 1u);
 #endif
-    float3 stack[STACK], *top = stack, saved[SLOTS];
+    float3 stack[SLOPED ? SLOPES : STACK], *top = stack, saved[SLOPED ? SLOPE_SLOTS : SLOTS]; // SLOPED, the normal
     float diffuse_roughness = 0;
     int left = 0; const Op* back = nullptr; // Runs its loop has left, from back: its values in the last slots, 0 done
     for (const Op* op = scene.ops + program; op->code; ++op) { const unsigned code = op->code & CODE;
+#ifdef MAPPED_CASTERS
+        if constexpr (SLOPED) {
+            slopes->at = int(top - stack);
+            for (int k = 0; k < 5; ++k) slopes->in[k] = top - stack >= 5 - k ? top[k - 5] : make_float3(0, 0, 0);
+        }
+#endif
         // Asked before the switch, whose compile a case more turns over in scenes without the step too
 #if defined(EXTENDED) && (defined(NATIVE) || defined(OCCLUSION_STEP)) // It calls out: in programs apart (Makefile)
         if (used(OCCLUSION) && code == OCCLUSION) {
@@ -1146,7 +1247,15 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
         CASE(EQUIRECTANGULAR) top[-1] = op_EQUIRECTANGULAR(*op, top[-1]); break;
         CASE(MIRROR_BALL) top[-1] = op_MIRROR_BALL(top[-1]); break;
         CASE(DIELECTRIC) --top; top[-1] = op_DIELECTRIC(top[-1], *top); break;
-    } if (op->code & KEEP) saved[op->code >> 13 & 31] = top[-1]; } // A result kept in its slot
+    }
+#ifdef MAPPED_CASTERS
+    if constexpr (SLOPED) if (slope(*slopes, x, *op, stack, int(top - stack), saved); op->code & LAST) break;
+#endif
+    if (op->code & KEEP) saved[op->code >> 13 & 31] = top[-1]; } // A result kept in its slot
+#ifdef MAPPED_CASTERS
+    if constexpr (SLOPED) return slopes->raw = stack[0], Surface{normalize(stack[0])};
+    else
+#endif
     return {normalize(stack[0]), stack[1], stack[2].x, stack[3].x, stack[4], stack[5].x, stack[6].x, stack[7],
         stack[8].x, stack[9].x, stack[10], stack[11].x, stack[12],
         used(TRANSLUCENT) && top - stack > 13 ? stack[13] : make_float3(0, 0, 0),
@@ -1257,14 +1366,14 @@ __device__ Point shifted(const Scene& scene, const Point& point, const Ray& ray,
         axis == 1 ? point.s + step / length(vertex[1] - vertex[0]) : point.s,
         axis == 2 ? point.t + step / length(vertex[2] - vertex[0]) : point.t);
 }
-// Surface of an instance's triangle at its barycentrics; at a hot call site, as there
-template <bool HOT = false> __device__ __forceinline__ Surface shade(const Scene& scene, unsigned instance,
+// Surface of an instance's triangle at its barycentrics; at a hot call site, as there; SLOPED, with its derivatives
+template <bool HOT = false SLOPED_KIND> __device__ __forceinline__ Surface shade(const Scene& scene, unsigned instance,
     unsigned triangle, float s, float t, float3 normal, float3 direction, const Ray& ray, bool emission = false,
-    unsigned other = NONE) { // Or another program at the hit: a closure's
+    unsigned other = NONE SLOPED_GIVEN) { // Or another program at the hit: a closure's
     const Material& material = scene.materials[key(scene, instance, triangle)];
     unsigned program = other != NONE ? other : emission ? material.emission : material.program;
 #ifdef EXTENDED
-    if (STRAND(scene, instance)) { // A strand's segment, its frame along its axis and normal
+    if (!SLOPED && STRAND(scene, instance)) { // A strand's segment, its frame along its axis and normal
         const Instance& placed = scene.instances[instance];
         float3 n, along;
         const float3 o = strandPoint(scene, triangle, make_float2(s, t), n, along);
@@ -1291,11 +1400,182 @@ template <bool HOT = false> __device__ __forceinline__ Surface shade(const Scene
     Ray cone = ray;
     cone.level = log2f(ray.width * CONE_SHARE * sqrtf(fabsf(((uv[1].x - uv[0].x) * (uv[2].y - uv[0].y)
         - (uv[2].x - uv[0].x) * (uv[1].y - uv[0].y)) / dot(face, direction))));
-    return shade<HOT>(scene, program, normal,
+    return SHADED(scene, program, normal,
         tangentSpace(scene.tangents + 3 * triangle, normalize(a + (b - a) * s + (c - a) * t), s, t),
         at(scene, instance, triangle, s, t), -direction,
-        dot(vertex.face(), direction) > 0, cone, object, scene.passes[triangle]);
+        dot(vertex.face(), direction) > 0, cone, object, scene.passes[triangle] SLOPES_ON);
 }
+#ifdef MAPPED_CASTERS
+// transform()'s modes 2 and 5 before they normalize: v by the inverse of the axes' transpose, or by their transpose
+__device__ float3 unnormalized(const Info& info, float3 v, int mode) {
+    const float* a = info.axes;
+    const float3 x = make_float3(a[0], a[1], a[2]), y = make_float3(a[3], a[4], a[5]);
+    const float3 z = make_float3(a[6], a[7], a[8]);
+    return mode == 5 ? make_float3(dot(x, v), dot(y, v), dot(z, v))
+        : (cross(y, z) * v.x + cross(z, x) * v.y + cross(x, y) * v.z) / dot(x, cross(y, z));
+}
+// The derivatives of a step's result from its operands' as they were before it, along s, t and the length: exact where
+// it is a function of the point's barycentrics, the length and its operands alone; a step none follows for, NaN
+__device__ void slope(Slopes& s, const Shading& x, const Op& op, float3* stack, int top, const float3* saved) {
+    const unsigned code = op.code & CODE, slot = op.code >> 8 & 31;
+    const bool own = op.code & IMMEDIATE, from = op.code & FROM, left = op.code & LEFT, first = op.code & FIRST;
+    const int o = s.at; // The stack's height before the step
+    const float3 zero = make_float3(0, 0, 0), nan = make_float3(NAN, NAN, NAN);
+    const auto in = [&](int k) { return s.in[k - o + 5]; }; // The value at k before the step
+    float3 (*d)[3] = s.d, r[3] = {nan, nan, nan}; // Its result's
+    const Point& p = x.point;
+    const Scene& scene = x.scene;
+    const Instance& instance = scene.instances[p.instance];
+    const unsigned triangle = p.triangle;
+    // Of a value linear in the barycentrics, its corners'; at a shifted point along the length too
+    const auto affine = [&](float3 a0, float3 a1, float3 a2) {
+        r[0] = a1 - a0, r[1] = a2 - a0, r[2] = s.axis == 1 ? r[0] * s.along : s.axis == 2 ? r[1] * s.along : zero;
+    };
+    const auto unit = [](float3 n, float3 change, float inverse) { return (change - n * dot(n, change)) * inverse; };
+    const auto normal = [&] { // The point's smooth normal's, as smoothNormal() interpolates it, unmoved by a shift
+        const Corners n = cornerNormals(scene.normals, instance, triangle);
+        const float inverse = 1 / length(n[0] + (n[1] - n[0]) * p.s + (n[2] - n[0]) * p.t);
+        r[0] = unit(x.normal, n[1] - n[0], inverse), r[1] = unit(x.normal, n[2] - n[0], inverse), r[2] = zero;
+    };
+    switch (code) {
+    case SPECULAR: case TRANSLUCENT: case SHEEN: case ANISOTROPIC: case PHASE: case VELVET: case TOON:
+    case DISPERSION: case COAT: case CLOSURES: case LOOP: case NEXT: return; // Marks, and loops' moves
+    case STORE: for (int k = 0; k < 3; ++k) s.kept[op.texel][k] = d[top - 1][k]; return;
+    case LOAD: for (int k = 0; k < 3; ++k) r[k] = s.kept[op.texel][k]; break;
+    case PUSH: case LESS_THAN: case FLOOR: r[0] = r[1] = r[2] = zero; break;
+    case UV: {
+        const float2* uv = scene.uvs + 3 * triangle;
+        affine(make_float3(uv[0].x, uv[0].y, 0), make_float3(uv[1].x, uv[1].y, 0), make_float3(uv[2].x, uv[2].y, 0));
+    } break;
+    case POSITION: { const Corners c = corners(scene.vertices, instance, triangle); affine(c[0], c[1], c[2]); } break;
+    case GENERATED: { const float3* g = scene.generated + 3 * triangle; affine(g[0], g[1], g[2]); } break;
+    case OBJECT: { const float3* g = scene.objects + 3 * triangle; affine(g[0], g[1], g[2]); } break;
+    case VERTEX_COLOR: case VERTEX_ALPHA: {
+        const float4* c = scene.colors + 3 * triangle;
+        const auto pick = [&](float4 v) { return code == VERTEX_ALPHA ? make_float3(1, 1, 1) * v.w
+            : make_float3(v.x, v.y, v.z); };
+        affine(pick(c[0]), pick(c[1]), pick(c[2]));
+    } break;
+    case NORMAL: normal(); break;
+    case SHIFT: { // To a point along an edge, its offset 1e-4 max(length, 1e-3) over the edge's length (shifted())
+        const Corners c = corners(scene.vertices, instance, triangle);
+        s.axis = int(in(o - 1).x), s.along = (x.ray.length > 1e-3f ? 1e-4f : 0) / length(c[s.axis] - c[0]);
+    } return; // Its index left on the stack
+    case SHIFTED: for (int k = 0; k < 3; ++k) r[k] = d[o - 1][k]; s.axis = 0; break;
+    case IMAGE_LINEAR: case IMAGE_CUBIC: { // Of its texels' weights, at full resolution; its value by them too, as the
+        // hardware's filter, whose weights have 8 bits, would scatter one solution's walks
+        const float3 a = in(o - 1);
+        const bool repeat = (op.height >> 24 & 3) == 0, cubic = code == IMAGE_CUBIC;
+        const float width = op.width & 0xFFFFF, height = op.height & 0xFFFFFF;
+        const float px = (repeat ? wrap(a.x) : a.x) * width - 0.5f, py = (repeat ? wrap(a.y) : a.y) * height - 0.5f;
+        const float fx = px - floorf(px), fy = py - floorf(py);
+        const int n = cubic ? 4 : 2, i = int(floorf(px)) - cubic, j = int(floorf(py)) - cubic;
+        float3 value = zero, du = zero, dv = zero;
+        for (int k = 0; k < n * n; ++k) {
+            const float4 t = texel(scene, op, op.height >> 31 ? scene.images[2 * op.texel] : 0, i + k % n, j + k / n);
+            const float3 c = make_float3(t.x, t.y, t.z);
+            const float wx = cubic ? spline(fx, k % n) : k % n ? fx : 1 - fx;
+            const float wy = cubic ? spline(fy, k / n) : k / n ? fy : 1 - fy;
+            value = value + c * (wx * wy);
+            du = du + c * ((cubic ? splineSlope(fx, k % n) : k % n ? 1 : -1) * wy * width);
+            dv = dv + c * ((cubic ? splineSlope(fy, k / n) : k / n ? 1 : -1) * wx * height);
+        }
+        stack[top - 1] = value;
+        for (int k = 0; k < 3; ++k) r[k] = du * d[o - 1][k].x + dv * d[o - 1][k].y;
+    } break;
+    case NOISE: { // By the noise's own steps on its point and w, of their derivatives; its scales and kind constant
+        const auto at = [&](int i, int c) {
+            const auto of = [c](float3 v) { return c == 0 ? v.x : c == 1 ? v.y : v.z; };
+            return Sloped(of(in(i)), make_float3(of(d[i][0]), of(d[i][1]), of(d[i][2])));
+        };
+        const Sloped n = fractal(Sloped3{at(o - 4, 0), at(o - 4, 1), at(o - 4, 2)}, in(o - 3), in(o - 2), at(o - 1, 0),
+            int(in(o - 1).y));
+        r[0] = make_float3(1, 1, 1) * n.d.x, r[1] = make_float3(1, 1, 1) * n.d.y, r[2] = make_float3(1, 1, 1) * n.d.z;
+    } break;
+    case BUMP: { // op_BUMP's normal, but its height's gain along either edge integrated from its exact slopes, by
+        // Simpson's rule over the step: as a difference of nearly equal heights its rounding would hide each solution
+        // among many beside it. The slopes halfway are those a first pass kept, at half the length arriving
+        const Corners c = corners(scene.vertices, instance, triangle);
+        const float3 n = in(o - 5), strength = in(o - 1), eu = c[1] - c[0], ev = c[2] - c[0];
+        const float iu = 1 / length(eu), iv = 1 / length(ev), step = 1e-4f * fmaxf(x.ray.length, 1e-3f);
+        // Per unit of length: at the shifted points by how the gains grow with the length, 1e-4 of which is their
+        // offset
+        const float u0 = d[o - 4][0].x * iu, v0 = d[o - 4][1].x * iv;
+        const float u1 = d[o - 3][2].x / 1e-4f, v1 = d[o - 2][2].x / 1e-4f;
+        float* middle = s.middle[s.bump++ & 1];
+        if (s.halfway) middle[0] = u1, middle[1] = v1;
+        float hu = (u0 + 4 * middle[0] + u1) / 6, hv = (v0 + 4 * middle[1] + v1) / 6;
+        const float grow = x.ray.length > 1e-3f ? 1 / x.ray.length : 0, keep = fmaxf(strength.x, 0);
+        const float3 u = eu * iu, v = ev * iv, rx = cross(v, n), ry = cross(n, u);
+        const float det = dot(u, rx), sign = det > 0 ? 1 : det < 0 ? -1 : 0;
+        // Where the slopes at both ends alone sum to a gain over 15 MANIFOLD_EPS off, Simpson's may err by one: they
+        // jump in between, as at a texel's edge, or wave within the step. There the difference itself, and where half the
+        // length is under 1 mm, whose shifts no longer grow with it
+        if (x.ray.length <= 2e-3f || (fabsf(hu - (u0 + u1) / 2) * length(rx) + fabsf(hv - (v0 + v1) / 2) * length(ry))
+            * fabsf(strength.y) > 1.5e-4f * fabsf(det))
+            hu = (in(o - 3).x - in(o - 4).x) / step, hv = (in(o - 2).x - in(o - 4).x) / step;
+        const float3 bent = n * fabsf(det) - (hu * rx + hv * ry) * (strength.y * sign);
+        const float3 b = dot(bent, bent) > 0 ? normalize(bent) : n;
+        const float3 m = b * keep + n * (1 - keep), unbent = stack[top - 1] = normalize(m);
+        for (int k = 0; k < 3; ++k) { // The gains' exact derivatives, along the length by the step's growth
+            const float3 dn = d[o - 5][k], drx = cross(v, dn), dry = cross(dn, u);
+            const float du = k == 2 ? (u1 - hu) * grow : (d[o - 3][k].x - d[o - 4][k].x) / step;
+            const float dv = k == 2 ? (v1 - hv) * grow : (d[o - 2][k].x - d[o - 4][k].x) / step;
+            const float3 dbent = dn * fabsf(det) + n * (sign * dot(u, drx))
+                - (du * rx + hu * drx + dv * ry + hv * dry) * (strength.y * sign);
+            r[k] = dot(bent, bent) > 0 ? unit(unbent, unit(b, dbent, 1 / length(bent)) * keep + dn * (1 - keep),
+                1 / length(m)) : dn;
+        }
+    } break;
+    case ADD: case SUBTRACT: case MULTIPLY: case DIVIDE: case DOT_PRODUCT: case CROSS_PRODUCT: case MAXIMUM:
+    case MINIMUM: { // As BINARY reads its operands
+        const int at = o - 2 + own + from;
+        const float3 a = own && left ? op.value : from && first ? saved[slot] : in(at);
+        const float3 b = own && !left ? op.value : from && !first ? saved[slot] : in(o - 1), q = stack[top - 1];
+        for (int k = 0; k < 3; ++k) {
+            const float3 da = own && left ? zero : from && first ? s.kept[slot][k] : d[at][k];
+            const float3 db = own && !left ? zero : from && !first ? s.kept[slot][k] : d[o - 1][k];
+            r[k] = code == ADD ? da + db : code == SUBTRACT ? da - db : code == MULTIPLY ? da * b + a * db
+                : code == DIVIDE ? safeDivide(da - q * db, b) : code == CROSS_PRODUCT ? cross(da, b) + cross(a, db)
+                : code == DOT_PRODUCT ? make_float3(1, 1, 1) * (dot(da, b) + dot(a, db))
+                : code == MAXIMUM ? op_SELECT(op_LESS_THAN(a, b), db, da) : op_SELECT(op_LESS_THAN(b, a), db, da);
+        }
+    } break;
+    case MULTIPLY_ADD:
+        for (int k = 0; k < 3; ++k) r[k] = d[o - 3][k] * in(o - 2) + in(o - 3) * d[o - 2][k] + d[o - 1][k];
+        break;
+    case SELECT: for (int k = 0; k < 3; ++k) r[k] = op_SELECT(in(o - 3), d[o - 2][k], d[o - 1][k]); break;
+    case TRANSFORM: { // Affine but where it normalizes (modes 2 and 5)
+        const int mode = int(in(o - 1).x);
+        for (int k = 0; k < 3; ++k)
+            r[k] = mode == 2 || mode == 5 ? unit(stack[top - 1], unnormalized(x.info, d[o - 2][k], mode),
+                1 / length(unnormalized(x.info, in(o - 2), mode)))
+                : transform(scene, d[o - 2][k], mode < 2 ? 1 : mode < 5 ? 4 : mode < 8 ? 7 : 9, x.info);
+    } break;
+    case NORMAL_MAP: { // tbn's rows: the tangent, linear in the barycentrics, its bitangent and the object's normal
+        const float3 v = in(o - 1) * 2 - make_float3(1, 1, 1), n = stack[top - 1];
+        const float3 tangent = x.tbn.rows[0], bitangent = x.tbn.rows[1], on = x.tbn.rows[2];
+        const float3 m = tangent * v.x + bitangent * v.y + on * v.z, mapped = transform(scene, m, 2, x.info);
+        if (!isfinite(dot(mapped, mapped))) { normal(); break; } // Its fallback, the smooth normal
+        const float4* t = scene.tangents + 3 * triangle;
+        const float3* corner = scene.normals + 3 * triangle;
+        const float3 a = objectNormal(scene, instance, corner[0]), b = objectNormal(scene, instance, corner[1]);
+        const float3 c = objectNormal(scene, instance, corner[2]);
+        const float inverse = 1 / length(a + (b - a) * p.s + (c - a) * p.t), w = t[0].w;
+        for (int k = 0; k < 3; ++k) {
+            const float3 dt = k == 2 ? zero
+                : make_float3(t[k + 1].x - t[0].x, t[k + 1].y - t[0].y, t[k + 1].z - t[0].z);
+            const float3 dn = k == 2 ? zero : unit(on, (k ? c : b) - a, inverse), dv = d[o - 1][k] * 2;
+            const float3 dm = tangent * dv.x + dt * v.x + bitangent * dv.y
+                + (cross(dn, tangent) + cross(on, dt)) * (w * v.y) + on * dv.z + dn * v.z;
+            r[k] = unit(n, unnormalized(x.info, dm, 2), 1 / length(unnormalized(x.info, m, 2)));
+        }
+    } break;
+    }
+    for (int k = 0; k < 3; ++k) d[top - 1][k] = r[k];
+    if (op.code & KEEP) for (int k = 0; k < 3; ++k) s.kept[op.code >> 13 & 31][k] = r[k];
+}
+#endif
 
 // ReSTIR PT Enhanced (Lin, Kettunen and Wyman 2026), paths in primary sample space
 
@@ -2076,12 +2356,26 @@ extern "C" __device__ float3 __direct_callable__manifold(const FirstParameter<de
     unsigned seed, float3 throughput, float3 spectral_weight) {
     float3 sum = make_float3(0, 0, 0);
     if (!fcptManifoldUsed()) return sum;
+#ifdef MAPPED_CASTERS
+    const unsigned asked = ((const Scene*)optixGetSbtDataPointer())->settings.manifold;
+    const unsigned guesses = params.guesses ? params.guesses : asked;
+    seed += params.guess * 0x9e3779b9u;
+#else
     const unsigned guesses = ((const Scene*)optixGetSbtDataPointer())->settings.manifold;
+#endif
 #pragma unroll 1 // One copy of the sampler, whose stack several would multiply past the GPU's
     for (unsigned k = 0; k < guesses; ++k)
         sum = sum + manifold_hook(*v, seed + k * 0x9e3779b9u, throughput, spectral_weight);
     return sum / float(guesses);
 }
+#if !defined(NATIVE) || defined(CASTERS)
+// Whether SMS finds the light a path met past casters again, FlexKernels' manifoldAgain compiled once as well; no part
+// of the programs compiled for a scene without casters
+extern "C" __device__ unsigned __direct_callable__refound(const FirstParameter<decltype(manifold_refound_hook)>::type*
+    trail, float3 light, const FKHit* lit, unsigned seed) {
+    return fcptManifoldUsed() && manifold_refound_hook(*trail, light, *lit, seed);
+}
+#endif
 #endif
 
 // Fraction of the 17 x 17 neighborhood sharing each pixel's sample (Sec. 5): a kernel of passes.cu's, no program

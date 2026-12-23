@@ -29,7 +29,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
     FILM, PASSED, ROUGH_DIFFUSE, VEILED, SUBSURFACE, OCCLUSION, THIN, FOG_SKY,
-    UNSEEN, RELIEF, SHADOWLESS, DEEP };
+    UNSEEN, RELIEF, SHADOWLESS, DEEP, MAPPED_CASTER };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -53,7 +53,8 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
 // OCCLUSION the share of rays about a normal that leave the hit for a distance unblocked, by its own object alone where
 // asked;
 // THIN a rough Thin Wall's sheet in DISPERSION's place, below 0, which FlexKernels passes light through unbent: in
-// extended programs alone, and no step to run
+// extended programs alone, and no step to run;
+// MAPPED_CASTER, taken by no program, a scene with a caster of caustics whose normal is mapped or bumped
 struct Op { Code code; float3 value; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 static const uint CODE = 255;
@@ -63,15 +64,16 @@ static const uint LEFT = 1u << 30;
 // slot in bits 13 on
 static const uint FROM = 1u << 29;
 static const uint FIRST = 1u << 28;
-static const uint KEEP = 1u << 27;
+static const uint KEEP = 1u << 27, LAST = 1u << 26;
 struct Surface {
     float3 normal, albedo; float metallic, roughness; float3 emissive; float transparency, ior; float3 tint;
     float level, coverage; float3 absorption; float density; float3 scatter, translucent, sheen; float sheen_roughness;
     float anisotropy, anisotropic_rotation; float3 tangent, glow, hair; float phase, velvet; float3 toon;
     float dispersion; float3 coat, coat_tint, coat_normal; float diffuse_roughness;
 };
-// Visibility bit of shadow rays; bits 6 and 7 of SceneMaterial.opaque mark casters and surfaces passing no light
-static const uint SHADOWS = 1, MANIFOLD_CASTER = 64, SOLID = 128;
+// Visibility bit of shadow rays; bits 6, 7 and 8 of SceneMaterial.opaque mark casters, surfaces passing no light and
+// casters whose normal is mapped
+static const uint SHADOWS = 1, MANIFOLD_CASTER = 64, SOLID = 128, MAPPED = 256;
 static const uint LOBE_SAMPLED = 7; // The lobe of a light's sample, of no kind of ray, nor a camera's
 static const uint BLOCKERS = 4; // Visibility bit of instances whose every triangle blocks shadow rays
 // The first of the bits of SceneMaterial.opaque that hide an object from kinds of rays, and of its instance's
@@ -485,8 +487,9 @@ float3 box(float3 n, float blend) {
     if (n.y < (1 - limit) * (n.x + n.z)) return float3(ramp(n.x, n.z, blend), 0, 1 - ramp(n.x, n.z, blend));
     return (n * (2 - limit) + float3(1, 1, 1) * (limit - 1)) / (2 * limit - 1);
 }
-// Gradient of a lattice point picked by its hash, at the offset f from it
-float gradient(uint h, float f[4], int dims) {
+// Gradient of a lattice point picked by its hash, at the offset f from it; the noise forward differentiable, so slope()
+// takes its derivatives by its own steps
+[ForwardDifferentiable] float gradient(uint h, float f[4], int dims) {
     if (dims == 1) return ((h & 8) != 0 ? -1 : 1) * float(1 + (h & 7)) * f[0];
     if (dims == 2) return ((h & 1) != 0 ? -1 : 1) * f[int((h & 7) >= 4)] + ((h & 2) != 0 ? -2 : 2) * f[int((h & 7) < 4)];
     if (dims == 3) h &= 15;
@@ -494,15 +497,15 @@ float gradient(uint h, float f[4], int dims) {
         : f[(h & 31) < 16 ? 1 : 2], s = dims == 3 ? 0 : f[(h & 31) < 8 ? 2 : 3];
     return ((h & 1) != 0 ? -u : u) + ((h & 2) != 0 ? -v : v) + ((h & 4) != 0 ? -s : s);
 }
-float fade(float t) { return t * t * t * (t * (t * 6 - 15) + 10); }
+[ForwardDifferentiable] float fade(float t) { return t * t * t * (t * (t * 6 - 15) + 10); }
 // Repeats every 100000, half a cell off past a million, for float precision
-float wrapped(float x) { return fmod(x, 100000) + 0.5f * float(abs(x) >= 1000000); }
+[ForwardDifferentiable] float wrapped(float x) { return fmod(x, 100000) + 0.5f * float(abs(x) >= 1000000); }
 // Signed Perlin noise of p's first components and w: lattice gradients blended by faded distances
-float noise(float3 p, float w, int dims) {
+[ForwardDifferentiable] float noise(float3 p, float w, int dims) {
     p = float3(wrapped(p.x), wrapped(p.y), wrapped(p.z));
     w = wrapped(w);
     if (dims == 3) {
-        const float3 low = floor(p);
+        const float3 low = no_diff(floor(p));
         float sum = 0;
         for (uint corner = 0; corner < 8; ++corner) {
             const float3 d = float3(corner & 1, corner >> 1 & 1, corner >> 2), f = p - low - d;
@@ -517,13 +520,13 @@ float noise(float3 p, float w, int dims) {
     }
     const float q[4] = {p.x, p.y, p.z, w}, scales[4] = {0.25f, 0.6616f, 0.9820f, 0.8344f};
     float sum = 0;
-    for (int corner = 0; corner < 1 << dims; ++corner) {
+    [MaxIters(16)] for (int corner = 0; corner < 1 << dims; ++corner) {
         float weight = 1, f[4] = {0, 0, 0, 0};
         int x[4] = {0, 0, 0, 0};
-        for (int k = 0; k < dims; ++k) {
+        [MaxIters(4)] for (int k = 0; k < dims; ++k) {
             const int b = corner >> k & 1;
-            x[k] = int(floor(q[k])) + b;
-            f[k] = q[k] - floor(q[k]) - b;
+            x[k] = int(no_diff(floor(q[k]))) + b;
+            f[k] = q[k] - no_diff(floor(q[k])) - b;
             weight *= b != 0 ? fade(f[k] + 1) : 1 - fade(f[k]);
         }
         sum += weight * gradient(jenkins(dims, uint(x[0]), uint(x[1]), uint(x[2]), uint(x[3])), f, dims);
@@ -531,13 +534,13 @@ float noise(float3 p, float w, int dims) {
     return scales[dims - 1] * sum;
 }
 // Fractal noise: octaves up to the detail as fBm, multifractal, hetero terrain, hybrid or ridged multifractal
-[noinline] float fractal(float3 p, float3 params, float3 extra, float w, int dims) {
+[noinline] [ForwardDifferentiable] float fractal(float3 p, float3 params, float3 extra, float w, int dims) {
     const float detail = min(max(params.x, 0), 15), roughness = max(params.y, 0), lacunarity = params.z;
-    const float offset = extra.x, gain = extra.y, rmd = detail - floor(detail);
+    const float offset = extra.x, gain = extra.y, rmd = detail - no_diff(floor(detail));
     const int octaves = int(detail), type = int(extra.z);
     if (type < 2) {
         float scale = 1, amp = 1, maxamp = 0, sum = 0;
-        for (int i = 0; i <= octaves; ++i, amp *= roughness, scale *= lacunarity) {
+        [MaxIters(16)] for (int i = 0; i <= octaves; ++i, amp *= roughness, scale *= lacunarity) {
             sum += noise(p * scale, w * scale, dims) * amp;
             maxamp += amp;
         }
@@ -550,7 +553,7 @@ float noise(float3 p, float w, int dims) {
     switch (type) {
         case 2:
             value = 1;
-            for (int i = 0; i <= octaves; ++i, pwr *= roughness, p = p * lacunarity, w *= lacunarity)
+            [MaxIters(16)] for (int i = 0; i <= octaves; ++i, pwr *= roughness, p = p * lacunarity, w *= lacunarity)
                 value *= pwr * noise(p, w, dims) + 1;
             return rmd != 0 ? value * (rmd * pwr * noise(p, w, dims) + 1) : value;
         case 3:
@@ -558,11 +561,11 @@ float noise(float3 p, float w, int dims) {
             pwr = roughness;
             p = p * lacunarity;
             w *= lacunarity;
-            for (int i = 1; i <= octaves; ++i, pwr *= roughness, p = p * lacunarity, w *= lacunarity)
+            [MaxIters(16)] for (int i = 1; i <= octaves; ++i, pwr *= roughness, p = p * lacunarity, w *= lacunarity)
                 value += (noise(p, w, dims) + offset) * pwr * value;
             return rmd != 0 ? value + rmd * (noise(p, w, dims) + offset) * pwr * value : value;
         case 4:
-            for (int i = 0; weight > 0.001f && i <= octaves; ++i, p = p * lacunarity, w *= lacunarity) {
+            [MaxIters(16)] for (int i = 0; weight > 0.001f && i <= octaves; ++i, p = p * lacunarity, w *= lacunarity) {
                 weight = min(weight, 1);
                 signal = (noise(p, w, dims) + offset) * pwr;
                 pwr *= roughness;
@@ -576,7 +579,7 @@ float noise(float3 p, float w, int dims) {
             signal *= signal;
             value = signal;
             pwr = roughness;
-            for (int i = 1; i <= octaves; ++i, pwr *= roughness) {
+            [MaxIters(16)] for (int i = 1; i <= octaves; ++i, pwr *= roughness) {
                 p = p * lacunarity;
                 w *= lacunarity;
                 weight = min(max(signal * gain, 0), 1);
@@ -681,6 +684,10 @@ float spline(float t, int k) {
     return k == 0 ? (1 - t) * (1 - t) * (1 - t) / 6 : k == 1 ? (t * t * (3 * t - 6) + 4) / 6
         : k == 2 ? (t * (t * (3 - 3 * t) + 3) + 1) / 6 : t * t * t / 6;
 }
+float splineSlope(float t, int k) { // Their derivatives
+    return k == 0 ? (t - 1) * (1 - t) / 2 : k == 1 ? t * (3 * t - 4) / 2 : k == 2
+        ? (t * (2 - 3 * t) + 1) / 2 : t * t / 2;
+}
 #ifdef EXTENDED
 float iesCubic(float a, float b, float c, float d, float x) { // Catmull-Rom between b and c
     return 0.5f * (((d + 3.0f * (b - c) - a) * x + (2.0f * a - 5.0f * b + 4.0f * c - d)) * x + (c - a)) * x + b;
@@ -783,6 +790,12 @@ bool frosted() { return used(ROUGH_GLASS); }
 bool sheeted() { return used(THIN); } // For fkThinUsed past the namespace, where the macro finds no names
 bool matte() { return used(ROUGH_DIFFUSE); } // For fkRoughDiffuseUsed
 bool relieved() { return used(RELIEF); } // For fkReliefUsed
+// A caster of a mapped normal: its derivatives' code in the program of scenes with one alone (the Makefile's mapped)
+#ifdef MAPPED_CASTERS
+#define NORMALS_SLOPED used(MAPPED_CASTER)
+#else
+#define NORMALS_SLOPED false
+#endif
 #define PANORAMIC(projection) (used(PANORAMA) && projection.type != 0)
 #define CASE(code) case code: if (!used(code)) break;
 // An operation on a and b, each on the stack, the step's own value or read from a slot; the n on the stack replaced
@@ -806,9 +819,17 @@ float footprint(Scene* scene, Ray ray, float3 position, bool world) { // The wor
     return length(position - c.origin) * (length(normalize(plane + dx) - d) + length(normalize(plane + dy) - d)) / 2;
 }
 #endif
-// Surface the program resolves to at the point
-[noinline] Surface shade(Scene* scene, uint program, float3 normal, float3x3 tbn, Point point, float3 incoming,
-    bool backfacing, Ray ray, Info info, float material = 0) {
+// Derivatives of a program's values along its point's s, t and the length of the segment arriving (shade<true>): of
+// the stack's and slots' values, the operands before a step and the stack's height then, the raw normal, and the edge
+// a Bump's shift moves the point along (0 none) and the derivative of its offset by the length over the edge's;
+// of up to two Bumps the height's slopes halfway along the step, the next one's place and whether this pass keeps them
+static const int SLOPES = 10, SLOPE_SLOTS = 4; // Values and slots followed (Python's)
+struct Slopes { float3 d[SLOPES][3], kept[SLOPE_SLOTS][3], in[5], raw; int at, axis, bump;
+    float along; float2 middle[2]; bool halfway; };
+static Slopes slopes;
+// Surface the program resolves to at the point; SLOPED, its values' derivatives too, in slopes
+[noinline] Surface shade<let SLOPED : bool>(Scene* scene, uint program, float3 normal, float3x3 tbn, Point point,
+    float3 incoming, bool backfacing, Ray ray, Info info, float material = 0) {
     Point at = point;
     float3 stack[STACK], saved[SLOTS];
     float diffuse_roughness = 0;
@@ -816,6 +837,10 @@ float footprint(Scene* scene, Ray ray, float3 position, bool world) { // The wor
     Op* back = scene.ops + program; // not 0 when done
     for (Op* op = scene.ops + program; op.code != END; ++op) {
         const Code code = Code(uint(op.code) & CODE);
+        if (SLOPED) {
+            slopes.at = top;
+            for (int k = 0; k < 5; ++k) slopes.in[k] = top >= 5 - k ? stack[top + k - 5] : float3(0, 0, 0);
+        }
         // Asked before the switch, whose compile a case more turns over in scenes without the step too
 #ifdef EXTENDED
         if (used(OCCLUSION) && code == OCCLUSION) {
@@ -1088,7 +1113,10 @@ float footprint(Scene* scene, Ray ray, float3 position, bool world) { // The wor
             stack[top - 1] = float3(0.5f * (d.x + 1), 0.5f * (d.z + 1), 0);
         } break;
         CASE(DIELECTRIC) --top; stack[top - 1] = float3(1, 1, 1) * fresnel(abs(stack[top - 1].x), 1, stack[top].x); break;
-    } if ((uint(op.code) & KEEP) != 0) saved[uint(op.code) >> 13 & 31] = stack[top - 1]; } // Kept in its slot
+    } if (SLOPED) slope(scene, point, normal, tbn, ray, info, *op, stack, top, saved);
+    if (SLOPED && (uint(op.code) & LAST) != 0) break; // Its normal alone
+    if ((uint(op.code) & KEEP) != 0) saved[uint(op.code) >> 13 & 31] = stack[top - 1]; } // Kept in its slot
+    if (SLOPED) slopes.raw = stack[0];
     return Surface(normalize(stack[0]), stack[1], stack[2].x, stack[3].x, stack[4], stack[5].x, stack[6].x, stack[7],
         stack[8].x, stack[9].x, stack[10], stack[11].x, stack[12],
         used(TRANSLUCENT) && top > 13 ? stack[13] : float3(0, 0, 0), used(SHEEN) && top > 15 ? stack[14]
@@ -1192,7 +1220,7 @@ Surface shade(Scene* scene, uint instance, uint triangle, float s, float t, floa
         const Instance placed = scene.instances[instance]; // by its emitter's texture space
         const float3 low = float3(placed.texspace[0], placed.texspace[1], placed.texspace[2]);
         const float3 size = float3(placed.texspace[3], placed.texspace[4], placed.texspace[5]);
-        return shade(scene, program, normal, float3x3(along, cross(n, along), n), Point(root[1].x, root[1].y,
+        return shade<false>(scene, program, normal, float3x3(along, cross(n, along), n), Point(root[1].x, root[1].y,
             (o - low) / (2 * size) + 0.5f, o, root[2], place(placed, o), s, t, triangle, instance), -direction, false,
             ray, placed.info);
     }
@@ -1213,10 +1241,174 @@ Surface shade(Scene* scene, uint instance, uint triangle, float s, float t, floa
     Ray cone = ray;
     cone.level = log2(ray.width * CONE_SHARE * sqrt(abs(((uv[1].x - uv[0].x) * (uv[2].y - uv[0].y) - (uv[2].x - uv[0].x)
         * (uv[1].y - uv[0].y)) / dot(face, direction))));
-    return shade(scene, program, normal,
+    return shade<false>(scene, program, normal,
         tangentSpace(scene.tangents + 3 * triangle, normalize(a + (b - a) * s + (c - a) * t), s, t),
         at(scene, instance, triangle, s, t), -direction,
         dot(vertex.face(), direction) > 0, cone, object, scene.passes[triangle]);
+}
+// transform()'s modes 2 and 5 before they normalize: v by the inverse of the axes' transpose, or by their transpose
+float3 unnormalized(Info info, float3 v, int mode) {
+    const float3 x = float3(info.axes[0], info.axes[1], info.axes[2]), y = float3(info.axes[3], info.axes[4],
+        info.axes[5]), z = float3(info.axes[6], info.axes[7], info.axes[8]);
+    return mode == 5 ? float3(dot(x, v), dot(y, v), dot(z, v))
+        : (cross(y, z) * v.x + cross(z, x) * v.y + cross(x, y) * v.z) / dot(x, cross(y, z));
+}
+// The derivatives of a step's result from its operands' as they were before it, along s, t and the length: exact where
+// it is a function of the point's barycentrics, the length and its operands alone; a step none follows for, NaN
+[ForceInline] void slope(Scene* scene, Point p, float3 normal, float3x3 tbn, Ray ray, Info info, Op op,
+    inout float3 stack[STACK], int top, float3 saved[SLOTS]) {
+    const uint c = uint(op.code), slot = c >> 8 & 31;
+    const Code code = Code(c & CODE); // As BINARY reads its operands:
+    const bool own = (c & IMMEDIATE) != 0, from = (c & FROM) != 0, left = (c & LEFT) != 0, first = (c & FIRST) != 0;
+    const int o = slopes.at; // The stack's height before the step
+    const float3 zero = float3(0, 0, 0), nan = float3(1, 1, 1) * asfloat(0x7FC00000u);
+    float3 r[3] = {nan, nan, nan}; // Its result's
+    const Instance instance = scene.instances[p.instance];
+    const uint triangle = p.triangle;
+    switch (code) {
+    case SPECULAR: case TRANSLUCENT: case SHEEN: case ANISOTROPIC: case PHASE: case VELVET: case TOON:
+    case DISPERSION: case COAT: case CLOSURES: case LOOP: case NEXT: return; // Marks, and loops' moves
+    case STORE: for (int k = 0; k < 3; ++k) slopes.kept[asuint(op.value.x)][k] = slopes.d[top - 1][k]; return;
+    case LOAD: for (int k = 0; k < 3; ++k) r[k] = slopes.kept[asuint(op.value.x)][k]; break;
+    case PUSH: case LESS_THAN: case FLOOR: r[0] = r[1] = r[2] = zero; break;
+    case UV: case POSITION: case GENERATED: case OBJECT: case VERTEX_COLOR: case VERTEX_ALPHA: { // Linear in the
+        float3 a[3]; // barycentrics, of their corners; at a shifted point along the length too
+        const Corners corner = corners(scene.vertices, instance, triangle);
+        for (int k = 0; k < 3; ++k) {
+            const float2 uv = scene.uvs[3 * triangle + k];
+            const float4 color = scene.colors[3 * triangle + k];
+            a[k] = code == UV ? float3(uv, 0) : code == POSITION ? corner[k] : code == GENERATED
+                ? scene.generated[3 * triangle + k] : code == OBJECT ? scene.objects[3 * triangle + k]
+                : code == VERTEX_COLOR ? color.xyz : float3(1, 1, 1) * color.w;
+        }
+        r[0] = a[1] - a[0], r[1] = a[2] - a[0];
+        r[2] = slopes.axis == 1 ? r[0] * slopes.along : slopes.axis == 2 ? r[1] * slopes.along : zero;
+    } break;
+    case NORMAL: r = normalSlope(scene, p, normal); break;
+    case ADD: case SUBTRACT: case MULTIPLY: case DIVIDE: case DOT_PRODUCT: case CROSS_PRODUCT: case MAXIMUM:
+    case MINIMUM: {
+        const int at = o - 2 + int(own) + int(from);
+        const float3 a = own && left ? op.value : from && first ? saved[slot] : slopes.in[at - o + 5];
+        const float3 b = own && !left ? op.value : from && !first ? saved[slot] : slopes.in[4], q = stack[top - 1];
+        for (int k = 0; k < 3; ++k) {
+            const float3 da = own && left ? zero : from && first ? slopes.kept[slot][k] : slopes.d[at][k];
+            const float3 db = own && !left ? zero : from && !first ? slopes.kept[slot][k] : slopes.d[o - 1][k];
+            r[k] = code == ADD ? da + db : code == SUBTRACT ? da - db : code == MULTIPLY ? da * b + a * db
+                : code == DIVIDE ? safeDivide(da - q * db, b) : code == CROSS_PRODUCT ? cross(da, b) + cross(a, db)
+                : code == DOT_PRODUCT ? float3(1, 1, 1) * (dot(da, b) + dot(a, db))
+                : code == MAXIMUM ? select(a < b, db, da) : select(b < a, db, da);
+        }
+    } break;
+    case MULTIPLY_ADD: for (int k = 0; k < 3; ++k)
+        r[k] = slopes.d[o - 3][k] * slopes.in[3] + slopes.in[2] * slopes.d[o - 2][k] + slopes.d[o - 1][k]; break;
+    case SELECT:
+        for (int k = 0; k < 3; ++k) r[k] = select(slopes.in[2] != zero, slopes.d[o - 2][k], slopes.d[o - 1][k]); break;
+    case TRANSFORM: { // Affine but where it normalizes (modes 2 and 5)
+        const int mode = int(slopes.in[4].x);
+        for (int k = 0; k < 3; ++k)
+            r[k] = mode == 2 || mode == 5 ? unit(stack[top - 1], unnormalized(info, slopes.d[o - 2][k], mode),
+                1 / length(unnormalized(info, slopes.in[3], mode)))
+                : transform(scene, slopes.d[o - 2][k], mode < 2 ? 1 : mode < 5 ? 4 : mode < 8 ? 7 : 9, info);
+    } break;
+    case NORMAL_MAP: { // tbn's rows: the tangent, linear in the barycentrics, its bitangent and the object's normal
+        const float3 v = slopes.in[4] * 2 - float3(1, 1, 1), n = stack[top - 1];
+        const float3 m = tbn[0] * v.x + tbn[1] * v.y + tbn[2] * v.z, mapped = transform(scene, m, 2, info);
+        if (!isfinite(dot(mapped, mapped))) { r = normalSlope(scene, p, normal); break; } // Its fallback
+        float4* t = scene.tangents + 3 * triangle;
+        float3* corner = scene.normals + 3 * triangle;
+        const float3 a = objectNormal(scene, instance, corner[0]), b = objectNormal(scene, instance, corner[1]);
+        const float3 cn = objectNormal(scene, instance, corner[2]);
+        const float inverse = 1 / length(a + (b - a) * p.s + (cn - a) * p.t);
+        for (int k = 0; k < 3; ++k) {
+            const float3 dt = k == 2 ? zero : t[k + 1].xyz - t[0].xyz, dv = slopes.d[o - 1][k] * 2;
+            const float3 dn = k == 2 ? zero : unit(tbn[2], (k != 0 ? cn : b) - a, inverse);
+            const float3 dm = tbn[0] * dv.x + dt * v.x + tbn[1] * dv.y
+                + (cross(dn, tbn[0]) + cross(tbn[2], dt)) * (t[0].w * v.y) + tbn[2] * dv.z + dn * v.z;
+            r[k] = unit(n, unnormalized(info, dm, 2), 1 / length(unnormalized(info, m, 2)));
+        }
+    } break;
+    case SHIFT: { // To a point along an edge, its offset 1e-4 max(length, 1e-3) over the edge's length (shifted())
+        const Corners corner = corners(scene.vertices, instance, triangle);
+        slopes.axis = int(slopes.in[4].x);
+        slopes.along = (ray.length > 1e-3f ? 1e-4f : 0) / length(corner[slopes.axis] - corner[0]);
+    } return; // Its index left on the stack
+    case SHIFTED: for (int k = 0; k < 3; ++k) r[k] = slopes.d[o - 1][k]; slopes.axis = 0; break;
+    case IMAGE_LINEAR: case IMAGE_CUBIC: { // Of its texels' weights, at full resolution; its value by them too, as the
+        // hardware's filter, whose weights have 8 bits, would scatter one solution's walks
+        const float3 a = slopes.in[4];
+        const uint width = asuint(op.value.y), height = asuint(op.value.z);
+        const bool repeat = (height >> 24 & 3) == 0, cubic = code == IMAGE_CUBIC;
+        const uint image = height >> 31 != 0 ? uint(scene.images[2 * asuint(op.value.x)]) : 0;
+        const float w = width & 0xFFFFF, h = height & 0xFFFFFF;
+        const float px = (repeat ? wrap(a.x) : a.x) * w - 0.5f, py = (repeat ? wrap(a.y) : a.y) * h - 0.5f;
+        const float fx = px - floor(px), fy = py - floor(py);
+        const int n = cubic ? 4 : 2, i = int(floor(px)) - int(cubic), j = int(floor(py)) - int(cubic);
+        float3 value = zero, du = zero, dv = zero;
+        for (int k = 0; k < n * n; ++k) {
+            const float3 t = texel(scene, op, image, i + k % n, j + k / n).xyz;
+            const float wx = cubic ? spline(fx, k % n) : k % n != 0 ? fx : 1 - fx;
+            const float wy = cubic ? spline(fy, k / n) : k / n != 0 ? fy : 1 - fy;
+            value += t * (wx * wy);
+            du += t * ((cubic ? splineSlope(fx, k % n) : k % n != 0 ? 1.0f : -1.0f) * wy * w);
+            dv += t * ((cubic ? splineSlope(fy, k / n) : k / n != 0 ? 1.0f : -1.0f) * wx * h);
+        }
+        stack[top - 1] = value;
+        for (int k = 0; k < 3; ++k) r[k] = du * slopes.d[o - 1][k].x + dv * slopes.d[o - 1][k].y;
+    } break;
+    case NOISE: // By the noise's own steps on its point and w, of their derivatives; its scales and kind constant
+        for (int k = 0; k < 3; ++k)
+            r[k] = float3(1, 1, 1) * fwd_diff(fractal)(diffPair(slopes.in[1], slopes.d[o - 4][k]),
+                diffPair(slopes.in[2], zero), diffPair(slopes.in[3], zero),
+                diffPair(slopes.in[4].x, slopes.d[o - 1][k].x), int(slopes.in[4].y)).d;
+        break;
+    case BUMP: { // op BUMP's normal, but its height's gain along either edge integrated from its exact slopes, by
+        // Simpson's rule over the step: as a difference of nearly equal heights its rounding would hide each solution
+        // among many beside it. The slopes halfway are those a first pass kept, at half the length arriving
+        const Corners c = corners(scene.vertices, instance, triangle);
+        const float3 n = slopes.in[0], strength = slopes.in[4], eu = c[1] - c[0], ev = c[2] - c[0];
+        const float iu = 1 / length(eu), iv = 1 / length(ev), step = 1e-4f * max(ray.length, 1e-3f);
+        // Per unit of length: at the shifted points by how the gains grow with the length, 1e-4 of which is their
+        // offset
+        const float u0 = slopes.d[o - 4][0].x * iu, v0 = slopes.d[o - 4][1].x * iv;
+        const float u1 = slopes.d[o - 3][2].x / 1e-4f, v1 = slopes.d[o - 2][2].x / 1e-4f;
+        const int which = slopes.bump++ & 1;
+        if (slopes.halfway) slopes.middle[which] = float2(u1, v1);
+        const float2 middle = slopes.middle[which];
+        float hu = (u0 + 4 * middle[0] + u1) / 6, hv = (v0 + 4 * middle[1] + v1) / 6;
+        const float grow = ray.length > 1e-3f ? 1 / ray.length : 0, keep = max(strength.x, 0);
+        const float3 u = eu * iu, v = ev * iv, rx = cross(v, n), ry = cross(n, u);
+        const float det = dot(u, rx), side = sign(det);
+        // Where the slopes at both ends alone sum to a gain over 15 MANIFOLD_EPS off, Simpson's may err by one: they
+        // jump in between, as at a texel's edge, or wave within the step. There the difference itself, and where half the
+        // length is under 1 mm, whose shifts no longer grow with it
+        if (ray.length <= 2e-3f || (abs(hu - (u0 + u1) / 2) * length(rx) + abs(hv - (v0 + v1) / 2) * length(ry))
+            * abs(strength.y) > 1.5e-4f * abs(det))
+            hu = (slopes.in[2].x - slopes.in[1].x) / step, hv = (slopes.in[3].x - slopes.in[1].x) / step;
+        const float3 bent = n * abs(det) - (hu * rx + hv * ry) * (strength.y * side);
+        const float3 b = dot(bent, bent) > 0 ? normalize(bent) : n;
+        const float3 m = b * keep + n * (1 - keep), unbent = normalize(m);
+        stack[top - 1] = unbent;
+        for (int k = 0; k < 3; ++k) { // The gains' exact derivatives, along the length by the step's growth
+            const float3 dn = slopes.d[o - 5][k], drx = cross(v, dn), dry = cross(dn, u);
+            const float du = k == 2 ? (u1 - hu) * grow : (slopes.d[o - 3][k].x - slopes.d[o - 4][k].x) / step;
+            const float dv = k == 2 ? (v1 - hv) * grow : (slopes.d[o - 2][k].x - slopes.d[o - 4][k].x) / step;
+            const float3 dbent = dn * abs(det) + n * (side * dot(u, drx))
+                - (du * rx + hu * drx + dv * ry + hv * dry) * (strength.y * side);
+            r[k] = dot(bent, bent) > 0 ? unit(unbent, unit(b, dbent, 1 / length(bent)) * keep + dn * (1 - keep),
+                1 / length(m)) : dn;
+        }
+    } break;
+    default: break;
+    }
+    for (int k = 0; k < 3; ++k) slopes.d[top - 1][k] = r[k];
+    if ((c & KEEP) != 0) for (int k = 0; k < 3; ++k) slopes.kept[c >> 13 & 31][k] = r[k];
+}
+float3 unit(float3 n, float3 change, float inverse) { return (change - n * dot(n, change)) * inverse; }
+// The point's smooth normal's derivatives, as smoothNormal() interpolates it, unmoved by a shift
+Array<float3, 3> normalSlope(Scene* scene, Point p, float3 normal) {
+    const Corners n = cornerNormals(scene.normals, scene.instances[p.instance], p.triangle);
+    const float inverse = 1 / length(n[0] + (n[1] - n[0]) * p.s + (n[2] - n[0]) * p.t);
+    return {unit(normal, n[1] - n[0], inverse), unit(normal, n[2] - n[0], inverse), float3(0, 0, 0)};
 }
 
 // ReSTIR PT Enhanced (Lin, Kettunen and Wyman 2026), paths in primary sample space
@@ -1575,7 +1767,8 @@ Domain pixelDomain(Scene* scene, Camera camera, Projection projection, int pixel
         uint state = stream(seed, STREAM_JITTER);
         const float3 sample = float3(random(state), random(state), random(state));
         const Info info = {{0, 0, 0}, {0, 0, 0, 0}, 0, 0, {1, 0, 0, 0, 1, 0, 0, 0, 1}};
-        const Surface lens = shade(scene, uint(projection.range[0]), sample, float3x3(float3(0), float3(0), float3(0)),
+        const Surface lens = shade<false>(scene, uint(projection.range[0]), sample, float3x3(float3(0), float3(0),
+            float3(0)),
             Point(u, v, float3(0), float3(0), float4(0), float3(u, v, 0), 0, 0, NONE, 0), sample, false,
             Ray(true, false, LOBE_NONE, 0, 0), info);
         origin = camera.origin + world(camera, float3(lens.albedo.z, -lens.albedo.x, lens.albedo.y));
@@ -1622,7 +1815,7 @@ float3 environment(Scene* scene, float3 direction, Ray ray, uint world = 0) {
         0.5f + atan2(direction.z, sqrt(direction.x * direction.x + direction.y * direction.y)) / PI, direction,
         direction, float4(0, 0, 0, 0), direction, 0, 0, NONE, NONE);
     const Info info = {{0, 0, 0}, {0, 0, 0, 0}, 0, 0, {1, 0, 0, 0, 1, 0, 0, 0, 1}};
-    return shade(scene, scene.materials[scene.count + world].program, direction,
+    return shade<false>(scene, scene.materials[scene.count + world].program, direction,
         float3x3(float3(0), float3(0), float3(0)), point, -direction, false, ray, info).emissive;
 }
 
@@ -1649,7 +1842,7 @@ bool encloses(Scene* scene, Surface surface, uint instance) {
     const float3 low = float3(instance.texspace[0], instance.texspace[1], instance.texspace[2]);
     const float3 size = float3(instance.texspace[3], instance.texspace[4], instance.texspace[5]);
     const Point point = Point(0, 0, (o - low) / (2 * size) + 0.5f, o, float4(0), p, 0, 0, NONE, filled);
-    const Surface surface = shade(scene, scene.materials[material].program, -direction,
+    const Surface surface = shade<false>(scene, scene.materials[material].program, -direction,
         float3x3(float3(1, 0, 0), float3(0, 1, 0), -direction), point, -direction, false, ray, instance.info);
     glow = surface.glow;
     return volume(surface);
@@ -2066,7 +2259,7 @@ struct VkScene : IScene {
     // Past cutouts and clear panes of IOR 1 a transparent film shows no sky either, counting the share they let through
     [ForceInline] bool clears(float share) {
         if (!used(FILM)) return false;
-        if (share > 0) clearSamples()[index(initialPixel)] += share;
+        if (share > 0) clearSamples()[index(initialPixel)] += share * launchShare();
         return true;
     }
     [ForceInline] bool manifoldUsed() { return used(MANIFOLD); }
@@ -2074,6 +2267,33 @@ struct VkScene : IScene {
     float3x3 worldNormals(uint instance_index, uint triangle_index) {
         const Corners normal = cornerNormals(scene.normals, scene.instances[instance_index], triangle_index);
         return float3x3(normal[0], normal[1], normal[2]);
+    }
+    [ForceInline] bool manifoldNormalUsed() { return NORMALS_SLOPED; }
+    // A caster's mapped normal and its derivatives along the hit's barycentrics and the length of the segment arriving,
+    // shaded at the hit as shade() of a triangle, shade<true>; of casters whose normal is mapped (MAPPED), else none
+    float4x4 manifoldNormal(FKHit hit, float arriving) {
+        if (!NORMALS_SLOPED) return float4x4(0);
+        const Hit on = nativeHit(hit);
+        const uint instance = on.instance, triangle = on.triangle;
+        if ((scene.materials[key(scene, instance, triangle)].opaque & MAPPED) == 0) return float4x4(0);
+        const Instance placed = scene.instances[instance];
+        const float s = on.uv.x, t = on.uv.y;
+        const float3 smooth = smoothNormal(scene, on);
+        const float3 a = objectNormal(scene, placed, scene.normals[3 * triangle]), c = objectNormal(scene, placed,
+            scene.normals[3 * triangle + 2]), b = objectNormal(scene, placed, scene.normals[3 * triangle + 1]);
+        float3 n;
+        for (slopes.halfway = used(BUMP); ; slopes.halfway = false) { // At half the length first, for a Bump's step
+            slopes.axis = slopes.bump = 0;
+            n = shade<true>(scene, scene.materials[key(scene, instance, triangle)].program, smooth,
+            tangentSpace(scene.tangents + 3 * triangle, normalize(a + (b - a) * s + (c - a) * t), s, t),
+            at(scene, instance, triangle, s, t), -smooth, dot(corners(scene.vertices, placed, triangle).face(),
+            -smooth) > 0, Ray(false, false, LOBE_NONE, 1, slopes.halfway ? arriving / 2 : arriving), placed.info,
+                scene.passes[triangle]).normal;
+            if (!slopes.halfway) break;
+        }
+        float4x4 mapped = float4x4(float4(n, 0), float4(0), float4(0), float4(0));
+        for (int k = 0; k < 3; ++k) mapped[k + 1] = float4(unit(n, slopes.d[0][k], 1 / length(slopes.raw)), 0);
+        return mapped;
     }
     bool isManifoldCaster(FKHit hit) {
         if (!used(MANIFOLD) || hit.instance_index == NONE || hit.is_point_light != 0) return false;
@@ -2112,9 +2332,16 @@ struct VkScene : IScene {
     // starting guesses asked, the first by the walk's own seed
     float3 manifoldCallable(ManifoldVertex v, uint seed, float3 throughput, float3 spectral_weight) {
         float3 sum = float3(0);
-        for (uint k = 0; k < scene.settings.manifold; ++k)
+        uint first = 0, guesses = scene.settings.manifold;
+#ifdef MAPPED_CASTERS
+        if (launch.guesses != 0) first = launch.guess, guesses = launch.guesses;
+#endif
+        for (uint k = first; k < first + guesses; ++k)
             sum += manifoldSample(this, v, seed + k * 0x9e3779b9u, throughput, spectral_weight);
-        return sum / float(scene.settings.manifold);
+        return sum / float(guesses);
+    }
+    bool manifoldRefound(ManifoldTrail trail, float3 light, FKHit lit, uint seed) {
+        return manifoldAgain(this, trail, light, lit, seed);
     }
     float3 manifoldSegment(FKRay ray, float l, inout float3 extinction, inout uint2 filling, uint random_state,
         uint depth, uint lobe, bool surface, float length, float width, FKHit left, FKHit light) {
@@ -2166,13 +2393,12 @@ struct VkScene : IScene {
         FKSurface surface = walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
             ray), position, init_random_state, dir, hit.distance);
         surface.closure_offset = first, surface.closure_count = count;
-        // Bumps stand for their relief, those of a mix where no closure passes light or is metal
+        // Bumps stand for their relief, those of a mix where no closure passes light
         if (reliefUsed() && any(surface.smooth_n != n) && !(used(HAIR) && dot(surface.hair, surface.hair) > 0)) {
             surface.relief_n = n;
             if (used(CLOSURES)) for (uint k = 0; k < surface.closure_count; ++k) {
                 const Material closure = scene.closures[surface.closure_offset + k].material;
-                if (closure.metallic > 0 || closure.transmission > 0 || rgb_to_greyscale(closure.translucent) > 0)
-                    surface.relief_n = float3(0);
+                if (closure.transmission > 0 || rgb_to_greyscale(closure.translucent) > 0) surface.relief_n = float3(0);
             }
         }
         return surface;
@@ -2454,7 +2680,7 @@ struct VkScene : IScene {
     float3 missed(int2 p, FKDomain dom, float scale) {
         if (dom.spread < 0) return float3(0, 0, 0);
         if (used(FILM)) {
-            clearSamples()[index(p)] += 1.0f / scene.settings.paths;
+            clearSamples()[index(p)] += launchShare() / scene.settings.paths;
             return float3(0, 0, 0);
         }
         return environment(scene, normalize(dom.x1 - dom.x0), Ray(true, false, LOBE_NONE, 1, 0)) / scene.settings.paths;
@@ -2464,7 +2690,7 @@ struct VkScene : IScene {
     void viewedLight(uint item, float3 light) {
         const uint i = index(initialPixel);
         const float3 through = scene.lensed != nullptr ? scene.lensed[i] : float3(1, 1, 1);
-        scene.accumulation[scene.width * scene.height + i].xyz += light * through;
+        scene.accumulation[scene.width * scene.height + i].xyz += light * through * launchShare();
     }
     // What light parts by past dispersive glass, a pixel's sum each, then a transparent film's clear samples
     float4* partings() { return scene.accumulation + (used(PASSED) ? 2 : 1) * scene.width * scene.height; }
@@ -2477,7 +2703,7 @@ struct VkScene : IScene {
         for (uint k = 0; k < 4; ++k) atomicAddFloat(sum + k, color[k]);
 #else
         const float3 through = scene.lensed != nullptr ? scene.lensed[index(p)] : float3(1, 1, 1);
-        sums[index(p)] += float4(color.xyz * through, color.w);
+        sums[index(p)] += float4(color.xyz * through * launchShare(), launchLater() ? 0 : color.w);
 #endif
     }
     void addColor(int2 p, float4 color) { addTo(scene.accumulation, p, color); }
@@ -2584,7 +2810,7 @@ void bake(uint3 p, Scene* scene) {
         if (p.x >= width || p.y >= (height & 0xFFFFFF)) return;
         Point point = {};
         point.u = (p.x + 0.5f) / width; point.v = (p.y + 0.5f) / (height & 0xFFFFFF);
-        const float3 c = shade(scene, program, float3(0, 0, 1), float3x3(float3(0), float3(0), float3(0)), point,
+        const float3 c = shade<false>(scene, program, float3(0, 0, 1), float3x3(float3(0), float3(0), float3(0)), point,
             float3(0, 0, 1), false, Ray(false, false, LOBE_NONE, 0, 0), info).albedo;
         texels[p.y * width + p.x] = uint2(f32tof16(c.x) | f32tof16(c.y) << 16, f32tof16(c.z) | f32tof16(1.0f) << 16);
         return;
@@ -2618,8 +2844,8 @@ void bake(uint3 p, Scene* scene) {
     const float det = e.x * f.y - e.y * f.x;
     const Point point = at(scene, unit.instance, unit.triangle, (c.x * f.y - c.y * f.x) / det,
         (e.x * c.y - e.y * c.x) / det);
-    const float3 albedo = shade(scene, program, float3(0, 0, 1), float3x3(float3(0), float3(0), float3(0)), point,
-        float3(0, 0, 1), false, Ray(false, false, LOBE_NONE, 0, 0), info).albedo;
+    const float3 albedo = shade<false>(scene, program, float3(0, 0, 1), float3x3(float3(0), float3(0), float3(0)),
+        point, float3(0, 0, 1), false, Ray(false, false, LOBE_NONE, 0, 0), info).albedo;
     texels[y * width + x] =
         uint2(f32tof16(albedo.x) | f32tof16(albedo.y) << 16, f32tof16(albedo.z) | f32tof16(1.0f) << 16);
 }
@@ -2667,8 +2893,29 @@ void denoise(uint3 p, uint3 size, Scene* scene) {
 
 // A pass's record: its raygen program's number, then its scene
 struct Record { uint program; uint header[7]; Scene scene; };
-struct Launch { Record* record; uint width, height, depth; };
+struct Launch { // Of SMS's starting guesses those of its launch, from guess on, 0 for all; each launch along the same paths
+    Record* record; uint width, height, depth;
+#ifdef MAPPED_CASTERS
+    uint guess, guesses;
+#endif
+};
 [[vk::push_constant]] Launch launch;
+// The share of a sample a launch gives, that of the starting guesses it runs of all; whether it is one past the first,
+// which alone counts the sample
+float launchShare() {
+#ifdef MAPPED_CASTERS
+    return launch.guesses != 0 ? float(launch.guesses) / launch.record.scene.settings.manifold : 1;
+#else
+    return 1;
+#endif
+}
+bool launchLater() {
+#ifdef MAPPED_CASTERS
+    return launch.guess != 0;
+#else
+    return false;
+#endif
+}
 
 // The launch's raygen program at its index; a group's threads in a row for launches one high, its workgroups in rows of
 // ROW_GROUPS

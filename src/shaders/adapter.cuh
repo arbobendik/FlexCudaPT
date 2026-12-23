@@ -412,12 +412,11 @@ static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 ori
                 n, dir, ray, false, table[k].width).emissive.x};
     }
     // Bumps stand for their relief, those of a mix where no closure passes light
-    if (used(RELIEF) && !(surface.smooth_n == n) && !(used(HAIR) && dot(surface.hair, surface.hair) > 0)) { // or is metal
+    if (used(RELIEF) && !(surface.smooth_n == n) && !(used(HAIR) && dot(surface.hair, surface.hair) > 0)) {
         surface.relief_n = n;
         if (used(CLOSURES)) for (unsigned k = 0; k < unsigned(surface.closure_count); ++k) {
             const BSDFMaterial& closure = scene.closures[surface.closure_offset + k].material;
-            if (closure.metallic > 0 || passesLight(closure.transmission, closure.translucent))
-                surface.relief_n = make_float3(0, 0, 0);
+            if (passesLight(closure.transmission, closure.translucent)) surface.relief_n = make_float3(0, 0, 0);
         }
     }
 #ifdef BDPT_MODULE // A light path's vertex writes no guides
@@ -487,7 +486,7 @@ static __device__ __forceinline__ bool fcptClears(float share) {
 #else
     const unsigned i = guideSlot();
 #endif
-    if (share > 0) atomicAdd(clearSamples() + i, share);
+    if (share > 0) atomicAdd(clearSamples() + i, share * SHARE);
     if (used(GUIDED) && share > 0 && hookScene().guiding) escaped(hookScene(), make_float3(0, 0, 0)); // Its guides end
     return true;
 }
@@ -506,6 +505,37 @@ static __device__ __noinline__ FKSurface fcptSurfaceAt(FKHit hit, float3 origin,
 static __device__ SlangMatrix<float, 3, 3> fcptWorldNormals(unsigned instance, unsigned triangle) {
     const Corners normal = cornerNormals(hookScene().normals, hookScene().instances[instance], triangle);
     return makeMatrix<float, 3, 3>(normal[0], normal[1], normal[2]);
+}
+#ifdef MAPPED_CASTERS
+// A caster's mapped normal and its derivatives along the hit's barycentrics and the length of the segment arriving, as
+// shaded SLOPED on a path arriving along it; of casters whose normal is mapped (MAPPED), else none (vertex normals)
+// Out of line and apart from OptiX's calls, which it would inline into every caller, its arrays on the stack each time
+static __device__ __noinline__ SlangMatrix<float, 4, 4> mappedNormal(const Scene& scene, Hit at, float arriving) {
+    SlangMatrix<float, 4, 4> mapped{};
+    if (!(scene.materials[key(scene, at)].opaque & MAPPED)) return mapped;
+    Slopes slopes;
+    const float3 smooth = smoothNormal(scene, at);
+    float3 n;
+    for (slopes.halfway = used(BUMP); ; slopes.halfway = false) { // At half the length first, for a Bump's step
+        slopes.axis = slopes.bump = 0;
+        n = shade<false, true>(scene, at.instance, at.triangle, at.uv.x, at.uv.y, smooth, -smooth, Ray{false, false,
+            LOBE_NONE, 1.0f, slopes.halfway ? arriving / 2 : arriving}, false, NONE, &slopes).normal;
+        if (!slopes.halfway) break;
+    }
+    mapped.rows[0] = make_float4(n.x, n.y, n.z, 0);
+    for (int k = 0; k < 3; ++k) {
+        const float3 d = (slopes.d[0][k] - n * dot(n, slopes.d[0][k])) / length(slopes.raw);
+        mapped.rows[k + 1] = make_float4(d.x, d.y, d.z, 0);
+    }
+    return mapped;
+}
+#endif
+static __device__ __forceinline__ bool fcptManifoldNormalUsed() { return NORMALS_SLOPED; }
+static __device__ SlangMatrix<float, 4, 4> fcptManifoldNormal(FKHit hit, float arriving) {
+#ifdef MAPPED_CASTERS
+    if (NORMALS_SLOPED) return mappedNormal(hookScene(), nativeHit(hit), arriving);
+#endif
+    return {};
 }
 static __device__ bool fcptIsManifoldCaster(FKHit hit) {
     if (!used(MANIFOLD) || hit.instance_index == NONE || hit.is_point_light) return false;
@@ -554,6 +584,16 @@ template <class V> static __device__ float3 fcptManifoldCallable(const V& v, uns
 #endif
     return optixDirectCall<float3, const V*, unsigned, float3, float3>(SMS_CALLABLE, &v, seed, throughput,
         spectral_weight);
+}
+// Its other callable, past the one apart's: whether SMS finds the light a path met past casters again
+template <class T> static __device__ bool fcptManifoldRefound(const T& trail, float3 light, FKHit lit, unsigned seed) {
+#if defined(REGEN_MODULE) || defined(WAVE_MODULE)
+    constexpr unsigned REFOUND_CALLABLE = 3;
+#else
+    constexpr unsigned REFOUND_CALLABLE = 6;
+#endif
+    return optixDirectCall<unsigned, const T*, float3, const FKHit*, unsigned>(REFOUND_CALLABLE, &trail, light, &lit,
+        seed) != 0;
 }
 static __device__ __noinline__ float3 fcptManifoldSegment(FKRay ray, float l, float3* extinction, uint2* filling,
     unsigned random_state, unsigned depth, unsigned lobe, bool surface, float length, float width, FKHit left,
@@ -747,7 +787,7 @@ static __device__ bool fcptStoredDomainInitial(int2 p, unsigned seed, FKDomain* 
         const unsigned t = threadIndex();
         hookScene().deferred[t] = make_float4(1, 1, 1, 1), hookScene().seen[t] = pixelIndex(p);
 #else
-        hookScene().deferred[pixelIndex(p)] = make_float4(1, 1, 1, 1);
+        hookScene().deferred[pixelIndex(p)] = make_float4(1, 1, 1, LATER ? 0 : 1);
 #endif
     }
 #ifdef REGEN_MODULE
@@ -880,14 +920,14 @@ static __device__ __forceinline__ bool fcptRestirUsed() { return hookScene().set
 static __device__ float3 fcptMissed(int2 p, FKDomain dom, float scale) {
     if (dom.spread < 0) return make_float3(0, 0, 0);
     const Scene& scene = hookScene();
-    if (used(FILM)) atomicAdd(clearSamples() + pixelIndex(p), 1.0f / scene.settings.paths);
+    if (used(FILM)) atomicAdd(clearSamples() + pixelIndex(p), SHARE * 1.0f / scene.settings.paths);
     const float3 dir = normalize(dom.x1 - dom.x0);
     float3 seen = environment(scene, dir, {true, false, LOBE_NONE, 1, 0});
     if (used(FILM)) seen = make_float3(0, 0, 0); // No conditional, whose copy turns the compile over without it too
     const unsigned slot = guideSlot();
-    if (used(GUIDED) && scene.guiding) // Its guides: the world's albedo, as Cycles' background, depth the far plane's
+    if (used(GUIDED) && scene.guiding && !LATER) // Its guides: the world's albedo, as Cycles' background, depth the far plane's
         blend(scene, pixelIndex(p), scene.deferred[slot].w == 1, seen, make_float3(0, 0, 0));
-    if (used(DLSS_GUIDED) && scene.guiding && scene.settings.denoise == 3)
+    if (used(DLSS_GUIDED) && scene.guiding && scene.settings.denoise == 3 && !LATER)
         dlssBlend(scene, pixelIndex(p), scene.deferred[slot].w == 1, 0, make_float3(0, 0, 0),
             scene.camera.lens.ortho ? scene.camera.lens.far - scene.camera.lens.near : scene.camera.lens.far
             / along(scene, dir), make_float2(0, 0));
@@ -907,6 +947,7 @@ static __device__ void fcptViewedLight(unsigned item, float3 light) {
     if (scene.lensed) light = light * scene.lensed[i];
 #endif
     float4& told = scene.accumulation[pixels + i];
+    light = light * SHARE;
     atomicAdd(&told.x, light.x), atomicAdd(&told.y, light.y), atomicAdd(&told.z, light.z);
 }
 // Added to the pixel's sum: the initial pass's with its sample counted, the spatial pass's without; through a custom
@@ -923,7 +964,8 @@ static __device__ void addTo(float4* sums, int2 p, float4 color) {
     color = make_float4(color.x * through.x, color.y * through.y, color.z * through.z, color.w);
 #endif
     float4& sum = sums[pixelIndex(p)];
-    sum = make_float4(sum.x + color.x, sum.y + color.y, sum.z + color.z, sum.w + color.w);
+    sum = make_float4(sum.x + color.x * SHARE, sum.y + color.y * SHARE, sum.z + color.z * SHARE,
+        sum.w + (LATER ? 0 : color.w));
 #endif
 }
 static __device__ void fcptAddColor(int2 p, float4 color) { addTo(hookScene().accumulation, p, color); }
@@ -964,6 +1006,16 @@ template <class T> static __device__ void fcptWaveSaveRestir(unsigned path, cons
 }
 template <class T> static __device__ void fcptWaveLoadRestir(unsigned path, T* state) {
     *state = ((const T*)hookScene().waveRestir)[path];
+}
+// The path's trail through casters, behind the states of the view's every path, in a scene with casters alone
+template <class T> static __device__ void fcptWaveTrailSave(unsigned path, const T& trail) {
+    static_assert(sizeof(T) == WAVE_TRAIL_BYTES && alignof(T) <= 16, "a wave path's trail the buffer's stride exactly");
+    const Scene& scene = hookScene();
+    ((T*)(scene.waveState + size_t(scene.width) * scene.height * WAVE_STATE_BYTES))[path] = trail;
+}
+template <class T> static __device__ void fcptWaveTrailLoad(unsigned path, T* trail) {
+    const Scene& scene = hookScene();
+    *trail = ((const T*)(scene.waveState + size_t(scene.width) * scene.height * WAVE_STATE_BYTES))[path];
 }
 // The hit's material's program (its first row), the last key for a miss (the path escapes at its next vertex)
 static __device__ unsigned fcptWaveKey(FKHit hit) {

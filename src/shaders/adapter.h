@@ -82,6 +82,8 @@ static __device__ unsigned fcptLightHidden(FKHit light);
 static __device__ __noinline__ float3 fcptLobeTransmittance(FKRay ray, float3 extinction, uint2 filling,
     unsigned random_state, unsigned depth, unsigned lobe, unsigned sampled, unsigned kind, bool surface, float length,
     float width);
+static __device__ __forceinline__ bool fcptManifoldNormalUsed();
+static __device__ SlangMatrix<float, 4, 4> fcptManifoldNormal(FKHit hit, float length);
 static __device__ bool fcptIsManifoldCaster(FKHit hit);
 static __device__ unsigned fcptManifoldMaterial(FKHit hit);
 static __device__ __noinline__ FKHit fcptSampleManifoldCaster(float3 origin, float3 axis, float3 u);
@@ -95,6 +97,8 @@ template <class V> static __device__ float3 fcptManifoldCallable(const V& v, uns
 // A bump's further bounces by the callable apart (adapter.cuh), the one copy of FlexKernels' relief_hook in the module
 template <class S, class F, class R, class T> static __device__ void fcptReliefCallable(const S* surface,
     const F* facets, float3 in_dir, float wavelength, float2 eta, R* ray, T* toward, unsigned hidden);
+// Whether SMS finds the light a path met past casters again, by a direct callable of its own as well
+template <class T> static __device__ bool fcptManifoldRefound(const T& trail, float3 light, FKHit lit, unsigned seed);
 static __device__ float fcptMajorant(unsigned filling);
 static __device__ float4 fcptMajorantCells(unsigned filling, float3 p);
 static __device__ float fcptMajorantCell(unsigned filling, unsigned cell);
@@ -199,6 +203,8 @@ template <class T> static __device__ void fcptWaveSave(unsigned path, const T& s
 template <class T> static __device__ void fcptWaveLoad(unsigned path, T* state);
 template <class T> static __device__ void fcptWaveSaveRestir(unsigned path, const T& state);
 template <class T> static __device__ void fcptWaveLoadRestir(unsigned path, T* state);
+template <class T> static __device__ void fcptWaveTrailSave(unsigned path, const T& trail);
+template <class T> static __device__ void fcptWaveTrailLoad(unsigned path, T* trail);
 static __device__ unsigned fcptWaveKey(FKHit hit);
 #endif
 #ifdef BDPT_MODULE // A bidirectional view's: its splats onto the film and the camera's importance (adapter.cuh)

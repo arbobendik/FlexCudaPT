@@ -14,7 +14,7 @@
 #include <unistd.h>
 
 // What a launch pushes: the address of its record and its size
-struct Launch { CUdeviceptr record; unsigned width, height, depth; };
+struct Launch { CUdeviceptr record; unsigned width, height, depth, guess, guesses; };
 constexpr unsigned WORKGROUP = 8; // Square, as renderer.slang's main runs, its threads in a row for launches one high
 // Workgroups of a launch one high per row of them, as renderer.slang's ROW_GROUPS: the least count in x Vulkan guarantees
 constexpr unsigned ROW_GROUPS = 65535;
@@ -23,11 +23,12 @@ constexpr unsigned ROW_GROUPS = 65535;
 // release's SPIR-V, keyed by its hash
 // A bidirectional module's shader alone, renderer.slang's bdpt entry, its pipeline the one, of its own cache file
 struct OptixModule_t { VkShaderModule shader, queue, temporal; Params params; VkPipelineCache cache; uint64_t key;
-    bool extended, bidirectional; };
+    bool extended, bidirectional, tiled; };
 // The temporal round's count and queue, and its shifts and reuse, compiled from their entries alone (shaders.h); the
 // bidirectional entry's
-extern unsigned char build_shaders_ptx[], build_extended_ptx[], build_queue_ptx[], build_extended_queue_ptx[],
-    build_temporal_ptx[], build_extended_temporal_ptx[], build_bdpt_ptx[], build_extended_bdpt_ptx[];
+extern unsigned char build_shaders_ptx[], build_extended_ptx[], build_mapped_ptx[], build_queue_ptx[],
+    build_extended_queue_ptx[], build_temporal_ptx[], build_extended_temporal_ptx[], build_bdpt_ptx[],
+    build_extended_bdpt_ptx[];
 extern unsigned int build_queue_ptx_len, build_extended_queue_ptx_len, build_temporal_ptx_len,
     build_extended_temporal_ptx_len;
 // One file, beside OptiX's disk cache, of one release's pipelines: the SPIR-V's FNV-1a hash, then the cache's data,
@@ -102,7 +103,9 @@ inline OptixResult optixModuleCreate(OptixDeviceContext, const OptixModuleCompil
         return vkCreateShaderModule(vulkan.device, &info, nullptr, &(*module)->shader) ? OPTIX_ERROR_INVALID_INPUT
             : OPTIX_SUCCESS;
     // The temporal round's modules beside the program's: the extended ones beside the extended program
-    const bool extended = (*module)->extended = input == (const char*)build_extended_ptx;
+    const bool extended = (*module)->extended = input == (const char*)build_extended_ptx
+        || input == (const char*)build_mapped_ptx;
+    (*module)->tiled = input == (const char*)build_mapped_ptx;
     std::vector<uint32_t> queue((extended ? build_extended_queue_ptx_len : build_queue_ptx_len) / 4);
     std::memcpy(queue.data(), extended ? build_extended_queue_ptx : build_queue_ptx, queue.size() * 4);
     std::vector<uint32_t> temporal((extended ? build_extended_temporal_ptx_len : build_temporal_ptx_len) / 4);
@@ -169,6 +172,7 @@ inline OptixResult optixPipelineCreate(OptixDeviceContext, const OptixPipelineCo
     const VkShaderModule shaders[] = {module->shader, module->queue, module->temporal};
     VkComputePipelineCreateInfo info[3];
     for (int k = 0; k < 3; ++k) info[k] = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .flags = VkPipelineCreateFlags(k == 0 && module->tiled ? VK_PIPELINE_CREATE_DISPATCH_BASE_BIT : 0),
         .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT,
         .module = shaders[k], .pName = "main", .pSpecializationInfo = &specialization}, // Each module's own entry
         .layout = (*pipeline)->layout};
@@ -265,9 +269,12 @@ inline OptixResult optixSbtRecordPackHeader(OptixProgramGroup group, void* heade
     return OPTIX_SUCCESS;
 }
 
-inline OptixResult optixLaunch(OptixPipeline pipeline, CUstream, CUdeviceptr, size_t,
-    const OptixShaderBindingTable* sbt, unsigned width, unsigned height, unsigned depth) {
-    const Launch launch{sbt->raygenRecord, width, height, depth};
+// Of a launch of the size a tile across x down at left, top, or all of it where across is 0, of SMS's starting guesses
+// those from guess on
+inline OptixResult launchTile(OptixPipeline pipeline, const OptixShaderBindingTable* sbt, unsigned width,
+    unsigned height, unsigned depth, unsigned left = 0, unsigned top = 0, unsigned across = 0, unsigned down = 0,
+    unsigned guess = 0, unsigned guesses = 0) {
+    const Launch launch{sbt->raygenRecord, width, height, depth, guess, guesses};
     const bool row = height == 1 && depth == 1;
     // The pass by its record's place: main.cpp's passes precede the walk's callables, one record each; the temporal
     // round's count and queue run in the second pipeline, its shifts and reuse in the third; a bidirectional pipeline
@@ -282,9 +289,16 @@ inline OptixResult optixLaunch(OptixPipeline pipeline, CUstream, CUdeviceptr, si
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->layout, 0, 1, &vulkan.textures, 0,
             nullptr);
         vkCmdPushConstants(commands, pipeline->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(launch), &launch);
-        if (row) vkCmdDispatch(commands, std::min(groups, ROW_GROUPS), (groups + ROW_GROUPS - 1) / ROW_GROUPS, 1);
+        if (across) vkCmdDispatchBase(commands, left / WORKGROUP, top / WORKGROUP, 0, (across + WORKGROUP - 1)
+            / WORKGROUP, (down + WORKGROUP - 1) / WORKGROUP, depth);
+        else if (row) vkCmdDispatch(commands, std::min(groups, ROW_GROUPS), (groups + ROW_GROUPS - 1) / ROW_GROUPS, 1);
         else vkCmdDispatch(commands, (width + WORKGROUP - 1) / WORKGROUP, (height + WORKGROUP - 1) / WORKGROUP, depth);
     }) ? OPTIX_ERROR_LAUNCH_FAILURE : OPTIX_SUCCESS;
+}
+
+inline OptixResult optixLaunch(OptixPipeline pipeline, CUstream, CUdeviceptr, size_t,
+    const OptixShaderBindingTable* sbt, unsigned width, unsigned height, unsigned depth) {
+    return launchTile(pipeline, sbt, width, height, depth);
 }
 
 // The blue-noise tensor of a side generated in place by FlexKernels' noiseStart and noiseSweep, pipelines of their own:

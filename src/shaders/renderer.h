@@ -30,7 +30,7 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
     FILM, PASSED, ROUGH_DIFFUSE, VEILED, SUBSURFACE, OCCLUSION, THIN, FOG_SKY,
-    UNSEEN, RELIEF, SHADOWLESS, DEEP };
+    UNSEEN, RELIEF, SHADOWLESS, DEEP, MAPPED_CASTER };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera; PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen
 // of the Sheen BSDF's Ashikhmin distribution, TOON a toon lobe; SELECT, per channel, the second value where the first
@@ -66,12 +66,14 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
 // extended programs alone, and no step to run;
 // FOG_SKY, which no program takes, a scene of fog whose scattering vertices sample a mapped sky, as shadow rays may reach
 // it from there or pass what stops a path's rays; without it its phase rays alone meet that sky
+// MAPPED_CASTER, which no program takes, a scene with a caster of caustics whose normal is mapped or bumped, for whose
+// derivatives a program of its own compiles
 struct Op { unsigned code; union { float3 value; struct { unsigned texel, width, height; }; }; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 constexpr unsigned CODE = 255, IMMEDIATE = 1u << 31, LEFT = 1u << 30;
 // With FROM an operand, the first with FIRST, is read from the slot in bits 8 on; with KEEP the result is kept in the
-// slot in bits 13 on
-constexpr unsigned FROM = 1u << 29, FIRST = 1u << 28, KEEP = 1u << 27;
+// slot in bits 13 on; with LAST it ends the normal of a caster whose normal is mapped
+constexpr unsigned FROM = 1u << 29, FIRST = 1u << 28, KEEP = 1u << 27, LAST = 1u << 26;
 // Raygen programs of a frame's passes, numbered as renderer.slang's main runs them: each round's count, queue and
 // queued shifts before its reuse pass, the temporal round's, then the spatial round's
 constexpr const char* PROGRAMS[] = {"__raygen__initial", "__raygen__temporal_count", "__raygen__temporal_prepass",
@@ -87,7 +89,13 @@ constexpr unsigned QUEUE_HEADER = 3 + 2 * 40;
 constexpr unsigned REGENERATED = 4;
 // Launch parameters, bound at compile time: per step code whether the scene's programs take it
 // noise: the blue-noise tensor's side, launched, not bound
-struct Params { unsigned long long ops[2]; unsigned noise, restir; };
+// A launch of a program with a caster's mapped normal, a tile's: its corner, the view's size, 0 of a launch over all
+struct Params {
+    unsigned long long ops[2]; unsigned noise, restir;
+#if !defined(__CUDACC__) && !defined(__CUDACC_RTC__) || defined(MAPPED_CASTERS)
+    unsigned left, top, width, height, guess, guesses; // Of a view, a tile, and of SMS's starting guesses those of its
+#endif // launch, 0 for all
+};
 // What a material's program leaves on the stack, from the bottom
 #if defined(NATIVE) && defined(NATIVE_OPS0)
 constexpr unsigned long long NATIVE_OPS[2] = {NATIVE_OPS0, NATIVE_OPS1};
@@ -160,8 +168,9 @@ struct BSDFMaterial {
 // through, the triangle's instance in the bits above: 2^31 of them, 8 times what one OptiX acceleration structure takes.
 // Opaque ones block shadow rays whatever the point; bit 1 marks a surface they pass whole, its instance outside their
 // mask, bit 2 a light whose shadow rays pass all. Light sampling shades the program of its emission alone.
-// Bit 6 marks casters, bit 7 surfaces passing no light whatever the point, bit 9 ones whose program reads Is Shadow Ray
-constexpr unsigned SHADOWS = 1, MANIFOLD_CASTER = 64, SOLID = 128; // Visibility bit of shadow rays, marks
+// Bit 6 marks casters, bit 7 surfaces passing no light whatever the point, bit 8 casters whose normal is mapped, bit 9
+// ones whose program reads Is Shadow Ray
+constexpr unsigned SHADOWS = 1, MANIFOLD_CASTER = 64, SOLID = 128, MAPPED = 256; // Visibility bit of shadow rays, marks
 constexpr unsigned BLOCKERS = 4; // Visibility bit of instances whose every triangle blocks shadow rays
 // Bits 10 to 13 of opaque mark an object hidden from diffuse, glossy, transmitted and volume scattered rays, whose
 // visibility bits, from KINDS on in that order, its instance lacks, having VEILS; bit 14 one of an open mesh,
@@ -312,4 +321,5 @@ struct Scene {
     float* pickCdf; unsigned* pickSlots; unsigned pickCount; float* slotShares;
 };
 // A wave path's state, the walk's WaveState exactly (checked where it is stored), and the key of a path that ended
-constexpr unsigned WAVE_STATE_BYTES = 240, WAVE_RESTIR_BYTES = 128, WAVE_ENDED = 0xFFFFFFFFu;
+// Of a scene with casters the paths' trails through them (its ManifoldTrail) lie behind all the states
+constexpr unsigned WAVE_STATE_BYTES = 240, WAVE_RESTIR_BYTES = 128, WAVE_TRAIL_BYTES = 88, WAVE_ENDED = 0xFFFFFFFFu;

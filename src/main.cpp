@@ -59,6 +59,11 @@ constexpr unsigned WARMUP = 4;
 constexpr unsigned NATIVE_AFTER = 8; // Launches of the scene's steps whose calls choose its native programs
 constexpr unsigned CACHED_WAIT = 100; // ms a frame awaits a scene's module OptiX's cache may hold, before a stand-in
 constexpr unsigned NATIVE_WAIT = 500; // ms a frame awaits a cached native tier's modules
+// Pixels a side of the tiles a view with a caster of a mapped normal is launched by, and seconds the tiles launched
+// together may take by their last sample: by SMS's trials one launch of all could last seconds, which the driver
+// ends
+constexpr unsigned TILE = 64;
+constexpr float LAUNCH_SECONDS = 0.1f;
 constexpr size_t PARAMS_SIZE = offsetof(Params, noise) + sizeof(unsigned); // An op set's bytes, without its padding
 
 // Kinds of what the extension pipes in
@@ -66,9 +71,26 @@ enum { SCENE, REQUEST, UPDATE, STEPS };
 // The wave module's registers a thread: less of the walk's state spills; the native helper's compile of it alike
 constexpr unsigned WAVE_REGISTERS = 192;
 
-// Whether an op set traces ambient occlusion, whose step two built-in PTXs alone hold (Makefile): a stand-in, which is
-// then the scene's own module too, and a bidirectional one; none regenerates or waves, as its native ones do
-inline bool occludes(const Params& params) { return params.ops[OCCLUSION >> 6] >> (OCCLUSION & 63) & 1; }
+// Whether an op set holds an op. Ambient occlusion's step three built-in PTXs alone hold (Makefile): a stand-in, which is
+// then the scene's own module too, one beside a caster's mapped normal and a bidirectional one; none regenerates or
+// waves, as its native ones do
+inline bool has(const Params& params, unsigned op) { return params.ops[op >> 6] >> (op & 63) & 1; }
+inline bool occludes(const Params& params) { return has(params, OCCLUSION); }
+inline bool mapped(const Params& params) { return has(params, MAPPED_CASTER); } // By programs of its derivatives alone
+// The PTX built in for an op set's module, extended or not, its stand-in if quick
+inline std::string_view builtIn(const Params& params, bool rare, bool quick) {
+    const auto text = [](const unsigned char* ptx, unsigned length) {
+        return std::string_view((const char*)ptx, length);
+    };
+    if (mapped(params) && occludes(params))
+        return text(build_mapped_standin_occlusion_ptx, build_mapped_standin_occlusion_ptx_len);
+    if (mapped(params)) return text(build_mapped_ptx, build_mapped_ptx_len);
+    if (occludes(params)) return text(build_extended_standin_occlusion_ptx, build_extended_standin_occlusion_ptx_len);
+    if (quick || has(params, DEEP)) // Whose programs need the stand-in's larger memory
+        return rare ? text(build_extended_standin_ptx, build_extended_standin_ptx_len)
+            : text(build_standin_ptx, build_standin_ptx_len);
+    return rare ? text(build_extended_ptx, build_extended_ptx_len) : text(build_shaders_ptx, build_shaders_ptx_len);
+}
 inline std::string cacheDirectory() { // OptiX's
     const char* set = std::getenv("OPTIX_CACHE_PATH");
     return set ? set : "/var/tmp/OptixCache_" + std::string(getpwuid(getuid())->pw_name);
@@ -234,11 +256,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         std::string ptxs[5] = {read(argv[4]), read(argv[4] + std::string(".regen")), std::string(
             (const char*)(rare ? build_extended_regen_ptx : build_regen_ptx), rare ? build_extended_regen_ptx_len
             : build_regen_ptx_len), read(argv[4] + std::string(".wave"))};
-        if (argv[3][2] == '1') ptxs[4].assign((const char*)(rare ? build_extended_ptx : build_shaders_ptx),
-            rare ? build_extended_ptx_len : build_shaders_ptx_len); // The scene's own
         const Params words{{std::strtoull(argv[5], nullptr, 10), std::strtoull(argv[6], nullptr, 10)}};
-        if (occludes(words) && !ptxs[4].empty())
-            ptxs[4].assign((const char*)build_extended_standin_occlusion_ptx, build_extended_standin_occlusion_ptx_len);
+        if (argv[3][2] == '1') ptxs[4] = builtIn(words, rare, false); // The scene's own
         if (!*argv[2] && mode || occludes(words)) ptxs[2].clear(); // A ReSTIR view regenerates none
         const OptixModuleCompileBoundValueEntry bound[] = {{0, sizeof(words.ops), &words},
             {offsetof(Params, restir), sizeof(mode), &mode}};
@@ -298,11 +317,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             const OptixModuleCompileBoundValueEntry bound{0, sizeof(params.ops), &params};
             const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
             OptixModule module;
-            const bool step = occludes(params);
-            CHECK(optixModuleCreate(context, &options, &compile, (const char*)(step
-                ? build_extended_standin_occlusion_ptx : rare ? build_extended_standin_ptx : build_standin_ptx), step
-                ? build_extended_standin_occlusion_ptx_len : rare ? build_extended_standin_ptx_len
-                : build_standin_ptx_len, nullptr, nullptr, &module));
+            const std::string_view ptx = builtIn(params, rare, true);
+            CHECK(optixModuleCreate(context, &options, &compile, ptx.data(), ptx.size(), nullptr, nullptr, &module));
             CHECK(optixModuleDestroy(module));
         }
         std::vector<std::string> sets = recentSets(); // As scenes opened meanwhile left them
@@ -361,6 +377,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // Embedded PTX compiled for the steps the scene's programs take, bound in params, once the first scene's arrive
     Params params{}; // Those of the module launches take
     const CUdeviceptr launch = allocate(sizeof(params));
+    size_t launchSize = offsetof(Params, left); // Of them, those the programs launches take declare
     // Raygen programs of a frame's passes, then the any-hit program skipping a triangle: rays are only traversed, so
     // none runs on a miss or a closest hit
     constexpr unsigned PASSES = std::size(PROGRAMS);
@@ -372,10 +389,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // quick: from the stand-in PTX, its shading not inlined, quicker to compile, to stand in while the module of its
     // op set compiles
     // ptx: a native tier's, compiled from source with the scene's programs, else the embedded PTX
-    // Of a tier's groups past its passes' and walks': its SMS callable's, then its regenerating walk's SMS callable's
-    constexpr unsigned GROUP_TIER_SMS = PASSES + 10, GROUP_REGEN_SMS = PASSES + 11;
+    // Of a tier's groups past its passes' and walks': its SMS callable's, then its regenerating walk's SMS callable's;
+    // then those of each that find a path's light again by SMS
+    constexpr unsigned GROUP_TIER_SMS = PASSES + 10, GROUP_REGEN_SMS = PASSES + 11, GROUP_TIER_REFOUND = PASSES + 12,
+        GROUP_REGEN_REFOUND = PASSES + 13;
     struct Tier {
-        Params params; OptixModule module; OptixProgramGroup groups[PASSES + 12]; OptixPipeline pipeline, regen;
+        Params params; OptixModule module; OptixProgramGroup groups[PASSES + 14]; OptixPipeline pipeline, regen;
         bool quick;
         std::string ptx;
         OptixModule regenModule; std::string regenPtx; // Its regenerating raygen's and walk's, of the native PTX's half
@@ -384,7 +403,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         // Its callable apart, of its own module and its regenerating one; none of a scene without ambient occlusion, bumps
         OptixProgramGroup apart, regenApart; // and hidden objects
         struct Wave {
-            OptixModule module; OptixProgramGroup groups[6]; OptixPipeline pipeline; bool failed;
+            OptixModule module; OptixProgramGroup groups[7]; OptixPipeline pipeline; bool failed;
             OptixProgramGroup apart;
         };
         Wave waves[2]; std::string wavePtx; // One wave module per ReSTIR mode (off/on, bound in params.restir)
@@ -404,11 +423,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // Then the tier's SMS callable's (walk[3]); a regenerating launch's walk's, its SMS callable's and its raygen's;
     // its waves' raygen's, walk's and SMS callable's; and a bidirectional launch's raygen's: each pipeline's callables
     // adjacent, SMS's past its walks, holding the scene of the walk that calls it, then the callable
-    // apart's (Scene::apart), on the tier two: the anchor's last
-    constexpr unsigned RECORD_TIER_SMS = PASSES + 4, RECORD_TIER_APART = PASSES + 5, RECORD_REGEN_WALK = PASSES + 7,
-        RECORD_REGEN_SMS = PASSES + 8, RECORD_REGEN_APART = PASSES + 9, RECORD_REGEN_RAYGEN = PASSES + 10,
-        RECORD_WAVE_RAYGEN = PASSES + 11, RECORD_WAVE_WALK = PASSES + 12, RECORD_WAVE_SMS = PASSES + 13,
-        RECORD_WAVE_APART = PASSES + 14, RECORD_BIDIRECTIONAL = PASSES + 15, RECORDS = PASSES + 16;
+    // apart's (Scene::apart), on the tier two: the anchor's last; then that which finds a path's light again by SMS
+    constexpr unsigned RECORD_TIER_SMS = PASSES + 4, RECORD_TIER_APART = PASSES + 5, RECORD_TIER_REFOUND = PASSES + 7,
+        RECORD_REGEN_WALK = PASSES + 8, RECORD_REGEN_SMS = PASSES + 9, RECORD_REGEN_APART = PASSES + 10,
+        RECORD_REGEN_REFOUND = PASSES + 11, RECORD_REGEN_RAYGEN = PASSES + 12, RECORD_WAVE_RAYGEN = PASSES + 13,
+        RECORD_WAVE_WALK = PASSES + 14, RECORD_WAVE_SMS = PASSES + 15, RECORD_WAVE_APART = PASSES + 16,
+        RECORD_WAVE_REFOUND = PASSES + 17, RECORD_BIDIRECTIONAL = PASSES + 18, RECORDS = PASSES + 19;
     Record records[RECORDS]{};
     Record* const walk = records + PASSES + 1;
 #ifndef VK_VERSION_1_0
@@ -423,7 +443,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     OptixShaderBindingTable sbt = {.hitgroupRecordBase = allocate(sizeof(hit)),
         .hitgroupRecordStrideInBytes = sizeof(HitRecord), .hitgroupRecordCount = 3,
         .callablesRecordBase = table + (PASSES + 1) * sizeof(Record), .callablesRecordStrideInBytes = sizeof(Record),
-        .callablesRecordCount = 6};
+        .callablesRecordCount = 7};
     const CUdeviceptr regenHitBase = allocate(sizeof(waveHit)), waveHitBase = allocate(sizeof(waveHit));
     const CUdeviceptr bdptHitBase = allocate(sizeof(bdptHit));
     // The bidirectional pipeline's callables' records, its sample's (__direct_callable__bdpt), the scene its hooks read
@@ -466,7 +486,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             workers.changed.notify_all();
         }
     }).detach();
-    const auto has = [](const Params& params, unsigned op) { return params.ops[op >> 6] >> (op & 63) & 1; };
     const auto extended = [](const Params& params) { // Varying media, strands or hair, the steps after MEDIUM, a
         return params.ops[MEDIUM >> 6] >> (MEDIUM & 63) & 15 // panoramic camera, a script reading its hit's
             || params.ops[PANORAMA >> 6] >> (PANORAMA & 63) & 1 // triangle or a rarer noise: the extended PTX alone
@@ -486,18 +505,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         const OptixModuleCompileBoundValueEntry bound{0, sizeof(tier.params.ops), &tier.params}; // Not the noise side
         const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
         OptixTask first;
-        const bool rare = extended(tier.params);
-        const bool step = occludes(tier.params);
-        const bool quick = tier.quick || has(tier.params, DEEP); // Whose programs need the stand-in's larger memory
-        const unsigned char* ptx[2][2] = {{build_shaders_ptx, build_standin_ptx}, {build_extended_ptx,
-            build_extended_standin_ptx}};
-        const unsigned lengths[2][2] = {{build_shaders_ptx_len, build_standin_ptx_len}, {build_extended_ptx_len,
-            build_extended_standin_ptx_len}};
-        if (step) ptx[1][0] = ptx[1][1] = build_extended_standin_occlusion_ptx; // Which alone has it, of as much
-        const unsigned length = step ? build_extended_standin_occlusion_ptx_len : lengths[rare][quick];
-        CHECK(optixModuleCreateWithTasks(context, &options, &compile, tier.ptx.empty()
-            ? (const char*)ptx[rare][quick] : tier.ptx.data(), tier.ptx.empty() ? length
-            : tier.ptx.size(), nullptr, nullptr, &tier.module, &first));
+        const std::string_view ptx = tier.ptx.empty() ? builtIn(tier.params, extended(tier.params), tier.quick)
+            : std::string_view(tier.ptx);
+        CHECK(optixModuleCreateWithTasks(context, &options, &compile, ptx.data(), ptx.size(), nullptr, nullptr, &tier.module, &first));
         return first;
     };
     const auto compiled = [&](OptixModule module) { // OptiX's disk cache holding it, it is so at once
@@ -543,20 +553,23 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         workers.changed.wait(lock, [&] { return compiled(tier.module); });
     };
     // The walk's stack beside the passes', which OptiX's default leaves out
-    // SMS's callable, which the walk's call (sms, else none): its own stack on top of theirs; on top of both the one
-    // apart's, which shading calls for ambient occlusion, once more where it shades itself, past hidden objects
+    // SMS's callables, one of which the walk's call at a time (sms and refound, else none): the larger's own stack on
+    // top of theirs; on top of both the one apart's, which shading calls for ambient occlusion, once more where it
+    // shades itself, past hidden objects
     const auto stacked = [&](OptixPipeline pipeline, const OptixProgramGroup* programs, unsigned made,
-        OptixProgramGroup sms, OptixProgramGroup apart, const Params& params) {
+        OptixProgramGroup sms, OptixProgramGroup refound, OptixProgramGroup apart, const Params& params) {
         OptixStackSizes sizes{};
         for (unsigned k = 0; k < made; ++k) CHECK(optixUtilAccumulateStackSizes(programs[k], &sizes, pipeline));
         unsigned traversal, state, continuation;
         CHECK(optixUtilComputeStackSizes(&sizes, 1, 0, 1, &traversal, &state, &continuation));
-        for (OptixProgramGroup called : {sms, apart, has(params, OCCLUSION) && has(params, VEILED) ? apart : nullptr})
-            if (called) {
-            OptixStackSizes own{};
-            CHECK(optixUtilAccumulateStackSizes(called, &own, pipeline));
-            state += own.dssDC;
+        unsigned own[3]{};
+        const OptixProgramGroup called[] = {sms, refound, apart};
+        for (unsigned k = 0; k < 3; ++k) if (called[k]) {
+            OptixStackSizes its{};
+            CHECK(optixUtilAccumulateStackSizes(called[k], &its, pipeline));
+            own[k] = its.dssDC;
         }
+        state += std::max(own[0], own[1]) + (has(params, OCCLUSION) && has(params, VEILED) ? 2 : 1) * own[2];
         CHECK(optixPipelineSetStackSize(pipeline, traversal, state, continuation, 2));
 #ifndef VK_VERSION_1_0
         // A launch takes them for each of 96 warps of 32 threads a core, past the 2 KB a thread that CUDA holds from
@@ -582,6 +595,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     };
     const auto smsCallable = [&](const Params& params, OptixModule module, OptixProgramGroup& group) {
         stepCallable(MANIFOLD, "__direct_callable__manifold", params, module, group); };
+    const auto refoundCallable = [&](const Params& params, OptixModule module, OptixProgramGroup& group) {
+        stepCallable(MANIFOLD, "__direct_callable__refound", params, module, group); };
     const auto apartCallable = [&](const Params& params, OptixModule module, OptixProgramGroup& group) {
         stepCallable(has(params, VEILED) ? VEILED : has(params, RELIEF) ? RELIEF : OCCLUSION,
             "__direct_callable__apart", params, module, group); };
@@ -612,14 +627,16 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         if (strands) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
             &tier.groups[PASSES + 4]));
         smsCallable(tier.params, tier.module, tier.groups[GROUP_TIER_SMS]);
+        refoundCallable(tier.params, tier.module, tier.groups[GROUP_TIER_REFOUND]);
         apartCallable(tier.params, tier.module, tier.apart);
-        OptixProgramGroup programs[PASSES + 8]; // Those made, in order
+        OptixProgramGroup programs[PASSES + 9]; // Those made, in order
         unsigned made = 0;
         for (unsigned k = 0; k < PASSES + 4 + strands; ++k) if (tier.groups[k]) programs[made++] = tier.groups[k];
-        if (tier.groups[GROUP_TIER_SMS]) programs[made++] = tier.groups[GROUP_TIER_SMS];
+        for (unsigned k : {GROUP_TIER_SMS, GROUP_TIER_REFOUND}) if (tier.groups[k]) programs[made++] = tier.groups[k];
         if (tier.apart) programs[made++] = tier.apart;
         CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &tier.pipeline));
-        stacked(tier.pipeline, programs, made, tier.groups[GROUP_TIER_SMS], tier.apart, tier.params);
+        stacked(tier.pipeline, programs, made, tier.groups[GROUP_TIER_SMS], tier.groups[GROUP_TIER_REFOUND], tier.apart,
+            tier.params);
     };
 #ifndef VK_VERSION_1_0
     // Regenerating launches' own pipeline, linked on the tier's first regenerating launch alone, as linking it moves
@@ -647,16 +664,17 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             &groups[at + 3]));
         OptixProgramGroup& sms = w ? w->groups[5] : tier.groups[GROUP_REGEN_SMS]; // SMS's callable, past the walk's
         smsCallable(tier.params, module, sms);
+        OptixProgramGroup& refound = w ? w->groups[6] : tier.groups[GROUP_REGEN_REFOUND];
+        refoundCallable(tier.params, module, refound);
         OptixProgramGroup& apart = w ? w->apart : tier.regenApart;
         apartCallable(tier.params, module, apart);
-        OptixProgramGroup programs[7];
+        OptixProgramGroup programs[8];
         unsigned made = 0;
         for (unsigned k = 0; k < 5; ++k) if (groups[k]) programs[made++] = groups[k];
-        if (sms) programs[made++] = sms;
-        if (apart) programs[made++] = apart;
+        for (OptixProgramGroup called : {sms, refound, apart}) if (called) programs[made++] = called;
         OptixPipeline& own = w ? w->pipeline : tier.regen;
         CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &own));
-        stacked(own, programs, made, sms, apart, tier.params);
+        stacked(own, programs, made, sms, refound, apart, tier.params);
     };
     // The wave module, begun once a view's switch asks for waves, off the launch's path as the regenerating one: from
     // the embedded wave PTX on the special tier, the native PTX's .wave half on a native one, none without it
@@ -664,6 +682,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         Tier::Wave& w = tier.waves[restir];
         const bool native = !tier.ptx.empty(), rare = extended(tier.params);
         if (w.module || w.failed || !native && occludes(tier.params)) return;
+        if (mapped(tier.params)) { // Launched by tiles, whose waves no program knows
+            w.failed = true;
+            return;
+        }
         ++waveModules;
         const char* ptx = native ? tier.wavePtx.data() : (const char*)(rare ? build_extended_wave_ptx : build_wave_ptx);
         const size_t length = native ? tier.wavePtx.size() : rare ? build_extended_wave_ptx_len : build_wave_ptx_len;
@@ -740,12 +762,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         for (OptixProgramGroup group : b.groups) if (group) programs[made++] = group;
         if (b.apart) programs[made++] = b.apart;
         CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &b.pipeline));
-        stacked(b.pipeline, programs, made, nullptr, b.apart, tier.params);
+        stacked(b.pipeline, programs, made, nullptr, nullptr, b.apart, tier.params);
         return true;
     };
     Tier* current = nullptr; // The tier launches take
     const auto use = [&](Tier& tier) { // Launches take it from here on: its params and its programs' headers
         params = tier.params, params.noise = scene.noiseSize, pipeline = tier.pipeline, current = &tier;
+        launchSize = mapped(params) ? sizeof(params) : offsetof(Params, left);
         CHECK(cuMemcpyHtoD(launch, &params, sizeof(params)));
         for (unsigned pass = 0; pass < PASSES; ++pass)
             if (tier.groups[pass]) CHECK(optixSbtRecordPackHeader(tier.groups[pass], &records[pass + 1]));
@@ -758,6 +781,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         for (unsigned k = 0; k < 3; ++k) CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 1 + !k], &walk[k]));
         if (tier.groups[GROUP_TIER_SMS])
             CHECK(optixSbtRecordPackHeader(tier.groups[GROUP_TIER_SMS], &records[RECORD_TIER_SMS]));
+        if (tier.groups[GROUP_TIER_REFOUND])
+            CHECK(optixSbtRecordPackHeader(tier.groups[GROUP_TIER_REFOUND], &records[RECORD_TIER_REFOUND]));
         // On the card at once, as the lights pass calls it before the first view's records are
         if (tier.apart) for (unsigned at : {RECORD_TIER_APART, RECORD_TIER_APART + 1}) {
             CHECK(optixSbtRecordPackHeader(tier.apart, &records[at]));
@@ -826,6 +851,50 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     bool reused = false;
     size_t pixels = 1, reservoirs = 1; // The view's pixels, and of them those with reservoirs: one without ReSTIR
     bool regenerating = false, waveEligible = false; // Whether the view's launches regenerate or can wave
+    // The initial pass by tiles, those beside one another together as far as their last seconds allow, the first
+    // sample's each alone; a tile of more by its starting guesses, each launch giving the sample its share along the
+    // same paths
+    std::vector<float> seconds; // Of each tile, 0 not launched yet
+    unsigned across = 0, down = 0; // Of the view they are of
+    const auto tiled = [&](const OptixShaderBindingTable& table) {
+        const unsigned columns = (view.width + TILE - 1) / TILE, rows = (view.height + TILE - 1) / TILE;
+        if (std::exchange(across, view.width) != view.width | std::exchange(down, view.height) != view.height)
+            seconds.assign(columns * rows, 0);
+        for (unsigned row = 0; row < rows; ++row) for (unsigned first = 0, last; first < columns; first = last) {
+            float* const tile = seconds.data() + row * columns;
+            float sum = tile[last = first];
+            while (++last < columns && tile[first] && tile[last] && sum + tile[last] < LAUNCH_SECONDS)
+                sum += tile[last];
+            const unsigned left = first * TILE, top = row * TILE, width = std::min(last * TILE, view.width) - left;
+            const unsigned height = std::min(TILE, view.height - top), all = std::max(view.settings.manifold, 1u);
+            float each = sum / all, whole = 0; // Seconds a guess by the last launch, and of all
+            // The first launch of a few guesses, a new tile's of one, and each later one of at most eight times the last's
+            for (unsigned guess = 0, guesses = 0; guess < all; guess += guesses) {
+                const unsigned most = guesses ? 8 * guesses : each > 0 ? 8 : 1;
+                guesses = std::clamp(unsigned(LAUNCH_SECONDS / std::max(each, 1e-6f)), 1u, std::min(most, all - guess));
+                const auto began = std::chrono::steady_clock::now();
+#ifdef VK_VERSION_1_0
+                CHECK(launchTile(pipeline, &table, view.width, view.height, 1, left, top, width, height, guess,
+                    guesses));
+#else
+                params.left = left, params.top = top, params.width = view.width, params.height = view.height;
+                params.guess = guess, params.guesses = guesses;
+                CHECK(cuMemcpyHtoD(launch, &params, sizeof(params)));
+                CHECK(optixLaunch(pipeline, nullptr, launch, launchSize, &table, width, height, 1));
+                CHECK(cuStreamSynchronize(nullptr));
+#endif
+                const float took = std::chrono::duration<float>(std::chrono::steady_clock::now() - began).count();
+                each = took / guesses, whole += took;
+                if (std::getenv("FLEX_TILES")) std::fprintf(stderr, "tile %u %u %u %u %.4f s %u\n", left, top, width,
+                    height, took, guesses);
+            }
+            std::fill(tile + first, tile + last, std::max(whole / (last - first), 1e-6f));
+        }
+#ifndef VK_VERSION_1_0
+        params.left = params.top = params.width = params.height = params.guess = params.guesses = 0;
+        CHECK(cuMemcpyHtoD(launch, &params, sizeof(params)));
+#endif
+    };
     size_t closureSlots = 0; // The closure slots allocated
     size_t shown = 1, planes = 1; // Its output's pixels, DLSS's upscaled, and how often they stand in the file: once
     // more for its passes
@@ -975,11 +1044,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         CHECK(cuTexObjectCreate(&scene.noiseTexture, &resource, &texture, nullptr));
         release((CUdeviceptr)scene.noise), scene.noise = nullptr;
     };
-    bool hasManifold = false;
-    const auto manifolded = [](Params params, bool has, unsigned mode) {
-        const bool on = has && mode != 0;
-        params.ops[MANIFOLD >> 6] = params.ops[MANIFOLD >> 6] & ~(1ull << (MANIFOLD & 63))
-            | (unsigned long long)on << (MANIFOLD & 63);
+    bool hasManifold = false, hasMapped = false;
+    const auto manifolded = [&](Params params, unsigned mode) {
+        for (const auto [code, has] : {std::pair(unsigned(MANIFOLD), hasManifold), {MAPPED_CASTER, hasMapped}})
+            params.ops[code >> 6] = params.ops[code >> 6] & ~(1ull << (code & 63))
+                | (unsigned long long)(has && mode != 0) << (code & 63);
         return params;
     };
 #ifndef VK_VERSION_1_0
@@ -1001,10 +1070,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         }
         counted = 0, chosen = false;
     };
+    bool waveTrails = false; // Whether the waves' state holds the paths' trails through casters, behind their states
     const auto unwave = [&] { // The waves' state let go
         for (CUdeviceptr wave : {(CUdeviceptr)scene.waveState, (CUdeviceptr)scene.waveKeys,
             (CUdeviceptr)scene.wavePerm, (CUdeviceptr)scene.waveRestir}) if (wave) release(wave);
-        scene.waveState = scene.waveRestir = nullptr, scene.waveKeys = scene.wavePerm = nullptr;
+        scene.waveState = scene.waveRestir = nullptr, scene.waveKeys = scene.wavePerm = nullptr, waveTrails = false;
     };
 #endif
 #ifndef VK_VERSION_1_0
@@ -1053,7 +1123,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             lock.unlock();
             // Its module from the stand-in PTX, quicker, stands in once its own's first task ran (one OptiX's cache
             // holds is taken at once)
-            if (tiered && !occludes(next) && !compiled(special->module))
+            // A caster of a mapped normal has none, whose caustics it would leave out: its own awaited
+            if (tiered && !occludes(next) && !mapped(next) && !compiled(special->module))
                 interim = new Tier{.params = next, .quick = true}, give(begin(*interim));
             if (interim && compiled(special->module)) retiring.push_back(std::exchange(interim, nullptr)); // Not needed
             if (interim) finish(*interim), linked(*interim);
@@ -1219,6 +1290,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             });
             hasManifold = std::any_of(loaded.materials.begin(), loaded.materials.end(),
                 [](const Material& m) { return (m.opaque & MANIFOLD_CASTER) != 0; });
+            hasMapped = std::any_of(loaded.materials.begin(), loaded.materials.end(),
+                [](const Material& m) { return (m.opaque & MAPPED) != 0; });
             if (!scene.noiseSize) noised(512); // Its prepass, the first scene's: the default side, or a request's later
             // The piped texels in a buffer of so many: the room past them, zeroed, or none
             const auto room = [&](size_t texels) {
@@ -1255,7 +1328,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     records[PASSES - 2].data.ops = (Op*)loaded.bakeOps - loaded.rows; // the bakes' steps, numbered on
                     CHECK(cuMemcpyHtoD(table + (PASSES - 2) * sizeof(Record), &records[PASSES - 2], sizeof(Record)));
                     const OptixShaderBindingTable sbt = {.raygenRecord = table + (PASSES - 2) * sizeof(Record)};
-                    CHECK(optixLaunch(pipeline, nullptr, launch, sizeof(params), &sbt, tiles ? 16 * tiles // or,
+                    CHECK(optixLaunch(pipeline, nullptr, launch, launchSize, &sbt, tiles ? 16 * tiles // or,
                         : texture.width, tiles ? 16 : texture.height, 1)); // without tiles, every texel at once
                 }
             }
@@ -1314,7 +1387,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 CHECK(cuMemcpyHtoD(table + (PASSES - 1) * sizeof(Record), &records[PASSES - 1], sizeof(Record)));
                 OptixShaderBindingTable own = sbt; // An emission's ambient occlusion calls and traces
                 own.raygenRecord = table + (PASSES - 1) * sizeof(Record);
-                CHECK(optixLaunch(pipeline, nullptr, launch, sizeof(params), &own, scene.count, 1, 1));
+                CHECK(optixLaunch(pipeline, nullptr, launch, launchSize, &own, scene.count, 1, 1));
                 CHECK(cuMemcpyDtoH(materials.data(), (CUdeviceptr)scene.materials, materials.size() * sizeof(Material)));
             }
             if (kind == SCENE) scene.environmentCdf = {}, scene.cdfWidth = scene.cdfHeight = 0; // Freed with its arrays
@@ -1331,7 +1404,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     CHECK(cuMemcpyHtoD(table + (PASSES - 1) * sizeof(Record), &records[PASSES - 1], sizeof(Record)));
                     OptixShaderBindingTable own = sbt; // As above
                     own.raygenRecord = table + (PASSES - 1) * sizeof(Record);
-                    CHECK(optixLaunch(pipeline, nullptr, launch, sizeof(params), &own, width, span, 1));
+                    CHECK(optixLaunch(pipeline, nullptr, launch, launchSize, &own, width, span, 1));
                     CHECK(cuMemcpyDtoH(texels.data(), band, span * size_t(width) * sizeof(float4)));
                     luminance.add(texels.data(), row, span);
                 }
@@ -1372,7 +1445,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             request.view.outputHeight = request.view.height;
 #endif
         {
-            Params next = manifolded(special->params, hasManifold, request.view.settings.manifold);
+            Params next = manifolded(special->params, request.view.settings.manifold);
 #ifndef VK_VERSION_1_0
             next = guided(next, request.view.settings.denoise);
 #endif
@@ -1560,7 +1633,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // Regenerating once the tier's regenerating module compiled, begun at the view's first launch on the tier
             // Not on a stand-in, nor on a native tier without its own regenerating half (adopted before
             // that half was stored): its regenerated samples would run another tier's code than its others
-            if (regenerating && (current == special || (current == native && !native->regenPtx.empty()))
+            // Nor on one of a caster's mapped normal, launched by tiles
+            if (regenerating && !mapped(current->params)
+                && (current == special || (current == native && !native->regenPtx.empty()))
                 && !current->regenModule) beginRegen(*current);
             // Its wave module begun beside it, so the switch finds waves compiled when it first asks for them; the
             // native tier's as soon as it is adopted, still compiling, so that its waves are compiled as it takes over,
@@ -1586,11 +1661,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             bool timing = waveable && ready && trial.step < 4;
             waving = waveable && (waveDepth >= 0 || (ready && trial.step == 4 && trial.waves));
             if (timing) waving = trial.step % 2 == 0;
+            // Beside each path's state its trail through casters, of scenes with any
+            const bool trails = current->params.ops[MANIFOLD >> 6] >> (MANIFOLD & 63) & 1;
+            if (waving && trails && scene.waveState && !waveTrails) unwave();
+            const size_t stateBytes = WAVE_STATE_BYTES + (trails ? WAVE_TRAIL_BYTES : 0);
             size_t free = 0, total; // The waves' state, where it doesn't fit (FLEX_WAVE_FREE: a test's cap in MiB),
             const bool fresh = !scene.waveState || (restir && !scene.waveRestir); // A buffer still to allocate
             if (waving && fresh && !unfit) CHECK(cuMemGetInfo(&free, &total)); // regenerating, as main
             if (const char* cap = std::getenv("FLEX_WAVE_FREE")) free = std::min(free, size_t(std::atoll(cap)) << 20);
-            const size_t need = pixels * ((scene.waveState ? 0 : WAVE_STATE_BYTES + 2 * sizeof(unsigned))
+            const size_t need = pixels * ((scene.waveState ? 0 : stateBytes + 2 * sizeof(unsigned))
                 + (restir && !scene.waveRestir ? WAVE_RESTIR_BYTES : 0)) + (size_t(256) << 20);
             if (waving && fresh && !unfit && free < need) unfit = true;
             if (unfit) waving = timing = false;
@@ -1598,7 +1677,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             timing = timing && (waving || batch > 1 || restir); // A regenerating arm timed only where it regenerates: the
             // viewport's single launches and a render's last samples run, their trial step waiting
             if (timing && waving && !trial.warm) timing = false, trial.warm = true; // The waves' first, untimed
-            if (waving && !scene.waveState) scene.waveState = (unsigned char*)allocate(pixels * WAVE_STATE_BYTES),
+            if (waving && !scene.waveState) scene.waveState = (unsigned char*)allocate(pixels * stateBytes),
+                waveTrails = trails,
                 scene.waveKeys = (unsigned*)allocate(pixels * sizeof(unsigned)),
                 scene.wavePerm = (unsigned*)allocate(pixels * sizeof(unsigned));
             if (waving && restir && !scene.waveRestir)
@@ -1623,6 +1703,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 CHECK(optixSbtRecordPackHeader(current->groups[PASSES + 5], &records[RECORD_REGEN_WALK]));
             if (scene.items && current->groups[GROUP_REGEN_SMS])
                 CHECK(optixSbtRecordPackHeader(current->groups[GROUP_REGEN_SMS], &records[RECORD_REGEN_SMS]));
+            if (scene.items && current->groups[GROUP_REGEN_REFOUND])
+                CHECK(optixSbtRecordPackHeader(current->groups[GROUP_REGEN_REFOUND], &records[RECORD_REGEN_REFOUND]));
             if (scene.items && current->regenApart)
                 CHECK(optixSbtRecordPackHeader(current->regenApart, &records[RECORD_REGEN_APART]));
             if (scene.items)
@@ -1747,7 +1829,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                         .hitgroupRecordBase = bdptHitBase, .hitgroupRecordStrideInBytes = sizeof(HitRecord),
                         .hitgroupRecordCount = 3, .callablesRecordBase = bdptCalledBase,
                         .callablesRecordStrideInBytes = sizeof(Record), .callablesRecordCount = b.apart ? 2u : 1u};
-                    CHECK(optixLaunch(b.pipeline, nullptr, launch, sizeof(params), &own, view.width, view.height, 1));
+                    CHECK(optixLaunch(b.pipeline, nullptr, launch, offsetof(Params, left), &own, view.width,
+                        view.height, 1));
                     continue;
                 }
 #ifndef VK_VERSION_1_0
@@ -1770,7 +1853,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     CHECK(optixSbtRecordPackHeader(w.groups[4], &walked));
                     if (w.groups[5]) CHECK(optixSbtRecordPackHeader(w.groups[5], &sms));
                     if (w.apart) CHECK(optixSbtRecordPackHeader(w.apart, &records[RECORD_WAVE_APART]));
-                    const unsigned called = w.apart ? 3 : w.groups[5] ? 2 : 1;
+                    if (w.groups[6]) CHECK(optixSbtRecordPackHeader(w.groups[6], &records[RECORD_WAVE_REFOUND]));
+                    const unsigned called = w.groups[6] ? 4 : w.apart ? 3 : 1;
                     OptixShaderBindingTable own = sbt; // The walk's callable, its record next, then SMS's, apart's
                     own.raygenRecord = table + RECORD_WAVE_RAYGEN * sizeof(Record);
                     own.hitgroupRecordBase = waveHitBase;
@@ -1785,9 +1869,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     for (unsigned k = 0, n = unsigned(pixels); n; ++k) {
                         wave.data.waveStop = k < unsigned(waveStops) && (!k || n >= WAVE_TAIL) ? k + 1 : WAVE_ENDED,
                             wave.data.waveResume = k; // The first wave always suspends
-                        walked.data = sms.data = wave.data; // The records, adjacent, at once: SMS's where it runs
+                        walked.data = sms.data = records[RECORD_WAVE_REFOUND].data = wave.data; // The records,
+                        // adjacent, at once: SMS's where it runs
                         CHECK(cuMemcpyHtoD(own.raygenRecord, &wave, (1 + called) * sizeof(Record)));
-                        CHECK(optixLaunch(w.pipeline, nullptr, launch, sizeof(params), &own,
+                        CHECK(optixLaunch(w.pipeline, nullptr, launch, launchSize, &own,
                             k ? n : view.width, k ? 1 : view.height, 1));
                         if (wave.data.waveStop == WAVE_ENDED) break;
                         if (waveSort) sortPaths(sorts[0], sorts[1], sorts[2], (CUdeviceptr)scene.waveKeys,
@@ -1803,12 +1888,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     own.raygenRecord = table + RECORD_REGEN_RAYGEN * sizeof(Record);
                     own.hitgroupRecordBase = regenHitBase;
                     own.callablesRecordBase = table + RECORD_REGEN_WALK * sizeof(Record);
-                    own.callablesRecordCount = current->regenApart ? 3 : current->groups[GROUP_REGEN_SMS] ? 2 : 1;
+                    own.callablesRecordCount = current->groups[GROUP_REGEN_REFOUND] ? 4 : current->regenApart ? 3 : 1;
                     // Only threads the device may run at once: those of a later block would walk their own paths alone,
                     // the queue taken by then; the items past the threads' own are taken from its first word on
                     const unsigned rows = std::min(view.height, resident / view.width + 1);
                     CHECK(cuMemsetD32((CUdeviceptr)scene.queue, view.width * rows, 1));
-                    CHECK(optixLaunch(current->regen, nullptr, launch, sizeof(params), &own, view.width, rows, 1));
+                    CHECK(optixLaunch(current->regen, nullptr, launch, launchSize, &own, view.width, rows, 1));
                     continue;
                 }
                 if (kernels[pass]) { // In workgroups of 8 x 8 pixels
@@ -1820,13 +1905,17 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     unsigned counts[40], groups = 0; // read back, as no OptiX launch takes its size from the device
                     CHECK(cuMemcpyDtoH(counts, (CUdeviceptr)(scene.queue + 3), sizeof(counts)));
                     for (const unsigned count : counts) groups += (count + 63) / 64;
-                    if (groups) CHECK(optixLaunch(pipeline, nullptr, launch, sizeof(params), &sbt, groups * 64, 1, 1));
+                    if (groups) CHECK(optixLaunch(pipeline, nullptr, launch, launchSize, &sbt, groups * 64, 1, 1));
                     continue;
                 }
 #endif
+                if (pass == PASS_INITIAL && mapped(current->params)) {
+                    tiled(sbt);
+                    continue;
+                }
                 CHECK(pass == PASS_TEMPORAL_SHIFT || pass == PASS_SHIFT ? optixLaunch(pipeline, nullptr, launch,
-                    sizeof(params), &sbt, jobs[pass == PASS_SHIFT], 1, 1) : optixLaunch(pipeline, nullptr, launch,
-                    sizeof(params), &sbt, view.width, view.height, depths[pass]));
+                    launchSize, &sbt, jobs[pass == PASS_SHIFT], 1, 1) : optixLaunch(pipeline, nullptr, launch,
+                    launchSize, &sbt, view.width, view.height, depths[pass]));
             }
 #ifndef VK_VERSION_1_0
             if (scene.items) CHECK(cuLaunchKernel(gather, (unsigned(pixels) + 255) / 256, 1, 1, 256, 1, 1, 0, nullptr,
@@ -1889,7 +1978,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // The walk's kept as the sample left them
             CHECK(cuMemcpyHtoD(table, records, (PASSES + 1) * sizeof(Record)));
             sbt.raygenRecord = table + PASSES * sizeof(Record);
-            CHECK(optixLaunch(pipeline, nullptr, launch, sizeof(params), &sbt, view.width, view.height, 1));
+            CHECK(optixLaunch(pipeline, nullptr, launch, launchSize, &sbt, view.width, view.height, 1));
             if (!history) { // The first of a sequence moves nowhere
                 CHECK(cuMemsetD32((CUdeviceptr)scene.flow, 0, 2 * pixels));
                 CHECK(cuMemsetD32((CUdeviceptr)scene.trust, 0, pixels));
