@@ -3745,7 +3745,7 @@ class Flex(bpy.types.RenderEngine):
                 dtype='f')))  # No parent as yet
             slots.append((i, entry[1], (ob.visible_camera, [slot.material and slot.material.name
                 for slot in ob.material_slots])))
-        ops, hints, relief = [], {}, set()  # Steps of all programs; the light power hint of each by its first; those
+        ops, hints, relief = [], {}, {}  # Steps of all programs; the light power hint of each by its first; those
         # whose normal a bump, a normal map or a displacement turns
         aside, tilings = ([], {}), {}  # The bakes' steps and hints, apart, which the renderer frees once baked; tiles
         HAIRS.clear(), PROGRAMS.clear(), SKIPPED.clear(), SKIPPED.update(unread(depsgraph, limited))
@@ -3924,7 +3924,7 @@ class Flex(bpy.types.RenderEngine):
                 surface = [attribute if k in LIVE else bake(attribute) for k, attribute in enumerate(surface)]
             if not emitted: return surface
             surface, first = fold(unanimated(surface)), len(ops)
-            if surface[0] != ('NORMAL',): relief.add(first)
+            if surface[0] != ('NORMAL',): relief[first] = True
             # Its volume's density, or its subsurface scattering's: scenes marking none compile media out
             plain = surface
             if nonzero(surface[11]): surface = [*surface[:11], ('DENSE', surface[11]), *surface[12:]]
@@ -4014,7 +4014,7 @@ class Flex(bpy.types.RenderEngine):
             return (material, filler, closed, sealed, tuple(INSTANCER.items()), digest(cut.get('uv')),
                 digest(cut.get('triangles')), repr(cut.get('scales')), parts and expression_key(listed(parts)))
         spots = lambda: (len(ops), len(aside[0]), len(bakes), len(placed), len(again), baked[0])
-        ledgers = lambda: (hints, aside[1], textures, tilings, units, SOURCES, MEDIA, FOLDED, PROGRAMS, SKIPPED)
+        ledgers = lambda: (hints, aside[1], textures, tilings, units, SOURCES, MEDIA, FOLDED, PROGRAMS, SKIPPED, relief)
         kept, spans = self.kept if shaded else {}, []
         # Its row, apart for open objects of a material with subsurface scattering
         def shaded_row(material, filler=False):
