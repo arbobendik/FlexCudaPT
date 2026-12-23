@@ -2067,6 +2067,13 @@ struct VkScene : IScene {
     [ForceInline] bool shadowsApart() { return used(LIGHT_PATH); } // By Is Shadow Ray
     [ForceInline] bool passesSeen() { return used(RAY_LENGTH); } // Its depths' transparent passes from bit 16 on
     bool flagsEscapes() { return false; } // No denoising guides on Vulkan
+    // Past cutouts and clear panes of IOR 1 a transparent film shows no sky either, counting the share they let through
+    [ForceInline] bool clears(float share) {
+        if (!used(FILM)) return false;
+        if (share > 0) ((float*)(scene.accumulation + (used(PASSED) ? 2 : 1) * scene.width * scene.height))
+            [index(initialPixel)] += share;
+        return true;
+    }
     [ForceInline] bool manifoldUsed() { return used(MANIFOLD); }
     [ForceInline] bool passUsed() { return used(PASSED); }
     float3x3 worldNormals(uint instance_index, uint triangle_index) {
