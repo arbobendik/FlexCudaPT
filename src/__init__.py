@@ -3485,7 +3485,8 @@ class Reported:
     def __init__(self, engine): self.engine = engine
     def __enter__(self): pass
     def __exit__(self, kind, error, trace):
-        if error:
+        if isinstance(error, BrokenPipeError): self.engine.stopped(b'')  # Its renderer gone while written to
+        elif error:
             self.engine.lacking = 0  # Its next render starts a renderer, as this one may await the rest of a scene
             self.engine.report({'ERROR'}, f'{error}' if f'{error}'.startswith('Flex') else f'Flex: {error!r}')
 
@@ -3565,24 +3566,26 @@ class Flex(bpy.types.RenderEngine):
         self.mapped = None  # Its map as last read, kept while the sums' size holds: a new one faults its pages in anew
         self.spawn()
 
-    # The engine keeps only the renderer's pipes, taken off the Popen, which Python keeps alive while its process runs:
-    # once the engine drops them, the renderer reads the end of its input and exits.
+    # The engine keeps the renderer's pipes, taken off the Popen, kept for whether it still runs: once the engine drops
+    # them, the renderer reads the end of its input and exits.
     def spawn(self):
         self.device = device()  # That of the renderer, which the preference may change since
         self.pace = 0  # Seconds a sample of the viewport's last redraw, none before
         self.lacking = None  # Once it stopped, the MiB of GPU memory the viewport's next one awaits, 0 for none
-        process = subprocess.Popen((BINARY + '-vulkan' * (self.device == 'VULKAN'), str(self.shared.fileno()),
-            str(os.getpid())) + ('headless',) * bpy.app.background,
+        # Through a shell, which ends as a renderer that stopped does where the system can't start it
+        process = subprocess.Popen(('sh', '-c', 'exec "$0" "$@"', BINARY + '-vulkan' * (self.device == 'VULKAN'),
+            str(self.shared.fileno()), str(os.getpid())) + ('headless',) * bpy.app.background,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, pass_fds=(self.shared.fileno(),),
             env={**os.environ, 'FLEX_NOISE': noises()})
         self.requests = process.stdin
         self.answers = process.stdout
         process.stdin = process.stdout = None
+        self.process = process
 
     # A renderer on the device the preference changed to since, as an engine persistent data keeps may see, or after one
     # that stopped, piped the whole scene, with no reservoirs of a frame before to reuse
     def restart(self):
-        if self.device != device() or self.lacking is not None:
+        if self.device != device() or self.lacking is not None or self.process.poll() is not None:
             self.spawn()
             self.visible = self.following = None
             self.update_stats('', '')  # What was said over a viewport of the one before
@@ -4753,6 +4756,7 @@ class Flex(bpy.types.RenderEngine):
         held = [(i, first) for i, first in held if not any(self.parents.get(j) == i for j, _ in held)]  # Innermost
         medium = next((self.slots[i][0] + first for i, first in held if i not in self.alone), 2 ** 32 - 1)
         alone = next((self.slots[i][0] + first for i, first in held if i in self.alone), 2 ** 32 - 1)  # Its own slot
+        if self.process.poll() is not None: return  # Gone, as answer() finds
         # Request on stdin: sampling, launches, size, settings, the volume the camera is in, the world's box, whether
         # it traces bidirectionally, the camera's origin and its ray direction per NDC x, per NDC y and at the center
         # (orthographic: the rays' offsets), then the thin lens and whether orthographic, the near and far planes'
@@ -4780,7 +4784,7 @@ class Flex(bpy.types.RenderEngine):
     # Says why the renderer stopped, by its last words, if any: its error and the MiB of the GPU's memory the scene
     # took, that were free and that it asked for. Where those were too few, a viewport awaits what it needed
     def stopped(self, words):
-        text, self.lacking = 'Flex: the renderer stopped', 0
+        text, self.lacking = 'Flex: the renderer stopped' + (not words) * ', crashed, killed or unable to start', 0
         if words:
             error, taken, free, asked = struct.unpack('<i3f', words)
             had, needed = taken + free, taken + (asked or free + 256)
