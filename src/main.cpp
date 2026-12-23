@@ -578,7 +578,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         int cores;
         CHECK(cuCtxGetDevice(&device));
         CHECK(cuDeviceGetAttribute(&cores, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, device));
-        stacks = std::max(stacks, size_t(cores) * 96 * 32 * (std::max(state + continuation, 2048u) - 2048));
+        const size_t bytes = size_t(cores) * 96 * 32 * (std::max(state + continuation, 2048u) - 2048);
+        const std::lock_guard lock(stacking);
+        stacks_of[pipeline] = bytes, stacks = std::max(stacks, bytes);
 #endif
     };
     // The direct callable of a step, of a module compiled with it: MANIFOLD's, the one copy of FlexKernels'
