@@ -1489,7 +1489,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 reused = false, parted = parts;
                 for (void* array : {(void*)scene.accumulation, (void*)scene.previousHead, (void*)scene.initialHead,
                     (void*)scene.temporalHead, (void*)scene.shifts, (void*)scene.queue, (void*)anchor})
-                    release((CUdeviceptr)array);
+                    if (array) release((CUdeviceptr)array);
                 cuMemHostUnregister(sums); // The first view's not registered yet: refused
                 CHECK(munmap(sums, planes * shown * sizeof(float4)));
                 pixels = request.view.width * request.view.height;
@@ -1503,7 +1503,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 CHECK(sums == MAP_FAILED);
                 cuMemHostRegister(sums, planes * shown * sizeof(float4), 0); // Pinned, copied to at the bus's speed,
                 // else as before
-                anchor = (CUdeviceptr)zeros<char>(reservoirs * (RESERVOIR_BYTES + sizeof(float)));
+                anchor = 0; // Until a view that another may follow ends
                 anchorCamera = request.view.camera, anchorProjection = request.view.projection;
                 if (!request.view.settings.restir) { // Without ReSTIR no anchor's scene, as before the first view
                     for (CUdeviceptr array : {(CUdeviceptr)scene.anchorVertices, (CUdeviceptr)scene.anchorNormals,
@@ -1550,7 +1550,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                         scratch, sizes.withoutOverlapScratchSizeInBytes));
                 }
             } else {
-                CHECK(cuMemcpyDtoD((CUdeviceptr)scene.previousHead, anchor,
+                loadKept(scene, reservoirs);
+                if (anchor) CHECK(cuMemcpyDtoD((CUdeviceptr)scene.previousHead, anchor,
+                    reservoirs * (RESERVOIR_BYTES + sizeof(float))));
+                else CHECK(cuMemsetD8((CUdeviceptr)scene.previousHead, 0,
                     reservoirs * (RESERVOIR_BYTES + sizeof(float))));
                 scene.previousCamera = anchorCamera, scene.previousCameraProjection = anchorProjection;
                 scene.previousJitter = anchorJitter;
@@ -1766,13 +1769,16 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             }
             // Whether the scene has volumes and, past it, the light paths per sample asked, as the view has them
             if (view.bidirectional) scene.starts[3] = view.bidirectional >> 1;
+            // The reservoirs it ends with kept for the next sample's temporal reuse, and after the last for the anchor, which
+            // a still has none of
+            const bool kept = temporal || (done + 1 == samples && request.persist != 3);
+            if (kept) loadKept(scene, reservoirs);
+            if (temporal) loadTemporal(scene, reservoirs);
             Scene framed = scene;
             if (temporal) framed.temporal = scene.temporal, framed.temporalHead = scene.temporalHead,
                 framed.temporalBounces = scene.temporalBounces;
             else framed.temporal = scene.initial, framed.temporalHead = scene.initialHead,
                 framed.temporalBounces = scene.initialBounces;
-            // The reservoirs it ends with kept for the next sample's temporal reuse, and after the last for the anchor
-            const bool kept = temporal || done + 1 == samples;
             if (!kept) framed.previousHead = nullptr;
             // A render's Depth its first sample's, of its initial pass alone, which launches it alone, a thread a pixel
             framed.threshold = -1;
@@ -1947,6 +1953,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         // On a persisting view each frame, whose reservoirs and camera the next frame reprojects from
         if ((!reused || persist) && (launched || warm) && done == samples && view.settings.restir
             && request.persist != 3) {
+            if (!anchor) anchor = allocate(pixels * (RESERVOIR_BYTES + sizeof(float)));
             CHECK(cuMemcpyDtoD(anchor, (CUdeviceptr)scene.previousHead, pixels * (RESERVOIR_BYTES + sizeof(float))));
             anchorCamera = view.camera, anchorJitter = scene.jitter;
             for (CUdeviceptr array : {(CUdeviceptr)scene.anchorVertices, (CUdeviceptr)scene.anchorNormals,
