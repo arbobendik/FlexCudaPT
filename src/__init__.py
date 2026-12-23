@@ -2694,14 +2694,16 @@ def veil(ob):  # The kinds an object or a lamp is hidden from, as bits 10 to 13 
 # rays takes 14 GB of the card: there Flex passes over what they are hidden from and names each. Judged once an export
 # by all the data the scene uses, shown or not, and by its nodes, linked or not, not by the frame's steps, so that every
 # frame of an animation, the viewport and the render draw them alike: a panoramic or custom camera, its own or a
-# marker's; strands, which any geometry nodes on curves may make; a script, as only its steps tell its loops,
-# derivatives, rarer noises and reads of the triangle; ambient occlusion, an IES profile, hair; a frosted sheet; with
-# High Fidelity Caustics, a viewport's or a render's, glass; and a volume that may vary, emit or have no surface. A
-# value linked or animated may be any
+# marker's; strands, which any geometry nodes on curves may make, and volumes they make; a script, as only its steps
+# tell its loops, derivatives, rarer noises and reads of the triangle; ambient occlusion, an IES profile, hair; a
+# frosted sheet; with High Fidelity Caustics, a viewport's or a render's, glass and wax; and a volume that may vary, emit
+# or have no surface. A value linked or animated may be any
 LARGE = {'SCRIPT', 'AMBIENT_OCCLUSION', 'TEX_IES', 'HAIR_INFO', 'BSDF_HAIR', 'BSDF_HAIR_PRINCIPLED'}
 EVEN = {'VOLUME_ABSORPTION', 'VOLUME_SCATTER', 'VOLUME_COEFFICIENTS', 'PRINCIPLED_VOLUME', 'ADD_SHADER', 'MIX_SHADER',
     'VALUE', 'RGB', 'MATH', 'VECT_MATH', 'MIX', 'MIX_RGB', 'CLAMP', 'COMBINE_COLOR', 'COMBXYZ', 'BLACKBODY', 'REROUTE',
     'FRAME', 'GROUP', 'GROUP_INPUT', 'GROUP_OUTPUT'}  # Nodes alike all over a volume
+FILLING = {'GeometryNode' + name for name in ('MeshToVolume', 'PointsToVolume', 'VolumeCube', 'ImportVDB',
+    'StoreNamedGrid')}  # Geometry nodes that make a volume
 def large(scene):
     uses, reached = {}, [scene]
     for data, users in bpy.data.user_map().items():
@@ -2722,7 +2724,8 @@ def large(scene):
     def volume(owner):
         nodes = feeds(owner, 'Volume')
         return nodes and (isinstance(owner, bpy.types.Material) and not feeds(owner, 'Surface') or any(node.type not in
-            EVEN or may(node, 'Emission Strength') or may(node, 'Blackbody Intensity') for node in nodes))
+            EVEN or any(may(node, name) for name in ('Emission Strength', 'Blackbody Intensity',
+            'Emission Coefficients')) for node in nodes))
     caustics = any(getattr(scene, prefix + 'manifold') for prefix in PREFIXES)
     for camera in (scene.camera, *(marker.camera for marker in scene.timeline_markers)):
         if camera and camera.type == 'CAMERA' and camera.data.type in ('PANO', 'CUSTOM'): return True
@@ -2731,11 +2734,12 @@ def large(scene):
                 and m.fluid_type == 'DOMAIN' for m in data.modifiers) or any(system.settings.type == 'HAIR'
                 and system.settings.render_type == 'PATH' for system in data.particle_systems)): return True
         if isinstance(data, bpy.types.GeometryNodeTree) and any(node.bl_idname.startswith('GeometryNode') and 'Curve'
-            in node.bl_idname for node in data.nodes): return True
+            in node.bl_idname or node.bl_idname in FILLING for node in data.nodes): return True
         if isinstance(data, (bpy.types.Material, bpy.types.World, bpy.types.Light)) and data.node_tree and (any(
                 node.type in LARGE or node.type == 'BSDF_PRINCIPLED' and may(node, 'Thin Wall', 'Roughness',
-                'Transmission Weight') or caustics and (node.type in ('BSDF_GLASS', 'BSDF_REFRACTION')
-                or node.type == 'BSDF_PRINCIPLED' and may(node, 'Transmission Weight')) for node in nodes_of(data))
+                'Transmission Weight') or caustics and (node.type in ('BSDF_GLASS', 'BSDF_REFRACTION',
+                'SUBSURFACE_SCATTERING') or any(may(node, name) for name in ('Transmission Weight', 'Subsurface Weight',
+                'Transparency'))) for node in nodes_of(data))
                 or not isinstance(data, bpy.types.Light) and volume(data)): return True
     return False
 def unread(depsgraph, hidden):  # Of the scene's such settings, those it has, after the objects given whose hiding it
