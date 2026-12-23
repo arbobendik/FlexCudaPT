@@ -73,7 +73,7 @@ struct Surface {
 };
 // Visibility bit of shadow rays; bits 6, 7 and 8 of SceneMaterial.opaque mark casters, surfaces passing no light and
 // casters whose normal is mapped
-static const uint SHADOWS = 1, MANIFOLD_CASTER = 64, SOLID = 128, MAPPED = 256;
+static const uint SHADOWS = 1, MANIFOLD_CASTER = 64, SOLID = 128, MAPPED = 512;
 static const uint LOBE_SAMPLED = 7; // The lobe of a light's sample, of no kind of ray, nor a camera's
 static const uint BLOCKERS = 4; // Visibility bit of instances whose every triangle blocks shadow rays
 // The first of the bits of SceneMaterial.opaque that hide an object from kinds of rays, and of its instance's
