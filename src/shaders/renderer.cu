@@ -1639,6 +1639,13 @@ __device__ __forceinline__ float3 throughLayer(const Scene& scene, Hit hit, floa
     }
     return through;
 }
+// A layer's surface as a ray sees it and the light it passes, one copy for the rays few scenes trace: a copy in each of
+// their functions, the shading three times in every one, made OptiX's compile take twice the memory
+static __device__ __noinline__ float3 throughApart(const Scene& scene, Hit hit, float3 n, float3 toward, const Ray& ray,
+    Surface& surface) {
+    surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, ray);
+    return throughLayer(scene, hit, n, toward, ray, surface);
+}
 // A camera ray's Depth, as Blender tells it: of the first surface it meets whose alpha, 1 less the mean it passes of a
 // ray, is the view layer's threshold or more, any where that is 0, past volumes' own faces; along the view, a
 // panorama's from the camera; 0 where it meets none
@@ -1653,8 +1660,8 @@ static __device__ float depthOf(const Scene& scene, const Domain& dom) {
         if (scene.threshold > 0 && !(material.opaque & 1)) {
             const float3 n = smoothNormal(scene, hit);
             const Ray ray{true, false, LOBE_NONE, 0, at};
-            const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, dir, ray);
-            const float3 through = throughLayer(scene, hit, n, dir, ray, surface);
+            Surface surface;
+            const float3 through = throughApart(scene, hit, n, dir, ray, surface);
             if (1 - (through.x + through.y + through.z) / 3 < scene.threshold) continue;
         }
         const float3 p = dom.x0 + dir * at - scene.camera.origin;
@@ -1663,8 +1670,8 @@ static __device__ float depthOf(const Scene& scene, const Domain& dom) {
     return 0;
 }
 // Whether a shadow ray is blocked; transmitted: the light passing its occluders and media. SMS's segments take medium
-// and filling by reference (Medium&, uint2&), as the ray leaves them
-template <class M = Medium, class F = uint2>
+// and filling by reference (Medium&, uint2&), as the ray leaves them; APART its layers' shading (throughApart)
+template <bool APART = false, class M = Medium, class F = uint2>
 __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3 toward, float left, M medium,
     F filling, unsigned& state, const Ray& ray, float3& transmitted, unsigned skip = NONE, unsigned rays = SHADOWS,
     unsigned veils = 0) {
@@ -1729,14 +1736,17 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
         const float3 n = smoothNormal(scene, hit);
         const Ray shadowed{ray.camera && shadow, shadow, ray.lobe, ray.depth + 1 + (used(RAY_LENGTH)
             ? layers++ * 65536 : 0), occluder};
-        const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed);
+        Surface surface; float3 through;
+        if constexpr (APART) through = throughApart(scene, hit, n, toward, shadowed, surface);
+        else surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed);
         if (within && encloses(scene, surface, hit.instance)) {
             const Medium held = volume(surface);
             transmitted = transmitted * passing_hook({held.scatter, held.extinction, held.g},
                 make_uint2(fills(scene, hit.instance, hit.triangle), NONE), from, toward, 0, at, &state,
                 MediumRay{ray.camera, ray.lobe, unsigned(ray.depth), ray.length, ray.width}, false, &dropped);
         }
-        transmitted = transmitted * throughLayer(scene, hit, n, toward, shadowed, surface);
+        if constexpr (!APART) through = throughLayer(scene, hit, n, toward, shadowed, surface);
+        transmitted = transmitted * through;
         if (encloses(scene, surface, hit.instance)) {
             medium = !leaves ? volume(surface) : veil ? Medium{} : outside(scene, hit, from + toward * at);
             filling.x = leaves ? NONE : fills(scene, hit.instance, hit.triangle);
