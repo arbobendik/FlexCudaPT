@@ -29,7 +29,7 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
-    FILM, PASSED, ROUGH_DIFFUSE, VEILED, SUBSURFACE, OCCLUSION };
+    FILM, PASSED, ROUGH_DIFFUSE, VEILED, SUBSURFACE, OCCLUSION, THIN };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera; PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen
 // of the Sheen BSDF's Ashikhmin distribution, TOON a toon lobe; SELECT, per channel, the second value where the first
@@ -56,7 +56,9 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
 // ROUGH_DIFFUSE the diffuse's roughness, beside the specular's in its slot;
 // SUBSURFACE the mark of a medium of subsurface scattering, on its phase;
 // OCCLUSION the share of rays about a normal that leave the hit for a distance unblocked, by its own object alone where
-// asked
+// asked;
+// THIN a rough Thin Wall's sheet in DISPERSION's place, below 0, which FlexKernels passes light through unbent: in
+// extended programs alone, and no step to run
 struct Op { unsigned code; union { float3 value; struct { unsigned texel, width, height; }; }; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 constexpr unsigned CODE = 255, IMMEDIATE = 1u << 31, LEFT = 1u << 30;
@@ -104,11 +106,14 @@ template <int Tag, int X, int Y = X, int Z = X, int Den = 1> struct ConstF3 {
 #undef C3OP
 };
 #define OPT_V(op, T, t, ...) [[no_unique_address]] typename OptField<HAS_OP(op), T, ConstV<t, T, __VA_ARGS__>>::type
+#define OPT_EITHER(a, b, T, t, ...) [[no_unique_address]] \
+    typename OptField<HAS_OP(a) || HAS_OP(b), T, ConstV<t, T, __VA_ARGS__>>::type
 #define OPT_F3(op, t, ...) [[no_unique_address]] typename OptField<HAS_OP(op), float3, ConstF3<t, __VA_ARGS__>>::type
 #define ONE_F3(t) [[no_unique_address]] ConstF3<t, 1>
 #define FALSE_B(t) [[no_unique_address]] ConstV<t, bool, 0>
 #else
 #define OPT_V(op, T, t, ...) T
+#define OPT_EITHER(a, b, T, t, ...) T
 #define OPT_F3(op, t, ...) float3
 #define ONE_F3(t) float3
 #define FALSE_B(t) bool
@@ -121,7 +126,8 @@ struct Surface {
     OPT_V(SHEEN, float, 5, 1, 2) sheen_roughness; OPT_V(ANISOTROPIC, float, 6, 0) anisotropy;
     OPT_V(ANISOTROPIC, float, 7, 0) anisotropic_rotation; OPT_F3(ANISOTROPIC, 8, 0) tangent;
     OPT_F3(MEDIUM, 9, 0) glow; OPT_F3(HAIR, 10, 0) hair; OPT_V(PHASE, float, 11, 0) phase;
-    OPT_V(VELVET, float, 12, 0) velvet; OPT_F3(TOON, 13, 0) toon; OPT_V(DISPERSION, float, 14, 0) dispersion;
+    OPT_V(VELVET, float, 12, 0) velvet; OPT_F3(TOON, 13, 0) toon;
+    OPT_EITHER(DISPERSION, THIN, float, 14, 0) dispersion;
     OPT_F3(COAT, 15, 0, 3, 150, 100) coat; OPT_F3(COAT, 16, 1) coat_tint; OPT_F3(COAT, 17, 0) coat_normal;
     OPT_V(ROUGH_DIFFUSE, float, 38, 0) diffuse_roughness;
 };
@@ -138,7 +144,7 @@ struct BSDFMaterial {
     OPT_V(SHEEN, float, 23, 1, 2) sheen_roughness = 0.5f; OPT_V(ANISOTROPIC, float, 24, 0) anisotropy = 0;
     OPT_V(ANISOTROPIC, float, 25, 0) anisotropic_rotation = 0; OPT_F3(ANISOTROPIC, 26, 0) tangent{0, 0, 0};
     OPT_V(VELVET, float, 27, 0) velvet = 0; OPT_F3(TOON, 28, 0) toon{0, 0, 0};
-    OPT_V(DISPERSION, float, 29, 0) dispersion = 0; OPT_V(COAT, float, 30, 0) coat = 0;
+    OPT_EITHER(DISPERSION, THIN, float, 29, 0) dispersion = 0; OPT_V(COAT, float, 30, 0) coat = 0;
     OPT_V(COAT, float, 31, 3, 100) coat_roughness = 0.03f; OPT_V(COAT, float, 32, 3, 2) coat_ior = 1.5f;
     OPT_F3(COAT, 33, 1) coat_tint{1, 1, 1}; OPT_F3(COAT, 34, 0) coat_normal{0, 0, 0};
     OPT_V(ROUGH_DIFFUSE, float, 39, 0) diffuse_roughness = 0;
