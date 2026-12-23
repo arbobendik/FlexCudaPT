@@ -5191,6 +5191,36 @@ def roughened():
     preferences.device = device
     bpy.data.scenes.remove(rough)
 roughened()
+# White under a gloss, a coat, a sheen and all three gives back the light of a sun 10 degrees over the horizon, to 1 %, by
+# FlexKernels' own integral over all views, where it gave up to 1.39 times it: the plane lights a small white card facing
+# it by all it sends up, pi of the sun's light on it, so that the card reads that share; path traced, without and with
+# ReSTIR
+def layers_low():
+    global scene
+    shown, kept, scene = scene, bpy.context.window.scene, opened('layers low', (0, 0, 0))
+    scene.flex_samples, scene.flex_denoise, scene.cycles.max_bounces = 256, False, 2
+    scene.camera = add(bpy.data.cameras.new('layers low'), (0, 0, 0.5), (math.pi, 0, 0))
+    scene.camera.data.angle = 0.02
+    sun = add(bpy.data.lights.new('layers low', 'SUN'), (0, 0, 9), (0, math.radians(80), 0)).data
+    sun.energy, sun.angle, seen = math.pi / math.sin(math.radians(10)), 0, []
+    plane, card = (shape(f'layers low {name}', lambda bm: bmesh.ops.create_grid(bm, size=size), (0, 0, height)) for name,
+        size, height in (('plane', 2000, 0), ('card', 0.01, 1)))
+    for name, value in (('Base Color', (1, 1, 1, 1)), ('Coat Roughness', 0.3), ('Sheen Roughness', 0.5)):
+        plane.inputs[name].default_value = value
+    card.inputs['Base Color'].default_value, card.inputs['Specular IOR Level'].default_value = (1, 1, 1, 1), 0
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for name, gloss, level, coat, sheen, due in (
+                ('bare', 1, 0, 0, 0, 1), ('gloss', 0.3, 0.5, 0, 0, 1), ('rougher gloss', 0.5, 0.5, 0, 0, 1.0017),
+                ('coat', 1, 0, 1, 0, 0.9914), ('coat on gloss', 0.5, 0.5, 1, 0, 0.9894), ('sheen', 1, 0, 0, 1, 0.9998),
+                ('sheen on gloss', 0.5, 0.5, 0, 1, 1.0007), ('all', 0.5, 0.5, 1, 1, 0.9974)):
+            for input, value in (('Roughness', gloss), ('Specular IOR Level', level), ('Coat Weight', coat),
+                    ('Sheen Weight', sheen)): plane.inputs[input].default_value = value
+            for scene.flex_restir in (False, True):
+                seen.append((module['device'](), name, scene.flex_restir, float(render().mean()), due))
+                print('LAYERS LOW', *seen[-1], flush=True)
+    preferences.device, scene, bpy.context.window.scene = device, shown, kept
+    assert all(abs(light - due) < 0.01 and light < 1.01 for *_, light, due in seen), ('layers low', seen)
+layers_low()
 # A sheen bounce reads Light Path's Is Diffuse Ray and Is Reflection Ray as 1 and Is Glossy Ray as 0, as when the sheen
 # rode the diffuse lobe's samples. Its sphere fills the view and the white sky is not light-sampled, so only rays
 # leaving the sheen reach the sky: scaled by the first two, max(output, 0), it renders as scaled by max(output, 1),
