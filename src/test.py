@@ -565,6 +565,30 @@ unbent = "'Principled BSDF' (an IOR of 1, clear on a transparent film) of 'passi
 for pane['IOR'].default_value, passing.render.film_transparent, says in ((1.45, True, False), (1, True, True), (1,
         False, False)):
     assert (unbent in named('VIEWPORT')) == says, ('pane of IOR 1', module['SKIPPED'])
+# On OptiX what an object is hidden from is passed over and named where the scene can need its large program, by a node
+# of its materials, linked or not, or by a fog no frame shows as yet, in a viewport and a render alike; not without, nor
+# on Vulkan
+veils = {"'passing over' hidden from diffuse rays", "'passing lamp' hidden from diffuse and volume scatter rays"}
+def bordered(what, says):
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for mode in ('VIEWPORT', 'RENDER'):
+            assert named(mode) & veils == (veils if says and preferences.device == 'OPTIX' else set()), ('border', what,
+                preferences.device, mode, module['SKIPPED'])
+preferences = bpy.context.preferences.addons[module['__name__']].preferences
+bordered('plain', False)
+occluded = matte.node_tree.nodes.new('ShaderNodeAmbientOcclusion')
+bordered('a node', True)
+matte.node_tree.nodes.remove(occluded)
+foggy = bpy.data.materials.new('passing fog')
+foggy.node_tree.nodes.remove(foggy.node_tree.nodes['Principled BSDF'])
+foggy.node_tree.links.new(foggy.node_tree.nodes.new('ShaderNodeVolumeScatter').outputs[0], foggy.node_tree.nodes[
+    'Material Output'].inputs['Volume'])
+bordered('fog of another scene', False)
+passing.collection.objects.link(fog := bpy.data.objects.new('passing fog', bpy.data.meshes.new('passing fog')))
+fog.data.materials.append(foggy)
+fog.hide_render = fog.hide_viewport = True
+bordered('fog to come', True)
+preferences.property_unset('device')
 # A Sky Texture's sun and a world's volume, whose box and lamp are the export's own, no objects of Blender's, export
 for kind, input, node_input in (('ShaderNodeTexSky', 'Background', 'Color'), ('ShaderNodeVolumeScatter', 'World Output',
         'Volume')):
@@ -2891,10 +2915,12 @@ def lamp_rays():
                     setattr(lamp, 'visible_' + kind, visible)
                     drew.clear()
                     seen = render(size=SIZE).mean()
-                    print('LAMP RAYS', kind, *drew, 'ReSTIR', scene.flex_restir, 'visible', visible, seen, 'due',
-                        due * visible, flush=True)
-                    assert drew == {preferences.device} and abs(seen - due * visible) < 0.02 * due * visible + 1e-4, (
-                        'lamp rays', kind, *drew, scene.flex_restir, visible, seen, due * visible)
+                    light = due * (visible or fog and preferences.device == 'OPTIX')  # Whose large program, which fog
+                    # needs, passes over what it is hidden from
+                    print('LAMP RAYS', kind, *drew, 'ReSTIR', scene.flex_restir, 'visible', visible, seen, 'due', light,
+                        flush=True)
+                    assert drew == {preferences.device} and abs(seen - light) < 0.02 * light + 1e-4, ('lamp rays', kind,
+                        *drew, scene.flex_restir, visible, seen, light)
     flex.Flex.answer, preferences.device, scene, bpy.context.window.scene = was, device, shown, kept
 lamp_rays()
 
@@ -10033,7 +10059,8 @@ for preferences.device in ('OPTIX', 'VULKAN'):
         assert numpy.isclose(*means, rtol=0.02), ('smoke above glass', preferences.device, lamp.use_soft_falloff, means)
 preferences.device = device
 
-# An object hidden from a kind of ray is met by the others alone, on both devices: a wall whose light a floor and fog lose,
+# An object hidden from a kind of ray is met by the others alone, on both devices, but in fog on Vulkan alone: a wall
+# whose light a floor and fog lose,
 # a card that a mirror and a pane look past. What stands behind it: a lamp's light by the Shadow switch, whatever the
 # lamp's size; the sky by that switch on a matte floor, by the object's own Glossy on metal of any roughness, met and
 # sampled alike, also at the last bounce. Suns of irradiance pi square to their rays light albedo a to a
@@ -10057,8 +10084,8 @@ def sheet_of(name, size, at, turned=(0, 0, 0), kind='BsdfDiffuse', socket='Surfa
     return next(ob for ob in scene.objects if ob.type == 'MESH' and ob.active_material.node_tree == tree)  # Not a camera
     # of that name
 gray = lambda albedo: (albedo,) * 3 + (1,)
-def told(what, due, within=0.01):  # Of both devices, each named by the one that drew
-    for preferences.device in ('OPTIX', 'VULKAN'):
+def told(what, due, within=0.01, devices=('OPTIX', 'VULKAN')):  # Of both devices, each named by the one that drew
+    for preferences.device in devices:
         seen = render().mean()
         assert module['device']() == preferences.device, ('another device drew', module['device']())
         print('HIDDEN KINDS', module['device'](), what, seen, due, flush=True)
@@ -10076,17 +10103,23 @@ sheet_of('kinds fog', 0.5, (0, 0, 0), kind='VolumeScatter', socket='Volume', Den
 wall = sheet_of('kinds fog wall', 4, (-0.3, 0, 0), (0, math.pi / 2, 0), Color=gray(0.8))
 wall.hide_render, preferences.device = True, 'OPTIX'
 alone, wall.hide_render = render().mean(), False
+beside = render().mean()  # The wall seen by all
+assert beside > alone + 0.02, ('hidden kinds', 'fog, the wall seen', beside, alone)
 shown(wall, 'visible_volume_scatter')
-told('fog beside a wall', alone, 0.02)
+# Where OptiX needs its large program, as for a volume alone, it draws the wall as seen by all and names it; Vulkan not
+for backend, due in (('OPTIX', beside), ('VULKAN', alone)):
+    told('fog beside a wall', due, 0.02, (backend,))
+    assert ("'kinds fog wall' hidden from volume scatter rays" in flex.SKIPPED) == (backend == 'OPTIX'), (
+        'hidden kinds', 'fog named', backend, flex.SKIPPED)
 wall.hide_render = True  # Nor is fog under a clear sheet within it, whose back its rays would meet, nor between two
 sheet = sheet_of('kinds fog sheet', 4, (0, 0, 0.5), kind='BsdfGlass', Roughness=0, IOR=1.5)
 shown(sheet, *hidden, shadow=False)
 sheet.visible_camera = False
-told('fog under a clear sheet', alone, 0.02)
+told('fog under a clear sheet', alone, 0.02, ('VULKAN',))
 sheet = sheet_of('kinds fog other sheet', 4, (0, 0, -0.5), (math.pi, 0, 0), kind='BsdfGlass', Roughness=0, IOR=1.5)
 shown(sheet, *hidden, shadow=False)
 sheet.visible_camera = False
-told('fog between two clear sheets facing away', alone, 0.02)
+told('fog between two clear sheets facing away', alone, 0.02, ('VULKAN',))
 for name, side, kind, own, values in (('mirror', 1, 'BsdfAnisotropic', 'visible_glossy', {}), ('pane', -1, 'BsdfRefraction',
         'visible_transmission', {'IOR': 1.0001})):  # The cards lit from below, their shadows past what is looked at
     staged('kinds ' + name, 3 * math.pi / 4)
