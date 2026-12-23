@@ -173,6 +173,7 @@ static __device__ float4 fcptSceneSphere();
 static __device__ uint4 fcptBdptLights();
 static __device__ unsigned fcptBdptPick(float u);
 static __device__ float fcptBdptShare(unsigned j);
+static __device__ unsigned fcptLampLimit(unsigned index);
 #endif
 #ifdef WAVE_MODULE // The wave walk alone, a module of its own, compiled only when a view's switch asks for waves
 #include "flexkernels/wave.cuh"
