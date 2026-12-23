@@ -3956,38 +3956,40 @@ class Printed:  # What Blender prints meanwhile, as an engine's reports, whose m
         self.file.seek(0)
         self.text = self.file.read().decode()
 
-# Where another program fills the card but for less than the stacks of a first launch, a render says what it needs and
-# the next one, the card free again, draws as before; beside a viewport, which yields its own, it draws at once
+# Where other programs hold the card but for less than the stacks of a first launch, a render says what it needs, before
+# a launch the driver would end, and the next one, the card free again, draws as before; beside a viewport, which yields
+# its own, it draws at once. What they hold is told to the renderer alone (FLEX_HELD), none of it taken
 def filled():
     preferences.device = 'OPTIX'
     def rendered():
         bpy.ops.render.render(scene=scene.name, write_still=True)
         return numpy.array(bpy.data.images.load(scene.render.filepath).pixels)
-    def filler(spare):  # Leaves so many MiB, until its input ends
-        program = subprocess.Popen(('python3', '-c', """if True:
-            import ctypes, sys
-            cuda, context, had, total, at = ctypes.CDLL('libcuda.so.1'), *(ctypes.c_size_t() for _ in range(4))
-            taken = [cuda.cuInit(0), cuda.cuCtxCreate_v2(ctypes.byref(context), 0, 0), cuda.cuMemGetInfo_v2(
-                ctypes.byref(had), ctypes.byref(total)), cuda.cuMemAlloc_v2(ctypes.byref(at), ctypes.c_size_t(
-                had.value - (int(sys.argv[1]) << 20)))]
-            print(taken, flush=True)
-            sys.stdin.read()""", str(spare)), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        assert program.stdout.readline() == b'[0, 0, 0, 0]\n', 'card filled'
-        return program
+    def spared(spare):  # All of the card but so many MiB counted as held
+        free = subprocess.run(('python3', '-c', """if True:
+            import ctypes
+            cuda, context, free, total = ctypes.CDLL('libcuda.so.1'), *(ctypes.c_size_t() for _ in range(3))
+            assert not any((cuda.cuInit(0), cuda.cuCtxCreate_v2(ctypes.byref(context), 0, 0), cuda.cuMemGetInfo_v2(
+                ctypes.byref(free), ctypes.byref(total))))
+            print(free.value >> 20)"""), stdout=subprocess.PIPE, check=True).stdout
+        os.environ['FLEX_HELD'] = str(max(int(free) - spare, 0))
     alone = rendered()
     for spare in range(2000, 0, -150):  # Until the stacks no longer fit
-        full = filler(spare)
+        spared(spare)
         with Printed() as said: code.InteractiveInterpreter(dict(rendered=rendered)).runsource('rendered()')
-        full.communicate()
         if 'Error' in said.text: break
     print('CARD FILLED', spare, said.text[-300:], flush=True)
-    assert 'this scene needs at least' in said.text, ('render on a full card', spare, said.text)
+    assert 'this scene needs at least' in said.text and 'failed (' not in said.text, ('render on a full card', spare,
+        said.text)
+    del os.environ['FLEX_HELD']
     assert numpy.array_equal(rendered(), alone), 'render on the card freed'
     view = Viewport()
     before = view_of(view, bpy.context.evaluated_depsgraph_get())
-    full = filler(spare)
-    assert numpy.array_equal(rendered(), alone), 'render beside a viewport on a full card'
-    full.communicate()
+    spared(spare)
+    with Printed() as said: beside = rendered()
+    print('CARD FILLED beside a viewport', said.text[-300:], flush=True)
+    assert numpy.array_equal(beside, alone) and 'failed (' not in said.text, ('render beside a viewport on a full card',
+        said.text)
+    del os.environ['FLEX_HELD']
     assert numpy.array_equal(view_of(view, bpy.context.evaluated_depsgraph_get()), before), 'viewport after it'
 filled()
 preferences.device = device
