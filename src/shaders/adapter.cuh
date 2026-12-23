@@ -14,18 +14,16 @@ static __device__ unsigned fkBlueNoiseSize() { return params.noise ? params.nois
 static __device__ Hit nativeHit(FKHit hit) { return {hit.triangle_index, hit.instance_index, hit.uv}; }
 // A miss has no instance, as the walk tests it; every lamp but one left met. Off a surface from its lifted start; past
 // a margin from a straight pass, skipping the face it leaves by, if it was reached past that margin; from no
-// margin, as from a medium's vertex, skipping the face it starts on, if any. Seen straight from the camera, hidden
-// layers passed as pixelDomain passes them
+// margin, as from a medium's vertex or past a lamp, skipping the face or lamp it starts on, if any. Seen straight from
+// the camera, hidden layers passed as pixelDomain passes them
 // Inlined as the one walk had it, whose caller it was alone, beside the regenerating walk's calls
 static __device__ __forceinline__ FKHit fcptTraverseInstanceBVH(FKRay ray, bool consider_point_lights, float max_len,
     bool surface, FKHit left, bool viewed) {
     const Scene& scene = hookScene();
     float distance = 0;
-    Hit hit = surface ? traverse(scene, ray.origin, ray.unit_direction, max_len, distance, left.is_point_light
-        ? fcptLightSlot(left) : left.instance_index != NONE && left.distance >= MARGIN ? key(scene, nativeHit(left))
-        : NONE, left.instance_index == NONE ? 0 : MARGIN, 255) : traverse(scene, ray.origin, ray.unit_direction,
-        max_len, distance,
-        left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, 0, 255);
+    Hit hit = traverse(scene, ray.origin, ray.unit_direction, max_len, distance, left.is_point_light
+        ? fcptLightSlot(left) : left.instance_index != NONE && (!surface || left.distance >= MARGIN)
+        ? key(scene, nativeHit(left)) : NONE, surface && left.instance_index != NONE ? MARGIN : 0, 255);
     for (bool first = true; viewed && hit.triangle != NONE && scene.materials[key(scene, hit)].hidden & 1;
         first = false) {
         if (first) distance = __uint_as_float(__float_as_uint(distance) - 1);
