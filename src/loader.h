@@ -24,6 +24,11 @@ inline bool serving = false; // Whether this process is a renderer, no probe or 
 inline size_t memory_used = 0, memory_peak = 0; // Of the scene's allocations
 inline size_t memory_had = 0, memory_free = 0; // The device's free before any scene, and as last seen
 inline size_t stacks = 0, stacks_held = 0; // The bytes the largest stacks linked so far take of it, and those launched
+// Of bytes free those that count: a test has the renderer take others to hold FLEX_HELD MiB, none of the card's taken
+inline size_t counted(size_t free) {
+    static const char* held = std::getenv("FLEX_HELD");
+    return free - std::min(free, held ? size_t(std::atoll(held)) << 20 : 0);
+}
 
 // Ends on a fatal error, asked: the bytes it found no memory for, a launch's those of the stacks it is the first to
 // take. A renderer tells the extension why in place of an answer, unbuffered as one may be half written: the error
@@ -35,7 +40,8 @@ inline size_t stacks = 0, stacks_held = 0; // The bytes the largest stacks linke
     while (failed.test_and_set()) pause(); // Another thread's failure ends this one
     if (error == 719 && !asked && stacks > stacks_held) asked = stacks - stacks_held;
     if (size_t total; serving) {
-        cuMemGetInfo(&memory_free, &total); // As last seen where the error broke the context
+        // As last seen where the error broke the context
+        if (size_t free; !cuMemGetInfo(&free, &total)) memory_free = counted(free);
         const size_t taken = std::max(memory_had - std::min(memory_had, memory_free), memory_used);
         const struct { int error; float taken, free, asked; } words{error, taken / 1048576.0f, memory_free / 1048576.0f,
             asked / 1048576.0f};
@@ -48,6 +54,22 @@ inline size_t stacks = 0, stacks_held = 0; // The bytes the largest stacks linke
 #define CHECK_OF(call, asked) do { int error = (call); if (error) { \
     std::fprintf(stderr, "%s failed (%d)\n", #call, error); fail(error, asked); } } while (0)
 #define CHECK(call) CHECK_OF(call, 0)
+
+inline size_t freeMemory() {
+    size_t free, total;
+    CHECK(cuMemGetInfo(&free, &total));
+    return counted(free);
+}
+// An OptiX launch. Where it is the first to take larger stacks and the device lacks them, known to 1 %, it ends as one
+// that failed for them would, but before the driver finds it out, whose error every program on the card may feel
+template<class... Arguments> OptixResult launchFitting(Arguments... arguments) {
+    static size_t fitted = 0;
+    if (const size_t more = stacks - std::max(fitted, stacks_held); stacks > std::max(fitted, stacks_held)) {
+        if (more + more / 64 > freeMemory()) fail(719, more + more / 64);
+        fitted = stacks;
+    }
+    return optixLaunch(arguments...);
+}
 
 // Count items of size piped in by the extension into data. Its pipe ends only once the extension is gone, closed,
 // crashed or killed, when the renderer ends too, whatever it was reading, rather than go on with what never came: true
@@ -62,7 +84,7 @@ inline CUdeviceptr allocate(size_t bytes, const void* data = nullptr) {
     CHECK_OF(cuMemAlloc(&ptr, bytes ? bytes : 1), bytes); // CUDA allocates no empty arrays, as without triangles
     memory_used += bytes ? bytes : 1;
     memory_peak = std::max(memory_peak, memory_used);
-    if (size_t total; bytes >> 20) CHECK(cuMemGetInfo(&memory_free, &total));
+    if (bytes >> 20) memory_free = freeMemory();
     if (data) CHECK(cuMemcpyHtoD(ptr, data, bytes));
     return ptr;
 }

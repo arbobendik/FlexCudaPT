@@ -230,7 +230,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     OptixDeviceContext context;
     CHECK(cuInit(0));
     CHECK_OF(cuCtxCreate(&cuda, nullptr, 0, 0), size_t(512) << 20); // About what it takes
-    if (size_t total; true) CHECK(cuMemGetInfo(&memory_had, &total));
+    memory_had = freeMemory();
     memory_free = memory_had;
     if (argv[1] && !std::strcmp(argv[1], "free")) // Probe: whether its device has the MiB given free
         return memory_had >> 20 < std::strtoull(argv[2], nullptr, 10);
@@ -879,7 +879,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 params.left = left, params.top = top, params.width = view.width, params.height = view.height;
                 params.guess = guess, params.guesses = guesses;
                 CHECK(cuMemcpyHtoD(launch, &params, sizeof(params)));
-                CHECK(optixLaunch(pipeline, nullptr, launch, launchSize, &table, width, height, 1));
+                CHECK(launchFitting(pipeline, nullptr, launch, launchSize, &table, width, height, 1));
                 CHECK(cuStreamSynchronize(nullptr));
 #endif
                 const float took = std::chrono::duration<float>(std::chrono::steady_clock::now() - began).count();
@@ -1126,9 +1126,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (interim && compiled(special->module)) retiring.push_back(std::exchange(interim, nullptr)); // Not needed
             if (interim) finish(*interim), linked(*interim);
 #ifndef VK_VERSION_1_0
-            size_t free = 0, total;
-            if (interim) CHECK(cuMemGetInfo(&free, &total));
-            if (interim && stacks > stacks_held + free) finish(*special); // Whose stacks may fit where its don't
+            if (interim && stacks > stacks_held + freeMemory()) finish(*special); // Whose stacks may fit where its don't
 #endif
             if (!interim) finish(*special);
             if (early) linking.wait(); // Linked early
@@ -1325,7 +1323,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     records[PASSES - 2].data.ops = (Op*)loaded.bakeOps - loaded.rows; // the bakes' steps, numbered on
                     CHECK(cuMemcpyHtoD(table + (PASSES - 2) * sizeof(Record), &records[PASSES - 2], sizeof(Record)));
                     const OptixShaderBindingTable sbt = {.raygenRecord = table + (PASSES - 2) * sizeof(Record)};
-                    CHECK(optixLaunch(pipeline, nullptr, launch, launchSize, &sbt, tiles ? 16 * tiles // or,
+                    CHECK(launchFitting(pipeline, nullptr, launch, launchSize, &sbt, tiles ? 16 * tiles // or,
                         : texture.width, tiles ? 16 : texture.height, 1)); // without tiles, every texel at once
                 }
             }
@@ -1384,7 +1382,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 CHECK(cuMemcpyHtoD(table + (PASSES - 1) * sizeof(Record), &records[PASSES - 1], sizeof(Record)));
                 OptixShaderBindingTable own = sbt; // An emission's ambient occlusion calls and traces
                 own.raygenRecord = table + (PASSES - 1) * sizeof(Record);
-                CHECK(optixLaunch(pipeline, nullptr, launch, launchSize, &own, scene.count, 1, 1));
+                CHECK(launchFitting(pipeline, nullptr, launch, launchSize, &own, scene.count, 1, 1));
                 CHECK(cuMemcpyDtoH(materials.data(), (CUdeviceptr)scene.materials, materials.size() * sizeof(Material)));
             }
             if (kind == SCENE) scene.environmentCdf = {}, scene.cdfWidth = scene.cdfHeight = 0; // Freed with its arrays
@@ -1401,7 +1399,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     CHECK(cuMemcpyHtoD(table + (PASSES - 1) * sizeof(Record), &records[PASSES - 1], sizeof(Record)));
                     OptixShaderBindingTable own = sbt; // As above
                     own.raygenRecord = table + (PASSES - 1) * sizeof(Record);
-                    CHECK(optixLaunch(pipeline, nullptr, launch, launchSize, &own, width, span, 1));
+                    CHECK(launchFitting(pipeline, nullptr, launch, launchSize, &own, width, span, 1));
                     CHECK(cuMemcpyDtoH(texels.data(), band, span * size_t(width) * sizeof(float4)));
                     luminance.add(texels.data(), row, span);
                 }
@@ -1821,7 +1819,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                         .hitgroupRecordBase = bdptHitBase, .hitgroupRecordStrideInBytes = sizeof(HitRecord),
                         .hitgroupRecordCount = 3, .callablesRecordBase = bdptCalledBase,
                         .callablesRecordStrideInBytes = sizeof(Record), .callablesRecordCount = b.apart ? 2u : 1u};
-                    CHECK(optixLaunch(b.pipeline, nullptr, launch, offsetof(Params, left), &own, view.width,
+                    CHECK(launchFitting(b.pipeline, nullptr, launch, offsetof(Params, left), &own, view.width,
                         view.height, 1));
                     continue;
                 }
@@ -1864,7 +1862,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                         walked.data = sms.data = records[RECORD_WAVE_REFOUND].data = wave.data; // The records,
                         // adjacent, at once: SMS's where it runs
                         CHECK(cuMemcpyHtoD(own.raygenRecord, &wave, (1 + called) * sizeof(Record)));
-                        CHECK(optixLaunch(w.pipeline, nullptr, launch, launchSize, &own,
+                        CHECK(launchFitting(w.pipeline, nullptr, launch, launchSize, &own,
                             k ? n : view.width, k ? 1 : view.height, 1));
                         if (wave.data.waveStop == WAVE_ENDED) break;
                         if (waveSort) sortPaths(sorts[0], sorts[1], sorts[2], (CUdeviceptr)scene.waveKeys,
@@ -1885,7 +1883,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     // the queue taken by then; the items past the threads' own are taken from its first word on
                     const unsigned rows = std::min(view.height, resident / view.width + 1);
                     CHECK(cuMemsetD32((CUdeviceptr)scene.queue, view.width * rows, 1));
-                    CHECK(optixLaunch(current->regen, nullptr, launch, launchSize, &own, view.width, rows, 1));
+                    CHECK(launchFitting(current->regen, nullptr, launch, launchSize, &own, view.width, rows, 1));
                     continue;
                 }
                 if (kernels[pass]) { // In workgroups of 8 x 8 pixels
@@ -1897,7 +1895,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     unsigned counts[40], groups = 0; // read back, as no OptiX launch takes its size from the device
                     CHECK(cuMemcpyDtoH(counts, (CUdeviceptr)(scene.queue + 3), sizeof(counts)));
                     for (const unsigned count : counts) groups += (count + 63) / 64;
-                    if (groups) CHECK(optixLaunch(pipeline, nullptr, launch, launchSize, &sbt, groups * 64, 1, 1));
+                    if (groups) CHECK(launchFitting(pipeline, nullptr, launch, launchSize, &sbt, groups * 64, 1, 1));
                     continue;
                 }
 #endif
@@ -1905,8 +1903,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     tiled(sbt);
                     continue;
                 }
-                CHECK(pass == PASS_TEMPORAL_SHIFT || pass == PASS_SHIFT ? optixLaunch(pipeline, nullptr, launch,
-                    launchSize, &sbt, jobs[pass == PASS_SHIFT], 1, 1) : optixLaunch(pipeline, nullptr, launch,
+                CHECK(pass == PASS_TEMPORAL_SHIFT || pass == PASS_SHIFT ? launchFitting(pipeline, nullptr, launch,
+                    launchSize, &sbt, jobs[pass == PASS_SHIFT], 1, 1) : launchFitting(pipeline, nullptr, launch,
                     launchSize, &sbt, view.width, view.height, depths[pass]));
             }
 #ifndef VK_VERSION_1_0
@@ -1970,7 +1968,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // The walk's kept as the sample left them
             CHECK(cuMemcpyHtoD(table, records, (PASSES + 1) * sizeof(Record)));
             sbt.raygenRecord = table + PASSES * sizeof(Record);
-            CHECK(optixLaunch(pipeline, nullptr, launch, launchSize, &sbt, view.width, view.height, 1));
+            CHECK(launchFitting(pipeline, nullptr, launch, launchSize, &sbt, view.width, view.height, 1));
             if (!history) { // The first of a sequence moves nowhere
                 CHECK(cuMemsetD32((CUdeviceptr)scene.flow, 0, 2 * pixels));
                 CHECK(cuMemsetD32((CUdeviceptr)scene.trust, 0, pixels));
