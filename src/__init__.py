@@ -2905,6 +2905,9 @@ def resolve(socket, groups=()):
         albedo, metallic, roughness, emissive, strength, transparency, ior, absorption, density, scatter = (get(source)
             if isinstance(source, str) else source for source in SHADERS.get(node.type, ('Color', 0, 1, 0, 0, 0, 1))
             + VOLUMES.get(node.type, (1, 0, 0)))
+        if SIDE['film'] and node.type in ('BSDF_GLASS', 'BSDF_REFRACTION', 'BSDF_PRINCIPLED') and nonzero(transparency) \
+                and not nonzero(fold(('SUBTRACT', ior, 1))):  # A Transparent to the walk, where Blender's film stops at glass
+            skipped(node, 'an IOR of 1, clear on a transparent film')
         if node.type in ('BSDF_TRANSPARENT', 'BSDF_RAY_PORTAL'):  # Crossed once per hit, tinted by its color there,
             albedo = 'MULTIPLY', albedo, albedo  # as Cycles: squared, a crossing at IOR 1 taking the albedo's root
         if node.type == 'BSDF_METALLIC' and node.fresnel_type == 'PHYSICAL_CONDUCTOR':  # Its reflectance at normal
@@ -3315,7 +3318,7 @@ def weighed(closures):
 
 # Whether resolve() resolves a material's Volume socket, where volume shaders emit; what it reads by name;
 # the groups around the node it makes the value of; and a thin sheet's weighted closures, as resolve() tells closures()
-SIDE = {'volume': False, 'reads': {}, 'groups': (), 'distance': 10, 'parts': None}
+SIDE = {'volume': False, 'reads': {}, 'groups': (), 'distance': 10, 'film': False, 'parts': None}
 def sealed():
     SEALING['asked'] = True
     return SEALING['closed']
@@ -3999,6 +4002,7 @@ class Flex(bpy.types.RenderEngine):
         MIRRORED[0] = mirrored
         scene = depsgraph.scene_eval
         SIDE['distance'] = scene.world.light_settings.distance if scene.world else 10  # Blender's default
+        SIDE['film'] = depsgraph.scene.render.film_transparent
         # Per object, after none for a scene without triangles, in the renderer's order: vertices, normals, texture
         # coordinates (the points in the mesh's texture space), object coordinates (the points in the object's space),
         # UVs, colors of the render color attributes (zero without, as Cycles' missing ones), MikkTSpace tangents and
