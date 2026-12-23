@@ -3446,8 +3446,8 @@ def light_paths(scene):
 # The scene's settings of the renderer, in its order, for an output of width x height, which denoises on OptiX alone;
 # the viewport denoises every result, with DLSS at its Upscale Mode where it runs, else not at all, as Cycles, which
 # DLSS does from 32 x 32; then whether it traces bidirectionally, as asked (trace() decides against the scene,
-# unidirectional()), whether the film is transparent, and, giving the passes of a render's view layer, 1 and the bits
-# of the alpha from which on they tell a surface
+# unidirectional()), whether the film is transparent, giving the passes of a render's view layer 1 and the bits of
+# the alpha from which on they tell a surface, and its light rays' bounces, at most the scene's Total bounces
 def settings(scene, viewport, device, width, height, layer=None):
     q = quality(scene, viewport)
     chosen = viewport and scene.flex_preview_denoiser == 'DLSS'
@@ -3457,7 +3457,7 @@ def settings(scene, viewport, device, width, height, layer=None):
         0 if chosen and not upscaled else 1 + viewport + upscaled), 1 << q.noise_size.bit_length() - 1, *limits, \
         q.manifold * q.manifold_guesses, q.light_paths and 1 | min(q.light_path_count, 1 << 29) << 2, \
         scene.render.film_transparent, 1 + struct.unpack('I', struct.pack('f', layer.pass_alpha_threshold))[0] if any(
-        getattr(layer, name, False) for name in PASSES) else 0, [*UPSCALES].index(
+        getattr(layer, name, False) for name in PASSES) else 0, min(q.light_bounces, bounces), [*UPSCALES].index(
         scene.flex_preview_denoising_upscale_quality) if upscaled else 0, width, height
 
 # What bidirectional tracing cannot trace as path tracing does, where a scene has it, path tracing then traced in its
@@ -4958,9 +4958,9 @@ class Flex(bpy.types.RenderEngine):
         radius, focus, blades, rotation, ratio = lens(camera)
         if mirrored: y, rotation = -y, -rotation
         # Request on stdin: sampling, launches, size, settings, the volume the camera is in, the world's box, whether
-        # it traces bidirectionally, whether its film is transparent, whether it gives passes, the camera's origin and
-        # its ray direction per NDC x, per NDC y and at the center (orthographic: the rays' offsets), then the thin lens
-        # and whether orthographic, the near and far planes' depths, and its panorama.
+        # it traces bidirectionally, whether its film is transparent, whether it gives passes, its light rays'
+        # bounces, the camera's origin and its ray direction per NDC x, per NDC y and at the center (orthographic: the
+        # rays' offsets), then the thin lens and whether orthographic, the near and far planes' depths, and its panorama.
         self.requests.write(struct.pack(f'<3I2f{7 + len(settings)}I20fI10f', REQUEST, *sampling, launches,
             width, height, *settings[:12], medium, alone, settings[12], self.box, *settings[13:], *matrix.translation,
             *x, *y, *center, radius, focus, blades, rotation, ratio, ortho, near, far, *panorama(camera, width, height,
@@ -5245,6 +5245,7 @@ class Sampling:  # Quality settings of the viewport or of renders, as Cycles' Sa
                 self.layout.prop(context.scene, PREFIXES[self.viewport] + 'manifold_guesses')
         if quality(context.scene, self.viewport).light_paths:
             self.layout.prop(context.scene, PREFIXES[self.viewport] + 'light_path_count')
+            self.layout.prop(context.scene, PREFIXES[self.viewport] + 'light_bounces')
             column = self.layout.column(align=True)  # Its limits, as the tooltip has them
             column.label(text='Without ReSTIR', icon='INFO')
             column.label(text='Path traced instead for ' + FALLBACKS[0])
@@ -5413,6 +5414,9 @@ QUALITY = {
         default=False),
     'flex_light_path_count': bpy.props.IntProperty(name='Light Rays per Sample',
         description='Rays traced from all lights together per sample', default=65536, min=1, soft_max=1 << 22),
+    'flex_light_bounces': bpy.props.IntProperty(name='Light Ray Bounces',
+        description='Bounces of each ray from the lights, at most the Total bounces', default=4, min=0,
+        max=MAX_BOUNCES),
     'flex_samples': bpy.props.IntProperty(name='Max Samples', description='Paths traced per pixel',
         default=1024, min=1),
     'flex_paths': bpy.props.IntProperty(name='Paths per Sample',

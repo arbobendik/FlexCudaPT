@@ -1007,6 +1007,11 @@ static __device__ float fcptBdptShare(unsigned j) { return j == NONE ? 0 : hookS
 static __device__ unsigned fcptLampLimit(unsigned index) {
     return (hookScene().materials[hookScene().count + 1 + index].opaque >> 15) - 1;
 }
+// The bounces of light paths, at most the scene's Total bounces (main.cpp)
+static __device__ unsigned fcptLightBounces() { return hookScene().lightBounces; }
+// Half the extent of the box about the scene's triangles and strands (main.cpp's boundingBox), about whose center
+// fcptSceneSphere lies
+static __device__ float3 fcptSceneExtent() { return hookScene().boxExtent; }
 // A light path's contribution to the pixel at raster, of the 1 px box filter the camera's jitter draws: added to its
 // sum, its samples not counted, as every pixel's sample traces one light path
 static __device__ void fcptSplat(float2 raster, float3 value) {

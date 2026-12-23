@@ -589,10 +589,10 @@ inline bool flat(const std::vector<float4>& lamps) {
         * lamps[k + 1].y + lamps[k + 1].z * lamps[k + 1].z > 0) return true;
     return false;
 }
-// The sphere about the scene's triangles and strands, of their instances' boxes in the world: its center and radius,
-// which a bidirectional view's light paths from the world start on the disc of; each mesh's box once, the strands'
+// The box about the scene's triangles and strands, of their instances' boxes in the world: its center and half extent,
+// which a bidirectional view's light paths from the world start on; each mesh's box once, the strands'
 // segments' boxes read back from the device
-inline float4 boundingSphere(const Loaded& loaded) {
+inline std::array<float3, 2> boundingBox(const Loaded& loaded) {
     std::map<unsigned, OptixAabb> meshes;
     float3 low = {INFINITY, INFINITY, INFINITY}, high = {-INFINITY, -INFINITY, -INFINITY};
     for (const Instance& instance : loaded.instances) {
@@ -622,10 +622,9 @@ inline float4 boundingSphere(const Loaded& loaded) {
             high = {std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
         }
     }
-    if (!(low.x <= high.x)) return {0, 0, 0, 0}; // Nothing in the scene
-    const float3 d = {high.x - low.x, high.y - low.y, high.z - low.z};
-    return {(low.x + high.x) / 2, (low.y + high.y) / 2, (low.z + high.z) / 2,
-        std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z) / 2};
+    if (!(low.x <= high.x)) return {}; // Nothing in the scene
+    return {float3{(low.x + high.x) / 2, (low.y + high.y) / 2, (low.z + high.z) / 2},
+        float3{(high.x - low.x) / 2, (high.y - low.y) / 2, (high.z - low.z) / 2}};
 }
 
 // BVH rays traverse over the instances of the meshes of vertices by their transforms, each instance's id its first
