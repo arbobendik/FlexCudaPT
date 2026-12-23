@@ -1314,7 +1314,7 @@ __device__ float retreat(const Scene& scene, Hit hit, float3 origin, float dista
     return fminf(RETREAT * (size != 0 ? fabsf(size) + 2.75f * distance : extent(origin) + distance), distance / 2);
 }
 // Gone: how far the ray came straight from the surface it left last, which a soft lamp's disk faces, told the lamps'
-// intersection as a layer before the start; not past a lamp hidden from the ray (nextLayer), where it faces the start
+// intersection as a layer before the start; past a layer hidden from the ray as well
 __device__ Hit traverse(const Scene& scene, float3 origin, float3 direction, float far, float& distance,
     unsigned skip = NONE, float near = MARGIN, unsigned mask = 255 & ~LAMPED, float gone = 0) {
     const float back = skip == NONE || skip > scene.count ? 0 : near;

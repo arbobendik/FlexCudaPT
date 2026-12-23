@@ -31,11 +31,20 @@ static __device__ __forceinline__ FKHit fcptTraverseInstanceBVH(FKRay ray, bool 
         ? fcptLightSlot(left) : left.instance_index != NONE && (!surface || left.distance >= MARGIN)
         ? key(scene, nativeHit(left)) : NONE, surface && left.instance_index != NONE ? MARGIN : 0, mask, gone);
     const unsigned veil = used(VEILED) && kind <= 18 ? VEIL << kind / 6 : 0; // Of lamps, one instance all
-    for (bool first = true; (viewed || veil) && hit.triangle != NONE && (viewed && scene.materials[key(scene, hit)].hidden
-        & 1 || scene.materials[key(scene, hit)].opaque & veil); first = false) {
-        if (first) distance = __uint_as_float(__float_as_uint(distance) - 1);
-        hit = nextLayer(scene, ray.origin, ray.unit_direction, max_len, distance, first ? NONE : key(scene, hit), mask);
-    }
+    bool first = true, straight = used(LAMP) && gone > 0; // From what is hidden on, a soft lamp's disk facing as
+    while ((viewed || veil) && hit.triangle != NONE && (viewed && scene.materials[key(scene, hit)].hidden & 1
+        || scene.materials[key(scene, hit)].opaque & veil)) // before, but by layers once that gets no further
+        if (straight) {
+            const float last = distance, past = last * (1 - 4.76837158203125e-7f);
+            hit = traverse(scene, ray.origin + ray.unit_direction * past, ray.unit_direction, max_len - past, distance,
+                key(scene, hit), 0, mask, gone + past);
+            distance += past, straight = distance > last, first = true;
+        } else {
+            if (first) distance = __uint_as_float(__float_as_uint(distance) - 1);
+            hit = nextLayer(scene, ray.origin, ray.unit_direction, max_len, distance, first ? NONE : key(scene, hit),
+                mask);
+            first = false;
+        }
     // At its FK light number, where the scene has lamps
     const bool lamp = used(LAMP) && hit.triangle != NONE && scene.instances[hit.instance].world == LAMPS;
     return {hit.uv, hit.triangle == NONE ? NONE : lamp ? hit.triangle - scene.instances[hit.instance].first
