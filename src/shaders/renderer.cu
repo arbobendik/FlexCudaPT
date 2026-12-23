@@ -1027,7 +1027,7 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
     int left = 0; const Op* back = nullptr; // Runs its loop has left, from back: its values in the last slots, 0 done
     for (const Op* op = scene.ops + program; op->code; ++op) { const unsigned code = op->code & CODE;
         // Asked before the switch, whose compile a case more turns over in scenes without the step too
-#ifdef EXTENDED
+#if defined(EXTENDED) && (defined(NATIVE) || defined(OCCLUSION_STEP)) // It calls out: in programs apart (Makefile)
         if (used(OCCLUSION) && code == OCCLUSION) {
             --top; top[-1] = op_OCCLUSION(x, top[-1], *top);
         } else
