@@ -2461,8 +2461,8 @@ assert numpy.array_equal(switched, numpy.array(shot().pixels)) and not numpy.arr
     'device switch'
 preferences.device = device
 
-# Glass whose normal is bumped leaves its caustics to paths: the report names it while High Fidelity Caustics is on, not
-# while it is off, nor glass of the mesh's own normal
+# Glass bumped by a step of no derivatives here, a Voronoi's, leaves its caustics to paths: the report names it while High
+# Fidelity Caustics is on, not while it is off, nor glass of the mesh's own normal
 bent = new('bent glass')
 data, bm = bpy.data.meshes.new('bent sheet'), bmesh.new()
 bmesh.ops.create_grid(bm, size=1), bm.to_mesh(data)
@@ -2477,7 +2477,7 @@ def named(manifold):  # Whether the export's report names the glass
     return any('High Fidelity Caustics' in text and "'bent glass'" in text for text in flex.SKIPPED)
 assert not named(1), 'glass of its mesh\'s normal, whose caustics are searched, not named'
 pane.node_tree.links.new(bump.outputs['Normal'], principled.inputs['Normal'])
-assert named(1) and not named(0), 'bumped glass named as path traced while caustics are searched'
+assert named(1) and not named(0), 'glass bumped by a Voronoi named as path traced while caustics are searched'
 bpy.context.window.scene = scene
 
 # A glass sheet bumped by a noise of its object's coordinates: a caster of SMS, marked, its normal's steps ended by the
