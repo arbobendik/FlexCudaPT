@@ -477,6 +477,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             || params.ops[VEILED >> 6] >> (VEILED & 63) & 1 // Or objects hidden from kinds of rays
 #endif
             || params.ops[OCCLUSION >> 6] >> (OCCLUSION & 63) & 1 // Or ambient occlusion
+            || params.ops[THIN >> 6] >> (THIN & 63) & 1 // Or a frosted sheet
             || params.ops[MANIFOLD >> 6] >> (MANIFOLD & 63) & 1;
     };
     const auto begin = [&](Tier& tier) { // Its module created: its compile's first task
