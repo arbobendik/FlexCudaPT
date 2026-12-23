@@ -10421,6 +10421,7 @@ def mirrored_cameras():
             off = float(abs(seen - due).max())
             print('MIRRORED', preferences.device, case, scale, above, seen.mean(), due.mean(), off, flush=True)
             assert due.max() > 0.5 and off == 0, ('mirrored', preferences.device, case, scale, above, off)
+        return seen
 
     data.angle, data.shift_x, data.shift_y = 1.2, 0.05, 0.1
     dof = data.dof
@@ -10437,7 +10438,14 @@ def mirrored_cameras():
         print('MIRRORED', preferences.device, 'flipped', *off, 'as it is', *wrong, flush=True)
         assert max(off) < 0.05 < 0.1 < min(wrong), ('mirrored flat', preferences.device, off, wrong)
         dof.use_dof, scene.flex_samples = True, 8
-        compare('lens', ((-1, 1, 1), (1, -1, 1), (-1, -1, -1), (-2.5, 1, 1)))
+        # The lens open: blurred far from the flat picture above, each mirrored camera's to the bit its counterpart's
+        seen = compare('lens', ((-1, 1, 1), (1, -1, 1), (-2.5, 1, 1)))
+        blurred = float(abs(means(seen) - means(flat[:, ::-1])).max())
+        print('MIRRORED', preferences.device, 'blurred by the lens', blurred, flush=True)
+        assert blurred > 0.1, ('mirrored lens shut', preferences.device, blurred)
+        camera.rotation_euler.x += math.pi  # One mirrored along its view too looks behind itself: there the floor
+        compare('lens', ((-1, -1, -1),))
+        camera.rotation_euler.x -= math.pi
         compare('parent', ((1, 1, 1),), -1)
         compare('viewport', view=True)
         scene.flex_restir = True
