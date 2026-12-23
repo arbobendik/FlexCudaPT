@@ -555,6 +555,13 @@ due = {'transparent glass of the film',
 assert named('VIEWPORT') == due, ('passed over', module['SKIPPED'])
 assert named('RENDER') == due | {"the motion blur of the shape of 'passing over' switched off", 'the pass Normal'}, (
     'passed over', module['SKIPPED'])
+# On a transparent film a pane of IOR 1, which Flex takes for a Transparent's, is named, one that bends light is not
+pane = matte.node_tree.nodes['Principled BSDF'].inputs
+pane['Transmission Weight'].default_value = 1
+unbent = "'Principled BSDF' (an IOR of 1, clear on a transparent film) of 'passing over'"
+for pane['IOR'].default_value, passing.render.film_transparent, says in ((1.45, True, False), (1, True, True), (1,
+        False, False)):
+    assert (unbent in named('VIEWPORT')) == says, ('pane of IOR 1', module['SKIPPED'])
 bpy.context.window.scene = scene
 # UV maps read by name: a material emitting map A plus 4 times map B of a plane's three, from a group, seen straight on,
 # reads both at every pixel to the corners' values, its 1,024 samples' mean over it that at its center; beside the map
