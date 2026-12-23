@@ -341,6 +341,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         CHECK(optixModuleCreate(context, &options, nullptr, (const char*)(extended ? build_extended_ptx
             : build_shaders_ptx), extended ? build_extended_ptx_len : build_shaders_ptx_len, nullptr, nullptr,
             &module));
+        module->key = std::strtoull(argv[6], nullptr, 10); // Its renderer's, of a mapped caster's program too
         OptixProgramGroup_t group{module, 0};
         const OptixProgramGroup groups[] = {&group};
         OptixPipeline pipeline;
