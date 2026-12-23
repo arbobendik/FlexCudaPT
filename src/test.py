@@ -10168,7 +10168,7 @@ far = sheet_of('kinds veil far', 1, (50, 0, 0), Color=gray(0))
 shown(far, 'visible_glossy')
 for scene.flex_restir in (False, True):
     shown(box, shadow=False)
-    far.hide_render = True
+    far.hide_render = far.hide_viewport = True
     assert marked(), 'a sampled sky past a box without a shadow'
     told(f'metal ball in a box, sky sampled, ReSTIR {scene.flex_restir}', 0, 1e-6)
     box.hide_render, preferences.device = True, 'OPTIX'
@@ -10182,12 +10182,35 @@ lamp.energy = 4 * math.pi ** 2 * 9
 shown(box, shadow=False)
 for scene.flex_restir in (False, True):
     for preferences.device in ('OPTIX', 'VULKAN'):
-        far.hide_render = False
+        far.hide_render = far.hide_viewport = False
         assert marked(), 'an object hidden from glossy rays'
-        due, far.hide_render = render().mean(), True
+        due, far.hide_render, far.hide_viewport = render().mean(), True, True
         assert not marked() and due > 0.1, ('a sky of one color past a box without a shadow', due)
         told(f'metal ball in a box, a lamp outside, ReSTIR {scene.flex_restir}', due, devices=(preferences.device,))
 scene.flex_restir = False
+# The denoiser keeps light below 0, as paths of one wavelength past dispersive glass leave a channel, in a scene with such
+# glass: a sheet glowing by 1 but for a red of -4 in 3 % of its pixels keeps each color's mean, and its green and blue
+staged('denoised debt', samples=1)
+scene.camera.data.ortho_scale, dispersed = 1, shape('denoised debt glass', lambda bm: bmesh.ops.create_cube(bm, size=1), (
+    50, 0, 0))
+for name, value in (('Weight', 1), ('Dispersion Scale', 1), ('Dispersion Abbe Number', 5)):
+    dispersed.inputs['Transmission ' + name].default_value = value
+light = numpy.ones((SIZE, SIZE, 4), 'f')
+light[numpy.random.default_rng(1).random((SIZE, SIZE)) < 0.03, 0] = -4
+picture = bpy.data.images.new('denoised debt', SIZE, SIZE, float_buffer=True, is_data=True)
+picture.pixels.foreach_set(light.ravel())
+bsdf = shape('denoised debt', lambda bm: bmesh.ops.create_grid(bm, size=0.5, calc_uvs=True), (0, 0, 0))
+nodes, links = bsdf.id_data.nodes, bsdf.id_data.links
+glow, node = nodes.new('ShaderNodeEmission'), nodes.new('ShaderNodeTexImage')
+node.image, node.interpolation = picture, 'Closest'
+links.new(node.outputs[0], glow.inputs[0])
+links.new(glow.outputs[0], nodes['Material Output'].inputs[0])
+preferences.device = 'OPTIX'
+raw, scene.flex_denoise = render(), True
+clean = render()
+print('DENOISED DEBT', clean.mean((0, 1)), 'raw', raw.mean((0, 1)), 'least', clean.min((0, 1)), flush=True)
+assert raw[..., 0].mean() < 0.9 and numpy.allclose(clean.mean((0, 1)), raw.mean((0, 1)), atol=0.02) and clean[...,
+    1:].min() > 0.9, 'denoised debt'
 # Two panes at one place, each passing half, pass a quarter, with an object elsewhere hidden from a kind of ray
 staged('kinds panes', 0)
 sheet_of('kinds panes floor', 0.12, (0, 0, 0), Color=gray(0.8))

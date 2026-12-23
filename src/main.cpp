@@ -1864,8 +1864,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         CUdeviceptr result = (CUdeviceptr)scene.accumulation;
         const bool denoise = view.settings.denoise && (done == samples || view.settings.denoise > 1);
         if (denoise) {
-            // The means' light below 0, as dispersive glass leaves a channel, is 0 in the layer that the weights are
-            // found from alone: the means as they are go through them as a second one
+            // OptiX takes light below 0, as dispersive glass leaves a channel, for 0: it goes as a layer of its own, by
+            // the weights found from the light above 0, and comes off after
             const bool apart = view.settings.denoise < 3 && parted;
             for (unsigned k = 0; k <= PASSES; ++k) records[k].data = scene;
             // The walk's kept as the sample left them
@@ -1886,7 +1886,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (history) layer[0].previousOutput.data = denoised;
             if (apart) {
                 layer[1] = layer[0];
-                for (OptixImage2D* image : {&layer[0].input, &layer[0].previousOutput, &layer[0].output})
+                for (OptixImage2D* image : {&layer[1].input, &layer[1].previousOutput, &layer[1].output})
                     image->data += pixels * sizeof(float4);
             }
             layer[0].type = OPTIX_DENOISER_AOV_TYPE_BEAUTY;
@@ -1916,6 +1916,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         }
         CHECK(cuMemcpyDtoH(sums, result, shown * sizeof(float4)));
         stacks_held = stacks; // Their launches ended well
+        if (denoise && parted && view.settings.denoise < 3) {
+            std::vector<float4> debt(pixels);
+            CHECK(cuMemcpyDtoH(debt.data(), denoised + pixels * sizeof(float4), pixels * sizeof(float4)));
+            for (size_t i = 0; i < pixels; ++i) sums[i] = {sums[i].x - debt[i].x, sums[i].y - debt[i].y,
+                sums[i].z - debt[i].z, sums[i].w};
+        }
         if (!denoise) join(sums);
         else for (size_t i = 0; i < shown; ++i) sums[i] = {sums[i].x * done, sums[i].y * done,
             sums[i].z * done, float(done)};

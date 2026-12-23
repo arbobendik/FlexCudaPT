@@ -1929,9 +1929,11 @@ extern "C" __global__ void __raygen__denoise() {
         sum.x += parting.x * share, sum.y += parting.y * share, sum.z += parting.z * share;
     }
     scene.mean[index] = make_float4(sum.x / sum.w, sum.y / sum.w, sum.z / sum.w, 1.0f);
-    if (used(DISPERSION) && scene.settings.denoise < 3) // What the weights are found from (main.cpp)
-        scene.mean[size.x * size.y + index] = make_float4(fmaxf(sum.x, 0) / sum.w, fmaxf(sum.y, 0) / sum.w,
-            fmaxf(sum.z, 0) / sum.w, 1.0f);
+    if (used(DISPERSION) && scene.settings.denoise < 3) { // What lies below 0 in a layer of its own (main.cpp)
+        float4 &light = scene.mean[index], &debt = scene.mean[size.x * size.y + index];
+        debt = make_float4(fmaxf(-light.x, 0), fmaxf(-light.y, 0), fmaxf(-light.z, 0), 1.0f);
+        light = make_float4(fmaxf(light.x, 0), fmaxf(light.y, 0), fmaxf(light.z, 0), 1.0f);
+    }
     const Domain dom = pixelDomain(scene, VIEW(scene.camera), index, size, index, scene.jitter);
     const Camera& last = scene.denoisedCamera;
 #ifdef EXTENDED
