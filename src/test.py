@@ -2471,6 +2471,13 @@ def casting(manifold=1):  # The sheet's marks as a caster and as one of a bent n
         for c in codes if c & flex.LAST]
 assert casting() == (flex.CASTER | flex.MAPPED, ['BUMP']), 'bumped glass a caster'
 assert casting(0) == (0, []), 'bumped glass as any surface with caustics off'
+links.new((mapping := nodes.new('ShaderNodeNormalMap')).outputs['Normal'], principled.inputs['Normal'])
+links.new((waves := nodes.new('ShaderNodeTexImage')).outputs['Color'], mapping.inputs['Color'])
+waves.image = bpy.data.images.new('waves', 8, 8, float_buffer=True, is_data=True)
+assert casting() == (flex.CASTER | flex.MAPPED, ['NORMAL_MAP']), 'glass of a normal map read linearly a caster'
+waves.interpolation = 'Closest'
+assert casting() == (0, []), 'glass of a normal map in steps no caster'
+links.new(bump.outputs['Normal'], principled.inputs['Normal'])
 principled.inputs['Transmission Weight'].default_value = 0
 assert casting() == (0, []), 'bumped diffuse sheet no caster'
 principled.inputs['Transmission Weight'].default_value = 1
