@@ -8474,6 +8474,38 @@ def occluded():
     scene = bpy.context.window.scene = kept
 occluded()
 
+# A subsurface radius of 0 in one channel leaves that channel diffuse, as one of 0 in all does. Due by hand: a diffuse
+# point of a convex ball in a sky of 1 receives 1 from its whole hemisphere and gives back its color, 0.5 of 0.5, as no
+# light reaches it from another part and an IOR of 1 has no gloss (one of 1.5 returns a share E of its own, 0.5 + E / 2);
+# of color 1 each channel gives back 1, whichever have a radius, as nothing is absorbed
+def stilled():
+    global scene
+    kept, scene = scene, opened('stilled', (1, 1, 1))
+    scene.cycles.max_bounces, scene.flex_samples, scene.flex_denoise, scene.flex_restir = 12, 1024, False, False
+    scene.camera = add(bpy.data.cameras.new('stilled'), (0, 0, 3))
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 0.6
+    ball = shape('stilled', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=96, v_segments=48, radius=0.5), (0, 0, 0))
+    bpy.data.meshes['stilled'].shade_smooth()
+    ball.inputs['Subsurface Scale'].default_value, ball.inputs['IOR'].default_value = 0.1, 1
+    def seen(color, weight, radius):
+        ball.inputs['Base Color'].default_value, ball.inputs['Subsurface Weight'].default_value = (*3 * (color,), 1), weight
+        ball.inputs['Subsurface Radius'].default_value = radius
+        pixels = render(scene, 16).mean((0, 1))
+        print('STILLED', flex.device(), color, weight, radius, pixels, flush=True)
+        assert flex.device() == preferences.device, ('another device drew', flex.device())
+        return pixels
+    scene.render.resolution_x = scene.render.resolution_y = 16
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        assert numpy.allclose(seen(0.5, 0, (1, 1, 1)), 0.5, rtol=0.015), ('no subsurface', flex.device())
+        for radius in ((1, 0.2, 0), (0, 1, 0)):
+            still = numpy.equal(radius, 0)
+            white, gray = seen(1, 1, radius), seen(0.5, 1, radius)
+            assert numpy.allclose(white, 1, atol=0.015) and numpy.allclose(gray[still], 0.5, rtol=0.015), (
+                'no radius in a channel', flex.device(), radius, white, gray)
+    preferences.device = device
+    scene = bpy.context.window.scene = kept
+stilled()
+
 # A Script node's rarer noises render as the renderer defines them: periodic "perlin" and "uperlin" as noise() where
 # the period exceeds the plane, repeating by the period, "simplex", "usimplex" and "gabor" at constant points as a
 # CPU evaluation of the same definition gives them, the renders' pixels checked to read a constant color exactly
