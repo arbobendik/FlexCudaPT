@@ -10,6 +10,8 @@ from bpy_extras import anim_utils
 
 SUN_FAR = 1e9  # A sun's sphere's distance, of its angle: short of FK's POW32, its rays' reach, where lamps dim
 BOX_MARGIN = 0.01  # Of the world's box past what it holds: of their extent's diagonal, floored at 1
+FOG_DEPTHS = 32  # Past that a world's fog goes on as without an end, as Cycles': by so many mean free paths, exp(-32)
+FOG_FAR = 1e8  # But no farther, short of SUN_FAR: a fog of less than FOG_DEPTHS / FOG_FAR ends there
 SUN_MIN_ANGLE = 1e-4  # Blender's parallel sun of angle 0 as the smallest disk, which delivers the same irradiance
 SPREAD_ZERO = math.radians(5)  # An area light's spread of 0, a parallel beam no light sample meets, as 5 degrees
 # Directions evenly over the sphere, a Fibonacci lattice's 64, over which a light reading its incoming direction emits
@@ -4448,8 +4450,9 @@ class Flex(bpy.types.RenderEngine):
         swung = []  # The lamps moved whose programs hold their axis or area, whose steps go after the update of moves
         lights, lit, named = [], [], []  # Per point, spot or area light its rows, as renderer.h lists them, its
         # material and its object's full name and instance
-        box = not moved and filled and nonzero(fold(('MULTIPLY', ('SUBTRACT', ('ADD', filled[12], 1), filled[10]),
-            filled[11]))) and Boxed(scene.world)
+        thinned = not moved and filled and fold(unanimated(('MULTIPLY', ('SUBTRACT', ('ADD', filled[12], 1), filled[10]),
+            filled[11])))  # The world's extinction, its animated values as constants
+        box = nonzero(thinned) and Boxed(scene.world)
         # Of what the box holds: the camera's near-plane center, where its rays and its medium's test start
         # Read of all again as some moved, for whether the box as exported is still theirs
         holds = box or moved and self.box != 2 ** 32 - 1
@@ -4775,6 +4778,12 @@ class Flex(bpy.types.RenderEngine):
         if box and not shaded:  # A margin past all it holds; its triangles in the world, generated points over it
             low, high = numpy.min(corners, 0), numpy.max(corners, 0)
             margin = BOX_MARGIN * max(numpy.linalg.norm(high - low), 1)
+            low, high = low - margin, high + margin
+            # As without an end: by its longest mean free path of a channel, where it varies by that at its largest
+            # extinction about the scene, a bound on the collisions tracked however thin it gets past the scene
+            thin = medium(box, dict.fromkeys(('POSITION', 'OBJECT', 'GENERATED'), (low, high))) if isinstance(thinned,
+                tuple) else thinned
+            margin = min(FOG_DEPTHS / min(abs(v) for v in numpy.ravel(thin) if v), FOG_FAR)
             low, high = low - margin, high + margin
             cube = bmesh.new()
             bmesh.ops.create_cube(cube, size=1, matrix=Matrix.LocRotScale(Vector((low + high) / 2), None,
