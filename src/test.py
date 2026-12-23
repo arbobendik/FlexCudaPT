@@ -2510,6 +2510,15 @@ assert casting(0) == (0, []), 'bumped glass as any surface with caustics off'
 principled.inputs['Transmission Weight'].default_value = 0
 assert casting() == (0, []), 'bumped diffuse sheet no caster'
 principled.inputs['Transmission Weight'].default_value = 1
+# And mixed by Is Shadow Ray with a Transparent, as water is made clear to light samples: paths meet the glass alone, so
+# no closures are kept and it casts; by Is Camera Ray, which paths tell apart, it is a mix and casts none
+links.new(principled.outputs[0], (clear := nodes.new('ShaderNodeMixShader')).inputs[1])
+links.new(nodes.new('ShaderNodeBsdfTransparent').outputs[0], clear.inputs[2])
+links.new(clear.outputs[0], nodes['Material Output'].inputs['Surface'])
+links.new((rays := nodes.new('ShaderNodeLightPath')).outputs['Is Shadow Ray'], clear.inputs[0])
+assert casting() == (flex.CASTER | flex.MAPPED, ['BUMP']), 'glass clear to shadow rays alone a caster'
+links.new(rays.outputs['Is Camera Ray'], clear.inputs[0])
+assert casting() == (0, []), 'glass clear to camera rays no caster'
 bpy.context.window.scene = scene
 # Mips: a diffuse plane of a checker of single texels, 1024 a side over 100 units, under a sky of one, seen 10 degrees
 # below the horizon from a unit above at 4 samples. Its far rows, where a pixel spans tens of texels, read its base
