@@ -1777,7 +1777,7 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
     F filling, unsigned& state, const Ray& ray, float3& transmitted, unsigned skip = NONE, unsigned rays = SHADOWS,
     unsigned veils = 0) {
     const unsigned veil = used(VEILED) ? veils : 0; // Bits of opaque: past what has none of them
-    const bool castless = rays == 0;
+    const bool castless = used(SHADOWLESS) && rays == 0;
     const unsigned mask = veil ? VEILS : castless ? SHADOWS : rays;
     bool entered = false;
     float before = 0, at = 0, occluder, layers = 0; // Those passed, each a transparent pass to the next

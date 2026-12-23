@@ -28,7 +28,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
-    FILM, PASSED, ROUGH_DIFFUSE, VEILED, SUBSURFACE, FOG_SKY, DEEP };
+    FILM, PASSED, ROUGH_DIFFUSE, VEILED, SUBSURFACE, FOG_SKY, SHADOWLESS, DEEP };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -1729,7 +1729,7 @@ float depthOf(Scene* scene, Domain dom) {
 [noinline] bool occluded(Scene* scene, float3 from, float3 toward, float left, inout Medium medium, inout uint2 filling,
     inout uint state, Ray ray, out float3 transmitted, uint skip = NONE, uint rays = SHADOWS, uint veils = 0) {
     const uint veil = used(VEILED) ? veils : 0; // Bits of opaque: past what has none of them
-    const bool castless = rays == 0;
+    const bool castless = used(SHADOWLESS) && rays == 0;
     const uint mask = veil != 0 ? VEILS : castless ? SHADOWS : rays;
     bool entered = false;
     float before = 0, at = 0, occluder, layers = 0; // Those passed, each a transparent pass to the next
