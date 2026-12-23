@@ -3828,7 +3828,7 @@ yielded()
 # Where another program fills the card but for less than the stacks of a first launch, a render says what it needs and
 # the next one, the card free again, draws as before; beside a viewport, which yields its own, it draws at once
 def filled():
-    preferences.device, said, report = 'OPTIX', [], flex.Flex.report
+    preferences.device, said = 'OPTIX', []
     def rendered():
         bpy.ops.render.render(scene=scene.name, write_still=True)
         return numpy.array(bpy.data.images.load(scene.render.filepath).pixels)
@@ -3857,7 +3857,7 @@ def filled():
     assert numpy.array_equal(rendered(), alone) and not said, ('render beside a viewport on a full card', said)
     full.communicate()
     assert numpy.array_equal(view_of(view, bpy.context.evaluated_depsgraph_get()), before), 'viewport after it'
-    flex.Flex.report = report
+    del flex.Flex.report  # Blender's own again
 filled()
 preferences.device = device
 # So does one whose launch failed with little free, as OptiX's first takes its stacks, or less than those it told; not
@@ -9478,7 +9478,7 @@ with tempfile.TemporaryDirectory() as cache:
 def told_own():
     global scene
     kept, source = scene, os.path.join(os.path.dirname(flex.__file__), 'native', 'renderer.cu')
-    text, said, report, device = open(source).read(), [], flex.Flex.report, preferences.device
+    text, said, device = open(source).read(), [], preferences.device
     def written(what):  # As a file of its own, not into one another package may share
         open(source + '.new', 'w').write(what)
         os.replace(source + '.new', source)
@@ -9491,7 +9491,8 @@ def told_own():
     end = time.monotonic() + 60
     while not said and time.monotonic() < end: seen = render()
     written(text)
-    flex.Flex.report, preferences.device, scene, bpy.context.window.scene = report, device, kept, kept
+    del flex.Flex.report  # Blender's own again
+    preferences.device, scene, bpy.context.window.scene = device, kept, kept
     print('OWN PROGRAM', said, flush=True)
     assert said and said[0][0] == {'WARNING'} and 'broken on purpose' in said[0][1] and numpy.allclose(seen, due,
         atol=1e-3), ('own program that fails', said)
