@@ -3910,7 +3910,8 @@ class Flex(bpy.types.RenderEngine):
         geometric = lambda update: update.is_updated_geometry and not camera(update) and not (
             isinstance(update.id, bpy.types.Object) and not update.id.modifiers
             and data.get(getattr(update.id.data, 'original', None)) is False)
-        bent = {update.id.name for update in updates if isinstance(update.id, bpy.types.Object) and geometric(update)}
+        bent = {update.id.name for update in updates if isinstance(update.id, bpy.types.Object) and geometric(update)} \
+            if moved else ()  # Asked of an update of moves alone
         shaded = same and self.shape and len(updates) and not moved and all(not (geometric(update)
             or update.is_updated_transform and not camera(update) or isinstance(update.id, bpy.types.Image))
             for update in updates)
