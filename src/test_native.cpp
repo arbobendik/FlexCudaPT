@@ -4,6 +4,7 @@
 #include "environment.h"
 #include <cstdio>
 #include <fstream>
+#include <sys/wait.h>
 int main() {
     std::vector<Op> ops(29, Op{});
     for (unsigned k = 0; k < 13; ++k) ops[k].code = ops[14 + k].code = PUSH;
@@ -29,30 +30,51 @@ int main() {
     std::printf("world CDF of a sun past a half's range: cell %g, beside it %g, row %g%s\n", row[3].y, row[4].y,
         row[8].y, sun ? "" : "  FAILED");
     // The cache's native sets, 1000 bytes each, under falling limits: the oldest goes first, but not one a helper holds
-    // nor one used within a day, over the limit or not; an earlier version's are neither counted nor removed
+    // or a renderer nor one used within a day, over the limit or not; an earlier version's as any. What a renderer or
+    // helper ended while writing left goes after a day. Another program's files stay, of a name alike or not
     using Clock = std::filesystem::file_time_type::clock;
     char directory[] = "/tmp/flex-bound-XXXXXX";
     const std::string sets = std::string(mkdtemp(directory)) + "/" + NATIVE_SET;
-    const std::string held = sets + "held.ptx", used = sets + "used.ptx";
-    const std::string ptxs[] = {directory + std::string("/flex-native-0.ptx"), held, used, sets + "3.ptx",
-        sets + "2.ptx"};
+    const std::string key = "0123456789abcde", held = sets + key + "0.ptx", used = sets + key + "1.ptx";
+    const std::string taken = sets + key + "4.ptx", here = directory + std::string("/");
+    const std::string ptxs[] = {here + "flex-native-" + key + "0.ptx", taken, held, used, sets + key + "3.ptx",
+        sets + key + "2.ptx"};
+    // After three that go: another program's, by their bytes or names, the cache itself and one written now
+    const std::string vulkan("12345678\x20\0\0\0\1\0\0\0", 16), ours = "_renderer_cu_";
+    const std::pair<std::string, std::string> left[] = {{used + ".regen.12", ours}, {here + "flex-vulkan.bin.12.helper",
+        vulkan}, {here + "flex-vulkan.bin.12.helper.13", vulkan}, {here + "flex-native-" + key + "9.ptx", "another's"},
+        {here + "flex-vulkan.bin.15.helper", "another's"}, {here + "flex-native-notes.ptx", ours}, {here
+        + "optix7cache.db", ours}, {here + "flex-vulkan.bin", vulkan}, {here + "flex-vulkan.bin.14", vulkan}};
+    for (const auto& [file, text] : left) {
+        std::ofstream(file) << text;
+        if (&file != &std::end(left)[-1].first)
+            std::filesystem::last_write_time(file, Clock::now() - std::chrono::hours(48));
+    }
     const char* const parts[] = {"", ".regen", ".wave", ".modules"};
-    for (unsigned days = 6; const std::string& ptx : ptxs) {
+    for (unsigned days = 7; const std::string& ptx : ptxs) {
         for (const char* part : parts) {
-            std::ofstream(ptx + part) << std::string(250, ' ');
+            std::ofstream(ptx + part) << ours << std::string(250 - ours.size(), ' ');
             std::filesystem::last_write_time(ptx + part, Clock::now() - std::chrono::hours(24 * days));
         }
         --days;
     }
     std::filesystem::last_write_time(used + ".modules", Clock::now()); // As a renderer takes it
     flock(open((held + ".lock").c_str(), O_CREAT | O_RDWR, 0644), LOCK_EX);
+    int ready[2];
+    const pid_t renderer = pipe(ready) ? -1 : fork(); // Another process, a set taken as main.cpp takes one
+    if (!renderer) flock(open(taken.c_str(), O_RDONLY | O_CLOEXEC), LOCK_SH), (void)!write(ready[1], "", 1), pause();
+    char locked;
+    (void)!read(ready[0], &locked, 1);
     std::string bounds; // Per limit, each set's files left
-    for (const size_t limit : {4000, 3500, 0}) {
+    for (const size_t limit : {5000, 4500, 0, 0}) {
+        if (bounds.size() == 21) kill(renderer, SIGKILL), waitpid(renderer, nullptr, 0); // Then its set goes too
         boundNative(directory, limit), bounds += ' ';
         for (const std::string& ptx : ptxs) bounds += std::to_string(std::count_if(std::begin(parts), std::end(parts),
             [&](const char* part) { return std::filesystem::exists(ptx + part); }));
     }
-    const bool bounded = bounds == " 44444 44404 44400";
+    bounds += ' ';
+    for (const auto& [file, text] : left) bounds += std::to_string(std::filesystem::exists(file));
+    const bool bounded = bounds == " 044444 044404 044400 004400 000111111";
     std::filesystem::remove_all(directory);
     std::printf("native sets kept under three limits:%s%s\n", bounds.c_str(), bounded ? "" : "  FAILED");
     return !same || !sun || !bounded;
