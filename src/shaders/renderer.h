@@ -317,4 +317,4 @@ struct Scene {
 };
 // A wave path's state, the walk's WaveState exactly (checked where it is stored), and the key of a path that ended
 // Of a scene with casters the paths' trails through them (its ManifoldTrail) lie behind all the states
-constexpr unsigned WAVE_STATE_BYTES = 240, WAVE_RESTIR_BYTES = 128, WAVE_TRAIL_BYTES = 96, WAVE_ENDED = 0xFFFFFFFFu;
+constexpr unsigned WAVE_STATE_BYTES = 240, WAVE_RESTIR_BYTES = 128, WAVE_TRAIL_BYTES = 88, WAVE_ENDED = 0xFFFFFFFFu;
