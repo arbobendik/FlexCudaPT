@@ -488,12 +488,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         OptixTask first;
         const bool rare = extended(tier.params);
         const bool step = occludes(tier.params);
-        const unsigned char* ptx[2][2] = {{build_shaders_ptx, build_standin_ptx}, {step
-            ? build_extended_standin_occlusion_ptx : build_extended_ptx, build_extended_standin_ptx}};
-        const unsigned lengths[2][2] = {{build_shaders_ptx_len, build_standin_ptx_len}, {step
-            ? build_extended_standin_occlusion_ptx_len : build_extended_ptx_len, build_extended_standin_ptx_len}};
+        const bool quick = tier.quick || has(tier.params, DEEP); // Whose programs need the stand-in's larger memory
+        const unsigned char* ptx[2][2] = {{build_shaders_ptx, build_standin_ptx}, {build_extended_ptx,
+            build_extended_standin_ptx}};
+        const unsigned lengths[2][2] = {{build_shaders_ptx_len, build_standin_ptx_len}, {build_extended_ptx_len,
+            build_extended_standin_ptx_len}};
+        if (step) ptx[1][0] = ptx[1][1] = build_extended_standin_occlusion_ptx; // Which alone has it, of as much
+        const unsigned length = step ? build_extended_standin_occlusion_ptx_len : lengths[rare][quick];
         CHECK(optixModuleCreateWithTasks(context, &options, &compile, tier.ptx.empty()
-            ? (const char*)ptx[rare][tier.quick] : tier.ptx.data(), tier.ptx.empty() ? lengths[rare][tier.quick]
+            ? (const char*)ptx[rare][quick] : tier.ptx.data(), tier.ptx.empty() ? length
             : tier.ptx.size(), nullptr, nullptr, &tier.module, &first));
         return first;
     };

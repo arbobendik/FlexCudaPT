@@ -5,8 +5,17 @@
 #endif
 #include "adapter.h"
 
-constexpr int STACK = 64;
-constexpr int SLOTS = 32; // Values a program keeps for reuse
+// The values a program has on the stack at most and those it keeps for reuse. Every copy of the interpreter that OptiX
+// writes into a callable takes them anew, 11 in a scene of all marks: so fewer in the scene's own module, where the
+// exporter finds them enough (its SHALLOW); a scene marked DEEP is drawn by the stand-in's
+#if defined(NATIVE) && defined(NATIVE_OPS0)
+constexpr bool SHALLOW = !HAS_OP(DEEP);
+#elif defined(STANDIN) || defined(REGEN_MODULE) || defined(WAVE_MODULE) || defined(BDPT_MODULE)
+constexpr bool SHALLOW = false;
+#else
+constexpr bool SHALLOW = true;
+#endif
+constexpr int STACK = SHALLOW ? 40 : 64, SLOTS = SHALLOW ? 16 : 32;
 extern "C" __constant__ Params params;
 constexpr float PI = 3.14159265f;
 constexpr float INV_PI = 0.3183098861837907f;

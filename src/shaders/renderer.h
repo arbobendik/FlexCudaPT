@@ -30,7 +30,7 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
     FILM, PASSED, ROUGH_DIFFUSE, VEILED, SUBSURFACE, OCCLUSION, THIN, FOG_SKY,
-    UNSEEN, RELIEF, SHADOWLESS };
+    UNSEEN, RELIEF, SHADOWLESS, DEEP };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera; PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen
 // of the Sheen BSDF's Ashikhmin distribution, TOON a toon lobe; SELECT, per channel, the second value where the first
@@ -49,7 +49,8 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
 // surface, without which none meets its facets again, as what a cutout passes is smooth; METAL a material's metal,
 // without which a program compiled for a scene knows it as 0; VEILED, which no program takes, a scene of objects
 // hidden from kinds of rays; UNSEEN, which none takes either, one of lamps and something hidden from the camera, read
-// on CUDA alone, whose number renderer.slang gives nothing else; RELIEF, which none takes either, one of
+// on CUDA alone, whose number renderer.slang gives nothing else; DEEP, which none takes, a scene whose programs need
+// more memory than its module's interpreter has; RELIEF, which none takes either, one of
 // bumps, normal maps or displacements; SHADOWLESS, which none takes either, one of a surface that shadow rays pass otherwise
 // than paths, or of a lamp casting none; RAY_LENGTH Light Path's length or a depth, for which the
 // walk tells a path's straight passes from its bounces;
