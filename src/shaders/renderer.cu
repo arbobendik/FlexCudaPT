@@ -2176,6 +2176,14 @@ extern "C" __device__ float3 __direct_callable__manifold(const FirstParameter<de
         sum = sum + manifold_hook(*v, seed + k * 0x9e3779b9u, throughput, spectral_weight);
     return sum / float(guesses);
 }
+#if !defined(NATIVE) || defined(CASTERS)
+// Whether SMS finds the light a path met past casters again, FlexKernels' manifoldAgain compiled once as well; no part
+// of the programs compiled for a scene without casters
+extern "C" __device__ unsigned __direct_callable__refound(const FirstParameter<decltype(manifold_refound_hook)>::type*
+    trail, float3 light, const FKHit* lit, unsigned seed) {
+    return fcptManifoldUsed() && manifold_refound_hook(*trail, light, *lit, seed);
+}
+#endif
 #endif
 
 // Fraction of the 17 x 17 neighborhood sharing each pixel's sample (Sec. 5): a kernel of passes.cu's, no program
