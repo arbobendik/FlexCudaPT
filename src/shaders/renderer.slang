@@ -1776,16 +1776,15 @@ struct VkScene : IScene {
         return lamp.triangle != NONE ? FKDomain(dom.x0, dom.x0 + t * dir, FKHit(float2(0),
             lamp.triangle - scene.instances[lamp.instance].first, 0, 1, t), dom.width, dom.spread, dom.raster) : own;
     }
-    // Nearest hit, from past a surface's margin or from a medium's vertex; from the camera past hidden layers; the
-    // lamps but one left
+    // Nearest hit, from past a surface's margin or from a medium's vertex or a lamp; from the camera past hidden layers;
+    // the lamps but one left
     FKHit traverseInstanceBVH(FKRay ray, bool consider_point_lights, float max_len, bool surface, FKHit left,
         bool viewed) {
         float distance = 0;
-        Hit hit = surface ? traverse(scene, ray.origin, ray.unit_direction, max_len, distance,
-            left.is_point_light != 0 ? lightSlot(left) : left.instance_index != NONE && left.distance >= MARGIN
-            ? key(scene, nativeHit(left)) : NONE, left.instance_index == NONE ? 0 : MARGIN, 255)
-            : traverse(scene, ray.origin, ray.unit_direction, max_len, distance,
-            left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, 0, 255);
+        Hit hit = traverse(scene, ray.origin, ray.unit_direction, max_len, distance,
+            left.is_point_light != 0 ? lightSlot(left) : left.instance_index != NONE && (!surface
+            || left.distance >= MARGIN) ? key(scene, nativeHit(left)) : NONE,
+            surface && left.instance_index != NONE ? MARGIN : 0, 255);
         for (bool first = true; viewed && hit.triangle != NONE && scene.materials[key(scene, hit)].hidden % 2 != 0;
             first = false) {
             if (first) distance = asfloat(asuint(distance) - 1);
