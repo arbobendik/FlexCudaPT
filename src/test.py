@@ -4014,10 +4014,12 @@ def piped_moments():
                 'location', (0.1, 2))):
             driven(owner, path, f'(frame - 10) * {moves[0]} + 0.5', *moves[1:])
             if case == 'fog': links.new(fog.outputs[0], scene.world.node_tree.nodes['World Output'].inputs['Volume'])
-            sent[:], once = [], render()
+            sent.clear()
+            once = render()
             moments = sum(sent)
             flex.Flex.start = anew
-            sent[:], whole = [], render()
+            sent.clear()
+            whole = render()
             flex.Flex.start = start
             print('PIPED MOMENTS', preferences.device, case, moments, sum(sent), numpy.abs(once - whole).max(), flush=True)
             assert moments < 1.2 * sum(sent) / 17, ('bytes piped', preferences.device, case, moments, sum(sent))
