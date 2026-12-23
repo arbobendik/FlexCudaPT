@@ -28,7 +28,8 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
-    FILM, PASSED, ROUGH_DIFFUSE, VEILED, SUBSURFACE, OCCLUSION, THIN, FOG_SKY, UNSEEN, SHADOWLESS, DEEP };
+    FILM, PASSED, ROUGH_DIFFUSE, VEILED, SUBSURFACE, OCCLUSION, THIN, FOG_SKY,
+    UNSEEN, RELIEF, SHADOWLESS, DEEP };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -784,6 +785,7 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
 bool frosted() { return used(ROUGH_GLASS); }
 bool sheeted() { return used(THIN); } // For fkThinUsed past the namespace, where the macro finds no names
 bool matte() { return used(ROUGH_DIFFUSE); } // For fkRoughDiffuseUsed
+bool relieved() { return used(RELIEF); } // For fkReliefUsed
 #define PANORAMIC(projection) (used(PANORAMA) && projection.type != 0)
 #define CASE(code) case code: if (!used(code)) break;
 // An operation on a and b, each on the stack, the step's own value or read from a slot; the n on the stack replaced
@@ -1918,6 +1920,7 @@ struct VkScene : IScene {
             lamp.triangle - scene.instances[lamp.instance].first, 0, 1, t), dom.width, dom.spread, dom.raster) : own;
     }
     bool veiledUsed() { return used(VEILED); }
+    bool reliefUsed() { return used(RELIEF); }
     bool shadowlessUsed() { return used(SHADOWLESS); }
     // 1 to 15 where shadow rays to a light, none the sky, pass the surface hit otherwise than paths: a bit for each kind of rays that
     // meets it; 16 where it glows and is the light's own object, whose light paths alone bring (FlexKernels' MET_*)
@@ -2173,6 +2176,14 @@ struct VkScene : IScene {
         FKSurface surface = walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
             ray), position, init_random_state, dir, hit.distance);
         surface.closure_offset = first, surface.closure_count = count;
+        // Bumps stand for their relief, those of a mix where no closure passes light
+        if (reliefUsed() && any(surface.smooth_n != n) && !(used(HAIR) && dot(surface.hair, surface.hair) > 0)) {
+            surface.relief_n = n;
+            if (used(CLOSURES)) for (uint k = 0; k < surface.closure_count; ++k) {
+                const Material closure = scene.closures[surface.closure_offset + k].material;
+                if (closure.transmission > 0 || rgb_to_greyscale(closure.translucent) > 0) surface.relief_n = float3(0);
+            }
+        }
         return surface;
     }
     // Its size: stored negative, it marks an extinction drawn exactly, which FlexKernels' track() reads by its sign
@@ -2732,6 +2743,7 @@ export public float fkClosureWeight(uint offset, uint k) { return fcpt.launch.re
 export public bool fkRoughGlassUsed() { return fcpt.frosted(); }
 export public bool fkThinUsed() { return fcpt.sheeted(); } // Whether some surface is a thin sheet
 export public bool fkRoughDiffuseUsed() { return fcpt.matte(); } // Whether some surface's diffuse is rough
+export public bool fkReliefUsed() { return fcpt.relieved(); } // Whether some surface's normal is a bump's
 export public uint fkBlueNoiseSize() {
     const uint size = fcpt.launch.record.scene.noiseSize;
     return size != 0 ? size : 512;
