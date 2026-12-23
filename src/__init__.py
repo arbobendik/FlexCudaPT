@@ -3404,11 +3404,12 @@ FALLBACKS = ('hair, Light Path and Light Falloff nodes, objects hidden', 'from t
 
 # The scene's samples of a view and of one reusing the last one's reservoirs, then the distance and the cosine of the
 # angle its camera moves and turns at most from the last one's to reuse them and continue its denoised sequence; a view
-# following none jumps, and whether the view is a frame of an animation reusing samples, whose reservoirs persist
+# following none jumps, and whether the view is a frame of an animation reusing samples, whose reservoirs persist, or 3
+# of a still, which no view follows
 def sampling(scene, viewport, follows, animating=False):
     q = quality(scene, viewport)
     return q.samples, q.reuse_samples if q.restir and q.reuse else q.samples, q.jump_distance if follows else -1, \
-        math.cos(q.jump_angle), animating and q.reuse
+        math.cos(q.jump_angle), animating and q.reuse if viewport or animating else 3
 
 PANORAMAS = ('EQUIRECTANGULAR', 'EQUIANGULAR_CUBEMAP_FACE', 'MIRRORBALL', 'FISHEYE_EQUIDISTANT', 'FISHEYE_EQUISOLID',
     'FISHEYE_LENS_POLYNOMIAL', 'CENTRAL_CYLINDRICAL')  # Blender's panoramas, numbered from 1 in the renderer
