@@ -858,7 +858,7 @@ inline void updateScene(OptixDeviceContext context, Scene& scene, Loaded& loaded
         float rows[21]; // Its transform's rows and adjugate, of no use to a mesh in world space
         receive(rows, sizeof(float), 21);
         Instance& entry = loaded.instances[instance];
-        if (range.count || entry.world == STRANDS) { // Of strands, piped without arrays
+        if (range.count || entry.world != 1) { // Of strands and of a mesh that moved as it is, piped without arrays
             if (entry.world != 1) std::copy_n(rows, 12, entry.matrix), std::copy_n(rows + 12, 9, entry.adjugate);
             const unsigned attributes = entry.info.attributes; // Its instancer attributes as last piped
             loaded.deformed |= std::memcmp(entry.info.color, info.color, 5 * sizeof(float)) != 0; // Its color and index

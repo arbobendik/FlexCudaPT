@@ -4234,6 +4234,13 @@ class Flex(bpy.types.RenderEngine):
                 continue
             if holds and not (ob.type == 'LIGHT' and ob.data.type == 'SUN'): held(instance, ob)
             if moved and ob.name not in moved and not (instance.is_instance and instance.parent.name in moved): continue
+            # One that moved as it is, its mesh in its object's space: its transform and info alone
+            if moved and ob.type != 'LIGHT' and i in self.slots and i not in self.volumes and not {ob.name,
+                    instance.is_instance and instance.parent.name} & bent and not data.get(getattr(ob.data, 'original',
+                    None)):
+                record(i, instance, ob, (0, self.slots[i][1], False))
+                for column in columns: column.append(column[0])
+                continue
             if shaded and ob.type != 'LIGHT':  # Its rows alone, cut over its UVs as the last export's
                 SEALING['closed'] = closed(ob, ob.data)
                 for slot in ob.material_slots:  # Of those the last export cut, not its linked duplicates'
