@@ -11086,8 +11086,8 @@ walled()
 # Fog samples a mapped sky at its scattering vertices, FOG_SKY, but where nothing in the scene may pass a shadow ray it
 # stops for a path's ray and the fog is in a closed body that passes none or right under a clear sheet that passes none,
 # as sea under its surface: not under a sheet too high or too small or under a room's ceiling, not beside a pane clear
-# to shadow rays alone or an object that casts no shadow, nor in the open. Subsurface scattering in a whole skin
-# samples none either, and a world of one color has none to sample
+# to shadow rays alone or an object that casts no shadow, nor in the open. Subsurface scattering samples
+# none either, in a skin of cutouts too, and a world of one color has none to sample
 def under_sky(name):  # The scene, opened under a mapped sky, bright above, black below, its fog a unit deep up to 0
     global scene
     scene = opened(name, (0, 0, 0))
@@ -11173,8 +11173,7 @@ def fog_sky_marks():
     scene.world.node_tree.links.remove(scene.world.node_tree.nodes['Background'].inputs['Color'].links[0])
     seen['plain sky'] = sampled()
     scene, bpy.context.window.scene = shown, kept
-    due = {'open', 'high', 'narrow', 'shadowless', 'Transmission Weight', 'Alpha', 'IOR', 'pane', 'uncovered',
-        'thin skin'}
+    due = {'open', 'high', 'narrow', 'shadowless', 'Transmission Weight', 'Alpha', 'IOR', 'pane', 'uncovered'}
     assert {name for name, mark in seen.items() if mark} == due, ('fog sky marks', seen)
 fog_sky_marks()
 
