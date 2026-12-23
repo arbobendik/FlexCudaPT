@@ -352,7 +352,7 @@ def scattered_sun(node, emission):  # The instance of a sun lamp of the sky's su
     return types.SimpleNamespace(is_instance=False, matrix_world=up.to_track_quat('Z', 'Y').to_matrix().to_4x4(),
         object=types.SimpleNamespace(name=node.name, name_full=node.name, type='LIGHT', data=light,
         hide_render=False, particle_systems=[], instance_type='NONE', parent=None, show_instancer_for_render=True,
-        modifiers=[], material_slots=[], visible_camera=True, visible_shadow=True, color=(1, 1, 1, 1), pass_index=0),
+        modifiers=[], material_slots=[], **SEEN, color=(1, 1, 1, 1), pass_index=0),
         persistent_id=())
 
 class Folded:  # A sky table of an expression of one sky read alone: its values at the texels of the read's table, as
@@ -2683,6 +2683,8 @@ def unit(socket, groups):  # Whether its value stays within 0 and 1, by the outp
 SKIPPED = {}  # Nodes and outputs Flex does not know, as read, and settings that change a picture and it passes over, by
 # the words the render's report names them in
 KINDS = 'diffuse', 'glossy', 'transmission', 'volume_scatter'  # Of rays an object may be hidden from
+# The switches of the objects the export makes itself, a sky's sun and the world's volume's box: seen by all rays
+SEEN = {'visible_' + kind: True for kind in ('camera', 'shadow', *KINDS)}
 # The passes a final render gives beside its picture, by the view layer's setting: name, channels and kind, as Blender's
 # own engine has them
 PASSES = {'use_pass_z': ('Depth', 'Z', 'VALUE'), 'use_pass_emit': ('Emission', 'RGB', 'COLOR')}
@@ -4678,7 +4680,7 @@ class Flex(bpy.types.RenderEngine):
             for column, array in zip(columns, (positions, normals, positions if kind else (positions - low) / (high
                 - low), positions, *(numpy.zeros((len(positions), 3, n), 'f') for n in (2, 4, 4)), index)):
                 column.append(array)
-            ob = types.SimpleNamespace(name=box.name, type='MESH', visible_camera=True, visible_shadow=True,
+            ob = types.SimpleNamespace(name=box.name, type='MESH', **SEEN,
                 color=(1, 1, 1, 1), pass_index=0, material_slots=[types.SimpleNamespace(material=box)])
             materials.append(tabled([rows[box]], ob)[index])
             volumes[i] = BVHTree.FromPolygons(positions.reshape(-1, 3).tolist(),
