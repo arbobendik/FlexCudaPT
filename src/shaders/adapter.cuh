@@ -328,6 +328,7 @@ static __device__ __forceinline__ bool fcptDispersionUsed() { return used(DISPER
 static __device__ __forceinline__ bool fcptLampsUsed() { return used(LAMP); }  // Folding lamps out where none is
 // The camera's medium crossed at a path's start only in a scene with a volume it may start in
 static __device__ __forceinline__ bool fcptCameraMediaUsed() { return used(CAMERA_MEDIUM); }
+static __device__ __forceinline__ bool fcptFogSkyUsed() { return used(FOG_SKY); }
 static __device__ __forceinline__ bool fcptMediaUsed() { return used(DENSE); }  // Folding them out where none is
 static __device__ __forceinline__ bool fcptRoughGlassUsed() { return used(ROUGH_GLASS); }
 // Whether the walk shades a light sample's emitter only once its shadow ray lets light through: on OptiX, where many
