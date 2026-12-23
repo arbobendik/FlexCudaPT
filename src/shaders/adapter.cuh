@@ -712,10 +712,12 @@ static __device__ bool fcptStoredDomainInitial(int2 p, unsigned seed, FKDomain* 
     if (!onImage(p)) return false;
     const Domain own = pixelDomain(hookScene(), VIEW(hookScene().camera), pixelIndex(p), imageSize(), seed,
         hookScene().jitter);
+#if !defined(REGEN_MODULE) && !defined(WAVE_MODULE) // The first sample's, which neither runs of a render giving passes
     if (used(PASSED) && hookScene().threshold >= 0) {
         float& told = hookScene().accumulation[hookScene().width * hookScene().height + pixelIndex(p)].w;
         if (told == 0) told = depthOf(hookScene(), own);
     }
+#endif
 #ifdef EXTENDED // A custom camera's throughput of the pixel's own sample, in a launch over the image its own thread's
     const uint3 at = optixGetLaunchIndex();
     if (hookScene().lensed && optixGetLaunchDimensions().y > 1 && int(at.x) == p.x && int(at.y) == p.y)
