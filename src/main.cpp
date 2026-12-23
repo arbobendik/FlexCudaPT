@@ -1153,6 +1153,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             const unsigned count = scene.count;
             kind == SCENE ? loadSteps(scene, loaded) : kind == UPDATE ? updateScene(context, scene, loaded)
                 : updateSteps(scene, loaded);
+            // A light's power is told as in a renderer just started, not by the camera of the view before, as a stereo
+            // eye's, where its emission reads the point in the camera
+            if (kind == SCENE) scene.camera = Camera{.x = {1, 0, 0}, .y = {0, 1, 0}}, scene.cameraProjection = {};
 #ifndef VK_VERSION_1_0
             if (kind != UPDATE) { // Its programs' calls, counted from none
                 if (scene.calls) release((CUdeviceptr)scene.calls);
