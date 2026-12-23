@@ -428,6 +428,14 @@ static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 ori
             else surface.volume = FKMedium{}, surface.fills = NONE;
         }
     }
+    // Bumps stand for their relief, those of a mix where no closure passes light
+    if (used(RELIEF) && !(surface.smooth_n == n) && !(used(HAIR) && dot(surface.hair, surface.hair) > 0)) {
+        surface.relief_n = n;
+        if (used(CLOSURES)) for (unsigned k = 0; k < unsigned(surface.closure_count); ++k) {
+            const BSDFMaterial& closure = scene.closures[surface.closure_offset + k].material;
+            if (passesLight(closure.transmission, closure.translucent)) surface.relief_n = make_float3(0, 0, 0);
+        }
+    }
 #ifdef BDPT_MODULE // A light path's vertex writes no guides
     if (light) return surface;
 #endif
@@ -464,6 +472,8 @@ static __device__ float4 fcptSceneSphere() {
     const Scene& scene = hookScene();
     return make_float4(scene.sphereCenter.x, scene.sphereCenter.y, scene.sphereCenter.z, scene.sphereRadius);
 }
+// Whether a surface's bump, normal map or displacement stands for its relief
+static __device__ __forceinline__ bool fcptReliefUsed() { return used(RELIEF); }
 // Whether the walk shades a light sample's emitter only once its shadow ray lets light through: on OptiX, where many
 // emitters each shaded before the test cost more than the test's branch
 static __device__ __forceinline__ constexpr bool fcptShadowFirst() { return true; }
