@@ -308,6 +308,25 @@ inline LightNode* loadLights(const std::vector<float3>& vertices, const std::vec
 
 // BVH of a mesh's triangles and the scratch and output it is refit in
 struct Mesh { unsigned long long handle; CUdeviceptr temp, output; };
+// An instance's size (Instance::size), of the coordinates its mesh reaches at most, once a mesh, and of its materials:
+// so few numbers where a mesh is small and near that no ray's start needs its triangle's own
+struct Reach { float x = 0, y = 0, z = 0; };
+inline Reach reached(const float3* vertices, size_t count) {
+    Reach r;
+    for (const float3* p = vertices; p < vertices + count; ++p)
+        r.x = std::max(r.x, std::abs(p->x)), r.y = std::max(r.y, std::abs(p->y)), r.z = std::max(r.z, std::abs(p->z));
+    return r;
+}
+inline float sized(const Instance& instance, const Reach& reach, const std::vector<Material>& materials) {
+    if (instance.world >= STRANDS || !instance.count) return 0;
+    double size = 0;
+    for (const float* m = instance.matrix; m < instance.matrix + 12; m += 4) size += std::abs(double(m[0])) * reach.x
+        + std::abs(double(m[1])) * reach.y + std::abs(double(m[2])) * reach.z + std::abs(double(m[3]));
+    if (!(size <= SIZES / 1.001)) return 0;
+    const auto first = materials.begin() + instance.key, last = first + instance.count;
+    const float told = std::max(float(size * 1.001), 1e-30f);
+    return std::all_of(first, last, [](const Material& m) { return (m.opaque & SOLID) != 0; }) ? -told : told;
+}
 // Of the scene last loaded: its arrays besides the vertices, the meshes' vertices, the instances and materials its
 // light BVH is built from, the BVHs of its meshes by first triangle and the buffer of the BVH over its instances
 struct HairTable;
@@ -738,8 +757,15 @@ inline void loadScene(OptixDeviceContext context, Scene& scene, Loaded& loaded) 
     if (scene.lampCount) instances.push_back({hair.segments, scene.lampCount, LAMPS, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
         {1, 0, 0, 0, 1, 0, 0, 0, 1}, {}, {}, 0, /* cells */ NONE, /* parent */ NONE, /* key */
         unsigned(loaded.materials.size()) - scene.lampCount}); // Its rows'
-    for (const Instance& instance : instances) for (unsigned k = 0; k < instance.count; ++k)
-        loaded.materials[instance.key + k].hidden |= unsigned(&instance - instances.data()) << 1;
+    std::map<unsigned, Reach> reaches; // Of each mesh, by its first triangle
+    for (Instance& instance : instances) {
+        for (unsigned k = 0; k < instance.count; ++k)
+            loaded.materials[instance.key + k].hidden |= unsigned(&instance - instances.data()) << 1;
+        if (instance.world >= STRANDS) continue;
+        const auto [mesh, fresh] = reaches.try_emplace(instance.first);
+        if (fresh) mesh->second = reached(&loaded.vertices[3 * size_t(instance.first)], 3 * size_t(instance.count));
+        instance.size = sized(instance, mesh->second, loaded.materials);
+    }
     scene.instances = upload(instances);
     scene.materials = upload(loaded.materials);
     scene.lights = (LightNode*)allocate(0), scene.trails = (unsigned long long*)allocate(0);
@@ -867,6 +893,8 @@ inline void updateScene(OptixDeviceContext context, Scene& scene, Loaded& loaded
             const unsigned attributes = entry.info.attributes; // Its instancer attributes as last piped
             loaded.deformed |= std::memcmp(entry.info.color, info.color, 5 * sizeof(float)) != 0; // Its color and index
             entry.info = info, entry.info.attributes = attributes;
+            if (entry.world < STRANDS) entry.size = sized(entry, reached(&loaded.vertices[3 * size_t(entry.first)],
+                3 * size_t(entry.count)), loaded.materials);
             CHECK(cuMemcpyHtoD((CUdeviceptr)&scene.instances[instance], &entry, sizeof(Instance)));
         }
     }
