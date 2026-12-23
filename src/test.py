@@ -2717,6 +2717,51 @@ def ball_lamp():
                     scene.flex_light_paths, due, seen.min(), seen.max())
     flex.Flex.answer, preferences.device, scene, bpy.context.window.scene = was, device, shown, kept
 ball_lamp()
+# A lamp whose object is hidden from a kind of rays lights nothing by it, and all it does by its known light where it
+# isn't, ReSTIR off and on: a disk of radiance 1 and radius 2, 2 above a white floor, gives its center half its light; a
+# metal of roughness 0.1 there mirrors it, all but 1e-4 of the lobe inside the disk; 2 below a slab of glass of
+# roughness 0.1 and IOR 1.1 it comes through but for what both faces reflect, (1 - R) / (1 + R); and a parallel sun of
+# 4 pi straight down fog of extinction 1 and depth 1, scattering all, is seen from above scattered once: (1 - e^-2) / 2
+def lamp_rays():
+    global scene
+    shown, kept, was, drew = scene, bpy.context.window.scene, flex.Flex.answer, set()  # The devices that drew
+    flex.Flex.answer = lambda self, *args: (drew.add(self.device), was(self, *args))[1]
+    reflected = (0.1 / 2.1) ** 2
+    for kind, due in (('diffuse', 0.5), ('glossy', 1), ('transmission', (1 - reflected) / (1 + reflected)), (
+            'volume_scatter', (1 - math.exp(-2)) / 2)):
+        scene = opened(f'lamp rays {kind}', (0, 0, 0))
+        scene.camera = add(bpy.data.cameras.new(scene.name), (0, 0, 1))
+        scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 0.05
+        fog, below = kind == 'volume_scatter', kind == 'transmission'
+        data = bpy.data.lights.new(scene.name + ' lamp', 'SUN' if fog else 'AREA')
+        if fog: data.energy, data.angle = 4 * math.pi, 0
+        else: data.shape, data.size, data.energy = 'DISK', 4, 4 * math.pi ** 2
+        lamp = add(data, (0, 0, -2 if below else 2), (math.pi if below else 0, 0, 0))
+        solid = fog or below
+        bsdf = shape(scene.name, lambda bm: bmesh.ops.create_cube(bm, size=1) if solid else bmesh.ops.create_grid(bm,
+            size=5), (0, 0, 0))
+        for name, value in (('Base Color', (1, 1, 1, 1)), ('Roughness', 0.1), ('IOR', 1.1 if below else 1), ('Metallic',
+                kind == 'glossy'), ('Transmission Weight', below)): bsdf.inputs[name].default_value = value
+        if below: bpy.data.objects[scene.name].scale = 10, 10, 0.1
+        if fog:
+            tree = bsdf.id_data
+            tree.nodes.remove(bsdf)
+            tree.links.new((scatter := tree.nodes.new('ShaderNodeVolumeScatter')).outputs[0],
+                tree.nodes['Material Output'].inputs['Volume'])
+            scatter.inputs['Color'].default_value, scatter.inputs['Density'].default_value = (1, 1, 1, 1), 1
+        scene.cycles.max_bounces = 16 if below else 0  # Else by light straight from the lamp alone
+        for preferences.device in ('OPTIX', 'VULKAN'):
+            for scene.flex_restir in (False, True):
+                for visible in (True, False):
+                    setattr(lamp, 'visible_' + kind, visible)
+                    drew.clear()
+                    seen = render(size=SIZE).mean()
+                    print('LAMP RAYS', kind, *drew, 'ReSTIR', scene.flex_restir, 'visible', visible, seen, 'due',
+                        due * visible, flush=True)
+                    assert drew == {preferences.device} and abs(seen - due * visible) < 0.02 * due * visible + 1e-4, (
+                        'lamp rays', kind, *drew, scene.flex_restir, visible, seen, due * visible)
+    flex.Flex.answer, preferences.device, scene, bpy.context.window.scene = was, device, shown, kept
+lamp_rays()
 
 
 # Shadow rays past a layer passing light meet what blocks them whole first: a white floor under the absorber, a pane
