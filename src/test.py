@@ -1527,6 +1527,17 @@ for viewport, prefix in ((True, 'flex_preview_'), (False, 'flex_')):
         *['manifold_guesses'] * (not viewport), 'light_paths', 'denoise')] + ['flex_preview_denoiser'] * viewport, \
         prefix
 split.flex_manifold_guesses, split.flex_manifold = 1, False
+# Light rays' bounces 4 by default, sent at most the scene's Total bounces, drawn under their count
+assert split.flex_light_bounces == 4, 'light ray bounces default'
+split.flex_light_paths, split.cycles.max_bounces = True, 2
+assert flex.settings(split, False, 'OPTIX', 64, 64)[16] == 2, 'light ray bounces bounded'
+split.cycles.max_bounces = 16  # As new() sets it
+assert flex.settings(split, False, 'OPTIX', 64, 64)[16] == 4, 'light ray bounces sent'
+flex.Sampling.draw(types.SimpleNamespace(layout=(layout := types.SimpleNamespace(drawn=[], row=lambda: layout,
+    column=lambda **_: layout, prop=lambda _, name, **__: layout.drawn.append(name),
+    label=lambda text, **_: layout.drawn.append(text))), viewport=False), types.SimpleNamespace(scene=split))
+assert layout.drawn[5:7] == ['flex_light_path_count', 'flex_light_bounces'], 'light ray bounces drawn'
+split.flex_light_paths = False
 # DLSS where the renderer has it: denoise level 3 at its Upscale Mode where it runs, from 32 x 32 on OptiX, else none
 if flex.dlss < 2:
     split.flex_preview_denoise, split.flex_preview_denoiser = True, 'DLSS'

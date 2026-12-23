@@ -189,10 +189,12 @@ struct CameraPdf;
 static __device__ void fcptSplat(float2 raster, float3 value);
 static __device__ CameraSample fcptSampleCamera(float3 p, float2 u);
 static __device__ CameraPdf fcptCameraPdf(float3 x0, float3 dir);
+static __device__ float3 fcptSceneExtent();
 static __device__ uint4 fcptBdptLights();
 static __device__ unsigned fcptBdptPick(float u);
 static __device__ float fcptBdptShare(unsigned j);
 static __device__ unsigned fcptLampLimit(unsigned index);
+static __device__ unsigned fcptLightBounces();
 #endif
 #ifdef WAVE_MODULE // The wave walk alone, a module of its own, compiled only when a view's switch asks for waves
 #include "flexkernels/wave.cuh"

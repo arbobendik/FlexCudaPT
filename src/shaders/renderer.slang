@@ -147,6 +147,7 @@ struct Scene {
 #ifdef BDPT_ENTRY // The bidirectional entry's alone, so that the other entries' Scene stays as it was
     uint starts[4]; // And where its light paths start, as renderer.h has it
     float* pickCdf; uint* pickSlots; uint pickCount; float* slotShares;
+    float3 boxExtent; uint lightBounces; // The box its light paths from the world start on and their bounces, as there
 #endif
 };
 // The images' textures, bindless: RGBA8 ones as their bytes, others as their floats' words
@@ -2492,7 +2493,9 @@ struct VkScene : IScene {
         float* sum = (float*)(scene.accumulation + index(p));
         for (uint k = 0; k < 3; ++k) atomicAddFloat(sum + k, value[k]);
     }
+    float3 sceneExtent() { return scene.boxExtent; }
     uint4 bdptLights() { return uint4(scene.starts[0], scene.starts[1], scene.starts[2], scene.starts[3]); }
+    uint lightBounces() { return scene.lightBounces; }
     // An emitter by u over the CDF of their power, and a slot's share of it, as adapter.cuh's
     uint bdptPick(float u) {
         if (scene.pickCount == 0) return NONE;
