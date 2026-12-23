@@ -8788,12 +8788,12 @@ def behind():
     pane = shape('cutout', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 1)).id_data
     pane.links.new(pane.nodes.new('ShaderNodeBsdfTransparent').outputs[0], pane.nodes['Material Output'].inputs[
         'Surface'])
-    card = shape('behind', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0)).id_data
+    card = shape('behind card', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0)).id_data
     glow = card.nodes.new('ShaderNodeEmission')
     card.links.new(glow.outputs[0], card.nodes['Material Output'].inputs['Surface'])
     world = scene.world.node_tree
-    for bpy.data.objects['behind'].hide_render, tree, strength in ((False, card, glow.inputs['Strength']), (True, world,
-            world.nodes['Background'].inputs['Strength'])):
+    for bpy.data.objects['behind card'].hide_render, tree, strength in ((False, card, glow.inputs['Strength']), (True,
+            world, world.nodes['Background'].inputs['Strength'])):
         path = tree.nodes.new('ShaderNodeLightPath')
         for output, due in (('Is Camera Ray', 1), ('Is Transmission Ray', 0)):
             tree.links.new(path.outputs[output], strength)
