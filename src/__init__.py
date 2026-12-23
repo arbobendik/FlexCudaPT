@@ -2690,10 +2690,10 @@ def veil(ob):  # The kinds an object or a lamp is hidden from, as bits 10 to 13 
 # rays takes 14 GB of the card: there Flex passes over what they are hidden from and names each. Judged once an export
 # by all the data the scene uses, shown or not, and by its nodes, linked or not, not by the frame's steps, so that every
 # frame of an animation, the viewport and the render draw them alike: a panoramic or custom camera, its own or a
-# marker's; strands, but for those geometry nodes make of a mesh; a script, as only its steps tell its loops,
+# marker's; strands, which any geometry nodes on curves may make; a script, as only its steps tell its loops,
 # derivatives, rarer noises and reads of the triangle; ambient occlusion, an IES profile, hair; a frosted sheet; with
-# High Fidelity Caustics, a viewport's or a render's, glass; and a volume that may vary, emit or have no surface. A value
-# linked or of an animated tree may be any
+# High Fidelity Caustics, a viewport's or a render's, glass; and a volume that may vary, emit or have no surface. A
+# value linked or animated may be any
 LARGE = {'SCRIPT', 'AMBIENT_OCCLUSION', 'TEX_IES', 'HAIR_INFO', 'BSDF_HAIR', 'BSDF_HAIR_PRINCIPLED'}
 EVEN = {'VOLUME_ABSORPTION', 'VOLUME_SCATTER', 'VOLUME_COEFFICIENTS', 'PRINCIPLED_VOLUME', 'ADD_SHADER', 'MIX_SHADER',
     'VALUE', 'RGB', 'MATH', 'VECT_MATH', 'MIX', 'MIX_RGB', 'CLAMP', 'COMBINE_COLOR', 'COMBXYZ', 'BLACKBODY', 'REROUTE',
@@ -2705,7 +2705,7 @@ def large(scene):
     seen = {scene}
     for user in reached: reached += [data for data in uses.get(user, ()) if not (data in seen or seen.add(data))]
     def may(node, *names):  # Whether each of its inputs may be other than 0
-        return all((value := node.inputs.get(name)) and (value.is_linked or node.id_data.animation_data
+        return all((value := node.inputs.get(name)) and (value.is_linked or animated(value)
             or nonzero(value.default_value)) for name in names)
     def feeds(owner, name):  # The nodes behind an output's socket, those of their groups too
         tree = owner.node_tree
@@ -2726,6 +2726,8 @@ def large(scene):
         if isinstance(data, bpy.types.Object) and (data.type in ('CURVES', 'VOLUME') or any(m.type == 'FLUID'
                 and m.fluid_type == 'DOMAIN' for m in data.modifiers) or any(system.settings.type == 'HAIR'
                 and system.settings.render_type == 'PATH' for system in data.particle_systems)): return True
+        if isinstance(data, bpy.types.GeometryNodeTree) and any(node.bl_idname.startswith('GeometryNode') and 'Curve'
+            in node.bl_idname for node in data.nodes): return True
         if isinstance(data, (bpy.types.Material, bpy.types.World, bpy.types.Light)) and data.node_tree and (any(
                 node.type in LARGE or node.type == 'BSDF_PRINCIPLED' and may(node, 'Thin Wall', 'Roughness',
                 'Transmission Weight') or caustics and (node.type in ('BSDF_GLASS', 'BSDF_REFRACTION')
