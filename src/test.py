@@ -10272,3 +10272,72 @@ def glowing():
     scene, preferences.device = kept, device
     bpy.context.window.scene = scene
 glowing()
+# Principled's Thin Wall, by Blender's manual a slab of no thickness, layers mirrored around the base, before what glows
+# 1: tilted by 60 degrees it passes a small lamp behind unbent, T = a (1 - F)^2 / (1 - (a F)^2), the light between its
+# faces counted, a color a absorbed once; under light 1 all round it gives back 1, of any roughness and mix; as a
+# subsurface sheet it passes (1 + g) / 2 of the light behind it, as paper none; frosted, half of what it passes lies
+# within the angle half of the rays traced through two rough faces keep to, within a tenth; unticked by an image of 0 it
+# is solid. Half of it glass and a quarter of all metal, of color 0.25, 0.375 T passes and, of IOR 1 before a black
+# plate, 0.0625 of metal and 0.09375 of diffuse come back
+def walled():
+    global scene
+    kept, device, white = scene, preferences.device, (1, 1, 1, 1)
+    scene = opened('walled', (0, 0, 0))
+    scene.camera = add(bpy.data.cameras.new('walled view'), (0, 0, 1))  # Not named as the pane, found by its name
+    scene.camera.data.type, scene.render.resolution_x, scene.render.resolution_y = 'ORTHO', 16, 16
+    sheet = shape('walled', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0))
+    tree, pane = sheet.id_data, bpy.data.objects['walled']
+    lamp = shape('walled lamp', lambda bm: bmesh.ops.create_circle(bm, cap_ends=True, segments=64, radius=1),
+        (0, 0, -4))
+    lamp.inputs['Base Color'].default_value, lamp.inputs['IOR'].default_value = (0, 0, 0, 1), 1
+    lamp.inputs['Emission Color'].default_value, lamp.inputs['Emission Strength'].default_value = white, 1
+    disc, sky = bpy.data.objects['walled lamp'], scene.world.node_tree.nodes['Background'].inputs['Color']
+    plain = {i.name: tuple(i.default_value) if i.type in ('RGBA', 'VECTOR') else i.default_value
+        for i in sheet.inputs if i.enabled}  # Not its Weight, which no name finds
+    c, n = 0.5, 1.5  # The cosine at 60 degrees and the index
+    t = math.sqrt(1 - (1 - c * c) / n / n)
+    F = (((c - n * t) / (c + n * t)) ** 2 + ((n * c - t) / (n * c + t)) ** 2) / 2
+    grey = {'Base Color': (0.25, 0.25, 0.25, 1), 'Transmission Weight': 1, 'Roughness': 0}
+    glass, leaf = {**grey, 'Base Color': white}, {'Base Color': white, 'Subsurface Weight': 1, 'IOR': 1}
+    mixed = {**glass, 'Transmission Weight': 0.5, 'Metallic': 0.25, 'Subsurface Weight': 0.5}
+    # Name, its inputs, tilt, lamp's radius (none: a sky of 1; below 0 a black plate's, under it), due and how far off
+    rows = [('unbent', glass, 60, 0.4, (1 - F) / (1 + F), 0.01), ('grey', grey, 0, 0.4, 0.25 * 0.96 ** 2 / (1 - 1e-4),
+        0.01), ('clear', glass, 60, 0, 1, 0.01), ('frosted', {**glass, 'Roughness': 0.5}, 60, 0, 1, 0.01), ('rough',
+        {**glass, 'Roughness': 1}, 0, 0, 1, 0.01), ('mixed', mixed, 30, 0, 1, 0.01), ('shares passing', {**grey,
+        'Transmission Weight': 0.5, 'Metallic': 0.25}, 0, 1e3, 0.375 * 0.25 * 0.96 ** 2 / (1 - 1e-4), 0.002),
+        ('shares coming back', {**grey, 'Transmission Weight': 0.5, 'Metallic': 0.25, 'IOR': 1}, 0, -1e3, 0.15625, 0.002),
+        ('leaf glossy', {**leaf, 'IOR': 1.5}, 30, 0, 1, 0.01), ('leaf rough', {**leaf, 'Diffuse Roughness': 1}, 30, 0, 1, 0.01),
+        *((f'leaf {g}', {**leaf, 'Subsurface Anisotropy': g}, 0, 1e3, (1 + g) / 2, 0.02) for g in (0, 0.5, -0.5)),
+        ('paper', {'Base Color': white, 'IOR': 1}, 0, 1e3, 0, 0),
+        # Of the pane's own T, what lies within the traced medians, 4.3 and 8.1 degrees at roughness 0.3
+        ('spread', {**glass, 'Roughness': 0.3}, 0, 4 * math.tan(math.radians(4.3)), 0.5 * 0.96 / 1.04, 0.05),
+        ('spread tilted', {**glass, 'Roughness': 0.3}, 60, 4 * math.tan(math.radians(8.1)), 0.5 * (1 - F) / (1 + F),
+        0.05)]
+    def drawn(inputs, tilt, radius):
+        for name, value in {**plain, **inputs, 'Thin Wall': True}.items(): sheet.inputs[name].default_value = value
+        pane.rotation_euler.x, disc.hide_render, disc.scale = math.radians(tilt), not radius, (abs(radius) or 1,) * 3
+        disc.location.z = -4 if abs(radius) < 100 else -0.25
+        lamp.inputs['Emission Strength'].default_value = radius > 0  # Below 0 a black plate
+        scene.camera.data.ortho_scale = 0.02 if 0 < radius < 1 else 0.5
+        sky.default_value = (0, 0, 0, 1) if radius > 0 else white
+        return render(size=16).mean()
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for tag, restir, light_paths in (('plain', False, False), ('restir', True, False), ('bidirectional', False,
+                True)):
+            scene.flex_samples, scene.flex_restir, scene.flex_light_paths = 512, restir, light_paths
+            for name, inputs, tilt, radius, due, off in rows:
+                seen = drawn(inputs, tilt, radius)
+                print('WALLED', preferences.device, tag, name, seen, 'of', due, flush=True)
+                assert abs(seen - due) <= off + 1e-4, ('thin wall', preferences.device, tag, name, seen, due)
+    image = tree.nodes.new('ShaderNodeTexImage')
+    image.image = bpy.data.images.new('walled', 1, 1)  # Black, then white
+    tree.links.new(image.outputs['Color'], sheet.inputs['Thin Wall'])
+    solid = drawn(leaf, 0, 1e3)
+    image.image.pixels.foreach_set(white)
+    image.image.update()
+    seen = drawn(leaf, 0, 1e3)
+    print('WALLED by an image', solid, seen, flush=True)
+    assert solid < 0.01 and abs(seen - 0.5) < 0.02, ('thin wall by an image', solid, seen)
+    scene, preferences.device = kept, device
+    bpy.context.window.scene = scene
+walled()
