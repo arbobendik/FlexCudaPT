@@ -1475,7 +1475,9 @@ bm.to_mesh(prism.data)
 prism.data.shade_smooth()
 pixels = render()[24:40, 24:40]
 assert (pixels.mean(2) > 0.05).all() and 0.85 < pixels.mean() < 1.01, 'faceted glass internal reflections'
-# So does a white metal normal-mapped by noise under the white sky
+# So does a white metal normal-mapped by noise under the white sky, whose normals, all but level, stand for grooves many
+# times as deep as wide: all light leaves them, however many bounces it takes, each pixel within its noise of 1; of a
+# metal of 0.8 less than one bounce's share, and black nowhere
 prism.data, prism.hide_render = flat, True
 metal = plane('metal', 0, 0, 2)
 metal.inputs['Metallic'].default_value, metal.inputs['Roughness'].default_value = 1, 0.2
@@ -1483,8 +1485,13 @@ relief, mapped = metal.id_data.nodes.new('ShaderNodeTexNoise'), metal.id_data.no
 relief.inputs['Scale'].default_value = 8
 metal.id_data.links.new(relief.outputs['Color'], mapped.inputs['Color'])
 metal.id_data.links.new(mapped.outputs[0], metal.inputs['Normal'])
-pixels = render()[24:40, 24:40]
-assert (pixels.mean(2) > 0.05).all() and 0.6 < pixels.mean() < 1.01, 'normal-mapped metal'
+scene.flex_samples = 1024
+for color, least, low, high in ((0.8, 0.02, 0.4, 0.84), (1, 0.9, 0.99, 1.01)):
+    metal.inputs['Base Color'].default_value = (color,) * 3 + (1,)
+    pixels = render()[24:40, 24:40]
+    print('NORMAL MAPPED METAL', color, pixels.mean(), 'least', pixels.mean(2).min(), flush=True)
+    assert (pixels.mean(2) > least).all() and low < pixels.mean() < high, ('normal-mapped metal', color, pixels.mean())
+scene.flex_samples = 16
 bpy.data.objects['metal'].hide_render, prism.hide_render = True, False
 scene.camera.matrix_world = matrix
 # Both MIS strategies absorb the same light through straight glass, even when hidden from the primary ray.
