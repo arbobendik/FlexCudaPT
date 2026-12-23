@@ -52,6 +52,20 @@ static __device__ __noinline__ float3 fcptShadowTransmittanceIn(FKRay ray, float
         : mask)
         ? make_float3(0, 0, 0) : transmitted;
 }
+// Whether a light casts shadows
+static __device__ bool fcptCasts(FKHit light) {
+    return !light.is_point_light && fcptLightSlot(light) == NONE
+        || !(hookScene().materials[fcptLightSlot(light)].opaque & 4);
+}
+// What objects hidden from a path's rays of a kind let through of its vertex's shadow ray, of the lobe and depth given
+static __device__ __noinline__ float3 fcptVeilTransmittance(FKRay ray, float l, unsigned kind, unsigned lobe,
+    unsigned depth, FKHit light, unsigned random_state) {
+    if (!used(VEILED) || light.instance_index != NONE && !fcptCasts(light)) return make_float3(1, 1, 1);
+    float3 transmitted;
+    return occluded(hookScene(), ray.origin, ray.unit_direction, l, Medium{}, make_uint2(NONE, NONE), random_state,
+        Ray{lobe == LOBE_NONE, false, lobe, float(depth), 0.0f}, transmitted, NONE, SHADOWS, VEIL << kind / 6)
+        ? make_float3(0, 0, 0) : transmitted;
+}
 // FlexLight's geometry offset of a triangle's point at position, along its smooth normal, by its corners' normals' tilt
 // off the face, at least the rounding of a hit reached from flight = |o| + t away, along the shaded normal; that alone
 // where light passes; a strand's a margin. Negative where the shaded normal points through the face, so that the start
