@@ -23,13 +23,13 @@ static __device__ __forceinline__ unsigned fcptSeen(unsigned kind) {
 // the camera, hidden layers passed as pixelDomain passes them
 // Inlined as the one walk had it, whose caller it was alone, beside the regenerating walk's calls
 static __device__ __forceinline__ FKHit fcptTraverseInstanceBVH(FKRay ray, bool consider_point_lights, float max_len,
-    bool surface, FKHit left, bool viewed, unsigned kind) {
+    bool surface, FKHit left, bool viewed, unsigned kind, float gone) {
     const unsigned mask = fcptSeen(kind);
     const Scene& scene = hookScene();
     float distance = 0;
     Hit hit = traverse(scene, ray.origin, ray.unit_direction, max_len, distance, left.is_point_light
         ? fcptLightSlot(left) : left.instance_index != NONE && (!surface || left.distance >= MARGIN)
-        ? key(scene, nativeHit(left)) : NONE, surface && left.instance_index != NONE ? MARGIN : 0, mask);
+        ? key(scene, nativeHit(left)) : NONE, surface && left.instance_index != NONE ? MARGIN : 0, mask, gone);
     const unsigned veil = used(VEILED) && kind <= 18 ? VEIL << kind / 6 : 0; // Of lamps, one instance all
     for (bool first = true; (viewed || veil) && hit.triangle != NONE && (viewed && scene.materials[key(scene, hit)].hidden
         & 1 || scene.materials[key(scene, hit)].opaque & veil); first = false) {
