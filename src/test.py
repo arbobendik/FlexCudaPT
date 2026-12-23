@@ -10204,6 +10204,29 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     assert numpy.isclose(dimmed.mean(), means[1], rtol=0.02) and apart < 0.1, ('a mapped normal beside occlusion',
         preferences.device, dimmed.mean(), means, apart)
 scene.render.resolution_x = scene.render.resolution_y = SIZE
+# Glass whose normal reads Is Shadow Ray exports and keeps its caustic, a path's; and 1.5 mm off the floor a bump's own
+# slope is met, a tilt of 0.3 that turns the lamp's light, not the third of it that half a step gives there
+links.new((asked := nodes.new('ShaderNodeLightPath')).outputs['Is Shadow Ray'], (less := nodes.new('ShaderNodeMath')).inputs[1])
+less.operation, less.inputs[0].default_value = 'SUBTRACT', 1
+links.new(less.outputs[0], bent.inputs['Strength'])
+tilted = shape('guesses tilt', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0.0015))
+tilted.inputs['Transmission Weight'].default_value, tilted.inputs['Roughness'].default_value = 1, 0.05
+place, apart, slope, bump = [tilted.id_data.nodes.new(f'ShaderNode{kind}') for kind in ('TexCoord', 'SeparateXYZ', 'Math',
+    'Bump')]
+slope.operation, slope.inputs[1].default_value, bump.inputs['Distance'].default_value = 'MULTIPLY', 0.3, 1
+bump.inputs['Strength'].default_value = 1
+for output, input in ((place.outputs['Object'], apart.inputs[0]), (apart.outputs['X'], slope.inputs[0]),
+        (slope.outputs[0], bump.inputs['Height']), (bump.outputs[0], tilted.inputs['Normal'])):
+    tilted.id_data.links.new(output, input)
+for shown, hid in (('waves', 'tilt'), ('tilt', 'waves')):
+    bpy.data.objects['guesses ' + shown].hide_render, bpy.data.objects['guesses ' + hid].hide_render = False, True
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        means = []
+        for scene.flex_manifold, scene.flex_samples in ((False, 4096), (True, 256)): means.append(render().mean())
+        print('MAPPED CAUSTIC', shown, preferences.device, *means, flush=True)
+        assert numpy.isclose(*means, rtol=0.02), ('caustic of a normal by ray kind, or near', shown, preferences.device, means)
+links.remove(bent.inputs['Strength'].links[0])
+bpy.data.objects['guesses tilt'].hide_render = True
 # Under a fine relief a caustic's trials end before they find it again, and the paths that meet the lamp bring what is
 # missing, or each of its caustics would count twice or half: of one mean with paths alone through waves of 16 turns and
 # through 4608 facets, which wavefronts walk too, each path's way through the glass kept between their launches; so too
