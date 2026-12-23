@@ -8968,7 +8968,7 @@ waxed()
 # ball of wax, of glass filled by an absorption and of clear glass each keep their light and their medium, which Vulkan's
 # driver wrote over by the last weight's shading. And the sun through a sheet mixed half and half of clear glass of IOR 1,
 # which passes it whole, and of a black diffuse, which stops it, or of red glass is by hand half, or the mean of white
-# and red
+# and of the root of red, and through two such sheets the square of that
 def mingled():
     global scene
     kept, scene = scene, opened('mingled', (1, 1, 1))
@@ -9015,6 +9015,7 @@ def mingled():
     plane('mingled floor', 0, 0, 4).inputs['Base Color'].default_value = 0.5, 0.5, 0.5, 1
     clear = shape('mingled sheet', lambda bm: bmesh.ops.create_grid(bm, size=4), (0, 0, 2))
     sheet, nodes, links = scene.objects['mingled sheet'], clear.id_data.nodes, clear.id_data.links
+    second = add(sheet.data, (0, 0, 2.5))
     red, black, mix = (nodes.new('ShaderNode' + name) for name in ('BsdfPrincipled', 'BsdfDiffuse', 'MixShader'))
     black.inputs['Color'].default_value = 0, 0, 0, 1
     for one, color in ((clear, (1, 1, 1, 1)), (red, (1, 0.2, 0.2, 1))):
@@ -9022,16 +9023,20 @@ def mingled():
         one.inputs['Roughness'].default_value, one.inputs['Base Color'].default_value = 0, color
     links.new(clear.outputs[0], mix.inputs[1]), links.new(mix.outputs[0], nodes['Material Output'].inputs['Surface'])
     for preferences.device in ('OPTIX', 'VULKAN'):
-        sheet.hide_render = True
+        sheet.hide_render = second.hide_render = True
         bare = render(scene, 16).mean((0, 1))
         sheet.hide_render = False
-        # Glass tints by the root of its color a face, as Cycles, which passes 0.7222 of the mix's green by 0.7236
+        # Glass tints by the root of its color a face, so that a body, entered and left, passes the color once: a sheet
+        # mixed half with clear glass passes (1 + sqrt(0.2)) / 2 of green, two of them its square
         half = (1 + math.sqrt(0.2)) / 2
-        for other, due in ((black, (0.5, 0.5, 0.5)), (red, (1, half, half))):
+        for other, sheets, due in ((black, 1, (0.5, 0.5, 0.5)), (red, 1, (1, half, half)), (red, 2, (1, half ** 2,
+                half ** 2))):
             links.new(other.outputs[0], mix.inputs[2])
+            second.hide_render = sheets == 1
             passed = render(scene, 16).mean((0, 1)) / bare
-            print('MINGLED', flex.device(), 'shadow', other.type, passed, due, flush=True)
-            assert numpy.allclose(passed, due, atol=0.01), ('light through a mix', flex.device(), other.type, passed)
+            print('MINGLED', flex.device(), 'shadow', other.type, sheets, passed, due, flush=True)
+            assert numpy.allclose(passed, due, atol=0.01), ('light through a mix', flex.device(), other.type, sheets,
+                passed)
     preferences.device = device
     scene = bpy.context.window.scene = kept
 mingled()
