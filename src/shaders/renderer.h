@@ -29,7 +29,7 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
-    FILM, PASSED, ROUGH_DIFFUSE };
+    FILM, PASSED, ROUGH_DIFFUSE, VEILED };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera; PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen
 // of the Sheen BSDF's Ashikhmin distribution, TOON a toon lobe; SELECT, per channel, the second value where the first
@@ -46,7 +46,8 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
 // takes, a scene with a volume or a world volume the camera may start in; DENSE a material's density, of a volume or
 // subsurface scattering, without which a scene compiles no medium; ROUGH_GLASS a share transmitted by a rough
 // surface, without which none meets its facets again, as what a cutout passes is smooth; METAL a material's metal,
-// without which a program compiled for a scene knows it as 0; RAY_LENGTH Light Path's length or a depth, for which the
+// without which a program compiled for a scene knows it as 0; VEILED, which no program takes, a scene of objects
+// hidden from kinds of rays; RAY_LENGTH Light Path's length or a depth, for which the
 // walk tells a path's straight passes from its bounces;
 // FILM, which no program takes, a transparent film, whose samples that see nothing are counted past the sums, a number
 // a pixel (a request switching it recompiles);
@@ -146,6 +147,10 @@ struct BSDFMaterial {
 // Bit 6 marks casters, bit 7 surfaces passing no light whatever the point
 constexpr unsigned SHADOWS = 1, MANIFOLD_CASTER = 64, SOLID = 128; // Visibility bit of shadow rays, marks
 constexpr unsigned BLOCKERS = 4; // Visibility bit of instances whose every triangle blocks shadow rays
+// Bits 10 to 13 of opaque mark an object hidden from diffuse, glossy, transmitted and volume scattered rays, whose
+// visibility bits, from KINDS on in that order, its instance lacks, having VEILS; bit 14 one of an open mesh,
+// which no ray starts within but in its volume
+constexpr unsigned VEIL = 1024, KINDS = 8, VEILS = 128, OPENED = 16384;
 struct Material { float emitted; unsigned program, hidden, opaque, emission; };
 // A closure of a hit as the walk weighs it: its material and its weight there
 struct ClosureSlot { BSDFMaterial material; float weight; };
