@@ -2339,8 +2339,10 @@ struct VkScene : IScene {
         lobe &= ~LOBE_LIGHT;
 #endif
         const Hit at = nativeHit(hit);
+        // A caster's mapped normal at full resolution, as SMS solves it, not blurred over a wide ray's cone
+        const bool sharp = NORMALS_SLOPED && (scene.materials[key(scene, at)].opaque & MAPPED) != 0;
         const float3 n = smoothNormal(scene, at);
-        Ray ray = Ray(camera, false, lobe, float(depth), hit.distance, width, 0,
+        Ray ray = Ray(camera, false, lobe, float(depth), hit.distance, sharp ? 0 : width, 0,
             depth == 0 ? raster : float2(-1, -1));
         const float3 position = fcpt.hitPosition(scene, scene.vertices, at);
         if (used(RAY_LENGTH)) ray.length = length(position - origin);

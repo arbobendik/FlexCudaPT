@@ -354,6 +354,9 @@ static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 ori
     lobe &= ~LOBE_LIGHT;
 #endif
     const Hit at = nativeHit(hit);
+#ifdef MAPPED_CASTERS // A caster's mapped normal at full resolution, as SMS solves it, not blurred over a wide ray's cone
+    if (NORMALS_SLOPED && scene.materials[key(scene, at)].opaque & MAPPED) width = 0;
+#endif
     const float3 n = smoothNormal(scene, at);
     Ray ray{camera, false, lobe, float(depth), hit.distance, width, 0,
         depth == 0 ? raster : make_float2(-1, -1)};
