@@ -141,7 +141,7 @@ static __device__ BSDFMaterial walkMaterial(const Surface& surface) {
         used(ANISOTROPIC) ? float3(surface.tangent) : make_float3(0, 0, 0),
         used(VELVET) ? float(surface.velvet) : 0.0f,
         used(TOON) ? float3(surface.toon) : make_float3(0, 0, 0),
-        used(DISPERSION) ? float(surface.dispersion) : 0.0f,
+        used(DISPERSION) || used(THIN) ? float(surface.dispersion) : 0.0f,
         used(COAT) ? float(surface.coat.x) : 0.0f, used(COAT) ? float(surface.coat.y) : 0.03f,
         used(COAT) ? float(surface.coat.z) : 1.5f,
         used(COAT) ? float3(surface.coat_tint) : make_float3(1, 1, 1),
@@ -377,6 +377,7 @@ static __device__ float fkClosureWeight(unsigned offset, unsigned k) { return ho
 // hair code out; bound per scene where it is compiled
 static __device__ __forceinline__ bool fcptHairUsed() { return used(HAIR); }
 static __device__ __forceinline__ bool fcptDispersionUsed() { return used(DISPERSION); }
+static __device__ __forceinline__ bool fcptThinUsed() { return used(THIN); }
 static __device__ __forceinline__ bool fcptLampsUsed() { return used(LAMP); }  // Folding lamps out where none is
 // The camera's medium crossed at a path's start only in a scene with a volume it may start in
 static __device__ __forceinline__ bool fcptCameraMediaUsed() { return used(CAMERA_MEDIUM); }
