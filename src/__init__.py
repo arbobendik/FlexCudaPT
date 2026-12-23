@@ -3534,11 +3534,12 @@ FALLBACKS = ('hair, Light Path nodes but for Is Shadow Ray, Light', 'Falloff nod
 
 # The scene's samples of a view and of one reusing the last one's reservoirs, then the distance and the cosine of the
 # angle its camera moves and turns at most from the last one's to reuse them and continue its denoised sequence; a view
-# following none jumps, and whether the view is a frame of an animation reusing samples, whose reservoirs persist
+# following none jumps, and whether the view is a frame of an animation reusing samples, whose reservoirs persist, or 3
+# of a still, which no view follows
 def sampling(scene, viewport, follows, animating=False):  # A frame's later moments end it with 2 in place of that
     q = quality(scene, viewport)
     return q.samples, q.reuse_samples if q.restir and q.reuse else q.samples, q.jump_distance if follows else -1, \
-        math.cos(q.jump_angle), animating and q.reuse
+        math.cos(q.jump_angle), animating and q.reuse if viewport or animating else 3
 
 # The moments a frame's motion blur samples its shutter at, in a shuffled order: per moment the samples of the frame
 # done once it ends, its frame and subframe. Each is drawn at random within the share of the shutter's light its samples
