@@ -69,9 +69,26 @@ enum { SCENE, REQUEST, UPDATE, STEPS };
 constexpr unsigned WAVE_REGISTERS = 192;
 constexpr size_t WAVE_STACK_DELTA_MAX = size_t(512) << 20; // Permanent stack growth automatic waves may add
 
-// Whether an op set traces ambient occlusion, whose step two built-in PTXs alone hold (Makefile): a stand-in, which is
-// then the scene's own module too, and a bidirectional one; none regenerates or waves, as its native ones do
-inline bool occludes(const Params& params) { return params.ops[OCCLUSION >> 6] >> (OCCLUSION & 63) & 1; }
+// Whether an op set holds an op. Ambient occlusion's step three built-in PTXs alone hold (Makefile): a stand-in, which is
+// then the scene's own module too, one beside a caster's mapped normal and a bidirectional one; none regenerates or
+// waves, as its native ones do
+inline bool has(const Params& params, unsigned op) { return params.ops[op >> 6] >> (op & 63) & 1; }
+inline bool occludes(const Params& params) { return has(params, OCCLUSION); }
+inline bool mapped(const Params& params) { return has(params, MAPPED_CASTER); } // By programs of its derivatives alone
+// The PTX built in for an op set's module, extended or not, its stand-in if quick
+inline std::string_view builtIn(const Params& params, bool rare, bool quick) {
+    const auto text = [](const unsigned char* ptx, unsigned length) {
+        return std::string_view((const char*)ptx, length);
+    };
+    if (mapped(params) && occludes(params))
+        return text(build_mapped_standin_occlusion_ptx, build_mapped_standin_occlusion_ptx_len);
+    if (mapped(params)) return text(build_mapped_ptx, build_mapped_ptx_len);
+    if (occludes(params)) return text(build_extended_standin_occlusion_ptx, build_extended_standin_occlusion_ptx_len);
+    if (quick || has(params, DEEP)) // Whose programs need the stand-in's larger memory
+        return rare ? text(build_extended_standin_ptx, build_extended_standin_ptx_len)
+            : text(build_standin_ptx, build_standin_ptx_len);
+    return rare ? text(build_extended_ptx, build_extended_ptx_len) : text(build_shaders_ptx, build_shaders_ptx_len);
+}
 inline std::string cacheDirectory() { // OptiX's
     const char* set = std::getenv("OPTIX_CACHE_PATH");
     return set ? set : "/var/tmp/OptixCache_" + std::string(getpwuid(getuid())->pw_name);
@@ -235,11 +252,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         std::string ptxs[5] = {read(argv[4]), read(argv[4] + std::string(".regen")), std::string(
             (const char*)(rare ? build_extended_regen_ptx : build_regen_ptx), rare ? build_extended_regen_ptx_len
             : build_regen_ptx_len), read(argv[4] + std::string(".wave"))};
-        if (argv[3][2] == '1') ptxs[4].assign((const char*)(rare ? build_extended_ptx : build_shaders_ptx),
-            rare ? build_extended_ptx_len : build_shaders_ptx_len); // The scene's own
         const Params words{{std::strtoull(argv[5], nullptr, 10), std::strtoull(argv[6], nullptr, 10)}};
-        if (occludes(words) && !ptxs[4].empty())
-            ptxs[4].assign((const char*)build_extended_standin_occlusion_ptx, build_extended_standin_occlusion_ptx_len);
+        if (argv[3][2] == '1') ptxs[4] = builtIn(words, rare, false); // The scene's own
         if (!*argv[2] && mode || occludes(words)) ptxs[2].clear(); // A ReSTIR view regenerates none
         const OptixModuleCompileBoundValueEntry bound[] = {{0, sizeof(words.ops), &words},
             {offsetof(Params, restir), sizeof(mode), &mode}};
@@ -301,11 +315,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             const OptixModuleCompileBoundValueEntry bound{0, sizeof(params.ops), &params};
             const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
             OptixModule module;
-            const bool step = occludes(params);
-            CHECK(optixModuleCreate(context, &options, &compile, (const char*)(step
-                ? build_extended_standin_occlusion_ptx : rare ? build_extended_standin_ptx : build_standin_ptx), step
-                ? build_extended_standin_occlusion_ptx_len : rare ? build_extended_standin_ptx_len
-                : build_standin_ptx_len, nullptr, nullptr, &module));
+            const std::string_view ptx = builtIn(params, rare, true);
+            CHECK(optixModuleCreate(context, &options, &compile, ptx.data(), ptx.size(), nullptr, nullptr, &module));
             CHECK(optixModuleDestroy(module));
         }
         std::vector<std::string> sets = recentSets(); // As scenes opened meanwhile left them
@@ -330,7 +341,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         CHECK(optixModuleCreate(context, &options, nullptr, (const char*)(extended ? build_extended_ptx
             : build_shaders_ptx), extended ? build_extended_ptx_len : build_shaders_ptx_len, nullptr, nullptr,
             &module));
-        module->key = std::strtoull(argv[5], nullptr, 10); // Its renderer's
+        module->key = std::strtoull(argv[5], nullptr, 10); // Its renderer's, of a mapped caster's program too
         OptixProgramGroup_t group{module, 0};
         const OptixProgramGroup groups[] = {&group};
         OptixPipeline pipeline;
@@ -474,7 +485,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             workers.changed.notify_all();
         }
     }).detach();
-    const auto has = [](const Params& params, unsigned op) { return params.ops[op >> 6] >> (op & 63) & 1; };
     const auto extended = [](const Params& params) { // Varying media, strands or hair, the steps after MEDIUM, a
         return params.ops[MEDIUM >> 6] >> (MEDIUM & 63) & 15 // panoramic camera, a script reading its hit's
             || params.ops[PANORAMA >> 6] >> (PANORAMA & 63) & 1 // triangle or a rarer noise: the extended PTX alone
@@ -494,18 +504,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         const OptixModuleCompileBoundValueEntry bound{0, sizeof(tier.params.ops), &tier.params}; // Not the noise side
         const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
         OptixTask first;
-        const bool rare = extended(tier.params);
-        const bool step = occludes(tier.params);
-        const bool quick = tier.quick || has(tier.params, DEEP); // Whose programs need the stand-in's larger memory
-        const unsigned char* ptx[2][2] = {{build_shaders_ptx, build_standin_ptx}, {build_extended_ptx,
-            build_extended_standin_ptx}};
-        const unsigned lengths[2][2] = {{build_shaders_ptx_len, build_standin_ptx_len}, {build_extended_ptx_len,
-            build_extended_standin_ptx_len}};
-        if (step) ptx[1][0] = ptx[1][1] = build_extended_standin_occlusion_ptx; // Which alone has it, of as much
-        const unsigned length = step ? build_extended_standin_occlusion_ptx_len : lengths[rare][quick];
-        CHECK(optixModuleCreateWithTasks(context, &options, &compile, tier.ptx.empty()
-            ? (const char*)ptx[rare][quick] : tier.ptx.data(), tier.ptx.empty() ? length
-            : tier.ptx.size(), nullptr, nullptr, &tier.module, &first));
+        const std::string_view ptx = tier.ptx.empty() ? builtIn(tier.params, extended(tier.params), tier.quick)
+            : std::string_view(tier.ptx);
+        CHECK(optixModuleCreateWithTasks(context, &options, &compile, ptx.data(), ptx.size(), nullptr, nullptr, &tier.module, &first));
         return first;
     };
     const auto compiled = [&](OptixModule module) { // OptiX's disk cache holding it, it is so at once
@@ -709,6 +710,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         Tier::Wave& w = tier.waves[restir];
         const bool native = !tier.ptx.empty(), rare = extended(tier.params);
         if (w.module || w.failed || !native && occludes(tier.params)) return;
+        if (!native && mapped(tier.params)) { // No such program is built in: the scene's native one alone waves
+            w.failed = true;
+            return;
+        }
         ++waveModules;
         const char* ptx = native ? tier.wavePtx.data() : (const char*)(rare ? build_extended_wave_ptx : build_wave_ptx);
         const size_t length = native ? tier.wavePtx.size() : rare ? build_extended_wave_ptx_len : build_wave_ptx_len;
@@ -1027,11 +1032,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         CHECK(cuTexObjectCreate(&scene.noiseTexture, &resource, &texture, nullptr));
         release((CUdeviceptr)scene.noise), scene.noise = nullptr;
     };
-    bool hasManifold = false;
-    const auto manifolded = [](Params params, bool has, unsigned mode) {
-        const bool on = has && mode != 0;
-        params.ops[MANIFOLD >> 6] = params.ops[MANIFOLD >> 6] & ~(1ull << (MANIFOLD & 63))
-            | (unsigned long long)on << (MANIFOLD & 63);
+    bool hasManifold = false, hasMapped = false;
+    const auto manifolded = [&](Params params, unsigned mode) {
+        for (const auto [code, has] : {std::pair(unsigned(MANIFOLD), hasManifold), {MAPPED_CASTER, hasMapped}})
+            params.ops[code >> 6] = params.ops[code >> 6] & ~(1ull << (code & 63))
+                | (unsigned long long)(has && mode != 0) << (code & 63);
         return params;
     };
     // OptiX's denoiser made ready for a view of the size, of the memory sizes tells
@@ -1139,7 +1144,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             lock.unlock();
             // Its module from the stand-in PTX, quicker, stands in once its own's first task ran (one OptiX's cache
             // holds is taken at once)
-            if (tiered && !occludes(next) && !compiled(special->module))
+            // A caster of a mapped normal has none, whose caustics it would leave out: its own awaited
+            if (tiered && !occludes(next) && !mapped(next) && !compiled(special->module))
                 interim = new Tier{.params = next, .quick = true}, give(begin(*interim));
             if (interim && compiled(special->module)) retiring.push_back(std::exchange(interim, nullptr)); // Not needed
             if (interim) finish(*interim), linked(*interim);
@@ -1320,6 +1326,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             });
             hasManifold = std::any_of(loaded.materials.begin(), loaded.materials.end(),
                 [](const Material& m) { return (m.opaque & MANIFOLD_CASTER) != 0; });
+            hasMapped = std::any_of(loaded.materials.begin(), loaded.materials.end(),
+                [](const Material& m) { return (m.opaque & MAPPED) != 0; });
             if (!scene.noiseSize) noised(512); // Its prepass, the first scene's: the default side, or a request's later
             // The piped texels in a buffer of so many: the room past them, zeroed, or none
             const auto room = [&](size_t texels) {
@@ -1474,7 +1482,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             request.view.outputHeight = request.view.height;
 #endif
         {
-            Params next = manifolded(special->params, hasManifold, request.view.settings.manifold);
+            Params next = manifolded(special->params, request.view.settings.manifold);
 #ifndef VK_VERSION_1_0
             next = guided(next, request.view.settings.denoise);
 #endif
@@ -1666,7 +1674,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // Regenerating once the tier's regenerating module compiled, begun at the view's first launch on the tier
             // Not on a stand-in, nor on a native tier without its own regenerating half (adopted before
             // that half was stored): its regenerated samples would run another tier's code than its others
-            if (regenerating && (current == special || (current == native && !native->regenPtx.empty()))
+            // Nor on one of a caster's mapped normal, whose regenerating program is the native tier's alone
+            if (regenerating && ((current == special && !mapped(special->params))
+                || (current == native && !native->regenPtx.empty()))
                 && !current->regenModule) beginRegen(*current);
             // Its wave module begun beside it, so the switch finds waves compiled when it first asks for them; the
             // native tier's as soon as it is adopted, still compiling, so that its waves are compiled as it takes over,
