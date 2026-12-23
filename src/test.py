@@ -3912,22 +3912,25 @@ def filled():
     def rendered():
         bpy.ops.render.render(scene=scene.name, write_still=True)
         return numpy.array(bpy.data.images.load(scene.render.filepath).pixels)
-    def filler():  # Leaves 2,000 MiB, until its input ends
+    def filler(spare=2000):  # Leaves so many MiB, until its input ends
         program = subprocess.Popen(('python3', '-c', """if True:
             import ctypes, sys
             cuda, context, had, total, at = ctypes.CDLL('libcuda.so.1'), *(ctypes.c_size_t() for _ in range(4))
             taken = [cuda.cuInit(0), cuda.cuCtxCreate_v2(ctypes.byref(context), 0, 0), cuda.cuMemGetInfo_v2(
                 ctypes.byref(had), ctypes.byref(total)), cuda.cuMemAlloc_v2(ctypes.byref(at), ctypes.c_size_t(
-                had.value - (2000 << 20)))]
+                had.value - (int(sys.argv[1]) << 20)))]
             print(taken, flush=True)
-            sys.stdin.read()"""), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            sys.stdin.read()""", str(spare)), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         assert program.stdout.readline() == b'[0, 0, 0, 0]\n', 'card filled'
         return program
-    alone, full = rendered(), filler()
-    with Printed() as said: code.InteractiveInterpreter(dict(rendered=rendered)).runsource('rendered()')
-    print('CARD FILLED', said.text, flush=True)
-    assert 'this scene needs at least' in said.text, ('render on a full card', said.text)
-    full.communicate()
+    alone = rendered()
+    for spare in range(2000, 0, -150):  # Until the stacks no longer fit
+        full = filler(spare)
+        with Printed() as said: code.InteractiveInterpreter(dict(rendered=rendered)).runsource('rendered()')
+        full.communicate()
+        if 'Error' in said.text: break
+    print('CARD FILLED', spare, said.text[-300:], flush=True)
+    assert 'this scene needs at least' in said.text, ('render on a full card', spare, said.text)
     assert numpy.array_equal(rendered(), alone), 'render on the card freed'
     view = Viewport()
     before = view_of(view, bpy.context.evaluated_depsgraph_get())
