@@ -338,6 +338,7 @@ struct Loaded { std::vector<CUdeviceptr> arrays; std::vector<float3> vertices; s
     std::vector<std::tuple<CUtexObject, CUtexObject, CUmipmappedArray, size_t>> textures;
     std::vector<HairTable> tables; std::vector<float4> hairs; std::future<void> baking; // Hair tables, as they bake
     std::vector<float4> lamps; // The lamps' rows, which the light tree bounds
+    float4 sphere{}; // About a scene with a flat lamp, found as it loads or moves (boundingSphere)
     size_t piped{}, baked{}; bool shrunk{}; // The piped texels, the bakes' room past them, and whether it was let go
     std::vector<bool> blockers, passed; // Per instance, whether its every triangle blocks shadow rays, and whether some
     // passes them otherwise than paths, which VEILS then marks too
@@ -633,9 +634,9 @@ inline float4 boundingSphere(const Loaded& loaded) {
 
 // Rays meet a flat lamp before the face it lies on, by FlexKernels' FACE_ROUNDING of the scene's size, as shadow rays
 // end short of it: that length below 0 in its row's radius, and its box grown by it
-inline void offFaces(const Scene& scene, const Loaded& loaded) {
+inline void offFaces(const Scene& scene, Loaded& loaded) {
     if (!flat(loaded.lamps)) return;
-    const float4 sphere = boundingSphere(loaded);
+    const float4 sphere = loaded.sphere = boundingSphere(loaded);
     const float off = 0x1p-20f * (std::max({std::abs(sphere.x), std::abs(sphere.y), std::abs(sphere.z)}) + sphere.w);
     for (size_t k = 0; k < loaded.lamps.size(); k += 4) if (flat({&loaded.lamps[k], &loaded.lamps[k] + 4})) {
         const float below = -off;

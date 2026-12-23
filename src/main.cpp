@@ -1718,7 +1718,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             temporals += temporal && restir && !warm; // Where its pass launches
             // The sphere about the scene, by whose size shadow rays end short of a flat lamp
             if (!bounded && (view.bidirectional || flat(loaded.lamps))) {
-                const float4 sphere = boundingSphere(loaded);
+                const float4 sphere = flat(loaded.lamps) ? loaded.sphere : boundingSphere(loaded);
                 scene.sphereCenter = {sphere.x, sphere.y, sphere.z}, scene.sphereRadius = sphere.w, bounded = true;
             }
             if (view.bidirectional && !sphered) { // The light paths' starts by the
