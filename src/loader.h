@@ -25,6 +25,7 @@ inline bool serving = false; // Whether this process is a renderer, no probe or 
 inline size_t memory_used = 0, memory_peak = 0; // Of the scene's allocations
 inline size_t memory_had = 0, memory_free = 0; // The device's free before any scene, and as last seen
 inline size_t stacks = 0, stacks_held = 0; // The bytes the largest stacks linked so far take of it, and those launched
+inline size_t stacks_taken = 0; // And those of launches begun
 // Of bytes free those that count: a test has the renderer take others to hold FLEX_HELD MiB, none of the card's taken
 inline size_t counted(size_t free) {
     static const char* held = std::getenv("FLEX_HELD");
@@ -33,9 +34,10 @@ inline size_t counted(size_t free) {
 
 // Ends on a fatal error, asked: the bytes it found no memory for, a launch's those of the stacks it is the first to
 // take. A renderer tells the extension why in place of an answer, unbuffered as one may be half written: the error
-// and the MiB the scene took, OptiX's stacks among them, but others' memory freed meanwhile, those free and those
-// asked for. Its answers end at once, by which the extension reports it stopped, while a reader in its place, its
-// threads and memory gone, takes its input to the end: a write cut off would leave Blender no result
+// and the MiB the scene took, OptiX's stacks among them, but others' memory freed meanwhile, nor what they took past
+// the 1 GiB this process's programs may take besides, those free and those asked for. Its answers end at once, by which
+// the extension reports it stopped, while a reader in its place, its threads and memory gone, takes its input to the
+// end: a write cut off would leave Blender no result
 [[noreturn]] inline void fail(int error, size_t asked = 0) {
     static std::atomic_flag failed;
     while (failed.test_and_set()) pause(); // Another thread's failure ends this one
@@ -43,7 +45,8 @@ inline size_t counted(size_t free) {
     if (size_t total; serving) {
         // As last seen where the error broke the context
         if (size_t free; !cuMemGetInfo(&free, &total)) memory_free = counted(free);
-        const size_t taken = std::max(memory_had - std::min(memory_had, memory_free), memory_used);
+        const size_t taken = std::max(std::min(memory_had - std::min(memory_had, memory_free), memory_used
+            + std::max(stacks_held, stacks_taken) + (size_t(1) << 30)), memory_used);
         const struct { int error; float taken, free, asked; } words{error, taken / 1048576.0f, memory_free / 1048576.0f,
             asked / 1048576.0f};
         const int none = open("/dev/null", O_WRONLY);
@@ -65,7 +68,6 @@ inline size_t freeMemory() {
 // that launches took so far: the device holds them from then on, and once for all pipelines
 inline std::mutex stacking;
 inline std::map<OptixPipeline, size_t> stacks_of;
-inline size_t stacks_taken = 0;
 // An OptiX launch. Where it is the first to take larger stacks and the device surely lacks what they take beyond those it
 // holds, known to 1 %, it ends as one that failed for them would, but before the driver finds it out, whose error every
 // program on the card may feel; what may fit is launched
