@@ -2625,6 +2625,37 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     assert abs(seen - 1) < 0.01, ('through an area light', preferences.device, seen)
     behind.collection.objects.unlink(dim)
 preferences.device = device
+# A soft lamp behind a clear face is seen as without it, its disk facing where the ray left the last surface, not the face:
+# 2 above a mirror, whose rays alone meet it, and a matte floor, whose light samples do too, a pane 0.6 before it, clear by
+# a Transparent BSDF or by glass of IOR 1; of radius 0.5, whose disk would else turn away by up to 40 degrees
+def soft_behind_clear():
+    global scene
+    shown, kept, missed = scene, bpy.context.window.scene, []
+    scene = opened('soft behind clear', (0, 0, 0))
+    scene.flex_samples, scene.flex_denoise, scene.flex_restir = 1024, False, False
+    scene.camera = add(bpy.data.cameras.new('soft behind clear'), (0, 0, 1))
+    scene.camera.data.angle = 0.6
+    lamp = add(bpy.data.lights.new('soft behind clear', 'POINT'), (0, 0, 2)).data
+    lamp.energy, lamp.shadow_soft_size, lamp.use_soft_falloff = 100, 0.5, True
+    below = shape('soft behind clear', lambda bm: bmesh.ops.create_grid(bm, size=2), (0, 0, 0)).inputs
+    below['Base Color'].default_value, below['IOR'].default_value = (0.8, 0.8, 0.8, 1), 1
+    tree = shape('soft behind pane', lambda bm: bmesh.ops.create_grid(bm, size=2), (0, 0, 1.4)).id_data
+    pane = bpy.data.objects['soft behind pane']
+    clear, glass = (tree.nodes.new(f'ShaderNodeBsdf{kind}') for kind in ('Transparent', 'Glass'))
+    glass.inputs['IOR'].default_value, glass.inputs['Roughness'].default_value = 1, 0
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for name, below['Metallic'].default_value, below['Roughness'].default_value in (('mirror', 1, 0), ('matte', 0, 1)):
+            pane.hide_render = True
+            due, pane.hide_render = render().mean(), False
+            for node in (clear, glass):
+                tree.links.new(node.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+                seen = render().mean()
+                print('SOFT BEHIND CLEAR', module['device'](), name, node.name, seen, 'due', due, flush=True)
+                if not (due > 0.01 and abs(seen / due - 1) < 0.01): missed.append((module['device'](), name, node.name, seen, due))
+    preferences.device, scene, bpy.context.window.scene = device, shown, kept
+    assert not missed, ('soft lamp behind a clear face', missed)
+soft_behind_clear()
+
 # A lamp that touches a wall lights its own room alone, path traced and bidirectionally: a sphere of radius 0.5 and
 # 4 pi^2 W, 1 above a white floor, gives the floor below it 1, and 0 behind the black wall it touches
 def touching():
