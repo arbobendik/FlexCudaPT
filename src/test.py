@@ -6841,6 +6841,29 @@ def eyed():
                 [float(a.mean()) for a in seen], flush=True)
             assert numpy.allclose(seen, alone, atol=1e-4) and numpy.min(seen, (1, 2)).max() > 0 and numpy.abs(
                 seen[0] - seen[1]).max() > 0.1, ('views', preferences.device, case)
+            # A view that lacks memory beside a viewport, as its renderer's last words say here, takes that one's and is
+            # drawn again, alone: not those before it, and to the same pictures
+            for short in (0, 1) if case in ('TRAVEL', 'MIRRORED') else ():
+                flex.viewports.add(beside := Viewport())
+                names, lacked = [], []
+                def counted(self, depsgraph, name, *given):
+                    names.append(name)
+                    return view_drawn(self, depsgraph, name, *given)
+                def lacks(self, *given):
+                    if lacked or len(names) <= short: return answered(self, *given)
+                    lacked.append(beside.process.poll() is None)
+                    return self.stopped(struct.pack('<i3f', 2, 500, 7500, 1e6))
+                view_drawn, answered = flex.Flex.render_view, flex.Flex.answer
+                flex.Flex.render_view, flex.Flex.answer = counted, lacks
+                bpy.ops.render.render(scene=scene.name, write_still=True)
+                flex.Flex.render_view, flex.Flex.answer = view_drawn, answered
+                again = [read(render_.filepath.replace('.exr', side + '.exr')) for side in sides]
+                print('EYES', preferences.device, case, 'short in view', short, names, [float(numpy.abs(a - b).max())
+                    for a, b in zip(again, seen)], flush=True)
+                assert names == ['left', 'right'][:short + 1] + ['left', 'right'][short:], ('views drawn', names)
+                assert lacked == [True] and beside.process.poll() is not None and beside.__dict__.pop('awaited', False), (
+                    'viewport beside stereo', preferences.device, case, short)
+                assert numpy.array_equal(again, seen), ('views again', preferences.device, case, short)
 eyed()
 # Of a panorama whose eyes turn with the direction seen, spherical stereo, which Flex does not trace, the report names it
 scene.render.views_format, scene.camera = 'STEREO_3D', bpy.data.objects['eyes']
