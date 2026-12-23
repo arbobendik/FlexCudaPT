@@ -6132,7 +6132,7 @@ for preferences.device, (animate, expected) in ((on, job) for job in jobs for on
         f'user persistent data {expected}'
     gc.collect()
     assert not engines[0](), f'engine released {expected}'
-preferences.device = device
+preferences.device, edit.keyframe_new_interpolation_type = device, interpolation
 flex.persist(scene)
 for handler in bpy.app.handlers.render_cancel: handler(scene)
 assert not scene.render.use_persistent_data and flex.release in bpy.app.handlers.render_cancel, 'cancel restores'
@@ -9422,6 +9422,21 @@ for scale in (1, 0):  # FK's IOR by wavelength, Cauchy's through the d line
         seen.append(numpy.array([render(size=32).mean((0, 1)) for preferences.device in ('OPTIX', 'VULKAN')]))
     print('PRISM scale', scale, seen[0] / seen[1], 'expected', expected, flush=True)
     assert numpy.allclose(seen[0] / seen[1], expected, atol=0.05 * 0.0187), ('prism', scale)  # 0.0187 of x a degree
+# The same colors over a shutter's moments, each with its own samples of what the light parts by, though all that moves
+# lies out of sight
+prism.inputs['Transmission Dispersion Scale'].default_value = 1
+emitter.node_tree.links.new(coordinate.outputs['X'], surface.inputs['Emission Strength'])
+shape('prism mover', lambda bm: bmesh.ops.create_cube(bm, size=1), (0, 50, 0))
+mover = bpy.data.objects['prism mover'].driver_add('location', 2).driver
+mover.expression = 'frame'
+for preferences.device in ('OPTIX', 'VULKAN'):
+    scene.render.use_motion_blur = False
+    still, scene.render.use_motion_blur = render(size=32).mean((0, 1)), True
+    blurred = render(size=32).mean((0, 1))
+    print('PRISM MOMENTS', preferences.device, blurred, 'still', still, flush=True)
+    assert len(flex.moments(scene)) >= 4 and numpy.allclose(blurred, still, rtol=0.02), ('prism moments',
+        preferences.device)
+scene.render.use_motion_blur, preferences.device = False, device
 
 # The interim stand-in on content, a baked texture, an image world and a fog volume: a UI viewport's first frame from
 # an empty OptiX cache, where the stand-in of the scene's own op set renders while its own module compiles, matches the
