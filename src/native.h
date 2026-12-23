@@ -61,7 +61,7 @@ constexpr Emitter EMITTERS[] = {E(PUSH, 'p', 0, ""), E(STORE, 's', 0, ""), E(LOA
     E(SELECT, 'f', 3, ""), E(ROTATE, 'f', 3, ""), E(BRICK, 'f', 4, ""), E(NOISE, 'f', 4, ""),
     E(VORONOI, 'f', 5, ""), E(HAIR, 'f', 1, "x"), E(OBJECT_INFO, 'f', 1, "x"), E(INSTANCER, 'f', 1, "x"),
     E(LIGHT_PATH, 'f', 1, "x"), E(NORMAL_MAP, 'f', 1, "x"), E(TRANSFORM, 'f', 2, "x"), E(BUMP, 'f', 5, "x"),
-    E(OCCLUSION, 'f', 2, "x"),
+    E(OCCLUSION, 'f', 2, "x"), E(THIN, 'm', 0, ""),
     E(BAKED, 'f', 1, "xo"), E(GRID, 'f', 1, "xo"), E(EQUIRECTANGULAR, 'f', 1, "o"), E(IMAGE, 'i', 1, "xco"),
     E(ALPHA, 'i', 1, "xco"), E(IMAGE_LINEAR, 'i', 1, "xco"), E(ALPHA_LINEAR, 'i', 1, "xco"),
     E(IMAGE_CUBIC, 'i', 1, "xco"), E(ALPHA_CUBIC, 'i', 1, "xco"), E(IES, 'f', 1, "xo")};
@@ -125,7 +125,7 @@ inline std::string nativeProgram(const std::vector<Op>& ops, unsigned start, boo
         stack[12], opt(13, "TRANSLUCENT", 13, "", z), opt(14, "SHEEN", 15, "", z), opt(15, "SHEEN", 15, ".x", "0.5f"),
         opt(16, "ANISOTROPIC", 18, ".x", "0"), opt(17, "ANISOTROPIC", 18, ".x", "0"), opt(18, "ANISOTROPIC", 18, "", z),
         opt(19, "MEDIUM", 19, "", z), opt(20, "HAIR", 20, "", z), opt(21, "PHASE", 21, ".x", "0"),
-        opt(22, "VELVET", 22, ".x", "0"), opt(23, "TOON", 23, "", z), opt(24, "DISPERSION", 24, ".x", "0"),
+        opt(22, "VELVET", 22, ".x", "0"), opt(23, "TOON", 23, "", z), opt(24, "DISPERSION) || used(THIN", 24, ".x", "0"),
         opt(25, "COAT", 27, "", "make_float3(0, 0.03f, 1.5f)"), opt(26, "COAT", 27, "", "make_float3(1, 1, 1)"),
         opt(27, "COAT", 27, "", z)};
     std::string text, words; // Each step as an Op, its fields' bits cast to its value's floats, as no word array read

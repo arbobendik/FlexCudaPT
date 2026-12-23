@@ -39,6 +39,7 @@ static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 ori
     unsigned depth, unsigned lobe, float3 dir, float2 raster);
 static __device__ __forceinline__ bool fcptHairUsed();
 static __device__ __forceinline__ bool fcptDispersionUsed();
+static __device__ __forceinline__ bool fcptThinUsed();
 static __device__ __forceinline__ bool fcptLampsUsed();
 static __device__ __forceinline__ bool fcptCameraMediaUsed();
 static __device__ __forceinline__ bool fcptMediaUsed();
