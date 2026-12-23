@@ -8825,6 +8825,75 @@ def waxed():
     preferences.device = device
     scene = bpy.context.window.scene = kept
 waxed()
+# A Mix Shader of a material and its copy is that material, by a constant and by a Fresnel node's factor: a gray and a red
+# ball of wax, of glass filled by an absorption and of clear glass each keep their light and their medium, which Vulkan's
+# driver wrote over by the last weight's shading. And the sun through a sheet mixed half and half of clear glass of IOR 1,
+# which passes it whole, and of a black diffuse, which stops it, or of red glass is by hand half, or the mean of white
+# and red
+def mingled():
+    global scene
+    kept, scene = scene, opened('mingled', (1, 1, 1))
+    scene.cycles.max_bounces, scene.cycles.volume_bounces = 12, 12
+    scene.flex_samples, scene.flex_denoise, scene.flex_restir = 1024, False, False
+    scene.render.resolution_x = scene.render.resolution_y = 16
+    scene.camera = add(bpy.data.cameras.new('mingled'), (0, 0, 3))
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 1.25
+    ball = shape('mingled', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=96, v_segments=48, radius=0.5), (0, 0, 0))
+    bpy.data.meshes['mingled'].shade_smooth()
+    nodes, links = ball.id_data.nodes, ball.id_data.links
+    copy, mix, fill = (nodes.new('ShaderNode' + name) for name in ('BsdfPrincipled', 'MixShader', 'VolumeAbsorption'))
+    out, fill.inputs['Density'].default_value = nodes['Material Output'].inputs, 2
+    edge = nodes.new('ShaderNodeFresnel')
+    links.new(ball.outputs[0], mix.inputs[1]), links.new(copy.outputs[0], mix.inputs[2])
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for kind in ('wax', 'filled', 'glass'):
+            for color in ((0.5, 0.5, 0.5, 1), (0.8, 0.2, 0.2, 1)):
+                for one in (ball, copy):
+                    one.inputs['Subsurface Weight'].default_value = kind == 'wax'
+                    one.inputs['Transmission Weight'].default_value = kind != 'wax'
+                    one.inputs['Subsurface Radius'].default_value, one.inputs['IOR'].default_value = 3 * (1,), 1.4
+                    one.inputs['Subsurface Scale'].default_value = 0.002
+                    one.inputs['Base Color'].default_value = 4 * (1,) if kind == 'filled' else color
+                fill.inputs['Color'].default_value = color
+                for link in out['Volume'].links: links.remove(link)
+                if kind == 'filled': links.new(fill.outputs[0], out['Volume'])
+                links.new(ball.outputs[0], out['Surface'])
+                alone = render(scene, 16).mean((0, 1))
+                links.new(mix.outputs[0], out['Surface'])
+                for factor in ('constant', 'Fresnel'):
+                    for link in mix.inputs[0].links: links.remove(link)
+                    if factor == 'Fresnel': links.new(edge.outputs[0], mix.inputs[0])
+                    both = render(scene, 16).mean((0, 1))
+                    print('MINGLED', flex.device(), kind, factor, color[:3], both, alone, flush=True)
+                    assert flex.device() == preferences.device, ('another device drew', flex.device())
+                    assert numpy.allclose(both, alone, atol=0.005) and alone.min() < 0.95, (
+                        'a mix of a material and its copy', flex.device(), kind, factor, color, both, alone)
+    scene = opened('mingled shadow', (0, 0, 0))
+    scene.flex_samples, scene.flex_denoise, scene.flex_restir = 256, False, False
+    scene.render.resolution_x = scene.render.resolution_y = 16
+    scene.camera = add(bpy.data.cameras.new('mingled shadow'), (0, 0, 1))
+    add(bpy.data.lights.new('mingled shadow', 'SUN'), (0, 0, 5)).data.energy = 3
+    plane('mingled floor', 0, 0, 4).inputs['Base Color'].default_value = 0.5, 0.5, 0.5, 1
+    clear = shape('mingled sheet', lambda bm: bmesh.ops.create_grid(bm, size=4), (0, 0, 2))
+    sheet, nodes, links = scene.objects['mingled sheet'], clear.id_data.nodes, clear.id_data.links
+    red, black, mix = (nodes.new('ShaderNode' + name) for name in ('BsdfPrincipled', 'BsdfDiffuse', 'MixShader'))
+    black.inputs['Color'].default_value = 0, 0, 0, 1
+    for one, color in ((clear, (1, 1, 1, 1)), (red, (1, 0.2, 0.2, 1))):
+        one.inputs['Transmission Weight'].default_value, one.inputs['IOR'].default_value = 1, 1
+        one.inputs['Roughness'].default_value, one.inputs['Base Color'].default_value = 0, color
+    links.new(clear.outputs[0], mix.inputs[1]), links.new(mix.outputs[0], nodes['Material Output'].inputs['Surface'])
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        sheet.hide_render = True
+        bare = render(scene, 16).mean((0, 1))
+        sheet.hide_render = False
+        for other, due in ((black, (0.5, 0.5, 0.5)), (red, (1, 0.6, 0.6))):
+            links.new(other.outputs[0], mix.inputs[2])
+            passed = render(scene, 16).mean((0, 1)) / bare
+            print('MINGLED', flex.device(), 'shadow', other.type, passed, due, flush=True)
+            assert numpy.allclose(passed, due, atol=0.01), ('light through a mix', flex.device(), other.type, passed)
+    preferences.device = device
+    scene = bpy.context.window.scene = kept
+mingled()
 
 # A Script node's rarer noises render as the renderer defines them: periodic "perlin" and "uperlin" as noise() where
 # the period exceeds the plane, repeating by the period, "simplex", "usimplex" and "gabor" at constant points as a
