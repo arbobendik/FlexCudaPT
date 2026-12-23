@@ -4115,16 +4115,19 @@ class Flex(bpy.types.RenderEngine):
             # ior, dispersion and low roughness constant, its normal neither mapped nor bumped, isotropic and uncoated,
             # reading of the Light Path the camera's and shadow rays' flags and the ray's length alone: SMS sums x's lobes,
             # their kinds
-            caster = (not prefix and scalar(9) == 1 and scalar(5) not in (None, 0) and scalar(6) not in (None, 1)
+            glassy = (not prefix and scalar(9) == 1 and scalar(5) not in (None, 0) and scalar(6) not in (None, 1)
                 and scalar(3) is not None and scalar(3) <= 0.15 and isinstance(surface[0], tuple)
-                and surface[0] == ('NORMAL',) and not (len(surface) > 16 and marks(surface[16], 'ANISOTROPIC'))
+                and not (len(surface) > 16 and marks(surface[16], 'ANISOTROPIC'))
                 and not (len(surface) > 25 and marks(surface[25], 'COAT'))
                 and not any(e[0] == 'LIGHT_PATH' and e[1] not in (0, 1, 8) or e[0] == 'DISPERSION' and isinstance(
                     e[1], tuple) for e in walked(surface)))
+            caster = glassy and surface[0] == ('NORMAL',)
+            if glassy and not caster and self.manifold != 0: spared.add(first)
             solid = opaque and scalar(5) == 0 and not any(len(surface) > k and marks(surface[k], name)
                 for k, name in ((13, 'TRANSLUCENT'), (20, 'HAIR')))
             hints[first] = max(emitted, 1e-6 if isinstance(surface[4], tuple) else 0)
             return hints[first], first, int(opaque) | (64 * int(caster)) | (128 * int(solid))
+        spared = set()  # Glass whose bent normal leaves its caustics to paths, by its first step
         rows = {None: program(GRAY)}  # Rows of the surface each material renders; an empty slot renders gray
         subsurface = set()  # Materials whose subsurface scattering asked for their object's closedness: on open objects
         variant = lambda material: (material, None) if material in subsurface and not SEALING['closed'] else material
@@ -4680,6 +4683,9 @@ class Flex(bpy.types.RenderEngine):
         materials += [[(*world[:2], 0, last + 1 << 15 if last is not None else 0, world[1])], *lit]
         self.lensing = program(lensed(viewer, *resolution))[1] if custom else 0  # The custom camera's, run per sample
         has_caster = any(int(row[2]) & 64 for row in rows.values())
+        for key, row in rows.items():
+            if int(row[1]) in spared and (material := key[0] if isinstance(key, tuple) else key):
+                SKIPPED[f"High Fidelity Caustics of '{material.name}' (path traced, for its bent normal)"] = True
         shape = [op[0] for op in ops + aside[0]], [(row[1], row[2], row[0] > 0, *row[3:]) for row in rows.values()], \
             textures
         self.rays = any(op[0] & CODE == CODES['LIGHT_PATH'] and push[1] not in (SHADOW_RAY, LIMITED)  # Past Is Shadow Ray
