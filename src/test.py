@@ -10258,6 +10258,50 @@ assert linked.objects[0].name == local.name, 'one name'
 told('under a roof that bears another name', 0.8)
 preferences.device = device
 
+# A white bumped plane under a sun 3 degrees over the horizon gives back the light it receives, no more: ripples of slopes
+# up to 0.6 light a small white card facing the plane by all the plane sends up, pi of the sun's light on it, so that the
+# card reads 1; path traced and bidirectionally, on both devices, also in a frame where another material's value alone
+# changed, whose export takes the plane's row from the last frame's; of a white metal of roughness 0.3 too
+def low_sun(metal):
+    global scene
+    shown, kept = scene, bpy.context.window.scene
+    scene = opened('low sun', (0, 0, 0))
+    scene.flex_samples, scene.flex_denoise, scene.cycles.max_bounces = 1024, False, 2
+    scene.camera = add(bpy.data.cameras.new('low sun'), (0, 0, 0.5), (math.pi, 0, 0))
+    scene.camera.data.angle = 0.02
+    sun = add(bpy.data.lights.new('low sun', 'SUN'), (0, 0, 9), (0, math.radians(87), 0)).data
+    sun.energy, sun.angle = math.pi / math.sin(math.radians(3)), 0
+    for name, size, height in (('low sun plane', 400, 0), ('low sun card', 0.02, 1)):
+        tree = shape(name, lambda bm: bmesh.ops.create_grid(bm, size=size / 2), (0, 0, height)).id_data
+        white = tree.nodes.new('ShaderNodeBsdfAnisotropic' if metal and not height else 'ShaderNodeBsdfDiffuse')
+        white.inputs['Color'].default_value, white.inputs['Roughness'].default_value = (1, 1, 1, 1), 0.3 * metal
+        tree.links.new(white.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+        if height: continue
+        place, apart, bump = (tree.nodes.new(f'ShaderNode{kind}') for kind in ('NewGeometry', 'SeparateXYZ', 'Bump'))
+        scaled, wave = (tree.nodes.new('ShaderNodeMath') for _ in range(2))
+        scaled.operation, scaled.inputs[1].default_value, wave.operation = 'MULTIPLY', 20, 'SINE'
+        bump.inputs['Strength'].default_value, bump.inputs['Distance'].default_value = 1, 0.03
+        for output, input in ((place.outputs['Position'], apart.inputs[0]), (apart.outputs['X'], scaled.inputs[0]),
+                (scaled.outputs[0], wave.inputs[0]), (wave.outputs[0], bump.inputs['Height']),
+                (bump.outputs[0], white.inputs['Normal'])): tree.links.new(output, input)
+    other = shape('low sun other', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, -5)).inputs['Roughness']
+    for scene.frame_end in (1, 2):  # Below the plane, unseen
+        other.default_value = scene.frame_end / 4
+        other.keyframe_insert('default_value', frame=scene.frame_end)
+    read, was, fell = [], module['Flex'].answer, set()  # Why any was path traced where asked bidirectionally
+    module['Flex'].answer = lambda self, *args: (fell.update(self.fallen), was(self, *args))[1]
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for scene.flex_light_paths in (False, True):
+            bpy.ops.render.render(animation=True, scene=scene.name)
+            for frame in (1, 2):
+                seen = numpy.array(bpy.data.images.load(scene.render.frame_path(frame=frame)).pixels).reshape(-1, 4)
+                read.append((module['device'](), scene.flex_light_paths, frame, float(seen[:, :3].mean())))
+                print('LOW SUN', 'metal' if metal else 'matte', *read[-1], 'due 1', flush=True)
+    module['Flex'].answer, preferences.device, scene, bpy.context.window.scene = was, device, shown, kept
+    assert not fell and all(abs(seen - 1) < (0.04 if metal else 0.02) for *_, seen in read), ('low sun',
+        metal, fell, read)
+for metal in (False, True): low_sun(metal)
+
 # What an animation changes of a lamp's shadow, of an object's hiding and color and of a material's pass index, which
 # Blender reports as a change of shading alone, reaches an engine kept from the frame before: all anew, and an object's
 # color beside a material's value as its info, before the steps
