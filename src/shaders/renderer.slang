@@ -1928,7 +1928,14 @@ struct VkScene : IScene {
     }
     // The visibility bits of a ray by the last bounce of its path, 0 a diffuse one, 6 glossy, 12 transmitted, 18 a
     // volume's, past them the camera's: of all but the objects hidden from it
-    uint seen(uint kind) { return used(VEILED) && kind <= 18 ? KINDS << kind / 6 | LAMPED : 255; }
+    uint seen(uint kind) {
+        if (used(SHADOWLESS) && kind == 36) return VEILS; // Of KIND_PASSING: what shadow rays pass otherwise
+        return used(VEILED) && kind <= 18 ? KINDS << kind / 6 | LAMPED : 255;
+    }
+    uint passingKind(FKHit light) {
+        const uint slot = light.instance_index != NONE ? lightSlot(light) : NONE;
+        return slot != NONE && (scene.materials[slot].opaque & 4) != 0 ? 30 : 36;
+    }
     // Nearest hit, from past a surface's margin or from a medium's vertex or a lamp; from the camera past hidden layers;
     // the lamps but one left
     FKHit traverseInstanceBVH(FKRay ray, bool consider_point_lights, float max_len, bool surface, FKHit left,

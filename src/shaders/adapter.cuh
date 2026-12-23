@@ -15,6 +15,7 @@ static __device__ Hit nativeHit(FKHit hit) { return {hit.triangle_index, hit.ins
 // The visibility bits of a ray by the last bounce of its path, 0 a diffuse one, 6 glossy, 12 transmitted, 18 a volume's,
 // past them the camera's: of all but the objects hidden from it
 static __device__ __forceinline__ unsigned fcptSeen(unsigned kind) {
+    if (used(SHADOWLESS) && kind == 36) return VEILS; // Of FlexKernels' KIND_PASSING: what shadow rays pass otherwise
     return used(VEILED) && kind <= 18 ? KINDS << kind / 6 | LAMPED : 255;
 }
 // A miss has no instance, as the walk tests it; every lamp but one left met. Off a surface from its lifted start; past
@@ -86,6 +87,9 @@ static __device__ unsigned fcptShadowless(FKHit hit, FKHit light) {
 static __device__ bool fcptCasts(FKHit light) {
     return !light.is_point_light && fcptLightSlot(light) == NONE
         || !(hookScene().materials[fcptLightSlot(light)].opaque & 4);
+}
+static __device__ unsigned fcptPassingKind(FKHit light) {
+    return light.instance_index == NONE || fcptCasts(light) ? 36 : 30;
 }
 // The three questions about objects hidden from kinds of rays, asked of the callable apart: what they let through of a
 // shadow ray or of a sky's light sample, and whether a ray starts within one
