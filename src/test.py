@@ -10480,6 +10480,13 @@ def mirrored_cameras():
     preferences.device = device
 mirrored_cameras()
 
+# A world's volume in a scene that holds nothing else, no camera either, exports as its box alone
+scene = opened('empty fog')
+tree = scene.world.node_tree
+tree.links.new(tree.nodes.new('ShaderNodeVolumeScatter').outputs[0], tree.nodes['World Output'].inputs['Volume'])
+bpy.context.view_layer.update()
+assert len(exported().slots) == 1, 'a world volume alone'
+
 # The mark that asks for the kernels' code of bumps, without a card: of a normal a bump bends or a vector scales, in a mix
 # or a sum of closures too; of none whose closures all have the surface's own, whatever mixes them
 scene = opened('relief')
