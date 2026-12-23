@@ -630,7 +630,7 @@ __device__ bool used(unsigned code) {
 #else // Nor varying media, strands, panoramas, a hit's triangle and the rarer noises
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
     && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && code != LOOP && code != CARRIED && code != NEXT \
-    && code != FOOTPRINT && code != IES && code != MANIFOLD \
+    && code != FOOTPRINT && code != IES && code != MANIFOLD && code != VEILED \
     && used(code)) // Nor loops, nor a footprint, nor IES profiles, nor manifold caustics
 #define STRAND(scene, i) false
 #define VIEW(camera) camera
@@ -1674,19 +1674,25 @@ static __device__ float depthOf(const Scene& scene, const Domain& dom) {
 // and filling by reference (Medium&, uint2&), as the ray leaves them
 template <class M = Medium, class F = uint2>
 __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3 toward, float left, M medium,
-    F filling, unsigned& state, const Ray& ray, float3& transmitted, unsigned skip = NONE, unsigned mask = SHADOWS) {
+    F filling, unsigned& state, const Ray& ray, float3& transmitted, unsigned skip = NONE, unsigned rays = SHADOWS,
+    unsigned veils = 0) {
+    const unsigned veil = used(VEILED) ? veils : 0; // Bits of opaque: past what has none of them
+    const unsigned mask = veil ? VEILS : rays;
+    bool entered = false;
     float before = 0, at = 0, occluder, layers = 0; // Those passed, each a transparent pass to the next
     float3 dropped = make_float3(0, 0, 0); // The glow passing gathers, which a shadow ray drops
-    const bool shadow = !(mask & ~SHADOWS); // Else a segment of SMS's, whose layers and volumes a path's ray meets
+    const bool shadow = !(rays & ~SHADOWS); // Else a segment of SMS's, whose layers and volumes a path's ray meets
     transmitted = make_float3(1, 1, 1);
     // First hit from the start, lifted off its surface, a hair vertex's segment skipped;
     // where it lets light through, an instance blocking all light past it blocks the ray before any medium is
     // tracked or layer shaded, else the layers start at it, whose distance is known: no ray more than finding it anew
     Hit first = traverse(scene, from, toward, left, at, skip, 0, mask);
-    if (first.triangle != NONE && !(scene.materials[key(scene, first)].opaque & 1)) {
-        optixTraverse(scene.handle, from, toward, at * (1 - 4.76837158203125e-7f), left, 0.0f, BLOCKERS,
-            OPTIX_RAY_FLAG_DISABLE_ANYHIT | OPTIX_RAY_FLAG_TERMINATE_ON_FIRST_HIT, 0, 1, 0);
-        if (optixHitObjectIsHit()) return true;
+    if (first.triangle != NONE && (veil || !(scene.materials[key(scene, first)].opaque & 1))) {
+        if (!used(VEILED) || mask == SHADOWS) { // Not where the ray passes what may block shadow rays
+            optixTraverse(scene.handle, from, toward, at * (1 - 4.76837158203125e-7f), left, 0.0f, BLOCKERS,
+                OPTIX_RAY_FLAG_DISABLE_ANYHIT | OPTIX_RAY_FLAG_TERMINATE_ON_FIRST_HIT, 0, 1, 0);
+            if (optixHitObjectIsHit()) return true;
+        }
         // The hit itself where the short ray loses a strand's, as nextLayer() keeps it
         const Hit again = nextLayer(scene, from, toward, left, at, NONE, mask, true);
         if (!used(CURVES) || again.triangle != NONE && key(scene, again) <= key(scene, first)) first = again;
@@ -1695,15 +1701,26 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
         before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), mask)) {
         occluder = used(RAY_LENGTH) ? at : at - before; // As Light Path tells it, from the ray's start
         const unsigned opaque = scene.materials[key(scene, hit)].opaque;
+        if (veil && (!(opaque & veil) || opaque & 2)) { // Or shadow rays do
+            transmitted = transmitted * passing_hook({medium.scatter, medium.extinction, medium.g}, filling, from,
+                toward, before, at, &state,
+                MediumRay{ray.camera, ray.lobe, unsigned(ray.depth), ray.length, ray.width}, false, &dropped);
+            continue;
+        }
         if (opaque & 1) return true;  // Shading it would pass nothing
         const bool leaves = dot(faceNormal(scene, hit), toward) > 0;
+        // The first face of a body that hides from a path's rays and is left, never entered: the ray starts within it
+        const bool within = veil && leaves && !entered;
+        entered = true;
+        if (within) before = 0, filling.y = opaque & 16 ? fills(scene, hit.instance, hit.triangle) : NONE;
         if (opaque & 16) {  // A volume alone's face: past it its second slot alone changes, entered or left; one
             // hidden from shadows leaves it as it is. One slot: one entered inside another replaces it
             transmitted = transmitted * passing_hook({medium.scatter, medium.extinction, medium.g}, filling, from,
                 toward, before, at, &state,
                 MediumRay{ray.camera, ray.lobe, unsigned(ray.depth), ray.length, ray.width}, false, &dropped);
             if (!(opaque & 8 && shadow))
-                filling.y = leaves ? scene.instances[hit.instance].parent : fills(scene, hit.instance, hit.triangle);
+                filling.y = !leaves ? fills(scene, hit.instance, hit.triangle)
+                    : veil ? NONE : scene.instances[hit.instance].parent;
             continue;
         }
         if (opaque & 8 && shadow) {  // A volume hidden from shadows: its faces and medium pass them whole
@@ -1711,8 +1728,8 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
                 transmitted = transmitted * passing_hook({medium.scatter, medium.extinction, medium.g}, filling, from,
                     toward, before, at, &state,
                     MediumRay{ray.camera, ray.lobe, unsigned(ray.depth), ray.length, ray.width}, false, &dropped);
-            medium = leaves ? outside(scene, hit, from + toward * at) : Medium{};
-            filling.x = leaves ? outsideFills(scene, hit) : NONE;
+            medium = leaves && !veil ? outside(scene, hit, from + toward * at) : Medium{};
+            filling.x = leaves && !veil ? outsideFills(scene, hit) : NONE;
             continue;
         }
         transmitted = transmitted * passing_hook({medium.scatter, medium.extinction, medium.g}, filling, from, toward,
@@ -1722,10 +1739,16 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
         const Ray shadowed{ray.camera && shadow, shadow, ray.lobe, ray.depth + 1 + (used(RAY_LENGTH)
             ? layers++ * 65536 : 0), occluder};
         const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed);
+        if (within && encloses(scene, surface, hit.instance)) {
+            const Medium held = volume(surface);
+            transmitted = transmitted * passing_hook({held.scatter, held.extinction, held.g},
+                make_uint2(fills(scene, hit.instance, hit.triangle), NONE), from, toward, 0, at, &state,
+                MediumRay{ray.camera, ray.lobe, unsigned(ray.depth), ray.length, ray.width}, false, &dropped);
+        }
         transmitted = transmitted * throughLayer(scene, hit, n, toward, shadowed, surface);
         if (encloses(scene, surface, hit.instance)) {
-            medium = leaves ? outside(scene, hit, from + toward * at) : volume(surface);
-            filling.x = !leaves ? fills(scene, hit.instance, hit.triangle) : outsideFills(scene, hit);
+            medium = !leaves ? volume(surface) : veil ? Medium{} : outside(scene, hit, from + toward * at);
+            filling.x = !leaves ? fills(scene, hit.instance, hit.triangle) : veil ? NONE : outsideFills(scene, hit);
         }
         if (rgb_to_greyscale(transmitted) <= 0)
             return true;
