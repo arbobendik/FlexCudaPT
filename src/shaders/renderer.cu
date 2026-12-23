@@ -682,7 +682,7 @@ __device__ bool used(unsigned code) {
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
     && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && code != LOOP && code != CARRIED && code != NEXT \
     && code != FOOTPRINT && code != IES && code != MANIFOLD && code != OCCLUSION \
-    && used(code)) // Nor loops, footprints, IES profiles, manifold caustics or ambient occlusion
+    && code != THIN && used(code)) // Nor loops, footprints, IES profiles, manifold caustics, occlusion or sheets
 #define STRAND(scene, i) false
 #define VIEW(camera) camera
 #define VIEWING(camera) const Camera& camera
@@ -1208,7 +1208,7 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
         used(HAIR) && top - stack > 20 ? stack[20] : make_float3(0, 0, 0),
         used(PHASE) && top - stack > 21 ? stack[21].x : 0, used(VELVET) && top - stack > 22 ? stack[22].x : 0,
         used(TOON) && top - stack > 23 ? stack[23] : make_float3(0, 0, 0),
-        used(DISPERSION) && top - stack > 24 ? stack[24].x : 0,
+        (used(DISPERSION) || used(THIN)) && top - stack > 24 ? stack[24].x : 0,
         used(COAT) && top - stack > 27 ? stack[25] : make_float3(0, 0.03f, 1.5f),
         used(COAT) && top - stack > 27 ? stack[26] : make_float3(1, 1, 1),
         used(COAT) && top - stack > 27 ? stack[27] : make_float3(0, 0, 0),
