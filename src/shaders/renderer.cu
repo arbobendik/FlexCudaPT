@@ -1305,10 +1305,13 @@ struct Domain {
 // Rays start past near; leaving the skipped triangle, back by near, to keep triangles there
 constexpr float MARGIN = 1e-4f;  // Rays passing a surface straight, a lamp or leaving a strand start past
 __device__ float extent(float3 v) { return fabsf(v.x) + fabsf(v.y) + fabsf(v.z); }
-// How far before the hit the walk takes it, half the way at most, so that the ray keeps its direction
+// How far before the hit the walk takes it, half the way at most, so that the ray keeps its direction: by its instance's
+// size where that is told, as |o| <= size + sqrt(3) t, else by the ray's own start
 __device__ float retreat(const Scene& scene, Hit hit, float3 origin, float distance) {
-    return hit.triangle != NONE && scene.materials[key(scene, hit)].opaque & SOLID
-        ? fminf(RETREAT * (extent(origin) + distance), distance / 2) : 0;
+    if (hit.triangle == NONE) return 0;
+    const float size = scene.instances[hit.instance].size;
+    if (!(size < 0 || scene.materials[key(scene, hit)].opaque & SOLID)) return 0;
+    return fminf(RETREAT * (size != 0 ? fabsf(size) + 2.75f * distance : extent(origin) + distance), distance / 2);
 }
 __device__ Hit traverse(const Scene& scene, float3 origin, float3 direction, float far, float& distance,
     unsigned skip = NONE, float near = MARGIN, unsigned mask = 255 & ~LAMPED) {
