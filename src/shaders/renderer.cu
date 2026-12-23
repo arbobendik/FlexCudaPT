@@ -2262,7 +2262,7 @@ extern "C" __global__ void __raygen__temporal() { restir_temporal_hook(optixGetL
 // run over the queue, a launch index its job; then paired spatial reuse (Sec. 3). Its count and queue FlexKernels'
 // own kernels (passes.cu), sharing a workgroup's memory: no program
 extern "C" __global__ void __raygen__shift() { // From the job its record's items names on
-    const unsigned i = hookScene().items + optixGetLaunchIndex().x;
+    const unsigned i = ((const Scene*)optixGetSbtDataPointer())->items + optixGetLaunchIndex().x;
     restir_shift_hook(make_uint3(i / 64, 0, 0), i % 64);
 }
 extern "C" __global__ void __raygen__spatial() { restir_spatial_hook(optixGetLaunchIndex()); }

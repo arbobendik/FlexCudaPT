@@ -945,7 +945,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // Of a denoised view's state and scratch, besides its denoised means and the internal guides of the frame last
     // denoised and the next; whether those hold one of its sequence
     OptixDenoiserSizes sizes;
-    CUdeviceptr state, scratch, denoised, guides[2];
+    CUdeviceptr state = 0, scratch = 0, denoised = 0, guides[2]{};
     bool history = false;
     std::string lacking, lackingTold; // The compiler's words on the scene's native programs that failed, and those told
     CUarray noiseArray = nullptr; // The blue-noise tensor's layers, once built or read
@@ -1055,6 +1055,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             params.ops[code >> 6] = params.ops[code >> 6] & ~(1ull << (code & 63))
                 | (unsigned long long)(has && mode != 0) << (code & 63);
         return params;
+    };
+    // OptiX's denoiser made ready for a view of the size, of the memory sizes tells
+    const auto readied = [&](unsigned width, unsigned height) {
+        state = allocate(sizes.stateSizeInBytes), scratch = allocate(sizes.withoutOverlapScratchSizeInBytes);
+        denoised = (CUdeviceptr)zeros<float4>(size_t(width) * height);
+        for (CUdeviceptr& guide : guides)
+            guide = (CUdeviceptr)zeros<char>(size_t(width) * height * sizes.internalGuideLayerPixelSizeInBytes);
+        CHECK(optixDenoiserSetup(denoiser, nullptr, width, height, state, sizes.stateSizeInBytes, scratch,
+            sizes.withoutOverlapScratchSizeInBytes));
     };
 #ifndef VK_VERSION_1_0
     // Of params, the ops of a request's denoising, as the steps have them: its guides, DLSS's too
@@ -1521,19 +1530,16 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     (CUdeviceptr)scene.seen, (CUdeviceptr)scene.previousSeen, (CUdeviceptr)scene.albedo,
                     (CUdeviceptr)scene.normal, (CUdeviceptr)scene.specular, (CUdeviceptr)scene.depth,
                     (CUdeviceptr)scene.specularFlow, (CUdeviceptr)scene.deferred, (CUdeviceptr)scene.mirrors})
-                    release(array);
+                    if (array) release(array);
 #ifdef DLSS
                 if (view.settings.denoise == 3) dlssDestroy(upscaler), release(upscaled);
 #endif
                 if (request.view.settings.denoise) {
                     const unsigned width = request.view.width, height = request.view.height;
                     CHECK(optixDenoiserComputeMemoryResources(denoiser, width, height, &sizes));
-                    const size_t optix = request.view.settings.denoise < 3; // OptiX's denoiser's: DLSS's none
-                    state = allocate(optix * sizes.stateSizeInBytes);
-                    scratch = allocate(optix * sizes.withoutOverlapScratchSizeInBytes);
-                    denoised = (CUdeviceptr)zeros<float4>(optix * pixels);
-                    for (CUdeviceptr& guide : guides)
-                        guide = (CUdeviceptr)zeros<char>(optix * pixels * sizes.internalGuideLayerPixelSizeInBytes);
+                    state = scratch = denoised = guides[0] = guides[1] = 0;
+                    // OptiX's denoiser's, DLSS's none; a still's, denoised once, as its samples are done (readied)
+                    if (request.view.settings.denoise < 3 && request.persist != 3) readied(width, height);
                     scene.mean = zeros<float4>(pixels), scene.flow = zeros<float2>(pixels);
                     scene.trust = zeros<float>(pixels);
                     scene.albedo = zeros<float4>(pixels), scene.normal = zeros<float4>(pixels);
@@ -1547,8 +1553,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                         set.outputHeight, set.upscale), upscaled = (CUdeviceptr)zeros<float4>(shown);
 #endif
                     scene.seen = zeros<unsigned>(pixels), scene.previousSeen = zeros<unsigned>(pixels);
-                    if (optix) CHECK(optixDenoiserSetup(denoiser, nullptr, width, height, state, sizes.stateSizeInBytes,
-                        scratch, sizes.withoutOverlapScratchSizeInBytes));
                 }
             } else {
                 loadKept(scene, reservoirs);
@@ -1991,6 +1995,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         CUdeviceptr result = (CUdeviceptr)scene.accumulation;
         const bool denoise = view.settings.denoise && (done == samples || view.settings.denoise > 1);
         if (denoise) {
+            if (!state && view.settings.denoise < 3) { // In the place of the waves' state, done with
+#ifndef VK_VERSION_1_0
+                unwave();
+#endif
+                readied(view.width, view.height);
+            }
             for (unsigned k = 0; k <= PASSES; ++k) records[k].data = scene;
             // The walk's kept as the sample left them
             CHECK(cuMemcpyHtoD(table, records, (PASSES + 1) * sizeof(Record)));
