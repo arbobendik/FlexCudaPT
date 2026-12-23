@@ -2620,6 +2620,105 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     assert abs(seen - 1) < 0.01, ('through an area light', preferences.device, seen)
     behind.collection.objects.unlink(dim)
 preferences.device = device
+# A lamp that touches a wall lights its own room alone, path traced and bidirectionally: a sphere of radius 0.5 and
+# 4 pi^2 W, 1 above a white floor, gives the floor below it 1, and 0 behind the black wall it touches
+def touching():
+    global scene
+    shown, kept, was, drew = scene, bpy.context.window.scene, flex.Flex.answer, set()  # The devices that drew, and why
+    flex.Flex.answer = lambda self, *args: (drew.add((self.device, *self.fallen)), was(self, *args))[1]  # path traced
+    scene = opened('touching', (0, 0, 0))
+    scene.flex_restir, scene.flex_denoise = False, False
+    scene.camera = add(bpy.data.cameras.new('touching'), (0, 0, 0))
+    scene.camera.data.angle, scene.camera.data.clip_start = 0.1, 0.01  # In perspective, or light paths fall back
+    lamp = add(bpy.data.lights.new('touching lamp', 'POINT'), (-0.5, 0, 1)).data
+    lamp.energy, lamp.shadow_soft_size, lamp.use_soft_falloff = 4 * math.pi ** 2, 0.5, False  # A ball, not a disk
+    for name, create, at, color in (('floor', lambda bm: bmesh.ops.create_grid(bm, size=5), (0, 0, 0), 1), ('wall',
+            lambda bm: bmesh.ops.scale(bm, vec=(0.125, 10, 10), verts=bmesh.ops.create_cube(bm, size=1)['verts']),
+            (0.0625, 0, 0), 0)):
+        bsdf = shape('touching ' + name, create, at)
+        bsdf.inputs['Base Color'].default_value, bsdf.inputs['IOR'].default_value = (color, color, color, 1), 1
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for scene.flex_light_paths in (False, True):
+            for x, due in ((-0.5, 1), (0.6, 0)):
+                scene.camera.location = x, 0, 0.3
+                drew.clear()
+                seen = render().mean()
+                print('TOUCHING', *drew, 'light paths', scene.flex_light_paths, 'at', x, seen, 'due', due, flush=True)
+                assert drew == {(preferences.device,)} and abs(seen - due) < 0.01 * due + 1e-6, ('touching lamp', *drew,
+                    scene.flex_light_paths, x, seen, due)
+    flex.Flex.answer, preferences.device, scene, bpy.context.window.scene = was, device, shown, kept
+touching()
+
+# A matte plate right before a large glowing face, which the end of its light sample must not meet for the rounding of
+# the face's far corners: 0.1 before the middle of a tilted square of edge 40 and radiance 1, which fills all but 2e-5
+# of what it sees, it reads 1; nor the end of a lamp's a large face it is flush with: a disk of radiance 1 and radius 0.5
+# in the plane of a black ceiling of edge 100 gives the floor 1 below it 0.2, as without; path traced and bidirectionally
+def before_a_face():
+    global scene
+    shown, kept, was, drew = scene, bpy.context.window.scene, flex.Flex.answer, set()  # The devices that drew, and why
+    flex.Flex.answer = lambda self, *args: (drew.add((self.device, *self.fallen)), was(self, *args))[1]  # path traced
+    scene = opened('before a face', (0, 0, 0))
+    scene.flex_restir, scene.flex_denoise = False, False
+    tilted = Matrix.Rotation(0.5, 4, 'X') @ Matrix.Rotation(0.3, 4, 'Y')
+    for name, half, away, color in ('face', 20, 0, 0), ('plate', 0.05, 0.1, 1):
+        bsdf = shape('before a face ' + name, lambda bm: bmesh.ops.create_grid(bm, size=half), (0, 0, 0))
+        bpy.data.objects['before a face ' + name].matrix_world = tilted @ Matrix.Translation((0, 0, away))
+        bsdf.inputs['Base Color'].default_value, bsdf.inputs['IOR'].default_value = (color, color, color, 1), 1
+        bsdf.inputs['Emission Color'].default_value = 1, 1, 1, 1
+        bsdf.inputs['Emission Strength'].default_value = 1 - color
+    scene.camera = add(bpy.data.cameras.new('before a face'), (0, 0, 0))  # Between them, looking at the plate
+    scene.camera.matrix_world = tilted @ Matrix.Translation((0, 0, 0.05)) @ Matrix.Rotation(math.pi, 4, 'X')
+    scene.camera.data.angle, scene.camera.data.clip_start = 0.3, 0.001
+    flush = opened('flush lamp', (0, 0, 0))
+    flush.flex_restir, flush.flex_denoise, plate, scene = False, False, scene, flush
+    lamp = add(bpy.data.lights.new('flush lamp', 'AREA'), (0, 0, 0)).data
+    lamp.shape, lamp.size, lamp.energy = 'DISK', 1, math.pi ** 2 / 4
+    for name, half, z, color in ('ceiling', 50, 0, 0), ('floor', 5, -1, 1):
+        bsdf = shape('flush lamp ' + name, lambda bm: bmesh.ops.create_grid(bm, size=half), (0, 0, z))
+        bsdf.inputs['Base Color'].default_value, bsdf.inputs['IOR'].default_value = (color, color, color, 1), 1
+    flush.camera = add(bpy.data.cameras.new('flush lamp'), (0, 0, -0.5))
+    flush.camera.data.angle = 0.1
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for scene, due in (plate, 1), (flush, 0.2):
+            for scene.flex_light_paths in (False, True):
+                drew.clear()
+                seen = render().mean()
+                print('BEFORE A FACE', *drew, scene.name, 'light paths', scene.flex_light_paths, seen, 'due', due,
+                    flush=True)
+                assert drew == {(preferences.device,)} and abs(seen / due - 1) < 0.005, (scene.name, *drew,
+                    scene.flex_light_paths, seen, due)
+    flex.Flex.answer, preferences.device, scene, bpy.context.window.scene = was, device, shown, kept
+before_a_face()
+
+# A ball lamp shows its radiance W / (4 PI^2 r^2) once, though a ray goes on past it from where it met it: 1 of a lamp of
+# radius 0.5 that fills the view, and half of it in a mirror that takes half; path traced and bidirectionally
+def ball_lamp():
+    global scene
+    shown, kept, was, drew = scene, bpy.context.window.scene, flex.Flex.answer, set()  # The devices that drew, and why
+    flex.Flex.answer = lambda self, *args: (drew.add((self.device, *self.fallen)), was(self, *args))[1]  # path traced
+    scene = opened('ball lamp', (0, 0, 0))
+    scene.flex_restir, scene.flex_denoise = False, False
+    lamp = add(bpy.data.lights.new('ball lamp', 'POINT'), (0, 0, 2)).data
+    lamp.energy, lamp.shadow_soft_size, lamp.use_soft_falloff = math.pi ** 2, 0.5, False  # A ball, not a disk
+    tree = shape('ball lamp mirror', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0)).id_data
+    mirror = tree.nodes.new('ShaderNodeBsdfAnisotropic')
+    mirror.inputs['Color'].default_value, mirror.inputs['Roughness'].default_value = (0.5, 0.5, 0.5, 1), 0
+    tree.links.new(mirror.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+    scene.camera = add(bpy.data.cameras.new('ball lamp'), (0, 0, 1))
+    scene.camera.data.angle = 0.1  # In perspective, or light paths fall back
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for turned, due in (math.pi, 1), (0, 0.5):  # Up at the lamp, down at the mirror
+            scene.camera.rotation_euler = turned, 0, 0
+            for scene.flex_light_paths in (False, True):
+                drew.clear()
+                seen = render()
+                print('BALL LAMP', *drew, 'light paths', scene.flex_light_paths, 'due', due, seen.min(), seen.max(),
+                    flush=True)
+                assert drew == {(preferences.device,)} and abs(seen / due - 1).max() < 0.005, ('ball lamp', *drew,
+                    scene.flex_light_paths, due, seen.min(), seen.max())
+    flex.Flex.answer, preferences.device, scene, bpy.context.window.scene = was, device, shown, kept
+ball_lamp()
+
 
 # Shadow rays past a layer passing light meet what blocks them whole first: a white floor under the absorber, a pane
 # passing half and an opaque plate over the half x < 0, lit by a sun of pi straight down and seen from between floor and
