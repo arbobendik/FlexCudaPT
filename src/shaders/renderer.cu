@@ -630,7 +630,7 @@ __device__ bool used(unsigned code) {
 #else // Nor varying media, strands, panoramas, a hit's triangle and the rarer noises
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
     && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && code != LOOP && code != CARRIED && code != NEXT \
-    && code != FOOTPRINT && code != IES && code != MANIFOLD && code != VEILED && code != OCCLUSION \
+    && code != FOOTPRINT && code != IES && code != MANIFOLD && code != OCCLUSION \
     && used(code)) // Nor loops, footprints, IES profiles, manifold caustics or ambient occlusion
 #define STRAND(scene, i) false
 #define VIEW(camera) camera
@@ -2066,5 +2066,5 @@ extern "C" __device__ float3 __direct_callable__apart(const void* rays, unsigned
 #ifdef EXTENDED
     if (used(OCCLUSION) && !veil) return make_float3(1, 1, 1) * occlusion(*(const OcclusionRays*)rays);
 #endif
-    return make_float3(1, 1, 1);
+    return used(VEILED) ? fcptVeiled(*(const VeiledRays*)rays) : make_float3(1, 1, 1);
 }
