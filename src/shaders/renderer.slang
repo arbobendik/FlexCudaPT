@@ -2718,7 +2718,7 @@ struct VkScene : IScene {
     [ForceInline] override bool partsApart() { return used(DISPERSION); }
     override uint partingTurn(uint k) {
         const uint s = k - (scene.frame - scene.sample) * scene.settings.paths;
-        return s % 4 == 0 ? s / 4 : NONE;
+        return s;
     }
     override void addParting(int2 p, float4 parting) { addTo(partings(), p, parting); }
     float4 sceneSphere() { return float4(scene.sphereCenter, scene.sphereRadius); }
