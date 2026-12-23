@@ -6765,7 +6765,7 @@ def eyed():
     slide = bpy.data.objects['eyes'].driver_add('location', 1).driver
     fog = scene.world.node_tree.nodes.new('ShaderNodeVolumeScatter')
     fog.inputs['Density'].default_value = 0.05
-    middle = add(bpy.data.cameras.new('eyes'), (0, 0, 3))
+    middle = add(bpy.data.cameras.new('eyes between'), (0, 0, 3))
     apart = [add(bpy.data.cameras.new('eyes' + side), (0, 0, 3)) for side in sides]
     travel = [camera.driver_add('location', 2).driver for camera in apart]
     stereo, sensor = middle.data.stereo, middle.data.lens / middle.data.sensor_width
@@ -6820,7 +6820,7 @@ def eyed():
                 assert numpy.array_equal(again, seen), ('views again', preferences.device, case, short)
 eyed()
 # Of a panorama whose eyes turn with the direction seen, spherical stereo, which Flex does not trace, the report names it
-scene.render.views_format, scene.camera = 'STEREO_3D', bpy.data.objects['eyes']
+scene.render.views_format, scene.camera = 'STEREO_3D', bpy.data.objects['eyes between']
 for scene.camera.data.type, spherical in (('PANO', True), ('PANO', False), ('PERSP', True)):
     scene.camera.data.stereo.use_spherical_stereo = spherical
     assert ('spherical stereo' in module['unread'](types.SimpleNamespace(scene=scene, mode='RENDER'), [], [])) == (
