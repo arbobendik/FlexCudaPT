@@ -3916,6 +3916,37 @@ def yielded():
             'viewport after its renderer was killed', preferences.device)
     scene.render.use_persistent_data = False
 yielded()
+# A render of another scene that lacks memory, as its renderer's last words say here, takes that of the renderer a render
+# before it kept idle, and draws as it does alone, as that scene's next one does; and one of an engine Blender freed has
+# ended before the next renderer starts
+def two_scenes():
+    global scene
+    kept, answer, spawn, ended = scene, flex.Flex.answer, flex.Flex.spawn, []
+    both = [opened('two scenes ' + name, (sky,) * 3) for name, sky in (('first', 0.5), ('second', 0.25))]
+    for one in both:
+        one.camera = bpy.data.objects.new(one.name, bpy.data.cameras.new(one.name))
+        one.flex_samples, one.flex_denoise = 8, False
+        one.collection.objects.link(one.camera)
+    def spawned(self):
+        before = [process for engine, process in flex.renderers if not engine()]
+        spawn(self)
+        ended.append(all(process.poll() is not None for process in before))
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        flex.Flex.spawn, alone = spawned, [render(one) for one in both]
+        both[0].render.use_persistent_data = True
+        render(both[0])
+        idle = [process for _, process in flex.renderers if process.poll() is None]
+        def lacks(self, *given):
+            flex.Flex.answer = answer
+            return self.stopped(struct.pack('<i3f', 2, 500, 7500, 1e6))
+        flex.Flex.answer = lacks
+        second, gone = render(both[1]), [process.poll() is not None for process in idle]
+        assert idle and all(gone) and numpy.array_equal(second, alone[1]), ('idle renderer', preferences.device, gone)
+        assert numpy.array_equal(render(both[0]), alone[0]), ('scene whose renderer ended', preferences.device)
+        both[0].render.use_persistent_data = False
+    assert all(ended), ('freed renderers ended first', ended)
+    flex.Flex.spawn, scene = spawn, kept
+two_scenes()
 class Printed:  # What Blender prints meanwhile, as an engine's reports, whose method no class of an engine can replace
     def __enter__(self):
         sys.stdout.flush()
