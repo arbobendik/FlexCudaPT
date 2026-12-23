@@ -2455,6 +2455,7 @@ struct VkScene : IScene {
         return scene.pickSlots[low];
     }
     float bdptShare(uint j) { return j == NONE ? 0 : scene.slotShares[j]; }
+    uint lampLimit(uint index) { return (scene.materials[scene.count + 1 + index].opaque >> 15) - 1; }  // As adapter.cuh's
 #endif
 };
 
