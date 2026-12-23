@@ -2941,6 +2941,7 @@ def resolve(socket, groups=()):
         # A thin sheet where Thin Wall is above 0, which only what passes light shows; solid elsewhere
         thin = fold(('LESS_THAN', 0, get('Thin Wall'))) if nonzero(subsurface) or nonzero(transparency) else 0
         solid, color, passing, within = fold(('SUBTRACT', 1, thin)), albedo, transparency, subsurface
+        still = numpy.zeros(3, bool)  # The channels of no radius beside others
         radius = fold(('MULTIPLY', get('Radius' if sss else 'Subsurface Radius'), get('Scale' if sss else
             'Subsurface Scale'))) if nonzero(subsurface) and nonzero(solid) else 0
         if nonzero(radius) and sealed():  # Of no radius it stays the diffuse it is the limit of
@@ -2950,6 +2951,13 @@ def resolve(socket, groups=()):
                     ('DOT_PRODUCT', radius, numpy.ones(3))))))
             root = 'POWER', ('ADD', 9.59217, ('MULTIPLY', albedo, ('ADD', 41.6808, ('MULTIPLY', 17.7126, albedo)))), 0.5
             single = 'SUBTRACT', 1, ('POWER', ('SUBTRACT', ('ADD', 4.09712, ('MULTIPLY', 4.20863, albedo)), root), 2)
+            # A channel of no radius beside others that have one stays that diffuse too, beside this surface, whose medium
+            # absorbs it soon; under a coat or sheen, or of a varying radius, a medium of the least free path yet
+            if not (isinstance(radius, tuple) or nonzero(get('Coat Weight')) or nonzero(get('Sheen Weight'))):
+                still = (triple(radius) < 1e-4) & (numpy.max(radius) >= 1e-4)
+            if still.any():
+                path = numpy.where(still, triple(radius)[~still].min() / 100, triple(fold(path)))
+                single = 'MULTIPLY', single, ~still * 1.0
             # FlexKernels tints what refracts by the albedo, which the medium's color carries here alone
             transparency, albedo = mix(transparency, 1, subsurface), mix(albedo, 1, subsurface)
             absorption = 'SUBTRACT', 1, ('DIVIDE', ('SUBTRACT', 1, single), path)
@@ -3051,6 +3059,11 @@ def resolve(socket, groups=()):
             if len(shares[0][1]) > 23:  # As a whole a sheet too, where rough, so as to ask for no code of rough glass
                 value += [None, 0, 0, 0, 0][len(value) - 19:]
                 value[23] = 'THIN', -1
+        elif still.any():  # By what the face passes, 1 - Fresnel's, from outside alone; covering as the surface does
+            passed = 'SUBTRACT', 1, ('DIELECTRIC', ('DOT_PRODUCT', ('INCOMING',), facing(value[0])), ior)
+            SIDE['parts'] = [(1, value), (('MULTIPLY', ('MULTIPLY', passed, ('SUBTRACT', 1, ('BACKFACING',))), alpha), [
+                value[0], ('MULTIPLY', ('MULTIPLY', color, still * 1.0), ('MULTIPLY', within, ('SUBTRACT', 1, metallic))),
+                0, *BLACK[3:]])]
     if hasattr(output, 'default_value') and animated(output): value = 'ANIMATED', value  # As of a value node
     if socket.type in ('VALUE', 'BOOLEAN') and output.type in WEIGHTS: return 'DOT_PRODUCT', value, WEIGHTS[output.type]
     if socket.type == 'SHADER' and not isinstance(value, list): value = [*BLACK[:4], value, *BLACK[5:]]  # Emits it
@@ -3258,7 +3271,8 @@ def weighed(closures):
     return closures
 
 # Whether resolve() resolves a material's Volume socket, where volume shaders emit; what it reads by name;
-# the groups around the node it makes the value of; and a thin sheet's weighted closures, as resolve() tells closures()
+# the groups around the node it makes the value of; and the weighted closures of a thin sheet or of a subsurface with
+# channels of no radius, as resolve() tells closures()
 SIDE = {'volume': False, 'reads': {}, 'groups': (), 'distance': 10, 'film': False, 'parts': None}
 def sealed():
     SEALING['asked'] = True
