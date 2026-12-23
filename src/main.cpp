@@ -1925,8 +1925,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 run(owed, std::array<void*, 1>{&denoised}.data());
                 for (int step = 1, from = 1; step <= 16; step *= 2, from = 3 - from) {
                     float4 *spread = scene.mean + from * pixels, *to = scene.mean + (step < 16) * (3 - from) * pixels;
-                    CUdeviceptr layers = step < 16 ? 0 : denoised;
-                    run(settle, std::array<void*, 4>{&spread, &to, &step, &layers}.data());
+                    bool last = step == 16;
+                    run(settle, std::array<void*, 5>{&spread, &to, &step, &denoised, &last}.data());
                 }
                 result = (CUdeviceptr)scene.mean;
             }
