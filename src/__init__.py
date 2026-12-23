@@ -659,7 +659,7 @@ SLOPED = ('NORMAL', 'UV', 'POSITION', 'GENERATED', 'OBJECT', 'VERTEX_COLOR', 'VE
     'SELECT', 'TRANSFORM', 'NORMAL_MAP', 'NOISE', 'SHIFT', 'SHIFTED', 'BUMP',
     'IMAGE_LINEAR', 'IMAGE_CUBIC')
 SLOPES, SLOPE_SLOTS = 10, 4  # Values on the stack, and slots, it follows them through, as the shader's
-CASTER, MAPPED = 64, 512  # Marks of a material's faces: a caster of manifold sampling, one of a mapped or bumped normal
+CASTER, MAPPED = 64, 256  # Marks of a material's faces: a caster of manifold sampling, one of a mapped or bumped normal
 READ_COSTS = {'IMAGE_LINEAR': 5, 'IMAGE_CUBIC': 17}  # Texel fetches of the reads a unit over UV space may take
 # Largest change of an expression of math on the point inputs per unit of one of them, as its derivative halfway along
 # all, the noises in it held (their frequencies count of their own); infinite unless it's a function of the inputs
