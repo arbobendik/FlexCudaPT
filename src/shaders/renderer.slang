@@ -2007,6 +2007,7 @@ struct VkScene : IScene {
     [ForceInline] bool passesSeen() { return used(RAY_LENGTH); } // Its depths' transparent passes from bit 16 on
     bool flagsEscapes() { return false; } // No denoising guides on Vulkan
     [ForceInline] bool manifoldUsed() { return used(MANIFOLD); }
+    [ForceInline] bool passUsed() { return used(PASSED); }
     float3x3 worldNormals(uint instance_index, uint triangle_index) {
         const Corners normal = cornerNormals(scene.normals, scene.instances[instance_index], triangle_index);
         return float3x3(normal[0], normal[1], normal[2]);
@@ -2378,6 +2379,13 @@ struct VkScene : IScene {
             return float3(0, 0, 0);
         }
         return environment(scene, normalize(dom.x1 - dom.x0), Ray(true, false, LOBE_NONE, 1, 0)) / scene.settings.paths;
+    }
+    // Emission a camera's ray meets, in its share of the pixel's sum, to the launched pixel's passes, through a custom
+    // camera as the sum is
+    void viewedLight(uint item, float3 light) {
+        const uint i = index(initialPixel);
+        const float3 through = scene.lensed != nullptr ? scene.lensed[i] : float3(1, 1, 1);
+        scene.accumulation[scene.width * scene.height + i].xyz += light * through;
     }
     // Added to the pixel's sum: the initial pass's with its sample counted, the spatial pass's without; through a
     // custom camera times the throughput of the pixel's own sample, stored by its own thread in the initial pass

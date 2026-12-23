@@ -54,6 +54,8 @@ static __device__ __forceinline__ bool fcptFlagsEscapes();
 static __device__ float4 fcptHairRecord(unsigned index);
 static __device__ float4 fcptHairTexel(unsigned image, float2 uv);
 static __device__ __forceinline__ bool fcptManifoldUsed();
+static __device__ __forceinline__ bool fcptPassUsed();
+static __device__ void fcptViewedLight(unsigned, float3);
 static __device__ SlangMatrix<float, 3, 3> fcptWorldNormals(unsigned instance, unsigned triangle);
 static __device__ __forceinline__ bool fcptVeiledUsed();
 static __device__ __noinline__ float3 fcptVeilTransmittance(FKRay ray, float l, unsigned kind, unsigned lobe,

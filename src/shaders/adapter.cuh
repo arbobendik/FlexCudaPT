@@ -397,6 +397,7 @@ static __device__ __forceinline__ bool fcptPassesSeen() { return used(RAY_LENGTH
 // Whether the walk flags an escape's lobe, for the denoising guides following escapes: where they are compiled in
 static __device__ __forceinline__ bool fcptFlagsEscapes() { return used(GUIDED); }
 static __device__ __forceinline__ bool fcptManifoldUsed() { return used(MANIFOLD); }
+static __device__ __forceinline__ bool fcptPassUsed() { return used(PASSED); }
 // Side-effect-free surface evaluation for manifold walks (no denoising guides or closure slot writes), as a ray arriving
 // along dir sees it
 static __device__ __noinline__ FKSurface fcptSurfaceAt(FKHit hit, float3 origin, unsigned random_state, float3 dir, float length) {
@@ -790,6 +791,18 @@ static __device__ float3 fcptMissed(int2 p, FKDomain dom, float scale) {
             scene.camera.lens.ortho ? scene.camera.lens.far - scene.camera.lens.near : scene.camera.lens.far
             / along(scene, dir), make_float2(0, 0));
     return seen / scene.settings.paths;
+}
+// Emission a camera's ray meets, in its share of the pixel's sum, to the pixel's passes, through a custom camera as the
+// sum is; atomically, as a regenerating launch's threads trace a pixel's samples together, whose item gives the pixel, a
+// wave's thread its path's
+static __device__ void fcptViewedLight(unsigned item, float3 light) {
+    const Scene& scene = hookScene();
+    const unsigned pixels = scene.width * scene.height, i = item == NONE ? guideSlot() : item % pixels;
+#ifdef EXTENDED
+    if (scene.lensed) light = light * scene.lensed[i];
+#endif
+    float4& told = scene.accumulation[pixels + i];
+    atomicAdd(&told.x, light.x), atomicAdd(&told.y, light.y), atomicAdd(&told.z, light.z);
 }
 // Added to the pixel's sum: the initial pass's with its sample counted, the spatial pass's without; through a custom
 // camera times the throughput of the pixel's own sample, which its own thread stored as the initial pass drew it. A
