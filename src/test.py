@@ -2430,8 +2430,8 @@ pane.node_tree.links.new(bump.outputs['Normal'], principled.inputs['Normal'])
 assert named(1) and not named(0), 'bumped glass named as path traced while caustics are searched'
 bpy.context.window.scene = scene
 
-# A glass sheet bumped by a noise of its object's coordinates: a caster of SMS, marked, its normal's steps ended by the
-# bump's, while caustics are on; none while they are off, nor a diffuse one
+# A glass sheet whose normal an image maps: a caster of SMS, marked, its normal's steps ended by the map's, while
+# caustics are on; none while they are off, nor a diffuse one, nor one bumped, by a noise of its object's coordinates
 bumped = new('bumped caster')
 data, bm = bpy.data.meshes.new('bumped sheet'), bmesh.new()
 bmesh.ops.create_grid(bm, size=1), bm.to_mesh(data)
@@ -2449,17 +2449,21 @@ def casting(manifold=1):  # The sheet's marks as a caster and as one of a bent n
     codes = numpy.frombuffer(steps, '<u4', 4 * struct.unpack('<11I', steps[:44])[2], 44)[::4]
     return max(int(row[1]) & (flex.CASTER | flex.MAPPED) for row in engine.shape[1]), [[*flex.OPS][c & 255]
         for c in codes if c & flex.LAST]
-assert casting() == (flex.CASTER | flex.MAPPED, ['BUMP']), 'bumped glass a caster'
+assert casting() == (0, []), 'bumped glass, whose caustics paths carry at less noise, no caster'
 assert casting(0) == (0, []), 'bumped glass as any surface with caustics off'
 links.new((mapping := nodes.new('ShaderNodeNormalMap')).outputs['Normal'], principled.inputs['Normal'])
 links.new((waves := nodes.new('ShaderNodeTexImage')).outputs['Color'], mapping.inputs['Color'])
 waves.image = bpy.data.images.new('waves', 8, 8, float_buffer=True, is_data=True)
 assert casting() == (flex.CASTER | flex.MAPPED, ['NORMAL_MAP']), 'glass of a normal map read linearly a caster'
+links.new(mapping.outputs['Normal'], bump.inputs['Normal'])
+links.new(bump.outputs['Normal'], principled.inputs['Normal'])
+assert casting() == (0, []), 'glass bumped over a normal map no caster'
+links.new(mapping.outputs['Normal'], principled.inputs['Normal'])
 waves.interpolation = 'Closest'
 assert casting() == (0, []), 'glass of a normal map in steps no caster'
-links.new(bump.outputs['Normal'], principled.inputs['Normal'])
+waves.interpolation = 'Linear'
 principled.inputs['Transmission Weight'].default_value = 0
-assert casting() == (0, []), 'bumped diffuse sheet no caster'
+assert casting() == (0, []), 'normal mapped diffuse sheet no caster'
 principled.inputs['Transmission Weight'].default_value = 1
 # And mixed by Is Shadow Ray with a Transparent, as water is made clear to light samples: paths meet the glass alone, so
 # no closures are kept and it casts; by Is Camera Ray, which paths tell apart, it is a mix and casts none
@@ -2467,7 +2471,7 @@ links.new(principled.outputs[0], (clear := nodes.new('ShaderNodeMixShader')).inp
 links.new(nodes.new('ShaderNodeBsdfTransparent').outputs[0], clear.inputs[2])
 links.new(clear.outputs[0], nodes['Material Output'].inputs['Surface'])
 links.new((rays := nodes.new('ShaderNodeLightPath')).outputs['Is Shadow Ray'], clear.inputs[0])
-assert casting() == (flex.CASTER | flex.MAPPED, ['BUMP']), 'glass clear to shadow rays alone a caster'
+assert casting() == (flex.CASTER | flex.MAPPED, ['NORMAL_MAP']), 'glass clear to shadow rays alone a caster'
 links.new(rays.outputs['Is Camera Ray'], clear.inputs[0])
 assert casting() == (0, []), 'glass clear to camera rays no caster'
 bpy.context.window.scene = scene
