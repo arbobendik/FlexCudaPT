@@ -11,6 +11,7 @@
 #include <spawn.h>
 #include <signal.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -41,12 +42,20 @@ inline std::string cacheFile(bool bidirectional = false) {
     mkdir(directory.c_str(), 0700);
     return directory + (bidirectional ? "/flex-vulkan-bdpt.bin" : "/flex-vulkan.bin");
 }
+// The parts, renderer.slang's PART_ constants: the camera's paths; the spatial round; the temporal round's count and
+// queue, its queued shifts and its reuse; and what runs beside paths: bakes, lights and the denoiser's mean
+enum Part : unsigned { PART_INITIAL, PART_SPATIAL, PART_QUEUE, PART_SHIFT, PART_TEMPORAL, PART_BESIDE, PARTS };
+constexpr unsigned partOf(unsigned program) {
+    return program == PASS_INITIAL ? PART_INITIAL : program <= PASS_TEMPORAL_PREPASS ? PART_QUEUE
+        : program == PASS_TEMPORAL_SHIFT ? PART_SHIFT : program == PASS_TEMPORAL ? PART_TEMPORAL
+        : program <= PASS_DUPLICATES ? PART_SPATIAL : PART_BESIDE;
+}
 struct OptixProgramGroup_t { OptixModule module; unsigned program; };
-// In a helper renderer (main.cpp's "compile"), the file its pipelines' cache goes to, for the renderer spawning it
+// In a helper renderer (main.cpp's "compile"), the parts it compiles, a digit each
 inline const char* helping = nullptr;
-// Its pipeline, the temporal round's count and queue apart in a second, its shifts and reuse in a third
-struct OptixPipeline_t { VkPipelineLayout layout; VkPipeline pipeline, queue, temporal; OptixModule module;
-    pid_t helper; std::string helped; }; // The helper compiling those of the round, until awaited, and its cache file
+// Its pipelines, one per part of the passes (partOf), as the driver compiles one of them all as long as all after one
+// another, of which a scene's first picture may need the first alone; and the helpers compiling the others
+struct OptixPipeline_t { VkPipelineLayout layout; OptixModule module; VkPipeline parts[PARTS]; pid_t helpers[PARTS]; };
 
 inline OptixResult optixInit() { return OPTIX_SUCCESS; }
 
@@ -159,8 +168,9 @@ inline OptixResult optixProgramGroupCreate(OptixDeviceContext, const OptixProgra
     return OPTIX_SUCCESS;
 }
 
-// The data of a cache file of the module's key, after it, its cache's again
-inline void mergeCache(OptixModule module, const std::string& path) {
+// What its cache file holds, if of the module's key, into the module's cache
+inline void mergeCache(OptixModule module) {
+    const std::string path = cacheFile(module->bidirectional);
     uint64_t key = 0;
     std::vector<char> data;
     if (FILE* file = std::fopen(path.c_str(), "rb")) {
@@ -178,9 +188,13 @@ inline void mergeCache(OptixModule module, const std::string& path) {
     vkMergePipelineCaches(vulkan.device, module->cache, 1, &cache);
     vkDestroyPipelineCache(vulkan.device, cache, nullptr);
 }
-// The cache saved whole after the key, through a file of its own renamed into place: two renderers saving at once
-// leave one's whole, the other's pipeline coming again on its next save
-inline void saveCache(OptixModule module, const std::string& path) {
+// The cache saved whole after the key with what the file holds by then, one at a time, as a renderer and its helpers
+// save to one file, through a file of its own renamed into place
+inline void saveCache(OptixModule module) {
+    const std::string path = cacheFile(module->bidirectional);
+    const int lock = open((path + ".lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0644);
+    if (lock >= 0) flock(lock, LOCK_EX);
+    mergeCache(module);
     size_t size = 0;
     vkGetPipelineCacheData(vulkan.device, module->cache, &size, nullptr);
     std::vector<char> data(size);
@@ -191,22 +205,23 @@ inline void saveCache(OptixModule module, const std::string& path) {
         std::fclose(out);
         std::rename(part.c_str(), path.c_str());
     }
+    if (lock >= 0) close(lock);
 }
 
-// Its main pipeline (0), the temporal round's count and queue (1) or its shifts and reuse (2), made
-inline VkResult compiled(OptixPipeline pipeline, int k) {
+inline VkResult compiled(OptixPipeline pipeline, unsigned part) { // Its part's pipeline, made
     const OptixModule module = pipeline->module;
-    // The module's op mask as renderer.slang's OPS0 and OPS1
-    const VkSpecializationMapEntry entries[] = {{0, 0, 8}, {1, 8, 8}};
-    const VkSpecializationInfo specialization{2, entries, sizeof(Params), &module->params};
-    const VkShaderModule shaders[] = {module->shader, module->queue, module->temporal};
+    // The module's op mask as renderer.slang's OPS0 and OPS1, and the part
+    struct { Params params; unsigned part; } constants{module->params, part};
+    const VkSpecializationMapEntry entries[] = {{0, 0, 8}, {1, 8, 8}, {2, sizeof(Params), 4}};
+    const VkSpecializationInfo specialization{3, entries, sizeof(constants), &constants};
     const VkComputePipelineCreateInfo info{.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-        .flags = VkPipelineCreateFlags(k == 0 && module->tiled ? VK_PIPELINE_CREATE_DISPATCH_BASE_BIT : 0),
+        .flags = VkPipelineCreateFlags(part == PART_INITIAL && module->tiled ? VK_PIPELINE_CREATE_DISPATCH_BASE_BIT
+        : 0),
         .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT,
-        .module = shaders[k], .pName = "main", .pSpecializationInfo = &specialization}, // Each module's own entry
+        .module = part == PART_QUEUE ? module->queue : part == PART_SHIFT || part == PART_TEMPORAL ? module->temporal
+        : module->shader, .pName = "main", .pSpecializationInfo = &specialization}, // Each module's own entry
         .layout = pipeline->layout};
-    VkPipeline* made[] = {&pipeline->pipeline, &pipeline->queue, &pipeline->temporal};
-    return vkCreateComputePipelines(vulkan.device, module->cache, 1, &info, nullptr, made[k]);
+    return vkCreateComputePipelines(vulkan.device, module->cache, 1, &info, nullptr, &pipeline->parts[part]);
 }
 
 inline OptixResult optixPipelineCreate(OptixDeviceContext, const OptixPipelineCompileOptions*,
@@ -220,49 +235,44 @@ inline OptixResult optixPipelineCreate(OptixDeviceContext, const OptixPipelineCo
     if (vkCreatePipelineLayout(vulkan.device, &layout, nullptr, &(*pipeline)->layout)) return OPTIX_ERROR_INVALID_VALUE;
     (*pipeline)->module = groups[0]->module;
     const OptixModule module = groups[0]->module;
-    // The main pipeline compiled alone in this process while a helper renderer compiles the temporal round's two at
-    // once: compiled beside another in one process, the driver can leave the main pipeline a binary blind to its
-    // parameters. The round's first launch alone awaits them (roundLinked), no scene's first picture
-    if (module->bidirectional) { // Its one pipeline, here
-        if (compiled(*pipeline, 0)) return OPTIX_ERROR_PIPELINE_LINK_ERROR;
-    } else if (helping) {  // The helper: the two at once, their cache to the file given
-        const pid_t parent = getppid();
-        VkResult third;
-        std::thread compiling([&] { third = compiled(*pipeline, 2); });
-        const VkResult second = compiled(*pipeline, 1);
-        compiling.join();
-        if (second || third) return OPTIX_ERROR_PIPELINE_LINK_ERROR;
-        if (getppid() == parent) return saveCache(module, helping), OPTIX_SUCCESS;
-        mergeCache(module, cacheFile()); // Its renderer gone: for the next one, beside what that left
-    } else {
+    // The camera paths' part compiled alone in this process while helper renderers compile the others into the same
+    // cache file, also where this one ends first: compiled beside another in one process, the driver can leave a pipeline a
+    // binary blind to its parameters. A launch awaits its own part's alone (linkedPart)
+    if (helping) {
+        for (const char* part = helping; *part; ++part) if (compiled(*pipeline, *part - '0'))
+            return OPTIX_ERROR_PIPELINE_LINK_ERROR;
+        return saveCache(module), OPTIX_SUCCESS;
+    }
+    if (!module->bidirectional) for (const std::string& parts : {std::string{'0' + PART_SPATIAL},
+        std::string{'0' + PART_SHIFT}, std::string{'0' + PART_TEMPORAL}, std::string{'0' + PART_BESIDE,
+        '0' + PART_QUEUE}}) { // The two that take no time by one
         const std::string words[] = {std::to_string(module->params.ops[0]), std::to_string(module->params.ops[1]),
             std::to_string(module->key)};
-        (*pipeline)->helped = cacheFile() + "." + std::to_string(getpid()) + ".helper";
         const char* args[] = {"renderer", "compile", words[0].c_str(), words[1].c_str(), module->extended ? "1" : "0",
-            (*pipeline)->helped.c_str(), words[2].c_str(), nullptr};
+            words[2].c_str(), parts.c_str(), nullptr};
         posix_spawn_file_actions_t files; // None of this one's descriptors, whose readers it would keep waiting
         posix_spawn_file_actions_init(&files);
         for (int k = 0; k < 3; ++k) posix_spawn_file_actions_addopen(&files, k, "/dev/null", O_RDWR, 0);
         posix_spawn_file_actions_addclosefrom_np(&files, 3);
-        const int failed = posix_spawn(&(*pipeline)->helper, "/proc/self/exe", &files, nullptr, (char* const*)args,
-            environ);
+        pid_t helper;
+        if (!posix_spawn(&helper, "/proc/self/exe", &files, nullptr, (char* const*)args, environ))
+            for (const char part : parts) (*pipeline)->helpers[part - '0'] = helper;
         posix_spawn_file_actions_destroy(&files);
-        if (failed || compiled(*pipeline, 0)) return OPTIX_ERROR_PIPELINE_LINK_ERROR; // A helper not started fails it
     }
-    saveCache(module, cacheFile(module->bidirectional));
+    if (compiled(*pipeline, PART_INITIAL)) return OPTIX_ERROR_PIPELINE_LINK_ERROR;
+    saveCache(module);
     return OPTIX_SUCCESS;
 }
 
-// The temporal round's two pipelines, from the helper's cache, awaited: whether they are there
-inline bool roundLinked(OptixPipeline pipeline) {
-    if (pipeline->temporal) return true;
-    waitpid(pipeline->helper, nullptr, 0);
-    pipeline->helper = 0;
-    mergeCache(pipeline->module, pipeline->helped);
-    std::remove(pipeline->helped.c_str());
-    if (compiled(pipeline, 1) || compiled(pipeline, 2)) return false;
-    saveCache(pipeline->module, cacheFile());
-    return true;
+// The pipeline of a part, awaited from its helper and found in the cache, or compiled here where it left none
+inline VkPipeline linkedPart(OptixPipeline pipeline, unsigned part) {
+    if (pipeline->parts[part]) return pipeline->parts[part];
+    if (const pid_t helper = pipeline->helpers[part]) {
+        waitpid(helper, nullptr, 0);
+        for (pid_t& other : pipeline->helpers) if (other == helper) other = 0;
+        mergeCache(pipeline->module);
+    }
+    return compiled(pipeline, part) ? VK_NULL_HANDLE : pipeline->parts[part];
 }
 
 inline OptixResult optixModuleDestroy(OptixModule module) {
@@ -278,11 +288,8 @@ inline OptixResult optixProgramGroupDestroy(OptixProgramGroup group) {
     return OPTIX_SUCCESS;
 }
 inline OptixResult optixPipelineDestroy(OptixPipeline pipeline) {
-    if (pipeline->helper) kill(pipeline->helper, SIGTERM), waitpid(pipeline->helper, nullptr, 0),
-        std::remove(pipeline->helped.c_str());
-    vkDestroyPipeline(vulkan.device, pipeline->pipeline, nullptr);
-    vkDestroyPipeline(vulkan.device, pipeline->queue, nullptr);
-    vkDestroyPipeline(vulkan.device, pipeline->temporal, nullptr);
+    for (const pid_t helper : pipeline->helpers) if (helper) kill(helper, SIGTERM), waitpid(helper, nullptr, 0);
+    for (const VkPipeline part : pipeline->parts) vkDestroyPipeline(vulkan.device, part, nullptr);
     vkDestroyPipelineLayout(vulkan.device, pipeline->layout, nullptr);
     delete pipeline;
     return OPTIX_SUCCESS;
@@ -305,15 +312,12 @@ inline OptixResult launchTile(OptixPipeline pipeline, const OptixShaderBindingTa
     unsigned guess = 0, unsigned guesses = 0) {
     const Launch launch{sbt->raygenRecord, width, height, depth, guess, guesses};
     const bool row = height == 1 && depth == 1;
-    // The pass by its record's place: main.cpp's passes precede the walk's callables, one record each; the temporal
-    // round's count and queue run in the second pipeline, its shifts and reuse in the third; a bidirectional pipeline
-    // has the first alone
-    const unsigned program = !pipeline->module->bidirectional && sbt->callablesRecordBase ? unsigned(std::size(PROGRAMS)
-        - (sbt->callablesRecordBase - sbt->raygenRecord) / sbt->callablesRecordStrideInBytes) : ~0u;
-    if (program >= PASS_TEMPORAL_COUNT && program <= PASS_TEMPORAL && !roundLinked(pipeline))
-        return OPTIX_ERROR_PIPELINE_LINK_ERROR;
-    const VkPipeline bound = program == PASS_TEMPORAL_COUNT || program == PASS_TEMPORAL_PREPASS ? pipeline->queue
-        : program == PASS_TEMPORAL_SHIFT || program == PASS_TEMPORAL ? pipeline->temporal : pipeline->pipeline;
+    // The pass by its record's place: main.cpp's passes precede the walk's callables, one record each; a bake's
+    // names none
+    const unsigned program = sbt->callablesRecordBase ? unsigned(std::size(PROGRAMS)
+        - (sbt->callablesRecordBase - sbt->raygenRecord) / sbt->callablesRecordStrideInBytes) : PASS_BAKE;
+    const VkPipeline bound = linkedPart(pipeline, pipeline->module->bidirectional ? PART_INITIAL : partOf(program));
+    if (!bound) return OPTIX_ERROR_PIPELINE_LINK_ERROR;
     const unsigned groups = (width + WORKGROUP * WORKGROUP - 1) / (WORKGROUP * WORKGROUP); // Of a row
     return run([&](VkCommandBuffer commands) {
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, bound);
