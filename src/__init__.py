@@ -136,7 +136,7 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'FILM': None, 'PASSED': None,
     'ROUGH_DIFFUSE': lambda roughness: roughness, 'VEILED': None, 'SUBSURFACE': lambda g: g, 'OCCLUSION': None,
     'THIN': lambda k: k, 'FOG_SKY': None, 'UNSEEN': None, 'RELIEF': None,
-    'SHADOWLESS': None, 'DEEP': None, 'MAPPED_CASTER': None}
+    'SHADOWLESS': None, 'DEEP': None, 'MAPPED_CASTER': None, 'SUNWARD': None}
 NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT',
@@ -664,7 +664,12 @@ SLOPED = ('NORMAL', 'UV', 'POSITION', 'GENERATED', 'OBJECT', 'VERTEX_COLOR', 'VE
     'SELECT', 'TRANSFORM', 'NORMAL_MAP', 'NOISE', 'SHIFT', 'SHIFTED', 'BUMP',
     'IMAGE_LINEAR', 'IMAGE_CUBIC')
 SLOPES, SLOPE_SLOTS = 10, 4  # Values on the stack, and slots, it follows them through, as the shader's
-CASTER, MAPPED = 64, 256  # Marks of a material's faces: a caster of manifold sampling, one of a mapped or bumped normal
+# Largest bumpiness() of a caster: past it SMS's trials, whose solutions grow with it, cost more than they save. None as
+# yet: a noise's bump of strength 0.34 left a block of the floor 87 % of noise after 15 s on an RTX 3060, paths 3.2 %
+CASTER_BUMPINESS = 0
+# Marks of a material's faces: a caster of manifold sampling, one of a mapped or bumped normal, and glass whose bent
+# normal leaves its caustics to paths, which fog's aim at the sun through it
+CASTER, MAPPED, BENT = 64, 256, 32768
 READ_COSTS = {'IMAGE_LINEAR': 5, 'IMAGE_CUBIC': 17}  # Texel fetches of the reads a unit over UV space may take
 # Largest change of an expression of math on the point inputs per unit of one of them, as its derivative halfway along
 # all, the noises in it held (their frequencies count of their own); infinite unless it's a function of the inputs
@@ -678,6 +683,19 @@ def jacobian(expression, input, around=0.5):
     JACOBIANS[key] = math.inf if any(isinstance(value, tuple) for value in values) else max(numpy.linalg.norm(
         triple(value) - triple(values[3])) for value in values[:3]) * 1e3
     return JACOBIANS[key]
+
+# How strongly bumps curve a normal, of its steps: over their noises' octaves the root of the summed squares of strength,
+# distance and share times squared frequency, per unit of the point; infinite of any other height, 0 of no bump
+def bumpiness(steps):
+    curved = 0
+    for _, _, height, _, _, factors in (e for e in steps if e[0] == 'BUMP'):
+        if not isinstance(height, tuple) or height[0] != 'NOISE' or isinstance(factors, tuple) or any(isinstance(
+                x, tuple) for x in height[2:4]): return math.inf
+        detail, roughness, lacunarity = triple(height[2])
+        octave = numpy.arange(min(max(detail, 0), 15) // 1 + 1)
+        curved += abs(triple(factors)[:2].prod()) * min(jacobian(height[1], x) for x in ('OBJECT', *POINTS)) ** 2 * (
+            numpy.linalg.norm(roughness ** octave * lacunarity ** (2 * octave)) / (roughness ** octave).sum())
+    return curved
 
 # An object's adjugate, its sign that of no mirroring: normals and faces, crossed in the object, stay outward through it
 def adjugate(matrix):
@@ -4307,27 +4325,27 @@ class Flex(bpy.types.RenderEngine):
                     e[1], tuple) for e in walked(surface)))
             unbent, bent = surface[0] == ('NORMAL',) if glassy else False, [*walked([raw])]
             # Its noises' scales and kinds and its bumps' strengths constant, two bumps at most, none in another's
-            # height; as any other surface's while the setting is off
+            # height, their bumpiness low; as any other surface's while the setting is off
             sloped = (glassy and not unbent and manifold != 0 and all(e[0] in SLOPED and not (e[0] == 'NOISE'
                 and any(isinstance(x, tuple) for x in e[2:4]) or e[0] == 'BUMP' and isinstance(e[5], tuple))
                 for e in bent) and depth([raw], True) <= SLOPES and any(e[0] in ('NORMAL_MAP', 'BUMP')
                 for e in bent) and len({id(e) for e in bent if e[0] == 'BUMP'}) <= 2 and not any(f[0] == 'BUMP'
-                for e in bent if e[0] == 'BUMP' for f in walked(e[2:5])))
+                for e in bent if e[0] == 'BUMP' for f in walked(e[2:5])) and bumpiness(bent) <= CASTER_BUMPINESS)
             if sloped:  # Its normal's steps, the first, and their slots
                 emit(raw, steps := [], textures, texels, alpha, uses, {}, keys=keyed)
                 end = first + len(steps) - 1
                 sloped = all(not code & KEEP or code >> 13 & 31 < SLOPE_SLOTS for code, *_ in ops[first:end + 1])
                 if sloped: ops[end] = (ops[end][0] | LAST, *ops[end][1:])
             caster = glassy and (unbent or sloped)
-            if glassy and not caster and manifold != 0: spared.add(first)
+            if spare := glassy and not caster and manifold != 0: spared.add(first), aimed.append(scalar(6))
             # One that shadow rays pass otherwise than paths, by Is Shadow Ray: lights past it are their samples' alone
             # A mix by its closures' programs too, and their weights'
             steps = lambda at: ops[at:next(k for k in range(at, len(ops)) if ops[k][0] & CODE == CODES['END'])]
             told = any(op[0] & CODE == CODES['LIGHT_PATH'] and push[1] == SHADOW_RAY for at in (first, *(k for step in
                 prefix for k in step[1:3])) for push, op in zip(steps(at), steps(at)[1:]))
             return hints[first], first, int(opaque) | (CASTER * int(caster)) | (128 * int(solid)) | (
-                MAPPED * int(sloped)) | (512 * int(told))
-        spared = set()  # Glass whose bent normal leaves its caustics to paths, by its first step
+                MAPPED * int(sloped)) | (512 * int(told)) | (BENT * int(spare))
+        spared, aimed = set(), []  # Glass whose bent normal leaves its caustics to paths, by its first step; their IORs
         rows = {None: program(GRAY)}  # Rows of the surface each material renders; an empty slot renders gray
         subsurface = set()  # Materials whose subsurface scattering asked for their object's closedness: on open objects
         variant = lambda material: (material, None) if material in subsurface and not SEALING['closed'] else material
@@ -4917,6 +4935,7 @@ class Flex(bpy.types.RenderEngine):
             if int(row[1]) in spared and (material := key[0] if isinstance(key, tuple) else key):
                 SKIPPED[f"High Fidelity Caustics of '{material.name}' (path traced, for its bent normal)"] = True
         has_mapped = any(int(row[2]) & MAPPED for row in rows.values())
+        has_bent = any(int(row[2]) & BENT for row in rows.values())
         shape = [op[0] for op in ops + aside[0]], [(row[1], row[2], row[0] > 0, *row[3:]) for row in rows.values()], \
             textures
         self.rays = any(op[0] & CODE == CODES['LIGHT_PATH'] and push[1] not in (SHADOW_RAY, LIMITED)  # Past Is Shadow Ray
@@ -4987,6 +5006,8 @@ class Flex(bpy.types.RenderEngine):
             ('SHADOWLESS', bypassed),
             ('UNSEEN', lights and unseen), ('RELIEF', relief), ('DEEP', deep(ops)),
             ('MAPPED_CASTER', has_mapped and self.manifold != 0)) if any]
+        if grid[0] and has_bent:  # The IOR its first has, for the direction alone
+            ops.append((CODES['SUNWARD'], int(numpy.float32(aimed[0]).view('I')), 0, 0))
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
             if self.varying or shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != \
                     self.hairs or any(  # textures, and hair tables,
@@ -5662,7 +5683,8 @@ QUALITY = {
     'flex_noise_size': bpy.props.IntProperty(name='Noise Size', description='Side of the blue-noise tensor every '
         'random number is drawn from, a power of two: built once per size and stored', default=512, min=256, max=2048),
     'flex_manifold': bpy.props.BoolProperty(name='High Fidelity Caustics', description='Caustics through smooth glass '
-        'converge sooner, at an estimated 2000 % more time per sample where such glass is'),
+        'converge sooner, at an estimated 2000 % more time per sample where such glass is. Through glass of a bumped '
+        "normal paths are aimed at the sky's sun instead, at about 12 % more time"),
     'flex_manifold_guesses': bpy.props.IntProperty(name='Starting Guesses', description='Random starting guesses per '
         'caustic sample: more lower its noise, each past the first at up to about 100 % more time per sample where such '
         'glass is', default=1, min=1, soft_max=16, max=1024),
