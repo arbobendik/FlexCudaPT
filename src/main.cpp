@@ -960,11 +960,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     CHECK(cuModuleGetGlobal(&passScene, nullptr, passModule, "passScene"));
     CHECK(cuMemcpyHtoD(passScene, &held, sizeof(held)));
     CUmodule gatherModule; // Path regeneration's gather, of the same record's scene
-    CUfunction gather, owed, settle; // And what the denoiser owes, spread
+    CUfunction gather;
     CHECK(cuModuleLoadData(&gatherModule, build_gather_ptx));
     CHECK(cuModuleGetFunction(&gather, gatherModule, "gather"));
-    CHECK(cuModuleGetFunction(&owed, gatherModule, "owed"));
-    CHECK(cuModuleGetFunction(&settle, gatherModule, "settle"));
     CUdeviceptr gatherPartings; // Where it finds the partings' sums, none without dispersive glass
     CHECK(cuModuleGetGlobal(&gatherPartings, nullptr, gatherModule, "gatherPartings"));
     CHECK(cuModuleGetGlobal(&passScene, nullptr, gatherModule, "gatherScene"));
@@ -2007,19 +2005,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 (CUdeviceptr)scene.specular, (CUdeviceptr)scene.normal, (CUdeviceptr)scene.flow,
                 (CUdeviceptr)scene.specularFlow}, scene.jitter, result = upscaled, !history);
 #endif
-#ifndef VK_VERSION_1_0
-            if (apart) { // Its mean kept: what the layers lack of it, spread
-                const auto run = [&](CUfunction kernel, void** arguments) { CHECK(cuLaunchKernel(kernel,
-                    (unsigned(pixels) + 255) / 256, 1, 1, 256, 1, 1, 0, nullptr, arguments, nullptr)); };
-                run(owed, std::array<void*, 1>{&denoised}.data());
-                for (int step = 1, from = 1; step <= 16; step *= 2, from = 3 - from) {
-                    float4 *spread = scene.mean + from * pixels, *to = scene.mean + (step < 16) * (3 - from) * pixels;
-                    bool last = step == 16;
-                    run(settle, std::array<void*, 5>{&spread, &to, &step, &denoised, &last}.data());
-                }
-                result = (CUdeviceptr)scene.mean;
-            }
-#endif
             // The frame denoised is the last one now
             std::swap(guides[0], guides[1]);
             std::swap(scene.seen, scene.previousSeen);
@@ -2030,6 +2015,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         }
         CHECK(cuMemcpyDtoH(sums, result, shown * sizeof(float4)));
         stacks_held = stacks; // Their launches ended well
+        if (denoise && parted && view.settings.denoise < 3) {
+            std::vector<float4> above(2 * pixels);
+            CHECK(cuMemcpyDtoH(above.data(), denoised + pixels * sizeof(float4), 2 * pixels * sizeof(float4)));
+            const float4* below = above.data() + pixels;
+            for (size_t i = 0; i < pixels; ++i) sums[i] = {sums[i].x + above[i].x - below[i].x,
+                sums[i].y + above[i].y - below[i].y, sums[i].z + above[i].z - below[i].z, sums[i].w};
+        }
         if (!denoise) join(sums);
         else for (size_t i = 0; i < shown; ++i) sums[i] = {sums[i].x * done, sums[i].y * done,
             sums[i].z * done, float(done)};
