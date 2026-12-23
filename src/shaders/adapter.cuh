@@ -31,11 +31,22 @@ static __device__ __forceinline__ FKHit fcptTraverseInstanceBVH(FKRay ray, bool 
     Hit hit = traverse(scene, ray.origin, ray.unit_direction, max_len, distance, left.is_point_light
         ? fcptLightSlot(left) : left.instance_index != NONE && (!surface || left.distance >= MARGIN)
         ? key(scene, nativeHit(left)) : NONE, surface && left.instance_index != NONE ? MARGIN : 0, mask, gone);
-    for (bool first = true; viewed && hit.triangle != NONE && scene.materials[key(scene, hit)].hidden & 1;
-        first = false) {
-        if (first) distance = __uint_as_float(__float_as_uint(distance) - 1);
-        hit = nextLayer(scene, ray.origin, ray.unit_direction, max_len, distance, first ? NONE : key(scene, hit), mask);
-    }
+    const unsigned veil = used(VEILED) && kind <= 18 ? VEIL << kind / 6 : 0; // Of lamps, one instance all
+    bool first = true; // From what is hidden on, if a scene hides any, a soft lamp's disk facing as
+    bool straight = used(LAMP) && (used(VEILED) || used(UNSEEN)) && gone > 0;
+    while ((viewed || veil) && hit.triangle != NONE && (viewed && scene.materials[key(scene, hit)].hidden & 1
+        || scene.materials[key(scene, hit)].opaque & veil)) // before, but by layers once that gets no further
+        if (straight) {
+            const float last = distance, past = last * (1 - 4.76837158203125e-7f);
+            hit = traverse(scene, ray.origin + ray.unit_direction * past, ray.unit_direction, max_len - past, distance,
+                key(scene, hit), 0, mask, gone + past);
+            distance += past, straight = distance > last, first = true;
+        } else {
+            if (first) distance = __uint_as_float(__float_as_uint(distance) - 1);
+            hit = nextLayer(scene, ray.origin, ray.unit_direction, max_len, distance, first ? NONE : key(scene, hit),
+                mask);
+            first = false;
+        }
     // At its FK light number, where the scene has lamps
     const bool lamp = used(LAMP) && hit.triangle != NONE && scene.instances[hit.instance].world == LAMPS;
     return {hit.uv, hit.triangle == NONE ? NONE : lamp ? hit.triangle - scene.instances[hit.instance].first
@@ -599,7 +610,11 @@ static __device__ unsigned fcptLightSlot(FKHit hit) {
     return hit.is_point_light ? hookScene().count + 1 + hit.instance_index
         : STRAND(hookScene(), hit.instance_index) ? NONE : key(hookScene(), nativeHit(hit));
 }
-static __device__ unsigned fcptLightHidden(FKHit) { return 0; } // No lamp is hidden from a kind of ray yet
+// The kinds of rays a light is hidden from, a bit each from a diffuse one's on
+static __device__ unsigned fcptLightHidden(FKHit light) {
+    const unsigned slot = used(VEILED) && light.instance_index != NONE ? fcptLightSlot(light) : NONE;
+    return slot != NONE ? hookScene().materials[slot].opaque / VEIL % 16 : 0;
+}
 static __device__ uint4 fcptLightTrail(unsigned j) {
     const unsigned long long trail = hookScene().trails[j];
     return make_uint4(unsigned(trail), unsigned(trail >> 32), 0, 0);
