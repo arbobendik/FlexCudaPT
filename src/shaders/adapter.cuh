@@ -355,6 +355,7 @@ static __device__ SlangMatrix<float, 3, 3> fcptWorldNormals(unsigned instance, u
     const Corners normal = cornerNormals(hookScene().normals, hookScene().instances[instance], triangle);
     return makeMatrix<float, 3, 3>(normal[0], normal[1], normal[2]);
 }
+#ifdef MAPPED_CASTERS
 // A caster's mapped normal and its derivatives along the hit's barycentrics and the length of the segment arriving, as
 // shaded SLOPED on a path arriving along it; of casters whose normal is mapped (MAPPED), else none (vertex normals)
 // Out of line and apart from OptiX's calls, which it would inline into every caller, its arrays on the stack each time
@@ -377,10 +378,13 @@ static __device__ __noinline__ SlangMatrix<float, 4, 4> mappedNormal(const Scene
     }
     return mapped;
 }
+#endif
 static __device__ __forceinline__ bool fcptManifoldNormalUsed() { return NORMALS_SLOPED; }
 static __device__ SlangMatrix<float, 4, 4> fcptManifoldNormal(FKHit hit, float arriving) {
-    if (!NORMALS_SLOPED) return {};
-    return mappedNormal(hookScene(), nativeHit(hit), arriving);
+#ifdef MAPPED_CASTERS
+    if (NORMALS_SLOPED) return mappedNormal(hookScene(), nativeHit(hit), arriving);
+#endif
+    return {};
 }
 static __device__ bool fcptIsManifoldCaster(FKHit hit) {
     if (!used(MANIFOLD) || hit.instance_index == NONE || hit.is_point_light) return false;
