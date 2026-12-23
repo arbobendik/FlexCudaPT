@@ -768,21 +768,26 @@ OP op_OBJECT_INFO(const Shading& x, float3 a) { // Its location, color, alpha, p
         ? make_float3(x.info.color[0], x.info.color[1], x.info.color[2]) : make_float3(1, 1, 1)
         * (output == 2 ? x.info.color[3] : output == 3 ? x.info.index : output == 4 ? x.material : x.info.random);
 }
+// The rays few scenes trace, ambient occlusion's and those past hidden objects (veil), by a direct callable past the
+// pipeline's others (main.cpp); linked, and its stack taken, by scenes with either step alone
+__device__ __forceinline__ float3 apart(const void* rays, bool veil) {
+#if defined(BDPT_MODULE)
+    constexpr unsigned place = 1;
+#elif defined(REGEN_MODULE) || defined(WAVE_MODULE)
+    constexpr unsigned place = 2;
+#else
+    const unsigned place = ((const Scene*)optixGetSbtDataPointer())->apart;
+#endif
+    return optixDirectCall<float3, const void*, unsigned>(place, rays, veil);
+}
 #ifdef EXTENDED
 OP op_TRIANGLE(const Shading& x, float3 a) { return triangled(x.scene, x.point, x.backfacing, int(a.x)); }
-// Its rays by a direct callable past the pipeline's others (main.cpp), as OptiX inlines at each of its calls whatever
-// traces; linked, and its stack taken, by scenes with the step alone
-#if defined(BDPT_MODULE)
-constexpr unsigned OCCLUSION_CALLABLE = 1;
-#elif defined(REGEN_MODULE) || defined(WAVE_MODULE)
-constexpr unsigned OCCLUSION_CALLABLE = 2;
-#else
-constexpr unsigned OCCLUSION_CALLABLE = 4;
-#endif
+// Its rays by the callable apart, as OptiX inlines at each of its calls whatever traces
+struct OcclusionRays { const Scene* scene; const Point* point; float3 from, normal, asked, view; };
 OP op_OCCLUSION(const Shading& x, float3 n, float3 b) { // Its distance, whether its own object alone blocks it, samples
-    return make_float3(1, 1, 1) * optixDirectCall<float, const Scene*, const Point*, float3, float3, float3, float3>(
-        OCCLUSION_CALLABLE, &x.scene, &x.point, x.position, n, b, x.ray.camera && !x.ray.shadow ? x.incoming
-        : make_float3(0, 0, 0));
+    const OcclusionRays rays{&x.scene, &x.point, x.position, n, b, x.ray.camera && !x.ray.shadow ? x.incoming
+        : make_float3(0, 0, 0)};
+    return apart(&rays, false);
 }
 // Width of OSL's derivatives at a hit, as Cycles' compact ray differentials: a camera ray's change over one pixel,
 // across and down, averaged, orthographic its pixel's, perspective its direction's times its length
@@ -1999,11 +2004,10 @@ extern "C" __device__ Shift __direct_callable__regen(const Domain* dom, const Re
 // sin^2 = (k + u) / n, a golden step of azimuth on. Its random numbers are the hit's own, so a replayed or reused path,
 // or a bump's shifted point, reads the same at a hit again; at a camera ray's its direction's too (view), as a pixel of
 // a triangle ten million pixels wide holds few barycentrics. Volumes, the world's box among them, block none
-extern "C" __device__ float __direct_callable__occlusion(const Scene* seen, const Point* shaded, float3 from,
-    float3 normal, float3 asked, float3 view) {
-    if (!used(OCCLUSION)) return 1;
-    const Scene& scene = *seen;
-    const Point& point = *shaded;
+__device__ __forceinline__ float occlusion(const OcclusionRays& rays) {
+    const Scene& scene = *rays.scene;
+    const Point& point = *rays.point;
+    const float3 from = rays.from, normal = rays.normal, asked = rays.asked, view = rays.view;
     const float far = asked.x;
     const bool local = asked.y != 0;
     const int samples = int(asked.z);
@@ -2045,3 +2049,9 @@ extern "C" __device__ float3 __direct_callable__manifold(const FirstParameter<de
 
 // Fraction of the 17 x 17 neighborhood sharing each pixel's sample (Sec. 5): a kernel of passes.cu's, no program
 #include "adapter.cuh"
+extern "C" __device__ float3 __direct_callable__apart(const void* rays, unsigned veil) {
+#ifdef EXTENDED
+    if (used(OCCLUSION) && !veil) return make_float3(1, 1, 1) * occlusion(*(const OcclusionRays*)rays);
+#endif
+    return used(VEILED) ? fcptVeiled(*(const VeiledRays*)rays) : make_float3(1, 1, 1);
+}

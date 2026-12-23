@@ -74,33 +74,52 @@ static __device__ bool fcptCasts(FKHit light) {
     return !light.is_point_light && fcptLightSlot(light) == NONE
         || !(hookScene().materials[fcptLightSlot(light)].opaque & 4);
 }
+// The three questions about objects hidden from kinds of rays, asked of the callable apart: what they let through of a
+// shadow ray or of a sky's light sample, and whether a ray starts within one
+struct VeiledRays {
+    enum { SHADOWED, SKYWARD, INSIDE } asked;
+    FKRay ray; float l; float3 extinction; uint2 filling;
+    unsigned kind, sampled, lobe, depth; float length, width; mutable unsigned random_state;
+};
+static __device__ __forceinline__ float3 fcptVeiled(const VeiledRays& rays) {
+    const Scene& scene = hookScene();
+    const float3 from = rays.ray.origin, toward = rays.ray.unit_direction;
+    const unsigned kind = rays.kind;
+    if (rays.asked == VeiledRays::INSIDE) {
+        float at = 0;
+        for (Hit hit = traverse(scene, from, toward, rays.l, at, NONE, 0, VEILS); hit.triangle != NONE;
+            hit = nextLayer(scene, from, toward, rays.l, at, key(scene, hit), VEILS)) {
+            const unsigned opaque = scene.materials[key(scene, hit)].opaque;
+            if (!(opaque & VEIL << kind / 6) || opaque & 1 || STRAND(scene, hit.instance)) continue;
+            Surface surface;
+            throughApart(scene, hit, smoothNormal(scene, hit), toward, Ray{false, false, LOBE_NONE, 1.0f, at}, surface);
+            if (opaque & 16 || surface.transparency > 0 && !(opaque & OPENED) || encloses(scene, surface, hit.instance))
+                return make_float3(dot(faceNormal(scene, hit), toward) > 0, 0, 0);
+        }
+        return make_float3(0, 0, 0);
+    }
+    const bool sky = rays.asked == VeiledRays::SKYWARD;
+    float3 transmitted;
+    return occluded<true>(scene, from, toward, rays.l, Medium{make_float3(0, 0, 0), rays.extinction}, rays.filling,
+        rays.random_state, sky && kind ? Ray{false, false, rays.sampled, float(rays.depth), rays.length, rays.width}
+        : Ray{rays.lobe == LOBE_NONE, false, rays.lobe, float(rays.depth), rays.length, rays.width}, transmitted, NONE,
+        sky && kind ? fcptSeen(kind) & ~LAMPED : SHADOWS, sky ? 0 : VEIL << kind / 6) ? make_float3(0, 0, 0)
+        : transmitted;
+}
 // What objects hidden from a path's rays of a kind let through of its vertex's shadow ray, of the lobe and depth given
 static __device__ __noinline__ float3 fcptVeilTransmittance(FKRay ray, float l, unsigned kind, unsigned lobe,
     unsigned depth, FKHit light, unsigned random_state) {
     if (!used(VEILED) || light.instance_index != NONE && !fcptCasts(light)) return make_float3(1, 1, 1);
-    float3 transmitted;
-    return occluded<true>(hookScene(), ray.origin, ray.unit_direction, l, Medium{}, make_uint2(NONE, NONE), random_state,
-        Ray{lobe == LOBE_NONE, false, lobe, float(depth), 0.0f}, transmitted, NONE, SHADOWS, VEIL << kind / 6)
-        ? make_float3(0, 0, 0) : transmitted;
+    const VeiledRays rays{VeiledRays::SHADOWED, ray, l, make_float3(0, 0, 0), make_uint2(NONE, NONE), kind, LOBE_NONE,
+        lobe, depth, 0.0f, 0.0f, random_state};
+    return apart(&rays, true);
 }
 // Whether a ray starts within a body, a medium's or a transmitting one, hidden from its kind: the first face of such a
 // one along it is left
 static __device__ __noinline__ bool fcptInsideVeiled(FKRay ray, unsigned kind) {
     if (!used(VEILED)) return false;
-    const Scene& scene = hookScene();
-    float at = 0;
-    for (Hit hit = traverse(scene, ray.origin, ray.unit_direction, 4294967296.0f, at, NONE, 0, VEILS);
-        hit.triangle != NONE;
-        hit = nextLayer(scene, ray.origin, ray.unit_direction, 4294967296.0f, at, key(scene, hit), VEILS)) {
-        const unsigned opaque = scene.materials[key(scene, hit)].opaque;
-        if (!(opaque & VEIL << kind / 6) || opaque & 1 || STRAND(scene, hit.instance)) continue;
-        Surface surface;
-        throughApart(scene, hit, smoothNormal(scene, hit), ray.unit_direction, Ray{false, false, LOBE_NONE, 1.0f, at},
-            surface);
-        if (opaque & 16 || surface.transparency > 0 && !(opaque & OPENED) || encloses(scene, surface, hit.instance))
-            return dot(faceNormal(scene, hit), ray.unit_direction) > 0;
-    }
-    return false;
+    const VeiledRays rays{VeiledRays::INSIDE, ray, 4294967296.0f, {}, {}, kind};
+    return apart(&rays, true).x != 0;
 }
 // A light sample's ray to the sky for the lobe sampled: a diffuse one's a shadow ray, else past what is hidden from its
 // kind, as the ray the lobe sends there
@@ -108,11 +127,9 @@ static __device__ __noinline__ float3 fcptLobeTransmittance(FKRay ray, float3 ex
     unsigned random_state, unsigned depth, unsigned lobe, unsigned sampled, unsigned kind, bool surface, float length,
     float width) {
     if (!used(VEILED)) return make_float3(1, 1, 1);
-    float3 transmitted;
-    return occluded<true>(hookScene(), ray.origin, ray.unit_direction, 4294967296.0f, Medium{make_float3(0, 0, 0),
-        extinction}, filling, random_state, kind ? Ray{false, false, sampled, float(depth), length, width}
-        : Ray{lobe == LOBE_NONE, false, lobe, float(depth), length, width}, transmitted, NONE,
-        kind ? fcptSeen(kind) & ~LAMPED : SHADOWS) ? make_float3(0, 0, 0) : transmitted;
+    const VeiledRays rays{VeiledRays::SKYWARD, ray, 4294967296.0f, extinction, filling, kind, sampled, lobe, depth,
+        length, width, random_state};
+    return apart(&rays, true);
 }
 // FlexLight's geometry offset of a triangle's point at position, along its smooth normal, by its corners' normals' tilt
 // off the face, at least the rounding of a hit reached along dir from distance away, along the shaded normal; that alone
