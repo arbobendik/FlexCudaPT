@@ -3957,6 +3957,48 @@ def filled():
     del os.environ['FLEX_HELD']
     assert numpy.array_equal(view_of(view, bpy.context.evaluated_depsgraph_get()), before), 'viewport after it'
 filled()
+# A scene of several kinds of launches, its lights, ReSTIR's passes and their queued shifts, starts on a
+# card with little more free than it needs, whose stacks are taken once for all kinds: counted for each once more, a reef
+# of 20 GB was refused on a card of 24
+def held_kinds():
+    global scene
+    kept, device, scene, preferences.device = scene, preferences.device, opened('held kinds', (0.2, 0.3, 0.4)), 'OPTIX'
+    scene.flex_samples, scene.flex_restir, scene.flex_denoise = 1, True, False
+    scene.camera = add(bpy.data.cameras.new('held kinds'), (0, 0, 3))
+    shape('held floor', lambda bm: bmesh.ops.create_grid(bm, size=2), (0, 0, 0))
+    glass = shape('held glass', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=32, v_segments=16, radius=0.4),
+        (0, 0, 0.6))
+    for name, value in (('Weight', 1), ('Dispersion Scale', 1), ('Dispersion Abbe Number', 20)):
+        glass.inputs['Transmission ' + name].default_value = value
+    glow = shape('held lamp', lambda bm: bmesh.ops.create_grid(bm, size=0.2), (1, 0, 2)).inputs
+    glow['Emission Color'].default_value, glow['Emission Strength'].default_value = (1, 1, 1, 1), 5
+    ask = lambda what: subprocess.run(('nvidia-smi', '--query-' + what, '--format=csv,noheader,nounits'),
+        stdout=subprocess.PIPE, check=True).stdout.decode().split('\n')
+    held, answer = [], flex.Flex.answer
+    def told(self, *args):  # What the renderer holds of the card, its stacks among it
+        answered = answer(self, *args)
+        held.append(max((int(row.split(',')[1]) for row in ask('compute-apps=pid,used_memory') if row and
+            int(row.split(',')[0]) == self.process.pid), default=0))
+        return answered
+    def others():  # What all but this Blender's renderers take of it
+        own = subprocess.run(('pgrep', '-P', str(os.getpid())), stdout=subprocess.PIPE).stdout.decode().split()
+        return int(ask('gpu=memory.used')[0]) - sum(int(row.split(',')[1]) for row in ask(
+            'compute-apps=pid,used_memory') if row and row.split(',')[0] in own)
+    flex.Flex.answer = told
+    alone, need = render(), max(held)
+    print('CARD several kinds need', need, flush=True)
+    assert need > 500, ('the renderer not found on the card', held)
+    for _ in range(20):  # Until the card's other programs took as much after it as before, which counts as well
+        beside = others()
+        os.environ['FLEX_HELD'] = str(max(int(ask('gpu=memory.free')[0]) - need - 128, 0))
+        with Printed() as said: code.InteractiveInterpreter(dict(render=render, made=(made := []))).runsource(
+            'made.append(render())')
+        if abs(others() - beside) < 32: break
+    assert made and numpy.array_equal(made[0], alone), ('several kinds of launches on a card just large enough', need,
+        said.text)
+    del os.environ['FLEX_HELD']
+    flex.Flex.answer, scene, preferences.device = answer, kept, device
+held_kinds()
 preferences.device = device
 # So does one whose launch failed with little free, as OptiX's first takes its stacks, or less than those it told; not
 # one of another error or with much free, which starts at the next update, its memory named for a launch alone
@@ -10902,6 +10944,19 @@ tree = scene.world.node_tree
 tree.links.new(tree.nodes.new('ShaderNodeVolumeScatter').outputs[0], tree.nodes['World Output'].inputs['Volume'])
 bpy.context.view_layer.update()
 assert len(exported().slots) == 1, 'a world volume alone'
+# And is drawn: absorbing nothing under a sky of 1 it leaves 1
+def empty_fog():
+    global scene
+    kept, device, scene = scene, preferences.device, opened('drawn fog', (1, 1, 1))
+    scene.flex_samples, scene.flex_restir, scene.flex_denoise, scene.cycles.volume_bounces = 64, False, False, 16
+    scene.camera = add(bpy.data.cameras.new('drawn fog'), (0, 0, 0))
+    tree = scene.world.node_tree
+    tree.links.new(tree.nodes.new('ShaderNodeVolumeScatter').outputs[0], tree.nodes['World Output'].inputs['Volume'])
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        seen = render()
+        assert abs(seen - 1).max() < 0.01, ('drawn fog', preferences.device, seen.min(), seen.max())
+    scene, preferences.device = kept, device
+empty_fog()
 
 # White balls one in the other, half translucent and half transparent, under a white sky send on all they get: 1. Every
 # bounce of theirs crosses a wall, a transmission: path traced without diffuse bounces they lose none, nor traced
