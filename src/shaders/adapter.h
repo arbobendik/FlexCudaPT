@@ -101,6 +101,9 @@ static __device__ __forceinline__ bool fcptManifoldNormalUsed();
 static __device__ SlangMatrix<float, 4, 4> fcptManifoldNormal(FKHit hit, float length);
 static __device__ bool fcptIsManifoldCaster(FKHit hit);
 static __device__ unsigned fcptManifoldMaterial(FKHit hit);
+static __device__ __forceinline__ bool fcptAimUsed();
+static __device__ __forceinline__ float fcptAimShare();
+static __device__ __noinline__ float4 fcptAim(float3 origin);
 static __device__ __noinline__ FKHit fcptSampleManifoldCaster(float3 origin, float3 axis, float3 u);
 static __device__ __noinline__ float3 fcptManifoldSegment(FKRay ray, float l, float3* extinction, uint2* filling,
     unsigned random_state, unsigned depth, unsigned lobe, bool surface, float length, float width, FKHit left,
