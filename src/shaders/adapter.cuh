@@ -453,7 +453,7 @@ static __device__ __forceinline__ bool fcptClears(float share) {
 #else
     const unsigned i = guideSlot();
 #endif
-    if (share > 0) atomicAdd(clearSamples() + i, share);
+    if (share > 0) atomicAdd(clearSamples() + i, share * SHARE);
     if (used(GUIDED) && share > 0 && hookScene().guiding) escaped(hookScene(), make_float3(0, 0, 0)); // Its guides end
     return true;
 }
@@ -754,7 +754,7 @@ static __device__ bool fcptStoredDomainInitial(int2 p, unsigned seed, FKDomain* 
         const unsigned t = threadIndex();
         hookScene().deferred[t] = make_float4(1, 1, 1, 1), hookScene().seen[t] = pixelIndex(p);
 #else
-        hookScene().deferred[pixelIndex(p)] = make_float4(1, 1, 1, 1);
+        hookScene().deferred[pixelIndex(p)] = make_float4(1, 1, 1, LATER ? 0 : 1);
 #endif
     }
 #ifdef REGEN_MODULE
@@ -887,14 +887,14 @@ static __device__ __forceinline__ bool fcptRestirUsed() { return hookScene().set
 static __device__ float3 fcptMissed(int2 p, FKDomain dom, float scale) {
     if (dom.spread < 0) return make_float3(0, 0, 0);
     const Scene& scene = hookScene();
-    if (used(FILM)) atomicAdd(clearSamples() + pixelIndex(p), 1.0f / scene.settings.paths);
+    if (used(FILM)) atomicAdd(clearSamples() + pixelIndex(p), SHARE * 1.0f / scene.settings.paths);
     const float3 dir = normalize(dom.x1 - dom.x0);
     float3 seen = environment(scene, dir, {true, false, LOBE_NONE, 1, 0});
     if (used(FILM)) seen = make_float3(0, 0, 0); // No conditional, whose copy turns the compile over without it too
     const unsigned slot = guideSlot();
-    if (used(GUIDED) && scene.guiding) // Its guides: the world's albedo, as Cycles' background, depth the far plane's
+    if (used(GUIDED) && scene.guiding && !LATER) // Its guides: the world's albedo, as Cycles' background, depth the far plane's
         blend(scene, pixelIndex(p), scene.deferred[slot].w == 1, seen, make_float3(0, 0, 0));
-    if (used(DLSS_GUIDED) && scene.guiding && scene.settings.denoise == 3)
+    if (used(DLSS_GUIDED) && scene.guiding && scene.settings.denoise == 3 && !LATER)
         dlssBlend(scene, pixelIndex(p), scene.deferred[slot].w == 1, 0, make_float3(0, 0, 0),
             scene.camera.lens.ortho ? scene.camera.lens.far - scene.camera.lens.near : scene.camera.lens.far
             / along(scene, dir), make_float2(0, 0));
@@ -914,6 +914,7 @@ static __device__ void fcptViewedLight(unsigned item, float3 light) {
     if (scene.lensed) light = light * scene.lensed[i];
 #endif
     float4& told = scene.accumulation[pixels + i];
+    light = light * SHARE;
     atomicAdd(&told.x, light.x), atomicAdd(&told.y, light.y), atomicAdd(&told.z, light.z);
 }
 // Added to the pixel's sum: the initial pass's with its sample counted, the spatial pass's without; through a custom
@@ -930,7 +931,8 @@ static __device__ void addTo(float4* sums, int2 p, float4 color) {
     color = make_float4(color.x * through.x, color.y * through.y, color.z * through.z, color.w);
 #endif
     float4& sum = sums[pixelIndex(p)];
-    sum = make_float4(sum.x + color.x, sum.y + color.y, sum.z + color.z, sum.w + color.w);
+    sum = make_float4(sum.x + color.x * SHARE, sum.y + color.y * SHARE, sum.z + color.z * SHARE,
+        sum.w + (LATER ? 0 : color.w));
 #endif
 }
 static __device__ void fcptAddColor(int2 p, float4 color) { addTo(hookScene().accumulation, p, color); }
