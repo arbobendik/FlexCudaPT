@@ -1861,8 +1861,10 @@ struct VkScene : IScene {
             left.is_point_light != 0 ? lightSlot(left) : left.instance_index != NONE && (!surface
             || left.distance >= MARGIN) ? key(scene, nativeHit(left)) : NONE,
             surface && left.instance_index != NONE ? MARGIN : 0, mask);
-        for (bool first = true; viewed && hit.triangle != NONE && scene.materials[key(scene, hit)].hidden % 2 != 0;
-            first = false) {
+        const uint veil = used(VEILED) && kind <= 18 ? VEIL << kind / 6 : 0;  // Of lamps, one instance all
+        for (bool first = true; (viewed || veil != 0) && hit.triangle != NONE
+            && (viewed && scene.materials[key(scene, hit)].hidden % 2 != 0
+            || (scene.materials[key(scene, hit)].opaque & veil) != 0); first = false) {
             if (first) distance = asfloat(asuint(distance) - 1);
             hit = nextLayer(scene, ray.origin, ray.unit_direction, max_len, distance, first ? NONE : key(scene, hit),
                 mask);
@@ -2140,6 +2142,11 @@ struct VkScene : IScene {
     uint lightSlot(FKHit hit) {
         return hit.is_point_light != 0 ? scene.count + 1 + hit.instance_index
             : used(CURVES) && scene.instances[hit.instance_index].world == STRANDS ? NONE : key(scene, nativeHit(hit));
+    }
+    // The kinds of rays a light is hidden from, a bit each from a diffuse one's on
+    uint lightHidden(FKHit light) {
+        const uint slot = used(VEILED) && light.instance_index != NONE ? lightSlot(light) : NONE;
+        return slot != NONE ? scene.materials[slot].opaque / VEIL % 16 : 0;
     }
     uint4 lightTrail(uint j) {
         const uint64_t trail = scene.trails[j];
