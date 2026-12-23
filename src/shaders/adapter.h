@@ -27,7 +27,7 @@ struct FKSurface {
 };
 struct FKLight { float3 position; float is_area_light; float3 color; float intensity, variance; };
 static __device__ FKHit fcptTraverseInstanceBVH(FKRay ray, bool consider_point_lights, float max_len, bool surface,
-    FKHit left, bool viewed, unsigned kind);
+    FKHit left, bool viewed, unsigned kind, float gone);
 static __device__ __noinline__ float3 fcptShadowTransmittanceIn(FKRay ray, float l, float3 extinction, uint2 filling,
     unsigned random_state, unsigned depth, unsigned lobe, bool surface, float length, float width, FKHit left,
     FKHit light);
