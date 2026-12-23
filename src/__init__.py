@@ -2743,12 +2743,20 @@ def veil(ob):  # The kinds an object or a lamp is hidden from, as bits 10 to 13 
         'visible_' + kind, True))  # The sky's sun and the world's box, stand-ins, from none
 def unread(depsgraph):  # Of the scene's such settings, those it has; motion blur's and passes a final render's alone
     render, layer = depsgraph.scene.render, getattr(depsgraph, 'view_layer', None)
-    texts = ['transparent glass of the film'] * (render.film_transparent
-        and depsgraph.scene.cycles.film_transparent_glass)
+    texts = ['transparent glass of the film'] * (render.film_transparent and depsgraph.scene.cycles.film_transparent_glass)
+    masked = {ob: [f"the holdout of '{ob.name}'"] * (ob.is_holdout or ob.holdout_get(view_layer=layer)) + [
+        f"the shadow catcher '{ob.name}'"] * ob.is_shadow_catcher for ob in (layer.objects if layer else ())
+        if ob.type not in (*BODILESS, 'LIGHT')}  # A holdout's own or its collection's; lamps mark catchers they light
+    if any(masked.values()):  # Of those drawn alone
+        drawn = {instance.object.original for instance in depsgraph.object_instances}
+        texts += [text for ob, said in masked.items() if ob.original in drawn for text in said]
     if depsgraph.mode == 'RENDER':
         texts += [f'the pass {p.name}' for p in (layer.bl_rna.properties if layer else ()) if
             p.identifier.startswith('use_pass_') and not p.default and p.identifier not in PASSES
             and getattr(layer, p.identifier)]
+        if layer:
+            texts += [f"the shader AOV '{aov.name}'" for aov in layer.aovs if aov.is_valid]
+            texts += [f"the light group '{group.name}'" for group in layer.lightgroups]
         viewer = depsgraph.scene.camera  # A panorama's eyes are apart one way for all its directions
         texts += ['spherical stereo'] * bool(render.use_multiview and render.views_format == 'STEREO_3D' and viewer and
             viewer.type == 'CAMERA' and viewer.data.type == 'PANO' and viewer.data.stereo.use_spherical_stereo)
