@@ -1252,13 +1252,14 @@ bool skipped(Scene* scene, RayQuery<RAY_FLAG_NONE> query, uint skip) {
         && scene.instances[query.CandidateInstanceIndex()].key + query.CandidatePrimitiveIndex() == skip;
 }
 // Distance of a candidate: a triangle's, or a strand segment's met before t; -1 if missed or next to skip
-float candidate(Scene* scene, inout RayQuery<RAY_FLAG_NONE> query, uint skip, float t, inout float2 uv) {
+float candidate(Scene* scene, inout RayQuery<RAY_FLAG_NONE> query, uint skip, float t, inout float2 uv,
+    float gone = 0) {
     const uint instance = query.CandidateInstanceIndex(), primitive = query.CandidatePrimitiveIndex();
     if (triangular(query)) return query.CandidateTriangleRayT();
     if (scene.instances[instance].world == LAMPS) { // A lamp, as the walk meets it
         float4* lamp = scene.lamps + 4 * primitive;
         const float s = rayLight({lamp[0].xyz, 0, float3(0), 0, lamp[0].w}, lamp[1], lamp[2],
-            FKRay(query.CandidateObjectRayOrigin(), query.CandidateObjectRayDirection()), t);
+            FKRay(query.CandidateObjectRayOrigin(), query.CandidateObjectRayDirection()), t, gone);
         return s > query.RayTMin() && s < t ? s : -1;
     }
     const uint point = scene.segments[2 * (scene.instances[instance].first + primitive)];
@@ -1268,9 +1269,10 @@ float candidate(Scene* scene, inout RayQuery<RAY_FLAG_NONE> query, uint skip, fl
 }
 
 // Nearest hit of a ray within far and its distance, NONE on a miss
-// Rays start past near; leaving the skipped triangle, back by near, to keep triangles there
+// Rays start past near; leaving the skipped triangle, back by near, to keep triangles there. Gone: how far the ray came
+// straight from the surface it left last, which a soft lamp's disk faces; not past a lamp hidden from the ray (nextLayer)
 Hit traverse(Scene* scene, float3 origin, float3 direction, float far, inout float distance, uint skip = NONE,
-    float near = 1e-4f, uint mask = 255 & ~LAMPED) {
+    float near = 1e-4f, uint mask = 255 & ~LAMPED, float gone = 0) {
     const float back = skip == NONE || skip > scene.count ? 0 : near;
     // Every candidate but the skipped triangle committed
     RayQuery<RAY_FLAG_NONE> query;
@@ -1280,7 +1282,7 @@ Hit traverse(Scene* scene, float3 origin, float3 direction, float far, inout flo
     float2 uv = float2(0, 0);
     while (query.Proceed()) {
         const float t = candidate(scene, query, skip, query.CommittedStatus() == COMMITTED_NOTHING ? far + back
-            : query.CommittedRayT(), uv);
+            : query.CommittedRayT(), uv, max(gone - back, 0.0f));
         if (t >= 0 && !skipped(scene, query, skip))
             if (triangular(query)) query.CommitNonOpaqueTriangleHit();
             else query.CommitProceduralPrimitiveHit(t);
@@ -1812,13 +1814,13 @@ struct VkScene : IScene {
     // Nearest hit, from past a surface's margin or from a medium's vertex or a lamp; from the camera past hidden layers;
     // the lamps but one left
     FKHit traverseInstanceBVH(FKRay ray, bool consider_point_lights, float max_len, bool surface, FKHit left,
-        bool viewed, uint kind) {
+        bool viewed, uint kind, float gone) {
         const uint mask = seen(kind);
         float distance = 0;
         Hit hit = traverse(scene, ray.origin, ray.unit_direction, max_len, distance,
             left.is_point_light != 0 ? lightSlot(left) : left.instance_index != NONE && (!surface
             || left.distance >= MARGIN) ? key(scene, nativeHit(left)) : NONE,
-            surface && left.instance_index != NONE ? MARGIN : 0, mask);
+            surface && left.instance_index != NONE ? MARGIN : 0, mask, gone);
         const uint veil = used(VEILED) && kind <= 18 ? VEIL << kind / 6 : 0;  // Of lamps, one instance all
         for (bool first = true; (viewed || veil != 0) && hit.triangle != NONE
             && (viewed && scene.materials[key(scene, hit)].hidden % 2 != 0
