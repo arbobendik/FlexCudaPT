@@ -2297,7 +2297,7 @@ struct VkScene : IScene {
     // Past cutouts and clear panes of IOR 1 a transparent film shows no sky either, counting the share they let through
     [ForceInline] bool clears(float share) {
         if (!used(FILM)) return false;
-        if (share > 0) clearSamples()[index(initialPixel)] += share;
+        if (share > 0) clearSamples()[index(initialPixel)] += share * launchShare();
         return true;
     }
     [ForceInline] bool manifoldUsed() { return used(MANIFOLD); }
@@ -2370,9 +2370,13 @@ struct VkScene : IScene {
     // starting guesses asked, the first by the walk's own seed
     float3 manifoldCallable(ManifoldVertex v, uint seed, float3 throughput, float3 spectral_weight) {
         float3 sum = float3(0);
-        for (uint k = 0; k < scene.settings.manifold; ++k)
+        uint first = 0, guesses = scene.settings.manifold;
+#ifdef MAPPED_CASTERS
+        if (launch.guesses != 0) first = launch.guess, guesses = launch.guesses;
+#endif
+        for (uint k = first; k < first + guesses; ++k)
             sum += manifoldSample(this, v, seed + k * 0x9e3779b9u, throughput, spectral_weight);
-        return sum / float(scene.settings.manifold);
+        return sum / float(guesses);
     }
     bool manifoldRefound(ManifoldTrail trail, float3 light, FKHit lit, uint seed) {
         return manifoldAgain(this, trail, light, lit, seed);
@@ -2714,7 +2718,7 @@ struct VkScene : IScene {
     float3 missed(int2 p, FKDomain dom, float scale) {
         if (dom.spread < 0) return float3(0, 0, 0);
         if (used(FILM)) {
-            clearSamples()[index(p)] += 1.0f / scene.settings.paths;
+            clearSamples()[index(p)] += launchShare() / scene.settings.paths;
             return float3(0, 0, 0);
         }
         return environment(scene, normalize(dom.x1 - dom.x0), Ray(true, false, LOBE_NONE, 1, 0)) / scene.settings.paths;
@@ -2724,7 +2728,7 @@ struct VkScene : IScene {
     void viewedLight(uint item, float3 light) {
         const uint i = index(initialPixel);
         const float3 through = scene.lensed != nullptr ? scene.lensed[i] : float3(1, 1, 1);
-        scene.accumulation[scene.width * scene.height + i].xyz += light * through;
+        scene.accumulation[scene.width * scene.height + i].xyz += light * through * launchShare();
     }
     // What light parts by past dispersive glass, a pixel's sum each, then a transparent film's clear samples
     float4* partings() { return scene.accumulation + (used(PASSED) ? 2 : 1) * scene.width * scene.height; }
@@ -2737,7 +2741,7 @@ struct VkScene : IScene {
         for (uint k = 0; k < 4; ++k) atomicAddFloat(sum + k, color[k]);
 #else
         const float3 through = scene.lensed != nullptr ? scene.lensed[index(p)] : float3(1, 1, 1);
-        sums[index(p)] += float4(color.xyz * through, color.w);
+        sums[index(p)] += float4(color.xyz * through * launchShare(), launchLater() ? 0 : color.w);
 #endif
     }
     void addColor(int2 p, float4 color) { addTo(scene.accumulation, p, color); }
@@ -2927,8 +2931,29 @@ void denoise(uint3 p, uint3 size, Scene* scene) {
 
 // A pass's record: its raygen program's number, then its scene
 struct Record { uint program; uint header[7]; Scene scene; };
-struct Launch { Record* record; uint width, height, depth; };
+struct Launch { // Of SMS's starting guesses those of its launch, from guess on, 0 for all; each launch along the same paths
+    Record* record; uint width, height, depth;
+#ifdef MAPPED_CASTERS
+    uint guess, guesses;
+#endif
+};
 [[vk::push_constant]] Launch launch;
+// The share of a sample a launch gives, that of the starting guesses it runs of all; whether it is one past the first,
+// which alone counts the sample
+float launchShare() {
+#ifdef MAPPED_CASTERS
+    return launch.guesses != 0 ? float(launch.guesses) / launch.record.scene.settings.manifold : 1;
+#else
+    return 1;
+#endif
+}
+bool launchLater() {
+#ifdef MAPPED_CASTERS
+    return launch.guess != 0;
+#else
+    return false;
+#endif
+}
 
 // The launch's raygen program at its index; a group's threads in a row for launches one high, its workgroups in rows of
 // ROW_GROUPS
