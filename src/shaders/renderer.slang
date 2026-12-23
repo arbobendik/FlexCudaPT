@@ -782,6 +782,7 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
 bool frosted() { return used(ROUGH_GLASS); }
 bool sheeted() { return used(THIN); } // For fkThinUsed past the namespace, where the macro finds no names
 bool matte() { return used(ROUGH_DIFFUSE); } // For fkRoughDiffuseUsed
+bool relieved() { return used(RELIEF); } // For fkReliefUsed
 #define PANORAMIC(projection) (used(PANORAMA) && projection.type != 0)
 #define CASE(code) case code: if (!used(code)) break;
 // An operation on a and b, each on the stack, the step's own value or read from a slot; the n on the stack replaced
@@ -1913,13 +1914,7 @@ struct VkScene : IScene {
             lamp.triangle - scene.instances[lamp.instance].first, 0, 1, t), dom.width, dom.spread, dom.raster) : own;
     }
     bool veiledUsed() { return used(VEILED); }
-    bool reliefUsed() {
-#ifdef BDPT_ENTRY
-        return false;
-#else
-        return used(RELIEF);
-#endif
-    }
+    bool reliefUsed() { return used(RELIEF); }
     // The visibility bits of a ray by the last bounce of its path, 0 a diffuse one, 6 glossy, 12 transmitted, 18 a
     // volume's, past them the camera's: of all but the objects hidden from it
     uint seen(uint kind) { return used(VEILED) && kind <= 18 ? KINDS << kind / 6 | LAMPED : 255; }
@@ -2157,12 +2152,13 @@ struct VkScene : IScene {
         FKSurface surface = walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
             ray), position, init_random_state, dir, hit.distance);
         surface.closure_offset = first, surface.closure_count = count;
-        // Bumps stand for their relief to path tracing alone, those of a mix where no closure passes light or is metal
+        // Bumps stand for their relief, those of a mix where no closure passes light or is metal
         if (reliefUsed() && any(surface.smooth_n != n) && !(used(HAIR) && dot(surface.hair, surface.hair) > 0)) {
             surface.relief_n = n;
             if (used(CLOSURES)) for (uint k = 0; k < surface.closure_count; ++k) {
                 const Material closure = scene.closures[surface.closure_offset + k].material;
-                if (closure.metallic > 0 || closure.transmission > 0 || isTranslucent(closure)) surface.relief_n = float3(0);
+                if (closure.metallic > 0 || closure.transmission > 0 || rgb_to_greyscale(closure.translucent) > 0)
+                    surface.relief_n = float3(0);
             }
         }
         return surface;
@@ -2720,6 +2716,7 @@ export public float fkClosureWeight(uint offset, uint k) { return fcpt.launch.re
 export public bool fkRoughGlassUsed() { return fcpt.frosted(); }
 export public bool fkThinUsed() { return fcpt.sheeted(); } // Whether some surface is a thin sheet
 export public bool fkRoughDiffuseUsed() { return fcpt.matte(); } // Whether some surface's diffuse is rough
+export public bool fkReliefUsed() { return fcpt.relieved(); } // Whether some surface's normal is a bump's
 export public uint fkBlueNoiseSize() {
     const uint size = fcpt.launch.record.scene.noiseSize;
     return size != 0 ? size : 512;

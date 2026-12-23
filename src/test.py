@@ -4796,6 +4796,9 @@ def replayed():  # A kept engine's rows taken again
         source = nodes.new('ShaderNodeTexNoise' if x < 0 else 'ShaderNodeTexImage')
         if x > 0: source.image = image
         material.node_tree.links.new(source.outputs['Color'], nodes['Principled BSDF'].inputs['Base Color'])
+        if x < 0:  # Bumped too, which its row alone tells the shaders
+            material.node_tree.links.new(source.outputs[0], (bump := nodes.new('ShaderNodeBump')).inputs['Height'])
+            material.node_tree.links.new(bump.outputs[0], nodes['Principled BSDF'].inputs['Normal'])
     principled = bpy.data.materials['replayed image'].node_tree.nodes['Principled BSDF']
     class Exporter:  # A kept engine without a renderer: its scene piped into its requests, exported anew by itself
         start, visible, requests, denoising = Viewport.engine.start, (), None, 0  # Its views not denoised
@@ -10234,7 +10237,8 @@ preferences.device = device
 
 # A white bumped plane under a sun 3 degrees over the horizon gives back the light it receives, no more: ripples of slopes
 # up to 0.6 light a small white card facing the plane by all the plane sends up, pi of the sun's light on it, so that the
-# card reads 1; path traced, on both devices
+# card reads 1; path traced and bidirectionally, on both devices, also in a frame where another material's value alone
+# changed, whose export takes the plane's row from the last frame's
 def low_sun():
     global scene
     shown, kept = scene, bpy.context.window.scene
@@ -10257,12 +10261,21 @@ def low_sun():
         for output, input in ((place.outputs['Position'], apart.inputs[0]), (apart.outputs['X'], scaled.inputs[0]),
                 (scaled.outputs[0], wave.inputs[0]), (wave.outputs[0], bump.inputs['Height']),
                 (bump.outputs[0], white.inputs['Normal'])): tree.links.new(output, input)
-    read = []
+    other = shape('low sun other', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, -5)).inputs['Roughness']
+    for scene.frame_end in (1, 2):  # Below the plane, unseen
+        other.default_value = scene.frame_end / 4
+        other.keyframe_insert('default_value', frame=scene.frame_end)
+    read, was, fell = [], module['Flex'].answer, set()  # Why any was path traced where asked bidirectionally
+    module['Flex'].answer = lambda self, *args: (fell.update(self.fallen), was(self, *args))[1]
     for preferences.device in ('OPTIX', 'VULKAN'):
-        read.append((module['device'](), float(render().mean())))
-        print('LOW SUN', *read[-1], 'due 1', flush=True)
-    preferences.device, scene, bpy.context.window.scene = device, shown, kept
-    assert all(abs(seen - 1) < 0.02 for _, seen in read), ('low sun', read)
+        for scene.flex_light_paths in (False, True):
+            bpy.ops.render.render(animation=True, scene=scene.name)
+            for frame in (1, 2):
+                seen = numpy.array(bpy.data.images.load(scene.render.frame_path(frame=frame)).pixels).reshape(-1, 4)
+                read.append((module['device'](), scene.flex_light_paths, frame, float(seen[:, :3].mean())))
+                print('LOW SUN', *read[-1], 'due 1', flush=True)
+    module['Flex'].answer, preferences.device, scene, bpy.context.window.scene = was, device, shown, kept
+    assert not fell and all(abs(seen - 1) < 0.02 for *_, seen in read), ('low sun', fell, read)
 low_sun()
 
 # What an animation changes of a lamp's shadow, of an object's hiding and color and of a material's pass index, which
