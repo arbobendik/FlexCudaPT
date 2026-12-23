@@ -1972,6 +1972,24 @@ struct VkScene : IScene {
         return occluded(scene, ray.origin, ray.unit_direction, l, medium, filling, state, Ray(lobe == LOBE_NONE, false,
             lobe, float(depth), 0.0f), transmitted, NONE, SHADOWS, VEIL << kind / 6) ? float3(0) : transmitted;
     }
+    // Whether a ray starts within a body, a medium's or a transmitting one, hidden from its kind: the first face of such
+    // a one along it is left
+    [noinline] bool insideVeiled(FKRay ray, uint kind) {
+        if (!used(VEILED)) return false;
+        float at = 0;
+        for (Hit hit = traverse(scene, ray.origin, ray.unit_direction, POW32, at, NONE, 0, VEILS); hit.triangle != NONE;
+            hit = nextLayer(scene, ray.origin, ray.unit_direction, POW32, at, key(scene, hit), VEILS)) {
+            const uint opaque = scene.materials[key(scene, hit)].opaque;
+            if ((opaque & VEIL << kind / 6) == 0 || (opaque & 1) != 0
+                || used(CURVES) && scene.instances[hit.instance].world == STRANDS) continue;
+            const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, smoothNormal(scene,
+                hit), ray.unit_direction, Ray(false, false, LOBE_NONE, 1.0f, at));
+            if ((opaque & 16) != 0 || surface.transparency > 0 && (opaque & OPENED) == 0
+                || encloses(scene, surface, hit.instance))
+                return dot(faceNormal(scene, hit), ray.unit_direction) > 0;
+        }
+        return false;
+    }
     // Transmittance toward the light, zero if blocked
     float3 shadowTransmittanceIn(FKRay ray, float l, float3 extinction, uint2 filling, uint random_state, uint depth,
         uint lobe, bool surface, float length, float width, FKHit left, FKHit light) {
