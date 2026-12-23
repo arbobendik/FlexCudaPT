@@ -10206,13 +10206,14 @@ for preferences.device in ('OPTIX', 'VULKAN'):
 scene.render.resolution_x = scene.render.resolution_y = SIZE
 # Glass whose normal reads Is Shadow Ray exports and keeps its caustic, a path's; and 1.5 mm off the floor a bump's own
 # slope is met, a tilt of 0.3 that turns the lamp's light, not the third of it that half a step gives there
-links.new((asked := nodes.new('ShaderNodeLightPath')).outputs['Is Shadow Ray'], (less := nodes.new('ShaderNodeMath')).inputs[1])
+less = nodes.new('ShaderNodeMath')
+links.new(nodes.new('ShaderNodeLightPath').outputs['Is Shadow Ray'], less.inputs[1])
 less.operation, less.inputs[0].default_value = 'SUBTRACT', 1
 links.new(less.outputs[0], bent.inputs['Strength'])
 tilted = shape('guesses tilt', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0.0015))
 tilted.inputs['Transmission Weight'].default_value, tilted.inputs['Roughness'].default_value = 1, 0.05
-place, apart, slope, bump = [tilted.id_data.nodes.new(f'ShaderNode{kind}') for kind in ('TexCoord', 'SeparateXYZ', 'Math',
-    'Bump')]
+place, apart, slope, bump = [tilted.id_data.nodes.new(f'ShaderNode{kind}')
+    for kind in ('TexCoord', 'SeparateXYZ', 'Math', 'Bump')]
 slope.operation, slope.inputs[1].default_value, bump.inputs['Distance'].default_value = 'MULTIPLY', 0.3, 1
 bump.inputs['Strength'].default_value = 1
 for output, input in ((place.outputs['Object'], apart.inputs[0]), (apart.outputs['X'], slope.inputs[0]),
@@ -10224,7 +10225,8 @@ for shown, hid in (('waves', 'tilt'), ('tilt', 'waves')):
         means = []
         for scene.flex_manifold, scene.flex_samples in ((False, 4096), (True, 256)): means.append(render().mean())
         print('MAPPED CAUSTIC', shown, preferences.device, *means, flush=True)
-        assert numpy.isclose(*means, rtol=0.02), ('caustic of a normal by ray kind, or near', shown, preferences.device, means)
+        assert numpy.isclose(*means, rtol=0.02), ('caustic of a normal by ray kind, or near', shown,
+            preferences.device, means)
 links.remove(bent.inputs['Strength'].links[0])
 bpy.data.objects['guesses tilt'].hide_render = True
 # Under a fine relief a caustic's trials end before they find it again, and the paths that meet the lamp bring what is
@@ -10252,7 +10254,8 @@ for shown, hid, veiled in (('waves', 'facets', False), ('facets', 'waves', False
         scene.render.use_persistent_data = False
         render()
         scene.render.use_persistent_data = True
-        for scene.flex_manifold, scene.flex_samples in ((False, 4096), (True, 1024)):
+        # Off, on, then off again in what was exported on
+        for scene.flex_manifold, scene.flex_samples in ((False, 4096), (True, 1024), (False, 4096)):
             began = time.time()
             while True:  # Until the wave module it began walks the view, each time anew
                 scene.camera.data.angle += 1e-5
@@ -10261,8 +10264,8 @@ for shown, hid, veiled in (('waves', 'facets', False), ('facets', 'waves', False
                 means.pop()
                 time.sleep(2)
         print('CAPPED CAUSTIC', shown, veiled, preferences.device, wave, answers[-1][1], *means, flush=True)
-        assert numpy.isclose(*means, rtol=0.02) and (answers[-1][1] > 0) == (wave == '8'), ('caustic of a fine relief',
-            shown, veiled, preferences.device, wave, answers[-1], means)
+        assert numpy.allclose(means, means[0], rtol=0.02) and (answers[-1][1] > 0) == (wave == '8'), (
+            'caustic of a fine relief', shown, veiled, preferences.device, wave, answers[-1], means)
 os.environ.pop('FLEX_WAVE')
 scene.render.use_persistent_data, flex.Flex.answer = False, untapped
 preferences.device = device
