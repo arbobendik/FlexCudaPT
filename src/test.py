@@ -587,6 +587,22 @@ strands = bpy.data.node_groups.new('passing strands', 'GeometryNodeTree')
 strands.nodes.new('GeometryNodeMeshToCurve')
 shy.modifiers.new('passing strands', 'NODES').node_group = strands
 bordered('strands of geometry nodes', True)
+strands.nodes.clear()
+strands.nodes.new('GeometryNodeVolumeCube')
+bordered('a volume of geometry nodes', True)
+strands.nodes.clear()
+glowing = matte.node_tree.nodes.new('ShaderNodeVolumeCoefficients')
+matte.node_tree.links.new(glowing.outputs[0], matte.node_tree.nodes['Material Output'].inputs['Volume'])
+bordered('a volume of one density in glass', False)
+glowing.inputs['Emission Coefficients'].default_value = 0, 0, 1
+bordered('a volume that emits', True)
+matte.node_tree.nodes.remove(glowing)
+pane['Transmission Weight'].default_value, passing.flex_manifold = 0, True
+bordered('caustics without glass', False)
+pane['Subsurface Weight'].default_value = 1
+bordered('wax with caustics', True)
+passing.flex_manifold = False
+bordered('wax without', False)
 preferences.property_unset('device')
 # A Sky Texture's sun and a world's volume, whose box and lamp are the export's own, no objects of Blender's, export
 for kind, input, node_input in (('ShaderNodeTexSky', 'Background', 'Color'), ('ShaderNodeVolumeScatter', 'World Output',
