@@ -2414,6 +2414,7 @@ struct VkScene : IScene {
         scene.accumulation[index(p)] += float4(color.xyz * through, color.w);
 #endif
     }
+    float4 sceneSphere() { return float4(scene.sphereCenter, scene.sphereRadius); }
 #ifdef BDPT_ENTRY
     // A light path's vertex p connected to the camera (t = 1), as adapter.cuh's fcptSampleCamera
     CameraSample sampleCamera(float3 p, float2 u) {
@@ -2457,7 +2458,6 @@ struct VkScene : IScene {
         float* sum = (float*)(scene.accumulation + index(p));
         for (uint k = 0; k < 3; ++k) atomicAddFloat(sum + k, value[k]);
     }
-    float4 sceneSphere() { return float4(scene.sphereCenter, scene.sphereRadius); }
     uint4 bdptLights() { return uint4(scene.starts[0], scene.starts[1], scene.starts[2], scene.starts[3]); }
     // An emitter by u over the CDF of their power, and a slot's share of it, as adapter.cuh's
     uint bdptPick(float u) {

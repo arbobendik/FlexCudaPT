@@ -385,6 +385,12 @@ static __device__ __forceinline__ bool fcptSubsurfaceUsed() { return used(SUBSUR
 static __device__ __forceinline__ bool fcptMediaUsed() { return used(DENSE); }  // Folding them out where none is
 static __device__ __forceinline__ bool fcptRoughGlassUsed() { return used(ROUGH_GLASS); }
 static __device__ __forceinline__ bool fcptRoughDiffuseUsed() { return used(ROUGH_DIFFUSE); }
+// The sphere about the scene's triangles and strands (main.cpp's boundingSphere): its center and radius,
+// 0 where neither a bidirectional view nor a flat lamp asks for it
+static __device__ float4 fcptSceneSphere() {
+    const Scene& scene = hookScene();
+    return make_float4(scene.sphereCenter.x, scene.sphereCenter.y, scene.sphereCenter.z, scene.sphereRadius);
+}
 // Whether the walk shades a light sample's emitter only once its shadow ray lets light through: on OptiX, where many
 // emitters each shaded before the test cost more than the test's branch
 static __device__ __forceinline__ constexpr bool fcptShadowFirst() { return true; }
@@ -942,11 +948,6 @@ static __device__ float fcptBdptShare(unsigned j) { return j == NONE ? 0 : hookS
 // The most bounces a lamp's light takes, NONE without a limit: one more in its material's bits from 15 on
 static __device__ unsigned fcptLampLimit(unsigned index) {
     return (hookScene().materials[hookScene().count + 1 + index].opaque >> 15) - 1;
-}
-// The sphere about the scene's triangles and strands (main.cpp's boundingSphere): its center and radius
-static __device__ float4 fcptSceneSphere() {
-    const Scene& scene = hookScene();
-    return make_float4(scene.sphereCenter.x, scene.sphereCenter.y, scene.sphereCenter.z, scene.sphereRadius);
 }
 // A light path's contribution to the pixel at raster, of the 1 px box filter the camera's jitter draws: added to its
 // sum, its samples not counted, as every pixel's sample traces one light path
