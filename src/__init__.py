@@ -1236,6 +1236,9 @@ def mapped(expression, change, memo):  # The expression, or a surface, its parts
 def moved_to(expression, point, memo, leaf='UV'):  # The expression, or a surface, with its UV (or another leaf) at the
     return mapped(expression, lambda e: point if e[0] == leaf else None, memo)  # point
 
+def met(expression, shadow):  # The expression, or a surface, as shadow rays read it, or with 0 as all others do
+    return fold(mapped(expression, lambda e: shadow if e[0] == 'LIGHT_PATH' and e[1] == 1 else None, {}))
+
 def alpha_reads(expression, seen=None):  # Image samples whose alpha contributes to the resolved surface, each part
     seen = set() if seen is None else seen  # shared entered once
     if id(expression) in seen: return
@@ -3344,6 +3347,12 @@ def shade(material, program, filler=False):
     # Its closures, where its Mix and Add Shaders keep more than one of weight not 0: each one's surface and weight
     # programs first, which the CLOSURES steps starting its own program name, with their count
     mixed = weighed(closures(output.inputs['Surface']) if output and not filler else ())
+    # Where shadow rays meet one closure alone, whole, and all others one, as by Is Shadow Ray, the row blended by those
+    # weights is each one's for its rays: no mix, its normal the others', so that glass so mixed can cast caustics
+    lone = lambda shadow: sorted(-1 if isinstance(weight, tuple) else float(triple(weight)[0]) for weight in (met(
+        weight, shadow) for weight, *_ in mixed)) == [*[0] * (len(mixed) - 1), 1]
+    if len(mixed) > 1 and not any(len(part) > 20 and part[20] for _, part, _ in mixed) and lone(0) and lone(1):
+        mixed, attribute[0] = (), met(attribute[0], 0)
     prefix, shut = [], True  # Shut: every closure opaque, a shadow ray then passing none of the mix
     for weight, part, alpha in mixed if len(mixed) > 1 else ():
         parts = composed(displaced(part))[1]
@@ -4095,13 +4104,16 @@ class Flex(bpy.types.RenderEngine):
             scalar = lambda k: (lambda x: None if isinstance(x, tuple) else numpy.float32(triple(x)[0]))(
                 plain[k][1] if isinstance(plain[k], tuple) and plain[k][0] == 'ROUGH_DIFFUSE' else plain[k])
             opaque = scalar(9) == 1 and (scalar(6) not in (None, 1) or scalar(5) == 0) and (not prefix or shut)
+            hints[first] = max(emitted, 1e-6 if isinstance(surface[4], tuple) else 0)
             solid = opaque and scalar(5) == 0 and not any(len(surface) > k and marks(surface[k], name)
                 for k, name in ((13, 'TRANSLUCENT'), (20, 'HAIR')))
             # A caster of manifold sampling, whose paths through it the walk drops for SMS's: only where SMS evaluates
             # the very BSDF the walk would there, whatever the point: one closure covering whole, of transmission,
             # ior, dispersion and low roughness constant, isotropic and uncoated, its normal its mesh's or mapped or bumped
             # by steps the renderer differentiates, reading of the Light Path the camera's and shadow rays' flags and the
-            # ray's length alone: SMS sums x's lobes, their kinds
+            # ray's length alone: SMS sums x's lobes, their kinds; as paths meet it, whatever shadow rays do
+            if any(e[0] == 'LIGHT_PATH' and e[1] == 1 for e in walked(surface)):
+                surface, plain = met(surface, 0), met(plain, 0)
             glassy = (not prefix and scalar(9) == 1 and scalar(5) not in (None, 0) and scalar(6) not in (None, 1)
                 and scalar(3) is not None and scalar(3) <= 0.15 and isinstance(surface[0], tuple)
                 and not (len(surface) > 16 and marks(surface[16], 'ANISOTROPIC'))
@@ -4122,7 +4134,6 @@ class Flex(bpy.types.RenderEngine):
                 sloped = all(not code & KEEP or code >> 13 & 31 < SLOPE_SLOTS for code, *_ in ops[first:end + 1])
                 if sloped: ops[end] = (ops[end][0] | LAST, *ops[end][1:])
             caster = glassy and (unbent or sloped)
-            hints[first] = max(emitted, 1e-6 if isinstance(surface[4], tuple) else 0)
             return hints[first], first, int(opaque) | (CASTER * int(caster)) | (128 * int(solid)) | (
                 MAPPED * int(sloped))
         rows = {None: program(GRAY)}  # Rows of the surface each material renders; an empty slot renders gray
