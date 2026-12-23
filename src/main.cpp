@@ -482,6 +482,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             || params.ops[THIN >> 6] >> (THIN & 63) & 1 // Or a frosted sheet
             || params.ops[MANIFOLD >> 6] >> (MANIFOLD & 63) & 1;
     };
+    const auto mapped = [](const Params& params) { // A caster of a mapped normal: programs with its derivatives
+        return params.ops[MAPPED_CASTER >> 6] >> (MAPPED_CASTER & 63) & 1;
+    };
     const auto begin = [&](Tier& tier) { // Its module created: its compile's first task
         const OptixModuleCompileBoundValueEntry bound{0, sizeof(tier.params.ops), &tier.params}; // Not the noise side
         const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
@@ -491,8 +494,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         const bool quick = tier.quick || has(tier.params, DEEP); // Whose programs need the stand-in's larger memory
         const unsigned char* ptx[2][2] = {{build_shaders_ptx, build_standin_ptx}, {build_extended_ptx,
             build_extended_standin_ptx}};
-        const unsigned lengths[2][2] = {{build_shaders_ptx_len, build_standin_ptx_len}, {build_extended_ptx_len,
+        unsigned lengths[2][2] = {{build_shaders_ptx_len, build_standin_ptx_len}, {build_extended_ptx_len,
             build_extended_standin_ptx_len}};
+        if (mapped(tier.params)) // Its own, of as much memory
+            ptx[1][0] = ptx[1][1] = build_mapped_ptx, lengths[1][0] = lengths[1][1] = build_mapped_ptx_len;
+        // Of both marks the step's, without caustics through mapped glass, until the scene's native one
         if (step) ptx[1][0] = ptx[1][1] = build_extended_standin_occlusion_ptx; // Which alone has it, of as much
         const unsigned length = step ? build_extended_standin_occlusion_ptx_len : lengths[rare][quick];
         CHECK(optixModuleCreateWithTasks(context, &options, &compile, tier.ptx.empty()
@@ -663,6 +669,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         Tier::Wave& w = tier.waves[restir];
         const bool native = !tier.ptx.empty(), rare = extended(tier.params);
         if (w.module || w.failed || !native && occludes(tier.params)) return;
+        if (!native && mapped(tier.params)) { // No such program is built in: the scene's native one alone waves
+            w.failed = true;
+            return;
+        }
         ++waveModules;
         const char* ptx = native ? tier.wavePtx.data() : (const char*)(rare ? build_extended_wave_ptx : build_wave_ptx);
         const size_t length = native ? tier.wavePtx.size() : rare ? build_extended_wave_ptx_len : build_wave_ptx_len;
@@ -974,11 +984,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         CHECK(cuTexObjectCreate(&scene.noiseTexture, &resource, &texture, nullptr));
         release((CUdeviceptr)scene.noise), scene.noise = nullptr;
     };
-    bool hasManifold = false;
-    const auto manifolded = [](Params params, bool has, unsigned mode) {
-        const bool on = has && mode != 0;
-        params.ops[MANIFOLD >> 6] = params.ops[MANIFOLD >> 6] & ~(1ull << (MANIFOLD & 63))
-            | (unsigned long long)on << (MANIFOLD & 63);
+    bool hasManifold = false, hasMapped = false;
+    const auto manifolded = [&](Params params, unsigned mode) {
+        for (const auto [code, has] : {std::pair(unsigned(MANIFOLD), hasManifold), {MAPPED_CASTER, hasMapped}})
+            params.ops[code >> 6] = params.ops[code >> 6] & ~(1ull << (code & 63))
+                | (unsigned long long)(has && mode != 0) << (code & 63);
         return params;
     };
 #ifndef VK_VERSION_1_0
@@ -1052,7 +1062,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             lock.unlock();
             // Its module from the stand-in PTX, quicker, stands in once its own's first task ran (one OptiX's cache
             // holds is taken at once)
-            if (tiered && !occludes(next) && !compiled(special->module))
+            // A caster of a mapped normal has none, whose caustics it would leave out: its own awaited
+            if (tiered && !occludes(next) && !mapped(next) && !compiled(special->module))
                 interim = new Tier{.params = next, .quick = true}, give(begin(*interim));
             if (interim && compiled(special->module)) retiring.push_back(std::exchange(interim, nullptr)); // Not needed
             if (interim) finish(*interim), linked(*interim);
@@ -1218,6 +1229,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             });
             hasManifold = std::any_of(loaded.materials.begin(), loaded.materials.end(),
                 [](const Material& m) { return (m.opaque & MANIFOLD_CASTER) != 0; });
+            hasMapped = std::any_of(loaded.materials.begin(), loaded.materials.end(),
+                [](const Material& m) { return (m.opaque & MAPPED) != 0; });
             if (!scene.noiseSize) noised(512); // Its prepass, the first scene's: the default side, or a request's later
             // The piped texels in a buffer of so many: the room past them, zeroed, or none
             const auto room = [&](size_t texels) {
@@ -1371,7 +1384,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             request.view.outputHeight = request.view.height;
 #endif
         {
-            Params next = manifolded(special->params, hasManifold, request.view.settings.manifold);
+            Params next = manifolded(special->params, request.view.settings.manifold);
 #ifndef VK_VERSION_1_0
             next = guided(next, request.view.settings.denoise);
 #endif
@@ -1559,7 +1572,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // Regenerating once the tier's regenerating module compiled, begun at the view's first launch on the tier
             // Not on a stand-in, nor on a native tier without its own regenerating half (adopted before
             // that half was stored): its regenerated samples would run another tier's code than its others
-            if (regenerating && (current == special || (current == native && !native->regenPtx.empty()))
+            // Nor on one of a caster's mapped normal, whose regenerating program is the native tier's alone
+            if (regenerating && ((current == special && !mapped(special->params))
+                || (current == native && !native->regenPtx.empty()))
                 && !current->regenModule) beginRegen(*current);
             // Its wave module begun beside it, so the switch finds waves compiled when it first asks for them; the
             // native tier's as soon as it is adopted, still compiling, so that its waves are compiled as it takes over,
