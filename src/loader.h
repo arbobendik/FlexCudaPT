@@ -164,18 +164,27 @@ template <typename T> T* zeros(size_t count) {
 // Per pixel arrays of a view, its sums of so many numbers
 inline void loadView(Scene& scene, size_t pixels, size_t reservoirs, size_t summed) {
     scene.accumulation = (float4*)zeros<float>(summed);
-    scene.previousHead = (uint4*)zeros<char>(reservoirs * (RESERVOIR_BYTES + sizeof(float)));
-    scene.previous = (ReservoirTail*)(scene.previousHead + reservoirs);
-    scene.previousBounces = (unsigned*)(scene.previous + reservoirs);
     scene.initialHead = (uint4*)zeros<char>(reservoirs * RESERVOIR_BYTES);
     scene.initial = (ReservoirTail*)(scene.initialHead + reservoirs);
     scene.initialBounces = (unsigned*)(scene.initial + reservoirs);
+    scene.previousHead = scene.temporalHead = nullptr; // Until a sample keeps or reuses them, as a still's never do
+    scene.shifts = (Shift*)zeros<char>(3 * reservoirs * SHIFT_BYTES);
+    scene.queue = zeros<unsigned>(QUEUE_HEADER + (3 * reservoirs + 63) / 64 * 64 + 64 * 40); // Its jobs, padded per bin
+}
+
+// The reservoirs a sample ends with where they are kept, and those of its temporal reuse
+inline void loadKept(Scene& scene, size_t reservoirs) {
+    if (scene.previousHead) return;
+    scene.previousHead = (uint4*)zeros<char>(reservoirs * (RESERVOIR_BYTES + sizeof(float)));
+    scene.previous = (ReservoirTail*)(scene.previousHead + reservoirs);
+    scene.previousBounces = (unsigned*)(scene.previous + reservoirs);
+    scene.duplication = (float*)(scene.previousBounces + reservoirs); // After the reservoirs, as the anchor keeps them
+}
+inline void loadTemporal(Scene& scene, size_t reservoirs) {
+    if (scene.temporalHead) return;
     scene.temporalHead = (uint4*)zeros<char>(reservoirs * RESERVOIR_BYTES);
     scene.temporal = (ReservoirTail*)(scene.temporalHead + reservoirs);
     scene.temporalBounces = (unsigned*)(scene.temporal + reservoirs);
-    scene.duplication = (float*)(scene.previousBounces + reservoirs); // After the reservoirs, as the anchor keeps them
-    scene.shifts = (Shift*)zeros<char>(3 * reservoirs * SHIFT_BYTES);
-    scene.queue = zeros<unsigned>(QUEUE_HEADER + (3 * reservoirs + 63) / 64 * 64 + 64 * 40); // Its jobs, padded per bin
 }
 
 // Gaussian standard deviation with the mean distance of a 30 pixel uniform disk (Sec. 7)
