@@ -289,9 +289,10 @@ static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 ori
 #endif
     const Hit at = nativeHit(hit);
     const float3 n = smoothNormal(scene, at);
-    const Ray ray{camera, false, lobe, float(depth), hit.distance, width, 0,
+    Ray ray{camera, false, lobe, float(depth), hit.distance, width, 0,
         depth == 0 ? raster : make_float2(-1, -1)};
     const float3 position = hitPosition(scene, scene.vertices, at);
+    if (used(RAY_LENGTH)) ray.length = length(position - origin);
     FKSurface surface = walkSurface(scene, at, shade<true>(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
         ray), position, random_state, extent(position - dir * hit.distance) + hit.distance);
     const Op* table = scene.ops + scene.materials[key(scene, at)].program;
@@ -336,18 +337,19 @@ static __device__ __forceinline__ constexpr bool fcptShadowFirst() { return true
 // Whether the world reads Light Path, so that a sky sample asks it as each lobe's ray at the next depth sees it
 static __device__ __forceinline__ bool fcptWorldReadsPath() { return used(WORLD_PATH); }
 static __device__ __forceinline__ bool fcptShadowsApart() { return used(LIGHT_PATH); } // By Is Shadow Ray
+// Whether a program reads a ray's length or depth, which straight passes neither start anew nor add to: the walk hands
+// surfaceAtPath where the ray set out and, with every depth, its transparent passes in the bits from 16 on
+static __device__ __forceinline__ bool fcptPassesSeen() { return used(RAY_LENGTH); }
 // Whether the walk flags an escape's lobe, for the denoising guides following escapes: where they are compiled in
 static __device__ __forceinline__ bool fcptFlagsEscapes() { return used(GUIDED); }
 static __device__ __forceinline__ bool fcptManifoldUsed() { return used(MANIFOLD); }
 // Side-effect-free surface evaluation for manifold walks (no denoising guides or closure slot writes), as a ray arriving
-// along dir sees it; its length, read where steps read it, measured from the last clear layer it passes, as the walk's
+// along dir sees it
 static __device__ __noinline__ FKSurface fcptSurfaceAt(FKHit hit, float3 origin, unsigned random_state, float3 dir, float length) {
     if (!used(MANIFOLD)) return FKSurface{};
     const Scene& scene = hookScene();
     const Hit at = nativeHit(hit);
     const float3 n = smoothNormal(scene, at);
-    if (used(RAY_LENGTH) && length > 0) traverse(scene, hitPosition(scene, scene.vertices, at), -dir, length, length,
-        key(scene, at), 0, 255);
     return walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
         Ray{false, false, LOBE_NONE, 1.0f, length}), hitPosition(scene, scene.vertices, at), random_state, 0);
 }

@@ -133,7 +133,8 @@ NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT',
     'DENSE', 'ROUGH_GLASS', 'METAL', 'RAY_LENGTH')
-RAY_LENGTH = 'RAY_LENGTH', ('LIGHT_PATH', 8)  # Marked, as a caustic's glass measures it by a ray of its own
+# Light Path's length, bounces and transparent passes, marked, as straight passes only then are told from bounces
+RAY_LENGTH, RAY_DEPTH, RAY_PASSES = (('RAY_LENGTH', ('LIGHT_PATH', output)) for output in (8, 9, 12))
 # Surface: expressions of its normal, albedo, metallic, roughness, emissive, transparency, ior, specular tint, specular
 # level, coverage, absorption, density, scattering color, translucent color, sheen color and roughness, and anisotropy,
 # its rotation and tangent, the last six of which a program carries only marked
@@ -1314,7 +1315,7 @@ def emit(expression, ops, textures, texels, alphas, uses, slots=None, shift=None
         | FIRST * (kept == 0))
     ops.append((code, *(payload[:3] if own is None else triple(operands[own]).astype('f').view('I')))
         + (() if kept is None else (held[kept], None)))
-    if name == 'LIGHT_PATH': return float(values[0] >= 8)  # Of no ray, length and depth one, as light sampling shades
+    if name == 'LIGHT_PATH': return float(values[0] in (8, 9))  # Of no ray, length and depth one, as lights' samples
     value = OPS[name](*values) if OPS[name] else triple(payload[3][3:] if 'ALPHA' in name else payload[3][:3])
     if slots is None: uses[key] = [1, value]
     elif name != 'SHIFT' and uses[key][0] > 1:
@@ -2004,8 +2005,8 @@ NODES = {'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs
         node.attribute_name in mesh.color_attributes for mesh in bpy.data.meshes) else resolve(node.outputs[index]),
     'VOLUME_INFO': lambda node, inputs, index: grid(('color', 'density', 'flame', 'temperature')[index],  # A fluid
         'color' if index == 0 else 'float') or 0,  # domain's grids by name; 0 elsewhere
-    'LIGHT_PATH': lambda node, inputs, index: RAY_LENGTH if index == 8 else ('LIGHT_PATH', index)
-        if index in (0, 1, 2, 3, 5, 6, 8, 9) else resolve(node.outputs[index]),
+    'LIGHT_PATH': lambda node, inputs, index: {8: RAY_LENGTH, 9: RAY_DEPTH, 12: RAY_PASSES}.get(index) or (
+        ('LIGHT_PATH', index) if index in (0, 1, 2, 3, 5, 6) else resolve(node.outputs[index])),
     'TEX_NOISE': noise, 'TEX_WHITE_NOISE': white_noise, 'TEX_GRADIENT': gradient, 'TEX_CHECKER': checker,
     'TEX_WAVE': wave, 'TEX_VORONOI': voronoi, 'TEX_MAGIC': magic, 'TEX_BRICK': brick,
     # Its strength by its profile along its vector, without one the incoming direction in object space, as Cycles'
@@ -2142,7 +2143,7 @@ GLOBALS = {'P': ('POSITION',), 'N': facing(('NORMAL',)), 'I': ('MULTIPLY', ('INC
 # nodes' outputs
 ATTRIBUTES = {'geom:generated': ('GENERATED',), 'geom:uv': ('UV',), **{f'object:{name}': ('OBJECT_INFO', k)
     for name, k in (('location', 0), ('color', 1), ('alpha', 2), ('index', 3), ('random', 5))}, 'NDC': ('WINDOW',),
-    'path:ray_length': RAY_LENGTH, 'path:ray_depth': ('LIGHT_PATH', 9)}
+    'path:ray_length': RAY_LENGTH, 'path:ray_depth': RAY_DEPTH, 'path:transparent_depth': RAY_PASSES}
 # Of a closure, the node drawing it: its type, its inputs by Blender's names, defaults and order, and its arguments'
 # inputs by name; the closure's weight its Color; a normal argument of N the node's own, unlinked
 SOCKETS_OF = {'EMISSION': (('Color', 'RGBA', 1), ('Strength', 'VALUE', 1)),
