@@ -1931,7 +1931,12 @@ extern "C" __global__ void __raygen__denoise() {
     const uint3 size = optixGetLaunchDimensions();
     const unsigned index = p.y * size.x + p.x;
     const Scene& scene = *(Scene*)optixGetSbtDataPointer();
-    const float4 sum = scene.accumulation[index];
+    float4 sum = scene.accumulation[index];
+    if (used(DISPERSION)) { // Joined with what the light parts by, a mean of its own samples
+        const float4 parting = scene.accumulation[(used(PASSED) ? 2 : 1) * size.x * size.y + index];
+        const float share = parting.w > 0 ? fminf(sum.w, scene.sample) / parting.w : 0; // As main.cpp's join
+        sum.x += parting.x * share, sum.y += parting.y * share, sum.z += parting.z * share;
+    }
     scene.mean[index] = make_float4(sum.x / sum.w, sum.y / sum.w, sum.z / sum.w, 1.0f);
     const Domain dom = pixelDomain(scene, VIEW(scene.camera), index, size, index, scene.jitter);
     const Camera& last = scene.denoisedCamera;

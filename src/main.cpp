@@ -828,8 +828,21 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     size_t closureSlots = 0; // The closure slots allocated
     size_t shown = 1, planes = 1; // Its output's pixels, DLSS's upscaled, and how often they stand in the file: once
     // more for its passes
+    // Whether its scene has dispersive glass: past the view's sums of light and of its passes the partings', light's by
+    // wavelength with every fourth sample, a mean of its own over its count in w (adapter.cuh)
+    bool parted = false;
     const auto summed = [&](const View& v) { // The numbers its sums take: four a pixel, four of its passes, light and
-        return (4 * (1 + (v.passes != 0)) + v.film) * pixels; }; // depth, then a transparent film's clear samples
+        // depth, four of its light's partings, then a transparent film's clear samples
+        return (4 * (1 + (v.passes != 0) + parted) + v.film) * pixels; };
+    const auto join = [&](float4* light) { // The partings' means added to the light's sums
+        std::vector<float4> partings(parted * pixels);
+        if (parted) CHECK(cuMemcpyDtoH(partings.data(), (CUdeviceptr)(scene.accumulation + planes * pixels), pixels
+            * sizeof(float4)));
+        for (size_t i = 0; i < partings.size(); ++i) if (const float4& own = partings[i]; own.w > 0) {
+            const float share = std::min(light[i].w, float(scene.sample)) / own.w; // Of a shutter's moment, its own
+            light[i] = {light[i].x + own.x * share, light[i].y + own.y * share, light[i].z + own.z * share, light[i].w};
+        }
+    };
     float4* sums = (float4*)mmap(nullptr, sizeof(float4), PROT_WRITE, MAP_SHARED, shared, 0);
     loadView(scene, 1, 1, 4); // For the first view to free like any later one's
     scene.vertices = scene.previousVertices = (float3*)allocate(0); // For the first scene to keep or free
@@ -881,6 +894,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     CUfunction gather;
     CHECK(cuModuleLoadData(&gatherModule, build_gather_ptx));
     CHECK(cuModuleGetFunction(&gather, gatherModule, "gather"));
+    CUdeviceptr gatherPartings; // Where it finds the partings' sums, none without dispersive glass
+    CHECK(cuModuleGetGlobal(&gatherPartings, nullptr, gatherModule, "gatherPartings"));
     CHECK(cuModuleGetGlobal(&passScene, nullptr, gatherModule, "gatherScene"));
     CHECK(cuMemcpyHtoD(passScene, &held, sizeof(held)));
     CUmodule sortModule; // The paths' sort between a wavefront's launches: its count, scan and scatter, then its
@@ -1371,10 +1386,18 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         // Fewer samples than the view has done, as a kept engine's later render asks, against the limit the view runs
         // to (a reused one's its reuse samples, which may pass the samples): the view anew, not persisted
         const bool fewer = done > (reused ? request.reuse : request.samples);
-        if (fewer || std::memcmp(&view, &request.view, sizeof(View))) {
+        const bool parts = special->params.ops[DISPERSION >> 6] >> (DISPERSION & 63) & 1;
+        if (fewer || parts != parted || std::memcmp(&view, &request.view, sizeof(View))) {
             // A later moment of the shutter (persist 2), the scene or camera moved since: the view anew, its reservoirs
             // empty, but its sums, guides, samples and random numbers run on, so that they average over the moments
-            const unsigned past = request.persist == 2 && !fewer ? done : 0, drawn = scene.frame;
+            const unsigned past = request.persist == 2 && !fewer && parts == parted ? done : 0, drawn = scene.frame;
+            if (past && parted) { // The moments so far as one light: the next one's partings are a mean of its own
+                std::vector<float4> light(pixels);
+                CHECK(cuMemcpyDtoH(light.data(), (CUdeviceptr)scene.accumulation, pixels * sizeof(float4)));
+                join(light.data());
+                CHECK(cuMemcpyHtoD((CUdeviceptr)scene.accumulation, light.data(), pixels * sizeof(float4)));
+                CHECK(cuMemsetD32((CUdeviceptr)(scene.accumulation + planes * pixels), 0, 4 * pixels));
+            }
             const auto running = [&] { return std::array{(CUdeviceptr)scene.accumulation, view.settings.denoise ?
                 (CUdeviceptr)scene.albedo : 0, view.settings.denoise ? (CUdeviceptr)scene.normal : 0}; };
             std::vector<CUdeviceptr> held;
@@ -1384,8 +1407,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 && dot(next.z, last.z) >= request.cosine * length(next.z) * length(last.z)
                 && !std::memcmp(&next.lens, &last.lens, sizeof(Lens))
                 && !std::memcmp(&request.view.projection, &anchorProjection, sizeof(Projection));
-            if (!reused || std::memcmp(&view, &request.view, offsetof(View, camera))) {
-                reused = false;
+            if (!reused || parts != parted || std::memcmp(&view, &request.view, offsetof(View, camera))) {
+                reused = false, parted = parts;
                 for (void* array : {(void*)scene.accumulation, (void*)scene.previousHead, (void*)scene.initialHead,
                     (void*)scene.temporalHead, (void*)scene.shifts, (void*)scene.queue, (void*)anchor})
                     release((CUdeviceptr)array);
@@ -1510,6 +1533,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #ifdef DLSS
         if (view.settings.denoise == 3) { // A DLSS frame of each request: its samples alone, at its offset
             CHECK(cuMemsetD32((CUdeviceptr)scene.accumulation, 0, 4 * pixels));
+            if (parted) CHECK(cuMemsetD32((CUdeviceptr)(scene.accumulation + planes * pixels), 0, 4 * pixels));
             for (CUdeviceptr guide : {(CUdeviceptr)scene.albedo, (CUdeviceptr)scene.normal,
                 (CUdeviceptr)scene.specular}) CHECK(cuMemsetD32(guide, 0, 4 * pixels));
             CHECK(cuMemsetD32((CUdeviceptr)scene.depth, 0, pixels));
@@ -1581,7 +1605,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #endif
             scene.items = batch > 1 ? batch * unsigned(pixels) : 0;
             regenerated += batch > 1 ? batch : 0;
-            if (scene.items && !scene.regenerated) scene.regenerated = zeros<float4>(REGENERATED * pixels);
+            if (scene.items && !scene.regenerated) {
+                scene.regenerated = zeros<float4>((1 + parted) * REGENERATED * pixels);
+#ifndef VK_VERSION_1_0
+                const float4* partings = parted ? scene.accumulation + planes * pixels : nullptr;
+                CHECK(cuMemcpyHtoD(gatherPartings, &partings, sizeof(partings)));
+#endif
+            }
 #ifndef VK_VERSION_1_0
             if (scene.items && view.settings.denoise && !scene.regenAlbedo)
                 scene.regenAlbedo = zeros<float4>(pixels), scene.regenNormal = zeros<float4>(pixels);
@@ -1887,11 +1917,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         }
         CHECK(cuMemcpyDtoH(sums, result, shown * sizeof(float4)));
         stacks_held = stacks; // Their launches ended well
-        if (denoise) for (size_t i = 0; i < shown; ++i) sums[i] = {sums[i].x * done, sums[i].y * done,
+        if (!denoise) join(sums);
+        else for (size_t i = 0; i < shown; ++i) sums[i] = {sums[i].x * done, sums[i].y * done,
             sums[i].z * done, float(done)};
         if (view.film) {
             std::vector<float> clear(pixels);
-            CHECK(cuMemcpyDtoH(clear.data(), (CUdeviceptr)(scene.accumulation + planes * pixels), pixels
+            CHECK(cuMemcpyDtoH(clear.data(), (CUdeviceptr)(scene.accumulation + (planes + parted) * pixels), pixels
                 * sizeof(float)));
             for (size_t i = 0; i < shown; ++i) sums[i].w = done - clear[i / view.outputWidth * view.height
                 / view.outputHeight * view.width + i % view.outputWidth * view.width / view.outputWidth];
