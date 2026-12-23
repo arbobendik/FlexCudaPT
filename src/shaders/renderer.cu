@@ -29,6 +29,12 @@ __device__ __forceinline__ uint3 launchDimensions() {
 }
 #define optixGetLaunchIndex launchIndex
 #define optixGetLaunchDimensions launchDimensions
+// The share of a sample a launch gives, that of the starting guesses it runs of all, each launch along the same paths
+#define SHARE (params.guesses ? float(params.guesses) / hookScene().settings.manifold : 1)
+#define LATER (params.guess > 0) // Than the sample's first launch, which alone counts it and writes its guides
+#else
+#define SHARE 1
+#define LATER false
 #endif
 constexpr float PI = 3.14159265f;
 constexpr float INV_PI = 0.3183098861837907f;
@@ -2422,7 +2428,13 @@ extern "C" __device__ float3 __direct_callable__manifold(const FirstParameter<de
     unsigned seed, float3 throughput, float3 spectral_weight) {
     float3 sum = make_float3(0, 0, 0);
     if (!fcptManifoldUsed()) return sum;
+#ifdef MAPPED_CASTERS
+    const unsigned asked = ((const Scene*)optixGetSbtDataPointer())->settings.manifold;
+    const unsigned guesses = params.guesses ? params.guesses : asked;
+    seed += params.guess * 0x9e3779b9u;
+#else
     const unsigned guesses = ((const Scene*)optixGetSbtDataPointer())->settings.manifold;
+#endif
 #pragma unroll 1 // One copy of the sampler, whose stack several would multiply past the GPU's
     for (unsigned k = 0; k < guesses; ++k)
         sum = sum + manifold_hook(*v, seed + k * 0x9e3779b9u, throughput, spectral_weight);
