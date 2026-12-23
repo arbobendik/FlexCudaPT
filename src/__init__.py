@@ -131,7 +131,7 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'ROUGH_GLASS': lambda share: share, 'METAL': lambda metallic: metallic, 'RAY_LENGTH': lambda length: length,
     'FILM': None, 'PASSED': None,
     'ROUGH_DIFFUSE': lambda roughness: roughness, 'VEILED': None, 'SUBSURFACE': lambda g: g, 'OCCLUSION': None,
-    'THIN': lambda k: k}
+    'THIN': lambda k: k, 'RELIEF': None}
 NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT',
@@ -3844,7 +3844,8 @@ class Flex(bpy.types.RenderEngine):
                 dtype='f')))  # No parent as yet
             slots.append((i, entry[1], (ob.visible_camera, [slot.material and slot.material.name
                 for slot in ob.material_slots])))
-        ops, hints = [], {}  # Steps of all programs; the light power hint of each by its first
+        ops, hints, relief = [], {}, {}  # Steps of all programs; the light power hint of each by its first; those
+        # whose normal a bump, a normal map or a displacement turns
         aside, tilings = ([], {}), {}  # The bakes' steps and hints, apart, which the renderer frees once baked; tiles
         HAIRS.clear(), PROGRAMS.clear(), SKIPPED.clear(), SKIPPED.update(unread(depsgraph))
         if vars(self).get('still') and not (moved or shaded):  # Exported whole, where they are at this moment
@@ -4022,6 +4023,7 @@ class Flex(bpy.types.RenderEngine):
                 surface = [attribute if k in LIVE else bake(attribute) for k, attribute in enumerate(surface)]
             if not emitted: return surface
             surface, first = fold(unanimated(surface)), len(ops)
+            if surface[0] != ('NORMAL',): relief[first] = True
             # Its volume's density, or its subsurface scattering's: scenes marking none compile media out
             plain = surface
             if nonzero(surface[11]): surface = [*surface[:11], ('DENSE', surface[11]), *surface[12:]]
@@ -4115,7 +4117,7 @@ class Flex(bpy.types.RenderEngine):
             return (material, filler, closed, sealed, tuple(INSTANCER.items()), digest(cut.get('uv')),
                 digest(cut.get('triangles')), repr(cut.get('scales')), parts and expression_key(listed(parts)))
         spots = lambda: (len(ops), len(aside[0]), len(bakes), len(placed), len(again), baked[0])
-        ledgers = lambda: (hints, aside[1], textures, tilings, units, SOURCES, MEDIA, FOLDED, PROGRAMS, SKIPPED)
+        ledgers = lambda: (hints, aside[1], textures, tilings, units, SOURCES, MEDIA, FOLDED, PROGRAMS, SKIPPED, relief)
         kept, spans = self.kept if shaded else {}, []
         # Its row, apart for open objects of a material with subsurface scattering
         def shaded_row(material, filler=False):
@@ -4717,7 +4719,7 @@ class Flex(bpy.types.RenderEngine):
             ('MANIFOLD', has_caster and self.manifold != 0), ('FILM', depsgraph.scene.render.film_transparent),
             ('PASSED', depsgraph.mode == 'RENDER' and any(getattr(depsgraph.view_layer, p) for p in PASSES)),
             # An object hidden from shadow rays alone still hides the sky from a glossy lobe's light sample
-            ('VEILED', any(looks[-1] for looks in visible[1].values()))) if any]
+            ('VEILED', any(looks[-1] for looks in visible[1].values())), ('RELIEF', relief)) if any]
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
             if self.varying or shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != \
                     self.hairs or any(  # textures, and hair tables,

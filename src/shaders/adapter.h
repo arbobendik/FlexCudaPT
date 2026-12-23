@@ -24,6 +24,8 @@ struct FKSurface {
     float coverage; bool encloses; FKMedium volume; OPT_V(MEDIUM, unsigned, 39, -1) fills; OPT_F3(HAIR, 35, 0) hair;
     OPT_V(CLOSURES, unsigned, 36, 0) closure_offset; OPT_V(CLOSURES, unsigned, 37, 0) closure_count;
     bool alone;  // Of a volume alone, no surface around it: its faces change the ray's second slot alone
+    OPT_F3(RELIEF, 40, 0) relief_n;  // The mesh's smooth normal where the shaded one is another, else 0; and where on the
+    OPT_V(RELIEF, float, 41, 0) groove;  // bump's groove the view meets it, the walk's own
 };
 struct FKLight { float3 position; float is_area_light; float3 color; float intensity, variance; };
 static __device__ FKHit fcptTraverseInstanceBVH(FKRay ray, bool consider_point_lights, float max_len, bool surface,
@@ -61,6 +63,7 @@ static __device__ __forceinline__ bool fcptPassUsed();
 static __device__ void fcptViewedLight(unsigned, float3);
 static __device__ SlangMatrix<float, 3, 3> fcptWorldNormals(unsigned instance, unsigned triangle);
 static __device__ __forceinline__ bool fcptVeiledUsed();
+static __device__ __forceinline__ bool fcptReliefUsed();
 static __device__ __noinline__ float3 fcptVeilTransmittance(FKRay ray, float l, unsigned kind, unsigned lobe,
     unsigned depth, FKHit light, unsigned random_state);
 static __device__ __noinline__ bool fcptInsideVeiled(FKRay ray, unsigned kind);
