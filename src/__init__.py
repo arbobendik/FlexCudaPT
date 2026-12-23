@@ -130,11 +130,11 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'LAMP': None, 'CLOSURES': None, 'IES': None, 'CAMERA_MEDIUM': None, 'MANIFOLD': None, 'DENSE': lambda density: density,
     'ROUGH_GLASS': lambda share: share, 'METAL': lambda metallic: metallic, 'RAY_LENGTH': lambda length: length,
     'FILM': None, 'PASSED': None,
-    'ROUGH_DIFFUSE': lambda roughness: roughness, 'VEILED': None}
+    'ROUGH_DIFFUSE': lambda roughness: roughness, 'VEILED': None, 'SUBSURFACE': lambda g: g}
 NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT',
-    'DENSE', 'ROUGH_GLASS', 'METAL', 'RAY_LENGTH', 'ROUGH_DIFFUSE')
+    'DENSE', 'ROUGH_GLASS', 'METAL', 'RAY_LENGTH', 'SUBSURFACE', 'ROUGH_DIFFUSE')
 # Light Path's length, bounces and transparent passes, marked, as straight passes only then are told from bounces
 RAY_LENGTH, RAY_DEPTH, RAY_PASSES = (('RAY_LENGTH', ('LIGHT_PATH', output)) for output in (8, 9, 12))
 # Surface: expressions of its normal, albedo, metallic, roughness, emissive, transparency, ior, specular tint, specular
@@ -3232,7 +3232,9 @@ def shade(material, program, filler=False):
     filled = filling and resolve(filling)
     SIDE['volume'] = False
     volume, glow = (filled[10:13], filled[4]) if filled else (surface[10:13], 0)
-    phase = filled and nonzero(filled[16]) and ('PHASE', filled[16])  # Its phase's asymmetry, marked, else none
+    # Its phase's asymmetry, marked, or FlexKernels' PHASE_SUBSURFACE of a subsurface's medium, marked too, else none
+    phase = nonzero(filled[16]) and ('PHASE', filled[16]) if filled else nonzero(fold(surface[11])) and ('SUBSURFACE',
+        ('PHASE', 2 ** -11))
     MEDIA[media_key(material)] = *volume, glow
     # Displacement as a Bump of its height along the normal, as Flex moves no geometry
     displaced = lambda surface: surface
