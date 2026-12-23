@@ -2547,7 +2547,7 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
                 if 'alpha' in options: values[options['alpha']] = image(stand, [point], 1)
             elif op == 'getattribute' and len(operands) == 2:  # Of the shading point, found at export: 1, else refused;
                 # a mesh's color attribute of the name as the Attribute node reads it
-                colored = attributes is ATTRIBUTES and any(operands[0] in mesh.color_attributes
+                colored = scope is None and any(operands[0] in mesh.color_attributes
                     for mesh in bpy.data.meshes)
                 if operands[0] not in attributes and not colored: refused(f"getattribute of '{operands[0]}'")
                 values[args[0]], values[args[2]] = 1, attributes[operands[0]] if operands[0] in attributes else (
