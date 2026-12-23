@@ -3828,10 +3828,44 @@ def yielded():
             'viewport after its renderer was killed', preferences.device)
     scene.render.use_persistent_data = False
 yielded()
+# Where another program fills the card but for less than the stacks of a first launch, a render says what it needs and
+# the next one, the card free again, draws as before; beside a viewport, which yields its own, it draws at once
+def filled():
+    preferences.device, said = 'OPTIX', []
+    def rendered():
+        bpy.ops.render.render(scene=scene.name, write_still=True)
+        return numpy.array(bpy.data.images.load(scene.render.filepath).pixels)
+    def filler():  # Leaves 2,000 MiB, until its input ends
+        program = subprocess.Popen(('python3', '-c', """if True:
+            import ctypes, sys
+            cuda, context, had, total, at = ctypes.CDLL('libcuda.so.1'), *(ctypes.c_size_t() for _ in range(4))
+            taken = [cuda.cuInit(0), cuda.cuCtxCreate_v2(ctypes.byref(context), 0, 0), cuda.cuMemGetInfo_v2(
+                ctypes.byref(had), ctypes.byref(total)), cuda.cuMemAlloc_v2(ctypes.byref(at), ctypes.c_size_t(
+                had.value - (2000 << 20)))]
+            print(taken, flush=True)
+            sys.stdin.read()"""), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        assert program.stdout.readline() == b'[0, 0, 0, 0]\n', 'card filled'
+        return program
+    alone, full = rendered(), filler()
+    flex.Flex.report = lambda self, kind, text: said.append(text)
+    code.InteractiveInterpreter(dict(rendered=rendered)).runsource('rendered()')
+    print('CARD FILLED', said, flush=True)
+    assert len(said) == 1 and 'this scene needs at least' in said[0], ('render on a full card', said)
+    full.communicate()
+    said.clear()
+    assert numpy.array_equal(rendered(), alone) and not said, ('render on the card freed', said)
+    view = Viewport()
+    before = view_of(view, bpy.context.evaluated_depsgraph_get())
+    full = filler()
+    assert numpy.array_equal(rendered(), alone) and not said, ('render beside a viewport on a full card', said)
+    full.communicate()
+    assert numpy.array_equal(view_of(view, bpy.context.evaluated_depsgraph_get()), before), 'viewport after it'
+    del flex.Flex.report  # Blender's own again
+filled()
 preferences.device = device
 # So does one whose launch failed with little free, as OptiX's first takes its stacks, or less than those it told; not
 # one of another error or with much free, which starts at the next update, its memory named for a launch alone
-# ntext.region = region
+context.region = region
 for error, free, asked, lacks, named in ((719, 1024, 0, True, True), (719, 20480, 0, False, True), (719, 9216, 9688,
         True, True), (719, 9216, 4096, False, True), (7200, 1024, 0, False, False)):
     told = Viewport()
