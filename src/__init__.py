@@ -3748,7 +3748,8 @@ class Flex(bpy.types.RenderEngine):
         self.following = None  # The frame after the last one rendered, which reuses its reservoirs in an animation
         self.shared = open(os.memfd_create('flex'), 'rb', 0)  # In memory file the renderer leaves its sums in
         self.mapped = None  # Its map as last read, kept while the sums' size holds: a new one faults its pages in anew
-        self.spawn()
+        # No renderer before restart(), as Blender makes engines to ask them the passes alone (update_render_passes)
+        self.process = self.lacking = None
 
     # The engine keeps the renderer's pipes, taken off the Popen, kept for whether it still runs: once the engine drops
     # them, the renderer reads the end of its input and exits.
@@ -3767,9 +3768,10 @@ class Flex(bpy.types.RenderEngine):
         self.process = process
 
     # A renderer on the device the preference changed to since, as an engine persistent data keeps may see, or after one
-    # that stopped or was ended, piped the whole scene, with no reservoirs of a frame before to reuse
+    # that stopped or was ended, piped the whole scene, with no reservoirs of a frame before to reuse; an engine's first
     def restart(self):
-        if self.device != device() or self.lacking is not None or self.process.poll() is not None:
+        if not self.process: self.spawn()
+        elif self.device != device() or self.lacking is not None or self.process.poll() is not None:
             self.spawn()
             self.visible = self.following = None
             self.update_stats('', '')  # What was said over a viewport of the one before
@@ -5064,7 +5066,7 @@ class Flex(bpy.types.RenderEngine):
             else: text += f' on error {error}' + launch * f', {free / 1024:.2f} GiB of the graphics card free'
         if self.device in refusals and not self.lacking: text = refusal(self.device)
         if self.lacking and self not in viewports and (running := [viewport for viewport in [*viewports]
-                if viewport.process.poll() is None]):
+                if viewport.process and viewport.process.poll() is None]):
             yielding.update([*viewports])
             for viewport in running: viewport.process.kill(), viewport.process.wait()
             takers.append((self.requests, self.process))
