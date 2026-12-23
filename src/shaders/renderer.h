@@ -299,6 +299,7 @@ struct Scene {
     // none), whether it resumes, and the keys' count (material slots, then a miss bucket)
     unsigned char* waveState; unsigned* waveKeys; unsigned* wavePerm; unsigned waveStop, waveResume, waveKeyCount;
     unsigned apart; // The place of the direct callable whose record holds this scene (__direct_callable__apart)
+    unsigned interpreter; // And of the one that runs an extended module's programs (__direct_callable__interpreter)
     unsigned char* waveRestir; // ReSTIR's part of a wave path's state, stored apart where ReSTIR is on
     float4 *regenAlbedo, *regenNormal; // Path regeneration's per-batch guide sums, folded into albedo and normal
 #endif

@@ -383,6 +383,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         int held = -1; // That PTX, open and locked shared while the tier lives, so that boundNative leaves its set
         // Its callable apart, of its own module and its regenerating one; none of a scene without ambient occlusion and
         OptixProgramGroup apart, regenApart; // hidden objects
+        OptixProgramGroup interpreter; // The callable that runs an extended module's programs, none of a plain one
         struct Wave {
             OptixModule module; OptixProgramGroup groups[6]; OptixPipeline pipeline; bool failed;
             OptixProgramGroup apart;
@@ -404,15 +405,16 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // Then the tier's SMS callable's (walk[3]); a regenerating launch's walk's, its SMS callable's and its raygen's;
     // its waves' raygen's, walk's and SMS callable's; and a bidirectional launch's raygen's: each pipeline's callables
     // adjacent, SMS's past its walks, holding the scene of the walk that calls it, then the callable
-    // apart's (Scene::apart), on the tier two: the anchor's last
-    constexpr unsigned RECORD_TIER_SMS = PASSES + 4, RECORD_TIER_APART = PASSES + 5, RECORD_REGEN_WALK = PASSES + 7,
-        RECORD_REGEN_SMS = PASSES + 8, RECORD_REGEN_APART = PASSES + 9, RECORD_REGEN_RAYGEN = PASSES + 10,
-        RECORD_WAVE_RAYGEN = PASSES + 11, RECORD_WAVE_WALK = PASSES + 12, RECORD_WAVE_SMS = PASSES + 13,
-        RECORD_WAVE_APART = PASSES + 14, RECORD_BIDIRECTIONAL = PASSES + 15, RECORDS = PASSES + 16;
+    // apart's (Scene::apart), on the tier two: the anchor's last; and there the interpreter's (Scene::interpreter)
+    constexpr unsigned RECORD_TIER_SMS = PASSES + 4, RECORD_TIER_APART = PASSES + 5, RECORD_TIER_INTERPRETER = PASSES + 7,
+        RECORD_REGEN_WALK = PASSES + 8, RECORD_REGEN_SMS = PASSES + 9, RECORD_REGEN_APART = PASSES + 10,
+        RECORD_REGEN_RAYGEN = PASSES + 11, RECORD_WAVE_RAYGEN = PASSES + 12, RECORD_WAVE_WALK = PASSES + 13,
+        RECORD_WAVE_SMS = PASSES + 14, RECORD_WAVE_APART = PASSES + 15, RECORD_BIDIRECTIONAL = PASSES + 16,
+        RECORDS = PASSES + 17;
     Record records[RECORDS]{};
     Record* const walk = records + PASSES + 1;
 #ifndef VK_VERSION_1_0
-    scene.apart = RECORD_TIER_APART - PASSES - 1;
+    scene.apart = RECORD_TIER_APART - PASSES - 1, scene.interpreter = RECORD_TIER_INTERPRETER - PASSES - 1;
 #endif
     const CUdeviceptr table = allocate(sizeof(records));
     struct alignas(OPTIX_SBT_RECORD_ALIGNMENT) HitRecord { // The triangles', then the strands' and the lamps' with
@@ -423,7 +425,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     OptixShaderBindingTable sbt = {.hitgroupRecordBase = allocate(sizeof(hit)),
         .hitgroupRecordStrideInBytes = sizeof(HitRecord), .hitgroupRecordCount = 3,
         .callablesRecordBase = table + (PASSES + 1) * sizeof(Record), .callablesRecordStrideInBytes = sizeof(Record),
-        .callablesRecordCount = 6};
+        .callablesRecordCount = 7};
     const CUdeviceptr regenHitBase = allocate(sizeof(waveHit)), waveHitBase = allocate(sizeof(waveHit));
     const CUdeviceptr bdptHitBase = allocate(sizeof(bdptHit));
     // The bidirectional pipeline's callables' records, its sample's (__direct_callable__bdpt), the scene its hooks read
@@ -546,12 +548,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // SMS's callable, which the walk's call (sms, else none): its own stack on top of theirs; on top of both the one
     // apart's, which shading calls for ambient occlusion, once more where it shades itself, past hidden objects
     const auto stacked = [&](OptixPipeline pipeline, const OptixProgramGroup* programs, unsigned made,
-        OptixProgramGroup sms, OptixProgramGroup apart, const Params& params) {
+        OptixProgramGroup sms, OptixProgramGroup apart, const Params& params, OptixProgramGroup interpreter = nullptr) {
         OptixStackSizes sizes{};
         for (unsigned k = 0; k < made; ++k) CHECK(optixUtilAccumulateStackSizes(programs[k], &sizes, pipeline));
         unsigned traversal, state, continuation;
         CHECK(optixUtilComputeStackSizes(&sizes, 1, 0, 1, &traversal, &state, &continuation));
-        for (OptixProgramGroup called : {sms, apart, has(params, OCCLUSION) && has(params, VEILED) ? apart : nullptr})
+        for (OptixProgramGroup called : {sms, apart, has(params, OCCLUSION) && has(params, VEILED) ? apart : nullptr,
+            interpreter})
             if (called) {
             OptixStackSizes own{};
             CHECK(optixUtilAccumulateStackSizes(called, &own, pipeline));
@@ -612,13 +615,20 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             &tier.groups[PASSES + 4]));
         smsCallable(tier.params, tier.module, tier.groups[GROUP_TIER_SMS]);
         apartCallable(tier.params, tier.module, tier.apart);
-        OptixProgramGroup programs[PASSES + 8]; // Those made, in order
+        tier.interpreter = nullptr;
+#ifndef VK_VERSION_1_0
+        callable.callables.entryFunctionNameDC = "__direct_callable__interpreter";
+        if (extended(tier.params))
+            CHECK(optixProgramGroupCreate(context, &callable, 1, &groupOptions, nullptr, nullptr, &tier.interpreter));
+#endif
+        OptixProgramGroup programs[PASSES + 9]; // Those made, in order
         unsigned made = 0;
         for (unsigned k = 0; k < PASSES + 4 + strands; ++k) if (tier.groups[k]) programs[made++] = tier.groups[k];
         if (tier.groups[GROUP_TIER_SMS]) programs[made++] = tier.groups[GROUP_TIER_SMS];
         if (tier.apart) programs[made++] = tier.apart;
+        if (tier.interpreter) programs[made++] = tier.interpreter;
         CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &tier.pipeline));
-        stacked(tier.pipeline, programs, made, tier.groups[GROUP_TIER_SMS], tier.apart, tier.params);
+        stacked(tier.pipeline, programs, made, tier.groups[GROUP_TIER_SMS], tier.apart, tier.params, tier.interpreter);
     };
 #ifndef VK_VERSION_1_0
     // Regenerating launches' own pipeline, linked on the tier's first regenerating launch alone, as linking it moves
@@ -762,6 +772,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             CHECK(optixSbtRecordPackHeader(tier.apart, &records[at]));
             CHECK(cuMemcpyHtoD(table + at * sizeof(Record), &records[at], sizeof(Record)));
         }
+        if (tier.interpreter) {
+            Record& record = records[RECORD_TIER_INTERPRETER];
+            record.data = scene;
+            CHECK(optixSbtRecordPackHeader(tier.interpreter, &record));
+            CHECK(cuMemcpyHtoD(table + RECORD_TIER_INTERPRETER * sizeof(Record), &record, sizeof(Record)));
+        }
     };
     const auto drop = [&](Tier* tier) {
         if (tier->pipeline) {
@@ -775,7 +791,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             for (OptixProgramGroup group : tier->bdpt.groups) if (group) CHECK(optixProgramGroupDestroy(group));
             for (OptixProgramGroup group : tier->groups) if (group) CHECK(optixProgramGroupDestroy(group));
             for (OptixProgramGroup group : {tier->apart, tier->regenApart, tier->waves[0].apart,
-                tier->waves[1].apart, tier->bdpt.apart}) if (group) CHECK(optixProgramGroupDestroy(group));
+                tier->waves[1].apart, tier->bdpt.apart, tier->interpreter}) if (group) CHECK(optixProgramGroupDestroy(group));
         }
         CHECK(optixModuleDestroy(tier->module));
         if (tier->regenModule) CHECK(optixModuleDestroy(tier->regenModule));

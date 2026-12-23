@@ -24,6 +24,10 @@ constexpr float INV_PI = 0.3183098861837907f;
 #else
 #define SHADE_INLINE __forceinline__
 #endif
+// The main pipeline of the extended module shades by one interpreter, called
+#if defined(EXTENDED) && !defined(REGEN_MODULE) && !defined(WAVE_MODULE) && !defined(BDPT_MODULE)
+#define INTERPRETER_CALLED
+#endif
 __device__ float3 operator+(float3 a, float3 b) { return make_float3(a.x + b.x, a.y + b.y, a.z + b.z); }
 __device__ float3 operator-(float3 a, float3 b) { return make_float3(a.x - b.x, a.y - b.y, a.z - b.z); }
 __device__ float3 operator-(float3 a) { return make_float3(-a.x, -a.y, -a.z); }
@@ -1021,15 +1025,22 @@ OP op_DIELECTRIC(float3 a, float3 b) { return make_float3(1, 1, 1) * fresnel(fab
 #include "native.cuh"
 #endif
 // Surface the program resolves to at the point; at a hot call site, counted, and a native program's own code if any
-template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& scene, unsigned program, float3 normal,
-    SlangMatrix<float, 3, 3> tbn, const Point& point, float3 incoming, bool backfacing, const Ray& ray,
-    const Info& info, float material = 0) {
+// CALLED: by the direct callable below instead, one copy of the interpreter and of its memory, as OptiX writes in both at
+// each of its calls; world: of the world's program, which its point doesn't tell
+template <bool HOT = false, bool CALLED = false> __device__ SHADE_INLINE Surface shade(const Scene& scene,
+    unsigned program, float3 normal, SlangMatrix<float, 3, 3> tbn, const Point& point, float3 incoming, bool backfacing,
+    const Ray& ray, const Info& info, float material = 0, bool world = false) {
     Shading x{scene, program, normal, tbn, point, incoming, backfacing, ray, info, material};
     x.at(point);
 #ifdef NATIVE // Counted no more once native
     if (HOT) switch (program) { NATIVE_CASES }
 #else
     if (HOT) atomicAdd(scene.calls + program, 1u);
+#endif
+#ifdef INTERPRETER_CALLED
+    if constexpr (CALLED) return optixDirectCall<Surface, const Scene*, unsigned, bool, unsigned, unsigned, float, float,
+        float3, float3, float3, Ray>(((const Scene*)optixGetSbtDataPointer())->interpreter, &scene, program, world,
+        point.instance, point.triangle, point.s, point.t, point.position, normal, incoming, ray);
 #endif
     float3 stack[STACK], *top = stack, saved[SLOTS];
     float diffuse_roughness = 0;
@@ -1163,6 +1174,16 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
         used(COAT) && top - stack > 27 ? stack[27] : make_float3(0, 0, 0),
         diffuse_roughness};
 }
+// Where a program is asked: shade's arguments but the scene; info null, the world's
+struct Placed {
+    unsigned program; float3 normal; SlangMatrix<float, 3, 3> tbn; Point point; float3 incoming; bool backfacing; Ray ray;
+    const Info* info; float material; bool world;
+};
+template <bool HOT, bool CALLED> __device__ __forceinline__ Surface shade(const Scene& scene, const Placed& at) {
+    const Info none{{}, {}, 0, 0, {1, 0, 0, 0, 1, 0, 0, 0, 1}};
+    return shade<HOT, CALLED>(scene, at.program, at.normal, at.tbn, at.point, at.incoming, at.backfacing, at.ray,
+        at.info ? *at.info : none, at.material, at.world);
+}
 // Object-space MikkTSpace frame interpolated at the triangle's barycentrics
 __device__ SlangMatrix<float, 3, 3> tangentSpace(const float4* p, float3 n, float s, float t) {
     const float3 a = make_float3(p[0].x, p[0].y, p[0].z), b = make_float3(p[1].x, p[1].y, p[1].z);
@@ -1256,12 +1277,9 @@ __device__ Point shifted(const Scene& scene, const Point& point, const Ray& ray,
         axis == 1 ? point.s + step / length(vertex[1] - vertex[0]) : point.s,
         axis == 2 ? point.t + step / length(vertex[2] - vertex[0]) : point.t);
 }
-// Surface of an instance's triangle at its barycentrics; at a hot call site, as there
-template <bool HOT = false> __device__ __forceinline__ Surface shade(const Scene& scene, unsigned instance,
-    unsigned triangle, float s, float t, float3 normal, float3 direction, const Ray& ray, bool emission = false,
-    unsigned other = NONE) { // Or another program at the hit: a closure's
-    const Material& material = scene.materials[key(scene, instance, triangle)];
-    unsigned program = other != NONE ? other : emission ? material.emission : material.program;
+// A program at an instance's triangle's barycentrics
+__device__ __forceinline__ Placed hitAt(const Scene& scene, unsigned program, unsigned instance, unsigned triangle,
+    float s, float t, float3 normal, float3 direction, const Ray& ray) {
 #ifdef EXTENDED
     if (STRAND(scene, instance)) { // A strand's segment, its frame along its axis and normal
         const Instance& placed = scene.instances[instance];
@@ -1269,10 +1287,10 @@ template <bool HOT = false> __device__ __forceinline__ Surface shade(const Scene
         const float3 o = strandPoint(scene, triangle, make_float2(s, t), n, along);
         const float4* root = scene.strands + 3 * scene.segments[2 * triangle + 1]; // Its UV and color, and generated
         const float* space = placed.texspace; // point by its emitter's texture space
-        return shade<HOT>(scene, program, normal, makeMatrix<float, 3, 3>(along, cross(n, along), n), Point{root[1].x,
+        return {program, normal, makeMatrix<float, 3, 3>(along, cross(n, along), n), Point{root[1].x,
             root[1].y, make_float3((o.x - space[0]) / (2 * space[3]) + 0.5f, (o.y - space[1]) / (2 * space[4]) + 0.5f,
             (o.z - space[2]) / (2 * space[5]) + 0.5f), o, root[2], place(placed, o), s, t, triangle, instance},
-            -direction, false, ray, placed.info);
+            -direction, false, ray, &placed.info, 0, false};
     }
 #endif
     const Corners vertex = corners(scene.vertices, scene.instances[instance], triangle);
@@ -1290,10 +1308,18 @@ template <bool HOT = false> __device__ __forceinline__ Surface shade(const Scene
     Ray cone = ray;
     cone.level = log2f(ray.width * CONE_SHARE * sqrtf(fabsf(((uv[1].x - uv[0].x) * (uv[2].y - uv[0].y)
         - (uv[2].x - uv[0].x) * (uv[1].y - uv[0].y)) / dot(face, direction))));
-    return shade<HOT>(scene, program, normal,
+    return {program, normal,
         tangentSpace(scene.tangents + 3 * triangle, normalize(a + (b - a) * s + (c - a) * t), s, t),
         at(scene, instance, triangle, s, t), -direction,
-        dot(vertex.face(), direction) > 0, cone, object, scene.passes[triangle]);
+        dot(vertex.face(), direction) > 0, cone, &object, float(scene.passes[triangle]), false};
+}
+// Surface of an instance's triangle at its barycentrics; at a hot call site, as there
+template <bool HOT = false> __device__ __forceinline__ Surface shade(const Scene& scene, unsigned instance,
+    unsigned triangle, float s, float t, float3 normal, float3 direction, const Ray& ray, bool emission = false,
+    unsigned other = NONE) { // Or another program at the hit: a closure's
+    const Material& material = scene.materials[key(scene, instance, triangle)];
+    return shade<HOT, true>(scene, hitAt(scene, other != NONE ? other : emission ? material.emission : material.program,
+        instance, triangle, s, t, normal, direction, ray));
 }
 
 // ReSTIR PT Enhanced (Lin, Kettunen and Wyman 2026), paths in primary sample space
@@ -1571,12 +1597,13 @@ __device__ Domain pixelDomain(const Scene& scene, VIEWING(camera), int pixel, ui
 }
 
 // World: equirectangular texture along the direction; world 1 on the lamps'
-__device__ float3 environment(const Scene& scene, float3 direction, const Ray& ray, unsigned world = 0) {
-    const Point point = {0.5f - atan2f(direction.y, direction.x) / (2 * PI),
+__device__ __forceinline__ Placed worldAt(unsigned program, float3 direction, const Ray& ray) {
+    return {program, direction, {}, {0.5f - atan2f(direction.y, direction.x) / (2 * PI),
         0.5f + atan2f(direction.z, sqrtf(direction.x * direction.x + direction.y * direction.y)) / PI, direction,
-        direction, make_float4(0, 0, 0, 0), direction, 0, 0, NONE};
-    return shade<true>(scene, scene.materials[scene.count + world].program, direction, SlangMatrix<float, 3, 3>{},
-        point, -direction, false, ray, Info{{}, {}, 0, 0, {1, 0, 0, 0, 1, 0, 0, 0, 1}}).emissive;
+        direction, make_float4(0, 0, 0, 0), direction, 0, 0, NONE}, -direction, false, ray, nullptr, 0, true};
+}
+__device__ float3 environment(const Scene& scene, float3 direction, const Ray& ray, unsigned world = 0) {
+    return shade<true, true>(scene, worldAt(scene.materials[scene.count + world].program, direction, ray)).emissive;
 }
 
 __device__ float3 exponential(float3 a) { return make_float3(expf(a.x), expf(a.y), expf(a.z)); }
@@ -1596,21 +1623,35 @@ __device__ unsigned fills(const Scene& scene, unsigned instance, unsigned triang
 __device__ bool encloses(const Scene& scene, const Surface& surface, unsigned instance) {
     return used(DENSE) && (surface.density > 0 || used(MEDIUM) && scene.instances[instance].majorant != 0);
 }
-// Coefficients of a varying medium at a point inside, by its material's volume there
-__device__ Medium inside(const Scene& scene, unsigned material, float3 p, float3 direction, const Ray& ray,
-    float3& glow) {
-    const unsigned filled = owner(scene, material);
+// A varying medium's program at a point inside its instance
+__device__ __forceinline__ Placed insideAt(const Scene& scene, unsigned program, unsigned filled, float3 p,
+    float3 direction, const Ray& ray) {
     const Instance& instance = scene.instances[filled];
     const float* space = instance.texspace;
     const float3 o = transform(scene, p, 3, instance.info);
-    const Point point{0, 0, make_float3((o.x - space[0]) / (2 * space[3]) + 0.5f, (o.y - space[1]) / (2 * space[4])
-        + 0.5f, (o.z - space[2]) / (2 * space[5]) + 0.5f), o, make_float4(0, 0, 0, 0), p, 0, 0, NONE, filled};
-    const Surface surface = shade<true>(scene, scene.materials[material].program, -direction,
-        makeMatrix<float, 3, 3>(make_float3(1, 0, 0), make_float3(0, 1, 0), -direction), point, -direction, false, ray,
-        instance.info);
+    return {program, -direction, makeMatrix<float, 3, 3>(make_float3(1, 0, 0), make_float3(0, 1, 0), -direction),
+        Point{0, 0, make_float3((o.x - space[0]) / (2 * space[3]) + 0.5f, (o.y - space[1]) / (2 * space[4]) + 0.5f,
+        (o.z - space[2]) / (2 * space[5]) + 0.5f), o, make_float4(0, 0, 0, 0), p, 0, 0, NONE, filled}, -direction, false,
+        ray, &instance.info, 0, false};
+}
+// Coefficients of a varying medium at a point inside, by its material's volume there
+__device__ Medium inside(const Scene& scene, unsigned material, float3 p, float3 direction, const Ray& ray,
+    float3& glow) {
+    const Surface surface = shade<true, true>(scene, insideAt(scene, scene.materials[material].program,
+        owner(scene, material), p, direction, ray));
     glow = surface.glow;
     return volume(surface);
 }
+#ifdef INTERPRETER_CALLED
+// The interpreter as a callable: a program at a hit, or without a triangle of the world toward position or, there, of the
+// medium filling the instance. Its record's scene its caller's place alone, as scene is the caller's own
+extern "C" __device__ Surface __direct_callable__interpreter(const Scene* scene, unsigned program, bool world,
+    unsigned instance, unsigned triangle, float s, float t, float3 position, float3 normal, float3 incoming, Ray ray) {
+    return shade<false, false>(*scene, world ? worldAt(program, position, ray) : triangle == NONE
+        ? insideAt(*scene, program, instance, position, -incoming, ray)
+        : hitAt(*scene, program, instance, triangle, s, t, normal, -incoming, ray));
+}
+#endif
 // Medium entered leaving a volume through the face of hit at p: none through its inner shell (bit 32), a cavity it
 // encloses; else its parent's at p; else the world's inside its box, else none. Of one that varies
 // its value at p, whose key outsideFills() gives
