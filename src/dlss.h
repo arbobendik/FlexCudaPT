@@ -13,7 +13,8 @@ constexpr NVSDK_NGX_PerfQuality_Value DLSS_QUALITY[] = {NVSDK_NGX_PerfQuality_Va
     NVSDK_NGX_PerfQuality_Value_UltraPerformance};
 // Channels of colour, depth, diffuse and specular albedo, normal and roughness, motion, specular motion, the output
 constexpr unsigned DLSS_CHANNELS[] = {4, 1, 4, 4, 4, 2, 2, 4};
-constexpr unsigned DLSS_SAMPLES = 4; // A DLSS frame's samples, all at its offset: the extension's per viewport draw
+// A DLSS frame's samples, all at its offset: the extension's per viewport draw. Fours, a dispersion's turn each
+constexpr unsigned DLSS_SAMPLES = 4;
 
 // Whether NGX, started on the current context, runs Ray Reconstruction
 inline bool dlssStart() {

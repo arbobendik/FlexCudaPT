@@ -2014,7 +2014,12 @@ extern "C" __global__ void __raygen__denoise() {
     const uint3 size = optixGetLaunchDimensions();
     const unsigned index = p.y * size.x + p.x;
     const Scene& scene = *(Scene*)optixGetSbtDataPointer();
-    const float4 sum = scene.accumulation[index];
+    float4 sum = scene.accumulation[index];
+    if (used(DISPERSION)) { // Joined with what the light parts by, a mean of its own samples
+        const float4 parting = scene.accumulation[(used(PASSED) ? 2 : 1) * size.x * size.y + index];
+        const float share = parting.w > 0 ? fminf(sum.w, scene.sample) / parting.w : 0; // As main.cpp's join
+        sum.x += parting.x * share, sum.y += parting.y * share, sum.z += parting.z * share;
+    }
     scene.mean[index] = make_float4(sum.x / sum.w, sum.y / sum.w, sum.z / sum.w, 1.0f);
     const Domain dom = pixelDomain(scene, VIEW(scene.camera), index, size, index, scene.jitter);
     const Camera& last = scene.denoisedCamera;
@@ -2082,9 +2087,9 @@ template <unsigned N, class T> struct Param;
 template <unsigned N, class R, class A, class... B> struct Param<N, R(A, B...)> : Param<N - 1, R(B...)> {};
 template <class R, class A, class... B> struct Param<0, R(A, B...)> { using type = A; };
 extern "C" __device__ unsigned __direct_callable__bdpt_light(unsigned seed, unsigned last, float scale, float share,
-    float hero, float3 spectral_weight, unsigned* parts,
-    Param<7, decltype(bdpt_light_hook)>::type lights, Param<8, decltype(bdpt_light_hook)>::type start) {
-    return bdpt_light_hook(seed, last, scale, share, hero, spectral_weight, parts, lights, start);
+    float hero, float3 spectral_weight, unsigned parted, unsigned* parts,
+    Param<8, decltype(bdpt_light_hook)>::type lights, Param<9, decltype(bdpt_light_hook)>::type start) {
+    return bdpt_light_hook(seed, last, scale, share, hero, spectral_weight, parted != 0, parts, lights, start);
 }
 extern "C" __device__ void __direct_callable__bdpt_sample(const Param<0, decltype(bdpt_sample_hook)>::type* dom,
     unsigned seed, unsigned last, float share, unsigned count, Param<5, decltype(bdpt_sample_hook)>::type lights,
