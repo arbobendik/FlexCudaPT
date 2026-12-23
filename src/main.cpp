@@ -761,7 +761,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // samples at most; otherwise all of the view's arrays are freed and allocated zeroed. So does the view after a new
     // scene, persisting the last one only if it has as many triangles. A persisted view starts from the reservoirs the
     // last view starting over ended with, against the scene they were traced in, and jumps by that view's camera.
-    // persist: 1 where its reservoirs run on over an animation's frames, 2 at a later moment of a frame's shutter
+    // persist: 1 where its reservoirs run on over an animation's frames, 2 at a later moment of a frame's shutter, 3 of a
+    // still, whose reservoirs and scene no later view takes, so that no copy of them is kept
     // DLSS's Upscale Mode and the output's size, DLSS's upscaled, apart from the scene's settings: the host's alone, as
     // is whether it traces bidirectionally, by its own module, without ReSTIR, regeneration or waves (bit 0), whether its
     // scene has volumes (bit 1) and, past them, the light paths per sample asked
@@ -1728,7 +1729,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         }
         if (held) release(held);
         // On a persisting view each frame, whose reservoirs and camera the next frame reprojects from
-        if ((!reused || persist) && (launched || warm) && done == samples && view.settings.restir) {
+        if ((!reused || persist) && (launched || warm) && done == samples && view.settings.restir
+            && request.persist != 3) {
             CHECK(cuMemcpyDtoD(anchor, (CUdeviceptr)scene.previousHead, pixels * (RESERVOIR_BYTES + sizeof(float))));
             anchorCamera = view.camera, anchorJitter = scene.jitter;
             for (CUdeviceptr array : {(CUdeviceptr)scene.anchorVertices, (CUdeviceptr)scene.anchorNormals,
@@ -1742,6 +1744,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             scene.anchorHandle = buildScene(context, scene.anchorVertices, loaded.instances, anchorMeshes,
                 OPTIX_BUILD_OPERATION_BUILD, anchorTop, loaded);
         }
+        stale |= request.persist == 3; // An animation from the frame after it starts anew, not from an older anchor
         std::fwrite(&launched, sizeof(launched), 1, stdout);
         counted += launched;
         const float memory[] = {float(memory_used) / (1024 * 1024), float(memory_peak) / (1024 * 1024)};
