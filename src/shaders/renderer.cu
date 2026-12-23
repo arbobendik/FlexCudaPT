@@ -619,9 +619,14 @@ __device__ bool used(unsigned code) {
 #define VIEWING(camera) const Camera& camera, const Projection& camera##Projection
 #define PANORAMIC(camera) (used(PANORAMA) && camera##Projection.type != 0)
 #else // Nor varying media, strands, panoramas, a hit's triangle and the rarer noises
+#if defined(VEILS_MODULE) || defined(NATIVE)
+#define UNVEILED(code) true
+#else // Objects hidden from kinds of rays in programs of their own
+#define UNVEILED(code) (code != VEILED)
+#endif
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
     && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && code != LOOP && code != CARRIED && code != NEXT \
-    && code != FOOTPRINT && code != IES && code != MANIFOLD && code != OCCLUSION \
+    && code != FOOTPRINT && code != IES && code != MANIFOLD && UNVEILED(code) && code != OCCLUSION \
     && code != THIN && used(code)) // Nor loops, footprints, IES profiles, manifold caustics, occlusion or sheets
 #define STRAND(scene, i) false
 #define VIEW(camera) camera

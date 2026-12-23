@@ -36,6 +36,9 @@
 #include "dlss.h"
 #endif
 
+// The PTX built in of a scene's module: the plain, that of objects hidden from kinds of rays, the extended
+#define TEXT(name) std::string_view((const char*)build_##name##_ptx, build_##name##_ptx_len)
+#define BUILT(rare, plain, veiled, extended) (std::array{TEXT(plain), TEXT(veiled), TEXT(extended)}[rare])
 // Whether a scene's module, while it compiles, has its stand-in stand in: OptiX's compile runs as tasks beside
 // frames; Vulkan compiles a pipeline whole, at once, so there each scene takes its own as before
 // Whether the temporal round queues its shifts, Vulkan's faster way; OptiX's restir_temporal makes them itself
@@ -106,7 +109,7 @@ inline std::string standins() {
     std::string driver = driverVersion();
     std::erase(driver, '\n');
     return hash(build_standin_ptx, build_standin_ptx_len) + hash(build_extended_standin_ptx,
-        build_extended_standin_ptx_len) + driver;
+        build_extended_standin_ptx_len) + hash(build_veiled_standin_ptx, build_veiled_standin_ptx_len) + driver;
 }
 #endif
 
@@ -178,7 +181,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             std::filesystem::remove(std::string(argv[4]) + ".modules", absent);
         int failed = 0;
         if (std::filesystem::exists(argv[4])) std::filesystem::remove_all(argv[2], absent);
-        else if (*argv[2]) failed = compileNative(argv[2], argv[3][0] == '1', argv[4], argv[5], argv[6]);
+        else if (*argv[2]) failed = compileNative(argv[2], argv[3][0] == '2', argv[4], argv[5], argv[6]);
         if (failed && !own) return failed;
         boundNative(std::filesystem::path(argv[4]).parent_path(), NATIVE_BYTES); // Its own set held, so kept
         if (decided.exchange(true)) return 0; // Its renderer gone, not the survivor: no GPU context, no modules
@@ -226,13 +229,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         // scene's module's regenerating module's of the PTX built in, whose compile a renderer ending first leaves out,
         // and its wavefront half's for the view's ReSTIR mode (options[1]), with the options a renderer's beginWave
         // compiles it with, so that the next renderer finds it in the cache and waves at once
-        const bool rare = argv[3][0] == '1';
+        const int rare = argv[3][0] - '0';
         const unsigned mode = argv[3][1] == '1';
         std::string ptxs[5] = {read(argv[4]), read(argv[4] + std::string(".regen")), std::string(
-            (const char*)(rare ? build_extended_regen_ptx : build_regen_ptx), rare ? build_extended_regen_ptx_len
-            : build_regen_ptx_len), read(argv[4] + std::string(".wave"))};
-        if (argv[3][2] == '1') ptxs[4].assign((const char*)(rare ? build_extended_ptx : build_shaders_ptx),
-            rare ? build_extended_ptx_len : build_shaders_ptx_len); // The scene's own
+            BUILT(rare, regen, veiled_regen, extended_regen)), read(argv[4] + std::string(".wave"))};
+        if (argv[3][2] == '1') ptxs[4] = BUILT(rare, shaders, veiled, extended); // The scene's own
         if (!*argv[2] && mode) ptxs[2].clear(); // A ReSTIR view regenerates none
         const Params words{{std::strtoull(argv[5], nullptr, 10), std::strtoull(argv[6], nullptr, 10)}};
         const OptixModuleCompileBoundValueEntry bound[] = {{0, sizeof(words.ops), &words},
@@ -285,20 +286,20 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         return 0;
     }
     if (warming) {
-        for (const std::string& set : recentSets()) {
+        std::vector<std::string> sets = recentSets();
+        for (const std::string& set : std::span(sets).subspan(!sets.empty())) { // Past the stand-ins' line
             Params params{};
-            int rare;
-            if (std::sscanf(set.c_str(), "%llu %llu %d", &params.ops[0], &params.ops[1], &rare) != 3 || rare > 1)
-                continue; // The first line
+            unsigned rare;
+            if (std::sscanf(set.c_str(), "%llu %llu %u", &params.ops[0], &params.ops[1], &rare) != 3 || rare > 2)
+                continue;
             const OptixModuleCompileBoundValueEntry bound{0, sizeof(params.ops), &params};
             const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
             OptixModule module;
-            CHECK(optixModuleCreate(context, &options, &compile, (const char*)(rare ? build_extended_standin_ptx
-                : build_standin_ptx), rare ? build_extended_standin_ptx_len : build_standin_ptx_len, nullptr, nullptr,
-                &module));
+            const std::string_view ptx = BUILT(rare, standin, veiled_standin, extended_standin);
+            CHECK(optixModuleCreate(context, &options, &compile, ptx.data(), ptx.size(), nullptr, nullptr, &module));
             CHECK(optixModuleDestroy(module));
         }
-        std::vector<std::string> sets = recentSets(); // As scenes opened meanwhile left them
+        sets = recentSets(); // As scenes opened meanwhile left them
         if (!sets.empty()) sets[0] = standins(), storeSets(sets);
         return 0;
     }
@@ -460,7 +461,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         }
     }).detach();
     const auto has = [](const Params& params, unsigned op) { return params.ops[op >> 6] >> (op & 63) & 1; };
-    const auto extended = [](const Params& params) { // Varying media, strands or hair, the steps after MEDIUM, a
+    const auto extended = [&](const Params& params) -> int { // Varying media, strands or hair, steps after MEDIUM, a
         return params.ops[MEDIUM >> 6] >> (MEDIUM & 63) & 15 // panoramic camera, a script reading its hit's
             || params.ops[PANORAMA >> 6] >> (PANORAMA & 63) & 1 // triangle or a rarer noise: the extended PTX alone
             || params.ops[TRIANGLE >> 6] >> (TRIANGLE & 63) & 1
@@ -468,25 +469,20 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             || params.ops[LOOP >> 6] >> (LOOP & 63) & 7 // Or a loop's steps, LOOP, CARRIED and NEXT, or a footprint
             || params.ops[FOOTPRINT >> 6] >> (FOOTPRINT & 63) & 1
             || params.ops[IES >> 6] >> (IES & 63) & 1 // Or an IES profile
-#ifdef VK_VERSION_1_0 // On OptiX the plain PTX takes them too: the extended one's noises need several times the memory
-            || params.ops[VEILED >> 6] >> (VEILED & 63) & 1 // Or objects hidden from kinds of rays
-#endif
             || params.ops[OCCLUSION >> 6] >> (OCCLUSION & 63) & 1 // Or ambient occlusion
             || params.ops[THIN >> 6] >> (THIN & 63) & 1 // Or a frosted sheet
-            || params.ops[MANIFOLD >> 6] >> (MANIFOLD & 63) & 1;
+            || params.ops[MANIFOLD >> 6] >> (MANIFOLD & 63) & 1 ? 2
+            : has(params, VEILED); // Objects hidden from kinds of rays alone: programs of their own
     };
     const auto begin = [&](Tier& tier) { // Its module created: its compile's first task
         const OptixModuleCompileBoundValueEntry bound{0, sizeof(tier.params.ops), &tier.params}; // Not the noise side
         const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
         OptixTask first;
-        const bool rare = extended(tier.params);
-        const unsigned char* ptx[2][2] = {{build_shaders_ptx, build_standin_ptx}, {build_extended_ptx,
-            build_extended_standin_ptx}};
-        const unsigned lengths[2][2] = {{build_shaders_ptx_len, build_standin_ptx_len}, {build_extended_ptx_len,
-            build_extended_standin_ptx_len}};
-        CHECK(optixModuleCreateWithTasks(context, &options, &compile, tier.ptx.empty()
-            ? (const char*)ptx[rare][tier.quick] : tier.ptx.data(), tier.ptx.empty() ? lengths[rare][tier.quick]
-            : tier.ptx.size(), nullptr, nullptr, &tier.module, &first));
+        const int rare = extended(tier.params);
+        const std::string_view ptx = !tier.ptx.empty() ? std::string_view(tier.ptx) : tier.quick
+            ? BUILT(rare, standin, veiled_standin, extended_standin) : BUILT(rare, shaders, veiled, extended);
+        CHECK(optixModuleCreateWithTasks(context, &options, &compile, ptx.data(), ptx.size(), nullptr, nullptr,
+            &tier.module, &first));
         return first;
     };
     const auto compiled = [&](OptixModule module) { // OptiX's disk cache holding it, it is so at once
@@ -510,12 +506,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     const auto beginRegen = [&](Tier& tier) {
         const OptixModuleCompileBoundValueEntry bound{0, sizeof(tier.params.ops), &tier.params};
         const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
-        const bool rare = extended(tier.params), own = !tier.regenPtx.empty();
-        const char* ptx = own ? tier.regenPtx.data() : (const char*)(rare ? build_extended_regen_ptx : build_regen_ptx);
-        const size_t length = own ? tier.regenPtx.size() : rare ? build_extended_regen_ptx_len : build_regen_ptx_len;
+        const std::string_view ptx = !tier.regenPtx.empty() ? std::string_view(tier.regenPtx)
+            : BUILT(extended(tier.params), regen, veiled_regen, extended_regen);
         OptixTask first;
-        CHECK(optixModuleCreateWithTasks(context, &options, &compile, ptx, length, nullptr, nullptr, &tier.regenModule,
-            &first));
+        CHECK(optixModuleCreateWithTasks(context, &options, &compile, ptx.data(), ptx.size(), nullptr, nullptr,
+            &tier.regenModule, &first));
         // Off the launch's path: its launches regenerate once it compiled, at once where OptiX's cache holds it, as
         // the native helper leaves the native tier's
         give(first);
@@ -641,10 +636,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     const auto beginWave = [&](Tier& tier, bool restir) {
         Tier::Wave& w = tier.waves[restir];
         if (w.module || w.failed) return;
-        const bool native = !tier.ptx.empty(), rare = extended(tier.params);
         ++waveModules;
-        const char* ptx = native ? tier.wavePtx.data() : (const char*)(rare ? build_extended_wave_ptx : build_wave_ptx);
-        const size_t length = native ? tier.wavePtx.size() : rare ? build_extended_wave_ptx_len : build_wave_ptx_len;
+        const std::string_view text = !tier.ptx.empty() ? std::string_view(tier.wavePtx)
+            : BUILT(extended(tier.params), wave, veiled_wave, extended_wave);
+        const char* ptx = text.data();
+        const size_t length = text.size();
         const unsigned mode = restir;
         const OptixModuleCompileBoundValueEntry bound[] = {{0, sizeof(tier.params.ops), &tier.params},
             {offsetof(Params, restir), sizeof(mode), &mode}};
@@ -682,11 +678,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         if (!b.module) {
             const OptixModuleCompileBoundValueEntry bound{0, sizeof(tier.params.ops), &tier.params};
             const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
-            const bool rare = extended(tier.params);
+            const std::string_view ptx = BUILT(extended(tier.params), bdpt, veiled_bdpt, extended_bdpt);
             OptixTask first = nullptr;
-            if (optixModuleCreateWithTasks(context, &options, &compile, (const char*)(rare ? build_extended_bdpt_ptx
-                : build_bdpt_ptx), rare ? build_extended_bdpt_ptx_len : build_bdpt_ptx_len, nullptr, nullptr, &b.module,
-                &first)) return !(b.failed = true);
+            if (optixModuleCreateWithTasks(context, &options, &compile, ptx.data(), ptx.size(), nullptr, nullptr,
+                &b.module, &first)) return !(b.failed = true);
             if (first) give(first);
         }
         {
@@ -1031,12 +1026,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         std::vector<unsigned> calls(loaded.rows);
         CHECK(cuMemcpyDtoH(calls.data(), (CUdeviceptr)scene.calls, calls.size() * sizeof(unsigned)));
         const std::vector<unsigned> programs = chooseNative(loaded.ops, calls);
-        const bool exact = std::getenv("FLEX_NATIVE_EXACT"), rare = extended(special->params);
+        const bool exact = std::getenv("FLEX_NATIVE_EXACT");
+        const int rare = extended(special->params);
         const std::string text = generateNative(loaded.ops, programs, exact);
         const std::string words[2] = {std::to_string(special->params.ops[0]),
             std::to_string(special->params.ops[1])}; // Of its op set, which its module binds
         char key[17]; // Its source's, of this build, its options and its op set
-        std::snprintf(key, sizeof(key), "%016zx", std::hash<std::string>{}(text + char('0' + 2 * exact + rare)
+        std::snprintf(key, sizeof(key), "%016zx", std::hash<std::string>{}(text + char('0' + 3 * exact + rare)
             + words[0] + ',' + words[1] + nativeBuild()));
         cached = cache + "/" + NATIVE_SET + key + ".ptx";
         char dir[] = "/tmp/flex-native-XXXXXX";

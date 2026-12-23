@@ -52,6 +52,7 @@ SHADER_SOURCES := src/shaders/renderer.cu src/shaders/renderer.h src/shaders/ada
 build/%.ptx: $(SHADER_SOURCES)
 	mkdir -p build
 	$(NVCC) $(PTXFLAGS) $(if $(findstring extended,$*),-DEXTENDED) $(if $(findstring standin,$*),-DSTANDIN) \
+		$(if $(findstring veiled,$*),-DVEILS_MODULE) \
 		$(if $(findstring regen,$*),-DREGEN_MODULE) $(if $(findstring wave,$*),-DWAVE_MODULE) \
 		$(if $(findstring bdpt,$*),-DBDPT_MODULE) $< -o $@
 build/noise.ptx: src/shaders/noise.cu $(SHADER_SOURCES)
@@ -74,6 +75,9 @@ PTX += regen extended_regen
 PTX += wave extended_wave
 # The bidirectional raygen alone, a module of its own, compiled by a renderer only for a bidirectional view
 PTX += bdpt extended_bdpt
+# The plain ones once more for scenes of objects hidden from kinds of rays alone, whose questions keep room on the stack
+# of every walk that knows them, asked or not
+PTX += veiled veiled_standin veiled_regen veiled_wave veiled_bdpt
 # A file's bytes as an array of the name and their count, as xxd -i declares them, but left to the assembler: as numbers,
 # the shaders took the compiler 12 GB
 EMBED = printf 'extern unsigned char $1[];\nunsigned $1_len = %u;\n__asm__(".pushsection .rodata\\n.balign 16\\n$1: \
@@ -115,6 +119,11 @@ build/vulkan/shaders.h: src/shaders/renderer.slang src/shaders/renderer.h src/sh
 	printf '#define build_standin_ptx_len build_shaders_ptx_len\n' >> $@
 	printf '#define build_extended_standin_ptx build_extended_ptx\n' >> $@
 	printf '#define build_extended_standin_ptx_len build_extended_ptx_len\n' >> $@
+	printf '#define build_veiled_ptx build_extended_ptx\n#define build_veiled_ptx_len build_extended_ptx_len\n' >> $@
+	printf '#define build_veiled_standin_ptx build_extended_ptx\n' >> $@
+	printf '#define build_veiled_bdpt_ptx build_extended_bdpt_ptx\n' >> $@
+	printf '#define build_veiled_bdpt_ptx_len build_extended_bdpt_ptx_len\n' >> $@
+	printf '#define build_veiled_standin_ptx_len build_extended_ptx_len\n' >> $@
 	# The Scene the shaders read, member by member at renderer.h's offsets
 	spirv-dis build/vulkan/shaders.spv -o build/vulkan/shaders.spvasm
 	python3 src/vulkan/layout.py build/vulkan/shaders.spvasm $(CXX) -std=c++20 -Isrc -Isrc/vulkan -I$(OPTIX_PATH)/include
