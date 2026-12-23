@@ -780,6 +780,7 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
 // Asked by the kernels past the namespace, where the macro's names are not known (fkRoughGlassUsed)
 bool frosted() { return used(ROUGH_GLASS); }
 bool sheeted() { return used(THIN); } // For fkThinUsed past the namespace, where the macro finds no names
+bool matte() { return used(ROUGH_DIFFUSE); } // For fkRoughDiffuseUsed
 #define PANORAMIC(projection) (used(PANORAMA) && projection.type != 0)
 #define CASE(code) case code: if (!used(code)) break;
 // An operation on a and b, each on the stack, the step's own value or read from a slot; the n on the stack replaced
@@ -2654,6 +2655,7 @@ export public float fkClosureWeight(uint offset, uint k) { return fcpt.launch.re
 // Whether some surface transmits and is rough, whose facets the kernels then bounce light between
 export public bool fkRoughGlassUsed() { return fcpt.frosted(); }
 export public bool fkThinUsed() { return fcpt.sheeted(); } // Whether some surface is a thin sheet
+export public bool fkRoughDiffuseUsed() { return fcpt.matte(); } // Whether some surface's diffuse is rough
 export public uint fkBlueNoiseSize() {
     const uint size = fcpt.launch.record.scene.noiseSize;
     return size != 0 ? size : 512;
