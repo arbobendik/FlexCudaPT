@@ -59,6 +59,7 @@ static __device__ __forceinline__ bool fcptVeiledUsed();
 static __device__ __noinline__ float3 fcptVeilTransmittance(FKRay ray, float l, unsigned kind, unsigned lobe,
     unsigned depth, FKHit light, unsigned random_state);
 static __device__ __noinline__ bool fcptInsideVeiled(FKRay ray, unsigned kind);
+static __device__ unsigned fcptLightHidden(FKHit light);
 static __device__ __noinline__ float3 fcptLobeTransmittance(FKRay ray, float3 extinction, uint2 filling,
     unsigned random_state, unsigned depth, unsigned lobe, unsigned sampled, unsigned kind, bool surface, float length,
     float width);

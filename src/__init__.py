@@ -2667,11 +2667,11 @@ KINDS = 'diffuse', 'glossy', 'transmission', 'volume_scatter'  # Of rays an obje
 # The passes a final render gives beside its picture, by the view layer's setting: name, channels and kind, as Blender's
 # own engine has them
 PASSES = {'use_pass_z': ('Depth', 'Z', 'VALUE')}
-BODILESS = 'LIGHT', 'CAMERA', 'EMPTY'  # Objects no ray meets, a lamp's own switches left to unread()
-def veil(ob):  # The kinds an object is hidden from, as bits 10 to 13 of its materials' rows
+BODILESS = 'CAMERA', 'EMPTY'  # Objects no ray meets
+def veil(ob):  # The kinds an object or a lamp is hidden from, as bits 10 to 13 of its materials' rows
     return ob.type not in BODILESS and sum(1024 << k for k, kind in enumerate(KINDS) if not getattr(ob, 'visible_' + kind))
-def unread(depsgraph, hidden, limited):  # Of the scene's such settings, those it has: the kinds each lamp is hidden
-    # from and the lamps of fewer bounces than its own given; motion blur's and passes a final render's alone
+def unread(depsgraph, limited):  # Of the scene's such settings, those it has: the lamps of fewer bounces than its own
+    # given; motion blur's and passes a final render's alone
     render, layer = depsgraph.scene.render, getattr(depsgraph, 'view_layer', None)
     texts = ['the sky behind clear surfaces of a transparent film'] * render.film_transparent + ['transparent glass of '
         'the film'] * (render.film_transparent and depsgraph.scene.cycles.film_transparent_glass)
@@ -2686,7 +2686,6 @@ def unread(depsgraph, hidden, limited):  # Of the scene's such settings, those i
             texts += [f"the motion blur within volume '{ob.name}'" for ob in depsgraph.scene.objects if ob.type ==
                 'VOLUME' and ob.data.is_sequence or any(m.type == 'FLUID' and m.fluid_type == 'DOMAIN'
                 for m in ob.modifiers)]
-    texts += [f"{hidden.count(kind)} lamps hidden from {kind.split('_')[0]} rays" for kind in KINDS if kind in hidden]
     return dict.fromkeys(texts + [f"the bounces of lamp '{name}'" for name in limited], True)
 def skipped(node, output='', value=None):  # The value read in its place, recorded
     tree = original(node).id_data
@@ -3637,7 +3636,7 @@ class Flex(bpy.types.RenderEngine):
         naming, meshes = {material: (names, []) for material, nodes in shading.items() if (names := {*map(asked_name,
             nodes)} - {''})}, set()
         tints = {}  # Each object's color and pass index, which its info tells: another, piped with it as if it moved
-        hidden, limited, most = [], [], depsgraph.scene.cycles.max_bounces  # What unread() names
+        limited, most = [], depsgraph.scene.cycles.max_bounces  # What unread() names
         for instance in depsgraph.object_instances:
             ob = instance.object
             visible[0].append(ob.name)
@@ -3646,9 +3645,9 @@ class Flex(bpy.types.RenderEngine):
                 slots = [slot.material for slot in ob.material_slots]
                 visible[1][ob.name] = (ob.visible_camera, ob.visible_shadow, *(m and m.name for m in slots), *(m and
                     m.pass_index for m in slots), ob.hide_render, ob.show_instancer_for_render, ob.type == 'LIGHT'
-                    and ob.data.use_shadow, veil(ob) or ob.type not in BODILESS and not ob.visible_shadow)
+                    and ob.data.use_shadow, veil(ob) or ob.type not in (*BODILESS, 'LIGHT')
+                    and not ob.visible_shadow)
                 tints[ob.name] = *ob.color, ob.pass_index
-                hidden += [kind for kind in KINDS if ob.type == 'LIGHT' and not getattr(ob, 'visible_' + kind)]
                 limited += [ob.name] * (ob.type == 'LIGHT' and ob.data.cycles.max_bounces < most)
             # Each mesh of an object, as geometry nodes instance several under its name
             if naming and ob.data and (at := (ob.name, ob.data.as_pointer())) not in meshes:
@@ -3777,7 +3776,7 @@ class Flex(bpy.types.RenderEngine):
                 for slot in ob.material_slots])))
         ops, hints = [], {}  # Steps of all programs; the light power hint of each by its first
         aside, tilings = ([], {}), {}  # The bakes' steps and hints, apart, which the renderer frees once baked; tiles
-        HAIRS.clear(), PROGRAMS.clear(), SKIPPED.clear(), SKIPPED.update(unread(depsgraph, hidden, limited))
+        HAIRS.clear(), PROGRAMS.clear(), SKIPPED.clear(), SKIPPED.update(unread(depsgraph, limited))
         if vars(self).get('still') and not (moved or shaded):  # Exported whole, where they are at this moment
             SKIPPED['the motion blur switched off on objects'] = True
         shaded or (FOLDED.clear(), SOURCES.clear())  # An update keeps each folded chain's table, its key
