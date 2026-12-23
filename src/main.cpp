@@ -558,12 +558,18 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // shades itself, past hidden objects
     const auto stacked = [&](OptixPipeline pipeline, const OptixProgramGroup* programs, unsigned made,
         OptixProgramGroup sms, OptixProgramGroup refound, OptixProgramGroup apart, const Params& params) {
-        OptixStackSizes sizes{};
-        for (unsigned k = 0; k < made; ++k) CHECK(optixUtilAccumulateStackSizes(programs[k], &sizes, pipeline));
+        const OptixProgramGroup called[] = {sms, refound, apart};
+        OptixStackSizes sizes{}, below{}; // Of all, and of those that call these: the walk's, whose own the largest of all
+        // would tell as these' where these are larger, counted twice then
+        for (unsigned k = 0; k < made; ++k) {
+            CHECK(optixUtilAccumulateStackSizes(programs[k], &sizes, pipeline));
+            if (std::find(called, called + 3, programs[k]) == called + 3)
+                CHECK(optixUtilAccumulateStackSizes(programs[k], &below, pipeline));
+        }
         unsigned traversal, state, continuation;
         CHECK(optixUtilComputeStackSizes(&sizes, 1, 0, 1, &traversal, &state, &continuation));
+        state = below.dssDC;
         unsigned own[3]{};
-        const OptixProgramGroup called[] = {sms, refound, apart};
         for (unsigned k = 0; k < 3; ++k) if (called[k]) {
             OptixStackSizes its{};
             CHECK(optixUtilAccumulateStackSizes(called[k], &its, pipeline));
