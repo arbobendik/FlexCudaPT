@@ -29,7 +29,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
     FILM, PASSED, ROUGH_DIFFUSE, VEILED, SUBSURFACE, OCCLUSION, THIN, FOG_SKY,
-    UNSEEN, RELIEF, SHADOWLESS, DEEP };
+    UNSEEN, RELIEF, SHADOWLESS, DEEP, MAPPED_CASTER };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -53,7 +53,8 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
 // OCCLUSION the share of rays about a normal that leave the hit for a distance unblocked, by its own object alone where
 // asked;
 // THIN a rough Thin Wall's sheet in DISPERSION's place, below 0, which FlexKernels passes light through unbent: in
-// extended programs alone, and no step to run
+// extended programs alone, and no step to run;
+// MAPPED_CASTER, taken by no program, a scene with a caster of caustics whose normal is mapped or bumped
 struct Op { Code code; float3 value; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 static const uint CODE = 255;
@@ -788,6 +789,12 @@ bool frosted() { return used(ROUGH_GLASS); }
 bool sheeted() { return used(THIN); } // For fkThinUsed past the namespace, where the macro finds no names
 bool matte() { return used(ROUGH_DIFFUSE); } // For fkRoughDiffuseUsed
 bool relieved() { return used(RELIEF); } // For fkReliefUsed
+// A caster of a mapped normal: its derivatives' code in the program of scenes with one alone (the Makefile's mapped)
+#ifdef MAPPED_CASTERS
+#define NORMALS_SLOPED used(MAPPED_CASTER)
+#else
+#define NORMALS_SLOPED false
+#endif
 #define PANORAMIC(projection) (used(PANORAMA) && projection.type != 0)
 #define CASE(code) case code: if (!used(code)) break;
 // An operation on a and b, each on the stack, the step's own value or read from a slot; the n on the stack replaced
@@ -2273,11 +2280,11 @@ struct VkScene : IScene {
         const Corners normal = cornerNormals(scene.normals, scene.instances[instance_index], triangle_index);
         return float3x3(normal[0], normal[1], normal[2]);
     }
+    [ForceInline] bool manifoldNormalUsed() { return NORMALS_SLOPED; }
     // A caster's mapped normal and its derivatives along the hit's barycentrics and the length of the segment arriving,
     // shaded at the hit as shade() of a triangle, shade<true>; of casters whose normal is mapped (MAPPED), else none
-    [ForceInline] bool manifoldNormalUsed() { return true; }
     float4x4 manifoldNormal(FKHit hit, float arriving) {
-        if (!used(MANIFOLD) || !used(NORMAL_MAP) && !used(BUMP)) return float4x4(0);
+        if (!NORMALS_SLOPED) return float4x4(0);
         const Hit on = nativeHit(hit);
         const uint instance = on.instance, triangle = on.triangle;
         if ((scene.materials[key(scene, instance, triangle)].opaque & MAPPED) == 0) return float4x4(0);
