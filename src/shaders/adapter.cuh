@@ -671,7 +671,7 @@ static __device__ bool fcptSlotLeaf(unsigned n, unsigned j) {
 // FK: its lights the lamps, each at its center of its radius, shaded as emitters
 static __device__ FKLight fcptLight(unsigned index) {
     const float4 lamp = hookScene().lamps[4 * index];
-    return {make_float3(lamp.x, lamp.y, lamp.z), 0, {}, 0, lamp.w};
+    return {make_float3(lamp.x, lamp.y, lamp.z), 0, {}, 0, fmaxf(lamp.w, 0)};
 }
 static __device__ float4 fcptLightShape(unsigned index, unsigned row) { return hookScene().lamps[4 * index + 1 + row]; }
 static __device__ unsigned fcptTriangleOffset(unsigned instance) { return hookScene().instances[instance].first; }
