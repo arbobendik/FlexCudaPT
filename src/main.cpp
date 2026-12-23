@@ -59,6 +59,11 @@ constexpr unsigned WARMUP = 4;
 constexpr unsigned NATIVE_AFTER = 8; // Launches of the scene's steps whose calls choose its native programs
 constexpr unsigned CACHED_WAIT = 100; // ms a frame awaits a scene's module OptiX's cache may hold, before a stand-in
 constexpr unsigned NATIVE_WAIT = 500; // ms a frame awaits a cached native tier's modules
+// Pixels a side of the tiles a view with a caster of a mapped normal is launched by, and seconds the tiles launched
+// together may take by their last sample: by SMS's trials one launch of all could last seconds, which the driver
+// ends
+constexpr unsigned TILE = 64;
+constexpr float LAUNCH_SECONDS = 0.1f;
 constexpr size_t PARAMS_SIZE = offsetof(Params, noise) + sizeof(unsigned); // An op set's bytes, without its padding
 
 // Kinds of what the extension pipes in
@@ -361,6 +366,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // Embedded PTX compiled for the steps the scene's programs take, bound in params, once the first scene's arrive
     Params params{}; // Those of the module launches take
     const CUdeviceptr launch = allocate(sizeof(params));
+    size_t launchSize = offsetof(Params, left); // Of them, those the programs launches take declare
     // Raygen programs of a frame's passes, then the any-hit program skipping a triangle: rays are only traversed, so
     // none runs on a miss or a closest hit
     constexpr unsigned PASSES = std::size(PROGRAMS);
@@ -665,7 +671,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         Tier::Wave& w = tier.waves[restir];
         const bool native = !tier.ptx.empty(), rare = extended(tier.params);
         if (w.module || w.failed || !native && occludes(tier.params)) return;
-        if (!native && mapped(tier.params)) { // No such program is built in: the scene's native one alone waves
+        if (mapped(tier.params)) { // Launched by tiles, whose waves no program knows
             w.failed = true;
             return;
         }
@@ -751,6 +757,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     Tier* current = nullptr; // The tier launches take
     const auto use = [&](Tier& tier) { // Launches take it from here on: its params and its programs' headers
         params = tier.params, params.noise = scene.noiseSize, pipeline = tier.pipeline, current = &tier;
+        launchSize = mapped(params) ? sizeof(params) : offsetof(Params, left);
         CHECK(cuMemcpyHtoD(launch, &params, sizeof(params)));
         for (unsigned pass = 0; pass < PASSES; ++pass)
             if (tier.groups[pass]) CHECK(optixSbtRecordPackHeader(tier.groups[pass], &records[pass + 1]));
@@ -831,6 +838,40 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     bool reused = false;
     size_t pixels = 1, reservoirs = 1; // The view's pixels, and of them those with reservoirs: one without ReSTIR
     bool regenerating = false, waveEligible = false; // Whether the view's launches regenerate or can wave
+    // The initial pass by tiles, those beside one another together as far as their last seconds allow, the first
+    // sample's each alone
+    std::vector<float> seconds; // Of each tile, 0 not launched yet
+    unsigned across = 0, down = 0; // Of the view they are of
+    const auto tiled = [&](const OptixShaderBindingTable& table) {
+        const unsigned columns = (view.width + TILE - 1) / TILE, rows = (view.height + TILE - 1) / TILE;
+        if (std::exchange(across, view.width) != view.width | std::exchange(down, view.height) != view.height)
+            seconds.assign(columns * rows, 0);
+        for (unsigned row = 0; row < rows; ++row) for (unsigned first = 0, last; first < columns; first = last) {
+            float* const tile = seconds.data() + row * columns;
+            float sum = tile[last = first];
+            while (++last < columns && tile[first] && tile[last] && sum + tile[last] < LAUNCH_SECONDS)
+                sum += tile[last];
+            const unsigned left = first * TILE, top = row * TILE, width = std::min(last * TILE, view.width) - left;
+            const unsigned height = std::min(TILE, view.height - top);
+            const auto began = std::chrono::steady_clock::now();
+#ifdef VK_VERSION_1_0
+            CHECK(launchTile(pipeline, &table, view.width, view.height, 1, left, top, width, height));
+#else
+            params.left = left, params.top = top, params.width = view.width, params.height = view.height;
+            CHECK(cuMemcpyHtoD(launch, &params, sizeof(params)));
+            CHECK(optixLaunch(pipeline, nullptr, launch, launchSize, &table, width, height, 1));
+            CHECK(cuStreamSynchronize(nullptr));
+#endif
+            const float took = std::chrono::duration<float>(std::chrono::steady_clock::now() - began).count();
+            std::fill(tile + first, tile + last, std::max(took / (last - first), 1e-6f));
+            if (std::getenv("FLEX_TILES")) std::fprintf(stderr, "tile %u %u %u %u %.4f s\n", left, top, width, height,
+                took);
+        }
+#ifndef VK_VERSION_1_0
+        params.left = params.top = params.width = params.height = 0;
+        CHECK(cuMemcpyHtoD(launch, &params, sizeof(params)));
+#endif
+    };
     size_t closureSlots = 0; // The closure slots allocated
     size_t shown = 1, planes = 1; // Its output's pixels, DLSS's upscaled, and how often they stand in the file: once
     // more for its passes
@@ -1258,7 +1299,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     records[PASSES - 2].data.ops = (Op*)loaded.bakeOps - loaded.rows; // the bakes' steps, numbered on
                     CHECK(cuMemcpyHtoD(table + (PASSES - 2) * sizeof(Record), &records[PASSES - 2], sizeof(Record)));
                     const OptixShaderBindingTable sbt = {.raygenRecord = table + (PASSES - 2) * sizeof(Record)};
-                    CHECK(optixLaunch(pipeline, nullptr, launch, sizeof(params), &sbt, tiles ? 16 * tiles // or,
+                    CHECK(optixLaunch(pipeline, nullptr, launch, launchSize, &sbt, tiles ? 16 * tiles // or,
                         : texture.width, tiles ? 16 : texture.height, 1)); // without tiles, every texel at once
                 }
             }
@@ -1317,7 +1358,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 CHECK(cuMemcpyHtoD(table + (PASSES - 1) * sizeof(Record), &records[PASSES - 1], sizeof(Record)));
                 OptixShaderBindingTable own = sbt; // An emission's ambient occlusion calls and traces
                 own.raygenRecord = table + (PASSES - 1) * sizeof(Record);
-                CHECK(optixLaunch(pipeline, nullptr, launch, sizeof(params), &own, scene.count, 1, 1));
+                CHECK(optixLaunch(pipeline, nullptr, launch, launchSize, &own, scene.count, 1, 1));
                 CHECK(cuMemcpyDtoH(materials.data(), (CUdeviceptr)scene.materials, materials.size() * sizeof(Material)));
             }
             if (kind == SCENE) scene.environmentCdf = {}, scene.cdfWidth = scene.cdfHeight = 0; // Freed with its arrays
@@ -1334,7 +1375,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     CHECK(cuMemcpyHtoD(table + (PASSES - 1) * sizeof(Record), &records[PASSES - 1], sizeof(Record)));
                     OptixShaderBindingTable own = sbt; // As above
                     own.raygenRecord = table + (PASSES - 1) * sizeof(Record);
-                    CHECK(optixLaunch(pipeline, nullptr, launch, sizeof(params), &own, width, span, 1));
+                    CHECK(optixLaunch(pipeline, nullptr, launch, launchSize, &own, width, span, 1));
                     CHECK(cuMemcpyDtoH(texels.data(), band, span * size_t(width) * sizeof(float4)));
                     luminance.add(texels.data(), row, span);
                 }
@@ -1563,9 +1604,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // Regenerating once the tier's regenerating module compiled, begun at the view's first launch on the tier
             // Not on a stand-in, nor on a native tier without its own regenerating half (adopted before
             // that half was stored): its regenerated samples would run another tier's code than its others
-            // Nor on one of a caster's mapped normal, whose regenerating program is the native tier's alone
-            if (regenerating && ((current == special && !mapped(special->params))
-                || (current == native && !native->regenPtx.empty()))
+            // Nor on one of a caster's mapped normal, launched by tiles
+            if (regenerating && !mapped(current->params)
+                && (current == special || (current == native && !native->regenPtx.empty()))
                 && !current->regenModule) beginRegen(*current);
             // Its wave module begun beside it, so the switch finds waves compiled when it first asks for them; the
             // native tier's as soon as it is adopted, still compiling, so that its waves are compiled as it takes over,
@@ -1747,7 +1788,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                         .hitgroupRecordBase = bdptHitBase, .hitgroupRecordStrideInBytes = sizeof(HitRecord),
                         .hitgroupRecordCount = 3, .callablesRecordBase = bdptCalledBase,
                         .callablesRecordStrideInBytes = sizeof(Record), .callablesRecordCount = b.apart ? 2u : 1u};
-                    CHECK(optixLaunch(b.pipeline, nullptr, launch, sizeof(params), &own, view.width, view.height, 1));
+                    CHECK(optixLaunch(b.pipeline, nullptr, launch, offsetof(Params, left), &own, view.width,
+                        view.height, 1));
                     continue;
                 }
 #ifndef VK_VERSION_1_0
@@ -1787,7 +1829,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                             wave.data.waveResume = k; // The first wave always suspends
                         walked.data = sms.data = wave.data; // The records, adjacent, at once: SMS's where it runs
                         CHECK(cuMemcpyHtoD(own.raygenRecord, &wave, (1 + called) * sizeof(Record)));
-                        CHECK(optixLaunch(w.pipeline, nullptr, launch, sizeof(params), &own,
+                        CHECK(optixLaunch(w.pipeline, nullptr, launch, launchSize, &own,
                             k ? n : view.width, k ? 1 : view.height, 1));
                         if (wave.data.waveStop == WAVE_ENDED) break;
                         if (waveSort) sortPaths(sorts[0], sorts[1], sorts[2], (CUdeviceptr)scene.waveKeys,
@@ -1808,7 +1850,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     // the queue taken by then; the items past the threads' own are taken from its first word on
                     const unsigned rows = std::min(view.height, resident / view.width + 1);
                     CHECK(cuMemsetD32((CUdeviceptr)scene.queue, view.width * rows, 1));
-                    CHECK(optixLaunch(current->regen, nullptr, launch, sizeof(params), &own, view.width, rows, 1));
+                    CHECK(optixLaunch(current->regen, nullptr, launch, launchSize, &own, view.width, rows, 1));
                     continue;
                 }
                 if (kernels[pass]) { // In workgroups of 8 x 8 pixels
@@ -1820,13 +1862,17 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     unsigned counts[40], groups = 0; // read back, as no OptiX launch takes its size from the device
                     CHECK(cuMemcpyDtoH(counts, (CUdeviceptr)(scene.queue + 3), sizeof(counts)));
                     for (const unsigned count : counts) groups += (count + 63) / 64;
-                    if (groups) CHECK(optixLaunch(pipeline, nullptr, launch, sizeof(params), &sbt, groups * 64, 1, 1));
+                    if (groups) CHECK(optixLaunch(pipeline, nullptr, launch, launchSize, &sbt, groups * 64, 1, 1));
                     continue;
                 }
 #endif
+                if (pass == PASS_INITIAL && mapped(current->params)) {
+                    tiled(sbt);
+                    continue;
+                }
                 CHECK(pass == PASS_TEMPORAL_SHIFT || pass == PASS_SHIFT ? optixLaunch(pipeline, nullptr, launch,
-                    sizeof(params), &sbt, jobs[pass == PASS_SHIFT], 1, 1) : optixLaunch(pipeline, nullptr, launch,
-                    sizeof(params), &sbt, view.width, view.height, depths[pass]));
+                    launchSize, &sbt, jobs[pass == PASS_SHIFT], 1, 1) : optixLaunch(pipeline, nullptr, launch,
+                    launchSize, &sbt, view.width, view.height, depths[pass]));
             }
 #ifndef VK_VERSION_1_0
             if (scene.items) CHECK(cuLaunchKernel(gather, (unsigned(pixels) + 255) / 256, 1, 1, 256, 1, 1, 0, nullptr,
@@ -1885,7 +1931,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // The walk's kept as the sample left them
             CHECK(cuMemcpyHtoD(table, records, (PASSES + 1) * sizeof(Record)));
             sbt.raygenRecord = table + PASSES * sizeof(Record);
-            CHECK(optixLaunch(pipeline, nullptr, launch, sizeof(params), &sbt, view.width, view.height, 1));
+            CHECK(optixLaunch(pipeline, nullptr, launch, launchSize, &sbt, view.width, view.height, 1));
             if (!history) { // The first of a sequence moves nowhere
                 CHECK(cuMemsetD32((CUdeviceptr)scene.flow, 0, 2 * pixels));
                 CHECK(cuMemsetD32((CUdeviceptr)scene.trust, 0, pixels));
