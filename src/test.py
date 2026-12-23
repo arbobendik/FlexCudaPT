@@ -1573,13 +1573,15 @@ if flex.dlss < 2:
         ('DLSS settings', flex.dlss)
     split.flex_preview_denoiser = 'OPTIX'
 module['quality'] = lambda scene, viewport: quality(scene, False)
-# Cycles' light paths, the viewport's and renders' alike, as Blender holds them, each count at most the walk's; their
-# panels drawn for Flex
+# Cycles' light paths, the viewport's and renders' alike, as Blender holds them, each kind's count at most the walk's and
+# a path's at most 30 with ReSTIR alone; their panels drawn for Flex
 untouched, lit = bpy.data.scenes.new('untouched'), new('lit')
 lit.cycles.diffuse_bounces = 40
-assert flex.light_paths(untouched) == (12, 4, 4, 12, 0, 8) and flex.light_paths(lit) == (16, 30, 30, 30, 30, 30) \
-    and flex.settings(lit, True, 'VULKAN', 8, 8)[3:12] == (16, 1, 0, 512, 30, 30, 30, 30, 30) \
+assert flex.light_paths(untouched) == (12, 4, 4, 12, 0, 8) and flex.light_paths(lit) == (16, 31, 31, 31, 31, 31) \
+    and flex.settings(lit, True, 'VULKAN', 8, 8)[3:12] == (16, 1, 0, 512, 31, 31, 31, 31, 31) \
     and all(getattr(bpy.types, name).poll(context) for name in flex.LIGHT_PATH_PANELS), 'light paths'
+lit.cycles.max_bounces = 1024
+assert [flex.light_paths(lit, restir)[0] for restir in (False, True)] == [1024, 30], 'bounces without and with ReSTIR'
 bpy.data.scenes.remove(untouched)
 # A scene saved before the viewport's copies opens with them as the settings it was traced with
 saved, path = new('saved'), bpy.app.tempdir + 'saved.blend'
@@ -5851,7 +5853,8 @@ def metal_furnace():  # Rough metal's furnace
 metal_furnace()
 
 # Rough white glass takes no light: whatever its facets stop bounces on until it leaves, so a ball and a pane of it
-# under a white sky of 1 read 1 in every pixel, of roughness 0.3 and 1, path traced and bidirectionally
+# under a white sky of 1 read 1 in every pixel, of roughness 0.3 and 1, path traced by as many bounces as asked, and
+# bidirectionally as path traced by 30
 def rough_glass():  # Rough glass's furnace
     shown, was, drew = bpy.context.window.scene, flex.Flex.answer, set()  # The devices that drew, and why path traced
     flex.Flex.answer = lambda self, *args: (drew.add((self.device, *self.fallen)), was(self, *args))[1]
@@ -5876,13 +5879,18 @@ def rough_glass():  # Rough glass's furnace
     for preferences.device in ('OPTIX', 'VULKAN'):
         for lit, roughness in cases:
             for roughness.default_value in (0.3, 1):
-                for lit.flex_light_paths in (False, True):
+                pictures = []
+                for lit.flex_light_paths, lit.cycles.max_bounces in ((False, 1024), (False, 30), (True, 1024)):
                     drew.clear()
-                    seen = render(lit, 32)
+                    pictures.append(seen := render(lit, 32))
                     print('ROUGH GLASS', *drew, lit.name, round(roughness.default_value, 1), 'light paths',
-                        lit.flex_light_paths, 'mean', seen.mean(), 'from', seen.min(), 'to', seen.max(), flush=True)
-                    assert drew == {(preferences.device,)} and abs(seen - 1).max() < 0.01, (lit.name, *drew,
-                        roughness.default_value, lit.flex_light_paths, seen.mean(), seen.min(), seen.max())
+                        lit.flex_light_paths, lit.cycles.max_bounces, 'mean', seen.mean(), 'from', seen.min(), 'to',
+                        seen.max(), flush=True)
+                    assert drew == {(preferences.device,)}, (lit.name, *drew)
+                whole, ended, light = pictures  # Light paths take 30 bounces at most: past them as much light is lost
+                assert abs(whole - 1).max() < 0.01 and abs(light - ended).max() < 0.03 and abs(light.mean() - ended.mean()
+                    ) < 0.001, (lit.name, preferences.device, roughness.default_value, [(seen.mean(), seen.min(),
+                    seen.max()) for seen in pictures])
     flex.Flex.answer, preferences.device, bpy.context.window.scene = was, device, shown
 rough_glass()
 # Bidirectional tracing gives the light there is, due by hand and not by path tracing: the top of a white ball under a
