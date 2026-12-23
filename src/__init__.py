@@ -3955,8 +3955,9 @@ class Flex(bpy.types.RenderEngine):
             plain = surface
             if nonzero(surface[11]): surface = [*surface[:11], ('DENSE', surface[11]), *surface[12:]]
             # Its share transmitted where it is rough too, and its metal: code compiled for a scene marking neither leaves
-            # out what rough glass and metal alone need
-            if nonzero(surface[5]) and nonzero(surface[3]):
+            # out what rough glass and metal alone need; brushed metal's facets pass light on as rough glass's do
+            if nonzero(surface[3]) and (nonzero(surface[5]) or nonzero(surface[2]) and len(surface) > 16
+                    and marks(surface[16], 'ANISOTROPIC')):
                 surface = [*surface[:5], ('ROUGH_GLASS', surface[5]), *surface[6:]]
             if nonzero(surface[2]): surface = [*surface[:2], ('METAL', surface[2]), *surface[3:]]
             # Its translucent color, sheen and anisotropy only marked: scenes without them run programs that compile

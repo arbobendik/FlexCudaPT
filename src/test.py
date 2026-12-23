@@ -9565,8 +9565,8 @@ print('LAYERS APART', *seen, flush=True)
 assert numpy.allclose(seen, (1, 3), 1e-3), ('layers apart', seen)
 
 # Code compiled for a scene without rough glass or metal leaves out what they alone need: a material marks ROUGH_GLASS
-# where it transmits and is rough, METAL where it is metal, by values or links; smooth glass, a cutout, whose
-# uncovered share passes smooth, and matte ones mark neither. An edit bringing the first or taking the last away pipes
+# where it transmits and is rough or is brushed metal, METAL where it is metal, by values or links; smooth glass, a
+# cutout, whose uncovered share passes smooth, and matte ones, brushed too, mark neither. An edit bringing the first or taking the last away pipes
 # the scene anew, whose program is then another, one between two such values its steps alone
 scene = opened('lobe marks', (0, 0, 0))
 scene.camera = add(bpy.data.cameras.new('lobe marks'), (0, 0, 2))
@@ -9589,7 +9589,9 @@ seen = {'matte': lobes() == [], 'smooth glass': lobes(**{'Transmission Weight': 
     'cutout': lobes(Alpha=0.5) == lobes(Alpha=alpha) == [], 'glass': lobes(**{'Transmission Weight': 1}) == lobes(
         **{'Transmission Weight': grey}) == lobes(**{'Transmission Weight': 1, 'Roughness': grey}) == ['ROUGH_GLASS'],
     'cut glass': lobes(**{'Transmission Weight': 0.5, 'Alpha': 0.5}) == ['ROUGH_GLASS'],
-    'metal': lobes(Metallic=0.5) == lobes(Metallic=grey) == ['METAL']}
+    'metal': lobes(Metallic=0.5) == lobes(Metallic=grey) == lobes(Metallic=1, Roughness=0, Anisotropic=0.5) == ['METAL'],
+    'brushed metal': lobes(Metallic=1, Anisotropic=0.5) == lobes(Metallic=grey, Anisotropic=grey) == ['ROUGH_GLASS',
+        'METAL'], 'brushed plastic': lobes(Anisotropic=0.5) == []}
 nodes, links = sheet.id_data.nodes, sheet.id_data.links  # Rough glass as one closure of a mix
 glass, mix = nodes.new('ShaderNodeBsdfGlass'), nodes.new('ShaderNodeMixShader')
 links.new(sheet.outputs[0], mix.inputs[1]), links.new(glass.outputs[0], mix.inputs[2])
