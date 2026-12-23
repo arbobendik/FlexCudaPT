@@ -1807,7 +1807,7 @@ bpy.context.view_layer.update()
 exporter.requests = io.BytesIO()
 Viewport.engine.start(exporter, updated(depsgraph, instance))
 assert tuple(numpy.frombuffer(exporter.requests.getvalue(), 'I', count=4)) == (flex.UPDATE, 1,
-    *exporter.slots[slot][:2]), 'instancer update'
+    exporter.slots[slot][0], 0), 'instancer update'  # Moved as it is: no triangle of its mesh again
 after = numpy.frombuffer(exporter.requests.getvalue(), 'f')[ROWS]
 assert numpy.allclose(after - before, (0, 0, 0, 1) + (0,) * 8), 'instance motion'
 # Twisted, a mesh keeps the generated coordinates of its vertices undeformed, those of a final render, though this
