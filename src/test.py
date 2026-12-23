@@ -9515,6 +9515,30 @@ def deep_sums():
                 preferences.device)
     scene, bpy.context.window.scene, preferences.device = kept, kept, device
 deep_sums()
+# A scene's own program that doesn't compile is told with the compiler's words, by the render whose renderer sees its helper
+# end or by the next one, while the built-in program draws on
+def told_own():
+    global scene
+    kept, source = scene, os.path.join(os.path.dirname(flex.__file__), 'native', 'renderer.cu')
+    text, said, device = open(source).read(), [], preferences.device
+    def written(what):  # As a file of its own, not into one another package may share
+        open(source + '.new', 'w').write(what)
+        os.replace(source + '.new', source)
+    scene, preferences.device = opened('own program fails'), 'OPTIX'
+    scene.camera, scene.flex_samples = add(bpy.data.cameras.new('own program fails'), (0, 0, 3)), 256
+    shape('own program fails', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0))
+    due = render()
+    written('#error broken on purpose\n' + text)
+    flex.Flex.report = lambda self, kind, what: said.append((kind, what))
+    end = time.monotonic() + 60
+    while not said and time.monotonic() < end: seen = render()
+    written(text)
+    del flex.Flex.report  # Blender's own again
+    preferences.device, scene, bpy.context.window.scene = device, kept, kept
+    print('OWN PROGRAM', said, flush=True)
+    assert said and said[0][0] == {'WARNING'} and 'broken on purpose' in said[0][1] and numpy.allclose(seen, due,
+        atol=1e-3), ('own program that fails', said)
+told_own()
 # A renderer keeps its native tier over new steps whose source of its programs stays the same, taking it again rather
 # than adopting the cached PTX anew; it chooses anew where their source changed, never rendering with another's
 # programs. With a native cache of its own on OptiX: an F12 anew renders the last's to rounding and stores no PTX; a
