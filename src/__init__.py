@@ -659,6 +659,8 @@ SLOPED = ('NORMAL', 'UV', 'POSITION', 'GENERATED', 'OBJECT', 'VERTEX_COLOR', 'VE
     'SELECT', 'TRANSFORM', 'NORMAL_MAP', 'NOISE', 'SHIFT', 'SHIFTED', 'BUMP',
     'IMAGE_LINEAR', 'IMAGE_CUBIC')
 SLOPES, SLOPE_SLOTS = 10, 4  # Values on the stack, and slots, it follows them through, as the shader's
+# Largest bumpiness() of a caster: past it SMS's trials, whose solutions grow with it, cost more than they save
+CASTER_BUMPINESS = 0
 CASTER, MAPPED = 64, 256  # Marks of a material's faces: a caster of manifold sampling, one of a mapped or bumped normal
 READ_COSTS = {'IMAGE_LINEAR': 5, 'IMAGE_CUBIC': 17}  # Texel fetches of the reads a unit over UV space may take
 # Largest change of an expression of math on the point inputs per unit of one of them, as its derivative halfway along
@@ -673,6 +675,19 @@ def jacobian(expression, input, around=0.5):
     JACOBIANS[key] = math.inf if any(isinstance(value, tuple) for value in values) else max(numpy.linalg.norm(
         triple(value) - triple(values[3])) for value in values[:3]) * 1e3
     return JACOBIANS[key]
+
+# How strongly bumps curve a normal, of its steps: over their noises' octaves the root of the summed squares of strength,
+# distance and share times squared frequency, per unit of the point; infinite of any other height, 0 of no bump
+def bumpiness(steps):
+    curved = 0
+    for _, _, height, _, _, factors in (e for e in steps if e[0] == 'BUMP'):
+        if not isinstance(height, tuple) or height[0] != 'NOISE' or isinstance(factors, tuple) or any(isinstance(
+                x, tuple) for x in height[2:4]): return math.inf
+        detail, roughness, lacunarity = triple(height[2])
+        octave = numpy.arange(min(max(detail, 0), 15) // 1 + 1)
+        curved += abs(triple(factors)[:2].prod()) * min(jacobian(height[1], x) for x in ('OBJECT', *POINTS)) ** 2 * (
+            numpy.linalg.norm(roughness ** octave * lacunarity ** (2 * octave)) / (roughness ** octave).sum())
+    return curved
 
 # An object's adjugate, its sign that of no mirroring: normals and faces, crossed in the object, stay outward through it
 def adjugate(matrix):
@@ -4123,12 +4138,13 @@ class Flex(bpy.types.RenderEngine):
                     e[1], tuple) for e in walked(surface)))
             unbent, bent = surface[0] == ('NORMAL',) if glassy else False, [*walked(surface[:1])]
             # Its noises' scales and kinds and its bumps' strengths constant, two bumps at most, none in another's
-            # height; as any other surface's while the setting is off
+            # height, their bumpiness low; as any other surface's while the setting is off
             sloped = (glassy and not unbent and self.manifold != 0 and all(e[0] in SLOPED and not (e[0] == 'NOISE'
                 and any(isinstance(x, tuple) for x in e[2:4]) or e[0] == 'BUMP' and isinstance(e[5], tuple))
                 for e in bent) and depth(surface[:1], True) <= SLOPES and any(e[0] in ('NORMAL_MAP', 'BUMP')
                 for e in bent) and len({id(e) for e in bent if e[0] == 'BUMP'}) <= 2 and not any(f[0] == 'BUMP'
-                for e in bent if e[0] == 'BUMP' for f in walked(e[2:5])))
+                for e in bent if e[0] == 'BUMP' for f in walked(e[2:5])) and bumpiness(bent) <= CASTER_BUMPINESS)
+            if glassy and not unbent and self.manifold != 0 and not sloped: spared.add(first)
             if sloped:  # Its normal's steps, the first, and their slots
                 emit(surface[0], steps := [], textures, texels, alpha, uses, {}, keys=keyed)
                 end = first + len(steps) - 1
@@ -4137,6 +4153,7 @@ class Flex(bpy.types.RenderEngine):
             caster = glassy and (unbent or sloped)
             return hints[first], first, int(opaque) | (CASTER * int(caster)) | (128 * int(solid)) | (
                 MAPPED * int(sloped))
+        spared = set()  # Glass whose bent normal leaves its caustics to paths, by its first step
         rows = {None: program(GRAY)}  # Rows of the surface each material renders; an empty slot renders gray
         subsurface = set()  # Materials whose subsurface scattering asked for their object's closedness: on open objects
         variant = lambda material: (material, None) if material in subsurface and not SEALING['closed'] else material
@@ -4693,6 +4710,9 @@ class Flex(bpy.types.RenderEngine):
         materials += [[(*world[:2], 0, last + 1 << 15 if last is not None else 0, world[1])], *lit]
         self.lensing = program(lensed(viewer, *resolution))[1] if custom else 0  # The custom camera's, run per sample
         has_caster = any(int(row[2]) & 64 for row in rows.values())
+        for key, row in rows.items():
+            if int(row[1]) in spared and (material := key[0] if isinstance(key, tuple) else key):
+                SKIPPED[f"High Fidelity Caustics of '{material.name}' (path traced, for its bent normal)"] = True
         has_mapped = any(int(row[2]) & MAPPED for row in rows.values())
         shape = [op[0] for op in ops + aside[0]], [(row[1], row[2], row[0] > 0, *row[3:]) for row in rows.values()], \
             textures
