@@ -2320,6 +2320,9 @@ struct VkScene : IScene {
             sum += manifoldSample(this, v, seed + k * 0x9e3779b9u, throughput, spectral_weight);
         return sum / float(scene.settings.manifold);
     }
+    bool manifoldRefound(ManifoldTrail trail, float3 light, FKHit lit, uint seed) {
+        return manifoldAgain(this, trail, light, lit, seed);
+    }
     float3 manifoldSegment(FKRay ray, float l, inout float3 extinction, inout uint2 filling, uint random_state,
         uint depth, uint lobe, bool surface, float length, float width, FKHit left, FKHit light) {
         if (!used(MANIFOLD)) return float3(1, 1, 1);
