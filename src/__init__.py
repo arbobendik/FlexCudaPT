@@ -2936,8 +2936,11 @@ def resolve(socket, groups=()):
                     blackbody(t, node)), ('MULTIPLY', intensity, radiance))
                 strength = 1
         # Subsurface scattering as the medium its share transmitted enters: of mean free path the radius by the scale
-        # per channel, the color's albedo by Chiang et al.'s inversion, whose slab reflects that color; on closed meshes
-        # alone, as an open one, a leaf, would fill the space behind it, and keeps its diffuse
+        # per channel, its albedo that of a deep slab giving back that color; on closed meshes alone, as an open one, a
+        # leaf, would fill the space behind it, and keeps its diffuse. Behind a face of index n, which sends most of
+        # what arrives from within back again, a slab of albedo a returns that color of an even light entering where
+        # sqrt(1 - a) = (1 - color) / (1 + (2.861 n^2 + 0.246 n - 1.856) color^0.886), fitted to Chandrasekhar's exact
+        # solution with Fresnel's equations: off by 0.008 of the color at most from n 1 to 2.5
         sss = node.type == 'SUBSURFACE_SCATTERING'
         subsurface = 1 if sss else get('Subsurface Weight')
         radius = fold(('MULTIPLY', get('Radius' if sss else 'Subsurface Radius'), get('Scale' if sss else
@@ -2947,8 +2950,11 @@ def resolve(socket, groups=()):
             if isinstance(radius, tuple):  # There alone, where an image gives one, seen from outside: light within leaves
                 subsurface = fold(('MULTIPLY', subsurface, ('MAXIMUM', ('BACKFACING',), ('LESS_THAN', 1e-4,
                     ('DOT_PRODUCT', radius, numpy.ones(3))))))
-            root = 'POWER', ('ADD', 9.59217, ('MULTIPLY', albedo, ('ADD', 41.6808, ('MULTIPLY', 17.7126, albedo)))), 0.5
-            single = 'SUBTRACT', 1, ('POWER', ('SUBTRACT', ('ADD', 4.09712, ('MULTIPLY', 4.20863, albedo)), root), 2)
+            index = 'MAXIMUM', 1, ior
+            bent = fold(('SUBTRACT', ('MULTIPLY', index, ('ADD', 0.246, ('MULTIPLY', 2.861, index))), 1.856))
+            single = 'SUBTRACT', 1, ('POWER', ('DIVIDE', ('SUBTRACT', 1, albedo), ('ADD', 1, ('MULTIPLY', bent, (
+                'POWER', albedo, 0.886)))), 2)
+            # A channel of no radius beside others walks the least free path to its color, as near the diffuse
             # FlexKernels tints what refracts by the albedo, which the medium's color carries here alone
             transparency, albedo = mix(transparency, 1, subsurface), mix(albedo, 1, subsurface)
             absorption = 'SUBTRACT', 1, ('DIVIDE', ('SUBTRACT', 1, single), path)
