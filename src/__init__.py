@@ -3031,14 +3031,18 @@ def resolve(socket, groups=()):
             if nonzero(roughness) and nonzero(passing):
                 row = part(row[1], 0, ('POWER', wide, 0.25), 1, ior, 1, 1)
                 shares = [(1, row + [None][len(row) - 19:] + [0, 0, 0, ('THIN', -1)])]
-            for share, side in ((r, part(mirror, 1, roughness, 0, 1, 1, 1)), (('SUBTRACT', 1, passing), part(('MULTIPLY',
-                color, ('SUBTRACT', 1, through)), 0, roughness, 0, ior, tint, bright, translucent=nonzero(within) and (
-                'TRANSLUCENT', ('MULTIPLY', color, through)) or 0)), (metallic, part(color, 1, roughness, 0, 1, tint,
-                bright)), (solid, value)):  # Each over those before it by its share
+            diffuse = part(('MULTIPLY', color, ('SUBTRACT', 1, through)), 0, roughness, 0, ior, tint, bright,
+                translucent=nonzero(within) and ('TRANSLUCENT', ('MULTIPLY', color, through)) or 0)
+            if nonzero(rough): diffuse += [None, 0, 0, 0, 0][len(diffuse) - 19:] + [rough]  # On both sides
+            for share, side in ((r, part(mirror, 1, roughness, 0, 1, 1, 1)), (('SUBTRACT', 1, passing), diffuse),
+                    (metallic, part(color, 1, roughness, 0, 1, tint, bright)), (solid, value)):  # Each over those
+                # before it by its share
                 shares = [*((('MULTIPLY', w, ('SUBTRACT', 1, share)), x) for w, x in shares), (share, side)]
                 row = [x if x is y else mix(x, y, share) for x, y in zip(row, side)]
-            # As a whole a sheet too, where rough, so that it asks for no code of rough glass
-            SIDE['parts'], value = shares, row + (value[len(row):] or shares[0][1][len(row):])
+            SIDE['parts'], value = shares, row + value[len(row):]
+            if len(shares[0][1]) > 23:  # As a whole a sheet too, where rough, so as to ask for no code of rough glass
+                value += [None, 0, 0, 0, 0][len(value) - 19:]
+                value[23] = 'THIN', -1
     if hasattr(output, 'default_value') and animated(output): value = 'ANIMATED', value  # As of a value node
     if socket.type in ('VALUE', 'BOOLEAN') and output.type in WEIGHTS: return 'DOT_PRODUCT', value, WEIGHTS[output.type]
     if socket.type == 'SHADER' and not isinstance(value, list): value = [*BLACK[:4], value, *BLACK[5:]]  # Emits it
