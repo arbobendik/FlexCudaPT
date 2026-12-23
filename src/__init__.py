@@ -4851,7 +4851,7 @@ class Flex(bpy.types.RenderEngine):
             ('MANIFOLD', has_caster and self.manifold != 0), ('FILM', depsgraph.scene.render.film_transparent),
             ('PASSED', depsgraph.mode == 'RENDER' and any(getattr(depsgraph.view_layer, p) for p in PASSES)),
             # An object hidden from shadow rays alone still hides the sky from a glossy lobe's light sample
-            ('VEILED', any(looks[-1] for looks in visible[1].values())), ('RELIEF', relief)) if any]
+            ('VEILED', any(looks[-1] for looks in visible[1].values())), ('RELIEF', False)) if any]
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
             if self.varying or shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != \
                     self.hairs or any(  # textures, and hair tables,
