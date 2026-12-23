@@ -725,7 +725,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         for (unsigned k = 0; k < 3; ++k) CHECK(optixSbtRecordPackHeader(tier.groups[PASSES + 1 + !k], &walk[k]));
         if (tier.groups[GROUP_TIER_SMS])
             CHECK(optixSbtRecordPackHeader(tier.groups[GROUP_TIER_SMS], &records[RECORD_TIER_SMS]));
-        if (tier.occlusion) CHECK(optixSbtRecordPackHeader(tier.occlusion, &records[RECORD_TIER_OCCLUSION]));
+        if (tier.occlusion) { // On the card at once, as the lights pass calls it before the first view's records are
+            CHECK(optixSbtRecordPackHeader(tier.occlusion, &records[RECORD_TIER_OCCLUSION]));
+            CHECK(cuMemcpyHtoD(table + RECORD_TIER_OCCLUSION * sizeof(Record), &records[RECORD_TIER_OCCLUSION],
+                sizeof(Record)));
+        }
     };
     const auto drop = [&](Tier* tier) {
         if (tier->pipeline) {
@@ -1243,8 +1247,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 CHECK(cuMemcpyHtoD((CUdeviceptr)scene.materials, materials.data(), materials.size() * sizeof(Material)));
                 records[PASSES - 1].data = scene;
                 CHECK(cuMemcpyHtoD(table + (PASSES - 1) * sizeof(Record), &records[PASSES - 1], sizeof(Record)));
-                const OptixShaderBindingTable sbt = {.raygenRecord = table + (PASSES - 1) * sizeof(Record)};
-                CHECK(optixLaunch(pipeline, nullptr, launch, sizeof(params), &sbt, scene.count, 1, 1));
+                OptixShaderBindingTable own = sbt; // An emission's ambient occlusion calls and traces
+                own.raygenRecord = table + (PASSES - 1) * sizeof(Record);
+                CHECK(optixLaunch(pipeline, nullptr, launch, sizeof(params), &own, scene.count, 1, 1));
                 CHECK(cuMemcpyDtoH(materials.data(), (CUdeviceptr)scene.materials, materials.size() * sizeof(Material)));
             }
             if (kind == SCENE) scene.environmentCdf = {}, scene.cdfWidth = scene.cdfHeight = 0; // Freed with its arrays
@@ -1259,8 +1264,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     records[PASSES - 1].data = scene, records[PASSES - 1].data.bakeTexels = (float4*)band;
                     records[PASSES - 1].data.frame = 1u << 30 | row;
                     CHECK(cuMemcpyHtoD(table + (PASSES - 1) * sizeof(Record), &records[PASSES - 1], sizeof(Record)));
-                    const OptixShaderBindingTable sbt = {.raygenRecord = table + (PASSES - 1) * sizeof(Record)};
-                    CHECK(optixLaunch(pipeline, nullptr, launch, sizeof(params), &sbt, width, span, 1));
+                    OptixShaderBindingTable own = sbt; // As above
+                    own.raygenRecord = table + (PASSES - 1) * sizeof(Record);
+                    CHECK(optixLaunch(pipeline, nullptr, launch, sizeof(params), &own, width, span, 1));
                     CHECK(cuMemcpyDtoH(texels.data(), band, span * size_t(width) * sizeof(float4)));
                     luminance.add(texels.data(), row, span);
                 }
