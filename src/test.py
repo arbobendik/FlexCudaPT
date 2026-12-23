@@ -10152,6 +10152,19 @@ sheet_of('kinds panes floor', 0.12, (0, 0, 0), Color=gray(0.8))
 for k in (0, 1): sheet_of(f'kinds pane {k}', 1, (0, 0, 1.5), kind='BsdfTransparent', Color=gray(0.5))
 shown(sheet_of('kinds elsewhere', 1, (50, 0, 0), Color=gray(0.8)), 'visible_glossy')
 told('two panes at one place', 0.2)
+# A black roof hidden from diffuse and shadow rays leaves a floor the sky though it bears the name of an object seen by
+# all: that one local and first, the roof linked
+staged('kinds names', sky=1, samples=1024)
+sheet_of('kinds names floor', 0.12, (0, 0, 0), Color=gray(0.8))
+roof, path = sheet_of('kinds namesake', 400, (0, 0, 3), Color=gray(0)), bpy.app.tempdir + 'namesake.blend'
+shown(roof, 'visible_diffuse', shadow=False)
+bpy.data.libraries.write(path, {roof})
+bpy.data.batch_remove((roof, roof.data, bpy.data.materials['kinds namesake']))
+local = sheet_of('kinds namesake', 1, (50, 0, 0), Color=gray(0.8))
+with bpy.data.libraries.load(path, link=True) as (_, linked): linked.objects = ['kinds namesake']
+scene.collection.objects.link(linked.objects[0])
+assert linked.objects[0].name == local.name, 'one name'
+told('under a roof that bears another name', 0.8)
 preferences.device = device
 
 # What an animation changes of a lamp's shadow, of an object's hiding and color and of a material's pass index, which
