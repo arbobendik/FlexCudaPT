@@ -936,6 +936,10 @@ static __device__ unsigned fcptBdptPick(float u) {
     return scene.pickSlots[low];
 }
 static __device__ float fcptBdptShare(unsigned j) { return j == NONE ? 0 : hookScene().slotShares[j]; }
+// The most bounces a lamp's light takes, NONE without a limit: one more in its material's bits from 15 on
+static __device__ unsigned fcptLampLimit(unsigned index) {
+    return (hookScene().materials[hookScene().count + 1 + index].opaque >> 15) - 1;
+}
 // The sphere about the scene's triangles and strands (main.cpp's boundingSphere): its center and radius
 static __device__ float4 fcptSceneSphere() {
     const Scene& scene = hookScene();
