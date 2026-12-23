@@ -1521,7 +1521,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 trial = {current, view.width, view.height, restir};
             // Not a native tier's while its helper compiles that wave module: begun as the helper ends, from the cache
             if (canWave && (waveDepth >= 0 || ready) && !(helper && current == native)) beginWave(*current, restir);
-            const bool waveable = canWave && (waveDepth >= 0 || ready) && waveReady(*current, restir);
+            const bool waveable = canWave && (waveDepth >= 0 || ready) && (done || !view.passes) // Not the sample that
+                && waveReady(*current, restir); // tells the Depth pass, the initial pass's alone
             bool timing = waveable && ready && trial.step < 4;
             waving = waveable && (waveDepth >= 0 || (ready && trial.step == 4 && trial.waves));
             if (timing) waving = trial.step % 2 == 0;
