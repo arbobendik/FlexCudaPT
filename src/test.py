@@ -6748,7 +6748,8 @@ bsdf = shape('limited', inward, (0, 0, 0))
 bsdf.inputs['Base Color'].default_value, bsdf.inputs['Specular IOR Level'].default_value = (0.5, 0.5, 0.5, 1), 0
 bpy.data.meshes['limited'].shade_smooth()
 lamp = add(bpy.data.lights.new('limited', 'POINT'), (0, 0, 0)).data
-lamp.energy, lamp.shadow_soft_size = 4 * math.pi ** 2, 0.2  # An irradiance of pi at the sphere
+lamp.energy, lamp.shadow_soft_size, lamp.use_soft_falloff = 4 * math.pi ** 2, 0.2, False  # A ball, not soft falloff's
+# disk, whose light 1.04 would divide: an irradiance of pi at the sphere
 def limited(name, light, dues, *why):  # By paths, ReSTIR and light paths, traced so but for the reasons, on the device
     was, drew = flex.Flex.answer, set()
     flex.Flex.answer = lambda self, *args: (drew.add((self.device, *self.fallen)), was(self, *args))[1]
@@ -6766,6 +6767,7 @@ whole = 1 - 0.5 ** 7
 limited('lamp', lamp, ((1024, whole), (0, 0.5), (1, 0.75), (2, 0.875), (3, 0.9375)))
 veiled = add(bpy.data.lights.new('limited veiled', 'POINT'), (0, 0, 0))
 veiled.data.energy, veiled.data.shadow_soft_size, lamp.cycles.max_bounces = 4 * math.pi ** 2, 0.1, 1024
+veiled.data.use_soft_falloff = False
 veiled.visible_glossy = False
 limited('lamp beside, hidden from glossy rays', veiled.data, ((1024, 2 * whole), (0, whole + 0.5), (3, whole + 0.9375)),
     'objects hidden from kinds of rays')
