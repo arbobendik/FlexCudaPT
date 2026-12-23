@@ -339,7 +339,8 @@ struct Loaded { std::vector<CUdeviceptr> arrays; std::vector<float3> vertices; s
     std::vector<HairTable> tables; std::vector<float4> hairs; std::future<void> baking; // Hair tables, as they bake
     std::vector<float4> lamps; // The lamps' rows, which the light tree bounds
     size_t piped{}, baked{}; bool shrunk{}; // The piped texels, the bakes' room past them, and whether it was let go
-    std::vector<bool> blockers; // Per instance, whether its every triangle blocks shadow rays
+    std::vector<bool> blockers, passed; // Per instance, whether its every triangle blocks shadow rays, and whether some
+    // passes them otherwise than paths, which VEILS then marks too
     bool deformed{}; // Whether an update since last asked changed a mesh in its own space, not only moved its
     // instances, or a texture, or what its materials read of the mesh or of its object
     std::vector<Op> sent; // The materials' steps as last piped, which the kept ones' bakes mark since
@@ -672,7 +673,8 @@ inline unsigned long long buildScene(OptixDeviceContext context, const float3* v
             : 255 & ~LAMPED; // Hidden from shadows; the lamps apart
         const unsigned kinds = instances[i].count && instances[i].world != LAMPS
             ? loaded.materials[instances[i].key].opaque / VEIL % 16 : 0; // And from the kinds of rays it is hidden from
-        placed[i].visibilityMask &= ~(kinds ? kinds * KINDS : VEILS);
+        const bool passed = i < loaded.passed.size() && loaded.passed[i];
+        placed[i].visibilityMask &= ~(kinds ? kinds * KINDS : passed ? 0 : VEILS);
         if (i >= loaded.blockers.size() || !loaded.blockers[i]) placed[i].visibilityMask &= ~BLOCKERS;
         placed[i].sbtOffset = instances[i].world >= STRANDS ? instances[i].world - 1 : 0; // Strands and lamps by theirs
         placed[i].traversableHandle = meshes.at(instances[i].first | (instances[i].world >= STRANDS) << 31).handle;
@@ -768,13 +770,15 @@ inline void loadScene(OptixDeviceContext context, Scene& scene, Loaded& loaded) 
     loaded.bounds = (CUdeviceptr)upload(bounds);
     scene.strands = upload(read<float4>(3 * hair.strands));
     const std::vector<Material> strands = read<Material>(hair.segments);
-    loaded.materials.clear(), loaded.blockers.clear();
+    loaded.materials.clear(), loaded.blockers.clear(), loaded.passed.clear();
     for (Instance& instance : instances) {
         instance.key = loaded.materials.size();
         const auto mesh = (instance.world == STRANDS ? strands : table).begin() + instance.first;
         loaded.materials.insert(loaded.materials.end(), mesh, mesh + instance.count);
         loaded.blockers.push_back(instance.count && instance.world < STRANDS && std::all_of(mesh, mesh + instance.count,
             [](const Material& m) { return (m.opaque & 3) == 1; }));
+        loaded.passed.push_back(std::any_of(mesh, mesh + instance.count, [](const Material& m) {
+            return m.opaque & (2 | 8 | 512); }));
         if (instance.world == 1)
             std::copy_n(IDENTITY_ROWS, 12, instance.matrix), std::copy_n(IDENTITY_ADJUGATE, 9, instance.adjugate);
     }
