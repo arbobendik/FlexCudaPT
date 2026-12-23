@@ -772,6 +772,8 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
     && code != FOOTPRINT && code != IES && code != MANIFOLD && code != VEILED \
     && used(code)) // Nor loops, nor a footprint, nor IES profiles, nor manifold caustics
 #endif
+// Asked by the kernels past the namespace, where the macro's names are not known (fkRoughGlassUsed)
+bool frosted() { return used(ROUGH_GLASS); }
 #define PANORAMIC(projection) (used(PANORAMA) && projection.type != 0)
 #define CASE(code) case code: if (!used(code)) break;
 // An operation on a and b, each on the stack, the step's own value or read from a slot; the n on the stack replaced
@@ -2099,7 +2101,6 @@ struct VkScene : IScene {
     bool lampsUsed() { return used(LAMP); }
     bool cameraMediaUsed() { return used(CAMERA_MEDIUM); }
     bool mediaUsed() { return used(DENSE); }
-    bool roughGlassUsed() { return used(ROUGH_GLASS); }
     // The volume alone a ray leaving one alone through the face of hit enters: its parent's, NONE for none
     uint outsideAlone(FKHit hit) { return scene.instances[hit.instance_index].parent; }
     FKMedium cameraMedium(float3 direction, float distance, out uint2 filling) {
@@ -2585,6 +2586,8 @@ export public Material fkClosureMaterial(uint offset, uint k) {
     return fcpt.launch.record.scene.closures[offset + k].material;
 }
 export public float fkClosureWeight(uint offset, uint k) { return fcpt.launch.record.scene.closures[offset + k].weight; }
+// Whether some surface transmits and is rough, whose facets the kernels then bounce light between
+export public bool fkRoughGlassUsed() { return fcpt.frosted(); }
 export public uint fkBlueNoiseSize() {
     const uint size = fcpt.launch.record.scene.noiseSize;
     return size != 0 ? size : 512;
