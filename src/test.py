@@ -10073,6 +10073,154 @@ for lamp.use_soft_falloff, edge in ((False, math.sqrt(1 - 0.25 / 1.01)), (True, 
                 scene.cycles.max_bounces, seen, due)
 preferences.device = device
 
+# A camera of negative scale, its own or its parent's, mirrors what it sees, as in Cycles. Its picture is to the bit
+# that of the camera whose up points the other way, one not mirrored, read from the other end: four lights of their own
+# strength over a lit floor, seen aslant through a shifted lens of three turned blades, in parallel and through
+# panoramas of other heights up than down, as rendered, denoised, reusing a moving view's samples and in a viewport
+def mirrored_cameras():
+    global scene
+    scene = opened('mirrored', (0.05, 0.05, 0.05))
+    scene.flex_samples, scene.flex_denoise, scene.flex_restir, scene.flex_light_paths = 8, False, False, False
+    device, plain = preferences.device, scene.render.filepath
+    shape('mirrored floor', lambda bm: bmesh.ops.create_grid(bm, size=5), (0, 0, 0))
+    for k, (x, y) in enumerate(((-0.6, 0.6), (0.6, 0.6), (-0.6, -0.6), (0.6, -0.6))):
+        light = shape(f'mirrored {k}', lambda bm: bmesh.ops.create_grid(bm, size=0.3), (x, y, 0.2))
+        light.inputs['Emission Color'].default_value, light.inputs['Emission Strength'].default_value = (1,) * 4, 2 ** k
+    camera = scene.camera = add(bpy.data.cameras.new('mirrored'), (0.3, 0.2, 3), (0.1, 0.15, 0.4))
+    parent, data = bpy.data.objects.new('mirrored parent', None), camera.data
+    scene.collection.objects.link(parent)
+    camera.parent = parent
+
+    def picture(view=False, frames=0):
+        if view: return view_of(Viewport(), bpy.context.evaluated_depsgraph_get(), camera=camera)[..., :3]
+        if not frames: return render()
+        bpy.ops.render.render(animation=True, scene=scene.name)
+        return numpy.array(bpy.data.images.load(scene.render.frame_path(frame=frames)).pixels).reshape(SIZE, SIZE, 4)[
+            ..., :3]
+    def compare(case, scales=((-1, 1, 1),), above=1, **asked):  # The mirrored's and its counterpart's pictures
+        for scale in scales:
+            camera.scale, parent.scale = scale, (above, 1, 1)
+            seen = picture(**asked)  # A statement of its own: a tuple's values stand before its first target is set
+            camera.scale.y, data.shift_y, data.dof.aperture_rotation = -scale[1], -data.shift_y, \
+                -data.dof.aperture_rotation
+            heights = data.latitude_min, data.latitude_max
+            data.latitude_min, data.latitude_max = -heights[1], -heights[0]
+            due = picture(**asked)[::-1]
+            # Light paths add to the picture in the order they come: one camera drawn twice differs in its last bits,
+            # and so may the mirrored one's; all else is the same to the bit
+            twice = float(abs(picture(**asked)[::-1] - due).max()) if case == 'bidirectional' else 0
+            data.shift_y, data.dof.aperture_rotation = -data.shift_y, -data.dof.aperture_rotation
+            data.latitude_min, data.latitude_max = heights
+            off = float(abs(seen - due).max())
+            print('MIRRORED', preferences.device, case, scale, above, seen.mean(), due.mean(), off, twice, flush=True)
+            assert due.max() > 0.5 and twice < 1e-5 and off <= 1e-5 * (twice > 0), ('mirrored', preferences.device,
+                case, scale, above, off, twice)
+        return seen
+
+    data.angle, data.shift_x, data.shift_y = 1.2, 0.05, 0.1
+    dof = data.dof
+    dof.aperture_fstop, dof.aperture_blades, dof.aperture_rotation, dof.focus_distance = 0.1, 3, 0.4, 2
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        # First of all the camera as it is, its picture flipped as the scale does, noise apart
+        dof.use_dof, scene.flex_samples, parent.scale, camera.scale = False, 256, (1, 1, 1), (-1, 1, 1)
+        seen = render()
+        camera.scale, data.shift_x = (1, 1, 1), -data.shift_x
+        flat, data.shift_x = render(), -data.shift_x
+        means = lambda image: image.reshape(8, SIZE // 8, 8, SIZE // 8, 3).mean((1, 3, 4))
+        off, wrong = ((float(abs(means(seen) - means(due)).max()), float((abs(seen - due).max(-1) > 0.3).mean()))
+            for due in (flat[:, ::-1], flat))
+        print('MIRRORED', preferences.device, 'flipped', *off, 'as it is', *wrong, flush=True)
+        assert max(off) < 0.05 < 0.1 < min(wrong), ('mirrored flat', preferences.device, off, wrong)
+        dof.use_dof, scene.flex_samples = True, 8
+        # The lens open: blurred far from the flat picture above, each mirrored camera's to the bit its counterpart's
+        seen = compare('lens', ((-1, 1, 1), (1, -1, 1), (-2.5, 1, 1)))
+        blurred = float(abs(means(seen) - means(flat[:, ::-1])).max())
+        print('MIRRORED', preferences.device, 'blurred by the lens', blurred, flush=True)
+        assert blurred > 0.1, ('mirrored lens shut', preferences.device, blurred)
+        camera.rotation_euler.x += math.pi  # One mirrored along its view too looks behind itself: there the floor
+        compare('lens', ((-1, -1, -1),))
+        camera.rotation_euler.x -= math.pi
+        compare('parent', ((1, 1, 1),), -1)
+        compare('viewport', view=True)
+        scene.flex_restir = True
+        compare('ReSTIR')
+        scene.flex_restir, scene.flex_light_paths = False, True
+        compare('bidirectional')
+        scene.flex_light_paths, scene.flex_restir = False, True
+        # A frame reusing the last one's reservoirs, the camera moving on
+        scene.frame_start, scene.frame_end, scene.flex_reuse = 1, 3, True
+        for frame in (1, 3):
+            camera.location.x = 0.1 * frame
+            camera.keyframe_insert('location', frame=frame)
+        scene.render.filepath = bpy.app.tempdir + 'mirrored ####'
+        compare('reuse', frames=3)
+        if preferences.device == 'OPTIX':
+            scene.flex_denoise = True
+            compare('denoised', frames=3)
+        camera.animation_data_clear()
+        scene.flex_denoise, scene.flex_reuse, scene.flex_restir, scene.render.filepath = False, False, False, plain
+        dof.use_dof, data.type, data.ortho_scale = False, 'ORTHO', 2.5
+        compare('orthographic')
+        data.type, data.latitude_min, data.latitude_max = 'PANO', -0.6, 1.2
+        for data.panorama_type in ('EQUIRECTANGULAR', 'FISHEYE_EQUISOLID'): compare(data.panorama_type)
+        data.type = 'PERSP'
+    # What reads the window or the camera's space: a floor before it emits its place in them, right as shown, up as the
+    # mirrored camera's own
+    parent.scale, camera.location, camera.rotation_euler = (1, 1, 1), (0, 0, 2), (0, 0, 0)
+    data.shift_x = data.shift_y = 0
+    tree = bpy.data.materials['mirrored floor'].node_tree
+    places, out = tree.nodes.new('ShaderNodeTexCoord'), tree.nodes.new('ShaderNodeEmission')
+    tree.links.new(out.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+    for k in range(4): scene.collection.objects.unlink(bpy.data.objects[f'mirrored {k}'])
+    moved = {}  # The place of the floor in the world taken into the camera's space, and that one's into the world
+    for name, source, spaces in (('into the camera', tree.nodes.new('ShaderNodeNewGeometry').outputs['Position'], (
+            'WORLD', 'CAMERA')), ('out of it', places.outputs['Camera'], ('CAMERA', 'WORLD'))):
+        node = tree.nodes.new('ShaderNodeVectorTransform')
+        node.vector_type, node.convert_from, node.convert_to, moved[name] = 'POINT', *spaces, node.outputs[0]
+        tree.links.new(source, node.inputs['Vector'])  # Not the first, which is hidden
+    script = tree.nodes.new('ShaderNodeScript')
+    script.script = bpy.data.texts.new('mirrored window')
+    script.script.write('shader window(output color Color = 0) { getattribute("NDC", Color); }')
+    flex.Flex.update_script_node(types.SimpleNamespace(report=print), script)
+    moved['script'] = script.outputs[0]
+    v, u = (numpy.indices((SIZE, SIZE)) + 0.5) / SIZE
+    reach = 2 * math.tan(data.angle / 2)
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for output in ('Window', 'script', 'Camera', 'into the camera', 'out of it'):
+            tree.links.new(moved[output] if output in moved else places.outputs[output], out.inputs['Color'])
+            for camera.scale in ((1, 1, 1), (-1, 1, 1), (1, -1, 1)):
+                due = (u, v, 0 * u) if output in ('Window', 'script') else ((2 * u - 1) * reach, (2 * v - 1) * reach,
+                    0 * u + 2) if output != 'out of it' else (camera.scale.x * (2 * u - 1) * reach, camera.scale.y * (
+                    2 * v - 1) * reach, 0 * u)
+                off = float(abs(render() - numpy.stack(due, -1)).max())  # Below 0 too, light as any
+                print('MIRRORED', preferences.device, output, *camera.scale, off, flush=True)
+                assert off < 0.02, ('mirrored coordinates', preferences.device, output, *camera.scale, off)
+    # A viewport that leaves the mirrored camera's view, of which Blender tells it no update, shows the window upright
+    tree.links.new(places.outputs['Window'], out.inputs['Color'])
+    camera.scale = (-1, 1, 1)
+    free = types.SimpleNamespace(region=region, region_data=types.SimpleNamespace(view_matrix=Matrix.Translation(
+        (0, 0, -2)), window_matrix=camera.calc_matrix_camera(bpy.context.evaluated_depsgraph_get(), x=SIZE, y=SIZE),
+        view_perspective='PERSP'), space_data=types.SimpleNamespace(camera=camera, clip_end=1000))
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        view_of(held := Viewport(), bpy.context.evaluated_depsgraph_get(), camera=camera)
+        held.view_update = lambda *_: held.__dict__.pop('view_update')  # The one view_of() makes left out
+        off = float(abs(view_of(held, None, free)[..., :3] - numpy.stack((u, v, 0 * u), -1)).max())
+        print('MIRRORED', preferences.device, 'left without an update', off, flush=True)
+        assert off < 0.03, ('mirrored view left', preferences.device, off)
+    # A custom camera's script, no more alike up and down: where its rays meet the floor
+    tree.links.new(tree.nodes.new('ShaderNodeNewGeometry').outputs['Position'], out.inputs['Color'])
+    data.type, data.custom_mode, data.custom_shader = 'CUSTOM', 'INTERNAL', bpy.data.texts.new('slanted camera.osl')
+    data.custom_shader.write('shader slanted(output point position = 0, output vector direction = 0, output color '
+        'throughput = 1) { position = point(0, 0.1, 0); direction = vector(P[0] - 0.5, 0.8 * P[1] - 0.2, 1); }')
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for camera.scale in ((1, 1, 1), (-1, 1, 1), (1, -1, 1)):
+            due = camera.scale.x * (2 * u - 1), camera.scale.y * (1.6 * v - 0.3), 0 * u
+            off = float(abs(render() - numpy.stack(due, -1)).max())  # Below 0 too, light as any
+            print('MIRRORED', preferences.device, 'custom', *camera.scale, off, flush=True)
+            assert off < 0.04, ('mirrored custom camera', preferences.device, *camera.scale, off)
+    preferences.device = device
+mirrored_cameras()
+
 # White balls one in the other, half translucent and half transparent, under a white sky send on all they get: 1. Every
 # bounce of theirs crosses a wall, a transmission: path traced without diffuse bounces they lose none, nor traced
 # bidirectionally, on both backends; from inside, a crossing taken for a diffuse bounce ended the path
