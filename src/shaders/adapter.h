@@ -73,6 +73,8 @@ static __device__ void fcptViewedLight(unsigned, float3);
 static __device__ SlangMatrix<float, 3, 3> fcptWorldNormals(unsigned instance, unsigned triangle);
 static __device__ __forceinline__ bool fcptVeiledUsed();
 static __device__ __forceinline__ bool fcptReliefUsed();
+static __device__ __forceinline__ bool fcptShadowlessUsed();
+static __device__ unsigned fcptShadowless(FKHit hit, FKHit light);
 static __device__ __noinline__ float3 fcptVeilTransmittance(FKRay ray, float l, unsigned kind, unsigned lobe,
     unsigned depth, FKHit light, unsigned random_state);
 static __device__ __noinline__ bool fcptInsideVeiled(FKRay ray, unsigned kind);
