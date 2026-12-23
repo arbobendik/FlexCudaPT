@@ -3816,14 +3816,15 @@ class Flex(bpy.types.RenderEngine):
         hidden, wide = {}, functools.cache(lambda: vars(self).get('device', device()) == 'OPTIX' and large(
             depsgraph.scene))
         veils = lambda ob: 0 if (kinds := veil(ob)) and wide() else kinds
-        # Whether some object or lamp is hidden from the camera, and some from other rays, each asked, as two may bear one name
-        unseen = veiled = False
+        # Whether some object or lamp is hidden from the camera, some from other kinds of rays, and some object from shadow
+        # rays, each asked, as two may bear one name
+        unseen = veiled = unshadowed = False
         for instance in depsgraph.object_instances:
             ob = instance.object
             visible[0].append(ob.name)
             unseen |= not ob.visible_camera
-            veiled = veiled or bool(veils(ob)) or not ob.visible_shadow and ob.type not in (*BODILESS, 'LIGHT') \
-                and not wide()
+            veiled = veiled or bool(veils(ob))
+            unshadowed = unshadowed or not ob.visible_shadow and ob.type not in (*BODILESS, 'LIGHT') and not wide()
             if ob.name not in visible[1]:  # Its materials' pass indices, whether renders hide it or its instancer and a
                 # lamp's shadow too, whose animation Blender reports as a change of shading alone
                 slots = [slot.material for slot in ob.material_slots]
@@ -4878,8 +4879,9 @@ class Flex(bpy.types.RenderEngine):
             ('LAMP', lights), ('CAMERA_MEDIUM', media or box), ('DENSE', media or box),
             ('MANIFOLD', has_caster and self.manifold != 0), ('FILM', depsgraph.scene.render.film_transparent),
             ('PASSED', depsgraph.mode == 'RENDER' and any(getattr(depsgraph.view_layer, p) for p in PASSES)),
-            # An object hidden from shadow rays alone still hides the sky from a glossy lobe's light sample
-            ('VEILED', veiled),
+            # An object hidden from shadow rays alone still hides a mapped sky from a glossy lobe's light sample, and a
+            # light from a caustic's; past those a scene of such pays for no mark
+            ('VEILED', veiled or unshadowed and (grid[0] or has_caster and self.manifold != 0)),
             ('FOG_SKY', bared and grid[0] and (media or box or any(op[0] & CODE == CODES['DENSE'] for op in ops))),
             ('UNSEEN', lights and unseen)) if any]
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
