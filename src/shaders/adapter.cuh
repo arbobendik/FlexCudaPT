@@ -419,6 +419,11 @@ static __device__ __forceinline__ bool fcptSubsurfaceUsed() { return used(SUBSUR
 static __device__ __forceinline__ bool fcptMediaUsed() { return used(DENSE); }  // Folding them out where none is
 static __device__ __forceinline__ bool fcptRoughGlassUsed() { return used(ROUGH_GLASS); }
 static __device__ __forceinline__ bool fcptRoughDiffuseUsed() { return used(ROUGH_DIFFUSE); }
+// A coat, a sheen or a velvet of any material, whose laws of the light they pass the kernels then fold out: without its
+// mark walkMaterial hands none, a weight of a texture, a node or an animation marked like any
+static __device__ __forceinline__ bool fcptCoatUsed() { return used(COAT); }
+static __device__ __forceinline__ bool fcptSheenUsed() { return used(SHEEN); }
+static __device__ __forceinline__ bool fcptVelvetUsed() { return used(VELVET); }
 // The sphere about the scene's triangles and strands (main.cpp's boundingSphere): its center and radius,
 // 0 where neither a bidirectional view nor a flat lamp asks for it
 static __device__ float4 fcptSceneSphere() {

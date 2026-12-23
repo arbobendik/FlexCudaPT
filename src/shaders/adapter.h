@@ -47,6 +47,12 @@ static __device__ __forceinline__ bool fcptMediaUsed();
 static __device__ __forceinline__ bool fcptRoughGlassUsed();
 static __device__ __forceinline__ bool fcptRoughDiffuseUsed();
 #define FK_ROUGH_DIFFUSE fcptRoughDiffuseUsed()
+static __device__ __forceinline__ bool fcptCoatUsed();
+static __device__ __forceinline__ bool fcptSheenUsed();
+static __device__ __forceinline__ bool fcptVelvetUsed();
+#define FK_COAT fcptCoatUsed()
+#define FK_SHEEN fcptSheenUsed()
+#define FK_VELVET fcptVelvetUsed()
 static __device__ float4 fcptSceneSphere();
 static __device__ __forceinline__ constexpr bool fcptShadowFirst();
 static __device__ __forceinline__ bool fcptWorldReadsPath();
