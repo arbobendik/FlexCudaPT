@@ -20,6 +20,7 @@ SLOW_SAMPLE = 0.25
 RENDER_SAMPLES = 64  # At most, per update of a final render
 MOMENTS, MOMENT_SAMPLES = 64, 16  # Of a shutter a final render blurs over, more where each has so many samples
 SLOTS = 32  # Values a program keeps for reuse, as the shader's
+SHALLOW = 40, 16  # The values on the stack and those kept that a scene's module has room for, but for one marked DEEP
 MAX_BOUNCES = 30  # Of each kind a path takes at most: FlexKernels' LAST_VERTEX, past which no path goes
 # Operations of two operands whose step takes a constant one as its own value, flagged IMMEDIATE, and LEFT if the first
 IMMEDIATES = ('ADD', 'SUBTRACT', 'MULTIPLY', 'DOT_PRODUCT', 'MAXIMUM', 'LOGARITHM', 'DIVIDE', 'POWER', 'MINIMUM',
@@ -132,7 +133,7 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'FILM': None, 'PASSED': None,
     'ROUGH_DIFFUSE': lambda roughness: roughness, 'VEILED': None, 'SUBSURFACE': lambda g: g, 'OCCLUSION': None,
     'THIN': lambda k: k, 'FOG_SKY': None, 'UNSEEN': None, 'RELIEF': None,
-    'SHADOWLESS': None}
+    'SHADOWLESS': None, 'DEEP': None}
 NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT',
@@ -1328,6 +1329,27 @@ def emit(expression, ops, textures, texels, alphas, uses, slots=None, shift=None
         slots[key] = len(slots)
         ops[-1] = (*ops[-1][:4], ops[-1][4] if len(ops[-1]) > 4 else None, slots[key])  # Kept by its step
     return value
+
+PUSHES = ('PUSH', 'LOAD', 'CARRIED', 'UV', 'GENERATED', 'OBJECT', 'CAMERA_POINT', 'WINDOW', 'VERTEX_COLOR',
+    'VERTEX_ALPHA', 'FOOTPRINT', 'NORMAL', 'POSITION', 'INCOMING', 'BACKFACING')
+POPS = {'TRANSFORM': 1, 'SHIFTED': 1, 'BUMP': 4, 'MULTIPLY_ADD': 2, 'SELECT': 2, 'NOISE': 3, 'NOISE_EXTRA': 3,
+    'BRICK': 3, 'MAGIC': 1, 'VORONOI': 4, 'WHITE_NOISE': 1, 'SNAP': 1, 'BOX': 1, 'DIELECTRIC': 1, 'ROTATE': 2,
+    'OCCLUSION': 1}
+def deep(ops):  # Whether a program of the steps, ended by END each, puts more on the stack or keeps more than SHALLOW,
+    # or has a loop, whose carried values take the last slots
+    effect = numpy.zeros(256, int)
+    effect[[CODES[name] for name in PUSHES]] = 1
+    for name, count in POPS.items(): effect[CODES[name]] = -count
+    words, texels = numpy.array([op[0] for op in ops], 'i8') & 0xffffffff, numpy.array([op[1] for op in ops], 'i8')
+    codes = words & CODE
+    if (codes == CODES['LOOP']).any(): return True
+    net, own = effect[codes], numpy.isin(codes, [CODES[name] for name in IMMEDIATES])
+    net[own] = (words[own] & IMMEDIATE != 0).astype(int) + (words[own] & FROM != 0) - 1
+    held = numpy.append(0, numpy.cumsum(net))
+    begun = numpy.maximum.accumulate(numpy.where(numpy.append(True, codes == 0), numpy.arange(len(held)), 0))
+    slots = numpy.where(words & KEEP, words >> 13 & 31, numpy.where(numpy.isin(codes, (CODES['STORE'], CODES['LOAD'])),
+        texels, 0))
+    return bool((held - held[begun]).max() > SHALLOW[0] or slots.max() >= SHALLOW[1])
 
 def fold(expression, memo=None):  # The expression with its operations on constants alone computed, as the shader would
     memo = {} if memo is None else memo
@@ -4834,7 +4856,7 @@ class Flex(bpy.types.RenderEngine):
             ('VEILED', veiled or unshadowed and (grid[0] or has_caster and self.manifold != 0)),
             ('FOG_SKY', bared and grid[0] and (media or box or any(op[0] & CODE == CODES['DENSE'] for op in ops))),
             ('SHADOWLESS', bypassed),
-            ('UNSEEN', lights and unseen), ('RELIEF', relief)) if any]
+            ('UNSEEN', lights and unseen), ('RELIEF', relief), ('DEEP', deep(ops))) if any]
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
             if self.varying or shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != \
                     self.hairs or any(  # textures, and hair tables,
