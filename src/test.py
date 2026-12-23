@@ -6063,6 +6063,24 @@ for preferences.device in ('OPTIX', 'VULKAN'):
             seen = render().mean()
             assert abs(seen / due - 1) < 0.01, ('limited lamp', preferences.device, scene.flex_restir,
                 lamp.cycles.max_bounces, seen, due)
+# So does the world: a half sphere open to a sky of 1 sees it over half of its view and itself, alike all over, over the
+# other half, so of albedo 0.8 its light is 0.4 at first and 0.4 of the one before at each bounce
+scene = opened('limited sky', (1, 1, 1))
+scene.cycles.max_bounces, scene.flex_samples, scene.flex_denoise = 3, 256, False
+scene.camera = add(bpy.data.cameras.new('limited sky'), (0, 0, 2))
+scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 1
+def bowl(bm):
+    inward(bm)
+    bmesh.ops.delete(bm, geom=[vert for vert in bm.verts if vert.co.z > 1e-4], context='VERTS')
+bsdf = shape('limited sky', bowl, (0, 0, 0))
+bsdf.inputs['Base Color'].default_value, bsdf.inputs['Specular IOR Level'].default_value = (0.8, 0.8, 0.8, 1), 0
+bpy.data.meshes['limited sky'].shade_smooth()
+for preferences.device in ('OPTIX', 'VULKAN'):
+    for scene.flex_restir in (False, True):
+        for scene.world.cycles.max_bounces, due in ((1024, 0.6496), (0, 0.4), (1, 0.56), (2, 0.624)):
+            seen = render().mean()
+            assert abs(seen / due - 1) < 0.01, ('limited sky', preferences.device, scene.flex_restir,
+                scene.world.cycles.max_bounces, seen, due)
 preferences.device = device
 # A panorama's Window coordinates are its u and v: under a world colored by them each pixel holds its own, on OptiX and
 # Vulkan
