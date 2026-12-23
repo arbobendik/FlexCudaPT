@@ -412,6 +412,10 @@ __device__ float3 box(float3 n, float blend) {
     if (n.y < (1 - limit) * (n.x + n.z)) return make_float3(ramp(n.x, n.z), 0, 1 - ramp(n.x, n.z));
     return (n * (2 - limit) + make_float3(1, 1, 1) * (limit - 1)) / (2 * limit - 1);
 }
+// The noise below is of numbers and points of floats; in the programs of scenes with a caster of a mapped normal, whose
+// derivatives they take (MAPPED_CASTERS), of either kind, so that no other scene's change
+#ifdef MAPPED_CASTERS
+#define EITHER(...) template <__VA_ARGS__>
 // A value and its derivatives along a point's barycentrics s, t and the length of the segment arriving: the noise
 // below run on it gives its derivatives by its own steps (slope()'s NOISE)
 struct Sloped {
@@ -435,44 +439,51 @@ __device__ Sloped fmodf(Sloped a, float b) { return {fmodf(a.v, b), a.d}; }
 __device__ Sloped fminf(Sloped a, float b) { return a.v < b ? a : Sloped(b); }
 __device__ Sloped fmaxf(Sloped a, float b) { return a.v > b ? a : Sloped(b); }
 __device__ Sloped3 operator*(Sloped3 p, float k) { return {p.x * k, p.y * k, p.z * k}; }
+__device__ Sloped3 operator-(Sloped3 p, float3 q) { return {p.x - q.x, p.y - q.y, p.z - q.z}; }
+__device__ Sloped3 make_float3(Sloped x, Sloped y, Sloped z) { return {x, y, z}; }
+#else
+#define EITHER(...)
+using Number = float;
+using Triple = float3;
+#endif
 // Gradient of a lattice point picked by its hash, at the offset (f0..f3) from it
-template <class T> __device__ T gradient(unsigned h, T f0, T f1, T f2, T f3, int dims) {
+EITHER(class Number) __device__ Number gradient(unsigned h, Number f0, Number f1, Number f2, Number f3, int dims) {
     if (dims == 1) return (h & 8 ? -1 : 1) * float(1 + (h & 7)) * f0;
     if (dims == 2) return (h & 1 ? -1 : 1) * ((h & 7) >= 4 ? f1 : f0) + (h & 2 ? -2 : 2) * ((h & 7) < 4 ? f1 : f0);
     if (dims == 3) h &= 15;
-    const T u = (h & 31) >= (dims == 3 ? 8 : 24) ? f1 : f0;
-    const T v = dims == 3 ? (h < 4 ? f1 : h == 12 || h == 14 ? f0 : f2) : ((h & 31) < 16 ? f1 : f2);
-    const T s = dims == 3 ? T(0) : ((h & 31) < 8 ? f2 : f3);
+    const Number u = (h & 31) >= (dims == 3 ? 8 : 24) ? f1 : f0;
+    const Number v = dims == 3 ? (h < 4 ? f1 : h == 12 || h == 14 ? f0 : f2) : ((h & 31) < 16 ? f1 : f2);
+    const Number s = dims == 3 ? Number(0) : ((h & 31) < 8 ? f2 : f3);
     return (h & 1 ? -u : u) + (h & 2 ? -v : v) + (h & 4 ? -s : s);
 }
-template <class T> __device__ T fade(T t) { return t * t * t * (t * (t * 6 - 15) + 10); }
+EITHER(class Number) __device__ Number fade(Number t) { return t * t * t * (t * (t * 6 - 15) + 10); }
 // Repeats every 100000, half a cell off past a million, for float precision
-template <class T> __device__ T wrapped(T x) { return fmodf(x, 100000) + 0.5f * (fabsf(x) >= 1000000); }
+EITHER(class Number) __device__ Number wrapped(Number x) { return fmodf(x, 100000) + 0.5f * (fabsf(x) >= 1000000); }
 // Signed Perlin noise of p's first components and w: lattice gradients blended by faded distances
-template <class P, class T> __device__ T noise(P p, T w, int dims) { // P float3 of T floats, or Sloped3
-    p = P{wrapped(p.x), wrapped(p.y), wrapped(p.z)}, w = wrapped(w);
+EITHER(class Triple, class Number) __device__ Number noise(Triple p, Number w, int dims) {
+    p = make_float3(wrapped(p.x), wrapped(p.y), wrapped(p.z)), w = wrapped(w);
     if (dims == 3) {
         const float3 low = make_float3(floorf(p.x), floorf(p.y), floorf(p.z));
-        T sum = 0;
+        Number sum = 0;
         for (unsigned corner = 0; corner < 8; ++corner) {
             const float3 d = make_float3(corner & 1, corner >> 1 & 1, corner >> 2);
-            const P f = P{p.x - low.x - d.x, p.y - low.y - d.y, p.z - low.z - d.z};
+            const Triple f = p - low - d;
             const unsigned h = jenkins(3, int(low.x) + int(d.x), int(low.y) + int(d.y), int(low.z) + int(d.z)) & 15;
-            const T u = h < 8 ? f.x : f.y, v = h < 4 ? f.y : h == 12 || h == 14 ? f.x : f.z;
-            const T weight = (d.x ? fade(f.x + 1) : 1 - fade(f.x))
+            const Number u = h < 8 ? f.x : f.y, v = h < 4 ? f.y : h == 12 || h == 14 ? f.x : f.z;
+            const Number weight = (d.x ? fade(f.x + 1) : 1 - fade(f.x))
                 * (d.y ? fade(f.y + 1) : 1 - fade(f.y)) * (d.z ? fade(f.z + 1) : 1 - fade(f.z));
             sum += weight * ((h & 1 ? -u : u) + (h & 2 ? -v : v));
         }
         return 0.9820f * sum;
     }
     const float lx = floorf(p.x), ly = floorf(p.y), lz = floorf(p.z), lw = floorf(w);
-    T sum = 0;
+    Number sum = 0;
     for (int corner = 0; corner < 1 << dims; ++corner) {
         const int b0 = corner & 1, b1 = corner >> 1 & 1, b2 = corner >> 2 & 1, b3 = corner >> 3 & 1;
         const int x0 = int(lx) + b0, x1 = dims > 1 ? int(ly) + b1 : 0, x2 = dims > 2 ? int(lz) + b2 : 0,
             x3 = dims > 3 ? int(lw) + b3 : 0;
-        const T f0 = p.x - lx - b0, f1 = p.y - ly - b1, f2 = p.z - lz - b2, f3 = w - lw - b3;
-        T weight = b0 ? fade(f0 + 1) : 1 - fade(f0);
+        const Number f0 = p.x - lx - b0, f1 = p.y - ly - b1, f2 = p.z - lz - b2, f3 = w - lw - b3;
+        Number weight = b0 ? fade(f0 + 1) : 1 - fade(f0);
         if (dims > 1) weight *= b1 ? fade(f1 + 1) : 1 - fade(f1);
         if (dims > 2) weight *= b2 ? fade(f2 + 1) : 1 - fade(f2);
         if (dims > 3) weight *= b3 ? fade(f3 + 1) : 1 - fade(f3);
@@ -481,24 +492,26 @@ template <class P, class T> __device__ T noise(P p, T w, int dims) { // P float3
     return (dims == 1 ? 0.25f : dims == 2 ? 0.6616f : 0.8344f) * sum;
 }
 // Fractal noise: octaves up to the detail as fBm, multifractal, hetero terrain, hybrid or ridged multifractal
-template <class P, class T> __device__ __noinline__ T fractal(P p, float3 params, float3 extra, T w, int dims) {
+EITHER(class Triple, class Number) __device__ __noinline__ Number fractal(Triple p, float3 params, float3 extra,
+    Number w, int dims) {
     const float detail = fminf(fmaxf(params.x, 0), 15), roughness = fmaxf(params.y, 0), lacunarity = params.z;
     const float offset = extra.x, gain = extra.y, rmd = detail - floorf(detail);
     const int octaves = int(detail), type = int(extra.z);
     if (type < 2) {
         float scale = 1, amp = 1, maxamp = 0;
-        T sum = 0;
+        Number sum = 0;
         for (int i = 0; i <= octaves; ++i, amp *= roughness, scale *= lacunarity) {
             sum += noise(p * scale, w * scale, dims) * amp;
             maxamp += amp;
         }
-        const T whole = type ? sum : 0.5f * sum / maxamp + 0.5f;
+        const Number whole = type ? sum : 0.5f * sum / maxamp + 0.5f;
         if (rmd == 0) return whole;
         sum += noise(p * scale, w * scale, dims) * amp;
         return whole * (1 - rmd) + (type ? sum : 0.5f * sum / (maxamp + amp) + 0.5f) * rmd;
     }
+    Number value = 0;
     float pwr = 1;
-    T value = 0, weight = 1, signal;
+    Number weight = 1, signal;
     switch (type) {
         case 2:
             value = 1;
@@ -641,10 +654,12 @@ __device__ float spline(float t, int k) {
     return k == 0 ? (1 - t) * (1 - t) * (1 - t) / 6 : k == 1 ? (t * t * (3 * t - 6) + 4) / 6
         : k == 2 ? (t * (t * (3 - 3 * t) + 3) + 1) / 6 : t * t * t / 6;
 }
+#ifdef MAPPED_CASTERS
 __device__ float splineSlope(float t, int k) { // Their derivatives
     return k == 0 ? (t - 1) * (1 - t) / 2 : k == 1 ? t * (3 * t - 4) / 2 : k == 2
         ? (t * (2 - 3 * t) + 1) / 2 : t * t / 2;
 }
+#endif
 // Texel of the op's image by its extension; RGBA8 as k / 255, sRGB decoded to linear
 __device__ float4 texel(const Scene& scene, const Op& op, unsigned long long image, int x, int y) {
     const int width = op.width & 0xFFFFF, height = op.height & 0xFFFFFF, extension = op.height >> 24 & 3;
@@ -704,9 +719,9 @@ __device__ bool used(unsigned code) {
     return params.ops[code >> 6] >> (code & 63) & 1;
 #endif
 }
-// A caster of a mapped normal: its derivatives' code in the programs of scenes with one alone, the Makefile's mapped and
-// the scene's native
-#if defined(MAPPED_CASTERS) || defined(HAS_OP)
+// A caster of a mapped normal: its derivatives' code in the programs of scenes with one alone, the Makefile's mapped
+// and the scene's native
+#ifdef MAPPED_CASTERS
 #define NORMALS_SLOPED used(MAPPED_CASTER)
 #else
 #define NORMALS_SLOPED false
@@ -1109,14 +1124,28 @@ OP op_DIELECTRIC(float3 a, float3 b) { return make_float3(1, 1, 1) * fresnel(fab
 #ifdef NATIVE // The scene's native programs, compiled with it (native.h)
 #include "native.cuh"
 #endif
-// Derivatives of a program's values along its point's s, t and the length of the segment arriving (shade() SLOPED): of
-// the stack's and slots' values, of the operands before a step and the stack's height then, the raw normal, and the edge
-// a Bump's shift moves the point along (0 none) and the derivative of its offset by the length over the edge's;
-// of up to two Bumps the height's slopes halfway along the step, the next one's place and whether this pass keeps them
-constexpr int SLOPES = 10, SLOPE_SLOTS = 4; // Values and slots followed (Python's), few, as on each thread's stack
+// Values and slots followed by slope() (Python's), few, as on each thread's stack
+constexpr int SLOPES = 10, SLOPE_SLOTS = 4;
+#ifdef MAPPED_CASTERS
+// Derivatives of a program's values along its point's s, t and the length of the segment arriving (shade() SLOPED):
+// of the stack's and slots' values, of the operands before a step and the stack's height then, the raw normal, and
+// the edge a Bump's shift moves the point along (0 none) and the derivative of its offset by the length over the
+// edge's; of up to two Bumps the height's slopes halfway along the step, the next one's place and whether this pass
+// keeps them
 struct Slopes { float3 d[SLOPES][3], kept[SLOPE_SLOTS][3], in[5], raw; int at, axis, bump;
     float along, middle[2][2]; bool halfway; };
 __device__ void slope(Slopes& s, const Shading& x, const Op& op, float3* stack, int top, const float3* saved);
+#define SLOPED_KIND , bool SLOPED = false
+#define SLOPED_GIVEN , Slopes* slopes = nullptr
+#define SHADED shade<HOT, SLOPED>
+#define SLOPES_ON , slopes
+#else
+#define SLOPED_KIND
+#define SLOPED_GIVEN
+#define SHADED shade<HOT>
+#define SLOPES_ON
+constexpr bool SLOPED = false;
+#endif
 // Surface the program resolves to at the point; at a hot call site, counted, and a native program's own code if any;
 // SLOPED, its values' derivatives too
 #if defined(NATIVE) && defined(REGEN_MODULE) // The interpreter once for all of a regenerating program's call sites: of
@@ -1125,13 +1154,13 @@ __device__ void slope(Slopes& s, const Shading& x, const Op& op, float3* stack, 
 #ifdef INTERPRETER_APART
 template <bool SLOPED> __device__ __noinline__ Surface interpreted(const Scene& scene, unsigned program, float3 normal,
     SlangMatrix<float, 3, 3> tbn, Point point, float3 incoming, bool backfacing, Ray ray, Info info, // Its own copies
-    float material, Slopes* slopes) {
+    float material SLOPED_GIVEN) {
     Shading x{scene, program, normal, tbn, point, incoming, backfacing, ray, info, material};
     x.at(point);
 #else
-template <bool HOT = false, bool SLOPED = false> __device__ SHADE_INLINE Surface shade(const Scene& scene,
-    unsigned program, float3 normal, SlangMatrix<float, 3, 3> tbn, const Point& point, float3 incoming,
-    bool backfacing, const Ray& ray, const Info& info, float material = 0, Slopes* slopes = nullptr) {
+template <bool HOT = false SLOPED_KIND> __device__ SHADE_INLINE Surface shade(const Scene& scene, unsigned program,
+    float3 normal, SlangMatrix<float, 3, 3> tbn, const Point& point, float3 incoming, bool backfacing, const Ray& ray,
+    const Info& info, float material = 0 SLOPED_GIVEN) {
     Shading x{scene, program, normal, tbn, point, incoming, backfacing, ray, info, material};
     x.at(point);
 #ifdef NATIVE // Counted no more once native
@@ -1144,10 +1173,12 @@ template <bool HOT = false, bool SLOPED = false> __device__ SHADE_INLINE Surface
     float diffuse_roughness = 0;
     int left = 0; const Op* back = nullptr; // Runs its loop has left, from back: its values in the last slots, 0 done
     for (const Op* op = scene.ops + program; op->code; ++op) { const unsigned code = op->code & CODE;
+#ifdef MAPPED_CASTERS
         if constexpr (SLOPED) {
             slopes->at = int(top - stack);
             for (int k = 0; k < 5; ++k) slopes->in[k] = top - stack >= 5 - k ? top[k - 5] : make_float3(0, 0, 0);
         }
+#endif
         // Asked before the switch, whose compile a case more turns over in scenes without the step too
 #if defined(EXTENDED) && (defined(NATIVE) || defined(OCCLUSION_STEP)) // It calls out: in programs apart (Makefile)
         if (used(OCCLUSION) && code == OCCLUSION) {
@@ -1258,10 +1289,16 @@ template <bool HOT = false, bool SLOPED = false> __device__ SHADE_INLINE Surface
         CASE(EQUIRECTANGULAR) top[-1] = op_EQUIRECTANGULAR(*op, top[-1]); break;
         CASE(MIRROR_BALL) top[-1] = op_MIRROR_BALL(top[-1]); break;
         CASE(DIELECTRIC) --top; top[-1] = op_DIELECTRIC(top[-1], *top); break;
-    } if constexpr (SLOPED) if (slope(*slopes, x, *op, stack, int(top - stack), saved); op->code & LAST) break;
+    }
+#ifdef MAPPED_CASTERS
+    if constexpr (SLOPED) if (slope(*slopes, x, *op, stack, int(top - stack), saved); op->code & LAST) break;
+#endif
     if (op->code & KEEP) saved[op->code >> 13 & 31] = top[-1]; } // A result kept in its slot
+#ifdef MAPPED_CASTERS
     if constexpr (SLOPED) return slopes->raw = stack[0], Surface{normalize(stack[0])};
-    else return {normalize(stack[0]), stack[1], stack[2].x, stack[3].x, stack[4], stack[5].x, stack[6].x, stack[7],
+    else
+#endif
+    return {normalize(stack[0]), stack[1], stack[2].x, stack[3].x, stack[4], stack[5].x, stack[6].x, stack[7],
         stack[8].x, stack[9].x, stack[10], stack[11].x, stack[12],
         used(TRANSLUCENT) && top - stack > 13 ? stack[13] : make_float3(0, 0, 0),
         used(SHEEN) && top - stack > 15 ? stack[14] : make_float3(0, 0, 0),
@@ -1279,13 +1316,13 @@ template <bool HOT = false, bool SLOPED = false> __device__ SHADE_INLINE Surface
         diffuse_roughness};
 }
 #ifdef INTERPRETER_APART // Counted no more once native
-template <bool HOT = false, bool SLOPED = false> __device__ SHADE_INLINE Surface shade(const Scene& scene, unsigned program,
+template <bool HOT = false SLOPED_KIND> __device__ SHADE_INLINE Surface shade(const Scene& scene, unsigned program,
     float3 normal, SlangMatrix<float, 3, 3> tbn, const Point& point, float3 incoming, bool backfacing, const Ray& ray,
-    const Info& info, float material = 0, Slopes* slopes = nullptr) {
+    const Info& info, float material = 0 SLOPED_GIVEN) {
     Shading x{scene, program, normal, tbn, point, incoming, backfacing, ray, info, material};
     x.at(point);
     if (HOT) switch (program) { NATIVE_CASES }
-    return interpreted<SLOPED>(scene, program, normal, tbn, point, incoming, backfacing, ray, info, material, slopes);
+    return interpreted<SLOPED>(scene, program, normal, tbn, point, incoming, backfacing, ray, info, material SLOPES_ON);
 }
 #endif
 // Object-space MikkTSpace frame interpolated at the triangle's barycentrics
@@ -1382,10 +1419,9 @@ __device__ Point shifted(const Scene& scene, const Point& point, const Ray& ray,
         axis == 2 ? point.t + step / length(vertex[2] - vertex[0]) : point.t);
 }
 // Surface of an instance's triangle at its barycentrics; at a hot call site, as there; SLOPED, with its derivatives
-template <bool HOT = false, bool SLOPED = false> __device__ __forceinline__ Surface shade(const Scene& scene,
-    unsigned instance, unsigned triangle, float s, float t, float3 normal, float3 direction, const Ray& ray,
-    bool emission = false, unsigned other = NONE, Slopes* slopes = nullptr) { // Or another program at the hit: a
-    // closure's
+template <bool HOT = false SLOPED_KIND> __device__ __forceinline__ Surface shade(const Scene& scene, unsigned instance,
+    unsigned triangle, float s, float t, float3 normal, float3 direction, const Ray& ray, bool emission = false,
+    unsigned other = NONE SLOPED_GIVEN) { // Or another program at the hit: a closure's
     const Material& material = scene.materials[key(scene, instance, triangle)];
     unsigned program = other != NONE ? other : emission ? material.emission : material.program;
 #ifdef EXTENDED
@@ -1416,12 +1452,12 @@ template <bool HOT = false, bool SLOPED = false> __device__ __forceinline__ Surf
     Ray cone = ray;
     cone.level = log2f(ray.width * CONE_SHARE * sqrtf(fabsf(((uv[1].x - uv[0].x) * (uv[2].y - uv[0].y)
         - (uv[2].x - uv[0].x) * (uv[1].y - uv[0].y)) / dot(face, direction))));
-    const auto frame = tangentSpace(scene.tangents + 3 * triangle, normalize(a + (b - a) * s + (c - a) * t), s, t);
-    const Point point = at(scene, instance, triangle, s, t);
-    const bool backfacing = dot(vertex.face(), direction) > 0;
-    return shade<HOT, SLOPED>(scene, program, normal, frame, point, -direction, backfacing, cone, object,
-        scene.passes[triangle], slopes);
+    return SHADED(scene, program, normal,
+        tangentSpace(scene.tangents + 3 * triangle, normalize(a + (b - a) * s + (c - a) * t), s, t),
+        at(scene, instance, triangle, s, t), -direction,
+        dot(vertex.face(), direction) > 0, cone, object, scene.passes[triangle] SLOPES_ON);
 }
+#ifdef MAPPED_CASTERS
 // transform()'s modes 2 and 5 before they normalize: v by the inverse of the axes' transpose, or by their transpose
 __device__ float3 unnormalized(const Info& info, float3 v, int mode) {
     const float* a = info.axes;
@@ -1591,6 +1627,7 @@ __device__ void slope(Slopes& s, const Shading& x, const Op& op, float3* stack, 
     for (int k = 0; k < 3; ++k) d[top - 1][k] = r[k];
     if (op.code & KEEP) for (int k = 0; k < 3; ++k) s.kept[op.code >> 13 & 31][k] = r[k];
 }
+#endif
 
 // ReSTIR PT Enhanced (Lin, Kettunen and Wyman 2026), paths in primary sample space
 
