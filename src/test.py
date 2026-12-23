@@ -6851,7 +6851,7 @@ def eyed():
             own = case in ('CAMERAS', 'TRAVEL', 'MIRRORED')
             apart[1].scale.y = -1 if case == 'MIRRORED' else 1
             for camera, away, x, shift in zip(apart, travel, (-0.5, 0.5), (0.5 / 3 * sensor, -0.5 / 3 * sensor)):
-                camera.location.x = 9 * x if own else x
+                camera.location.x = 3 * x if own else x  # The cube within either's picture
                 away.expression = f'{6 - x if own else 3} + (frame - 1) * {8 * (case == "TRAVEL")}'
                 camera.data.shift_x = shift if case == 'OFFAXIS' else 0
             render_.use_multiview, alone = False, []
