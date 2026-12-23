@@ -5616,7 +5616,9 @@ QUALITY = {
     'flex_noise_size': bpy.props.IntProperty(name='Noise Size', description='Side of the blue-noise tensor every '
         'random number is drawn from, a power of two: built once per size and stored', default=512, min=256, max=2048),
     'flex_manifold': bpy.props.BoolProperty(name='High Fidelity Caustics', description='Caustics through smooth glass '
-        'converge sooner, at an estimated 2000 % more time per sample where such glass is'),
+        'converge sooner, at an estimated 2000 % more time per sample where such glass is. Under a point lamp or a sun '
+        'without size, which no path meets, their search has no fixed limit: fine relief can make a sample very long, '
+        'and glass with a bumped or mapped normal casts none'),
     'flex_manifold_guesses': bpy.props.IntProperty(name='Starting Guesses', description='Random starting guesses per '
         'caustic sample: more lower its noise, each past the first at up to about 100 % more time per sample where such '
         'glass is', default=1, min=1, soft_max=16, max=1024),
