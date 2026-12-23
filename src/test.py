@@ -2633,7 +2633,8 @@ for preferences.device in ('OPTIX', 'VULKAN'):
 preferences.device = device
 # A soft lamp behind a clear face is seen as without it, its disk facing where the ray left the last surface, not the face:
 # 2 above a mirror, whose rays alone meet it, and a matte floor, whose light samples do too, a pane 0.6 before it, clear by
-# a Transparent BSDF or by glass of IOR 1; of radius 0.5, whose disk would else turn away by up to 40 degrees
+# a Transparent BSDF or by glass of IOR 1; of radius 0.5, whose disk would else turn away by up to 40 degrees; so also
+# with a lamp or a sheet hidden from every ray between pane and lamp, which rays pass
 def soft_behind_clear():
     global scene
     shown, kept, missed = scene, bpy.context.window.scene, []
@@ -2647,17 +2648,26 @@ def soft_behind_clear():
     below['Base Color'].default_value, below['IOR'].default_value = (0.8, 0.8, 0.8, 1), 1
     tree = shape('soft behind pane', lambda bm: bmesh.ops.create_grid(bm, size=2), (0, 0, 1.4)).id_data
     pane = bpy.data.objects['soft behind pane']
+    light = add(bpy.data.lights.new('hidden lamp', 'AREA'), (0, 0, 1.6))  # From every ray, facing the floor
+    light.data.size, light.data.energy = 4, 100
+    shape('hidden sheet', lambda bm: bmesh.ops.create_grid(bm, size=2), (0, 0, 1.6))
+    sheet = bpy.data.objects['hidden sheet']
+    sheet.visible_shadow = False  # By which alone it would keep the lamp's light away
+    for kind in ('camera', 'diffuse', 'glossy', 'transmission'):
+        for ob in (light, sheet): setattr(ob, 'visible_' + kind, False)
     clear, glass = (tree.nodes.new(f'ShaderNodeBsdf{kind}') for kind in ('Transparent', 'Glass'))
     glass.inputs['IOR'].default_value, glass.inputs['Roughness'].default_value = 1, 0
     for preferences.device in ('OPTIX', 'VULKAN'):
         for name, below['Metallic'].default_value, below['Roughness'].default_value in (('mirror', 1, 0), ('matte', 0, 1)):
-            pane.hide_render = True
+            pane.hide_render = light.hide_render = sheet.hide_render = True
             due, pane.hide_render = render().mean(), False
-            for node in (clear, glass):
+            for node, between in [(node, ob) for node in (clear, glass) for ob in (None, light, sheet)]:
                 tree.links.new(node.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+                light.hide_render, sheet.hide_render = between != light, between != sheet
+                look = module['device'](), name, node.name, between and between.name
                 seen = render().mean()
-                print('SOFT BEHIND CLEAR', module['device'](), name, node.name, seen, 'due', due, flush=True)
-                if not (due > 0.01 and abs(seen / due - 1) < 0.01): missed.append((module['device'](), name, node.name, seen, due))
+                print('SOFT BEHIND CLEAR', *look, seen, 'due', due, flush=True)
+                if not (due > 0.01 and abs(seen / due - 1) < 0.01): missed.append((*look, seen, due))
     preferences.device, scene, bpy.context.window.scene = device, shown, kept
     assert not missed, ('soft lamp behind a clear face', missed)
 soft_behind_clear()
