@@ -9570,3 +9570,32 @@ def filmed():
     scene, preferences.device = kept, device
     bpy.context.window.scene = scene
 filmed()
+# Two slabs of dispersive glass, tinted apart, over a glowing floor seen straight down: flat faces part no color, so
+# their picture per color is that of the same slabs without dispersion, path traced and bidirectionally within 1 %.
+# Their tints times one another by wavelength, not by color, gave 18 % too much red
+def parted():
+    global scene
+    kept, device, scene = scene, preferences.device, opened('parted', sky=(0, 0, 0))
+    scene.camera = add(bpy.data.cameras.new('parted'), (0, 0, 4))
+    scene.camera.data.angle, scene.flex_samples, scene.flex_restir = 0.2, 1024, False
+    floor = shape('parted floor', lambda bm: bmesh.ops.create_grid(bm, size=4), (0, 0, 0))
+    floor.inputs['Base Color'].default_value, floor.inputs['Specular IOR Level'].default_value = (0, 0, 0, 1), 0
+    floor.inputs['Emission Color'].default_value, floor.inputs['Emission Strength'].default_value = (1, 1, 1, 1), 1
+    slabs = []
+    for name, tint, z in (('parted red', (0.9, 0.3, 0.1), 2), ('parted green', (0.3, 0.8, 0.5), 1)):
+        slab = shape(name, lambda bm: bmesh.ops.create_cube(bm, size=1), (0, 0, z))
+        bpy.data.objects[name].scale = 6, 6, 0.1
+        slab.inputs['Base Color'].default_value, slab.inputs['Roughness'].default_value = (*tint, 1), 0
+        slab.inputs['Transmission Weight'].default_value = 1
+        slab.inputs['Transmission Dispersion Abbe Number'].default_value = 50
+        slabs.append(slab)
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        seen = {}
+        for scene.flex_light_paths, scale in ((False, 0), (False, 1), (True, 0), (True, 1)):
+            for slab in slabs: slab.inputs['Transmission Dispersion Scale'].default_value = scale
+            seen[scene.flex_light_paths, scale] = render().mean((0, 1))
+        print('PARTED', preferences.device, seen, flush=True)
+        assert all(numpy.allclose(x, seen[False, 0], 0.01) for x in seen.values()), ('parted', preferences.device, seen)
+    scene, preferences.device = kept, device
+    bpy.context.window.scene = scene
+parted()
