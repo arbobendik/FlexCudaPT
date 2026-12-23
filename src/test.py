@@ -8994,6 +8994,14 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     for scene.flex_manifold, scene.flex_samples in ((False, 4096), (True, 256)): means.append(render().mean())
     print('SMOKE PAST GLASS', preferences.device, *means, flush=True)
     assert numpy.isclose(*means, rtol=0.02), ('smoke past glass', preferences.device, means)
+# And above it, on the way from the glass to the lamp, a ball, which a path past the smoke's faces meets once
+box.location, lamp.use_soft_falloff = (0.1, 0.1, 1), False
+for preferences.device in ('OPTIX', 'VULKAN'):
+    means = []
+    for scene.flex_manifold, scene.flex_samples in ((False, 4096), (True, 256)): means.append(render().mean())
+    print('SMOKE ABOVE GLASS', preferences.device, *means, flush=True)
+    assert numpy.isclose(*means, rtol=0.02), ('smoke above glass', preferences.device, means)
+lamp.use_soft_falloff = True
 preferences.device = device
 
 # What an animation changes of a lamp's shadow, of an object's hiding and color and of a material's pass index, which
