@@ -247,9 +247,9 @@ class Viewport:  # Stands in for the engine instance Blender creates for a viewp
     def bind_display_space_shader(self, scene): pass
     def unbind_display_space_shader(self): pass
 
-def exported(depsgraph=None):  # An exporter stand-in, the scene piped into its requests from the depsgraph
-    exporter = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0, manifold=0)  # Its views not
-    # denoised, nor their caustics sampled
+def exported(depsgraph=None, manifold=0):  # An exporter stand-in, the scene piped into its requests from the depsgraph
+    exporter = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0, manifold=manifold)  # Its views not
+    # denoised, their caustics sampled where asked
     Viewport.engine.start(exporter, depsgraph or bpy.context.evaluated_depsgraph_get())
     return exporter
 
@@ -2386,6 +2386,25 @@ scene.render.use_persistent_data = False
 assert numpy.array_equal(switched, numpy.array(shot().pixels)) and not numpy.array_equal(switched, optix), \
     'device switch'
 preferences.device = device
+
+# Glass whose normal is bumped leaves its caustics to paths: the report names it while High Fidelity Caustics is on, not
+# while it is off, nor glass of the mesh's own normal
+bent = new('bent glass')
+data, bm = bpy.data.meshes.new('bent sheet'), bmesh.new()
+bmesh.ops.create_grid(bm, size=1), bm.to_mesh(data)
+bent.collection.objects.link(bpy.data.objects.new('bent sheet', data))
+data.materials.append(pane := bpy.data.materials.new('bent glass'))
+principled, bump = pane.node_tree.nodes['Principled BSDF'], pane.node_tree.nodes.new('ShaderNodeBump')
+principled.inputs['Transmission Weight'].default_value, principled.inputs['Roughness'].default_value = 1, 0
+pane.node_tree.links.new(pane.node_tree.nodes.new('ShaderNodeTexNoise').outputs[0], bump.inputs['Height'])
+def named(manifold):  # Whether the export's report names the glass
+    bpy.context.window.scene = bent
+    exported(manifold=manifold)
+    return any('High Fidelity Caustics' in text and "'bent glass'" in text for text in flex.SKIPPED)
+assert not named(1), 'glass of its mesh\'s normal, whose caustics are searched, not named'
+pane.node_tree.links.new(bump.outputs['Normal'], principled.inputs['Normal'])
+assert named(1) and not named(0), 'bumped glass named as path traced while caustics are searched'
+bpy.context.window.scene = scene
 # Mips: a diffuse plane of a checker of single texels, 1024 a side over 100 units, under a sky of one, seen 10 degrees
 # below the horizon from a unit above at 4 samples. Its far rows, where a pixel spans tens of texels, read its base
 # color at the level the ray's cone covers (emission reads level 0): they spread across pixels as the same plane of the
