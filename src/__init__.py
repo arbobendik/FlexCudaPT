@@ -5017,8 +5017,8 @@ class Flex(bpy.types.RenderEngine):
         if len(answer) < 40: return self.stopped(answer)
         launched, *self.memory, denoised, self.regenerated, self.waved, self.wave_modules, self.temporals, \
             self.count, length = struct.unpack('<I2f7I', answer)
-        if length: self.report({'WARNING'}, "Flex: the scene's own program doesn't compile, so the built-in one draws "
-            + 'it, slower: ' + self.answers.read(length).decode(errors='replace'))
+        if length: self.report({'WARNING'}, "Flex: a program of the scene's own doesn't compile, so a built-in one draws "
+            + 'in its place, slower: ' + self.answers.read(length).decode(errors='replace'))
         shown = settings[-2:]  # The output's size, DLSS's upscaled; the traced where the renderer could not start DLSS,
         if denoised != settings[5]:  # which it then ran none of
             global dlss
