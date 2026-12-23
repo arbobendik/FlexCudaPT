@@ -9499,12 +9499,15 @@ def deep_sums():
             else: links.new(nodes.new('ShaderNodeAmbientOcclusion').outputs['AO'], total.inputs[1])
             rest = total
         glow.inputs['Color'].default_value = (1, 0.5, 0.25, 1)
-        links.new(rest.outputs[0], glow.inputs['Strength'])
+        raised = nodes.new('ShaderNodeMath')  # So that none lies below 0
+        links.new(rest.outputs[0], raised.inputs[0])
+        raised.inputs[1].default_value = many
+        links.new(raised.outputs[0], glow.inputs['Strength'])
         links.new(glow.outputs[0], nodes['Material Output'].inputs[0])
         piped = numpy.frombuffer(exported().requests.getvalue(), 'u4')
         marked = [*flex.OPS].index('DEEP') in piped[11:11 + 4 * piped[2]:4] & flex.CODE
         x = (numpy.arange(SIZE * 16) + 0.5) / (SIZE * 8) - 1
-        due = numpy.maximum(1 + sum(numpy.sin(k / many * x) for k in range(1, many + 1)), 0).reshape(SIZE, 16).mean(1)
+        due = many + 1 + sum(numpy.sin(k / many * x) for k in range(1, many + 1)).reshape(SIZE, 16).mean(1)
         for preferences.device in ('OPTIX', 'VULKAN'):
             seen = render().mean(0) / (1, 0.5, 0.25)
             print('DEEP', many, preferences.device, marked, abs(seen - due[:, None]).max(), 'of', due.max(), flush=True)
