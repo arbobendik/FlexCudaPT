@@ -1940,6 +1940,10 @@ struct VkScene : IScene {
         return lamp.triangle != NONE ? FKDomain(dom.x0, dom.x0 + t * dir, FKHit(float2(0),
             lamp.triangle - scene.instances[lamp.instance].first, 0, 1, t), dom.width, dom.spread, dom.raster) : own;
     }
+    uint passingKind(FKHit light) {
+        const uint slot = light.instance_index != NONE ? lightSlot(light) : NONE;
+        return slot != NONE && (scene.materials[slot].opaque & 4) != 0 ? 30 : 36;
+    }
     // Nearest hit, from past a surface's margin or from a medium's vertex or a lamp; from the camera past hidden layers;
     // the lamps but one left
     FKHit traverseInstanceBVH(FKRay ray, bool consider_point_lights, float max_len, bool surface, FKHit left,
