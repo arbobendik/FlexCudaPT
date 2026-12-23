@@ -528,9 +528,8 @@ assert len(said) == 1 and said[0][0] == {'WARNING'} and set(said[0][1].split('pl
     "'cells' of 'skipping'", "'geometry' (Pointiness) of 'skipping'", "'wires' of 'skipping group'",
     "'flow' (Factor) of 'skipping'"}, ('skipped nodes', said)
 # So are the settings that change a picture and Flex passes over, a shape's motion blur switched off and passes in a
-# final render alone: a lamp of fewer bounces than the scene and a displacement
-# drawn as a bump;
-# not an object nor a lamp hidden from kinds of rays; and none of a scene without them
+# final render alone: a displacement drawn as a bump; not an object nor a lamp hidden from kinds of rays, nor a lamp of
+# fewer bounces than the scene, which is traced so; and none of a scene without them
 bpy.context.window.scene = passing = new('passing over')
 data = bpy.data.meshes.new('passing over')
 data.from_pydata([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2)])
@@ -552,7 +551,7 @@ dim.data.update_tag()
 matte.node_tree.links.new(matte.node_tree.nodes.new('ShaderNodeDisplacement').outputs[0], matte.node_tree.nodes[
     'Material Output'].inputs['Displacement'])
 due = {'the sky behind clear surfaces of a transparent film', 'transparent glass of the film',
-    "the bounces of lamp 'passing lamp'", "the displacement of 'passing over' (drawn as a bump)"}
+    "the displacement of 'passing over' (drawn as a bump)"}
 assert named('VIEWPORT') == due, ('passed over', module['SKIPPED'])
 assert named('RENDER') == due | {"the motion blur of the shape of 'passing over' switched off", 'the pass Normal'}, (
     'passed over', module['SKIPPED'])
@@ -6389,6 +6388,48 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     four, sixteen = (numpy.abs(accumulated(n) - reference).mean() for n in (4, 16))
     print('ACCUMULATED', preferences.device, four, sixteen, sixteen / four)
     assert sixteen / four < 0.6, ('accumulated independently', preferences.device, four, sixteen, sixteen / four)
+preferences.device = device
+# A lamp limited to n bounces lights by paths of at most that many past the first surface: at the center of a closed
+# sphere of albedo 0.5 each bounce brings half the light of the one before, the first 0.5, so of the scene's 3 it reads
+# 1 - 0.5 ^ (n + 1), as without a limit from n = 3 on
+scene = opened('limited', (0, 0, 0))
+scene.cycles.max_bounces, scene.flex_samples, scene.flex_denoise = 3, 256, False
+scene.camera = add(bpy.data.cameras.new('limited'), (0, 0, -0.5))
+def inward(bm):
+    bmesh.ops.create_uvsphere(bm, u_segments=64, v_segments=32, radius=1)
+    bmesh.ops.reverse_faces(bm, faces=bm.faces)
+bsdf = shape('limited', inward, (0, 0, 0))
+bsdf.inputs['Base Color'].default_value, bsdf.inputs['Specular IOR Level'].default_value = (0.5, 0.5, 0.5, 1), 0
+bpy.data.meshes['limited'].shade_smooth()
+lamp = add(bpy.data.lights.new('limited', 'POINT'), (0, 0, 0)).data
+lamp.energy, lamp.shadow_soft_size = 4 * math.pi ** 2, 0.2  # An irradiance of pi at the sphere
+def limited(name, light, dues):  # By paths, ReSTIR and light paths, traced so, on the device asked
+    was, drew = flex.Flex.answer, set()
+    flex.Flex.answer = lambda self, *args: (drew.add((self.device, *self.fallen)), was(self, *args))[1]
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for scene.flex_restir, scene.flex_light_paths in ((False, False), (True, False), (False, True)):
+            for light.cycles.max_bounces, due in dues:
+                drew.clear()
+                seen = render().mean()
+                print('LIMITED', name, *drew, scene.flex_restir, scene.flex_light_paths, light.cycles.max_bounces, seen, due,
+                    flush=True)
+                assert drew == {(preferences.device,)} and abs(seen / due - 1) < 0.01, ('limited', name, drew,
+                    scene.flex_restir, scene.flex_light_paths, light.cycles.max_bounces, seen, due)
+    flex.Flex.answer = was
+limited('lamp', lamp, ((1024, 0.9375), (0, 0.5), (1, 0.75), (2, 0.875)))
+# So does the world: a half sphere open to a sky of 1 sees it over half of its view and itself, alike all over, over the
+# other half, so of albedo 0.8 its light is 0.4 at first and 0.4 of the one before at each bounce
+scene = opened('limited sky', (1, 1, 1))
+scene.cycles.max_bounces, scene.flex_samples, scene.flex_denoise = 3, 256, False
+scene.camera = add(bpy.data.cameras.new('limited sky'), (0, 0, 2))
+scene.camera.data.angle = 0.6
+def bowl(bm):
+    inward(bm)
+    bmesh.ops.delete(bm, geom=[vert for vert in bm.verts if vert.co.z > 1e-4], context='VERTS')
+bsdf = shape('limited sky', bowl, (0, 0, 0))
+bsdf.inputs['Base Color'].default_value, bsdf.inputs['Specular IOR Level'].default_value = (0.8, 0.8, 0.8, 1), 0
+bpy.data.meshes['limited sky'].shade_smooth()
+limited('sky', scene.world, ((1024, 0.6496), (0, 0.4), (1, 0.56), (2, 0.624)))
 preferences.device = device
 # A panorama's Window coordinates are its u and v: under a world colored by them each pixel holds its own, on OptiX and
 # Vulkan
