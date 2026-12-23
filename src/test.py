@@ -1268,7 +1268,9 @@ def mis_render(bounces, reuse):
     scene.cycles.max_bounces, scene.flex_restir = bounces, reuse
     return render()[:56]
 
-# MIS preserves the rough BSDF's energy and adds the smooth dielectric's delta reflection, with and without reuse.
+# MIS preserves the rough BSDF's energy and the smooth dielectric's delta reflection, with and without reuse: a path's
+# last ray too meets the light that shines, of which glossy rays then bring the floor's Fresnel share, and a bounce more
+# brings nothing beside a black emitter
 bpy.data.objects['bright'].hide_render = True
 dim.id_data.links.remove(dim.inputs['Emission Color'].links[0])
 floor.inputs['IOR'].default_value = 1.5
@@ -1277,15 +1279,19 @@ bounces = scene.cycles.max_bounces
 for roughness in (0, 1):
     floor.inputs['Roughness'].default_value = roughness
     direct = mis_render(0, False)
+    bpy.data.objects['dim'].visible_glossy = False
+    unseen, bpy.data.objects['dim'].visible_glossy = mis_render(0, False), True
     for reuse in (False, True):
         pixels = mis_render(1, reuse)
         if roughness:
             assert numpy.isclose(pixels.mean(), direct.mean(), rtol=0.01), 'MIS energy'
         else:
-            assert 0.03 < (pixels - direct)[28:36, 28:36].mean() < 0.05, 'MIS delta reflection'
+            bright, more = (direct - unseen)[28:36, 28:36].mean(), (pixels - direct)[28:36, 28:36].mean()
+            print('DELTA REFLECTION', bright, more, flush=True)
+            assert 0.03 < bright < 0.05 and abs(more) < 5e-3, ('MIS delta reflection', bright, more)
 # Even with strongly tilted shading normals MIS keeps the BSDF's energy: in a box emitting white the white floor reads
-# white, with the light that directions sent to a face's wrong side carry on to, which light sampling cannot reach: it
-# finds the lobe's share on the face's side alone, (1 + cos) / 2 of the tilt
+# white, with the light that directions sent to a face's wrong side carry on to, and by light samples alone, as the
+# relief that such normals stand for sends on in its grooves what their sides stop
 scene.camera.data.angle = 0.3
 floor.inputs['IOR'].default_value = 1
 mesh = bpy.data.objects['floor'].data
@@ -1299,7 +1305,7 @@ box.inputs['Base Color'].default_value, box.inputs['Emission Color'].default_val
 box.inputs['Emission Strength'].default_value, box.inputs['IOR'].default_value = 1, 1  # No specular: it reads 1 alone
 for reuse in (False, True):
     assert numpy.isclose(mis_render(1, reuse).mean(), 1, rtol=0.01), 'MIS shading normals'
-assert numpy.isclose(mis_render(0, False).mean(), (1 + 0.3122499) / 2, rtol=0.01), 'light sampling shading normals'
+assert numpy.isclose(mis_render(0, False).mean(), 1, rtol=0.01), 'light sampling shading normals'
 floor.inputs['Base Color'].default_value, bpy.data.objects['dim'].hide_render = color, False
 bpy.data.objects['box'].hide_render = True
 mesh.normals_split_custom_set([(0, 0, 1)] * len(mesh.loops))
@@ -3881,10 +3887,22 @@ def yielded():
             'viewport after its renderer was killed', preferences.device)
     scene.render.use_persistent_data = False
 yielded()
+class Printed:  # What Blender prints meanwhile, as an engine's reports, whose method no class of an engine can replace
+    def __enter__(self):
+        sys.stdout.flush()
+        self.file, self.kept = tempfile.TemporaryFile(), [os.dup(output) for output in (1, 2)]
+        for output in (1, 2): os.dup2(self.file.fileno(), output)
+        return self
+    def __exit__(self, *_):
+        sys.stdout.flush(), ctypes.CDLL(None).fflush(None)
+        for output, kept in zip((1, 2), self.kept): os.dup2(kept, output), os.close(kept)
+        self.file.seek(0)
+        self.text = self.file.read().decode()
+
 # Where another program fills the card but for less than the stacks of a first launch, a render says what it needs and
 # the next one, the card free again, draws as before; beside a viewport, which yields its own, it draws at once
 def filled():
-    preferences.device, said = 'OPTIX', []
+    preferences.device = 'OPTIX'
     def rendered():
         bpy.ops.render.render(scene=scene.name, write_still=True)
         return numpy.array(bpy.data.images.load(scene.render.filepath).pixels)
@@ -3900,20 +3918,17 @@ def filled():
         assert program.stdout.readline() == b'[0, 0, 0, 0]\n', 'card filled'
         return program
     alone, full = rendered(), filler()
-    flex.Flex.report = lambda self, kind, text: said.append(text)
-    code.InteractiveInterpreter(dict(rendered=rendered)).runsource('rendered()')
-    print('CARD FILLED', said, flush=True)
-    assert len(said) == 1 and 'this scene needs at least' in said[0], ('render on a full card', said)
+    with Printed() as said: code.InteractiveInterpreter(dict(rendered=rendered)).runsource('rendered()')
+    print('CARD FILLED', said.text, flush=True)
+    assert 'this scene needs at least' in said.text, ('render on a full card', said.text)
     full.communicate()
-    said.clear()
-    assert numpy.array_equal(rendered(), alone) and not said, ('render on the card freed', said)
+    assert numpy.array_equal(rendered(), alone), 'render on the card freed'
     view = Viewport()
     before = view_of(view, bpy.context.evaluated_depsgraph_get())
     full = filler()
-    assert numpy.array_equal(rendered(), alone) and not said, ('render beside a viewport on a full card', said)
+    assert numpy.array_equal(rendered(), alone), 'render beside a viewport on a full card'
     full.communicate()
     assert numpy.array_equal(view_of(view, bpy.context.evaluated_depsgraph_get()), before), 'viewport after it'
-    del flex.Flex.report  # Blender's own again
 filled()
 preferences.device = device
 # So does one whose launch failed with little free, as OptiX's first takes its stacks, or less than those it told; not
@@ -9658,7 +9673,7 @@ def told_own():
     links = tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.dirname(addon)))
     flex.BINARY = os.path.join(shutil.copytree(addon, os.path.join(links.name, 'links'), copy_function=os.link), 'renderer')
     kept, source = scene, os.path.join(os.path.dirname(flex.BINARY), 'native', 'renderer.cu')
-    text, said, device = open(source).read(), [], preferences.device
+    text, said, device = open(source).read(), '', preferences.device
     def written(what):  # As a file of its own, not into the one linked
         open(source + '.new', 'w').write(what)
         os.replace(source + '.new', source)
@@ -9667,16 +9682,16 @@ def told_own():
     shape('own program fails', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0))
     due = render()
     written('#error broken on purpose\n' + text)
-    flex.Flex.report = lambda self, kind, what: said.append((kind, what))
     end = time.monotonic() + 60
-    while not said and time.monotonic() < end: seen = render()
-    del flex.Flex.report  # Blender's own again
+    while 'broken on purpose' not in said and time.monotonic() < end:
+        with Printed() as told: seen = render()
+        said += told.text
     flex.BINARY, preferences.device, scene, bpy.context.window.scene = shipped, device, kept, kept
     links.cleanup()
     assert open(os.path.join(addon, 'native', 'renderer.cu')).read() == text, 'the add-on left as it was'
     print('OWN PROGRAM', said, flush=True)
-    assert said and said[0][0] == {'WARNING'} and 'broken on purpose' in said[0][1] and numpy.allclose(seen, due,
-        atol=1e-3), ('own program that fails', said)
+    assert "a program of the scene's own doesn't compile" in said and 'broken on purpose' in said and numpy.allclose(
+        seen, due, atol=1e-3), ('own program that fails', said)
 told_own()
 # A renderer keeps its native tier over new steps whose source of its programs stays the same, taking it again rather
 # than adopting the cached PTX anew; it chooses anew where their source changed, never rendering with another's
