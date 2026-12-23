@@ -3801,10 +3801,8 @@ class Flex(bpy.types.RenderEngine):
         naming, meshes = {material: (names, []) for material, nodes in shading.items() if (names := {*map(asked_name,
             nodes)} - {''})}, set()
         tints = {}  # Each object's color and pass index, which its info tells: another, piped with it as if it moved
-        # Those hidden from kinds of rays, passed over in a scene of OptiX's large program, once an export; Vulkan's
-        # takes them in its stride
-        hidden, wide = {}, functools.cache(lambda: vars(self).get('device', device()) == 'OPTIX' and large(
-            depsgraph.scene))
+        # Those hidden from kinds of rays, passed over in every scene, as the marks cost each that has one
+        hidden, wide = {}, lambda: True
         veils = lambda ob: 0 if (kinds := veil(ob)) and wide() else kinds
         for instance in depsgraph.object_instances:
             ob = instance.object
