@@ -462,7 +462,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             || params.ops[LOOP >> 6] >> (LOOP & 63) & 7 // Or a loop's steps, LOOP, CARRIED and NEXT, or a footprint
             || params.ops[FOOTPRINT >> 6] >> (FOOTPRINT & 63) & 1
             || params.ops[IES >> 6] >> (IES & 63) & 1 // Or an IES profile
+#ifdef VK_VERSION_1_0 // On OptiX the plain PTX takes them too: the extended one's noises need several times the memory
             || params.ops[VEILED >> 6] >> (VEILED & 63) & 1 // Or objects hidden from kinds of rays
+#endif
             || params.ops[OCCLUSION >> 6] >> (OCCLUSION & 63) & 1 // Or ambient occlusion
             || params.ops[MANIFOLD >> 6] >> (MANIFOLD & 63) & 1;
     };
