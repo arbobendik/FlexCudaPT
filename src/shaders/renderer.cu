@@ -18,6 +18,18 @@ constexpr bool SHALLOW = true;
 #endif
 constexpr int STACK = SHALLOW ? 40 : 64, SLOTS = SHALLOW ? 16 : 32;
 extern "C" __constant__ Params params;
+#ifdef MAPPED_CASTERS // Launched a tile at a time (main.cpp's TILE), whose threads know their place in the view
+__device__ __forceinline__ uint3 launchIndex() {
+    const uint3 p = optixGetLaunchIndex();
+    return {p.x + params.left, p.y + params.top, p.z};
+}
+__device__ __forceinline__ uint3 launchDimensions() {
+    const uint3 size = optixGetLaunchDimensions();
+    return params.width ? uint3{params.width, params.height, size.z} : size;
+}
+#define optixGetLaunchIndex launchIndex
+#define optixGetLaunchDimensions launchDimensions
+#endif
 constexpr float PI = 3.14159265f;
 constexpr float INV_PI = 0.3183098861837907f;
 #ifdef STANDIN
