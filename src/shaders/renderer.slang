@@ -1270,7 +1270,7 @@ float candidate(Scene* scene, inout RayQuery<RAY_FLAG_NONE> query, uint skip, fl
 
 // Nearest hit of a ray within far and its distance, NONE on a miss
 // Rays start past near; leaving the skipped triangle, back by near, to keep triangles there. Gone: how far the ray came
-// straight from the surface it left last, which a soft lamp's disk faces; not past a lamp hidden from the ray (nextLayer)
+// straight from the surface it left last, which a soft lamp's disk faces; past a layer hidden from it as well
 Hit traverse(Scene* scene, float3 origin, float3 direction, float far, inout float distance, uint skip = NONE,
     float near = 1e-4f, uint mask = 255 & ~LAMPED, float gone = 0) {
     const float back = skip == NONE || skip > scene.count ? 0 : near;
@@ -1822,13 +1822,20 @@ struct VkScene : IScene {
             || left.distance >= MARGIN) ? key(scene, nativeHit(left)) : NONE,
             surface && left.instance_index != NONE ? MARGIN : 0, mask, gone);
         const uint veil = used(VEILED) && kind <= 18 ? VEIL << kind / 6 : 0;  // Of lamps, one instance all
-        for (bool first = true; (viewed || veil != 0) && hit.triangle != NONE
-            && (viewed && scene.materials[key(scene, hit)].hidden % 2 != 0
-            || (scene.materials[key(scene, hit)].opaque & veil) != 0); first = false) {
-            if (first) distance = asfloat(asuint(distance) - 1);
-            hit = nextLayer(scene, ray.origin, ray.unit_direction, max_len, distance, first ? NONE : key(scene, hit),
-                mask);
-        }
+        bool first = true, straight = used(LAMP) && gone > 0; // From what is hidden on, a soft lamp's disk facing as
+        while ((viewed || veil != 0) && hit.triangle != NONE && (viewed && scene.materials[key(scene, hit)].hidden % 2
+            != 0 || (scene.materials[key(scene, hit)].opaque & veil) != 0)) // before; by layers where that ends
+            if (straight) {
+                const float last = distance, past = last * (1 - 4.76837158203125e-7f);
+                hit = traverse(scene, ray.origin + ray.unit_direction * past, ray.unit_direction, max_len - past,
+                    distance, key(scene, hit), 0, mask, gone + past);
+                distance += past, straight = distance > last, first = true;
+            } else {
+                if (first) distance = asfloat(asuint(distance) - 1);
+                hit = nextLayer(scene, ray.origin, ray.unit_direction, max_len, distance, first ? NONE
+                    : key(scene, hit), mask);
+                first = false;
+            }
         // At its FK number, where the scene has lamps
         const bool lamp = used(LAMP) && hit.triangle != NONE && scene.instances[hit.instance].world == LAMPS;
         return FKHit(hit.uv, hit.triangle == NONE ? NONE : lamp ? hit.triangle - scene.instances[hit.instance].first
