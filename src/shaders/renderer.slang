@@ -1368,20 +1368,20 @@ float3 unnormalized(Info info, float3 v, int mode) {
         const float3 n = slopes.in[0], strength = slopes.in[4], eu = c[1] - c[0], ev = c[2] - c[0];
         const float iu = 1 / length(eu), iv = 1 / length(ev), step = 1e-4f * max(ray.length, 1e-3f);
         // Per unit of length: at the shifted points by how the gains grow with the length, 1e-4 of which is their
-        // offset, as a baked gradient tells it too; that has none at the point itself, its height 0 there: as halfway
-        float u0 = slopes.d[o - 4][0].x * iu, v0 = slopes.d[o - 4][1].x * iv;
+        // offset
+        const float u0 = slopes.d[o - 4][0].x * iu, v0 = slopes.d[o - 4][1].x * iv;
         const float u1 = slopes.d[o - 3][2].x / 1e-4f, v1 = slopes.d[o - 2][2].x / 1e-4f;
         const int which = slopes.bump++ & 1;
         if (slopes.halfway) slopes.middle[which] = float2(u1, v1);
         const float2 middle = slopes.middle[which];
-        if (u0 == 0 && v0 == 0) u0 = middle[0], v0 = middle[1];
         float hu = (u0 + 4 * middle[0] + u1) / 6, hv = (v0 + 4 * middle[1] + v1) / 6;
         const float grow = ray.length > 1e-3f ? 1 / ray.length : 0, keep = max(strength.x, 0);
         const float3 u = eu * iu, v = ev * iv, rx = cross(v, n), ry = cross(n, u);
         const float det = dot(u, rx), side = sign(det);
         // Where the slopes at both ends alone sum to a gain over 15 MANIFOLD_EPS off, Simpson's may err by one: they
-        // jump in between, as at a texel's edge, or wave within the step. There the difference itself
-        if (ray.length <= 1e-3f || (abs(hu - (u0 + u1) / 2) * length(rx) + abs(hv - (v0 + v1) / 2) * length(ry))
+        // jump in between, as at a texel's edge, or wave within the step. There the difference itself, and where half the
+        // length is under 1 mm, whose shifts no longer grow with it
+        if (ray.length <= 2e-3f || (abs(hu - (u0 + u1) / 2) * length(rx) + abs(hv - (v0 + v1) / 2) * length(ry))
             * abs(strength.y) > 1.5e-4f * abs(det))
             hu = (slopes.in[2].x - slopes.in[1].x) / step, hv = (slopes.in[3].x - slopes.in[1].x) / step;
         const float3 bent = n * abs(det) - (hu * rx + hv * ry) * (strength.y * side);

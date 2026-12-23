@@ -1498,19 +1498,19 @@ __device__ void slope(Slopes& s, const Shading& x, const Op& op, float3* stack, 
         const float3 n = in(o - 5), strength = in(o - 1), eu = c[1] - c[0], ev = c[2] - c[0];
         const float iu = 1 / length(eu), iv = 1 / length(ev), step = 1e-4f * fmaxf(x.ray.length, 1e-3f);
         // Per unit of length: at the shifted points by how the gains grow with the length, 1e-4 of which is their
-        // offset, as a baked gradient tells it too; that has none at the point itself, its height 0 there: as halfway
-        float u0 = d[o - 4][0].x * iu, v0 = d[o - 4][1].x * iv;
+        // offset
+        const float u0 = d[o - 4][0].x * iu, v0 = d[o - 4][1].x * iv;
         const float u1 = d[o - 3][2].x / 1e-4f, v1 = d[o - 2][2].x / 1e-4f;
         float* middle = s.middle[s.bump++ & 1];
         if (s.halfway) middle[0] = u1, middle[1] = v1;
-        if (u0 == 0 && v0 == 0) u0 = middle[0], v0 = middle[1];
         float hu = (u0 + 4 * middle[0] + u1) / 6, hv = (v0 + 4 * middle[1] + v1) / 6;
         const float grow = x.ray.length > 1e-3f ? 1 / x.ray.length : 0, keep = fmaxf(strength.x, 0);
         const float3 u = eu * iu, v = ev * iv, rx = cross(v, n), ry = cross(n, u);
         const float det = dot(u, rx), sign = det > 0 ? 1 : det < 0 ? -1 : 0;
         // Where the slopes at both ends alone sum to a gain over 15 MANIFOLD_EPS off, Simpson's may err by one: they
-        // jump in between, as at a texel's edge, or wave within the step. There the difference itself
-        if (x.ray.length <= 1e-3f || (fabsf(hu - (u0 + u1) / 2) * length(rx) + fabsf(hv - (v0 + v1) / 2) * length(ry))
+        // jump in between, as at a texel's edge, or wave within the step. There the difference itself, and where half the
+        // length is under 1 mm, whose shifts no longer grow with it
+        if (x.ray.length <= 2e-3f || (fabsf(hu - (u0 + u1) / 2) * length(rx) + fabsf(hv - (v0 + v1) / 2) * length(ry))
             * fabsf(strength.y) > 1.5e-4f * fabsf(det))
             hu = (in(o - 3).x - in(o - 4).x) / step, hv = (in(o - 2).x - in(o - 4).x) / step;
         const float3 bent = n * fabsf(det) - (hu * rx + hv * ry) * (strength.y * sign);
