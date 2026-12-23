@@ -1496,6 +1496,15 @@ for color, least, low, high in ((0.8, 0.02, 0.4, 0.84), (1, 0.9, 0.99, 1.01)):
     print('NORMAL MAPPED METAL', color, pixels.mean(), 'least', pixels.mean(2).min(), flush=True)
     assert (pixels.mean(2) > least).all() and low < pixels.mean() < high, ('normal-mapped metal', color, pixels.mean())
 scene.flex_samples = 16
+# Nor does a flat one all but a mirror glow or lose any, whose facets' slopes go under what a float tells apart
+metal.id_data.links.remove(metal.inputs['Normal'].links[0])
+for preferences.device in ('OPTIX', 'VULKAN'):
+    for metal.inputs['Roughness'].default_value in (1e-4, 1e-3, 2e-3, 0.01):
+        pixels = render()[24:40, 24:40]
+        print('WHITE METAL', preferences.device, metal.inputs['Roughness'].default_value, pixels.mean(), pixels.max(), flush=True)
+        assert numpy.allclose(pixels, 1, atol=0.01), ('white metal near a mirror', preferences.device,
+            metal.inputs['Roughness'].default_value, pixels.mean(), pixels.max())
+preferences.device = device
 bpy.data.objects['metal'].hide_render, prism.hide_render = True, False
 scene.camera.matrix_world = matrix
 # Both MIS strategies absorb the same light through straight glass, even when hidden from the primary ray.
