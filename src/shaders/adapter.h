@@ -83,6 +83,8 @@ static __device__ __noinline__ float3 fcptManifoldSegment(FKRay ray, float l, fl
 // any type of the walk's vertex, as the walk lays it out
 template <class V> static __device__ float3 fcptManifoldCallable(const V& v, unsigned seed, float3 throughput,
     float3 spectral_weight);
+// Whether SMS finds the light a path met past casters again, by a direct callable of its own as well
+template <class T> static __device__ bool fcptManifoldRefound(const T& trail, float3 light, FKHit lit, unsigned seed);
 static __device__ float fcptMajorant(unsigned filling);
 static __device__ float4 fcptMajorantCells(unsigned filling, float3 p);
 static __device__ float fcptMajorantCell(unsigned filling, unsigned cell);
@@ -183,6 +185,8 @@ template <class T> static __device__ void fcptWaveSave(unsigned path, const T& s
 template <class T> static __device__ void fcptWaveLoad(unsigned path, T* state);
 template <class T> static __device__ void fcptWaveSaveRestir(unsigned path, const T& state);
 template <class T> static __device__ void fcptWaveLoadRestir(unsigned path, T* state);
+template <class T> static __device__ void fcptWaveTrailSave(unsigned path, const T& trail);
+template <class T> static __device__ void fcptWaveTrailLoad(unsigned path, T* trail);
 static __device__ unsigned fcptWaveKey(FKHit hit);
 #endif
 #ifdef BDPT_MODULE // A bidirectional view's: its splats onto the film and the camera's importance (adapter.cuh)
