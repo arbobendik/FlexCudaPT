@@ -51,7 +51,8 @@ SHADER_SOURCES := src/shaders/renderer.cu src/shaders/renderer.h src/shaders/ada
 # renderer.cu under the macros its variant's name holds
 build/%.ptx: $(SHADER_SOURCES)
 	mkdir -p build
-	$(NVCC) $(PTXFLAGS) $(if $(findstring extended,$*),-DEXTENDED) $(if $(findstring standin,$*),-DSTANDIN) \
+	$(NVCC) $(PTXFLAGS) $(if $(findstring extended,$*),-DEXTENDED) \
+		$(if $(findstring mapped,$*),-DEXTENDED -DMAPPED_CASTERS) $(if $(findstring standin,$*),-DSTANDIN) \
 		$(if $(findstring regen,$*),-DREGEN_MODULE) $(if $(findstring wave,$*),-DWAVE_MODULE) \
 		$(if $(findstring bdpt,$*),-DBDPT_MODULE) $(if $(findstring occlusion,$*),-DOCCLUSION_STEP) $< -o $@
 build/noise.ptx: src/shaders/noise.cu $(SHADER_SOURCES)
@@ -68,6 +69,8 @@ PTX += gather
 # The paths' sort between a wavefront's launches, a module of its own
 PTX += sortpaths
 PTX += standin extended extended_standin
+# The extended program with the derivatives of a caster's mapped normal, of scenes with one alone
+PTX += mapped
 # The regenerating raygen and walk alone, a module of their own beside each tier's
 PTX += regen extended_regen
 # The wave raygen and walk alone, a module of its own, compiled by a renderer only when a view's switch asks
@@ -97,6 +100,9 @@ build/vulkan/shaders.h: src/shaders/renderer.slang src/shaders/renderer.h src/sh
 	mkdir -p build/vulkan
 	$(SLANGC) -warnings-disable 41035 -O2 -Isrc/shaders/flexkernels $< -target spirv -o build/vulkan/shaders.spv
 	$(SLANGC) -warnings-disable 41035 -O2 -DEXTENDED -Isrc/shaders/flexkernels $< -target spirv -o build/vulkan/extended.spv
+	# With the derivatives of a caster's mapped normal, of scenes with one alone
+	$(SLANGC) -warnings-disable 41035 -O2 -DEXTENDED -DMAPPED_CASTERS -Isrc/shaders/flexkernels $< -target spirv \
+		-o build/vulkan/mapped.spv
 	# The temporal round's count and queue alone, the second pipeline's, and its queued shifts and reuse alone, the
 	# third's: what each entry reaches
 	$(SLANGC) -warnings-disable 41035 -O2 -Isrc/shaders/flexkernels $< -entry queue -target spirv -o build/vulkan/queue.spv
@@ -111,7 +117,7 @@ build/vulkan/shaders.h: src/shaders/renderer.slang src/shaders/renderer.h src/sh
 		-entry bidirectional -target spirv -o build/vulkan/bdpt.spv
 	$(SLANGC) -warnings-disable 41035 -O2 -DEXTENDED -DBDPT_ENTRY -Isrc/shaders/flexkernels/bdpt \
 		-Isrc/shaders/flexkernels $< -entry bidirectional -target spirv -o build/vulkan/extended_bdpt.spv
-	{ $(foreach n,shaders extended queue extended_queue temporal extended_temporal bdpt extended_bdpt, \
+	{ $(foreach n,shaders extended mapped queue extended_queue temporal extended_temporal bdpt extended_bdpt, \
 		$(call EMBED,build_$n_ptx,build/vulkan/$n.spv);) $(foreach n,start sweep, \
 		$(call EMBED,build_noise_$n_spv,src/shaders/flexkernels/noise-$n.spv);) } > $@
 	printf '#define build_standin_ptx build_shaders_ptx\n' >> $@ # Its own stand-in: Vulkan has no inlining to undo
