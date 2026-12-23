@@ -1931,6 +1931,7 @@ __device__ float3 unparted(float3 light) {
     const float bright = lit > 0 ? (fmaxf(light.x, 0) + fmaxf(light.y, 0) + fmaxf(light.z, 0)) / lit : 0;
     return make_float3(light.x < 0 ? bright : light.x, light.y < 0 ? bright : light.y, light.z < 0 ? bright : light.z);
 }
+
 // Denoiser input of the pixel and the motion of what it sees since the last denoised frame; its guides the means of its
 // paths' (guide in adapter.cuh), the normal the world's for OptiX; for DLSS, as Cycles' filter_guiding_preprocess_to_
 // surface has them, the albedo tonemapped x / (1 + x), the normal the camera's (x right, y up, z forward)
