@@ -1923,6 +1923,14 @@ extern "C" __global__ void __raygen__lights() {
 // Initial candidates: path trees of the pixel's primary hits, and the radiance seen right there
 extern "C" __global__ void __raygen__initial() { restir_initial_hook(optixGetLaunchIndex()); }
 
+// Light or an albedo as the denoiser's weights are found from it: a channel below 0, as dispersive glass leaves some,
+// as bright as the pixel's others, not black, by which the weights would pass over it
+__device__ float3 unparted(float3 light) {
+    if (!used(DISPERSION)) return light;
+    const float lit = (light.x > 0) + (light.y > 0) + (light.z > 0);
+    const float bright = lit > 0 ? (fmaxf(light.x, 0) + fmaxf(light.y, 0) + fmaxf(light.z, 0)) / lit : 0;
+    return make_float3(light.x < 0 ? bright : light.x, light.y < 0 ? bright : light.y, light.z < 0 ? bright : light.z);
+}
 // Denoiser input of the pixel and the motion of what it sees since the last denoised frame; its guides the means of its
 // paths' (guide in adapter.cuh), the normal the world's for OptiX; for DLSS, as Cycles' filter_guiding_preprocess_to_
 // surface has them, the albedo tonemapped x / (1 + x), the normal the camera's (x right, y up, z forward)
@@ -1939,11 +1947,7 @@ extern "C" __global__ void __raygen__denoise() {
         const float share = sums.w > 0 ? fminf(1, scene.sample / sum.w) / sums.w : 0;
         float3 parting = make_float3(sums.x, sums.y, sums.z) * share;
         if (scene.settings.denoise < 3) { // Or in layers of its own, above 0 and below (main.cpp)
-            // The weights' picture has a channel below 0 as bright as the others of its pixel, not black
-            const float lit = (light.x > 0) + (light.y > 0) + (light.z > 0), bright = lit > 0 ? (fmaxf(light.x, 0)
-                + fmaxf(light.y, 0) + fmaxf(light.z, 0)) / lit : 0;
-            const float3 guide = make_float3(light.x < 0 ? bright : light.x, light.y < 0 ? bright : light.y,
-                light.z < 0 ? bright : light.z);
+            const float3 guide = unparted(light);
             parting = parting + light - guide, light = guide;
             scene.mean[pixels + index] = make_float4(fmaxf(parting.x, 0), fmaxf(parting.y, 0), fmaxf(parting.z, 0), 1);
             scene.mean[2 * pixels + index] = make_float4(fmaxf(-parting.x, 0), fmaxf(-parting.y, 0),
