@@ -4807,6 +4807,9 @@ def replayed():  # A kept engine's rows taken again
         source = nodes.new('ShaderNodeTexNoise' if x < 0 else 'ShaderNodeTexImage')
         if x > 0: source.image = image
         material.node_tree.links.new(source.outputs['Color'], nodes['Principled BSDF'].inputs['Base Color'])
+        if x < 0:  # Bumped too, which its row alone tells the shaders
+            material.node_tree.links.new(source.outputs[0], (bump := nodes.new('ShaderNodeBump')).inputs['Height'])
+            material.node_tree.links.new(bump.outputs[0], nodes['Principled BSDF'].inputs['Normal'])
     principled = bpy.data.materials['replayed image'].node_tree.nodes['Principled BSDF']
     class Exporter:  # A kept engine without a renderer: its scene piped into its requests, exported anew by itself
         start, visible, requests, denoising = Viewport.engine.start, (), None, 0  # Its views not denoised
@@ -5844,8 +5847,10 @@ by_hand()
 # 0.5: metal that transmits too stays opaque metal, and half metal, half glass their mean, as Principled blends them, none
 # more than it receives. Closed clear glass of colour C straight on, thin and thick: sqrt(C) at each crossing and nothing
 # along the way, R + (1 - R) C for the R = 0.04 its faces reflect, all orders summed. A white matte face of a normal
-# painted into it, under a sun of irradiance pi square to its rays: the cosine of the normal that faces the view, 0 with
-# the sun behind the face; path traced and bidirectionally
+# painted into it, under a sun of irradiance pi square to its rays: what an endless groove of that normal and its mirror
+# image sends, sides of 60 degrees, by the radiosity of both in 1000 strips, their shares by crossed strings, 0 with the
+# sun behind the face; the cosine alone where the normal faces the view from under the face; path traced and
+# bidirectionally
 def known_faces():
     was, drew = module['Flex'].answer, set()  # The devices that drew, and why path traced where light paths are asked
     module['Flex'].answer = lambda self, *args: (drew.add((self.device, *self.fallen)), was(self, *args))[1]
@@ -5879,7 +5884,7 @@ def known_faces():
     slab, glass = faced(clear, 'coloured glass', lambda bm: bmesh.ops.create_cube(bm, size=2))
     glass.inputs['Base Color'].default_value, glass.inputs['Roughness'].default_value = (0.25, 0.5, 1, 1), 0
     glass.inputs['Transmission Weight'].default_value = 1
-    views = {name: staged(name, 0, toward, 16, 0.02) for name, toward in (('painted away', (-0.6, 0, 0.8)),
+    views = {name: staged(name, 0, toward, 256, 0.02) for name, toward in (('painted away', (-0.6, 0, 0.8)),
         ('painted toward', (0.8, 0, 0.6)))}
     suns = {}
     for name, lit in views.items():  # The normal turned by 120 degrees off the face, and by 100
@@ -5906,7 +5911,7 @@ def known_faces():
         for slab.scale.z in (0.1, 1):
             seen, due = drawn(clear, 'coloured glass', slab.scale.z), 0.04 + 0.96 * numpy.array((0.25, 0.5, 1))
             assert numpy.allclose(seen, due, atol=0.01), ('coloured glass', preferences.device, slab.scale.z, seen, due)
-        for name, toward, due in (('painted away', (-0.8, 0, 0.6), 0.8 * math.sin(math.radians(60)) + 0.6 * 0.5),
+        for name, toward, due in (('painted away', (-0.8, 0, 0.6), 0.8471),
                 ('painted away', (-0.8, 0, -0.6), 0), ('painted toward', (0.8, 0, 0.6), 0.8 * math.cos(math.radians(10))
                 - 0.6 * math.sin(math.radians(10)))):
             suns[name].rotation_euler = Vector(toward).to_track_quat('Z', 'Y').to_euler()
