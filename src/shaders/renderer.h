@@ -29,7 +29,7 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
-    VEILED };
+    VEILED, RELIEF };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera; PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen
 // of the Sheen BSDF's Ashikhmin distribution, TOON a toon lobe; SELECT, per channel, the second value where the first
@@ -47,8 +47,8 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
 // subsurface scattering, without which a scene compiles no medium; ROUGH_GLASS a share transmitted by a rough
 // surface, without which none meets its facets again, as what a cutout passes is smooth; METAL a material's metal,
 // without which a program compiled for a scene knows it as 0; VEILED, which no program takes, a scene of objects
-// hidden from kinds of rays; RAY_LENGTH Light Path's length or a depth, for which the
-// walk tells a path's straight passes from its bounces
+// hidden from kinds of rays; RELIEF, which none takes either, one of bumps, normal maps or displacements; RAY_LENGTH
+// Light Path's length or a depth, for which the walk tells a path's straight passes from its bounces
 struct Op { unsigned code; union { float3 value; struct { unsigned texel, width, height; }; }; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 constexpr unsigned CODE = 255, IMMEDIATE = 1u << 31, LEFT = 1u << 30;

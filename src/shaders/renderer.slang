@@ -28,7 +28,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
-    VEILED };
+    VEILED, RELIEF };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -1806,6 +1806,13 @@ struct VkScene : IScene {
             lamp.triangle - scene.instances[lamp.instance].first, 0, 1, t), dom.width, dom.spread, dom.raster) : own;
     }
     bool veiledUsed() { return used(VEILED); }
+    bool reliefUsed() {
+#ifdef BDPT_ENTRY
+        return false;
+#else
+        return used(RELIEF);
+#endif
+    }
     // The visibility bits of a ray by the last bounce of its path, 0 a diffuse one, 6 glossy, 12 transmitted, 18 a
     // volume's, past them the camera's: of all but the objects hidden from it
     uint seen(uint kind) { return used(VEILED) && kind <= 18 ? KINDS << kind / 6 | LAMPED : 255; }
@@ -2024,6 +2031,14 @@ struct VkScene : IScene {
                 scene.closures[surface.closure_offset + k] = {walkMaterial(shade(scene, at.instance, at.triangle, at.uv.x,
                     at.uv.y, n, dir, ray, false, asuint(closure.value.x))), shade(scene, at.instance, at.triangle,
                     at.uv.x, at.uv.y, n, dir, ray, false, asuint(closure.value.y)).emissive.x};
+            }
+        }
+        // Bumps stand for their relief to path tracing alone, those of a mix where no closure passes light or is metal
+        if (reliefUsed() && any(surface.smooth_n != n) && !(used(HAIR) && dot(surface.hair, surface.hair) > 0)) {
+            surface.relief_n = n;
+            if (used(CLOSURES)) for (uint k = 0; k < surface.closure_count; ++k) {
+                const Material closure = scene.closures[surface.closure_offset + k].material;
+                if (closure.metallic > 0 || closure.transmission > 0 || isTranslucent(closure)) surface.relief_n = float3(0);
             }
         }
         return surface;

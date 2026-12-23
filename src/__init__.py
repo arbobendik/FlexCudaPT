@@ -129,7 +129,7 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'COAT': lambda coat: coat, 'LOOP': None, 'CARRIED': None, 'NEXT': None, 'GUIDED': None, 'DLSS_GUIDED': None, 'FOOTPRINT': None,
     'LAMP': None, 'CLOSURES': None, 'IES': None, 'CAMERA_MEDIUM': None, 'MANIFOLD': None, 'DENSE': lambda density: density,
     'ROUGH_GLASS': lambda share: share, 'METAL': lambda metallic: metallic, 'RAY_LENGTH': lambda length: length,
-    'VEILED': None}
+    'VEILED': None, 'RELIEF': None}
 NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT',
@@ -3745,7 +3745,8 @@ class Flex(bpy.types.RenderEngine):
                 dtype='f')))  # No parent as yet
             slots.append((i, entry[1], (ob.visible_camera, [slot.material and slot.material.name
                 for slot in ob.material_slots])))
-        ops, hints = [], {}  # Steps of all programs; the light power hint of each by its first
+        ops, hints, relief = [], {}, set()  # Steps of all programs; the light power hint of each by its first; those
+        # whose normal a bump, a normal map or a displacement turns
         aside, tilings = ([], {}), {}  # The bakes' steps and hints, apart, which the renderer frees once baked; tiles
         HAIRS.clear(), PROGRAMS.clear(), SKIPPED.clear(), SKIPPED.update(unread(depsgraph, limited))
         if vars(self).get('still') and not (moved or shaded):  # Exported whole, where they are at this moment
@@ -3923,6 +3924,7 @@ class Flex(bpy.types.RenderEngine):
                 surface = [attribute if k in LIVE else bake(attribute) for k, attribute in enumerate(surface)]
             if not emitted: return surface
             surface, first = fold(unanimated(surface)), len(ops)
+            if surface[0] != ('NORMAL',): relief.add(first)
             # Its volume's density, or its subsurface scattering's: scenes marking none compile media out
             plain = surface
             if nonzero(surface[11]): surface = [*surface[:11], ('DENSE', surface[11]), *surface[12:]]
@@ -4599,7 +4601,7 @@ class Flex(bpy.types.RenderEngine):
             ('LAMP', lights), ('CAMERA_MEDIUM', media or box), ('DENSE', media or box),
             ('MANIFOLD', has_caster and self.manifold != 0),
             # An object hidden from shadow rays alone still hides the sky from a glossy lobe's light sample
-            ('VEILED', any(looks[-1] for looks in visible[1].values()))) if any]
+            ('VEILED', any(looks[-1] for looks in visible[1].values())), ('RELIEF', relief)) if any]
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
             if self.varying or shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != \
                     self.hairs or any(  # textures, and hair tables,
