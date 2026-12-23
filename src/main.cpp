@@ -867,6 +867,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     OptixDenoiserSizes sizes;
     CUdeviceptr state, scratch, denoised, guides[2];
     bool history = false;
+    std::string lacking, lackingTold; // The compiler's words on the scene's native programs that failed, and those told
     CUarray noiseArray = nullptr; // The blue-noise tensor's layers, once built or read
 #ifndef VK_VERSION_1_0
     CUmodule noiseModule; // FlexKernels' generation of the tensor, its own kernels
@@ -1155,13 +1156,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         if (helper && waitpid(helper, &status, WNOHANG) == helper) {
             helper = 0, std::filesystem::remove_all(helping); // Its PTX in the cache; its directory gone,
             // however it ran
+            lacking = read(cached + ".failed");
             if (WIFEXITED(status) && !WEXITSTATUS(status) && !native) adopt();
         }
         // Its helper gone with no PTX, another helper compiling the same op set: adopted as that one stores it
         if (chosen && !helper && !native && !cached.empty() && std::filesystem::exists(cached)) adopt();
         if (!chosen && counted >= NATIVE_AFTER && special && pipeline == special->pipeline) {
             chosen = true;
-            if (choose()) assist(false); // Compiled by the helper, which outlives this renderer
+            if (choose()) lacking = read(cached + ".failed"), assist(false); // Compiled by the helper, which outlives
+            // this renderer, whose failure the next one tells then
             else if (stored()) {
                 adopt(); // Its modules OptiX's cache holds, loaded behind launches only between frames: awaited here
                 std::unique_lock lock(workers.mutex); // up to NATIVE_WAIT ms, so this frame takes the native tier
@@ -1856,6 +1859,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         std::fwrite(&waveModules, sizeof(waveModules), 1, stdout);
         std::fwrite(&temporals, sizeof(temporals), 1, stdout); // And those that reuse reservoirs
         std::fwrite(&done, sizeof(done), 1, stdout); // And all it has
+        // Then, once, what the compiler said of a native program it failed on, of so many bytes
+        const unsigned length = lacking == lackingTold ? 0 : lacking.size();
+        std::fwrite(&length, sizeof(length), 1, stdout), std::fwrite(lacking.data(), 1, length, stdout);
+        lackingTold = lacking;
         if (!launched) continue;
         // Raw linear sums with the sample count in w, less on a transparent film those seeing nothing, by the pixel an
         // upscaled one lies in, never denoised; rows top to bottom, denoised if so set: once the view has its

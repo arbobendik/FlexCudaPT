@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <regex>
 #include <string>
 #include <thread>
@@ -198,7 +199,8 @@ inline bool flexFile(const std::filesystem::path& path, const char* pattern) {
 constexpr const char* NATIVE_SET = "flex-native-bounded-";
 constexpr const char* SET_NAMES = "flex-native-(bounded-)?[0-9a-f]{16}\\.ptx"; // An earlier version's too
 constexpr const char* UNFINISHED = "(flex-native-(bounded-)?[0-9a-f]{16}\\.ptx(\\.regen|\\.wave)?|"
-    "flex-vulkan(-bdpt)?\\.bin(\\.[0-9]+\\.helper)?)\\.[0-9]+|flex-vulkan\\.bin\\.[0-9]+\\.helper";
+    "flex-vulkan(-bdpt)?\\.bin(\\.[0-9]+\\.helper)?)\\.[0-9]+|flex-vulkan\\.bin\\.[0-9]+\\.helper|"
+    "flex-native-(bounded-)?[0-9a-f]{16}\\.ptx\\.failed(\\.[0-9]+)?";
 constexpr size_t NATIVE_BYTES = size_t(2) << 30;
 inline void boundNative(const std::string& directory, size_t limit) {
     struct Set { std::filesystem::file_time_type used; std::string ptx; size_t bytes; };
@@ -206,7 +208,7 @@ inline void boundNative(const std::string& directory, size_t limit) {
     size_t total = 0;
     std::error_code absent;
     const auto recent = std::filesystem::file_time_type::clock::now() - std::chrono::hours(24);
-    const char* const parts[] = {".modules", "", ".regen", ".wave"}; // Its mark first, which a renderer takes it on
+    const char* const parts[] = {".modules", "", ".regen", ".wave", ".failed"}; // Its mark first, by which one takes it
     for (const auto& entry : std::filesystem::directory_iterator(directory, absent)) {
         if (flexFile(entry.path(), UNFINISHED) && entry.last_write_time(absent) < recent)
             std::filesystem::remove(entry.path(), absent);
@@ -254,7 +256,7 @@ inline std::string nativeBuild() {
 // then its module (main()). It outlives its renderer, so a scene ended before its compile finds both cached next time,
 // and exits once done. Extended as the scene's module is. Without NVRTC (libnvrtc beside it), none: the scene keeps
 // the interpreter. The regenerating module's half (REGEN_MODULE) beside it on a thread of its own, cached first under
-// the name's .regen, none where it fails
+// the name's .regen, none where it fails, with the compiler's words under .failed, which the renderer tells
 inline int compileNative(const char* dir, bool extended, const char* cached, const char* ops0, const char* ops1) {
     const std::string here = nativeDirectory();
     const std::string source = read(here + "/renderer.cu"), cases = read(std::string(dir) + "/native.cuh");
@@ -273,7 +275,11 @@ inline int compileNative(const char* dir, bool extended, const char* cached, con
     const auto compile = (Compile)dlsym(nvrtc, "nvrtcCompileProgram");
     const auto size = (Size)dlsym(nvrtc, "nvrtcGetPTXSize");
     const auto get = (Get)dlsym(nvrtc, "nvrtcGetPTX");
+    const auto logged = (Size)dlsym(nvrtc, "nvrtcGetProgramLogSize");
+    const auto log = (Get)dlsym(nvrtc, "nvrtcGetProgramLog");
     const auto destroy = (int (*)(void**))dlsym(nvrtc, "nvrtcDestroyProgram");
+    std::mutex failing; // What the compiler says of the halves that fail, their first error's lines
+    std::string failures;
     const char* header = cases.c_str();
     const char* name = "native.cuh";
     if (source.empty()) return 1;
@@ -292,6 +298,12 @@ inline int compileNative(const char* dir, bool extended, const char* cached, con
         std::string ptx;
         if (!compile(program, these.size(), these.data()) && !size(program, &bytes) && bytes)
             ptx.resize(bytes), get(program, ptx.data());
+        else if (!logged(program, &bytes) && bytes) {
+            std::string said(bytes, 0);
+            log(program, said.data());
+            const std::lock_guard lock(failing);
+            failures += said.substr(std::min(said.find("error"), said.size()), 400) + "\n";
+        }
         destroy(&program);
         return ptx;
     };
@@ -310,6 +322,8 @@ inline int compileNative(const char* dir, bool extended, const char* cached, con
     dlclose(nvrtc);
     for (void* builtins : loaded) dlclose(builtins);
     malloc_trim(0); // The compiles' freed heap given back
+    failures.empty() ? (void)std::remove((std::string(cached) + ".failed").c_str())
+        : (void)store(failures, std::string(cached) + ".failed"); // For its renderer to tell
     if (ptx.empty()) return 1;
     if (!regen.empty()) store(regen, std::string(cached) + ".regen");
     if (!wave.empty()) store(wave, std::string(cached) + ".wave"); // Compiled by a renderer alone, as it wants waves

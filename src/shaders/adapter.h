@@ -5,11 +5,11 @@
 #include "slang-cuda-prelude.h"
 #undef Matrix
 #if defined(NATIVE) && defined(NATIVE_OPS0)
-template <int T, int N, int D> static __device__ float _slang_select(bool c, ConstV<T, float, N, D> a, float b) {
-    return _slang_select(c, float(a), b);
+template <int T, class V, int N, int D> static __device__ V _slang_select(bool c, ConstV<T, V, N, D> a, V b) {
+    return _slang_select(c, V(a), b);
 }
-template <int T, int N, int D> static __device__ float _slang_select(bool c, float a, ConstV<T, float, N, D> b) {
-    return _slang_select(c, a, float(b));
+template <int T, class V, int N, int D> static __device__ V _slang_select(bool c, V a, ConstV<T, V, N, D> b) {
+    return _slang_select(c, a, V(b));
 }
 template <int T, int X, int Y, int Z, int D> static __device__ float3 _slang_select(bool c,
     ConstF3<T, X, Y, Z, D> a, float3 b) { return _slang_select(c, float3(a), b); }
