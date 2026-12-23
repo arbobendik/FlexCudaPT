@@ -28,7 +28,8 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH };
+    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
+    SUBSURFACE };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera; PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen
 // of the Sheen BSDF's Ashikhmin distribution, TOON a toon lobe; SELECT, per channel, the second value where the first
@@ -47,6 +48,7 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
 // surface, without which none meets its facets again, as what a cutout passes is smooth; METAL a material's metal,
 // without which a program compiled for a scene knows it as 0; RAY_LENGTH Light Path's, which a caustic's glass measures by
 // a ray of its own
+// SUBSURFACE, last, the mark of a medium of subsurface scattering, on its phase
 struct Op { unsigned code; union { float3 value; struct { unsigned texel, width, height; }; }; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 constexpr unsigned CODE = 255, IMMEDIATE = 1u << 31, LEFT = 1u << 30;
