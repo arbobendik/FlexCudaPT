@@ -289,6 +289,8 @@ inline int compileNative(const char* dir, bool extended, const char* cached, con
         include.c_str(), "-DNATIVE", define0.c_str(), define1.c_str(), "-DINFINITY=__int_as_float(0x7f800000)",
         "-DNAN=__int_as_float(0x7fc00000)"};
     if (extended) options.push_back("-DEXTENDED");
+    if (std::strtoull(ops1, nullptr, 10) >> (MAPPED_CASTER & 63) & 1) // The derivatives of a
+        options.push_back("-DMAPPED_CASTERS"); // caster's mapped normal
     if (std::strtoull(MANIFOLD < 64 ? ops0 : ops1, nullptr, 10) >> (MANIFOLD & 63) & 1) options.push_back("-DCASTERS");
     if (std::getenv("FLEX_NATIVE_EXACT")) options.push_back("--fmad=false"); // An identity check's, as its build
     const auto half = [&](const char* module) { // Its PTX, of the module's define given (none: the scene's), empty
