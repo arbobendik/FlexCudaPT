@@ -436,7 +436,7 @@ static __device__ __noinline__ float3 fcptManifoldSegment(FKRay ray, float l, fl
     float3 transmitted;
     Medium medium{make_float3(0, 0, 0), *extinction};
     uint2 fill = *filling;
-    const bool blocked = occluded<Medium&, uint2&>(hookScene(), ray.origin, ray.unit_direction, l, medium, fill,
+    const bool blocked = occluded<true, Medium&, uint2&>(hookScene(), ray.origin, ray.unit_direction, l, medium, fill,
         random_state, Ray{lobe == LOBE_NONE, false, lobe, float(depth), length, width}, transmitted,
         left.instance_index != NONE ? key(hookScene(), nativeHit(left)) : NONE, 255 & ~LAMPED);
     *extinction = medium.extinction, *filling = fill;
