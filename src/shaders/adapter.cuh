@@ -31,7 +31,8 @@ static __device__ __forceinline__ FKHit fcptTraverseInstanceBVH(FKRay ray, bool 
         ? fcptLightSlot(left) : left.instance_index != NONE && (!surface || left.distance >= MARGIN)
         ? key(scene, nativeHit(left)) : NONE, surface && left.instance_index != NONE ? MARGIN : 0, mask, gone);
     const unsigned veil = used(VEILED) && kind <= 18 ? VEIL << kind / 6 : 0; // Of lamps, one instance all
-    bool first = true, straight = used(LAMP) && gone > 0; // From what is hidden on, a soft lamp's disk facing as
+    bool first = true; // From what is hidden on, if a scene hides any, a soft lamp's disk facing as
+    bool straight = used(LAMP) && (used(VEILED) || used(UNSEEN)) && gone > 0;
     while ((viewed || veil) && hit.triangle != NONE && (viewed && scene.materials[key(scene, hit)].hidden & 1
         || scene.materials[key(scene, hit)].opaque & veil)) // before, but by layers once that gets no further
         if (straight) {
