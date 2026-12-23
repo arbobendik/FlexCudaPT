@@ -5769,6 +5769,41 @@ def rough_glass():  # Rough glass's furnace
                     seen.max()) for seen in pictures])
     flex.Flex.answer, preferences.device, bpy.context.window.scene = was, device, shown
 rough_glass()
+# Bidirectional tracing gives the light there is, due by hand and not by path tracing: the top of a white ball under a
+# white sky of 1, which gives it 1, and a ball lamp of radius r = 0.5 at d = 2 above it, radiance W / (4 PI^2 r^2) = 16,
+# (r / d)^2 of whose radiance it returns, 1 again: 2; and inside a closed grey ball lit from its center by 4 PI^2 W,
+# which sends on half of what it receives, 0.5 / (1 - 0.5) = 1, of many bounces; falling back to path tracing nowhere
+def by_hand():  # Bidirectional tracing's light
+    shown, was, drew = bpy.context.window.scene, flex.Flex.answer, set()  # The devices that drew, and why path traced
+    flex.Flex.answer = lambda self, *args: (drew.add((self.device, *self.fallen)), was(self, *args))[1]
+    cases = []
+    for name, sky, color, lamp, radius, energy, eye, turned, due in (
+            ('ball', 1, 1, 3, 0.5, 16 * math.pi ** 2, (0, 0, 2), 0, 2),
+            ('room', 0, 0.5, 0, 0.05, 4 * math.pi ** 2, (0, 0, 0.5), math.pi, 1)):
+        lit = opened('by hand ' + name, (sky, sky, sky))
+        lit.render.resolution_x = lit.render.resolution_y = 32
+        lit.flex_restir, lit.flex_denoise, lit.flex_light_paths, lit.flex_samples = False, False, True, 1024
+        bm = bmesh.new()
+        bmesh.ops.create_icosphere(bm, subdivisions=5, radius=1)
+        bm.to_mesh(mesh := bpy.data.meshes.new(lit.name))
+        mesh.shade_smooth()
+        mesh.materials.append(material := bpy.data.materials.new(lit.name))
+        matte = material.node_tree.nodes['Principled BSDF'].inputs
+        matte['Base Color'].default_value, matte['IOR'].default_value = (color, color, color, 1), 1  # No reflection
+        lit.collection.objects.link(bpy.data.objects.new(lit.name, mesh))
+        light = add(bpy.data.lights.new(lit.name, 'POINT'), (0, 0, lamp), into=lit).data
+        light.shadow_soft_size, light.energy, light.use_soft_falloff = radius, energy, False  # A ball
+        lit.camera = add(bpy.data.cameras.new(lit.name), eye, (turned, 0, 0), into=lit)
+        lit.camera.data.angle, lit.camera.data.clip_start = 0.1, 0.01  # In perspective, or light paths fall back
+        cases.append((lit, due))
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for lit, due in cases:
+            drew.clear()
+            seen = render(lit, 32).mean((0, 1))
+            print('BY HAND', *drew, lit.name, seen, 'due', due, flush=True)
+            assert drew == {(preferences.device,)} and abs(seen / due - 1).max() < 0.01, (lit.name, *drew, seen, due)
+    flex.Flex.answer, preferences.device, bpy.context.window.scene = was, device, shown
+by_hand()
 # Four faces under light whose due value is known by hand, on both backends. White under a white sky, seen at a cosine of
 # 0.5: metal that transmits too stays opaque metal, and half metal, half glass their mean, as Principled blends them, none
 # more than it receives. Closed clear glass of colour C straight on, thin and thick: sqrt(C) at each crossing and nothing
