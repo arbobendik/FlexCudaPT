@@ -1031,6 +1031,7 @@ template <bool HOT = false> __device__ SHADE_INLINE Surface shade(const Scene& s
         CASE(TOON) break;
         CASE(DISPERSION) break;
         CASE(COAT) break;
+        CASE(SUBSURFACE) break;
         CASE(DENSE) break;
         CASE(ROUGH_GLASS) break;
         CASE(METAL) break;

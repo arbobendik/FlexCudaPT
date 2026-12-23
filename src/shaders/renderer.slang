@@ -28,7 +28,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
-    FILM, PASSED, ROUGH_DIFFUSE, VEILED };
+    FILM, PASSED, ROUGH_DIFFUSE, VEILED, SUBSURFACE };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -47,7 +47,8 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
 // a pixel (a request switching it recompiles);
 // PASSED, which no program takes, a render giving passes beside its picture, four numbers a pixel between the sums and a
 // transparent film's;
-// ROUGH_DIFFUSE the diffuse's roughness, beside the specular's in its slot
+// ROUGH_DIFFUSE the diffuse's roughness, beside the specular's in its slot;
+// SUBSURFACE, last, the mark of a medium of subsurface scattering, on its phase
 struct Op { Code code; float3 value; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 static const uint CODE = 255;
@@ -832,6 +833,7 @@ float footprint(Scene* scene, Ray ray, float3 position, bool world) { // The wor
         CASE(TOON) break;
         CASE(DISPERSION) break;
         CASE(COAT) break;
+        CASE(SUBSURFACE) break;
         CASE(DENSE) break;
         CASE(ROUGH_GLASS) break;
         CASE(METAL) break;
@@ -2100,6 +2102,7 @@ struct VkScene : IScene {
     bool dispersionUsed() { return used(DISPERSION); }
     bool lampsUsed() { return used(LAMP); }
     bool cameraMediaUsed() { return used(CAMERA_MEDIUM); }
+    bool subsurfaceUsed() { return used(SUBSURFACE); }
     bool mediaUsed() { return used(DENSE); }
     // The volume alone a ray leaving one alone through the face of hit enters: its parent's, NONE for none
     uint outsideAlone(FKHit hit) { return scene.instances[hit.instance_index].parent; }

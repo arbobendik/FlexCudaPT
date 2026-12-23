@@ -49,6 +49,7 @@ constexpr Emitter EMITTERS[] = {E(PUSH, 'p', 0, ""), E(STORE, 's', 0, ""), E(LOA
     E(CLOSURES, 'm', 0, ""), E(DENSE, 'm', 0, ""), E(ROUGH_GLASS, 'm', 0, ""), E(METAL, 'm', 0, ""),
     E(RAY_LENGTH, 'm', 0, ""), E(ROUGH_DIFFUSE, 'm', 0, ""),
     E(UV, 'f', 0, "x"), E(GENERATED, 'f', 0, "x"), E(OBJECT, 'f', 0, "x"), E(VERTEX_COLOR, 'f', 0, "x"),
+    E(SUBSURFACE, 'm', 0, ""),
     E(VERTEX_ALPHA, 'f', 0, "x"), E(NORMAL, 'f', 0, "x"), E(POSITION, 'f', 0, "x"), E(INCOMING, 'f', 0, "x"),
     E(BACKFACING, 'f', 0, "x"), E(ADD, 'b', 2, ""), E(SUBTRACT, 'b', 2, ""), E(MULTIPLY, 'b', 2, ""),
     E(DOT_PRODUCT, 'b', 2, ""), E(MAXIMUM, 'b', 2, ""), E(LOGARITHM, 'b', 2, ""), E(DIVIDE, 'b', 2, ""),
