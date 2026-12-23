@@ -3598,13 +3598,14 @@ class Flex(bpy.types.RenderEngine):
         # then the world's name, of which Blender reports nothing once it is taken off
         world = depsgraph.scene_eval.world
         shading = {material: [*nodes_of(material)] for material in bpy.data.materials}
+        hidden, most = [], depsgraph.scene.cycles.max_bounces  # What unread() names; a path's bounces, which limits
+        # of lamps and the world lie under
+        limit = lambda light: light.cycles.max_bounces if light.cycles.max_bounces < most else None
         visible = [], {}, {}, {material.name: maps for material, nodes in shading.items() if (maps := [node.uv_map
-            for node in nodes if node.type == 'NORMAL_MAP'])}, world and world.name
+            for node in nodes if node.type == 'NORMAL_MAP'])}, world and (world.name, limit(world))
         naming, meshes = {material: (names, []) for material, nodes in shading.items() if (names := {*map(asked_name,
             nodes)} - {''})}, set()
         tints = {}  # Each object's color and pass index, which its info tells: another, piped with it as if it moved
-        hidden, most = [], depsgraph.scene.cycles.max_bounces  # What unread() names; a path's bounces, which limits
-        limit = lambda lamp: lamp.cycles.max_bounces if lamp.cycles.max_bounces < most else None  # of lamps lie under
         for instance in depsgraph.object_instances:
             ob = instance.object
             visible[0].append(ob.name)
@@ -4532,9 +4533,13 @@ class Flex(bpy.types.RenderEngine):
             and node.image and node.image.size[0]] if output else []
         grid = max(sizes, key=lambda size: size[0] * size[1], default=(1024, 512)) if output and \
             scene.world.flex_sample_light and isinstance(fold(surface)[4], tuple) else (0, 0)
+        last = scene.world and limit(scene.world)
+        if last is not None:  # As a lamp's, its light none past its limit of bounces, seen from the first surface at 2
+            surface = (*surface[:4], ('MULTIPLY', surface[4], ('LESS_THAN', ('LIGHT_PATH', 10), last + 2.5)),
+                *surface[5:])
         world_path = grid[0] and any(marks(x, 'LIGHT_PATH') for x in surface)  # Its sky samples asked per lobe
         world = program(surface)
-        materials += [[(*world[:2], 0, 0, world[1])], *lit]
+        materials += [[(*world[:2], 0, last + 1 << 8 if last is not None else 0, world[1])], *lit]
         self.lensing = program(lensed(viewer, *resolution))[1] if custom else 0  # The custom camera's, run per sample
         has_caster = any(int(row[2]) & 64 for row in rows.values())
         shape = [op[0] for op in ops + aside[0]], [(row[1], row[2], row[0] > 0, *row[3:]) for row in rows.values()], \
