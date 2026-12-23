@@ -46,8 +46,8 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
 // takes, a scene with a volume or a world volume the camera may start in; DENSE a material's density, of a volume or
 // subsurface scattering, without which a scene compiles no medium; ROUGH_GLASS a share transmitted by a rough
 // surface, without which none meets its facets again, as what a cutout passes is smooth; METAL a material's metal,
-// without which a program compiled for a scene knows it as 0; RAY_LENGTH Light Path's, which a caustic's glass measures by
-// a ray of its own;
+// without which a program compiled for a scene knows it as 0; RAY_LENGTH Light Path's length or a depth, for which the
+// walk tells a path's straight passes from its bounces;
 // FILM, which no program takes, a transparent film, whose samples that see nothing are counted past the sums, a number
 // a pixel (a request switching it recompiles)
 struct Op { unsigned code; union { float3 value; struct { unsigned texel, width, height; }; }; };
