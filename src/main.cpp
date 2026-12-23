@@ -795,7 +795,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // samples at most; otherwise all of the view's arrays are freed and allocated zeroed. So does the view after a new
     // scene, persisting the last one only if it has as many triangles. A persisted view starts from the reservoirs the
     // last view starting over ended with, against the scene they were traced in, and jumps by that view's camera.
-    // persist: 1 where its reservoirs run on over an animation's frames, 2 at a later moment of a frame's shutter
+    // persist: 1 where its reservoirs run on over an animation's frames, 2 at a later moment of a frame's shutter, 3 of a
+    // still, whose reservoirs and scene no later view takes, so that no copy of them is kept
     // DLSS's Upscale Mode and the output's size, DLSS's upscaled, apart from the scene's settings: the host's alone, as
     // is whether it traces bidirectionally, by its own module, without ReSTIR, regeneration or waves (bit 0), whether its
     // scene has volumes (bit 1) and, past them, the light paths per sample asked
@@ -834,7 +835,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // Of a denoised view's state and scratch, besides its denoised means and the internal guides of the frame last
     // denoised and the next; whether those hold one of its sequence
     OptixDenoiserSizes sizes;
-    CUdeviceptr state, scratch, denoised, guides[2];
+    CUdeviceptr state = 0, scratch = 0, denoised = 0, guides[2]{};
     bool history = false;
     std::string lacking, lackingTold; // The compiler's words on the scene's native programs that failed, and those told
     CUarray noiseArray = nullptr; // The blue-noise tensor's layers, once built or read
@@ -942,6 +943,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         params.ops[MANIFOLD >> 6] = params.ops[MANIFOLD >> 6] & ~(1ull << (MANIFOLD & 63))
             | (unsigned long long)on << (MANIFOLD & 63);
         return params;
+    };
+    // OptiX's denoiser made ready for a view of the size, of the memory sizes tells
+    const auto readied = [&](unsigned width, unsigned height) {
+        state = allocate(sizes.stateSizeInBytes), scratch = allocate(sizes.withoutOverlapScratchSizeInBytes);
+        denoised = (CUdeviceptr)zeros<float4>(size_t(width) * height);
+        for (CUdeviceptr& guide : guides)
+            guide = (CUdeviceptr)zeros<char>(size_t(width) * height * sizes.internalGuideLayerPixelSizeInBytes);
+        CHECK(optixDenoiserSetup(denoiser, nullptr, width, height, state, sizes.stateSizeInBytes, scratch,
+            sizes.withoutOverlapScratchSizeInBytes));
     };
 #ifndef VK_VERSION_1_0
     // Of params, the ops of a request's denoising, as the steps have them: its guides, DLSS's too
@@ -1401,7 +1411,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 reused = false;
                 for (void* array : {(void*)scene.accumulation, (void*)scene.previousHead, (void*)scene.initialHead,
                     (void*)scene.temporalHead, (void*)scene.shifts, (void*)scene.queue, (void*)anchor})
-                    release((CUdeviceptr)array);
+                    if (array) release((CUdeviceptr)array);
                 cuMemHostUnregister(sums); // The first view's not registered yet: refused
                 CHECK(munmap(sums, shown * sizeof(float4)));
                 pixels = request.view.width * request.view.height;
@@ -1412,7 +1422,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 sums = (float4*)mmap(nullptr, shown * sizeof(float4), PROT_WRITE, MAP_SHARED, shared, 0);
                 CHECK(sums == MAP_FAILED);
                 cuMemHostRegister(sums, shown * sizeof(float4), 0); // Pinned, copied to at the bus's speed, else as before
-                anchor = (CUdeviceptr)zeros<char>(reservoirs * (RESERVOIR_BYTES + sizeof(float)));
+                anchor = 0; // Until a view that another may follow ends
                 anchorCamera = request.view.camera, anchorProjection = request.view.projection;
                 if (!request.view.settings.restir) { // Without ReSTIR no anchor's scene, as before the first view
                     for (CUdeviceptr array : {(CUdeviceptr)scene.anchorVertices, (CUdeviceptr)scene.anchorNormals,
@@ -1429,19 +1439,16 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     (CUdeviceptr)scene.seen, (CUdeviceptr)scene.previousSeen, (CUdeviceptr)scene.albedo,
                     (CUdeviceptr)scene.normal, (CUdeviceptr)scene.specular, (CUdeviceptr)scene.depth,
                     (CUdeviceptr)scene.specularFlow, (CUdeviceptr)scene.deferred, (CUdeviceptr)scene.mirrors})
-                    release(array);
+                    if (array) release(array);
 #ifdef DLSS
                 if (view.settings.denoise == 3) dlssDestroy(upscaler), release(upscaled);
 #endif
                 if (request.view.settings.denoise) {
                     const unsigned width = request.view.width, height = request.view.height;
                     CHECK(optixDenoiserComputeMemoryResources(denoiser, width, height, &sizes));
-                    const size_t optix = request.view.settings.denoise < 3; // OptiX's denoiser's: DLSS's none
-                    state = allocate(optix * sizes.stateSizeInBytes);
-                    scratch = allocate(optix * sizes.withoutOverlapScratchSizeInBytes);
-                    denoised = (CUdeviceptr)zeros<float4>(optix * pixels);
-                    for (CUdeviceptr& guide : guides)
-                        guide = (CUdeviceptr)zeros<char>(optix * pixels * sizes.internalGuideLayerPixelSizeInBytes);
+                    state = scratch = denoised = guides[0] = guides[1] = 0;
+                    // OptiX's denoiser's, DLSS's none; a still's, denoised once, as its samples are done (readied)
+                    if (request.view.settings.denoise < 3 && request.persist != 3) readied(width, height);
                     scene.mean = zeros<float4>(pixels), scene.flow = zeros<float2>(pixels);
                     scene.trust = zeros<float>(pixels);
                     scene.albedo = zeros<float4>(pixels), scene.normal = zeros<float4>(pixels);
@@ -1455,11 +1462,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                         set.outputHeight, set.upscale), upscaled = (CUdeviceptr)zeros<float4>(shown);
 #endif
                     scene.seen = zeros<unsigned>(pixels), scene.previousSeen = zeros<unsigned>(pixels);
-                    if (optix) CHECK(optixDenoiserSetup(denoiser, nullptr, width, height, state, sizes.stateSizeInBytes,
-                        scratch, sizes.withoutOverlapScratchSizeInBytes));
                 }
             } else {
-                CHECK(cuMemcpyDtoD((CUdeviceptr)scene.previousHead, anchor,
+                loadKept(scene, reservoirs);
+                if (anchor) CHECK(cuMemcpyDtoD((CUdeviceptr)scene.previousHead, anchor,
+                    reservoirs * (RESERVOIR_BYTES + sizeof(float))));
+                else CHECK(cuMemsetD8((CUdeviceptr)scene.previousHead, 0,
                     reservoirs * (RESERVOIR_BYTES + sizeof(float))));
                 scene.previousCamera = anchorCamera, scene.previousCameraProjection = anchorProjection;
                 scene.previousJitter = anchorJitter;
@@ -1669,13 +1677,16 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             }
             // Whether the scene has volumes and, past it, the light paths per sample asked, as the view has them
             if (view.bidirectional) scene.starts[3] = view.bidirectional >> 1;
+            // The reservoirs it ends with kept for the next sample's temporal reuse, and after the last for the anchor, which
+            // a still has none of
+            const bool kept = temporal || (done + 1 == samples && request.persist != 3);
+            if (kept) loadKept(scene, reservoirs);
+            if (temporal) loadTemporal(scene, reservoirs);
             Scene framed = scene;
             if (temporal) framed.temporal = scene.temporal, framed.temporalHead = scene.temporalHead,
                 framed.temporalBounces = scene.temporalBounces;
             else framed.temporal = scene.initial, framed.temporalHead = scene.initialHead,
                 framed.temporalBounces = scene.initialBounces;
-            // The reservoirs it ends with kept for the next sample's temporal reuse, and after the last for the anchor
-            const bool kept = temporal || done + 1 == samples;
             if (!kept) framed.previousHead = nullptr;
             for (Record& record : records) record.data = framed;
             Scene& anchored = records[0].data;
@@ -1828,7 +1839,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         }
         if (held) release(held);
         // On a persisting view each frame, whose reservoirs and camera the next frame reprojects from
-        if ((!reused || persist) && (launched || warm) && done == samples && view.settings.restir) {
+        if ((!reused || persist) && (launched || warm) && done == samples && view.settings.restir
+            && request.persist != 3) {
+            if (!anchor) anchor = allocate(pixels * (RESERVOIR_BYTES + sizeof(float)));
             CHECK(cuMemcpyDtoD(anchor, (CUdeviceptr)scene.previousHead, pixels * (RESERVOIR_BYTES + sizeof(float))));
             anchorCamera = view.camera, anchorJitter = scene.jitter;
             for (CUdeviceptr array : {(CUdeviceptr)scene.anchorVertices, (CUdeviceptr)scene.anchorNormals,
@@ -1842,6 +1855,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             scene.anchorHandle = buildScene(context, scene.anchorVertices, loaded.instances, anchorMeshes,
                 OPTIX_BUILD_OPERATION_BUILD, anchorTop, loaded);
         }
+        stale |= request.persist == 3; // An animation from the frame after it starts anew, not from an older anchor
         std::fwrite(&launched, sizeof(launched), 1, stdout);
         counted += launched;
         const float memory[] = {float(memory_used) / (1024 * 1024), float(memory_peak) / (1024 * 1024)};
@@ -1862,6 +1876,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         CUdeviceptr result = (CUdeviceptr)scene.accumulation;
         const bool denoise = view.settings.denoise && (done == samples || view.settings.denoise > 1);
         if (denoise) {
+            if (!state && view.settings.denoise < 3) { // In the place of the waves' state, done with
+#ifndef VK_VERSION_1_0
+                unwave();
+#endif
+                readied(view.width, view.height);
+            }
             for (unsigned k = 0; k <= PASSES; ++k) records[k].data = scene;
             // The walk's kept as the sample left them
             CHECK(cuMemcpyHtoD(table, records, (PASSES + 1) * sizeof(Record)));
