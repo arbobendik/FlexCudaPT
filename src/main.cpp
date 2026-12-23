@@ -1943,6 +1943,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             scene.anchorHandle = buildScene(context, scene.anchorVertices, loaded.instances, anchorMeshes,
                 OPTIX_BUILD_OPERATION_BUILD, anchorTop, loaded);
         }
+        stale |= request.persist == 3; // An animation from the frame after it starts anew, not from an older anchor
         std::fwrite(&launched, sizeof(launched), 1, stdout);
         counted += launched;
         const float memory[] = {float(memory_used) / (1024 * 1024), float(memory_peak) / (1024 * 1024)};
