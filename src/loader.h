@@ -4,6 +4,7 @@
 #include <vector>
 #include <string_view>
 #include <map>
+#include <mutex>
 #include <tuple>
 #include <utility>
 #include <unordered_map>
@@ -60,15 +61,23 @@ inline size_t freeMemory() {
     CHECK(cuMemGetInfo(&free, &total));
     return counted(free);
 }
-// An OptiX launch. Where it is the first to take larger stacks and the device lacks them, known to 1 %, it ends as one
-// that failed for them would, but before the driver finds it out, whose error every program on the card may feel
-template<class... Arguments> OptixResult launchFitting(Arguments... arguments) {
-    static size_t fitted = 0;
-    if (const size_t more = stacks - std::max(fitted, stacks_held); stacks > std::max(fitted, stacks_held)) {
-        if (more + more / 64 > freeMemory()) fail(719, more + more / 64);
-        fitted = stacks;
+// The bytes of stacks each pipeline linked takes at its launch, linked by a thread beside those that launch, and the most
+// that launches took so far: the device holds them from then on, and once for all pipelines
+inline std::mutex stacking;
+inline std::map<OptixPipeline, size_t> stacks_of;
+inline size_t stacks_taken = 0;
+// An OptiX launch. Where it is the first to take larger stacks and the device surely lacks what they take beyond those it
+// holds, known to 1 %, it ends as one that failed for them would, but before the driver finds it out, whose error every
+// program on the card may feel; what may fit is launched
+template<class... Arguments> OptixResult launchFitting(OptixPipeline pipeline, Arguments... arguments) {
+    size_t bytes = 0;
+    if (std::lock_guard lock(stacking); stacks_of.contains(pipeline)) bytes = stacks_of[pipeline];
+    if (bytes > stacks_taken) {
+        const size_t more = bytes - stacks_taken;
+        if (more - more / 64 > freeMemory()) fail(719, more);
+        stacks_taken = bytes;
     }
-    return optixLaunch(arguments...);
+    return optixLaunch(pipeline, arguments...);
 }
 
 // Count items of size piped in by the extension into data. Its pipe ends only once the extension is gone, closed,
