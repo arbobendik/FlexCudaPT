@@ -1395,7 +1395,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 pixels = request.view.width * request.view.height;
                 shown = request.view.outputWidth * request.view.outputHeight;
                 reservoirs = request.view.settings.restir ? pixels : 1;
-                loadView(scene, pixels, reservoirs, summed(request.view));
+                loadView(scene, pixels, reservoirs, summed(request.view) // And on a transparent film the pixel each
+                    + request.view.film * pixels); // thread of a regenerating launch walks
                 planes = 1 + (request.view.passes != 0);
                 CHECK(ftruncate(shared, planes * shown * sizeof(float4)));
                 sums = (float4*)mmap(nullptr, planes * shown * sizeof(float4), PROT_WRITE, MAP_SHARED, shared, 0);
