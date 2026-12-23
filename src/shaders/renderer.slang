@@ -1806,13 +1806,7 @@ struct VkScene : IScene {
             lamp.triangle - scene.instances[lamp.instance].first, 0, 1, t), dom.width, dom.spread, dom.raster) : own;
     }
     bool veiledUsed() { return used(VEILED); }
-    bool reliefUsed() {
-#ifdef BDPT_ENTRY
-        return false;
-#else
-        return used(RELIEF);
-#endif
-    }
+    bool reliefUsed() { return used(RELIEF); }
     // The visibility bits of a ray by the last bounce of its path, 0 a diffuse one, 6 glossy, 12 transmitted, 18 a
     // volume's, past them the camera's: of all but the objects hidden from it
     uint seen(uint kind) { return used(VEILED) && kind <= 18 ? KINDS << kind / 6 | LAMPED : 255; }
@@ -2033,7 +2027,7 @@ struct VkScene : IScene {
                     at.uv.x, at.uv.y, n, dir, ray, false, asuint(closure.value.y)).emissive.x};
             }
         }
-        // Bumps stand for their relief to path tracing alone, those of a mix where no closure passes light or is metal
+        // Bumps stand for their relief, those of a mix where no closure passes light or is metal
         if (reliefUsed() && any(surface.smooth_n != n) && !(used(HAIR) && dot(surface.hair, surface.hair) > 0)) {
             surface.relief_n = n;
             if (used(CLOSURES)) for (uint k = 0; k < surface.closure_count; ++k) {

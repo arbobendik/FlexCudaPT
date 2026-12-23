@@ -9253,7 +9253,7 @@ preferences.device = device
 
 # A white bumped plane under a sun 3 degrees over the horizon gives back the light it receives, no more: ripples of slopes
 # up to 0.6 light a small white card facing the plane by all the plane sends up, pi of the sun's light on it, so that the
-# card reads 1; path traced, on both devices
+# card reads 1; path traced and bidirectionally, on both devices
 def low_sun():
     global scene
     shown, kept = scene, bpy.context.window.scene
@@ -9276,12 +9276,14 @@ def low_sun():
         for output, input in ((place.outputs['Position'], apart.inputs[0]), (apart.outputs['X'], scaled.inputs[0]),
                 (scaled.outputs[0], wave.inputs[0]), (wave.outputs[0], bump.inputs['Height']),
                 (bump.outputs[0], white.inputs['Normal'])): tree.links.new(output, input)
-    read = []
+    read, was, fell = [], module['Flex'].answer, set()  # Why any was path traced where asked bidirectionally
+    module['Flex'].answer = lambda self, *args: (fell.update(self.fallen), was(self, *args))[1]
     for preferences.device in ('OPTIX', 'VULKAN'):
-        read.append((module['device'](), float(render().mean())))
-        print('LOW SUN', *read[-1], 'due 1', flush=True)
-    preferences.device, scene, bpy.context.window.scene = device, shown, kept
-    assert all(abs(seen - 1) < 0.02 for _, seen in read), ('low sun', read)
+        for scene.flex_light_paths in (False, True):
+            read.append((module['device'](), scene.flex_light_paths, float(render().mean())))
+            print('LOW SUN', *read[-1], 'due 1', flush=True)
+    module['Flex'].answer, preferences.device, scene, bpy.context.window.scene = was, device, shown, kept
+    assert not fell and all(abs(seen - 1) < 0.02 for *_, seen in read), ('low sun', fell, read)
 low_sun()
 
 # What an animation changes of a lamp's shadow, of an object's hiding and color and of a material's pass index, which

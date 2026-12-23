@@ -360,7 +360,7 @@ static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 ori
                 at.uv.y, n, dir, ray, false, table[k].texel)), shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y,
                 n, dir, ray, false, table[k].width).emissive.x};
     }
-#ifndef BDPT_MODULE // Bumps stand for their relief to path tracing alone, those of a mix where no closure passes light
+    // Bumps stand for their relief, those of a mix where no closure passes light
     if (used(RELIEF) && !(surface.smooth_n == n) && !(used(HAIR) && dot(surface.hair, surface.hair) > 0)) { // or is metal
         surface.relief_n = n;
         if (used(CLOSURES)) for (unsigned k = 0; k < unsigned(surface.closure_count); ++k) {
@@ -369,7 +369,6 @@ static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 ori
                 surface.relief_n = make_float3(0, 0, 0);
         }
     }
-#endif
 #ifdef BDPT_MODULE // A light path's vertex writes no guides
     if (light) return surface;
 #endif
@@ -392,13 +391,7 @@ static __device__ __forceinline__ bool fcptCameraMediaUsed() { return used(CAMER
 static __device__ __forceinline__ bool fcptMediaUsed() { return used(DENSE); }  // Folding them out where none is
 static __device__ __forceinline__ bool fcptRoughGlassUsed() { return used(ROUGH_GLASS); }
 // Whether a surface's bump, normal map or displacement stands for its relief
-static __device__ __forceinline__ bool fcptReliefUsed() {
-#ifdef BDPT_MODULE
-    return false;
-#else
-    return used(RELIEF);
-#endif
-}
+static __device__ __forceinline__ bool fcptReliefUsed() { return used(RELIEF); }
 // Whether the walk shades a light sample's emitter only once its shadow ray lets light through: on OptiX, where many
 // emitters each shaded before the test cost more than the test's branch
 static __device__ __forceinline__ constexpr bool fcptShadowFirst() { return true; }
