@@ -234,6 +234,7 @@ class Viewport:  # Stands in for the engine instance Blender creates for a viewp
     stopped = engine.stopped
     extent = engine.extent
     visible = ()
+    upended = False  # No view drawn from a mirrored camera, as the engine's own __init__ sets it
     shared = open(os.memfd_create('flex'), 'rb', 0)
     mapped = None  # The sums' map answer() reads, as the engine's own __init__ sets it before spawning
     skipped = set()  # Of SKIPPED, those reported
@@ -4037,6 +4038,7 @@ context.region = region
 for error, free, asked, lacks, named in ((719, 1024, 0, True, True), (719, 20480, 0, False, True), (719, 9216, 9688,
         True, True), (719, 9216, 4096, False, True), (7200, 1024, 0, False, False)):
     told = Viewport()
+    flex.viewports.add(told)  # As its first update does, which Blender gives each before its first view
     told.trace = lambda *_: told.stopped(struct.pack('<i3f', error, 22528, free, asked))  # Its last words
     told.view_draw(context, depsgraph)
     assert told.visible is None and bool(told.lacking) == lacks and ('GiB' in told.info) == named, (error, told.info)
@@ -4048,6 +4050,7 @@ def lacking():
     for target, flags, tries in ((scene, {}, False), (extra, {}, False), (extra, {'is_updated_geometry': True}, False),
             (extra.data, {'is_updated_geometry': True}, True), ('hidden', {}, True), ('gone', {}, True)):
         told, started = Viewport(), []
+        flex.viewports.add(told)  # As its first update does
         told.trace = lambda *_: told.stopped(struct.pack('<i3f', 2, 500, 7500, 1e6))
         told.spawn = lambda: started.append(True)
         told.view_draw(context, bpy.context.evaluated_depsgraph_get())
