@@ -6427,6 +6427,9 @@ def eyed():
     render_, scene.flex_samples, scene.flex_denoise = scene.render, 16, False
     square = shape('eyes', lambda bm: bmesh.ops.create_cube(bm, size=0.8), (0, 0, 0))
     square.inputs['Emission Strength'].default_value = 1
+    # Colored by the point in the camera, which the scene exported for a mirrored one alone holds the right way up
+    square.id_data.links.new(square.id_data.nodes.new('ShaderNodeTexCoord').outputs['Camera'], square.inputs[
+        'Emission Color'])
     slide = bpy.data.objects['eyes'].driver_add('location', 1).driver
     fog = scene.world.node_tree.nodes.new('ShaderNodeVolumeScatter')
     fog.inputs['Density'].default_value = 0.05
@@ -6439,12 +6442,13 @@ def eyed():
     read = lambda path: numpy.array(bpy.data.images.load(path).pixels).reshape(SIZE, SIZE, 4)[..., :3]
     for preferences.device in ('OPTIX', 'VULKAN'):
         for case, foggy, blurred in (('PARALLEL', False, False), ('OFFAXIS', False, True), ('CAMERAS', True, False),
-                ('TRAVEL', True, True)):
+                ('TRAVEL', True, True), ('MIRRORED', False, False)):
             for link in fog.outputs[0].links: scene.world.node_tree.links.remove(link)
             if foggy: scene.world.node_tree.links.new(fog.outputs[0], scene.world.node_tree.nodes['World Output'].inputs[
                 'Volume'])
             render_.use_motion_blur, slide.expression = blurred, 'frame * 0.2' if blurred else '0'
-            own = case in ('CAMERAS', 'TRAVEL')
+            own = case in ('CAMERAS', 'TRAVEL', 'MIRRORED')
+            apart[1].scale.y = -1 if case == 'MIRRORED' else 1
             for camera, away, x, shift in zip(apart, travel, (-0.5, 0.5), (0.5 / 3 * sensor, -0.5 / 3 * sensor)):
                 camera.location.x = 9 * x if own else x
                 away.expression = f'{6 - x if own else 3} + (frame - 1) * {8 * (case == "TRAVEL")}'
