@@ -4190,6 +4190,19 @@ for preferences.device in ('OPTIX', 'VULKAN'):
         seen = render(scene, 16)
         assert flex.device() == preferences.device and numpy.allclose(seen.mean((0, 1)), due, atol=0.01), \
             ('varying world volume', flex.device(), emitted, fogged, seen.mean((0, 1)), due)
+# Past a thin clear slab with a volume of its own, hardly any, near the camera, that fog goes on growing with depth
+for link in smog.inputs['Emission Strength'].links: links.remove(link)
+bpy.data.objects['world fog'].hide_render = True
+slab = shape('world slab', lambda bm: bmesh.ops.create_cube(bm, size=1), (0, 0, -0.2)).id_data
+bpy.data.objects['world slab'].scale.z = 0.01
+slab.links.new(slab.nodes.new('ShaderNodeBsdfTransparent').outputs[0], slab.nodes['Material Output'].inputs['Surface'])
+(thin := slab.nodes.new('ShaderNodeVolumeAbsorption')).inputs['Density'].default_value = 1e-4
+slab.links.new(thin.outputs[0], slab.nodes['Material Output'].inputs['Volume'])
+for preferences.device in ('OPTIX', 'VULKAN'):
+    seen, due = render(scene, 16).mean(), math.exp(-(4 - c * c) / 4)
+    print('FOG PAST A SLAB', flex.device(), seen, due, flush=True)
+    assert flex.device() == preferences.device and abs(seen - due) < 0.01, ('fog past a slab', flex.device(), seen, due)
+bpy.data.objects['world slab'].hide_render = True
 bpy.data.objects['world fog'].hide_render, scene.flex_samples = True, 64
 links.remove(smog.outputs[0].links[0])
 
