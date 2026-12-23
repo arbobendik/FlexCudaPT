@@ -3474,6 +3474,16 @@ def lensed(camera, width, height):
 OUT_OF_MEMORY = 2, -2, 7807  # CUDA's, Vulkan's and OptiX's error where a device's memory is full
 LAUNCH_FAILED = 719, -4  # CUDA's and Vulkan's of a launch: for want of memory where less than STACKS is free
 STACKS = 8192  # MiB, of which OptiX's took up to 5700
+# What an engine's render raises, as of a scene the export refuses, is its report's too, without which Blender would save a
+# blank picture or, into OpenEXR, crash
+class Reported:
+    def __init__(self, engine): self.engine = engine
+    def __enter__(self): pass
+    def __exit__(self, kind, error, trace):
+        if error:
+            self.engine.lacking = 0  # Its next render starts a renderer, as this one may await the rest of a scene
+            self.engine.report({'ERROR'}, f'{error}' if f'{error}'.startswith('Flex') else f'Flex: {error!r}')
+
 class Flex(bpy.types.RenderEngine):
     bl_idname = 'FLEX'
     bl_label = 'Flex'
@@ -4767,8 +4777,11 @@ class Flex(bpy.types.RenderEngine):
         self.update_stats('', text + bool(self.lacking) * '; starts again once that is free or its shading is switched')
         return 0, None
 
-    # Shows the result after ever larger batches of samples, until it has them all or the render is cancelled
     def render(self, depsgraph):
+        with Reported(self): self.render_layer(depsgraph)
+
+    # Shows the result after ever larger batches of samples, until it has them all or the render is cancelled
+    def render_layer(self, depsgraph):
         # The scene as set: with persistent data the evaluated one keeps its first render's values of its properties
         # changed alone, such as Flex's settings, while its camera follows
         scene = depsgraph.scene
