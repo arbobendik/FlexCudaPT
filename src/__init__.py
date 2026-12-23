@@ -4710,6 +4710,7 @@ class Flex(bpy.types.RenderEngine):
                 if media[1]: varying.add(i)
             GRIDS.clear()
             record(i, instance, ob, entry, media)
+        if holds and not corners: corners.append(Vector())  # The world's volume alone: a box about the origin
         if box:
             rows[box] = shaded_row(box)
         if box and not shaded:  # A margin past all it holds; its triangles in the world, generated points over it
