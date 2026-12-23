@@ -131,7 +131,8 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'LAMP': None, 'CLOSURES': None, 'IES': None, 'CAMERA_MEDIUM': None, 'MANIFOLD': None, 'DENSE': lambda density: density,
     'ROUGH_GLASS': lambda share: share, 'METAL': lambda metallic: metallic, 'RAY_LENGTH': lambda length: length,
     'FILM': None, 'PASSED': None,
-    'ROUGH_DIFFUSE': lambda roughness: roughness, 'VEILED': None, 'FOG_SKY': None, 'SUBSURFACE': lambda g: g, 'DEEP': None}
+    'ROUGH_DIFFUSE': lambda roughness: roughness, 'VEILED': None, 'FOG_SKY': None, 'SUBSURFACE': lambda g: g,
+    'SHADOWLESS': None, 'DEEP': None}
 NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT',
@@ -2719,7 +2720,7 @@ def unread(depsgraph, hidden):  # Of the scene's such settings, those it has: th
             texts += [f"the motion blur within volume '{ob.name}'" for ob in depsgraph.scene.objects if ob.type ==
                 'VOLUME' and ob.data.is_sequence or any(m.type == 'FLUID' and m.fluid_type == 'DOMAIN'
                 for m in ob.modifiers)]
-    texts += [f"{hidden.count(kind)} objects hidden from {kind.split('_')[0]} rays" for kind in KINDS if kind in hidden]
+    texts += [f"{hidden.count(kind)} lamps hidden from {kind.split('_')[0]} rays" for kind in KINDS if kind in hidden]
     return dict.fromkeys(texts, True)
 def skipped(node, output='', value=None):  # The value read in its place, recorded
     tree = original(node).id_data
@@ -3426,12 +3427,12 @@ def settings(scene, viewport, device, width, height, layer=None):
 
 # What bidirectional tracing cannot trace as path tracing does, where a scene has it, path tracing then traced in its
 # place: strands, a program reading the Light Path node (Light Falloff's too, by the ray's length) but for its Is Shadow
-# Ray, an object hidden from the camera (but a lamp, which camera rays may see or not in both) or from shadows or a lamp
+# Ray, an object hidden from any kind of ray (but a lamp, which camera rays may see or not in both) or a lamp
 # casting none, an orthographic, panoramic or custom camera, and DLSS's frames, whose samples all sit at one offset
 SHADOW_RAY, LIMITED = (int(numpy.float32(k).view('I')) for k in (1, 10))  # Its output's number, and LIGHT_DEPTH's, as
 # pushed before Light Path's step
-FALLBACKS = ('hair, Light Path nodes but for Is Shadow Ray, Light', 'Falloff nodes, objects hidden from the camera or '
-    'shadows,', 'lamps without shadows,', 'orthographic, panoramic and custom cameras, and DLSS')
+FALLBACKS = ('hair, Light Path nodes but for Is Shadow Ray, Light', 'Falloff nodes, objects hidden from kinds of '
+    'rays,', 'lamps without shadows,', 'orthographic, panoramic and custom cameras, and DLSS')
 
 # The scene's samples of a view and of one reusing the last one's reservoirs, then the distance and the cosine of the
 # angle its camera moves and turns at most from the last one's to reuse them and continue its denoised sequence; a view
@@ -3730,9 +3731,10 @@ class Flex(bpy.types.RenderEngine):
                 slots = [slot.material for slot in ob.material_slots]
                 visible[1][ob.name] = (ob.visible_camera, ob.visible_shadow, *(m and m.name for m in slots), *(m and
                     m.pass_index for m in slots), ob.hide_render, ob.show_instancer_for_render, ob.type == 'LIGHT'
-                    and ob.data.use_shadow, ob.type == 'LIGHT' and limit(ob.data))
+                    and ob.data.use_shadow, ob.type == 'LIGHT' and limit(ob.data), veil(ob)
+                    or ob.type not in BODILESS and not ob.visible_shadow)
                 tints[ob.name] = *ob.color, ob.pass_index
-                hidden += [kind for kind in KINDS if not getattr(ob, 'visible_' + kind)]
+                hidden += [kind for kind in KINDS if ob.type == 'LIGHT' and not getattr(ob, 'visible_' + kind)]
             # Each mesh of an object, as geometry nodes instance several under its name
             if naming and ob.data and (at := (ob.name, ob.data.as_pointer())) not in meshes:
                 meshes.add(at)
@@ -4778,7 +4780,10 @@ class Flex(bpy.types.RenderEngine):
             ('LAMP', lights), ('CAMERA_MEDIUM', media or box), ('DENSE', media or box),
             ('MANIFOLD', has_caster and self.manifold != 0), ('FILM', depsgraph.scene.render.film_transparent),
             ('PASSED', depsgraph.mode == 'RENDER' and any(getattr(depsgraph.view_layer, p) for p in PASSES)),
-            ('FOG_SKY', bared and grid[0] and (media or box or any(op[0] & CODE == CODES['DENSE'] for op in ops))), ('SHADOWLESS', bypassed), ('DEEP', deep(ops))) if any]
+            # An object hidden from shadow rays alone still hides the sky from a glossy lobe's light sample
+            ('VEILED', any(looks[-1] for looks in visible[1].values())),
+            ('FOG_SKY', bared and grid[0] and (media or box or any(op[0] & CODE == CODES['DENSE'] for op in ops))),
+            ('SHADOWLESS', bypassed), ('DEEP', deep(ops))) if any]
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
             if self.varying or shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != \
                     self.hairs or any(  # textures, and hair tables,
@@ -4888,8 +4893,8 @@ class Flex(bpy.types.RenderEngine):
         reasons = [reason for reason, has in (
             ('hair', any(-2 ** 31 < i < 0 for i in self.slots)),
             ('Light Path nodes but for Is Shadow Ray or Light Falloff nodes', self.rays),
-            ('objects hidden from the camera or shadows', any(not shadowed or not seen and getattr(
-                bpy.data.objects.get(name), 'type', None) != 'LIGHT' for name, (seen, shadowed, *_) in
+            ('objects hidden from kinds of rays', any(veiled or not shadowed or not seen and getattr(
+                bpy.data.objects.get(name), 'type', None) != 'LIGHT' for name, (seen, shadowed, *_, veiled) in
                 self.visible[1].items())),  # A lamp hidden from the camera alike in both, as camera rays see no lamp
             ('lamps without shadows', self.shadowless), ('orthographic cameras', ortho),
             ('panoramic and custom cameras', panoramic), ('DLSS', dlss)) if has]

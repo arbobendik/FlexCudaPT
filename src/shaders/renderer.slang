@@ -1875,20 +1875,36 @@ struct VkScene : IScene {
         return lamp.triangle != NONE ? FKDomain(dom.x0, dom.x0 + t * dir, FKHit(float2(0),
             lamp.triangle - scene.instances[lamp.instance].first, 0, 1, t), dom.width, dom.spread, dom.raster) : own;
     }
+    bool veiledUsed() { return used(VEILED); }
+    bool shadowlessUsed() { return used(SHADOWLESS); }
+    // 1 to 15 where shadow rays to a light, none the sky, pass the surface hit otherwise than paths: a bit for each kind of rays that
+    // meets it; 16 where it glows and is the light's own object, whose light paths alone bring (FlexKernels' MET_*)
+    uint shadowless(FKHit hit, FKHit light) {
+        const bool lit = light.instance_index != NONE;
+        const uint slot = lit ? lightSlot(light) : NONE;
+        const SceneMaterial material = scene.materials[key(scene, nativeHit(hit))];
+        if ((material.opaque & (2 | 8 | 512)) == 0 && !(slot != NONE && (scene.materials[slot].opaque & 4) != 0)) return 0;
+        return lit && light.is_point_light == 0 && light.instance_index == hit.instance_index && material.emitted > 0
+            ? 16 : 15 & ~(material.opaque / VEIL);
+    }
+    // The visibility bits of a ray by the last bounce of its path, 0 a diffuse one, 6 glossy, 12 transmitted, 18 a
+    // volume's, past them the camera's: of all but the objects hidden from it
+    uint seen(uint kind) { return used(VEILED) && kind <= 18 ? KINDS << kind / 6 | LAMPED : 255; }
     // Nearest hit, from past a surface's margin or from a medium's vertex or a lamp; from the camera past hidden layers;
     // the lamps but one left
     FKHit traverseInstanceBVH(FKRay ray, bool consider_point_lights, float max_len, bool surface, FKHit left,
-        bool viewed, float gone) {
+        bool viewed, uint kind, float gone) {
+        const uint mask = seen(kind);
         float distance = 0;
         Hit hit = traverse(scene, ray.origin, ray.unit_direction, max_len, distance,
             left.is_point_light != 0 ? lightSlot(left) : left.instance_index != NONE && (!surface
             || left.distance >= MARGIN) ? key(scene, nativeHit(left)) : NONE,
-            surface && left.instance_index != NONE ? MARGIN : 0, 255, gone);
+            surface && left.instance_index != NONE ? MARGIN : 0, mask, gone);
         for (bool first = true; viewed && hit.triangle != NONE && scene.materials[key(scene, hit)].hidden % 2 != 0;
             first = false) {
             if (first) distance = asfloat(asuint(distance) - 1);
             hit = nextLayer(scene, ray.origin, ray.unit_direction, max_len, distance, first ? NONE : key(scene, hit),
-                255);
+                mask);
         }
         // At its FK number, where the scene has lamps
         const bool lamp = used(LAMP) && hit.triangle != NONE && scene.instances[hit.instance].world == LAMPS;
@@ -1906,6 +1922,37 @@ struct VkScene : IScene {
         uint state = random_state;
         return occluded(scene, ray.origin, ray.unit_direction, l, medium, filling, state, Ray(lobe == LOBE_NONE, false,
             lobe, float(depth), 0.0f), transmitted, NONE, SHADOWS, VEIL << kind / 6) ? float3(0) : transmitted;
+    }
+    // Whether a ray starts within a body, a medium's or a transmitting one, hidden from its kind: the first face of such
+    // a one along it is left
+    bool insideVeiled(FKRay ray, uint kind) {
+        if (!used(VEILED)) return false;
+        float at = 0;
+        for (Hit hit = traverse(scene, ray.origin, ray.unit_direction, POW32, at, NONE, 0, VEILS); hit.triangle != NONE;
+            hit = nextLayer(scene, ray.origin, ray.unit_direction, POW32, at, key(scene, hit), VEILS)) {
+            const uint opaque = scene.materials[key(scene, hit)].opaque;
+            if ((opaque & VEIL << kind / 6) == 0 || (opaque & 1) != 0
+                || used(CURVES) && scene.instances[hit.instance].world == STRANDS) continue;
+            const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, smoothNormal(scene,
+                hit), ray.unit_direction, Ray(false, false, LOBE_NONE, 1.0f, at));
+            if ((opaque & 16) != 0 || surface.transparency > 0 && (opaque & OPENED) == 0
+                || encloses(scene, surface, hit.instance))
+                return dot(faceNormal(scene, hit), ray.unit_direction) > 0;
+        }
+        return false;
+    }
+    // A light sample's ray to the sky for the lobe sampled: a diffuse one's a shadow ray, else past what is hidden from
+    // its kind, as the ray the lobe sends there
+    float3 lobeTransmittance(FKRay ray, float3 extinction, uint2 filling, uint random_state, uint depth, uint lobe,
+        uint sampled, uint kind, bool surface, float length, float width) {
+        if (!used(VEILED)) return float3(1);
+        float3 transmitted;
+        Medium medium = Medium(float3(0, 0, 0), extinction);
+        uint2 fill = filling;
+        uint state = random_state;
+        return occluded(scene, ray.origin, ray.unit_direction, POW32, medium, fill, state, Ray(kind == 0
+            && lobe == LOBE_NONE, false, kind == 0 ? lobe : sampled, float(depth), length, width), transmitted, NONE,
+            kind == 0 ? SHADOWS : seen(kind) & ~LAMPED) ? float3(0) : transmitted;
     }
     // Transmittance toward the light, zero if blocked
     float3 shadowTransmittanceIn(FKRay ray, float l, float3 extinction, uint2 filling, uint random_state, uint depth,
@@ -1995,7 +2042,9 @@ struct VkScene : IScene {
             const uint opq = scene.materials[key(scene, h)].opaque;
             if (!(used(CURVES) && scene.instances[h.instance].world == STRANDS) && (opq & MANIFOLD_CASTER) != 0)
                 return FKHit(h.uv, h.instance, h.triangle, 0, total);
-            if ((opq & 1) != 0) return FKHit(float2(0), NONE, NONE, 0, 0);
+            // Past what diffuse or a medium's rays may pass: a seed alone, whose chain's own rays are held to their kinds
+            if ((opq & 1) != 0 && !(used(VEILED) && (opq & (VEIL | VEIL << 3)) != 0))
+                return FKHit(float2(0), NONE, NONE, 0, 0);
             pos = pos + dir * d;
             skip = d >= MARGIN ? key(scene, h) : NONE;
         }
@@ -2015,9 +2064,13 @@ struct VkScene : IScene {
         float3 transmitted;
         Medium medium = Medium(float3(0, 0, 0), extinction);
         uint state = random_state;
+        uint mask = 255 & ~LAMPED;
+        if (used(VEILED))  // By the kind of its ray, x's lobes taken for diffuse ones; to a light by the shadow rays' switch
+            mask = seen(left.instance_index != NONE ? lobe == LOBE_REFRACT ? 12 : 6 : surface ? 0 : 18) & ~LAMPED
+                | (light.instance_index != NONE ? SHADOWS : 0);
         const bool blocked = occluded(scene, ray.origin, ray.unit_direction, l, medium, filling, state,
             Ray(lobe == LOBE_NONE, false, lobe, float(depth), length, width), transmitted,
-            left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, 255 & ~LAMPED);
+            left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, mask);
         extinction = medium.extinction;
         return blocked ? float3(0, 0, 0) : transmitted;
     }
@@ -2133,6 +2186,7 @@ struct VkScene : IScene {
         return hit.is_point_light != 0 ? scene.count + 1 + hit.instance_index
             : used(CURVES) && scene.instances[hit.instance_index].world == STRANDS ? NONE : key(scene, nativeHit(hit));
     }
+    uint lightHidden(FKHit light) { return 0; } // No lamp is hidden from a kind of ray yet
     uint4 lightTrail(uint j) {
         const uint64_t trail = scene.trails[j];
         return uint4(uint(trail), uint(trail >> 32), 0, 0);
