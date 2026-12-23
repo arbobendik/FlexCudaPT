@@ -35,7 +35,7 @@ static __device__ __forceinline__ FKHit fcptTraverseInstanceBVH(FKRay ray, bool 
     const bool lamp = used(LAMP) && hit.triangle != NONE && scene.instances[hit.instance].world == LAMPS;
     return {hit.uv, hit.triangle == NONE ? NONE : lamp ? hit.triangle - scene.instances[hit.instance].first
         : hit.instance, lamp ? 0 : hit.triangle, lamp,
-        lamp ? distance : distance - retreat(scene, hit, ray.origin, distance)};
+        lamp ? distance : settled(scene, hit, ray.origin, ray.unit_direction, distance)};
 }
 // Blocked, all zero; the medium's scattering passing reads none of. The vertex's ray: its incoming segment and cone
 // width
@@ -57,9 +57,9 @@ static __device__ __noinline__ float3 fcptShadowTransmittanceIn(FKRay ray, float
 // FlexLight's geometry offset of a triangle's point at position, along its smooth normal, by its corners' normals' tilt
 // off the face, at least the rounding of a hit reached from flight = |o| + t away, along the shaded normal; that alone
 // where light passes; a strand's a margin. Negative where the shaded normal points through the face, so that the start
-// lies on the face's side the walk leaves by
+// lies on the face's side the walk leaves by. Missed: how far off the face the walk's point lies
 static __device__ float geometryOffsetAt(const Scene& scene, Hit at, float3 face, float3 position, float3 shaded,
-    float flight, bool passes) {
+    float flight, bool passes, float missed) {
     if (STRAND(scene, at.instance)) return MARGIN;
     const Corners corner = corners(scene.vertices, scene.instances[at.instance], at.triangle);
     const float3 *p = corner.p, reach = make_float3(fmaxf(fmaxf(fabsf(p[0].x), fabsf(p[1].x)), fabsf(p[2].x)),
@@ -68,7 +68,7 @@ static __device__ float geometryOffsetAt(const Scene& scene, Hit at, float3 face
     float size = flight;
     for (const float* m = corner.instance.matrix; m < corner.instance.matrix + 12; m += 4)
         size += fabsf(m[0]) * reach.x + fabsf(m[1]) * reach.y + fabsf(m[2]) * reach.z + fabsf(m[3]);
-    const float along = dot(shaded, face), lift = LIFT * size / fmaxf(fabsf(along), 0.0625f);
+    const float along = dot(shaded, face), lift = (LIFT * size + missed) / fmaxf(fabsf(along), 0.0625f);
     if (passes) return copysignf(lift, along);
     const Corners normal = cornerNormals(scene.normals, scene.instances[at.instance], at.triangle);
     return copysignf(fmaxf(lift, geometryOffset(corner[0], corner[1], corner[2], normal[0], normal[1], normal[2], face,
@@ -98,14 +98,15 @@ static __device__ BSDFMaterial walkMaterial(const Surface& surface) {
         used(COAT) ? float3(surface.coat_normal) : make_float3(0, 0, 0)};
 }
 static __device__ FKSurface walkSurface(const Scene& scene, Hit at, const Surface& surface, float3 position,
-    unsigned random_state, float flight) {
+    unsigned random_state, float flight, float3 met) {
     const float3 face = faceNormal(scene, at);
     const bool enclosed = encloses(scene, surface, at.instance);
     const bool hair = used(HAIR) && dot(surface.hair, surface.hair) > 0;  // Its fiber, which rays leave from the vertex
     const bool passes = passesLight(surface.transparency,
         used(TRANSLUCENT) ? float3(surface.translucent) : make_float3(0, 0, 0));
     float offset = 0;
-    if (!hair) offset = geometryOffsetAt(scene, at, face, position, surface.normal, flight, passes);
+    if (!hair) offset = geometryOffsetAt(scene, at, face, position, surface.normal, flight, passes,
+        fabsf(dot(face, position - met)));
     FKSurface walked = {surface.normal, face, offset, walkMaterial(surface), false, random_state, surface.coverage,
         enclosed, enclosed ? volume(surface) : FKMedium{},
         enclosed ? fills(scene, at.instance, at.triangle) : NONE, surface.hair};
@@ -293,7 +294,8 @@ static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 ori
         depth == 0 ? raster : make_float2(-1, -1)};
     const float3 position = hitPosition(scene, scene.vertices, at);
     FKSurface surface = walkSurface(scene, at, shade<true>(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
-        ray), position, random_state, extent(position - dir * hit.distance) + hit.distance);
+        ray), position, random_state, extent(position - dir * hit.distance) + hit.distance,
+        LIFTED ? origin : position);
     const Op* table = scene.ops + scene.materials[key(scene, at)].program;
     if (used(CLOSURES) && (table->code & CODE) == CLOSURES) {
         surface.closure_offset = closureSlots(), surface.closure_count = table->height;
@@ -348,8 +350,9 @@ static __device__ __noinline__ FKSurface fcptSurfaceAt(FKHit hit, float3 origin,
     const float3 n = smoothNormal(scene, at);
     if (used(RAY_LENGTH) && length > 0) traverse(scene, hitPosition(scene, scene.vertices, at), -dir, length, length,
         key(scene, at), 0, 255);
+    const float3 position = hitPosition(scene, scene.vertices, at);
     return walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
-        Ray{false, false, LOBE_NONE, 1.0f, length}), hitPosition(scene, scene.vertices, at), random_state, 0);
+        Ray{false, false, LOBE_NONE, 1.0f, length}), position, random_state, 0, position);
 }
 static __device__ SlangMatrix<float, 3, 3> fcptWorldNormals(unsigned instance, unsigned triangle) {
     const Corners normal = cornerNormals(hookScene().normals, hookScene().instances[instance], triangle);
