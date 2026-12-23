@@ -4964,13 +4964,13 @@ sheened.inputs['Sheen Weight'].default_value, sheened.inputs['Sheen Roughness'].
 sheened.id_data.links.new(sheened.outputs[0], sheened.id_data.get_output_node('CYCLES').inputs['Surface'])
 # The furnace twice, sized by 16 independent renders (the sphere alone in a different cell of a 4 x 4 canvas each): with
 # ReSTIR, as the scenes render, within 3 SD of one image, 0.014, of 1, which guards against reuse adding or losing
-# light; without it, where one image spreads 0.0005, within 0.0015 of the 0.9992 those renders read, which guards
-# the lobe's energy itself
+# light; without it, where one image spreads 0.0005, within 0.002 of the 1 it receives, 3 SD and the 0.0005 the fits
+# of a sheen's albedo and of its mean leave, which guards the lobe's energy itself
 for preferences.device in ('OPTIX', 'VULKAN'):
     furnaces = []
     for scene.flex_restir in (True, False): furnaces.append(render().mean(-1)[cosine > 0.15].mean())
     print('SHEEN furnace', preferences.device, 'ReSTIR on and off', furnaces, flush=True)
-    assert abs(furnaces[0] - 1) <= 0.014 and abs(furnaces[1] - 0.9992) <= 0.0015, ('sheen furnace',
+    assert abs(furnaces[0] - 1) <= 0.014 and abs(furnaces[1] - 1) <= 0.002, ('sheen furnace',
         preferences.device, furnaces)
 scene.flex_restir, preferences.device = True, device
 # The Sheen BSDF's Ashikhmin distribution, white on the same sphere: at each view cosine its
