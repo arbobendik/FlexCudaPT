@@ -469,7 +469,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             : tier.ptx.size(), nullptr, nullptr, &tier.module, &first));
         return first;
     };
-    const auto compiled = [&](OptixModule module) { // OptiX's disk cache holding it, it is so at once
+    const auto compiled = [&](OptixModule module) { // OptiX's disk cache holding it, it is so at once; none begun not
+        if (!module) return false;
         OptixModuleCompileState state;
         CHECK(optixModuleGetCompilationState(module, &state));
         return state == OPTIX_MODULE_COMPILE_STATE_COMPLETED;
@@ -640,22 +641,26 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         return true;
     };
 #endif
-    // A bidirectional view's module on the tier, of the built-in PTX at its op set, begun on the view's first launch
-    // and awaited there, as no launch of the view traces another way; then its programs and pipeline, linked once.
+    // A bidirectional view's module on the tier, of the built-in PTX at its op set, begun with the scene where its view
+    // is known to ask it, else on the view's first launch
+    const auto beginBidirectional = [&](Tier& tier) {
+        Tier::Bdpt& b = tier.bdpt;
+        if (b.module || b.failed) return;
+        const OptixModuleCompileBoundValueEntry bound{0, sizeof(tier.params.ops), &tier.params};
+        const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
+        const bool rare = extended(tier.params);
+        OptixTask first = nullptr;
+        b.failed = optixModuleCreateWithTasks(context, &options, &compile, (const char*)(rare ? build_extended_bdpt_ptx
+            : build_bdpt_ptx), rare ? build_extended_bdpt_ptx_len : build_bdpt_ptx_len, nullptr, nullptr, &b.module,
+            &first);
+        if (first) give(first);
+    };
+    // Awaited at a launch, as no launch of the view traces another way; then its programs and pipeline, linked once.
     // False where it failed to compile: the view path traced, as where waves fail
     const auto bidirectionalModule = [&](Tier& tier) {
         Tier::Bdpt& b = tier.bdpt;
+        beginBidirectional(tier);
         if (b.failed) return false;
-        if (!b.module) {
-            const OptixModuleCompileBoundValueEntry bound{0, sizeof(tier.params.ops), &tier.params};
-            const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
-            const bool rare = extended(tier.params);
-            OptixTask first = nullptr;
-            if (optixModuleCreateWithTasks(context, &options, &compile, (const char*)(rare ? build_extended_bdpt_ptx
-                : build_bdpt_ptx), rare ? build_extended_bdpt_ptx_len : build_bdpt_ptx_len, nullptr, nullptr, &b.module,
-                &first)) return !(b.failed = true);
-            if (first) give(first);
-        }
         {
             std::unique_lock lock(workers.mutex);
             workers.changed.wait(lock, [&] { return settled(b.module); });
@@ -713,7 +718,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             for (OptixProgramGroup group : tier->bdpt.groups) if (group) CHECK(optixProgramGroupDestroy(group));
             for (OptixProgramGroup group : tier->groups) if (group) CHECK(optixProgramGroupDestroy(group));
         }
-        CHECK(optixModuleDestroy(tier->module));
+        if (tier->module) CHECK(optixModuleDestroy(tier->module));
         if (tier->regenModule) CHECK(optixModuleDestroy(tier->regenModule));
         for (Tier::Wave& w : tier->waves) if (w.module) CHECK(optixModuleDestroy(w.module));
         if (tier->bdpt.module) CHECK(optixModuleDestroy(tier->bdpt.module));
@@ -722,6 +727,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     std::future<void> linking; // A module's programs and pipeline, compiled at once, linked beside its scene's load
     Tier* special = nullptr; // The module of the scene's op set, launches taking it once compiled
     Tier* interim = nullptr; // Its stand-in's, standing in until it is
+    bool apart = false; // Whether the scene's view traces bidirectionally, by a module of its own
     // The scene's native programs: once its steps ran so many launches, those chosen by their calls are compiled by a
     // helper process, into a tier of the special's params that launches take once compiled, until the steps change
     std::vector<std::pair<CUmipmappedArray, CUtexObject>> bakes; // The bakes' textures, their readers filter through
@@ -931,7 +937,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     };
 #endif
     // The scene's module of the op set next: another's its own, one still compiling taken back, a stand-in rendering
-    // as it compiles, or without one awaited; meanwhile, what else changed loads as those compile
+    // as it compiles, or without one awaited; meanwhile, what else changed loads as those compile. For a view traced
+    // bidirectionally the stand-in and that view's module instead: of its own a scene's only bakes, lights and
+    // denoises there, as the stand-in does, begun once a view is path traced
     const auto retier = [&](const Params& next, const auto& meanwhile) {
         const bool another = !special || std::memcmp(&next, &special->params, PARAMS_SIZE);
         Tier* last = nullptr; // The last op set's stand-in: dropped once replaced
@@ -945,13 +953,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 [&](const Tier* tier) { return !tier->quick && tier->ptx.empty()
                     && !std::memcmp(&tier->params, &next, PARAMS_SIZE); });
             if (again != retiring.end()) special = *again, retiring.erase(again);
-            else special = new Tier{.params = next}, give(begin(*special)); // Its compile, to the workers
+            else if (special = new Tier{.params = next}; !apart) give(begin(*special)); // Its compile, to the workers
             last = std::exchange(interim, nullptr);
+            if (!special->module)
+                interim = new Tier{.params = next, .quick = true}, give(begin(*interim)), beginBidirectional(*interim);
             if ((early = compiled(special->module) && !special->pipeline))
                 linking = std::async(std::launch::async, [&linked, tier = special] { linked(*tier); });
         }
         meanwhile();
-        if (another) {
+        if (another && special->module) {
             std::unique_lock lock(workers.mutex); // Until its first task ran, which OptiX's cache holding it compiles
             workers.changed.wait(lock, [&] { // in some 0.02 s, else in some 2 s, beside the stand-in's
                 OptixModuleCompileState state;
@@ -965,6 +975,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // holds is taken at once)
             if (tiered && !compiled(special->module))
                 interim = new Tier{.params = next, .quick = true}, give(begin(*interim));
+        }
+        if (another) {
             if (interim && compiled(special->module)) retiring.push_back(std::exchange(interim, nullptr)); // Not needed
             if (interim) finish(*interim), linked(*interim);
             if (!interim) finish(*special);
@@ -1027,7 +1039,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #ifndef VK_VERSION_1_0
         // The scene's module still compiling: left to a helper that outlives the renderer, with the native programs its
         // launches would have chosen, so that the caches hold them for the next render, not a stand-in's again
-        if (special && !compiled(special->module)) {
+        if (special && special->module && !compiled(special->module)) {
             if (counted < NATIVE_AFTER || !choose()) helping.clear(), cached = cache + "/flex-own";
             assist(true);
         }
@@ -1082,7 +1094,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         swapNative();
 #endif
         std::erase_if(retiring, [&](Tier* tier) {
-            return compiled(tier->module) && settled(tier->regenModule) && settled(tier->waves[0].module)
+            return settled(tier->module) && settled(tier->regenModule) && settled(tier->waves[0].module)
                 && settled(tier->waves[1].module) && (drop(tier), true); });
         if (kind != REQUEST) {
 #ifndef VK_VERSION_1_0
@@ -1109,6 +1121,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             scene.closureCount = 0; // The most closures a material keeps
             for (const Op& op : std::span(loaded.ops.data(), loaded.rows))
                 if ((op.code & CODE) == CLOSURES) scene.closureCount = std::max(scene.closureCount, op.height);
+            if (kind == SCENE) apart = TIERED && loaded.header.bidirectional;
             retier(next, [&] {
                 if (kind == SCENE) loadScene(context, scene, loaded); // The rest of a scene, as those compile
                 hit[1].instances = hit[2].instances = scene.instances, hit[1].segments = scene.segments;
@@ -1278,6 +1291,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #endif
                 retier(next, [] {});
             }
+        }
+        if (!request.view.bidirectional && !special->module) { // Path traced after all: by the scene's own module
+            apart = false, give(begin(*special));
+            if (!tiered) finish(*special), swapSpecial();
         }
         if (request.view.settings.noise != scene.noiseSize) noised(request.view.settings.noise); // A size changed
         // Fewer samples than the view has done, as a kept engine's later render asks, against the limit the view runs
@@ -1566,6 +1583,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 = records[RECORD_REGEN_WALK].data.guiding = records[RECORD_REGEN_SMS].data.guiding
                 = records[RECORD_REGEN_RAYGEN].data.guiding = view.settings.denoise != 0 && !warm;
             const bool bidirectional = view.bidirectional && bidirectionalModule(*current);
+            if (!bidirectional && !special->module) apart = false, give(begin(*special)); // Where it failed to compile
             if (bidirectional) { // Its module's raygen on the scene of the frame
                 records[RECORD_BIDIRECTIONAL].data = framed;
                 // Its camera paths sum the guides
