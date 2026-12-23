@@ -2839,8 +2839,8 @@ touching()
 # A matte plate right before a large glowing face, which the end of its light sample must not meet for the rounding of
 # the face's far corners: 0.1 before the middle of a tilted square of edge 40 and radiance 1, which fills all but 2e-5
 # of what it sees, it reads 1; nor the end of a lamp's a large face it is flush with: a disk of radiance 1 and radius 0.5
-# in the plane of a black ceiling of edge 100 gives the floor 1 below it 0.2, as without; path traced and bidirectionally;
-# also turned and some 100 off the origin, and nothing from 1 mm above the ceiling
+# in the plane of a black ceiling of edge 100 gives the floor 1 below it 0.2, as without; path traced and
+# bidirectionally; also turned and some 100 off the origin, and nothing from 1 mm above the ceiling
 def before_a_face():
     global scene
     shown, kept, was, drew = scene, bpy.context.window.scene, flex.Flex.answer, set()  # The devices that drew, and why
