@@ -4424,6 +4424,39 @@ for preferences.device in ('OPTIX', 'VULKAN'):
         seen = render(scene, 16)
         assert flex.device() == preferences.device and numpy.allclose(seen.mean((0, 1)), due, atol=0.01), \
             ('varying world volume', flex.device(), emitted, fogged, seen.mean((0, 1)), due)
+# Past a thin clear slab with a volume of its own, hardly any, near the camera, that fog goes on growing with depth
+for link in smog.inputs['Emission Strength'].links: links.remove(link)
+bpy.data.objects['world fog'].hide_render = True
+slab = shape('world slab', lambda bm: bmesh.ops.create_cube(bm, size=1), (0, 0, -0.2)).id_data
+bpy.data.objects['world slab'].scale.z = 0.01
+slab.links.new(slab.nodes.new('ShaderNodeBsdfTransparent').outputs[0], slab.nodes['Material Output'].inputs['Surface'])
+(thin := slab.nodes.new('ShaderNodeVolumeAbsorption')).inputs['Density'].default_value = 1e-4
+slab.links.new(thin.outputs[0], slab.nodes['Material Output'].inputs['Volume'])
+for preferences.device in ('OPTIX', 'VULKAN'):
+    seen, due = render(scene, 16).mean(), math.exp(-(4 - c * c) / 4)
+    print('FOG PAST A SLAB', flex.device(), seen, due, flush=True)
+    assert flex.device() == preferences.device and abs(seen - due) < 0.01, ('fog past a slab', flex.device(), seen, due)
+# The light of a ball of radius 0.8 through that slab to a white plate below it, hidden from diffuse rays or not, which the
+# fog past the slab dims once: by the plate's own rays too, which its size gives a share. Of radiance 1 / 0.8^2, over the
+# angles t its near side fills, at height z in each, by cos(t) and by the fog on the slanted way there, then to the camera
+slab, sky = bpy.data.objects['world slab'], scene.world.node_tree.nodes['Background'].inputs['Strength']
+plate, bpy.data.objects['world target'].hide_render = plane('world plate', 0, size=4), True
+plate.inputs['Base Color'].default_value = (1, 1, 1, 1)
+bpy.data.objects['world plate'].location.z, slab.location.z, sky.default_value = -2, -1.8, 0
+glim = add(bpy.data.lights.new('world glim', 'POINT'), (0, 0, -0.1))
+glim.data.energy, glim.data.shadow_soft_size, glim.data.use_soft_falloff = 4 * math.pi ** 2, 0.8, False
+t = (numpy.arange(1000) + 0.5) / 1000 * math.asin(0.8 / 1.9)
+z = (1.9 * numpy.cos(t) - numpy.sqrt(0.64 - (1.9 * numpy.sin(t)) ** 2)) * numpy.cos(t) - 2
+due = 2 / 0.64 * math.asin(0.8 / 1.9) * math.exp(-(4 - c * c) / 4) * numpy.mean(numpy.cos(t) * numpy.sin(t)
+    * numpy.exp(-(4 - z * z) / (4 * numpy.cos(t))))
+for preferences.device in ('OPTIX', 'VULKAN'):
+    for slab.visible_diffuse in (True, False):
+        seen = render(scene, 16).mean()
+        print('LAMP PAST A SLAB', flex.device(), slab.visible_diffuse, seen, due, flush=True)
+        assert flex.device() == preferences.device and abs(seen / due - 1) < 0.03, ('lamp past a slab', flex.device(),
+            slab.visible_diffuse, seen, due)
+sky.default_value, bpy.data.objects['world target'].hide_render = 1, False
+for ob in (slab, glim, bpy.data.objects['world plate']): ob.hide_render = True
 bpy.data.objects['world fog'].hide_render, scene.flex_samples = True, 64
 links.remove(smog.outputs[0].links[0])
 
