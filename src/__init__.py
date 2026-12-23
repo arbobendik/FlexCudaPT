@@ -132,12 +132,13 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'LAMP': None, 'CLOSURES': None, 'IES': None, 'CAMERA_MEDIUM': None, 'MANIFOLD': None, 'DENSE': lambda density: density,
     'ROUGH_GLASS': lambda share: share, 'METAL': lambda metallic: metallic, 'RAY_LENGTH': lambda length: length,
     'FILM': None, 'PASSED': None,
-    'ROUGH_DIFFUSE': lambda roughness: roughness, 'VEILED': None, 'SUBSURFACE': lambda g: g, 'OCCLUSION': None, 'FOG_SKY': None, 'UNSEEN': None,
+    'ROUGH_DIFFUSE': lambda roughness: roughness, 'VEILED': None, 'SUBSURFACE': lambda g: g, 'OCCLUSION': None,
+    'THIN': lambda k: k, 'FOG_SKY': None, 'UNSEEN': None,
     'SHADOWLESS': None, 'DEEP': None}
 NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT',
-    'DENSE', 'ROUGH_GLASS', 'METAL', 'RAY_LENGTH', 'SUBSURFACE', 'ROUGH_DIFFUSE')
+    'DENSE', 'ROUGH_GLASS', 'METAL', 'RAY_LENGTH', 'SUBSURFACE', 'ROUGH_DIFFUSE', 'THIN')
 # Light Path's length, bounces and transparent passes, marked, as straight passes only then are told from bounces; and
 # those bounces by an output no node has, as a lamp's or the world's limit asks them: bidirectional tracing, which holds
 # light to its limit itself, tells that read from a node's
@@ -1415,6 +1416,7 @@ def coated(a, b):  # Two surfaces of one shape: one without a coat given the oth
     # velvet sheen and another, two toons apart, one lobe each, or two dispersions apart, one wavelength, refused
     velvet = lambda x: len(x) > 21 and marks(x[21], 'VELVET')
     dispersed = lambda x: len(x) > 23 and marks(x[23], 'DISPERSION')
+    parted = lambda x: dispersed(x) or len(x) > 23 and marks(x[23], 'THIN')  # Or a sheet, in its place
     if all(len(x) > 14 and nonzero(x[14]) for x in (a, b)) and velvet(a) != velvet(b):
         raise ValueError("Flex: a material mixes a Sheen BSDF of Ashikhmin's velvet with another sheen, which Flex's "
             'one sheen lobe cannot draw')
@@ -1427,7 +1429,7 @@ def coated(a, b):  # Two surfaces of one shape: one without a coat given the oth
     def shaped(x, y):
         x = [*x, *(None, 0, 0, 0, 0, 0)[len(x) - 19:max(len(x), len(y)) - 19]]
         if len(x) > 19 and not x[19] and len(y) > 19 and y[19]: x[19] = [*y[19][:9], 0]
-        if dispersed(y) and not dispersed(x): x[23] = y[23]
+        if dispersed(y) and not dispersed(x) or parted(y) and not parted(x): x[23] = y[23]
         return x
     return shaped(a, b), shaped(b, a)
 
@@ -1461,7 +1463,8 @@ def mix(a, b, factor):  # Expression of a fading into b, surfaces attribute by a
     if isinstance(a, list):
         a, b = media(*coated(a, b), factor)
         f = 0.5 if isinstance(factor, tuple) else float(numpy.mean(factor))  # A varying factor joins hair halfway
-        return hairy([None if x is None else mix(x, y, factor) for x, y in zip(a, b)], a, b, 1 - f, f)
+        return hairy([None if x is None else x if k == 23 and x is y else mix(x, y, factor)  # One dispersion or sheet
+            for k, (x, y) in enumerate(zip(a, b))], a, b, 1 - f, f)
     if isinstance(a, tuple) and a == ('NORMAL',) and b == ('NORMAL',): return a
     return 'ADD', ('MULTIPLY', a, ('SUBTRACT', 1, factor)), ('MULTIPLY', b, factor)
 
@@ -1471,9 +1474,9 @@ def added(a, b):  # Of an add shader: two surfaces summed, attribute by attribut
     bare = [not SIDE['volume'] and all(not nonzero(fold(x[k])) for k in (1, 5, 13, 14)) and numpy.all(fold(x[6]) == 1)
         for x in (a, b)]  # Volumes add by media() alone
     kept = lambda x, y: y if bare == [True, False] else x if bare == [False, True] else mix(x, y, 0.5)
-    return hairy([None if x is None else kept(x, y) if k in (0, 2, 3, 7, 8, 10, 12, *range(15, 20), 24) else
-        ('SUBTRACT', ('ADD', x, y), 1) if k in (6, 9) else ('ADD', x, y) for k, (x, y) in enumerate(zip(a, b))],
-        a, b, 1, 1)
+    return hairy([None if x is None else x if k == 23 and x is y else kept(x, y) if k in (0, 2, 3, 7, 8, 10, 12,
+        *range(15, 20), 23, 24) else ('SUBTRACT', ('ADD', x, y), 1) if k in (6, 9) else ('ADD', x, y)
+        for k, (x, y) in enumerate(zip(a, b))], a, b, 1, 1)
 
 def clamp(value):
     return 'SUBTRACT', 1, ('MAXIMUM', 0, ('SUBTRACT', 1, ('MAXIMUM', 0, value)))
@@ -2972,11 +2975,13 @@ def resolve(socket, groups=()):
         # solution with Fresnel's equations: off by 0.008 of the color at most from n 1 to 2.5
         sss = node.type == 'SUBSURFACE_SCATTERING'
         subsurface = 1 if sss else get('Subsurface Weight')
-        passing, within = transparency, subsurface
+        # A thin sheet where Thin Wall is above 0, which only what passes light shows; solid elsewhere
+        thin = fold(('LESS_THAN', 0, get('Thin Wall'))) if nonzero(subsurface) or nonzero(transparency) else 0
+        solid, color, passing, within = fold(('SUBTRACT', 1, thin)), albedo, transparency, subsurface
         subsurface = subsurface if sss else fold(('MULTIPLY', subsurface, ('MULTIPLY', ('SUBTRACT', 1, metallic),
             ('SUBTRACT', 1, passing))))
         radius = fold(('MAXIMUM', 0, ('MULTIPLY', get('Radius' if sss else 'Subsurface Radius'), get('Scale' if sss
-            else 'Subsurface Scale')))) if nonzero(subsurface) else 0
+            else 'Subsurface Scale')))) if nonzero(subsurface) and nonzero(solid) else 0
         sss_share = 0
         if nonzero(radius) and sealed():  # Of no radius it stays the diffuse it is the limit of
             path, entering = ('MAXIMUM', 1e-4, radius), within
@@ -3042,14 +3047,97 @@ def resolve(socket, groups=()):
         # velvet and toon of none; none of an Abbe number of 0 or below
         dispersion = principled and fold(('DIVIDE', between(get('Transmission Dispersion Scale'), 0, 1),
             ('MAXIMUM', get('Transmission Dispersion Abbe Number'), 0)))
-        if nonzero(dispersion) and nonzero(get('Transmission Weight')):
+        if nonzero(dispersion) and nonzero(get('Transmission Weight')) and nonzero(solid):
             value += [None][len(value) - 19:] + [0, 0, 0, ('DISPERSION', dispersion)]
         # Its diffuse's roughness after a coat, hair, velvet, toon and dispersion or none, where it has a diffuse
         rough = get('Roughness' if node.type == 'BSDF_DIFFUSE' else 'Diffuse Roughness')
         if nonzero(rough) and nonzero(fold(('MULTIPLY', ('SUBTRACT', 1, metallic), ('SUBTRACT', 1, transparency)))):
             value += [None, 0, 0, 0, 0][len(value) - 19:] + [rough]
+        sss_parts = None
+        if nonzero(sss_share) and nonzero(fold(('SUBTRACT', 1, sss_share))):
+            bright = ('MULTIPLY', factor, 2)
+            w_glass = fold(('MULTIPLY', ('SUBTRACT', 1, metallic), passing))
+            w_diff = fold(('SUBTRACT', ('SUBTRACT', ('SUBTRACT', 1, metallic), w_glass), sss_share))
+            # Volume-scattered SSS rays (BACKFACING & !Is_Transmission) exit solely through SSS; when glass is also
+            # present, clear glass rays hitting a backface keep glass weight while routing SSS share to opaque diffuse
+            # so glass never exits through the albedo=1 SSS lobe, matching Cycles two-face transmission
+            if nonzero(w_glass):
+                back_glass = ('MULTIPLY', ('BACKFACING',), ('LIGHT_PATH', 6))
+                exiting = ('MULTIPLY', ('BACKFACING',), ('SUBTRACT', 1, ('LIGHT_PATH', 6)))
+                stay = ('SUBTRACT', 1, exiting)
+                w_sss_lobe = fold(('ADD', ('MULTIPLY', sss_share, ('SUBTRACT', 1, ('BACKFACING',))), exiting))
+                w_diff_lobe = fold(('ADD', ('MULTIPLY', w_diff, stay), ('MULTIPLY', sss_share, back_glass)))
+                w_glass_lobe = fold(('MULTIPLY', w_glass, stay))
+                w_metal_lobe = fold(('MULTIPLY', metallic, stay))
+            else:
+                exiting = ('BACKFACING',)
+                stay = ('SUBTRACT', 1, exiting)
+                w_sss_lobe = mix(sss_share, 1, exiting)
+                w_diff_lobe = fold(('MULTIPLY', w_diff, stay))
+                w_glass_lobe = 0
+                w_metal_lobe = fold(('MULTIPLY', metallic, stay))
+            def lobe(alb, met, tr, ind, lev, keep_disp=False, keep_rough=False, keep_sss=False):
+                part = value[:]
+                part[1], part[2], part[5], part[6], part[8] = alb, met, tr, ind, lev
+                if not keep_sss: part[10], part[11], part[12] = 1, 0, 0
+                if not keep_disp and len(part) > 23 and marks(part[23], 'DISPERSION'): part[23] = 0
+                if not keep_rough and len(part) > 24: part[24] = 0
+                return part
+            sss_parts = [(w_sss_lobe, lobe(1, 0, 1, ior, bright, keep_sss=True))]
+            if nonzero(w_diff_lobe): sss_parts.append((w_diff_lobe,
+                lobe(color, 0, 0, ior, bright, keep_rough=True)))
+            if nonzero(w_glass_lobe): sss_parts.append((w_glass_lobe, lobe(color, 0, 1, ior, 1, keep_disp=True)))
+            if nonzero(w_metal_lobe): sss_parts.append((w_metal_lobe, lobe(color, 1, 0, 1, bright)))
+            if not nonzero(thin): SIDE['parts'] = sss_parts
+        # Thin Wall, by Blender's manual a slab of no thickness, its layers mirrored around the base, as OpenPBR, which it
+        # names, has it: its subsurface reflects (1 - g) / 2 of the color diffusely and passes (1 + g) / 2; its
+        # transmission is two faces of reflectance F, a passed from one to the other, light going between them:
+        # T = a (1 - F)^2 (1 + (a F)^2 + ...) = a (1 - F)^2 / (1 - (a F)^2), straight on, R = F + a F T, 1 - T at a = 1
+        # => a white mirror's share r = 2 F / (1 + F), its color R / r = (1 + F) / 2 (1 + a T),
+        #    beside a Transparent's 1 - r, its color T / (1 - r) = a (1 - F^2) / (1 - (a F)^2)
+        # Rough, in the Transparent's place FlexKernels' sheet, a dispersion below 0: its reflection's lobe mirrored
+        # through it, of a narrower alpha. Facets of slopes m on both faces, each of alpha, turn a ray met at c by
+        # g = sqrt((n^2 - 1 + c^2) / c^2) - 1 times their difference, a reflection by 2 m. GGX's long tails: half the
+        # differences lie within 1.67 alpha, not sqrt(2) alpha => alpha_t = 1.67 alpha g / 2, the ratio of medians,
+        # alpha_t^2 = 0.7 (alpha g)^2; steep ones by less, 1 / alpha_t^2 + 8 / |n - 1|, fitted beside it to the medians
+        # of rays traced through two faces of n 1.2 to 2, roughness 0.2 to 1, c 1 to 0.4: 8 % off on the mean, 26 % at
+        # most; too wide for n nearer 1, whose few degrees are up to 1.7 times those traced at 1.05
+        if nonzero(thin):
+            cosine = 'DOT_PRODUCT', ('INCOMING',), value[0]
+            f, squared = ('DIELECTRIC', cosine, ior), ('MULTIPLY', cosine, cosine)
+            g = 'SUBTRACT', ('POWER', ('DIVIDE', ('ADD', ('SUBTRACT', ('MULTIPLY', ior, ior), 1), squared), squared),
+                0.5), 1
+            wide = 'MULTIPLY', ('MULTIPLY', ('POWER', roughness, 4), ('MULTIPLY', g, g)), 0.7  # Of small slopes
+            wide = 'DIVIDE', wide, ('ADD', 1, ('DIVIDE', ('MULTIPLY', wide, 8), absolute(('SUBTRACT', ior, 1))))
+            clear = 'DIVIDE', ('MULTIPLY', color, ('SUBTRACT', 1, ('MULTIPLY', f, f))), ('SUBTRACT', 1, ('POWER', (
+                'MULTIPLY', color, f), 2))
+            r = 'DIVIDE', ('MULTIPLY', 2, f), ('ADD', 1, f)
+            mirror = 'MULTIPLY', ('DIVIDE', ('ADD', 1, f), 2), ('ADD', 1, ('MULTIPLY', color, ('MULTIPLY', clear, (
+                'SUBTRACT', 1, r))))
+            through = 'MULTIPLY', within, ('DIVIDE', ('ADD', 1, between(get('Subsurface Anisotropy'), -1, 1)), 2)
+            part = lambda *base, translucent=0: [value[0], *base[:3], value[4], *base[3:], alpha, 1, 0, 0, translucent,
+                *value[14:20]]
+            bright, row = ('MULTIPLY', factor, 2), part(('MULTIPLY', clear, clear), 0, 0, 1, 1, 1, 1)
+            shares = [(1, row)]
+            if nonzero(roughness) and nonzero(passing):
+                row = part(row[1], 0, ('POWER', wide, 0.25), 1, ior, 1, 1)
+                shares = [(1, row + [None][len(row) - 19:] + [0, 0, 0, ('THIN', -1)])]
+            diffuse = part(('MULTIPLY', color, ('SUBTRACT', 1, through)), 0, roughness, 0, ior, tint, bright,
+                translucent=nonzero(within) and ('TRANSLUCENT', ('MULTIPLY', color, through)) or 0)
+            if nonzero(rough): diffuse += [None, 0, 0, 0, 0][len(diffuse) - 19:] + [rough]  # On both sides
+            for share, side in ((r, part(mirror, 1, roughness, 0, 1, 1, 1)), (('SUBTRACT', 1, passing), diffuse),
+                    (metallic, part(color, 1, roughness, 0, 1, tint, bright)), (solid, value)):  # Each over those
+                # before it by its share
+                added_parts = [(('MULTIPLY', share, w), x) for w, x in sss_parts] if side is value and sss_parts \
+                    else [(share, side)]
+                shares = [*((('MULTIPLY', w, ('SUBTRACT', 1, share)), x) for w, x in shares), *added_parts]
+                row = [x if x is y else mix(x, y, share) for x, y in zip(row, side)]
+            SIDE['parts'], value = shares, row + value[len(row):]
+            if len(shares[0][1]) > 23 and not (len(value) > 23 and marks(value[23], 'DISPERSION')):  # As a whole a sheet too, where rough, so as to ask for no code of rough glass
+                value += [None, 0, 0, 0, 0][len(value) - 19:]
+                value[23] = 'THIN', -1
     if hasattr(output, 'default_value') and animated(output): value = 'ANIMATED', value  # As of a value node
-    if socket.type == 'VALUE' and output.type in WEIGHTS: return 'DOT_PRODUCT', value, WEIGHTS[output.type]
+    if socket.type in ('VALUE', 'BOOLEAN') and output.type in WEIGHTS: return 'DOT_PRODUCT', value, WEIGHTS[output.type]
     if socket.type == 'SHADER' and not isinstance(value, list): value = [*BLACK[:4], value, *BLACK[5:]]  # Emits it
     return value
 
@@ -3246,7 +3334,9 @@ def closures(socket, groups=(), weight=1):
     if node.type == 'ADD_SHADER': return [*closures(node.inputs[0], groups, weight), *closures(node.inputs[1],
         groups, weight)]
     if node.type in ('EMISSION', 'HOLDOUT') or output.type != 'SHADER': return []  # A color emits it
-    return [(weight, resolve(socket, groups))]
+    SIDE['parts'] = None
+    whole = resolve(socket, groups)
+    return [(('MULTIPLY', weight, w), part) for w, part in SIDE['parts']] if SIDE['parts'] else [(weight, whole)]
 # Attributes a smooth Diffuse has as BLACK has them, light not linear in them or a lobe of its own
 UNEVEN = 2, 3, 6, 7, 8, 15, 16, 19, 21, 22, 24
 # Of those of any weight, several each with its Alpha a in its weight w, as Cycles weighs them: its surface covering
@@ -3279,8 +3369,8 @@ def weighed(closures):
     return closures
 
 # Whether resolve() resolves a material's Volume socket, where volume shaders emit; what it reads by name;
-# and the groups around the node it makes the value of
-SIDE = {'volume': False, 'reads': {}, 'groups': (), 'distance': 10, 'cleared': set()}
+# the groups around the node it makes the value of; and a thin sheet's weighted closures, as resolve() tells closures()
+SIDE = {'volume': False, 'reads': {}, 'groups': (), 'distance': 10, 'parts': None, 'cleared': set()}
 def sealed():
     SEALING['asked'] = True
     return SEALING['closed']
@@ -3391,7 +3481,7 @@ def shade(material, program, filler=False):
             height) for k in (1, 2)), vector(1, 1, 0)), {}, 'NORMAL')
     surface = displaced(surface)
     if filling and (filler or not output.inputs['Surface'].is_linked): surface = [*BLACK[:9], 0, *BLACK[10:]]
-    def composed(surface):  # Its base and the attributes its program leaves
+    def composed(surface, own=False):  # Its base and the attributes its program leaves
         # A coat over it drawn by FlexKernels' coat lobe: its weight, roughness and IOR marked, then its tint and
         # normal; two coats mixed, one lobe of their values mixed
         coat = surface[19] if len(surface) > 19 and surface[19] else None
@@ -3406,10 +3496,12 @@ def shade(material, program, filler=False):
         # It transmits the surface's translucent color diffusely and carries its sheen, anisotropy, hair and coat;
         # filled by its volume's emission, its phase's asymmetry and its sheen's velvet mark. Its hair, phase, velvet,
         # toon, dispersion and coat after the glow, as far as the last there
-        marked = [surface[20] if len(surface) > 20 else 0, phase or 0, *(surface[k] if len(surface) > k else 0
+        vol = surface[10:13] if own else volume
+        ph = (nonzero(fold(surface[11])) and ('SUBSURFACE', ('PHASE', 2 ** -11))) if own else phase
+        marked = [surface[20] if len(surface) > 20 else 0, ph or 0, *(surface[k] if len(surface) > k else 0
             for k in (21, 22, 23)), *((('COAT', vector(coat[9], coat[3], coat[6])), coat[1], coat[0]) if coat else ())]
         while marked and not marked[-1]: marked.pop()
-        return base, [*base, *volume, *surface[13:19], glow, *marked]
+        return base, [*base, *vol, *surface[13:19], glow, *marked]
     base, attribute = composed(surface)
     # Its closures, where its Mix and Add Shaders keep more than one of weight not 0: each one's surface and weight
     # programs first, which the CLOSURES steps starting its own program name, with their count
@@ -3418,7 +3510,7 @@ def shade(material, program, filler=False):
     depth_clear = len(mixed) == 1 and id(mixed[0][1]) in SIDE['cleared']
     prefix, shut = [], True  # Shut: every closure opaque, a shadow ray then passing none of the mix
     for weight, part, alpha in mixed if len(mixed) > 1 else ():
-        parts = composed(displaced(part))[1]
+        parts = composed(displaced(part), own=not filled)[1]
         # Its normal not shaded: its slot keeps its material and weight, the walk bends it by the row's. Its other
         # reads of a key its normal reads stay at level 0, as when they loaded the normal's
         memo = {}
@@ -4189,15 +4281,17 @@ class Flex(bpy.types.RenderEngine):
             plain = surface
             if nonzero(surface[11]): surface = [*surface[:11], ('DENSE', surface[11]), *surface[12:]]
             # Its share transmitted where it is rough too, and its metal: code compiled for a scene marking neither leaves
-            # out what rough glass and metal alone need; brushed metal's facets pass light on as rough glass's do
-            if nonzero(surface[3]) and (nonzero(surface[5]) or nonzero(surface[2]) and len(surface) > 16
-                    and marks(surface[16], 'ANISOTROPIC')):
+            # out what rough glass and metal alone need; brushed metal's facets pass light on as rough glass's do, and a
+            # sheet has no inside to meet its facets again from
+            if nonzero(surface[3]) and (nonzero(surface[5]) and not (len(surface) > 24 and marks(surface[24], 'THIN'))
+                    or nonzero(surface[2]) and len(surface) > 16 and marks(surface[16], 'ANISOTROPIC')):
                 surface = [*surface[:5], ('ROUGH_GLASS', surface[5]), *surface[6:]]
             if nonzero(surface[2]): surface = [*surface[:2], ('METAL', surface[2]), *surface[3:]]
             # Its translucent color, sheen and anisotropy only marked: scenes without them run programs that compile
             # them out
             if len(surface) == 28 and not marks(surface[25], 'COAT'): surface = surface[:25]  # Its coat
-            if len(surface) == 25 and not marks(surface[24], 'DISPERSION'): surface = surface[:24]  # Its dispersion
+            if len(surface) == 25 and not any(marks(surface[24], name) for name in ('DISPERSION', 'THIN')):
+                surface = surface[:24]  # Its dispersion
             if len(surface) == 24 and not marks(surface[23], 'TOON'): surface = surface[:23]  # Its toon
             if len(surface) == 23 and not marks(surface[22], 'VELVET'): surface = surface[:22]  # Its velvet
             if len(surface) == 22 and not marks(surface[21], 'PHASE'): surface = surface[:21]  # Its phase's asymmetry
