@@ -324,7 +324,8 @@ struct Loaded { std::vector<CUdeviceptr> arrays; std::vector<float3> vertices; s
     std::unordered_map<unsigned, size_t> looks; // Per mesh, by its first triangle, as instances share it, the hash of
     // its UVs, colors and passes as last piped, 0 not known
     unsigned changed{}; // What the last steps changed, not only sent again: a material's (1), the world's (2)
-    struct { unsigned count, ops, texels, baked, bakes, rows, only, triangles, instances, images; } header; }; // Its counts
+    struct { unsigned count, ops, texels, baked, bakes, rows, only, triangles, instances, images, bidirectional; } header; };
+    // Its counts
 
 // Of an image's texels in its format, a level's of half its width and height, odd ones floored, each texel the mean of
 // the 2 x 2 it covers in linear light: floats as they are, halves rounded back, RGBA8 and 16-bit UNORM rounded to their

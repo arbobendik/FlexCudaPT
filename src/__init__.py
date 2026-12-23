@@ -3550,6 +3550,7 @@ class Flex(bpy.types.RenderEngine):
         self.held = None  # Of the world's box: what it holds but the camera, and its extent
         self.panoramic = False  # Whether the scene's camera is panoramic, which a step tells the renderer
         self.denoising = 0  # Its views' denoising (settings), whose guides steps tell the renderer to compile in
+        self.light_paths = 0  # Its views' bidirectional tracing (settings), 0 where not asked
         self.manifold = 0  # Its views' starting guesses of caustics' specular manifold sampling, 0 where off
         self.custom, self.lensing = False, 0  # Of its custom camera: what its program holds; the program's first step
         self.shape = None  # Of the scene last piped: its steps' codes, rows' programs, opacity and emission, textures
@@ -4676,9 +4677,13 @@ class Flex(bpy.types.RenderEngine):
         # its bounds, per strand its first point, point count, random number, root's UV and color, and per segment its
         # strand's material; then the texels and the programs of the bakes; then each image's width and height, RGBA8
         # in its bit 26, and its texels; the hair tables' count and entries after the steps, baked as the rest loads;
-        # last the instancer attributes and the world's grid
-        self.requests.writelines((struct.pack('<11I', SCENE, firsts[-1], len(ops), piped, baked[0], len(bakes), rows,
-            counts[1], sum(map(len, columns[0])), len(instances), counts[2]), numpy.array(ops, 'I'),
+        # last the instancer attributes and the world's grid;
+        # in the counts last whether its views trace bidirectionally, as the scene's camera has them
+        lens = scene.camera.data.type if scene.camera else 'PERSP'
+        apart = self.light_paths and not self.fallbacks(visible, lens == 'ORTHO', lens in ('PANO', 'CUSTOM'),
+            self.denoising == 3)
+        self.requests.writelines((struct.pack('<12I', SCENE, firsts[-1], len(ops), piped, baked[0], len(bakes), rows,
+            counts[1], sum(map(len, columns[0])), len(instances), counts[2], bool(apart)), numpy.array(ops, 'I'),
             struct.pack('<I', len(HAIRS)), numpy.array([*HAIRS], 'f'),
             *(part for first, count, world, values in instances for part in (numpy.array((first, count, world), 'I'),
             values))))
@@ -4710,15 +4715,18 @@ class Flex(bpy.types.RenderEngine):
     # had its samples. A view other than the last starts over.
     # Why the scene as last piped can't be traced bidirectionally through a camera orthographic or of a panorama's kind
     # into DLSS's frames or not, none where it can (FALLBACKS)
-    def unidirectional(self, ortho, panoramic, dlss):
-        reasons = [reason for reason, has in (
+    def fallbacks(self, visible, ortho, panoramic, dlss):
+        return [reason for reason, has in (
             ('hair', any(-2 ** 31 < i < 0 for i in self.slots)),
             ('Light Path nodes but for Is Shadow Ray or Light Falloff nodes', self.rays),
             ('objects hidden from the camera or shadows', any(not shadowed or not seen and getattr(
                 bpy.data.objects.get(name), 'type', None) != 'LIGHT' for name, (seen, shadowed, *_) in
-                self.visible[1].items())),  # A lamp hidden from the camera alike in both, as camera rays see no lamp
+                visible[1].items())),  # A lamp hidden from the camera alike in both, as camera rays see no lamp
             ('lamps without shadows', self.shadowless), ('orthographic cameras', ortho),
             ('panoramic and custom cameras', panoramic), ('DLSS', dlss)) if has]
+
+    def unidirectional(self, ortho, panoramic, dlss):
+        reasons = self.fallbacks(self.visible, ortho, panoramic, dlss)
         if reasons != self.fallen:  # Said once per change
             self.fallen = reasons
             if reasons: self.report({'WARNING'}, 'Flex: path traced, not bidirectionally, as the scene has ' +
@@ -4817,7 +4825,7 @@ class Flex(bpy.types.RenderEngine):
         self.update_stats('', f'{scene.name} | Syncing scene')
         self.restart()
         configured = settings(scene, False, self.device, width, height)
-        self.denoising, self.manifold = configured[5], configured[12]
+        self.denoising, self.manifold, self.light_paths = configured[5], *configured[12:14]
         kept, shutter = scene.render.use_persistent_data or self.is_animation, moments(scene)
         self.still = set()  # None from a render whose export raised at a moment
         self.start(depsgraph, kept or bool(shutter))  # Kept for a later render or moment
@@ -4898,7 +4906,7 @@ class Flex(bpy.types.RenderEngine):
             return
         self.restart()
         configured = settings(depsgraph.scene, True, self.device, context.region.width, context.region.height)
-        self.denoising, self.manifold = configured[5], configured[12]
+        self.denoising, self.manifold, self.light_paths = configured[5], *configured[12:14]
         self.start(depsgraph, True)  # A viewport's engine is kept
 
     def view_draw(self, context, depsgraph):  # Draws the viewport's view, after a few more samples while it lacks any
