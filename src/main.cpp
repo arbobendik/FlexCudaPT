@@ -150,13 +150,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             / "flex-helper.log").c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
         dup2(none, 0), dup2(none, 1), dup2(log >= 0 ? log : none, 2);
         for (const int fd : {none, log}) if (fd > 2) close(fd); // Opened onto a free standard descriptor: kept there
-        // The directory every Blender of the user shares: its runtime directory, its cache root without one
-        const char* runtime = std::getenv("XDG_RUNTIME_DIR");
         std::error_code absent;
-        const std::filesystem::path shared = runtime && std::filesystem::is_directory(runtime, absent) ? runtime
-            : std::getenv("XDG_CACHE_HOME") ? std::getenv("XDG_CACHE_HOME")
-            : std::filesystem::path(std::getenv("HOME") ? std::getenv("HOME") : ".") / ".cache";
-        std::filesystem::create_directories(shared, absent);
+        const std::filesystem::path shared = sharedDirectory();
         // Ended with its renderer (pid argv[7]), looked for each second, but for one helper of the user, which may
         // outlive its renderer to finish the op set it holds: the survivor, by a lock taken without waiting as its
         // renderer ends. One waiting for another of its op set, or finding the survivor taken, leaves, its partial
@@ -229,7 +224,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     CUcontext cuda;
     OptixDeviceContext context;
     CHECK(cuInit(0));
-    CHECK_OF(cuCtxCreate(&cuda, nullptr, 0, 0), size_t(512) << 20); // About what it takes
+    {
+        const Alone alone;
+        CHECK_OF(cuCtxCreate(&cuda, nullptr, 0, 0), size_t(512) << 20); // About what it takes
+    }
     memory_had = freeMemory();
     memory_free = memory_had;
     if (argv[1] && !std::strcmp(argv[1], "free")) // Probe: whether its device has the MiB given free

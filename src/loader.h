@@ -5,6 +5,7 @@
 #include <string_view>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <tuple>
 #include <utility>
 #include <unordered_map>
@@ -21,6 +22,8 @@
 #include <cstdlib>
 #include <fcntl.h>
 #include <unistd.h>
+#include <filesystem>
+#include <sys/file.h>
 inline bool serving = false; // Whether this process is a renderer, no probe or helper, whose input may be a renderer's
 inline size_t memory_used = 0, memory_peak = 0; // Of the scene's allocations
 inline size_t memory_had = 0, memory_free = 0; // The device's free before any scene, and as last seen
@@ -31,6 +34,26 @@ inline size_t counted(size_t free) {
     static const char* held = std::getenv("FLEX_HELD");
     return free - std::min(free, held ? size_t(std::atoll(held)) << 20 : 0);
 }
+
+// The directory every Blender of the user shares: its runtime directory, its cache root without one
+inline std::filesystem::path sharedDirectory() {
+    const char* runtime = std::getenv("XDG_RUNTIME_DIR");
+    std::error_code absent;
+    const std::filesystem::path shared = runtime && std::filesystem::is_directory(runtime, absent) ? runtime
+        : std::getenv("XDG_CACHE_HOME") ? std::getenv("XDG_CACHE_HOME")
+        : std::filesystem::path(std::getenv("HOME") ? std::getenv("HOME") : ".") / ".cache";
+    std::filesystem::create_directories(shared, absent);
+    return shared;
+}
+// The card's memory to one of the user's renderers alone while it lives: from asking what is free until what counted on
+// it is taken, as two that start at once would count on the same. Past 30 s, as of a hung holder, without it
+struct Alone {
+    int file = open((sharedDirectory() / "flex-card.lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0644);
+    Alone() {
+        for (unsigned waited = 0; file >= 0 && waited < 3000 && flock(file, LOCK_EX | LOCK_NB); ++waited) usleep(10000);
+    }
+    ~Alone() { if (file >= 0) close(file); }
+};
 
 // Ends on a fatal error, asked: the bytes it found no memory for, a launch's those of the stacks it is the first to
 // take. A renderer tells the extension why in place of an answer, unbuffered as one may be half written: the error
@@ -78,9 +101,15 @@ template<class... Arguments> OptixResult launchFitting(OptixPipeline pipeline, A
     size_t bytes = 0;
     if (std::lock_guard lock(stacking); stacks_of.contains(pipeline)) bytes = stacks_of[pipeline];
     if (bytes > stacks_taken) {
+        const Alone alone;
         const size_t more = bytes - stacks_taken;
         if (more - more / 64 > freeMemory()) fail(719, more);
         stacks_taken = bytes;
+        const OptixResult result = optixLaunch(pipeline, arguments...);
+#ifndef VK_VERSION_1_0 // Whose launches wait for their end
+        if (!result) CHECK(cuStreamSynchronize(nullptr)); // Its stacks taken
+#endif
+        return result;
     }
     return optixLaunch(pipeline, arguments...);
 }
@@ -95,7 +124,11 @@ inline bool receive(void* data, size_t size, size_t count) {
 
 inline CUdeviceptr allocate(size_t bytes, const void* data = nullptr) {
     CUdeviceptr ptr;
-    CHECK_OF(cuMemAlloc(&ptr, bytes ? bytes : 1), bytes); // CUDA allocates no empty arrays, as without triangles
+    {
+        std::optional<Alone> alone; // Of a size to count
+        if (bytes >> 20) alone.emplace();
+        CHECK_OF(cuMemAlloc(&ptr, bytes ? bytes : 1), bytes); // CUDA allocates no empty arrays, as without triangles
+    }
     memory_used += bytes ? bytes : 1;
     memory_peak = std::max(memory_peak, memory_used);
     if (bytes >> 20) memory_free = freeMemory();
