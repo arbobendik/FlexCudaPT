@@ -7002,7 +7002,7 @@ eyed()
 scene.render.views_format, scene.camera = 'STEREO_3D', bpy.data.objects['eyes between']
 for scene.camera.data.type, spherical in (('PANO', True), ('PANO', False), ('PERSP', True)):
     scene.camera.data.stereo.use_spherical_stereo = spherical
-    assert ('spherical stereo' in module['unread'](types.SimpleNamespace(scene=scene, mode='RENDER'), {})) == (
+    assert ('spherical stereo' in module['unread'](types.SimpleNamespace(scene=scene, mode='RENDER'))) == (
         spherical and scene.camera.data.type == 'PANO'), ('spherical stereo named', scene.camera.data.type, spherical)
 preferences.device = device
 # A panorama's Window coordinates are its u and v: under a world colored by them each pixel holds its own, on OptiX and
@@ -10375,7 +10375,8 @@ def sheet_of(name, size, at, turned=(0, 0, 0), kind='BsdfDiffuse', socket='Surfa
     node = tree.nodes.new('ShaderNode' + kind)
     for key, value in values.items(): node.inputs[key].default_value = value
     tree.links.new(node.outputs[0], tree.nodes['Material Output'].inputs[socket])
-    return bpy.data.objects[name]
+    return next(ob for ob in scene.objects if ob.type == 'MESH' and ob.active_material.node_tree == tree)  # Not a camera
+    # of that name
 gray = lambda albedo: (albedo,) * 3 + (1,)
 def told(what, due, within=0.01, devices=('OPTIX', 'VULKAN')):  # Of both devices, each named by the one that drew
     for preferences.device in devices:
@@ -10603,21 +10604,44 @@ sent = piped(floor, material)
 assert sent[:4] == struct.pack('<I', flex.UPDATE) and struct.pack('<5f', *floor.color, 0) in sent, 'kept color'
 assert piped(material)[:4] == struct.pack('<I', flex.STEPS), 'kept color as last piped'
 
-# An area lamp scaled spreads its watts over its new area, a radiance its program holds: all anew, while one that moved
-# or turned alone pipes its rows
+# An area lamp scaled spreads its watts over its new area, a radiance its program holds: its rows, then the steps, while
+# one that moved or turned alone pipes its rows; as the exporter itself pipes the steps, by a start of their own
 scene = opened('kept area')
 scene.camera = add(bpy.data.cameras.new('kept area'), (0, 0, 3))
 panel = add(bpy.data.lights.new('kept area', 'AREA'), (0, 0, 2))
 kept = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)
 kept.start = lambda *given: Viewport.engine.start(kept, *given)
 kept.start(bpy.context.evaluated_depsgraph_get(), True)
-for name, value, due in (('location', (1, 0, 2), flex.UPDATE), ('rotation_euler', (0.3, 0.2, 0.1), flex.UPDATE),
-        ('scale', (2, 1, 1), flex.SCENE), ('scale', (1, 1, 1), flex.SCENE)):
+for name, value, due in (('location', (1, 0, 2), False), ('rotation_euler', (0.3, 0.2, 0.1), False),
+        ('scale', (2, 1, 1), True), ('scale', (1, 1, 1), True)):
     setattr(panel, name, value)
     bpy.context.view_layer.update()
-    kept.requests = io.BytesIO()
+    kept.requests, stepped = io.BytesIO(), []
+    kept.start = lambda *given: (stepped.append(kept.requests.tell()), Viewport.engine.start(kept, *given))[1]
     kept.start(updated(bpy.context.evaluated_depsgraph_get(), panel), True)
-    assert kept.requests.getvalue()[:4] == struct.pack('<I', due), ('kept area', name, value)
+    sent = kept.requests.getvalue()
+    assert sent[:4] == struct.pack('<I', flex.UPDATE) and [sent[at:at + 4] for at in stepped[1:]] == due * [
+        struct.pack('<I', flex.STEPS)], ('kept area', name, value, stepped)
+
+# A final render of an engine kept, as an animation's next frame, lights by an area lamp scaled and a spot turned since
+# as one anew does: the steps their programs need follow their rows in an export of its own
+scene = opened('kept lamps')
+shape('kept lamps', lambda bm: bmesh.ops.create_grid(bm, size=2), (0, 0, 0))
+scene.camera = add(bpy.data.cameras.new('kept lamps'), (0, 0, 4))
+scene.flex_samples, scene.flex_denoise, scene.flex_restir, scene.render.use_persistent_data = 64, False, False, True
+panel, spot = (add(bpy.data.lights.new(f'kept {kind}', kind), (x, 0, 1)) for kind, x in (('AREA', -0.5), ('SPOT', 0.5)))
+panel.data.energy, panel.data.size, spot.data.energy, spot.data.shadow_soft_size = 10, 0.3, 40, 0.1
+for preferences.device in ('OPTIX', 'VULKAN'):
+    panel.scale, spot.rotation_euler, scene.render.use_persistent_data = (1, 1, 1), (0, 0, 0), True
+    before, panel.scale = render(), (4, 1, 1)
+    scaled, spot.rotation_euler = render(), (0, 0.7, 0)
+    turned = render()
+    scene.render.use_persistent_data = False
+    anew = render()
+    print('KEPT LAMPS', preferences.device, *(x.mean() for x in (before, scaled, turned, anew)), flush=True)
+    assert numpy.allclose(turned, anew, atol=1e-3) and min(abs(before - scaled).mean(), abs(scaled - turned).mean()
+        ) > 0.01, ('kept lamps', preferences.device)
+preferences.device = device
 
 # A kept engine reads a ramp's table from its node as Blender evaluated it last, not from the copy its material's row
 # was made of, which Blender has freed: each of 24 edits pipes the ramp's colors
