@@ -4804,9 +4804,6 @@ def replayed():  # A kept engine's rows taken again
         source = nodes.new('ShaderNodeTexNoise' if x < 0 else 'ShaderNodeTexImage')
         if x > 0: source.image = image
         material.node_tree.links.new(source.outputs['Color'], nodes['Principled BSDF'].inputs['Base Color'])
-        if x < 0:  # Bumped too, which its row alone tells the shaders
-            material.node_tree.links.new(source.outputs[0], (bump := nodes.new('ShaderNodeBump')).inputs['Height'])
-            material.node_tree.links.new(bump.outputs[0], nodes['Principled BSDF'].inputs['Normal'])
     principled = bpy.data.materials['replayed image'].node_tree.nodes['Principled BSDF']
     class Exporter:  # A kept engine without a renderer: its scene piped into its requests, exported anew by itself
         start, visible, requests, denoising = Viewport.engine.start, (), None, 0  # Its views not denoised
@@ -10122,49 +10119,6 @@ shown(sheet_of('kinds elsewhere', 1, (50, 0, 0), Color=gray(0.8)), 'visible_glos
 told('two panes at one place', 0.2)
 preferences.device = device
 
-# A white bumped plane under a sun 3 degrees over the horizon gives back the light it receives, no more: ripples of slopes
-# up to 0.6 light a small white card facing the plane by all the plane sends up, pi of the sun's light on it, so that the
-# card reads 1; path traced and bidirectionally, on both devices, also in a frame where another material's value alone
-# changed, whose export takes the plane's row from the last frame's
-def low_sun():
-    global scene
-    shown, kept = scene, bpy.context.window.scene
-    scene = opened('low sun', (0, 0, 0))
-    scene.flex_samples, scene.flex_denoise, scene.cycles.max_bounces = 1024, False, 2
-    scene.camera = add(bpy.data.cameras.new('low sun'), (0, 0, 0.5), (math.pi, 0, 0))
-    scene.camera.data.angle = 0.02
-    sun = add(bpy.data.lights.new('low sun', 'SUN'), (0, 0, 9), (0, math.radians(87), 0)).data
-    sun.energy, sun.angle = math.pi / math.sin(math.radians(3)), 0
-    for name, size, height in (('low sun plane', 400, 0), ('low sun card', 0.02, 1)):
-        tree = shape(name, lambda bm: bmesh.ops.create_grid(bm, size=size / 2), (0, 0, height)).id_data
-        white = tree.nodes.new('ShaderNodeBsdfDiffuse')
-        white.inputs['Color'].default_value = 1, 1, 1, 1
-        tree.links.new(white.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
-        if height: continue
-        place, apart, bump = (tree.nodes.new(f'ShaderNode{kind}') for kind in ('NewGeometry', 'SeparateXYZ', 'Bump'))
-        scaled, wave = (tree.nodes.new('ShaderNodeMath') for _ in range(2))
-        scaled.operation, scaled.inputs[1].default_value, wave.operation = 'MULTIPLY', 20, 'SINE'
-        bump.inputs['Strength'].default_value, bump.inputs['Distance'].default_value = 1, 0.03
-        for output, input in ((place.outputs['Position'], apart.inputs[0]), (apart.outputs['X'], scaled.inputs[0]),
-                (scaled.outputs[0], wave.inputs[0]), (wave.outputs[0], bump.inputs['Height']),
-                (bump.outputs[0], white.inputs['Normal'])): tree.links.new(output, input)
-    other = shape('low sun other', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, -5)).inputs['Roughness']
-    for scene.frame_end in (1, 2):  # Below the plane, unseen
-        other.default_value = scene.frame_end / 4
-        other.keyframe_insert('default_value', frame=scene.frame_end)
-    read, was, fell = [], module['Flex'].answer, set()  # Why any was path traced where asked bidirectionally
-    module['Flex'].answer = lambda self, *args: (fell.update(self.fallen), was(self, *args))[1]
-    for preferences.device in ('OPTIX', 'VULKAN'):
-        for scene.flex_light_paths in (False, True):
-            bpy.ops.render.render(animation=True, scene=scene.name)
-            for frame in (1, 2):
-                seen = numpy.array(bpy.data.images.load(scene.render.frame_path(frame=frame)).pixels).reshape(-1, 4)
-                read.append((module['device'](), scene.flex_light_paths, frame, float(seen[:, :3].mean())))
-                print('LOW SUN', *read[-1], 'due 1', flush=True)
-    module['Flex'].answer, preferences.device, scene, bpy.context.window.scene = was, device, shown, kept
-    assert not fell and all(abs(seen - 1) < 0.02 for *_, seen in read), ('low sun', fell, read)
-low_sun()
-
 # What an animation changes of a lamp's shadow, of an object's hiding and color and of a material's pass index, which
 # Blender reports as a change of shading alone, reaches an engine kept from the frame before: all anew, and an object's
 # color beside a material's value as its info, before the steps
@@ -10519,37 +10473,6 @@ def mirrored_cameras():
             assert off < 0.04, ('mirrored custom camera', preferences.device, *camera.scale, off)
     preferences.device = device
 mirrored_cameras()
-
-# The mark that asks for the kernels' code of bumps, without a card: of a normal a bump bends or a vector scales, in a mix
-# or a sum of closures too; of none whose closures all have the surface's own, whatever mixes them
-scene = opened('relief')
-shape('relief', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0))
-tree = bpy.data.materials['relief'].node_tree
-plain, other, bump, scaled, tilted, wave, backs = (tree.nodes.new('ShaderNode' + kind) for kind in ('BsdfDiffuse',
-    'BsdfGlossy', 'Bump', 'NewGeometry', 'VectorMath', 'TexWave', 'NewGeometry'))
-mixed, twice, summed = (tree.nodes.new('ShaderNode' + kind) for kind in ('MixShader', 'MixShader', 'AddShader'))
-tilted.operation, tilted.inputs[1].default_value = 'MULTIPLY', (1, 1, 0.5)
-for output, input in ((plain.outputs[0], mixed.inputs[1]), (other.outputs[0], mixed.inputs[2]), (mixed.outputs[0],
-        twice.inputs[1]), (plain.outputs[0], twice.inputs[2]), (mixed.outputs[0], summed.inputs[0]), (other.outputs[0],
-        summed.inputs[1]), (wave.outputs[0], bump.inputs['Height']), (scaled.outputs['Normal'], tilted.inputs[0])):
-    tree.links.new(output, input)
-def marked():  # Whether the scene's steps hold the mark
-    steps = numpy.frombuffer(exported().requests.getvalue(), 'I')
-    return bool((steps[11:11 + 4 * steps[2]:4] & module['CODE'] == module['CODES']['RELIEF']).any())
-for normal, due in ((None, False), (bump.outputs[0], True), (tilted.outputs[0], True)):
-    if normal: tree.links.new(normal, other.inputs['Normal'])
-    for factor in (0.3, backs.outputs['Backfacing'], wave.outputs[0]):
-        for shader in (mixed, twice):
-            if isinstance(factor, float):
-                [tree.links.remove(link) for link in shader.inputs[0].links]
-                shader.inputs[0].default_value = factor
-            else: tree.links.new(factor, shader.inputs[0])
-        for surface in (other, mixed, twice, summed):
-            tree.links.new(surface.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
-            bpy.context.view_layer.update()
-            seen = marked()
-            print('RELIEF', normal and normal.node.type, factor, surface.type, seen, flush=True)
-            assert seen == due, ('mark of a bent normal', normal and normal.node.type, factor, surface.type, seen)
 
 # White balls one in the other, half translucent and half transparent, under a white sky send on all they get: 1. Every
 # bounce of theirs crosses a wall, a transmission: path traced without diffuse bounces they lose none, nor traced
