@@ -1440,6 +1440,16 @@ def mix(a, b, factor):  # Expression of a fading into b, surfaces attribute by a
         return hairy([None if x is None else mix(x, y, factor) for x, y in zip(a, b)], a, b, 1 - f, f)
     return 'ADD', ('MULTIPLY', a, ('SUBTRACT', 1, factor)), ('MULTIPLY', b, factor)
 
+# Whether a normal, folded, is another than the surface's own, as a mix or a sum of closures all of that one isn't
+def relieved(normal):
+    if not isinstance(normal, tuple) or normal[0] not in ('NORMAL', 'ADD'): return True
+    if normal[0] == 'NORMAL': return False
+    a, b = normal[1:]
+    if not all(isinstance(part, tuple) and part[0] == 'MULTIPLY' for part in (a, b)): return relieved(a) or relieved(b)
+    memo = {}  # Of the shares 1 - f and f
+    return relieved(a[1]) or relieved(b[1]) or expression_key(a[2], memo) != expression_key(fold(('SUBTRACT', 1, b[2])),
+        memo)
+
 def added(a, b):  # Of an add shader: two surfaces summed, attribute by attribute where they add, else averaged, but
     # a surface reflecting and passing nothing (no albedo, transmission, translucency or sheen, IOR 1: an Emission's)
     a, b = media(*coated(a, b), 0.5)  # takes the other's attributes whole
@@ -4137,7 +4147,7 @@ class Flex(bpy.types.RenderEngine):
                 surface = [attribute if k in LIVE else bake(attribute) for k, attribute in enumerate(surface)]
             if not emitted: return surface
             surface, first = fold(unanimated(surface)), len(ops)
-            if surface[0] != ('NORMAL',): relief[first] = True
+            if surface[0] != ('NORMAL',) and relieved(fold((reads or surface)[0])): relief[first] = True  # Unbaked
             # Its volume's density, or its subsurface scattering's: scenes marking none compile media out
             plain = surface
             if nonzero(surface[11]): surface = [*surface[:11], ('DENSE', surface[11]), *surface[12:]]
