@@ -310,6 +310,16 @@ quality = module['quality']  # The viewport traces the render's settings, which 
 module['quality'] = lambda scene, viewport: quality(scene, False)
 surface = module['fold'](module['resolve'](specular.nodes['Material Output'].inputs['Surface']))
 assert numpy.any(surface[1]) and numpy.all(surface[6] == 1.5), 'eevee specular'
+# An Ambient Occlusion node reads as its color where nothing is near, its AO output as 1, not as its distance, and is named
+tree = bpy.data.materials.new('occlusion').node_tree
+near, glow = tree.nodes.new('ShaderNodeAmbientOcclusion'), tree.nodes.new('ShaderNodeEmission')
+near.inputs['Color'].default_value, near.inputs['Distance'].default_value = (0.5, 0.25, 0.125, 1), 10
+seen = []
+for name in ('Color', 'AO'):
+    tree.links.new(near.outputs[name], glow.inputs['Color'])
+    seen.append(module['triple'](module['fold'](module['resolve'](glow.inputs['Color']))))
+assert numpy.allclose(seen, ((0.5, 0.25, 0.125), (1, 1, 1))) and module['SKIPPED'].pop("'Ambient Occlusion' of 'occlusion'"
+    ), ('occlusion', seen, module['SKIPPED'])
 # A light emitting by the -z of its incoming direction, Geometry's Incoming through a Separate XYZ, none behind: its
 # power a unit away the lobe's mean over the sphere, 1 / 4, within 1%, not the none a stand-in direction (1, 1, 1) gives
 lobed = bpy.data.lights.new('lobed', 'POINT')
