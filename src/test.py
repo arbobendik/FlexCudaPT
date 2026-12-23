@@ -545,7 +545,7 @@ def named(mode):  # What an export of the kind of render names
 assert named('RENDER') == set(), ('nothing passed over', module['SKIPPED'])
 passing.cycles.film_transparent_glass = True  # Of an opaque film, which it changes nothing of
 assert named('RENDER') == set(), ('glass of an opaque film', module['SKIPPED'])
-passing.render.film_transparent = passing.render.use_motion_blur = passing.view_layers[0].use_pass_emit = True
+passing.render.film_transparent = passing.render.use_motion_blur = passing.view_layers[0].use_pass_normal = True
 shy.visible_diffuse = dim.visible_diffuse = dim.visible_volume_scatter = shy.cycles.use_deform_motion = False
 dim.data.cycles.max_bounces, matte.displacement_method = 2, 'BOTH'
 dim.data.update_tag()
@@ -554,7 +554,7 @@ matte.node_tree.links.new(matte.node_tree.nodes.new('ShaderNodeDisplacement').ou
 due = {'the sky behind clear surfaces of a transparent film', 'transparent glass of the film',
     "the bounces of lamp 'passing lamp'", "the displacement of 'passing over' (drawn as a bump)"}
 assert named('VIEWPORT') == due, ('passed over', module['SKIPPED'])
-assert named('RENDER') == due | {"the motion blur of the shape of 'passing over' switched off", 'the pass Emission'}, (
+assert named('RENDER') == due | {"the motion blur of the shape of 'passing over' switched off", 'the pass Normal'}, (
     'passed over', module['SKIPPED'])
 bpy.context.window.scene = scene
 # UV maps read by name: a material emitting map A plus 4 times map B of a plane's three, from a group, seen straight on,
@@ -9954,3 +9954,93 @@ def layered():
     scene, preferences.device = kept, device
     bpy.context.window.scene = scene
 layered()
+# A final render's Emission pass, by Blender's manual emission from directly visible surfaces: a floor's 0.5 at the
+# camera, none of the light it reflects; behind a pane a quarter an Emission of 2 and the rest a tinted Transparent
+# 0.25 * 2 + 0.75 * 0.5 * tint; behind glass, plain or dispersive, which bends the ray, none, the pane before either
+# glass its own 0.25 * 2 alone; a lamp seen, in black, all of the picture. With several samples and paths, with ReSTIR
+# and bidirectionally, on a transparent film too, and the picture as without the pass; beside Depth, which shares its
+# plane, both as alone. On OptiX its paths may walk in waves, those let through the pane resumed by other threads: their
+# light still at their own pixels, before half a pane
+def glowing():
+    global scene
+    kept, device, scene = scene, preferences.device, opened('glowing', sky=(0.3, 0.3, 0.3))
+    scene.camera = add(bpy.data.cameras.new('glowing'), (0, 0, 4))
+    scene.camera.data.angle = math.pi / 2
+    floor = shape('glowing floor', lambda bm: bmesh.ops.create_grid(bm, size=8), (0, 0, 0))
+    tree = shape('glowing pane', lambda bm: bmesh.ops.create_grid(bm, size=4), (0, 0, 2)).id_data
+    glass = shape('glowing glass', lambda bm: bmesh.ops.create_cube(bm, size=1), (0, 0, 1))
+    pane, block = bpy.data.objects['glowing pane'], bpy.data.objects['glowing glass']
+    block.scale = 8, 8, 0.5
+    floor.inputs['Emission Color'].default_value, floor.inputs['Emission Strength'].default_value = (1, 1, 1, 1), 0.5
+    glass.inputs['Transmission Weight'].default_value, glass.inputs['Roughness'].default_value = 1, 0
+    mix, clear, glow = (tree.nodes.new('ShaderNode' + kind) for kind in ('MixShader', 'BsdfTransparent', 'Emission'))
+    tint = numpy.array((1, 0.5, 0.25))
+    mix.inputs[0].default_value, glow.inputs['Strength'].default_value = 0.25, 2
+    clear.inputs['Color'].default_value = (*tint, 1)
+    tree.links.new(clear.outputs[0], mix.inputs[1]), tree.links.new(glow.outputs[0], mix.inputs[2])
+    tree.links.new(mix.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+    lamp = add(bpy.data.lights.new('glowing lamp', 'AREA'), (0, 0, 1), (math.pi, 0, 0))  # Up
+    lamp.data.size, lamp.data.energy = 1, 5
+    layer, out = scene.view_layers[0], scene.render.image_settings
+    out.media_type, scene.render.filepath = 'MULTI_LAYER_IMAGE', bpy.app.tempdir + 'glowing.exr'
+    out.exr_codec, out.color_depth, out.use_exr_interleave = 'NONE', '32', True
+    def told(emission=True, depth=False):  # The middle's mean of the pass, if asked, of the picture and of Depth's
+        layer.use_pass_emit, layer.use_pass_z = emission, depth
+        bpy.ops.render.render(write_still=True)
+        read = {name.split('.', 1)[1]: x[16:-16, 16:-16].mean() for name, x in layers(scene.render.filepath).items()}
+        return [numpy.array([read[f'{name}.{c}'] for c in 'RGB']) if f'{name}.R' in read else None for name in (
+            'Emission', 'Combined')] + [read.get('Depth.Z')]
+    background = scene.world.node_tree.nodes['Background'].inputs['Strength']
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for tag, restir, paths, light_paths in (('plain', False, 1, False), ('paths', False, 2, False), ('restir', True,
+                1, False), ('bidirectional', False, 1, True)):
+            scene.flex_samples, scene.flex_restir, scene.flex_paths = 64, restir, paths
+            scene.flex_light_paths, scene.render.film_transparent = light_paths, tag == 'paths'
+            background.default_value = 1
+            lamp.hide_render = True
+            for case, shown, dispersion, due in (('floor', (), 0, 0.5), ('pane', (pane,), 0, 0.5 + 0.375 * tint), (
+                    'glass', (block,), 0, 0), ('pane, glass', (pane, block), 0, 0.5), ('pane, prism', (pane, block), 1, 0.5)):
+                pane.hide_render, block.hide_render = pane not in shown, block not in shown
+                glass.inputs['Transmission Dispersion Scale'].default_value = dispersion
+                seen, picture, _ = told()
+                print('EMISSION', preferences.device, tag, case, seen, 'of', due, 'picture', picture, flush=True)
+                assert numpy.allclose(seen, due, 0.01, 1e-5) and (picture > seen + 0.01).all(), ('emission',
+                    preferences.device, tag, case, seen, due)
+            none, bare, _ = told(False)
+            assert none is None and numpy.allclose(bare, picture, 1e-4), ('picture', preferences.device, tag, bare)
+            both, picture, depth = told(depth=True)  # One plane holds both: the pane, which covers
+                # 1 - 0.75 (1 + 0.5 + 0.25) / 3 = 0.5625, over the layer's threshold, lies 2 below
+            assert numpy.allclose(both, seen, 1e-3) and abs(depth / 2 - 1) < 1e-4, ('Depth beside',
+                preferences.device, tag, both, depth)
+            pane.hide_render = block.hide_render = True
+            lamp.hide_render, background.default_value, floor.inputs['Emission Strength'].default_value = False, 0, 0
+            floor.inputs['Base Color'].default_value, floor.inputs['Specular IOR Level'].default_value = (0, 0, 0, 1), 0
+            seen, picture, _ = told()
+            print('EMISSION', preferences.device, tag, 'lamp', seen, 'picture', picture, flush=True)
+            assert seen.min() > 0 and numpy.allclose(seen, picture, 1e-3), ('lamp', preferences.device, tag, seen,
+                picture)
+            floor.inputs['Emission Strength'].default_value = 0.5
+            floor.inputs['Base Color'].default_value, floor.inputs['Specular IOR Level'].default_value = (0.8, 0.8, 0.8,
+                1), 0.5
+    preferences.device, os.environ['FLEX_WAVE'], waved, untapped = 'OPTIX', '1', [], flex.Flex.answer
+    def counted(self, *args, **named):  # Each answer, and the samples its render waved
+        result = untapped(self, *args, **named)
+        waved.append(self.waved)
+        return result
+    flex.Flex.answer, lamp.hide_render, background.default_value = counted, True, 1
+    pane.hide_render, pane.location.x, scene.flex_light_paths, scene.flex_samples = False, 4, False, 256
+    scene.render.use_persistent_data, layer.use_pass_emit, began = True, True, time.time()
+    while not waved or waved[-1] < 128 and time.time() - began < 180:  # Until the wave module's compiled
+        bpy.ops.render.render(write_still=True)
+        time.sleep(1)
+    read = {name.split('.', 1)[1]: x for name, x in layers(scene.render.filepath).items()}
+    halves = [numpy.array([read[f'Emission.{c}'][16:-16, at].mean() for c in 'RGB']) for at in (numpy.s_[6:28],
+        numpy.s_[36:58])]
+    print('EMISSION waved', waved[-1], halves, flush=True)
+    assert waved[-1] >= 128 and numpy.allclose(halves, (numpy.full(3, 0.5), 0.5 + 0.375 * tint), 0.01), ('waves',
+        waved[-1], halves)
+    flex.Flex.answer, scene.render.use_persistent_data = untapped, False
+    del os.environ['FLEX_WAVE']
+    scene, preferences.device = kept, device
+    bpy.context.window.scene = scene
+glowing()
