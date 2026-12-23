@@ -4501,21 +4501,25 @@ class Flex(bpy.types.RenderEngine):
             positions = numpy.array([[vertex.co for vertex in face.verts] for face in cube.faces], 'f')
             normals = numpy.array([[face.normal] * 3 for face in cube.faces], 'f')
             cube.free()
+            # Varying or emitting, tracked by its majorant cells as an object's; its generated points then the world's
+            # own, as Blender's, and it the parent of the volumes in it, which leaving them enters
+            boxes = dict.fromkeys(('POSITION', 'OBJECT', 'GENERATED'), (low, high))
+            kind, i = medium(box, boxes), -2 ** 31  # Apart from the objects' indices and their strands'
+            media = (*(low + high) / 2, *(high - low) / 2), kind
+            if kind:
+                media, centers[i] = ((0.5,) * 6, kind, *(sum(map(len, majorants)),) * (kind > 0)), ((low + high) / 2,
+                    False, numpy.inf)
+                varying.add(i), kind > 0 and majorants.append(majorant_cells([box], boxes, Matrix.Identity(4)))
             entry, index = (sum(map(len, columns[0])), len(positions), True), numpy.zeros(len(positions), 'i')
-            for column, array in zip(columns, (positions, normals, (positions - low) / (high - low), positions,
-                *(numpy.zeros((len(positions), 3, n), 'f') for n in (2, 4, 4)), index)): column.append(array)
+            for column, array in zip(columns, (positions, normals, positions if kind else (positions - low) / (high
+                - low), positions, *(numpy.zeros((len(positions), 3, n), 'f') for n in (2, 4, 4)), index)):
+                column.append(array)
             ob = types.SimpleNamespace(name=box.name, type='MESH', visible_camera=True, visible_shadow=True,
                 color=(1, 1, 1, 1), pass_index=0, material_slots=[types.SimpleNamespace(material=box)])
             materials.append(tabled([rows[box]], ob)[index])
-            if (kind := medium(box, {'POSITION': (low, high), 'OBJECT': (low, high), 'GENERATED': (numpy.zeros(3),
-                    numpy.ones(3))})):
-                raise ValueError(f"Flex: the volume of world '{box.name}' varies or emits; a world's volume must be "
-                    'homogeneous and emit nothing')
-            i = -2 ** 31  # Apart from the objects' indices and their strands'
             volumes[i] = BVHTree.FromPolygons(positions.reshape(-1, 3).tolist(),
                 numpy.arange(len(positions) * 3).reshape(-1, 3).tolist()), 0
-            record(i, types.SimpleNamespace(is_instance=False, matrix_world=Matrix.Identity(4)), ob, entry,
-                media=((*(low + high) / 2, *(high - low) / 2), kind))
+            record(i, types.SimpleNamespace(is_instance=False, matrix_world=Matrix.Identity(4)), ob, entry, media)
         # Update on stdin: slot count; per slot its first triangle and triangle count, then its arrays as in a scene, its
         # object's info and its transform's rows and adjugate; then the lamps moved: their count, each its number, rows
         if moved:
