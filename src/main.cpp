@@ -71,9 +71,26 @@ enum { SCENE, REQUEST, UPDATE, STEPS };
 // The wave module's registers a thread: less of the walk's state spills; the native helper's compile of it alike
 constexpr unsigned WAVE_REGISTERS = 192;
 
-// Whether an op set traces ambient occlusion, whose step two built-in PTXs alone hold (Makefile): a stand-in, which is
-// then the scene's own module too, and a bidirectional one; none regenerates or waves, as its native ones do
-inline bool occludes(const Params& params) { return params.ops[OCCLUSION >> 6] >> (OCCLUSION & 63) & 1; }
+// Whether an op set holds an op. Ambient occlusion's step three built-in PTXs alone hold (Makefile): a stand-in, which is
+// then the scene's own module too, one beside a caster's mapped normal and a bidirectional one; none regenerates or
+// waves, as its native ones do
+inline bool has(const Params& params, unsigned op) { return params.ops[op >> 6] >> (op & 63) & 1; }
+inline bool occludes(const Params& params) { return has(params, OCCLUSION); }
+inline bool mapped(const Params& params) { return has(params, MAPPED_CASTER); } // By programs of its derivatives alone
+// The PTX built in for an op set's module, extended or not, its stand-in if quick
+inline std::string_view builtIn(const Params& params, bool rare, bool quick) {
+    const auto text = [](const unsigned char* ptx, unsigned length) {
+        return std::string_view((const char*)ptx, length);
+    };
+    if (mapped(params) && occludes(params))
+        return text(build_mapped_standin_occlusion_ptx, build_mapped_standin_occlusion_ptx_len);
+    if (mapped(params)) return text(build_mapped_ptx, build_mapped_ptx_len);
+    if (occludes(params)) return text(build_extended_standin_occlusion_ptx, build_extended_standin_occlusion_ptx_len);
+    if (quick || has(params, DEEP)) // Whose programs need the stand-in's larger memory
+        return rare ? text(build_extended_standin_ptx, build_extended_standin_ptx_len)
+            : text(build_standin_ptx, build_standin_ptx_len);
+    return rare ? text(build_extended_ptx, build_extended_ptx_len) : text(build_shaders_ptx, build_shaders_ptx_len);
+}
 inline std::string cacheDirectory() { // OptiX's
     const char* set = std::getenv("OPTIX_CACHE_PATH");
     return set ? set : "/var/tmp/OptixCache_" + std::string(getpwuid(getuid())->pw_name);
@@ -239,11 +256,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         std::string ptxs[5] = {read(argv[4]), read(argv[4] + std::string(".regen")), std::string(
             (const char*)(rare ? build_extended_regen_ptx : build_regen_ptx), rare ? build_extended_regen_ptx_len
             : build_regen_ptx_len), read(argv[4] + std::string(".wave"))};
-        if (argv[3][2] == '1') ptxs[4].assign((const char*)(rare ? build_extended_ptx : build_shaders_ptx),
-            rare ? build_extended_ptx_len : build_shaders_ptx_len); // The scene's own
         const Params words{{std::strtoull(argv[5], nullptr, 10), std::strtoull(argv[6], nullptr, 10)}};
-        if (occludes(words) && !ptxs[4].empty())
-            ptxs[4].assign((const char*)build_extended_standin_occlusion_ptx, build_extended_standin_occlusion_ptx_len);
+        if (argv[3][2] == '1') ptxs[4] = builtIn(words, rare, false); // The scene's own
         if (!*argv[2] && mode || occludes(words)) ptxs[2].clear(); // A ReSTIR view regenerates none
         const OptixModuleCompileBoundValueEntry bound[] = {{0, sizeof(words.ops), &words},
             {offsetof(Params, restir), sizeof(mode), &mode}};
@@ -303,11 +317,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             const OptixModuleCompileBoundValueEntry bound{0, sizeof(params.ops), &params};
             const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
             OptixModule module;
-            const bool step = occludes(params);
-            CHECK(optixModuleCreate(context, &options, &compile, (const char*)(step
-                ? build_extended_standin_occlusion_ptx : rare ? build_extended_standin_ptx : build_standin_ptx), step
-                ? build_extended_standin_occlusion_ptx_len : rare ? build_extended_standin_ptx_len
-                : build_standin_ptx_len, nullptr, nullptr, &module));
+            const std::string_view ptx = builtIn(params, rare, true);
+            CHECK(optixModuleCreate(context, &options, &compile, ptx.data(), ptx.size(), nullptr, nullptr, &module));
             CHECK(optixModuleDestroy(module));
         }
         std::vector<std::string> sets = recentSets(); // As scenes opened meanwhile left them
@@ -475,7 +486,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             workers.changed.notify_all();
         }
     }).detach();
-    const auto has = [](const Params& params, unsigned op) { return params.ops[op >> 6] >> (op & 63) & 1; };
     const auto extended = [](const Params& params) { // Varying media, strands or hair, the steps after MEDIUM, a
         return params.ops[MEDIUM >> 6] >> (MEDIUM & 63) & 15 // panoramic camera, a script reading its hit's
             || params.ops[PANORAMA >> 6] >> (PANORAMA & 63) & 1 // triangle or a rarer noise: the extended PTX alone
@@ -491,28 +501,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             || params.ops[THIN >> 6] >> (THIN & 63) & 1 // Or a frosted sheet
             || params.ops[MANIFOLD >> 6] >> (MANIFOLD & 63) & 1;
     };
-    const auto mapped = [](const Params& params) { // A caster of a mapped normal: programs with its derivatives
-        return params.ops[MAPPED_CASTER >> 6] >> (MAPPED_CASTER & 63) & 1;
-    };
     const auto begin = [&](Tier& tier) { // Its module created: its compile's first task
         const OptixModuleCompileBoundValueEntry bound{0, sizeof(tier.params.ops), &tier.params}; // Not the noise side
         const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
         OptixTask first;
-        const bool rare = extended(tier.params);
-        const bool step = occludes(tier.params);
-        const bool quick = tier.quick || has(tier.params, DEEP); // Whose programs need the stand-in's larger memory
-        const unsigned char* ptx[2][2] = {{build_shaders_ptx, build_standin_ptx}, {build_extended_ptx,
-            build_extended_standin_ptx}};
-        unsigned lengths[2][2] = {{build_shaders_ptx_len, build_standin_ptx_len}, {build_extended_ptx_len,
-            build_extended_standin_ptx_len}};
-        if (mapped(tier.params)) // Its own, of as much memory
-            ptx[1][0] = ptx[1][1] = build_mapped_ptx, lengths[1][0] = lengths[1][1] = build_mapped_ptx_len;
-        // Of both marks the step's, without caustics through mapped glass, until the scene's native one
-        if (step) ptx[1][0] = ptx[1][1] = build_extended_standin_occlusion_ptx; // Which alone has it, of as much
-        const unsigned length = step ? build_extended_standin_occlusion_ptx_len : lengths[rare][quick];
-        CHECK(optixModuleCreateWithTasks(context, &options, &compile, tier.ptx.empty()
-            ? (const char*)ptx[rare][quick] : tier.ptx.data(), tier.ptx.empty() ? length
-            : tier.ptx.size(), nullptr, nullptr, &tier.module, &first));
+        const std::string_view ptx = tier.ptx.empty() ? builtIn(tier.params, extended(tier.params), tier.quick)
+            : std::string_view(tier.ptx);
+        CHECK(optixModuleCreateWithTasks(context, &options, &compile, ptx.data(), ptx.size(), nullptr, nullptr, &tier.module, &first));
         return first;
     };
     const auto compiled = [&](OptixModule module) { // OptiX's disk cache holding it, it is so at once

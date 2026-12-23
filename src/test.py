@@ -10149,7 +10149,8 @@ for preferences.device in ('OPTIX', 'VULKAN'):
         print('SMOKE ABOVE GLASS', preferences.device, lamp.use_soft_falloff, *means, flush=True)
         assert numpy.isclose(*means, rtol=0.02), ('smoke above glass', preferences.device, lamp.use_soft_falloff, means)
 # So does glass whose normal an image maps, waves read cubically: on and off of one mean, at a sixteenth of the samples
-# on's noise between neighbouring pixels lower; a view wider than a tile, whose tiles leave no pixel out
+# on's noise between neighbouring pixels lower; a view wider than a tile, whose tiles leave no pixel out, also beside a
+# material that reads Ambient Occlusion, for which one built-in program holds both
 box.hide_render = bpy.data.objects['guesses sheet'].hide_render = True
 waved = shape('guesses waves', lambda bm: bmesh.ops.create_grid(bm, size=1, calc_uvs=True), (0, 0, 0.5))
 waved.inputs['Transmission Weight'].default_value, waved.inputs['Roughness'].default_value = 1, 0.05
@@ -10162,6 +10163,11 @@ slopes = numpy.stack((-0.1 * numpy.cos(2 * x + y), -0.1 * numpy.sin(2 * y - x), 
 slopes /= numpy.linalg.norm(slopes, axis=2, keepdims=True)
 read.image.pixels.foreach_set(numpy.dstack((slopes / 2 + 0.5, numpy.ones((64, 64)))).astype('f').ravel())
 read.image.update()
+recess = shape('guesses recess', lambda bm: bmesh.ops.create_grid(bm, size=0.1), (0, 0, -5))  # Below the floor
+recess.id_data.links.new(recess.id_data.nodes.new('ShaderNodeAmbientOcclusion').outputs['Color'],
+    recess.inputs['Base Color'])
+recess = bpy.data.objects['guesses recess']
+recess.hide_render = True
 scene.render.resolution_x = scene.render.resolution_y = 96
 for preferences.device in ('OPTIX', 'VULKAN'):
     means, noises = [], []
@@ -10171,6 +10177,12 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     print('MAPPED CAUSTIC', preferences.device, means, noises, flush=True)
     assert numpy.isclose(*means, rtol=0.02) and 0 < noises[1] < noises[0], ('caustic of a mapped normal',
         preferences.device, means, noises)
+    recess.hide_render = False
+    dimmed, recess.hide_render = render(size=96).mean(2), True
+    apart = numpy.abs(dimmed - pixels).reshape(4, 24, 4, 24).mean((1, 3)).max() / means[1]
+    print('MAPPED CAUSTIC beside occlusion', preferences.device, dimmed.mean(), apart, flush=True)
+    assert numpy.isclose(dimmed.mean(), means[1], rtol=0.02) and apart < 0.1, ('a mapped normal beside occlusion',
+        preferences.device, dimmed.mean(), means, apart)
 scene.render.resolution_x = scene.render.resolution_y = SIZE
 # Glass whose normal reads Is Shadow Ray exports and keeps its caustic, a path's; and 1.5 mm off the floor a bump's own
 # slope is met, a tilt of 0.3 that turns the lamp's light, not the third of it that half a step gives there

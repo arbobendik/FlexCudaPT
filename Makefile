@@ -52,9 +52,10 @@ SHADER_SOURCES := src/shaders/renderer.cu src/shaders/renderer.h src/shaders/ada
 build/%.ptx: $(SHADER_SOURCES)
 	mkdir -p build
 	$(NVCC) $(PTXFLAGS) $(if $(findstring extended,$*),-DEXTENDED) \
-		$(if $(findstring mapped,$*),-DEXTENDED -DMAPPED_CASTERS) $(if $(findstring standin,$*),-DSTANDIN) \
-		$(if $(findstring regen,$*),-DREGEN_MODULE) $(if $(findstring wave,$*),-DWAVE_MODULE) \
-		$(if $(findstring bdpt,$*),-DBDPT_MODULE) $(if $(findstring occlusion,$*),-DOCCLUSION_STEP) $< -o $@
+		$(if $(findstring mapped,$*),-DEXTENDED -DMAPPED_CASTERS) \
+		$(if $(findstring standin,$*),-DSTANDIN) $(if $(findstring regen,$*),-DREGEN_MODULE) \
+		$(if $(findstring wave,$*),-DWAVE_MODULE) $(if $(findstring bdpt,$*),-DBDPT_MODULE) \
+		$(if $(findstring occlusion,$*),-DOCCLUSION_STEP) $< -o $@
 build/noise.ptx: src/shaders/noise.cu $(SHADER_SOURCES)
 	mkdir -p build
 	$(NVCC) $(PTXFLAGS) $< -o $@ && printf '\0' >> $@
@@ -77,9 +78,9 @@ PTX += regen extended_regen
 PTX += wave extended_wave
 # The bidirectional raygen alone, a module of its own, compiled by a renderer only for a bidirectional view
 PTX += bdpt extended_bdpt
-# Both for scenes with ambient occlusion, whose step calls out of the shading: OptiX copies what calls or traces at each
+# Those of scenes with ambient occlusion, whose step calls out of the shading: OptiX copies what calls or traces at each
 # of its calls, so that the step in the extended ones made each walk ten times as long in every scene that takes them
-PTX += extended_standin_occlusion extended_bdpt_occlusion
+PTX += extended_standin_occlusion extended_bdpt_occlusion mapped_standin_occlusion
 # A file's bytes as an array of the name and their count, as xxd -i declares them, but left to the assembler: as numbers,
 # the shaders took the compiler 12 GB
 EMBED = printf 'extern unsigned char $1[];\nunsigned $1_len = %u;\n__asm__(".pushsection .rodata\\n.balign 16\\n$1: \
@@ -126,6 +127,8 @@ build/vulkan/shaders.h: src/shaders/renderer.slang src/shaders/renderer.h src/sh
 	printf '#define build_extended_standin_ptx_len build_extended_ptx_len\n' >> $@
 	printf '#define build_extended_standin_occlusion_ptx build_extended_ptx\n' >> $@ # Nor of ambient occlusion's
 	printf '#define build_extended_standin_occlusion_ptx_len build_extended_ptx_len\n' >> $@
+	printf '#define build_mapped_standin_occlusion_ptx build_mapped_ptx\n' >> $@
+	printf '#define build_mapped_standin_occlusion_ptx_len build_mapped_ptx_len\n' >> $@
 	printf '#define build_extended_bdpt_occlusion_ptx build_extended_bdpt_ptx\n' >> $@
 	printf '#define build_extended_bdpt_occlusion_ptx_len build_extended_bdpt_ptx_len\n' >> $@
 	# The Scene the shaders read, member by member at renderer.h's offsets
