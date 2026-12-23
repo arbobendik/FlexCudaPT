@@ -1683,23 +1683,26 @@ float3 occluding(float3 toward, Surface surface) {
         used(COAT) ? surface.coat.z : 1.5f, used(COAT) ? surface.coat_tint : float3(1),
         used(COAT) ? surface.coat_normal : float3(0), 0), surface.coverage);
 }
-// Light the layer at a hit passes of a ray along toward, its surface as the ray sees it given
-[ForceInline] float3 throughLayer(Scene* scene, Hit hit, float3 n, float3 toward, Ray ray, Surface surface) {
-    float3 through = occluding(toward, surface);
+// A closure's weight at a hit seen along direction, by its program. Of a function of its own: NVIDIA's Vulkan driver
+// writes what a function returns over a structure it returned before, which is still read, so no surface is kept over
+// another shade(), nor a weight over its closure's
+[noinline] float closureWeight(Scene* scene, Hit hit, float3 n, float3 direction, Ray ray, uint program) {
+    return shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, direction, ray, false, program).emissive.x;
+}
+// Light the layer at a hit passes of a ray along toward where its material is a mix, which it tells: by each closure's
+// own IOR, times its weight, as the walk's closures each refract by their own. Asked before the layer's own surface is
+// shaded
+[ForceInline] bool throughClosures(Scene* scene, Hit hit, float3 n, float3 toward, Ray ray, out float3 through) {
+    through = float3(0);
     const uint program = scene.materials[key(scene, hit)].program;
-    if (used(CLOSURES) && (scene.ops[program].code & CODE) == CLOSURES) { // A mix's closures, each passing by its
-        through = float3(0); // own IOR, times its weight, as the walk's closures each refract by their own
-        for (uint k = 0; k < asuint(scene.ops[program].value.z); ++k) {
-            const Op closure = scene.ops[program + k];
-            // A value of its own: read where it was shaded, the SPIR-V build read it after the next shade() too,
-            // from its returned surface the material's had overwritten
-            const float weight = max(shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward,
-                ray, false, asuint(closure.value.y)).emissive.x, 0.0f);
-            if (weight > 0) through += occluding(toward, shade(scene, hit.instance, hit.triangle, hit.uv.x,
-                hit.uv.y, n, toward, ray, false, asuint(closure.value.x))) * weight;
-        }
+    if (!used(CLOSURES) || (scene.ops[program].code & CODE) != CLOSURES) return false;
+    for (uint k = 0; k < asuint(scene.ops[program].value.z); ++k) {
+        const Op closure = scene.ops[program + k];
+        const float weight = max(closureWeight(scene, hit, n, toward, ray, asuint(closure.value.y)), 0.0f);
+        if (weight > 0) through += occluding(toward, shade(scene, hit.instance, hit.triangle, hit.uv.x,
+            hit.uv.y, n, toward, ray, false, asuint(closure.value.x))) * weight;
     }
-    return through;
+    return true;
 }
 // A camera ray's Depth, as renderer.cu's depthOf
 float depthOf(Scene* scene, Domain dom) {
@@ -1713,8 +1716,9 @@ float depthOf(Scene* scene, Domain dom) {
         if (scene.threshold > 0 && (material.opaque & 1) == 0) {
             const float3 n = smoothNormal(scene, hit);
             const Ray ray = Ray(true, false, LOBE_NONE, 0, at);
-            const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, dir, ray);
-            const float3 through = throughLayer(scene, hit, n, dir, ray, surface);
+            float3 through;
+            if (!throughClosures(scene, hit, n, dir, ray, through)) through = occluding(dir, shade(scene, hit.instance,
+                hit.triangle, hit.uv.x, hit.uv.y, n, dir, ray));
             if (1 - (through.x + through.y + through.z) / 3 < scene.threshold) continue;
         }
         const float3 p = dom.x0 + dir * at - scene.camera.origin;
@@ -1787,14 +1791,19 @@ float depthOf(Scene* scene, Domain dom) {
         const float3 n = smoothNormal(scene, hit);
         const Ray shadowed = Ray(ray.camera && shadow, shadow, ray.lobe, ray.depth + 1 + (used(RAY_LENGTH)
             ? layers++ * 65536 : 0), occluder);
-        const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed);
-        if (within && encloses(scene, surface, hit.instance)) {
-            const Medium held = volume(surface);
-            transmitted = transmitted * passing(VkScene(scene), {held.scatter, held.extinction, held.g},
-                uint2(fills(scene, hit.instance, hit.triangle), NONE), from, toward, 0, at, state,
-                MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
+        if (within) { // Shaded for its medium alone, as media passed may shade others over it (closureWeight)
+            const Surface around = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed);
+            if (encloses(scene, around, hit.instance)) {
+                const Medium held = volume(around);
+                transmitted = transmitted * passing(VkScene(scene), {held.scatter, held.extinction, held.g},
+                    uint2(fills(scene, hit.instance, hit.triangle), NONE), from, toward, 0, at, state,
+                    MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
+            }
         }
-        transmitted = transmitted * throughLayer(scene, hit, n, toward, shadowed, surface);
+        float3 through;
+        const bool mixed = throughClosures(scene, hit, n, toward, shadowed, through);
+        const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed);
+        transmitted = transmitted * (mixed ? through : occluding(toward, surface));
         if (encloses(scene, surface, hit.instance)) {
             medium = !leaves ? volume(surface) : veil != 0 ? NO_MEDIUM : outside(scene, hit, from + toward * at);
             filling.x = !leaves ? fills(scene, hit.instance, hit.triangle) : veil != 0 ? NONE : outsideFills(scene, hit);
@@ -2123,22 +2132,25 @@ struct VkScene : IScene {
             depth == 0 ? raster : float2(-1, -1));
         const float3 position = fcpt.hitPosition(scene, scene.vertices, at);
         if (used(RAY_LENGTH)) ray.length = length(position - origin);
-        FKSurface surface = walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
-            ray), position, init_random_state, dir, hit.distance);
         const uint program = scene.materials[key(scene, at)].program;
+        uint first = 0, count = 0;
+        // Its closures before its own surface, which closures shaded after it wrote over (closureWeight)
         if (used(CLOSURES) && (scene.ops[program].code & CODE) == CLOSURES) {
-            surface.closure_offset = closureFirst, surface.closure_count = asuint(scene.ops[program].value.z);
+            first = closureFirst, count = asuint(scene.ops[program].value.z);
 #ifdef BDPT_ENTRY // A light path's vertex's into the invocation's second slots, past every invocation's first, so
             // that the camera path's vertex keeps its own meanwhile
-            if (light) surface.closure_offset += launch.width * launch.height * launch.depth * scene.closureCount;
+            if (light) first += launch.width * launch.height * launch.depth * scene.closureCount;
 #endif
-            for (uint k = 0; k < surface.closure_count; ++k) {
+            for (uint k = 0; k < count; ++k) {
                 const Op closure = scene.ops[program + k];
-                scene.closures[surface.closure_offset + k] = {walkMaterial(shade(scene, at.instance, at.triangle, at.uv.x,
-                    at.uv.y, n, dir, ray, false, asuint(closure.value.x))), shade(scene, at.instance, at.triangle,
-                    at.uv.x, at.uv.y, n, dir, ray, false, asuint(closure.value.y)).emissive.x};
+                scene.closures[first + k].weight = closureWeight(scene, at, n, dir, ray, asuint(closure.value.y));
+                scene.closures[first + k].material = walkMaterial(shade(scene, at.instance, at.triangle, at.uv.x,
+                    at.uv.y, n, dir, ray, false, asuint(closure.value.x)));
             }
         }
+        FKSurface surface = walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
+            ray), position, init_random_state, dir, hit.distance);
+        surface.closure_offset = first, surface.closure_count = count;
         // Bumps stand for their relief, those of a mix where no closure passes light or is metal
         if (reliefUsed() && any(surface.smooth_n != n) && !(used(HAIR) && dot(surface.hair, surface.hair) > 0)) {
             surface.relief_n = n;
