@@ -1667,10 +1667,10 @@ def vector_transform(node, inputs, index):
     v, kind, spaces = inputs[0], ('POINT', 'VECTOR', 'NORMAL').index(node.vector_type), (node.convert_from,
         node.convert_to)
     camera = lambda v, mode: normalize(('TRANSFORM', v, mode)) if kind == 2 else ('TRANSFORM', v, mode)
-    if spaces[0] == 'CAMERA' != spaces[1]: v = camera(v, 8 + min(kind, 1))  # Into the world
+    if spaces[0] == 'CAMERA' != spaces[1]: v = camera(upright(v), 8 + min(kind, 1))  # Into the world
     if spaces[0] == 'OBJECT' != spaces[1]: v = 'TRANSFORM', v, kind
     if spaces[1] == 'OBJECT' != spaces[0]: v = 'TRANSFORM', v, 3 + kind  # Out of it
-    if spaces[1] == 'CAMERA' != spaces[0]: v = camera(v, 6 + min(kind, 1))
+    if spaces[1] == 'CAMERA' != spaces[0]: v = upright(camera(v, 6 + min(kind, 1)))
     return v
 
 def vector_rotate(node, inputs, index):  # Of a vector rotate node about its center, as Cycles'
@@ -1843,12 +1843,17 @@ def transform(matrix, point):  # The point by the affine matrix
 def facing(normal):  # Turned toward the incoming direction on the backs of faces, as Cycles' shading normals
     return 'MULTIPLY', normal, ('SUBTRACT', 1, ('MULTIPLY', ('BACKFACING',), 2))
 
+MIRRORED = [False]  # Whether the scene is being exported for a camera mirrored by a negative scale
+def upright(point, up=0):  # A point the renderer reads in its camera, which a mirrored one has upside down (ask()), as
+    # the scene's camera has it, up the height of what it lies in: a window's 1
+    return ('ADD', ('MULTIPLY', point, numpy.array((1.0, -1, 1))), numpy.array((0.0, up, 0))) if MIRRORED[0] else point
+
 def coordinates(node, inputs, index):  # Of a texture coordinate node, as Cycles'
     if index == 3: return transform(node.object.matrix_world.inverted(), ('POSITION',)) if node.object else ('OBJECT',)
     reflection = 'SUBTRACT', ('MULTIPLY', facing(('NORMAL',)), ('MULTIPLY', ('DOT_PRODUCT', facing(('NORMAL',)),
         ('INCOMING',)), 2)), ('INCOMING',)
-    return {0: ('GENERATED',), 1: ('TRANSFORM', facing(('NORMAL',)), 5), 4: ('CAMERA_POINT',), 5: ('WINDOW',),
-        6: reflection}.get(index) or resolve(node.outputs[index])
+    return {0: ('GENERATED',), 1: ('TRANSFORM', facing(('NORMAL',)), 5), 4: upright(('CAMERA_POINT',)),
+        5: upright(('WINDOW',), 1), 6: reflection}.get(index) or resolve(node.outputs[index])
 
 # Of a bump node: the normal bent by the gradient of its height, there and at points along the triangle, whatever
 # filter width, as Cycles'
@@ -1998,7 +2003,7 @@ NODES = {'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs
     'SEPXYZ': lambda node, inputs, index: ('DOT_PRODUCT', inputs[0], numpy.eye(3)[index]),
     'COMBXYZ': lambda node, inputs, index: vector(*inputs),
     'MAPPING': mapping, 'VECTOR_ROTATE': vector_rotate, 'VECT_TRANSFORM': vector_transform, 'TANGENT': tangent,
-    'TEX_COORD': coordinates, 'CAMERA': lambda node, inputs, index: (normalize(('CAMERA_POINT',)),
+    'TEX_COORD': coordinates, 'CAMERA': lambda node, inputs, index: (normalize(upright(('CAMERA_POINT',))),
         ('DOT_PRODUCT', ('CAMERA_POINT',), numpy.eye(3)[2]), length(('CAMERA_POINT',)))[index],
     'NEW_GEOMETRY': lambda node, inputs, index: {0: ('POSITION',), 1: facing(('NORMAL',)), 4: ('INCOMING',),
         6: ('BACKFACING',)}.get(index) or resolve(node.outputs[index]),
@@ -2302,7 +2307,7 @@ def depth(values):  # Of the values, the deepest step's depth from its deepest l
 def translated(node, inputs, scope=None):  # Of a Script node, its outputs by name as expressions of its inputs: its
     # main code run on expressions in order, its globals and attributes those of the scope (else a shading point's);
     # what that cannot express is refused by name
-    globals_, attributes = scope or (GLOBALS, ATTRIBUTES)
+    globals_, attributes = scope or (GLOBALS, {**ATTRIBUTES, 'NDC': upright(ATTRIBUTES['NDC'], 1)})
     if node.as_pointer() not in PROGRAMS: PROGRAMS[node.as_pointer()] = program(oso(node))
     symbols, steps, first = PROGRAMS[node.as_pointer()]
     def refused(what):
@@ -3488,7 +3493,7 @@ PANORAMAS = ('EQUIRECTANGULAR', 'EQUIANGULAR_CUBEMAP_FACE', 'MIRRORBALL', 'FISHE
 # over u and v, or a fisheye's field of view, focal length or polynomial and frame, zeros past them) and shift; a
 # custom camera's the number after them, its program's first step (lensing) and no shift
 CUSTOM = len(PANORAMAS) + 1
-def panorama(camera, width, height, lensing=0):
+def panorama(camera, width, height, lensing=0, mirrored=False):  # Of a mirrored one upside down, as ask() has it
     data = camera and camera.type == 'CAMERA' and camera.data
     if data and data.type == 'CUSTOM': return CUSTOM, lensing, *[0.0] * 9
     if not data or data.type != 'PANO': return 0, *[0.0] * 10
@@ -3498,10 +3503,13 @@ def panorama(camera, width, height, lensing=0):
     across = data.sensor_fit == 'HORIZONTAL' or data.sensor_fit == 'AUTO' and width >= height
     fit = data.sensor_height if data.sensor_fit == 'VERTICAL' else data.sensor_width
     frame = (fit, fit * height / width) if across else (fit * width / height, fit)
+    low, high, bottom, top = (data.latitude_min, data.latitude_max, data.central_cylindrical_range_v_min,
+        data.central_cylindrical_range_v_max)
+    if mirrored: low, high, bottom, top = -high, -low, -top, -bottom
     ranges = {'EQUIRECTANGULAR': (data.longitude_min - data.longitude_max, -data.longitude_min,
-        data.latitude_min - data.latitude_max, math.pi / 2 - data.latitude_min), 'CENTRAL_CYLINDRICAL': (
+        low - high, math.pi / 2 - low), 'CENTRAL_CYLINDRICAL': (
         -data.central_cylindrical_range_u_min, -data.central_cylindrical_range_u_max,
-        data.central_cylindrical_range_v_min / radius, data.central_cylindrical_range_v_max / radius),
+        bottom / radius, top / radius),
         # Equidistant: its field of view across its circle stretched over the whole frame, two radii each way (an
         # ellipse on a non-square image)
         'FISHEYE_EQUIDISTANT': (data.fisheye_fov, 0, 2, 2),
@@ -3518,7 +3526,7 @@ def panorama(camera, width, height, lensing=0):
             'panorama is not supported')
     parameters = ranges[data.panorama_type]
     return PANORAMAS.index(data.panorama_type) + 1, *parameters, *[0.0] * (8 - len(parameters)), data.shift_x, \
-        data.shift_y
+        -data.shift_y if mirrored else data.shift_y
 
 def lens(camera):  # Its thin lens: radius in scene units, focus depth, blades, rotation and anamorphic ratio; an
     # orthographic one's radius 1 / (2 f-stop), its rays of one scene unit to one at every depth as of a focal length 1
@@ -3568,9 +3576,11 @@ def lensed(camera, width, height):
         'INTERNAL' else '', mode=data.custom_mode, filepath=data.custom_filepath, script=data.custom_shader,
         id_data=data, inputs=inputs, as_pointer=lambda: hash(script(data)))
     outputs = translated(stand, [numpy.array(v, 'd') if isinstance(v, tuple) or hasattr(v, '__len__') and not
-        isinstance(v, str) else v for v in values.values()], ({'P': ('POSITION',), 'N': sample}, attributes))
+        isinstance(v, str) else v for v in values.values()], ({'P': upright(('POSITION',), 1), 'N': sample},
+        attributes))
     surface = list(BLACK)
-    surface[0], surface[1], surface[4] = outputs['direction'], outputs['position'], outputs['throughput']
+    surface[0], surface[1] = upright(outputs['direction']), upright(outputs['position'])
+    surface[4] = outputs['throughput']
     return surface
 
 OUT_OF_MEMORY = 2, -2, 7807  # CUDA's, Vulkan's and OptiX's error where a device's memory is full
@@ -3643,6 +3653,9 @@ class Flex(bpy.types.RenderEngine):
         # its first triangle of a material filling it
         self.box = 2 ** 32 - 1  # The instance of the world's box, none without a world volume
         self.held = None  # Of the world's box: what it holds but the camera, and its extent
+        self.mirrored = False  # Whether the view last asked for is, by its camera's negative scale
+        self.upended = False  # Whether the scene last piped was exported for such a view
+        self.facing = None  # Whether a viewport's view is one, none of a render, whose scene's camera tells
         self.panoramic = False  # Whether the scene's camera is panoramic, which a step tells the renderer
         self.denoising = 0  # Its views' denoising (settings), whose guides steps tell the renderer to compile in
         self.manifold = 0  # Its views' starting guesses of caustics' specular manifold sampling, 0 where off
@@ -3780,8 +3793,10 @@ class Flex(bpy.types.RenderEngine):
             viewer.data.lens, viewer.data.sensor_width, viewer.data.sensor_height, viewer.data.sensor_fit,
             *(getattr(viewer.data.dof, k) for k in ('use_dof', 'focus_distance', 'aperture_fstop', 'aperture_ratio')),
             lens(thin(viewer))[1])  # Its focus object's depth too, which moves with it and with the camera
+        mirrored = vars(self).get('facing')
+        if mirrored is None: mirrored = bool(viewer) and stands.determinant() < 0
         same = visible == self.visible and not references & changed and panoramic == self.panoramic \
-            and custom == self.custom
+            and custom == self.custom and mirrored == self.upended
         # A camera that moved or changed changes no step, as each request carries it, unless it changed the world's box,
         # which holds its near plane's center: neither its object nor its data geometry
         near = viewer and viewer.type == 'CAMERA' and stands @ Vector((0, 0, -viewer.data.clip_start))
@@ -3827,7 +3842,8 @@ class Flex(bpy.types.RenderEngine):
             for image in images if image.source == 'FILE' and image.alpha_mode in ('STRAIGHT', 'CHANNEL_PACKED')
             and not (image.packed_file or image.has_data or image.is_dirty or image.use_multiview
             or image.use_deinterlace)})
-        self.panoramic, self.custom = panoramic, custom
+        self.panoramic, self.custom, self.upended = panoramic, custom, mirrored
+        MIRRORED[0] = mirrored
         scene = depsgraph.scene_eval
         SIDE['distance'] = scene.world.light_settings.distance if scene.world else 10  # Blender's default
         SIDE['film'] = depsgraph.scene.render.film_transparent
@@ -4888,13 +4904,20 @@ class Flex(bpy.types.RenderEngine):
         medium = next((self.slots[i][0] + first for i, first in held if i not in self.alone), 2 ** 32 - 1)
         alone = next((self.slots[i][0] + first for i, first in held if i in self.alone), 2 ** 32 - 1)  # Its own slot
         if self.process.poll() is not None: return  # Gone, as answer() finds
+        # The renderer looks along the cross product of the rays' directions per NDC y and x, which points backwards in
+        # a camera mirrored by a negative scale. It is asked for that camera upside down, one not mirrored: up, the
+        # blades' rotation and a panorama's heights turned over, whose picture answer() then reads from its other end
+        self.mirrored = mirrored = matrix.determinant() < 0
+        radius, focus, blades, rotation, ratio = lens(camera)
+        if mirrored: y, rotation = -y, -rotation
         # Request on stdin: sampling, launches, size, settings, the volume the camera is in, the world's box, whether
         # it traces bidirectionally, whether its film is transparent, whether it gives passes, the camera's origin and
         # its ray direction per NDC x, per NDC y and at the center (orthographic: the rays' offsets), then the thin lens
         # and whether orthographic, the near and far planes' depths, and its panorama.
         self.requests.write(struct.pack(f'<3I2f{7 + len(settings)}I20fI10f', REQUEST, *sampling, launches,
             width, height, *settings[:12], medium, alone, settings[12], self.box, *settings[13:], *matrix.translation,
-            *x, *y, *center, *lens(camera), ortho, near, far, *panorama(camera, width, height, self.lensing)))
+            *x, *y, *center, radius, focus, blades, rotation, ratio, ortho, near, far, *panorama(camera, width, height,
+            self.lensing, mirrored)))
         self.requests.flush()
 
     def answer(self, width, height, settings):
@@ -4912,7 +4935,8 @@ class Flex(bpy.types.RenderEngine):
         size = 16 * shown[0] * shown[1] * (2 if settings[15] else 1)  # Its passes after its sums
         if self.mapped is None or len(self.mapped) != size:
             self.mapped = mmap.mmap(self.shared.fileno(), size, access=mmap.ACCESS_READ)
-        sums, *self.told_passes = numpy.frombuffer(self.mapped, 'f').reshape(-1, shown[1], shown[0], 4)[:, ::-1]
+        sums, *self.told_passes = numpy.frombuffer(self.mapped, 'f').reshape(-1, shown[1], shown[0], 4)[
+            :, ::1 if self.mirrored else -1]
         return launched, sums
 
     # Says why the renderer stopped, by its last words, if any: its error and the MiB of the GPU's memory the scene
@@ -5072,10 +5096,14 @@ class Flex(bpy.types.RenderEngine):
         self.restart()
         configured = settings(depsgraph.scene, True, self.device, context.region.width, context.region.height)
         self.denoising, self.manifold = configured[5], configured[12]
+        self.facing = context.region_data.view_matrix.determinant() < 0
         self.start(depsgraph, True)  # A viewport's engine is kept
 
     def view_draw(self, context, depsgraph):  # Draws the viewport's view, after a few more samples while it lacks any
         if self.visible is None: return  # No scene piped to trace
+        if (context.region_data.view_matrix.determinant() < 0) != self.upended:  # In or out of a mirrored camera's view
+            self.view_update(context, depsgraph)  # without an update from Blender: the scene's programs turned over
+            if self.visible is None: return
         region = context.region
         scene = depsgraph.scene
         camera = context.space_data.camera if context.region_data.view_perspective == 'CAMERA' else None
