@@ -6852,7 +6852,7 @@ eyed()
 scene.render.views_format, scene.camera = 'STEREO_3D', bpy.data.objects['eyes between']
 for scene.camera.data.type, spherical in (('PANO', True), ('PANO', False), ('PERSP', True)):
     scene.camera.data.stereo.use_spherical_stereo = spherical
-    assert ('spherical stereo' in module['unread'](types.SimpleNamespace(scene=scene, mode='RENDER'), [], [])) == (
+    assert ('spherical stereo' in module['unread'](types.SimpleNamespace(scene=scene, mode='RENDER'))) == (
         spherical and scene.camera.data.type == 'PANO'), ('spherical stereo named', scene.camera.data.type, spherical)
 preferences.device = device
 # A panorama's Window coordinates are its u and v: under a world colored by them each pixel holds its own, on OptiX and
