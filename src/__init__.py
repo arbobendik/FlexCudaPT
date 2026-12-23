@@ -655,7 +655,9 @@ SLOPED = ('NORMAL', 'UV', 'POSITION', 'GENERATED', 'OBJECT', 'VERTEX_COLOR', 'VE
     'SELECT', 'TRANSFORM', 'NORMAL_MAP', 'NOISE', 'SHIFT', 'SHIFTED', 'BUMP',
     'IMAGE_LINEAR', 'IMAGE_CUBIC')
 SLOPES, SLOPE_SLOTS = 10, 4  # Values on the stack, and slots, it follows them through, as the shader's
-CASTER, MAPPED = 64, 256  # Marks of a material's faces: a caster of manifold sampling, one of a mapped or bumped normal
+# Marks of a material's faces: a caster of manifold sampling, one of a mapped or bumped normal, one not covering whole
+CASTER, MAPPED, VEILED = 64, 256, 512
+CASTER_ROUGHNESS = 0.01, 0.15  # Of a caster whose roughness varies: under the least, a facet's tilt is lost in rounding
 READ_COSTS = {'IMAGE_LINEAR': 5, 'IMAGE_CUBIC': 17}  # Texel fetches of the reads a unit over UV space may take
 # Largest change of an expression of math on the point inputs per unit of one of them, as its derivative halfway along
 # all, the noises in it held (their frequencies count of their own); infinite unless it's a function of the inputs
@@ -1046,6 +1048,9 @@ def bounds(expression, boxes, memo):
 # such a volume under that bound and no guess; of one emitting, at least as many collisions across its points as
 # GLOW_COLLISIONS, as each gathers its emission
 GLOW_COLLISIONS = 4
+def spanned(expression):  # The least and the largest value a scalar can have, whatever the point, in a float
+    return [numpy.float32(x[0]) for x in bounds(expression, {}, {})]
+
 def limitless(material, boxes):  # Of such a volume, the first node of no largest value of those it is made of, as words
     def first(socket):  # Its node where its value is limitless and none of its inputs' is
         link = fed(socket)
@@ -4002,14 +4007,15 @@ class Flex(bpy.types.RenderEngine):
             solid = opaque and scalar(5) == 0 and not any(len(surface) > k and marks(surface[k], name)
                 for k, name in ((13, 'TRANSLUCENT'), (20, 'HAIR')))
             # A caster of manifold sampling, whose paths through it the walk drops for SMS's: only where SMS evaluates
-            # the very BSDF the walk would there, whatever the point: one closure covering whole, of transmission,
-            # ior, dispersion and low roughness constant, isotropic and uncoated, its normal its mesh's or mapped or bumped
-            # by steps the renderer differentiates, reading of the Light Path the camera's and shadow rays' flags and the
-            # ray's length alone: SMS sums x's lobes, their kinds; as paths meet it, whatever shadow rays do
+            # the very BSDF the walk would there, whatever the point: one closure, whole or by a share, of transmission,
+            # ior and dispersion constant, of low roughness, isotropic and uncoated, its normal its mesh's or mapped or
+            # bumped by steps the renderer differentiates, reading of the Light Path the camera's and shadow rays' flags
+            # and the ray's length alone: SMS sums x's lobes, their kinds; as paths meet it, whatever shadow rays do
             if any(e[0] == 'LIGHT_PATH' and e[1] == 1 for e in walked(surface)):
                 surface, plain = met(surface, 0), met(plain, 0)
-            glassy = (not prefix and scalar(9) == 1 and scalar(5) not in (None, 0) and scalar(6) not in (None, 1)
-                and scalar(3) is not None and scalar(3) <= 0.15 and isinstance(surface[0], tuple)
+            glassy = (not prefix and scalar(9) != 0 and scalar(5) not in (None, 0) and scalar(6) not in (None, 1)
+                and spanned(plain[3])[1] <= CASTER_ROUGHNESS[1] and (scalar(3) is not None
+                or spanned(plain[3])[0] >= CASTER_ROUGHNESS[0]) and isinstance(surface[0], tuple)
                 and not (len(surface) > 16 and marks(surface[16], 'ANISOTROPIC'))
                 and not (len(surface) > 25 and marks(surface[25], 'COAT'))
                 and not any(e[0] == 'LIGHT_PATH' and e[1] not in (0, 1, 8) or e[0] == 'DISPERSION' and isinstance(
@@ -4029,7 +4035,7 @@ class Flex(bpy.types.RenderEngine):
                 if sloped: ops[end] = (ops[end][0] | LAST, *ops[end][1:])
             caster = glassy and (unbent or sloped)
             return hints[first], first, int(opaque) | (CASTER * int(caster)) | (128 * int(solid)) | (
-                MAPPED * int(sloped))
+                MAPPED * int(sloped)) | (VEILED * int(caster and scalar(9) != 1))
         rows = {None: program(GRAY)}  # Rows of the surface each material renders; an empty slot renders gray
         subsurface = set()  # Materials whose subsurface scattering asked for their object's closedness: on open objects
         variant = lambda material: (material, None) if material in subsurface and not SEALING['closed'] else material
@@ -4570,7 +4576,7 @@ class Flex(bpy.types.RenderEngine):
         materials += [[(*world[:2], 0, 0, world[1])], *lit]
         self.lensing = program(lensed(viewer, *resolution))[1] if custom else 0  # The custom camera's, run per sample
         has_caster = any(int(row[2]) & 64 for row in rows.values())
-        has_mapped = any(int(row[2]) & MAPPED for row in rows.values())
+        has_mapped = any(int(row[2]) & (MAPPED | VEILED) for row in rows.values())
         shape = [op[0] for op in ops + aside[0]], [(row[1], row[2], row[0] > 0, *row[3:]) for row in rows.values()], \
             textures
         self.rays = any(op[0] & CODE == CODES['LIGHT_PATH'] and push[1] != SHADOW_RAY  # Read past Is Shadow Ray

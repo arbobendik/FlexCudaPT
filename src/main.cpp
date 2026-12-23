@@ -1127,7 +1127,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             hasManifold = std::any_of(loaded.materials.begin(), loaded.materials.end(),
                 [](const Material& m) { return (m.opaque & MANIFOLD_CASTER) != 0; });
             hasMapped = std::any_of(loaded.materials.begin(), loaded.materials.end(),
-                [](const Material& m) { return (m.opaque & MAPPED) != 0; });
+                [](const Material& m) { return (m.opaque & (MAPPED | VEILED)) != 0; });
             if (!scene.noiseSize) noised(512); // Its prepass, the first scene's: the default side, or a request's later
             // The piped texels in a buffer of so many: the room past them, zeroed, or none
             const auto room = [&](size_t texels) {

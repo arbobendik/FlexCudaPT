@@ -2384,8 +2384,8 @@ def casting(manifold=1):  # The sheet's marks as a caster and as one of a bent n
     engine = exported(manifold=manifold)
     steps = engine.requests.getvalue()
     codes = numpy.frombuffer(steps, '<u4', 4 * struct.unpack('<11I', steps[:44])[2], 44)[::4]
-    return max(int(row[1]) & (flex.CASTER | flex.MAPPED) for row in engine.shape[1]), [[*flex.OPS][c & 255]
-        for c in codes if c & flex.LAST]
+    return max(int(row[1]) & (flex.CASTER | flex.MAPPED | flex.VEILED) for row in engine.shape[1]), [
+        [*flex.OPS][c & 255] for c in codes if c & flex.LAST]
 assert casting() == (flex.CASTER | flex.MAPPED, ['BUMP']), 'bumped glass a caster'
 assert casting(0) == (0, []), 'bumped glass as any surface with caustics off'
 links.new((mapping := nodes.new('ShaderNodeNormalMap')).outputs['Normal'], principled.inputs['Normal'])
@@ -2395,6 +2395,16 @@ assert casting() == (flex.CASTER | flex.MAPPED, ['NORMAL_MAP']), 'glass of a nor
 waves.interpolation = 'Closest'
 assert casting() == (0, []), 'glass of a normal map in steps no caster'
 links.new(bump.outputs['Normal'], principled.inputs['Normal'])
+# Of a painted roughness a caster where all of it is low, but not 0 in places; and half covered
+rough = principled.inputs['Roughness']
+for low, high, caster in ((0.01, 0.15, True), (0.02, 0.3, False), (0, 0.1, False)):
+    waves.image.pixels.foreach_set(numpy.tile([low, low, low, 1, high, high, high, 1], 32).astype('f'))
+    waves.image.update(), links.new(waves.outputs['Color'], rough)
+    assert (casting()[0] == flex.CASTER | flex.MAPPED) == caster, ('glass of a painted roughness', low, high)
+links.remove(rough.links[0])
+principled.inputs['Alpha'].default_value = 0.5
+assert casting()[0] == flex.CASTER | flex.MAPPED | flex.VEILED, 'glass half covered a caster marked so'
+principled.inputs['Alpha'].default_value = 1
 principled.inputs['Transmission Weight'].default_value = 0
 assert casting() == (0, []), 'bumped diffuse sheet no caster'
 principled.inputs['Transmission Weight'].default_value = 1

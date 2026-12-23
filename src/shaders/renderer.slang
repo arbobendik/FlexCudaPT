@@ -60,9 +60,9 @@ struct Surface {
     float anisotropy, anisotropic_rotation; float3 tangent, glow, hair; float phase, velvet; float3 toon;
     float dispersion; float3 coat, coat_tint, coat_normal;
 };
-// Visibility bit of shadow rays; bits 6, 7 and 8 of SceneMaterial.opaque mark casters, surfaces passing no light and
-// casters whose normal is mapped
-static const uint SHADOWS = 1, MANIFOLD_CASTER = 64, SOLID = 128, MAPPED = 256;
+// Visibility bit of shadow rays; bits 6 to 9 of SceneMaterial.opaque mark casters, surfaces passing no light,
+// casters whose normal is mapped and those covering less than whole
+static const uint SHADOWS = 1, MANIFOLD_CASTER = 64, SOLID = 128, MAPPED = 256, VEILED = 512;
 static const uint LOBE_SAMPLED = 7; // The lobe of a light's sample, of no kind of ray, nor a camera's
 static const uint BLOCKERS = 4; // Visibility bit of instances whose every triangle blocks shadow rays
 struct SceneMaterial { float emitted; uint program, hidden, opaque, emission; };
@@ -2058,6 +2058,10 @@ struct VkScene : IScene {
         return float3x3(normal[0], normal[1], normal[2]);
     }
     [ForceInline] bool manifoldNormalUsed() { return NORMALS_SLOPED; }
+    [ForceInline] bool manifoldVeilsUsed() { return NORMALS_SLOPED; }
+    bool manifoldVeils(FKHit hit) { // Whether a caster may cover less than whole
+        return NORMALS_SLOPED && (scene.materials[key(scene, nativeHit(hit))].opaque & VEILED) != 0;
+    }
     // A caster's mapped normal and its derivatives along the hit's barycentrics and the length of the segment arriving,
     // shaded at the hit as shade() of a triangle, shade<true>; of casters whose normal is mapped (MAPPED), else none
     float4x4 manifoldNormal(FKHit hit, float arriving) {

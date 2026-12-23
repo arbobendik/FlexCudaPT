@@ -53,6 +53,8 @@ static __device__ float4 fcptHairTexel(unsigned image, float2 uv);
 static __device__ __forceinline__ bool fcptManifoldUsed();
 static __device__ SlangMatrix<float, 3, 3> fcptWorldNormals(unsigned instance, unsigned triangle);
 static __device__ __forceinline__ bool fcptManifoldNormalUsed();
+static __device__ __forceinline__ bool fcptManifoldVeilsUsed();
+static __device__ __forceinline__ bool fcptManifoldVeils(FKHit hit);
 static __device__ SlangMatrix<float, 4, 4> fcptManifoldNormal(FKHit hit, float length);
 static __device__ bool fcptIsManifoldCaster(FKHit hit);
 static __device__ unsigned fcptManifoldMaterial(FKHit hit);

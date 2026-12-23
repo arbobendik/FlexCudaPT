@@ -137,8 +137,10 @@ struct BSDFMaterial {
 // through, the triangle's instance in the bits above: 2^31 of them, 8 times what one OptiX acceleration structure takes.
 // Opaque ones block shadow rays whatever the point; bit 1 marks a surface they pass whole, its instance outside their
 // mask, bit 2 a light whose shadow rays pass all. Light sampling shades the program of its emission alone.
-// Bit 6 marks casters, bit 7 surfaces passing no light whatever the point, bit 8 casters whose normal is mapped
-constexpr unsigned SHADOWS = 1, MANIFOLD_CASTER = 64, SOLID = 128, MAPPED = 256; // Visibility bit of shadow rays, marks
+// Bit 6 marks casters, bit 7 surfaces passing no light whatever the point, bit 8 casters whose normal is mapped,
+// bit 9 those covering less than whole
+constexpr unsigned SHADOWS = 1; // Visibility bit of shadow rays
+constexpr unsigned MANIFOLD_CASTER = 64, SOLID = 128, MAPPED = 256, VEILED = 512; // Marks
 constexpr unsigned BLOCKERS = 4; // Visibility bit of instances whose every triangle blocks shadow rays
 struct Material { float emitted; unsigned program, hidden, opaque, emission; };
 // A closure of a hit as the walk weighs it: its material and its weight there

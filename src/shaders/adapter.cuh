@@ -378,6 +378,10 @@ static __device__ __noinline__ SlangMatrix<float, 4, 4> mappedNormal(const Scene
     return mapped;
 }
 static __device__ __forceinline__ bool fcptManifoldNormalUsed() { return NORMALS_SLOPED; }
+static __device__ __forceinline__ bool fcptManifoldVeilsUsed() { return NORMALS_SLOPED; }
+static __device__ __forceinline__ bool fcptManifoldVeils(FKHit hit) { // Whether a caster may cover less than whole
+    return NORMALS_SLOPED && (hookScene().materials[key(hookScene(), nativeHit(hit))].opaque & VEILED);
+}
 static __device__ SlangMatrix<float, 4, 4> fcptManifoldNormal(FKHit hit, float arriving) {
     if (!NORMALS_SLOPED) return {};
     return mappedNormal(hookScene(), nativeHit(hit), arriving);
