@@ -129,14 +129,14 @@ static __device__ __noinline__ float3 fcptVeilTransmittance(FKRay ray, float l, 
     if (!used(VEILED) || light.instance_index != NONE && !fcptCasts(light)) return make_float3(1, 1, 1);
     const VeiledRays rays{VeiledRays::SHADOWED, ray, l, make_float3(0, 0, 0), make_uint2(NONE, NONE), kind, LOBE_NONE,
         lobe, depth, 0.0f, 0.0f, random_state};
-    return apart(&rays, APART_VEIL);
+    return apart(&rays, true);
 }
 // Whether a ray starts within a body, a medium's or a transmitting one, hidden from its kind: the first face of such a
 // one along it is left
 static __device__ __noinline__ bool fcptInsideVeiled(FKRay ray, unsigned kind) {
     if (!used(VEILED)) return false;
     const VeiledRays rays{VeiledRays::INSIDE, ray, 4294967296.0f, {}, {}, kind};
-    return apart(&rays, APART_VEIL).x != 0;
+    return apart(&rays, true).x != 0;
 }
 // A light sample's ray to the sky for the lobe sampled: a diffuse one's a shadow ray, else past what is hidden from its
 // kind, as the ray the lobe sends there
@@ -146,7 +146,7 @@ static __device__ __noinline__ float3 fcptLobeTransmittance(FKRay ray, float3 ex
     if (!used(VEILED)) return make_float3(1, 1, 1);
     const VeiledRays rays{VeiledRays::SKYWARD, ray, 4294967296.0f, extinction, filling, kind, sampled, lobe, depth,
         length, width, random_state};
-    return apart(&rays, APART_VEIL);
+    return apart(&rays, true);
 }
 // FlexLight's geometry offset of a triangle's point at position, along its smooth normal, by its corners' normals' tilt
 // off the face, at least the rounding of a hit reached along dir from distance away, along the shaded normal; that alone
@@ -461,16 +461,6 @@ static __device__ float4 fcptSceneSphere() {
 }
 // Whether a surface's bump, normal map or displacement stands for its relief
 static __device__ __forceinline__ bool fcptReliefUsed() { return used(RELIEF); }
-// What of the vertex a bump's further bounces take, and where they leave: by the callable apart, as OptiX keeps their
-// locals at each of the walk's calls
-struct ReliefRays {
-    const void *surface, *facets; float3 in_dir; float wavelength; float2 eta; void *ray, *toward; unsigned hidden;
-};
-template <class S, class F, class R, class T> static __device__ void fcptReliefCallable(const S* surface,
-    const F* facets, float3 in_dir, float wavelength, float2 eta, R* ray, T* toward, unsigned hidden) {
-    const ReliefRays rays{surface, facets, in_dir, wavelength, eta, ray, toward, hidden};
-    apart(&rays, APART_RELIEF);
-}
 // Whether the walk shades a light sample's emitter only once its shadow ray lets light through: on OptiX, where many
 // emitters each shaded before the test cost more than the test's branch
 static __device__ __forceinline__ constexpr bool fcptShadowFirst() { return true; }

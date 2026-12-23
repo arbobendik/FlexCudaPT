@@ -95,9 +95,6 @@ static __device__ __noinline__ float3 fcptManifoldSegment(FKRay ray, float l, fl
 // any type of the walk's vertex, as the walk lays it out
 template <class V> static __device__ float3 fcptManifoldCallable(const V& v, unsigned seed, float3 throughput,
     float3 spectral_weight);
-// A bump's further bounces by the callable apart (adapter.cuh), the one copy of FlexKernels' relief_hook in the module
-template <class S, class F, class R, class T> static __device__ void fcptReliefCallable(const S* surface,
-    const F* facets, float3 in_dir, float wavelength, float2 eta, R* ray, T* toward, unsigned hidden);
 // Whether SMS finds the light a path met past casters again, by a direct callable of its own as well
 template <class T> static __device__ bool fcptManifoldRefound(const T& trail, float3 light, FKHit lit, unsigned seed);
 static __device__ float fcptMajorant(unsigned filling);

@@ -849,10 +849,9 @@ OP op_OBJECT_INFO(const Shading& x, float3 a) { // Its location, color, alpha, p
         ? make_float3(x.info.color[0], x.info.color[1], x.info.color[2]) : make_float3(1, 1, 1)
         * (output == 2 ? x.info.color[3] : output == 3 ? x.info.index : output == 4 ? x.material : x.info.random);
 }
-// The rays few scenes trace, ambient occlusion's and those past hidden objects, and a bump's further bounces, by a direct callable past the
+// The rays few scenes trace, ambient occlusion's and those past hidden objects (veil), by a direct callable past the
 // pipeline's others (main.cpp); linked, and its stack taken, by scenes with either step alone
-enum { APART_OCCLUSION, APART_VEIL, APART_RELIEF }; // Whose rays it is given
-__device__ __forceinline__ float3 apart(const void* rays, unsigned kind) {
+__device__ __forceinline__ float3 apart(const void* rays, bool veil) {
 #if defined(BDPT_MODULE)
     constexpr unsigned place = 1;
 #elif defined(REGEN_MODULE) || defined(WAVE_MODULE)
@@ -860,7 +859,7 @@ __device__ __forceinline__ float3 apart(const void* rays, unsigned kind) {
 #else
     const unsigned place = ((const Scene*)optixGetSbtDataPointer())->apart;
 #endif
-    return optixDirectCall<float3, const void*, unsigned>(place, rays, kind);
+    return optixDirectCall<float3, const void*, unsigned>(place, rays, veil);
 }
 #ifdef EXTENDED
 OP op_TRIANGLE(const Shading& x, float3 a) { return triangled(x.scene, x.point, x.backfacing, int(a.x)); }
@@ -869,7 +868,7 @@ struct OcclusionRays { const Scene* scene; const Point* point; float3 from, norm
 OP op_OCCLUSION(const Shading& x, float3 n, float3 b) { // Its distance, whether its own object alone blocks it, samples
     const OcclusionRays rays{&x.scene, &x.point, x.position, n, b, x.ray.camera && !x.ray.shadow ? x.incoming
         : make_float3(0, 0, 0)};
-    return apart(&rays, APART_OCCLUSION);
+    return apart(&rays, false);
 }
 // Width of OSL's derivatives at a hit, as Cycles' compact ray differentials: a camera ray's change over one pixel,
 // across and down, averaged, orthographic its pixel's, perspective its direction's times its length
@@ -2380,18 +2379,9 @@ extern "C" __device__ unsigned __direct_callable__refound(const FirstParameter<d
 
 // Fraction of the 17 x 17 neighborhood sharing each pixel's sample (Sec. 5): a kernel of passes.cu's, no program
 #include "adapter.cuh"
-// A relief's by the types relief_hook takes
-template <class S, class F, class R, class T> static __device__ __forceinline__ void relieved(const ReliefRays& r,
-    void (*)(S*, F*, float3, float, float2, R*, T*, unsigned)) {
-    relief_hook((S*)r.surface, (F*)r.facets, r.in_dir, r.wavelength, r.eta, (R*)r.ray, (T*)r.toward, r.hidden);
-}
-extern "C" __device__ float3 __direct_callable__apart(const void* rays, unsigned kind) {
-    if (used(RELIEF) && kind == APART_RELIEF) {
-        relieved(*(const ReliefRays*)rays, relief_hook);
-        return make_float3(1, 1, 1);
-    }
+extern "C" __device__ float3 __direct_callable__apart(const void* rays, unsigned veil) {
 #ifdef EXTENDED
-    if (used(OCCLUSION) && kind == APART_OCCLUSION) return make_float3(1, 1, 1) * occlusion(*(const OcclusionRays*)rays);
+    if (used(OCCLUSION) && !veil) return make_float3(1, 1, 1) * occlusion(*(const OcclusionRays*)rays);
 #endif
     return used(VEILED) ? fcptVeiled(*(const VeiledRays*)rays) : make_float3(1, 1, 1);
 }
