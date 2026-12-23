@@ -2676,7 +2676,7 @@ SKIPPED = {}  # Nodes and outputs Flex does not know, as read, and settings that
 KINDS = 'diffuse', 'glossy', 'transmission', 'volume_scatter'  # Of rays an object may be hidden from
 # The passes a final render gives beside its picture, by the view layer's setting: name, channels and kind, as Blender's
 # own engine has them
-PASSES = {'use_pass_z': ('Depth', 'Z', 'VALUE')}
+PASSES = {'use_pass_z': ('Depth', 'Z', 'VALUE'), 'use_pass_emit': ('Emission', 'RGB', 'COLOR')}
 BODILESS = 'CAMERA', 'EMPTY'  # Objects no ray meets
 def veil(ob):  # The kinds an object or a lamp is hidden from, as bits 10 to 13 of its materials' rows
     return ob.type not in BODILESS and sum(1024 << k for k, kind in enumerate(KINDS) if not getattr(ob, 'visible_' + kind))
@@ -4914,9 +4914,11 @@ class Flex(bpy.types.RenderEngine):
             [*pool.map(lambda rows: numpy.multiply(shown[rows], 1 / count, out=pixels[rows]), chunks(len(pixels)))]
             # The next batch asked for before this one is shown, the renderer tracing it meanwhile into the sums,
             # read already
-            for name, *_ in given:  # The first sample's depth, 1e10 where it met nothing
-                depth = self.told_passes[0][y:y + result.resolution_y, x:x + result.resolution_x, 3]
-                result.layers[0].passes[name].rect.foreach_set(numpy.where(depth, depth, numpy.float32(1e10)).ravel())
+            for name, *_ in given:  # The first sample's depth, 1e10 where it met nothing; the samples' mean of light
+                told = self.told_passes[0][y:y + result.resolution_y, x:x + result.resolution_x]
+                told = numpy.where(told[..., 3], told[..., 3], numpy.float32(1e10)) if name == 'Depth' else \
+                    told[..., :3] / numpy.float32(count)
+                result.layers[0].passes[name].rect.foreach_set(told.ravel())
             asked = not self.test_break()
             if asked: ask(min(count, RENDER_SAMPLES))
             result.layers[0].passes['Combined'].rect.foreach_set(pixels.ravel())
