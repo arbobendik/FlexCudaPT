@@ -25,7 +25,7 @@ subsurface scattering, Principled Hair or the old Hair BSDF, and the Toon BSDF a
 glossy, and their volumes to media that absorb, scatter by their Henyey-Greenstein anisotropy and emit, constant or
 varying by their node trees and, in a smoke simulation's domain or a volume object, by their grids (a smoke domain's
 density, color, flame, heat and temperature, a volume object's float grids) as Principled Volume's attributes, Volume
-Info and Attribute nodes read them. The world's volume fills the scene, homogeneous and emitting nothing, and lights
+Info and Attribute nodes read them. The world's volume fills a box around the scene, constant or varying, and lights
 emit by their node trees. A world that varies by direction is sampled toward its bright parts, as lights are, unless
 Sample World Light is off in its Flex panel of the world properties. Script nodes' OSL computes values by arithmetic and
 math; a script using what Flex does not translate yet (branches, loops, globals, closures, textures) is refused by name.
