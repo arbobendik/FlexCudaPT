@@ -10167,6 +10167,42 @@ for preferences.device in ('OPTIX', 'VULKAN'):
         for scene.flex_manifold, scene.flex_samples in ((False, 4096), (True, 256)): means.append(render().mean())
         print('SMOKE ABOVE GLASS', preferences.device, lamp.use_soft_falloff, *means, flush=True)
         assert numpy.isclose(*means, rtol=0.02), ('smoke above glass', preferences.device, lamp.use_soft_falloff, means)
+# So does glass whose normal an image maps, waves read cubically: on and off of one mean, at a sixteenth of the samples
+# on's noise between neighbouring pixels lower; a view wider than a tile, whose tiles leave no pixel out, also beside a
+# material that reads Ambient Occlusion, for which one built-in program holds both
+box.hide_render = bpy.data.objects['guesses sheet'].hide_render = True
+waved = shape('guesses waves', lambda bm: bmesh.ops.create_grid(bm, size=1, calc_uvs=True), (0, 0, 0.5))
+waved.inputs['Transmission Weight'].default_value, waved.inputs['Roughness'].default_value = 1, 0.05
+nodes, links = waved.id_data.nodes, waved.id_data.links
+links.new((bent := nodes.new('ShaderNodeNormalMap')).outputs['Normal'], waved.inputs['Normal'])
+links.new((read := nodes.new('ShaderNodeTexImage')).outputs['Color'], bent.inputs['Color'])
+read.interpolation, read.image = 'Cubic', bpy.data.images.new('guesses waves', 64, 64, float_buffer=True, is_data=True)
+y, x = numpy.mgrid[:64, :64] * math.pi / 32
+slopes = numpy.stack((-0.1 * numpy.cos(2 * x + y), -0.1 * numpy.sin(2 * y - x), numpy.ones((64, 64))), 2)
+slopes /= numpy.linalg.norm(slopes, axis=2, keepdims=True)
+read.image.pixels.foreach_set(numpy.dstack((slopes / 2 + 0.5, numpy.ones((64, 64)))).astype('f').ravel())
+read.image.update()
+recess = shape('guesses recess', lambda bm: bmesh.ops.create_grid(bm, size=0.1), (0, 0, -5))  # Below the floor
+recess.id_data.links.new(recess.id_data.nodes.new('ShaderNodeAmbientOcclusion').outputs['Color'],
+    recess.inputs['Base Color'])
+recess = bpy.data.objects['guesses recess']
+recess.hide_render = True
+scene.render.resolution_x = scene.render.resolution_y = 96
+for preferences.device in ('OPTIX', 'VULKAN'):
+    means, noises = [], []
+    for scene.flex_manifold, scene.flex_samples in ((False, 4096), (True, 256)):
+        pixels = render(size=96).mean(2)
+        means.append(pixels.mean()), noises.append(numpy.diff(pixels).var())
+    print('MAPPED CAUSTIC', preferences.device, means, noises, flush=True)
+    assert numpy.isclose(*means, rtol=0.02) and 0 < noises[1] < noises[0], ('caustic of a mapped normal',
+        preferences.device, means, noises)
+    recess.hide_render = False
+    dimmed, recess.hide_render = render(size=96).mean(2), True
+    apart = numpy.abs(dimmed - pixels).reshape(4, 24, 4, 24).mean((1, 3)).max() / means[1]
+    print('MAPPED CAUSTIC beside occlusion', preferences.device, dimmed.mean(), apart, flush=True)
+    assert numpy.isclose(dimmed.mean(), means[1], rtol=0.02) and apart < 0.1, ('a mapped normal beside occlusion',
+        preferences.device, dimmed.mean(), means, apart)
+scene.render.resolution_x = scene.render.resolution_y = SIZE
 # Under a fine relief a caustic's trials end before they find it again, and the paths that meet the lamp bring what is
 # missing, or each of its caustics would count twice or half: of one mean with paths alone through waves of 16 turns and
 # through 4608 facets, which wavefronts walk too, each path's way through the glass kept between their launches; so too
