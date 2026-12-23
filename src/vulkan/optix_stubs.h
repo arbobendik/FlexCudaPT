@@ -29,8 +29,9 @@ struct OptixModule_t { VkShaderModule shader, queue, temporal; Params params; Vk
     bool extended, bidirectional; };
 // The temporal round's count and queue, and its shifts and reuse, compiled from their entries alone (shaders.h); the
 // bidirectional entry's
-extern unsigned char build_shaders_ptx[], build_extended_ptx[], build_queue_ptx[], build_extended_queue_ptx[],
-    build_temporal_ptx[], build_extended_temporal_ptx[], build_bdpt_ptx[], build_extended_bdpt_ptx[];
+extern unsigned char build_shaders_ptx[], build_extended_ptx[], build_mapped_ptx[], build_queue_ptx[],
+    build_extended_queue_ptx[], build_temporal_ptx[], build_extended_temporal_ptx[], build_bdpt_ptx[],
+    build_extended_bdpt_ptx[];
 extern unsigned int build_queue_ptx_len, build_extended_queue_ptx_len, build_temporal_ptx_len,
     build_extended_temporal_ptx_len;
 // One file, beside OptiX's disk cache, of one release's pipelines: the SPIR-V's FNV-1a hash, then the cache's data,
@@ -114,7 +115,8 @@ inline OptixResult optixModuleCreate(OptixDeviceContext, const OptixModuleCompil
         return vkCreateShaderModule(vulkan.device, &info, nullptr, &(*module)->shader) ? OPTIX_ERROR_INVALID_INPUT
             : OPTIX_SUCCESS;
     // The temporal round's modules beside the program's: the extended ones beside the extended program
-    const bool extended = (*module)->extended = input == (const char*)build_extended_ptx;
+    const bool extended = (*module)->extended = input == (const char*)build_extended_ptx
+        || input == (const char*)build_mapped_ptx;
     std::vector<uint32_t> queue((extended ? build_extended_queue_ptx_len : build_queue_ptx_len) / 4);
     std::memcpy(queue.data(), extended ? build_extended_queue_ptx : build_queue_ptx, queue.size() * 4);
     std::vector<uint32_t> temporal((extended ? build_extended_temporal_ptx_len : build_temporal_ptx_len) / 4);
