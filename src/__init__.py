@@ -135,8 +135,10 @@ NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT',
     'DENSE', 'ROUGH_GLASS', 'METAL', 'RAY_LENGTH', 'SUBSURFACE', 'ROUGH_DIFFUSE')
-# Light Path's length, bounces and transparent passes, marked, as straight passes only then are told from bounces
-RAY_LENGTH, RAY_DEPTH, RAY_PASSES = (('RAY_LENGTH', ('LIGHT_PATH', output)) for output in (8, 9, 12))
+# Light Path's length, bounces and transparent passes, marked, as straight passes only then are told from bounces; and
+# those bounces by an output no node has, as a lamp's or the world's limit asks them: bidirectional tracing, which holds
+# light to its limit itself, tells that read from a node's
+RAY_LENGTH, RAY_DEPTH, RAY_PASSES, LIGHT_DEPTH = (('RAY_LENGTH', ('LIGHT_PATH', output)) for output in (8, 9, 12, 10))
 # Surface: expressions of its normal, albedo, metallic, roughness, emissive, transparency, ior, specular tint, specular
 # level, coverage, absorption, density, scattering color, translucent color, sheen color and roughness, and anisotropy,
 # its rotation and tangent, the last six of which a program carries only marked
@@ -2680,8 +2682,7 @@ PASSES = {'use_pass_z': ('Depth', 'Z', 'VALUE'), 'use_pass_emit': ('Emission', '
 BODILESS = 'CAMERA', 'EMPTY'  # Objects no ray meets
 def veil(ob):  # The kinds an object or a lamp is hidden from, as bits 10 to 13 of its materials' rows
     return ob.type not in BODILESS and sum(1024 << k for k, kind in enumerate(KINDS) if not getattr(ob, 'visible_' + kind))
-def unread(depsgraph, limited):  # Of the scene's such settings, those it has: the lamps of fewer bounces than its own
-    # given; motion blur's and passes a final render's alone
+def unread(depsgraph):  # Of the scene's such settings, those it has; motion blur's and passes a final render's alone
     render, layer = depsgraph.scene.render, getattr(depsgraph, 'view_layer', None)
     texts = ['the sky behind clear surfaces of a transparent film'] * render.film_transparent + ['transparent glass of '
         'the film'] * (render.film_transparent and depsgraph.scene.cycles.film_transparent_glass)
@@ -2696,7 +2697,7 @@ def unread(depsgraph, limited):  # Of the scene's such settings, those it has: t
             texts += [f"the motion blur within volume '{ob.name}'" for ob in depsgraph.scene.objects if ob.type ==
                 'VOLUME' and ob.data.is_sequence or any(m.type == 'FLUID' and m.fluid_type == 'DOMAIN'
                 for m in ob.modifiers)]
-    return dict.fromkeys(texts + [f"the bounces of lamp '{name}'" for name in limited], True)
+    return dict.fromkeys(texts, True)
 def skipped(node, output='', value=None):  # The value read in its place, recorded
     tree = original(node).id_data
     owner = next((owner for owner in (*bpy.data.materials, *bpy.data.worlds, *bpy.data.lights) if owner.node_tree
@@ -3377,7 +3378,8 @@ def settings(scene, viewport, device, width, height, layer=None):
 # place: strands, a program reading the Light Path node (Light Falloff's too, by the ray's length) but for its Is Shadow
 # Ray, an object hidden from any kind of ray (but a lamp, which camera rays may see or not in both) or a lamp
 # casting none, an orthographic, panoramic or custom camera, and DLSS's frames, whose samples all sit at one offset
-SHADOW_RAY = int(numpy.float32(1).view('I'))  # Its output's number, as pushed before Light Path's step
+SHADOW_RAY, LIMITED = (int(numpy.float32(k).view('I')) for k in (1, 10))  # Its output's number, and LIGHT_DEPTH's, as
+# pushed before Light Path's step
 FALLBACKS = ('hair, Light Path nodes but for Is Shadow Ray, Light', 'Falloff nodes, objects hidden from kinds of '
     'rays,', 'lamps without shadows,', 'orthographic, panoramic and custom cameras, and DLSS')
 
@@ -3641,12 +3643,14 @@ class Flex(bpy.types.RenderEngine):
         # then the world's name, of which Blender reports nothing once it is taken off
         world = depsgraph.scene_eval.world
         shading = {material: [*nodes_of(material)] for material in bpy.data.materials}
+        most = min(depsgraph.scene.cycles.max_bounces, MAX_BOUNCES)  # A path's bounces, under which the limits of lamps
+        # and the world lie
+        limit = lambda light: light.cycles.max_bounces if light.cycles.max_bounces < most else None
         visible = [], {}, {}, {material.name: maps for material, nodes in shading.items() if (maps := [node.uv_map
-            for node in nodes if node.type == 'NORMAL_MAP'])}, world and world.name
+            for node in nodes if node.type == 'NORMAL_MAP'])}, world and (world.name, limit(world))
         naming, meshes = {material: (names, []) for material, nodes in shading.items() if (names := {*map(asked_name,
             nodes)} - {''})}, set()
         tints = {}  # Each object's color and pass index, which its info tells: another, piped with it as if it moved
-        limited, most = [], depsgraph.scene.cycles.max_bounces  # What unread() names
         for instance in depsgraph.object_instances:
             ob = instance.object
             visible[0].append(ob.name)
@@ -3655,10 +3659,9 @@ class Flex(bpy.types.RenderEngine):
                 slots = [slot.material for slot in ob.material_slots]
                 visible[1][ob.name] = (ob.visible_camera, ob.visible_shadow, *(m and m.name for m in slots), *(m and
                     m.pass_index for m in slots), ob.hide_render, ob.show_instancer_for_render, ob.type == 'LIGHT'
-                    and ob.data.use_shadow, veil(ob) or ob.type not in (*BODILESS, 'LIGHT')
-                    and not ob.visible_shadow)
+                    and ob.data.use_shadow, ob.type == 'LIGHT' and limit(ob.data), veil(ob)
+                    or ob.type not in (*BODILESS, 'LIGHT') and not ob.visible_shadow)
                 tints[ob.name] = *ob.color, ob.pass_index
-                limited += [ob.name] * (ob.type == 'LIGHT' and ob.data.cycles.max_bounces < most)
             # Each mesh of an object, as geometry nodes instance several under its name
             if naming and ob.data and (at := (ob.name, ob.data.as_pointer())) not in meshes:
                 meshes.add(at)
@@ -3787,7 +3790,7 @@ class Flex(bpy.types.RenderEngine):
                 for slot in ob.material_slots])))
         ops, hints = [], {}  # Steps of all programs; the light power hint of each by its first
         aside, tilings = ([], {}), {}  # The bakes' steps and hints, apart, which the renderer frees once baked; tiles
-        HAIRS.clear(), PROGRAMS.clear(), SKIPPED.clear(), SKIPPED.update(unread(depsgraph, limited))
+        HAIRS.clear(), PROGRAMS.clear(), SKIPPED.clear(), SKIPPED.update(unread(depsgraph))
         if vars(self).get('still') and not (moved or shaded):  # Exported whole, where they are at this moment
             SKIPPED['the motion blur switched off on objects'] = True
         shaded or (FOLDED.clear(), SOURCES.clear())  # An update keeps each folded chain's table, its key
@@ -4455,6 +4458,9 @@ class Flex(bpy.types.RenderEngine):
                     # None behind the light or along its plane, where the tangent turns negative
                     shaped = 'MULTIPLY', ('MAXIMUM', ('MULTIPLY', ('SUBTRACT', math.tan(half), tangent),
                         1 / (math.tan(half) - half) if half > 0.05 else 3 / half ** 3), 0), shaped
+                # None past its limit of bounces: its light samples ask it at the depth of the ray after their surface
+                last = None if isinstance(light, types.SimpleNamespace) else limit(light)
+                if last is not None: shaped = 'MULTIPLY', ('LESS_THAN', LIGHT_DEPTH, last + 1.5), shaped
                 if isinstance(shaped, tuple): emission = 'MULTIPLY', emission, shaped
                 # Its rows, its power that of its emission unshaped a unit away, as a hint takes
                 # it, and its cone along -z, and its emission; moved, its rows alone, but a spot's or a shaped area
@@ -4469,7 +4475,9 @@ class Flex(bpy.types.RenderEngine):
                     (*a, ellipse or soft), (*b, math.pi * lamp_power(unshaped, 1e-3 * radiance * sum(light.color)) * area),
                     (*-z, math.cos(light.spot_size / 2) if light.type == 'SPOT' else 1 if light.type == 'AREA' else -1)]
                 named.append(name)
-                if not moved: lit.append(tabled([program([*BLACK[:4], emission, *BLACK[5:]])], ob))
+                if not moved:
+                    lit.append(tabled([program([*BLACK[:4], emission, *BLACK[5:]])], ob))
+                    if last is not None: lit[-1][:, 3] += last + 1 << 15  # Which bidirectional tracing reads there
                 continue
             passes = numpy.array([slot.material and slot.material.pass_index or 0 for slot in ob.material_slots] or [0])
             world = i in volumes  # In world space: filling a volume, kept apart
@@ -4578,14 +4586,19 @@ class Flex(bpy.types.RenderEngine):
             and node.image and node.image.size[0]] if output else []
         grid = max(sizes, key=lambda size: size[0] * size[1], default=(1024, 512)) if output and \
             scene.world.flex_sample_light and isinstance(fold(surface)[4], tuple) else (0, 0)
-        world_path = grid[0] and any(marks(x, 'LIGHT_PATH') for x in surface)  # Its sky samples asked per lobe
+        last = scene.world and limit(scene.world)
+        if last is not None:  # As a lamp's, its light none past its limit of bounces, seen from the first surface at 2
+            surface = (*surface[:4], ('MULTIPLY', surface[4], ('LESS_THAN', LIGHT_DEPTH, last + 2.5)),
+                *surface[5:])
+        world_path = (grid[0] or last is not None) and any(marks(x, 'LIGHT_PATH') for x in surface)  # Its sky samples
+        # asked per lobe, and by a light path at its own depth
         world = program(surface)
-        materials += [[(*world[:2], 0, 0, world[1])], *lit]
+        materials += [[(*world[:2], 0, last + 1 << 15 if last is not None else 0, world[1])], *lit]
         self.lensing = program(lensed(viewer, *resolution))[1] if custom else 0  # The custom camera's, run per sample
         has_caster = any(int(row[2]) & 64 for row in rows.values())
         shape = [op[0] for op in ops + aside[0]], [(row[1], row[2], row[0] > 0, *row[3:]) for row in rows.values()], \
             textures
-        self.rays = any(op[0] & CODE == CODES['LIGHT_PATH'] and push[1] != SHADOW_RAY  # Read past Is Shadow Ray
+        self.rays = any(op[0] & CODE == CODES['LIGHT_PATH'] and push[1] not in (SHADOW_RAY, LIMITED)  # Past Is Shadow Ray
             for steps in [ops + aside[0]] for push, op in zip(steps, steps[1:]))
         if not shaded:  # The texels the materials' programs read first, then those only bakes read, flagged in bit 30;
             starts = numpy.cumsum([0, *map(len, texels)])[:-1] // 4  # the images they read apart, by their index,
