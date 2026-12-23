@@ -10983,3 +10983,133 @@ def walled():
     scene, preferences.device = kept, device
     bpy.context.window.scene = scene
 walled()
+
+# Fog samples a mapped sky at its scattering vertices, FOG_SKY, but where nothing in the scene may pass a shadow ray it
+# stops for a path's ray and the fog is in a closed body that passes none or right under a clear sheet that passes none,
+# as sea under its surface: not under a sheet too high or too small or under a room's ceiling, not beside a pane clear
+# to shadow rays alone or an object that casts no shadow, nor in the open. Subsurface scattering samples
+# none either, in a skin of cutouts too, and a world of one color has none to sample
+def under_sky(name):  # The scene, opened under a mapped sky, bright above, black below, its fog a unit deep up to 0
+    global scene
+    scene = opened(name, (0, 0, 0))
+    scene.flex_restir = False
+    tree = scene.world.node_tree
+    picture = tree.nodes.new('ShaderNodeTexEnvironment')
+    picture.image = bpy.data.images.new(name, 32, 16, float_buffer=True)
+    up = numpy.maximum(numpy.sin((numpy.arange(16) + 0.5) / 16 * numpy.pi - numpy.pi / 2), 0) ** 8 * 4
+    picture.image.pixels.foreach_set(numpy.dstack([numpy.repeat(up[:, None], 32, 1)] * 3 + [numpy.ones((16, 32))]
+        ).astype('f').ravel())
+    tree.links.new(picture.outputs['Color'], tree.nodes['Background'].inputs['Color'])
+    cube = lambda bm: bmesh.ops.create_cube(bm, size=1, matrix=Matrix.Diagonal((2, 2, 1, 1)))
+    fog = shape(name + ' fog', cube, (0, 0, -0.5)).id_data
+    filling = fog.nodes.new('ShaderNodeVolumeScatter')
+    filling.inputs['Color'].default_value, filling.inputs['Density'].default_value = (1, 1, 1, 1), 1.5
+    fog.links.new(filling.outputs[0], fog.nodes['Material Output'].inputs['Volume'])
+    fog.links.remove(fog.nodes['Material Output'].inputs['Surface'].links[0])
+    return fog
+
+def water(bsdf):  # Clear, of water's IOR
+    for name, value in (('Transmission Weight', 1), ('Roughness', 0), ('IOR', 1.333)):
+        bsdf.inputs[name].default_value = value
+    return bsdf.id_data
+
+def fog_sky_marks():
+    global scene
+    shown, kept = scene, bpy.context.window.scene
+    fog = under_sky('fog marks')
+    def sampled():  # Whether the scene pipes the mark
+        bpy.context.view_layer.update()
+        piped = numpy.frombuffer(exported().requests.getvalue(), 'u4')
+        return [*flex.OPS].index('FOG_SKY') in piped[11:11 + 4 * piped[2]:4] & flex.CODE
+    seen, sheet = {'open': sampled()}, lambda bm: bmesh.ops.create_grid(bm, size=1)
+    surface = water(shape('fog cover', sheet, (0, 0, 0.02))).nodes['Principled BSDF']
+    cover = bpy.data.objects['fog cover']
+    seen['covered'] = sampled()
+    shape('inner fog', lambda bm: bmesh.ops.create_cube(bm, size=0.2), (0, 0, -0.5))  # Fog in the fog
+    inner = bpy.data.objects['inner fog']
+    inner.data.materials[0] = bpy.data.materials['fog marks fog'].copy()
+    seen['inner covered'] = sampled()
+    for name, change, value in (('high', 'location', (0, 0, 0.2)), ('narrow', 'scale', (0.9, 1, 1)), ('shadowless',
+            'visible_shadow', False)):
+        was = getattr(cover, change)
+        was = was if isinstance(was, bool) else was.copy()
+        setattr(cover, change, value)
+        seen[name] = sampled()
+        setattr(cover, change, was)
+    for name, value in (('Transmission Weight', 0), ('Alpha', 0.5), ('IOR', 1)):  # A ceiling; clear to shadow rays
+        was, surface.inputs[name].default_value = surface.inputs[name].default_value, value
+        seen[name] = sampled()
+        surface.inputs[name].default_value = was
+    lamp = add(bpy.data.lights.new('fog lamp', 'POINT'), (5, 0, 0))
+    lamp.data.use_shadow = False
+    seen['lamp'] = sampled()
+    bpy.data.objects.remove(lamp)
+    leaf = shape('fog leaf', sheet, (5, 0, 0))  # A cutout, which paths and shadow rays pass alike
+    leaf.inputs['Alpha'].default_value = 0.5
+    seen['leaf'] = sampled()
+    bpy.data.objects.remove(bpy.data.objects['fog leaf'])
+    pane = shape('fog pane', sheet, (5, 0, 0)).id_data  # Clear to shadow rays alone, anywhere in the scene
+    mixed, black, clear, rays = (pane.nodes.new('ShaderNode' + kind) for kind in ('MixShader', 'BsdfDiffuse',
+        'BsdfTransparent', 'LightPath'))
+    for output, input in ((rays.outputs['Is Shadow Ray'], mixed.inputs[0]), (black.outputs[0], mixed.inputs[1]),
+            (clear.outputs[0], mixed.inputs[2]), (mixed.outputs[0], pane.nodes['Material Output'].inputs['Surface'])):
+        pane.links.new(output, input)
+    seen['pane'] = sampled()
+    bpy.data.objects.remove(bpy.data.objects['fog pane'])
+    twin = add(cover.data, (0, 0, 0.02))  # The cover another object of its mesh, itself aside
+    cover.location.x = 9
+    seen['linked cover'] = sampled()
+    bpy.data.objects.remove(cover), bpy.data.objects.remove(twin)
+    seen['uncovered'] = sampled()
+    glass = water(fog.nodes['Principled BSDF'])  # The outer fog in a body of glass, closed
+    glass.links.new(glass.nodes['Principled BSDF'].outputs[0], glass.nodes['Material Output'].inputs['Surface'])
+    seen['bodies'] = sampled()
+    bpy.data.objects.remove(inner)
+    glass.links.remove(glass.nodes['Material Output'].inputs['Volume'].links[0])
+    glass.nodes['Principled BSDF'].inputs['Transmission Weight'].default_value = 0
+    glass.nodes['Principled BSDF'].inputs['Subsurface Weight'].default_value = 1
+    seen['skin'] = sampled()
+    glass.nodes['Principled BSDF'].inputs['Alpha'].default_value = 0.5
+    seen['thin skin'] = sampled()
+    scene.world.node_tree.links.remove(scene.world.node_tree.nodes['Background'].inputs['Color'].links[0])
+    seen['plain sky'] = sampled()
+    scene, bpy.context.window.scene = shown, kept
+    due = {'open', 'high', 'narrow', 'shadowless', 'Transmission Weight', 'Alpha', 'IOR', 'pane', 'uncovered'}
+    assert {name for name, mark in seen.items() if mark} == due, ('fog sky marks', seen)
+fog_sky_marks()
+
+# A pool of fog under water sends a mapped sky's light back alike with the mark and without, within four errors of the
+# mean of their pixels' differences, itself under 1%, on both backends, also through a hole in the water, whose fog the
+# sky's samples reach, a soft lamp above it, which both kinds of rays pass: without them noisier, no darker
+def covered_pool():
+    global scene
+    shown, kept, device, rule = scene, bpy.context.window.scene, preferences.device, flex.shaded_fog
+    under_sky('pool')
+    scene.flex_samples = 1024
+    scene.camera = add(bpy.data.cameras.new('pool'), (0, 0, 3))
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 1.6
+    grid = lambda bm: bmesh.ops.create_grid(bm, x_segments=10, y_segments=10, size=1)
+    def holed(bm):
+        grid(bm)
+        bmesh.ops.delete(bm, geom=[face for face in bm.faces if max(map(abs, face.calc_center_median()[:2])) < 0.4],
+            context='FACES')
+    for name, create in (('whole', grid), ('holed', holed)):
+        water(shape('pool ' + name, create, (0, 0, 0.02)))
+        if name == 'holed':
+            lamp = add(bpy.data.lights.new('pool', 'POINT'), (0, 0, 1)).data
+            lamp.energy, lamp.shadow_soft_size = 0.1, 0.2
+        for preferences.device in ('OPTIX', 'VULKAN'):
+            pictures = []
+            for flex.shaded_fog in (lambda *given: False, rule):
+                pictures.append(render().mean(-1))
+            sampled, phased = pictures
+            apart, light = phased - sampled, sampled.mean()
+            error = apart.std() / apart.size ** 0.5
+            noise = [float(numpy.diff(picture, axis=1).std() / 2 ** 0.5 / light) for picture in pictures]
+            print('POOL', preferences.device, name, 'light', light, 'apart', apart.mean() / light, 'error', error
+                / light, 'noise with the samples', noise[0], 'without', noise[1], flush=True)
+            assert light > 0.01 and error < 0.01 * light and abs(apart.mean()) < 4 * error, ('pool', preferences.device,
+                name, light, apart.mean(), error)
+        bpy.data.objects.remove(bpy.data.objects['pool ' + name])
+    scene, bpy.context.window.scene, preferences.device, flex.shaded_fog = shown, kept, device, rule
+covered_pool()
