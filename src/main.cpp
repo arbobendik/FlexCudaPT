@@ -817,7 +817,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     bool stale = false; // Whether the scene changed since otherwise: a new scene, a mesh deformed or other triangles
     // and lamps emitting, which the reservoirs' lights are numbered among, a texture, a world sampled or not, or
     // the values of steps, by whose light the reservoirs were weighed and stored; not steps sent again alike
-    bool sphered = false; // Whether the scene's bounding sphere is current, which bidirectional views find first
+    bool bounded = false, sphered = false; // Whether the scene's bounding sphere is current, which views of flat lamps
+    // and bidirectional ones find first, and where the light paths of these start
     double sky = 0; // The world's mean luminance over the sphere, where it bakes over a grid, else none
     std::vector<std::pair<unsigned, float>> emitters; // The light tree's leaves light paths start from, by slot and
     // power
@@ -1298,7 +1299,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (scene.count != count) view.width = 0;
             stale |= kind == SCENE || std::exchange(loaded.deformed, false) || !std::ranges::equal(lit, emitters, {},
                 &std::pair<unsigned, float>::first, &std::pair<unsigned, float>::first);
-            sphered = false;
+            bounded = sphered = false, scene.sphereRadius = 0; // Not told where no view asks
             continue;
         }
         receive(&request, sizeof(request), 1);
@@ -1555,12 +1556,16 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             const bool reproject = scene.sample == 0 && reused;
             const bool temporal = reproject || (persist && (reused || warm));
             temporals += temporal && restir && !warm; // Where its pass launches
-            if (view.bidirectional && !sphered) { // The sphere about the scene, and the light paths' starts by the
+            // The sphere about the scene, by whose size shadow rays end short of a flat lamp
+            if (!bounded && (view.bidirectional || flat(loaded.lamps))) {
+                const float4 sphere = boundingSphere(loaded);
+                scene.sphereCenter = {sphere.x, sphere.y, sphere.z}, scene.sphereRadius = sphere.w, bounded = true;
+            }
+            if (view.bidirectional && !sphered) { // The light paths' starts by the
                 // power each sends into it: the sky's PI R^2 PI L, the sun's PI R^2 E at irradiance E = power / (4
                 // PI d^2) (its sphere's at distance d), the tree's emitters' phi; the sun the brightest lamp of a
                 // radius of 1e4 or more, a sphere far off
-                const float4 sphere = boundingSphere(loaded);
-                scene.sphereCenter = {sphere.x, sphere.y, sphere.z}, scene.sphereRadius = sphere.w, sphered = true;
+                sphered = true;
                 // The emitters' CDF by power, each slot's share of it, and their total, in double
                 double fromTree = 0;
                 for (const auto& [slot, phi] : emitters) fromTree += phi;
@@ -1578,7 +1583,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 unsigned sun = NONE;
                 for (unsigned k = 0; 4 * k < loaded.lamps.size(); ++k) if (loaded.lamps[4 * k].w >= 1e4f && (sun == NONE
                     || loaded.lamps[4 * k + 2].w > loaded.lamps[4 * sun + 2].w)) sun = k;
-                const double disc = M_PI * sphere.w * sphere.w;
+                const double disc = M_PI * scene.sphereRadius * scene.sphereRadius;
                 const double fromSky = scene.environmentCdf ? disc * M_PI * sky : 0;
                 double fromSun = 0;
                 if (sun != NONE) {

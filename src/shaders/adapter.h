@@ -47,6 +47,7 @@ static __device__ __forceinline__ bool fcptMediaUsed();
 static __device__ __forceinline__ bool fcptRoughGlassUsed();
 static __device__ __forceinline__ bool fcptRoughDiffuseUsed();
 #define FK_ROUGH_DIFFUSE fcptRoughDiffuseUsed()
+static __device__ float4 fcptSceneSphere();
 static __device__ __forceinline__ constexpr bool fcptShadowFirst();
 static __device__ __forceinline__ bool fcptWorldReadsPath();
 static __device__ __forceinline__ bool fcptPassesSeen();
@@ -184,7 +185,6 @@ struct CameraPdf;
 static __device__ void fcptSplat(float2 raster, float3 value);
 static __device__ CameraSample fcptSampleCamera(float3 p, float2 u);
 static __device__ CameraPdf fcptCameraPdf(float3 x0, float3 dir);
-static __device__ float4 fcptSceneSphere();
 static __device__ uint4 fcptBdptLights();
 static __device__ unsigned fcptBdptPick(float u);
 static __device__ float fcptBdptShare(unsigned j);
