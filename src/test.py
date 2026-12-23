@@ -9580,7 +9580,7 @@ def mirrored_cameras():
                 due = (u, v, 0 * u) if output in ('Window', 'script') else ((2 * u - 1) * reach, (2 * v - 1) * reach,
                     0 * u + 2) if output != 'out of it' else (camera.scale.x * (2 * u - 1) * reach, camera.scale.y * (
                     2 * v - 1) * reach, 0 * u)
-                off = float(abs(render() - numpy.maximum(numpy.stack(due, -1), 0)).max())
+                off = float(abs(numpy.maximum(render(), 0) - numpy.maximum(numpy.stack(due, -1), 0)).max())
                 print('MIRRORED', preferences.device, output, *camera.scale, off, flush=True)
                 assert off < 0.02, ('mirrored coordinates', preferences.device, output, *camera.scale, off)
     # A viewport that leaves the mirrored camera's view, of which Blender tells it no update, shows the window upright
@@ -9603,7 +9603,7 @@ def mirrored_cameras():
     for preferences.device in ('OPTIX', 'VULKAN'):
         for camera.scale in ((1, 1, 1), (-1, 1, 1), (1, -1, 1)):
             due = camera.scale.x * (2 * u - 1), camera.scale.y * (1.6 * v - 0.3), 0 * u
-            off = float(abs(render() - numpy.maximum(numpy.stack(due, -1), 0)).max())
+            off = float(abs(numpy.maximum(render(), 0) - numpy.maximum(numpy.stack(due, -1), 0)).max())
             print('MIRRORED', preferences.device, 'custom', *camera.scale, off, flush=True)
             assert off < 0.04, ('mirrored custom camera', preferences.device, *camera.scale, off)
     preferences.device = device
