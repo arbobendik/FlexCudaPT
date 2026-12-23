@@ -62,8 +62,13 @@ static __device__ __noinline__ float3 fcptShadowTransmittanceIn(FKRay ray, float
 #ifdef BDPT_MODULE // Bidirectional tracing's inner edges, whose surfaces pass them as a path's ray, as SMS's segments
     if (lobe & LOBE_PASSING) lobe &= ~LOBE_PASSING, mask = 255 & ~LAMPED;
 #endif
-    return occluded(hookScene(), ray.origin, ray.unit_direction, l, Medium{make_float3(0, 0, 0), extinction}, filling,
-        random_state, Ray{lobe == LOBE_NONE, false, lobe, float(depth), length, width}, transmitted,
+#ifdef EXTENDED // One copy of its layers' shading: OptiX inlines this function, as it traces, at each of the walk's calls,
+    constexpr bool APART = true; // and seven copies of a large scene's took its compile past 19 GB
+#else
+    constexpr bool APART = false;
+#endif
+    return occluded<APART>(hookScene(), ray.origin, ray.unit_direction, l, Medium{make_float3(0, 0, 0), extinction},
+        filling, random_state, Ray{lobe == LOBE_NONE, false, lobe, float(depth), length, width}, transmitted,
         left.instance_index != NONE ? key(hookScene(), nativeHit(left)) : NONE,  // A light casting none: past all
         light.instance_index != NONE && hookScene().materials[fcptLightSlot(light)].opaque & 4 ? 0
         : mask)
