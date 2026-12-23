@@ -3684,6 +3684,7 @@ class Reported:
 # show their last picture, then start again
 viewports, yielding = weakref.WeakSet(), weakref.WeakSet()  # The viewports' engines, and those of them that yielded
 takers = []  # The input and process of each renderer of the render they yielded to
+renderers = []  # Every renderer that may still run: its engine, weakly, and its process
 
 class Flex(bpy.types.RenderEngine):
     bl_idname = 'FLEX'
@@ -3773,6 +3774,9 @@ class Flex(bpy.types.RenderEngine):
         self.device = device()  # That of the renderer, which the preference may change since
         self.pace = 0  # Seconds a sample of the viewport's last redraw, none before
         self.lacking = None  # Once it stopped, the MiB of GPU memory the viewport's next one awaits, 0 for none
+        end = time.monotonic() + 10  # Those of engines Blender freed end first, as at a render of another scene before:
+        while any(not engine() and process.poll() is None for engine, process in renderers) and time.monotonic() < end:
+            time.sleep(0.01)  # their memory is the card's again only then
         # Through a shell, which ends as a renderer that stopped does where the system can't start it
         process = subprocess.Popen(('sh', '-c', 'exec "$0" "$@"', BINARY + '-vulkan' * (self.device == 'VULKAN'),
             str(self.shared.fileno()), str(os.getpid())) + ('headless',) * bpy.app.background,
@@ -3782,6 +3786,7 @@ class Flex(bpy.types.RenderEngine):
         self.answers = process.stdout
         process.stdin = process.stdout = None
         self.process = process
+        renderers[:] = [*(entry for entry in renderers if entry[1].poll() is None), (weakref.ref(self), process)]
 
     # A renderer on the device the preference changed to since, as an engine persistent data keeps may see, or after one
     # that stopped or was ended, piped the whole scene, with no reservoirs of a frame before to reuse; an engine's first
@@ -5112,7 +5117,8 @@ class Flex(bpy.types.RenderEngine):
 
     # Says why the renderer stopped, by its last words, if any: its error and the MiB of the GPU's memory the scene
     # took, that were free and that it asked for. Where those were too few, a viewport awaits what it needed, while a
-    # render ends the viewports' renderers, launched None then, as it has to start anew
+    # render ends the renderers kept idle for other scenes' next render, else the viewports', launched None then, as it
+    # has to start anew
     def stopped(self, words):
         if self in yielding: return 0, None
         text, self.lacking = 'Flex: the renderer stopped' + (not words) * ', crashed, killed or unable to start', 0
@@ -5125,6 +5131,10 @@ class Flex(bpy.types.RenderEngine):
                 f'{needed / 1024:.2f} GiB')
             else: text += f' on error {error}' + launch * f', {free / 1024:.2f} GiB of the graphics card free'
         if self.device in refusals and not self.lacking: text = refusal(self.device)
+        if self.lacking and self not in viewports and (idle := [process for engine, process in renderers if process is
+                not self.process and engine() not in viewports and process.poll() is None]):
+            for process in idle: process.kill(), process.wait()
+            return None, None
         if self.lacking and self not in viewports and (running := [viewport for viewport in [*viewports]
                 if viewport.process and viewport.process.poll() is None]):
             yielding.update([*viewports])
