@@ -6080,9 +6080,9 @@ tooned()
 
 # Anisotropy under the white sky, seen in parallel at cosine 0.3 along x, on two rectangles 1 / 0.3 long along x, so
 # that each covers a square of the view: a white metal of roughness 0.5 and Principled Anisotropic 1 about Blender's
-# radial tangent returns, where that runs along the view, its albedo of the roughnesses Principled's mapping gives
-# along and across it, by midpoint quadrature over the hemisphere, and where it runs across, the other's; a white Glossy
-# BSDF of the same roughnesses by its own mapping, along its UV map's tangent turned by a quarter, the other's throughout
+# radial tangent, where that runs along the view and across it, and a white Glossy BSDF of the same roughnesses along its
+# UV map's tangent turned by a quarter take no light and return the sky's 1, as what one facet stops goes on from the
+# next; each mixed by half with a black Diffuse returns 0.5, which a sky seen past a missing rectangle would not
 scene = new('anisotropic', sky=(1, 1, 1))
 scene.flex_restir = False  # Path traced: the BSDF alone, without reuse between pixels whose tangents differ
 scene.camera = add(bpy.data.cameras.new('anisotropic'), (10 * math.sqrt(0.91), 0, 3), (math.acos(0.3), 0, math.pi / 2))
@@ -6099,36 +6099,28 @@ turned.inputs['Anisotropy'].default_value, turned.inputs['Rotation'].default_val
 tangent.direction_type = 'UV_MAP'
 glossy.links.new(tangent.outputs[0], turned.inputs['Tangent'])
 glossy.links.new(turned.outputs[0], glossy.get_output_node('CYCLES').inputs['Surface'])
-def anisotropic(ax, ay, mu=0.3):  # Of white GGX metal of the roughnesses along x and y, seen at cosine mu along x
-    view = numpy.array((math.sqrt(1 - mu * mu), 0, mu))
-    half = light + view
-    half /= numpy.linalg.norm(half, axis=-1, keepdims=True)
-    d = 1 / (math.pi * ax * ay * ((half[..., 0] / ax) ** 2 + (half[..., 1] / ay) ** 2 + half[..., 2] ** 2) ** 2)
-    g1 = lambda w: 2 * w[..., 2] / (w[..., 2] + numpy.sqrt((ax * w[..., 0]) ** 2 + (ay * w[..., 1]) ** 2 + w[..., 2] ** 2))
-    return (d * g1(view) * g1(light) / (4 * mu) * numpy.sin(theta)).sum() * (math.pi / 2 / 256) * (2 * math.pi / 512)
-along, across = anisotropic(0.25 / math.sqrt(0.1), 0.25 * math.sqrt(0.1)), anisotropic(0.25 * math.sqrt(0.1), 0.25 / math.sqrt(0.1))
-# Times FlexKernels' rebounce at the view's cosine 0.3, of its smoother axis's r = sqrt(min alpha):
-# m = min(1 / (1 - lost), 1 / E_up), its pathtracer.slang's fits; the same for both, white
-smoother, viewed = math.sqrt(0.25 * math.sqrt(0.1)), 0.3
-lost = smoother ** 3.6317 * (2.15372 - 0.73285 * smoother ** 2) / (1 + 1.28095 * smoother ** 2)
-returned = min(1.000645 - smoother * (0.003755 + viewed * (-0.041334 + viewed * (-0.909385 + viewed * 0.352754)))
-    - smoother ** 2 * (0.276028 + viewed * (1.270234 + viewed * 0.0474)) - smoother ** 3 * (0.314529 - viewed
-    * 0.348307) + smoother ** 4 * 0.272297, 1)
-along, across = (value * min(1 / (1 - lost), 1 / returned) for value in (along, across))
-pixels = render().mean(-1)
 # Under each pixel the point x = -up / 0.3, y = right of the view, at the radial rectangle's generated point gx, gy
 right, up = numpy.meshgrid(*[((numpy.arange(SIZE) + 0.5) / SIZE - 0.5) * 2.4] * 2)
 gx, gy = 0.5 - up, right + 1.1
 inside = (numpy.abs(gx - 0.5) < 0.45) & (numpy.abs(gy - 0.5) < 0.45) & (numpy.hypot(gx - 0.5, gy - 0.5) > 0.15)
 bearing = numpy.arctan2(gx - 0.5, 0.5 - gy)  # Of the radial tangent from x
-for name, ring, expected in (('along', inside & (numpy.abs(numpy.cos(bearing)) > math.cos(0.15)), along),
-        ('across', inside & (numpy.abs(numpy.sin(bearing)) > math.cos(0.15)), across),
-        ('glossy', (numpy.abs(up) < 0.45) & (numpy.abs(right - 0.6) < 0.45), across)):
-    print('ANISOTROPIC', name, pixels[ring].mean(), 'of', ring.sum(), 'pixels, albedo', expected, flush=True)
-    assert numpy.isclose(pixels[ring].mean(), expected, rtol=0.03) and pixels[ring].mean() <= 1, 'anisotropic albedo'
+scene.flex_samples = 4096  # A mix by half within 0.3 % over the smallest ring's 40 pixels
+for share in (1, 0.5):
+    if share < 1:
+        for shader in (radial, turned):
+            tree = shader.id_data
+            mix, black = tree.nodes.new('ShaderNodeMixShader'), tree.nodes.new('ShaderNodeBsdfDiffuse')
+            black.inputs['Color'].default_value = (0, 0, 0, 1)
+            for n, half in enumerate((shader, black)): tree.links.new(half.outputs[0], mix.inputs[n + 1])
+            tree.links.new(mix.outputs[0], tree.get_output_node('CYCLES').inputs['Surface'])
+    pixels = render().mean(-1)
+    for name, ring in (('along', inside & (numpy.abs(numpy.cos(bearing)) > math.cos(0.15))),
+            ('across', inside & (numpy.abs(numpy.sin(bearing)) > math.cos(0.15))),
+            ('glossy', (numpy.abs(up) < 0.45) & (numpy.abs(right - 0.6) < 0.45))):
+        print('ANISOTROPIC', name, pixels[ring].mean(), 'of', ring.sum(), 'pixels, due', share, flush=True)
+        assert abs(pixels[ring].mean() / share - 1) < 0.01, ('anisotropic albedo', name, share, pixels[ring].mean())
 # A wall flat along its object's x, as Scale X 0 leaves one: its generated x is 1/2, so Blender's radial tangent lies
-# along its normal. Seen head-on in parallel, where any tangent gives the same albedo, it returns its roughnesses' at
-# cosine 1, finite throughout
+# along its normal. White, it returns the 1 of the sky, finite throughout
 scene = new('flatwall', sky=(1, 1, 1))
 scene.flex_restir = False
 scene.camera = add(bpy.data.cameras.new('flatwall'), (4, 0, 0), (math.pi / 2, 0, math.pi / 2))
@@ -6138,9 +6130,8 @@ wall = shape('flatwall', lambda bm: [setattr(v, 'co', (0, v.co.x, v.co.y))
 wall.inputs['Base Color'].default_value, wall.inputs['Metallic'].default_value = (1, 1, 1, 1), 1
 wall.inputs['Roughness'].default_value, wall.inputs['Anisotropic'].default_value = 0.5, 0.8
 pixels = render().mean(-1)
-albedo = anisotropic(0.25 / math.sqrt(0.28), 0.25 * math.sqrt(0.28), 1)
-print('ANISOTROPIC flat wall', pixels.mean(), 'albedo', albedo, flush=True)
-assert numpy.isfinite(pixels).all() and numpy.isclose(pixels.mean(), albedo, rtol=0.03), 'anisotropic flat wall'
+print('ANISOTROPIC flat wall', pixels.mean(), 'due 1', flush=True)
+assert numpy.isfinite(pixels).all() and abs(pixels.mean() - 1) < 0.01, 'anisotropic flat wall'
 
 # Flex keeps its scene between an animation's frames, each reaching the renderer as an update of what changed and
 # rendering exactly as a fresh export of it does: in three jobs of two frames, as Blender updates whatever is animated
