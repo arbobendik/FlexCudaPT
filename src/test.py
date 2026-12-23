@@ -558,6 +558,14 @@ due = {'the sky behind clear surfaces of a transparent film', 'transparent glass
 assert named('VIEWPORT') == due, ('passed over', module['SKIPPED'])
 assert named('RENDER') == due | {"the motion blur of the shape of 'passing over' switched off", 'the pass Normal'}, (
     'passed over', module['SKIPPED'])
+# A Sky Texture's sun and a world's volume, whose box and lamp are the export's own, no objects of Blender's, export
+for kind, input, node_input in (('ShaderNodeTexSky', 'Background', 'Color'), ('ShaderNodeVolumeScatter', 'World Output',
+        'Volume')):
+    bpy.context.window.scene = made = new('export stand-ins ' + kind)
+    made.collection.objects.link(bpy.data.objects.new('export stand-ins', data))
+    tree = made.world.node_tree
+    tree.links.new(tree.nodes.new(kind).outputs[0], tree.nodes[input].inputs[node_input])
+    assert struct.unpack('<I', exported().requests.getvalue()[:4]) == (module['SCENE'],), ('export stand-ins', kind)
 bpy.context.window.scene = scene
 # UV maps read by name: a material emitting map A plus 4 times map B of a plane's three, from a group, seen straight on,
 # reads both at every pixel to the corners' values, its 1,024 samples' mean over it that at its center; beside the map

@@ -2684,7 +2684,8 @@ KINDS = 'diffuse', 'glossy', 'transmission', 'volume_scatter'  # Of rays an obje
 PASSES = {'use_pass_z': ('Depth', 'Z', 'VALUE'), 'use_pass_emit': ('Emission', 'RGB', 'COLOR')}
 BODILESS = 'CAMERA', 'EMPTY'  # Objects no ray meets
 def veil(ob):  # The kinds an object or a lamp is hidden from, as bits 10 to 13 of its materials' rows
-    return ob.type not in BODILESS and sum(1024 << k for k, kind in enumerate(KINDS) if not getattr(ob, 'visible_' + kind))
+    return ob.type not in BODILESS and sum(1024 << k for k, kind in enumerate(KINDS) if not getattr(ob,
+        'visible_' + kind, True))  # The sky's sun and the world's box, stand-ins, from none
 def unread(depsgraph, limited):  # Of the scene's such settings, those it has: the lamps of fewer bounces than its own
     # given; motion blur's and passes a final render's alone
     render, layer = depsgraph.scene.render, getattr(depsgraph, 'view_layer', None)
