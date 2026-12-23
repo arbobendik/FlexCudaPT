@@ -844,6 +844,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // denoised and the next; whether those hold one of its sequence
     OptixDenoiserSizes sizes;
     CUdeviceptr state, scratch, denoised, guides[2];
+    bool parting = false; // Whether the means and denoised means hold a second layer, a dispersion's
     bool history = false;
     CUarray noiseArray = nullptr; // The blue-noise tensor's layers, once built or read
 #ifndef VK_VERSION_1_0
@@ -1409,7 +1410,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     const size_t optix = request.view.settings.denoise < 3; // OptiX's denoiser's: DLSS's none
                     state = allocate(optix * sizes.stateSizeInBytes);
                     scratch = allocate(optix * sizes.withoutOverlapScratchSizeInBytes);
-                    denoised = (CUdeviceptr)zeros<float4>(optix * pixels);
+                    denoised = (CUdeviceptr)zeros<float4>(optix * pixels), parting = false;
                     for (CUdeviceptr& guide : guides)
                         guide = (CUdeviceptr)zeros<char>(optix * pixels * sizes.internalGuideLayerPixelSizeInBytes);
                     scene.mean = zeros<float4>(pixels), scene.flow = zeros<float2>(pixels);
@@ -1820,6 +1821,14 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         CUdeviceptr result = (CUdeviceptr)scene.accumulation;
         const bool denoise = view.settings.denoise && (done == samples || view.settings.denoise > 1);
         if (denoise) {
+            // The means' light below 0, as dispersive glass leaves a channel, is 0 in the layer that the weights are
+            // found from alone: the means as they are go through them as a second one
+            const bool parted = view.settings.denoise < 3 && params.ops[DISPERSION >> 6] >> (DISPERSION & 63) & 1;
+            if (parted && !parting) {
+                release((CUdeviceptr)scene.mean), release(denoised);
+                scene.mean = zeros<float4>(2 * pixels), denoised = (CUdeviceptr)zeros<float4>(2 * pixels);
+                parting = true, history = false;
+            }
             for (unsigned k = 0; k <= PASSES; ++k) records[k].data = scene;
             // The walk's kept as the sample left them
             CHECK(cuMemcpyHtoD(table, records, (PASSES + 1) * sizeof(Record)));
@@ -1834,10 +1843,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 return OptixImage2D{data, view.width, view.height, view.width * bytes, bytes, format}; };
             const unsigned stride = sizes.internalGuideLayerPixelSizeInBytes;
             const OptixImage2D beauty = image((CUdeviceptr)scene.mean, sizeof(float4), OPTIX_PIXEL_FORMAT_FLOAT4);
-            OptixDenoiserLayer layer{.input = beauty, .previousOutput = beauty, .output = beauty,
-                .type = OPTIX_DENOISER_AOV_TYPE_BEAUTY};
-            layer.output.data = result = denoised;
-            if (history) layer.previousOutput.data = denoised;
+            OptixDenoiserLayer layer[2]{{.input = beauty, .previousOutput = beauty, .output = beauty}};
+            layer[0].output.data = result = denoised;
+            if (history) layer[0].previousOutput.data = denoised;
+            if (parted) {
+                layer[1] = layer[0];
+                for (OptixImage2D* image : {&layer[0].input, &layer[0].previousOutput, &layer[0].output})
+                    image->data += pixels * sizeof(float4);
+            }
+            layer[0].type = OPTIX_DENOISER_AOV_TYPE_BEAUTY;
             const OptixDenoiserParams params{.temporalModeUsePreviousLayers = history};
             const OptixDenoiserGuideLayer guide{
                 .albedo = image((CUdeviceptr)scene.albedo, sizeof(float4), OPTIX_PIXEL_FORMAT_FLOAT4),
@@ -1847,7 +1861,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 .outputInternalGuideLayer = image(guides[1], stride, OPTIX_PIXEL_FORMAT_INTERNAL_GUIDE_LAYER),
                 .flowTrustworthiness = image((CUdeviceptr)scene.trust, sizeof(float), OPTIX_PIXEL_FORMAT_FLOAT1)};
             if (view.settings.denoise < 3) CHECK(optixDenoiserInvoke(denoiser, nullptr, &params, state,
-                sizes.stateSizeInBytes, &guide, &layer, 1, 0, 0, scratch, sizes.withoutOverlapScratchSizeInBytes));
+                sizes.stateSizeInBytes, &guide, layer, 1 + parted, 0, 0, scratch,
+                sizes.withoutOverlapScratchSizeInBytes));
 #ifdef DLSS
             else dlssRun(upscaler, {(CUdeviceptr)scene.mean, (CUdeviceptr)scene.depth, (CUdeviceptr)scene.albedo,
                 (CUdeviceptr)scene.specular, (CUdeviceptr)scene.normal, (CUdeviceptr)scene.flow,
