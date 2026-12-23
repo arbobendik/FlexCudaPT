@@ -2,7 +2,8 @@
 # sky with Flex through a render border and checks the pixels, then draws the same view through the engine's viewport
 # methods and compares.
 import bpy, bmesh, bpy_extras.object_utils, gc, gpu, io, math, numpy, os, struct, subprocess, sys, threading, time, types
-import colorsys, concurrent.futures, contextlib, ctypes, functools, select, shutil, sqlite3, tempfile, weakref, zlib
+import code, colorsys, concurrent.futures, contextlib, ctypes, functools, select, shutil, sqlite3, tempfile, weakref
+import zlib
 from mathutils import Color, Matrix, Vector
 
 SIZE = 64
@@ -229,6 +230,7 @@ class Viewport:  # Stands in for the engine instance Blender creates for a viewp
     name_skipped = engine.name_skipped
     view_update = engine.view_update
     def view_draw(self, *given): assert self.engine.view_draw(self, *given) is None, 'Blender takes no value of it'
+    show = getattr(engine, 'show', None)
     stopped = engine.stopped
     extent = engine.extent
     visible = ()
@@ -3769,6 +3771,51 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     while revive(): full.probe.wait()
     assert full.awaited and numpy.array_equal(view_of(full, depsgraph, context), view_of(Viewport(), depsgraph,
         context)) and not full.info, ('started again', preferences.device)
+preferences.device = device
+# A render that lacks memory beside such viewports, as its renderer's last words say here, takes theirs: it ends as it does
+# alone, their renderers gone, while they show their last picture; its job done, they start again, whatever it kept
+def yielded():
+    answer = flex.Flex.answer
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for kept, animation in ((False, False), (True, False), (False, True)):
+            scene.render.use_persistent_data, scene.frame_start, scene.frame_end = kept, 1, 2
+            def rendered():
+                bpy.ops.render.render(scene=scene.name, animation=animation, write_still=True)
+                return [numpy.array(bpy.data.images.load(path).pixels) for path in ([scene.render.frame_path(frame=k)
+                    for k in (1, 2)] if animation else [scene.render.filepath])]
+            alone, views = rendered(), [Viewport(), Viewport()]
+            before, meanwhile = [view_of(view, bpy.context.evaluated_depsgraph_get()) for view in views], []
+            def lacks(self, *given):
+                flex.Flex.answer = seen
+                return self.stopped(struct.pack('<i3f', 2, 500, 7500, 1e6))
+            def seen(self, *given):
+                meanwhile.append([view.process.poll() is not None and numpy.array_equal(view_of(view,
+                    bpy.context.evaluated_depsgraph_get()), last) for view, last in zip(views, before)])
+                return answer(self, *given)
+            flex.Flex.answer = lacks
+            shown = rendered()
+            flex.Flex.answer = answer
+            assert numpy.array_equal(shown, alone), ('render beside viewports', preferences.device, kept, animation)
+            assert meanwhile and numpy.all(meanwhile), ('viewports meanwhile', preferences.device, kept, animation)
+            for view, last in zip(views, before):
+                assert view.__dict__.pop('awaited', False) and numpy.array_equal(view_of(view,
+                    bpy.context.evaluated_depsgraph_get()), last) and not view.info, ('viewport after the render',
+                    preferences.device, kept, animation)
+        # One whose renderer is killed as its scene is written says so over the view and draws again at the next change
+        struck, writes = Viewport(), []
+        pipe = struck.requests
+        def written(parts):
+            for part in parts: pipe.write(part)
+            if not writes: struck.process.kill(), struck.process.wait()
+            writes.append(True)
+        struck.requests = types.SimpleNamespace(write=pipe.write, flush=pipe.flush, writelines=written)
+        code.InteractiveInterpreter(dict(view_of=view_of, struck=struck, graph=bpy.context.evaluated_depsgraph_get()
+            )).runsource('view_of(struck, graph)')  # Its error printed
+        assert writes and 'killed' in struck.info, ('viewport killed', preferences.device, struck.info)
+        assert numpy.array_equal(view_of(struck, bpy.context.evaluated_depsgraph_get()), before[0]) and not struck.info, (
+            'viewport after its renderer was killed', preferences.device)
+    scene.render.use_persistent_data = False
+yielded()
 preferences.device = device
 # So does one whose launch failed with little free, as OptiX's first takes its stacks, or less than those it told; not
 # one of another error or with much free, which starts at the next update, its memory named for a launch alone
