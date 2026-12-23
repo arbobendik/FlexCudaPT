@@ -27,7 +27,7 @@ struct FKSurface {
 };
 struct FKLight { float3 position; float is_area_light; float3 color; float intensity, variance; };
 static __device__ FKHit fcptTraverseInstanceBVH(FKRay ray, bool consider_point_lights, float max_len, bool surface,
-    FKHit left, bool viewed);
+    FKHit left, bool viewed, unsigned kind);
 static __device__ __noinline__ float3 fcptShadowTransmittanceIn(FKRay ray, float l, float3 extinction, uint2 filling,
     unsigned random_state, unsigned depth, unsigned lobe, bool surface, float length, float width, FKHit left,
     FKHit light);
@@ -51,12 +51,19 @@ static __device__ float4 fcptHairRecord(unsigned index);
 static __device__ float4 fcptHairTexel(unsigned image, float2 uv);
 static __device__ __forceinline__ bool fcptManifoldUsed();
 static __device__ SlangMatrix<float, 3, 3> fcptWorldNormals(unsigned instance, unsigned triangle);
+static __device__ __forceinline__ bool fcptVeiledUsed();
+static __device__ __noinline__ float3 fcptVeilTransmittance(FKRay ray, float l, unsigned kind, unsigned lobe,
+    unsigned depth, FKHit light, unsigned random_state);
+static __device__ __noinline__ bool fcptInsideVeiled(FKRay ray, unsigned kind);
+static __device__ __noinline__ float3 fcptLobeTransmittance(FKRay ray, float3 extinction, uint2 filling,
+    unsigned random_state, unsigned depth, unsigned lobe, unsigned sampled, unsigned kind, bool surface, float length,
+    float width);
 static __device__ bool fcptIsManifoldCaster(FKHit hit);
 static __device__ unsigned fcptManifoldMaterial(FKHit hit);
-static __device__ __noinline__ FKHit fcptSampleManifoldCaster(float3 origin, float3 axis, float3 u);
+static __device__ __noinline__ FKHit fcptSampleManifoldCaster(float3 origin, float3 axis, float3 u, unsigned kind);
 static __device__ __noinline__ float3 fcptManifoldSegment(FKRay ray, float l, float3* extinction, uint2* filling,
     unsigned random_state, unsigned depth, unsigned lobe, bool surface, float length, float width, FKHit left,
-    FKHit light);
+    FKHit light, unsigned kind);
 // SMS at a vertex by its direct callable (adapter.cuh), the one copy of FlexKernels' manifoldSample in the module: of
 // any type of the walk's vertex, as the walk lays it out
 template <class V> static __device__ float3 fcptManifoldCallable(const V& v, unsigned seed, float3 throughput,

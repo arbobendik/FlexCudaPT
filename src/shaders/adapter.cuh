@@ -16,20 +16,26 @@ static __device__ Hit nativeHit(FKHit hit) { return {hit.triangle_index, hit.ins
 // a margin from a straight pass, skipping the face it leaves by, if it was reached past that margin; from no
 // margin, as from a medium's vertex, skipping the face it starts on, if any. Seen straight from the camera, hidden
 // layers passed as pixelDomain passes them
+// The visibility bits of a ray by the last bounce of its path, 0 a diffuse one, 6 glossy, 12 transmitted, 18 a volume's,
+// past them the camera's: of all but the objects hidden from it
+static __device__ __forceinline__ unsigned fcptSeen(unsigned kind) {
+    return used(VEILED) && kind <= 18 ? KINDS << kind / 6 | LAMPED : 255;
+}
 // Inlined as the one walk had it, whose caller it was alone, beside the regenerating walk's calls
 static __device__ __forceinline__ FKHit fcptTraverseInstanceBVH(FKRay ray, bool consider_point_lights, float max_len,
-    bool surface, FKHit left, bool viewed) {
+    bool surface, FKHit left, bool viewed, unsigned kind) {
+    const unsigned mask = fcptSeen(kind);
     const Scene& scene = hookScene();
     float distance = 0;
     Hit hit = surface ? traverse(scene, ray.origin, ray.unit_direction, max_len, distance, left.is_point_light
         ? fcptLightSlot(left) : left.instance_index != NONE && left.distance >= MARGIN ? key(scene, nativeHit(left))
-        : NONE, left.instance_index == NONE ? 0 : MARGIN, 255) : traverse(scene, ray.origin, ray.unit_direction,
+        : NONE, left.instance_index == NONE ? 0 : MARGIN, mask) : traverse(scene, ray.origin, ray.unit_direction,
         max_len, distance,
-        left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, 0, 255);
+        left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, 0, mask);
     for (bool first = true; viewed && hit.triangle != NONE && scene.materials[key(scene, hit)].hidden & 1;
         first = false) {
         if (first) distance = __uint_as_float(__float_as_uint(distance) - 1);
-        hit = nextLayer(scene, ray.origin, ray.unit_direction, max_len, distance, first ? NONE : key(scene, hit), 255);
+        hit = nextLayer(scene, ray.origin, ray.unit_direction, max_len, distance, first ? NONE : key(scene, hit), mask);
     }
     // At its FK light number, where the scene has lamps
     const bool lamp = used(LAMP) && hit.triangle != NONE && scene.instances[hit.instance].world == LAMPS;
@@ -53,6 +59,50 @@ static __device__ __noinline__ float3 fcptShadowTransmittanceIn(FKRay ray, float
         light.instance_index != NONE && hookScene().materials[fcptLightSlot(light)].opaque & 4 ? 0
         : mask)
         ? make_float3(0, 0, 0) : transmitted;
+}
+static __device__ __forceinline__ bool fcptVeiledUsed() { return used(VEILED); }
+// Whether a light casts shadows
+static __device__ bool fcptCasts(FKHit light) {
+    return !light.is_point_light && fcptLightSlot(light) == NONE
+        || !(hookScene().materials[fcptLightSlot(light)].opaque & 4);
+}
+// What objects hidden from a path's rays of a kind let through of its vertex's shadow ray, of the lobe and depth given
+static __device__ __noinline__ float3 fcptVeilTransmittance(FKRay ray, float l, unsigned kind, unsigned lobe,
+    unsigned depth, FKHit light, unsigned random_state) {
+    if (!used(VEILED) || light.instance_index != NONE && !fcptCasts(light)) return make_float3(1, 1, 1);
+    float3 transmitted;
+    return occluded(hookScene(), ray.origin, ray.unit_direction, l, Medium{}, make_uint2(NONE, NONE), random_state,
+        Ray{lobe == LOBE_NONE, false, lobe, float(depth), 0.0f}, transmitted, NONE, SHADOWS, VEIL << kind / 6)
+        ? make_float3(0, 0, 0) : transmitted;
+}
+// Whether a ray starts within a body, a medium's or a transmitting one, hidden from its kind: the first face of such a
+// one along it is left
+static __device__ __noinline__ bool fcptInsideVeiled(FKRay ray, unsigned kind) {
+    if (!used(VEILED)) return false;
+    const Scene& scene = hookScene();
+    float at = 0;
+    for (Hit hit = traverse(scene, ray.origin, ray.unit_direction, 4294967296.0f, at, NONE, 0); hit.triangle != NONE;
+        hit = nextLayer(scene, ray.origin, ray.unit_direction, 4294967296.0f, at, key(scene, hit))) {
+        const unsigned opaque = scene.materials[key(scene, hit)].opaque;
+        if (!(opaque & VEIL << kind / 6) || opaque & 1 || STRAND(scene, hit.instance)) continue;
+        const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, smoothNormal(scene, hit),
+            ray.unit_direction, Ray{false, false, LOBE_NONE, 1.0f, at});
+        if (opaque & 16 || surface.transparency > 0 || encloses(scene, surface, hit.instance))
+            return dot(faceNormal(scene, hit), ray.unit_direction) > 0;
+    }
+    return false;
+}
+// A light sample's ray to the sky for the lobe sampled: a diffuse one's a shadow ray, else past what is hidden from its
+// kind, as the ray the lobe sends there
+static __device__ __noinline__ float3 fcptLobeTransmittance(FKRay ray, float3 extinction, uint2 filling,
+    unsigned random_state, unsigned depth, unsigned lobe, unsigned sampled, unsigned kind, bool surface, float length,
+    float width) {
+    if (!used(VEILED)) return make_float3(1, 1, 1);
+    float3 transmitted;
+    return occluded(hookScene(), ray.origin, ray.unit_direction, 4294967296.0f, Medium{make_float3(0, 0, 0),
+        extinction}, filling, random_state, kind ? Ray{false, false, sampled, float(depth), length, width}
+        : Ray{lobe == LOBE_NONE, false, lobe, float(depth), length, width}, transmitted, NONE,
+        kind ? fcptSeen(kind) & ~LAMPED : SHADOWS) ? make_float3(0, 0, 0) : transmitted;
 }
 // FlexLight's geometry offset of a triangle's point at position, along its smooth normal, by its corners' normals' tilt
 // off the face, at least the rounding of a hit reached from flight = |o| + t away, along the shaded normal; that alone
@@ -367,7 +417,7 @@ static __device__ unsigned fcptManifoldMaterial(FKHit hit) {
     return hookScene().materials[key(hookScene(), nativeHit(hit))].program;
 }
 // Light-axis-localized mixture-cone caster seeding (Snell cone + medium cone + full sphere for strict support)
-static __device__ __noinline__ FKHit fcptSampleManifoldCaster(float3 origin, float3 axis, float3 u) {
+static __device__ __noinline__ FKHit fcptSampleManifoldCaster(float3 origin, float3 axis, float3 u, unsigned kind) {
     if (!used(MANIFOLD)) return FKHit{{}, NONE, NONE, 0, 0};
     const float3 up = fabsf(axis.z) < 0.999f ? make_float3(0, 0, 1) : make_float3(1, 0, 0);
     const float3 t1 = normalize(cross(up, axis)), t2 = cross(axis, t1);
@@ -379,7 +429,7 @@ static __device__ __noinline__ FKHit fcptSampleManifoldCaster(float3 origin, flo
     float3 pos = origin; float total = 0; unsigned skip = NONE;
     for (unsigned hop = 0; hop < 32u; ++hop) {
         float d = 0;
-        const Hit h = traverse(scene, pos, dir, 4294967296.0f, d, skip, hop ? MARGIN : 0, 255 & ~LAMPED);
+        const Hit h = traverse(scene, pos, dir, 4294967296.0f, d, skip, hop ? MARGIN : 0, fcptSeen(kind) & ~LAMPED);
         if (h.triangle == NONE) return FKHit{{}, NONE, NONE, 0, 0};
         total += d;
         const unsigned opq = scene.materials[key(scene, h)].opaque;
@@ -404,14 +454,15 @@ template <class V> static __device__ float3 fcptManifoldCallable(const V& v, uns
 }
 static __device__ __noinline__ float3 fcptManifoldSegment(FKRay ray, float l, float3* extinction, uint2* filling,
     unsigned random_state, unsigned depth, unsigned lobe, bool surface, float length, float width, FKHit left,
-    FKHit light) {
+    FKHit light, unsigned kind) {
     if (!used(MANIFOLD)) return make_float3(1, 1, 1);
     float3 transmitted;
     Medium medium{make_float3(0, 0, 0), *extinction};
     uint2 fill = *filling;
     const bool blocked = occluded<Medium&, uint2&>(hookScene(), ray.origin, ray.unit_direction, l, medium, fill,
         random_state, Ray{lobe == LOBE_NONE, false, lobe, float(depth), length, width}, transmitted,
-        left.instance_index != NONE ? key(hookScene(), nativeHit(left)) : NONE, 255 & ~LAMPED);
+        left.instance_index != NONE ? key(hookScene(), nativeHit(left)) : NONE, // To a
+        fcptSeen(kind) & ~LAMPED | (light.instance_index != NONE) * SHADOWS);  // light by the shadow rays' switch too
     *extinction = medium.extinction, *filling = fill;
     return blocked ? make_float3(0, 0, 0) : transmitted;
 }
@@ -489,10 +540,11 @@ static __device__ uint4 fcptLightNode(unsigned n) {
 }
 static __device__ unsigned fcptLightSecond(unsigned n) { return hookScene().lights[n].child; }
 // A light's slot, its triangle's number or a lamp's material's, whose trail of 64 bits is x low and y high; none of a
-// strand, which no light sampling picks
+// strand or of an object hidden from kinds of rays, which no light sampling picks
 static __device__ unsigned fcptLightSlot(FKHit hit) {
     return hit.is_point_light ? hookScene().count + 1 + hit.instance_index
-        : STRAND(hookScene(), hit.instance_index) ? NONE : key(hookScene(), nativeHit(hit));
+        : STRAND(hookScene(), hit.instance_index) || used(VEILED) && hookScene().materials[key(hookScene(),
+        nativeHit(hit))].opaque / VEIL % 16 ? NONE : key(hookScene(), nativeHit(hit));
 }
 static __device__ uint4 fcptLightTrail(unsigned j) {
     const unsigned long long trail = hookScene().trails[j];
