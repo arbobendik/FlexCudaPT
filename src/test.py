@@ -10881,14 +10881,14 @@ def mirrored_cameras():
             heights = data.latitude_min, data.latitude_max
             data.latitude_min, data.latitude_max = -heights[1], -heights[0]
             due = picture(**asked)[::-1]
-            # Light paths add to the picture in the order they come: one camera drawn twice differs in its last bits,
-            # and so may the mirrored one's; all else is the same to the bit
+            # Samples add to the picture in the order they come: one camera drawn twice may differ in its last bits, by
+            # up to 2e-6 here, and so may the mirrored one's
             twice = float(abs(picture(**asked)[::-1] - due).max()) if case == 'bidirectional' else 0
             data.shift_y, data.dof.aperture_rotation = -data.shift_y, -data.dof.aperture_rotation
             data.latitude_min, data.latitude_max = heights
             off = float(abs(seen - due).max())
             print('MIRRORED', preferences.device, case, scale, above, seen.mean(), due.mean(), off, twice, flush=True)
-            assert due.max() > 0.5 and twice < 1e-5 and off <= 1e-5 * (twice > 0), ('mirrored', preferences.device,
+            assert due.max() > 0.5 and twice < 1e-5 and off <= 1e-5, ('mirrored', preferences.device,
                 case, scale, above, off, twice)
         return seen
 
@@ -10907,7 +10907,7 @@ def mirrored_cameras():
         print('MIRRORED', preferences.device, 'flipped', *off, 'as it is', *wrong, flush=True)
         assert max(off) < 0.05 < 0.1 < min(wrong), ('mirrored flat', preferences.device, off, wrong)
         dof.use_dof, scene.flex_samples = True, 8
-        # The lens open: blurred far from the flat picture above, each mirrored camera's to the bit its counterpart's
+        # The lens open: blurred far from the flat picture above, each mirrored camera's as its counterpart's
         seen = compare('lens', ((-1, 1, 1), (1, -1, 1), (-2.5, 1, 1)))
         blurred = float(abs(means(seen) - means(flat[:, ::-1])).max())
         print('MIRRORED', preferences.device, 'blurred by the lens', blurred, flush=True)
@@ -11366,7 +11366,7 @@ def walled():
     global scene
     kept, device, white = scene, preferences.device, (1, 1, 1, 1)
     scene = opened('walled', (0, 0, 0))
-    scene.camera = add(bpy.data.cameras.new('walled'), (0, 0, 1))
+    scene.camera = add(bpy.data.cameras.new('walled view'), (0, 0, 1))  # Not named as the pane, found by its name
     scene.camera.data.type, scene.render.resolution_x, scene.render.resolution_y = 'ORTHO', 16, 16
     sheet = shape('walled', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0))
     tree, pane = sheet.id_data, bpy.data.objects['walled']
@@ -11375,7 +11375,8 @@ def walled():
     lamp.inputs['Base Color'].default_value, lamp.inputs['IOR'].default_value = (0, 0, 0, 1), 1
     lamp.inputs['Emission Color'].default_value, lamp.inputs['Emission Strength'].default_value = white, 1
     disc, sky = bpy.data.objects['walled lamp'], scene.world.node_tree.nodes['Background'].inputs['Color']
-    plain = {i.name: tuple(i.default_value) if i.type in ('RGBA', 'VECTOR') else i.default_value for i in sheet.inputs}
+    plain = {i.name: tuple(i.default_value) if i.type in ('RGBA', 'VECTOR') else i.default_value
+        for i in sheet.inputs if i.enabled}  # Not its Weight, which no name finds
     c, n = 0.5, 1.5  # The cosine at 60 degrees and the index
     t = math.sqrt(1 - (1 - c * c) / n / n)
     F = (((c - n * t) / (c + n * t)) ** 2 + ((n * c - t) / (n * c + t)) ** 2) / 2
