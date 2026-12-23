@@ -331,8 +331,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     if (!std::strcmp(argv[1], "dlss")) return 2;
 #endif
 #ifdef VK_VERSION_1_0
-    if (!std::strcmp(argv[1], "compile")) { // A helper renderer: of the op mask and SPIR-V given, the temporal round's
-        helping = argv[5]; // pipelines into the file given (optixPipelineCreate)
+    if (!std::strcmp(argv[1], "compile")) { // A helper renderer: of the op mask and SPIR-V given, the parts of the
+        helping = argv[6]; // passes given into the renderer's cache (optixPipelineCreate)
         Params params{{std::strtoull(argv[2], nullptr, 10), std::strtoull(argv[3], nullptr, 10)}};
         const OptixModuleCompileBoundValueEntry bound{0, sizeof(params), &params};
         const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
@@ -341,7 +341,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         CHECK(optixModuleCreate(context, &options, nullptr, (const char*)(extended ? build_extended_ptx
             : build_shaders_ptx), extended ? build_extended_ptx_len : build_shaders_ptx_len, nullptr, nullptr,
             &module));
-        module->key = std::strtoull(argv[6], nullptr, 10); // Its renderer's, of a mapped caster's program too
+        module->key = std::strtoull(argv[5], nullptr, 10); // Its renderer's, of a mapped caster's program too
         OptixProgramGroup_t group{module, 0};
         const OptixProgramGroup groups[] = {&group};
         OptixPipeline pipeline;
