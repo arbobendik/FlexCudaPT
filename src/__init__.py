@@ -1988,6 +1988,8 @@ NODES = {'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs
     # Its direction, which its Normal output stores, or the cosine of its input to it, of length 1 both
     'NORMAL': lambda node, inputs, index: ('DOT_PRODUCT', normalize(inputs[0]), normalize(resolve(node.outputs[0])))
         if index else normalize(resolve(node.outputs[0])),
+    # As where nothing is near, its rays not traced: its color, of its AO output 1, not the distance, its next input
+    'AMBIENT_OCCLUSION': lambda node, inputs, index: skipped(node, value=1 if index else inputs[0]),
     'DISPLACEMENT': lambda node, inputs, index: ('MULTIPLY', inputs[3], ('MULTIPLY', ('SUBTRACT', *inputs[:2]),
         inputs[2])),
     'VERTEX_COLOR': lambda node, inputs, index: ('VERTEX_ALPHA',) if index else ('VERTEX_COLOR',),
