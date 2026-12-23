@@ -587,6 +587,12 @@ passing.collection.objects.link(fog := bpy.data.objects.new('passing fog', bpy.d
 fog.data.materials.append(foggy)
 fog.hide_render = fog.hide_viewport = True
 bordered('fog to come', True)
+bpy.data.objects.remove(fog)
+bordered('the fog gone', False)
+strands = bpy.data.node_groups.new('passing strands', 'GeometryNodeTree')
+strands.nodes.new('GeometryNodeMeshToCurve')
+shy.modifiers.new('passing strands', 'NODES').node_group = strands
+bordered('strands of geometry nodes', True)
 preferences.property_unset('device')
 # A Sky Texture's sun and a world's volume, whose box and lamp are the export's own, no objects of Blender's, export
 for kind, input, node_input in (('ShaderNodeTexSky', 'Background', 'Color'), ('ShaderNodeVolumeScatter', 'World Output',
