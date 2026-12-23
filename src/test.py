@@ -2805,7 +2805,8 @@ def ball_lamp():
     flex.Flex.answer = lambda self, *args: (drew.add((self.device, *self.fallen)), was(self, *args))[1]  # path traced
     scene = opened('ball lamp', (0, 0, 0))
     scene.flex_restir, scene.flex_denoise = False, False
-    lamp = add(bpy.data.lights.new('ball lamp', 'POINT'), (0, 0, 2)).data
+    ball = add(bpy.data.lights.new('ball lamp', 'POINT'), (0, 0, 2))
+    lamp, ball.visible_camera = ball.data, True  # Which Blender hides new lamps from
     lamp.energy, lamp.shadow_soft_size, lamp.use_soft_falloff = math.pi ** 2, 0.5, False  # A ball, not a disk
     tree = shape('ball lamp mirror', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0)).id_data
     mirror = tree.nodes.new('ShaderNodeBsdfAnisotropic')
@@ -2821,8 +2822,9 @@ def ball_lamp():
                 seen = render()
                 print('BALL LAMP', *drew, 'light paths', scene.flex_light_paths, 'due', due, seen.min(), seen.max(),
                     flush=True)
-                assert drew == {(preferences.device,)} and abs(seen / due - 1).max() < 0.005, ('ball lamp', *drew,
-                    scene.flex_light_paths, due, seen.min(), seen.max())
+                # In the mirror its mean, as roulette ends half the paths there
+                assert drew == {(preferences.device,)} and abs((seen if due == 1 else seen.mean()) / due - 1).max(
+                    ) < 0.005, ('ball lamp', *drew, scene.flex_light_paths, due, seen.min(), seen.max())
     flex.Flex.answer, preferences.device, scene, bpy.context.window.scene = was, device, shown, kept
 ball_lamp()
 # A lamp whose object is hidden from a kind of rays lights nothing by it, and all it does by its known light where it
