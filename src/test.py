@@ -10025,6 +10025,59 @@ def filmed():
     scene, preferences.device = kept, device
     bpy.context.window.scene = scene
 filmed()
+# Past a cutout or a clear pane a camera ray passes straight a transparent film shows no sky either: a card of alpha 0.25
+# before the open sky leaves its own light at alpha 0.25, two the alpha 1 - 0.75^2, a Transparent of a color the alpha
+# 1 - its mean, and glass, which bends the ray, the sky it shows at alpha 1; a dispersive ball under a lamp beside the
+# card leaves its alpha, as its share counts once a sample, not once per part of colors. As filmed()'s modes, F12 and viewport
+def cleared():
+    global scene
+    kept, device, scene = scene, preferences.device, opened('cleared', sky=(1, 1, 1))
+    scene.camera = add(bpy.data.cameras.new('cleared view'), (0, 0, 3))
+    card = lambda name, z: shape(name, lambda bm: bmesh.ops.create_grid(bm, size=5), (0, 0, z)).id_data
+    near, far = card('cleared near', 0.5), card('cleared far', 0)
+    for tree in (near, far):
+        clear, glow, mix, glass = (tree.nodes.new('ShaderNode' + n) for n in ('BsdfTransparent', 'Emission', 'MixShader',
+            'BsdfGlass'))
+        glow.inputs['Color'].default_value, mix.inputs[0].default_value = (0.8, 0.4, 0.2, 1), 0.25
+        glass.inputs['Roughness'].default_value = 0
+        tree.links.new(clear.outputs[0], mix.inputs[1]), tree.links.new(glow.outputs[0], mix.inputs[2])
+    prism = shape('cleared prism', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=32, v_segments=16, radius=1), (8, 0, 1))
+    for name, value in (('Weight', 1), ('Dispersion Scale', 1), ('Dispersion Abbe Number', 5)):
+        prism.inputs['Transmission ' + name].default_value = value
+    lamp = bpy.data.lights.new('cleared lamp', 'POINT')
+    lamp.energy, lamp.shadow_soft_size = 100, 0.2
+    beside = bpy.data.objects['cleared prism'], add(lamp, (8, 0, 4))
+    def put(tree, kind, color=(1, 1, 1, 1)):
+        tree.nodes['Transparent BSDF'].inputs['Color'].default_value = color
+        tree.links.new(tree.nodes[kind].outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+    scene.render.film_transparent, light = True, numpy.array((0.8, 0.4, 0.2))
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for tag, restir, paths, light_paths in (('plain', False, 1, False), ('restir', True, 1, False), ('paths', False, 2,
+                False), ('bidirectional', False, 1, True)):
+            for name, value in (('samples', 64), ('restir', restir), ('paths', paths), ('light_paths', light_paths),
+                    ('denoise', False)):
+                setattr(scene, 'flex_' + name, value), setattr(scene, 'flex_preview_' + name, value)
+            for case, kinds, color, alpha, shown in (
+                    ('card', ('Transparent BSDF', 'Mix Shader'), (1, 1, 1, 1), 0.25, 0.25 * light),
+                    ('cards', ('Mix Shader', 'Mix Shader'), (1, 1, 1, 1), 0.4375, 0.4375 * light),
+                    ('colored', ('Transparent BSDF', 'Transparent BSDF'), (0.9, 0.6, 0.3, 1), 1 - (0.81 + 0.36 + 0.09) / 3, 0),
+                    ('glass', ('Transparent BSDF', 'Glass BSDF'), (1, 1, 1, 1), 1, None),
+                    ('prism', ('Transparent BSDF', 'Mix Shader'), (1, 1, 1, 1), 0.25, None)):
+                for ob in beside: ob.hide_render = ob.hide_viewport = case != 'prism'
+                put(near, kinds[0], color), put(far, kinds[1], color)
+                render()
+                image = numpy.array(bpy.data.images.load(scene.render.filepath).pixels).reshape(SIZE, SIZE, 4)
+                view_of(view := Viewport(), bpy.context.evaluated_depsgraph_get())
+                assert not view.fallen, ('cleared', 'path traced', view.fallen)
+                for where, seen in (('render', image), ('viewport', numpy.array(view.texture.read().to_list()).reshape(
+                        SIZE, SIZE, 4))):
+                    mean, at = seen.mean((0, 1)), ('cleared', preferences.device, tag, case, where)
+                    print('CLEARED', *at[1:], mean, 'due', alpha, shown, flush=True)
+                    assert abs(mean[3] - alpha) < 0.005, (*at, 'alpha', mean[3], alpha)
+                    assert shown is None or numpy.abs(mean[:3] - shown).max() < 0.005, (*at, 'color', mean[:3], shown)
+    scene, preferences.device = kept, device
+    bpy.context.window.scene = scene
+cleared()
 # Two slabs of dispersive glass, tinted apart, over a glowing floor seen straight down: flat faces part no color, so
 # their picture per color is that of the same slabs without dispersion, path traced and bidirectionally within 1 %.
 # Their tints times one another by wavelength, not by color, gave 18 % too much red
