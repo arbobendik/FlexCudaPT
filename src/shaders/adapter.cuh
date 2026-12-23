@@ -57,6 +57,9 @@ static __device__ bool fcptCasts(FKHit light) {
     return !light.is_point_light && fcptLightSlot(light) == NONE
         || !(hookScene().materials[fcptLightSlot(light)].opaque & 4);
 }
+static __device__ unsigned fcptPassingKind(FKHit light) {
+    return light.instance_index == NONE || fcptCasts(light) ? 36 : 30;
+}
 // What objects hidden from a path's rays of a kind let through of its vertex's shadow ray, of the lobe and depth given
 static __device__ __noinline__ float3 fcptVeilTransmittance(FKRay ray, float l, unsigned kind, unsigned lobe,
     unsigned depth, FKHit light, unsigned random_state) {
