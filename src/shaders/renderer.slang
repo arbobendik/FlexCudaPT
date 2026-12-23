@@ -2152,13 +2152,12 @@ struct VkScene : IScene {
         FKSurface surface = walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
             ray), position, init_random_state, dir, hit.distance);
         surface.closure_offset = first, surface.closure_count = count;
-        // Bumps stand for their relief, those of a mix where no closure passes light or is metal
+        // Bumps stand for their relief, those of a mix where no closure passes light
         if (reliefUsed() && any(surface.smooth_n != n) && !(used(HAIR) && dot(surface.hair, surface.hair) > 0)) {
             surface.relief_n = n;
             if (used(CLOSURES)) for (uint k = 0; k < surface.closure_count; ++k) {
                 const Material closure = scene.closures[surface.closure_offset + k].material;
-                if (closure.metallic > 0 || closure.transmission > 0 || rgb_to_greyscale(closure.translucent) > 0)
-                    surface.relief_n = float3(0);
+                if (closure.transmission > 0 || rgb_to_greyscale(closure.translucent) > 0) surface.relief_n = float3(0);
             }
         }
         return surface;

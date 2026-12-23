@@ -399,12 +399,11 @@ static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 ori
                 n, dir, ray, false, table[k].width).emissive.x};
     }
     // Bumps stand for their relief, those of a mix where no closure passes light
-    if (used(RELIEF) && !(surface.smooth_n == n) && !(used(HAIR) && dot(surface.hair, surface.hair) > 0)) { // or is metal
+    if (used(RELIEF) && !(surface.smooth_n == n) && !(used(HAIR) && dot(surface.hair, surface.hair) > 0)) {
         surface.relief_n = n;
         if (used(CLOSURES)) for (unsigned k = 0; k < unsigned(surface.closure_count); ++k) {
             const BSDFMaterial& closure = scene.closures[surface.closure_offset + k].material;
-            if (closure.metallic > 0 || passesLight(closure.transmission, closure.translucent))
-                surface.relief_n = make_float3(0, 0, 0);
+            if (passesLight(closure.transmission, closure.translucent)) surface.relief_n = make_float3(0, 0, 0);
         }
     }
 #ifdef BDPT_MODULE // A light path's vertex writes no guides
