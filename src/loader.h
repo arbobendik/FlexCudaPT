@@ -563,6 +563,12 @@ inline unsigned long long buildInstances(OptixDeviceContext context, const std::
         sizes.outputSizeInBytes, &handle, nullptr, 0));
     return handle;
 }
+// Whether a lamp is flat, a rectangle or an ellipse, by its rows (lampBox)
+inline bool flat(const std::vector<float4>& lamps) {
+    for (size_t k = 0; k < lamps.size(); k += 4) if (!(lamps[k].w > 0) && lamps[k + 1].x * lamps[k + 1].x + lamps[k + 1].y
+        * lamps[k + 1].y + lamps[k + 1].z * lamps[k + 1].z > 0) return true;
+    return false;
+}
 // The sphere about the scene's triangles and strands, of their instances' boxes in the world: its center and radius,
 // which a bidirectional view's light paths from the world start on the disc of; each mesh's box once, the strands'
 // segments' boxes read back from the device

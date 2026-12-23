@@ -329,6 +329,12 @@ static __device__ __forceinline__ bool fcptLampsUsed() { return used(LAMP); }  /
 static __device__ __forceinline__ bool fcptCameraMediaUsed() { return used(CAMERA_MEDIUM); }
 static __device__ __forceinline__ bool fcptMediaUsed() { return used(DENSE); }  // Folding them out where none is
 static __device__ __forceinline__ bool fcptRoughGlassUsed() { return used(ROUGH_GLASS); }
+// The sphere about the scene's triangles and strands (main.cpp's boundingSphere): its center and radius,
+// 0 where neither a bidirectional view nor a flat lamp asks for it
+static __device__ float4 fcptSceneSphere() {
+    const Scene& scene = hookScene();
+    return make_float4(scene.sphereCenter.x, scene.sphereCenter.y, scene.sphereCenter.z, scene.sphereRadius);
+}
 // Whether the walk shades a light sample's emitter only once its shadow ray lets light through: on OptiX, where many
 // emitters each shaded before the test cost more than the test's branch
 static __device__ __forceinline__ constexpr bool fcptShadowFirst() { return true; }
@@ -849,11 +855,6 @@ static __device__ unsigned fcptBdptPick(float u) {
     return scene.pickSlots[low];
 }
 static __device__ float fcptBdptShare(unsigned j) { return j == NONE ? 0 : hookScene().slotShares[j]; }
-// The sphere about the scene's triangles and strands (main.cpp's boundingSphere): its center and radius
-static __device__ float4 fcptSceneSphere() {
-    const Scene& scene = hookScene();
-    return make_float4(scene.sphereCenter.x, scene.sphereCenter.y, scene.sphereCenter.z, scene.sphereRadius);
-}
 // A light path's contribution to the pixel at raster, of the 1 px box filter the camera's jitter draws: added to its
 // sum, its samples not counted, as every pixel's sample traces one light path
 static __device__ void fcptSplat(float2 raster, float3 value) {
