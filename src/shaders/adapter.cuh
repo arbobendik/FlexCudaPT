@@ -547,6 +547,16 @@ template <class V> static __device__ float3 fcptManifoldCallable(const V& v, uns
     return optixDirectCall<float3, const V*, unsigned, float3, float3>(SMS_CALLABLE, &v, seed, throughput,
         spectral_weight);
 }
+// Its other callable, past the one apart's: whether SMS finds the light a path met past casters again
+template <class T> static __device__ bool fcptManifoldRefound(const T& trail, float3 light, FKHit lit, unsigned seed) {
+#if defined(REGEN_MODULE) || defined(WAVE_MODULE)
+    constexpr unsigned REFOUND_CALLABLE = 3;
+#else
+    constexpr unsigned REFOUND_CALLABLE = 6;
+#endif
+    return optixDirectCall<unsigned, const T*, float3, const FKHit*, unsigned>(REFOUND_CALLABLE, &trail, light, &lit,
+        seed) != 0;
+}
 static __device__ __noinline__ float3 fcptManifoldSegment(FKRay ray, float l, float3* extinction, uint2* filling,
     unsigned random_state, unsigned depth, unsigned lobe, bool surface, float length, float width, FKHit left,
     FKHit light) {
@@ -969,6 +979,16 @@ template <class T> static __device__ void fcptWaveSaveRestir(unsigned path, cons
 }
 template <class T> static __device__ void fcptWaveLoadRestir(unsigned path, T* state) {
     *state = ((const T*)hookScene().waveRestir)[path];
+}
+// The path's trail through casters, behind the states of the view's every path, in a scene with casters alone
+template <class T> static __device__ void fcptWaveTrailSave(unsigned path, const T& trail) {
+    static_assert(sizeof(T) == WAVE_TRAIL_BYTES && alignof(T) <= 16, "a wave path's trail the buffer's stride exactly");
+    const Scene& scene = hookScene();
+    ((T*)(scene.waveState + size_t(scene.width) * scene.height * WAVE_STATE_BYTES))[path] = trail;
+}
+template <class T> static __device__ void fcptWaveTrailLoad(unsigned path, T* trail) {
+    const Scene& scene = hookScene();
+    *trail = ((const T*)(scene.waveState + size_t(scene.width) * scene.height * WAVE_STATE_BYTES))[path];
 }
 // The hit's material's program (its first row), the last key for a miss (the path escapes at its next vertex)
 static __device__ unsigned fcptWaveKey(FKHit hit) {
