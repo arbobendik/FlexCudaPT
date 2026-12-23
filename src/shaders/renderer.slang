@@ -28,7 +28,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
-    FILM, PASSED, ROUGH_DIFFUSE, VEILED, SUBSURFACE, OCCLUSION, FOG_SKY, SHADOWLESS, DEEP };
+    FILM, PASSED, ROUGH_DIFFUSE, VEILED, SUBSURFACE, OCCLUSION, THIN, FOG_SKY, SHADOWLESS, DEEP };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -50,7 +50,9 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
 // ROUGH_DIFFUSE the diffuse's roughness, beside the specular's in its slot;
 // SUBSURFACE the mark of a medium of subsurface scattering, on its phase;
 // OCCLUSION the share of rays about a normal that leave the hit for a distance unblocked, by its own object alone where
-// asked
+// asked;
+// THIN a rough Thin Wall's sheet in DISPERSION's place, below 0, which FlexKernels passes light through unbent: in
+// extended programs alone, and no step to run
 struct Op { Code code; float3 value; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 static const uint CODE = 255;
@@ -773,10 +775,11 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
     && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && code != LOOP && code != CARRIED && code != NEXT \
     && code != FOOTPRINT && code != IES && code != MANIFOLD && code != VEILED && code != OCCLUSION \
-    && used(code)) // Nor loops, footprints, IES profiles, manifold caustics or ambient occlusion
+    && code != THIN && used(code)) // Nor loops, footprints, IES profiles, manifold caustics, occlusion or sheets
 #endif
 // Asked by the kernels past the namespace, where the macro's names are not known (fkRoughGlassUsed)
 bool frosted() { return used(ROUGH_GLASS); }
+bool sheeted() { return used(THIN); } // For fkThinUsed past the namespace, where the macro finds no names
 bool matte() { return used(ROUGH_DIFFUSE); } // For fkRoughDiffuseUsed
 #define PANORAMIC(projection) (used(PANORAMA) && projection.type != 0)
 #define CASE(code) case code: if (!used(code)) break;
@@ -1091,7 +1094,8 @@ float footprint(Scene* scene, Ray ray, float3 position, bool world) { // The wor
         used(ANISOTROPIC) && top > 18 ? stack[17].x : 0, used(ANISOTROPIC) && top > 18 ? stack[18] : float3(0, 0, 0),
         used(MEDIUM) && top > 19 ? stack[19] : float3(0, 0, 0), used(HAIR) && top > 20 ? stack[20] : float3(0, 0, 0),
         used(PHASE) && top > 21 ? stack[21].x : 0, used(VELVET) && top > 22 ? stack[22].x : 0,
-        used(TOON) && top > 23 ? stack[23] : float3(0, 0, 0), used(DISPERSION) && top > 24 ? stack[24].x : 0,
+        used(TOON) && top > 23 ? stack[23] : float3(0, 0, 0),
+        (used(DISPERSION) || used(THIN)) && top > 24 ? stack[24].x : 0,
         used(COAT) && top > 27 ? stack[25] : float3(0, 0.03f, 1.5f),
         used(COAT) && top > 27 ? stack[26] : float3(1, 1, 1),
         used(COAT) && top > 27 ? stack[27] : float3(0, 0, 0), diffuse_roughness);
@@ -1865,7 +1869,8 @@ Material walkMaterial(Surface surface) {
         used(SHEEN) ? surface.sheen : float3(0, 0, 0), used(SHEEN) ? surface.sheen_roughness : 0.5f,
         used(ANISOTROPIC) ? surface.anisotropy : 0, used(ANISOTROPIC) ? surface.anisotropic_rotation : 0,
         used(ANISOTROPIC) ? surface.tangent : float3(0, 0, 0), used(VELVET) ? surface.velvet : 0,
-        used(TOON) ? surface.toon : float3(0, 0, 0), used(DISPERSION) ? surface.dispersion : 0,
+        used(TOON) ? surface.toon : float3(0, 0, 0),
+        used(DISPERSION) || used(THIN) ? surface.dispersion : 0,
         used(COAT) ? surface.coat.x : 0, used(COAT) ? surface.coat.y : 0.03f, used(COAT) ? surface.coat.z : 1.5f,
         used(COAT) ? surface.coat_tint : float3(1, 1, 1), used(COAT) ? surface.coat_normal : float3(0, 0, 0),
         used(ROUGH_DIFFUSE) ? surface.diffuse_roughness : 0};
@@ -2690,6 +2695,7 @@ export public Material fkClosureMaterial(uint offset, uint k) {
 export public float fkClosureWeight(uint offset, uint k) { return fcpt.launch.record.scene.closures[offset + k].weight; }
 // Whether some surface transmits and is rough, whose facets the kernels then bounce light between
 export public bool fkRoughGlassUsed() { return fcpt.frosted(); }
+export public bool fkThinUsed() { return fcpt.sheeted(); } // Whether some surface is a thin sheet
 export public bool fkRoughDiffuseUsed() { return fcpt.matte(); } // Whether some surface's diffuse is rough
 export public uint fkBlueNoiseSize() {
     const uint size = fcpt.launch.record.scene.noiseSize;
