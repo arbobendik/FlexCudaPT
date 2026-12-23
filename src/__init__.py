@@ -3808,11 +3808,14 @@ class Flex(bpy.types.RenderEngine):
         hidden, wide = {}, functools.cache(lambda: vars(self).get('device', device()) == 'OPTIX' and large(
             depsgraph.scene))
         veils = lambda ob: 0 if (kinds := veil(ob)) and wide() else kinds
-        unseen = False  # Whether some object or lamp is hidden from the camera, each asked, as two may bear one name
+        # Whether some object or lamp is hidden from the camera, and some from other rays, each asked, as two may bear one name
+        unseen = veiled = False
         for instance in depsgraph.object_instances:
             ob = instance.object
             visible[0].append(ob.name)
             unseen |= not ob.visible_camera
+            veiled = veiled or bool(veils(ob)) or not ob.visible_shadow and ob.type not in (*BODILESS, 'LIGHT') \
+                and not wide()
             if ob.name not in visible[1]:  # Its materials' pass indices, whether renders hide it or its instancer and a
                 # lamp's shadow too, whose animation Blender reports as a change of shading alone
                 slots = [slot.material for slot in ob.material_slots]
@@ -4856,7 +4859,7 @@ class Flex(bpy.types.RenderEngine):
             ('MANIFOLD', has_caster and self.manifold != 0), ('FILM', depsgraph.scene.render.film_transparent),
             ('PASSED', depsgraph.mode == 'RENDER' and any(getattr(depsgraph.view_layer, p) for p in PASSES)),
             # An object hidden from shadow rays alone still hides the sky from a glossy lobe's light sample
-            ('VEILED', any(looks[-1] for looks in visible[1].values())), ('RELIEF', False),
+            ('VEILED', veiled), ('RELIEF', False),
             ('UNSEEN', lights and unseen)) if any]
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
             if self.varying or shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != \
