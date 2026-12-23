@@ -253,7 +253,6 @@ static __device__ float along(const Scene& scene, float3 dir) { // A camera ray'
 }
 // A path's part of pixel i's guides: its first, at its first hit or miss, counts it among the paths; a later one adds
 static __device__ void blend(const Scene& scene, unsigned i, bool first, float3 albedo, float3 normal) {
-    albedo = unparted(albedo);
 #ifdef REGEN_MODULE
     if (albedo.x != 0) atomicAdd(&scene.regenAlbedo[i].x, albedo.x);
     if (albedo.y != 0) atomicAdd(&scene.regenAlbedo[i].y, albedo.y);
