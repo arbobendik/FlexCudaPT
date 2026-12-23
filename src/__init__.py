@@ -664,6 +664,9 @@ SLOPED = ('NORMAL', 'UV', 'POSITION', 'GENERATED', 'OBJECT', 'VERTEX_COLOR', 'VE
     'SELECT', 'TRANSFORM', 'NORMAL_MAP', 'NOISE', 'SHIFT', 'SHIFTED', 'BUMP',
     'IMAGE_LINEAR', 'IMAGE_CUBIC')
 SLOPES, SLOPE_SLOTS = 10, 4  # Values on the stack, and slots, it follows them through, as the shader's
+# Largest bumpiness() of a caster: past it SMS's trials, whose solutions grow with it, cost more than they save. None as
+# yet: a noise's bump of strength 0.34 left a block of the floor 87 % of noise after 15 s on an RTX 3060, paths 3.2 %
+CASTER_BUMPINESS = 0
 CASTER, MAPPED = 64, 256  # Marks of a material's faces: a caster of manifold sampling, one of a mapped or bumped normal
 READ_COSTS = {'IMAGE_LINEAR': 5, 'IMAGE_CUBIC': 17}  # Texel fetches of the reads a unit over UV space may take
 # Largest change of an expression of math on the point inputs per unit of one of them, as its derivative halfway along
@@ -678,6 +681,19 @@ def jacobian(expression, input, around=0.5):
     JACOBIANS[key] = math.inf if any(isinstance(value, tuple) for value in values) else max(numpy.linalg.norm(
         triple(value) - triple(values[3])) for value in values[:3]) * 1e3
     return JACOBIANS[key]
+
+# How strongly bumps curve a normal, of its steps: over their noises' octaves the root of the summed squares of strength,
+# distance and share times squared frequency, per unit of the point; infinite of any other height, 0 of no bump
+def bumpiness(steps):
+    curved = 0
+    for _, _, height, _, _, factors in (e for e in steps if e[0] == 'BUMP'):
+        if not isinstance(height, tuple) or height[0] != 'NOISE' or isinstance(factors, tuple) or any(isinstance(
+                x, tuple) for x in height[2:4]): return math.inf
+        detail, roughness, lacunarity = triple(height[2])
+        octave = numpy.arange(min(max(detail, 0), 15) // 1 + 1)
+        curved += abs(triple(factors)[:2].prod()) * min(jacobian(height[1], x) for x in ('OBJECT', *POINTS)) ** 2 * (
+            numpy.linalg.norm(roughness ** octave * lacunarity ** (2 * octave)) / (roughness ** octave).sum())
+    return curved
 
 # An object's adjugate, its sign that of no mirroring: normals and faces, crossed in the object, stay outward through it
 def adjugate(matrix):
@@ -4300,12 +4316,12 @@ class Flex(bpy.types.RenderEngine):
                     e[1], tuple) for e in walked(surface)))
             unbent, bent = surface[0] == ('NORMAL',) if glassy else False, [*walked([raw])]
             # Its noises' scales and kinds and its bumps' strengths constant, two bumps at most, none in another's
-            # height; as any other surface's while the setting is off
+            # height, their bumpiness low; as any other surface's while the setting is off
             sloped = (glassy and not unbent and manifold != 0 and all(e[0] in SLOPED and not (e[0] == 'NOISE'
                 and any(isinstance(x, tuple) for x in e[2:4]) or e[0] == 'BUMP' and isinstance(e[5], tuple))
                 for e in bent) and depth([raw], True) <= SLOPES and any(e[0] in ('NORMAL_MAP', 'BUMP')
                 for e in bent) and len({id(e) for e in bent if e[0] == 'BUMP'}) <= 2 and not any(f[0] == 'BUMP'
-                for e in bent if e[0] == 'BUMP' for f in walked(e[2:5])))
+                for e in bent if e[0] == 'BUMP' for f in walked(e[2:5])) and bumpiness(bent) <= CASTER_BUMPINESS)
             if sloped:  # Its normal's steps, the first, and their slots
                 emit(raw, steps := [], textures, texels, alpha, uses, {}, keys=keyed)
                 end = first + len(steps) - 1
