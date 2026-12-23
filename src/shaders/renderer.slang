@@ -27,7 +27,8 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH };
+    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
+    MAPPED_CASTER };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -41,7 +42,8 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
 // intensity along a vector, its counts, wrap flags, angles and intensities floats from texel on; CAMERA_MEDIUM, which no
 // program takes, a scene with a volume or a world volume the camera may start in; DENSE a material's density, of a
 // volume or subsurface scattering, without which a scene compiles no medium; ROUGH_GLASS a share transmitted by a rough
-// surface, without which none meets its facets again; METAL a material's metal, which only CUDA's programs of one scene fold
+// surface, without which none meets its facets again; METAL a material's metal, which only CUDA's programs of one scene fold;
+// MAPPED_CASTER, taken by no program, a scene with a caster of caustics whose normal is mapped or bumped
 struct Op { Code code; float3 value; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 static const uint CODE = 255;
@@ -762,6 +764,12 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
     && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && code != LOOP && code != CARRIED && code != NEXT \
     && code != FOOTPRINT && code != IES && code != MANIFOLD \
     && used(code)) // Nor loops, nor a footprint, nor IES profiles, nor manifold caustics
+#endif
+// A caster of a mapped normal: its derivatives' code in the program of scenes with one alone (the Makefile's mapped)
+#ifdef MAPPED_CASTERS
+#define NORMALS_SLOPED used(MAPPED_CASTER)
+#else
+#define NORMALS_SLOPED false
 #endif
 #define PANORAMIC(projection) (used(PANORAMA) && projection.type != 0)
 #define CASE(code) case code: if (!used(code)) break;
@@ -2023,10 +2031,11 @@ struct VkScene : IScene {
         const Corners normal = cornerNormals(scene.normals, scene.instances[instance_index], triangle_index);
         return float3x3(normal[0], normal[1], normal[2]);
     }
+    [ForceInline] bool manifoldNormalUsed() { return NORMALS_SLOPED; }
     // A caster's mapped normal and its derivatives along the hit's barycentrics and the length of the segment arriving,
     // shaded at the hit as shade() of a triangle, shade<true>; of casters whose normal is mapped (MAPPED), else none
     float4x4 manifoldNormal(FKHit hit, float arriving) {
-        if (!used(MANIFOLD) || !used(NORMAL_MAP) && !used(BUMP)) return float4x4(0);
+        if (!NORMALS_SLOPED) return float4x4(0);
         const Hit on = nativeHit(hit);
         const uint instance = on.instance, triangle = on.triangle;
         if ((scene.materials[key(scene, instance, triangle)].opaque & MAPPED) == 0) return float4x4(0);

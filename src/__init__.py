@@ -129,7 +129,8 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'DISPERSION': lambda k: k, 'WORLD_PATH': None, 'TRIANGLE': None, 'NOISE_EXTRA': None,
     'COAT': lambda coat: coat, 'LOOP': None, 'CARRIED': None, 'NEXT': None, 'GUIDED': None, 'DLSS_GUIDED': None, 'FOOTPRINT': None,
     'LAMP': None, 'CLOSURES': None, 'IES': None, 'CAMERA_MEDIUM': None, 'MANIFOLD': None, 'DENSE': lambda density: density,
-    'ROUGH_GLASS': lambda share: share, 'METAL': lambda metallic: metallic, 'RAY_LENGTH': lambda length: length}
+    'ROUGH_GLASS': lambda share: share, 'METAL': lambda metallic: metallic, 'RAY_LENGTH': lambda length: length,
+    'MAPPED_CASTER': None}
 NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT',
@@ -4568,6 +4569,7 @@ class Flex(bpy.types.RenderEngine):
         materials += [[(*world[:2], 0, 0, world[1])], *lit]
         self.lensing = program(lensed(viewer, *resolution))[1] if custom else 0  # The custom camera's, run per sample
         has_caster = any(int(row[2]) & 64 for row in rows.values())
+        has_mapped = any(int(row[2]) & MAPPED for row in rows.values())
         shape = [op[0] for op in ops + aside[0]], [(row[1], row[2], row[0] > 0, *row[3:]) for row in rows.values()], \
             textures
         self.rays = any(op[0] & CODE == CODES['LIGHT_PATH'] and push[1] != SHADOW_RAY  # Read past Is Shadow Ray
@@ -4628,7 +4630,8 @@ class Flex(bpy.types.RenderEngine):
             ('CURVES', strands), ('WORLD', box), ('SKY', grid[0]), ('PANORAMA', panoramic),
             ('WORLD_PATH', world_path), ('GUIDED', self.denoising), ('DLSS_GUIDED', self.denoising == 3),
             ('LAMP', lights), ('CAMERA_MEDIUM', media or box), ('DENSE', media or box),
-            ('MANIFOLD', has_caster and self.manifold != 0)) if any]
+            ('MANIFOLD', has_caster and self.manifold != 0), ('MAPPED_CASTER', has_mapped
+            and self.manifold != 0)) if any]
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
             if self.varying or shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != \
                     self.hairs or any(  # textures, and hair tables,

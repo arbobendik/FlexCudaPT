@@ -640,6 +640,13 @@ __device__ bool used(unsigned code) {
     return params.ops[code >> 6] >> (code & 63) & 1;
 #endif
 }
+// A caster of a mapped normal: its derivatives' code in the programs of scenes with one alone, the Makefile's mapped and
+// the scene's native
+#if defined(MAPPED_CASTERS) || defined(HAS_OP)
+#define NORMALS_SLOPED used(MAPPED_CASTER)
+#else
+#define NORMALS_SLOPED false
+#endif
 #ifdef EXTENDED // Whether an instance holds strands; a camera with its panorama
 #define STRAND(scene, i) (scene.instances[i].world == STRANDS)
 #define VIEW(camera) camera, camera##Projection
