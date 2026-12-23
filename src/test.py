@@ -9651,6 +9651,39 @@ shown(sheet_of('kinds elsewhere', 1, (50, 0, 0), Color=gray(0.8)), 'visible_glos
 told('two panes at one place', 0.2)
 preferences.device = device
 
+# A white bumped plane under a sun 3 degrees over the horizon gives back the light it receives, no more: ripples of slopes
+# up to 0.6 light a small white card facing the plane by all the plane sends up, pi of the sun's light on it, so that the
+# card reads 1; path traced, on both devices
+def low_sun():
+    global scene
+    shown, kept = scene, bpy.context.window.scene
+    scene = opened('low sun', (0, 0, 0))
+    scene.flex_samples, scene.flex_denoise, scene.cycles.max_bounces = 1024, False, 2
+    scene.camera = add(bpy.data.cameras.new('low sun'), (0, 0, 0.5), (math.pi, 0, 0))
+    scene.camera.data.angle = 0.02
+    sun = add(bpy.data.lights.new('low sun', 'SUN'), (0, 0, 9), (0, math.radians(87), 0)).data
+    sun.energy, sun.angle = math.pi / math.sin(math.radians(3)), 0
+    for name, size, height in (('low sun plane', 400, 0), ('low sun card', 0.02, 1)):
+        tree = shape(name, lambda bm: bmesh.ops.create_grid(bm, size=size / 2), (0, 0, height)).id_data
+        white = tree.nodes.new('ShaderNodeBsdfDiffuse')
+        white.inputs['Color'].default_value = 1, 1, 1, 1
+        tree.links.new(white.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+        if height: continue
+        place, apart, bump = (tree.nodes.new(f'ShaderNode{kind}') for kind in ('NewGeometry', 'SeparateXYZ', 'Bump'))
+        scaled, wave = (tree.nodes.new('ShaderNodeMath') for _ in range(2))
+        scaled.operation, scaled.inputs[1].default_value, wave.operation = 'MULTIPLY', 20, 'SINE'
+        bump.inputs['Strength'].default_value, bump.inputs['Distance'].default_value = 1, 0.03
+        for output, input in ((place.outputs['Position'], apart.inputs[0]), (apart.outputs['X'], scaled.inputs[0]),
+                (scaled.outputs[0], wave.inputs[0]), (wave.outputs[0], bump.inputs['Height']),
+                (bump.outputs[0], white.inputs['Normal'])): tree.links.new(output, input)
+    read = []
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        read.append((module['device'](), float(render().mean())))
+        print('LOW SUN', *read[-1], 'due 1', flush=True)
+    preferences.device, scene, bpy.context.window.scene = device, shown, kept
+    assert all(abs(seen - 1) < 0.02 for _, seen in read), ('low sun', read)
+low_sun()
+
 # What an animation changes of a lamp's shadow, of an object's hiding and color and of a material's pass index, which
 # Blender reports as a change of shading alone, reaches an engine kept from the frame before: all anew, and an object's
 # color beside a material's value as its info, before the steps
