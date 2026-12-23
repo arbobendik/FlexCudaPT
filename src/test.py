@@ -10521,6 +10521,13 @@ def mirrored_cameras():
     preferences.device = device
 mirrored_cameras()
 
+# A world's volume in a scene that holds nothing else, no camera either, exports as its box alone
+scene = opened('empty fog')
+tree = scene.world.node_tree
+tree.links.new(tree.nodes.new('ShaderNodeVolumeScatter').outputs[0], tree.nodes['World Output'].inputs['Volume'])
+bpy.context.view_layer.update()
+assert len(exported().slots) == 1, 'a world volume alone'
+
 # White balls one in the other, half translucent and half transparent, under a white sky send on all they get: 1. Every
 # bounce of theirs crosses a wall, a transmission: path traced without diffuse bounces they lose none, nor traced
 # bidirectionally, on both backends; from inside, a crossing taken for a diffuse bounce ended the path
