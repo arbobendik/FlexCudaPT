@@ -2813,7 +2813,8 @@ touching()
 # A matte plate right before a large glowing face, which the end of its light sample must not meet for the rounding of
 # the face's far corners: 0.1 before the middle of a tilted square of edge 40 and radiance 1, which fills all but 2e-5
 # of what it sees, it reads 1; nor the end of a lamp's a large face it is flush with: a disk of radiance 1 and radius 0.5
-# in the plane of a black ceiling of edge 100 gives the floor 1 below it 0.2, as without; path traced and bidirectionally
+# in the plane of a black ceiling of edge 100 gives the floor 1 below it 0.2, as without; path traced and bidirectionally;
+# also turned and some 100 off the origin, and nothing from 1 mm above the ceiling
 def before_a_face():
     global scene
     shown, kept, was, drew = scene, bpy.context.window.scene, flex.Flex.answer, set()  # The devices that drew, and why
@@ -2848,6 +2849,15 @@ def before_a_face():
                     flush=True)
                 assert drew == {(preferences.device,)} and abs(seen / due - 1) < 0.005, (scene.name, *drew,
                     scene.flex_light_paths, seen, due)
+        rest, off = {ob: ob.matrix_basis.copy() for ob in flush.objects}, Matrix.Translation((80, 50, -30))
+        for what, place, above, due in ('far off', off @ Matrix.Rotation(0.7, 4, (1, 2, 3)), 0, 0.2), ('behind',
+                Matrix(), 0.001, 0):
+            for ob, own in rest.items():
+                ob.matrix_basis = place @ Matrix.Translation((0, 0, above * (ob.type == 'LIGHT'))) @ own
+            seen = render().mean()
+            print('BEFORE A FACE', preferences.device, what, seen, 'due', due, flush=True)
+            assert abs(seen - due) < 0.001, ('flush lamp', preferences.device, what, seen, due)
+        for ob, own in rest.items(): ob.matrix_basis = own
     flex.Flex.answer, preferences.device, scene, bpy.context.window.scene = was, device, shown, kept
 before_a_face()
 
