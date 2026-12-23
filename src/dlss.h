@@ -19,8 +19,11 @@ constexpr unsigned DLSS_SAMPLES = 4; // A DLSS frame's samples, all at its offse
 inline bool dlssStart() {
     NVSDK_NGX_Parameter* capabilities;
     int available = 0;
+    std::error_code absent; // Of the folder TMPDIR names, without which every renderer would end at its start
+    std::filesystem::path logs = std::filesystem::temp_directory_path(absent);
+    if (absent) logs = "/tmp";
     return NVSDK_NGX_SUCCEED(NVSDK_NGX_CUDA_Init_with_ProjectID(DLSS_PROJECT, NVSDK_NGX_ENGINE_TYPE_CUSTOM, "1",
-        std::filesystem::temp_directory_path().wstring().c_str())) && NVSDK_NGX_SUCCEED(
+        logs.wstring().c_str())) && NVSDK_NGX_SUCCEED(
         NVSDK_NGX_CUDA_GetCapabilityParameters(&capabilities)) && NVSDK_NGX_SUCCEED(capabilities->Get(
         NVSDK_NGX_Parameter_SuperSamplingDenoising_Available, &available)) && available;
 }
