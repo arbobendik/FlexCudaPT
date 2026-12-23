@@ -381,8 +381,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         OptixModule regenModule; std::string regenPtx; // Its regenerating raygen's and walk's, of the native PTX's half
         std::string cached; // A native tier's PTX in the cache, which keys its programs, options and op set
         int held = -1; // That PTX, open and locked shared while the tier lives, so that boundNative leaves its set
-        // Its callable apart, of its own module and its regenerating one; none of a scene without ambient occlusion and
-        OptixProgramGroup apart, regenApart; // hidden objects
+        // Its callable apart, of its own module and its regenerating one; none of a scene without ambient occlusion, bumps
+        OptixProgramGroup apart, regenApart; // and hidden objects
         struct Wave {
             OptixModule module; OptixProgramGroup groups[6]; OptixPipeline pipeline; bool failed;
             OptixProgramGroup apart;
@@ -569,7 +569,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #endif
     };
     // The direct callable of a step, of a module compiled with it: MANIFOLD's, the one copy of FlexKernels'
-    // manifoldSample, or the one apart, OCCLUSION's and VEILED's
+    // manifoldSample, or the one apart, OCCLUSION's, VEILED's and RELIEF's
     const auto stepCallable = [&](unsigned op, const char* name, const Params& params, OptixModule module,
         OptixProgramGroup& group) {
         group = nullptr;
@@ -583,7 +583,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     const auto smsCallable = [&](const Params& params, OptixModule module, OptixProgramGroup& group) {
         stepCallable(MANIFOLD, "__direct_callable__manifold", params, module, group); };
     const auto apartCallable = [&](const Params& params, OptixModule module, OptixProgramGroup& group) {
-        stepCallable(has(params, VEILED) ? VEILED : OCCLUSION, "__direct_callable__apart", params, module, group); };
+        stepCallable(has(params, VEILED) ? VEILED : has(params, RELIEF) ? RELIEF : OCCLUSION,
+            "__direct_callable__apart", params, module, group); };
     const auto linked = [&](Tier& tier) { // Its programs and pipeline
         for (unsigned pass = 0; pass < PASSES; ++pass) {
             OptixProgramGroupDesc desc{.kind = OPTIX_PROGRAM_GROUP_KIND_RAYGEN,
