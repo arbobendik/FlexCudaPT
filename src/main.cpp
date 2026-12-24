@@ -409,7 +409,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         // Its bidirectional module, of the built-in PTX at the tier's op set, compiled once a bidirectional view asks:
         // its raygen, sample callable, any-hit and lamps' and strands' intersection programs and its own pipeline
         struct Bdpt {
-            OptixModule module; OptixProgramGroup groups[5]; OptixPipeline pipeline; bool failed;
+            OptixModule module; OptixProgramGroup groups[7]; OptixPipeline pipeline; bool failed;
             OptixProgramGroup apart;
         } bdpt;
 
@@ -445,9 +445,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         .callablesRecordCount = 7};
     const CUdeviceptr regenHitBase = allocate(sizeof(waveHit)), waveHitBase = allocate(sizeof(waveHit));
     const CUdeviceptr bdptHitBase = allocate(sizeof(bdptHit));
-    // The bidirectional pipeline's callables' records, its sample's (__direct_callable__bdpt), the scene its hooks read
-    // the raygen's, then the callable apart's
-    Record bdptCalled[2]{};
+    // The bidirectional pipeline's callables' records: outer sample, light phase, camera phase, then the callable apart's
+    Record bdptCalled[4]{};
     const CUdeviceptr bdptCalledBase = allocate(sizeof(bdptCalled));
     // OptiX's compile tasks, taken by a worker on every core while any is given: the renderer's for its lifetime, never
     // freed, as its workers wait on it to the end
@@ -762,13 +761,17 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         OptixProgramGroupDesc sample{.kind = OPTIX_PROGRAM_GROUP_KIND_CALLABLES,
             .callables = {.moduleDC = b.module, .entryFunctionNameDC = "__direct_callable__bdpt"}};
         CHECK(optixProgramGroupCreate(context, &sample, 1, &groupOptions, nullptr, nullptr, &b.groups[4]));
+        sample.callables.entryFunctionNameDC = "__direct_callable__bdpt_light";
+        CHECK(optixProgramGroupCreate(context, &sample, 1, &groupOptions, nullptr, nullptr, &b.groups[5]));
+        sample.callables.entryFunctionNameDC = "__direct_callable__bdpt_sample";
+        CHECK(optixProgramGroupCreate(context, &sample, 1, &groupOptions, nullptr, nullptr, &b.groups[6]));
         apartCallable(tier.params, b.module, b.apart);
-        OptixProgramGroup programs[6];
+        OptixProgramGroup programs[8];
         unsigned made = 0;
         for (OptixProgramGroup group : b.groups) if (group) programs[made++] = group;
         if (b.apart) programs[made++] = b.apart;
         CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &b.pipeline));
-        stacked(b.pipeline, programs, made, nullptr, nullptr, b.apart, tier.params);
+        stacked(b.pipeline, programs, made, b.groups[5], b.groups[6], b.apart, tier.params);
         return true;
     };
     Tier* current = nullptr; // The tier launches take
@@ -1837,15 +1840,14 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     for (unsigned k = 1; k < 3; ++k) // The strands', the lamps'
                         if (b.groups[4 - k]) CHECK(optixSbtRecordPackHeader(b.groups[4 - k], &bdptHit[k]));
                     CHECK(cuMemcpyHtoD(bdptHitBase, bdptHit, sizeof(bdptHit)));
-                    bdptCalled[0].data = records[RECORD_BIDIRECTIONAL].data;
-                    CHECK(optixSbtRecordPackHeader(b.groups[4], &bdptCalled[0]));
-                    bdptCalled[1].data = bdptCalled[0].data;
-                    if (b.apart) CHECK(optixSbtRecordPackHeader(b.apart, &bdptCalled[1]));
+                    for (unsigned k = 0; k < 4; ++k) bdptCalled[k].data = records[RECORD_BIDIRECTIONAL].data;
+                    for (unsigned k = 0; k < 3; ++k) CHECK(optixSbtRecordPackHeader(b.groups[4 + k], &bdptCalled[k]));
+                    if (b.apart) CHECK(optixSbtRecordPackHeader(b.apart, &bdptCalled[3]));
                     CHECK(cuMemcpyHtoD(bdptCalledBase, bdptCalled, sizeof(bdptCalled)));
                     const OptixShaderBindingTable own{.raygenRecord = table + RECORD_BIDIRECTIONAL * sizeof(Record),
                         .hitgroupRecordBase = bdptHitBase, .hitgroupRecordStrideInBytes = sizeof(HitRecord),
                         .hitgroupRecordCount = 3, .callablesRecordBase = bdptCalledBase,
-                        .callablesRecordStrideInBytes = sizeof(Record), .callablesRecordCount = b.apart ? 2u : 1u};
+                        .callablesRecordStrideInBytes = sizeof(Record), .callablesRecordCount = b.apart ? 4u : 3u};
                     CHECK(launchFitting(b.pipeline, nullptr, launch, offsetof(Params, left), &own, view.width,
                         view.height, 1));
                     continue;

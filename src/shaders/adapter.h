@@ -97,6 +97,13 @@ template <class V> static __device__ float3 fcptManifoldCallable(const V& v, uns
     float3 spectral_weight);
 // Whether SMS finds the light a path met past casters again, by a direct callable of its own as well
 template <class T> static __device__ bool fcptManifoldRefound(const T& trail, float3 light, FKHit lit, unsigned seed);
+#ifdef BDPT_MODULE
+// Bidirectional phases by sibling direct callables (adapter.cuh), so their stacks don't sum
+template <class L, class S> static __device__ unsigned fcptBdptLight(unsigned seed, unsigned last, float scale,
+    float share, float hero, float3 spectral_weight, bool parted, unsigned* parts, L* lights, S* start);
+template <class D, class L, class S> static __device__ void fcptBdptSample(const D& dom, unsigned seed, unsigned last,
+    float share, unsigned count, L* lights, const S& start, float hero, unsigned* parts, float3* color);
+#endif
 static __device__ float fcptMajorant(unsigned filling);
 static __device__ float4 fcptMajorantCells(unsigned filling, float3 p);
 static __device__ float fcptMajorantCell(unsigned filling, unsigned cell);

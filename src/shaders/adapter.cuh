@@ -849,6 +849,19 @@ static __device__ Shift fcptShiftPrevious(FKDomain dom, Reservoir r) {
     const Domain native = nativeDomain(dom);
     return optixDirectCall<Shift>(hookScene().sample == 0 ? 2 : 1, &native, &r, 0.0f, (Selection*)nullptr);
 }
+#ifdef BDPT_MODULE
+// Bidirectional phases in sibling direct callables (slots 1 and 2) so OptiX takes max, not sum, of their stacks
+template <class L, class S> static __device__ unsigned fcptBdptLight(unsigned seed, unsigned last, float scale,
+    float share, float hero, float3 spectral_weight, bool parted, unsigned* parts, L* lights, S* start) {
+    return optixDirectCall<unsigned, unsigned, unsigned, float, float, float, float3, unsigned, unsigned*, L*, S*>(
+        1, seed, last, scale, share, hero, spectral_weight, parted, parts, lights, start);
+}
+template <class D, class L, class S> static __device__ void fcptBdptSample(const D& dom, unsigned seed, unsigned last,
+    float share, unsigned count, L* lights, const S& start, float hero, unsigned* parts, float3* color) {
+    optixDirectCall<void, const D*, unsigned, unsigned, float, unsigned, L*, const S*, float, unsigned*, float3*>(
+        2, &dom, seed, last, share, count, lights, &start, hero, parts, color);
+}
+#endif
 static __device__ unsigned fcptSamples() { return hookScene().settings.paths; }
 static __device__ unsigned fcptRestirDecorrelation() { return hookScene().settings.decorrelation; }
 static __device__ void storeReservoir(uint4* heads, ReservoirTail* tails, unsigned* bounces, unsigned i,
