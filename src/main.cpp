@@ -1865,7 +1865,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 unsigned sun = NONE;
                 for (unsigned k = 0; 4 * k < loaded.lamps.size(); ++k) if (loaded.lamps[4 * k].w >= 1e4f && (sun == NONE
                     || loaded.lamps[4 * k + 2].w > loaded.lamps[4 * sun + 2].w)) sun = k;
-                const double disc = M_PI * scene.sphereRadius * scene.sphereRadius;
+                // Of a world's fog, which goes on far past the sphere, none from the world: paths alone meet its light
+                const bool fogged = std::any_of(loaded.ops.begin(), loaded.ops.end(), [](const Op& op) {
+                    return (op.code & CODE) == WORLD; });
+                const double disc = fogged ? 0 : M_PI * scene.sphereRadius * scene.sphereRadius;
                 const double fromSky = scene.environmentCdf ? disc * M_PI * sky : 0;
                 double fromSun = 0;
                 if (sun != NONE) {
