@@ -3516,7 +3516,7 @@ def light_paths(scene, restir=False):
 def settings(scene, viewport, device, width, height, layer=None):
     q = quality(scene, viewport)
     chosen = viewport and scene.flex_preview_denoiser == 'DLSS'
-    upscaled = chosen and not dlss and min(width, height) >= 32
+    upscaled = chosen and device == 'OPTIX' and q.denoise and not dlss and min(width, height) >= 32
     bounces, *limits = light_paths(scene, q.restir)
     return q.restir, q.decorrelation, q.neighbors, bounces, q.paths, (device == 'OPTIX') * q.denoise * (
         0 if chosen and not upscaled else 1 + viewport + upscaled), 1 << q.noise_size.bit_length() - 1, *limits, \

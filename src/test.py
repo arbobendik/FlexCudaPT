@@ -1572,7 +1572,10 @@ if flex.dlss < 2:
     assert (shown[5], shown[-3]) == ((3, 3) if flex.dlss == 0 else (0, 0)) and shown[-2:] == (64, 32) and not any(
         flex.settings(split, True, device, *size)[5] for device, size in (('OPTIX', (31, 64)), ('VULKAN', (64, 64)))), \
         ('DLSS settings', flex.dlss)
-    split.flex_preview_denoiser = 'OPTIX'
+    split.flex_preview_denoise = False  # Nor is a view it doesn't denoise traced below its size
+    assert flex.settings(split, True, 'OPTIX', 64, 32)[-3] == flex.settings(split, True, 'OPTIX', 64, 32)[5] == 0 \
+        and flex.settings(split, True, 'VULKAN', 64, 64)[-3] == 0, 'DLSS undenoised'
+    split.flex_preview_denoise, split.flex_preview_denoiser = True, 'OPTIX'
 module['quality'] = lambda scene, viewport: quality(scene, False)
 # Cycles' light paths, the viewport's and renders' alike, as Blender holds them, each kind's count at most the walk's and
 # a path's at most 30 with ReSTIR alone; their panels drawn for Flex
