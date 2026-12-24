@@ -673,12 +673,17 @@ inline bool flat(const std::vector<float4>& lamps) {
 }
 // The sphere about the scene's triangles and strands, of their instances' boxes in the world: its center and radius,
 // which a bidirectional view's light paths from the world start on the disc of; each mesh's box once, the strands'
-// segments' boxes read back from the device
+// segments' boxes read back from the device; without the world's box, the last instance of a scene marked WORLD,
+// whose fog goes on far past the scene
 inline float4 boundingSphere(const Loaded& loaded) {
     std::map<unsigned, OptixAabb> meshes;
     float3 low = {INFINITY, INFINITY, INFINITY}, high = {-INFINITY, -INFINITY, -INFINITY};
+    const Instance* fog = nullptr;
+    if (std::any_of(loaded.ops.begin(), loaded.ops.end(), [](const Op& op) { return (op.code & CODE) == WORLD; }))
+        for (const Instance& instance : loaded.instances)
+            if (instance.world != LAMPS && instance.count) fog = &instance;
     for (const Instance& instance : loaded.instances) {
-        if (instance.world == LAMPS || !instance.count) continue;
+        if (instance.world == LAMPS || !instance.count || &instance == fog) continue;
         OptixAabb box{INFINITY, INFINITY, INFINITY, -INFINITY, -INFINITY, -INFINITY};
         const auto grow = [&](float3 p) {
             box = {std::min(box.minX, p.x), std::min(box.minY, p.y), std::min(box.minZ, p.z),
