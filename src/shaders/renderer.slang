@@ -2717,11 +2717,11 @@ struct VkScene : IScene {
 #endif
     }
     void addColor(int2 p, float4 color) { addTo(scene.accumulation, p, color); }
-    // Light's parting in a sum of its own, with every fourth sample of the view, the first one with it, as adapter.cuh
+    // Light's parting in a sum of its own, with every sample of the view, the first one with it, as adapter.cuh
     [ForceInline] override bool partsApart() { return used(DISPERSION); }
     override uint partingTurn(uint k) {
         const uint s = k - (scene.frame - scene.sample) * scene.settings.paths;
-        return s % 4 == 0 ? s / 4 : NONE;
+        return s % 1 == 0 ? s / 1 : NONE;
     }
     override void addParting(int2 p, float4 parting) { addTo(partings(), p, parting); }
     float4 sceneSphere() { return float4(scene.sphereCenter, scene.sphereRadius); }
