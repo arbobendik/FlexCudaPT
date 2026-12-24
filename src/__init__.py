@@ -10,6 +10,9 @@ from bpy_extras import anim_utils
 
 SUN_FAR = 1e9  # A sun's sphere's distance, of its angle: short of FK's POW32, its rays' reach, where lamps dim
 BOX_MARGIN = 0.01  # Of the world's box past what it holds: of their extent's diagonal, floored at 1
+# A world's fog goes on past the scene as without an end, as Cycles': along a ray by so many mean free paths, exp(-32),
+# or until no more depth than that is left ahead, short of SUN_FAR: a fog of less than FOG_DEPTHS / FOG_FAR ends there
+FOG_DEPTHS, FOG_LEAST, FOG_FAR = 32, 1e-4, 1e8
 SUN_MIN_ANGLE = 1e-4  # Blender's parallel sun of angle 0 as the smallest disk, which delivers the same irradiance
 SPREAD_ZERO = math.radians(5)  # An area light's spread of 0, a parallel beam no light sample meets, as 5 degrees
 # Directions evenly over the sphere, a Fibonacci lattice's 64, over which a light reading its incoming direction emits
@@ -1124,6 +1127,28 @@ def majorant_cells(materials, boxes, matrix):
     # Every cell's at once, each material's expressions folded and bounded once over the rows
     cells = numpy.max([numpy.broadcast_to(numpy.abs(medium(m, cell)), n ** 3) for m in materials], 0)
     return numpy.concatenate((glow, ghigh, cells)).astype('f')
+
+# The box a world's fog of an extinction fills about the scene's, low to high: of the ends of rays out of that, along
+# each axis, a little aside of it, as a fog may vary by height, and over the sphere, whose steps each are a tenth longer
+# than the last, the fog of one the middle of its bounds there
+def fog_box(extinction, low, high):
+    axes = numpy.concatenate((numpy.eye(3), -numpy.eye(3)))
+    rays = numpy.concatenate(((axes[:, None, None] + numpy.multiply.outer((0, 0.01, 0.03, 0.1, 0.3), axes)).reshape(-1,
+        3), SPHERE))
+    rays /= numpy.linalg.norm(rays, axis=1, keepdims=True)
+    starts = (low + high) / 2 + rays * numpy.min((high - low) / 2 / numpy.maximum(abs(rays), 1e-9), 1, keepdims=True)
+    steps = numpy.append(0, numpy.geomspace(FOG_FAR / 2 ** 40, FOG_FAR, 291))
+    points = starts[:, None] + rays[:, None] * steps[:, None]
+    ends = numpy.sort((points[:, :-1], points[:, 1:]), 0).reshape(2, -1, 3)
+    fog = bounds(extinction, dict.fromkeys(('POSITION', 'OBJECT', 'GENERATED'), ends), {})
+    width = numpy.diff(steps)[:, None]
+    least, most = (numpy.clip(numpy.broadcast_to(v, ends[0].shape).reshape(len(rays), -1, 3), 0,
+        2 * FOG_DEPTHS / width) * width for v in fog)
+    done = numpy.cumsum((least + most) / 2, 1) >= FOG_DEPTHS
+    most[numpy.cumsum(done, 1) > 1] = 0  # Past its end
+    count = (numpy.cumsum(most[:, ::-1], 1)[:, ::-1] > FOG_LEAST).sum(1).max(1)
+    reached = points[numpy.arange(len(rays)), count]
+    return numpy.minimum(low, reached.min(0)), numpy.maximum(high, reached.max(0))
 
 BAKE_TOLERANCE = 2 ** -9  # Most a bake over UV space strays from shading live: a fifth of its test's seed floor (0.011)
 
@@ -4530,8 +4555,9 @@ class Flex(bpy.types.RenderEngine):
         swung = []  # The lamps moved whose programs hold their axis or area, whose steps go after the update of moves
         lights, lit, named = [], [], []  # Per point, spot or area light its rows, as renderer.h lists them, its
         # material and its object's full name and instance
-        box = not moved and filled and nonzero(fold(('MULTIPLY', ('SUBTRACT', ('ADD', filled[12], 1), filled[10]),
-            filled[11]))) and Boxed(scene.world)
+        thinned = not moved and filled and fold(unanimated(('MULTIPLY', ('SUBTRACT', ('ADD', filled[12], 1), filled[10]),
+            filled[11])))  # The world's extinction, its animated values as constants
+        box = nonzero(thinned) and Boxed(scene.world)
         # Of what the box holds: the camera's near-plane center, where its rays and its medium's test start
         # Read of all again as some moved, for whether the box as exported is still theirs
         holds = box or moved and self.box != 2 ** 32 - 1
@@ -4858,6 +4884,7 @@ class Flex(bpy.types.RenderEngine):
             low, high = numpy.min(corners, 0), numpy.max(corners, 0)
             margin = BOX_MARGIN * max(numpy.linalg.norm(high - low), 1)
             low, high = low - margin, high + margin
+            low, high = fog_box(thinned, low, high)
             cube = bmesh.new()
             bmesh.ops.create_cube(cube, size=1, matrix=Matrix.LocRotScale(Vector((low + high) / 2), None,
                 Vector(high - low)))
