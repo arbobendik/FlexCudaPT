@@ -3,7 +3,7 @@
 # methods and compares.
 import bpy, bmesh, bpy_extras.object_utils, gc, gpu, io, math, numpy, os, struct, subprocess, sys, threading, time, types
 import code, colorsys, concurrent.futures, contextlib, ctypes, functools, select, shutil, sqlite3, tempfile, weakref
-import zlib
+import warnings, zlib
 from mathutils import Color, Matrix, Vector
 
 SIZE = 64
@@ -5308,19 +5308,21 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     strays = [stray(name) for name in ('disk', 'falloff 0', 'falloff 1', 'falloff 2')]
     assert max(strays[1:]) < 1.5 * strays[0], ('falloff samples', preferences.device, strays)
 scene.flex_samples, scene.flex_restir = 1024, True
-# Turned or moved, a spot exports anew, as its program holds its cone's axis and its rows its place, and so does a light
-# whose nodes transform between object and world, its program holding its axes
+# Turned or moved, a spot updates its rows and its steps, as its program holds its cone's axis and its rows its place,
+# and so does a light whose nodes transform between object and world, its program holding its axes
 for spot in (lights['spot'][0], lights['turned lobe'][0]):
     for other, _ in lights.values(): other.hide_render = other != spot
     bpy.context.view_layer.update()
     exporter = exported(depsgraph := bpy.context.evaluated_depsgraph_get())
-    # Anew, as an update can
-    exporter.start = lambda *given: Viewport.engine.start(exporter, *given)
-    for vector, kind in ((spot.location, flex.SCENE), (spot.rotation_euler, flex.SCENE)):
-        vector.x, exporter.requests = 0.5, io.BytesIO()
+    for vector in (spot.location, spot.rotation_euler):
+        vector.x, exporter.requests, stepped = 0.5, io.BytesIO(), []
+        exporter.start = lambda *given: (stepped.append(exporter.requests.tell()),
+            Viewport.engine.start(exporter, *given))[1]
         bpy.context.view_layer.update()
         exporter.start(updated(depsgraph, spot))
-        assert numpy.frombuffer(exporter.requests.getvalue(), 'I', count=1)[0] == kind, ('spot update', spot.name, kind)
+        sent = exporter.requests.getvalue()
+        assert sent[:4] == struct.pack('<I', flex.UPDATE) and [sent[at:at + 4] for at in stepped[1:]] == [
+            struct.pack('<I', flex.STEPS)], ('spot update', spot.name, stepped)
 # Moved, a point light updates its rows alone, kept as rendered anew
 point = lights['point'][0]
 for other, _ in lights.values(): other.hide_render = other != point
@@ -11070,6 +11072,13 @@ def endless_fog():
                 print('WORLD ENDLESS', name, preferences.device, scene.flex_light_paths, seen, 'due', due, round(
                     time.time() - start, 1), 's', flush=True)
                 assert abs(seen - due) < 0.01, ('endless fog', name, preferences.device, scene.flex_light_paths, seen)
+    # A power-law fog whose extinction overflows float64 past -1000 still boxes cleanly without warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        low, high = flex.fog_box(('MULTIPLY', ('POWER', 2.0, ('MULTIPLY', ('DOT_PRODUCT', ('POSITION',),
+            numpy.array((0.0, 0.0, 1.0))), -1.0)), 0.01), numpy.array([-2.0, -5.0, -1.0]), numpy.array([2.0, 2.0, 3.0]))
+    assert numpy.isfinite(low).all() and numpy.isfinite(high).all() and 1000 < high[0] < 20000 and -20 < low[2] < -5, (
+        'fog box power overflow', low, high)
     scene, preferences.device = kept, device
 endless_fog()
 

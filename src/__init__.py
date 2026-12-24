@@ -616,15 +616,16 @@ def interned(key, table):  # A key of another table into this one, its parts fir
         for part in key: interned(part, table)
         table[key] = key
 
+KEYS = {}  # Expression keys interned across calls of an export so equal keys share identity
 # Recursions over resolve()'s expressions, whose parts are shared, take each part once per outermost call: memo by its
 # id, which the parts keep as they outlive the call, made by that call and passed down; keys made one in table, by
-# default the memo, which holds each expression with its key, as emit's outlives the expressions it makes
+# default KEYS, so keys built in separate calls compare equal by identity instead of walking shared subtrees
 def expression_key(expression, memo=None, table=None):
     if type(expression) is str: return expression
     if isinstance(expression, tuple):
         memo = {} if memo is None else memo
         if id(expression) not in memo: memo[id(expression)] = expression, Key([expression_key(part, memo, table)
-            for part in expression], memo if table is None else table)
+            for part in expression], KEYS if table is None else table)
         return memo[id(expression)][1]
     if isinstance(expression, ImageRead): return expression.key
     if type(expression) in (int, float): return (float(numpy.float32(expression)),) * 3
@@ -1139,8 +1140,9 @@ def fog_box(extinction, low, high):
     points = starts[:, None] + rays[:, None] * steps[:, None]
     ends = numpy.sort((points[:, :-1], points[:, 1:]), 0).reshape(2, -1, 3)
     fog = bounds(extinction, dict.fromkeys(('POSITION', 'OBJECT', 'GENERATED'), ends), {})
-    least, most = (numpy.maximum(numpy.broadcast_to(v, ends[0].shape), 0).reshape(len(rays), -1, 3)
-        * numpy.diff(steps)[:, None] for v in fog)
+    width = numpy.diff(steps)[:, None]
+    least, most = (numpy.clip(numpy.broadcast_to(v, ends[0].shape).reshape(len(rays), -1, 3), 0,
+        2 * FOG_DEPTHS / width) * width for v in fog)
     done = numpy.cumsum((least + most) / 2, 1) >= FOG_DEPTHS
     most[numpy.cumsum(done, 1) > 1] = 0  # Past its end
     count = (numpy.cumsum(most[:, ::-1], 1)[:, ::-1] > FOG_LEAST).sum(1).max(1)
@@ -4010,7 +4012,7 @@ class Flex(bpy.types.RenderEngine):
         HAIRS.clear(), PROGRAMS.clear(), SKIPPED.clear(), SKIPPED.update(unread(depsgraph))
         if vars(self).get('still') and not (moved or shaded):  # Exported whole, where they are at this moment
             SKIPPED['the motion blur switched off on objects'] = True
-        shaded or (FOLDED.clear(), SOURCES.clear())  # An update keeps each folded chain's table, its key
+        shaded or (FOLDED.clear(), SOURCES.clear(), KEYS.clear())  # An update keeps each folded chain's table, its key
         textures = dict(self.shape[2]) if shaded else {}  # First texel, width, height and mean per image and ramp
         texels = [numpy.ones(4, 'f')]  # Linear floats after a white texel: the renderer loads no empty array
         majorants = [numpy.zeros(1, 'f')]  # The varying volumes' majorant cells, after a 0 for the same reason
@@ -4034,7 +4036,7 @@ class Flex(bpy.types.RenderEngine):
         current = {}  # Of the object whose materials are shaded: the triangles of the material, their UVs, the scales
         # of its point inputs along them if they lie in [0, 1] without overlap, the bakes made over them
         places = self.placed if shaded else []  # The last export's units, which an update of values keeps in place
-        for place in places: interned(place[1][1], keys)  # So a unit kept compares its key in its arity
+        for place in places: interned(place[1][1], KEYS)  # So a unit kept compares its key in its arity
         def bake(expression, memo=None):  # Each part once per outermost call, as the recursions above
             memo = {} if memo is None else memo
             if id(expression) not in memo: memo[id(expression)] = baking(expression, memo)
