@@ -265,47 +265,59 @@ __device__ Cell voronoi(float4 q, int dims, float3 kind, float3 extra) {
     return {reach == 2 ? smooth : (f ? best1 : best0), f ? col1 : col0, outp};
 }
 // Distance of a point to its Voronoi cell's edge, or the cell's n-sphere radius
-__device__ float edge(const float* q, int dims, float randomness, bool sphere) {
-    int cell[4] = {}, count = 1;
-    float local[4] = {};
-    for (int k = 0; k < dims; ++k) cell[k] = int(floorf(q[k])), local[k] = q[k] - cell[k], count *= 3;
-    const auto vectorTo = [&](const int* offset, float* v) { // From the point to the cell's point
-        const int4 c = make_int4(cell[0] + offset[0], dims > 1 ? cell[1] + offset[1] : 0,
-            dims > 2 ? cell[2] + offset[2] : 0, dims > 3 ? cell[3] + offset[3] : 0);
+__device__ float edge(float4 q, int dims, float randomness, bool sphere) {
+    const int4 cell = make_int4(int(floorf(q.x)), dims > 1 ? int(floorf(q.y)) : 0,
+        dims > 2 ? int(floorf(q.z)) : 0, dims > 3 ? int(floorf(q.w)) : 0);
+    const float4 local = make_float4(q.x - cell.x, dims > 1 ? q.y - cell.y : 0,
+        dims > 2 ? q.z - cell.z : 0, dims > 3 ? q.w - cell.w : 0);
+    const int count = 3 * (dims > 1 ? 3 : 1) * (dims > 2 ? 3 : 1) * (dims > 3 ? 3 : 1);
+    const auto vectorTo = [&](int4 offset) -> float4 { // From the point to the cell's point
+        const int4 c = make_int4(cell.x + offset.x, dims > 1 ? cell.y + offset.y : 0,
+            dims > 2 ? cell.z + offset.z : 0, dims > 3 ? cell.w + offset.w : 0);
         float4 o;
         site(c, dims, o);
-        const float ov[4] = {o.x, o.y, o.z, o.w};
-        for (int k = 0; k < dims; ++k) v[k] = offset[k] + ov[k] * randomness - local[k];
+        return make_float4(offset.x + o.x * randomness - local.x,
+            dims > 1 ? offset.y + o.y * randomness - local.y : 0,
+            dims > 2 ? offset.z + o.z * randomness - local.z : 0,
+            dims > 3 ? offset.w + o.w * randomness - local.w : 0);
     };
     if (dims == 1 && !sphere) {
-        float v[3];
-        for (int i = -1; i <= 1; ++i) vectorTo(&i, v + i + 1);
-        return fminf(fabsf((v[1] + v[0]) / 2), fabsf((v[1] + v[2]) / 2));
+        const float v0 = vectorTo(make_int4(-1, 0, 0, 0)).x;
+        const float v1 = vectorTo(make_int4(0, 0, 0, 0)).x;
+        const float v2 = vectorTo(make_int4(1, 0, 0, 0)).x;
+        return fminf(fabsf((v1 + v0) / 2), fabsf((v1 + v2) / 2));
     }
-    float best = 3.402823e38f, closest[4] = {};
-    int offset[4] = {};
+    float best = 3.402823e38f;
+    float4 closest = make_float4(0, 0, 0, 0);
+    int4 offset = make_int4(0, 0, 0, 0);
     for (int n = 0; n < count; ++n) {
-        int c[4] = {};
-        float v[4], d = 0;
-        for (int k = 0, m = n; k < dims; ++k, m /= 3) c[k] = m % 3 - 1;
-        vectorTo(c, v);
-        for (int k = 0; k < dims; ++k) d += v[k] * v[k];
-        if (d < best) {
-            best = d;
-            for (int k = 0; k < dims; ++k) closest[k] = v[k], offset[k] = c[k];
-        }
+        int m = n;
+        const int c0 = m % 3 - 1; m /= 3;
+        const int c1 = dims > 1 ? m % 3 - 1 : 0; m /= 3;
+        const int c2 = dims > 2 ? m % 3 - 1 : 0; m /= 3;
+        const int c3 = dims > 3 ? m % 3 - 1 : 0;
+        const int4 c = make_int4(c0, c1, c2, c3);
+        const float4 v = vectorTo(c);
+        float d = v.x * v.x;
+        if (dims > 1) d += v.y * v.y;
+        if (dims > 2) d += v.z * v.z;
+        if (dims > 3) d += v.w * v.w;
+        if (d < best) best = d, closest = v, offset = c;
     }
     best = 3.402823e38f;
     for (int n = 0; n < count; ++n) {
-        int c[4] = {};
-        float v[4], perpendicular = 0, along = 0;
-        for (int k = 0, m = n; k < dims; ++k, m /= 3) c[k] = m % 3 - 1 + (sphere ? offset[k] : 0);
+        int m = n;
+        const int c0 = m % 3 - 1 + (sphere ? offset.x : 0); m /= 3;
+        const int c1 = dims > 1 ? m % 3 - 1 + (sphere ? offset.y : 0) : 0; m /= 3;
+        const int c2 = dims > 2 ? m % 3 - 1 + (sphere ? offset.z : 0) : 0; m /= 3;
+        const int c3 = dims > 3 ? m % 3 - 1 + (sphere ? offset.w : 0) : 0;
         if (sphere && n == (count - 1) / 2) continue; // The nearest other point to the closest
-        vectorTo(c, v);
-        for (int k = 0; k < dims; ++k) {
-            const float e = v[k] - closest[k];
-            perpendicular += e * e, along += (closest[k] + v[k]) / 2 * e;
-        }
+        const float4 v = vectorTo(make_int4(c0, c1, c2, c3));
+        const float e0 = v.x - closest.x, e1 = v.y - closest.y, e2 = v.z - closest.z, e3 = v.w - closest.w;
+        float perpendicular = e0 * e0, along = (closest.x + v.x) / 2 * e0;
+        if (dims > 1) perpendicular += e1 * e1, along += (closest.y + v.y) / 2 * e1;
+        if (dims > 2) perpendicular += e2 * e2, along += (closest.z + v.z) / 2 * e2;
+        if (dims > 3) perpendicular += e3 * e3, along += (closest.w + v.w) / 2 * e3;
         if (sphere) best = fminf(best, perpendicular);
         else if (perpendicular > 0.0001f) best = fminf(best, along / sqrtf(perpendicular));
     }
@@ -317,17 +329,15 @@ __device__ __noinline__ float3 fractalVoronoi(float3 p, float3 kind, float3 extr
     const float rmd = detail - floorf(detail), randomness = fminf(fmaxf(extra.x, 0), 1);
     const float farthest = shape.x;
     const int dims = int(shape.z);
-    float q[4] = {p.x, p.y, p.z, shape.y};
+    const float4 q = make_float4(p.x, p.y, p.z, shape.y);
     if (kind.x == 4) return make_float3(1, 1, 1) * edge(q, dims, randomness, true);
     float amplitude = 1, total = 0, scale = 1;
-    const auto scaled = [&](float s, float* r) { for (int k = 0; k < 4; ++k) r[k] = q[k] * s; };
+    const auto scaled = [&](float s) { return make_float4(q.x * s, q.y * s, q.z * s, q.w * s); };
     if (kind.x == 3) {
         float distance = 8;
         total = farthest;
         for (int i = 0; i <= ceilf(detail); ++i) {
-            float r[4];
-            scaled(scale, r);
-            const float octave = edge(r, dims, randomness, false);
+            const float octave = edge(scaled(scale), dims, randomness, false);
             if (detail == 0 || roughness == 0) {
                 distance = octave;
                 break;
@@ -342,7 +352,7 @@ __device__ __noinline__ float3 fractalVoronoi(float3 p, float3 kind, float3 extr
     }
     Cell sum = {0, make_float3(0, 0, 0), make_float4(0, 0, 0, 0)};
     for (int i = 0; i <= ceilf(detail); ++i) {
-        const Cell octave = voronoi(make_float4(q[0] * scale, q[1] * scale, q[2] * scale, q[3] * scale), dims, kind, extra);
+        const Cell octave = voronoi(scaled(scale), dims, kind, extra);
         if (detail == 0 || roughness == 0) {
             total = 1;
             sum = octave;
