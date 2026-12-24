@@ -962,12 +962,12 @@ static __device__ void addTo(float4* sums, int2 p, float4 color) {
 #endif
 }
 static __device__ void fcptAddColor(int2 p, float4 color) { addTo(hookScene().accumulation, p, color); }
-// Light's parting past dispersive glass in a sum of its own, with every fourth sample of the view, the first one with
+// Light's parting past dispersive glass in a sum of its own, with every second sample of the view, the first one with
 // it: a mean apart, added to the other's (main.cpp's join)
 static __device__ __forceinline__ bool fcptPartsApart() { return used(DISPERSION); }
 static __device__ unsigned fcptPartingTurn(unsigned k) {
     const unsigned s = k - (hookScene().frame - hookScene().sample) * hookScene().settings.paths;
-    return s % 4 == 0 ? s / 4 : NONE;
+    return s % 2 == 0 ? s / 2 : NONE;
 }
 static __device__ void fcptAddParting(int2 p, float4 parting) { addTo(partings(), p, parting); }
 static __device__ unsigned fcptQueuedShifts(unsigned index) { return hookScene().queue[index]; }
