@@ -177,69 +177,92 @@ __device__ __noinline__ float3 white(float3 p, int dims, bool color, float w) {
         : make_float3(v, hashed(4, p.z, p.x, w, p.y), hashed(4, w, p.z, p.y, p.x));
 }
 // PCG hash of 2 to 4 integers, shifting signed
-__device__ void pcg(unsigned* v, int dims) {
-    for (int k = 0; k < dims; ++k) v[k] = v[k] * 1664525u + 1013904223u;
+__device__ uint4 pcg4(uint4 v, int dims) {
+    v.x = v.x * 1664525u + 1013904223u; v.y = v.y * 1664525u + 1013904223u;
+    if (dims > 2) v.z = v.z * 1664525u + 1013904223u;
+    if (dims > 3) v.w = v.w * 1664525u + 1013904223u;
     for (int round = 0; round < 2; ++round) {
-        if (round) for (int k = 0; k < dims; ++k) v[k] ^= int(v[k]) >> 16;
-        if (dims == 2) v[0] += v[1] * 1664525u, v[1] += v[0] * 1664525u;
-        else if (dims == 3) v[0] += v[1] * v[2], v[1] += v[2] * v[0], v[2] += v[0] * v[1];
-        else v[0] += v[1] * v[3], v[1] += v[2] * v[0], v[2] += v[0] * v[1], v[3] += v[1] * v[2];
+        if (round) {
+            v.x ^= int(v.x) >> 16; v.y ^= int(v.y) >> 16;
+            if (dims > 2) v.z ^= int(v.z) >> 16;
+            if (dims > 3) v.w ^= int(v.w) >> 16;
+        }
+        if (dims == 2) v.x += v.y * 1664525u, v.y += v.x * 1664525u;
+        else if (dims == 3) v.x += v.y * v.z, v.y += v.z * v.x, v.z += v.x * v.y;
+        else v.x += v.y * v.w, v.y += v.z * v.x, v.z += v.x * v.y, v.w += v.y * v.z;
     }
-    for (int k = 0; k < dims; ++k) v[k] &= 0x7FFFFFFF;
+    v.x &= 0x7FFFFFFF; v.y &= 0x7FFFFFFF;
+    if (dims > 2) v.z &= 0x7FFFFFFF;
+    if (dims > 3) v.w &= 0x7FFFFFFF;
+    return v;
 }
 // Voronoi cell's point offset into o, and its color: lookup3 in 1D, signed PCG in 2D to 4D
-__device__ float3 site(const int* c, int dims, float* o) {
-    if (dims == 1) return make_float3(o[0] = hashed(1, c[0]), hashed(2, c[0], 1), hashed(2, c[0], 2));
-    unsigned v[4] = {unsigned(c[0]), unsigned(c[1]), unsigned(c[2]), unsigned(c[3])}, u[3] = {v[0], v[1], 0};
-    pcg(v, dims);
-    for (int k = 0; k < dims; ++k) o[k] = float(v[k]) / float(0x7FFFFFFF);
-    if (dims == 2) pcg(u, 3);
-    return dims == 2 ? make_float3(u[0], u[1], u[2]) / float(0x7FFFFFFF) : make_float3(o[0], o[1], o[2]);
+__device__ float3 site(int4 c, int dims, float4& o) {
+    if (dims == 1) { o = make_float4(hashed(1, c.x), 0, 0, 0); return make_float3(o.x, hashed(2, c.x, 1), hashed(2, c.x, 2)); }
+    const uint4 v = pcg4(make_uint4(unsigned(c.x), unsigned(c.y), unsigned(c.z), unsigned(c.w)), dims);
+    o = make_float4(float(v.x) / float(0x7FFFFFFF), float(v.y) / float(0x7FFFFFFF),
+        dims > 2 ? float(v.z) / float(0x7FFFFFFF) : 0.0f, dims > 3 ? float(v.w) / float(0x7FFFFFFF) : 0.0f);
+    if (dims == 2) {
+        const uint4 u = pcg4(make_uint4(unsigned(c.x), unsigned(c.y), 0u, 0u), 3);
+        return make_float3(float(u.x), float(u.y), float(u.z)) / float(0x7FFFFFFF);
+    }
+    return make_float3(o.x, o.y, o.z);
 }
-struct Cell { float distance; float3 color; float position[4]; };
+struct Cell { float distance; float3 color; float4 position; };
 // Voronoi texture: F1, F2 or smooth F1 and the metric by kind, randomness and smoothness in extra
-__device__ Cell voronoi(const float* q, int dims, float3 kind, float3 extra) {
+__device__ Cell voronoi(float4 q, int dims, float3 kind, float3 extra) {
     const int feature = int(kind.x), metric = int(kind.y);
     const float randomness = fminf(fmaxf(extra.x, 0), 1), smoothness = fminf(fmaxf(extra.y / 2, 0), 0.5f);
-    const int reach = feature == 2 && smoothness != 0 ? 2 : 1;
-    int cell[4] = {}, count = 1;
-    for (int k = 0; k < dims; ++k) cell[k] = int(floorf(q[k])), count *= 2 * reach + 1;
-    float best[2] = {3.402823e38f, 3.402823e38f}, smooth = 0, h = -1, positions[2][4] = {};
-    float3 colors[2] = {};
+    const int reach = feature == 2 && smoothness != 0 ? 2 : 1, span = 2 * reach + 1;
+    const int4 cell = make_int4(int(floorf(q.x)), dims > 1 ? int(floorf(q.y)) : 0,
+        dims > 2 ? int(floorf(q.z)) : 0, dims > 3 ? int(floorf(q.w)) : 0);
+    const int count = span * (dims > 1 ? span : 1) * (dims > 2 ? span : 1) * (dims > 3 ? span : 1);
+    float best0 = 3.402823e38f, best1 = 3.402823e38f, smooth = 0, h = -1;
+    float4 pos0 = make_float4(0, 0, 0, 0), pos1 = make_float4(0, 0, 0, 0);
+    float3 col0 = make_float3(0, 0, 0), col1 = make_float3(0, 0, 0);
     for (int n = 0; n < count; ++n) { // Through the cells around, the first axis fastest
-        int c[4] = {};
-        float o[4], position[4] = {}, sum = 0, high = 0;
-        for (int k = 0, m = n; k < dims; ++k, m /= 2 * reach + 1) c[k] = cell[k] + m % (2 * reach + 1) - reach;
-        const float3 color = site(c, dims, o);
-        for (int k = 0; k < dims; ++k) {
-            position[k] = c[k] - cell[k] + o[k] * randomness;
-            const float d = fabsf(position[k] - (q[k] - cell[k]));
-            sum += metric == 0 ? d * d : metric == 3 ? powf(d, kind.z) : d, high = fmaxf(high, d);
-        }
+        int m = n;
+        const int c0 = cell.x + m % span - reach; m /= span;
+        const int c1 = dims > 1 ? cell.y + m % span - reach : 0; m /= span;
+        const int c2 = dims > 2 ? cell.z + m % span - reach : 0; m /= span;
+        const int c3 = dims > 3 ? cell.w + m % span - reach : 0;
+        float4 o;
+        const float3 color = site(make_int4(c0, c1, c2, c3), dims, o);
+        const float p0 = c0 - cell.x + o.x * randomness, p1 = dims > 1 ? c1 - cell.y + o.y * randomness : 0;
+        const float p2 = dims > 2 ? c2 - cell.z + o.z * randomness : 0, p3 = dims > 3 ? c3 - cell.w + o.w * randomness : 0;
+        const float d0 = fabsf(p0 - (q.x - cell.x)), d1 = dims > 1 ? fabsf(p1 - (q.y - cell.y)) : 0;
+        const float d2 = dims > 2 ? fabsf(p2 - (q.z - cell.z)) : 0, d3 = dims > 3 ? fabsf(p3 - (q.w - cell.w)) : 0;
+        const float sum = metric == 0 ? d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3
+            : metric == 3 ? powf(d0, kind.z) + (dims > 1 ? powf(d1, kind.z) : 0)
+                + (dims > 2 ? powf(d2, kind.z) : 0) + (dims > 3 ? powf(d3, kind.z) : 0)
+            : d0 + d1 + d2 + d3;
+        const float high = fmaxf(fmaxf(d0, d1), fmaxf(d2, d3));
         const float d = metric == 0 ? sqrtf(sum) : metric == 2 ? high : metric == 3 ? powf(sum, 1 / kind.z) : sum;
+        const float4 pos = make_float4(p0, p1, p2, p3);
         if (reach == 2) { // Smooth F1, blending every cell's in
             if (h == -1) h = 1;
             else {
                 const float x = fminf(fmaxf(0.5f + 0.5f * (smooth - d) / smoothness, 0), 1);
                 h = x * x * (3 - 2 * x);
             }
-            const float correction = smoothness * h * (1 - h);
+            const float correction = smoothness * h * (1 - h), corr = correction / (1 + 3 * smoothness);
             smooth = smooth * (1 - h) + d * h - correction;
-            colors[0] = mix(colors[0], color, h) - make_float3(1, 1, 1) * (correction / (1 + 3 * smoothness));
-            for (int k = 0; k < dims; ++k)
-                positions[0][k] = positions[0][k] * (1 - h) + position[k] * h - correction / (1 + 3 * smoothness);
-        } else if (d < best[0]) {
-            best[1] = best[0], best[0] = d, colors[1] = colors[0], colors[0] = color;
-            for (int k = 0; k < 4; ++k) positions[1][k] = positions[0][k], positions[0][k] = position[k];
-        } else if (d < best[1]) {
-            best[1] = d, colors[1] = color;
-            for (int k = 0; k < 4; ++k) positions[1][k] = position[k];
+            col0 = mix(col0, color, h) - make_float3(1, 1, 1) * corr;
+            pos0 = make_float4(pos0.x * (1 - h) + pos.x * h - corr,
+                dims > 1 ? pos0.y * (1 - h) + pos.y * h - corr : 0,
+                dims > 2 ? pos0.z * (1 - h) + pos.z * h - corr : 0,
+                dims > 3 ? pos0.w * (1 - h) + pos.w * h - corr : 0);
+        } else if (d < best0) {
+            best1 = best0, best0 = d, col1 = col0, col0 = color, pos1 = pos0, pos0 = pos;
+        } else if (d < best1) {
+            best1 = d, col1 = color, pos1 = pos;
         }
     }
-    const int f = feature == 1;
-    Cell out = {reach == 2 ? smooth : best[f], colors[f]};
-    for (int k = 0; k < dims; ++k) out.position[dims == 1 ? 3 : k] = positions[f][k] + cell[k];
-    return out;
+    const bool f = feature == 1;
+    const float4 pf = f ? pos1 : pos0;
+    const float4 outp = dims == 1 ? make_float4(0, 0, 0, pf.x + cell.x)
+        : make_float4(pf.x + cell.x, pf.y + cell.y, dims > 2 ? pf.z + cell.z : 0, dims > 3 ? pf.w + cell.w : 0);
+    return {reach == 2 ? smooth : (f ? best1 : best0), f ? col1 : col0, outp};
 }
 // Distance of a point to its Voronoi cell's edge, or the cell's n-sphere radius
 __device__ float edge(const float* q, int dims, float randomness, bool sphere) {
@@ -247,11 +270,12 @@ __device__ float edge(const float* q, int dims, float randomness, bool sphere) {
     float local[4] = {};
     for (int k = 0; k < dims; ++k) cell[k] = int(floorf(q[k])), local[k] = q[k] - cell[k], count *= 3;
     const auto vectorTo = [&](const int* offset, float* v) { // From the point to the cell's point
-        int c[4] = {};
-        float o[4];
-        for (int k = 0; k < dims; ++k) c[k] = cell[k] + offset[k];
+        const int4 c = make_int4(cell[0] + offset[0], dims > 1 ? cell[1] + offset[1] : 0,
+            dims > 2 ? cell[2] + offset[2] : 0, dims > 3 ? cell[3] + offset[3] : 0);
+        float4 o;
         site(c, dims, o);
-        for (int k = 0; k < dims; ++k) v[k] = offset[k] + o[k] * randomness - local[k];
+        const float ov[4] = {o.x, o.y, o.z, o.w};
+        for (int k = 0; k < dims; ++k) v[k] = offset[k] + ov[k] * randomness - local[k];
     };
     if (dims == 1 && !sphere) {
         float v[3];
@@ -316,11 +340,9 @@ __device__ __noinline__ float3 fractalVoronoi(float3 p, float3 kind, float3 extr
         }
         return make_float3(1, 1, 1) * (farthest > 0 ? distance / total : distance);
     }
-    Cell sum = {};
+    Cell sum = {0, make_float3(0, 0, 0), make_float4(0, 0, 0, 0)};
     for (int i = 0; i <= ceilf(detail); ++i) {
-        float r[4];
-        scaled(scale, r);
-        const Cell octave = voronoi(r, dims, kind, extra);
+        const Cell octave = voronoi(make_float4(q[0] * scale, q[1] * scale, q[2] * scale, q[3] * scale), dims, kind, extra);
         if (detail == 0 || roughness == 0) {
             total = 1;
             sum = octave;
@@ -330,14 +352,17 @@ __device__ __noinline__ float3 fractalVoronoi(float3 p, float3 kind, float3 extr
         total += amplitude * weight;
         sum.distance += octave.distance * amplitude * weight;
         sum.color = sum.color + octave.color * (amplitude * weight);
-        for (int k = 0; k < 4; ++k)
-            sum.position[k] = sum.position[k] * (1 - amplitude * weight) + octave.position[k] / scale * amplitude * weight;
+        sum.position = make_float4(
+            sum.position.x * (1 - amplitude * weight) + octave.position.x / scale * amplitude * weight,
+            sum.position.y * (1 - amplitude * weight) + octave.position.y / scale * amplitude * weight,
+            sum.position.z * (1 - amplitude * weight) + octave.position.z / scale * amplitude * weight,
+            sum.position.w * (1 - amplitude * weight) + octave.position.w / scale * amplitude * weight);
         scale *= fractal.z;
         amplitude *= roughness;
     }
     if (farthest > 0) sum.distance /= total * farthest, sum.color = sum.color / total;
     return extra.z == 0 ? make_float3(1, 1, 1) * sum.distance : extra.z == 1 ? sum.color : extra.z == 2
-        ? make_float3(sum.position[0], sum.position[1], sum.position[2]) : make_float3(1, 1, 1) * sum.position[3];
+        ? make_float3(sum.position.x, sum.position.y, sum.position.z) : make_float3(1, 1, 1) * sum.position.w;
 }
 // Magic texture by the scale, depth and distortion in params
 __device__ float3 magic(float3 p, float3 params) {
