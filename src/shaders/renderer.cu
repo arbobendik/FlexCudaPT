@@ -429,13 +429,14 @@ __device__ Sloped3 make_float3(Sloped x, Sloped y, Sloped z) { return {x, y, z};
 using Number = float;
 using Triple = float3;
 #endif
-// Gradient of a lattice point picked by its hash, at the offset f from it
-EITHER(class Number) __device__ Number gradient(unsigned h, const Number* f, int dims) {
-    if (dims == 1) return (h & 8 ? -1 : 1) * float(1 + (h & 7)) * f[0];
-    if (dims == 2) return (h & 1 ? -1 : 1) * f[(h & 7) >= 4] + (h & 2 ? -2 : 2) * f[(h & 7) < 4];
+// Gradient of a lattice point picked by its hash, at the offset (f0..f3) from it
+EITHER(class Number) __device__ Number gradient(unsigned h, Number f0, Number f1, Number f2, Number f3, int dims) {
+    if (dims == 1) return (h & 8 ? -1 : 1) * float(1 + (h & 7)) * f0;
+    if (dims == 2) return (h & 1 ? -1 : 1) * ((h & 7) >= 4 ? f1 : f0) + (h & 2 ? -2 : 2) * ((h & 7) < 4 ? f1 : f0);
     if (dims == 3) h &= 15;
-    const Number u = f[(h & 31) >= (dims == 3 ? 8 : 24)], v = dims == 3 ? f[h < 4 ? 1 : h == 12 || h == 14 ? 0 : 2]
-        : f[(h & 31) < 16 ? 1 : 2], s = dims == 3 ? Number(0) : f[(h & 31) < 8 ? 2 : 3];
+    const Number u = (h & 31) >= (dims == 3 ? 8 : 24) ? f1 : f0;
+    const Number v = dims == 3 ? (h < 4 ? f1 : h == 12 || h == 14 ? f0 : f2) : ((h & 31) < 16 ? f1 : f2);
+    const Number s = dims == 3 ? Number(0) : ((h & 31) < 8 ? f2 : f3);
     return (h & 1 ? -u : u) + (h & 2 ? -v : v) + (h & 4 ? -s : s);
 }
 EITHER(class Number) __device__ Number fade(Number t) { return t * t * t * (t * (t * 6 - 15) + 10); }
@@ -458,20 +459,20 @@ EITHER(class Triple, class Number) __device__ Number noise(Triple p, Number w, i
         }
         return 0.9820f * sum;
     }
-    const Number q[4] = {p.x, p.y, p.z, w};
-    const float scales[4] = {0.25f, 0.6616f, 0.9820f, 0.8344f};
+    const float lx = floorf(p.x), ly = floorf(p.y), lz = floorf(p.z), lw = floorf(w);
     Number sum = 0;
     for (int corner = 0; corner < 1 << dims; ++corner) {
-        Number weight = 1, f[4];
-        int x[4] = {};
-        for (int k = 0; k < dims; ++k) {
-            const int b = corner >> k & 1;
-            x[k] = int(floorf(q[k])) + b, f[k] = q[k] - floorf(q[k]) - b;
-            weight *= b ? fade(f[k] + 1) : 1 - fade(f[k]);
-        }
-        sum += weight * gradient(jenkins(dims, x[0], x[1], x[2], x[3]), f, dims);
+        const int b0 = corner & 1, b1 = corner >> 1 & 1, b2 = corner >> 2 & 1, b3 = corner >> 3 & 1;
+        const int x0 = int(lx) + b0, x1 = dims > 1 ? int(ly) + b1 : 0, x2 = dims > 2 ? int(lz) + b2 : 0,
+            x3 = dims > 3 ? int(lw) + b3 : 0;
+        const Number f0 = p.x - lx - b0, f1 = p.y - ly - b1, f2 = p.z - lz - b2, f3 = w - lw - b3;
+        Number weight = b0 ? fade(f0 + 1) : 1 - fade(f0);
+        if (dims > 1) weight *= b1 ? fade(f1 + 1) : 1 - fade(f1);
+        if (dims > 2) weight *= b2 ? fade(f2 + 1) : 1 - fade(f2);
+        if (dims > 3) weight *= b3 ? fade(f3 + 1) : 1 - fade(f3);
+        sum += weight * gradient(jenkins(dims, x0, x1, x2, x3), f0, f1, f2, f3, dims);
     }
-    return scales[dims - 1] * sum;
+    return (dims == 1 ? 0.25f : dims == 2 ? 0.6616f : 0.8344f) * sum;
 }
 // Fractal noise: octaves up to the detail as fBm, multifractal, hetero terrain, hybrid or ridged multifractal
 EITHER(class Triple, class Number) __device__ __noinline__ Number fractal(Triple p, float3 params, float3 extra,
@@ -536,20 +537,21 @@ EITHER(class Triple, class Number) __device__ __noinline__ Number fractal(Triple
 __device__ int tiled(int x, float period) { const int n = int(floorf(period)); return n >= 1 ? (x % n + n) % n : x; }
 // Signed gradient noise as noise()'s general loop, equal to it where no period applies, of corners tiled by the periods
 __device__ float periodic(float3 p, float w, int dims, float3 period, float wPeriod) {
-    const float q[4] = {wrapped(p.x), wrapped(p.y), wrapped(p.z), wrapped(w)}, t[4] = {period.x, period.y, period.z,
-        wPeriod}, scales[4] = {0.25f, 0.6616f, 0.9820f, 0.8344f};
+    const float q0 = wrapped(p.x), q1 = wrapped(p.y), q2 = wrapped(p.z), q3 = wrapped(w);
+    const float l0 = floorf(q0), l1 = floorf(q1), l2 = floorf(q2), l3 = floorf(q3);
     float sum = 0;
     for (int corner = 0; corner < 1 << dims; ++corner) {
-        float weight = 1, f[4];
-        int x[4] = {};
-        for (int k = 0; k < dims; ++k) {
-            const int b = corner >> k & 1;
-            x[k] = tiled(int(floorf(q[k])) + b, t[k]), f[k] = q[k] - floorf(q[k]) - b;
-            weight *= b ? fade(f[k] + 1) : 1 - fade(f[k]);
-        }
-        sum += weight * gradient(jenkins(dims, x[0], x[1], x[2], x[3]), f, dims);
+        const int b0 = corner & 1, b1 = corner >> 1 & 1, b2 = corner >> 2 & 1, b3 = corner >> 3 & 1;
+        const int x0 = tiled(int(l0) + b0, period.x), x1 = dims > 1 ? tiled(int(l1) + b1, period.y) : 0;
+        const int x2 = dims > 2 ? tiled(int(l2) + b2, period.z) : 0, x3 = dims > 3 ? tiled(int(l3) + b3, wPeriod) : 0;
+        const float f0 = q0 - l0 - b0, f1 = q1 - l1 - b1, f2 = q2 - l2 - b2, f3 = q3 - l3 - b3;
+        float weight = b0 ? fade(f0 + 1) : 1 - fade(f0);
+        if (dims > 1) weight *= b1 ? fade(f1 + 1) : 1 - fade(f1);
+        if (dims > 2) weight *= b2 ? fade(f2 + 1) : 1 - fade(f2);
+        if (dims > 3) weight *= b3 ? fade(f3 + 1) : 1 - fade(f3);
+        sum += weight * gradient(jenkins(dims, x0, x1, x2, x3), f0, f1, f2, f3, dims);
     }
-    return scales[dims - 1] * sum;
+    return (dims == 1 ? 0.25f : dims == 2 ? 0.6616f : dims == 3 ? 0.9820f : 0.8344f) * sum;
 }
 // Signed simplex noise: of n = dims, the lattice skewed by (sqrt(n + 1) - 1) / n so that its unit cubes split into
 // simplices, p's cell i = floor(q + skew sum q) and its offset f0 = q - (i - unskew sum i), unskew = (1 - 1 /
@@ -557,25 +559,38 @@ __device__ float periodic(float3 p, float w, int dims, float3 period, float wPer
 // weighted by (r2 - |f|^2)^4 where positive, r2 1, 0.5 or 0.6 => sum of the corners' weights times their gradients,
 // scaled so that it spans [-1, 1]
 __device__ float simplex(float3 p, float w, int dims) {
-    const float q[4] = {p.x, p.y, p.z, w}, n = float(dims), skew = dims > 1 ? (sqrtf(n + 1) - 1) / n : 0;
-    const float unskew = dims > 1 ? (1 - 1 / sqrtf(n + 1)) / n : 0, scales[4] = {0.4204f, 45.23f, 32.76f, 27.60f};
-    float s = 0, t = 0, f0[4] = {}, sum = 0;
-    int i[4] = {}, rank[4] = {};
-    for (int k = 0; k < dims; ++k) s += q[k] * skew;
-    for (int k = 0; k < dims; ++k) i[k] = int(floorf(q[k] + s)), t += i[k] * unskew;
-    for (int k = 0; k < dims; ++k) f0[k] = q[k] - (i[k] - t);
-    for (int k = 0; k < dims; ++k)
-        for (int j = 0; j < dims; ++j) rank[k] += f0[j] > f0[k] || f0[j] == f0[k] && j < k;
+    const float n = float(dims), skew = dims > 1 ? (sqrtf(n + 1) - 1) / n : 0;
+    const float unskew = dims > 1 ? (1 - 1 / sqrtf(n + 1)) / n : 0;
+    float s = p.x * skew;
+    if (dims > 1) s += p.y * skew;
+    if (dims > 2) s += p.z * skew;
+    if (dims > 3) s += w * skew;
+    const int i0 = int(floorf(p.x + s)), i1 = dims > 1 ? int(floorf(p.y + s)) : 0;
+    const int i2 = dims > 2 ? int(floorf(p.z + s)) : 0, i3 = dims > 3 ? int(floorf(w + s)) : 0;
+    float t = i0 * unskew;
+    if (dims > 1) t += i1 * unskew;
+    if (dims > 2) t += i2 * unskew;
+    if (dims > 3) t += i3 * unskew;
+    const float f00 = p.x - (i0 - t), f01 = dims > 1 ? p.y - (i1 - t) : 0;
+    const float f02 = dims > 2 ? p.z - (i2 - t) : 0, f03 = dims > 3 ? w - (i3 - t) : 0;
+    const int r0 = (dims > 1 && f01 > f00) + (dims > 2 && f02 > f00) + (dims > 3 && f03 > f00);
+    const int r1 = dims > 1 ? (f00 >= f01) + (dims > 2 && f02 > f01) + (dims > 3 && f03 > f01) : 0;
+    const int r2 = dims > 2 ? (f00 >= f02) + (f01 >= f02) + (dims > 3 && f03 > f02) : 0;
+    const int r3 = dims > 3 ? (f00 >= f03) + (f01 >= f03) + (f02 >= f03) : 0;
+    float sum = 0;
     for (int c = 0; c <= dims; ++c) {
-        float f[4] = {}, d = dims == 1 ? 1.0f : dims == 2 ? 0.5f : 0.6f;
-        int x[4] = {};
-        for (int k = 0; k < dims; ++k) {
-            const int step = rank[k] < c;
-            x[k] = i[k] + step, f[k] = f0[k] - step + c * unskew, d -= f[k] * f[k];
-        }
-        if (d > 0) sum += d * d * d * d * gradient(jenkins(dims, x[0], x[1], x[2], x[3]), f, dims);
+        const int st0 = r0 < c, st1 = dims > 1 && r1 < c, st2 = dims > 2 && r2 < c, st3 = dims > 3 && r3 < c;
+        const int x0 = i0 + st0, x1 = i1 + st1, x2 = i2 + st2, x3 = i3 + st3;
+        const float g0 = f00 - st0 + c * unskew, g1 = dims > 1 ? f01 - st1 + c * unskew : 0;
+        const float g2 = dims > 2 ? f02 - st2 + c * unskew : 0, g3 = dims > 3 ? f03 - st3 + c * unskew : 0;
+        float d = dims == 1 ? 1.0f : dims == 2 ? 0.5f : 0.6f;
+        d -= g0 * g0;
+        if (dims > 1) d -= g1 * g1;
+        if (dims > 2) d -= g2 * g2;
+        if (dims > 3) d -= g3 * g3;
+        if (d > 0) sum += d * d * d * d * gradient(jenkins(dims, x0, x1, x2, x3), g0, g1, g2, g3, dims);
     }
-    return scales[dims - 1] * sum;
+    return (dims == 1 ? 0.4204f : dims == 2 ? 45.23f : dims == 3 ? 32.76f : 27.60f) * sum;
 }
 // The next uniform in [0, 1) of a cell's state, a linear congruential step: state = 1664525 state + 1013904223, its
 // top 24 bits over 2^24
