@@ -416,7 +416,7 @@ struct Loaded { std::vector<CUdeviceptr> arrays; std::vector<float3> vertices; s
     std::vector<std::tuple<CUtexObject, CUtexObject, CUmipmappedArray, size_t>> textures;
     std::vector<HairTable> tables; std::vector<float4> hairs; std::future<void> baking; // Hair tables, as they bake
     std::vector<float4> lamps; // The lamps' rows, which the light tree bounds
-    float4 sphere{}; // About a scene with a flat lamp, found as it loads or moves (boundingSphere)
+    std::array<float3, 2> box{}; // About a scene with a flat lamp, found as it loads or moves (boundingBox)
     size_t piped{}, baked{}; bool shrunk{}; // The piped texels, the bakes' room past them, and whether it was let go
     std::vector<bool> blockers, passed; // Per instance, whether its every triangle blocks shadow rays, and whether some
     // passes them otherwise than paths, which VEILS then marks too
@@ -671,11 +671,11 @@ inline bool flat(const std::vector<float4>& lamps) {
         * lamps[k + 1].y + lamps[k + 1].z * lamps[k + 1].z > 0) return true;
     return false;
 }
-// The sphere about the scene's triangles and strands, of their instances' boxes in the world: its center and radius,
-// which a bidirectional view's light paths from the world start on the disc of; each mesh's box once, the strands'
+// The box about the scene's triangles and strands, of their instances' boxes in the world: its center and half extent,
+// which a bidirectional view's light paths from the world start on; each mesh's box once, the strands'
 // segments' boxes read back from the device; without the world's box, the last instance of a scene marked WORLD,
 // whose fog goes on far past the scene
-inline float4 boundingSphere(const Loaded& loaded) {
+inline std::array<float3, 2> boundingBox(const Loaded& loaded) {
     std::map<unsigned, OptixAabb> meshes;
     float3 low = {INFINITY, INFINITY, INFINITY}, high = {-INFINITY, -INFINITY, -INFINITY};
     const Instance* fog = nullptr;
@@ -709,18 +709,18 @@ inline float4 boundingSphere(const Loaded& loaded) {
             high = {std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
         }
     }
-    if (!(low.x <= high.x)) return {0, 0, 0, 0}; // Nothing in the scene
-    const float3 d = {high.x - low.x, high.y - low.y, high.z - low.z};
-    return {(low.x + high.x) / 2, (low.y + high.y) / 2, (low.z + high.z) / 2,
-        std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z) / 2};
+    if (!(low.x <= high.x)) return {}; // Nothing in the scene
+    return {float3{(low.x + high.x) / 2, (low.y + high.y) / 2, (low.z + high.z) / 2},
+        float3{(high.x - low.x) / 2, (high.y - low.y) / 2, (high.z - low.z) / 2}};
 }
 
 // Rays meet a flat lamp before the face it lies on, by FlexKernels' FACE_ROUNDING of the scene's size, as shadow rays
 // end short of it: that length below 0 in its row's radius, and its box grown by it
 inline void offFaces(const Scene& scene, Loaded& loaded) {
     if (!flat(loaded.lamps)) return;
-    const float4 sphere = loaded.sphere = boundingSphere(loaded);
-    const float off = 0x1p-20f * (std::max({std::abs(sphere.x), std::abs(sphere.y), std::abs(sphere.z)}) + sphere.w);
+    const auto [middle, extent] = loaded.box = boundingBox(loaded);
+    const float radius = std::sqrt(extent.x * extent.x + extent.y * extent.y + extent.z * extent.z);
+    const float off = 0x1p-20f * (std::max({std::abs(middle.x), std::abs(middle.y), std::abs(middle.z)}) + radius);
     for (size_t k = 0; k < loaded.lamps.size(); k += 4) if (flat({&loaded.lamps[k], &loaded.lamps[k] + 4})) {
         const float below = -off;
         CHECK(cuMemcpyHtoD((CUdeviceptr)&scene.lamps[k].w, &below, sizeof(below)));
