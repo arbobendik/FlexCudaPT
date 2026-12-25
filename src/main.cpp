@@ -883,10 +883,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // DLSS's Upscale Mode and the output's size, DLSS's upscaled, apart from the scene's settings: the host's alone, as
     // is whether it traces bidirectionally, by its own module, without ReSTIR, regeneration or waves (bit 0), whether its
     // scene has volumes (bit 1) and, past them, the light paths per sample asked; whether its film is transparent;
-    // and, giving passes beside its picture, 1 and the bits of the alpha from which on a surface tells its depth, else 0
+    // and, giving passes beside its picture, 1 and the bits of the alpha from which on a surface tells its depth, else 0;
+    // then the bounces of its light paths
     struct View {
-        unsigned width, height; Settings settings; unsigned box, bidirectional, film, passes, upscale, outputWidth,
-            outputHeight;
+        unsigned width, height; Settings settings; unsigned box, bidirectional, film, passes, lightBounces, upscale,
+            outputWidth, outputHeight;
         Camera camera; Projection projection;
     } view{};
     struct { unsigned samples, reuse; float distance, cosine; unsigned persist, launches; View view; } request;
@@ -1838,15 +1839,17 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             const bool reproject = scene.sample == 0 && reused;
             const bool temporal = reproject || (persist && (reused || warm));
             temporals += temporal && restir && !warm; // Where its pass launches
-            // The sphere about the scene, by whose size shadow rays end short of a flat lamp
+            // The box about the scene and the sphere about that, by whose size shadow rays end short of a flat lamp
             if (!bounded && (view.bidirectional || flat(loaded.lamps))) {
-                const float4 sphere = flat(loaded.lamps) ? loaded.sphere : boundingSphere(loaded);
-                scene.sphereCenter = {sphere.x, sphere.y, sphere.z}, scene.sphereRadius = sphere.w, bounded = true;
+                const auto [middle, extent] = flat(loaded.lamps) ? loaded.box : boundingBox(loaded);
+                scene.sphereCenter = middle, scene.boxExtent = extent, bounded = true;
+                scene.sphereRadius = std::sqrt(extent.x * extent.x + extent.y * extent.y + extent.z * extent.z);
             }
             if (view.bidirectional && !sphered) { // The light paths' starts by the
-                // power each sends into it: the sky's PI R^2 PI L, the sun's PI R^2 E at irradiance E = power / (4
-                // PI d^2) (its sphere's at distance d), the tree's emitters' phi; the sun the brightest lamp of a
-                // radius of 1e4 or more, a sphere far off
+                // power each sends into it: the sky's PI L A, A the box's area seen on average, a quarter of its
+                // surface, the sun's E A, A its area seen from the sun, at irradiance E = power / (4 PI d^2) (its
+                // sphere's at distance d), the tree's emitters' phi; the sun the brightest lamp of a radius of 1e4 or
+                // more, a sphere far off
                 sphered = true;
                 // The emitters' CDF by power, each slot's share of it, and their total, in double
                 double fromTree = 0;
@@ -1868,21 +1871,24 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 // Of a world's fog, which goes on far past the sphere, none from the world: paths alone meet its light
                 const bool fogged = std::any_of(loaded.ops.begin(), loaded.ops.end(), [](const Op& op) {
                     return (op.code & CODE) == WORLD; });
-                const double disc = fogged ? 0 : M_PI * scene.sphereRadius * scene.sphereRadius;
-                const double fromSky = scene.environmentCdf ? disc * M_PI * sky : 0;
+                const float3 extent = scene.boxExtent;
+                const double x = 4. * extent.y * extent.z, y = 4. * extent.z * extent.x, z = 4. * extent.x * extent.y;
+                const double fromSky = !fogged && scene.environmentCdf ? (x + y + z) / 2 * M_PI * sky : 0;
                 double fromSun = 0;
-                if (sun != NONE) {
+                if (!fogged && sun != NONE) {
                     const float4 center = loaded.lamps[4 * sun];
                     const double d2 = center.x * center.x + center.y * center.y + center.z * center.z;
-                    fromSun = disc * loaded.lamps[4 * sun + 2].w / (4 * M_PI * d2);
+                    fromSun = (x * std::abs(center.x) + y * std::abs(center.y) + z * std::abs(center.z)) / std::sqrt(d2)
+                        * loaded.lamps[4 * sun + 2].w / (4 * M_PI * d2);
                 }
                 const double total = fromSky + fromSun + fromTree;
                 const float sky = total > 0 ? fromSky / total : 0, sunny = total > 0 ? fromSun / total : 0;
                 const unsigned starts[] = {sun, std::bit_cast<unsigned>(sky), std::bit_cast<unsigned>(sunny), 0};
                 std::copy(starts, starts + 3, scene.starts);
             }
-            // Whether the scene has volumes and, past it, the light paths per sample asked, as the view has them
-            if (view.bidirectional) scene.starts[3] = view.bidirectional >> 1;
+            // Whether the scene has volumes and, past it, the light paths per sample asked, and their bounces, as the
+            // view has them
+            if (view.bidirectional) scene.starts[3] = view.bidirectional >> 1, scene.lightBounces = view.lightBounces;
             // The reservoirs it ends with kept for the next sample's temporal reuse, and after the last for the anchor, which
             // a still has none of
             const bool kept = temporal || (done + 1 == samples && request.persist != 3);

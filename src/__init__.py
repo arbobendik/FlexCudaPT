@@ -3538,11 +3538,14 @@ def light_paths(scene, restir=False):
     return min(c.max_bounces, MAX_BOUNCES if restir else c.max_bounces), *(min(getattr(c, name), KIND_BOUNCES) for name
         in ('diffuse_bounces', 'glossy_bounces', 'transmission_bounces', 'volume_bounces', 'transparent_max_bounces'))
 
+# The light rays per sample the renderer traces of those asked: rounded down to whole bundles of 64, at least one
+def light_rays(count): return max(64, min(count, 1 << 29) // 64 * 64)
+
 # The scene's settings of the renderer, in its order, for an output of width x height, which denoises on OptiX alone;
 # the viewport denoises every result, with DLSS at its Upscale Mode where it runs, else not at all, as Cycles, which
 # DLSS does from 32 x 32; then whether it traces bidirectionally, as asked (trace() decides against the scene,
-# unidirectional()), whether the film is transparent, and, giving the passes of a render's view layer, 1 and the bits
-# of the alpha from which on they tell a surface
+# unidirectional()), whether the film is transparent, giving the passes of a render's view layer 1 and the bits of
+# the alpha from which on they tell a surface, the bounces of its light rays, at most the scene's Total bounces
 def settings(scene, viewport, device, width, height, layer=None):
     q = quality(scene, viewport)
     chosen = viewport and scene.flex_preview_denoiser == 'DLSS'
@@ -3550,9 +3553,9 @@ def settings(scene, viewport, device, width, height, layer=None):
     bounces, *limits = light_paths(scene, q.restir)
     return q.restir, q.decorrelation, q.neighbors, bounces, q.paths, (device == 'OPTIX') * q.denoise * (
         0 if chosen and not upscaled else 1 + viewport + upscaled), 1 << q.noise_size.bit_length() - 1, *limits, \
-        q.manifold * q.manifold_guesses, q.light_paths and 1 | min(q.light_path_count, 1 << 29) << 2, \
+        q.manifold * q.manifold_guesses, q.light_paths and 1 | light_rays(q.light_path_count) << 2, \
         scene.render.film_transparent, 1 + struct.unpack('I', struct.pack('f', layer.pass_alpha_threshold))[0] if any(
-        getattr(layer, name, False) for name in PASSES) else 0, [*UPSCALES].index(
+        getattr(layer, name, False) for name in PASSES) else 0, min(q.light_bounces, bounces), [*UPSCALES].index(
         scene.flex_preview_denoising_upscale_quality) if upscaled else 0, width, height
 
 # What bidirectional tracing cannot trace as path tracing does, where a scene has it, path tracing then traced in its
@@ -5535,6 +5538,14 @@ class Sampling:  # Quality settings of the viewport or of renders, as Cycles' Sa
                 body.prop(context.scene, PREFIXES[self.viewport] + 'manifold_guesses')
         if quality(context.scene, self.viewport).light_paths:
             self.layout.prop(context.scene, PREFIXES[self.viewport] + 'light_path_count')
+            render = context.scene.render  # At most one a pixel: a render's, the largest rendered viewport's
+            pixels = max((region.width * region.height for area in context.screen.areas if area.type == 'VIEW_3D'
+                and area.spaces.active.shading.type == 'RENDERED' for region in area.regions if region.type == 'WINDOW'),
+                default=1 << 29) if self.viewport else math.prod(side * render.resolution_percentage // 100
+                for side in (render.resolution_x, render.resolution_y))
+            count = min(quality(context.scene, self.viewport).light_path_count, pixels)
+            self.layout.label(text=f'Applied: {light_rays(count):,}')
+            self.layout.prop(context.scene, PREFIXES[self.viewport] + 'light_bounces')
             column = self.layout.column(align=True)  # Its limits, as the tooltip has them
             column.label(text='Without ReSTIR', icon='INFO')
             column.label(text='Path traced instead for ' + FALLBACKS[0])
@@ -5702,7 +5713,10 @@ QUALITY = {
         'from the lights: caustics and indirect light converge sooner, at a higher cost per sample. Turns ReSTIR off',
         default=False),
     'flex_light_path_count': bpy.props.IntProperty(name='Light Rays per Sample',
-        description='Rays traced from all lights together per sample', default=65536, min=1, soft_max=1 << 22),
+        description='Rays traced from all lights together per sample', default=1 << 18, min=1, soft_max=1 << 22),
+    'flex_light_bounces': bpy.props.IntProperty(name='Light Ray Bounces',
+        description='Bounces of each ray from the lights, at most the Total bounces', default=4, min=0,
+        max=MAX_BOUNCES),
     'flex_samples': bpy.props.IntProperty(name='Max Samples', description='Paths traced per pixel',
         default=1024, min=1),
     'flex_paths': bpy.props.IntProperty(name='Paths per Sample',
@@ -5711,7 +5725,8 @@ QUALITY = {
         'random number is drawn from, a power of two: built once per size and stored', default=512, min=256, max=2048),
     'flex_manifold': bpy.props.BoolProperty(name='High Fidelity Caustics', description='Caustics through smooth glass '
         'converge sooner, at an estimated 2000 % more time per sample where such glass is. Through glass of a bumped '
-        "normal paths are aimed at the sky's sun instead, at about 12 % more time"),
+        "normal paths are aimed at the sky's sun instead, at about 12 % more time. Without effect beside "
+        'Bidirectional Path Tracing, whose light rays bring caustics themselves'),
     'flex_manifold_guesses': bpy.props.IntProperty(name='Starting Guesses', description='Random starting guesses per '
         'caustic sample: more lower its noise, each past the first at up to about 100 % more time per sample where such '
         'glass is', default=1, min=1, soft_max=16, max=1024),
