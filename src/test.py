@@ -1567,6 +1567,33 @@ for viewport, prefix in ((True, 'flex_preview_'), (False, 'flex_')):
         *['manifold_guesses'] * (not viewport), 'light_paths', 'denoise')] + ['flex_preview_denoiser'] * viewport, \
         prefix
 split.flex_manifold_guesses, split.flex_manifold = 1, False
+# Light rays per sample 2^18 by default, sent rounded down to whole bundles of 64, at least one; their bounces 4 by default,
+# sent at most the scene's Total bounces. The panel shows under the setting how many are traced, at most one a pixel: of a
+# render of 64 x 64 or 64 x 32 pixels, of the largest rendered viewport, of those asked without one
+assert split.flex_light_path_count == 1 << 18 and split.flex_light_bounces == 4, 'light ray defaults'
+assert [flex.light_rays(n) for n in (1, 63, 64, 100, 262143, 1 << 30)] == [64, 64, 64, 64, 262080, 1 << 29], \
+    'light rays rounded'
+split.flex_light_paths, split.flex_light_path_count, split.cycles.max_bounces = True, 100, 2
+assert flex.settings(split, False, 'OPTIX', 64, 64)[13:17:3] == (1 | 64 << 2, 2), 'light rays sent'
+split.cycles.max_bounces = 16  # As new() sets it
+assert flex.settings(split, False, 'OPTIX', 64, 64)[16] == 4, 'light ray bounces sent'
+def view(kind, width, height):  # A stand-in of a 3D viewport of the shading
+    return types.SimpleNamespace(type='VIEW_3D', regions=[types.SimpleNamespace(type='WINDOW', width=width, height=height)],
+        spaces=types.SimpleNamespace(active=types.SimpleNamespace(shading=types.SimpleNamespace(type=kind))))
+split.flex_preview_light_paths, split.flex_preview_light_path_count = True, 1 << 18
+for viewport, count, percentage, areas, applied in ((False, 100, 100, (), '64'), (False, 1 << 18, 100, (), '4,096'),
+        (False, 1 << 18, 50, (), '1,024'), (True, 0, 100, (), '262,144'), (True, 0, 100, (view('SOLID', 640, 400),
+        view('RENDERED', 100, 50), view('RENDERED', 640, 401)), '256,640')):
+    split.flex_light_path_count, split.render.resolution_percentage = max(count, 1), percentage
+    flex.Sampling.draw(types.SimpleNamespace(layout=(layout := types.SimpleNamespace(drawn=[], row=lambda: layout,
+        column=lambda **_: layout, prop=lambda _, name, **__: layout.drawn.append(name),
+        label=lambda text, **_: layout.drawn.append(text))), viewport=viewport), types.SimpleNamespace(scene=split,
+        screen=types.SimpleNamespace(areas=areas)))
+    prefix = 'flex_preview_' if viewport else 'flex_'
+    assert layout.drawn[5:8] == [prefix + 'light_path_count', 'Applied: ' + applied, prefix + 'light_bounces'], (
+        'light rays drawn', viewport, layout.drawn)
+split.flex_light_paths, split.flex_light_path_count, split.render.resolution_percentage = False, 1 << 18, 100
+split.flex_preview_light_paths = False
 # DLSS where the renderer has it: denoise level 3 at its Upscale Mode where it runs, from 32 x 32 on OptiX, else none
 if flex.dlss < 2:
     split.flex_preview_denoise, split.flex_preview_denoiser = True, 'DLSS'
