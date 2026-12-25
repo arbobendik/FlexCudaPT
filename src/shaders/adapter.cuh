@@ -894,10 +894,10 @@ static __device__ Shift fcptShiftPrevious(FKDomain dom, Reservoir r) {
 }
 #ifdef BDPT_MODULE
 // Bidirectional phases in sibling direct callables (slots 1 and 2) so OptiX takes max, not sum, of their stacks
-template <class L, class S> static __device__ unsigned fcptBdptLight(unsigned seed, unsigned last, float scale,
-    float share, float hero, float3 spectral_weight, bool parted, unsigned* parts, L* lights, S* start) {
-    return optixDirectCall<unsigned, unsigned, unsigned, float, float, float, float3, unsigned, unsigned*, L*, S*>(
-        1, seed, last, scale, share, hero, spectral_weight, parted, parts, lights, start);
+template <class L, class S> static __device__ unsigned fcptBdptLight(unsigned seed, uint2 bundle, unsigned last,
+    float scale, float share, float hero, float3 spectral_weight, bool parted, unsigned* parts, L* lights, S* start) {
+    return optixDirectCall<unsigned, unsigned, uint2, unsigned, float, float, float, float3, unsigned, unsigned*, L*, S*>(
+        1, seed, bundle, last, scale, share, hero, spectral_weight, parted, parts, lights, start);
 }
 template <class D, class L, class S> static __device__ void fcptBdptSample(const D& dom, unsigned seed, unsigned last,
     float share, unsigned count, L* lights, const S& start, float hero, unsigned* parts, float3* color) {
@@ -1162,6 +1162,11 @@ static __device__ float fcptBdptShare(unsigned j) { return j == NONE ? 0 : hookS
 static __device__ unsigned fcptLampLimit(unsigned index) {
     return (hookScene().materials[hookScene().count + 1 + index].opaque >> 15) - 1;
 }
+// The bounces of light paths, at most the scene's Total bounces (main.cpp)
+static __device__ unsigned fcptLightBounces() { return hookScene().lightBounces; }
+// Half the extent of the box about the scene's triangles and strands (main.cpp's boundingBox), about whose center
+// fcptSceneSphere lies
+static __device__ float3 fcptSceneExtent() { return hookScene().boxExtent; }
 // A light path's contribution to the pixel at raster, of the 1 px box filter the camera's jitter draws: added to its
 // sum, its samples not counted, as every pixel's sample traces one light path
 static __device__ void splatTo(float4* sums, float2 raster, float3 value) {
