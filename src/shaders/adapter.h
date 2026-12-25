@@ -116,8 +116,8 @@ template <class V> static __device__ float3 fcptManifoldCallable(const V& v, uns
 template <class T> static __device__ bool fcptManifoldRefound(const T& trail, float3 light, FKHit lit, unsigned seed);
 #ifdef BDPT_MODULE
 // Bidirectional phases by sibling direct callables (adapter.cuh), so their stacks don't sum
-template <class L, class S> static __device__ unsigned fcptBdptLight(unsigned seed, unsigned last, float scale,
-    float share, float hero, float3 spectral_weight, bool parted, unsigned* parts, L* lights, S* start);
+template <class L, class S> static __device__ unsigned fcptBdptLight(unsigned seed, uint2 bundle, unsigned last,
+    float scale, float share, float hero, float3 spectral_weight, bool parted, unsigned* parts, L* lights, S* start);
 template <class D, class L, class S> static __device__ void fcptBdptSample(const D& dom, unsigned seed, unsigned last,
     float share, unsigned count, L* lights, const S& start, float hero, unsigned* parts, float3* color);
 #endif
@@ -236,10 +236,12 @@ static __device__ void fcptSplat(float2 raster, float3 value);
 static __device__ void fcptSplatParting(float2 raster, float3 value);
 static __device__ CameraSample fcptSampleCamera(float3 p, float2 u);
 static __device__ CameraPdf fcptCameraPdf(float3 x0, float3 dir);
+static __device__ float3 fcptSceneExtent();
 static __device__ uint4 fcptBdptLights();
 static __device__ unsigned fcptBdptPick(float u);
 static __device__ float fcptBdptShare(unsigned j);
 static __device__ unsigned fcptLampLimit(unsigned index);
+static __device__ unsigned fcptLightBounces();
 #endif
 #ifdef WAVE_MODULE // The wave walk alone, a module of its own, compiled only when a view's switch asks for waves
 #include "flexkernels/wave.cuh"
