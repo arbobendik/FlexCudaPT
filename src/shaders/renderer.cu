@@ -2384,10 +2384,10 @@ extern "C" __global__ void __raygen__wave() {
 template <unsigned N, class T> struct Param;
 template <unsigned N, class R, class A, class... B> struct Param<N, R(A, B...)> : Param<N - 1, R(B...)> {};
 template <class R, class A, class... B> struct Param<0, R(A, B...)> { using type = A; };
-extern "C" __device__ unsigned __direct_callable__bdpt_light(unsigned seed, unsigned last, float scale, float share,
-    float hero, float3 spectral_weight, unsigned parted, unsigned* parts,
-    Param<8, decltype(bdpt_light_hook)>::type lights, Param<9, decltype(bdpt_light_hook)>::type start) {
-    return bdpt_light_hook(seed, last, scale, share, hero, spectral_weight, parted != 0, parts, lights, start);
+extern "C" __device__ unsigned __direct_callable__bdpt_light(unsigned seed, uint2 bundle, unsigned last, float scale,
+    float share, float hero, float3 spectral_weight, unsigned parted, unsigned* parts,
+    Param<9, decltype(bdpt_light_hook)>::type lights, Param<10, decltype(bdpt_light_hook)>::type start) {
+    return bdpt_light_hook(seed, bundle, last, scale, share, hero, spectral_weight, parted != 0, parts, lights, start);
 }
 extern "C" __device__ void __direct_callable__bdpt_sample(const Param<0, decltype(bdpt_sample_hook)>::type* dom,
     unsigned seed, unsigned last, float share, unsigned count, Param<5, decltype(bdpt_sample_hook)>::type lights,
