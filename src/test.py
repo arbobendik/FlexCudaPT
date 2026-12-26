@@ -11112,6 +11112,7 @@ def mirrored_cameras():
             scene.flex_denoise = True
             compare('denoised', frames=3)
         camera.animation_data_clear()
+        camera.location.x = 0.3
         scene.flex_denoise, scene.flex_reuse, scene.flex_restir, scene.render.filepath = False, False, False, plain
         dof.use_dof, data.type, data.ortho_scale = False, 'ORTHO', 2.5
         compare('orthographic')
