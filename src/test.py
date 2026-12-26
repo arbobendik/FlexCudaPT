@@ -11854,12 +11854,14 @@ def rippled_sun():
             fog.links.remove(fog.nodes['Material Output'].inputs['Surface'].links[0])
             scene.camera.location, scene.camera.rotation_euler = (0, 0, -depth), (math.pi / 2, 0, -math.pi / 2)
             scene.camera.data.angle = 0.05
+        # Bidirectional aims its camera rays from fog too, by one density both its subpaths ask of a point
         for preferences.device in ('OPTIX', 'VULKAN'):
-            pixels = render().mean(-1)
-            print('RIPPLED SUN', preferences.device, name, 'over due', pixels.mean() / due, 'noise', pixels.std()
-                / pixels.mean(), flush=True)
-            assert abs(pixels.mean() / due - 1) < 0.03 and pixels.std() < pixels.mean(), ('rippled sun', name,
-                preferences.device, pixels.mean(), due, pixels.std())
+            for scene.flex_light_paths in (False, True)[:1 + (name == 'fog')]:
+                pixels = render().mean(-1)
+                print('RIPPLED SUN', preferences.device, name, scene.flex_light_paths, 'over due', pixels.mean() / due,
+                    'noise', pixels.std() / pixels.mean(), flush=True)
+                assert abs(pixels.mean() / due - 1) < 0.03 and pixels.std() < pixels.mean(), ('rippled sun', name,
+                    preferences.device, scene.flex_light_paths, pixels.mean(), due, pixels.std())
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 rippled_sun()
 
