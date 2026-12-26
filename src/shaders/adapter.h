@@ -21,6 +21,14 @@ template <int T, int X, int Y, int Z, int D> static __device__ bool3 operator!=(
 template <int T, int X, int Y, int Z, int D> static __device__ bool3 operator!=(float3 a, ConstF3<T, X, Y, Z, D> b) {
     return a != float3(b);
 }
+template <int T, int X, int Y, int Z, int D> static __device__ bool3 operator==(ConstF3<T, X, Y, Z, D> a, float3 b) {
+    const float3 v = a;
+    return make_bool3(v.x == b.x, v.y == b.y, v.z == b.z);
+}
+template <int T, int X, int Y, int Z, int D> static __device__ bool3 operator==(float3 a, ConstF3<T, X, Y, Z, D> b) {
+    const float3 v = b;
+    return make_bool3(a.x == v.x, a.y == v.y, a.z == v.z);
+}
 #endif
 struct FKHit { float2 uv; unsigned instance_index, triangle_index, is_point_light; float distance; };
 struct FKRay { float3 origin, unit_direction; };
