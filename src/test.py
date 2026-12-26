@@ -11853,3 +11853,46 @@ def groove_sides():
         assert numpy.isclose(*means, rtol=0.02), ('groove sides', preferences.device, means)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 groove_sides()
+# A matte table seen and lit through a slab of glass, by a small ball lamp above it, where no light ray of
+# Bidirectional's joins the camera: High Fidelity Caustics brings that light there too, of the mean it brings to paths,
+# and at the same samples far below the noise of a chance hit; through glass that parts colours as well, each colour by
+# itself. Beside it, where the table is seen itself, the switch changes at most one pixel in fifty
+def seen_caustic():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    for abbe in (0, 59):
+        scene = opened(f'seen caustic {abbe}', (0, 0, 0))
+        scene.flex_restir, scene.flex_denoise, scene.flex_samples = False, False, 1024
+        shape('seen table', lambda bm: bmesh.ops.create_grid(bm, size=4), (0, 0, 0)).inputs['IOR'].default_value = 1
+        glass = shape('seen slab', lambda bm: bmesh.ops.create_cube(bm, size=1, matrix=Matrix.Diagonal((2, 2, 0.3,
+            1))), (0, 0, 0.5))
+        for name, value in (('Base Color', (1, 1, 1, 1)), ('Roughness', 0), ('IOR', 1.518), ('Transmission Weight', 1),
+                ('Transmission Dispersion Scale', abbe > 0), ('Transmission Dispersion Abbe Number', abbe or 59)):
+            glass.inputs[name].default_value = value
+        lamp = bpy.data.lights.new('seen lamp', 'POINT')
+        lamp.shadow_soft_size, lamp.energy = 0.12, 100
+        add(lamp, (0.5, 0.3, 3))
+        scene.camera = add(bpy.data.cameras.new('seen caustic'), (0, -0.9, 1.9), (math.atan2(0.9, 1.6), 0, 0))
+        scene.camera.data.angle = 0.3
+        for preferences.device in ('OPTIX', 'VULKAN'):
+            seen = {}
+            for scene.flex_light_paths, scene.flex_manifold in ((False, True), (True, False), (True, True)):
+                seen[scene.flex_light_paths, scene.flex_manifold] = render()
+            means = [image.mean((0, 1)) for image in seen.values()]
+            noises = [numpy.diff(image.mean(2)).var() for image in seen.values()]
+            print('SEEN CAUSTIC', preferences.device, 'Abbe', abbe, *means, 'noises', *noises, flush=True)
+            assert numpy.allclose(means[2], means[0], rtol=0.03 if abbe else 0.015), ('caustic seen through glass',
+                preferences.device, abbe, means)  # Of the path tracer's noise in each colour apart, some 1 % there
+            assert noises[2] * 8 < noises[1], ('noise of a caustic seen through glass', preferences.device, abbe,
+                noises)
+        if abbe: continue
+        scene.camera.location, scene.camera.rotation_euler = (3, 0, 2), (0, 0, 0)  # Past the slab's edge
+        for preferences.device in ('OPTIX', 'VULKAN'):
+            beside = []
+            for scene.flex_manifold in (False, True): beside.append(render())
+            unlike = (beside[0] != beside[1]).any(2).mean()
+            print('BESIDE THE CAUSTIC', preferences.device, 'pixels unlike', unlike, beside[1].mean(), flush=True)
+            assert unlike < 0.02 and beside[1].mean() > 0, ('light rays beside a caustic seen through glass',
+                preferences.device, unlike)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+seen_caustic()
