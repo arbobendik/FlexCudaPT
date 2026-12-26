@@ -3886,6 +3886,7 @@ class Flex(bpy.types.RenderEngine):
         self.device = device()  # That of the renderer, which the preference may change since
         self.pace = 0  # Seconds a sample of the viewport's last redraw, none before
         self.lacking = None  # Once it stopped, the MiB of GPU memory the viewport's next one awaits, 0 for none
+        self.ending = False  # Whether a still's last sample is asked, which its denoiser follows, the others in
         end = time.monotonic() + 10  # Those of engines Blender freed end first, as at a render of another scene before:
         while any(not engine() and process.poll() is None for engine, process in renderers) and time.monotonic() < end:
             time.sleep(0.01)  # their memory is the card's again only then
@@ -5236,7 +5237,7 @@ class Flex(bpy.types.RenderEngine):
     # Says why the renderer stopped, by its last words, if any: its error and the MiB of the GPU's memory the scene
     # took, that were free and that it asked for. Where those were too few, a viewport awaits what it needed, while a
     # render ends the renderers kept idle for other scenes' next render, else the viewports', launched None then, as it
-    # has to start anew
+    # has to start anew; but one whose denoiser had too few keeps its picture of all samples but the last
     def stopped(self, words):
         if self in yielding: return 0, None
         text, self.lacking = 'Flex: the renderer stopped' + (not words) * ', crashed, killed or unable to start', 0
@@ -5252,6 +5253,12 @@ class Flex(bpy.types.RenderEngine):
                 'preferences for it'
             else: text += f' on error {error}' + launch * f', {free / 1024:.2f} GiB of the graphics card free'
         if self.device in refusals and not self.lacking: text = refusal(self.device)
+        if self.lacking and self.ending:
+            self.requests.close(), self.process.wait()  # So that a later view starts another
+            self.lacking = None
+            self.report({'WARNING'}, f'{text} for its last sample and its denoiser: the picture is kept without them, '
+                f'of {self.count} samples')
+            return 0, None
         if self.lacking and self not in viewports and (idle := [process for engine, process in renderers if process is
                 not self.process and engine() not in viewports and process.poll() is None]):
             for process in idle: process.kill(), process.wait()
@@ -5358,6 +5365,9 @@ class Flex(bpy.types.RenderEngine):
                     shutter.pop(0), move()
                     camera = viewed()
                 chosen, most = (*chosen[:-1], 2 * (count > 0)), min(most, shutter[0][0] - count)
+            still = configured[5] and chosen[-1] == 3 and count  # Its last asked alone: its denoiser may lack memory
+            if still: most = min(most, max(scene.flex_samples - count - 1, 1))
+            self.ending = still and count + 1 == scene.flex_samples
             self.ask(width, height, chosen, most, configured, *camera)
         asked, launched = not self.test_break(), 0
         if asked: ask(1)
