@@ -1962,7 +1962,6 @@ __device__ float3 environment(const Scene& scene, float3 direction, const Ray& r
         point, -direction, false, ray, Info{{}, {}, 0, 0, {1, 0, 0, 0, 1, 0, 0, 0, 1}}).emissive;
 }
 
-__device__ float3 exponential(float3 a) { return make_float3(expf(a.x), expf(a.y), expf(a.z)); }
 // Scattering and extinction coefficients and Henyey-Greenstein g of a medium, none by default
 using Medium = FKMedium;
 // Of the volume filling the inside of a surface, behind its faces
