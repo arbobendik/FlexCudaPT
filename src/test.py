@@ -3995,7 +3995,7 @@ yielded()
 # ended before the next renderer starts
 def two_scenes():
     global scene
-    kept, answer, spawn, ended = scene, flex.Flex.answer, flex.Flex.spawn, []
+    kept, answer, spawn, ended, shown = scene, flex.Flex.answer, flex.Flex.spawn, [], bpy.context.window.scene
     both = [opened('two scenes ' + name, (sky,) * 3) for name, sky in (('first', 0.5), ('second', 0.25))]
     for one in both:
         one.camera = bpy.data.objects.new(one.name, bpy.data.cameras.new(one.name))
@@ -4020,7 +4020,7 @@ def two_scenes():
         assert numpy.array_equal(render(both[0]), alone[0]), ('scene whose renderer ended', preferences.device)
         both[0].render.use_persistent_data = False
     assert all(ended), ('freed renderers ended first', ended)
-    flex.Flex.spawn, scene = spawn, kept
+    flex.Flex.spawn, scene, bpy.context.window.scene = spawn, kept, shown
 two_scenes()
 class Printed:  # What Blender prints meanwhile, as an engine's reports, whose method no class of an engine can replace
     def __enter__(self):
@@ -4075,6 +4075,7 @@ filled()
 # of 20 GB was refused on a card of 24
 def held_kinds():
     global scene
+    shown = bpy.context.window.scene
     kept, device, scene, preferences.device = scene, preferences.device, opened('held kinds', (0.2, 0.3, 0.4)), 'OPTIX'
     scene.flex_samples, scene.flex_restir, scene.flex_denoise = 1, True, False
     scene.camera = add(bpy.data.cameras.new('held kinds'), (0, 0, 3))
@@ -4110,7 +4111,7 @@ def held_kinds():
     assert made and numpy.array_equal(made[0], alone), ('several kinds of launches on a card just large enough', need,
         said.text)
     del os.environ['FLEX_HELD']
-    flex.Flex.answer, scene, preferences.device = answer, kept, device
+    flex.Flex.answer, scene, preferences.device, bpy.context.window.scene = answer, kept, device, shown
 held_kinds()
 preferences.device = device
 # So does one whose launch failed with little free, as OptiX's first takes its stacks, or less than those it told; not
