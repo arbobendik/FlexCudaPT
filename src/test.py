@@ -2186,7 +2186,7 @@ for device in ('OPTIX', 'VULKAN'):
     devices.device, module['BAKE_TOLERANCE'] = device, tolerance
     baked, module['BAKE_TOLERANCE'] = render(), -1  # Then every bake strays
     assert numpy.percentile(numpy.abs(render() - baked).max(-1), 99) < 0.0018, ('wrapped from below', device)
-devices.device, module['BAKE_TOLERANCE'] = 'OPTIX', tolerance
+devices.device, device, module['BAKE_TOLERANCE'] = 'OPTIX', 'OPTIX', tolerance
 bpy.data.objects.remove(bpy.data.objects['front'])
 image.image, mapping.inputs['Scale'].default_value[:2] = detail, (2, 2)
 # A ramp over the power, a lookup of its table at the power's value, bakes over UV space as any other step on the UV
@@ -2256,6 +2256,7 @@ for device, power_of in (('OPTIX', 2.4), ('VULKAN', 2)):
     kept = view_of(held, edited(material))
     assert numpy.array_equal(kept, view_of(Viewport(), bpy.context.evaluated_depsgraph_get())), \
         ('bakes restored over a rebake', device)
+preferences.device = device = 'OPTIX'
 bpy.data.objects.remove(bpy.data.objects['beside'])
 # Procedural-only bake (no image textures) on Vulkan: its room freed once baked, kept over steps, and restored on rebake
 procedural = bpy.data.materials.new('procedural')
@@ -4520,6 +4521,7 @@ for device in ('OPTIX', 'VULKAN'):
     for n, spacing in ((2, 0), (4, 0), (2, 5e-5), (4, 5e-5)):
         for i, ob in enumerate(layers): ob.hide_render, ob.location.z = i >= n, 1 + i * spacing
         assert numpy.isclose(render().mean() / open_, 0.5 ** n, rtol=0.02), f'layers {device} {n} {spacing}'
+preferences.device = device = 'OPTIX'
 
 # No face meets its own rays: a white ball of flat faces, turned, 1000 units off the origin, reads a sky of 1 in every
 # pixel, seen without bounces
@@ -4534,6 +4536,7 @@ for device in ('OPTIX', 'VULKAN'):
     preferences.device = device
     seen = render()
     assert abs(seen - 1).max() < 1e-4, ('ball', device, seen.min(), seen.max(), seen.mean())
+preferences.device = device = 'OPTIX'
 # Nor do long thin faces, whose corners tell a hit's distance worst: a rod and a cable 0.1 thick, of faces 1 : 100 and
 # 1 : 1000, long in the mesh or by the object's scale and turned by the object, or long and turned in the mesh, or
 # sheared by its parent, or scaled to reach just under and just over the 64 up to which rays start by the instance's
@@ -4597,6 +4600,7 @@ for device, block.scale.x in (('OPTIX', 1), ('OPTIX', -1), ('VULKAN', 1), ('VULK
     preferences.device = device
     seen = render()
     assert abs(seen - 1).max() < 1e-3, ('block', device, block.scale.x, seen.min(), seen.max(), seen.mean())
+preferences.device = device = 'OPTIX'
 
 # No light passes a closed room's joints: turned and 1000 units off the origin, it holds less than 1e-5 of a sky of 1e6,
 # where rays leaving walls past 1e-4 let in 6e-2; the rounding of the room's own transform lets in 2e-6
@@ -4609,6 +4613,7 @@ for device in ('OPTIX', 'VULKAN'):
     seen = render()
     print('ROOM', module['device'](), seen.mean(), flush=True)
     assert seen.mean() < 10, ('room', device, (seen > 0).sum(), seen.mean())
+preferences.device = device = 'OPTIX'
 
 # Camera rays through three overlapping camera-hidden point lights of radius 1, as the Junkshop scene's, under reuse:
 # their spheres cross where two surfaces lie 1e-4 apart, which once held a ray between them forever, on both backends
@@ -4628,6 +4633,7 @@ for device in ('OPTIX', 'VULKAN'):
     preferences.device = device
     bpy.ops.render.render(scene=scene.name, write_still=True)
     assert numpy.isfinite(bpy.data.images.load(scene.render.filepath).pixels[:]).all(), f'hidden lights {device}'
+preferences.device = device = 'OPTIX'
 
 # A Hosek-Wilkie sky seen straight up through a narrow lens holds the model's zenith radiance: (0.0112, 0.0230, 0.0441)
 # by the published formula at turbidity 2.9, ground albedo 0.3 and the sun 18.5 degrees up, as Blender's node scales it
@@ -4641,6 +4647,7 @@ scene.camera.data.angle = 0.01
 for device in ('OPTIX', 'VULKAN'):
     preferences.device = device
     assert numpy.allclose(render().mean((0, 1)), (0.0112, 0.0230, 0.0441), rtol=0.02), ('zenith sky', device)
+preferences.device = device = 'OPTIX'
 # Through RGB curves, the sky's colour chain read as one table of it, the same: the curves at the zenith's colour, as
 # Blender's own curve evaluator takes them, the combined curve first
 curves = scene.world.node_tree.nodes.new('ShaderNodeRGBCurve')
@@ -4654,6 +4661,7 @@ due = [curves.mapping.evaluate(curves.mapping.curves[c], curves.mapping.evaluate
 for device in ('OPTIX', 'VULKAN'):
     preferences.device = device
     assert numpy.allclose(render().mean((0, 1)), due, rtol=0.02), ('folded sky', device, due)
+preferences.device = device = 'OPTIX'
 # Grazing the horizon, the same table: a view 0.1 degrees wide, 0.15 degrees up and 94 degrees from a sun 2 degrees up,
 # at turbidity 9 and ground albedo 0, holds the formula's mean over the view, (0.0027952, 0.0015028, 0.00047345),
 # evaluated apart from Flex
@@ -4664,6 +4672,7 @@ scene.camera.data.sensor_width, scene.camera.data.lens = 1, 0.5 / math.tan(math.
 for device in ('OPTIX', 'VULKAN'):
     preferences.device = device
     assert numpy.allclose(render().mean((0, 1)), (0.0027952, 0.0015028, 0.00047345), rtol=0.02), ('grazing sky', device)
+preferences.device = device = 'OPTIX'
 # Below the horizon, its zenith angle held at the horizon's and its angle to the sun the view's: 10 degrees down toward
 # the sun of the zenith's sky, (0.3154, 0.2863, 0.1828), not the horizon's below the sun
 dome.turbidity, dome.ground_albedo, dome.sun_direction = 2.9, 0.3, (-0.946, 0.062, 0.318)
@@ -4671,6 +4680,7 @@ scene.camera.rotation_euler = (math.pi / 2 - math.radians(10), 0, math.atan2(0.0
 for device in ('OPTIX', 'VULKAN'):
     preferences.device = device
     assert numpy.allclose(render().mean((0, 1)), (0.3154, 0.2863, 0.1828), rtol=0.05), ('sky below the horizon', device)
+preferences.device = device = 'OPTIX'
 # A value edited in a material whose emission is a folded sky chain pipes steps alone, the chain's table kept, as in a
 # material without one, where a table made anew would count as a new texture and export the scene anew; also after
 # Blender copied the material anew in between, as new data makes it do, its nodes at new addresses: tables are keyed by
@@ -4758,6 +4768,7 @@ for device in ('OPTIX', 'VULKAN'):
     edit = updated(depsgraph, material, is_updated_transform=False)
     assert numpy.allclose(watched(sky_drawn, kept, edit), sky_drawn(Viewport(), depsgraph), atol=2e-3), \
         ('kept sky viewport', device)
+preferences.device = device = 'OPTIX'
 bpy.data.objects['glowing'].location.z, scene.flex_restir = 0, reuse
 
 # A thin slab of a medium scattering 0.01 of what crosses it and absorbing nothing, lit from below by a parallel sun 30
@@ -4786,6 +4797,7 @@ for device in ('OPTIX', 'VULKAN'):
         scatterer.inputs['Anisotropy'].default_value = g
         lit.append(render(scene, 16).mean())
     assert numpy.isclose(lit[1] / lit[0], due, rtol=0.05), ('henyey-greenstein', device, lit, due)
+preferences.device = device = 'OPTIX'
 # Inside a closed emitter of radiance 1 filled by a medium absorbing nothing and scattering forward at g 0.9, every
 # pixel reads 1, the furnace's, as the phase function's sampling and its evaluation weigh alike; so at the slider's
 # ends, g 1 and -1, which the exporter keeps short of the delta they are
@@ -4809,6 +4821,7 @@ for device in ('OPTIX', 'VULKAN'):
         seen = render(scene, 16)
         assert numpy.isfinite(seen).all() and numpy.isclose(seen.mean(), 1, rtol=0.02), \
             ('phase furnace', device, thick.inputs['Anisotropy'].default_value)
+preferences.device = device = 'OPTIX'
 
 # The world's volume goes on without an end. Absorbing s = (0.1, 0.2, 0.3) per unit length from the near plane at clip
 # start c on:
@@ -4868,6 +4881,7 @@ for device in ('OPTIX', 'VULKAN'):
     assert numpy.allclose(drawn[..., :3].mean((0, 1)), numpy.exp(-(7 - c) * s), atol=0.01), \
         ('world box outside', device, drawn[..., :3].mean((0, 1)))
     scene.world.node_tree.links.remove(scene.world.node_tree.nodes['World Output'].inputs['Volume'].links[0])
+preferences.device = device = 'OPTIX'
 
 # A world's volume that varies is tracked as an object's, its generated points the world's own, as Blender's, whatever box
 # they fill: black of density -z / 2 over the target at z = -2 passes exp(-(4 - c c) / 4), with a unit of fog of 0.5 in
@@ -5119,6 +5133,7 @@ sun.energy, sun.angle = math.pi, 0
 for device in ('OPTIX', 'VULKAN'):
     preferences.device = device
     assert numpy.isclose(render().mean(), 1, rtol=0.01), f'parallel sun {device}'
+preferences.device = device = 'OPTIX'
 # Under a black roof hidden from shadows, or lit by a sun casting none, as Cycles', the floor holds the same; the roof
 # and sun as usual, none (main, of neither setting, reads none all three times)
 plane('sun roof', 0, size=4).inputs['Base Color'].default_value = (0, 0, 0, 1)
@@ -5128,6 +5143,7 @@ for roof.visible_shadow, sun.use_shadow, due in ((False, True, 1), (True, False,
         preferences.device = device
         assert numpy.isclose(render().mean(), due, rtol=0.01, atol=0.01), ('shadowless', roof.visible_shadow,
             sun.use_shadow, device)
+preferences.device = device = 'OPTIX'
 # A mesh and materials linked by the roof and a copy of it, one over the floor and the other far off casting shadows,
 # either way round: the floor dark under the one casting them and lit under the one hidden from them, each instance
 # masked by its own setting
@@ -5140,6 +5156,7 @@ for near, far in ((roof, twin), (twin, roof)):
             preferences.device = device
             assert numpy.isclose(render().mean(), due, rtol=0.01, atol=0.01), ('shared mesh', near.name,
                 near.visible_shadow, device)
+preferences.device = device = 'OPTIX'
 bpy.data.objects.remove(twin)
 roof.location.x, roof.visible_shadow = 0, True
 # An emitter hidden from shadows still meets the roof on its way down, sunless: none (a form testing the emitter itself
@@ -5152,12 +5169,14 @@ glow.location.z, glow.rotation_euler.x, glow.visible_shadow = 2.5, math.pi, Fals
 for device in ('OPTIX', 'VULKAN'):
     preferences.device = device
     assert render().mean() < 0.01, ('shadowless glow', device)
+preferences.device = device = 'OPTIX'
 # Hidden from shadows, the roof is still seen: lowered between the camera and the floor, black (camera rays skipping
 # it read 1)
 glow.hide_render, beam.hide_render, roof.location.z, roof.visible_shadow = True, False, 0.5, False
 for device in ('OPTIX', 'VULKAN'):
     preferences.device = device
     assert render().mean() < 0.01, ('shadowless seen', device)
+preferences.device = device = 'OPTIX'
 bpy.data.objects.remove(roof), bpy.data.objects.remove(glow)  # The sun alone again, as the shells below take it
 # A sphere light occludes nothing, as Cycles' lights: the sun reaches the floor through a camera-hidden point light of
 # radius 1 centered 2.5 over it, whose own 0.01 W adds 0.01 / (4 pi^2 2.5^2) there, and through one of no power
@@ -5171,6 +5190,7 @@ for height, power in ((2.5, 0.01), (0.5, 0)):
         assert numpy.isclose(seen, 1 + power / (4 * math.pi ** 2 * height ** 2), rtol=0.01), ('light shell', height,
             device, seen)
     bpy.data.objects.remove(shell)
+preferences.device = device = 'OPTIX'
 # A sphere light glows at its radiance L = P / (pi A), A its sphere's area, every way it is met from: the floor crossing
 # a hidden one of 100 W and radius 1 centered 0.5 over it, the sun off, holds L within it, and without it L by the
 # projected solid angle of the ways up meeting it, by quadrature over the hemisphere: within 2% both, nowhere dark,
@@ -5201,6 +5221,7 @@ for device in ('OPTIX', 'VULKAN'):
         assert numpy.isclose(seen[band].mean(), due[band].mean(), rtol=0.02), ('crossed shell', name, device,
             seen[band].mean(), due[band].mean())
     assert (seen > 0.5 * due).all(), ('crossed shell dark', device)
+preferences.device = device = 'OPTIX'
 bpy.data.objects.remove(shell)
 
 # An IES profile's intensity at arrays of horizontal and vertical angles, of its packed counts, wrap flags, angles and
@@ -5344,6 +5365,7 @@ for device in ('OPTIX', 'VULKAN'):
         peak = expected.max()
         assert all(abs(measured[expected > 0.1 * peak] / expected[expected > 0.1 * peak] - 1) < 0.03), (name, device)
         assert all(measured[expected == 0] < 0.01 * peak), (name, device, 'none due')
+preferences.device = device = 'OPTIX'
 # Beside the point light, each falloff's light shares the light samples by its power a unit away, where every output is
 # its strength: at 16 samples its pixels stray from their due as the disk's do beside it, within half again (by no ray's
 # length its power is none; far, the linear and constant ones take every sample)
@@ -5404,6 +5426,7 @@ for device in ('OPTIX', 'VULKAN'):
     assert abs(image[rho < 0.5 - reach - 2 / SIZE].mean() / (1600 / math.pi ** 2) - 1) < 0.05, ('parallel beam', device)
     assert 0.03 < image[rho > 0.5].sum() / image.sum() < 0.08, ('parallel beam spill', device)
     assert not image[rho > 0.5 + reach + 2 / SIZE].any(), ('parallel beam reach', device)
+preferences.device = device = 'OPTIX'
 
 # A mesh renders with the UV map marked for rendering, as in Cycles, not the one selected for editing: a plane's render
 # map of a quarter everywhere is the one it exports
@@ -7455,7 +7478,7 @@ for device in ('OPTIX', 'VULKAN'):
     camera.data.clip_start, camera.data.clip_end, glow.location.z, glow.scale = 1e-3, 1000, -1018, (100, 100, 1)
     assert render().mean() < 0.05, f'clip end of a wide range {device}'
     glow.scale = (1, 1, 1)
-preferences.device = 'OPTIX'  # The default again, for the tests below
+preferences.device = device = 'OPTIX'  # The default again, for the tests below
 
 # Instances of one mesh pipe its arrays once: a collection instanced three times, one of them turned and stretched,
 # exports one mesh and three instances, and renders exactly as three copies of their own of it do, which the renderer
@@ -7687,7 +7710,7 @@ for device in ('OPTIX', 'VULKAN'):
     behind = lum().mean()
     print('LEAF', device, float(front), float(behind))
     assert front > 0.01 and behind < 1e-3 * front, ('leaf card lit through', device, float(front), float(behind))
-devices.device = 'OPTIX'
+devices.device = device = 'OPTIX'
 # Rays reach a mesh in its own space through its instance's transform, its normals turned by the adjugate: a smooth
 # sphere turned and stretched unevenly under the sun shades as a copy of it with the transform applied to its mesh does,
 # on both backends
@@ -7706,6 +7729,7 @@ for device, before in zip(('OPTIX', 'VULKAN'), turned):
     after = render_on(device)
     assert numpy.isclose(before.mean(), after.mean(), rtol=0.01), f'turned instance {device}'
     assert numpy.allclose(blocks(before), blocks(after), atol=0.02), f'turned instance blocks {device}'
+preferences.device = device = 'OPTIX'
 # Mirrored by a negative scale and turned, it shades as its mirrored copy, whose faces flip as applying the scale
 # flips them: matte, of clear or colored glass, its upper half matte or not, as smoke and under normal maps leaning
 # along either axis, over a glowing floor, and without a map bidirectionally as well. A map's normals, turned from the
@@ -7749,7 +7773,7 @@ for look in (whole.materials[0], looks('clear', True), looks('colored', True, Tr
             off = numpy.abs(blocks(before) - blocks(after)).max()
             print('MIRRORED INSTANCE', *at, before.mean(), after.mean(), off, flush=True)
             assert numpy.isclose(before.mean(), after.mean(), rtol=0.01) and off < 0.02, ('mirrored instance', *at)
-preferences.device = 'OPTIX'
+preferences.device = device = 'OPTIX'
 
 # An object of no triangles adds none: a mesh of points alone, linked before a plane and placed apart from it, leaves
 # the render the plane's alone
@@ -7860,9 +7884,11 @@ wall = leak_mesh('leak wall', grid, True, (math.cos(math.radians(60)), math.sin(
 assert wall.data.polygons[0].normal.x > 0.99, 'leak wall faces +x'
 for device in ('OPTIX', 'VULKAN'):
     assert render_on(device).max() == 0, ('wedge wall', device)
+preferences.device = device = 'OPTIX'
 lamp.location = (1, 5, 0)
 for device in ('OPTIX', 'VULKAN'):
     assert render_on(device).mean() > 0.01, ('wedge wall lit', device)
+preferences.device = device = 'OPTIX'
 # A strand close behind a clear sheet keeps all light off the floor in its shadow, as a sliver of a mesh does: a single
 # segment 0.2 long, 3 to 7 mm above the floor, the sheet 1 mm above it, a parallel sun 60 degrees off the vertical along
 # it, black sky, no bounce; and all 64 times as large. Seen 0.075 along it, the camera blind to both, either shadow is
@@ -7905,6 +7931,7 @@ for k in (1, 64):
             seen.append(render_on(device))
         assert seen[0].max() == seen[1].max() == 0 and numpy.allclose(seen[2], 0.4 / math.pi, rtol=1e-3), (
             'strand shadow', k, device, [(pixels > 0).mean() for pixels in seen], [pixels.max() for pixels in seen])
+preferences.device = device = 'OPTIX'
 # Hair in a closed enclosure of radiance 1: one straight white strand (Principled Hair of color white), seen across,
 # scatters all it receives, as white Chiang conserves energy, so its pixels read its albedo, 1, whichever way a path
 # counts the light: both ways weighed (an emitting shell, bounces on), light sampling alone (the shell, no bounce) and
@@ -7946,7 +7973,7 @@ for seen, offset, roughness, scene.flex_samples in ((0, 0, 0.3, 256), (85, 2, 0.
             ways.append(render_on(device)[8:56, 28:36].mean())  # Within the strand's 0.2 of the view's 1
         assert max(abs(lit - 1) for lit in ways) < 0.01 and max(ways) - min(ways) < 0.01, \
             ('enclosed hair', seen, roughness, device, ways)
-preferences.device = 'OPTIX'
+preferences.device = device = 'OPTIX'
 
 # A thin closed emissive shell lights a wall as its outward faces do: a 4 x 4 sheet shaded smooth, emitting 1 and
 # hidden from the camera, solidified 0.05 or 0.2 thick, gives a white diffuse wall 1.5 before it what its front and
@@ -8000,7 +8027,7 @@ for thickness in (0.05, 0.2):
         wall_mean = render_on(device).mean()
         assert abs(wall_mean / sent(thickness) - 1) < 0.02, ('emissive slab', thickness, device, float(wall_mean),
             sent(thickness))
-preferences.device = 'OPTIX'
+preferences.device = device = 'OPTIX'
 
 # A world of an image is sampled by its luminance, ReSTIR off and on: under a constant image of 1 a white diffuse sphere
 # filling the view reads 1; under one texel of 1000 of a 64 x 32 image, 8 rows below the zenith's, a diffuse floor of
