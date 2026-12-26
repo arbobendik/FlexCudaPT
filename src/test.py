@@ -2984,11 +2984,11 @@ def lamp_rays():
         else: data.shape, data.size, data.energy = 'DISK', 4, 4 * math.pi ** 2
         lamp = add(data, (0, 0, -2 if below else 2), (math.pi if below else 0, 0, 0))
         solid = fog or below
-        bsdf = shape(scene.name, lambda bm: bmesh.ops.create_cube(bm, size=1) if solid else bmesh.ops.create_grid(bm,
+        bsdf = shape(scene.name + ' body', lambda bm: bmesh.ops.create_cube(bm, size=1) if solid else bmesh.ops.create_grid(bm,
             size=5), (0, 0, 0))
         for name, value in (('Base Color', (1, 1, 1, 1)), ('Roughness', 0.1), ('IOR', 1.1 if below else 1), ('Metallic',
                 kind == 'glossy'), ('Transmission Weight', below)): bsdf.inputs[name].default_value = value
-        if below: bpy.data.objects[scene.name].scale = 10, 10, 0.1
+        if below: bpy.data.objects[scene.name + ' body'].scale = 10, 10, 0.1
         if fog:
             tree = bsdf.id_data
             tree.nodes.remove(bsdf)
