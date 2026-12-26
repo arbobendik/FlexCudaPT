@@ -5820,6 +5820,34 @@ def layers_low():
     preferences.device, scene, bpy.context.window.scene = device, shown, kept
     assert all(abs(light - 1) < 0.015 for *_, light in seen), ('layers low', seen)
 layers_low()
+# A coat, a sheen, a brushed metal and a translucent leaf together, all white under an even sky of 1, send on what they
+# receive, so that every pixel reads 1, within 2 % on the mean, of which the coat still loses up to 1.1 %. On Vulkan it is
+# path traced alone, as bidirectionally NVIDIA's driver never comes back from such a scene, though each lobe's own draws
+def lobes_together():
+    global scene
+    shown, kept, scene, seen = scene, bpy.context.window.scene, opened('lobes together', (1, 1, 1)), []
+    scene.flex_samples, scene.flex_denoise, scene.cycles.max_bounces = 256, False, 64
+    scene.camera = add(bpy.data.cameras.new('lobes together'), (0, -6, 3), (1.2, 0, 0))
+    def white(name, create, location, **values):
+        inputs = shape(f'lobes {name}', create, location).inputs
+        for input, value in {'Base Color': (1, 1, 1, 1), **values}.items(): inputs[input].default_value = value
+        return inputs[0].node.id_data
+    ball = lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=64, v_segments=32, radius=1)
+    white('floor', lambda bm: bmesh.ops.create_grid(bm, size=6), (0, 0, -1), **{'Roughness': 0.6, 'Sheen Weight': 1,
+        'Sheen Roughness': 0.4})
+    white('coated', ball, (-1.2, 0, 0), **{'Coat Weight': 1, 'Coat Roughness': 0.1})
+    white('brushed', ball, (1.2, 0, 0), **{'Metallic': 1, 'Roughness': 0.35, 'Anisotropic': 0.7})
+    tree = white('leaf', lambda bm: bmesh.ops.create_cube(bm, size=0.6), (0, -2, -0.5))
+    leaf = tree.nodes.new('ShaderNodeBsdfTranslucent')
+    leaf.inputs['Color'].default_value = (1, 1, 1, 1)
+    tree.links.new(leaf.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for scene.flex_light_paths in (False, True)[:1 + (preferences.device == 'OPTIX')]:
+            seen.append((module['device'](), scene.flex_light_paths, float(render().mean())))
+            print('LOBES TOGETHER', *seen[-1], 'due 1', flush=True)
+    preferences.device, scene, bpy.context.window.scene = device, shown, kept
+    assert all(abs(light - 1) < 0.02 for *_, light in seen), ('lobes together', seen)
+lobes_together()
 # A sheen bounce reads Light Path's Is Diffuse Ray and Is Reflection Ray as 1 and Is Glossy Ray as 0, as when the sheen
 # rode the diffuse lobe's samples. Its sphere fills the view and the white sky is not light-sampled, so only rays
 # leaving the sheen reach the sky: scaled by the first two, max(output, 0), it renders as scaled by max(output, 1),
