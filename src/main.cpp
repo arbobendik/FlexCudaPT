@@ -476,7 +476,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     const bool waveSort = !std::getenv("FLEX_WAVE_NOSORT");
     const std::string cache = cacheDirectory();
     const unsigned hw = std::thread::hardware_concurrency();
-    for (unsigned k = 0; k < std::max(1u, std::min(8u, hw / 2)); ++k) std::thread([&workers] {
+    for (unsigned k = 0; k < std::max(1u, hw > 4 ? hw - 4 : hw); ++k) std::thread([&workers] {
         setpriority(PRIO_PROCESS, syscall(SYS_gettid), 19);
         std::unique_lock lock(workers.mutex);
         while (true) {
