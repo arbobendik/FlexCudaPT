@@ -2260,7 +2260,7 @@ for device, power_of in (('OPTIX', 2.4), ('VULKAN', 2)):
         ('bakes restored over a rebake', device)
 preferences.device = device = 'OPTIX'
 bpy.data.objects.remove(bpy.data.objects['beside'])
-# Procedural-only bake (no image textures) on Vulkan: its room freed once baked, kept over steps, and restored on rebake
+# Procedural-only bake (no image textures): its room freed once baked, kept over steps, and restored on rebake
 procedural = bpy.data.materials.new('procedural')
 pn, pl = procedural.node_tree.nodes, procedural.node_tree.links
 pnoise = pn.new('ShaderNodeTexNoise')
@@ -2269,13 +2269,18 @@ pn['Principled BSDF'].inputs['Base Color'].default_value = (0, 0, 0, 1)
 pn['Principled BSDF'].inputs['Emission Strength'].default_value = 1
 pl.new(pnoise.outputs['Color'], pn['Principled BSDF'].inputs['Emission Color'])
 bpy.data.meshes['edge'].materials[0] = procedural
-view_of(held := Viewport(), bpy.context.evaluated_depsgraph_get())
-pn['Principled BSDF'].inputs['Base Color'].default_value = (0.05, 0.05, 0.05, 1)
-kept = view_of(held, edited(procedural))
-assert numpy.array_equal(kept, view_of(Viewport(), bpy.context.evaluated_depsgraph_get())), 'procedural bake kept'
-pnoise.inputs['W'].default_value = 1
-kept = view_of(held, edited(procedural))
-assert numpy.array_equal(kept, view_of(Viewport(), bpy.context.evaluated_depsgraph_get())), 'procedural bake restored'
+for preferences.device in ('OPTIX', 'VULKAN'):
+    pnoise.inputs['W'].default_value = 0
+    pn['Principled BSDF'].inputs['Base Color'].default_value = (0, 0, 0, 1)
+    view_of(held := Viewport(), bpy.context.evaluated_depsgraph_get())
+    pn['Principled BSDF'].inputs['Base Color'].default_value = (0.05, 0.05, 0.05, 1)
+    kept = view_of(held, edited(procedural))
+    assert numpy.array_equal(kept, view_of(Viewport(), bpy.context.evaluated_depsgraph_get())), (
+        'procedural bake kept', preferences.device)
+    pnoise.inputs['W'].default_value = 1
+    kept = view_of(held, edited(procedural))
+    assert numpy.array_equal(kept, view_of(Viewport(), bpy.context.evaluated_depsgraph_get())), (
+        'procedural bake restored', preferences.device)
 bpy.data.meshes['edge'].materials[0] = material
 bpy.data.materials.remove(procedural)
 devices.device = 'OPTIX'
