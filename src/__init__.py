@@ -3702,6 +3702,7 @@ def lensed(camera, width, height):
 OUT_OF_MEMORY = 2, -2, 7807  # CUDA's, Vulkan's and OptiX's error where a device's memory is full
 LAUNCH_FAILED = 719, -4  # CUDA's and Vulkan's of a launch: for want of memory where its stacks take more than is free
 STACKS = 8192  # MiB, theirs where the renderer doesn't tell them
+UNSOLVED = 7800, 'VULKAN'  # The Vulkan renderer's word for a scene whose program would hang NVIDIA's card
 # What an engine's render raises, as of a scene the export refuses, is its report's too, without which Blender would save a
 # blank picture or, into OpenEXR, crash; and a viewport's export, which tells it over the view if its renderer is gone
 class Reported:
@@ -5246,6 +5247,10 @@ class Flex(bpy.types.RenderEngine):
             if error in OUT_OF_MEMORY or launch and free < (asked or STACKS): self.lacking, text = int(needed) + 1, (
                 f'Flex: the graphics card has {had / 1024:.2f} GiB free, this scene needs at least '
                 f'{needed / 1024:.2f} GiB')
+            elif (error, self.device) == UNSOLVED: text = 'Flex: not rendered, as this scene would hang the graphics ' \
+                'card: on Vulkan NVIDIA cards hang where objects are hidden from some kinds of rays and a volume ' \
+                'varies or has no surface around it, a fault of Flex not solved yet. Choose OptiX in the add-on\'s ' \
+                'preferences, or let all kinds of rays see those objects'
             else: text += f' on error {error}' + launch * f', {free / 1024:.2f} GiB of the graphics card free'
         if self.device in refusals and not self.lacking: text = refusal(self.device)
         if self.lacking and self not in viewports and (idle := [process for engine, process in renderers if process is

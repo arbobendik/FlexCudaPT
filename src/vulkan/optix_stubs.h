@@ -235,6 +235,10 @@ inline OptixResult optixPipelineCreate(OptixDeviceContext, const OptixPipelineCo
     if (vkCreatePipelineLayout(vulkan.device, &layout, nullptr, &(*pipeline)->layout)) return OPTIX_ERROR_INVALID_VALUE;
     (*pipeline)->module = groups[0]->module;
     const OptixModule module = groups[0]->module;
+    // NVIDIA's cards hang in the first launch of a scene of both objects hidden from kinds of rays and volumes alone or
+    // varying, whatever those hold, its cause not found yet: refused, which stopped() tells as UNSOLVED
+    const auto has = [&](unsigned op) { return module->params.ops[op >> 6] >> (op & 63) & 1; };
+    if (vulkan.properties.vendorID == 0x10DE && has(VEILED) && has(MEDIUM)) return OPTIX_ERROR_NOT_SUPPORTED;
     // The camera paths' part compiled alone in this process while helper renderers compile the others into the same
     // cache file, also where this one ends first: compiled beside another in one process, the driver can leave a pipeline a
     // binary blind to its parameters. A launch awaits its own part's alone (linkedPart)

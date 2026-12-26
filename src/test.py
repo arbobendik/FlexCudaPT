@@ -4947,6 +4947,12 @@ due = 2 / 0.64 * math.asin(0.8 / 1.9) * math.exp(-(4 - c * c) / 4) * numpy.mean(
     * numpy.exp(-(4 - z * z) / (4 * numpy.cos(t))))
 for preferences.device in ('OPTIX', 'VULKAN'):
     for slab.visible_diffuse in (True, False):
+        # Such a scene hangs NVIDIA's cards on Vulkan, a fault not solved yet: refused in plain words, nothing launched
+        if preferences.device == 'VULKAN' and not slab.visible_diffuse:
+            with Printed() as said: code.InteractiveInterpreter(dict(render=render, scene=scene)).runsource(
+                'render(scene, 16)')
+            assert 'on Vulkan NVIDIA cards hang' in said.text and 'Choose OptiX' in said.text, ('refused', said.text)
+            continue
         seen = render(scene, 16).mean()
         print('LAMP PAST A SLAB', flex.device(), slab.visible_diffuse, seen, due, flush=True)
         assert flex.device() == preferences.device and abs(seen / due - 1) < 0.03, ('lamp past a slab', flex.device(),
