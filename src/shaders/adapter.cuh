@@ -452,6 +452,8 @@ static __device__ __forceinline__ bool fcptRoughDiffuseUsed() { return used(ROUG
 static __device__ __forceinline__ bool fcptCoatUsed() { return used(COAT); }
 static __device__ __forceinline__ bool fcptSheenUsed() { return used(SHEEN); }
 static __device__ __forceinline__ bool fcptVelvetUsed() { return used(VELVET); }
+static __device__ __forceinline__ bool fcptAnisotropyUsed() { return used(ANISOTROPIC); }
+static __device__ __forceinline__ bool fcptTranslucentUsed() { return used(TRANSLUCENT); }
 // The sphere about the scene's triangles and strands (main.cpp's boundingSphere): its center and radius,
 // 0 where neither a bidirectional view nor a flat lamp asks for it
 static __device__ float4 fcptSceneSphere() {
