@@ -5656,11 +5656,12 @@ for k in range(1, 33):
 tree.links.new(total(parts), displacement.inputs['Height'])
 tree.links.new(total(parts[::-1]), spill.inputs['Base Color'])
 scene.camera.location.x = 3
-kept = render()
+kept = [render() for preferences.device in ('OPTIX', 'VULKAN')]
 tree.links.new(noise, displacement.inputs['Height']), tree.links.new(noise, spill.inputs['Base Color'])
-folded = render()
+folded = [render() for preferences.device in ('OPTIX', 'VULKAN')]
+preferences.device = device
 assert numpy.allclose(kept, folded, atol=2e-3), ('values computed again past the slots',
-    float(abs(kept - folded).max()))
+    float(abs(numpy.subtract(kept, folded)).max()))
 
 # Sheen under the white sky, on a sphere seen from 10 away: alone, a Sheen BSDF of roughness 0.5 returns at each
 # view cosine its albedo there, by midpoint quadrature over the hemisphere, rising toward the rim where a diffuse stays
@@ -6266,12 +6267,14 @@ for share in (1, 0.5):
             black.inputs['Color'].default_value = (0, 0, 0, 1)
             for n, half in enumerate((shader, black)): tree.links.new(half.outputs[0], mix.inputs[n + 1])
             tree.links.new(mix.outputs[0], tree.get_output_node('CYCLES').inputs['Surface'])
-    pixels = render().mean(-1)
-    for name, ring in (('along', inside & (numpy.abs(numpy.cos(bearing)) > math.cos(0.15))),
-            ('across', inside & (numpy.abs(numpy.sin(bearing)) > math.cos(0.15))),
-            ('glossy', (numpy.abs(up) < 0.45) & (numpy.abs(right - 0.6) < 0.45))):
-        print('ANISOTROPIC', name, pixels[ring].mean(), 'of', ring.sum(), 'pixels, due', share, flush=True)
-        assert abs(pixels[ring].mean() / share - 1) < 0.01, ('anisotropic albedo', name, share, pixels[ring].mean())
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        pixels = render().mean(-1)
+        for name, ring in (('along', inside & (numpy.abs(numpy.cos(bearing)) > math.cos(0.15))),
+                ('across', inside & (numpy.abs(numpy.sin(bearing)) > math.cos(0.15))),
+                ('glossy', (numpy.abs(up) < 0.45) & (numpy.abs(right - 0.6) < 0.45))):
+            print('ANISOTROPIC', name, pixels[ring].mean(), 'of', ring.sum(), 'pixels, due', share, flush=True)
+            assert abs(pixels[ring].mean() / share - 1) < 0.01, ('anisotropic albedo', name, share, pixels[ring].mean())
+preferences.device = device
 # A wall flat along its object's x, as Scale X 0 leaves one: its generated x is 1/2, so Blender's radial tangent lies
 # along its normal. White, it returns the 1 of the sky, finite throughout
 scene = new('flatwall', sky=(1, 1, 1))
@@ -6282,9 +6285,11 @@ wall = shape('flatwall', lambda bm: [setattr(v, 'co', (0, v.co.x, v.co.y))
     for v in bmesh.ops.create_grid(bm, size=1, calc_uvs=True)['verts']], (0, 0, 0))
 wall.inputs['Base Color'].default_value, wall.inputs['Metallic'].default_value = (1, 1, 1, 1), 1
 wall.inputs['Roughness'].default_value, wall.inputs['Anisotropic'].default_value = 0.5, 0.8
-pixels = render().mean(-1)
-print('ANISOTROPIC flat wall', pixels.mean(), 'due 1', flush=True)
-assert numpy.isfinite(pixels).all() and abs(pixels.mean() - 1) < 0.01, 'anisotropic flat wall'
+for preferences.device in ('OPTIX', 'VULKAN'):
+    pixels = render().mean(-1)
+    print('ANISOTROPIC flat wall', pixels.mean(), 'due 1', flush=True)
+    assert numpy.isfinite(pixels).all() and abs(pixels.mean() - 1) < 0.01, 'anisotropic flat wall'
+preferences.device = device
 
 # Flex keeps its scene between an animation's frames, each reaching the renderer as an update of what changed and
 # rendering exactly as a fresh export of it does: in three jobs of two frames, as Blender updates whatever is animated
@@ -6326,7 +6331,7 @@ def tapped(self, depsgraph, *rest):
 during = []  # The flag as each frame renders, and a file saved then
 def saving(scene, *_): during.append(scene.render.use_persistent_data), bpy.data.libraries.write(
     bpy.app.tempdir + 'during.blend', {scene})
-for animate, expected in ((lambda: (keys(bpy.data.objects['moving'], 'location', (-0.5, 0.5, 0), (-0.3, 0.5, 0)),
+jobs = ((lambda: (keys(bpy.data.objects['moving'], 'location', (-0.5, 0.5, 0), (-0.3, 0.5, 0)),
         keys(bpy.data.objects['moving'], 'rotation_euler', (0, 0, 0), (0.3, 0.2, 0.5)),
         keys(bpy.data.objects['moving'], 'scale', (1, 1, 1), (1, 1.5, 1)),
         keys(bpy.data.objects['tinted'], 'location', (0.5, 0.5, 0), (0.6, 0.4, 0))), flex.UPDATE),
@@ -6336,7 +6341,8 @@ for animate, expected in ((lambda: (keys(bpy.data.objects['moving'], 'location',
         'value', 0, 1),
         keys(lamp.data, 'energy', 20, 40), keys(lamp.data, 'color', (1, 1, 1), (1, 0.5, 0.2)),
         keys(bpy.data.objects['leaving'], 'hide_render', False, True),
-        keys(bpy.data.objects['arriving'], 'hide_render', True, False)), flex.SCENE)):
+        keys(bpy.data.objects['arriving'], 'hide_render', True, False)), flex.SCENE))
+for preferences.device, (animate, expected) in ((on, job) for job in jobs for on in ('OPTIX', 'VULKAN')):
     for animated in (*bpy.data.objects, *bpy.data.materials, *bpy.data.lights, *bpy.data.shape_keys):
         animated.animation_data_clear()  # The last job's values held, unanimated
     animate()
@@ -6364,6 +6370,7 @@ for animate, expected in ((lambda: (keys(bpy.data.objects['moving'], 'location',
         f'user persistent data {expected}'
     gc.collect()
     assert not engines[0](), f'engine released {expected}'
+preferences.device = device
 flex.persist(scene)
 for handler in bpy.app.handlers.render_cancel: handler(scene)
 assert not scene.render.use_persistent_data and flex.release in bpy.app.handlers.render_cancel, 'cancel restores'
@@ -6389,19 +6396,24 @@ def anew():  # The F12 an engine anew renders, the kept one let go
     rendered = render()
     scene.render.use_persistent_data = True
     return rendered
-for name, edit in (('values and visibility', lambda: (setattr(floor.inputs['Base Color'], 'default_value',
-        (0.2, 0.6, 0.3, 1)), setattr(bpy.data.objects['kept cover'], 'visible_camera', False))),
-        ('fewer samples', lambda: setattr(scene, 'flex_samples', 8)),
-        ('camera and a value', lambda: (setattr(scene.camera, 'location', (0.05, 0, 2)),
-        setattr(scene.camera.data, 'lens', scene.camera.data.lens + 2),
-        setattr(floor.inputs['Base Color'], 'default_value', (0.3, 0.6, 0.2, 1)))),
-        ('its first medium, by subsurface scattering', lambda: (setattr(bpy.data.objects['kept floor'].modifiers.new(
-        'solid', 'SOLIDIFY'), 'thickness', 0.1), setattr(floor.inputs['Subsurface Weight'], 'default_value', 1)))):
-    render()  # The engine kept for the edit
-    edit()
-    kept = render()
-    # To rounding: the kept engine may run the native tier, which differs from the special by fmad's rounding alone
-    assert numpy.mean(numpy.abs(kept - anew()) > 1e-3) < 0.005, ('kept export', name)
+for preferences.device in ('OPTIX', 'VULKAN'):
+    bpy.data.objects['kept floor'].modifiers.clear()
+    floor.inputs['Subsurface Weight'].default_value, scene.flex_samples = 0, 16
+    bpy.data.objects['kept cover'].visible_camera = True
+    for name, edit in (('values and visibility', lambda: (setattr(floor.inputs['Base Color'], 'default_value',
+            (0.2, 0.6, 0.3, 1)), setattr(bpy.data.objects['kept cover'], 'visible_camera', False))),
+            ('fewer samples', lambda: setattr(scene, 'flex_samples', 8)),
+            ('camera and a value', lambda: (setattr(scene.camera, 'location', (0.05, 0, 2)),
+            setattr(scene.camera.data, 'lens', scene.camera.data.lens + 2),
+            setattr(floor.inputs['Base Color'], 'default_value', (0.3, 0.6, 0.2, 1)))),
+            ('its first medium, by subsurface scattering', lambda: (setattr(bpy.data.objects['kept floor'].modifiers.new(
+            'solid', 'SOLIDIFY'), 'thickness', 0.1), setattr(floor.inputs['Subsurface Weight'], 'default_value', 1)))):
+        render()  # The engine kept for the edit
+        edit()
+        kept = render()
+        # To rounding: the kept engine may run the native tier, which differs from the special by fmad's rounding alone
+        assert numpy.mean(numpy.abs(kept - anew()) > 1e-3) < 0.005, ('kept export', name)
+preferences.device = device
 scene.render.use_persistent_data = False
 # A camera moved, its lens changed with it, adds no step to a value edited in the same update: a kept export pipes the
 # steps, not the scene
@@ -6419,14 +6431,17 @@ for frame, color in ((1, (0.8, 0.2, 0.1, 1)), (2, (0.1, 0.6, 0.2, 1))):
     paint.default_value = color
     paint.keyframe_insert('default_value', frame=frame)
 scene.frame_set(1)
-scene.render.use_persistent_data, flex.Flex.start = True, tapped
-render()  # The engine kept, the Action its own
-kinds[:] = []
-bpy.data.objects['kept cover'].location.x, floor.inputs['Roughness'].default_value = -0.2, 0.3
-moved = render()
-flex.Flex.start = start
-assert kinds[:2] == [flex.UPDATE, flex.STEPS] and flex.SCENE not in kinds and numpy.mean(numpy.abs(moved - anew())
-    > 1e-3) < 0.005, ('kept move', kinds)
+scene.render.use_persistent_data = True
+for preferences.device, x in (('OPTIX', -0.2), ('VULKAN', -0.1)):
+    flex.Flex.start = tapped
+    render()  # The engine kept, the Action its own
+    kinds[:] = []
+    bpy.data.objects['kept cover'].location.x, floor.inputs['Roughness'].default_value = x, 0.5 + x
+    moved = render()
+    flex.Flex.start = start
+    assert kinds[:2] == [flex.UPDATE, flex.STEPS] and flex.SCENE not in kinds and numpy.mean(numpy.abs(moved - anew())
+        > 1e-3) < 0.005, ('kept move', kinds)
+preferences.device = device
 paint.id_data.animation_data_clear()
 scene.render.use_persistent_data = False
 # But a camera whose near plane the world's box holds, which moves with it, and a custom camera's focus object, whose
@@ -6462,11 +6477,13 @@ scene = fogged('kept fog', (3, 3, 1), 64)
 scene.camera.location.z, scene.render.use_persistent_data, scene.flex_restir = 0.5, True, False
 scene.collection.objects.link(lamp := bpy.data.objects.new('kept fog', bpy.data.lights.new('kept fog', 'AREA')))
 lamp.data.size, lamp.data.energy, lamp.location, lamp.rotation_euler = 2, 4 * math.pi, (0, 0, -0.5), (math.pi, 0, 0)
-lamp.visible_camera = True  # Seen first: a new light's camera visibility is off
-seen, lamp.visible_camera = render(scene, 64), False
-hidden = render(scene, 64)  # By the engine kept
-assert numpy.mean(numpy.abs(hidden - seen) > 1e-3) > 0.5 and numpy.mean(numpy.abs(hidden - anew()) > 1e-3) < 0.005, \
-    'kept lamp hidden in fog'
+for preferences.device in ('OPTIX', 'VULKAN'):
+    lamp.visible_camera = True  # Seen first: a new light's camera visibility is off
+    seen, lamp.visible_camera = render(scene, 64), False
+    hidden = render(scene, 64)  # By the engine kept
+    assert numpy.mean(numpy.abs(hidden - seen) > 1e-3) > 0.5 and numpy.mean(numpy.abs(hidden - anew()) > 1e-3) < 0.005, \
+        'kept lamp hidden in fog'
+preferences.device = device
 scene.render.use_persistent_data = False
 # The names and looks a kept export compares are read as the instances iterate, past which an instance's object is
 # not valid: three instancers of a collection of two meshes of their own materials list each mesh by its own name
@@ -6768,19 +6785,23 @@ def lit(image):  # Pixels of the near and the far square, rows from the bottom b
     bright = image[..., :3].mean(-1) > 0.5
     return int(bright[:45, :SIZE // 2].sum()), int(bright[:45, SIZE // 2:].sum()), int(bright[45:].sum())
 area = (SIZE / 3) ** 2
-final = lit(render())
-assert all(abs(n - area) < 0.1 * area for n in final[:2]), f'ortho camera {final}'
+for preferences.device in ('OPTIX', 'VULKAN'):
+    final = lit(render())
+    assert all(abs(n - area) < 0.1 * area for n in final[:2]), f'ortho camera {preferences.device} {final}'
+preferences.device = device
 bpy.context.view_layer.update()
-depsgraph, viewport = bpy.context.evaluated_depsgraph_get(), Viewport()
+depsgraph = bpy.context.evaluated_depsgraph_get()
 near, far = -50, 100  # A viewport's orthographic clip range, its start behind the view
 window = Matrix(((2 / 3, 0, 0, 0), (0, 2 / 3, 0, 0), (0, 0, -2 / (far - near), -(far + near) / (far - near)),
     (0, 0, 0, 1)))
 context = types.SimpleNamespace(region=region, region_data=types.SimpleNamespace(view_matrix=Matrix.Translation(
     (0, 0, -2)), window_matrix=window, view_perspective='ORTHO'),
     space_data=types.SimpleNamespace(camera=None, clip_end=1000))
-drawn = lit(view_of(viewport, depsgraph, context))
-assert all(abs(n - area) < 0.1 * area for n in drawn[:2]) and drawn[2] > 0.5 * (0.4 * SIZE / 3) ** 2, \
-    f'ortho viewport {drawn}'
+for preferences.device in ('OPTIX', 'VULKAN'):
+    drawn = lit(view_of(Viewport(), depsgraph, context))
+    assert all(abs(n - area) < 0.1 * area for n in drawn[:2]) and drawn[2] > 0.5 * (0.4 * SIZE / 3) ** 2, \
+        f'ortho viewport {drawn}'
+preferences.device = device
 
 # A panoramic camera sees each direction at its u and v: a sphere of radius 0.5 glowing 10 units off, its light's
 # centroid within half a pixel of its center's, the white world 1 elsewhere, on OptiX. Equirectangular, u and v
@@ -9464,19 +9485,21 @@ def fresnel(c, eta=1.5):  # Unpolarized, into IOR eta relative, 1 at grazing as 
     return numpy.where(g2 > 0, 0.5 * ((g - c) / (g + c)) ** 2 * (1 + ((c * (g + c) - 1) / (c * (g - c) + 1)) ** 2), 1)
 offsets = (numpy.arange(16) + 0.5) / 16 - 0.5
 facing, coated = cosines(0, 0), numpy.mean([fresnel(cosines(dx, dy)) for dx in offsets for dy in offsets], 0)
-pixels = render().mean(-1)
-for low, high, rtol in ((0.9, 1, 0.045), (0.4, 0.6, 0.03), (0.15, 0.3, 0.045)):
-    ring = (facing > low) & (facing <= high)
-    print('COAT at cosines', low, high, pixels[ring].mean(), 'Fresnel', coated[ring].mean(), flush=True)
-    assert numpy.isclose(pixels[ring].mean(), coated[ring].mean(), rtol=rtol), 'coat reflectance'
+for preferences.device in ('OPTIX', 'VULKAN'):
+    pixels = render().mean(-1)
+    for low, high, rtol in ((0.9, 1, 0.045), (0.4, 0.6, 0.03), (0.15, 0.3, 0.045)):
+        ring = (facing > low) & (facing <= high)
+        print('COAT at cosines', low, high, pixels[ring].mean(), 'Fresnel', coated[ring].mean(), flush=True)
+        assert numpy.isclose(pixels[ring].mean(), coated[ring].mean(), rtol=rtol), 'coat reflectance'
 coat.inputs['Base Color'].default_value = (1, 1, 1, 1)
 angles = (numpy.arange(4096) + 0.5) / 4096 * math.pi / 2  # The underside's diffuse reflectance, by quadrature
 inner = (fresnel(numpy.cos(angles), 1 / 1.5) * numpy.sin(2 * angles)).sum() * math.pi / 2 / 4096
 samples, scene.flex_samples = scene.flex_samples, 2048
-furnace = render().mean(-1)[facing > 0.15]
-error = furnace.std(ddof=1) / furnace.size ** 0.5
-print('COAT furnace', furnace.mean(), 'error', error, flush=True)
-assert error < 1e-4 and abs(furnace.mean() - 1) < 4 * error, ('coat furnace', furnace.mean(), error)
+for preferences.device in ('OPTIX', 'VULKAN'):
+    furnace = render().mean(-1)[facing > 0.15]
+    error = furnace.std(ddof=1) / furnace.size ** 0.5
+    print('COAT furnace', preferences.device, furnace.mean(), 'error', error, flush=True)
+    assert error < 1e-4 and abs(furnace.mean() - 1) < 4 * error, ('coat furnace', furnace.mean(), error)
 scene.flex_samples = samples
 coat.inputs['Base Color'].default_value = (0.8, 0.2, 0.05, 1)
 coat.inputs['Coat Tint'].default_value = (0.9, 0.5, 0.3, 1)
@@ -9484,11 +9507,12 @@ t = numpy.array((0.9, 0.5, 0.3))
 returned = numpy.mean([fresnel(cosines(dx, dy))[..., None] + (1 - fresnel(cosines(dx, dy)))[..., None] * t ** 2
     * (a := numpy.array((0.8, 0.2, 0.05))) * (1 - inner) / (1 - t ** 2 * a * inner) for dx in offsets
     for dy in offsets], 0)
-pixels = render()[..., :3]
-for low, high, rtol in ((0.9, 1, (0.01, 0.03, 0.04)), (0.4, 0.6, (0.01, 0.03, 0.035))):
-    ring = (facing > low) & (facing <= high)
-    print('COAT colored at cosines', low, high, pixels[ring].mean(0), 'derived', returned[ring].mean(0), flush=True)
-    assert numpy.all(numpy.isclose(pixels[ring].mean(0), returned[ring].mean(0), rtol=rtol)), 'coat over color'
+for preferences.device in ('OPTIX', 'VULKAN'):
+    pixels = render()[..., :3]
+    for low, high, rtol in ((0.9, 1, (0.01, 0.03, 0.04)), (0.4, 0.6, (0.01, 0.03, 0.035))):
+        ring = (facing > low) & (facing <= high)
+        print('COAT colored at cosines', low, high, pixels[ring].mean(0), 'derived', returned[ring].mean(0), flush=True)
+        assert numpy.all(numpy.isclose(pixels[ring].mean(0), returned[ring].mean(0), rtol=rtol)), 'coat over color'
 # A Ray Portal BSDF with neither position nor direction linked lets rays on as they were, tinted by its color: in front
 # of the white sky it reads that color. The Refraction BSDF renders as the Glass BSDF, with Fresnel reflection, which a
 # surface needs to keep the light it does not transmit: a closed sphere of it under the white sky is the glass one
@@ -9499,7 +9523,8 @@ portal = shape('portal', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0)
 gate = portal.nodes.new('ShaderNodeBsdfRayPortal')
 gate.inputs['Color'].default_value = (0.8, 0.4, 0.2, 1)
 portal.links.new(gate.outputs[0], portal.get_output_node('CYCLES').inputs['Surface'])
-assert numpy.allclose(render().mean((0, 1)), (0.8, 0.4, 0.2), rtol=0.01), 'ray portal'
+for preferences.device in ('OPTIX', 'VULKAN'):
+    assert numpy.allclose(render().mean((0, 1)), (0.8, 0.4, 0.2), rtol=0.01), 'ray portal'
 # A Transparent BSDF tints by its color once per hit, as Cycles: a sheet of it reads that color, a closed box of it,
 # crossed twice, the color squared
 for name, create, z in (('clear sheet', lambda bm: bmesh.ops.create_grid(bm, size=1), 0),
@@ -9509,7 +9534,8 @@ for name, create, z in (('clear sheet', lambda bm: bmesh.ops.create_grid(bm, siz
     tree.links.new(clear.outputs[0], tree.get_output_node('CYCLES').inputs['Surface'])
 for shown, read in (('clear sheet', (0.8, 0.4, 0.2)), ('clear box', (0.64, 0.16, 0.04))):
     for name in ('portal', 'clear sheet', 'clear box'): bpy.data.objects[name].hide_render = name != shown
-    assert numpy.allclose(render().mean((0, 1)), read, rtol=0.01), shown
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        assert numpy.allclose(render().mean((0, 1)), read, rtol=0.01), (shown, preferences.device)
 bpy.data.objects['clear box'].hide_render = True
 bpy.data.objects['portal'].hide_render, scene.camera.location.z, scene.cycles.max_bounces = True, 4, 16
 spheres = shape('refraction', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=64, v_segments=32, radius=1),
@@ -9520,9 +9546,10 @@ for kind in ('ShaderNodeBsdfRefraction', 'ShaderNodeBsdfGlass'):
     shader = spheres.nodes.new(kind)
     shader.inputs['Roughness'].default_value, shader.inputs['IOR'].default_value = 0, 1.5
     spheres.links.new(shader.outputs[0], spheres.get_output_node('CYCLES').inputs['Surface'])
-    renders.append(render())
-print('REFRACTION furnace', renders[0][24:40, 24:40].mean(), flush=True)
-assert numpy.array_equal(*renders) and 0.99 <= renders[0][24:40, 24:40].mean() <= 1.002, 'refraction as glass'
+    renders.append([render() for preferences.device in ('OPTIX', 'VULKAN')])
+preferences.device, read = device, [seen[24:40, 24:40].mean() for seen in renders[0]]
+print('REFRACTION furnace', read, flush=True)
+assert numpy.array_equal(*renders) and 0.99 <= min(read) and max(read) <= 1.002, 'refraction as glass'
 
 # Dispersion, k = Scale / Abbe of a Principled BSDF that transmits: none at Scale 0, at an Abbe number of 0 or below or
 # without transmission, the scene piping byte for byte as at Blender's defaults, and marked by k otherwise. A clear
@@ -9548,15 +9575,16 @@ assert dispersive != piped(0, 20, 1) and len(marked) > 23 and flex.marks(marked[
 spread.inputs['Transmission Dispersion Abbe Number'].default_value = 5
 x = ((numpy.arange(SIZE) + 0.5) / SIZE * 2 - 1) * 0.3  # The pixels whose rays meet the sphere well inside its rim
 covered = numpy.hypot(*numpy.meshgrid(x, x)) < 0.8 * math.tan(math.asin(0.25))
-for scene.flex_restir in (False, True):
+for preferences.device, scene.flex_restir in (('OPTIX', False), ('OPTIX', True), ('VULKAN', False), ('VULKAN', True)):
     furnaces = []
     for scale in (0, 1):
         spread.inputs['Transmission Dispersion Scale'].default_value = scale
         furnaces.append(render()[covered].mean(0))
-    print('DISPERSION furnace, ReSTIR', scene.flex_restir, furnaces, flush=True)
+    print('DISPERSION furnace', preferences.device, 'ReSTIR', scene.flex_restir, furnaces, flush=True)
     luminance = [furnace @ (0.2126, 0.7152, 0.0722) for furnace in furnaces]
     assert numpy.allclose(furnaces[1], furnaces[0], rtol=0.006) if not scene.flex_restir else \
-        abs(luminance[1] / luminance[0] - 1) < 0.015, ('dispersion furnace', scene.flex_restir)
+        abs(luminance[1] / luminance[0] - 1) < 0.015, ('dispersion furnace', preferences.device, scene.flex_restir)
+preferences.device = device
 
 # A prism of 60 degrees, IOR 1.5 at the d line and Abbe number 5, turned about its axis so rays along x meet its first
 # face at the d line's minimum deviation, casts them onto a strip 10 away across the d line's exit, emitting its own x
@@ -9636,12 +9664,12 @@ for scale in (1, 0):  # FK's IOR by wavelength, Cauchy's through the d line
         if linked: emitter.node_tree.links.new(coordinate.outputs['X'], surface.inputs['Emission Strength'])
         else: emitter.node_tree.links.remove(surface.inputs['Emission Strength'].links[0])
         surface.inputs['Emission Strength'].default_value = 1
-        seen.append(render(size=32).mean((0, 1)))
+        seen.append(numpy.array([render(size=32).mean((0, 1)) for preferences.device in ('OPTIX', 'VULKAN')]))
     print('PRISM scale', scale, seen[0] / seen[1], 'expected', expected, flush=True)
     assert numpy.allclose(seen[0] / seen[1], expected, atol=0.05 * 0.0187), ('prism', scale)  # 0.0187 of x a degree
 # The same colors over a shutter's moments, each with its own samples of what the light parts by, though all that moves
 # lies out of sight
-prism.inputs['Transmission Dispersion Scale'].default_value, device = 1, preferences.device
+prism.inputs['Transmission Dispersion Scale'].default_value = 1
 emitter.node_tree.links.new(coordinate.outputs['X'], surface.inputs['Emission Strength'])
 shape('prism mover', lambda bm: bmesh.ops.create_cube(bm, size=1), (0, 50, 0))
 mover = bpy.data.objects['prism mover'].driver_add('location', 2).driver
@@ -11618,12 +11646,13 @@ def walled():
     image = tree.nodes.new('ShaderNodeTexImage')
     image.image = bpy.data.images.new('walled', 1, 1)  # Black, then white
     tree.links.new(image.outputs['Color'], sheet.inputs['Thin Wall'])
-    solid = drawn(leaf, 0, 1e3)
+    scene.flex_light_paths = False
+    solid = [drawn(leaf, 0, 1e3) for preferences.device in ('OPTIX', 'VULKAN')]
     image.image.pixels.foreach_set(white)
     image.image.update()
-    seen = drawn(leaf, 0, 1e3)
+    seen = [drawn(leaf, 0, 1e3) for preferences.device in ('OPTIX', 'VULKAN')]
     print('WALLED by an image', solid, seen, flush=True)
-    assert solid < 0.01 and abs(seen - 0.5) < 0.02, ('thin wall by an image', solid, seen)
+    assert max(solid) < 0.01 and numpy.allclose(seen, 0.5, atol=0.02), ('thin wall by an image', solid, seen)
     scene, preferences.device = kept, device
     bpy.context.window.scene = scene
 walled()
