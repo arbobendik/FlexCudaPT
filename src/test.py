@@ -10136,6 +10136,7 @@ def upscaled(denoise, samples=8):  # The checker's viewport, denoised or not
     frame = view_of(engine, bpy.context.evaluated_depsgraph_get(), camera=guided_camera)
     engine.requests.close()
     return frame[..., :3]
+if flex.dlss: print('NOT RUN: DLSS, which this build or driver lacks', flex.dlss, flush=True)
 if flex.dlss == 0:
     offscreen = gpu.types.GPUOffScreen(SIZE, SIZE, format='RGBA32F')
     plain, guided.flex_preview_denoiser = upscaled(False), 'DLSS'
