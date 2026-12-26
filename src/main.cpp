@@ -465,6 +465,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // (N = 0: one wave), the live paths sorted by their keys between waves, or compacted in index order under
     // FLEX_WAVE_NOSORT (movement without sorting); unset: the switch, which times waves against regenerating launches
     // in a view's first samples and keeps the faster (waves WAVE_AUTO_DEPTH deep); off: regenerating launches alone
+    // The same path may end a last bit apart in waves, as nvcc fuses multiplies and adds by its own choice in each program;
+    // compare to the bit by the scene's own programs under FLEX_NATIVE_EXACT, which fuse none
     const char* waveEnv = std::getenv("FLEX_WAVE");
     constexpr int WAVE_AUTO_DEPTH = 8;
     constexpr unsigned WAVE_TAIL = 32768; // Live paths under which the next wave is the last, walking each to its end
