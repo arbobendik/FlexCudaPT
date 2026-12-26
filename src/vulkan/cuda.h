@@ -46,6 +46,7 @@ inline struct {
     VkInstance instance;
     VkPhysicalDevice physical;
     VkPhysicalDeviceProperties properties;
+    bool asksCache; // Whether a pipeline can be asked of its cache alone
     VkDevice device;
     VkQueue queue;
     VkCommandPool pool;
@@ -148,6 +149,12 @@ inline CUresult cuCtxCreate(CUcontext* context, void*, unsigned, int) {
     VkPhysicalDeviceAccelerationStructureFeaturesKHR bvh{
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR, .pNext = &rayQuery,
         .accelerationStructure = VK_TRUE};
+    // Whether a pipeline can be asked of its cache alone (optix_stubs.h's compiled); optional in Vulkan 1.3
+    VkPhysicalDevicePipelineCreationCacheControlFeatures asking{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_CREATION_CACHE_CONTROL_FEATURES, .pNext = nullptr};
+    VkPhysicalDeviceFeatures2 asked{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &asking};
+    if (vulkan.properties.apiVersion >= VK_API_VERSION_1_3) vkGetPhysicalDeviceFeatures2(vulkan.physical, &asked);
+    if ((vulkan.asksCache = asking.pipelineCreationCacheControl)) rayQuery.pNext = &asking;
     VkPhysicalDeviceVulkan12Features vulkan12{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
         .pNext = &bvh, .storageBuffer8BitAccess = VK_TRUE, .shaderFloat16 = VK_TRUE, .shaderInt8 = VK_TRUE,
         .shaderSampledImageArrayNonUniformIndexing = VK_TRUE, .descriptorBindingPartiallyBound = VK_TRUE,
