@@ -9833,12 +9833,16 @@ def deep_sums():
     scene, bpy.context.window.scene, preferences.device = kept, kept, device
 deep_sums()
 # A scene's own program that doesn't compile is told with the compiler's words, by the render whose renderer sees its helper
-# end or by the next one, while the built-in program draws on
+# end or by the next one, while the built-in program draws on; of links to the add-on's files, so that no stop on the way
+# leaves the add-on itself with the broken one
 def told_own():
     global scene
-    kept, source = scene, os.path.join(os.path.dirname(flex.__file__), 'native', 'renderer.cu')
+    addon, shipped = os.path.dirname(flex.__file__), flex.BINARY
+    links = tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.dirname(addon)))
+    flex.BINARY = os.path.join(shutil.copytree(addon, os.path.join(links.name, 'links'), copy_function=os.link), 'renderer')
+    kept, source = scene, os.path.join(os.path.dirname(flex.BINARY), 'native', 'renderer.cu')
     text, said, device = open(source).read(), '', preferences.device
-    def written(what):  # As a file of its own, not into one another package may share
+    def written(what):  # As a file of its own, not into the one linked
         open(source + '.new', 'w').write(what)
         os.replace(source + '.new', source)
     scene, preferences.device = opened('own program fails'), 'OPTIX'
@@ -9850,8 +9854,9 @@ def told_own():
     while 'broken on purpose' not in said and time.monotonic() < end:
         with Printed() as told: seen = render()
         said += told.text
-    written(text)
-    preferences.device, scene, bpy.context.window.scene = device, kept, kept
+    flex.BINARY, preferences.device, scene, bpy.context.window.scene = shipped, device, kept, kept
+    links.cleanup()
+    assert open(os.path.join(addon, 'native', 'renderer.cu')).read() == text, 'the add-on left as it was'
     print('OWN PROGRAM', said, flush=True)
     assert "a program of the scene's own doesn't compile" in said and 'broken on purpose' in said and numpy.allclose(
         seen, due, atol=1e-3), ('own program that fails', said)
