@@ -1696,7 +1696,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         const size_t threads = std::max(pixels * *std::max_element(depths, depths + PASSES),
             shifting * size_t(restir != 0)) * (view.bidirectional ? 2 : 1); // A bidirectional launch's light paths'
         // vertices in a second slot each
-        if (scene.closureCount && threads * scene.closureCount > closureSlots) {
+        // None for a still already drawn, which let them go to be denoised
+        if (scene.closureCount && threads * scene.closureCount > closureSlots
+            && (request.persist != 3 || done < request.samples)) {
             if (scene.closures) release((CUdeviceptr)scene.closures);
             closureSlots = threads * scene.closureCount;
             scene.closures = (ClosureSlot*)allocate(closureSlots * sizeof(ClosureSlot));
