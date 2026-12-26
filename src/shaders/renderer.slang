@@ -2245,7 +2245,6 @@ struct VkScene : IScene {
         uint2 fill = filling;
         uint state = random_state;
         uint mask = SHADOWS;
-        lobe &= ~LOBE_ASKS_MET; // Not told here: metBy traces its own
 #ifdef BDPT_ENTRY // Bidirectional tracing's inner edges, whose surfaces pass them as a path's ray, as SMS's segments
         if ((lobe & LOBE_PASSING) != 0) lobe &= ~LOBE_PASSING, mask = 255 & ~LAMPED;
 #endif

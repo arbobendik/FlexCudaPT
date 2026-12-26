@@ -2073,12 +2073,11 @@ static __device__ __forceinline__ float3 passMedium(const Medium& medium, uint2 
     return passMediumCall(medium, filling, from, toward, a, b, state, ray);
 }
 // Whether a shadow ray is blocked; transmitted: the light passing its occluders and media. SMS's segments take medium
-// and filling by reference (Medium&, uint2&), as the ray leaves them; APART its layers' shading (throughApart); clear:
-// asked whether the ray met nothing at all, what shadow rays pass otherwise than paths included, none where it can't tell
+// and filling by reference (Medium&, uint2&), as the ray leaves them; APART its layers' shading (throughApart)
 template <bool APART = false, class M = Medium, class F = uint2>
 __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3 toward, float left, M medium,
     F filling, unsigned& state, const Ray& ray, float3& transmitted, unsigned skip = NONE, unsigned rays = SHADOWS,
-    unsigned veils = 0, bool* clear = nullptr) {
+    unsigned veils = 0) {
     const unsigned veil = used(VEILED) ? veils : 0; // Bits of opaque: past what has none of them
     const unsigned mask = veil ? VEILS : rays;
     bool entered = false;
@@ -2088,12 +2087,7 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
     // First hit from the start, lifted off its surface, a hair vertex's segment skipped;
     // where it lets light through, an instance blocking all light past it blocks the ray before any medium is
     // tracked or layer shaded, else the layers start at it, whose distance is known: no ray more than finding it anew
-    Hit first = traverse(scene, from, toward, left, at, skip, 0, clear ? mask | VEILS : mask);
-    if (clear) {
-        *clear = first.triangle == NONE;
-        if (!*clear && scene.materials[key(scene, first)].opaque & (2 | 8 | 512)) // Which shadow rays may not meet
-            first = traverse(scene, from, toward, left, at, skip, 0, mask);
-    }
+    Hit first = traverse(scene, from, toward, left, at, skip, 0, mask);
     if (first.triangle != NONE && (veil || !(scene.materials[key(scene, first)].opaque & 1))) {
         if (!used(VEILED) || mask == SHADOWS) { // Not where the ray passes what may block shadow rays
             optixTraverse(scene.handle, from, toward, at * (1 - 4.76837158203125e-7f), left, 0.0f, BLOCKERS,

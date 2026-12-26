@@ -60,18 +60,15 @@ static __device__ __noinline__ float3 fcptShadowTransmittanceIn(FKRay ray, float
     FKHit light) {
     float3 transmitted;
     unsigned mask = SHADOWS;
-    const bool casts = light.instance_index == NONE || !(hookScene().materials[fcptLightSlot(light)].opaque & 4);
-    const bool asks = used(SHADOWLESS) && lobe & LOBE_ASKS_MET && casts;
-    if (used(SHADOWLESS)) lobe &= ~LOBE_ASKS_MET;
-    bool clear = false;
 #ifdef BDPT_MODULE // Bidirectional tracing's inner edges, whose surfaces pass them as a path's ray, as SMS's segments
     if (lobe & LOBE_PASSING) lobe &= ~LOBE_PASSING, mask = 255 & ~LAMPED;
 #endif
     return occluded(hookScene(), ray.origin, ray.unit_direction, l, Medium{make_float3(0, 0, 0), extinction}, filling,
         random_state, Ray{lobe == LOBE_NONE, false, lobe, float(depth), length, width}, transmitted,
         left.instance_index != NONE ? key(hookScene(), nativeHit(left)) : NONE,  // A light casting none: past all
-        casts ? mask : 0, 0, asks ? &clear : nullptr)
-        ? make_float3(0, 0, 0) : asks && clear ? -transmitted : transmitted;
+        light.instance_index != NONE && hookScene().materials[fcptLightSlot(light)].opaque & 4 ? 0
+        : mask)
+        ? make_float3(0, 0, 0) : transmitted;
 }
 static __device__ __forceinline__ bool fcptVeiledUsed() { return used(VEILED); }
 static __device__ __forceinline__ bool fcptShadowlessUsed() { return used(SHADOWLESS); }
