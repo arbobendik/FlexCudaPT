@@ -1517,6 +1517,7 @@ def mix(a, b, factor):  # Expression of a fading into b, surfaces attribute by a
         a, b = media(*coated(a, b), factor)
         f = 0.5 if isinstance(factor, tuple) else float(numpy.mean(factor))  # A varying factor joins hair halfway
         return hairy([None if x is None else mix(x, y, factor) for x, y in zip(a, b)], a, b, 1 - f, f)
+    if isinstance(a, tuple) and a == ('NORMAL',) and b == ('NORMAL',): return a
     return 'ADD', ('MULTIPLY', a, ('SUBTRACT', 1, factor)), ('MULTIPLY', b, factor)
 
 def added(a, b):  # Of an add shader: two surfaces summed, attribute by attribute where they add, else averaged, but
@@ -1525,7 +1526,7 @@ def added(a, b):  # Of an add shader: two surfaces summed, attribute by attribut
     bare = [not SIDE['volume'] and all(not nonzero(fold(x[k])) for k in (1, 5, 13, 14)) and numpy.all(fold(x[6]) == 1)
         for x in (a, b)]  # Volumes add by media() alone
     kept = lambda x, y: y if bare == [True, False] else x if bare == [False, True] else mix(x, y, 0.5)
-    return hairy([None if x is None else kept(x, y) if k in (2, 3, 7, 8, 10, 12, *range(15, 20), 24) else
+    return hairy([None if x is None else kept(x, y) if k in (0, 2, 3, 7, 8, 10, 12, *range(15, 20), 24) else
         ('SUBTRACT', ('ADD', x, y), 1) if k in (6, 9) else ('ADD', x, y) for k, (x, y) in enumerate(zip(a, b))],
         a, b, 1, 1)
 
