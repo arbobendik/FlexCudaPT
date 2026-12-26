@@ -322,11 +322,20 @@ struct Scene {
     // shares of light paths starting from the sky and from the sun, by the power each sends into the box, then
     // whether the scene has volumes (bit 0) and, past it, the light paths per sample asked; the rest from the light
     // tree: its emitters' CDF by power, each one's slot, their count, and per light slot its chance
-    float* pickCdf; unsigned* pickSlots; unsigned pickCount; float* slotShares;
+    float* pickCdf; unsigned* pickSlots; unsigned pickCount; // In its padding, so that no field moves, OptiX's alone:
+    float turn; float* slotShares; // the share a turn of light's parting has of a whole one's four samples (fcptAddParting)
     float3 boxExtent; // Half the extent of the box in that sphere, which its light paths from the world start on
     // (FlexKernels' sceneExtent)
     unsigned lightBounces; // And their bounces (FlexKernels' lightBounces)
 };
+#ifdef __CUDACC__
+// Past the regenerated items' colours and partings, a word per pixel of a scene with dispersive glass: bit 0 whether its
+// paths leave it parted too wide, then how many did, in PARTED_WIDE, of how many that met it, in PARTED
+constexpr unsigned PARTED_WIDE = 2, PARTED = 1u << 17, PARTINGS_KEPT = 64; // Halved from so many on
+static __device__ __forceinline__ unsigned* partingsKnown(const Scene& scene) {
+    return (unsigned*)(scene.regenerated + 2 * REGENERATED * scene.width * scene.height);
+}
+#endif
 // A wave path's state, the walk's WaveState exactly (checked where it is stored), and the key of a path that ended
 // Of a scene with casters the paths' trails through them (its ManifoldTrail) lie behind all the states
 constexpr unsigned WAVE_STATE_BYTES = 240, WAVE_RESTIR_BYTES = 128, WAVE_TRAIL_BYTES = 88, WAVE_ENDED = 0xFFFFFFFFu;
