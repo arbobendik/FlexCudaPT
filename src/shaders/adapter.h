@@ -68,9 +68,13 @@ static __device__ __forceinline__ bool fcptRoughDiffuseUsed();
 static __device__ __forceinline__ bool fcptCoatUsed();
 static __device__ __forceinline__ bool fcptSheenUsed();
 static __device__ __forceinline__ bool fcptVelvetUsed();
+static __device__ __forceinline__ bool fcptAnisotropyUsed();
+static __device__ __forceinline__ bool fcptTranslucentUsed();
 #define FK_COAT fcptCoatUsed()
 #define FK_SHEEN fcptSheenUsed()
 #define FK_VELVET fcptVelvetUsed()
+#define FK_ANISOTROPY fcptAnisotropyUsed()
+#define FK_TRANSLUCENT fcptTranslucentUsed()
 #endif
 static __device__ float4 fcptSceneSphere();
 static __device__ __forceinline__ constexpr bool fcptShadowFirst();
