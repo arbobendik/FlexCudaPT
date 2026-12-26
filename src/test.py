@@ -4413,8 +4413,8 @@ def cut(at):  # The frame a marker switches at from a camera seeing nothing, non
         scene.timeline_markers.new(str(frame), frame=frame).camera = camera
 away = add(bpy.data.cameras.new('away'), (0, 0, -9))
 for backend, restir, position, mover, at in (*((backend, restir, 'CENTER', 'object', None) for backend in ('OPTIX',
-        'VULKAN') for restir in (False, True)), ('OPTIX', True, 'START', 'vertices', None), ('OPTIX', True, 'END',
-        'camera', None), ('OPTIX', True, 'CENTER', 'object', 10)):
+        'VULKAN') for restir in (False, True)), *((backend, True, *rest) for backend in ('OPTIX', 'VULKAN') for rest in ((
+        'START', 'vertices', None), ('END', 'camera', None), ('CENTER', 'object', 10)))):
     preferences.device, scene.flex_restir, scene.render.motion_blur_position = backend, restir, position
     driven(ob, 'location', '(frame - 10) * 1.6' if mover == 'object' else '', 0)
     driven(key.id_data, 'key_blocks["aside"].value', '(frame - 10) * 2' if mover == 'vertices' else '')
@@ -4437,16 +4437,18 @@ driven(ob, 'location', '', 0)
 add(bpy.data.lights.new('blurring', 'SUN'), (0, 0, 1)).data.energy, scene.camera.location.x = 2, 0
 square.inputs['Base Color'].default_value = (0.5, 0.5, 0.5, 1)
 scene.flex_restir = False  # Each sample alone, so that moments change none
-still = render()
+still = [render() for preferences.device in ('OPTIX', 'VULKAN')]
 scene.render.use_motion_blur = False
-assert still.any() and (still == render()).all(), 'motion blur of a still scene'
+assert min(seen.max() for seen in still) > 0 and numpy.array_equal(still, [render() for preferences.device in ('OPTIX',
+    'VULKAN')]), 'motion blur of a still scene'
 scene.render.use_motion_blur = True
 shape('offside', lambda bm: bmesh.ops.create_grid(bm, size=0.2), (0, 9, 0))
 driven(bpy.data.objects['offside'], 'location', 'frame', 0)  # Out of view, beside an object and a camera without blur
 for own in ob, scene.camera:
     driven(own, 'location', '(frame - 10) * 1.6', 0)
     own.cycles.use_motion_blur = False
-    assert numpy.allclose(still, render(), atol=2e-3), ('no motion blur of', own.name)
+    assert numpy.allclose(still, [render() for preferences.device in ('OPTIX', 'VULKAN')], atol=2e-3), (
+        'no motion blur of', own.name)
 # Each moment pipes what moved alone, all of them less than a fifth of what the scene itself takes, beside a floor
 # of 20,000 triangles that stands: a cube that moves, one that bends by a shape key, one within the world's fog, and a
 # spot light, whose program holds its axis; the floor itself, moved as it is, by its transform alone; and the picture is to the bit the one with the whole scene piped each time
