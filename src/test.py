@@ -3250,14 +3250,14 @@ def view(one):  # The view anew, its image and last answer
 preferences.device, flex.Flex.ask, flex.Flex.answer, began = 'OPTIX', asked, traced, time.time()
 while view(False)[1][0] <= 32 and time.time() - began < 120: pass
 for _ in range(5):
-    before, (again, regenerated), steps = view(True), view(False), [int(message.split('Sample ')[1].split('/')[0])
-        for message in STATS if ' | Sample ' in message]
+    before, (again, regenerated), said = view(True), view(False), [m for m in STATS if ' | Sample ' in m]
     if numpy.array_equal(before[0], (after := view(True))[0]): break
 flex.Flex.ask, flex.Flex.answer, regen.render.use_persistent_data, preferences.device = ask, answer, False, device
+steps = [int(message.split('Sample ')[1].split('/')[0]) for message in said]
 assert before[1][0] == after[1][0] == 0 and regenerated[0] > 32, ('regenerated samples', before[1], regenerated,
     after[1])
 assert steps[0] == 1 and steps[-1] == 64 and all(0 < step <= 64 for step in numpy.diff([0, *steps])) and len(
-    steps) <= 10 and all('Remaining:' in m and 'samples/s' in m for m in STATS if ' | Sample ' in m), (
+    steps) <= 10 and all('Remaining:' in m and 'samples/s' in m for m in said), (
     'regenerated progress', steps)
 assert regenerated[1] == 64 and numpy.array_equal(before[0], after[0]), ('regenerated tier', regenerated)
 assert numpy.array_equal(again, before[0]), ('regenerated image', float(numpy.abs(again - before[0]).max()))
