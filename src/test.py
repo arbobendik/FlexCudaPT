@@ -11814,3 +11814,42 @@ def rippled_sun():
                 preferences.device, pixels.mean(), due, pixels.std())
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 rippled_sun()
+
+# A clear ball without a bump over a bumped plate, a lamp of radius 0.1 above it: once a scene has a bump, Bidirectional
+# told which side of a groove light had met on glass by its normals, which there are one but for rounding, and took the
+# side never met at its chance, 3e-8: pixels past a million. Nothing seen outshines the lamp, P / (4 pi^2 r^2), and both
+# tracers read one mean, though path tracing finds the lamp through the ball by chance alone
+def groove_sides():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene = opened('groove sides', (0, 0, 0))
+    scene.flex_restir, scene.flex_samples = False, 16384
+    plate = shape('groove plate', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0))
+    for name, value in (('Base Color', (0.8, 0.8, 0.8, 1)), ('Roughness', 1), ('Specular IOR Level', 0)):
+        plate.inputs[name].default_value = value
+    nodes, links = plate.id_data.nodes, plate.id_data.links
+    noise, bump = nodes.new('ShaderNodeTexNoise'), nodes.new('ShaderNodeBump')
+    noise.inputs['Scale'].default_value, bump.inputs['Distance'].default_value = 40, 0.02
+    links.new(nodes.new('ShaderNodeTexCoord').outputs['Object'], noise.inputs['Vector'])
+    links.new(noise.outputs[0], bump.inputs['Height']), links.new(bump.outputs['Normal'], plate.inputs['Normal'])
+    ball = shape('groove ball', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=64, v_segments=32, radius=0.3),
+        (0.1, 0.2, 0.5), (0.3, 0.2, 0.1))
+    for name, value in (('Transmission Weight', 1), ('Roughness', 0), ('IOR', 1.5)):
+        ball.inputs[name].default_value = value
+    bpy.data.meshes['groove ball'].shade_smooth()
+    data = bpy.data.lights.new('groove lamp', 'POINT')
+    data.energy, data.shadow_soft_size = 4 * math.pi ** 2 * 0.1 ** 2 * 100, 0.1  # Its own radiance 100
+    add(data, (0.3, 0.1, 1.6))
+    scene.camera = add(bpy.data.cameras.new('groove sides'), (0, -1.2, 0.9), (0.95, 0, 0))
+    scene.camera.data.angle = 0.8
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        means = []
+        for scene.flex_light_paths in (False, True):
+            pixels = render()
+            means.append(pixels.mean())
+            print('GROOVE SIDES', preferences.device, scene.flex_light_paths, 'mean', pixels.mean(), 'brightest',
+                pixels.max(), flush=True)
+            assert pixels.max() < 110, ('groove sides', preferences.device, scene.flex_light_paths, pixels.max())
+        assert numpy.isclose(*means, rtol=0.02), ('groove sides', preferences.device, means)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+groove_sides()
