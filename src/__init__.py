@@ -4958,6 +4958,7 @@ class Flex(bpy.types.RenderEngine):
             if int(row[1]) in spared and (material := key[0] if isinstance(key, tuple) else key):
                 SKIPPED[f"High Fidelity Caustics of '{material.name}' (path traced, for its bent normal)"] = True
         has_mapped = any(int(row[2]) & MAPPED for row in rows.values())
+        has_bent = any(int(row[2]) & BENT for row in rows.values())
         shape = [op[0] for op in ops + aside[0]], [(row[1], row[2], row[0] > 0, *row[3:]) for row in rows.values()], \
             textures
         self.rays = any(op[0] & CODE == CODES['LIGHT_PATH'] and push[1] not in (SHADOW_RAY, LIMITED)  # Past Is Shadow Ray
@@ -5028,7 +5029,7 @@ class Flex(bpy.types.RenderEngine):
             ('SHADOWLESS', bypassed),
             ('UNSEEN', lights and unseen), ('RELIEF', relief), ('DEEP', deep(ops)),
             ('MAPPED_CASTER', has_mapped and self.manifold != 0)) if any]
-        if grid[0] and any(int(row[2]) & BENT for row in rows.values()):  # The IOR its first has, for the direction alone
+        if grid[0] and has_bent:  # The IOR its first has, for the direction alone
             ops.append((CODES['SUNWARD'], int(numpy.float32(aimed[0]).view('I')), 0, 0))
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
             if self.varying or shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != \
@@ -5520,9 +5521,11 @@ class Sampling:  # Quality settings of the viewport or of renders, as Cycles' Sa
     def draw(self, context):
         self.layout.use_property_split = True
         for name in ('samples', 'paths', 'noise_size', 'manifold', 'light_paths'):
-            self.layout.prop(context.scene, PREFIXES[self.viewport] + name)
+            body = self.layout.column()  # Caustics' switch greyed beside bidirectional tracing, which never reads it
+            body.active = name != 'manifold' or not quality(context.scene, self.viewport).light_paths
+            body.prop(context.scene, PREFIXES[self.viewport] + name)
             if name == 'manifold' and quality(context.scene, self.viewport).manifold:
-                self.layout.prop(context.scene, PREFIXES[self.viewport] + 'manifold_guesses')
+                body.prop(context.scene, PREFIXES[self.viewport] + 'manifold_guesses')
         if quality(context.scene, self.viewport).light_paths:
             self.layout.prop(context.scene, PREFIXES[self.viewport] + 'light_path_count')
             render = context.scene.render  # At most one a pixel: a render's, the largest rendered viewport's
@@ -5711,7 +5714,9 @@ QUALITY = {
     'flex_noise_size': bpy.props.IntProperty(name='Noise Size', description='Side of the blue-noise tensor every '
         'random number is drawn from, a power of two: built once per size and stored', default=512, min=256, max=2048),
     'flex_manifold': bpy.props.BoolProperty(name='High Fidelity Caustics', description='Caustics through smooth glass '
-        'converge sooner, at an estimated 2000 % more time per sample where such glass is'),
+        'converge sooner, at an estimated 2000 % more time per sample where such glass is. Through glass of a bumped '
+        "normal paths are aimed at the sky's sun instead, at little more time. Without effect beside Bidirectional Path "
+        'Tracing, whose light rays bring caustics themselves'),
     'flex_manifold_guesses': bpy.props.IntProperty(name='Starting Guesses', description='Random starting guesses per '
         'caustic sample: more lower its noise, each past the first at up to about 100 % more time per sample where such '
         'glass is', default=1, min=1, soft_max=16, max=1024),
