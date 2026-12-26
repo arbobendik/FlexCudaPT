@@ -93,6 +93,7 @@ build/renderer-vulkan: src/main.cpp src/loader.h src/environment.h src/shaders/r
 	src/vulkan/optix_stubs.h src/vulkan/vector_types.h build/vulkan/shaders.h $(OPTIX_PATH)/include/optix.h
 	$(CXX) -Isrc/vulkan -I$(OPTIX_PATH)/include -Ibuild/vulkan $(CXXFLAGS) -ffp-contract=off $< -o $@ -lvulkan
 
+VULKAN_PROGRAMS := shaders extended mapped queue extended_queue temporal extended_temporal bdpt extended_bdpt
 # Under the name of the PTX, which the host loads; shading fills its program's stack before reading it
 build/vulkan/shaders.h: src/shaders/renderer.slang src/shaders/renderer.h src/shaders/flexkernels/pathtracer.slang-module \
 	src/shaders/flexkernels/noise-start.spv src/shaders/flexkernels/noise-sweep.spv \
@@ -118,7 +119,12 @@ build/vulkan/shaders.h: src/shaders/renderer.slang src/shaders/renderer.h src/sh
 		-entry bidirectional -target spirv -o build/vulkan/bdpt.spv
 	$(SLANGC) -warnings-disable 41035 -O2 -DEXTENDED -DBDPT_ENTRY -Isrc/shaders/flexkernels/bdpt \
 		-Isrc/shaders/flexkernels $< -entry bidirectional -target spirv -o build/vulkan/extended_bdpt.spv
-	{ $(foreach n,shaders extended mapped queue extended_queue temporal extended_temporal bdpt extended_bdpt, \
+	# Left to the driver which functions it calls: a noinline one stays one for Slang, but its DontInline makes NVIDIA's
+	# driver call it at each place, a sample then taking over three times as long
+	set -e; for n in $(VULKAN_PROGRAMS); do spirv-dis --raw-id build/vulkan/$$n.spv > build/vulkan/$$n.free; \
+		sed '/ = OpFunction /s/ DontInline / None /' build/vulkan/$$n.free | spirv-as --target-env vulkan1.3 \
+		--preserve-numeric-ids - -o build/vulkan/$$n.spv; rm build/vulkan/$$n.free; done
+	{ $(foreach n,$(VULKAN_PROGRAMS), \
 		$(call EMBED,build_$n_ptx,build/vulkan/$n.spv);) $(foreach n,start sweep, \
 		$(call EMBED,build_noise_$n_spv,src/shaders/flexkernels/noise-$n.spv);) } > $@
 	printf '#define build_standin_ptx build_shaders_ptx\n' >> $@ # Its own stand-in: Vulkan has no inlining to undo
