@@ -1166,7 +1166,10 @@ constexpr bool SLOPED = false;
 #endif
 // Surface the program resolves to at the point; at a hot call site, counted, and a native program's own code if any;
 // SLOPED, its values' derivatives too
-#ifdef NATIVE // The interpreter once for all call sites: of the programs without native code, a hundredth of the hot calls
+#if defined(NATIVE) && defined(REGEN_MODULE) // The interpreter once for all of a regenerating program's call sites: of
+#define INTERPRETER_APART // the materials without native code, a hundredth of the hot calls
+#endif
+#ifdef INTERPRETER_APART
 template <bool SLOPED> __device__ __noinline__ Surface interpreted(const Scene& scene, unsigned program, float3 normal,
     SlangMatrix<float, 3, 3> tbn, Point point, float3 incoming, bool backfacing, Ray ray, Info info, // Its own copies
     float material SLOPED_GIVEN) {
@@ -1178,7 +1181,11 @@ template <bool HOT = false SLOPED_KIND> __device__ SHADE_INLINE Surface shade(co
     const Info& info, float material = 0 SLOPED_GIVEN) {
     Shading x{scene, program, normal, tbn, point, incoming, backfacing, ray, info, material};
     x.at(point);
+#ifdef NATIVE // Counted no more once native
+    if (HOT) switch (program) { NATIVE_CASES }
+#else
     if (HOT) atomicAdd(scene.calls + program, 1u);
+#endif
 #endif
     float3 stack[SLOPED ? SLOPES : STACK], *top = stack, saved[SLOPED ? SLOPE_SLOTS : SLOTS]; // SLOPED, the normal
     float diffuse_roughness = 0;
@@ -1326,7 +1333,7 @@ template <bool HOT = false SLOPED_KIND> __device__ SHADE_INLINE Surface shade(co
         used(COAT) && top - stack > 27 ? stack[27] : make_float3(0, 0, 0),
         diffuse_roughness};
 }
-#ifdef NATIVE // Counted no more once native
+#ifdef INTERPRETER_APART // Counted no more once native
 template <bool HOT = false SLOPED_KIND> __device__ SHADE_INLINE Surface shade(const Scene& scene, unsigned program,
     float3 normal, SlangMatrix<float, 3, 3> tbn, const Point& point, float3 incoming, bool backfacing, const Ray& ray,
     const Info& info, float material = 0 SLOPED_GIVEN) {
