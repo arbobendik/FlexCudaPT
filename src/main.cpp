@@ -72,7 +72,8 @@ constexpr size_t PARAMS_SIZE = offsetof(Params, noise) + sizeof(unsigned); // An
 enum { SCENE, REQUEST, UPDATE, STEPS };
 // The wave module's registers a thread: less of the walk's state spills; the native helper's compile of it alike
 constexpr unsigned WAVE_REGISTERS = 192;
-constexpr size_t WAVE_STACK_DELTA_MAX = size_t(512) << 20; // Permanent stack growth automatic waves may add
+// Permanent stack growth automatic waves may add in a renderer that holds more than WAVE_MEMORY with them
+constexpr size_t WAVE_STACK_DELTA_MAX = size_t(512) << 20, WAVE_MEMORY = size_t(16) << 30;
 
 // Whether an op set holds an op. Ambient occlusion's step three built-in PTXs alone hold (Makefile): a stand-in, which is
 // then the scene's own module too, one beside a caster's mapped normal and a bidirectional one; none regenerates or
@@ -1773,7 +1774,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (const char* cap = std::getenv("FLEX_WAVE_FREE")) free = std::min(free, size_t(std::atoll(cap)) << 20);
             const size_t need = pixels * ((scene.waveState ? 0 : stateBytes + 2 * sizeof(unsigned))
                 + (restir && !scene.waveRestir ? WAVE_RESTIR_BYTES : 0)) + stackDelta + (size_t(256) << 20);
-            if (waving && fresh && !unfit && (free < need || (waveAuto && stackDelta > WAVE_STACK_DELTA_MAX)))
+            if (waving && fresh && !unfit && (free < need || (waveAuto && stackDelta > WAVE_STACK_DELTA_MAX
+                && memory_used + stacks_taken + need > WAVE_MEMORY)))
                 unfit = true;
             if (unfit) waving = timing = false;
             if (waving && stackDelta > 0) {
