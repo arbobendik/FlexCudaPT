@@ -1831,6 +1831,31 @@ static __device__ __forceinline__ float2 aperture(const Lens& lens, float2 lens_
 }
 __device__ float2 aperture(const Lens& lens, unsigned seed) { return aperture(lens, drawPair(seed, NOISE_LENS_X)); }
 
+// Nearest forward hit of a ray with the world volume's box past the camera's far plane, up to POW32, NONE if missed
+__device__ Hit hitBox(const Scene& scene, float3 origin, float3 direction) {
+    const Instance& box = scene.instances[scene.box];
+    Hit best = {NONE};
+    float far = 4294967296.0f;
+    for (unsigned k = 0; k < box.count; ++k) {
+        const unsigned tri = box.first + k;
+        const Corners c = corners(scene.vertices, box, tri);
+        const float3 e1 = c[1] - c[0], e2 = c[2] - c[0], p = cross(direction, e2);
+        const float det = dot(e1, p);
+        if (det == 0) continue;
+        const float inv = 1 / det;
+        const float3 s = origin - c[0];
+        const float u = dot(s, p) * inv;
+        const float3 q = cross(s, e1);
+        const float v = dot(direction, q) * inv;
+        const float t = dot(e2, q) * inv;
+        if (u >= -1e-5f && v >= -1e-5f && u + v <= 1 + 1e-5f && t > 0 && t < far) {
+            const float cu = fminf(fmaxf(u, 0.0f), 1.0f);
+            far = t, best = {tri, scene.box, make_float2(cu, fminf(fmaxf(v, 0.0f), 1.0f - cu))};
+        }
+    }
+    return best;
+}
+
 // Camera and primary hit of a pixel by its seed's jitter and lens point, or by both centers; on a miss x1 is one along
 // the ray. A DLSS frame's samples all at its offset from their centers
 __device__ Domain pixelDomain(const Scene& scene, VIEWING(camera), int pixel, uint3 size, unsigned seed,
@@ -1886,6 +1911,9 @@ __device__ Domain pixelDomain(const Scene& scene, VIEWING(camera), int pixel, ui
         if (first) at = __uint_as_float(__float_as_uint(at) - 1);
         hit = nextLayer(scene, origin, direction, reach, at, first ? NONE : key(scene, hit));
     }
+    // Past clip_end, intersect only the enclosing world volume box so sky rays still integrate world media
+    if (used(WORLD) && hit.triangle == NONE && reach > 0 && scene.box != NONE && scene.settings.medium != NONE)
+        hit = hitBox(scene, origin, direction);
     float3 end = start + direction;
     if (hit.triangle != NONE) {
         end = hitPosition(scene, scene.vertices, hit);

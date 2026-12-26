@@ -11089,10 +11089,12 @@ def endless_fog():
             (depth.outputs['Z'], begun), (begun.outputs[0], past)): links.new(source, end.inputs[0])
     volume = nodes['World Output'].inputs['Volume']
     for preferences.device in ('OPTIX', 'VULKAN'):
-        for name, fog, density, shown, due in (('even', white, None, floor, 0), ('falling', dark, half, None,
-                math.exp(-math.exp(-c / 2))), ('begun', dark, past, None, 0), ('begun lamp', dark, past, lamp, 1)):
+        for name, fog, density, shown, clip, far_lamp, due in (('even', white, None, floor, 1000, -2, 0), ('falling',
+                dark, half, None, 1000, -2, math.exp(-math.exp(-c / 2))), ('begun', dark, past, None, 1000, -2, 0),
+                ('begun lamp', dark, past, lamp, 1000, -2, 1), ('clipped', dark, past, lamp, 10, -20, 0)):
             links.new(fog.outputs[0], volume)
             if density: links.new(density.outputs[0], dark.inputs['Density'])
+            scene.camera.data.clip_end, lamp.location.z = clip, far_lamp
             floor.hide_render, lamp.hide_render, sun.hide_render = shown != floor, shown != lamp, shown != floor
             for scene.flex_light_paths in (False, True):
                 start, seen = time.time(), render().mean()
