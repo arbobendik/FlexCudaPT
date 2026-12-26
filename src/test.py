@@ -3989,6 +3989,7 @@ def two_scenes():
         both[0].render.use_persistent_data = True
         render(both[0])
         idle = [process for _, process in flex.renderers if process.poll() is None]
+        held = [engine() for engine, _ in flex.renderers]  # As Blender 5.3 ends a kept one once another scene renders
         def lacks(self, *given):
             flex.Flex.answer = answer
             return self.stopped(struct.pack('<i3f', 2, 500, 7500, 1e6))
