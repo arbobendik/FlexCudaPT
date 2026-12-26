@@ -11690,3 +11690,20 @@ def covered_pool():
         bpy.data.objects.remove(bpy.data.objects['pool ' + name])
     scene, bpy.context.window.scene, preferences.device, flex.shaded_fog = shown, kept, device, rule
 covered_pool()
+
+# A pixel's light keeps its mean however many samples it takes: at 65536 of them, each of which sees a plain world alone,
+# it reads the world's color. Added up in one 32-bit sum, whose steps grow with it, 0.1 came out 6.2e-4 too bright and 0.7
+# 6.5e-4 too dark, and 1e-2 so at 1048576 samples, which take minutes here
+def many_samples():
+    shown, kept = bpy.context.window.scene, preferences.device
+    grey = opened('many samples', (0.1, 0.7, 0.018))
+    grey.render.resolution_x = grey.render.resolution_y = 8
+    grey.render.image_settings.color_depth = '32'
+    grey.flex_samples, grey.flex_paths, grey.flex_restir, grey.flex_denoise = 65536, 1, False, False
+    grey.camera = add(bpy.data.cameras.new('many samples'), (0, 0, 0), into=grey)
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        off = render(grey, 8).astype(float).mean((0, 1)) / numpy.float32((0.1, 0.7, 0.018)) - 1
+        print('MANY SAMPLES', preferences.device, 'off by', off, flush=True)
+        assert abs(off).max() < 5e-5, ('many samples', preferences.device, off)
+    bpy.context.window.scene, preferences.device = shown, kept
+many_samples()
