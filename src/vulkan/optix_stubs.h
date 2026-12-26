@@ -87,12 +87,26 @@ inline OptixResult optixDenoiserInvoke(OptixDenoiser, CUstream, const OptixDenoi
     return OPTIX_ERROR_NOT_SUPPORTED;
 }
 
+// Whether a scene takes few enough steps and features for the driver to inline what the program calls: the SPIR-V's
+// functions kept apart are calls to NVIDIA's driver, which make a sample three times as long, but all of them inlined
+// where a scene has more takes minutes and many gigabytes to compile
+inline bool inlines(const Params& params) {
+    unsigned long long few[2]{};
+    for (const unsigned code : {END, PUSH, UV, NORMAL, POSITION, BACKFACING, INCOMING, IMAGE, ALPHA, IMAGE_LINEAR,
+        ALPHA_LINEAR, NORMAL_MAP, BUMP, SHIFT, SHIFTED, RELIEF, EQUIRECTANGULAR, ADD, SUBTRACT, MULTIPLY, DIVIDE, POWER,
+        MAXIMUM, DOT_PRODUCT, DIELECTRIC, STORE, LOAD, SPECULAR, METAL, ROUGH_GLASS, CLOSURES, LAMP, SKY, UNSEEN})
+        few[code / 64] |= 1ull << code % 64;
+    return !(params.ops[0] & ~few[0]) && !(params.ops[1] & ~few[1]);
+}
 inline OptixResult optixModuleCreate(OptixDeviceContext, const OptixModuleCompileOptions* options,
     const OptixPipelineCompileOptions*, const char* input, size_t size, char*, size_t*, OptixModule* module) {
     std::vector<uint32_t> code(size / 4);
     std::memcpy(code.data(), input, size);
     const VkShaderModuleCreateInfo info{.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = size,
         .pCode = code.data()};
+    // Of each OpFunction, 54, the word DontInline, 2, taken off
+    if (input == (const char*)build_shaders_ptx && inlines(*(const Params*)options->boundValues[0].boundValuePtr))
+        for (size_t at = 5; at < code.size(); at += code[at] >> 16) if ((code[at] & 0xffff) == 54) code[at + 3] &= ~2u;
     const bool bidirectional = input == (const char*)build_bdpt_ptx || input == (const char*)build_extended_bdpt_ptx;
     *module = new OptixModule_t{.params = *(const Params*)options->boundValues[0].boundValuePtr, // Its op mask
         .key = 0xcbf29ce484222325ull, .bidirectional = bidirectional};
