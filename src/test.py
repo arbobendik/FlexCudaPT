@@ -9365,22 +9365,27 @@ def lensed():  # OSL camera scripts
             'osl camera viewport', preferences.device, numpy.abs(drawn[..., :3] - halved).mean())
     data.type = 'PERSP'
     preferences.device = 'OPTIX'
-    data.dof.use_dof, data.dof.focus_distance, data.dof.aperture_fstop, plane.location.z = True, 0.5, 0.5, 0.2
-    lit.flex_samples = 64
+    # The plane's edges in view, which the lens blurs: across it alone, whose color runs evenly, a pinhole reads alike
+    data.dof.use_dof, data.dof.focus_distance, data.dof.aperture_fstop, plane.location.z = False, 0.5, 0.25, 0.2
+    lit.flex_samples, plane.scale = 256, (0.2, 0.2, 1)
+    pinhole, data.dof.use_dof = render(lit, 32), True
     thin = render(lit, 32)
+    assert numpy.abs(thin - pinhole).mean() > 0.05, ('blurred edges', numpy.abs(thin - pinhole).mean())
     focusing = template.replace('  direction = normalize(vector(Pcam.x, Pcam.y, 1.0));', '''  direction =
         normalize(vector(Pcam.x, Pcam.y, 1.0));
   float focus;
   getattribute("cam:focal_distance", focus);
   getattribute("cam:aperture_position", position);
   direction = normalize(direction * focus / direction[2] - position);''')
+    assert focusing != template, 'camera template without the line replaced'
     for preferences.device in ('OPTIX', 'VULKAN'):
         focused = through(focusing, focal_length=data.lens)
+        print('CAMERA FOCUS', preferences.device, numpy.abs(focused - thin).mean(), numpy.abs(thin - pinhole).mean())
         assert abs(focused.mean() / thin.mean() - 1) < 0.02 and numpy.abs(focused - thin).mean() < 0.02, (
             'osl camera focus', preferences.device, focused.mean() / thin.mean(), numpy.abs(focused - thin).mean())
     # Blender's cubemap template draws a cross of six faces, 4 x 3 of 16 pixels each: its front face sees as a
     # perspective camera of 90 degrees does, the corners outside the cross black under a lit sky, on OptiX and Vulkan
-    data.dof.use_dof, plane.location.z, lit.flex_samples, data.angle = False, 0, 16, math.pi / 2
+    data.dof.use_dof, plane.location.z, lit.flex_samples, data.angle, plane.scale = False, 0, 16, math.pi / 2, (1, 1, 1)
     sky = lit.world.node_tree.nodes['Background'].inputs['Color']
     dark, sky.default_value = tuple(sky.default_value), (0.2, 0.2, 0.2, 1)
     lit.render.resolution_x = lit.render.resolution_y = 16
