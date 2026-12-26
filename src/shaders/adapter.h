@@ -119,8 +119,14 @@ template <class T> static __device__ bool fcptManifoldRefound(const T& trail, fl
 // Bidirectional phases by sibling direct callables (adapter.cuh), so their stacks don't sum
 template <class L, class S> static __device__ unsigned fcptBdptLight(unsigned seed, uint2 bundle, unsigned last,
     float scale, float share, float hero, float3 spectral_weight, bool parted, unsigned* parts, L* lights, S* start);
-template <class D, class L, class S> static __device__ void fcptBdptSample(const D& dom, unsigned seed, unsigned last,
-    float share, unsigned count, L* lights, const S& start, float hero, unsigned* parts, float3* color);
+template <class D, class W, class J> static __device__ void fcptBdptWalk(const D& dom, unsigned seed, unsigned last,
+    float share, float hero, unsigned* parts, W* walk, J* joining, float3* color);
+template <class W, class J> static __device__ void fcptBdptLit(unsigned last, float share, float hero, const W* walk,
+    const J* joining, float3* color);
+template <class W, class J> static __device__ void fcptBdptSkied(unsigned last, float share, float hero, const W* walk,
+    const J* joining, float3* color);
+template <class L, class S, class W, class J> static __device__ void fcptBdptJoined(unsigned last, float share,
+    unsigned count, L* lights, const S& start, float hero, const W* walk, const J* joining, float3* color);
 #endif
 static __device__ float fcptMajorant(unsigned filling);
 static __device__ float4 fcptMajorantCells(unsigned filling, float3 p);

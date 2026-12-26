@@ -852,16 +852,29 @@ static __device__ Shift fcptShiftPrevious(FKDomain dom, Reservoir r) {
     return optixDirectCall<Shift>(hookScene().sample == 0 ? 2 : 1, &native, &r, 0.0f, (Selection*)nullptr);
 }
 #ifdef BDPT_MODULE
-// Bidirectional phases in sibling direct callables (slots 1 and 2) so OptiX takes max, not sum, of their stacks
+// Bidirectional phases in sibling direct callables (slots 1 to 5) so OptiX takes max, not sum, of their stacks
 template <class L, class S> static __device__ unsigned fcptBdptLight(unsigned seed, uint2 bundle, unsigned last,
     float scale, float share, float hero, float3 spectral_weight, bool parted, unsigned* parts, L* lights, S* start) {
     return optixDirectCall<unsigned, unsigned, uint2, unsigned, float, float, float, float3, unsigned, unsigned*, L*, S*>(
         1, seed, bundle, last, scale, share, hero, spectral_weight, parted, parts, lights, start);
 }
-template <class D, class L, class S> static __device__ void fcptBdptSample(const D& dom, unsigned seed, unsigned last,
-    float share, unsigned count, L* lights, const S& start, float hero, unsigned* parts, float3* color) {
-    optixDirectCall<void, const D*, unsigned, unsigned, float, unsigned, L*, const S*, float, unsigned*, float3*>(
-        2, &dom, seed, last, share, count, lights, &start, hero, parts, color);
+template <class D, class W, class J> static __device__ void fcptBdptWalk(const D& dom, unsigned seed, unsigned last,
+    float share, float hero, unsigned* parts, W* walk, J* joining, float3* color) {
+    optixDirectCall<void, const D*, unsigned, unsigned, float, float, unsigned*, W*, J*, float3*>(
+        2, &dom, seed, last, share, hero, parts, walk, joining, color);
+}
+template <class W, class J> static __device__ void fcptBdptLit(unsigned last, float share, float hero, const W* walk,
+    const J* joining, float3* color) {
+    optixDirectCall<void, unsigned, float, float, const W*, const J*, float3*>(3, last, share, hero, walk, joining, color);
+}
+template <class W, class J> static __device__ void fcptBdptSkied(unsigned last, float share, float hero, const W* walk,
+    const J* joining, float3* color) {
+    optixDirectCall<void, unsigned, float, float, const W*, const J*, float3*>(4, last, share, hero, walk, joining, color);
+}
+template <class L, class S, class W, class J> static __device__ void fcptBdptJoined(unsigned last, float share,
+    unsigned count, L* lights, const S& start, float hero, const W* walk, const J* joining, float3* color) {
+    optixDirectCall<void, unsigned, float, unsigned, L*, const S*, float, const W*, const J*, float3*>(
+        5, last, share, count, lights, &start, hero, walk, joining, color);
 }
 #endif
 static __device__ unsigned fcptSamples() { return hookScene().settings.paths; }

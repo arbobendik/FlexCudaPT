@@ -412,9 +412,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         };
         Wave waves[2]; std::string wavePtx; // One wave module per ReSTIR mode (off/on, bound in params.restir)
         // Its bidirectional module, of the built-in PTX at the tier's op set, compiled once a bidirectional view asks:
-        // its raygen, sample callable, any-hit and lamps' and strands' intersection programs and its own pipeline
+        // its raygen, sample callables, any-hit and lamps' and strands' intersection programs and its own pipeline
         struct Bdpt {
-            OptixModule module; OptixProgramGroup groups[7]; OptixPipeline pipeline; bool failed;
+            OptixModule module; OptixProgramGroup groups[10]; OptixPipeline pipeline; bool failed;
             OptixProgramGroup apart;
         } bdpt;
         std::future<void> linking; // Async link before swapping, so optixPipelineCreate never stalls a frame
@@ -450,8 +450,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         .callablesRecordCount = 7};
     const CUdeviceptr regenHitBase = allocate(sizeof(waveHit)), waveHitBase = allocate(sizeof(waveHit));
     const CUdeviceptr bdptHitBase = allocate(sizeof(bdptHit));
-    // The bidirectional pipeline's callables' records: outer sample, light phase, camera phase, then the callable apart's
-    Record bdptCalled[4]{};
+    // The bidirectional pipeline's callables' records: outer sample, light path, camera path's walk, its connections to the
+    // light tree, the sky and the light path, then the callable apart's
+    Record bdptCalled[7]{};
     const CUdeviceptr bdptCalledBase = allocate(sizeof(bdptCalled));
     // OptiX's compile tasks, taken by a worker on every core while any is given: the renderer's for its lifetime, never
     // freed, as its workers wait on it to the end
@@ -563,25 +564,27 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // shades itself, past hidden objects
     const auto stacked = [&](OptixPipeline pipeline, const OptixProgramGroup* programs, unsigned made,
         OptixProgramGroup sms, OptixProgramGroup refound, OptixProgramGroup apart, const Params& params,
-        bool optional = false) {
-        const OptixProgramGroup called[] = {sms, refound, apart};
+        bool optional = false, std::initializer_list<OptixProgramGroup> beside = {}) { // More called one at a time, as sms
+        std::vector<OptixProgramGroup> called{apart, sms, refound};
+        called.insert(called.end(), beside);
         OptixStackSizes sizes{}, below{}; // Of all, and of those that call these: the walk's, whose own the largest of all
         // would tell as these' where these are larger, counted twice then
         for (unsigned k = 0; k < made; ++k) {
             CHECK(optixUtilAccumulateStackSizes(programs[k], &sizes, pipeline));
-            if (std::find(called, called + 3, programs[k]) == called + 3)
+            if (std::find(called.begin(), called.end(), programs[k]) == called.end())
                 CHECK(optixUtilAccumulateStackSizes(programs[k], &below, pipeline));
         }
         unsigned traversal, state, continuation;
         CHECK(optixUtilComputeStackSizes(&sizes, 1, 0, 1, &traversal, &state, &continuation));
         state = below.dssDC;
-        unsigned own[3]{};
-        for (unsigned k = 0; k < 3; ++k) if (called[k]) {
+        std::vector<unsigned> own(called.size());
+        for (size_t k = 0; k < own.size(); ++k) if (called[k]) {
             OptixStackSizes its{};
             CHECK(optixUtilAccumulateStackSizes(called[k], &its, pipeline));
             own[k] = its.dssDC;
         }
-        state += std::max(own[0], own[1]) + (has(params, OCCLUSION) && has(params, VEILED) ? 2 : 1) * own[2];
+        state += *std::max_element(own.begin() + 1, own.end())
+            + (has(params, OCCLUSION) && has(params, VEILED) ? 2 : 1) * own[0];
         CHECK(optixPipelineSetStackSize(pipeline, traversal, state, continuation, 2));
 #ifndef VK_VERSION_1_0
         // A launch takes them for each of 96 warps of 32 threads a core, past the 2 KB a thread that CUDA holds from
@@ -790,17 +793,20 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         OptixProgramGroupDesc sample{.kind = OPTIX_PROGRAM_GROUP_KIND_CALLABLES,
             .callables = {.moduleDC = b.module, .entryFunctionNameDC = "__direct_callable__bdpt"}};
         CHECK(optixProgramGroupCreate(context, &sample, 1, &groupOptions, nullptr, nullptr, &b.groups[4]));
-        sample.callables.entryFunctionNameDC = "__direct_callable__bdpt_light";
-        CHECK(optixProgramGroupCreate(context, &sample, 1, &groupOptions, nullptr, nullptr, &b.groups[5]));
-        sample.callables.entryFunctionNameDC = "__direct_callable__bdpt_sample";
-        CHECK(optixProgramGroupCreate(context, &sample, 1, &groupOptions, nullptr, nullptr, &b.groups[6]));
+        const char* const parts[] = {"__direct_callable__bdpt_light", "__direct_callable__bdpt_walk",
+            "__direct_callable__bdpt_lit", "__direct_callable__bdpt_skied", "__direct_callable__bdpt_joined"};
+        for (unsigned k = 0; k < std::size(parts); ++k) {
+            sample.callables.entryFunctionNameDC = parts[k];
+            CHECK(optixProgramGroupCreate(context, &sample, 1, &groupOptions, nullptr, nullptr, &b.groups[5 + k]));
+        }
         apartCallable(tier.params, b.module, b.apart);
-        OptixProgramGroup programs[8];
+        OptixProgramGroup programs[11];
         unsigned made = 0;
         for (OptixProgramGroup group : b.groups) if (group) programs[made++] = group;
         if (b.apart) programs[made++] = b.apart;
         CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &b.pipeline));
-        stacked(b.pipeline, programs, made, b.groups[5], b.groups[6], b.apart, tier.params);
+        stacked(b.pipeline, programs, made, b.groups[5], b.groups[6], b.apart, tier.params, false,
+            {b.groups[7], b.groups[8], b.groups[9]});
         return true;
     };
     Tier* current = nullptr; // The tier launches take
@@ -1929,14 +1935,14 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     for (unsigned k = 1; k < 3; ++k) // The strands', the lamps'
                         if (b.groups[4 - k]) CHECK(optixSbtRecordPackHeader(b.groups[4 - k], &bdptHit[k]));
                     CHECK(cuMemcpyHtoD(bdptHitBase, bdptHit, sizeof(bdptHit)));
-                    for (unsigned k = 0; k < 4; ++k) bdptCalled[k].data = records[RECORD_BIDIRECTIONAL].data;
-                    for (unsigned k = 0; k < 3; ++k) CHECK(optixSbtRecordPackHeader(b.groups[4 + k], &bdptCalled[k]));
-                    if (b.apart) CHECK(optixSbtRecordPackHeader(b.apart, &bdptCalled[3]));
+                    for (Record& record : bdptCalled) record.data = records[RECORD_BIDIRECTIONAL].data;
+                    for (unsigned k = 0; k < 6; ++k) CHECK(optixSbtRecordPackHeader(b.groups[4 + k], &bdptCalled[k]));
+                    if (b.apart) CHECK(optixSbtRecordPackHeader(b.apart, &bdptCalled[6]));
                     CHECK(cuMemcpyHtoD(bdptCalledBase, bdptCalled, sizeof(bdptCalled)));
                     const OptixShaderBindingTable own{.raygenRecord = table + RECORD_BIDIRECTIONAL * sizeof(Record),
                         .hitgroupRecordBase = bdptHitBase, .hitgroupRecordStrideInBytes = sizeof(HitRecord),
                         .hitgroupRecordCount = 3, .callablesRecordBase = bdptCalledBase,
-                        .callablesRecordStrideInBytes = sizeof(Record), .callablesRecordCount = b.apart ? 4u : 3u};
+                        .callablesRecordStrideInBytes = sizeof(Record), .callablesRecordCount = b.apart ? 7u : 6u};
                     CHECK(launchFitting(b.pipeline, nullptr, launch, offsetof(Params, left), &own, view.width,
                         view.height, 1));
                     continue;
@@ -2089,7 +2095,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         CUdeviceptr result = (CUdeviceptr)scene.accumulation;
         const bool denoise = view.settings.denoise && (done == samples || view.settings.denoise > 1);
         if (denoise) {
-            if (!state && view.settings.denoise < 3) { // In the place of the waves' state, done with
+            if (!state && view.settings.denoise < 3) { // In the place of the closures' and the waves' state, done with
+                if (scene.closures) release((CUdeviceptr)scene.closures);
+                scene.closures = nullptr, closureSlots = 0;
 #ifndef VK_VERSION_1_0
                 unwave();
 #endif

@@ -903,7 +903,7 @@ OP op_OBJECT_INFO(const Shading& x, float3 a) { // Its location, color, alpha, p
 // pipeline's others (main.cpp); linked, and its stack taken, by scenes with either step alone
 __device__ __forceinline__ float3 apart(const void* rays, bool veil) {
 #if defined(BDPT_MODULE)
-    constexpr unsigned place = 3;
+    constexpr unsigned place = 6;
 #elif defined(REGEN_MODULE) || defined(WAVE_MODULE)
     constexpr unsigned place = 2;
 #else
@@ -2363,8 +2363,8 @@ extern "C" __global__ void __raygen__wave() {
 }
 #elif defined(BDPT_MODULE) // The bidirectional module: FlexKernels' bdpt over the pixels, each its own camera and
 // light paths and their connections, the latter splatted onto the pixels they reach (adapter.cuh's fcptSplat)
-// The bidirectional sample in a direct callable, its light and camera phases in two sibling callables so their stacks
-// don't sum in one frame; its raygen calls the outer sample callable
+// The bidirectional sample in a direct callable, its light path, its camera path's walk and that one's connections, to
+// the light tree, the sky and the light path, in sibling callables so their stacks don't sum in one frame; its raygen calls the outer sample callable
 template <unsigned N, class T> struct Param;
 template <unsigned N, class R, class A, class... B> struct Param<N, R(A, B...)> : Param<N - 1, R(B...)> {};
 template <class R, class A, class... B> struct Param<0, R(A, B...)> { using type = A; };
@@ -2373,10 +2373,23 @@ extern "C" __device__ unsigned __direct_callable__bdpt_light(unsigned seed, uint
     Param<9, decltype(bdpt_light_hook)>::type lights, Param<10, decltype(bdpt_light_hook)>::type start) {
     return bdpt_light_hook(seed, bundle, last, scale, share, hero, spectral_weight, parted != 0, parts, lights, start);
 }
-extern "C" __device__ void __direct_callable__bdpt_sample(const Param<0, decltype(bdpt_sample_hook)>::type* dom,
-    unsigned seed, unsigned last, float share, unsigned count, Param<5, decltype(bdpt_sample_hook)>::type lights,
-    const Param<6, decltype(bdpt_sample_hook)>::type* start, float hero, unsigned* parts, float3* color) {
-    bdpt_sample_hook(*dom, seed, last, share, count, lights, *start, hero, parts, color);
+extern "C" __device__ void __direct_callable__bdpt_walk(const Param<0, decltype(bdpt_walk_hook)>::type* dom,
+    unsigned seed, unsigned last, float share, float hero, unsigned* parts, Param<6, decltype(bdpt_walk_hook)>::type walk,
+    Param<7, decltype(bdpt_walk_hook)>::type joining, float3* color) {
+    bdpt_walk_hook(*dom, seed, last, share, hero, parts, walk, joining, color);
+}
+extern "C" __device__ void __direct_callable__bdpt_lit(unsigned last, float share, float hero,
+    Param<3, decltype(bdpt_lit_hook)>::type walk, Param<4, decltype(bdpt_lit_hook)>::type joining, float3* color) {
+    bdpt_lit_hook(last, share, hero, walk, joining, color);
+}
+extern "C" __device__ void __direct_callable__bdpt_skied(unsigned last, float share, float hero,
+    Param<3, decltype(bdpt_skied_hook)>::type walk, Param<4, decltype(bdpt_skied_hook)>::type joining, float3* color) {
+    bdpt_skied_hook(last, share, hero, walk, joining, color);
+}
+extern "C" __device__ void __direct_callable__bdpt_joined(unsigned last, float share, unsigned count,
+    Param<3, decltype(bdpt_joined_hook)>::type lights, Param<4, decltype(bdpt_joined_hook)>::type start, float hero,
+    Param<6, decltype(bdpt_joined_hook)>::type walk, Param<7, decltype(bdpt_joined_hook)>::type joining, float3* color) {
+    bdpt_joined_hook(last, share, count, lights, start, hero, walk, joining, color);
 }
 extern "C" __device__ void __direct_callable__bdpt(uint3 index) { bdpt_hook(index); }
 extern "C" __global__ void __raygen__bdpt() { optixDirectCall<void, uint3>(0, optixGetLaunchIndex()); }
