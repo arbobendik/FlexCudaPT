@@ -3329,8 +3329,9 @@ def settled(value, kind, made=waves):  # Kept F12s until every sample is of the 
         image, first = fresh(made, samples)
         launched = sum(answer[3] for answer in answers[first:])
         alone = sum(answer[3] == 1 for answer in answers[first:])  # The ramp's first requests, its others regenerating
-        assert all(answer[3] == 1 for answer in answers[first:first + alone]) and alone < samples, ('single launches',
-            value, [answer[3] for answer in answers[first:]])
+        # but a denoised one's last
+        assert all(answer[3] == 1 for answer in answers[first:first + alone - made.flex_denoise]) and alone < samples, (
+            'single launches', value, [answer[3] for answer in answers[first:]])
         print(f'waves settling FLEX_WAVE={value} F12 {pair}: launches {launched}, (regenerated, waved, wave modules) '
               f'{answers[-1][:3]}, {held} since the mark', flush=True)
         assert launched > 0, ('a settling F12 launched nothing', value, answers[-1])
@@ -4078,6 +4079,35 @@ class Printed:  # What Blender prints meanwhile, as an engine's reports, whose m
         self.file.seek(0)
         self.text = self.file.read().decode()
 
+# A still whose denoiser lacks memory, as its renderer's last words say here, is saved as its samples but the last left
+# it and says so, never traced again, a viewport beside it left its renderer; the next one of its engine is denoised
+def undenoised():
+    global scene
+    kept, answer, preferences.device = scene, flex.Flex.answer, 'OPTIX'
+    scene, counts, sums = opened('undenoised', (0.2, 0.3, 0.4)), [], []
+    scene.camera = add(bpy.data.cameras.new('undenoised'), (0, 0, 3))
+    shape('undenoised', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0))
+    scene.flex_samples, scene.flex_denoise, scene.render.use_persistent_data = 8, True, True
+    view = Viewport()
+    view_of(view, bpy.context.evaluated_depsgraph_get())
+    def lacks(self, *given):
+        told = answer(self, *given)
+        counts.append(self.count)
+        if self.count == 8:
+            self.count = 7  # As last answered
+            return self.stopped(struct.pack('<i3f', 2, 500, 7500, 1e6))
+        sums.append(told[1][..., :3] / self.count)
+        return told
+    flex.Flex.answer = lacks
+    with Printed() as said: code.InteractiveInterpreter(dict(render=render, made=(made := []))).runsource(
+        'made.append(render())')
+    flex.Flex.answer = answer
+    assert counts == [1, 2, 4, 7, 8] and view.process.poll() is None, ('traced once', counts, said.text)
+    assert made and numpy.allclose(made[0], sums[-1], rtol=2e-3) and 'without them, of 7 samples' in said.text, (
+        'picture kept undenoised', said.text)
+    assert not numpy.allclose(render(), made[0], rtol=2e-3), 'the next one denoised'
+    scene.render.use_persistent_data, scene, preferences.device = False, kept, device
+undenoised()
 # Where other programs hold the card but for less than the stacks of a first launch, a render says what it needs, before
 # a launch the driver would end, and the next one, the card free again, draws as before; beside a viewport, which yields
 # its own, it draws at once. What they hold is told to the renderer alone (FLEX_HELD), none of it taken
