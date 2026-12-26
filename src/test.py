@@ -9453,7 +9453,7 @@ assert drawn == ['custom_mode', 'custom_shader', 'object.camera_custom_update', 
 # an 8 x 2 canvas each) spread; the plain smooth dielectric reads the same offsets, 1.4% at the rim's ring, the facets'
 # and the pixels', not the coat's. The furnace reads 1 within 4 errors of its mean, that of its pixels' spread, less than
 # 1e-4 at 2048 samples: a coat that lets light out by its angle weighs each path by it, which spreads them
-scene = new('coat', sky=(1, 1, 1))
+scene, preferences.device = new('coat', sky=(1, 1, 1)), 'OPTIX'
 scene.camera = add(bpy.data.cameras.new('coat'), (0, 0, 10))
 scene.camera.data.angle, scene.flex_restir, scene.cycles.max_bounces = 2 * math.atan(0.12), False, 16
 coat = shape('coat', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=128, v_segments=64, radius=1), (0, 0, 0))
