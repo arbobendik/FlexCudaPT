@@ -47,3 +47,14 @@ extern "C" __global__ void wideGamut(const float4* src, float4* dst, unsigned pi
             0.08861840f * c.x + 0.80927531f * c.y + 0.10210629f * c.z,
             0.01775004f * c.x + 0.10944762f * c.y + 0.87280234f * c.z, c.w);
 }
+// The view's running sums, n numbers, added to its whole ones and begun anew with what that addition rounded off; but its
+// first surface's depth, told once: each fourth number of the passes' plane, which begins at depths and ends at ends
+extern "C" __global__ void fold(float* sums, float* whole, size_t n, size_t depths, size_t ends) {
+    const size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    if (i % 4 == 3 && i >= depths && i < ends) whole[i] = sums[i];
+    else { // By name: fast math would find t - whole to be the part
+        const float t = __fadd_rn(whole[i], sums[i]);
+        sums[i] = __fsub_rn(sums[i], __fsub_rn(t, whole[i])), whole[i] = t;
+    }
+}
