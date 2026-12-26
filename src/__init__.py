@@ -4244,6 +4244,7 @@ class Flex(bpy.types.RenderEngine):
                 return 'BUMP', *(bake(part, memo) for part in (normal, height, first, second, factors))
             return 'BUMP', bake(normal, memo), height, first, second, bake(factors, memo)
         # Counted, then emitted keeping what it uses again, its colors associated as in the surface reads, its units
+        manifold = self.manifold  # Bound as a plain int so program()'s closure never keeps self alive in a cycle
         def program(surface, reads=None, cut=not moved, emitted=True, prefix=(), shut=True):  # baked, but in an update
             # of moves: its bakes the last's; with emitted false only cut; prefix the steps it starts with, shut where
             # its closures are all opaque
@@ -4343,7 +4344,7 @@ class Flex(bpy.types.RenderEngine):
             unbent, bent = surface[0] == ('NORMAL',) if glassy else False, [*walked([raw])]
             # Its noises' scales and kinds and its bumps' strengths constant, two bumps at most, none in another's
             # height, their bumpiness low; as any other surface's while the setting is off
-            sloped = (glassy and not unbent and self.manifold != 0 and all(e[0] in SLOPED and not (e[0] == 'NOISE'
+            sloped = (glassy and not unbent and manifold != 0 and all(e[0] in SLOPED and not (e[0] == 'NOISE'
                 and any(isinstance(x, tuple) for x in e[2:4]) or e[0] == 'BUMP' and isinstance(e[5], tuple))
                 for e in bent) and depth([raw], True) <= SLOPES and any(e[0] in ('NORMAL_MAP', 'BUMP')
                 for e in bent) and len({id(e) for e in bent if e[0] == 'BUMP'}) <= 2 and not any(f[0] == 'BUMP'
@@ -4354,7 +4355,7 @@ class Flex(bpy.types.RenderEngine):
                 sloped = all(not code & KEEP or code >> 13 & 31 < SLOPE_SLOTS for code, *_ in ops[first:end + 1])
                 if sloped: ops[end] = (ops[end][0] | LAST, *ops[end][1:])
             caster = glassy and (unbent or sloped)
-            if glassy and not caster and self.manifold != 0: spared.add(first)
+            if glassy and not caster and manifold != 0: spared.add(first)
             # One that shadow rays pass otherwise than paths, by Is Shadow Ray: lights past it are their samples' alone
             # A mix by its closures' programs too, and their weights'
             steps = lambda at: ops[at:next(k for k in range(at, len(ops)) if ops[k][0] & CODE == CODES['END'])]
@@ -5767,6 +5768,8 @@ def release(scene, *_):  # Only once the job is done: setting it off frees the d
     restore(scene)
     if scene.render.engine == Flex.bl_idname and not scene.render.use_persistent_data:
         scene.render.use_persistent_data = False
+        for engine, process in renderers:
+            if not engine() and process.poll() is None: process.wait()
 @bpy.app.handlers.persistent
 def copied(*_):  # A scene saved before the viewport's copies: each of them as the setting it copies, as it was traced
     for scene in bpy.data.scenes:
