@@ -665,11 +665,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             linked(tier);
         });
     };
-    const auto linkReady = [&](Tier& tier) {
+    const auto linkReady = [&](Tier& tier, bool wait = false) {
         if (tier.linking.valid()) {
-            if (tier.linking.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
+            if (!wait && tier.linking.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
             tier.linking.get();
         }
+        if (wait && !tier.pipeline) linked(tier);
         return tier.pipeline != nullptr;
     };
 #ifndef VK_VERSION_1_0
@@ -1249,18 +1250,18 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             helper = 0, std::filesystem::remove_all(helping); // None started (this build replaced), none left
     };
 #endif
-    const auto swapNative = [&] { // The native tier once compiled: at a frame's start, or before a batch
+    const auto swapNative = [&](bool asyncLink) { // The native tier once compiled: at a frame's start, or before a batch
         if (native && current == special && compiled(native->module)) { // Linked once, a kept tier already
-            if (!linkReady(*native)) return beginLink(*native);
+            if (!linkReady(*native, !asyncLink)) return beginLink(*native);
             use(*native);
 #ifndef VK_VERSION_1_0
             trimSpecial();
 #endif
         }
     };
-    const auto swapSpecial = [&] { // The scene's module once compiled: at a frame's start, or a stand-in's batch's
+    const auto swapSpecial = [&](bool asyncLink) { // The scene's module once compiled: at a frame's start, or a stand-in's batch's
         if (special && current != special && current != native && compiled(special->module)) {
-            if (!linkReady(*special)) return beginLink(*special);
+            if (!linkReady(*special, !asyncLink)) return beginLink(*special);
             use(*special);
             if (interim) {
 #ifndef VK_VERSION_1_0
@@ -1284,7 +1285,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     for (unsigned done = 0, launched, kind; std::fread(&kind, sizeof(kind), 1, stdin) || ended(); std::fflush(stdout)) {
         // At a frame's start, every launch before it ended: the scene's module swapped in once compiled, its renders
         // a stand-in's to rounding; those of earlier op sets dropped once compiled
-        swapSpecial();
+        swapSpecial(interactive);
 #ifndef VK_VERSION_1_0
         const auto adopt = [&] { // The PTX cached, compiled as the special's module
             if (kept && kept->cached == cached) { // Kept from earlier steps: taken again, its modules as they are
@@ -1332,7 +1333,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 }
             }
         }
-        swapNative();
+        swapNative(interactive);
         trimSpecial();
 #endif
         std::erase_if(retiring, [&](Tier* tier) {
@@ -1719,7 +1720,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             warm = done == samples; // Past the samples, each reusing the last: the samples' own stay independent
             if (warm && !held) held = copy((CUdeviceptr)scene.accumulation);
             [[maybe_unused]] bool waving = false; // This sample's paths in waves, of the tier's wave module
-            swapSpecial(), swapNative(); // The faster module once compiled, before each batch too
+            swapSpecial(interactive), swapNative(interactive); // The faster module once compiled, before each batch too
 #ifndef VK_VERSION_1_0
             // Regenerating once the tier's regenerating module compiled, begun at the view's first launch on the tier
             // Not on a stand-in, nor on a native tier without its own regenerating half (adopted before
