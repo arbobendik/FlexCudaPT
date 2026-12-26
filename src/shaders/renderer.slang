@@ -2208,7 +2208,7 @@ struct VkScene : IScene {
     }
     // Whether a ray starts within a body, a medium's or a transmitting one, hidden from its kind: the first face of such
     // a one along it is left
-    bool insideVeiled(FKRay ray, uint kind) {
+    [noinline] bool insideVeiled(FKRay ray, uint kind) {
         if (!used(VEILED)) return false;
         float at = 0;
         for (Hit hit = traverse(scene, ray.origin, ray.unit_direction, POW32, at, NONE, 0, VEILS); hit.triangle != NONE;
