@@ -25,14 +25,16 @@ constexpr unsigned ROW_GROUPS = 65535;
 // A module: its shader, op mask and the pipeline cache its pipeline is made through, read from the cache file of this
 // release's SPIR-V, keyed by its hash
 // A bidirectional module's shader alone, renderer.slang's bdpt entry, its pipeline the one, of its own cache file
-struct OptixModule_t { VkShaderModule shader, queue, temporal; Params params; VkPipelineCache cache; uint64_t key;
-    bool extended, bidirectional, tiled; };
-// The temporal round's count and queue, and its shifts and reuse, compiled from their entries alone (shaders.h); the
-// bidirectional entry's
-extern unsigned char build_shaders_ptx[], build_extended_ptx[], build_mapped_ptx[], build_queue_ptx[],
+struct OptixModule_t { VkShaderModule shader, spatial, queue, temporal; Params params; VkPipelineCache cache;
+    uint64_t key; bool extended, bidirectional, tiled; };
+// The spatial round, the temporal round's count and queue, and its shifts and reuse, compiled from their entries alone
+// (shaders.h), as the driver compiles what a part never reaches too; the bidirectional entry's
+extern unsigned char build_shaders_ptx[], build_extended_ptx[], build_mapped_ptx[], build_spatial_ptx[],
+    build_extended_spatial_ptx[], build_mapped_spatial_ptx[], build_queue_ptx[],
     build_extended_queue_ptx[], build_temporal_ptx[], build_extended_temporal_ptx[], build_bdpt_ptx[],
     build_extended_bdpt_ptx[];
-extern unsigned int build_queue_ptx_len, build_extended_queue_ptx_len, build_temporal_ptx_len,
+extern unsigned int build_spatial_ptx_len, build_extended_spatial_ptx_len, build_mapped_spatial_ptx_len,
+    build_queue_ptx_len, build_extended_queue_ptx_len, build_temporal_ptx_len,
     build_extended_temporal_ptx_len;
 // One file, beside OptiX's disk cache, of one release's pipelines: the SPIR-V's FNV-1a hash, then the cache's data,
 // whose header the driver checks against its own and device. Another release's or driver's loads as no data
@@ -114,19 +116,27 @@ inline OptixResult optixModuleCreate(OptixDeviceContext, const OptixModuleCompil
     if (bidirectional)
         return vkCreateShaderModule(vulkan.device, &info, nullptr, &(*module)->shader) ? OPTIX_ERROR_INVALID_INPUT
             : OPTIX_SUCCESS;
-    // The temporal round's modules beside the program's: the extended ones beside the extended program
+    // The rounds' modules beside the program's: the extended ones beside the extended program
     const bool extended = (*module)->extended = input == (const char*)build_extended_ptx
         || input == (const char*)build_mapped_ptx;
     (*module)->tiled = input == (const char*)build_mapped_ptx;
+    const bool mapped = (*module)->tiled;
+    std::vector<uint32_t> spatial((mapped ? build_mapped_spatial_ptx_len : extended ? build_extended_spatial_ptx_len
+        : build_spatial_ptx_len) / 4);
+    std::memcpy(spatial.data(), mapped ? build_mapped_spatial_ptx : extended ? build_extended_spatial_ptx
+        : build_spatial_ptx, spatial.size() * 4);
     std::vector<uint32_t> queue((extended ? build_extended_queue_ptx_len : build_queue_ptx_len) / 4);
     std::memcpy(queue.data(), extended ? build_extended_queue_ptx : build_queue_ptx, queue.size() * 4);
     std::vector<uint32_t> temporal((extended ? build_extended_temporal_ptx_len : build_temporal_ptx_len) / 4);
     std::memcpy(temporal.data(), extended ? build_extended_temporal_ptx : build_temporal_ptx, temporal.size() * 4);
+    const VkShaderModuleCreateInfo shared{.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = spatial.size() * 4, .pCode = spatial.data()};
     const VkShaderModuleCreateInfo queued{.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
         .codeSize = queue.size() * 4, .pCode = queue.data()};
     const VkShaderModuleCreateInfo reused{.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
         .codeSize = temporal.size() * 4, .pCode = temporal.data()};
     return vkCreateShaderModule(vulkan.device, &info, nullptr, &(*module)->shader)
+        || vkCreateShaderModule(vulkan.device, &shared, nullptr, &(*module)->spatial)
         || vkCreateShaderModule(vulkan.device, &queued, nullptr, &(*module)->queue)
         || vkCreateShaderModule(vulkan.device, &reused, nullptr, &(*module)->temporal) ? OPTIX_ERROR_INVALID_INPUT
         : OPTIX_SUCCESS;
@@ -218,7 +228,8 @@ inline VkResult compiled(OptixPipeline pipeline, unsigned part) { // Its part's 
         .flags = VkPipelineCreateFlags(part == PART_INITIAL && module->tiled ? VK_PIPELINE_CREATE_DISPATCH_BASE_BIT
         : 0),
         .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT,
-        .module = part == PART_QUEUE ? module->queue : part == PART_SHIFT || part == PART_TEMPORAL ? module->temporal
+        .module = part == PART_SPATIAL ? module->spatial : part == PART_QUEUE ? module->queue
+        : part == PART_SHIFT || part == PART_TEMPORAL ? module->temporal
         : module->shader, .pName = "main", .pSpecializationInfo = &specialization}, // Each module's own entry
         .layout = pipeline->layout};
     return vkCreateComputePipelines(vulkan.device, module->cache, 1, &info, nullptr, &pipeline->parts[part]);
@@ -277,6 +288,7 @@ inline VkPipeline linkedPart(OptixPipeline pipeline, unsigned part) {
 
 inline OptixResult optixModuleDestroy(OptixModule module) {
     vkDestroyShaderModule(vulkan.device, module->shader, nullptr);
+    vkDestroyShaderModule(vulkan.device, module->spatial, nullptr);
     vkDestroyShaderModule(vulkan.device, module->queue, nullptr);
     vkDestroyShaderModule(vulkan.device, module->temporal, nullptr);
     vkDestroyPipelineCache(vulkan.device, module->cache, nullptr);

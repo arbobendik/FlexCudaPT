@@ -99,11 +99,20 @@ build/vulkan/shaders.h: src/shaders/renderer.slang src/shaders/renderer.h src/sh
 	src/shaders/flexkernels/bdpt/pathtracer.slang-module \
 	$(SLANGC)
 	mkdir -p build/vulkan
-	$(SLANGC) -warnings-disable 41035 -O2 -Isrc/shaders/flexkernels $< -target spirv -o build/vulkan/shaders.spv
-	$(SLANGC) -warnings-disable 41035 -O2 -DEXTENDED -Isrc/shaders/flexkernels $< -target spirv -o build/vulkan/extended.spv
+	$(SLANGC) -warnings-disable 41035 -O2 -Isrc/shaders/flexkernels $< -entry main -target spirv \
+		-o build/vulkan/shaders.spv
+	$(SLANGC) -warnings-disable 41035 -O2 -DEXTENDED -Isrc/shaders/flexkernels $< -entry main -target spirv \
+		-o build/vulkan/extended.spv
 	# With the derivatives of a caster's mapped normal, of scenes with one alone
-	$(SLANGC) -warnings-disable 41035 -O2 -DEXTENDED -DMAPPED_CASTERS -Isrc/shaders/flexkernels $< -target spirv \
-		-o build/vulkan/mapped.spv
+	$(SLANGC) -warnings-disable 41035 -O2 -DEXTENDED -DMAPPED_CASTERS -Isrc/shaders/flexkernels $< -entry main \
+		-target spirv -o build/vulkan/mapped.spv
+	# The spatial round alone, of each
+	$(SLANGC) -warnings-disable 41035 -O2 -Isrc/shaders/flexkernels $< -entry spatial -target spirv \
+		-o build/vulkan/spatial.spv
+	$(SLANGC) -warnings-disable 41035 -O2 -DEXTENDED -Isrc/shaders/flexkernels $< -entry spatial -target spirv \
+		-o build/vulkan/extended_spatial.spv
+	$(SLANGC) -warnings-disable 41035 -O2 -DEXTENDED -DMAPPED_CASTERS -Isrc/shaders/flexkernels $< -entry spatial \
+		-target spirv -o build/vulkan/mapped_spatial.spv
 	# The temporal round's count and queue alone, the second pipeline's, and its queued shifts and reuse alone, the
 	# third's: what each entry reaches
 	$(SLANGC) -warnings-disable 41035 -O2 -Isrc/shaders/flexkernels $< -entry queue -target spirv -o build/vulkan/queue.spv
@@ -118,7 +127,8 @@ build/vulkan/shaders.h: src/shaders/renderer.slang src/shaders/renderer.h src/sh
 		-entry bidirectional -target spirv -o build/vulkan/bdpt.spv
 	$(SLANGC) -warnings-disable 41035 -O2 -DEXTENDED -DBDPT_ENTRY -Isrc/shaders/flexkernels/bdpt \
 		-Isrc/shaders/flexkernels $< -entry bidirectional -target spirv -o build/vulkan/extended_bdpt.spv
-	{ $(foreach n,shaders extended mapped queue extended_queue temporal extended_temporal bdpt extended_bdpt, \
+	{ $(foreach n,shaders extended mapped spatial extended_spatial mapped_spatial queue extended_queue \
+		temporal extended_temporal bdpt extended_bdpt, \
 		$(call EMBED,build_$n_ptx,build/vulkan/$n.spv);) $(foreach n,start sweep, \
 		$(call EMBED,build_noise_$n_spv,src/shaders/flexkernels/noise-$n.spv);) } > $@
 	printf '#define build_standin_ptx build_shaders_ptx\n' >> $@ # Its own stand-in: Vulkan has no inlining to undo
