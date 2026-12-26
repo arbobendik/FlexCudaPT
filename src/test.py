@@ -9771,6 +9771,7 @@ told_own()
 # scene of fewer rows to a kept engine renders as one anew, the programs it kept made no source of them
 with tempfile.TemporaryDirectory() as natives:
     cache_was, os.environ['OPTIX_CACHE_PATH'], preferences.device = os.environ.get('OPTIX_CACHE_PATH'), natives, 'OPTIX'
+    runtime, os.environ['XDG_RUNTIME_DIR'] = os.environ.get('XDG_RUNTIME_DIR'), natives  # No other scene's helper there
     scene = opened('natives', (0, 0, 0))
     scene.camera = add(bpy.data.cameras.new('natives'), (0, 0, 2))
     scene.flex_samples, scene.flex_denoise, scene.flex_restir = 64, False, False
@@ -9811,6 +9812,8 @@ with tempfile.TemporaryDirectory() as natives:
     scene.render.use_persistent_data = False
     assert close(fewer, render()), 'natives over fewer rows'
     preferences.device = device
+    if runtime is None: del os.environ['XDG_RUNTIME_DIR']
+    else: os.environ['XDG_RUNTIME_DIR'] = runtime
     if cache_was is None: del os.environ['OPTIX_CACHE_PATH']
     else: os.environ['OPTIX_CACHE_PATH'] = cache_was
 
@@ -9921,6 +9924,7 @@ with tempfile.TemporaryDirectory() as natives:
 # is gone counts for nothing: its source is compiled again
 with tempfile.TemporaryDirectory() as natives:
     cache_was, os.environ['OPTIX_CACHE_PATH'], preferences.device = os.environ.get('OPTIX_CACHE_PATH'), natives, 'OPTIX'
+    runtime, os.environ['XDG_RUNTIME_DIR'] = os.environ.get('XDG_RUNTIME_DIR'), natives  # No other scene's helper there
     scene = opened('untranslated', (0, 0, 0))
     scene.camera = add(bpy.data.cameras.new('untranslated'), (0, 0, 2))
     scene.flex_samples, scene.flex_denoise, scene.flex_restir = 64, False, True
@@ -9959,6 +9963,8 @@ with tempfile.TemporaryDirectory() as natives:
         assert any(key.startswith(own) and at > since for key, at in after.items() if key in before), (
             'native by the second render', kept, mark, before, after, since)
     preferences.device = device
+    if runtime is None: del os.environ['XDG_RUNTIME_DIR']
+    else: os.environ['XDG_RUNTIME_DIR'] = runtime
     if cache_was is None: del os.environ['OPTIX_CACHE_PATH']
     else: os.environ['OPTIX_CACHE_PATH'] = cache_was
 
