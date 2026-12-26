@@ -1015,7 +1015,7 @@ with offscreen.bind():
     while viewport.__dict__.pop('redraw', False): viewport.view_draw(context, depsgraph)  # Until the sample limit
     drawn = numpy.array(gpu.state.active_framebuffer_get().read_color(0, 0, SIZE, SIZE, 4, 0, 'FLOAT').to_list())
     assert (viewport.texture.width, viewport.texture.height) == (SIZE, SIZE), 'viewport traced at its size, no DLSS'
-    # Slow samples are each shown as traced, quick ones four at a time, as are those whose paths regenerate
+    # Slow samples are each shown as traced, quick ones four at a time; frame 1 traces 1 sample and measures pace
     asked, seconds = [], 0.26
     def traced(width, height, sampling, launches, *view):
         asked.append(launches), time.sleep(launches * seconds)
@@ -1023,7 +1023,10 @@ with offscreen.bind():
     viewport.trace, viewport.pace = traced, 0
     for seconds, scene.flex_restir in (0.26, True), (0.26, True), (0.26, False), (0, True), (0, True):
         viewport.view_draw(context, depsgraph)
-    assert asked == [4, 1, 4 if viewport.device == 'OPTIX' else 1, 1, 4], ('samples a redraw', asked)
+    assert asked == [4, 1, 1, 1, 4], ('samples a redraw', asked)
+    viewport.texture, viewport.pace, asked, seconds = None, 0, [], 0.26
+    viewport.view_draw(context, depsgraph)
+    assert asked == [1] and viewport.pace >= module['SLOW_SAMPLE'], ('frame 1 pace', asked, viewport.pace)
     del viewport.trace, viewport.redraw
 assert numpy.allclose(drawn[:56, :, :3], pixels[:56], rtol=0.05, atol=0.01), 'viewport'
 # Light sampling passes through the cutout and emission it reaches is not added again: the cutout changes no light

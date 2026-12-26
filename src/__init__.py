@@ -20,6 +20,7 @@ SPHERE = [numpy.array((math.sqrt(1 - z * z) * math.cos(k * math.pi * (3 - math.s
     * math.sin(k * math.pi * (3 - math.sqrt(5))), z)) for k in range(64) for z in [1 - (2 * k + 1) / 64]]
 VIEWPORT_SAMPLES = 4  # Per redraw, one where a sample takes longer than SLOW_SAMPLE seconds
 SLOW_SAMPLE = 0.25
+VIEWPORT_YIELD = 0.015  # Seconds to yield between slow viewport samples so Blender's UI stays responsive
 RENDER_SAMPLES = 64  # At most, per update of a final render
 MOMENTS, MOMENT_SAMPLES = 64, 16  # Of a shutter a final render blurs over, more where each has so many samples
 SLOTS = 32  # Values a program keeps for reuse, as the shader's
@@ -3715,6 +3716,75 @@ viewports, yielding = weakref.WeakSet(), weakref.WeakSet()  # The viewports' eng
 takers = []  # The input and process of each renderer of the render they yielded to
 renderers = []  # Every renderer that may still run: its engine, weakly, and its process
 
+def _redraw(ref, reader=None):
+    if reader is not None: reader.yield_until = 0.0
+    if engine := ref(): engine.tag_redraw()
+
+class _ViewportReader:  # Reads viewport answers off the UI thread so view_draw() never stalls Blender
+    def __init__(self, engine, process, answers):
+        self.engine, self.process, self.answers = weakref.ref(engine), process, answers
+        self.lock = threading.Lock()
+        self.cond = threading.Condition(self.lock)
+        self.pending = self.result = self.done_key = self.yield_key = None
+        self.dirty, self.closed, self.yield_until = False, False, 0.0
+        threading.Thread(target=self._run, daemon=True).start()
+        weakref.finalize(engine, self.close)
+
+    def _run(self):
+        while True:
+            with self.cond:
+                while not self.closed and self.pending is None: self.cond.wait()
+                if self.closed: return
+                width, height, settings, start, key = self.pending
+            answer = self.answers.read(40)
+            lacking = self.answers.read(length) if len(answer) == 40 and (
+                length := struct.unpack('<I2f7I', answer)[-1]) else b''
+            elapsed = time.monotonic() - start
+            with self.cond:
+                self.pending, self.result = None, (answer, lacking, width, height, settings, elapsed, key)
+                eof, closed = len(answer) < 40, self.closed
+                self.cond.notify_all()
+            if not closed and not bpy.app.background:
+                bpy.app.timers.register(functools.partial(_redraw, self.engine), first_interval=0)
+            if eof or closed or self.engine() is None: return
+
+    def submit(self, *req):
+        with self.cond:
+            self.pending, self.dirty, self.done_key, self.yield_until = req, False, None, 0.0
+            self.cond.notify_all()
+
+    def mark_dirty(self):
+        with self.lock: self.dirty, self.done_key, self.yield_until = True, None, 0.0
+
+    def take(self):
+        with self.lock:
+            result, self.result = self.result, None
+            return result, self.pending is not None, self.dirty
+
+    def wait(self):
+        with self.cond:
+            while self.pending is not None and not self.closed: self.cond.wait()
+            result, self.result = self.result, None
+            return result
+
+    def close(self):
+        with self.cond: self.closed = True; self.cond.notify_all()
+
+def _finish_draw(self, context, depsgraph, scene, launched, sums, elapsed):
+    if sums is None:
+        self.visible, self.probe, self.edited = None, None, False
+        if reader := getattr(self, '_reader', None): reader.close(); self._reader = None
+        if self in yielding: return self.show(context, scene)
+        self.lacked = self.extent(context, depsgraph)
+        if self.lacking: bpy.app.timers.register(functools.partial(revive, weakref.ref(self)))
+        return False
+    if launched:
+        self.pace = elapsed / launched
+        pixels = (sums * (1 / self.count)).ravel()
+        self.texture = gpu.types.GPUTexture(sums.shape[1::-1], format='RGBA32F',
+            data=gpu.types.Buffer('FLOAT', len(pixels), pixels))
+    return True
+
 class Flex(bpy.types.RenderEngine):
     bl_idname = 'FLEX'
     bl_label = 'Flex'
@@ -3795,11 +3865,14 @@ class Flex(bpy.types.RenderEngine):
         self.shared = open(os.memfd_create('flex'), 'rb', 0)  # In memory file the renderer leaves its sums in
         self.mapped = None  # Its map as last read, kept while the sums' size holds: a new one faults its pages in anew
         # No renderer before restart(), as Blender makes engines to ask them the passes alone (update_render_passes)
-        self.process = self.lacking = None
+        self.process = self.lacking = self._reader = None
 
     # The engine keeps the renderer's pipes, taken off the Popen, kept for whether it still runs: once the engine drops
     # them, the renderer reads the end of its input and exits.
     def spawn(self):
+        if reader := getattr(self, '_reader', None): reader.close(); self._reader = None
+        if (requests := getattr(self, 'requests', None)) and hasattr(requests, 'closed') and not requests.closed:
+            requests.close()
         self.device = device()  # That of the renderer, which the preference may change since
         self.pace = 0  # Seconds a sample of the viewport's last redraw, none before
         self.lacking = None  # Once it stopped, the MiB of GPU memory the viewport's next one awaits, 0 for none
@@ -5125,16 +5198,16 @@ class Flex(bpy.types.RenderEngine):
             self.lensing, mirrored)))
         self.requests.flush()
 
-    def answer(self, width, height, settings):
+    def answer(self, width, height, settings, raw=None):
         # Launches, memory, the denoising run, the view's samples run regenerating, those in waves, the wave modules
         # begun, the samples that reused reservoirs, all it has, the bytes of what the compiler said of a program of the
         # scene's own that failed, and its sums; none if the renderer stopped, which fails the render
-        answer = self.answers.read(40)
+        answer, lacking = (self.answers.read(40), None) if raw is None else raw
         if len(answer) < 40: return self.stopped(answer)
         launched, *self.memory, denoised, self.regenerated, self.waved, self.wave_modules, self.temporals, \
             self.count, length = struct.unpack('<I2f7I', answer)
         if length: self.report({'WARNING'}, "Flex: a program of the scene's own doesn't compile, so a built-in one draws "
-            + 'in its place, slower: ' + self.answers.read(length).decode(errors='replace'))
+            + 'in its place, slower: ' + (self.answers.read(length) if lacking is None else lacking).decode(errors='replace'))
         shown = settings[-2:]  # The output's size, DLSS's upscaled; the traced where the renderer could not start DLSS,
         if denoised != settings[5]:  # which it then ran none of
             global dlss
@@ -5325,42 +5398,74 @@ class Flex(bpy.types.RenderEngine):
                 depsgraph.updates)
             return
         self.restart()
+        if reader := getattr(self, '_reader', None): reader.mark_dirty()
         configured = settings(depsgraph.scene, True, self.device, context.region.width, context.region.height)
         self.denoising, self.manifold = configured[5], configured[12]
         self.facing = context.region_data.view_matrix.determinant() < 0
         with Reported(self): self.start(depsgraph, True)  # A viewport's engine is kept
 
-    def view_draw(self, context, depsgraph):  # Draws the viewport's view, after a few more samples while it lacks any
+    def view_draw(self, context, depsgraph):  # Draws the viewport's view, non-blocking on interactive UI
         if self in yielding: return self.show(context, depsgraph.scene)
         if self.visible is None: return  # No scene piped to trace
         if (context.region_data.view_matrix.determinant() < 0) != self.upended:  # In or out of a mirrored camera's view
             self.view_update(context, depsgraph)  # without an update from Blender: the scene's programs turned over
             if self.visible is None: return
-        region = context.region
-        scene = depsgraph.scene
+        region, scene = context.region, depsgraph.scene
         camera = context.space_data.camera if context.region_data.view_perspective == 'CAMERA' else None
+        cam_eval = camera.evaluated_get(depsgraph) if camera else None
         # Traced below its size by DLSS's factor
         shown = settings(scene, True, self.device, region.width, region.height)
         factor = [*UPSCALES.values()][shown[-3]]
+        w, h = max(1, int(region.width / factor)), max(1, int(region.height / factor))
+        samp = sampling(scene, True, True)
+        view_matrix, window_matrix = context.region_data.view_matrix, context.region_data.window_matrix
+        view_inv, clip_end = view_matrix.inverted(), context.space_data.clip_end
+        launches = 1 if not self.texture or self.pace >= SLOW_SAMPLE else VIEWPORT_SAMPLES
+        if 'trace' in vars(self):  # Mocked trace path in unit tests
+            start = time.monotonic()
+            launched, sums = self.trace(w, h, samp, launches, shown, view_inv, window_matrix, cam_eval, clip_end)
+            if not _finish_draw(self, context, depsgraph, scene, launched, sums, time.monotonic() - start): return
+            if launched: self.tag_redraw()
+            return self.show(context, scene)
+        reader = getattr(self, '_reader', None)
+        if reader is None or reader.process is not self.process or reader.closed:
+            if reader is not None: reader.close()
+            reader = self._reader = _ViewportReader(self, self.process, self.answers)
+        cam_key = (cam_eval.data.clip_end, lens(cam_eval), panorama(cam_eval, w, h, getattr(self, 'lensing', 0),
+            view_matrix.determinant() < 0)) if cam_eval else None
+        key = (w, h, samp, shown, tuple(v for row in view_matrix for v in row),
+            tuple(v for row in window_matrix for v in row), clip_end, cam_key)
+        if bpy.app.background:  # Headless tests have no timer loop: wait on the same reader thread
+            start = time.monotonic()
+            self.ask(w, h, samp, launches, shown, view_inv, window_matrix, cam_eval, clip_end)
+            reader.submit(w, h, shown, start, key)
+            answer, lacking, rw, rh, rset, elapsed, _ = reader.wait()
+            launched, sums = self.answer(rw, rh, rset, (answer, lacking))
+            if not _finish_draw(self, context, depsgraph, scene, launched, sums, elapsed): return
+            if launched: self.tag_redraw()
+            return self.show(context, scene)
+        completed, busy, dirty = reader.take()
+        just_finished, req_key, launched = False, None, 0
+        if completed is not None:
+            answer, lacking, rw, rh, rset, elapsed, req_key = completed
+            launched, sums = self.answer(rw, rh, rset, (answer, lacking))
+            if not _finish_draw(self, context, depsgraph, scene, launched, sums, elapsed): return
+            just_finished = True
+        if busy: return self.show(context, scene)
+        if just_finished:
+            if not launched and not dirty and key == req_key:
+                reader.done_key = key
+                return self.show(context, scene)
+            if self.pace >= SLOW_SAMPLE and not dirty and key == req_key:
+                reader.yield_key, reader.yield_until = key, time.monotonic() + VIEWPORT_YIELD
+                bpy.app.timers.register(functools.partial(_redraw, weakref.ref(self), reader), first_interval=VIEWPORT_YIELD)
+                return self.show(context, scene)
+        if not dirty and (key == reader.done_key or key == reader.yield_key and time.monotonic() < reader.yield_until):
+            return self.show(context, scene)
         start = time.monotonic()
-        # Without ReSTIR on OptiX still four: paths regenerate over a redraw's samples, which a single one can't
-        slow = self.pace >= SLOW_SAMPLE and (shown[0] or self.device != 'OPTIX')
-        launched, sums = self.trace(max(1, int(region.width / factor)), max(1, int(region.height / factor)),
-            sampling(scene, True, True), 1 if slow else VIEWPORT_SAMPLES, shown,
-            context.region_data.view_matrix.inverted(), context.region_data.window_matrix,
-            camera.evaluated_get(depsgraph) if camera else None, context.space_data.clip_end)
-        if sums is None:  # Stopped: nothing to trace until a renderer is started
-            self.visible, self.probe, self.edited = None, None, False
-            if self in yielding: return self.show(context, scene)
-            self.lacked = self.extent(context, depsgraph)
-            if self.lacking: bpy.app.timers.register(functools.partial(revive, weakref.ref(self)))
-            return
-        if launched:
-            if self.texture: self.pace = (time.monotonic() - start) / launched  # Past the first, which awaits the scene
-            pixels = (sums * (1 / self.count)).ravel()
-            self.texture = gpu.types.GPUTexture(sums.shape[1::-1], format='RGBA32F',
-                data=gpu.types.Buffer('FLOAT', len(pixels), pixels))
-            self.tag_redraw()
+        launches = 1 if not self.texture or self.pace >= SLOW_SAMPLE else VIEWPORT_SAMPLES
+        self.ask(w, h, samp, launches, shown, view_inv, window_matrix, cam_eval, clip_end)
+        reader.submit(w, h, shown, start, key)
         self.show(context, scene)
 
     def show(self, context, scene):  # The last picture traced, if any
