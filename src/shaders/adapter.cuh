@@ -984,7 +984,16 @@ static __device__ unsigned fcptPartingTurn(unsigned k) {
     const unsigned s = k - (hookScene().frame - hookScene().sample) * hookScene().settings.paths;
     return s % 4 == 0 ? s / 4 : NONE;
 }
-static __device__ void fcptAddParting(int2 p, float4 parting) { addTo(partings(), p, parting); }
+// A pixel whose colours part widely, its paths each of one wavelength whole in the first sum: its turns, none, below 0 from
+// a trial path before the view's first sample on; none of a view of passes or a transparent film, which it would tell of
+static __device__ bool fcptPartingTrial() {
+    return used(DISPERSION) && !used(PASSED) && !used(FILM) && !hookScene().sample && !LATER;
+}
+static __device__ void fcptTellWide(int2 p) { partings()[pixelIndex(p)].w = -1; }
+static __device__ bool fcptPartsWide(unsigned pixel) { return partings()[pixel].w < 0; }
+static __device__ void fcptAddParting(int2 p, float4 parting) {
+    if (!fcptPartsWide(pixelIndex(p))) addTo(partings(), p, parting);
+}
 static __device__ unsigned fcptQueuedShifts(unsigned index) { return hookScene().queue[index]; }
 // Path regeneration: a launch's items, each thread's own pixel's the first, the next taken by the queue's first word,
 // which counts from the threads; each item's colour stored for the gather kernel to add in sample order
@@ -995,7 +1004,8 @@ static __device__ unsigned fcptTakeItem() {
 }
 static __device__ void fcptStorePathColor(unsigned item, float4 color) { hookScene().regenerated[item] = color; }
 static __device__ void fcptStoreParting(unsigned item, float4 parting) { // Past the items' colours
-    hookScene().regenerated[hookScene().items + item] = parting;
+    const bool whole = fcptPartsWide(item % (hookScene().width * hookScene().height));
+    hookScene().regenerated[hookScene().items + item] = whole ? make_float4(0, 0, 0, 0) : parting;
 }
 #ifdef WAVE_MODULE
 // A wave path's state, at its index in states of the walk's own size, and its key, alone where the path ended
