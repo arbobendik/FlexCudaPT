@@ -11815,3 +11815,70 @@ def many_samples():
         assert abs(off).max() < 5e-5, ('many samples', preferences.device, off)
     bpy.context.window.scene, preferences.device = shown, kept
 many_samples()
+
+# A sun of half a degree in a black sky, through water whose noise's bump leaves its caustics to paths: fog under it, seen
+# level, and a matte floor, by High Fidelity Caustics of the light one scattering brings, within 3 %, and of less noise
+# than its mean, where paths that meet the sun by chance have 28 times it, on both backends
+# A ray leaves the water by sin(i) = n sin(t), T of its light let through, of its radiance as Flex's paths have it, which
+# keep it across the face: E = L W T cos(i) / n^2 on a level face, W the sun's solid angle, L its radiance
+# The floor, of albedo a: a / PI E. Fog of extinction s, scattering c, at depth D, up to 30 units on:
+# c / s p(mu) E / cos(t) exp(-s D / cos(t)) (1 - exp(-30 s))
+def rippled_sun():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    n, i, c, s, g, depth = 1.333, math.radians(35), 0.1, 0.3, 0.6, 2
+    scene = opened('ripples', (0, 0, 0))
+    scene.flex_restir, scene.flex_manifold, scene.cycles.volume_bounces, scene.cycles.diffuse_bounces = False, True, 1, 1
+    y, x = numpy.mgrid[:1024, :2048]
+    height, around = ((y + 0.5) / 1024 - 0.5) * math.pi, (0.5 - (x + 0.5) / 2048) * 2 * math.pi
+    disc = numpy.cos(height) * numpy.sin(around) * math.sin(i) + numpy.sin(height) * math.cos(i) > math.cos(math.radians(
+        0.5))
+    tree = scene.world.node_tree
+    picture = tree.nodes.new('ShaderNodeTexEnvironment')
+    picture.image = bpy.data.images.new('ripples', 2048, 1024, float_buffer=True, is_data=True)
+    picture.image.pixels.foreach_set(numpy.dstack([disc * 1e4] * 3 + [numpy.ones(disc.shape)]).astype('f').ravel())
+    tree.links.new(picture.outputs['Color'], tree.nodes['Background'].inputs['Color'])
+    nodes, links = (tree := water(shape('ripples water', lambda bm: bmesh.ops.create_grid(bm, size=30), (0, 0, 0.01)))
+        ).nodes, tree.links
+    nodes['Principled BSDF'].inputs['Roughness'].default_value = 0.05
+    nodes['Principled BSDF'].inputs['Base Color'].default_value = (1, 1, 1, 1)
+    noise, bump = nodes.new('ShaderNodeTexNoise'), nodes.new('ShaderNodeBump')
+    for name, value in (('Scale', 14), ('Detail', 6)): noise.inputs[name].default_value = value
+    for name, value in (('Strength', 0.08), ('Distance', 0.004)): bump.inputs[name].default_value = value
+    links.new(nodes.new('ShaderNodeTexCoord').outputs['Object'], noise.inputs['Vector'])
+    links.new(noise.outputs[0], bump.inputs['Height'])
+    links.new(bump.outputs['Normal'], nodes['Principled BSDF'].inputs['Normal'])
+    t = math.asin(math.sin(i) / n)
+    passed = 1 - (math.sin(i - t) ** 2 / math.sin(i + t) ** 2 + math.tan(i - t) ** 2 / math.tan(i + t) ** 2) / 2
+    lit = 1e4 * (disc * numpy.cos(height)).sum() * (math.pi / 1024) ** 2 * passed * math.cos(i) / n ** 2
+    phase = (1 - g * g) / (4 * math.pi * (1 + g * g) ** 1.5)  # Across the view, mu = 0
+    dues = {'floor': 0.8 / math.pi * lit, 'fog': c / s * phase * lit / math.cos(t) * math.exp(-s * depth / math.cos(t))
+        * (1 - math.exp(-30 * s))}
+    floor = shape('ripples floor', lambda bm: bmesh.ops.create_grid(bm, size=30), (0, 0, -depth)).id_data
+    diffuse = floor.nodes.new('ShaderNodeBsdfDiffuse')
+    diffuse.inputs['Color'].default_value = (0.8, 0.8, 0.8, 1)
+    floor.links.new(diffuse.outputs[0], floor.nodes['Material Output'].inputs['Surface'])
+    scene.camera = add(bpy.data.cameras.new('ripples'), (0, 0, -1), (0.3, 0, 0))
+    scene.camera.data.angle = 1.2  # Wide: the ripples focus and thin the sun over some centimetres
+    for name, due in dues.items():
+        if name == 'fog':
+            bpy.data.objects.remove(bpy.data.objects['ripples floor'])
+            fog = shape('ripples fog', lambda bm: bmesh.ops.create_cube(bm, size=60), (0, 0, -30)).id_data
+            both, take, spread = [fog.nodes.new('ShaderNode' + kind) for kind in ('AddShader', 'VolumeAbsorption',
+                'VolumeScatter')]
+            take.inputs['Color'].default_value, take.inputs['Density'].default_value = (0, 0, 0, 1), s - c
+            for key, value in (('Color', (1, 1, 1, 1)), ('Density', c), ('Anisotropy', g)):
+                spread.inputs[key].default_value = value
+            fog.links.new(take.outputs[0], both.inputs[0]), fog.links.new(spread.outputs[0], both.inputs[1])
+            fog.links.new(both.outputs[0], fog.nodes['Material Output'].inputs['Volume'])
+            fog.links.remove(fog.nodes['Material Output'].inputs['Surface'].links[0])
+            scene.camera.location, scene.camera.rotation_euler = (0, 0, -depth), (math.pi / 2, 0, -math.pi / 2)
+            scene.camera.data.angle = 0.05
+        for preferences.device in ('OPTIX', 'VULKAN'):
+            pixels = render().mean(-1)
+            print('RIPPLED SUN', preferences.device, name, 'over due', pixels.mean() / due, 'noise', pixels.std()
+                / pixels.mean(), flush=True)
+            assert abs(pixels.mean() / due - 1) < 0.03 and pixels.std() < pixels.mean(), ('rippled sun', name,
+                preferences.device, pixels.mean(), due, pixels.std())
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+rippled_sun()
