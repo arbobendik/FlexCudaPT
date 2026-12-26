@@ -6898,6 +6898,7 @@ preferences.device = 'OPTIX'
 # against another type's directions, or mirrored left to right (flip)
 def fisheye_row(kind, against=None, flip=False, width=64, height=64, **settings):
     lens.panorama_type, lens.shift_x, lens.shift_y, lens.sensor_fit = kind, 0, 0, 'AUTO'
+    for k in range(5): lens.property_unset(f'fisheye_polynomial_k{k}')  # Of the row before
     scene.render.resolution_x, scene.render.resolution_y = width, height
     for name, value in settings.items(): setattr(lens, name, value)
     bpy.ops.render.render(scene=scene.name, write_still=True)
