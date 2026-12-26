@@ -208,7 +208,9 @@ inline void saveCache(OptixModule module) {
     if (lock >= 0) close(lock);
 }
 
-inline VkResult compiled(OptixPipeline pipeline, unsigned part) { // Its part's pipeline, made
+// Its part's pipeline, made; found: only if the cache holds it, VK_PIPELINE_COMPILE_REQUIRED if not
+inline VkResult compiled(OptixPipeline pipeline, unsigned part, bool found = false) {
+    if (found && !vulkan.asksCache) return VK_PIPELINE_COMPILE_REQUIRED;
     const OptixModule module = pipeline->module;
     // The module's op mask as renderer.slang's OPS0 and OPS1, and the part
     struct { Params params; unsigned part; } constants{module->params, part};
@@ -216,7 +218,7 @@ inline VkResult compiled(OptixPipeline pipeline, unsigned part) { // Its part's 
     const VkSpecializationInfo specialization{3, entries, sizeof(constants), &constants};
     const VkComputePipelineCreateInfo info{.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
         .flags = VkPipelineCreateFlags(part == PART_INITIAL && module->tiled ? VK_PIPELINE_CREATE_DISPATCH_BASE_BIT
-        : 0),
+        : 0) | (found ? VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT : 0),
         .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT,
         .module = part == PART_QUEUE ? module->queue : part == PART_SHIFT || part == PART_TEMPORAL ? module->temporal
         : module->shader, .pName = "main", .pSpecializationInfo = &specialization}, // Each module's own entry
@@ -246,6 +248,9 @@ inline OptixResult optixPipelineCreate(OptixDeviceContext, const OptixPipelineCo
     if (!module->bidirectional) for (const std::string& parts : {std::string{'0' + PART_SPATIAL},
         std::string{'0' + PART_SHIFT}, std::string{'0' + PART_TEMPORAL}, std::string{'0' + PART_BESIDE,
         '0' + PART_QUEUE}}) { // The two that take no time by one
+        // None for what the cache holds: its start alone, a device of its own, would keep a picture waiting
+        if (std::all_of(parts.begin(), parts.end(), [&](char part) {
+            return compiled(*pipeline, part - '0', true) == VK_SUCCESS; })) continue;
         const std::string words[] = {std::to_string(module->params.ops[0]), std::to_string(module->params.ops[1]),
             std::to_string(module->key)};
         const char* args[] = {"renderer", "compile", words[0].c_str(), words[1].c_str(), module->extended ? "1" : "0",
@@ -259,6 +264,7 @@ inline OptixResult optixPipelineCreate(OptixDeviceContext, const OptixPipelineCo
             for (const char part : parts) (*pipeline)->helpers[part - '0'] = helper;
         posix_spawn_file_actions_destroy(&files);
     }
+    if (!module->bidirectional && compiled(*pipeline, PART_INITIAL, true) == VK_SUCCESS) return OPTIX_SUCCESS;
     if (compiled(*pipeline, PART_INITIAL)) return OPTIX_ERROR_PIPELINE_LINK_ERROR;
     saveCache(module);
     return OPTIX_SUCCESS;
