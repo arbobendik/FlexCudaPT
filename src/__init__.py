@@ -4244,7 +4244,7 @@ class Flex(bpy.types.RenderEngine):
                 return 'BUMP', *(bake(part, memo) for part in (normal, height, first, second, factors))
             return 'BUMP', bake(normal, memo), height, first, second, bake(factors, memo)
         # Counted, then emitted keeping what it uses again, its colors associated as in the surface reads, its units
-        manifold = self.manifold  # Bound as a plain int so program()'s closure never keeps self alive in a cycle
+        manifold = getattr(self, 'manifold', 0)  # Bound as a plain int so program()'s closure never keeps self alive
         def program(surface, reads=None, cut=not moved, emitted=True, prefix=(), shut=True):  # baked, but in an update
             # of moves: its bakes the last's; with emitted false only cut; prefix the steps it starts with, shut where
             # its closures are all opaque
