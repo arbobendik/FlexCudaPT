@@ -2308,11 +2308,7 @@ struct VkScene : IScene {
         if (share > 0) clearSamples()[index(initialPixel)] += share * launchShare();
         return true;
     }
-#ifdef BDPT_ENTRY // Untested there yet: chance hits bring what is seen past smooth glass alone
-    [ForceInline] bool manifoldUsed() { return false; }
-#else
     [ForceInline] bool manifoldUsed() { return used(MANIFOLD); }
-#endif
     [ForceInline] bool passUsed() { return used(PASSED); }
     float3x3 worldNormals(uint instance_index, uint triangle_index) {
         const Corners normal = cornerNormals(scene.normals, scene.instances[instance_index], triangle_index);

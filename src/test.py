@@ -11874,7 +11874,7 @@ def seen_caustic():
         add(lamp, (0.5, 0.3, 3))
         scene.camera = add(bpy.data.cameras.new('seen caustic'), (0, -0.9, 1.9), (math.atan2(0.9, 1.6), 0, 0))
         scene.camera.data.angle = 0.3
-        for preferences.device in ('OPTIX',):
+        for preferences.device in ('OPTIX', 'VULKAN'):
             seen = {}
             for scene.flex_light_paths, scene.flex_manifold in ((False, True), (True, False), (True, True)):
                 seen[scene.flex_light_paths, scene.flex_manifold] = render()
@@ -11887,7 +11887,7 @@ def seen_caustic():
                 noises)
         if abbe: continue
         scene.camera.location, scene.camera.rotation_euler = (3, 0, 2), (0, 0, 0)  # Past the slab's edge
-        for preferences.device in ('OPTIX',):
+        for preferences.device in ('OPTIX', 'VULKAN'):
             beside = []
             for scene.flex_manifold in (False, True): beside.append(render())
             unlike = (beside[0] != beside[1]).any(2).mean()
