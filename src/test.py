@@ -11931,3 +11931,55 @@ def seen_caustic():
                 preferences.device, unlike)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 seen_caustic()
+
+# Glass that parts light widely before bright bars, a pixel's wavelength taken at its first facet where its last paths
+# parted too wide (gather.cu), which regenerating launches alone know: the picture's colours are those of launches of two
+# paths a pixel, which never regenerate, in each eighth of it, and no noisier. Waves and single launches of one path are as
+# those: such a picture hangs on how it was launched by its noise alone, not by its mean. Each tile's difference over its
+# own pixels' noise has a mean square of 1 where noise is all there is, of 192 tiles and colours within 0.1: 1.5 is 5 SD
+def foreseen_parting():
+    global scene
+    shown, kept, device, was, told = scene, bpy.context.window.scene, preferences.device, flex.Flex.answer, []
+    def answered(self, *args, **named):  # Each answer's samples regenerated
+        result = was(self, *args, **named)
+        told.append(self.regenerated)
+        return result
+    scene, preferences.device = opened('foreseen parting', (0.1, 0.1, 0.1)), 'OPTIX'
+    scene.flex_restir, scene.flex_denoise = False, False
+    ball = shape('foreseen ball', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=64, v_segments=32, radius=1),
+        (0, 0, 0))
+    for name, value in (('Transmission Weight', 1), ('Roughness', 0), ('IOR', 1.5), ('Transmission Dispersion Scale', 1),
+            ('Transmission Dispersion Abbe Number', 5)):
+        ball.inputs[name].default_value = value
+    bpy.data.meshes['foreseen ball'].shade_smooth()
+    for k in range(5):
+        bar = shape(f'foreseen bar {k}', lambda bm: bmesh.ops.create_grid(bm, size=1), (k - 2, 0, -3))
+        bpy.data.objects[f'foreseen bar {k}'].scale = 0.15, 6, 1
+        bar.inputs['Emission Color'].default_value, bar.inputs['Emission Strength'].default_value = (1, 1, 1, 1), 4
+    scene.camera = add(bpy.data.cameras.new('foreseen parting'), (0, 0, 4))
+    scene.camera.data.angle, flex.Flex.answer, seen = 0.45, answered, {}
+    os.environ['FLEX_WAVE'], scene.render.use_persistent_data, began = 'off', True, time.time()  # Regenerating, or alone
+    while not told or told[-1] < scene.flex_samples / 2:  # Until the renderer kept has its module
+        assert time.time() - began < 120, ('foreseen parting module', told[-1:])
+        render()
+    for scene.flex_paths, scene.flex_samples in ((1, 16384), (2, 8192), (1, 256), (2, 128)):
+        told.clear()
+        seen[scene.flex_paths, scene.flex_samples] = render()
+        print('FORESEEN', scene.flex_paths, scene.flex_samples, 'regenerated', told[-1], 'mean', seen[scene.flex_paths,
+            scene.flex_samples].mean((0, 1)), flush=True)
+        assert (told[-1] > 0.5 * scene.flex_samples) == (scene.flex_paths == 1), ('foreseen parting launches', told[-1])
+    del os.environ['FLEX_WAVE']
+    scene.render.use_persistent_data = False
+    flex.Flex.answer, scene, bpy.context.window.scene, preferences.device = was, shown, kept, device
+    tiles = lambda image: image.reshape(8, len(image) // 8, 8, len(image) // 8, 3).mean((1, 3))
+    foreseen, plain, edge = seen[1, 16384], seen[2, 8192], SIZE // 8
+    off = foreseen - plain
+    spread = tiles((off - numpy.kron(tiles(off), numpy.ones((edge, edge, 1)))) ** 2) / (edge ** 2 - 1)
+    apart = (tiles(off) ** 2 / numpy.maximum(spread, 1e-14)).mean()
+    noise = [numpy.sqrt(((seen[way] - (foreseen + plain) / 2) ** 2).mean((0, 1))) for way in ((1, 256), (2, 128))]
+    print('FORESEEN tiles apart by', apart, 'of their noise squared, at most', numpy.abs(tiles(foreseen) / tiles(plain) - 1)
+        .max(), 'noise', *noise, flush=True)
+    assert numpy.allclose(foreseen.mean((0, 1)), plain.mean((0, 1)), rtol=0.003) and apart < 1.5, ('foreseen parting',
+        foreseen.mean((0, 1)), plain.mean((0, 1)), apart)
+    assert (noise[0] < 1.1 * noise[1]).all(), ('foreseen parting noise', noise)
+foreseen_parting()
