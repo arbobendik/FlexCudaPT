@@ -96,7 +96,7 @@ build/renderer-vulkan: src/main.cpp src/loader.h src/environment.h src/shaders/r
 # Under the name of the PTX, which the host loads; shading fills its program's stack before reading it
 build/vulkan/shaders.h: src/shaders/renderer.slang src/shaders/renderer.h src/shaders/flexkernels/pathtracer.slang-module \
 	src/shaders/flexkernels/noise-start.spv src/shaders/flexkernels/noise-sweep.spv \
-	src/shaders/flexkernels/bdpt/pathtracer.slang-module \
+	src/shaders/flexkernels/bdpt/pathtracer.slang-module src/vulkan/returns.py \
 	$(SLANGC)
 	mkdir -p build/vulkan
 	$(SLANGC) -warnings-disable 41035 -O2 -Isrc/shaders/flexkernels $< -target spirv -o build/vulkan/shaders.spv
@@ -118,6 +118,8 @@ build/vulkan/shaders.h: src/shaders/renderer.slang src/shaders/renderer.h src/sh
 		-entry bidirectional -target spirv -o build/vulkan/bdpt.spv
 	$(SLANGC) -warnings-disable 41035 -O2 -DEXTENDED -DBDPT_ENTRY -Isrc/shaders/flexkernels/bdpt \
 		-Isrc/shaders/flexkernels $< -entry bidirectional -target spirv -o build/vulkan/extended_bdpt.spv
+	python3 src/vulkan/returns.py $(foreach n,shaders extended mapped queue extended_queue temporal \
+		extended_temporal bdpt extended_bdpt,build/vulkan/$n.spv)
 	{ $(foreach n,shaders extended mapped queue extended_queue temporal extended_temporal bdpt extended_bdpt, \
 		$(call EMBED,build_$n_ptx,build/vulkan/$n.spv);) $(foreach n,start sweep, \
 		$(call EMBED,build_noise_$n_spv,src/shaders/flexkernels/noise-$n.spv);) } > $@
