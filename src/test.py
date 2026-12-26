@@ -5600,8 +5600,11 @@ link(bump.outputs['Normal'], diffuse.inputs['Normal'])
 link(diffuse.outputs['BSDF'], tree.get_output_node('CYCLES').inputs['Surface'])
 Viewport.engine.start(types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0),
     bpy.context.evaluated_depsgraph_get())
-pixels = render()
-assert numpy.isfinite(pixels).all() and pixels.mean() > 0, 'values a program keeps for reuse'
+seen = [render() for preferences.device in ('OPTIX', 'VULKAN')]
+preferences.device, desks = device, numpy.array(seen)[:, 16:48, 16:48]  # The desk alone, off the sky about it
+print('SLOTS', desks.mean((1, 2)), numpy.ptp(desks, (1, 2)), flush=True)
+assert numpy.isfinite(seen).all() and desks.min() > 0 and numpy.ptp(desks, (1, 2)).min() > 0.01 and numpy.allclose(
+    *desks.mean((1, 2)), atol=2e-3), 'values a program keeps for reuse'
 
 # Values kept past the slots: 32 parts of a noise of the camera's point, which nothing bakes, summed into a height
 # displacing by bump and summed again, the other way round, into the base color, live from the normal's bump, emitted
