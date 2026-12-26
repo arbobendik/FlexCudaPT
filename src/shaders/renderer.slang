@@ -1963,11 +1963,14 @@ float depthOf(Scene* scene, Domain dom) {
     }
     return 0;
 }
-// Whether a shadow ray is blocked; transmitted: the light passing its occluders and media
-[noinline] bool occluded(Scene* scene, float3 from, float3 toward, float left, inout Medium medium, inout uint2 filling,
-    inout uint state, Ray ray, out float3 transmitted, uint skip = NONE, uint rays = SHADOWS, uint veils = 0) {
-    const uint veil = used(VEILED) ? veils : 0; // Bits of opaque: past what has none of them
-    const bool castless = used(SHADOWLESS) && rays == 0;
+// Whether a shadow ray is blocked; transmitted: the light passing its occluders and media. PAST: past what is hidden
+// from the kinds of rays in veils alone, a function of its own: told apart by veils as it runs, NVIDIA's driver never
+// came back from a soft lamp's light past a hidden body with a volume in a fog that varies (Xid 109)
+[noinline] bool occluded<let PAST : bool>(Scene* scene, float3 from, float3 toward, float left, inout Medium medium,
+    inout uint2 filling, inout uint state, Ray ray, out float3 transmitted, uint skip = NONE, uint rays = SHADOWS,
+    uint veils = 0) {
+    const uint veil = PAST ? veils : 0; // Bits of opaque: past what has none of them
+    const bool castless = !PAST && used(SHADOWLESS) && rays == 0;
     const uint mask = veil != 0 ? VEILS : castless ? SHADOWS : rays;
     bool entered = false;
     float before = 0, at = 0, occluder, layers = 0; // Those passed, each a transparent pass to the next
@@ -2213,8 +2216,8 @@ struct VkScene : IScene {
         Medium medium = NO_MEDIUM;
         uint2 filling = uint2(NONE, NONE);
         uint state = random_state;
-        return occluded(scene, ray.origin, ray.unit_direction, l, medium, filling, state, Ray(lobe == LOBE_NONE, false,
-            lobe, float(depth), 0.0f), transmitted, NONE, SHADOWS, VEIL << kind / 6) ? float3(0) : transmitted;
+        return occluded<true>(scene, ray.origin, ray.unit_direction, l, medium, filling, state, Ray(lobe == LOBE_NONE,
+            false, lobe, float(depth), 0.0f), transmitted, NONE, SHADOWS, VEIL << kind / 6) ? float3(0) : transmitted;
     }
     // Whether a ray starts within a body, a medium's or a transmitting one, hidden from its kind: the first face of such
     // a one along it is left
@@ -2243,7 +2246,7 @@ struct VkScene : IScene {
         Medium medium = Medium(float3(0, 0, 0), extinction);
         uint2 fill = filling;
         uint state = random_state;
-        return occluded(scene, ray.origin, ray.unit_direction, POW32, medium, fill, state, Ray(kind == 0
+        return occluded<false>(scene, ray.origin, ray.unit_direction, POW32, medium, fill, state, Ray(kind == 0
             && lobe == LOBE_NONE, false, kind == 0 ? lobe : sampled, float(depth), length, width), transmitted, NONE,
             kind == 0 ? SHADOWS : seen(kind) & ~LAMPED) ? float3(0) : transmitted;
     }
@@ -2258,7 +2261,7 @@ struct VkScene : IScene {
 #ifdef BDPT_ENTRY // Bidirectional tracing's inner edges, whose surfaces pass them as a path's ray, as SMS's segments
         if ((lobe & LOBE_PASSING) != 0) lobe &= ~LOBE_PASSING, mask = 255 & ~LAMPED;
 #endif
-        return occluded(scene, ray.origin, ray.unit_direction, l, medium, fill, state,
+        return occluded<false>(scene, ray.origin, ray.unit_direction, l, medium, fill, state,
             Ray(lobe == LOBE_NONE, false, lobe, float(depth), length, width), transmitted,
             left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, light.instance_index != NONE
             && (scene.materials[lightSlot(light)].opaque & 4) != 0 ? 0 : mask) ? float3(0, 0, 0)
@@ -2411,7 +2414,7 @@ struct VkScene : IScene {
         if (used(VEILED))  // By the kind of its ray, x's lobes taken for diffuse ones; to a light by the shadow rays' switch
             mask = seen(left.instance_index != NONE ? lobe == LOBE_REFRACT ? 12 : 6 : surface ? 0 : 18) & ~LAMPED
                 | (light.instance_index != NONE ? SHADOWS : 0);
-        const bool blocked = occluded(scene, ray.origin, ray.unit_direction, l, medium, filling, state,
+        const bool blocked = occluded<false>(scene, ray.origin, ray.unit_direction, l, medium, filling, state,
             Ray(lobe == LOBE_NONE, false, lobe, float(depth), length, width), transmitted,
             left.instance_index != NONE ? key(scene, nativeHit(left)) : NONE, mask);
         extinction = medium.extinction;
