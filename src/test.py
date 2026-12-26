@@ -6305,7 +6305,8 @@ scene = opened('frames')
 scene.camera = add(bpy.data.cameras.new('frames'), (0, 0, 2))
 scene.flex_samples, scene.flex_restir, scene.flex_denoise = 16, False, False  # No reservoirs carried between frames
 scene.frame_start, scene.frame_end = 1, 2
-bpy.context.preferences.edit.keyframe_new_interpolation_type = 'CONSTANT'
+edit = bpy.context.preferences.edit
+interpolation, edit.keyframe_new_interpolation_type = edit.keyframe_new_interpolation_type, 'CONSTANT'
 tinted = [plane(name, x, y, 0.8) for name, x, y in (('moving', -0.5, 0.5), ('tinted', 0.5, 0.5),
     ('bending', -0.5, -0.5), ('leaving', 0.5, -0.5), ('arriving', 0.5, -0.5))][1]
 lamp = add(bpy.data.lights.new('lamp', 'POINT'), (0, 0, 1))
@@ -6348,7 +6349,8 @@ jobs = ((lambda: (keys(bpy.data.objects['moving'], 'location', (-0.5, 0.5, 0), (
         keys(bpy.data.objects['leaving'], 'hide_render', False, True),
         keys(bpy.data.objects['arriving'], 'hide_render', True, False)), flex.SCENE))
 for preferences.device, (animate, expected) in ((on, job) for job in jobs for on in ('OPTIX', 'VULKAN')):
-    for animated in (*bpy.data.objects, *bpy.data.materials, *bpy.data.lights, *bpy.data.shape_keys):
+    for animated in (*bpy.data.objects, *bpy.data.lights, *bpy.data.shape_keys, *(
+            tree for material in bpy.data.materials for tree in (material, material.node_tree) if tree)):
         animated.animation_data_clear()  # The last job's values held, unanimated
     animate()
     fresh = []  # Each frame exported anew, its own job, which nothing persists without the handler that sets it
@@ -6375,7 +6377,7 @@ for preferences.device, (animate, expected) in ((on, job) for job in jobs for on
         f'user persistent data {expected}'
     gc.collect()
     assert not engines[0](), f'engine released {expected}'
-preferences.device = device
+preferences.device, edit.keyframe_new_interpolation_type = device, interpolation
 flex.persist(scene)
 for handler in bpy.app.handlers.render_cancel: handler(scene)
 assert not scene.render.use_persistent_data and flex.release in bpy.app.handlers.render_cancel, 'cancel restores'
