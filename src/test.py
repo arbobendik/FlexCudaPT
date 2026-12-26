@@ -3206,10 +3206,20 @@ preferences.device = device
 # its pixel's sample from the seeds and code a launch of one sample does, the gather adding the items' colours in sample
 # order with that launch's adds: its image is bit for bit that of the view rendered at one launch per request, which
 # never regenerates, on the same tier, which references before and after it, equal, show (else the tier changed: again)
+def placed(made, *names):  # Copies of the test scene's sheets and light into the scene, as that one began: in their places
+    # and shown, which its rows since hide, seen by a camera of its own; returned
+    for name in names:
+        made.collection.objects.link(ob := bpy.data.objects[name].copy())
+        ob.hide_render, ob.rotation_euler, ob.scale = False, (0, 0, 0), (1, 1, 1)
+        ob.location = {'colored': (-0.5, 0, 0), 'textured': (0.5, 0, 0), 'light': (0, 0, 2)}[name]
+    made.camera = bpy.data.objects.new(made.name, bpy.data.cameras.new(made.name))
+    made.camera.location, made.camera.data.angle = (0, 0, 1), math.pi / 2
+    made.collection.objects.link(made.camera)
+    return made.camera
 regen = new('regenerated', 32, 64)
-regen.flex_restir, regen.flex_denoise, regen.flex_paths, regen.camera = False, False, 1, scene.camera
-regen.render.use_persistent_data = True  # Its camera the test scene's, its shift restored after each view
-for name in ('camera', 'colored', 'textured', 'light'): regen.collection.objects.link(bpy.data.objects[name])
+regen.flex_restir, regen.flex_denoise, regen.flex_paths = False, False, 1
+regen.render.use_persistent_data = True  # Its camera's shift restored after each view
+placed(regen, 'colored', 'textured', 'light')
 ask, answer, answered, shift, single = flex.Flex.ask, flex.Flex.answer, [], regen.camera.data.shift_x, [False]
 def asked(self, width, height, sampling, launches, *rest, **named):  # Each request of one launch where single
     return ask(self, width, height, sampling, 1 if single[0] else launches, *rest, **named)
@@ -3239,6 +3249,7 @@ assert steps[0] == 1 and steps[-1] == 64 and all(0 < step <= 64 for step in nump
     steps) <= 10 and all('Remaining:' in m and 'samples/s' in m for m in STATS if ' | Sample ' in m), (
     'regenerated progress', steps)
 assert regenerated[1] == 64 and numpy.array_equal(before[0], after[0]), ('regenerated tier', regenerated)
+assert numpy.ptp(again, (0, 1)).min() > 1, ('sheets seen by the regenerating launch', numpy.ptp(again, (0, 1)))
 assert numpy.array_equal(again, before[0]), ('regenerated image', float(numpy.abs(again - before[0]).max()))
 
 # The wave switch (main.cpp's trial) where regeneration runs: FLEX_WAVE unset, a view's first samples time a wave and
@@ -3252,10 +3263,10 @@ assert numpy.array_equal(again, before[0]), ('regenerated image', float(numpy.ab
 # module; a kept view's decision holds from one F12 to the next. One renderer per setting: each kept (Persistent
 # Data), so its native programs compile once
 waves = new('waves', 32, 64)
-waves.flex_restir, waves.flex_denoise, waves.flex_paths, waves.camera = False, False, 1, scene.camera
-for name in ('camera', 'colored', 'textured', 'light'): waves.collection.objects.link(bpy.data.objects[name])
-aside = bpy.data.objects.new('aside', scene.camera.data)  # The camera an F12 between two of the compared view takes
-aside.matrix_world = Matrix.Translation((0.25, 0, 0)) @ scene.camera.matrix_world
+waves.flex_restir, waves.flex_denoise, waves.flex_paths = False, False, 1
+compared = placed(waves, 'colored', 'textured', 'light')
+aside = bpy.data.objects.new('aside', compared.data)  # The camera an F12 between two of the compared view takes
+aside.location = 0.25, 0, 1
 waves.collection.objects.link(aside)
 answers, untapped = [], flex.Flex.answer
 def counted(self, *args, **named):  # Each answer's samples regenerated and waved, the wave modules begun, launches
@@ -3271,7 +3282,7 @@ def spawned(value, **environment):  # The kept renderer let go; the next F12's s
 def fresh():  # An F12 of the compared view anew, after one from the aside camera: its image and first answer's index
     waves.camera = aside
     render(waves, 32)
-    waves.camera, first = scene.camera, len(answers)
+    waves.camera, first = compared, len(answers)
     return render(waves, 32), first
 def settled(value, kind):  # Kept F12s until every sample is of the kind (1 waved, 0 regenerated, None megakernel, but
     # for those run alone, a request of one launch, which never regenerate) and the tier holds
@@ -3297,6 +3308,7 @@ preferences.device, flex.Flex.answer = 'OPTIX', counted
 inwaves, regenerating = settled('8', 1), settled('off', 0)
 assert inwaves[1][1] == 64 and regenerating[1][1] == 0 and inwaves[1][2] >= 1, ('forced waves', inwaves[1],
     regenerating[1])
+assert numpy.ptp(regenerating[0], (0, 1)).min() > 1, ('sheets seen in waves', numpy.ptp(regenerating[0], (0, 1)))
 assert numpy.array_equal(inwaves[0], regenerating[0]), ('waves image', float(numpy.abs(inwaves[0] -
     regenerating[0]).max()))
 # ReSTIR initial pass in material-sorted waves: forced waves match the megakernel (FLEX_WAVE=off) bit for bit
@@ -3347,17 +3359,17 @@ assert all(launched for launched, _ in kept) and kept[-1][1] == kept[-2][1] and 
 # triangle's read at the lamp's index (past the scene's instances); forced waves render the view as forced regeneration,
 # each of its samples waved
 lamped = new('lamped', 16, 16)
-lamped.flex_restir, lamped.flex_denoise, lamped.camera = False, False, scene.camera
+lamped.flex_restir, lamped.flex_denoise = False, False
+compared = placed(lamped, 'colored')
 for k in range(64):
     lamp = bpy.data.objects.new(f'lamp{k}', bpy.data.lights.new(f'lamp{k}', 'POINT'))
     lamp.data.shadow_soft_size, lamp.location = 0.05, (-0.9 + k % 8 * 0.25, -0.9 + k // 8 * 0.25, 0.5)
     lamped.collection.objects.link(lamp)
-lamped.collection.objects.link(bpy.data.objects['colored'])
 lamped.collection.objects.link(aside)
 preferences.device, flex.Flex.answer, lit = 'OPTIX', counted, []
 os.environ['FLEX_WAVE'], lamped.render.use_persistent_data, began = '8', True, time.time()
 for _ in range(60):
-    lamped.camera = aside; render(lamped, 16); lamped.camera = scene.camera
+    lamped.camera = aside; render(lamped, 16); lamped.camera = compared
     image = render(lamped, 16)
     if answers[-1][1] == 16 or time.time() - began > 180: break
     time.sleep(2)
