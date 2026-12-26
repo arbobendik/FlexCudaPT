@@ -208,6 +208,8 @@ static __device__ __forceinline__ bool fcptPartsApart();
 static __device__ unsigned fcptPartingTurn(unsigned k);
 static __device__ void fcptAddParting(int2 p, float4 parting);
 static __device__ void fcptStoreParting(unsigned item, float4 parting);
+static __device__ bool fcptForesees(unsigned item);
+static __device__ void fcptForetell(unsigned item, bool wide);
 static __device__ unsigned fcptQueueCountAdd(unsigned bin, unsigned jobs);
 static __device__ unsigned fcptQueueCountLoad(unsigned bin);
 static __device__ unsigned fcptQueueCursorAdd(unsigned bin, unsigned jobs);
