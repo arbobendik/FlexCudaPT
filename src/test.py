@@ -4120,6 +4120,13 @@ for error, free, asked, lacks, named in ((719, 1024, 0, True, True), (719, 20480
     told.trace = lambda *_: told.stopped(struct.pack('<i3f', error, 22528, free, asked))  # Its last words
     told.view_draw(context, depsgraph)
     assert told.visible is None and bool(told.lacking) == lacks and ('GiB' in told.info) == named, (error, told.info)
+# One whose card stopped answering on Vulkan says so and names OptiX, which the same error on OptiX itself doesn't
+for hung in ('VULKAN', 'OPTIX'):
+    told = Viewport()
+    told.device = hung
+    told.trace = lambda *_: told.stopped(struct.pack('<i3f', 7050, 22528, 20480, 0))
+    told.view_draw(context, depsgraph)
+    assert ('stopped answering' in told.info and 'choose OptiX' in told.info) == (hung == 'VULKAN'), (hung, told.info)
 # One that lacks memory tries the scene again once edited to take other memory, by an object's geometry or one gone or
 # hidden, not once an object moved, was selected, which tells the scene alone, or colored, which tells its geometry
 def lacking():
