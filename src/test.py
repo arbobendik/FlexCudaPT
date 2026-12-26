@@ -3932,7 +3932,8 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     full = Viewport()
     with offscreen.bind(): full.view_update(context, depsgraph), full.view_draw(context, depsgraph)
     has, needs = float(full.info.split()[5]), float(full.info.split()[13])
-    assert 0 < has < needs and needs >= 60000 ** 2 * 16 / 2 ** 30, ('full card', preferences.device, full.info)
+    assert 0 < has < needs and needs >= round(60000 ** 2 * 16 / 2 ** 30, 2), ('full card', preferences.device,
+        full.info)
     context.region, requests, revive = region, full.requests, lambda: flex.revive(lambda: full)
     assert revive() and full.probe.wait() and revive() and not hasattr(full, 'awaited'), 'awaits memory'
     view_of(full, depsgraph, context)
