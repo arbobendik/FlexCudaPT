@@ -2383,6 +2383,18 @@ extern "C" __global__ void __raygen__wave() {
 template <unsigned N, class T> struct Param;
 template <unsigned N, class R, class A, class... B> struct Param<N, R(A, B...)> : Param<N - 1, R(B...)> {};
 template <class R, class A, class... B> struct Param<0, R(A, B...)> { using type = A; };
+static __device__ __noinline__ float3 manifoldSampled(const void* v, unsigned seed, float3 throughput, float3 weight) {
+    const unsigned guesses = ((const Scene*)optixGetSbtDataPointer())->settings.manifold;
+    float3 sum = make_float3(0, 0, 0);
+#pragma unroll 1 // As __direct_callable__manifold's
+    for (unsigned k = 0; k < guesses; ++k)
+        sum = sum + manifold_hook(*(const Param<0, decltype(manifold_hook)>::type*)v, seed + k * 0x9e3779b9u, throughput,
+            weight);
+    return sum / float(guesses);
+}
+static __device__ __noinline__ bool manifoldMet(const void* trail, float3 light, const FKHit* lit, unsigned seed) {
+    return manifold_refound_hook(*(const Param<0, decltype(manifold_refound_hook)>::type*)trail, light, *lit, seed);
+}
 extern "C" __device__ unsigned __direct_callable__bdpt_light(unsigned seed, uint2 bundle, unsigned last, float scale,
     float share, float hero, float3 spectral_weight, unsigned parted, unsigned* parts,
     Param<9, decltype(bdpt_light_hook)>::type lights, Param<10, decltype(bdpt_light_hook)>::type start) {
