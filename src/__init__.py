@@ -5521,9 +5521,11 @@ class Sampling:  # Quality settings of the viewport or of renders, as Cycles' Sa
     def draw(self, context):
         self.layout.use_property_split = True
         for name in ('samples', 'paths', 'noise_size', 'manifold', 'light_paths'):
-            self.layout.prop(context.scene, PREFIXES[self.viewport] + name)
+            body = self.layout.column()  # Caustics' switch greyed beside bidirectional tracing, which never reads it
+            body.active = name != 'manifold' or not quality(context.scene, self.viewport).light_paths
+            body.prop(context.scene, PREFIXES[self.viewport] + name)
             if name == 'manifold' and quality(context.scene, self.viewport).manifold:
-                self.layout.prop(context.scene, PREFIXES[self.viewport] + 'manifold_guesses')
+                body.prop(context.scene, PREFIXES[self.viewport] + 'manifold_guesses')
         if quality(context.scene, self.viewport).light_paths:
             self.layout.prop(context.scene, PREFIXES[self.viewport] + 'light_path_count')
             render = context.scene.render  # At most one a pixel: a render's, the largest rendered viewport's
@@ -5712,7 +5714,9 @@ QUALITY = {
     'flex_noise_size': bpy.props.IntProperty(name='Noise Size', description='Side of the blue-noise tensor every '
         'random number is drawn from, a power of two: built once per size and stored', default=512, min=256, max=2048),
     'flex_manifold': bpy.props.BoolProperty(name='High Fidelity Caustics', description='Caustics through smooth glass '
-        'converge sooner, at an estimated 2000 % more time per sample where such glass is'),
+        'converge sooner, at an estimated 2000 % more time per sample where such glass is. Through glass of a bumped '
+        "normal paths are aimed at the sky's sun instead, at some 15 % more time. Without effect beside Bidirectional Path "
+        'Tracing, whose light rays bring caustics themselves'),
     'flex_manifold_guesses': bpy.props.IntProperty(name='Starting Guesses', description='Random starting guesses per '
         'caustic sample: more lower its noise, each past the first at up to about 100 % more time per sample where such '
         'glass is', default=1, min=1, soft_max=16, max=1024),
