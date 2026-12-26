@@ -11439,8 +11439,16 @@ def glowing():
         return result
     flex.Flex.answer, lamp.hide_render, background.default_value = counted, True, 1
     pane.hide_render, pane.location.x, scene.flex_light_paths, scene.flex_samples = False, 4, False, 256
+    aside = bpy.data.objects.new('glowing aside', scene.camera.data)  # Switched to between retries so persistent data
+    aside.matrix_world = Matrix.Translation((0.25, 0, 0)) @ scene.camera.matrix_world  # resets the kept view
+    scene.collection.objects.link(aside)
+    main = scene.camera
     scene.render.use_persistent_data, layer.use_pass_emit, began = True, True, time.time()
-    while not waved or waved[-1] < 128 and time.time() - began < 180:  # Until the wave module's compiled
+    while (not waved or waved[-1] < 128) and time.time() - began < 180:  # Until the wave module's compiled
+        if waved:
+            scene.camera, scene.flex_samples = aside, 1
+            bpy.ops.render.render(write_still=False)
+            scene.camera, scene.flex_samples = main, 256
         bpy.ops.render.render(write_still=True)
         time.sleep(1)
     read = {name.split('.', 1)[1]: x for name, x in layers(scene.render.filepath).items()}
