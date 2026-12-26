@@ -11854,6 +11854,40 @@ def rippled_sun():
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 rippled_sun()
 
+# An area lamp of a degree's spread over a clear pane, in thin fog: its light rays start within the spread, where one in
+# 13,000 of the half-sphere's did, and light paths alone bring its beam through glass. The lamp sends out its watts
+# whatever its spread, of which a pane passes (1 - r) / (1 + r), r = 0.04, and a metre of the beam scatters a density's
+# share, all around: across the picture's S metres, watts * density / (4 pi S), less what the fog takes on its way and
+# by the slant of the view, sqrt(1 + v^2) of a pixel v up the picture, a unit away
+def narrow_lamp():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene, watts, density, passed = opened('narrow lamp', (0, 0, 0)), 100, 0.01, 0.96 / 1.04
+    scene.flex_light_paths, scene.flex_restir, scene.flex_denoise = True, False, False
+    lamp = bpy.data.lights.new('narrow lamp', 'AREA')
+    lamp.shape, lamp.size, lamp.energy, lamp.spread = 'DISK', 0.2, watts, math.radians(1)
+    add(lamp, (0, 0, 3))
+    pane = shape('narrow pane', lambda bm: bmesh.ops.create_cube(bm, size=1), (0, 0, 2.8))
+    bpy.data.objects['narrow pane'].scale = 1, 1, 0.1
+    for name, value in (('Base Color', (1, 1, 1, 1)), ('Transmission Weight', 1), ('Roughness', 0), ('IOR', 1.5)):
+        pane.inputs[name].default_value = value
+    fog = shape('narrow fog', lambda bm: bmesh.ops.create_cube(bm, size=8), (0, 0, 0)).id_data
+    scatter = fog.nodes.new('ShaderNodeVolumeScatter')
+    scatter.inputs['Color'].default_value, scatter.inputs['Density'].default_value = (1, 1, 1, 1), density
+    fog.links.new(scatter.outputs[0], fog.nodes['Material Output'].inputs['Volume'])
+    fog.links.remove(fog.nodes['Material Output'].inputs['Surface'].links[0])
+    scene.camera = add(bpy.data.cameras.new('narrow lamp'), (0, -3, 0), (math.pi / 2, 0, 0))
+    scene.camera.data.angle = 2 * math.atan(1 / 3)  # 2 m of the beam
+    due = watts * density * passed / (4 * math.pi * 2) * math.exp(-density * (3 + 3)) * (1 + (1 / 3) ** 2 / 6)
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        pixels = render().mean(-1)
+        noise = numpy.diff(pixels, axis=0).std() / pixels.mean()  # Along the beam, which is even
+        print('NARROW LAMP', preferences.device, 'over due', pixels.mean() / due, 'noise', noise, flush=True)
+        assert abs(pixels.mean() / due - 1) < 0.03 and noise < 1.5, ('narrow lamp', preferences.device, pixels.mean(),
+            due, noise)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+narrow_lamp()
+
 # A clear ball without a bump over a bumped plate, a lamp of radius 0.1 above it: once a scene has a bump, Bidirectional
 # told which side of a groove light had met on glass by its normals, which there are one but for rounding, and took the
 # side never met at its chance, 3e-8: pixels past a million. Nothing seen outshines the lamp, P / (4 pi^2 r^2), and both

@@ -4813,8 +4813,9 @@ class Flex(bpy.types.RenderEngine):
                 if last is not None: shaped = 'MULTIPLY', ('LESS_THAN', LIGHT_DEPTH, last + 1.5), shaped
                 if isinstance(shaped, tuple): emission = 'MULTIPLY', emission, shaped
                 # Its rows, its power that of its emission unshaped a unit away, as a hint takes
-                # it, and its cone along -z, and its emission; moved, its rows alone, but a spot's or a shaped area
-                # light's, whose program holds its axis: its steps too
+                # it, and its cone along -z, an area light's by the squared sine of half its spread, and its emission;
+                # moved, its rows alone, but a spot's or a shaped area light's, whose program holds its axis: its
+                # steps too
                 name = ob.name_full, *instance.persistent_id
                 if moved and (light.type == 'SPOT' or light.type == 'AREA' and light.spread < math.pi or axial
                         or light.type == 'AREA' and light.normalize and name in self.named and not math.isclose(
@@ -4824,7 +4825,8 @@ class Flex(bpy.types.RenderEngine):
                         is_updated_transform=False))
                 lights += [(*(SUN_FAR * z if light.type == 'SUN' else instance.matrix_world.translation), radius),
                     (*a, ellipse or soft), (*b, math.pi * lamp_power(unshaped, 1e-3 * radiance * sum(light.color)) * area),
-                    (*-z, math.cos(light.spot_size / 2) if light.type == 'SPOT' else 1 if light.type == 'AREA' else -1)]
+                    (*-z, math.cos(light.spot_size / 2) if light.type == 'SPOT' else
+                        math.sin((light.spread or SPREAD_ZERO) / 2) ** 2 if light.type == 'AREA' else -1)]
                 named.append(name)
                 if not moved:
                     lit.append(tabled([program([*BLACK[:4], emission, *BLACK[5:]])], ob))
