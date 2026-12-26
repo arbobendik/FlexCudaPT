@@ -2233,10 +2233,12 @@ def view_of(viewport, update, view=None, camera=None):  # The viewport's draw of
     with offscreen.bind():
         gpu.matrix.load_matrix(Matrix.Identity(4))
         gpu.matrix.load_projection_matrix(Matrix.Translation((-1, -1, 0)) @ Matrix.Diagonal((2 / SIZE, 2 / SIZE, 1, 1)))
+        gpu.state.active_framebuffer_get().clear(color=(0, 0, 0, 0))  # Of the last viewport's picture
         viewport.view_update(view, update)
         viewport.view_draw(view, depsgraph)
         while viewport.__dict__.pop('redraw', False): viewport.view_draw(view, depsgraph)
-        return numpy.array(gpu.state.active_framebuffer_get().read_color(0, 0, SIZE, SIZE, 4, 0, 'FLOAT').to_list())
+        drawn = numpy.array(gpu.state.active_framebuffer_get().read_color(0, 0, SIZE, SIZE, 4, 0, 'FLOAT').to_list())
+    return drawn if drawn.any() else drawn + numpy.nan  # Nothing drawn equals nothing, itself neither
 def edited(target):  # The material's value edited, as Blender's editors tag it: an update of it alone
     target.update_tag()
     return updated(bpy.context.evaluated_depsgraph_get(), target, is_updated_transform=False)
@@ -4742,10 +4744,12 @@ def sky_drawn(viewport, updated):  # The viewport's draw to its sample limit onc
     with offscreen.bind():
         gpu.matrix.load_matrix(Matrix.Identity(4))
         gpu.matrix.load_projection_matrix(Matrix.Translation((-1, -1, 0)) @ Matrix.Diagonal((2 / SIZE, 2 / SIZE, 1, 1)))
+        gpu.state.active_framebuffer_get().clear(color=(0, 0, 0, 0))  # Of the last viewport's picture
         viewport.view_update(context, updated)
         viewport.view_draw(context, bpy.context.evaluated_depsgraph_get())
         while viewport.__dict__.pop('redraw', False): viewport.view_draw(context, bpy.context.evaluated_depsgraph_get())
-        return numpy.array(gpu.state.active_framebuffer_get().read_color(0, 0, SIZE, SIZE, 4, 0, 'FLOAT').to_list())
+        drawn = numpy.array(gpu.state.active_framebuffer_get().read_color(0, 0, SIZE, SIZE, 4, 0, 'FLOAT').to_list())
+    return drawn if drawn.any() else drawn + numpy.nan
 def watched(f, *args):  # f(*args), its renderers killed if it takes past 60 s
     watchdog = threading.Timer(60, subprocess.run, (('pkill', '-P', str(os.getpid()), 'renderer'),))
     watchdog.start()
