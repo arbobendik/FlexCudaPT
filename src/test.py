@@ -4451,7 +4451,8 @@ def piped_moments():
     scene = opened('piped moments', (0.2, 0.2, 0.2))
     scene.frame_set(10)
     scene.camera = add(bpy.data.cameras.new('piped moments'), (0, -5, 3), (1.1, 0, 0))
-    scene.flex_samples, scene.flex_denoise = 16, False
+    # No launch past the eighth (NATIVE_AFTER), from which on a scene's own programs may take over, equal to rounding alone
+    scene.flex_samples, scene.flex_denoise = 8, False
     scene.render.use_motion_blur, scene.render.motion_blur_shutter = True, 1
     shape('piped floor', lambda bm: bmesh.ops.create_grid(bm, x_segments=100, y_segments=100, size=4), (0, 0, 0))
     shape('piped cube', lambda bm: bmesh.ops.create_cube(bm, size=1), (0, 0, 0.8))
@@ -4489,7 +4490,7 @@ def piped_moments():
             whole = render()
             flex.Flex.start = start
             print('PIPED MOMENTS', preferences.device, case, moments, sum(sent), numpy.abs(once - whole).max(), flush=True)
-            assert moments < 1.2 * sum(sent) / 17, ('bytes piped', preferences.device, case, moments, sum(sent))
+            assert moments < 1.2 * sum(sent) / 9, ('bytes piped', preferences.device, case, moments, sum(sent))
             assert numpy.array_equal(once, whole), ('moments piped', preferences.device, case, once - whole)
             driven(owner, path, '', *moves[1:])
             for link in fog.outputs[0].links: links.remove(link)
