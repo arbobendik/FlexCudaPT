@@ -201,8 +201,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             std::filesystem::remove(std::string(argv[4]) + ".modules", absent);
         int failed = 0;
         if (std::filesystem::exists(argv[4])) std::filesystem::remove_all(argv[2], absent);
-        else if (*argv[2]) failed = compileNative(argv[2], argv[3][0] == '1', argv[4], argv[5], argv[6],
-            argv[3][1] == '1');
+        else if (*argv[2]) failed = compileNative(argv[2], argv[3][0] == '1', argv[4], argv[5], argv[6]);
         if (failed && !own) return failed;
         boundNative(std::filesystem::path(argv[4]).parent_path(), NATIVE_BYTES); // Its own set held, so kept
         if (decided.exchange(true)) return 0; // Its renderer gone, not the survivor: no GPU context, no modules

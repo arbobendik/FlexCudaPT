@@ -257,8 +257,7 @@ inline std::string nativeBuild() {
 // and exits once done. Extended as the scene's module is. Without NVRTC (libnvrtc beside it), none: the scene keeps
 // the interpreter. The regenerating module's half (REGEN_MODULE) beside it on a thread of its own, cached first under
 // the name's .regen, none where it fails, with the compiler's words under .failed, which the renderer tells
-inline int compileNative(const char* dir, bool extended, const char* cached, const char* ops0, const char* ops1,
-    bool restir = false) {
+inline int compileNative(const char* dir, bool extended, const char* cached, const char* ops0, const char* ops1) {
     const std::string here = nativeDirectory();
     const std::string source = read(here + "/renderer.cu"), cases = read(std::string(dir) + "/native.cuh");
     std::filesystem::remove_all(dir); // Read, so removed on any outcome
@@ -318,9 +317,10 @@ inline int compileNative(const char* dir, bool extended, const char* cached, con
             return std::remove(partial.c_str()), false;
         return true;
     };
-    // Halves compiled sequentially to avoid parallel NVRTC CPU/RAM spikes; skip .regen when ReSTIR is on
+    // Halves compiled sequentially to avoid parallel NVRTC CPU/RAM spikes; always emit .regen so cached keys work
+    // under both ReSTIR on and off
     const std::string ptx = half(nullptr);
-    const std::string regen = !ptx.empty() && !restir ? half("-DREGEN_MODULE") : std::string();
+    const std::string regen = !ptx.empty() ? half("-DREGEN_MODULE") : std::string();
     const std::string wave = !ptx.empty() ? half("-DWAVE_MODULE") : std::string();
     dlclose(nvrtc);
     for (void* builtins : loaded) dlclose(builtins);
