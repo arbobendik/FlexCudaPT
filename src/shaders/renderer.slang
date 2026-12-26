@@ -794,6 +794,12 @@ bool frosted() { return used(ROUGH_GLASS); }
 bool sheeted() { return used(THIN); } // For fkThinUsed past the namespace, where the macro finds no names
 bool matte() { return used(ROUGH_DIFFUSE); } // For fkRoughDiffuseUsed
 bool relieved() { return used(RELIEF); } // For fkReliefUsed
+// For fkSheenUsed, fkVelvetUsed, fkAnisotropyUsed, fkTranslucencyUsed and fkCoatUsed
+bool sheened() { return used(SHEEN); }
+bool velvety() { return used(VELVET); }
+bool brushed() { return used(ANISOTROPIC); }
+bool lucent() { return used(TRANSLUCENT); }
+bool coated() { return used(COAT); }
 // A caster of a mapped normal: its derivatives' code in the program of scenes with one alone (the Makefile's mapped)
 #ifdef MAPPED_CASTERS
 #define NORMALS_SLOPED used(MAPPED_CASTER)
@@ -3023,6 +3029,12 @@ export public bool fkRoughGlassUsed() { return fcpt.frosted(); }
 export public bool fkThinUsed() { return fcpt.sheeted(); } // Whether some surface is a thin sheet
 export public bool fkRoughDiffuseUsed() { return fcpt.matte(); } // Whether some surface's diffuse is rough
 export public bool fkReliefUsed() { return fcpt.relieved(); } // Whether some surface's normal is a bump's
+// Whether some surface has the lobe or layer, whose tables a scene without any then doesn't compile
+export public bool fkSheenUsed() { return fcpt.sheened(); }
+export public bool fkVelvetUsed() { return fcpt.velvety(); }
+export public bool fkAnisotropyUsed() { return fcpt.brushed(); }
+export public bool fkTranslucencyUsed() { return fcpt.lucent(); }
+export public bool fkCoatUsed() { return fcpt.coated(); }
 export public uint fkBlueNoiseSize() {
     const uint size = fcpt.launch.record.scene.noiseSize;
     return size != 0 ? size : 512;
