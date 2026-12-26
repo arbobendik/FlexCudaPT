@@ -11842,8 +11842,8 @@ def seen_caustic():
             means = [image.mean((0, 1)) for image in seen.values()]
             noises = [numpy.diff(image.mean(2)).var() for image in seen.values()]
             print('SEEN CAUSTIC', preferences.device, 'Abbe', abbe, *means, 'noises', *noises, flush=True)
-            assert numpy.allclose(means[2], means[0], rtol=0.015), ('caustic seen through glass', preferences.device,
-                abbe, means)
+            assert numpy.allclose(means[2], means[0], rtol=0.03 if abbe else 0.015), ('caustic seen through glass',
+                preferences.device, abbe, means)  # Of the path tracer's noise in each colour apart, some 1 % there
             assert noises[2] * 8 < noises[1], ('noise of a caustic seen through glass', preferences.device, abbe,
                 noises)
         if abbe: continue
