@@ -4007,7 +4007,8 @@ def two_scenes():
         flex.Flex.spawn, alone = spawned, [render(one) for one in both]
         both[0].render.use_persistent_data = True
         render(both[0])
-        idle = [process for _, process in flex.renderers if process.poll() is None]
+        idle = [process for engine, process in flex.renderers if engine() not in flex.viewports and
+            process.poll() is None]  # Those the add-on ends first, not a viewport's that a row before left
         held = [engine() for engine, _ in flex.renderers]  # As Blender 5.3 ends a kept one once another scene renders
         def lacks(self, *given):
             flex.Flex.answer = answer
