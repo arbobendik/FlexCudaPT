@@ -1018,8 +1018,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     CHECK(cuModuleGetFunction(&sorts[4], sortModule, "compactScatter"));
     CUdeviceptr waveCounts = 0, waveLive = allocate(sizeof(unsigned)); // The sort's counts and its live paths' count
     size_t waveCountsSize = 0;
-    // The switch's trial: its tier and view size, samples timed (waves, regenerating, waves, regenerating), its choice
-    struct { Tier* tier; unsigned width, height, restir, step; float ms[4]; bool waves, warm; } trial{}; // warm: its waves
+    // The switch's trial: its tier and view size, samples timed (waves, regenerating, waves, regenerating), its choice; of
+    // a view whose light parts, eight, by turns as TRIAL_PARTED tells, so that each way takes every kind of sample once
+    constexpr unsigned TRIAL_PARTED = 0xA5; // Bit k: whether step k is a wave's, samples 0, 2, 1 and 3 of four
+    struct { Tier* tier; unsigned width, height, restir, step, seen; float ms[2]; bool waves, warm; } trial{}; // warm: its waves
     // launched once, untimed, so no timed sample holds their first launch's cost
     CUevent trialFrom, trialTo;
     CHECK(cuEventCreate(&trialFrom, 0));
@@ -1738,20 +1740,22 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // Waves where the view regenerates, forced (FLEX_WAVE=N) or as the switch chose (unset), once the tier's
             // wave module compiled: begun when forced, or when the switch asks, on a tier final for now, special or
             // native; the view regenerating meanwhile. The switch's trial: waves, regenerating launches, waves,
-            // regenerating launches, each sample timed, then the faster
+            // regenerating launches, each sample timed, then the faster. Where light parts past dispersive glass, every fourth
+            // sample walks a part more, so each way is timed over all four
+            const unsigned steps = parted ? 8 : 4, least = parted && !restir ? 24 : 12;
             const bool compiledRegen = regenerating && current->regenModule && compiled(current->regenModule);
             const bool canWave = compiledRegen || (waveEligible && restir && (current == special || (current == native && !native->wavePtx.empty())));
             const bool ready = waveAuto && !interactive && canWave && (current == special || current == native) && (trial.warm
-                || samples - done >= 12); // Asked only with the samples for it: a wave, two of each, four at a time
+                || samples - done >= least); // Asked only with the samples for it: a wave, half the steps each, four at a time
             if (ready && (trial.tier != current || trial.width != view.width || trial.height != view.height || trial.restir != restir))
                 trial = {current, view.width, view.height, restir}, unfit = false;
             // Not a native tier's while its helper compiles that wave module: begun as the helper ends, from the cache
             if (canWave && (waveDepth >= 0 || ready) && !(helper && current == native)) beginWave(*current, restir);
             const bool waveable = canWave && (waveDepth >= 0 || ready) && (done || !view.passes) // Not the sample that
                 && waveReady(*current, restir); // tells the Depth pass, the initial pass's alone
-            bool timing = waveable && ready && trial.step < 4;
-            waving = waveable && (waveDepth >= 0 || (ready && trial.step == 4 && trial.waves));
-            if (timing) waving = trial.step % 2 == 0;
+            bool timing = waveable && ready && trial.step < steps;
+            waving = waveable && (waveDepth >= 0 || (ready && trial.step == steps && trial.waves));
+            if (timing) waving = parted ? TRIAL_PARTED >> trial.step & 1 : trial.step % 2 == 0;
             // Beside each path's state its trail through casters, of scenes with any
             const bool trails = current->params.ops[MANIFOLD >> 6] >> (MANIFOLD & 63) & 1;
             if (waving && trails && scene.waveState && !waveTrails) unwave();
@@ -1780,6 +1784,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             timing = timing && (waving || batch > 1 || restir); // A regenerating arm timed only where it regenerates: the
             // viewport's single launches and a render's last samples run, their trial step waiting
             if (timing && waving && !trial.warm) timing = false, trial.warm = true; // The waves' first, untimed
+            if (timing && parted && batch == 1) { // Nor a sample of a kind this way took already
+                const unsigned kind = 1u << (scene.sample % 4 + 4 * waving);
+                timing = !(trial.seen & kind), trial.seen |= kind;
+            } else if (timing && parted) timing = batch == REGENERATED; // Regenerating, four at a time, all kinds at once
             if (waving && !scene.waveState) scene.waveState = (unsigned char*)allocate(pixels * stateBytes),
                 waveTrails = trails,
                 scene.waveKeys = (unsigned*)allocate(pixels * sizeof(unsigned)),
@@ -2038,10 +2046,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (timing) { // The frame's GPU time a sample; after four, the choice: waves where 3 % faster
                 CHECK(cuEventRecord(trialTo, nullptr));
                 CHECK(cuEventSynchronize(trialTo));
-                CHECK(cuEventElapsedTime(&trial.ms[trial.step], trialFrom, trialTo));
-                trial.ms[trial.step++] /= batch;
-                trial.waves = trial.ms[0] + trial.ms[2] < 0.97f * (trial.ms[1] + trial.ms[3]);
-                if (trial.step == 4 && !trial.waves) unwave(); // Regenerating launches': the waves' state let go
+                float ms;
+                CHECK(cuEventElapsedTime(&ms, trialFrom, trialTo));
+                trial.ms[waving] += ms / batch, ++trial.step;
+                trial.waves = trial.ms[1] < 0.97f * trial.ms[0];
+                if (trial.step == steps && !trial.waves) unwave(); // Regenerating launches': the waves' state let go
             }
 #endif
             scene.previousCamera = scene.camera, scene.previousCameraProjection = scene.cameraProjection;
