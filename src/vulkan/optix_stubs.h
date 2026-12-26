@@ -34,13 +34,34 @@ extern unsigned char build_shaders_ptx[], build_extended_ptx[], build_mapped_ptx
     build_extended_bdpt_ptx[];
 extern unsigned int build_queue_ptx_len, build_extended_queue_ptx_len, build_temporal_ptx_len,
     build_extended_temporal_ptx_len;
-// One file, beside OptiX's disk cache, of one release's pipelines: the SPIR-V's FNV-1a hash, then the cache's data,
-// whose header the driver checks against its own and device. Another release's or driver's loads as no data
+inline uint64_t fnv1a(const char* data, size_t size) {
+    uint64_t hash = 0xcbf29ce484222325ull;
+    for (size_t k = 0; k < size; ++k) hash = (hash ^ (unsigned char)data[k]) * 0x100000001b3ull;
+    return hash;
+}
+// One file, beside OptiX's disk cache, of one release's pipelines: the SPIR-V's FNV-1a hash, that of the cache's data,
+// then the data, whose header the driver checks against its own and device. Another release's or driver's loads as no
+// data
 inline std::string cacheFile(bool bidirectional = false) {
     const char* cache = std::getenv("OPTIX_CACHE_PATH");
     const std::string directory = cache ? cache : "/var/tmp/OptixCache_" + std::string(getpwuid(getuid())->pw_name);
     mkdir(directory.c_str(), 0700);
     return directory + (bidirectional ? "/flex-vulkan-bdpt.bin" : "/flex-vulkan.bin");
+}
+// What the file holds of the key, nothing where its data isn't what was written: the driver crashes on half of it
+inline std::vector<char> cached(const std::string& path, uint64_t key) {
+    uint64_t head[2]{};
+    std::vector<char> data;
+    if (FILE* file = std::fopen(path.c_str(), "rb")) {
+        std::fseek(file, 0, SEEK_END);
+        data.resize(std::max(std::ftell(file) - long(sizeof(head)), 0l));
+        std::fseek(file, 0, SEEK_SET);
+        if (!std::fread(head, sizeof(head), 1, file) || head[0] != key) data.clear();
+        data.resize(std::fread(data.data(), 1, data.size(), file));
+        std::fclose(file);
+    }
+    if (head[1] != fnv1a(data.data(), data.size())) data.clear();
+    return data;
 }
 // The parts, renderer.slang's PART_ constants: the camera's paths; the spatial round; the temporal round's count and
 // queue, its queued shifts and its reuse; and what runs beside paths: bakes, lights and the denoiser's mean
@@ -95,19 +116,8 @@ inline OptixResult optixModuleCreate(OptixDeviceContext, const OptixModuleCompil
         .pCode = code.data()};
     const bool bidirectional = input == (const char*)build_bdpt_ptx || input == (const char*)build_extended_bdpt_ptx;
     *module = new OptixModule_t{.params = *(const Params*)options->boundValues[0].boundValuePtr, // Its op mask
-        .key = 0xcbf29ce484222325ull, .bidirectional = bidirectional};
-    for (size_t k = 0; k < size; ++k) // FNV-1a of the SPIR-V
-        (*module)->key = ((*module)->key ^ (unsigned char)input[k]) * 0x100000001b3ull;
-    std::vector<char> data;
-    if (FILE* file = std::fopen(cacheFile(bidirectional).c_str(), "rb")) {
-        uint64_t key = 0;
-        std::fseek(file, 0, SEEK_END);
-        data.resize(std::max(std::ftell(file) - long(sizeof(key)), 0l));
-        std::fseek(file, 0, SEEK_SET);
-        if (!std::fread(&key, sizeof(key), 1, file) || key != (*module)->key) data.clear();
-        data.resize(std::fread(data.data(), 1, data.size(), file));
-        std::fclose(file);
-    }
+        .key = fnv1a(input, size), .bidirectional = bidirectional};
+    const std::vector<char> data = cached(cacheFile(bidirectional), (*module)->key);
     const VkPipelineCacheCreateInfo cache{.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
         .initialDataSize = data.size(), .pInitialData = data.data()};
     vkCreatePipelineCache(vulkan.device, &cache, nullptr, &(*module)->cache);
@@ -170,17 +180,7 @@ inline OptixResult optixProgramGroupCreate(OptixDeviceContext, const OptixProgra
 
 // What its cache file holds, if of the module's key, into the module's cache
 inline void mergeCache(OptixModule module) {
-    const std::string path = cacheFile(module->bidirectional);
-    uint64_t key = 0;
-    std::vector<char> data;
-    if (FILE* file = std::fopen(path.c_str(), "rb")) {
-        std::fseek(file, 0, SEEK_END);
-        data.resize(std::max(std::ftell(file) - long(sizeof(key)), 0l));
-        std::fseek(file, 0, SEEK_SET);
-        if (!std::fread(&key, sizeof(key), 1, file) || key != module->key) data.clear();
-        data.resize(std::fread(data.data(), 1, data.size(), file));
-        std::fclose(file);
-    }
+    const std::vector<char> data = cached(cacheFile(module->bidirectional), module->key);
     const VkPipelineCacheCreateInfo given{.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
         .initialDataSize = data.size(), .pInitialData = data.data()};
     VkPipelineCache cache;
@@ -201,7 +201,8 @@ inline void saveCache(OptixModule module) {
     vkGetPipelineCacheData(vulkan.device, module->cache, &size, data.data());
     const std::string part = path + "." + std::to_string(getpid());
     if (FILE* out = std::fopen(part.c_str(), "wb")) {
-        std::fwrite(&module->key, sizeof(module->key), 1, out), std::fwrite(data.data(), 1, size, out);
+        const uint64_t head[] = {module->key, fnv1a(data.data(), size)};
+        std::fwrite(head, sizeof(head), 1, out), std::fwrite(data.data(), 1, size, out);
         std::fclose(out);
         std::rename(part.c_str(), path.c_str());
     }
