@@ -532,11 +532,20 @@ static __device__ SlangMatrix<float, 4, 4> fcptManifoldNormal(FKHit hit, float a
 #endif
     return {};
 }
+// Whether a material casts for SMS; bidirectional tracing's program has no derivatives of a mapped normal: such a caster
+// stays its paths'
+static __device__ __forceinline__ bool castsManifold(unsigned opaque) {
+#ifdef BDPT_MODULE
+    return (opaque & (MANIFOLD_CASTER | MAPPED)) == MANIFOLD_CASTER;
+#else
+    return (opaque & MANIFOLD_CASTER) != 0;
+#endif
+}
 static __device__ bool fcptIsManifoldCaster(FKHit hit) {
     if (!used(MANIFOLD) || hit.instance_index == NONE || hit.is_point_light) return false;
     const Scene& scene = hookScene();
     if (STRAND(scene, hit.instance_index)) return false;
-    return (scene.materials[key(scene, nativeHit(hit))].opaque & MANIFOLD_CASTER) != 0;
+    return castsManifold(scene.materials[key(scene, nativeHit(hit))].opaque);
 }
 // A caster's material by its program, which one object's slots may differ in
 static __device__ unsigned fcptManifoldMaterial(FKHit hit) {
@@ -560,7 +569,7 @@ static __device__ __noinline__ FKHit fcptSampleManifoldCaster(float3 origin, flo
         if (h.triangle == NONE) return FKHit{{}, NONE, NONE, 0, 0};
         total += d;
         const unsigned opq = scene.materials[key(scene, h)].opaque;
-        if (!STRAND(scene, h.instance) && (opq & MANIFOLD_CASTER))
+        if (!STRAND(scene, h.instance) && castsManifold(opq))
             return FKHit{h.uv, h.instance, h.triangle, 0, total};
         // Past what diffuse or a medium's rays may pass: a seed alone, whose chain's own rays are held to their kinds
         if (opq & 1 && !(used(VEILED) && opq & (VEIL | VEIL << 3))) return FKHit{{}, NONE, NONE, 0, 0};
@@ -615,9 +624,16 @@ static __device__ __noinline__ float4 fcptAim(float3 origin) {
     }
     return make_float4(dir.x, dir.y, dir.z, width);
 }
+#ifdef BDPT_MODULE // Within its sample's callable, functions of its own (renderer.cu), not callables of the tier's
+static __device__ __noinline__ float3 manifoldSampled(const void* v, unsigned seed, float3 throughput, float3 weight);
+static __device__ __noinline__ bool manifoldMet(const void* trail, float3 light, const FKHit* lit, unsigned seed);
+#endif
 // SMS's callable past the pipeline's walks: the tier's three, else the regenerating or wave walk's one
 template <class V> static __device__ float3 fcptManifoldCallable(const V& v, unsigned seed, float3 throughput,
     float3 spectral_weight) {
+#ifdef BDPT_MODULE
+    return used(MANIFOLD) ? manifoldSampled(&v, seed, throughput, spectral_weight) : make_float3(0, 0, 0);
+#else
 #if defined(REGEN_MODULE) || defined(WAVE_MODULE)
     constexpr unsigned SMS_CALLABLE = 1;
 #else
@@ -625,9 +641,13 @@ template <class V> static __device__ float3 fcptManifoldCallable(const V& v, uns
 #endif
     return optixDirectCall<float3, const V*, unsigned, float3, float3>(SMS_CALLABLE, &v, seed, throughput,
         spectral_weight);
+#endif
 }
 // Its other callable, past the one apart's: whether SMS finds the light a path met past casters again
 template <class T> static __device__ bool fcptManifoldRefound(const T& trail, float3 light, FKHit lit, unsigned seed) {
+#ifdef BDPT_MODULE
+    return used(MANIFOLD) && manifoldMet(&trail, light, &lit, seed);
+#else
 #if defined(REGEN_MODULE) || defined(WAVE_MODULE)
     constexpr unsigned REFOUND_CALLABLE = 3;
 #else
@@ -635,6 +655,7 @@ template <class T> static __device__ bool fcptManifoldRefound(const T& trail, fl
 #endif
     return optixDirectCall<unsigned, const T*, float3, const FKHit*, unsigned>(REFOUND_CALLABLE, &trail, light, &lit,
         seed) != 0;
+#endif
 }
 static __device__ __noinline__ float3 fcptManifoldSegment(FKRay ray, float l, float3* extinction, uint2* filling,
     unsigned random_state, unsigned depth, unsigned lobe, bool surface, float length, float width, FKHit left,
