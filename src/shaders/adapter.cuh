@@ -575,16 +575,18 @@ static __device__ __noinline__ FKHit fcptSampleManifoldCaster(float3 origin, flo
 static __device__ __forceinline__ bool fcptAimUsed() { return used(SUNWARD); }
 static __device__ __forceinline__ float fcptAimShare() { return hookScene().sunShare; }
 // Where glass of a bent normal (BENT) bends the sun to a point: met along dir, its mesh's normal n there turns the sun to
-// another dir, thrice from the sun's own on, which nears the sun's image where the glass doesn't focus it; past a pane
-// entered on the way by its front's normal too. The lobe as wide as the sun and the last turn together, 0 where nothing
-// bends it: a function of the point alone, which the walk's PDF asks (samplePhaseAimed)
+// F(dir), past a pane entered on the way by its front's normal too; the sun's image is F's fixed point. Four turns from
+// the sun's own direction on, each leaning on the last two (Anderson 1965): g = F(d) - d, b = g1 (g1 - g0) / |g1 - g0|^2
+// => d = F(d1) - b (F(d1) - F(d0)), where waves focus the sun plain turns near it slowly
+// The lobe as wide as the sun and the last turn together, 0 where nothing bends it: a function of the point alone, which
+// the walk's PDF asks (samplePhaseAimed). The mesh's normal alone aims: what a bump spreads past it costs noise, no light
 static __device__ __noinline__ float4 fcptAim(float3 origin) {
     const Scene& scene = hookScene();
     if (!used(SUNWARD) || !(scene.sunShare > 0)) return make_float4(0, 0, 0, 0);
     const float3 sun = scene.sunAim;
     const float ior = scene.sunIor;
-    float3 dir = sun; float width = 0;
-    for (unsigned k = 0; k < 3u; ++k) {
+    float3 dir = sun, turned = sun, off = make_float3(0, 0, 0); float width = 0;
+    for (unsigned k = 0; k < 4u; ++k) {
         float3 pos = origin, entered = make_float3(0, 0, 0), n = entered; unsigned skip = NONE; bool left = false;
         for (unsigned hop = 0; hop < 8u && !left; ++hop) {
             float d = 0;
@@ -608,8 +610,11 @@ static __device__ __noinline__ float4 fcptAim(float3 origin) {
             if (dot(aside, aside) < 1) next = aside + entered * copysignf(sqrtf(1 - dot(aside, aside)), along);
         }
         next = normalize(next);
-        width = scene.sunWidth + dot(next - dir, next - dir);
-        dir = next;
+        const float3 apart = next - dir, change = apart - off;
+        const float lean = k ? fmaxf(-1.0f, fminf(dot(apart, change) / fmaxf(dot(change, change), 1e-12f), 1.0f)) : 0;
+        width = scene.sunWidth + dot(apart, apart);
+        dir = normalize(next - (next - turned) * lean);
+        turned = next, off = apart;
     }
     return make_float4(dir.x, dir.y, dir.z, width);
 }

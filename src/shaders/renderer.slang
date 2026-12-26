@@ -2489,8 +2489,8 @@ struct VkScene : IScene {
         if (!used(SUNWARD) || !(scene.sunShare > 0)) return float4(0);
         const float3 sun = scene.sunAim;
         const float ior = scene.sunIor;
-        float3 dir = sun; float width = 0;
-        for (uint k = 0; k < 3u; ++k) {
+        float3 dir = sun, turned = sun, off = float3(0); float width = 0;
+        for (uint k = 0; k < 4u; ++k) {
             float3 pos = origin, entered = float3(0), n = float3(0); uint skip = NONE; bool left = false;
             for (uint hop = 0; hop < 8u && !left; ++hop) {
                 float d = 0;
@@ -2514,8 +2514,11 @@ struct VkScene : IScene {
                 if (dot(aside, aside) < 1) next = aside + entered * (along < 0 ? -1.0f : 1.0f) * sqrt(1 - dot(aside, aside));
             }
             next = normalize(next);
-            width = scene.sunWidth + dot(next - dir, next - dir);
-            dir = next;
+            const float3 apart = next - dir, change = apart - off;
+            const float lean = k > 0 ? clamp(dot(apart, change) / max(dot(change, change), 1e-12f), -1.0f, 1.0f) : 0;
+            width = scene.sunWidth + dot(apart, apart);
+            dir = normalize(next - (next - turned) * lean);
+            turned = next; off = apart;
         }
         return float4(dir, width);
     }
