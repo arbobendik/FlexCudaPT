@@ -947,10 +947,71 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     const auto summed = [&](const View& v) { // The numbers its sums take: four a pixel, four of its passes, light and
         // depth, four of its light's partings, then a transparent film's clear samples
         return (4 * (1 + (v.passes != 0) + parted) + v.film) * pixels; };
+    // A sum of n samples steps by up to n / 2^24 of itself, and samples that fall between two steps are rounded one way:
+    // past FOLDED samples its running sums are added to whole ones, on OptiX at every answer too, and begin anew with
+    // what that rounded off. The whole ones lie on the GPU, where the denoiser reads them, but go without where it lacks
+    // the room, asked once a view; Vulkan, which has none, keeps them here and adds them to what an answer reads
+    constexpr unsigned FOLDED = 1024;
+    unsigned running = 0; // Samples in the running sums
+#ifndef VK_VERSION_1_0
+    CUdeviceptr whole = 0;
+    CUfunction folds;
+    bool roomy = true;
+#else
+    std::vector<float> whole;
+#endif
+    const auto depth = [&](size_t i) { // Whether a sum's number is a first surface's depth, told once, no sum
+        return view.passes && i % 4 == 3 && i >= 4 * pixels && i < 8 * pixels; };
+    const auto fold = [&] {
+        const size_t n = summed(view);
+        running = 0;
+#ifndef VK_VERSION_1_0
+        if (!whole && !(roomy = freeMemory() > n * sizeof(float) + (size_t(256) << 20))) return;
+        if (!whole) whole = (CUdeviceptr)zeros<float>(n);
+        const size_t depths = view.passes ? 4 * pixels : n, ends = 2 * depths;
+        void* const arguments[] = {&scene.accumulation, &whole, (void*)&n, (void*)&depths, (void*)&ends};
+        CHECK(cuLaunchKernel(folds, unsigned((n + 255) / 256), 1, 1, 256, 1, 1, 0, nullptr, (void**)arguments, nullptr));
+#else
+        std::vector<float> part(n);
+        CHECK(cuMemcpyDtoH(part.data(), (CUdeviceptr)scene.accumulation, n * sizeof(float)));
+        whole.resize(n);
+        for (size_t i = 0; i < n; ++i) if (!depth(i)) {
+            const float sum = whole[i] + part[i];
+            part[i] -= sum - whole[i], whole[i] = sum;
+        }
+        CHECK(cuMemcpyHtoD((CUdeviceptr)scene.accumulation, part.data(), n * sizeof(float)));
+#endif
+    };
+    const auto swapped = [&] { // The scene's sums and its whole ones trade places, where it has whole ones
+#ifndef VK_VERSION_1_0
+        if (whole) std::swap((CUdeviceptr&)scene.accumulation, whole);
+#else
+        if (whole.empty()) return;
+        std::vector<float> part(whole.size());
+        CHECK(cuMemcpyDtoH(part.data(), (CUdeviceptr)scene.accumulation, part.size() * sizeof(float)));
+        for (size_t i = 0; i < part.size(); ++i) if (depth(i)) whole[i] = part[i];
+        CHECK(cuMemcpyHtoD((CUdeviceptr)scene.accumulation, whole.data(), part.size() * sizeof(float)));
+        whole.swap(part);
+#endif
+    };
+    const auto begun = [&] { // Without whole sums, as a view begins
+#ifndef VK_VERSION_1_0
+        if (whole) release(std::exchange(whole, 0));
+        roomy = true;
+#else
+        whole = {};
+#endif
+        running = 0;
+    };
+    const auto read_sums = [&](void* to, size_t at, size_t count) { // Of the sums' numbers those from at on
+        CHECK(cuMemcpyDtoH(to, (CUdeviceptr)((float*)scene.accumulation + at), count * sizeof(float)));
+#ifdef VK_VERSION_1_0
+        if (!whole.empty()) for (size_t i = 0; i < count; ++i) if (!depth(at + i)) ((float*)to)[i] += whole[at + i];
+#endif
+    };
     const auto join = [&](float4* light) { // The partings' means added to the light's sums
         std::vector<float4> partings(parted * pixels);
-        if (parted) CHECK(cuMemcpyDtoH(partings.data(), (CUdeviceptr)(scene.accumulation + planes * pixels), pixels
-            * sizeof(float4)));
+        if (parted) read_sums(partings.data(), 4 * planes * pixels, 4 * pixels);
         for (size_t i = 0; i < partings.size(); ++i) if (const float4& own = partings[i]; own.w > 0) {
             const float share = std::min(light[i].w, float(scene.sample)) / own.w; // Of a shutter's moment, its own
             light[i] = {light[i].x + own.x * share, light[i].y + own.y * share, light[i].z + own.z * share, light[i].w};
@@ -1007,6 +1068,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     CUfunction gather;
     CHECK(cuModuleLoadData(&gatherModule, build_gather_ptx));
     CHECK(cuModuleGetFunction(&gather, gatherModule, "gather"));
+    CHECK(cuModuleGetFunction(&folds, gatherModule, "fold"));
     CUdeviceptr gatherPartings; // Where it finds the partings' sums, none without dispersive glass
     CHECK(cuModuleGetGlobal(&gatherPartings, nullptr, gatherModule, "gatherPartings"));
     CHECK(cuModuleGetGlobal(&passScene, nullptr, gatherModule, "gatherScene"));
@@ -1567,6 +1629,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // A later moment of the shutter (persist 2), the scene or camera moved since: the view anew, its reservoirs
             // empty, but its sums, guides, samples and random numbers run on, so that they average over the moments
             const unsigned past = request.persist == 2 && !fewer && parts == parted ? done : 0, drawn = scene.frame;
+            if (!past) begun();
+#ifndef VK_VERSION_1_0
+            else if (whole) fold();
+#else
+            else if (!whole.empty()) fold();
+#endif
+            swapped();
             if (past && parted) { // The moments so far as one light: the next one's partings are a mean of its own
                 std::vector<float4> light(pixels);
                 CHECK(cuMemcpyDtoH(light.data(), (CUdeviceptr)scene.accumulation, pixels * sizeof(float4)));
@@ -1574,10 +1643,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 CHECK(cuMemcpyHtoD((CUdeviceptr)scene.accumulation, light.data(), pixels * sizeof(float4)));
                 CHECK(cuMemsetD32((CUdeviceptr)(scene.accumulation + planes * pixels), 0, 4 * pixels));
             }
-            const auto running = [&] { return std::array{(CUdeviceptr)scene.accumulation, view.settings.denoise ?
+            swapped();
+            const auto kept = [&] { return std::array{(CUdeviceptr)scene.accumulation, view.settings.denoise ?
                 (CUdeviceptr)scene.albedo : 0, view.settings.denoise ? (CUdeviceptr)scene.normal : 0}; };
             std::vector<CUdeviceptr> held;
-            if (past) for (const CUdeviceptr array : running()) held.push_back(array ? copy(array) : 0);
+            if (past) for (const CUdeviceptr array : kept()) held.push_back(array ? copy(array) : 0);
             const Camera &last = anchorCamera, &next = request.view.camera;
             reused = !fewer && !stale && length(next.origin - last.origin) <= request.distance
                 && dot(next.z, last.z) >= request.cosine * length(next.z) * length(last.z)
@@ -1678,7 +1748,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 CHECK(cuMemsetD32(guide, 0, 4 * pixels));
             if (past) done = past, scene.frame = drawn;
             for (unsigned k = 0; k < held.size(); ++k) if (held[k]) {
-                CHECK(cuMemcpyDtoD(running()[k], held[k], k ? pixels * sizeof(float4) : summed(view) * sizeof(float)));
+                CHECK(cuMemcpyDtoD(kept()[k], held[k], k ? pixels * sizeof(float4) : summed(view) * sizeof(float)));
                 release(held[k]);
             }
         }
@@ -1712,6 +1782,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         const unsigned samples = reused ? request.reuse : request.samples;
 #ifdef DLSS
         if (view.settings.denoise == 3) { // A DLSS frame of each request: its samples alone, at its offset
+            running = 0;
             CHECK(cuMemsetD32((CUdeviceptr)scene.accumulation, 0, 4 * pixels));
             if (parted) CHECK(cuMemsetD32((CUdeviceptr)(scene.accumulation + planes * pixels), 0, 4 * pixels));
             for (CUdeviceptr guide : {(CUdeviceptr)scene.albedo, (CUdeviceptr)scene.normal,
@@ -2068,6 +2139,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             scene.previousCamera = scene.camera, scene.previousCameraProjection = scene.cameraProjection;
             scene.previousJitter = scene.jitter;
             if (warm) CHECK(cuMemcpyDtoD((CUdeviceptr)scene.accumulation, held, summed(view) * sizeof(float)));
+#ifndef VK_VERSION_1_0
+            else if ((running += batch) >= FOLDED && roomy) fold();
+#else
+            else if ((running += batch) >= FOLDED) fold();
+#endif
         }
         if (held) release(held);
         // On a persisting view each frame, whose reservoirs and camera the next frame reprojects from
@@ -2107,6 +2183,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         // upscaled one lies in, never denoised; rows top to bottom, denoised if so set: once the view has its
         // samples, or every time at a denoise level above 1, continuing the sequence of the frame last denoised if the
         // view reused its reservoirs
+#ifndef VK_VERSION_1_0
+        if (whole) fold();
+        swapped(); // Read from here on, until the answer is told
+#endif
         CUdeviceptr result = (CUdeviceptr)scene.accumulation;
         const bool denoise = view.settings.denoise && (done == samples || view.settings.denoise > 1);
         if (denoise) {
@@ -2157,20 +2237,23 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             scene.denoisedCamera = scene.camera, scene.denoisedCameraProjection = scene.cameraProjection;
             history = true;
         }
-        CHECK(cuMemcpyDtoH(sums, result, shown * sizeof(float4)));
+        if (denoise) CHECK(cuMemcpyDtoH(sums, result, shown * sizeof(float4)));
+        else read_sums(sums, 0, 4 * shown);
         if (std::lock_guard guard(stacking); true) stacks_held = stacks; // Their launches ended well
         if (!denoise) join(sums);
         else for (size_t i = 0; i < shown; ++i) sums[i] = {sums[i].x * done, sums[i].y * done,
             sums[i].z * done, float(done)};
         if (view.film) {
             std::vector<float> clear(pixels);
-            CHECK(cuMemcpyDtoH(clear.data(), (CUdeviceptr)(scene.accumulation + (planes + parted) * pixels), pixels
-                * sizeof(float)));
+            read_sums(clear.data(), 4 * (planes + parted) * pixels, pixels);
             for (size_t i = 0; i < shown; ++i) sums[i].w = done - clear[i / view.outputWidth * view.height
                 / view.outputHeight * view.width + i % view.outputWidth * view.width / view.outputWidth];
         }
         if (view.passes) // Its passes past them, as they are: light's sums, then the depth, 0 where none was met
-            CHECK(cuMemcpyDtoH(sums + shown, (CUdeviceptr)(scene.accumulation + pixels), pixels * sizeof(float4)));
+            read_sums(sums + shown, 4 * pixels, 4 * pixels);
+#ifndef VK_VERSION_1_0
+        swapped();
+#endif
     }
 #ifndef VK_VERSION_1_0
     std::error_code absent; // At the end, the helper's directory, unless a running helper removes it on reading it
