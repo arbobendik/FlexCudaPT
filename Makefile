@@ -40,8 +40,9 @@ build/renderer: src/main.cpp src/loader.h src/environment.h src/native.h src/dls
 	src/shaders/renderer.h build/shaders.h
 	$(CXX) $(CPPFLAGS) -Ibuild $(CXXFLAGS) -ffp-contract=off $< -o $@ $(LDLIBS)
 
-# The walk's CUDA reads Slang's prelude from the Slang it pins
-PTXFLAGS = -std=c++20 -ptx -arch=compute_75 --use_fast_math -rdc=true -I$(OPTIX_PATH)/include -I$(SLANG_PATH)/include
+# The walk's CUDA reads Slang's prelude from the Slang it pins. No multiply and add fused by the compiler, which chooses
+# anew in each program: the same sample in waves, regenerating, or by the scene's own program ended a last bit apart
+PTXFLAGS = -std=c++20 -ptx -arch=compute_75 --use_fast_math --fmad=false -rdc=true -I$(OPTIX_PATH)/include -I$(SLANG_PATH)/include
 SHADER_SOURCES := src/shaders/renderer.cu src/shaders/renderer.h src/shaders/adapter.h src/shaders/adapter.cuh \
 	src/shaders/reuse.cuh src/shaders/flexkernels/pathtracer.cuh src/shaders/flexkernels/regen.cuh src/shaders/noise.cu \
 	src/shaders/flexkernels/wave.cuh src/shaders/flexkernels/bdpt.cuh \
