@@ -1863,7 +1863,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 const std::lock_guard lock(stacking);
                 stacks = std::max(stacks, waveStacks);
             }
-            if (compiledRegen && !waving && (done || !view.passes)) batch = std::min({REGENERATED, request.launches - launched, samples - done});
+            if (compiledRegen && !waving && (done || !view.passes)) batch = std::min({REGENERATED
+                - (parted ? scene.sample % REGENERATED : 0), request.launches - launched, samples - done}); // Whole turns
             timing = timing && (waving || batch > 1 || restir); // A regenerating arm timed only where it regenerates: the
             // viewport's single launches and a render's last samples run, their trial step waiting
             if (timing && waving && !trial.warm) timing = false, trial.warm = true; // The waves' first, untimed
@@ -1881,9 +1882,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (timing) CHECK(cuEventRecord(trialFrom, nullptr));
 #endif
             scene.items = batch > 1 ? batch * unsigned(pixels) : 0;
+            if (scene.sample % REGENERATED == 0) scene.turn = std::min(REGENERATED, std::max(samples - done, 1u))
+                / float(REGENERATED);
             regenerated += batch > 1 ? batch : 0;
             if (scene.items && !scene.regenerated) {
-                scene.regenerated = zeros<float4>((1 + parted) * REGENERATED * pixels);
+                scene.regenerated = zeros<float4>((1 + parted) * REGENERATED * pixels + (parted ? (pixels + 3) / 4 : 0));
 #ifndef VK_VERSION_1_0
                 const float4* partings = parted ? scene.accumulation + planes * pixels : nullptr;
                 CHECK(cuMemcpyHtoD(gatherPartings, &partings, sizeof(partings)));
