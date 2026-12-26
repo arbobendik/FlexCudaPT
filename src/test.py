@@ -4895,15 +4895,15 @@ links.new(smog.outputs[0], nodes['World Output'].inputs['Volume'])
 smog.inputs['Emission Color'].default_value, scene.flex_samples = (0.5, 1, 0, 1), 1024
 bpy.data.objects['world target'].hide_render = False
 for preferences.device in ('OPTIX', 'VULKAN'):
-    for emitted, fogged in ((0, False), (0, True), (1, False)):
-        bpy.data.objects['world fog'].hide_render = not fogged
+    for emitted, foggy in ((0, False), (0, True), (1, False)):
+        bpy.data.objects['world fog'].hide_render = not foggy
         for link in smog.inputs['Emission Strength'].links: links.remove(link)
         if emitted: links.new(falling.outputs[0], smog.inputs['Emission Strength'])
-        passed = math.exp(-(4 - c * c) / 4 - 0.5 * fogged)
+        passed = math.exp(-(4 - c * c) / 4 - 0.5 * foggy)
         due = passed + emitted * (1 - passed) * numpy.array((0.5, 1, 0))
         seen = render(scene, 16)
         assert flex.device() == preferences.device and numpy.allclose(seen.mean((0, 1)), due, atol=0.01), \
-            ('varying world volume', flex.device(), emitted, fogged, seen.mean((0, 1)), due)
+            ('varying world volume', flex.device(), emitted, foggy, seen.mean((0, 1)), due)
 # Past a thin clear slab with a volume of its own, hardly any, near the camera, that fog goes on growing with depth
 for link in smog.inputs['Emission Strength'].links: links.remove(link)
 bpy.data.objects['world fog'].hide_render = True
