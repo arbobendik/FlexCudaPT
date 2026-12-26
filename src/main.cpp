@@ -72,6 +72,7 @@ constexpr size_t PARAMS_SIZE = offsetof(Params, noise) + sizeof(unsigned); // An
 enum { SCENE, REQUEST, UPDATE, STEPS };
 // The wave module's registers a thread: less of the walk's state spills; the native helper's compile of it alike
 constexpr unsigned WAVE_REGISTERS = 192;
+constexpr size_t WAVE_STACK_DELTA_MAX = size_t(512) << 20; // Permanent stack growth automatic waves may add
 
 // Whether an op set holds an op. Ambient occlusion's step three built-in PTXs alone hold (Makefile): a stand-in, which is
 // then the scene's own module too, one beside a caster's mapped normal and a bidirectional one; none regenerates or
@@ -562,7 +563,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // top of theirs; on top of both the one apart's, which shading calls for ambient occlusion, once more where it
     // shades itself, past hidden objects
     const auto stacked = [&](OptixPipeline pipeline, const OptixProgramGroup* programs, unsigned made,
-        OptixProgramGroup sms, OptixProgramGroup refound, OptixProgramGroup apart, const Params& params) {
+        OptixProgramGroup sms, OptixProgramGroup refound, OptixProgramGroup apart, const Params& params,
+        bool optional = false) {
         const OptixProgramGroup called[] = {sms, refound, apart};
         OptixStackSizes sizes{}, below{}; // Of all, and of those that call these: the walk's, whose own the largest of all
         // would tell as these' where these are larger, counted twice then
@@ -591,7 +593,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         CHECK(cuDeviceGetAttribute(&cores, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, device));
         const size_t bytes = size_t(cores) * 96 * 32 * (std::max(state + continuation, 2048u) - 2048);
         const std::lock_guard lock(stacking);
-        stacks_of[pipeline] = bytes, stacks = std::max(stacks, bytes);
+        stacks_of[pipeline] = bytes;
+        if (!optional) stacks = std::max(stacks, bytes);
+#else
+        (void)optional;
 #endif
     };
     // The direct callable of a step, of a module compiled with it: MANIFOLD's, the one copy of FlexKernels'
@@ -703,7 +708,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         for (OptixProgramGroup called : {sms, refound, apart}) if (called) programs[made++] = called;
         OptixPipeline& own = w ? w->pipeline : tier.regen;
         CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &own));
-        stacked(own, programs, made, sms, refound, apart, tier.params);
+        stacked(own, programs, made, sms, refound, apart, tier.params, w != nullptr);
     };
     // The wave module, begun once a view's switch asks for waves, off the launch's path as the regenerating one: from
     // the embedded wave PTX on the special tier, the native PTX's .wave half on a native one, none without it
@@ -1739,7 +1744,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             const bool ready = waveAuto && !interactive && canWave && (current == special || current == native) && (trial.warm
                 || samples - done >= 12); // Asked only with the samples for it: a wave, two of each, four at a time
             if (ready && (trial.tier != current || trial.width != view.width || trial.height != view.height || trial.restir != restir))
-                trial = {current, view.width, view.height, restir};
+                trial = {current, view.width, view.height, restir}, unfit = false;
             // Not a native tier's while its helper compiles that wave module: begun as the helper ends, from the cache
             if (canWave && (waveDepth >= 0 || ready) && !(helper && current == native)) beginWave(*current, restir);
             const bool waveable = canWave && (waveDepth >= 0 || ready) && (done || !view.passes) // Not the sample that
@@ -1751,14 +1756,26 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             const bool trails = current->params.ops[MANIFOLD >> 6] >> (MANIFOLD & 63) & 1;
             if (waving && trails && scene.waveState && !waveTrails) unwave();
             const size_t stateBytes = WAVE_STATE_BYTES + (trails ? WAVE_TRAIL_BYTES : 0);
-            size_t free = 0, total; // The waves' state, where it doesn't fit (FLEX_WAVE_FREE: a test's cap in MiB),
-            const bool fresh = !scene.waveState || (restir && !scene.waveRestir); // A buffer still to allocate
-            if (waving && fresh && !unfit) CHECK(cuMemGetInfo(&free, &total)); // regenerating, as main
+            size_t waveStacks = 0;
+            if (waving) {
+                const std::lock_guard lock(stacking);
+                if (const auto at = stacks_of.find(current->waves[restir].pipeline); at != stacks_of.end())
+                    waveStacks = at->second;
+            }
+            const size_t stackDelta = waveStacks > stacks_taken ? waveStacks - stacks_taken : 0;
+            size_t free = 0; // The waves' state and stack delta (FLEX_WAVE_FREE: a test's cap in MiB),
+            const bool fresh = !scene.waveState || (restir && !scene.waveRestir) || stackDelta > 0;
+            if (waving && fresh && !unfit) free = freeMemory();
             if (const char* cap = std::getenv("FLEX_WAVE_FREE")) free = std::min(free, size_t(std::atoll(cap)) << 20);
             const size_t need = pixels * ((scene.waveState ? 0 : stateBytes + 2 * sizeof(unsigned))
-                + (restir && !scene.waveRestir ? WAVE_RESTIR_BYTES : 0)) + (size_t(256) << 20);
-            if (waving && fresh && !unfit && free < need) unfit = true;
+                + (restir && !scene.waveRestir ? WAVE_RESTIR_BYTES : 0)) + stackDelta + (size_t(256) << 20);
+            if (waving && fresh && !unfit && (free < need || (waveAuto && stackDelta > WAVE_STACK_DELTA_MAX)))
+                unfit = true;
             if (unfit) waving = timing = false;
+            if (waving && stackDelta > 0) {
+                const std::lock_guard lock(stacking);
+                stacks = std::max(stacks, waveStacks);
+            }
             if (compiledRegen && !waving && (done || !view.passes)) batch = std::min({REGENERATED, request.launches - launched, samples - done});
             timing = timing && (waving || batch > 1 || restir); // A regenerating arm timed only where it regenerates: the
             // viewport's single launches and a render's last samples run, their trial step waiting
