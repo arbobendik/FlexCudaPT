@@ -2341,10 +2341,19 @@ struct VkScene : IScene {
         for (int k = 0; k < 3; ++k) mapped[k + 1] = float4(unit(n, slopes.d[0][k], 1 / length(slopes.raw)), 0);
         return mapped;
     }
+    // Whether a material casts for SMS; the bidirectional entry has no derivatives of a mapped normal: such a caster stays
+    // its paths'
+    bool castsManifold(uint opaque) {
+#ifdef BDPT_ENTRY
+        return (opaque & (MANIFOLD_CASTER | MAPPED)) == MANIFOLD_CASTER;
+#else
+        return (opaque & MANIFOLD_CASTER) != 0;
+#endif
+    }
     bool isManifoldCaster(FKHit hit) {
         if (!used(MANIFOLD) || hit.instance_index == NONE || hit.is_point_light != 0) return false;
         if (used(CURVES) && scene.instances[hit.instance_index].world == STRANDS) return false;
-        return (scene.materials[key(scene, nativeHit(hit))].opaque & MANIFOLD_CASTER) != 0;
+        return castsManifold(scene.materials[key(scene, nativeHit(hit))].opaque);
     }
     uint manifoldMaterial(FKHit hit) {
         return used(MANIFOLD) ? scene.materials[key(scene, nativeHit(hit))].program : 0;
@@ -2364,7 +2373,7 @@ struct VkScene : IScene {
             if (h.triangle == NONE) return FKHit(float2(0), NONE, NONE, 0, 0);
             total += d;
             const uint opq = scene.materials[key(scene, h)].opaque;
-            if (!(used(CURVES) && scene.instances[h.instance].world == STRANDS) && (opq & MANIFOLD_CASTER) != 0)
+            if (!(used(CURVES) && scene.instances[h.instance].world == STRANDS) && castsManifold(opq))
                 return FKHit(h.uv, h.instance, h.triangle, 0, total);
             // Past what diffuse or a medium's rays may pass: a seed alone, whose chain's own rays are held to their kinds
             if ((opq & 1) != 0 && !(used(VEILED) && (opq & (VEIL | VEIL << 3)) != 0))
