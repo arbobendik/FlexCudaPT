@@ -42,6 +42,40 @@ struct LuminanceCDF {
         for (const double cell : cells) sum = sum + cell;
         return sum;
     }
+    // The brightest cell's surroundings within a degree: their light's mean direction, the map's y up, its mean squared
+    // distance from it, doubled (a disc's radius squared), and its share of all light; a cell's own size told as light's
+    struct Sun { double x = 0, y = 0, z = 0, width = 0, share = 0; };
+    Sun sun() const {
+        const auto toward = [&](unsigned x, unsigned y) {
+            const double a = (x + 0.5) / w * 2 * M_PI, b = (y + 0.5) / h * M_PI;
+            return Sun{std::sin(b) * std::cos(a), std::cos(b), std::sin(b) * std::sin(a)}; };
+        const auto apart = [](const Sun& a, const Sun& b) {
+            return (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z); };
+        const double all = total();
+        size_t brightest = 0;
+        double most = 0;
+        for (size_t k = 0; k < cells.size(); ++k)
+            if (const double light = cells[k] / std::sin((k / w + 0.5) / h * M_PI); light > most) most = light, brightest = k;
+        if (!(most > 0)) return {};
+        const Sun peak = toward(brightest % w, brightest / w);
+        constexpr double DEGREE = M_PI / 180;
+        const double reach = std::max(DEGREE * DEGREE, 2 * (M_PI / h) * (M_PI / h)); // Or the cells beside it, of a coarse map
+        Sun mean;
+        const auto near = [&](const auto& take) {
+            for (unsigned y = 0; y < h; ++y) {
+                if (std::abs((y + 0.5) / h * M_PI - std::acos(peak.y)) > 2 * std::sqrt(reach)) continue;
+                for (unsigned x = 0; x < w; ++x)
+                    if (const Sun at = toward(x, y); apart(at, peak) <= reach) take(at, cells[size_t(y) * w + x]);
+            }
+        };
+        near([&](const Sun& at, double light) {
+            mean.x += light * at.x, mean.y += light * at.y, mean.z += light * at.z, mean.share += light; });
+        const double length = std::sqrt(mean.x * mean.x + mean.y * mean.y + mean.z * mean.z);
+        mean.x /= length, mean.y /= length, mean.z /= length;
+        near([&](const Sun& at, double light) { mean.width += 2 * light / mean.share * apart(at, mean); });
+        mean.width += (M_PI / h) * (M_PI / h) / 3, mean.share /= all;
+        return mean;
+    }
     std::vector<float2> finish() const { // (w + 1) x h, its last column the marginal
         const auto or1 = [](double value) { return value != 0 ? value : 1; };
         std::vector<double> rows(h);
