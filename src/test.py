@@ -1028,6 +1028,24 @@ with offscreen.bind():
     viewport.view_draw(context, depsgraph)
     assert asked == [1] and viewport.pace >= module['SLOW_SAMPLE'], ('frame 1 pace', asked, viewport.pace)
     del viewport.trace, viewport.redraw
+    # In a window an answer is read beside the interface, and a timer redraws the view once it is there: of Blender's
+    # timers, which no lock guards, the main thread alone registers any
+    registered, timers = [], []
+    class Windowed:  # bpy.app as in a window, its timers run below
+        background = False
+        def __getattr__(self, name): return getattr(bpy.app, name)
+        def register(self, f, **_): registered.append(threading.current_thread()), timers.append(f)
+        timers = property(lambda self: self)
+    module['bpy'] = types.SimpleNamespace(**{**vars(bpy), 'app': Windowed()})
+    viewport.view_draw(context, depsgraph)
+    end = time.monotonic() + 60
+    while 'redraw' not in vars(viewport) and time.monotonic() < end:
+        timers[:] = [f for f in timers[:] if f() is not None]
+        time.sleep(0.005)
+    module['bpy'] = bpy
+    print('VIEWPORT TIMERS', registered, vars(viewport).get('redraw'), flush=True)
+    assert viewport.__dict__.pop('redraw', False) and {*registered} == {threading.main_thread()} and not timers, (
+        'viewport timers', registered, timers)
 assert numpy.allclose(drawn[:56, :, :3], pixels[:56], rtol=0.05, atol=0.01), 'viewport'
 # Light sampling passes through the cutout and emission it reaches is not added again: the cutout changes no light
 bpy.data.objects['cutout'].hide_render = True

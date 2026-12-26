@@ -3727,7 +3727,7 @@ class _ViewportReader:  # Reads viewport answers off the UI thread so view_draw(
         self.lock = threading.Lock()
         self.cond = threading.Condition(self.lock)
         self.pending = self.result = self.done_key = self.yield_key = None
-        self.dirty, self.closed, self.yield_until = False, False, 0.0
+        self.dirty, self.closed, self.yield_until, self.awaited = False, False, 0.0, False
         threading.Thread(target=self._run, daemon=True).start()
         weakref.finalize(engine, self.close)
 
@@ -3745,14 +3745,20 @@ class _ViewportReader:  # Reads viewport answers off the UI thread so view_draw(
                 self.pending, self.result = None, (answer, lacking, width, height, settings, elapsed, key)
                 eof, closed = len(answer) < 40, self.closed
                 self.cond.notify_all()
-            if not closed and not bpy.app.background:
-                bpy.app.timers.register(functools.partial(_redraw, self.engine), first_interval=0)
             if eof or closed or self.engine() is None: return
 
     def submit(self, *req):
         with self.cond:
             self.pending, self.dirty, self.done_key, self.yield_until = req, False, None, 0.0
             self.cond.notify_all()
+        if not self.awaited and not bpy.app.background:
+            self.awaited = True
+            bpy.app.timers.register(self.redraw)
+
+    def redraw(self):  # A timer, at each turn of Blender's loop until the answer is read: its main thread's alone, as
+        if self.pending is not None and not self.closed: return 0.0  # Blender guards its timers by no lock
+        self.awaited = False
+        if not self.closed: _redraw(self.engine)
 
     def mark_dirty(self):
         with self.lock: self.dirty, self.done_key, self.yield_until = True, None, 0.0
