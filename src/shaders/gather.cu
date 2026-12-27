@@ -39,6 +39,17 @@ extern "C" __global__ void gather() {
         }
     }
 }
+// The light's sums with the partings' means added, over the samples so far or a pixel's own of a shutter's moment, by
+// name rounded as the processor does
+extern "C" __global__ void join(const float4* sums, const float4* partings, float4* light, unsigned pixels,
+    float samples) {
+    const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= pixels) return;
+    const float4 sum = sums[i], own = partings[i];
+    const float share = own.w > 0 ? __fdiv_rn(fminf(sum.w, samples), own.w) : 0;
+    light[i] = own.w > 0 ? make_float4(__fadd_rn(sum.x, __fmul_rn(own.x, share)), __fadd_rn(sum.y, __fmul_rn(own.y,
+        share)), __fadd_rn(sum.z, __fmul_rn(own.z, share)), sum.w) : sum;
+}
 // The view's running sums, n numbers, added to its whole ones and begun anew with what that addition rounded off; but its
 // first surface's depth, told once: each fourth number of the passes' plane, which begins at depths and ends at ends
 extern "C" __global__ void fold(float* sums, float* whole, size_t n, size_t depths, size_t ends) {
