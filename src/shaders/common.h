@@ -212,4 +212,38 @@ SH_FN float spread(SH_CREF(Projection) p, float u, float v, float du, float dv) 
     const float3 d = normalize(panorama(p, u, v));
     return SH_MAX(length(normalize(panorama(p, u + du, v)) - d), length(normalize(panorama(p, u, v + dv)) - d));
 }
+// Its window's u, v a direction is seen at, (-1, -1) for none
+SH_FN float2 unpanorama(SH_CREF(Projection) p, float3 d) {
+    if (p.type == 2) { // Equiangular cubemap face: behind it none
+        if (d.x <= 0) return SH_F2(-1, -1);
+        return SH_F2(0.5f - SH_ATAN(d.y / d.x) * 2 / PI, 0.5f + SH_ATAN(d.z / d.x) * 2 / PI);
+    }
+    if (p.type == 3) { // Mirror ball: the disc's point whose normal halves backward and the direction; none straight
+        // back
+        const float3 n = normalize(d) + SH_F3(1, 0, 0);
+        const float l = length(n);
+        if (l == 0) return SH_F2(-1, -1);
+        return SH_F2(0.5f - n.y / l / p.range[2], 0.5f + n.z / l / p.range[3]);
+    }
+    if (p.type >= 4 && p.type <= 6) { // Fisheye: off the image past its field of view
+        const float theta = SH_ACOS(SH_MIN(SH_MAX(d.x / length(d), -1.0f), 1.0f)), side = SH_SQRT(d.y * d.y + d.z * d.z);
+        if (theta > (p.type == 6 ? p.range[7] : p.range[0]) / 2) return SH_F2(-1, -1);
+        float radius = p.type == 4 ? 2 * theta / p.range[0] : p.type == 5 ? 2 * p.range[1] * SH_SIN(theta / 2)
+            : p.range[1] != 0 ? -theta / p.range[1] : 0;
+        if (p.type == 6) { // The polynomial's radius at the angle: Newton's from its slope at the centre
+            for (int i = 0; i < 8; ++i) {
+                const float slope = -(p.range[1] + radius * (2 * p.range[2] + radius * (3 * p.range[3] + radius * 4 * p.range[4])));
+                if (slope == 0) break;
+                radius -= (fisheyeAngle(p, radius) - theta) / slope;
+            }
+        }
+        const float2 f = fisheyeFrame(p);
+        const float s = side > 0 ? radius / side : 0;
+        return SH_F2(0.5f - d.y * s / f.x, 0.5f + d.z * s / f.y);
+    }
+    const float phi = SH_ATAN2(d.y, d.x);
+    if (p.type == 7) return SH_F2((phi - p.range[0]) / (p.range[1] - p.range[0]),
+        (d.z / SH_SQRT(d.x * d.x + d.y * d.y) - p.range[2]) / (p.range[3] - p.range[2]));
+    return SH_F2((phi - p.range[1]) / p.range[0], (SH_ACOS(d.z / length(d)) - p.range[3]) / p.range[2]);
+}
 #endif
