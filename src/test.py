@@ -4097,7 +4097,7 @@ class Printed:  # What Blender prints meanwhile, as an engine's reports, whose m
 # it and says so, never traced again, a viewport beside it left its renderer; the next one of its engine is denoised
 def undenoised():
     global scene
-    kept, answer, preferences.device = scene, flex.Flex.answer, 'OPTIX'
+    kept, answer, preferences.device, shown = scene, flex.Flex.answer, 'OPTIX', bpy.context.window.scene
     scene, counts, sums = opened('undenoised', (0.2, 0.3, 0.4)), [], []
     scene.camera = add(bpy.data.cameras.new('undenoised'), (0, 0, 3))
     shape('undenoised', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0))
@@ -4120,7 +4120,7 @@ def undenoised():
     assert made and numpy.allclose(made[0], sums[-1], rtol=2e-3) and 'without them, of 7 samples' in said.text, (
         'picture kept undenoised', said.text)
     assert not numpy.allclose(render(), made[0], rtol=2e-3), 'the next one denoised'
-    scene.render.use_persistent_data, scene, preferences.device = False, kept, device
+    scene.render.use_persistent_data, scene, preferences.device, bpy.context.window.scene = False, kept, device, shown
 undenoised()
 # So is a frame of an animation, each on its own, blurred by motion or, past the first, of the Reuse Samples alone: the
 # second, whose denoiser lacks memory, keeps its samples but the last, the third is not denoised either, so that the
