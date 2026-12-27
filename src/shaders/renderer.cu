@@ -1903,27 +1903,7 @@ extern "C" __device__ Shift __direct_callable__walk(const Domain* dom, const Res
 }
 #endif
 
-// Pixel coordinates a camera sees a position at
-__device__ float2 project(VIEWING(camera), float3 position, uint3 size) {
-    const float3 d = position - camera.origin;
-#ifdef EXTENDED
-    if (PANORAMIC(camera) && cameraProjection.type == CUSTOM_CAMERA) return make_float2(-1, -1); // None to reproject
-    if (PANORAMIC(camera)) {
-        const float2 uv = unpanorama(cameraProjection, local(camera, d));
-        return make_float2((uv.x - cameraProjection.shift[0]) * size.x,
-            (1 - uv.y + cameraProjection.shift[1]) * size.y);
-    }
-#endif
-    if (camera.lens.ortho)
-        return make_float2((1 + dot(d - camera.z, camera.x) / dot(camera.x, camera.x)) * 0.5f * size.x,
-            (1 - dot(d - camera.z, camera.y) / dot(camera.y, camera.y)) * 0.5f * size.y);
-    // d = (x * u + y * v + z) * s, det = dot(cross(x, y), z)
-    // depth = dot(cross(x, y), d) = s * det, dot(cross(d, y), z) = u * s * det, dot(cross(x, d), z) = v * s * det
-    // => u = dot(cross(d, y), z) / depth, v = dot(cross(x, d), z) / depth
-    const float depth = dot(cross(camera.x, camera.y), d);
-    return make_float2((1 + dot(cross(d, camera.y), camera.z) / depth) * 0.5f * size.x,
-        (1 - dot(cross(camera.x, d), camera.z) / depth) * 0.5f * size.y);
-}
+#include "project.h"
 
 #if !defined(REGEN_MODULE) && !defined(WAVE_MODULE) && !defined(BDPT_MODULE) // Every raygen but the regenerating,
 // wave and bidirectional ones
