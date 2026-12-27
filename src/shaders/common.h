@@ -129,7 +129,9 @@ SH_FN float3 brick(float3 p, float3 a, float3 b, float3 c) {
     }
     return SH_F3(SH_MIN(SH_MAX(noise + a.z, 0), 1), mortar, 0);
 }
-SH_INLINE float ramp(float a, float b, float blend) { return SH_MIN(SH_MAX((a / (a + b) - 0.5f * (1 - blend)) / blend, 0), 1); }
+SH_INLINE float ramp(float a, float b, float blend) {
+    return SH_MIN(SH_MAX((a / (a + b) - 0.5f * (1 - blend)) / blend, 0), 1);
+}
 // Weights of the box projection's axes by the normal
 SH_FN float3 box(float3 n, float blend) {
     n = SH_ABS3(n) / (SH_ABS(n.x) + SH_ABS(n.y) + SH_ABS(n.z));
@@ -163,7 +165,8 @@ SH_FN float2 fisheyeFrame(SH_CREF(Projection) p) {
 }
 SH_FN float fisheyeAngle(SH_CREF(Projection) p, float radius) {
     if (p.type == 6) {
-        return -(p.range[0] + radius * (p.range[1] + radius * (p.range[2] + radius * (p.range[3] + radius * p.range[4]))));
+        return -(p.range[0] + radius * (p.range[1] + radius * (p.range[2]
+            + radius * (p.range[3] + radius * p.range[4]))));
     }
     return p.type == 4 ? radius * p.range[0] / 2 : 2 * SH_ASIN(SH_MIN(radius / (2 * p.range[1]), 1.0f));
 }
@@ -178,7 +181,8 @@ SH_FN float3 panorama(SH_CREF(Projection) p, float u, float v) {
     }
     if (p.type == 3) { // Mirror ball: backward reflected off the ball whose normal at x, y of its disc is (c, -x, y),
         // the centre seeing forward and the rim straight back
-        const float x = (u - 0.5f) * p.range[2], y = (v - 0.5f) * p.range[3], c = SH_SQRT(SH_MAX(1 - x * x - y * y, 0.0f));
+        const float x = (u - 0.5f) * p.range[2], y = (v - 0.5f) * p.range[3];
+        const float c = SH_SQRT(SH_MAX(1 - x * x - y * y, 0.0f));
         return SH_F3(2 * c * c - 1, -2 * c * x, 2 * c * y);
     }
     if (p.type >= 4 && p.type <= 6) { // Fisheye: off forward by the angle its radius on the frame maps to, toward it
@@ -187,18 +191,22 @@ SH_FN float3 panorama(SH_CREF(Projection) p, float u, float v) {
         const float theta = fisheyeAngle(p, radius), s = radius > 0 ? SH_SIN(theta) / radius : 0;
         return SH_F3(SH_COS(theta), -x * s, y * s);
     }
-    const float phi = p.range[0] * u + p.range[1], theta = p.range[2] * v + p.range[3]; // Equirectangular: longitude and polar angle
+    // Equirectangular: longitude and polar angle
+    const float phi = p.range[0] * u + p.range[1], theta = p.range[2] * v + p.range[3];
     return SH_F3(SH_SIN(theta) * SH_COS(phi), SH_SIN(theta) * SH_SIN(phi), SH_COS(theta));
 }
 // Whether a panorama sees anything at u, v: a fisheye only inside its circle and its field of view, a mirror ball
 // inside its disc
 SH_FN bool panoramaSees(SH_CREF(Projection) p, float u, float v) {
-    if (p.type == 3) return (u - 0.5f) * (u - 0.5f) * p.range[2] * p.range[2] + (v - 0.5f) * (v - 0.5f) * p.range[3] * p.range[3] <= 1;
+    if (p.type == 3)
+        return (u - 0.5f) * (u - 0.5f) * p.range[2] * p.range[2]
+            + (v - 0.5f) * (v - 0.5f) * p.range[3] * p.range[3] <= 1;
     if (p.type < 4 || p.type > 6) return true;
     const float2 f = fisheyeFrame(p);
     const float x = (u - 0.5f) * f.x, y = (v - 0.5f) * f.y, radius = SH_SQRT(x * x + y * y);
     if (p.type == 6) return fisheyeAngle(p, radius) <= p.range[7] / 2;
-    return p.type == 4 ? radius <= 1 : radius <= 2 * p.range[1] && 2 * SH_ASIN(radius / (2 * p.range[1])) <= p.range[0] / 2;
+    return p.type == 4 ? radius <= 1
+        : radius <= 2 * p.range[1] && 2 * SH_ASIN(radius / (2 * p.range[1])) <= p.range[0] / 2;
 }
 // From the camera's panorama frame to the world and back
 SH_FN float3 world(SH_CREF(Camera) c, float3 d) {
@@ -226,13 +234,15 @@ SH_FN float2 unpanorama(SH_CREF(Projection) p, float3 d) {
         return SH_F2(0.5f - n.y / l / p.range[2], 0.5f + n.z / l / p.range[3]);
     }
     if (p.type >= 4 && p.type <= 6) { // Fisheye: off the image past its field of view
-        const float theta = SH_ACOS(SH_MIN(SH_MAX(d.x / length(d), -1.0f), 1.0f)), side = SH_SQRT(d.y * d.y + d.z * d.z);
+        const float theta = SH_ACOS(SH_MIN(SH_MAX(d.x / length(d), -1.0f), 1.0f));
+        const float side = SH_SQRT(d.y * d.y + d.z * d.z);
         if (theta > (p.type == 6 ? p.range[7] : p.range[0]) / 2) return SH_F2(-1, -1);
         float radius = p.type == 4 ? 2 * theta / p.range[0] : p.type == 5 ? 2 * p.range[1] * SH_SIN(theta / 2)
             : p.range[1] != 0 ? -theta / p.range[1] : 0;
         if (p.type == 6) { // The polynomial's radius at the angle: Newton's from its slope at the centre
             for (int i = 0; i < 8; ++i) {
-                const float slope = -(p.range[1] + radius * (2 * p.range[2] + radius * (3 * p.range[3] + radius * 4 * p.range[4])));
+                const float slope = -(p.range[1] + radius * (2 * p.range[2]
+                    + radius * (3 * p.range[3] + radius * 4 * p.range[4])));
                 if (slope == 0) break;
                 radius -= (fisheyeAngle(p, radius) - theta) / slope;
             }
