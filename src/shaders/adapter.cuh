@@ -1154,16 +1154,6 @@ static __device__ unsigned fcptWaveKey(FKHit hit) {
 // forward: pdf_dir = 1 / (A_z1 c^3) over solid angle, pdf_pos = 1 / lens area, importance We = 1 / (A_z1 area c^4),
 // so that a camera ray's We c / (pdf_pos pdf_dir) is 1, as the camera paths' throughput starts; We over the whole
 // image, so that a light path's splats sum to the pixels' means over the samples, one light path each
-static __device__ float3 cameraForward(const Camera& camera) { return normalize(cross(camera.y, camera.x)); }
-static __device__ float imageArea(const Camera& camera) {
-    const float depth = dot(camera.z, cameraForward(camera));
-    return 4 * length(camera.x) * length(camera.y) / (depth * depth);
-}
-static __device__ float lensArea(const Lens& lens) { // aperture()'s: the disk's, or the polygon's of its blades
-    if (!(lens.aperture > 0)) return 1;
-    const float r2 = lens.aperture * lens.aperture;
-    return (lens.blades >= 3 ? 0.5f * lens.blades * r2 * sinf(2 * PI / lens.blades) : PI * r2) / lens.ratio;
-}
 // The pixel a ray from the lens point o along dir reaches: through the focus plane's point, which the pinhole sees
 // there, a pinhole's own; (-1, -1) off the image
 static __device__ float2 rasterOf(const Camera& camera, float3 o, float3 dir, float c) {
