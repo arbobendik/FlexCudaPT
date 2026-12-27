@@ -21,7 +21,7 @@ build/bluenoise: tools/bluenoise.cpp src/shaders/flexkernels/noise.cpp
 
 # What the native programs' helper compiles with NVRTC, which it ships: the renderer's source and the headers it reads
 build/native: src/shaders/renderer.cu src/shaders/renderer.h src/shaders/common.h src/shaders/adapter.h \
-	src/shaders/adapter.cuh src/shaders/project.h \
+	src/shaders/adapter.cuh src/shaders/project.h src/shaders/strand.h \
 	src/shaders/reuse.cuh src/shaders/flexkernels/pathtracer.cuh src/shaders/flexkernels/regen.cuh \
 	src/shaders/flexkernels/wave.cuh src/shaders/flexkernels/bdpt.cuh | $(OPTIX_PATH)/include/optix.h
 	rm -rf $@ && mkdir -p $@/flexkernels
@@ -44,7 +44,7 @@ build/renderer: src/main.cpp src/loader.h src/environment.h src/native.h src/dls
 # The walk's CUDA reads Slang's prelude from the Slang it pins
 PTXFLAGS = -std=c++20 -ptx -arch=compute_75 --use_fast_math -rdc=true -I$(OPTIX_PATH)/include -I$(SLANG_PATH)/include
 SHADER_SOURCES := src/shaders/renderer.cu src/shaders/renderer.h src/shaders/common.h src/shaders/adapter.h \
-	src/shaders/adapter.cuh src/shaders/project.h \
+	src/shaders/adapter.cuh src/shaders/project.h src/shaders/strand.h \
 	src/shaders/reuse.cuh src/shaders/flexkernels/pathtracer.cuh src/shaders/flexkernels/regen.cuh src/shaders/noise.cu \
 	src/shaders/flexkernels/wave.cuh src/shaders/flexkernels/bdpt.cuh \
 	src/shaders/flexkernels/noise.cuh \
@@ -97,7 +97,7 @@ build/renderer-vulkan: src/main.cpp src/loader.h src/environment.h src/shaders/r
 
 # Under the name of the PTX, which the host loads; shading fills its program's stack before reading it
 build/vulkan/shaders.h: src/shaders/renderer.slang src/shaders/renderer.h src/shaders/common.h src/shaders/project.h \
-	src/shaders/flexkernels/pathtracer.slang-module \
+	src/shaders/strand.h src/shaders/flexkernels/pathtracer.slang-module \
 	src/shaders/flexkernels/noise-start.spv src/shaders/flexkernels/noise-sweep.spv \
 	src/shaders/flexkernels/bdpt/pathtracer.slang-module \
 	$(SLANGC)
