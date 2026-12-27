@@ -4941,8 +4941,9 @@ class Flex(bpy.types.RenderEngine):
                 if last is not None: shaped = 'MULTIPLY', ('LESS_THAN', LIGHT_DEPTH, last + 1.5), shaped
                 if isinstance(shaped, tuple): emission = 'MULTIPLY', emission, shaped
                 # Its rows, its power that of its emission unshaped a unit away, as a hint takes
-                # it, and its cone along -z, and its emission; moved, its rows alone, but a spot's or a shaped area
-                # light's, whose program holds its axis: its steps too
+                # it, and its cone along -z, an area light's sin^2 of the angle about its face's normal it shines within,
+                # its half spread and the face's tilt off its axis, and its emission; moved, its rows alone, but a spot's
+                # or a shaped area light's, whose program holds its axis: its steps too
                 name = ob.name_full, *instance.persistent_id
                 if moved and (light.type == 'SPOT' or light.type == 'AREA' and light.spread < math.pi or axial
                         or light.type == 'AREA' and light.normalize and name in self.named and not math.isclose(
@@ -4950,9 +4951,13 @@ class Flex(bpy.types.RenderEngine):
                         self.lights[4 * self.named.index(name) + 1:][:2]))), rel_tol=1e-6)):  # Scaled: another radiance
                     swung.append(types.SimpleNamespace(id=light, is_updated_geometry=False,
                         is_updated_transform=False))
+                if light.type == 'AREA':
+                    face = numpy.cross(a, b)
+                    tilt = math.atan2(numpy.linalg.norm(numpy.cross(face, z)), numpy.dot(face, z))
+                    spread = math.sin(min((light.spread or SPREAD_ZERO) / 2 + tilt, math.pi / 2)) ** 2
                 lights += [(*(SUN_FAR * z if light.type == 'SUN' else instance.matrix_world.translation), radius),
                     (*a, ellipse or soft), (*b, math.pi * lamp_power(unshaped, 1e-3 * radiance * sum(light.color)) * area),
-                    (*-z, spot_cone(instance.matrix_world, light.spot_size) if light.type == 'SPOT' else 1
+                    (*-z, spot_cone(instance.matrix_world, light.spot_size) if light.type == 'SPOT' else spread
                         if light.type == 'AREA' else -1)]
                 named.append(name)
                 if not moved:
