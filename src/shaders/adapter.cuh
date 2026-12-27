@@ -295,8 +295,8 @@ static __device__ unsigned guideSlot() { // The deferred slot of the active path
 static __device__ float4* partings() { // What light parts by past dispersive glass, a pixel's sum each, its turns in w
     return hookScene().accumulation + (used(PASSED) ? 2 : 1) * hookScene().width * hookScene().height;
 }
-static __device__ float* clearSamples() { // A transparent film's, a pixel each (loadView)
-    return (float*)(partings() + (used(DISPERSION) ? hookScene().width * hookScene().height : 0));
+static __device__ float* clearSamples() { // A transparent film's, a pixel each, past the sums (loadView)
+    return (float*)(hookScene().accumulation + (used(PASSED) ? 2 : 1) * hookScene().width * hookScene().height);
 }
 static __device__ unsigned guided() { // The pixel the initial pass's thread walks
 #ifdef REGEN_MODULE
@@ -930,14 +930,14 @@ static __device__ Shift fcptShiftPrevious(FKDomain dom, Reservoir r) {
 #ifdef BDPT_MODULE
 // Bidirectional phases in sibling direct callables (slots 1 and 2) so OptiX takes max, not sum, of their stacks
 template <class L, class S> static __device__ unsigned fcptBdptLight(unsigned seed, uint2 bundle, unsigned last,
-    float scale, float share, float hero, float3 spectral_weight, bool parted, unsigned* parts, L* lights, S* start) {
-    return optixDirectCall<unsigned, unsigned, uint2, unsigned, float, float, float, float3, unsigned, unsigned*, L*, S*>(
-        1, seed, bundle, last, scale, share, hero, spectral_weight, parted, parts, lights, start);
+    float scale, float share, float hero, float3 spectral_weight, L* lights, S* start) {
+    return optixDirectCall<unsigned, unsigned, uint2, unsigned, float, float, float, float3, L*, S*>(
+        1, seed, bundle, last, scale, share, hero, spectral_weight, lights, start);
 }
 template <class D, class L, class S> static __device__ void fcptBdptSample(const D& dom, unsigned seed, unsigned last,
-    float share, unsigned count, L* lights, const S& start, float hero, unsigned* parts, float3* color) {
-    optixDirectCall<void, const D*, unsigned, unsigned, float, unsigned, L*, const S*, float, unsigned*, float3*>(
-        2, &dom, seed, last, share, count, lights, &start, hero, parts, color);
+    float share, unsigned count, L* lights, const S& start, float hero, float3 spectral_weight, float3* color) {
+    optixDirectCall<void, const D*, unsigned, unsigned, float, unsigned, L*, const S*, float, float3, float3*>(
+        2, &dom, seed, last, share, count, lights, &start, hero, spectral_weight, color);
 }
 #endif
 static __device__ unsigned fcptSamples() { return hookScene().settings.paths; }

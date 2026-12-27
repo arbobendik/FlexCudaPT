@@ -2031,12 +2031,7 @@ extern "C" __global__ void __raygen__denoise() {
     const uint3 size = optixGetLaunchDimensions();
     const unsigned index = p.y * size.x + p.x;
     const Scene& scene = *(Scene*)optixGetSbtDataPointer();
-    float4 sum = scene.accumulation[index];
-    if (used(DISPERSION)) { // Joined with what the light parts by, a mean of its own samples
-        const float4 parting = scene.accumulation[(used(PASSED) ? 2 : 1) * size.x * size.y + index];
-        const float share = parting.w > 0 ? fminf(sum.w, scene.sample) / parting.w : 0; // As main.cpp's join
-        sum.x += parting.x * share, sum.y += parting.y * share, sum.z += parting.z * share;
-    }
+    const float4 sum = scene.accumulation[index];
     scene.mean[index] = make_float4(sum.x / sum.w, sum.y / sum.w, sum.z / sum.w, 1.0f);
     const Domain dom = pixelDomain(scene, VIEW(scene.camera), index, size, index, scene.jitter);
     const Camera& last = scene.denoisedCamera;
@@ -2116,14 +2111,15 @@ static __device__ __noinline__ bool manifoldMet(const void* trail, float3 light,
     return manifold_refound_hook(*(const Param<0, decltype(manifold_refound_hook)>::type*)trail, light, *lit, seed);
 }
 extern "C" __device__ unsigned __direct_callable__bdpt_light(unsigned seed, uint2 bundle, unsigned last, float scale,
-    float share, float hero, float3 spectral_weight, unsigned parted, unsigned* parts,
-    Param<9, decltype(bdpt_light_hook)>::type lights, Param<10, decltype(bdpt_light_hook)>::type start) {
-    return bdpt_light_hook(seed, bundle, last, scale, share, hero, spectral_weight, parted != 0, parts, lights, start);
+    float share, float hero, float3 spectral_weight, Param<7, decltype(bdpt_light_hook)>::type lights,
+    Param<8, decltype(bdpt_light_hook)>::type start) {
+    return bdpt_light_hook(seed, bundle, last, scale, share, hero, spectral_weight, lights, start);
 }
 extern "C" __device__ void __direct_callable__bdpt_sample(const Param<0, decltype(bdpt_sample_hook)>::type* dom,
     unsigned seed, unsigned last, float share, unsigned count, Param<5, decltype(bdpt_sample_hook)>::type lights,
-    const Param<6, decltype(bdpt_sample_hook)>::type* start, float hero, unsigned* parts, float3* color) {
-    bdpt_sample_hook(*dom, seed, last, share, count, lights, *start, hero, parts, color);
+    const Param<6, decltype(bdpt_sample_hook)>::type* start, float hero, float3 spectral_weight,
+    float3* color) {
+    bdpt_sample_hook(*dom, seed, last, share, count, lights, *start, hero, spectral_weight, color);
 }
 extern "C" __device__ void __direct_callable__bdpt(uint3 index) { bdpt_hook(index); }
 extern "C" __global__ void __raygen__bdpt() { optixDirectCall<void, uint3>(0, optixGetLaunchIndex()); }
