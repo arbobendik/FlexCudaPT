@@ -2063,10 +2063,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 for (CUdeviceptr guide : {(CUdeviceptr)scene.regenAlbedo, (CUdeviceptr)scene.regenNormal})
                     CHECK(cuMemsetD32(guide, 0, 4 * pixels));
 #endif
-            // A view's later frames keep its camera and scene, where the temporal round's queue finds no job: only a
-            // view's first frame launches its count, queue and queued shifts, where the round queues them
-            for (unsigned pass = 0; pass < PASSES; ++pass) if (depths[pass] && (QUEUED_TEMPORAL && reproject
-                || pass < PASS_TEMPORAL_COUNT || pass > PASS_TEMPORAL_SHIFT) && (pass != PASS_TEMPORAL || temporal)
+            // A view's later frames keep its camera and scene, where the temporal round's queue finds no job but for glass
+            // that parts light, whose paths take each frame's wavelength: else only a view's first frame launches its
+            // count, queue and queued shifts, where the round queues them
+            const bool parting = special->params.ops[DISPERSION >> 6] >> (DISPERSION & 63) & 1;
+            for (unsigned pass = 0; pass < PASSES; ++pass) if (depths[pass]
+                && (QUEUED_TEMPORAL && (reproject || (temporal && parting)) || pass < PASS_TEMPORAL_COUNT
+                || pass > PASS_TEMPORAL_SHIFT) && (pass != PASS_TEMPORAL || temporal)
                 && (pass != PASS_DUPLICATES || kept)) { // The duplication map read with the reservoirs kept alone
                 if (pass == PASS_TEMPORAL_COUNT || pass == PASS_COUNT)
                     CHECK(cuMemsetD32((CUdeviceptr)scene.queue, 0, QUEUE_HEADER));

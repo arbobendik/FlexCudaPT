@@ -920,7 +920,7 @@ static __device__ Shift fcptWalkRegen(FKDomain dom, Reservoir r, float scale, Se
 }
 static __device__ Shift fcptShiftPrevious(FKDomain dom, Reservoir r) {
     // Nothing to shift, or nothing seen there
-    if (r.w <= 0.0f || dom.hit.instance_index == NONE) return Shift{make_float3(0, 0, 0), 0};
+    if (r.w == 0.0f || dom.hit.instance_index == NONE) return Shift{make_float3(0, 0, 0), 0};
     const Domain native = nativeDomain(dom);
     return optixDirectCall<Shift>(hookScene().sample == 0 ? 2 : 1, &native, &r, 0.0f, (Selection*)nullptr);
 }
@@ -937,7 +937,6 @@ template <class D, class L, class S> static __device__ void fcptBdptSample(const
         2, &dom, seed, last, share, count, lights, &start, hero, spectral_weight, color);
 }
 #endif
-static __device__ unsigned fcptSamples() { return hookScene().settings.paths; }
 static __device__ unsigned fcptRestirDecorrelation() { return hookScene().settings.decorrelation; }
 static __device__ void storeReservoir(uint4* heads, ReservoirTail* tails, unsigned* bounces, unsigned i,
     const Reservoir& r) {
