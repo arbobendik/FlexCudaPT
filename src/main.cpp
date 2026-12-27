@@ -587,13 +587,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         state += std::max(own[0], own[1]) + (has(params, OCCLUSION) && has(params, VEILED) ? 2 : 1) * own[2];
         CHECK(optixPipelineSetStackSize(pipeline, traversal, state, continuation, 2));
 #ifndef VK_VERSION_1_0
-        // A launch takes them for each of 96 warps of 32 threads a core, past the 2 KB a thread that CUDA holds from
-        // the start, as measured of three programs' first launches to 1 %
+        // A launch takes them for each of 96 warps of 32 threads a core, past the ~1.6 KB a thread CUDA holds before
+        // first launch (measured +103..105 MiB over a 2 KB base across 900..1,714 MiB stacks; 1.5 KB leaves ~19 MiB margin)
         CUdevice device;
         int cores;
         CHECK(cuCtxGetDevice(&device));
         CHECK(cuDeviceGetAttribute(&cores, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, device));
-        const size_t bytes = size_t(cores) * 96 * 32 * (std::max(state + continuation, 2048u) - 2048);
+        const size_t bytes = size_t(cores) * 96 * 32 * (std::max(state + continuation, 1536u) - 1536);
         const std::lock_guard lock(stacking);
         stacks_of[pipeline] = bytes;
         if (!optional) stacks = std::max(stacks, bytes);
