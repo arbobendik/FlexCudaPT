@@ -5,6 +5,7 @@ static __device__ bool onImage(int2 p) {
 }
 static __device__ uint2 fcptRenderSize() { return make_uint2(hookScene().width, hookScene().height); }
 static __device__ unsigned fcptFrame() { return hookScene().frame; }
+static __device__ unsigned fcptSamples() { return hookScene().settings.paths; }
 static __device__ unsigned fcptRestirNeighbours() { return hookScene().settings.neighbors; }
 static __device__ int4 fcptPairing(int2 texel, unsigned t) {
     const int sizes[] = {PAIRING_SIZES[0], PAIRING_SIZES[1], PAIRING_SIZES[2]};

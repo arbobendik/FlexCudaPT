@@ -2437,7 +2437,7 @@ struct VkScene : IScene {
     Shift shiftPrevious(FKDomain dom, Reservoir r) {
         Selection sel = {};
         // Nothing to shift, or nothing seen there
-        if (r.w <= 0.0f || dom.hit.instance_index == NONE) return Shift(float3(0, 0, 0), 0.0f);
+        if (r.w == 0.0f || dom.hit.instance_index == NONE) return Shift(float3(0, 0, 0), 0.0f);
         return walkDomain<true>(VkScene(previousScene()), dom, r, 0.0f, sel);
     }
     Shift walkCallable(FKDomain dom, Reservoir r, bool replay, float scale, inout Selection sel) {
