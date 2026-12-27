@@ -1342,7 +1342,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     const auto choose = [&] {
         programs = chooseNative(loaded.ops, called());
         const bool exact = std::getenv("FLEX_NATIVE_EXACT"), rare = extended(special->params);
-        const std::string text = generateNative(loaded.ops, programs, exact);
+        const std::string text = generateNative(loaded.ops, programs, exact, loaded.rows);
         const std::string words[2] = {std::to_string(special->params.ops[0]),
             std::to_string(special->params.ops[1])}; // Of its op set, which its module binds
         char key[17]; // Its source's, of this build, its options and its op set
