@@ -12407,11 +12407,9 @@ def seen_caustic():
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 seen_caustic()
 
-# Glass that parts light widely before bright bars, a pixel's wavelength taken at its first facet where its last paths
-# parted too wide (gather.cu), which regenerating launches alone know: the picture's colours are those of launches of two
-# paths a pixel, which never regenerate, in each eighth of it, and no noisier. Waves and single launches of one path are as
-# those: such a picture hangs on how it was launched by its noise alone, not by its mean. Each tile's difference over its
-# own pixels' noise has a mean square of 1 where noise is all there is, of 192 tiles and colours within 0.1: 1.5 is 5 SD
+# Glass that parts light widely before bright bars: the picture's colours by regenerating launches are those of launches of
+# two paths a pixel, which never regenerate, in each eighth of it, and no noisier. Each tile's difference over its own
+# pixels' noise has a mean square of 1 where noise is all there is, of 192 tiles and colours within 0.1: 1.5 is 5 SD
 def foreseen_parting():
     global scene
     shown, kept, device, was, told = scene, bpy.context.window.scene, preferences.device, flex.Flex.answer, []

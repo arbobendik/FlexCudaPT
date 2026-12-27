@@ -292,9 +292,6 @@ static __device__ unsigned guideSlot() { // The deferred slot of the active path
     return threadIndex();
 #endif
 }
-static __device__ float4* partings() { // What light parts by past dispersive glass, a pixel's sum each, its turns in w
-    return hookScene().accumulation + (used(PASSED) ? 2 : 1) * hookScene().width * hookScene().height;
-}
 static __device__ float* clearSamples() { // A transparent film's, a pixel each, past the sums (loadView)
     return (float*)(hookScene().accumulation + (used(PASSED) ? 2 : 1) * hookScene().width * hookScene().height);
 }
@@ -1056,24 +1053,6 @@ static __device__ void addTo(float4* sums, int2 p, float4 color) {
 #endif
 }
 static __device__ void fcptAddColor(int2 p, float4 color) { addTo(hookScene().accumulation, p, color); }
-// Light's parting past dispersive glass in a sum of its own, with every fourth sample of the view, the first one with
-// it: a mean apart, added to the other's (main.cpp's join)
-static __device__ __forceinline__ bool fcptPartsApart() { return used(DISPERSION); }
-static __device__ unsigned fcptPartingTurn(unsigned k) {
-    const unsigned s = k - (hookScene().frame - hookScene().sample) * hookScene().settings.paths;
-    return s % 4 == 0 ? s / 4 : NONE;
-}
-// A turn weighs the samples it stands for, the view's last one fewer than four where they are no multiple of it: turns of
-// foreseen partings (fcptForesees) have none, so that the others' mean over all is right for their own samples alone
-static __device__ float4 turned(float4 parting) {
-#ifdef BDPT_MODULE // Bidirectional's foresee none, whose light rays splat theirs unweighed
-    return parting;
-#else
-    const float share = hookScene().turn;
-    return make_float4(parting.x * share, parting.y * share, parting.z * share, parting.w * share);
-#endif
-}
-static __device__ void fcptAddParting(int2 p, float4 parting) { addTo(partings(), p, turned(parting)); }
 static __device__ unsigned fcptQueuedShifts(unsigned index) { return hookScene().queue[index]; }
 // Path regeneration: a launch's items, each thread's own pixel's the first, the next taken by the queue's first word,
 // which counts from the threads; each item's colour stored for the gather kernel to add in sample order
@@ -1083,21 +1062,6 @@ static __device__ unsigned fcptTakeItem() {
     return item < hookScene().items ? item : NONE;
 }
 static __device__ void fcptStorePathColor(unsigned item, float4 color) { hookScene().regenerated[item] = color; }
-static __device__ void fcptStoreParting(unsigned item, float4 parting) { // Past the items' colours
-    hookScene().regenerated[hookScene().items + item] = turned(parting);
-}
-// Whether a pixel's paths leave dispersive glass parted too wide, as gather found by its earlier launches (partingsKnown):
-// asked by launches of a whole turn alone, so that a turn and the samples it stands for are of one kind
-static __device__ bool fcptForesees(unsigned item) {
-    const Scene& scene = hookScene();
-    const unsigned pixels = scene.width * scene.height;
-    return scene.items == REGENERATED * pixels && scene.sample % REGENERATED == 0
-        && partingsKnown(scene)[item % pixels] & 1;
-}
-static __device__ void fcptForetell(unsigned item, bool wide) { // No launch reads what its own paths tell
-    const Scene& scene = hookScene();
-    atomicAdd(&partingsKnown(scene)[item % (scene.width * scene.height)], wide ? PARTED_WIDE : PARTED);
-}
 #ifdef WAVE_MODULE
 // A wave path's state, at its index in states of the walk's own size, and its key, alone where the path ended
 template <class T> static __device__ void fcptWaveSave(unsigned path, const T& state, unsigned key) {
@@ -1233,5 +1197,4 @@ static __device__ void splatTo(float4* sums, float2 raster, float3 value) {
     atomicAdd(&total.x, value.x), atomicAdd(&total.y, value.y), atomicAdd(&total.z, value.z);
 }
 static __device__ void fcptSplat(float2 raster, float3 value) { splatTo(hookScene().accumulation, raster, value); }
-static __device__ void fcptSplatParting(float2 raster, float3 value) { splatTo(partings(), raster, value); }
 #endif
