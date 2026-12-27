@@ -592,7 +592,8 @@ static __device__ __noinline__ float4 fcptAim(float3 origin) {
     const float3 sun = scene.sunAim;
     const float ior = scene.sunIor;
     float3 dir = sun, turned = sun, off = make_float3(0, 0, 0); float width = 0;
-    for (unsigned k = 0; k < 4u; ++k) {
+    bool fell = false;
+    for (unsigned k = 0; k < 4u;) {
         float3 pos = origin, entered = make_float3(0, 0, 0), n = entered; unsigned skip = NONE; bool left = false;
         for (unsigned hop = 0; hop < 8u && !left; ++hop) {
             float d = 0;
@@ -606,6 +607,15 @@ static __device__ __noinline__ float4 fcptAim(float3 origin) {
             } else if (mark & 1) break;
             pos = pos + dir * d;
             skip = d >= MARGIN ? key(scene, h) : NONE;
+        }
+        // Under a finite sheet (e.g. water), the unrefracted sun ray can miss past its edge while the refracted ray meets it
+        if (!left && k == 0 && !fell && fabsf(sun.z) > 1e-3f) {
+            const float within0 = 1 - (1 - sun.z * sun.z) / (ior * ior);
+            if (within0 > 0) {
+                dir = normalize(make_float3(sun.x / ior, sun.y / ior, copysignf(sqrtf(within0), sun.z)));
+                turned = dir; fell = true;
+                continue;
+            }
         }
         const float up = dot(n, sun), within = 1 - (1 - up * up) / (ior * ior); // Its cosine there squared, below 0 of an
         if (!left || !(up > 0) || !(within > 0)) break; // IOR below 1 where no light of the sun comes in
@@ -621,6 +631,7 @@ static __device__ __noinline__ float4 fcptAim(float3 origin) {
         width = scene.sunWidth + dot(apart, apart);
         dir = normalize(next - (next - turned) * lean);
         turned = next, off = apart;
+        ++k;
     }
     return make_float4(dir.x, dir.y, dir.z, width);
 }
