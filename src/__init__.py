@@ -3339,7 +3339,7 @@ def volume_grid(ob, name, frame, lattices):
     return lattices[ob.name, name][2]
 # The box of a volume's bounds as a mesh: 12 triangles' corners, flat normals, texture space, no UVs or colors
 def boxed(ob, grown):  # Or of the grown one, generated points those of its own
-    start, end = numpy.array(ob.bound_box).min(0), numpy.array(ob.bound_box).max(0)
+    start, end = extent(numpy.array(ob.bound_box))
     low, high = grown or (start, end)
     corners = numpy.array([(i & 1, i >> 1 & 1, i >> 2) for i in range(8)], 'f')  # Faces of -z, z, -y, y, -x, x
     faces = numpy.array(((0, 2, 3, 1), (4, 5, 7, 6), (0, 1, 5, 4), (2, 6, 7, 3), (0, 4, 6, 2), (1, 3, 7, 5)))
@@ -3361,7 +3361,7 @@ def fluid(ob, frame, lattices):  # Of a gas domain or a volume object, its name,
         and m.domain_settings.domain_type == 'GAS'), None)
     if not domain: return {}
     # The box the evaluated (adaptive) domain spans
-    low, high = numpy.array(ob.bound_box).min(0), numpy.array(ob.bound_box).max(0)
+    low, high = extent(numpy.array(ob.bound_box))
     point = 'DIVIDE', ('SUBTRACT', ('OBJECT',), low), high - low
     # Heat at the simulation's resolution, the others at the noise's; color as RGBA, RGB premultiplied
     def read(name):
@@ -3746,6 +3746,11 @@ PANORAMAS = ('EQUIRECTANGULAR', 'EQUIANGULAR_CUBEMAP_FACE', 'MIRRORBALL', 'FISHE
 # over u and v, or a fisheye's field of view, focal length or polynomial and frame, zeros past them) and shift; a
 # custom camera's the number after them, its program's first step (lensing) and no shift
 CUSTOM = len(PANORAMAS) + 1
+def framed(data, width, height):
+    across = data.sensor_fit == 'HORIZONTAL' or data.sensor_fit == 'AUTO' and width >= height
+    fit = data.sensor_height if data.sensor_fit == 'VERTICAL' else data.sensor_width
+    return (fit, fit * height / width) if across else (fit * width / height, fit)
+
 def panorama(camera, width, height, lensing=0, mirrored=False):  # Of a mirrored one upside down, as ask() has it
     data = camera and camera.type == 'CAMERA' and camera.data
     if data and data.type == 'CUSTOM': return CUSTOM, lensing, *[0.0] * 9
@@ -3753,9 +3758,7 @@ def panorama(camera, width, height, lensing=0, mirrored=False):  # Of a mirrored
     radius = data.central_cylindrical_radius
     # A fisheye's frame in millimetres: the sensor's width or height along the side its fit names, the larger by
     # default, the other side by the image's aspect
-    across = data.sensor_fit == 'HORIZONTAL' or data.sensor_fit == 'AUTO' and width >= height
-    fit = data.sensor_height if data.sensor_fit == 'VERTICAL' else data.sensor_width
-    frame = (fit, fit * height / width) if across else (fit * width / height, fit)
+    frame = framed(data, width, height)
     low, high, bottom, top = (data.latitude_min, data.latitude_max, data.central_cylindrical_range_v_min,
         data.central_cylindrical_range_v_max)
     if mirrored: low, high, bottom, top = -high, -low, -top, -bottom
@@ -3808,11 +3811,9 @@ def script(data):  # What a custom camera runs: its bytecode, else its text or f
 
 thin = lambda camera: types.SimpleNamespace(type='CAMERA', data=types.SimpleNamespace(type='PERSP',  # A custom
     dof=camera.data.dof, lens=camera.data.lens), matrix_world=camera.matrix_world)  # camera's as a thin lens
-def lensed(camera, width, height):
+def lensed(camera, width, height, aspect=(1, 1)):
     data = camera.data
-    across = data.sensor_fit == 'HORIZONTAL' or data.sensor_fit == 'AUTO' and width >= height
-    fit = data.sensor_height if data.sensor_fit == 'VERTICAL' else data.sensor_width
-    frame = (fit, fit * height / width) if across else (fit * width / height, fit)
+    frame = framed(data, width * aspect[0], height * aspect[1])
     radius, focus, _, _, ratio = lens(thin(camera))
     focus = focus if data.dof.use_dof else data.dof.focus_distance
     sample = ('INCOMING',)
@@ -4097,8 +4098,9 @@ class Flex(bpy.types.RenderEngine):
         render = depsgraph.scene_eval.render
         resolution = [render.resolution_x * render.resolution_percentage // 100, render.resolution_y
             * render.resolution_percentage // 100]
+        aspect = (render.pixel_aspect_x, render.pixel_aspect_y) if depsgraph.mode == 'RENDER' else (1, 1)
         custom = panoramic and viewer.data.type == 'CUSTOM' and (*script(viewer.data), viewer.data.custom_mode,
-            repr(dict(viewer.data.cycles_custom)), *resolution,
+            repr(dict(viewer.data.cycles_custom)), *resolution, *aspect,
             viewer.data.lens, viewer.data.sensor_width, viewer.data.sensor_height, viewer.data.sensor_fit,
             *(getattr(viewer.data.dof, k) for k in ('use_dof', 'focus_distance', 'aperture_fstop', 'aperture_ratio')),
             lens(thin(viewer))[1])  # Its focus object's depth too, which moves with it and with the camera
@@ -5090,14 +5092,14 @@ class Flex(bpy.types.RenderEngine):
         # asked per lobe, and by a light path at its own depth
         world = program(surface)
         materials += [[(*world[:2], 0, last + 1 << 15 if last is not None else 0, world[1])], *lit]
-        self.lensing = program(lensed(viewer, *resolution))[1] if custom else 0  # The custom camera's, run per sample
-        has_caster = any(int(row[2]) & 64 for row in rows.values())
-        bypassed = bypassed or any(int(row[2]) & 512 for row in rows.values())  # Or a surface tells shadow rays
+        self.lensing = program(lensed(viewer, *resolution, aspect))[1] if custom else 0  # The custom camera's, run per sample
+        marked = lambda bit, rows=rows.values(): any(int(row[2]) & bit for row in rows)
+        has_caster = marked(CASTER)
+        bypassed = bypassed or marked(512)  # Or a surface tells shadow rays
         for key, row in rows.items():
             if int(row[1]) in spared and (material := key[0] if isinstance(key, tuple) else key):
                 SKIPPED[f"High Fidelity Caustics of '{material.name}' (path traced, for its bent normal)"] = True
-        has_mapped = any(int(row[2]) & MAPPED for row in rows.values())
-        has_bent = any(int(row[2]) & BENT for row in rows.values())
+        has_mapped, has_bent = marked(MAPPED), marked(BENT)
         shape = [op[0] for op in ops + aside[0]], [(row[1], row[2], row[0] > 0, *row[3:]) for row in rows.values()], \
             textures
         self.rays = any(op[0] & CODE == CODES['LIGHT_PATH'] and push[1] not in (SHADOW_RAY, LIMITED)  # Past Is Shadow Ray
@@ -5300,7 +5302,8 @@ class Flex(bpy.types.RenderEngine):
             self.report({'WARNING'}, 'Flex: rendered without nodes and settings it does not know, a node\'s input or a '
                 'constant read in its place: ' + ', '.join(new))
 
-    def ask(self, width, height, sampling, launches, settings, matrix, projection, camera=None, clip_end=None):
+    def ask(self, width, height, sampling, launches, settings, matrix, projection, camera=None, clip_end=None,
+            aspect=(1, 1)):
         right = matrix.col[0].xyz
         up = matrix.col[1].xyz
         back = matrix.col[2].xyz
@@ -5340,8 +5343,8 @@ class Flex(bpy.types.RenderEngine):
         # and whether orthographic, the near and far planes' depths, and its panorama.
         self.requests.write(struct.pack(f'<3I2f{7 + len(settings)}I20fI10f', REQUEST, *sampling, launches,
             width, height, *settings[:12], medium, alone, settings[12], self.box, *settings[13:], *matrix.translation,
-            *x, *y, *center, radius, focus, blades, rotation, ratio, ortho, near, far, *panorama(camera, width, height,
-            self.lensing, mirrored)))
+            *x, *y, *center, radius, focus, blades, rotation, ratio, ortho, near, far, *panorama(camera,
+            width * aspect[0], height * aspect[1], self.lensing, mirrored)))
         self.requests.flush()
 
     def answer(self, width, height, settings):
@@ -5502,7 +5505,8 @@ class Flex(bpy.types.RenderEngine):
             rest = (chosen[1] if self.temporals else chosen[0]) - count if configured[5] and count else 0
             if rest > 1: most = min(most, rest - 1)
             self.ending = scene.name if rest == 1 else ''
-            self.ask(width, height, chosen, most, configured, *camera)
+            self.ask(width, height, chosen, most, configured, *camera,
+                aspect=(scene.render.pixel_aspect_x, scene.render.pixel_aspect_y))
         asked, launched = not self.test_break(), 0
         if asked: ask(1)
         while asked:
