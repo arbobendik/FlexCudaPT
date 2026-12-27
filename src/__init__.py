@@ -3885,6 +3885,7 @@ class Flex(bpy.types.RenderEngine):
             requests.close()
         self.device = device()  # That of the renderer, which the preference may change since
         self.pace = 0  # Seconds a sample of the viewport's last redraw, none before
+        self.count = 0  # Samples traced in the current view by this renderer
         self.lacking = None  # Once it stopped, the MiB of GPU memory the viewport's next one awaits, 0 for none
         self.ending = False  # Whether a still's last sample is asked, which its denoiser follows, the others in
         end = time.monotonic() + 10  # Those of engines Blender freed end first, as at a render of another scene before:
@@ -5451,7 +5452,7 @@ class Flex(bpy.types.RenderEngine):
         samp = sampling(scene, True, True)
         view_matrix, window_matrix = context.region_data.view_matrix, context.region_data.window_matrix
         view_inv, clip_end = view_matrix.inverted(), context.space_data.clip_end
-        launches = 1 if not self.texture or self.pace >= SLOW_SAMPLE else VIEWPORT_SAMPLES
+        launches = 1 if not self.texture or not self.count or self.pace >= SLOW_SAMPLE else VIEWPORT_SAMPLES
         if 'trace' in vars(self):  # Mocked trace path in unit tests
             start = time.monotonic()
             launched, sums = self.trace(w, h, samp, launches, shown, view_inv, window_matrix, cam_eval, clip_end)
@@ -5494,7 +5495,7 @@ class Flex(bpy.types.RenderEngine):
         if not dirty and (key == reader.done_key or key == reader.yield_key and time.monotonic() < reader.yield_until):
             return self.show(context, scene)
         start = time.monotonic()
-        launches = 1 if not self.texture or self.pace >= SLOW_SAMPLE else VIEWPORT_SAMPLES
+        launches = 1 if not self.texture or not self.count or self.pace >= SLOW_SAMPLE else VIEWPORT_SAMPLES
         self.ask(w, h, samp, launches, shown, view_inv, window_matrix, cam_eval, clip_end)
         reader.submit(w, h, shown, start, key)
         self.show(context, scene)
