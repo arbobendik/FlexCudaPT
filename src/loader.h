@@ -430,6 +430,7 @@ struct Loaded { std::vector<CUdeviceptr> arrays; std::vector<float3> vertices; s
     size_t piped{}, baked{}; bool shrunk{}; // The piped texels, the bakes' room past them, and whether it was let go
     std::vector<bool> blockers, passed; // Per instance, whether its every triangle blocks shadow rays, and whether some
     // passes them otherwise than paths, which VEILS then marks too
+    std::vector<bool> casters; CUdeviceptr castersTop{}; // Whether some cast for SMS; the BVH's buffer over those
     bool deformed{}; // Whether an update since last asked changed a mesh in its own space, not only moved its
     // instances, or a texture, or what its materials read of the mesh or of its object
     std::vector<Op> sent; // The materials' steps as last piped, which the kept ones' bakes mark since
@@ -775,6 +776,18 @@ inline unsigned long long buildScene(OptixDeviceContext context, const float3* v
     }
     return buildInstances(context, placed, top);
 }
+#ifndef VK_VERSION_1_0
+// BVH over the instances that cast for SMS alone, 0 without any, which its seeds ask first (fcptSampleManifoldCaster)
+inline unsigned long long buildCasters(OptixDeviceContext context, Loaded& loaded) {
+    std::vector<OptixInstance> placed;
+    for (size_t i = 0; i < loaded.casters.size(); ++i) if (loaded.casters[i]) {
+        const Instance& instance = loaded.instances[i];
+        placed.push_back({.visibilityMask = 255, .traversableHandle = loaded.meshes.at(instance.first).handle});
+        std::copy_n(instance.matrix, 12, placed.back().transform);
+    }
+    return placed.empty() ? 0 : buildInstances(context, placed, loaded.castersTop);
+}
+#endif
 
 template <typename T> T* upload(const std::vector<T>& data) {
     return (T*)allocate(data.size() * sizeof(T), data.data());
@@ -864,7 +877,7 @@ inline void loadScene(OptixDeviceContext context, Scene& scene, Loaded& loaded) 
     loaded.bounds = (CUdeviceptr)upload(bounds);
     scene.strands = upload(read<float4>(3 * hair.strands));
     const std::vector<Material> strands = read<Material>(hair.segments);
-    loaded.materials.clear(), loaded.blockers.clear(), loaded.passed.clear();
+    loaded.materials.clear(), loaded.blockers.clear(), loaded.passed.clear(), loaded.casters.clear();
     for (Instance& instance : instances) {
         instance.key = loaded.materials.size();
         const auto mesh = (instance.world == STRANDS ? strands : table).begin() + instance.first;
@@ -873,6 +886,8 @@ inline void loadScene(OptixDeviceContext context, Scene& scene, Loaded& loaded) 
             [](const Material& m) { return (m.opaque & 3) == 1; }));
         loaded.passed.push_back(std::any_of(mesh, mesh + instance.count, [](const Material& m) {
             return m.opaque & (2 | 8 | 512); }));
+        loaded.casters.push_back(instance.world < STRANDS && std::any_of(mesh, mesh + instance.count,
+            [](const Material& m) { return (m.opaque & MANIFOLD_CASTER) != 0; }));
         if (instance.world == 1)
             std::copy_n(IDENTITY_ROWS, 12, instance.matrix), std::copy_n(IDENTITY_ADJUGATE, 9, instance.adjugate);
     }
@@ -911,6 +926,9 @@ inline void loadScene(OptixDeviceContext context, Scene& scene, Loaded& loaded) 
     offFaces(scene, loaded);
     scene.handle = buildScene(context, scene.vertices, instances, loaded.meshes, OPTIX_BUILD_OPERATION_BUILD,
         loaded.top, loaded);
+#ifndef VK_VERSION_1_0
+    scene.casters = buildCasters(context, loaded);
+#endif
     loaded.baking.wait(); // The hair tables baked as the rest loaded: each level's rows' and columns' images after them
     for (const HairTable& t : loaded.tables) {
         images.resize(images.size() + 4);
@@ -1033,4 +1051,7 @@ inline void updateScene(OptixDeviceContext context, Scene& scene, Loaded& loaded
     offFaces(scene, loaded);
     scene.handle = buildScene(context, scene.vertices, loaded.instances, loaded.meshes, OPTIX_BUILD_OPERATION_UPDATE,
         loaded.top, loaded);
+#ifndef VK_VERSION_1_0
+    scene.casters = buildCasters(context, loaded);
+#endif
 }

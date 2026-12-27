@@ -562,6 +562,10 @@ static __device__ __noinline__ FKHit fcptSampleManifoldCaster(float3 origin, flo
     const float phi = 2.0f * PI * u.z;
     const float3 dir = (t1 * cosf(phi) + t2 * sinf(phi)) * sin_t + axis * cos_t;
     const Scene& scene = hookScene();
+    // No caster on the whole line: none of the surfaces met along it is one, whatever blocks it
+    optixTraverse(scene.casters, origin, dir, 0.0f, 4294967296.0f, 0.0f, 255 & ~LAMPED, OPTIX_RAY_FLAG_DISABLE_ANYHIT
+        | OPTIX_RAY_FLAG_TERMINATE_ON_FIRST_HIT, 0, 1, 0);
+    if (!optixHitObjectIsHit()) return FKHit{{}, NONE, NONE, 0, 0};
     float3 pos = origin; float total = 0; unsigned skip = NONE;
     for (unsigned hop = 0; hop < 32u; ++hop) {
         float d = 0;

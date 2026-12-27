@@ -313,6 +313,7 @@ struct Scene {
     unsigned apart; // The place of the direct callable whose record holds this scene (__direct_callable__apart)
     unsigned char* waveRestir; // ReSTIR's part of a wave path's state, stored apart where ReSTIR is on
     float4 *regenAlbedo, *regenNormal; // Path regeneration's per-batch guide sums, folded into albedo and normal
+    unsigned long long casters; // The BVH of the instances that cast for SMS alone
 #endif
     float3 sphereCenter; float sphereRadius; // The sphere about the scene's triangles and strands (FlexKernels'
     // sceneSphere): last, so that no field moves

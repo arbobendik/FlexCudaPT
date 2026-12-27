@@ -2073,6 +2073,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             for (Record& record : records) record.data = framed;
             Scene& anchored = records[0].data;
             anchored.handle = scene.anchorHandle, anchored.vertices = scene.anchorVertices;
+#ifndef VK_VERSION_1_0
+            anchored.casters = scene.anchorHandle; // Its casters' own places are in its whole BVH alone
+#endif
             anchored.normals = scene.anchorNormals, anchored.lights = scene.anchorLights;
             anchored.trails = scene.anchorTrails, anchored.instances = anchorInstances;
             walk[0].data = walk[1].data = walk[3].data = records[RECORD_REGEN_WALK].data
