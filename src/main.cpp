@@ -1969,23 +1969,21 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                         * loaded.lamps[4 * sun + 2].w / (4 * M_PI * d2);
                 }
                 // The emitters' CDF by power, a flat lamp's times the share of its half-sphere's cosines within its spread,
-                // where all its paths start: as many as would of a whole half-sphere's; but no less a share than the mean's
-                // excess over the least, 1 / 64 at most, as beside wide lamps so few would leave the narrow ones' light
-                // noisy. Each slot's share of it, and the total, in double
+                // where all its paths start: as many as would of a whole half-sphere's, but no fewer than of 1 / 64, about
+                // 14 degrees, as a few paths alone would leave a narrower one's light noisy. Each slot's share of it, and
+                // the total, in double
                 const auto spread = [&](unsigned slot) {
                     const unsigned k = slot - scene.count - 1;
-                    return slot > scene.count && loaded.lamps[4 * k].w <= 0 ? double(loaded.lamps[4 * k + 3].w) : 1.;
+                    return slot > scene.count && loaded.lamps[4 * k].w <= 0
+                        ? std::max(double(loaded.lamps[4 * k + 3].w), 1. / 64) : 1.;
                 };
-                double phis = fromSky + fromSun, live = phis, least = 1, fromTree = 0; // Least 1 without narrow ones
-                for (const auto& [slot, phi] : emitters)
-                    phis += phi, live += phi * spread(slot), least = std::min(least, spread(slot));
-                const double floor = phis > 0 ? std::min(live / phis - least, 1. / 64) : 0;
-                for (const auto& [slot, phi] : emitters) fromTree += phi * std::max(spread(slot), floor);
+                double phis = fromSky + fromSun, fromTree = 0;
+                for (const auto& [slot, phi] : emitters) phis += phi, fromTree += phi * spread(slot);
                 std::vector<float> cdf(emitters.size()), shares(scene.count + 1 + scene.lampCount);
                 std::vector<unsigned> slots(emitters.size());
                 double sum = 0;
                 for (size_t k = 0; k < emitters.size(); ++k)
-                    sum += emitters[k].second * std::max(spread(emitters[k].first), floor),
+                    sum += emitters[k].second * spread(emitters[k].first),
                     cdf[k] = k + 1 < cdf.size() ? float(sum / fromTree) : 1,
                     slots[k] = emitters[k].first, shares[emitters[k].first] = cdf[k] - (k ? cdf[k - 1] : 0); // As
                     // picked: by the CDF's floats
@@ -1994,7 +1992,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 scene.pickCdf = upload(cdf), scene.pickSlots = upload(slots), scene.slotShares = upload(shares);
                 scene.pickCount = emitters.size();
                 const double total = fromSky + fromSun + fromTree;
-                carried = least < 1 && phis > 0 ? total / phis : 1;
+                carried = phis > 0 ? total / phis : 1;
                 const float sky = total > 0 ? fromSky / total : 0, sunny = total > 0 ? fromSun / total : 0;
                 const unsigned starts[] = {sun, std::bit_cast<unsigned>(sky), std::bit_cast<unsigned>(sunny), 0};
                 std::copy(starts, starts + 3, scene.starts);
