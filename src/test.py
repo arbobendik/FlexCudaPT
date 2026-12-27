@@ -4079,7 +4079,7 @@ undenoised()
 # film doesn't flicker between both, and the next job is; and so is a still blurred by motion
 def undenoised_frames():
     global scene
-    kept, answer, preferences.device = scene, flex.Flex.answer, 'OPTIX'
+    kept, answer, preferences.device, shown = scene, flex.Flex.answer, 'OPTIX', bpy.context.window.scene
     scene, asked = opened('undenoised frames', (0.2, 0.3, 0.4)), []
     scene.camera = add(bpy.data.cameras.new('undenoised camera'), (0, 0, 3))
     shape('undenoised plate', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0))
@@ -4120,7 +4120,7 @@ def undenoised_frames():
             assert numpy.allclose(numpy.array(image.pixels).reshape(SIZE, SIZE, 4)[..., :3], seen[0], rtol=2e-3), (
                 'frame kept', way, k + 1)
         assert not flex.undenoised, ('the next job denoised', way)
-    scene, preferences.device = kept, device
+    scene, preferences.device, bpy.context.window.scene = kept, device, shown
 undenoised_frames()
 # Where other programs hold the card but for less than the stacks of a first launch, a render says what it needs, before
 # a launch the driver would end, and the next one, the card free again, draws as before; beside a viewport, which yields
