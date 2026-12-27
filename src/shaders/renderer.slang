@@ -1616,6 +1616,9 @@ float depthOf(Scene* scene, Domain dom) {
     }
     return 0;
 }
+// Of a shadow ray's light what a medium leaves from one distance to another
+#define DIMMED(medium, filling, begin, end) passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g}, \
+    filling, from, toward, begin, end, state, MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width))
 // Whether a shadow ray is blocked; transmitted: the light passing its occluders and media. PAST: past what is hidden
 // from the kinds of rays in veils alone, a function of its own: told apart by veils as it runs, NVIDIA's driver never
 // came back from a soft lamp's light past a hidden body with a volume in a fog that varies (Xid 109)
@@ -1649,9 +1652,7 @@ float depthOf(Scene* scene, Domain dom) {
         occluder = used(RAY_LENGTH) ? at : at - before; // As Light Path tells it, from the ray's start
         const uint opaque = scene.materials[key(scene, hit)].opaque;
         if (veil != 0 && ((opaque & veil) == 0 || (opaque & 2) != 0)) { // Or shadow rays do
-            transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g},
-                filling, from, toward, before, at, state,
-                MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
+            transmitted = transmitted * DIMMED(medium, filling, before, at);
             continue;
         }
         if ((opaque & 1) != 0) return true;  // Shading it would pass nothing
@@ -1662,9 +1663,7 @@ float depthOf(Scene* scene, Domain dom) {
         if (within) before = 0, filling.y = (opaque & 16) != 0 ? fills(scene, hit.instance, hit.triangle) : NONE;
         if ((opaque & 16) != 0) {  // A volume alone's face: past it its second slot alone changes, entered or left;
             // one hidden from shadows leaves it as it is. One slot: one entered inside another replaces it
-            transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g},
-                filling, from, toward, before, at, state,
-                MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
+            transmitted = transmitted * DIMMED(medium, filling, before, at);
             if ((opaque & 8) == 0 || !shadow)
                 filling.y = !leaves ? fills(scene, hit.instance, hit.triangle)
                     : veil != 0 ? NONE : scene.instances[hit.instance].parent;
@@ -1672,15 +1671,12 @@ float depthOf(Scene* scene, Domain dom) {
         }
         if ((opaque & 8) != 0 && shadow) {  // A volume hidden from shadows: its faces and medium pass them whole
             if (!leaves)
-                transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g},
-                    filling, from, toward, before, at, state,
-                    MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
+                transmitted = transmitted * DIMMED(medium, filling, before, at);
             medium = leaves && veil == 0 ? outside(scene, hit, from + toward * at) : NO_MEDIUM;
             filling.x = leaves && veil == 0 ? outsideFills(scene, hit) : NONE;
             continue;
         }
-        transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g}, filling,
-            from, toward, before, at, state, MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
+        transmitted = transmitted * DIMMED(medium, filling, before, at);
         const float3 n = smoothNormal(scene, hit);
         const Ray shadowed = Ray(ray.camera && shadow, shadow, ray.lobe, ray.depth + 1 + (used(RAY_LENGTH)
             ? layers++ * 65536 : 0), occluder);
@@ -1688,9 +1684,7 @@ float depthOf(Scene* scene, Domain dom) {
             const Surface around = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed);
             if (encloses(scene, around, hit.instance)) {
                 const Medium held = volume(around);
-                transmitted = transmitted * passing(VkScene(scene), {held.scatter, held.extinction, held.g},
-                    uint2(fills(scene, hit.instance, hit.triangle), NONE), from, toward, 0, at, state,
-                    MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
+                transmitted = transmitted * DIMMED(held, uint2(fills(scene, hit.instance, hit.triangle), NONE), 0, at);
             }
         }
         float3 through;
@@ -1704,8 +1698,7 @@ float depthOf(Scene* scene, Domain dom) {
         if (rgb_to_greyscale(transmitted) <= 0)
             return true;
     }
-    transmitted = transmitted * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g}, filling, from,
-        toward, before, left, state, MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
+    transmitted = transmitted * DIMMED(medium, filling, before, left);
     return false;
 }
 
