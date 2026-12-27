@@ -614,7 +614,7 @@ OP op_OBJECT_INFO(const Shading& x, float3 a) { // Its location, color, alpha, p
 // pipeline's others (main.cpp); linked, and its stack taken, by scenes with either step alone
 __device__ __forceinline__ float3 apart(const void* rays, bool veil) {
 #if defined(BDPT_MODULE)
-    constexpr unsigned place = 3;
+    constexpr unsigned place = 7;
 #elif defined(REGEN_MODULE) || defined(WAVE_MODULE)
     constexpr unsigned place = 2;
 #else
@@ -2044,22 +2044,11 @@ extern "C" __global__ void __raygen__wave() {
 #elif defined(BDPT_MODULE) // The bidirectional module: FlexKernels' bdpt over the pixels, each its own camera and
 // light paths and their connections, the latter splatted onto the pixels they reach (adapter.cuh's fcptSplat)
 // The bidirectional sample in a direct callable, its light and camera phases in two sibling callables so their stacks
-// don't sum in one frame; its raygen calls the outer sample callable
+// don't sum in one frame, the camera phase's light samples and joins in two more that it calls; its raygen calls the
+// outer sample callable
 template <unsigned N, class T> struct Param;
 template <unsigned N, class R, class A, class... B> struct Param<N, R(A, B...)> : Param<N - 1, R(B...)> {};
 template <class R, class A, class... B> struct Param<0, R(A, B...)> { using type = A; };
-static __device__ __noinline__ float3 manifoldSampled(const void* v, unsigned seed, float3 throughput, float3 weight) {
-    const unsigned guesses = ((const Scene*)optixGetSbtDataPointer())->settings.manifold;
-    float3 sum = make_float3(0, 0, 0);
-#pragma unroll 1 // As __direct_callable__manifold's
-    for (unsigned k = 0; k < guesses; ++k)
-        sum = sum + manifold_hook(*(const Param<0, decltype(manifold_hook)>::type*)v, seed + k * 0x9e3779b9u, throughput,
-            weight);
-    return sum / float(guesses);
-}
-static __device__ __noinline__ bool manifoldMet(const void* trail, float3 light, const FKHit* lit, unsigned seed) {
-    return manifold_refound_hook(*(const Param<0, decltype(manifold_refound_hook)>::type*)trail, light, *lit, seed);
-}
 extern "C" __device__ unsigned __direct_callable__bdpt_light(unsigned seed, uint2 bundle, unsigned last, float scale,
     float share, float hero, float3 spectral_weight, unsigned parted, unsigned* parts,
     Param<9, decltype(bdpt_light_hook)>::type lights, Param<10, decltype(bdpt_light_hook)>::type start) {
@@ -2070,6 +2059,17 @@ extern "C" __device__ void __direct_callable__bdpt_sample(const Param<0, decltyp
     const Param<6, decltype(bdpt_sample_hook)>::type* start, float hero, unsigned* parts, float3* color) {
     bdpt_sample_hook(*dom, seed, last, share, count, lights, *start, hero, parts, color);
 }
+#if !defined(NATIVE) || defined(CASTERS) // Called in scenes with casters alone (adapter.cuh)
+extern "C" __device__ float3 __direct_callable__bdpt_lit(Param<0, decltype(bdpt_lit_hook)>::type joining, float dvc,
+    float hero, float share, unsigned passing, unsigned last) {
+    return bdpt_lit_hook(joining, dvc, hero, share, passing != 0, last);
+}
+extern "C" __device__ float3 __direct_callable__bdpt_joined(Param<0, decltype(bdpt_joined_hook)>::type joining,
+    Param<1, decltype(bdpt_joined_hook)>::type y, unsigned index, Param<3, decltype(bdpt_joined_hook)>::type start,
+    float dvcm, float dvc, float hero, unsigned limits) {
+    return bdpt_joined_hook(joining, y, index, start, dvcm, dvc, hero, limits);
+}
+#endif
 extern "C" __device__ void __direct_callable__bdpt(uint3 index) { bdpt_hook(index); }
 extern "C" __global__ void __raygen__bdpt() { optixDirectCall<void, uint3>(0, optixGetLaunchIndex()); }
 #else
@@ -2123,7 +2123,7 @@ extern "C" __device__ float3 __direct_callable__manifold(const FirstParameter<de
     unsigned seed, float3 throughput, float3 spectral_weight) {
     float3 sum = make_float3(0, 0, 0);
     if (!fcptManifoldUsed()) return sum;
-#ifdef MAPPED_CASTERS
+#if defined(MAPPED_CASTERS) && !defined(BDPT_MODULE)
     const unsigned asked = ((const Scene*)optixGetSbtDataPointer())->settings.manifold;
     const unsigned guesses = params.guesses ? params.guesses : asked;
     seed += params.guess * 0x9e3779b9u;
