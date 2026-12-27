@@ -461,7 +461,6 @@ float edge(float q[4], int dims, float randomness, bool sphere) {
 }
 #ifdef EXTENDED
 // The lattice coordinate x wrapped into [0, n), n = floor(period) where n >= 1: x - n floor(x / n) = (x % n + n) % n
-int tiled(int x, float period) { const int n = int(floor(period)); return n >= 1 ? (rem(x, n) + n) % n : x; }
 // Signed gradient noise as noise()'s general loop, equal to it where no period applies, of corners tiled by the periods
 float periodic(float3 p, float w, int dims, float3 period, float wPeriod) {
     const float q[4] = {wrapped(p.x), wrapped(p.y), wrapped(p.z), wrapped(w)};
@@ -509,36 +508,6 @@ float simplex(float3 p, float w, int dims) {
     }
     return scales[dims - 1] * sum;
 }
-// The next uniform in [0, 1) of a cell's state, a linear congruential step: state = 1664525 state + 1013904223, its
-// top 24 bits over 2^24
-float drawn(inout uint state) { state = state * 1664525u + 1013904223u; return (state >> 8) / 16777216.0f; }
-// Sparse convolution noise of a Gaussian times a cosine, 1 to 3D: a bandwidth of b octaves gives the Gaussian's width a
-// = sqrt(pi) (2^b - 1) / (2^b + 1) at frequency 1, cut where it falls to 5%, exp(-pi a^2 r^2) = 0.05 => r = sqrt(-ln
-// 0.05 / pi) / a, the lattice's cell; per cell around p's, impulses at hashed places and signs, each that Gaussian
-// times cos(2 pi x . omega), omega a hashed direction (isotropic) or the given one; of n impulses per cell
-// r^dims, the sum's variance n / r^dims * 1/2 * (2 a^2)^(-dims / 2) => the sum over 3 standard deviations
-float convolved(float3 p, int dims, float3 direction, float bandwidth, int impulses, bool anisotropic) {
-    const float two = exp2(bandwidth), a = sqrt(PI) * (two - 1) / (two + 1), radius = sqrt(-log(0.05f) / PI) / a;
-    const float3 q = p / radius, low = floor(q);
-    // The given direction over its length, zero kept zero
-    const float3 along = direction * rsqrt(dot(direction, direction) + 1e-30f);
-    float sum = 0;
-    for (int cell = 0; cell < (dims == 1 ? 3 : dims == 2 ? 9 : 27); ++cell) {
-        const int c[3] = {int(low.x) + cell % 3 - 1, dims > 1 ? int(low.y) + cell / 3 % 3 - 1 : 0,
-            dims > 2 ? int(low.z) + cell / 9 - 1 : 0};
-        uint state = jenkins(dims, uint(c[0]), uint(c[1]), uint(c[2]));
-        for (int i = 0; i < impulses; ++i) {
-            const float ax = c[0] + drawn(state), ay = dims > 1 ? c[1] + drawn(state) : 0;
-            const float3 at = float3(ax, ay, dims > 2 ? c[2] + drawn(state) : 0), x = (q - at) * radius;
-            const float sign = drawn(state) < 0.5f ? -1 : 1, phi = 2 * PI * drawn(state), z = 2 * drawn(state) - 1;
-            const float3 omega = anisotropic ? along : dims == 1 ? float3(1, 0, 0) : dims == 2
-                ? float3(cos(phi), sin(phi), 0) : float3(sine(z) * cos(phi), sine(z) * sin(phi), z);
-            if (dot(x, x) < radius * radius) sum += sign * exp(-PI * a * a * dot(x, x)) * cos(2 * PI * dot(x, omega));
-        }
-    }
-    const float variance = impulses / pow(radius, float(dims)) * 0.5f * pow(2 * a * a, -0.5f * dims);
-    return sum / (3 * sqrt(variance));
-}
 // Of kind 0 and 1 periodic gradient noise, signed and in [0, 1], 2 and 3 simplex alike, 4 sparse convolution: a's w,
 // dims and kind, b the periods or direction, c w's period or the bandwidth, impulses and whether anisotropic
 [noinline] float noiseExtra(float3 p, float3 a, float3 b, float3 c) {
@@ -549,9 +518,6 @@ float convolved(float3 p, int dims, float3 direction, float bandwidth, int impul
 }
 #endif
 #ifdef EXTENDED
-float iesCubic(float a, float b, float c, float d, float x) { // Catmull-Rom between b and c
-    return 0.5f * (((d + 3.0f * (b - c) - a) * x + (2.0f * a - 5.0f * b + 4.0f * c - d)) * x + (c - a)) * x + b;
-}
 // The texels' kth float
 float floatAt(Scene* scene, uint k) { return asfloat(scene.texels[k / 4][k % 4]); }
 float iesColumn(Scene* scene, uint at, int j, int vn, int wraps, float vf) { // Cubic over the vertical angles
@@ -1005,16 +971,6 @@ float3x3 tangentSpace(float4* p, float3 n, float s, float t) {
     const float3 tangent = a + (b - a) * s + (p[2].xyz - a) * t;
     return float3x3(tangent, cross(n, tangent) * p[0].w, n);
 }
-float3 place(Instance instance, float3 p) { // Through the instance's transform
-    return float3(instance.matrix[0] * p.x + instance.matrix[1] * p.y + instance.matrix[2] * p.z + instance.matrix[3],
-        instance.matrix[4] * p.x + instance.matrix[5] * p.y + instance.matrix[6] * p.z + instance.matrix[7],
-        instance.matrix[8] * p.x + instance.matrix[9] * p.y + instance.matrix[10] * p.z + instance.matrix[11]);
-}
-float3 turn(Instance instance, float3 n) { // Through the instance's adjugate, normalized
-    return normalize(float3(n.x * instance.adjugate[0] + n.y * instance.adjugate[3] + n.z * instance.adjugate[6],
-        n.x * instance.adjugate[1] + n.y * instance.adjugate[4] + n.z * instance.adjugate[7],
-        n.x * instance.adjugate[2] + n.y * instance.adjugate[5] + n.z * instance.adjugate[8]));
-}
 // Corner normal in its object's space, mirrored where the transform mirrors faces
 float3 objectNormal(Scene* scene, Instance instance, float3 n) {
     return instance.world != 0 ? transform(scene, n, 5, instance.info) : n * sign(instance.matrix[0]
@@ -1116,12 +1072,6 @@ Surface shade(Scene* scene, uint instance, uint triangle, float s, float t, floa
         dot(vertex.face(), direction) > 0, cone, object, scene.passes[triangle]);
 }
 // transform()'s modes 2 and 5 before they normalize: v by the inverse of the axes' transpose, or by their transpose
-float3 unnormalized(Info info, float3 v, int mode) {
-    const float3 x = float3(info.axes[0], info.axes[1], info.axes[2]), y = float3(info.axes[3], info.axes[4],
-        info.axes[5]), z = float3(info.axes[6], info.axes[7], info.axes[8]);
-    return mode == 5 ? float3(dot(x, v), dot(y, v), dot(z, v))
-        : (cross(y, z) * v.x + cross(z, x) * v.y + cross(x, y) * v.z) / dot(x, cross(y, z));
-}
 // The derivatives of a step's result from its operands' as they were before it, along s, t and the length: exact where
 // it is a function of the point's barycentrics, the length and its operands alone; a step none follows for, NaN
 [ForceInline] void slope(Scene* scene, Point p, float3 normal, float3x3 tbn, Ray ray, Info info, Op op,

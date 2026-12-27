@@ -435,7 +435,6 @@ EITHER(class Triple, class Number) __device__ __noinline__ Number fractal(Triple
 }
 #ifdef EXTENDED
 // The lattice coordinate x wrapped into [0, n), n = floor(period) where n >= 1: x - n floor(x / n) = (x % n + n) % n
-__device__ int tiled(int x, float period) { const int n = int(floorf(period)); return n >= 1 ? (x % n + n) % n : x; }
 // Signed gradient noise as noise()'s general loop, equal to it where no period applies, of corners tiled by the periods
 __device__ float periodic(float3 p, float w, int dims, float3 period, float wPeriod) {
     const float q0 = wrapped(p.x), q1 = wrapped(p.y), q2 = wrapped(p.z), q3 = wrapped(w);
@@ -492,37 +491,6 @@ __device__ float simplex(float3 p, float w, int dims) {
         if (d > 0) sum += d * d * d * d * gradient(jenkins(dims, x0, x1, x2, x3), g0, g1, g2, g3, dims);
     }
     return (dims == 1 ? 0.4204f : dims == 2 ? 45.23f : dims == 3 ? 32.76f : 27.60f) * sum;
-}
-// The next uniform in [0, 1) of a cell's state, a linear congruential step: state = 1664525 state + 1013904223, its
-// top 24 bits over 2^24
-__device__ float drawn(unsigned& state) { state = state * 1664525u + 1013904223u; return (state >> 8) / 16777216.0f; }
-// Sparse convolution noise of a Gaussian times a cosine, 1 to 3D: a bandwidth of b octaves gives the Gaussian's width a
-// = sqrt(pi) (2^b - 1) / (2^b + 1) at frequency 1, cut where it falls to 5%, exp(-pi a^2 r^2) = 0.05 => r = sqrt(-ln
-// 0.05 / pi) / a, the lattice's cell; per cell around p's, impulses at hashed places and signs, each that Gaussian
-// times cos(2 pi x . omega), omega a hashed direction (isotropic) or the given one; of n impulses per cell
-// r^dims, the sum's variance n / r^dims * 1/2 * (2 a^2)^(-dims / 2) => the sum over 3 standard deviations
-__device__ float convolved(float3 p, int dims, float3 direction, float bandwidth, int impulses, bool anisotropic) {
-    const float two = exp2f(bandwidth), a = sqrtf(PI) * (two - 1) / (two + 1), radius = sqrtf(-logf(0.05f) / PI) / a;
-    const float3 q = p / radius, low = make_float3(floorf(q.x), floorf(q.y), floorf(q.z));
-    // The given direction over its length, zero kept zero
-    const float3 along = direction * rsqrtf(dot(direction, direction) + 1e-30f);
-    float sum = 0;
-    for (int cell = 0; cell < (dims == 1 ? 3 : dims == 2 ? 9 : 27); ++cell) {
-        const int c[3] = {int(low.x) + cell % 3 - 1, dims > 1 ? int(low.y) + cell / 3 % 3 - 1 : 0,
-            dims > 2 ? int(low.z) + cell / 9 - 1 : 0};
-        unsigned state = jenkins(dims, c[0], c[1], c[2]);
-        for (int i = 0; i < impulses; ++i) {
-            const float ax = c[0] + drawn(state), ay = dims > 1 ? c[1] + drawn(state) : 0;
-            const float3 at = make_float3(ax, ay, dims > 2 ? c[2] + drawn(state) : 0), x = (q - at) * radius;
-            const float sign = drawn(state) < 0.5f ? -1 : 1, phi = 2 * PI * drawn(state), z = 2 * drawn(state) - 1;
-            const float3 omega = anisotropic ? along : dims == 1 ? make_float3(1, 0, 0) : dims == 2
-                ? make_float3(cosf(phi), sinf(phi), 0) : make_float3(sine(z) * cosf(phi),
-                sine(z) * sinf(phi), z);
-            if (dot(x, x) < radius * radius) sum += sign * expf(-PI * a * a * dot(x, x)) * cosf(2 * PI * dot(x, omega));
-        }
-    }
-    const float variance = impulses / powf(radius, float(dims)) * 0.5f * powf(2 * a * a, -0.5f * dims);
-    return sum / (3 * sqrtf(variance));
 }
 // Of kind 0 and 1 periodic gradient noise, signed and in [0, 1], 2 and 3 simplex alike, 4 sparse convolution: a's w,
 // dims and kind, b the periods or direction, c w's period or the bandwidth, impulses and whether anisotropic
@@ -806,9 +774,6 @@ OP op_IMAGE(const Shading& x, unsigned code, const Op& op, float3 a) { // An ima
         : make_float3(1, 1, 1) * color.w;
 }
 #ifdef EXTENDED
-__device__ float iesCubic(float a, float b, float c, float d, float x) { // Catmull-Rom between b and c
-    return 0.5f * (((d + 3.0f * (b - c) - a) * x + (2.0f * a - 5.0f * b + 4.0f * c - d)) * x + (c - a)) * x + b;
-}
 OP op_IES(const Shading& x, const Op& op, float3 a) { // I(h, v), v = acos(-a.z), h = atan2(a.x, a.y) + pi: 0 outside
     // the table, else cubic over v per column, then over h; past an end its wrapped neighbour where flagged, else it
     const float* p = (const float*)(x.scene.texels + op.texel); // Its counts and wraps, angles and intensities
@@ -1115,16 +1080,6 @@ __device__ SlangMatrix<float, 3, 3> tangentSpace(const float4* p, float3 n, floa
     const float3 tangent = a + (b - a) * s + (make_float3(p[2].x, p[2].y, p[2].z) - a) * t;
     return makeMatrix<float, 3, 3>(tangent, cross(n, tangent) * p[0].w, n);
 }
-__device__ float3 place(const Instance& instance, float3 p) { // Through the instance's transform
-    const float* m = instance.matrix;
-    return make_float3(m[0] * p.x + m[1] * p.y + m[2] * p.z + m[3], m[4] * p.x + m[5] * p.y + m[6] * p.z + m[7],
-        m[8] * p.x + m[9] * p.y + m[10] * p.z + m[11]);
-}
-__device__ float3 turn(const Instance& instance, float3 n) { // Through the instance's adjugate, normalized
-    const float* a = instance.adjugate;
-    return normalize(make_float3(n.x * a[0] + n.y * a[3] + n.z * a[6], n.x * a[1] + n.y * a[4] + n.z * a[7],
-        n.x * a[2] + n.y * a[5] + n.z * a[8]));
-}
 // Corner normal in its object's space, mirrored where the transform mirrors faces
 __device__ float3 objectNormal(const Scene& scene, const Instance& instance, float3 n) {
     const float* m = instance.matrix, * a = instance.adjugate;
@@ -1243,13 +1198,6 @@ template <bool HOT = false SLOPED_KIND> __device__ __forceinline__ Surface shade
 }
 #ifdef MAPPED_CASTERS
 // transform()'s modes 2 and 5 before they normalize: v by the inverse of the axes' transpose, or by their transpose
-__device__ float3 unnormalized(const Info& info, float3 v, int mode) {
-    const float* a = info.axes;
-    const float3 x = make_float3(a[0], a[1], a[2]), y = make_float3(a[3], a[4], a[5]);
-    const float3 z = make_float3(a[6], a[7], a[8]);
-    return mode == 5 ? make_float3(dot(x, v), dot(y, v), dot(z, v))
-        : (cross(y, z) * v.x + cross(z, x) * v.y + cross(x, y) * v.z) / dot(x, cross(y, z));
-}
 // The derivatives of a step's result from its operands' as they were before it, along s, t and the length: exact where
 // it is a function of the point's barycentrics, the length and its operands alone; a step none follows for, NaN
 __device__ void slope(Slopes& s, const Shading& x, const Op& op, float3* stack, int top, const float3* saved) {

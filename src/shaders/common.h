@@ -316,3 +316,57 @@ SH_NOINLINE SH_FN float3 white(float3 p, int dims, bool color, float w) {
         ? SH_F3(v, hashed(4, p.x, p.y, p.z, 1), hashed(4, p.x, p.y, p.z, 2))
         : SH_F3(v, hashed(4, p.z, p.x, w, p.y), hashed(4, w, p.z, p.y, p.x));
 }
+SH_FN float3 place(SH_CREF(Instance) instance, float3 p) { // Through the instance's transform
+    return SH_F3(instance.matrix[0] * p.x + instance.matrix[1] * p.y + instance.matrix[2] * p.z + instance.matrix[3],
+        instance.matrix[4] * p.x + instance.matrix[5] * p.y + instance.matrix[6] * p.z + instance.matrix[7],
+        instance.matrix[8] * p.x + instance.matrix[9] * p.y + instance.matrix[10] * p.z + instance.matrix[11]);
+}
+SH_FN float3 turn(SH_CREF(Instance) instance, float3 n) { // Through the instance's adjugate, normalized
+    return normalize(SH_F3(n.x * instance.adjugate[0] + n.y * instance.adjugate[3] + n.z * instance.adjugate[6],
+        n.x * instance.adjugate[1] + n.y * instance.adjugate[4] + n.z * instance.adjugate[7],
+        n.x * instance.adjugate[2] + n.y * instance.adjugate[5] + n.z * instance.adjugate[8]));
+}
+// Normal from object to world or back (unnormalized)
+SH_FN float3 unnormalized(SH_CREF(Info) info, float3 v, int mode) {
+    const float3 x = SH_F3(info.axes[0], info.axes[1], info.axes[2]);
+    const float3 y = SH_F3(info.axes[3], info.axes[4], info.axes[5]);
+    const float3 z = SH_F3(info.axes[6], info.axes[7], info.axes[8]);
+    return mode == 5 ? SH_F3(dot(x, v), dot(y, v), dot(z, v))
+        : (cross(y, z) * v.x + cross(z, x) * v.y + cross(x, y) * v.z) / dot(x, cross(y, z));
+}
+#ifdef EXTENDED
+SH_FN float iesCubic(float a, float b, float c, float d, float x) { // Catmull-Rom between b and c
+    return 0.5f * (((d + 3.0f * (b - c) - a) * x + (2.0f * a - 5.0f * b + 4.0f * c - d)) * x + (c - a)) * x + b;
+}
+SH_FN int tiled(int x, float period) { const int n = int(SH_FLOOR(period)); return n >= 1 ? (SH_REM(x, n) + n) % n : x; }
+// The next uniform in [0, 1) of a cell's state, a linear congruential step: state = 1664525 state + 1013904223, its
+// top 24 bits over 2^24
+SH_FN float drawn(SH_INOUT(SH_U32) state) { state = state * 1664525u + 1013904223u; return (state >> 8) / 16777216.0f; }
+// Sparse convolution noise of a Gaussian times a cosine, 1 to 3D: a bandwidth of b octaves gives the Gaussian's width a
+// = sqrt(pi) (2^b - 1) / (2^b + 1) at frequency 1, cut where it falls to 5%, exp(-pi a^2 r^2) = 0.05 => r = sqrt(-ln
+// 0.05 / pi) / a, the lattice's cell; per cell around p's, impulses at hashed places and signs, each that Gaussian
+// times cos(2 pi x . omega), omega a hashed direction (isotropic) or the given one; of n impulses per cell
+// r^dims, the sum's variance n / r^dims * 1/2 * (2 a^2)^(-dims / 2) => the sum over 3 standard deviations
+SH_FN float convolved(float3 p, int dims, float3 direction, float bandwidth, int impulses, bool anisotropic) {
+    const float two = SH_EXP2(bandwidth), a = SH_SQRT(PI) * (two - 1) / (two + 1), radius = SH_SQRT(-SH_LOG(0.05f) / PI) / a;
+    const float3 q = p / radius, low = SH_FLOOR3(q);
+    // The given direction over its length, zero kept zero
+    const float3 along = direction * SH_RSQRT(dot(direction, direction) + 1e-30f);
+    float sum = 0;
+    for (int cell = 0; cell < (dims == 1 ? 3 : dims == 2 ? 9 : 27); ++cell) {
+        const int c[3] = {int(low.x) + cell % 3 - 1, dims > 1 ? int(low.y) + cell / 3 % 3 - 1 : 0,
+            dims > 2 ? int(low.z) + cell / 9 - 1 : 0};
+        SH_U32 state = jenkins(dims, SH_U32(c[0]), SH_U32(c[1]), SH_U32(c[2]));
+        for (int i = 0; i < impulses; ++i) {
+            const float ax = c[0] + drawn(state), ay = dims > 1 ? c[1] + drawn(state) : 0;
+            const float3 at = SH_F3(ax, ay, dims > 2 ? c[2] + drawn(state) : 0), x = (q - at) * radius;
+            const float sign = drawn(state) < 0.5f ? -1 : 1, phi = 2 * PI * drawn(state), z = 2 * drawn(state) - 1;
+            const float3 omega = anisotropic ? along : dims == 1 ? SH_F3(1, 0, 0) : dims == 2
+                ? SH_F3(SH_COS(phi), SH_SIN(phi), 0) : SH_F3(sine(z) * SH_COS(phi), sine(z) * SH_SIN(phi), z);
+            if (dot(x, x) < radius * radius) sum += sign * SH_EXP(-PI * a * a * dot(x, x)) * SH_COS(2 * PI * dot(x, omega));
+        }
+    }
+    const float variance = impulses / SH_POW(radius, float(dims)) * 0.5f * SH_POW(2 * a * a, -0.5f * dims);
+    return sum / (3 * SH_SQRT(variance));
+}
+#endif
