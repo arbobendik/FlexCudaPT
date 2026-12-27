@@ -391,20 +391,31 @@ inline void layout(VkCommandBuffer commands, VkImage image, VkImageLayout from, 
     vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0,
         nullptr, 0, nullptr, 1, &barrier);
 }
+// A buffer's bytes into an image's level, held in the layout before, for the shaders to read
+inline void fill(VkCommandBuffer commands, VkBuffer from, VkImage image, const VkBufferImageCopy& region,
+    VkImageLayout held = VK_IMAGE_LAYOUT_UNDEFINED) {
+    const uint32_t level = region.imageSubresource.mipLevel;
+    layout(commands, image, held, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, level);
+    vkCmdCopyBufferToImage(commands, from, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    layout(commands, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, level);
+}
 
 // Of host rows into an array's image, as loader.h pipes them, of no gaps: through the staging buffer a run of rows at a
 // time, for the shaders to read; or of a device array's rows, as bakes are, at once
 inline CUresult cuMemcpy2D(const CUDA_MEMCPY2D* copy) {
+    const auto rowsOf = [&](CUarray array, VkDeviceSize offset, size_t pitch) { // An array's in a device array
+        return VkBufferImageCopy{.bufferOffset = offset,
+            .bufferRowLength = uint32_t(pitch / (copy->WidthInBytes / array->extent.width)),
+            .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, array->level, 0, 1},
+            .imageExtent = {array->extent.width, uint32_t(copy->Height), 1}};
+    };
     if (copy->srcMemoryType == CU_MEMORYTYPE_ARRAY && copy->dstMemoryType == CU_MEMORYTYPE_DEVICE) { // Back to a
         const CUarray array = copy->srcArray; // device array's rows, as a bake's into its room
         const auto [to, offset] = find(copy->dstDevice);
         return run([&](VkCommandBuffer commands) {
             layout(commands, array->image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, array->level);
-            const VkBufferImageCopy region{.bufferOffset = offset,
-                .bufferRowLength = uint32_t(copy->dstPitch / (copy->WidthInBytes / array->extent.width)),
-                .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, array->level, 0, 1},
-                .imageExtent = {array->extent.width, uint32_t(copy->Height), 1}};
+            const VkBufferImageCopy region = rowsOf(array, offset, copy->dstPitch);
             vkCmdCopyImageToBuffer(commands, array->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to.buffer, 1, &region);
             layout(commands, array->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, array->level);
@@ -414,31 +425,17 @@ inline CUresult cuMemcpy2D(const CUDA_MEMCPY2D* copy) {
     if (copy->srcMemoryType == CU_MEMORYTYPE_DEVICE) {
         const auto [from, offset] = find(copy->srcDevice);
         return run([&](VkCommandBuffer commands) {
-            layout(commands, array->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                array->level);
-            const VkBufferImageCopy region{.bufferOffset = offset,
-                .bufferRowLength = uint32_t(copy->srcPitch / (copy->WidthInBytes / array->extent.width)),
-                .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, array->level, 0, 1},
-                .imageExtent = {array->extent.width, uint32_t(copy->Height), 1}};
-            vkCmdCopyBufferToImage(commands, from.buffer, array->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
-                &region);
-            layout(commands, array->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, array->level);
-        });
+            fill(commands, from.buffer, array->image, rowsOf(array, offset, copy->srcPitch)); });
     }
     const size_t rows = STAGING / copy->WidthInBytes;
     for (size_t row = 0; row < copy->Height; row += rows) {
         const uint32_t count = uint32_t(std::min(rows, copy->Height - row));
         std::memcpy(vulkan.mapped, (const char*)copy->srcHost + row * copy->srcPitch, count * copy->WidthInBytes);
         if (CUresult result = run([&](VkCommandBuffer commands) {
-            layout(commands, array->image, row ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
-                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, array->level);
             const VkBufferImageCopy region{.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, array->level, 0, 1},
                 .imageOffset = {0, int32_t(row), 0}, .imageExtent = {array->extent.width, count, 1}};
-            vkCmdCopyBufferToImage(commands, vulkan.staging, array->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
-                &region);
-            layout(commands, array->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, array->level);
+            fill(commands, vulkan.staging, array->image, region,
+                row ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED);
         })) return result;
     }
     return 0;
@@ -450,14 +447,11 @@ inline CUresult cuArray3DCreate(CUarray* array, const CUDA_ARRAY3D_DESCRIPTOR* d
 // Of a device array's layers into a layered array's image, at once
 inline CUresult cuMemcpy3D(const CUDA_MEMCPY3D* copy) {
     const auto [from, offset] = find(copy->srcDevice);
-    const VkImage image = copy->dstArray->image;
     return run([&](VkCommandBuffer commands) {
-        layout(commands, image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         const VkBufferImageCopy region{.bufferOffset = offset,
             .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, uint32_t(copy->Depth)},
             .imageExtent = {copy->dstArray->extent.width, uint32_t(copy->Height), 1}};
-        vkCmdCopyBufferToImage(commands, from.buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-        layout(commands, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        fill(commands, from.buffer, copy->dstArray->image, region);
     });
 }
 
