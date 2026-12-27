@@ -4272,13 +4272,16 @@ preferences.device = device
 # So does one whose launch failed with little free, as OptiX's first takes its stacks, or less than those it told; not
 # one of another error or with much free, which starts at the next update, its memory named for a launch alone
 context.region = region
-for error, free, asked, lacks, named in ((719, 1024, 0, True, True), (719, 20480, 0, False, True), (719, 9216, 9688,
-        True, True), (719, 9216, 4096, False, True), (7200, 1024, 0, False, False)):
+for preferences.device, (error, free, asked, lacks, named) in ((d, row) for d in starting('a launch that failed')
+        for row in ((719, 1024, 0, True, True), (719, 20480, 0, False, True), (719, 9216, 9688, True, True),
+        (719, 9216, 4096, False, True), (7200, 1024, 0, False, False))):
     told = Viewport()
     flex.viewports.add(told)  # As its first update does, which Blender gives each before its first view
     told.trace = lambda *_: told.stopped(struct.pack('<i3f', error, 22528, free, asked))  # Its last words
     told.view_draw(context, depsgraph)
-    assert told.visible is None and bool(told.lacking) == lacks and ('GiB' in told.info) == named, (error, told.info)
+    assert told.visible is None and bool(told.lacking) == lacks and ('GiB' in told.info) == named, (
+        preferences.device, error, told.info)
+preferences.device = device
 # One whose card stopped answering on Vulkan says so and names OptiX, which the same error on OptiX itself doesn't
 for hung in starting('stopped answering'):
     told = Viewport()
