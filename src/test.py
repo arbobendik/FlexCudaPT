@@ -249,6 +249,17 @@ class Viewport:  # Stands in for the engine instance Blender creates for a viewp
     def bind_display_space_shader(self, scene): pass
     def unbind_display_space_shader(self): pass
 
+class Answered:  # The view's reader where trace answers in place of its renderer, given what view_draw asks
+    closed = False
+    def __init__(self, view, trace):
+        self.process, self.trace, view._reader = view.process, trace, self
+        view.ask, view.answer = lambda *asked: vars(self).update(asked=asked), lambda *_: self.traced
+    def submit(self, width, height, settings, start, key):
+        self.traced = self.trace(*self.asked)
+        self.result = b'', b'', width, height, settings, time.monotonic() - start, key
+    def wait(self): return self.result
+    def close(self): self.closed = True
+
 def exported(depsgraph=None, manifold=0):  # An exporter stand-in, the scene piped into its requests from the depsgraph
     exporter = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0, manifold=manifold)  # Its views not
     # denoised, their caustics sampled where asked
@@ -1019,14 +1030,16 @@ with offscreen.bind():
     def traced(width, height, sampling, launches, *view):
         asked.append(launches), time.sleep(launches * seconds)
         return launches, numpy.ones((height, width, 4), 'f')
-    viewport.trace, viewport.pace = traced, 0
+    reader, viewport.pace = viewport._reader, 0
+    Answered(viewport, traced)
     for seconds, scene.flex_restir in (0.26, True), (0.26, True), (0.26, False), (0, True), (0, True):
         viewport.view_draw(context, depsgraph)
     assert asked == [4, 1, 1, 1, 4], ('samples a redraw', asked)
     viewport.texture, viewport.pace, asked, seconds = None, 0, [], 0.26
     viewport.view_draw(context, depsgraph)
     assert asked == [1] and viewport.pace >= module['SLOW_SAMPLE'], ('frame 1 pace', asked, viewport.pace)
-    del viewport.trace, viewport.redraw
+    del viewport.ask, viewport.answer, viewport.redraw
+    viewport._reader = reader
     # In a window an answer is read beside the interface, and a timer redraws the view once it is there: of Blender's
     # timers, which no lock guards, the main thread alone registers any
     registered, timers = [], []
@@ -4276,7 +4289,7 @@ for preferences.device, (error, free, asked, lacks, named) in ((d, row) for d in
         (719, 9216, 4096, False, True), (7200, 1024, 0, False, False))):
     told = Viewport()
     flex.viewports.add(told)  # As its first update does, which Blender gives each before its first view
-    told.trace = lambda *_: told.stopped(struct.pack('<i3f', error, 22528, free, asked))  # Its last words
+    Answered(told, lambda *_: told.stopped(struct.pack('<i3f', error, 22528, free, asked)))  # Its last words
     told.view_draw(context, depsgraph)
     assert told.visible is None and bool(told.lacking) == lacks and ('GiB' in told.info) == named, (
         preferences.device, error, told.info)
@@ -4285,7 +4298,7 @@ preferences.device = device
 for hung in starting('stopped answering'):
     told = Viewport()
     told.device = hung
-    told.trace = lambda *_: told.stopped(struct.pack('<i3f', 7050, 22528, 20480, 0))
+    Answered(told, lambda *_: told.stopped(struct.pack('<i3f', 7050, 22528, 20480, 0)))
     told.view_draw(context, depsgraph)
     assert ('stopped answering' in told.info and 'choose OptiX' in told.info) == (hung == 'VULKAN'), (hung, told.info)
 # One that lacks memory tries the scene again once edited to take other memory, by an object's geometry or one gone or
@@ -4297,7 +4310,7 @@ def lacking():
             (extra.data, {'is_updated_geometry': True}, True), ('hidden', {}, True), ('gone', {}, True)):
         told, started = Viewport(), []
         flex.viewports.add(told)  # As its first update does
-        told.trace = lambda *_: told.stopped(struct.pack('<i3f', 2, 500, 7500, 1e6))
+        Answered(told, lambda *_: told.stopped(struct.pack('<i3f', 2, 500, 7500, 1e6)))
         told.spawn = lambda: started.append(True)
         told.view_draw(context, bpy.context.evaluated_depsgraph_get())
         if target == 'hidden': extra.hide_viewport = True
