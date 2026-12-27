@@ -253,22 +253,29 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         // Beside it, compiled by the same threads so that all are cached as it ends: its regenerating half's, the
         // scene's module's regenerating module's of the PTX built in, whose compile a renderer ending first leaves out,
         // and its wavefront half's for the view's ReSTIR mode (options[1]), with the options a renderer's beginWave
-        // compiles it with, so that the next renderer finds it in the cache and waves at once
+        // compiles it with, so that the next renderer finds it in the cache and waves at once; last, for the other
+        // mode, as a render after the switch is turned takes this set too, and may end before it compiled that itself
         const bool rare = argv[3][0] == '1';
         const unsigned mode = argv[3][1] == '1';
-        std::string ptxs[5] = {read(argv[4]), read(argv[4] + std::string(".regen")), std::string(
+        std::string ptxs[6] = {read(argv[4]), read(argv[4] + std::string(".regen")), std::string(
             (const char*)(rare ? build_extended_regen_ptx : build_regen_ptx), rare ? build_extended_regen_ptx_len
             : build_regen_ptx_len), read(argv[4] + std::string(".wave"))};
         const Params words{{std::strtoull(argv[5], nullptr, 10), std::strtoull(argv[6], nullptr, 10)}};
         if (argv[3][2] == '1') ptxs[4] = builtIn(words, rare, false); // The scene's own
+        ptxs[5] = ptxs[3];
         if (!*argv[2] && mode || occludes(words) || argv[3][4] == '1') ptxs[2].clear(); // A ReSTIR view regenerates
         // none, nor does a bidirectional one, whose half ptxs[1] is
         const OptixModuleCompileBoundValueEntry bound[] = {{0, sizeof(words.ops), &words},
             {offsetof(Params, restir), sizeof(mode), &mode}};
+        const unsigned turned = !mode;
+        const OptixModuleCompileBoundValueEntry other[] = {bound[0],
+            {offsetof(Params, restir), sizeof(turned), &turned}};
         const OptixModuleCompileOptions options{.boundValues = bound, .numBoundValues = 1};
         const OptixModuleCompileOptions waved{.maxRegisterCount = WAVE_REGISTERS, .boundValues = bound,
             .numBoundValues = 2};
-        OptixModule modules[5]{};
+        const OptixModuleCompileOptions otherwise{.maxRegisterCount = WAVE_REGISTERS, .boundValues = other,
+            .numBoundValues = 2};
+        OptixModule modules[6]{};
         // Their compiles' tasks on every core, as the renderer's workers run them: each task run leaves more for the
         // rest. The native tier's own modules first, the cache told as they end (the .ptx.modules mark, which a
         // renderer adopts the tier on, its modules then in the cache), its wavefront half's after them; before them all
@@ -280,11 +287,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         std::vector<OptixTask> tasks;
         std::mutex mutex;
         std::condition_variable changed;
-        for (const unsigned turn : {4u, 0u, 1u, 2u, 3u}) {
-            for (unsigned k = 0; k < 5; ++k) if (!ptxs[k].empty() && (k < 3 && !single ? 0 : k) == turn) {
+        for (const unsigned turn : {4u, 0u, 1u, 2u, 3u, 5u}) {
+            for (unsigned k = 0; k < 6; ++k) if (!ptxs[k].empty() && (k < 3 && !single ? 0 : k) == turn) {
                 OptixTask first;
-                CHECK(optixModuleCreateWithTasks(context, k == 3 ? &waved : &options, &compile, ptxs[k].data(),
-                    ptxs[k].size(), nullptr, nullptr, &modules[k], &first));
+                CHECK(optixModuleCreateWithTasks(context, k == 3 ? &waved : k == 5 ? &otherwise : &options, &compile,
+                    ptxs[k].data(), ptxs[k].size(), nullptr, nullptr, &modules[k], &first));
                 tasks.push_back(first);
             }
             unsigned running = 0;
