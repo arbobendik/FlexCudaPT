@@ -2470,6 +2470,21 @@ struct VkScene : IScene {
         return onImage(p);
     }
     uint samples() { return scene.settings.paths; }
+    // The camera's ray through p along dir, as adapter.cuh's fcptCameraRay
+    CameraRay cameraRay(float3 p, float3 dir) {
+        const Camera camera = scene.camera;
+        const float3 forward = normalize(cross(camera.y, camera.x));
+        const float c = dot(dir, forward);
+        CameraRay ray = {};
+        if (PANORAMIC(scene.cameraProjection) || camera.lens.ortho != 0 || !(c > 0)) return ray;
+        const bool lens = camera.lens.aperture > 0;
+        ray.origin = lens ? p - dir * (dot(p - camera.origin, forward) / c) : camera.origin;
+        ray.start = camera.lens.near / c;
+        ray.raster = project(camera, scene.cameraProjection, ray.origin + dir * (lens ? camera.lens.focus / c : 1.0f),
+            uint3(renderSize(), 1));
+        if (onImage(int2(floor(ray.raster)))) ray.density = 1 / (c * c * c);
+        return ray;
+    }
     uint restirDecorrelation() { return scene.settings.decorrelation; }
     // Without ReSTIR the scene holds one reservoir and the initial pass stores none
     void storeReservoirInitial(int2 p, Reservoir r, FKHit x1) {

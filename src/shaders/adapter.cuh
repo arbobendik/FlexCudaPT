@@ -846,6 +846,26 @@ static __device__ Domain nativeDomain(const FKDomain& dom) {
 // The scene the previous frame traced: the anchor's on a view's first frame, which reuses its reservoirs
 static __device__ const Scene& previousScene() { return hookScene().sample == 0 ? *hookScene().anchor : hookScene(); }
 static __device__ uint3 imageSize() { return make_uint3(hookScene().width, hookScene().height, 1); }
+#ifndef BDPT_MODULE // Whose walk has no companions yet
+// The camera's ray through p along dir, a perspective's alone, whose samples lie evenly over a pixel (not DLSS's, all at
+// one point): its lens point, its start on the near plane and its raster point; density 1 / c^3 of its cosine c to
+// forward, but for the image's area; else 0
+static __device__ CameraRay fcptCameraRay(float3 p, float3 dir) {
+    const Camera& camera = hookScene().camera;
+    [[maybe_unused]] const Projection& cameraProjection = hookScene().cameraProjection;
+    const float3 forward = normalize(cross(camera.y, camera.x));
+    const float c = dot(dir, forward);
+    CameraRay ray{};
+    if (PANORAMIC(camera) || camera.lens.ortho || used(DLSS_GUIDED) && hookScene().settings.denoise == 3 || !(c > 0))
+        return ray;
+    const bool lens = camera.lens.aperture > 0;
+    ray.origin = lens ? p - dir * (dot(p - camera.origin, forward) / c) : camera.origin;
+    ray.start = camera.lens.near / c;
+    ray.raster = project(VIEW(camera), ray.origin + dir * (lens ? camera.lens.focus / c : 1.0f), imageSize());
+    if (onImage(make_int2(int(floorf(ray.raster.x)), int(floorf(ray.raster.y))))) ray.density = 1 / (c * c * c);
+    return ray;
+}
+#endif
 // Every pixel on the image is current, a miss keeping its confidence; the passes draw its domain from the seed
 static __device__ bool fcptCurrentDomain(int2 p, FKDomain* dom) {
     *dom = {};

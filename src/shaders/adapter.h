@@ -137,6 +137,8 @@ struct MediumRay;  // FlexKernels' path a varying medium is shaded for, which me
 static __device__ __noinline__ FKMedium fcptMediumAt(unsigned filling, float3 p, float3 dir, MediumRay ray, float3* glow);
 static __device__ void fcptScattered(float3 scatter, float3 extinction);
 static __device__ float3 fcptHitPosition(FKHit hit);
+struct CameraRay;
+static __device__ CameraRay fcptCameraRay(float3 p, float3 dir);
 static __device__ SlangMatrix<float, 3, 3> fcptWorldTriangle(unsigned instance, unsigned triangle);
 struct LightBounds;
 static __device__ LightBounds fcptLightBounds(unsigned n);
