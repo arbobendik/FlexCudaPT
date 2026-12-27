@@ -11038,7 +11038,8 @@ preferences.device = device
 # up to 0.6 light a small white card facing the plane by all the plane sends up, pi of the sun's light on it, so that the
 # card reads 1; path traced and bidirectionally, on both devices, also in a frame where another material's value alone
 # changed, whose export takes the plane's row from the last frame's; of a white metal of roughness 0.3 too, by 64
-# times the pixels for its noise: 1 by the light's conservation, which the bump's model exceeds by some 1.2 %
+# times the pixels for its noise: 1 by the light's conservation as a mean over where the card stands above the ripples,
+# whose mirrored light it reads by up to 1.4 % more or less; matte itself, as a rough card reads light by its angle
 def low_sun(metal):
     global scene
     shown, kept = scene, bpy.context.window.scene
@@ -11052,7 +11053,8 @@ def low_sun(metal):
     for name, size, height in (('low sun plane', 400, 0), ('low sun card', 0.02, 1)):
         tree = shape(name, lambda bm: bmesh.ops.create_grid(bm, size=size / 2), (0, 0, height)).id_data
         white = tree.nodes.new('ShaderNodeBsdfAnisotropic' if metal and not height else 'ShaderNodeBsdfDiffuse')
-        white.inputs['Color'].default_value, white.inputs['Roughness'].default_value = (1, 1, 1, 1), 0.3 * metal
+        white.inputs['Color'].default_value = 1, 1, 1, 1
+        white.inputs['Roughness'].default_value = 0.3 * (metal and not height)
         tree.links.new(white.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
         if height: continue
         place, apart, bump = (tree.nodes.new(f'ShaderNode{kind}') for kind in ('NewGeometry', 'SeparateXYZ', 'Bump'))
