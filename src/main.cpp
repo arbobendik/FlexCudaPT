@@ -612,6 +612,16 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         (void)optional;
 #endif
     };
+    const auto make = [&](const OptixProgramGroupDesc& desc, OptixProgramGroup& group) {
+        CHECK(optixProgramGroupCreate(context, &desc, 1, &groupOptions, nullptr, nullptr, &group)); };
+    // The hit groups of lamps and strands beside skip's, the triangles', of its module and any-hit program
+    const auto makeOthers = [&](const Params& params, OptixProgramGroupDesc skip, OptixProgramGroup& lamps,
+        OptixProgramGroup& strands) {
+        skip.hitgroup.moduleIS = skip.hitgroup.moduleAH, skip.hitgroup.entryFunctionNameIS = "__intersection__lamp";
+        if (has(params, LAMP)) make(skip, lamps); // Lamps met, of a scene with lamps alone
+        skip.hitgroup.entryFunctionNameIS = "__intersection__strand";
+        if (has(params, CURVES)) make(skip, strands); // Their segments intersected as well
+    };
     // The direct callable of a step, of a module compiled with it: MANIFOLD's, the one copy of FlexKernels'
     // manifoldSample, or the one apart, OCCLUSION's and VEILED's
     const auto stepCallable = [&](unsigned op, const char* name, const Params& params, OptixModule module,
@@ -621,7 +631,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         if (!(params.ops[op >> 6] >> (op & 63) & 1)) return;
         OptixProgramGroupDesc called{.kind = OPTIX_PROGRAM_GROUP_KIND_CALLABLES,
             .callables = {.moduleDC = module, .entryFunctionNameDC = name}};
-        CHECK(optixProgramGroupCreate(context, &called, 1, &groupOptions, nullptr, nullptr, &group));
+        make(called, group);
 #endif
     };
     const auto smsCallable = [&](const Params& params, OptixModule module, OptixProgramGroup& group) {
@@ -635,33 +645,23 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             OptixProgramGroupDesc desc{.kind = OPTIX_PROGRAM_GROUP_KIND_RAYGEN,
                 .raygen = {tier.module, PROGRAMS[pass]}};
             tier.groups[pass] = nullptr;
-            if (programmed(pass))
-                CHECK(optixProgramGroupCreate(context, &desc, 1, &groupOptions, nullptr, nullptr, &tier.groups[pass]));
+            if (programmed(pass)) make(desc, tier.groups[pass]);
         }
         OptixProgramGroupDesc skip{.kind = OPTIX_PROGRAM_GROUP_KIND_HITGROUP,
             .hitgroup = {.moduleAH = tier.module, .entryFunctionNameAH = "__anyhit__skip"}};
-        CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr, &tier.groups[PASSES]));
+        make(skip, tier.groups[PASSES]);
         OptixProgramGroupDesc callable{.kind = OPTIX_PROGRAM_GROUP_KIND_CALLABLES,
             .callables = {.moduleDC = tier.module, .entryFunctionNameDC = "__direct_callable__walk"}};
-        CHECK(optixProgramGroupCreate(context, &callable, 1, &groupOptions, nullptr, nullptr,
-            &tier.groups[PASSES + 1]));
+        make(callable, tier.groups[PASSES + 1]);
         callable.callables.entryFunctionNameDC = "__direct_callable__first";
-        CHECK(optixProgramGroupCreate(context, &callable, 1, &groupOptions, nullptr, nullptr,
-            &tier.groups[PASSES + 2]));
-        const bool lamped = tier.params.ops[LAMP >> 6] >> (LAMP & 63) & 1; // Lamps met, of a scene with lamps alone
-        skip.hitgroup.moduleIS = tier.module, skip.hitgroup.entryFunctionNameIS = "__intersection__lamp";
-        if (lamped) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
-            &tier.groups[PASSES + 3]));
-        const bool strands = tier.params.ops[CURVES >> 6] >> (CURVES & 63) & 1; // Their segments intersected as well
-        skip.hitgroup.entryFunctionNameIS = "__intersection__strand";
-        if (strands) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
-            &tier.groups[PASSES + 4]));
+        make(callable, tier.groups[PASSES + 2]);
+        makeOthers(tier.params, skip, tier.groups[PASSES + 3], tier.groups[PASSES + 4]);
         smsCallable(tier.params, tier.module, tier.groups[GROUP_TIER_SMS]);
         refoundCallable(tier.params, tier.module, tier.groups[GROUP_TIER_REFOUND]);
         apartCallable(tier.params, tier.module, tier.apart);
         OptixProgramGroup programs[PASSES + 9]; // Those made, in order
         unsigned made = 0;
-        for (unsigned k = 0; k < PASSES + 4 + strands; ++k) if (tier.groups[k]) programs[made++] = tier.groups[k];
+        for (unsigned k = 0; k < PASSES + 5; ++k) if (tier.groups[k]) programs[made++] = tier.groups[k];
         for (unsigned k : {GROUP_TIER_SMS, GROUP_TIER_REFOUND}) if (tier.groups[k]) programs[made++] = tier.groups[k];
         if (tier.apart) programs[made++] = tier.apart;
         CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &tier.pipeline));
@@ -697,19 +697,14 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         OptixProgramGroupDesc callable{.kind = OPTIX_PROGRAM_GROUP_KIND_CALLABLES, // The walk's callable
             .callables = {.moduleDC = module, .entryFunctionNameDC = w ? "__direct_callable__wave"
             : "__direct_callable__regen"}};
-        CHECK(optixProgramGroupCreate(context, &callable, 1, &groupOptions, nullptr, nullptr, &groups[w ? 4 : 0]));
+        make(callable, groups[w ? 4 : 0]);
         OptixProgramGroupDesc regen{.kind = OPTIX_PROGRAM_GROUP_KIND_RAYGEN,
             .raygen = {module, w ? "__raygen__wave" : "__raygen__regen"}};
-        CHECK(optixProgramGroupCreate(context, &regen, 1, &groupOptions, nullptr, nullptr, &groups[at]));
+        make(regen, groups[at]);
         OptixProgramGroupDesc skip{.kind = OPTIX_PROGRAM_GROUP_KIND_HITGROUP,
             .hitgroup = {.moduleAH = module, .entryFunctionNameAH = "__anyhit__skip"}};
-        CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr, &groups[at + 1]));
-        skip.hitgroup.moduleIS = module, skip.hitgroup.entryFunctionNameIS = "__intersection__lamp";
-        if (tier.groups[PASSES + 3]) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
-            &groups[at + 2]));
-        skip.hitgroup.entryFunctionNameIS = "__intersection__strand";
-        if (tier.groups[PASSES + 4]) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
-            &groups[at + 3]));
+        make(skip, groups[at + 1]);
+        makeOthers(tier.params, skip, groups[at + 2], groups[at + 3]);
         OptixProgramGroup& sms = w ? w->groups[5] : tier.groups[GROUP_REGEN_SMS]; // SMS's callable, past the walk's
         smsCallable(tier.params, module, sms);
         OptixProgramGroup& refound = w ? w->groups[6] : tier.groups[GROUP_REGEN_REFOUND];
@@ -795,23 +790,18 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         }
         if (b.pipeline) return true;
         OptixProgramGroupDesc raygen{.kind = OPTIX_PROGRAM_GROUP_KIND_RAYGEN, .raygen = {b.module, "__raygen__bdpt"}};
-        CHECK(optixProgramGroupCreate(context, &raygen, 1, &groupOptions, nullptr, nullptr, &b.groups[0]));
+        make(raygen, b.groups[0]);
         OptixProgramGroupDesc skip{.kind = OPTIX_PROGRAM_GROUP_KIND_HITGROUP,
             .hitgroup = {.moduleAH = b.module, .entryFunctionNameAH = "__anyhit__skip"}};
-        CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr, &b.groups[1]));
-        skip.hitgroup.moduleIS = b.module, skip.hitgroup.entryFunctionNameIS = "__intersection__lamp";
-        if (tier.groups[PASSES + 3]) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
-            &b.groups[2]));
-        skip.hitgroup.entryFunctionNameIS = "__intersection__strand";
-        if (tier.groups[PASSES + 4]) CHECK(optixProgramGroupCreate(context, &skip, 1, &groupOptions, nullptr, nullptr,
-            &b.groups[3]));
+        make(skip, b.groups[1]);
+        makeOthers(tier.params, skip, b.groups[2], b.groups[3]);
         OptixProgramGroupDesc sample{.kind = OPTIX_PROGRAM_GROUP_KIND_CALLABLES,
             .callables = {.moduleDC = b.module, .entryFunctionNameDC = "__direct_callable__bdpt"}};
-        CHECK(optixProgramGroupCreate(context, &sample, 1, &groupOptions, nullptr, nullptr, &b.groups[4]));
+        make(sample, b.groups[4]);
         sample.callables.entryFunctionNameDC = "__direct_callable__bdpt_light";
-        CHECK(optixProgramGroupCreate(context, &sample, 1, &groupOptions, nullptr, nullptr, &b.groups[5]));
+        make(sample, b.groups[5]);
         sample.callables.entryFunctionNameDC = "__direct_callable__bdpt_sample";
-        CHECK(optixProgramGroupCreate(context, &sample, 1, &groupOptions, nullptr, nullptr, &b.groups[6]));
+        make(sample, b.groups[6]);
         stepCallable(MANIFOLD, "__direct_callable__bdpt_lit", tier.params, b.module, b.groups[7]);
         stepCallable(MANIFOLD, "__direct_callable__bdpt_joined", tier.params, b.module, b.groups[8]);
         smsCallable(tier.params, b.module, b.groups[9]);
