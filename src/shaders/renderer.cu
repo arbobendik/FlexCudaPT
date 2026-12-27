@@ -662,52 +662,6 @@ __device__ bool used(unsigned code) {
 #define PANORAMIC(camera) false
 #endif
 #ifdef EXTENDED
-// A fisheye's frame, in its circle's radii (equidistant) or millimetres, and the angle off forward at a radius on it:
-// equidistant in proportion, equisolid 2 asin(radius / 2f), lens polynomial -(k0 + k1 r + ... + k4 r^4) (its field of
-// view last)
-__device__ float2 fisheyeFrame(const Projection& p) {
-    return p.type == 6 ? make_float2(p.range[5], p.range[6]) : make_float2(p.range[2], p.range[3]);
-}
-__device__ float fisheyeAngle(const Projection& p, float radius) {
-    const float* r = p.range;
-    if (p.type == 6) return -(r[0] + radius * (r[1] + radius * (r[2] + radius * (r[3] + radius * r[4]))));
-    return p.type == 4 ? radius * r[0] / 2 : 2 * asinf(fminf(radius / (2 * r[1]), 1.0f));
-}
-// A panorama's direction at u, v of its window and back: x forward, y left, z up
-__device__ float3 panorama(const Projection& p, float u, float v) {
-    const float* r = p.range;
-    if (p.type == 7) { // Central cylindrical: its angle about z over u, its height over v
-        const float theta = r[0] + (r[1] - r[0]) * u;
-        return make_float3(cosf(theta), sinf(theta), r[2] + (r[3] - r[2]) * v);
-    }
-    if (p.type == 2) { // Equiangular cubemap face: the forward face, a right angle over u and over v, evenly in angle
-        return make_float3(1, -tanf((u - 0.5f) * PI / 2), tanf((v - 0.5f) * PI / 2));
-    }
-    if (p.type == 3) { // Mirror ball: backward reflected off the ball whose normal at x, y of its disc is (c, -x, y),
-        // the centre seeing forward and the rim straight back
-        const float x = (u - 0.5f) * r[2], y = (v - 0.5f) * r[3], c = sqrtf(fmaxf(1 - x * x - y * y, 0.0f));
-        return make_float3(2 * c * c - 1, -2 * c * x, 2 * c * y);
-    }
-    if (p.type >= 4 && p.type <= 6) { // Fisheye: off forward by the angle its radius on the frame maps to, toward it
-        const float2 f = fisheyeFrame(p);
-        const float x = (u - 0.5f) * f.x, y = (v - 0.5f) * f.y, radius = sqrtf(x * x + y * y);
-        const float theta = fisheyeAngle(p, radius), s = radius > 0 ? sinf(theta) / radius : 0;
-        return make_float3(cosf(theta), -x * s, y * s);
-    }
-    const float phi = r[0] * u + r[1], theta = r[2] * v + r[3]; // Equirectangular: longitude and polar angle
-    return make_float3(sinf(theta) * cosf(phi), sinf(theta) * sinf(phi), cosf(theta));
-}
-// Whether a panorama sees anything at u, v: a fisheye only inside its circle and its field of view, a mirror ball
-// inside its disc
-__device__ bool panoramaSees(const Projection& p, float u, float v) {
-    const float* r = p.range;
-    if (p.type == 3) return (u - 0.5f) * (u - 0.5f) * r[2] * r[2] + (v - 0.5f) * (v - 0.5f) * r[3] * r[3] <= 1;
-    if (p.type < 4 || p.type > 6) return true;
-    const float2 f = fisheyeFrame(p);
-    const float x = (u - 0.5f) * f.x, y = (v - 0.5f) * f.y, radius = sqrtf(x * x + y * y);
-    if (p.type == 6) return fisheyeAngle(p, radius) <= r[7] / 2;
-    return p.type == 4 ? radius <= 1 : radius <= 2 * r[1] && 2 * asinf(radius / (2 * r[1])) <= r[0] / 2;
-}
 __device__ float2 unpanorama(const Projection& p, float3 d) {
     const float* r = p.range;
     if (p.type == 2) { // Equiangular cubemap face: behind it none
@@ -741,18 +695,6 @@ __device__ float2 unpanorama(const Projection& p, float3 d) {
     if (p.type == 7) return make_float2((phi - r[0]) / (r[1] - r[0]),
         (d.z / sqrtf(d.x * d.x + d.y * d.y) - r[2]) / (r[3] - r[2]));
     return make_float2((phi - r[1]) / r[0], (acosf(d.z / length(d)) - r[3]) / r[2]);
-}
-// From the camera's panorama frame to the world and back
-__device__ float3 world(const Camera& c, float3 d) {
-    return normalize(cross(c.y, c.x)) * d.x - normalize(c.x) * d.y + normalize(c.y) * d.z;
-}
-__device__ float3 local(const Camera& c, float3 d) {
-    return make_float3(dot(d, normalize(cross(c.y, c.x))), -dot(d, normalize(c.x)), dot(d, normalize(c.y)));
-}
-// The angle a pixel at u, v spans: the chord to the farther of its next pixels' directions, du and dv on
-__device__ float spread(const Projection& p, float u, float v, float du, float dv) {
-    const float3 d = normalize(panorama(p, u, v));
-    return fmaxf(length(normalize(panorama(p, u + du, v)) - d), length(normalize(panorama(p, u, v + dv)) - d));
 }
 #endif
 // What a program reads at its point: the scene, its normal, frame, point, incoming direction, side, ray, instance and
