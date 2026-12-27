@@ -10362,6 +10362,16 @@ with tempfile.TemporaryDirectory() as natives:
     os.environ['FLEX_NATIVE_ANEW'] = '1'
     assert loaded == [False, True] and numpy.allclose(*pictures, atol=1e-4), ('native from the second launch', loaded,
         float(numpy.abs(pictures[0] - pictures[1]).max()))
+    # Traced bidirectionally it has a set of its own, which compiles whole in a scene without a mix of shaders too
+    scene.flex_light_paths, scene.flex_samples = True, 64
+    render()
+    for _ in range(280):
+        if sum(name.endswith('.modules') for name in os.listdir(natives)) == 2: break
+        time.sleep(1)
+    helpless()
+    halves = sorted(name[36:] for name in os.listdir(natives) if name.startswith('flex-native-bounded-'))
+    assert halves.count('.ptx.modules') == 2 and '.ptx.failed' not in halves, (
+        'bidirectional programs of its own', halves)
     preferences.device = device
     if runtime is None: del os.environ['XDG_RUNTIME_DIR']
     else: os.environ['XDG_RUNTIME_DIR'] = runtime
