@@ -1696,6 +1696,13 @@ for devices.device in ('OPTIX', 'VULKAN'):
         devices.device, flat, blurred)
     scene.camera.data.type = 'PERSP'
 devices.device = 'OPTIX'
+def starting(*rows):  # The devices that start here, those that don't named as not judged by the rows
+    here = [device for device in ('OPTIX', 'VULKAN') if device in flex.runnable]
+    assert here, ('no device starts here', *rows)
+    for device in {'OPTIX', 'VULKAN'}.difference(here):
+        print('NOT JUDGED', device, 'does not start here:', *rows, sep=' | ', flush=True)
+    return here
+
 # The renderer's backend: the picked one, whether it runs or not; while none is, OptiX where it runs, else the one that
 # runs. One picked that doesn't run fails the F12 and tells why, no picture of the other's saved
 started = flex.runnable
@@ -1707,6 +1714,10 @@ for flex.runnable, picked, used in ((('OPTIX', 'VULKAN'), 'VULKAN', 'VULKAN'), (
 for picked, other, hidden in (('VULKAN', 'OPTIX', {'VK_DRIVER_FILES': '/none'}), ('OPTIX', 'VULKAN',
         {'CUDA_VISIBLE_DEVICES': ''})):
     for name in (picked, None):  # Picked, then not: the other's then
+        if (name or other) not in started:  # Hidden or not it doesn't start, or can't draw in its place
+            print('NOT JUDGED', name or other, 'does not start here:', 'a backend that does not run', 'its picture',
+                sep=' | ', flush=True)
+            continue
         told = subprocess.run([bpy.app.binary_path, '-b', '--factory-startup', '--python-exit-code', '1', '--python-expr',
             f"""
 import bpy, sys, addon_utils
@@ -2498,14 +2509,15 @@ assert exported().requests.getvalue() == ahead and not {*taken} - {None}, 'files
 module['File'].read = reader
 bpy.context.window.scene = scene
 # An engine persistent data keeps renders on the device the preference changed to since, as a new engine does
-scene.render.use_persistent_data, preferences.device = True, 'OPTIX'
-optix = numpy.array(shot().pixels)
-preferences.device = 'VULKAN'
-switched = numpy.array(shot().pixels)
-scene.render.use_persistent_data = False
-assert numpy.array_equal(switched, numpy.array(shot().pixels)) and not numpy.array_equal(switched, optix), \
-    'device switch'
-preferences.device = device
+if len(starting('device switch')) == 2:  # From one to the other: neither judged alone
+    scene.render.use_persistent_data, preferences.device = True, 'OPTIX'
+    optix = numpy.array(shot().pixels)
+    preferences.device = 'VULKAN'
+    switched = numpy.array(shot().pixels)
+    scene.render.use_persistent_data = False
+    assert numpy.array_equal(switched, numpy.array(shot().pixels)) and not numpy.array_equal(switched, optix), \
+        'device switch'
+    preferences.device = device
 
 # Glass bumped by a step of no derivatives here, a Voronoi's, leaves its caustics to paths: the report names it while High
 # Fidelity Caustics is on, not while it is off, nor glass of the mesh's own normal
@@ -3384,13 +3396,14 @@ waves.flex_paths = 2
 render(waves, 32)
 waves.flex_paths = 1
 guarded.append(answers[-1][1])
-preferences.device = 'VULKAN'
-render(waves, 32)
-guarded.append(answers[-1][1])
+if 'VULKAN' in starting('waves guarded'):
+    preferences.device = 'VULKAN'
+    render(waves, 32)
+    guarded.append(answers[-1][1])
 preferences.device = 'OPTIX'
 spawned('8', FLEX_WAVE_FREE='1')
 render(waves, 32)
-assert guarded == [0, 0] and answers[-1][1] == 0, ('waves guarded', guarded, answers[-1])
+assert guarded == [0] * len(guarded) and answers[-1][1] == 0, ('waves guarded', guarded, answers[-1])
 spawned(None)
 waves.flex_samples = 4
 render(waves, 32)
@@ -4174,7 +4187,7 @@ for error, free, asked, lacks, named in ((719, 1024, 0, True, True), (719, 20480
     told.view_draw(context, depsgraph)
     assert told.visible is None and bool(told.lacking) == lacks and ('GiB' in told.info) == named, (error, told.info)
 # One whose card stopped answering on Vulkan says so and names OptiX, which the same error on OptiX itself doesn't
-for hung in ('VULKAN', 'OPTIX'):
+for hung in starting('stopped answering'):
     told = Viewport()
     told.device = hung
     told.trace = lambda *_: told.stopped(struct.pack('<i3f', 7050, 22528, 20480, 0))
@@ -4455,12 +4468,6 @@ blocks = lambda pixels: pixels.reshape(8, 8, 8, 8, 3).mean((1, 3))  # Of 8 x 8 p
 def render_on(device):
     preferences.device = device
     return render()
-def starting(*rows):  # The devices that start here, those that don't named as not judged by the rows
-    here = [device for device in ('OPTIX', 'VULKAN') if device in flex.runnable]
-    assert here, ('no device starts here', *rows)
-    for device in {'OPTIX', 'VULKAN'}.difference(here):
-        print('NOT JUDGED', device, 'does not start here:', *rows, sep=' | ', flush=True)
-    return here
 
 for restir in (False, True):
     scene.flex_restir = restir
