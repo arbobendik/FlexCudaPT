@@ -88,3 +88,69 @@ SH_FN float3 toHsl(float3 c) {
         : (c.x - c.y) / delta + 4;
     return SH_F3(h / 6, l > 0.5f ? delta / (2 - high - low) : delta / (high + low), l);
 }
+// Magic texture by the scale, depth and distortion in params
+SH_FN float3 magic(float3 p, float3 params) {
+    const float d = params.z;
+    p = SH_F3(SH_FMOD(p.x * params.x, 2 * PI), SH_FMOD(p.y * params.x, 2 * PI), SH_FMOD(p.z * params.x, 2 * PI));
+    float x = SH_SINPI((p.x + p.y + p.z) * 5 * INV_PI), y = SH_COSPI((-p.x + p.y - p.z) * 5 * INV_PI);
+    float z = -SH_COSPI((-p.x - p.y + p.z) * 5 * INV_PI);
+    if (params.y > 0) { x *= d; y *= d; z *= d; }
+    for (int i = 0; i < SH_MIN(params.y, 10); ++i) switch (i) {
+        case 0: y = -SH_COSPI((x - y + z) * INV_PI) * d; break;
+        case 1: x = SH_COSPI((x - y - z) * INV_PI) * d; break;
+        case 2: z = SH_SINPI((-x - y - z) * INV_PI) * d; break;
+        case 3: x = -SH_COSPI((-x + y - z) * INV_PI) * d; break;
+        case 4: y = -SH_SINPI((-x + y + z) * INV_PI) * d; break;
+        case 5: y = -SH_COSPI((-x + y + z) * INV_PI) * d; break;
+        case 6: x = SH_COSPI((x + y + z) * INV_PI) * d; break;
+        case 7: z = SH_SINPI((x + y - z) * INV_PI) * d; break;
+        case 8: x = -SH_COSPI((-x - y + z) * INV_PI) * d; break;
+        default: y = -SH_SINPI((x - y + z) * INV_PI) * d; break;
+    }
+    return SH_F3(0.5f, 0.5f, 0.5f) - SH_F3(x, y, z) / (d != 0 ? 2 * d : 1);
+}
+// Brick texture's tint and mortar; a: mortar size, smoothness, bias; b: width, height, offset; c: frequencies
+SH_FN float3 brick(float3 p, float3 a, float3 b, float3 c) {
+    const int row = int(SH_FLOOR(p.y / b.y)), offset_frequency = int(c.x), squash_frequency = int(c.z);
+    float width = b.x, offset = 0;
+    if (offset_frequency != 0 && squash_frequency != 0) {
+        width *= SH_REM(row, squash_frequency) != 0 ? 1 : c.y;
+        offset = SH_REM(row, offset_frequency) != 0 ? 0 : width * b.z;
+    }
+    const int column = int(SH_FLOOR((p.x + offset) / width));
+    const float x = p.x + offset - width * column, y = p.y - b.y * row;
+    SH_U32 n = SH_U32(((row << 16) + (column & 0xFFFF) + 1013) & 0x7fffffff); // Integer noise of the brick
+    n = (n >> 13) ^ n;
+    const float noise = 0.5f * float((n * (n * n * 60493u + 19990303u) + 1376312589u) & 0x7fffffffu) / 1073741824.0f;
+    float distance = SH_MIN(SH_MIN(x, y), SH_MIN(width - x, b.y - y)), mortar = float((distance) < a.x);
+    if (mortar != 0 && a.y != 0) {
+        distance = SH_MIN(SH_MAX((1 - distance / a.x) / a.y, 0), 1);
+        mortar = distance * distance * (3 - 2 * distance);
+    }
+    return SH_F3(SH_MIN(SH_MAX(noise + a.z, 0), 1), mortar, 0);
+}
+SH_INLINE float ramp(float a, float b, float blend) { return SH_MIN(SH_MAX((a / (a + b) - 0.5f * (1 - blend)) / blend, 0), 1); }
+// Weights of the box projection's axes by the normal
+SH_FN float3 box(float3 n, float blend) {
+    n = SH_ABS3(n) / (SH_ABS(n.x) + SH_ABS(n.y) + SH_ABS(n.z));
+    const float limit = 0.5f * (1 + blend);
+    if (n.x > limit * (n.x + n.y) && n.x > limit * (n.x + n.z)) return SH_F3(1, 0, 0);
+    if (n.y > limit * (n.x + n.y) && n.y > limit * (n.y + n.z)) return SH_F3(0, 1, 0);
+    if (n.z > limit * (n.x + n.z) && n.z > limit * (n.y + n.z)) return SH_F3(0, 0, 1);
+    if (blend <= 0) return SH_F3(1, 0, 0);
+    if (n.z < (1 - limit) * (n.y + n.x)) return SH_F3(ramp(n.x, n.y, blend), 1 - ramp(n.x, n.y, blend), 0);
+    if (n.x < (1 - limit) * (n.y + n.z)) return SH_F3(0, ramp(n.y, n.z, blend), 1 - ramp(n.y, n.z, blend));
+    if (n.y < (1 - limit) * (n.x + n.z)) return SH_F3(ramp(n.x, n.z, blend), 0, 1 - ramp(n.x, n.z, blend));
+    return (n * (2 - limit) + SH_F3(1, 1, 1) * (limit - 1)) / (2 * limit - 1);
+}
+// Cubic B-spline weights of the four texels around t
+SH_FN float spline(float t, int k) {
+    return k == 0 ? (1 - t) * (1 - t) * (1 - t) / 6 : k == 1 ? (t * t * (3 * t - 6) + 4) / 6
+        : k == 2 ? (t * (t * (3 - 3 * t) + 3) + 1) / 6 : t * t * t / 6;
+}
+#if !defined(__CUDACC__) || defined(MAPPED_CASTERS)
+SH_FN float splineSlope(float t, int k) { // Their derivatives
+    return k == 0 ? (t - 1) * (1 - t) / 2 : k == 1 ? t * (3 * t - 4) / 2 : k == 2
+        ? (t * (2 - 3 * t) + 1) / 2 : t * t / 2;
+}
+#endif
