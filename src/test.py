@@ -10340,15 +10340,18 @@ with tempfile.TemporaryDirectory() as natives:
             'native by the second render', kept, mark, before, after, since)
     # Another view of the scene takes that set from its second launch on: 7 samples load its module, in one of five
     # renders at least, as a busy machine may bring the scene's own too late; those of a render that takes no earlier
-    # view's don't, and both see the same to rounding. The view rendered last does by its first answer
+    # view's don't, and both see the same to rounding. The view rendered last does by its first answer, but once an
+    # object moved or the bounces are others, which may bring steps into sight that the set lacks and no call would tell
     time.sleep(1)
     helpless()
     scene.camera.location.x, scene.flex_samples, own = 0.1, 7, f'ptx-{os.path.getsize(ptx)}-'
     pictures, loaded, answers, answer = [], [], [], flex.Flex.answer
     flex.Flex.answer = lambda *given: (answer(*given), answers.append(entries()))[0]
-    for anew, first in ((True, False), (False, False), (False, True)):
+    moved = next(ob for ob in scene.objects if ob.type == 'MESH')
+    for anew, first, moved.location.x, scene.cycles.max_bounces in ((True, False, 0, 16), (False, False, 0, 16), (False,
+            True, 0, 16), (False, True, 0.01, 16), (False, True, 0.01, 3)):
         if not anew: os.environ.pop('FLEX_NATIVE_ANEW', None)
-        for _ in range(1 if anew else 5):
+        for _ in range(1 if anew or moved.location.x else 5):
             since = int(time.time())
             time.sleep(1.1)
             answers.clear()
@@ -10358,8 +10361,9 @@ with tempfile.TemporaryDirectory() as natives:
         pictures.append(picture)
         loaded.append(found)
     os.environ['FLEX_NATIVE_ANEW'], flex.Flex.answer = '1', answer
-    assert loaded == [False, True, True] and numpy.allclose(pictures[0], pictures[1:], atol=1e-4), ('native by views',
-        loaded, float(numpy.abs(pictures[0] - numpy.array(pictures[1:])).max()))
+    moved.location.x, scene.cycles.max_bounces = 0, 16
+    assert loaded == [False, True, True, False, False] and numpy.allclose(pictures[0], pictures[1:3], atol=1e-4), (
+        'native by views', loaded, float(numpy.abs(pictures[0] - numpy.array(pictures[1:3])).max()))
     # Traced bidirectionally it has a set of its own, which compiles whole in a scene without a mix of shaders too
     scene.flex_light_paths, scene.flex_samples = True, 64
     render()
