@@ -406,7 +406,7 @@ static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 ori
         // (main.cpp allocates both), so that the camera path's vertex keeps its own meanwhile
         if (light) {
             const uint3 size = optixGetLaunchDimensions();
-            surface.closure_offset += size.x * size.y * size.z * scene.closureCount;
+            surface.closure_offset = surface.closure_offset + size.x * size.y * size.z * scene.closureCount;
         }
 #endif
         for (unsigned k = 0; k < table->height; ++k)
