@@ -3718,6 +3718,7 @@ class Reported:
 # show their last picture, then start again
 viewports, yielding = weakref.WeakSet(), weakref.WeakSet()  # The viewports' engines, and those of them that yielded
 takers = []  # The input and process of each renderer of the render they yielded to
+undenoised = set()  # The scenes of the running job whose denoiser lacked memory: its frames to come go without it, too
 renderers = []  # Every renderer that may still run: its engine, weakly, and its process
 
 def _redraw(ref, reader=None):
@@ -3887,7 +3888,7 @@ class Flex(bpy.types.RenderEngine):
         self.pace = 0  # Seconds a sample of the viewport's last redraw, none before
         self.count = 0  # Samples traced in the current view by this renderer
         self.lacking = None  # Once it stopped, the MiB of GPU memory the viewport's next one awaits, 0 for none
-        self.ending = False  # Whether a still's last sample is asked, which its denoiser follows, the others in
+        self.ending = ''  # The scene of a render whose last sample is asked, its denoiser following, the others in
         end = time.monotonic() + 10  # Those of engines Blender freed end first, as at a render of another scene before:
         while any(not engine() and process.poll() is None for engine, process in renderers) and time.monotonic() < end:
             time.sleep(0.01)  # their memory is the card's again only then
@@ -5261,8 +5262,9 @@ class Flex(bpy.types.RenderEngine):
         if self.lacking and self.ending:
             self.requests.close(), self.process.wait()  # So that a later view starts another
             self.lacking = None
+            undenoised.add(self.ending)
             self.report({'WARNING'}, f'{text} for its last sample and its denoiser: the picture is kept without them, '
-                f'of {self.count} samples')
+                f'of {self.count} samples' + self.is_animation * ', and the frames after it are not denoised')
             return 0, None
         if self.lacking and self not in viewports and (idle := [process for engine, process in renderers if process is
                 not self.process and engine() not in viewports and process.poll() is None]):
@@ -5316,6 +5318,7 @@ class Flex(bpy.types.RenderEngine):
         if takers: takers.append((self.requests, self.process))
         layer = depsgraph.view_layer
         configured = settings(scene, False, self.device, width, height, layer)
+        if scene.name in undenoised: configured = (*configured[:5], 0, *configured[6:])
         given = [PASSES[name] for name in PASSES if getattr(layer, name)]
         self.denoising, self.manifold = configured[5], configured[12]
         if not k and (configured[0] or configured[13]) and scene.cycles.max_bounces > MAX_BOUNCES:
@@ -5370,9 +5373,10 @@ class Flex(bpy.types.RenderEngine):
                     shutter.pop(0), move()
                     camera = viewed()
                 chosen, most = (*chosen[:-1], 2 * (count > 0)), min(most, shutter[0][0] - count)
-            still = configured[5] and chosen[-1] == 3 and count  # Its last asked alone: its denoiser may lack memory
-            if still: most = min(most, max(scene.flex_samples - count - 1, 1))
-            self.ending = still and count + 1 == scene.flex_samples
+            # Its last sample, of those a view reusing reservoirs ends at, asked alone: its denoiser may lack memory
+            rest = (chosen[1] if self.temporals else chosen[0]) - count if configured[5] and count else 0
+            if rest > 1: most = min(most, rest - 1)
+            self.ending = scene.name if rest == 1 else ''
             self.ask(width, height, chosen, most, configured, *camera)
         asked, launched = not self.test_break(), 0
         if asked: ask(1)
@@ -5403,7 +5407,8 @@ class Flex(bpy.types.RenderEngine):
         self.still = set()
         if shutter:  # Back at the frame, its scene piped for a later render's updates
             self.frame_set(frame[0], subframe=frame[1])
-            if moving and kept and self.lacking is None: self.start(depsgraph, True, frame[0])
+            if moving and kept and self.lacking is None and self.process.poll() is None:
+                self.start(depsgraph, True, frame[0])
         self.end_result(result, cancel=launched is None)
         if launched is None and not self.test_break(): self.render_view(depsgraph, view, k, views)  # The viewports' memory
             # free: this view again, those before it done
@@ -5794,7 +5799,7 @@ def restore(scene, *_):
 def release(scene, *_):  # Only once the job is done: setting it off frees the depsgraph a job's frames keep
     for requests, process in takers:  # Their memory the viewports' again
         if process.poll() is None: requests.close(), process.wait()
-    takers.clear()
+    takers.clear(), undenoised.clear()
     resumed = [*yielding]
     yielding.clear()
     for viewport in resumed: viewport.tag_update()
