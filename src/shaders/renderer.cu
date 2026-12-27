@@ -891,11 +891,10 @@ template <bool HOT = false SLOPED_KIND> __device__ SHADE_INLINE Surface shade(co
     const Info& info, float material = 0 SLOPED_GIVEN) {
     Shading x{scene, program, normal, tbn, point, incoming, backfacing, ray, info, material};
     x.at(point);
-#ifdef NATIVE // Counted no more once native
+#ifdef NATIVE // Those of native code counted no more
     if (HOT) switch (program) { NATIVE_CASES }
-#else
-    if (HOT) atomicAdd(scene.calls + program, 1u);
 #endif
+    if (HOT) atomicAdd(scene.calls + program, 1u);
 #endif
     float3 stack[SLOPED ? SLOPES : STACK], *top = stack, saved[SLOPED ? SLOPE_SLOTS : SLOTS]; // SLOPED, the normal
     float diffuse_roughness = 0;
@@ -1043,13 +1042,14 @@ template <bool HOT = false SLOPED_KIND> __device__ SHADE_INLINE Surface shade(co
         used(COAT) && top - stack > 27 ? stack[27] : make_float3(0, 0, 0),
         diffuse_roughness};
 }
-#ifdef INTERPRETER_APART // Counted no more once native
+#ifdef INTERPRETER_APART
 template <bool HOT = false SLOPED_KIND> __device__ SHADE_INLINE Surface shade(const Scene& scene, unsigned program,
     float3 normal, SlangMatrix<float, 3, 3> tbn, const Point& point, float3 incoming, bool backfacing, const Ray& ray,
     const Info& info, float material = 0 SLOPED_GIVEN) {
     Shading x{scene, program, normal, tbn, point, incoming, backfacing, ray, info, material};
     x.at(point);
     if (HOT) switch (program) { NATIVE_CASES }
+    if (HOT) atomicAdd(scene.calls + program, 1u);
     return interpreted<SLOPED>(scene, program, normal, tbn, point, incoming, backfacing, ray, info, material SLOPES_ON);
 }
 #endif
