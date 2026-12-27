@@ -9485,10 +9485,10 @@ noisier()
 # template at the camera's focal length as the perspective camera, on an emitting plane filling the view whose color is
 # its point, at the same jittered pixel points; its throughput weighs each sample, none leaving a pixel black; its
 # aperture point and focus distance focus as the thin lens does, the image's mean alike
-def lensed():  # OSL camera scripts
+def lensed(both=False):  # OSL camera scripts; both: Vulkan's camera against OptiX's alone, which needs the two
     shown, lit, was = bpy.context.window.scene, opened('osl camera', sky=(0, 0, 0)), preferences.device
-    here = starting('osl camera', 'osl camera throughput', 'osl camera return', 'osl camera viewport',
-        'osl camera focus', 'osl cubemap camera')  # What it is compared with drawn on the first
+    here = ('OPTIX', 'VULKAN') if both else starting('osl camera', 'osl camera throughput', 'osl camera return',
+        'osl camera viewport', 'osl camera focus', 'osl cubemap camera')  # What it is compared with drawn on the first
     lit.flex_restir, lit.flex_samples, preferences.device = False, 16, here[0]
     lit.render.resolution_x = lit.render.resolution_y = 32
     lit.camera = add(bpy.data.cameras.new('osl camera'), (0, 0, 0), into=lit)
@@ -9526,12 +9526,16 @@ def lensed():  # OSL camera scripts
         seen = render(lit, 32)
         data.type = 'PERSP'
         return seen
+    if both:
+        preferences.device = 'VULKAN'  # And on Vulkan as OptiX's camera
+        seen = through(template, focal_length=data.lens)
+        assert numpy.ptp(perspective) > 0.1 and numpy.abs(seen - perspective).max() < 1e-4, ('osl camera on Vulkan',
+            numpy.abs(seen - perspective).max())
+        preferences.device, bpy.context.window.scene = was, shown
+        return
     seen = through(template, focal_length=data.lens)
     assert numpy.ptp(perspective) > 0.1 and numpy.abs(seen - perspective).max() < 1e-4, ('osl camera',
         numpy.abs(seen - perspective).max())
-    for preferences.device in here[1:]:  # And on Vulkan as OptiX's camera
-        seen = through(template, focal_length=data.lens)
-        assert numpy.abs(seen - perspective).max() < 1e-4, ('osl camera on Vulkan', numpy.abs(seen - perspective).max())
     for preferences.device in here:
         weighed = through(template.replace('direction = normalize', 'throughput = P[0] < 0.5 ? 0 : 0.5;\n  direction '
             '= normalize'), focal_length=data.lens)
@@ -9613,6 +9617,8 @@ def lensed():  # OSL camera scripts
     sky.default_value, preferences.device = dark, was
     bpy.context.window.scene = shown
 lensed()
+if len(flex.runnable) == 2 or not isinstance(render, types.FunctionType): lensed(both=True)
+else: starting('osl camera on Vulkan')  # Judged where both start or a run in render()'s place has the other's picture
 # Under Flex a panorama's and a custom camera's settings, which Blender's lens panel draws for its own engine alone,
 # are drawn in its Projection sub-panel: the type's own fields, and the script, its refresh and its parameters
 drawn = []
