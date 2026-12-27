@@ -22,8 +22,17 @@
 #include <sys/file.h>
 #include <unistd.h>
 
-// The programs worth native code: by shade()'s calls at the hot call sites times their length, the fewest covering 99 %
+// Every program of the steps' first rows, by its first step
+inline std::vector<unsigned> everyProgram(const std::vector<Op>& ops, size_t rows) {
+    std::vector<unsigned> starts;
+    for (unsigned start = 0, at = 0; at < rows; ++at) if (!ops[at].code) starts.push_back(start), start = at + 1;
+    return starts;
+}
+// The programs worth native code: by shade()'s calls at the hot call sites times their length, the fewest covering
+// 99 %; of few steps all, met yet or not, so that no hit needs the interpreter's code beside it
+constexpr size_t NATIVE_WHOLE = 512;
 inline std::vector<unsigned> chooseNative(const std::vector<Op>& ops, const std::vector<unsigned>& calls) {
+    if (calls.size() <= NATIVE_WHOLE) return everyProgram(ops, calls.size());
     std::vector<std::pair<double, unsigned>> costs;
     double total = 0;
     for (unsigned start = 0; start < calls.size(); ++start) {
@@ -151,13 +160,17 @@ inline std::string nativeProgram(const std::vector<Op>& ops, unsigned start, boo
     return text + "};\n}\n";
 }
 
-// The chosen programs' functions and shade()'s cases calling them, those without one left to the interpreter
-inline std::string generateNative(const std::vector<Op>& ops, const std::vector<unsigned>& chosen, bool loaded) {
+// The chosen programs' functions and shade()'s cases calling them, those without one left to the interpreter; where
+// every program of the steps' first rows has one, nothing past them
+inline std::string generateNative(const std::vector<Op>& ops, const std::vector<unsigned>& chosen, bool loaded,
+    size_t rows) {
     std::string functions, cases = "#define NATIVE_CASES";
+    size_t written = 0;
     for (const unsigned start : chosen)
         if (const std::string program = nativeProgram(ops, start, loaded); !program.empty())
-            functions += program, cases += " case " + std::to_string(start) + ": return native"
+            functions += program, ++written, cases += " case " + std::to_string(start) + ": return native"
                 + std::to_string(start) + "(x);";
+    if (written == everyProgram(ops, rows).size()) cases += " default: __builtin_unreachable();";
     return functions + cases + "\n";
 }
 
