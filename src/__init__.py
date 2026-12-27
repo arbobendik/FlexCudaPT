@@ -2187,12 +2187,11 @@ def chain_rule(e, t, refused, memo):
         'EXPONENT': lambda: step('MULTIPLY', e, d(a[0])),
         'LOGARITHM': lambda: step('DIVIDE', d(a[0]), ('MULTIPLY', a[0], math.log(fold(a[1])))),
         'POWER': lambda: step('MULTIPLY', ('MULTIPLY', a[1], ('POWER', a[0], ('SUBTRACT', a[1], 1))), d(a[0])),
-        'MAXIMUM': lambda: (lambda x, y: 0 if zero(x) and zero(y) else ('SELECT', ('LESS_THAN', a[0], a[1]), y, x))(
-            d(a[0]), d(a[1])),
-        'MINIMUM': lambda: (lambda x, y: 0 if zero(x) and zero(y) else ('SELECT', ('LESS_THAN', a[0], a[1]), x, y))(
-            d(a[0]), d(a[1])),
+        'MAXIMUM': lambda: either(('LESS_THAN', a[0], a[1]), d(a[1]), d(a[0])),
+        'MINIMUM': lambda: either(('LESS_THAN', a[0], a[1]), d(a[0]), d(a[1])),
         'MODULO': lambda: d(a[0]),
-        'SELECT': lambda: (lambda x, y: 0 if zero(x) and zero(y) else ('SELECT', a[0], x, y))(d(a[1]), d(a[2]))}
+        'SELECT': lambda: either(a[0], d(a[1]), d(a[2]))}
+    either = lambda c, x, y: 0 if zero(x) and zero(y) else ('SELECT', c, x, y)
     if op not in rules or op in ('POWER', 'LOGARITHM') and isinstance(fold(a[1]), tuple):  # Of a varying exponent or
         refused(f'the derivative of {op}')  # base too
     return rules[op]()
@@ -2255,44 +2254,46 @@ ATTRIBUTES = {'geom:generated': ('GENERATED',), 'geom:uv': ('UV',), **{f'object:
     'path:ray_length': RAY_LENGTH, 'path:ray_depth': RAY_DEPTH, 'path:transparent_depth': RAY_PASSES}
 # Of a closure, the node drawing it: its type, its inputs by Blender's names, defaults and order, and its arguments'
 # inputs by name; the closure's weight its Color; a normal argument of N the node's own, unlinked
+NORMAL, TANGENT, SMOOTH = ('Normal', 'VECTOR', 0), ('Tangent', 'VECTOR', 0), ('Roughness', 'VALUE', 0)
 SOCKETS_OF = {'EMISSION': (('Color', 'RGBA', 1), ('Strength', 'VALUE', 1)),
     'BACKGROUND': (('Color', 'RGBA', 0.8), ('Strength', 'VALUE', 1)),
-    'BSDF_DIFFUSE': (('Color', 'RGBA', 0.8), ('Roughness', 'VALUE', 0), ('Normal', 'VECTOR', 0)),
-    'BSDF_TRANSLUCENT': (('Color', 'RGBA', 0.8), ('Normal', 'VECTOR', 0)),
+    'BSDF_DIFFUSE': (('Color', 'RGBA', 0.8), SMOOTH, NORMAL),
+    'BSDF_TRANSLUCENT': (('Color', 'RGBA', 0.8), NORMAL),
     'BSDF_GLOSSY': (('Color', 'RGBA', 0.8), ('Roughness', 'VALUE', 0.5), ('Anisotropy', 'VALUE', 0),
-        ('Rotation', 'VALUE', 0), ('Normal', 'VECTOR', 0), ('Tangent', 'VECTOR', 0)),
-    'BSDF_REFRACTION': (('Color', 'RGBA', 1), ('Roughness', 'VALUE', 0), ('IOR', 'VALUE', 1.45),
-        ('Normal', 'VECTOR', 0)),
-    'BSDF_GLASS': (('Color', 'RGBA', 1), ('Roughness', 'VALUE', 0), ('Anisotropy', 'VALUE', 0),
-        ('Rotation', 'VALUE', 0), ('IOR', 'VALUE', 1.5), ('Normal', 'VECTOR', 0), ('Tangent', 'VECTOR', 0),
+        ('Rotation', 'VALUE', 0), NORMAL, TANGENT),
+    'BSDF_REFRACTION': (('Color', 'RGBA', 1), SMOOTH, ('IOR', 'VALUE', 1.45),
+        NORMAL),
+    'BSDF_GLASS': (('Color', 'RGBA', 1), SMOOTH, ('Anisotropy', 'VALUE', 0),
+        ('Rotation', 'VALUE', 0), ('IOR', 'VALUE', 1.5), NORMAL, TANGENT,
         ('Thin Film Thickness', 'VALUE', 0), ('Thin Film IOR', 'VALUE', 1.33)),
     'BSDF_TRANSPARENT': (('Color', 'RGBA', 1),),
-    'BSDF_SHEEN': (('Color', 'RGBA', 0.8), ('Roughness', 'VALUE', 0.5), ('Normal', 'VECTOR', 0)),
-    'BSDF_TOON': (('Color', 'RGBA', 0.8), ('Size', 'VALUE', 0.5), ('Smooth', 'VALUE', 0), ('Normal', 'VECTOR', 0)),
+    'BSDF_SHEEN': (('Color', 'RGBA', 0.8), ('Roughness', 'VALUE', 0.5), NORMAL),
+    'BSDF_TOON': (('Color', 'RGBA', 0.8), ('Size', 'VALUE', 0.5), ('Smooth', 'VALUE', 0), NORMAL),
     'BSDF_METALLIC': (('Base Color', 'RGBA', 0.8), ('Roughness', 'VALUE', 0.5), ('Anisotropy', 'VALUE', 0),
-        ('Rotation', 'VALUE', 0), ('Normal', 'VECTOR', 0), ('Tangent', 'VECTOR', 0), ('Edge Tint', 'RGBA', 1)),
+        ('Rotation', 'VALUE', 0), NORMAL, TANGENT, ('Edge Tint', 'RGBA', 1)),
     'SUBSURFACE_SCATTERING': (('Color', 'RGBA', 0.8), ('Scale', 'VALUE', 1), ('Radius', 'VECTOR', 1),
-        ('IOR', 'VALUE', 1.4), ('Roughness', 'VALUE', 1), ('Anisotropy', 'VALUE', 0), ('Normal', 'VECTOR', 0)),
+        ('IOR', 'VALUE', 1.4), ('Roughness', 'VALUE', 1), ('Anisotropy', 'VALUE', 0), NORMAL),
     'VOLUME_COEFFICIENTS': (('Absorption Coefficients', 'VECTOR', 0), ('Scatter Coefficients', 'VECTOR', 0),
         ('Anisotropy', 'VALUE', 0), ('Emission Coefficients', 'VECTOR', 0))}
 def conductance(n, k):  # A conductor's reflectance at normal incidence, by its complex IOR
     k = 'MULTIPLY', k, k
     return 'DIVIDE', ('ADD', ('MULTIPLY', ('SUBTRACT', n, 1), ('SUBTRACT', n, 1)), k), \
         ('ADD', ('MULTIPLY', ('ADD', n, 1), ('ADD', n, 1)), k)
+named = lambda *names: lambda a: dict(zip(names, a))
 BSSRDF = {'ior': 'IOR', 'anisotropy': 'Anisotropy', 'roughness': 'Roughness'}  # Of bssrdf's options, their inputs
 CLOSURES = {'emission': ('EMISSION', lambda a: {}), 'background': ('BACKGROUND', lambda a: {}),
-    'diffuse': ('BSDF_DIFFUSE', lambda a: {'Normal': a[0]}),
-    'oren_nayar': ('BSDF_DIFFUSE', lambda a: {'Normal': a[0], 'Roughness': a[1]}),
-    'translucent': ('BSDF_TRANSLUCENT', lambda a: {'Normal': a[0]}),
+    'diffuse': ('BSDF_DIFFUSE', named('Normal')),
+    'oren_nayar': ('BSDF_DIFFUSE', named('Normal', 'Roughness')),
+    'translucent': ('BSDF_TRANSLUCENT', named('Normal')),
     'reflection': ('BSDF_GLOSSY', lambda a: {'Normal': a[0], 'Roughness': 0}),
-    'refraction': ('BSDF_REFRACTION', lambda a: {'Normal': a[0], 'IOR': a[1]}),
+    'refraction': ('BSDF_REFRACTION', named('Normal', 'IOR')),
     'transparent': ('BSDF_TRANSPARENT', lambda a: {}),
-    'sheen_bsdf': ('BSDF_SHEEN', lambda a: {'Normal': a[0], 'Color': a[1], 'Roughness': a[2]}),
-    'oren_nayar_diffuse_bsdf': ('BSDF_DIFFUSE', lambda a: {'Normal': a[0], 'Color': a[1], 'Roughness': a[2]}),
-    'translucent_bsdf': ('BSDF_TRANSLUCENT', lambda a: {'Normal': a[0], 'Color': a[1]}),
-    'transparent_bsdf': ('BSDF_TRANSPARENT', lambda a: {}), 'uniform_edf': ('EMISSION', lambda a: {'Color': a[0]}),
-    'ashikhmin_velvet': ('BSDF_SHEEN', lambda a: {'Normal': a[0], 'Roughness': a[1]}),
-    **{f'{part}_toon': ('BSDF_TOON', lambda a: {'Normal': a[0], 'Size': a[1], 'Smooth': a[2]}) for part in ('diffuse',
+    'sheen_bsdf': ('BSDF_SHEEN', named('Normal', 'Color', 'Roughness')),
+    'oren_nayar_diffuse_bsdf': ('BSDF_DIFFUSE', named('Normal', 'Color', 'Roughness')),
+    'translucent_bsdf': ('BSDF_TRANSLUCENT', named('Normal', 'Color')),
+    'transparent_bsdf': ('BSDF_TRANSPARENT', lambda a: {}), 'uniform_edf': ('EMISSION', named('Color')),
+    'ashikhmin_velvet': ('BSDF_SHEEN', named('Normal', 'Roughness')),
+    **{f'{part}_toon': ('BSDF_TOON', named('Normal', 'Size', 'Smooth')) for part in ('diffuse',
         'glossy')},
     # conductor_bsdf(N, U, alpha x and y, IOR, extinction, distribution) and microfacet_f82_tint(distribution, N, U,
     # alpha x and y, F0, F82) by the Metallic BSDF of the F82 model, its Base Color the conductor's reflectance at
@@ -2446,6 +2447,10 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
         for kind, where, then in entries:
             for name, value in then.items():
                 if value is not values[name]: values[name] = chosen(where, value, values[name])
+    def closed(kind):
+        entries = scopes.pop()
+        ended([e for e in entries if e[0] == kind])
+        scopes[-1] += [e for e in entries if e[0] != kind]
     def lowered(at, jumps, started, outer, count):  # A loop too deep unrolled as a LOOP step tagged by node and place:
         # carried after 2 flags, stopped and returned, what it changes per hit that a body, later step or output reads,
         # packed last, at most 3; its body run once, alike at 2 iterations; its breaks and returns per hit flagged
@@ -2516,8 +2521,7 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
                 if end and otherwise:  # Each hit left: by the one leaving least, the others masked as taken
                     return next(kind for kind in ('continue', 'break', 'return', 'exit') if kind in (end, otherwise))
                 if otherwise: values.update(taken)
-                for name, value in (() if end or otherwise else taken.items()):
-                    if value is not values[name]: values[name] = chosen(where, value, values[name])
+                if not (end or otherwise): ended([(None, where, taken)])
             elif op in ('for', 'while', 'dowhile'):  # Init, then condition, body and step, the body first in dowhile's
                 outer = [list(scope) for scope in scopes]
                 run(at + 1, jumps[0])
@@ -2532,14 +2536,10 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
                         if count == LOOPS: refused(f'loops of more than {LOOPS} iterations')
                     scopes.append([])
                     end = run(jumps[1], jumps[2])
-                    entries = scopes.pop()
-                    ended([e for e in entries if e[0] == 'continue'])
-                    scopes[-1] += [e for e in entries if e[0] != 'continue']
+                    closed('continue')
                     if end in ('break', 'return', 'exit'): break
                     run(jumps[2], jumps[3])
-                entries = scopes.pop()
-                ended([e for e in entries if e[0] == 'break'])
-                scopes[-1] += [e for e in entries if e[0] != 'break']
+                closed('break')
                 if end in ('return', 'exit'): return end
                 if op != 'dowhile' and not end and depth([v for n, v in values.items() if v is not started[n]]) > DEPTH:
                     lowered(at, jumps, started, outer, count)
