@@ -11073,12 +11073,14 @@ preferences.device = device
 # A white bumped plane under a sun 3 degrees over the horizon gives back the light it receives, no more: ripples of slopes
 # up to 0.6 light a small white card facing the plane by all the plane sends up, pi of the sun's light on it, so that the
 # card reads 1; path traced and bidirectionally, on both devices, also in a frame where another material's value alone
-# changed, whose export takes the plane's row from the last frame's; of a white metal of roughness 0.3 too
+# changed, whose export takes the plane's row from the last frame's; of a white metal of roughness 0.3 too, by 64
+# times the pixels for its noise: 1 by the light's conservation, which the bump's model exceeds by some 1.2 %
 def low_sun(metal):
     global scene
     shown, kept = scene, bpy.context.window.scene
     scene = opened('low sun', (0, 0, 0))
     scene.flex_samples, scene.flex_denoise, scene.cycles.max_bounces = 1024, False, 2
+    if metal: scene.render.resolution_x = scene.render.resolution_y = 8 * SIZE
     scene.camera = add(bpy.data.cameras.new('low sun'), (0, 0, 0.5), (math.pi, 0, 0))
     scene.camera.data.angle = 0.02
     sun = add(bpy.data.lights.new('low sun', 'SUN'), (0, 0, 9), (0, math.radians(87), 0)).data
