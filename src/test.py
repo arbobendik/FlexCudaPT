@@ -3132,10 +3132,10 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     seen = render(gray)
     assert abs(seen.mean() - math.exp(-1)) < 1e-3 and seen.std() / seen.mean() < 1e-3, \
         ('fog passed by its exponential', preferences.device, seen.mean(), seen.std() / seen.mean())
+preferences.device = device
 grayed.links.new(grain.outputs['Fac'], volume.inputs['Density'])
 bpy.ops.render.render(scene=gray.name, write_still=True)
 flex.medium = medium_exported
-preferences.device = device
 assert majorants[0] == -1 and majorants[-1] > 0, ('exact majorant by its sign', majorants)
 # A volume clear at a face bounds it all the same: the absorber of density 2 z over its generated points, clear at its
 # bottom face, over a white diffuse floor lit by a sun straight down and seen through it, passes exp(-2) each way, the
@@ -7137,6 +7137,7 @@ for preferences.device, (kind, settings) in ((d, row) for d in ('OPTIX', 'VULKAN
         f'error {error:.2e} stray {stray:.2e} seeing {sees} blind {blind}')
     assert error < 1e-3 and stray < 1e-6 and sees > 1000, ('panorama row', preferences.device, kind, settings, error,
         stray, sees)
+preferences.device = device
 # Negative control: an equidistant fisheye held to the equisolid's directions at the same field of view fails
 error, stray, *_ = fisheye_row('FISHEYE_EQUIDISTANT', 'FISHEYE_EQUISOLID', fisheye_fov=math.pi, fisheye_lens=10.5,
     sensor_width=36)
@@ -7151,7 +7152,6 @@ assert error > 1e-2, ('panorama mirrored negative control', error, stray)
 error, stray, *_ = fisheye_row('EQUIANGULAR_CUBEMAP_FACE', 'TANGENT_FACE')
 print('PANORAMA ROW negative tangent', f'error {error:.2e} stray {stray:.2e}')
 assert error > 1e-3, ('panorama tangent negative control', error, stray)
-preferences.device = device
 
 # An animation's frame reusing the last one's reservoirs reprojects them through its panorama: an equirectangular
 # camera, a fisheye equidistant, equisolid or lens polynomial one, a mirror ball (back-projected inside its circle) or
