@@ -121,9 +121,9 @@ template <class T> static __device__ bool fcptManifoldRefound(const T& trail, fl
 #ifdef BDPT_MODULE
 // Bidirectional phases by sibling direct callables (adapter.cuh), so their stacks don't sum
 template <class L, class S> static __device__ unsigned fcptBdptLight(unsigned seed, uint2 bundle, unsigned last,
-    float scale, float share, float hero, float3 spectral_weight, bool parted, unsigned* parts, L* lights, S* start);
+    float scale, float share, float hero, float3 spectral_weight, L* lights, S* start);
 template <class D, class L, class S> static __device__ void fcptBdptSample(const D& dom, unsigned seed, unsigned last,
-    float share, unsigned count, L* lights, const S& start, float hero, unsigned* parts, float3* color);
+    float share, unsigned count, L* lights, const S& start, float hero, float3 spectral_weight, float3* color);
 #endif
 static __device__ float fcptMajorant(unsigned filling);
 static __device__ float4 fcptMajorantCells(unsigned filling, float3 p);
@@ -205,12 +205,6 @@ static __device__ void fcptAddColor(int2 p, float4 color);
 static __device__ bool fcptRegenerates();
 static __device__ unsigned fcptTakeItem();
 static __device__ void fcptStorePathColor(unsigned item, float4 color);
-static __device__ __forceinline__ bool fcptPartsApart();
-static __device__ unsigned fcptPartingTurn(unsigned k);
-static __device__ void fcptAddParting(int2 p, float4 parting);
-static __device__ void fcptStoreParting(unsigned item, float4 parting);
-static __device__ bool fcptForesees(unsigned item);
-static __device__ void fcptForetell(unsigned item, bool wide);
 static __device__ unsigned fcptQueueCountAdd(unsigned bin, unsigned jobs);
 static __device__ unsigned fcptQueueCountLoad(unsigned bin);
 static __device__ unsigned fcptQueueCursorAdd(unsigned bin, unsigned jobs);
@@ -240,7 +234,6 @@ static __device__ unsigned fcptWaveKey(FKHit hit);
 struct CameraSample;
 struct CameraPdf;
 static __device__ void fcptSplat(float2 raster, float3 value);
-static __device__ void fcptSplatParting(float2 raster, float3 value);
 static __device__ CameraSample fcptSampleCamera(float3 p, float2 u);
 static __device__ CameraPdf fcptCameraPdf(float3 x0, float3 dir);
 static __device__ float3 fcptSceneExtent();

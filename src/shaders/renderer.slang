@@ -2528,9 +2528,8 @@ struct VkScene : IScene {
         const float3 through = scene.lensed != nullptr ? scene.lensed[i] : float3(1, 1, 1);
         scene.accumulation[scene.width * scene.height + i].xyz += light * through * launchShare();
     }
-    // What light parts by past dispersive glass, a pixel's sum each, then a transparent film's clear samples
-    float4* partings() { return scene.accumulation + (used(PASSED) ? 2 : 1) * scene.width * scene.height; }
-    float* clearSamples() { return (float*)(partings() + (used(DISPERSION) ? scene.width * scene.height : 0)); }
+    // A transparent film's clear samples, past the sums
+    float* clearSamples() { return (float*)(scene.accumulation + (used(PASSED) ? 2 : 1) * scene.width * scene.height); }
     // Added to the pixel's sum: the initial pass's with its sample counted, the spatial pass's without; through a
     // custom camera times the throughput of the pixel's own sample, stored by its own thread in the initial pass
     void addTo(float4* sums, int2 p, float4 color) {
@@ -2543,13 +2542,6 @@ struct VkScene : IScene {
 #endif
     }
     void addColor(int2 p, float4 color) { addTo(scene.accumulation, p, color); }
-    // Light's parting in a sum of its own, with every fourth sample of the view, the first one with it, as adapter.cuh
-    [ForceInline] override bool partsApart() { return used(DISPERSION); }
-    override uint partingTurn(uint k) {
-        const uint s = k - (scene.frame - scene.sample) * scene.settings.paths;
-        return s % 4 == 0 ? s / 4 : NONE;
-    }
-    override void addParting(int2 p, float4 parting) { addTo(partings(), p, parting); }
     float4 sceneSphere() { return float4(scene.sphereCenter, scene.sphereRadius); }
 #ifdef BDPT_ENTRY
     // A light path's vertex p connected to the camera (t = 1), as adapter.cuh's fcptSampleCamera
@@ -2596,7 +2588,6 @@ struct VkScene : IScene {
     }
     void splat(float2 raster, float3 value) { splatTo(scene.accumulation, raster, value); }
     float lightSpread(uint index) { return scene.lamps[4 * index + 3].w; }
-    override void splatParting(float2 raster, float3 value) { splatTo(partings(), raster, value); }
     float3 sceneExtent() { return scene.boxExtent; }
     uint4 bdptLights() { return uint4(scene.starts[0], scene.starts[1], scene.starts[2], scene.starts[3]); }
     uint lightBounces() { return scene.lightBounces; }
