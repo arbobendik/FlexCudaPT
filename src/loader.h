@@ -105,7 +105,11 @@ template<class... Arguments> OptixResult launchFitting(OptixPipeline pipeline, A
     if (bytes > stacks_taken) {
         const Alone alone;
         const size_t more = bytes - stacks_taken;
+#ifndef VK_VERSION_1_0
+        if (more > freeMemory() && (!reclaim || !reclaim() || more > freeMemory()))
+#else
         if (more - more / 64 > freeMemory() && (!reclaim || !reclaim() || more - more / 64 > freeMemory()))
+#endif
             fail(719, more);
         stacks_taken = bytes;
         const OptixResult result = optixLaunch(pipeline, arguments...);
