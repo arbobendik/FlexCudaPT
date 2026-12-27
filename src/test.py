@@ -12236,7 +12236,7 @@ def foreseen_parting():
     os.environ['FLEX_WAVE'], scene.render.use_persistent_data, began = 'off', True, time.time()  # Regenerating, or alone
     while not told or told[-1] < scene.flex_samples / 2:  # Until the renderer kept has its module
         assert time.time() - began < 120, ('foreseen parting module', told[-1:])
-        render()
+        for scene.camera.data.angle in (0.44, 0.45): render()  # Another view between, as one with its samples traces none
     for scene.flex_paths, scene.flex_samples in ((1, 16384), (2, 8192), (1, 256), (2, 128)):
         told.clear()
         seen[scene.flex_paths, scene.flex_samples] = render()
