@@ -10466,24 +10466,26 @@ with tempfile.TemporaryDirectory() as natives:
             'native by the second render', kept, mark, before, after, since)
     # Another view of the scene takes that set from its second launch on: 7 samples load its module, in one of five
     # renders at least, as a busy machine may bring the scene's own too late; those of a render that takes no earlier
-    # view's don't, and both see the same to rounding
+    # view's don't, and both see the same to rounding. The view rendered last does by its first answer
     time.sleep(1)
     helpless()
     scene.camera.location.x, scene.flex_samples, own = 0.1, 7, f'ptx-{os.path.getsize(ptx)}-'
-    pictures, loaded = [], []
-    for anew in (True, False):
-        if not anew: del os.environ['FLEX_NATIVE_ANEW']
-        since = int(time.time())
-        time.sleep(1.1)
+    pictures, loaded, answers, answer = [], [], [], flex.Flex.answer
+    flex.Flex.answer = lambda *given: (answer(*given), answers.append(entries()))[0]
+    for anew, first in ((True, False), (False, False), (False, True)):
+        if not anew: os.environ.pop('FLEX_NATIVE_ANEW', None)
         for _ in range(1 if anew else 5):
+            since = int(time.time())
+            time.sleep(1.1)
+            answers.clear()
             picture = render()
-            found = any(key.startswith(own) and at > since for key, at in entries().items())
+            found = any(key.startswith(own) and at > since for key, at in answers[0 if first else -1].items())
             if found: break
         pictures.append(picture)
         loaded.append(found)
-    os.environ['FLEX_NATIVE_ANEW'] = '1'
-    assert loaded == [False, True] and numpy.allclose(*pictures, atol=1e-4), ('native from the second launch', loaded,
-        float(numpy.abs(pictures[0] - pictures[1]).max()))
+    os.environ['FLEX_NATIVE_ANEW'], flex.Flex.answer = '1', answer
+    assert loaded == [False, True, True] and numpy.allclose(pictures[0], pictures[1:], atol=1e-4), ('native by views',
+        loaded, float(numpy.abs(pictures[0] - numpy.array(pictures[1:])).max()))
     # Traced bidirectionally it has a set of its own, which compiles whole in a scene without a mix of shaders too
     scene.flex_light_paths, scene.flex_samples = True, 64
     render()
