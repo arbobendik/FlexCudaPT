@@ -3579,7 +3579,7 @@ def light_rays(count): return max(64, min(count, 1 << 29) // 64 * 64)
 
 # The scene's settings of the renderer, in its order, for an output of width x height, which denoises on OptiX alone;
 # the viewport denoises every result, with DLSS at its Upscale Mode where it runs, else not at all, as Cycles, which
-# DLSS does from 32 x 32; then whether it traces bidirectionally, as asked (trace() decides against the scene,
+# DLSS does from 32 x 32; then whether it traces bidirectionally, as asked (ask() decides against the scene,
 # unidirectional()), whether the film is transparent, giving the passes of a render's view layer 1 and the bits of
 # the alpha from which on they tell a surface, the bounces of its light rays, at most the scene's Total bounces
 def settings(scene, viewport, device, width, height, layer=None):
@@ -5201,10 +5201,6 @@ class Flex(bpy.types.RenderEngine):
             if reasons: self.report({'WARNING'}, 'Flex: path traced, not bidirectionally, as the scene has ' +
                 ', '.join(reasons))
         return reasons
-
-    def trace(self, width, height, sampling, launches, settings, *view):
-        self.ask(width, height, sampling, launches, settings, *view)
-        return self.answer(width, height, settings)
 
     def name_skipped(self):  # Said once each
         if new := [text for text in SKIPPED if text not in self.skipped]:
