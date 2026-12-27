@@ -180,20 +180,6 @@ static const float LIFT = 4 * 5.9604645e-8f, RETREAT = 4 * LIFT;
 // and its cone: its width where it hits and the mip level of the hit's UVs that width covers
 struct Ray { bool camera, shadow; uint lobe; float depth, length, width = 0, level = 0;
     float2 raster = float2(-1, -1); }; // Its sample's raster point at a camera ray's first hit, (-1, -1) else
-float lightPath(Ray ray, int output) {
-    switch (output) {
-        case 0: return float(ray.camera);
-        case 1: return float(ray.shadow);
-        case 2: return float(ray.lobe == LOBE_DIFFUSE || ray.lobe == LOBE_SHEEN_VELVET || ray.lobe == LOBE_TOON);
-        case 3: return float(ray.lobe == LOBE_REFRACT || ray.lobe == LOBE_REFLECT || ray.lobe == LOBE_COAT);
-        case 5: return float(ray.lobe == LOBE_DIFFUSE || ray.lobe == LOBE_REFLECT || ray.lobe == LOBE_SHEEN_VELVET
-            || ray.lobe == LOBE_TOON || ray.lobe == LOBE_COAT);
-        case 6: return float(ray.lobe == LOBE_REFRACT);
-        case 8: return ray.length;
-        case 12: return float(uint(ray.depth) >> 16); // Its transparent passes, above its bounces
-        default: return float(uint(ray.depth) & 65535);
-    }
-}
 
 #include "common.h"
 float3 logarithm(float3 a, float3 b) { return float3(logarithm(a.x, b.x), logarithm(a.y, b.y), logarithm(a.z, b.z)); }
@@ -203,34 +189,6 @@ float3 fromHsl(float3 c) {
     const float3 n = float3(abs(c.x * 6 - 3) - 1, 2 - abs(c.x * 6 - 2), 2 - abs(c.x * 6 - 4));
     const float chroma = (1 - abs(2 * c.z - 1)) * c.y;
     return (min(max(n, 0), 1) - 0.5f) * chroma + c.z;
-}
-uint rotate(uint x, int k) { return x << k | x >> (32 - k); }
-// Bob Jenkins' lookup3 hash of n keys
-uint jenkins(int n, uint x, uint y = 0, uint z = 0, uint w = 0) {
-    uint a = 0xdeadbeefu + uint(n << 2) + 13 + x, b = 0xdeadbeefu + uint(n << 2) + 13 + y;
-    uint c = 0xdeadbeefu + uint(n << 2) + 13 + z;
-    if (n == 4) {
-        a -= c; a ^= rotate(c, 4); c += b; b -= a; b ^= rotate(a, 6); a += c; c -= b; c ^= rotate(b, 8); b += a;
-        a -= c; a ^= rotate(c, 16); c += b; b -= a; b ^= rotate(a, 19); a += c; c -= b; c ^= rotate(b, 4); b += a;
-        a += w;
-    }
-    c ^= b; c -= rotate(b, 14); a ^= c; a -= rotate(c, 11); b ^= a; b -= rotate(a, 25); c ^= b; c -= rotate(b, 16);
-    a ^= c; a -= rotate(c, 4); b ^= a; b -= rotate(a, 14); c ^= b; c -= rotate(b, 24);
-    return c;
-}
-// Hash of the bits of n floats, in [0, 1]
-float hashed(int n, float x, float y = 0, float z = 0, float w = 0) {
-    return float(jenkins(n, asuint(x), asuint(y), asuint(z), asuint(w))) / float(0xFFFFFFFFu);
-}
-// White noise of the first dims components of p, w the fourth, its value or color
-[noinline] float3 white(float3 p, int dims, bool color, float w) {
-    const float v = dims == 1 ? hashed(1, p.x) : dims == 2 ? hashed(2, p.x, p.y) : dims == 3 ? hashed(3, p.x, p.y, p.z)
-        : hashed(4, p.x, p.y, p.z, w);
-    if (!color) return float3(v, v, v);
-    return dims == 1 ? float3(v, hashed(2, p.x, 1), hashed(2, p.x, 2)) : dims == 2
-        ? float3(v, hashed(3, p.x, p.y, 1), hashed(3, p.x, p.y, 2)) : dims == 3
-        ? float3(v, hashed(4, p.x, p.y, p.z, 1), hashed(4, p.x, p.y, p.z, 2))
-        : float3(v, hashed(4, p.z, p.x, w, p.y), hashed(4, w, p.z, p.y, p.x));
 }
 // PCG hash of 2 to 4 integers, shifting signed
 void pcg(inout uint v[4], int dims) {
@@ -1893,7 +1851,6 @@ float depthOf(Scene* scene, Domain dom) {
 }
 
 static const float MARGIN = 1e-4f; // Rays passing a surface straight, a lamp or leaving a strand start past
-float extent(float3 v) { return abs(v.x) + abs(v.y) + abs(v.z); }
 // How far before the hit the walk takes it, half the way at most, so that the ray keeps its direction: by its instance's
 // size where that is told, as |o| <= size + sqrt(3) t, else by the ray's own start
 float retreat(Scene* scene, Hit hit, float3 origin, float distance) {
