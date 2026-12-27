@@ -5460,13 +5460,14 @@ class Flex(bpy.types.RenderEngine):
         samp = sampling(scene, True, True)
         view_matrix, window_matrix = context.region_data.view_matrix, context.region_data.window_matrix
         view_inv, clip_end = view_matrix.inverted(), context.space_data.clip_end
-        launches = 1 if not self.texture or not self.count or self.pace >= SLOW_SAMPLE else VIEWPORT_SAMPLES
-        if 'trace' in vars(self):  # Mocked trace path in unit tests
+        def ask():
             start = time.monotonic()
-            launched, sums = self.trace(w, h, samp, launches, shown, view_inv, window_matrix, cam_eval, clip_end)
-            if not _finish_draw(self, context, depsgraph, scene, launched, sums, time.monotonic() - start): return
-            if launched: self.tag_redraw()
-            return self.show(context, scene)
+            launches = 1 if not self.texture or not self.count or self.pace >= SLOW_SAMPLE else VIEWPORT_SAMPLES
+            self.ask(w, h, samp, launches, shown, view_inv, window_matrix, cam_eval, clip_end)
+            reader.submit(w, h, shown, start, key)
+        def told(answer, lacking, width, height, settings, elapsed):  # The samples launched, None if none can be shown
+            launched, sums = self.answer(width, height, settings, (answer, lacking))
+            return launched if _finish_draw(self, context, depsgraph, scene, launched, sums, elapsed) else None
         reader = getattr(self, '_reader', None)
         if reader is None or reader.process is not self.process or reader.closed:
             if reader is not None: reader.close()
@@ -5476,20 +5477,15 @@ class Flex(bpy.types.RenderEngine):
         key = (w, h, samp, shown, tuple(v for row in view_matrix for v in row),
             tuple(v for row in window_matrix for v in row), clip_end, cam_key)
         if bpy.app.background:  # Headless tests have no timer loop: wait on the same reader thread
-            start = time.monotonic()
-            self.ask(w, h, samp, launches, shown, view_inv, window_matrix, cam_eval, clip_end)
-            reader.submit(w, h, shown, start, key)
-            answer, lacking, rw, rh, rset, elapsed, _ = reader.wait()
-            launched, sums = self.answer(rw, rh, rset, (answer, lacking))
-            if not _finish_draw(self, context, depsgraph, scene, launched, sums, elapsed): return
+            ask()
+            if (launched := told(*reader.wait()[:-1])) is None: return
             if launched: self.tag_redraw()
             return self.show(context, scene)
         completed, busy, dirty = reader.take()
         just_finished, req_key, launched = False, None, 0
         if completed is not None:
-            answer, lacking, rw, rh, rset, elapsed, req_key = completed
-            launched, sums = self.answer(rw, rh, rset, (answer, lacking))
-            if not _finish_draw(self, context, depsgraph, scene, launched, sums, elapsed): return
+            *result, req_key = completed
+            if (launched := told(*result)) is None: return
             just_finished = True
         if busy: return self.show(context, scene)
         if just_finished:
@@ -5502,10 +5498,7 @@ class Flex(bpy.types.RenderEngine):
                 return self.show(context, scene)
         if not dirty and (key == reader.done_key or key == reader.yield_key and time.monotonic() < reader.yield_until):
             return self.show(context, scene)
-        start = time.monotonic()
-        launches = 1 if not self.texture or not self.count or self.pace >= SLOW_SAMPLE else VIEWPORT_SAMPLES
-        self.ask(w, h, samp, launches, shown, view_inv, window_matrix, cam_eval, clip_end)
-        reader.submit(w, h, shown, start, key)
+        ask()
         self.show(context, scene)
 
     def show(self, context, scene):  # The last picture traced, if any
