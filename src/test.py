@@ -10310,14 +10310,16 @@ with tempfile.TemporaryDirectory() as natives:
     plane('untranslated', 0, 0, 2)
     add(bpy.data.lights.new('untranslated', 'SUN'), (0, 0, 0)).data.energy = 3
     driver = open('/sys/module/nvidia/version').read()
+    def helpless():  # The cache's helpers ended, of this directory's path alone, also one a render left for its waves
+        for pid in subprocess.run(('pgrep', '-f', natives), capture_output=True, text=True).stdout.split():
+            os.kill(int(pid), 9)
     def marked():  # Its mark once it names this driver, or after 280 s; the cache's helper then ended
         for _ in range(280):
             marks = [open(os.path.join(natives, name)).read() for name in os.listdir(natives)
                 if name.endswith('.modules')]
             if marks == [driver] and any(name.endswith('.ptx') for name in os.listdir(natives)): break
             time.sleep(1)
-        for pid in subprocess.run(('pgrep', '-f', natives), capture_output=True, text=True).stdout.split():
-            os.kill(int(pid), 9)  # Of this directory's path alone
+        helpless()
         return marks
     def entries():  # OptiX's cache: each entry's key and time
         with contextlib.closing(sqlite3.connect(os.path.join(natives, 'optix7cache.db'))) as cache:
@@ -10326,6 +10328,8 @@ with tempfile.TemporaryDirectory() as natives:
     assert marked() == [driver], 'native modules marked by their driver'
     ptx = next(os.path.join(natives, name) for name in os.listdir(natives) if name.endswith('.ptx'))
     for kept, mark in ((True, None), (True, '1.0'), (False, driver)):  # Its PTX kept or not, and its mark
+        time.sleep(1)  # The render before ended, and with it the last that starts a helper
+        helpless()
         written = os.stat(ptx).st_mtime_ns
         for name in os.listdir(natives):
             if name.startswith('optix7cache') or name.endswith('.modules') or not kept and name.endswith('.ptx'):

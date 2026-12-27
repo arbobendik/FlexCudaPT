@@ -1383,7 +1383,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         if (special && !compiled(special->module)) {
             if (counted < NATIVE_AFTER || !choose()) helping.clear(), cached = cache + "/flex-own";
             assist(true);
-        }
+        // Or the native tier's waves of a ReSTIR mode the helper of its set compiled none for
+        } else if (native && !helper && native->waves[scene.settings.restir != 0].module
+            && !settled(native->waves[scene.settings.restir != 0].module)) helping.clear(), assist(true);
 #endif
         std::_Exit(0);
     };
