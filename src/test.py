@@ -10674,6 +10674,8 @@ for preferences.device in ('OPTIX', 'VULKAN'):
 # alike; of a constant dispersion it casts
 path = sheet.id_data.nodes.new('ShaderNodeLightPath')
 sheet.inputs['Transmission Dispersion Scale'].default_value = 0.5
+# No launch past the eighth (NATIVE_AFTER), from which on a scene's own programs may take over, equal to rounding alone
+scene.flex_samples = 8
 for preferences.device in ('OPTIX', 'VULKAN'):
     for output, name in ((None, ''), ('Ray Length', 'Transmission Dispersion Scale'), ('Is Diffuse Ray', 'Base Color')):
         link = output and sheet.id_data.links.new(path.outputs[output], sheet.inputs[name])
