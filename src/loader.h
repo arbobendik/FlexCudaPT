@@ -14,6 +14,7 @@
 #include <array>
 #include <thread>
 #include <future>
+#include <functional>
 #include <atomic>
 #include <cmath>
 #include <cuda.h>
@@ -29,6 +30,7 @@ inline size_t memory_used = 0, memory_peak = 0; // Of the scene's allocations
 inline size_t memory_had = 0, memory_free = 0; // The device's free before any scene, and as last seen
 inline size_t stacks = 0, stacks_held = 0; // The bytes the largest stacks linked so far take of it, and those launched
 inline size_t stacks_taken = 0; // And those of launches begun
+inline std::function<bool()> reclaim; // Releases transient denoiser or trace buffers on OOM so the call can proceed
 // Of bytes free those that count: a test has the renderer take others to hold FLEX_HELD MiB, none of the card's taken
 inline size_t counted(size_t free) {
     static const char* held = std::getenv("FLEX_HELD");
@@ -103,7 +105,8 @@ template<class... Arguments> OptixResult launchFitting(OptixPipeline pipeline, A
     if (bytes > stacks_taken) {
         const Alone alone;
         const size_t more = bytes - stacks_taken;
-        if (more - more / 64 > freeMemory()) fail(719, more);
+        if (more - more / 64 > freeMemory() && (!reclaim || !reclaim() || more - more / 64 > freeMemory()))
+            fail(719, more);
         stacks_taken = bytes;
         const OptixResult result = optixLaunch(pipeline, arguments...);
 #ifndef VK_VERSION_1_0 // Whose launches wait for their end
@@ -127,7 +130,10 @@ inline CUdeviceptr allocate(size_t bytes, const void* data = nullptr) {
     {
         std::optional<Alone> alone; // Of a size to count
         if (bytes >> 20) alone.emplace();
-        CHECK_OF(cuMemAlloc(&ptr, bytes ? bytes : 1), bytes); // CUDA allocates no empty arrays, as without triangles
+        if (int rc = cuMemAlloc(&ptr, bytes ? bytes : 1)) { // CUDA allocates no empty arrays, as without triangles
+            if ((rc != 2 && rc != -2) || !reclaim || !reclaim()) CHECK_OF(rc, bytes);
+            CHECK_OF(cuMemAlloc(&ptr, bytes ? bytes : 1), bytes);
+        }
     }
     memory_used += bytes ? bytes : 1;
     memory_peak = std::max(memory_peak, memory_used);

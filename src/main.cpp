@@ -1158,10 +1158,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     };
     // OptiX's denoiser made ready for a view of the size, of the memory sizes tells
     const auto readied = [&](unsigned width, unsigned height) {
-        state = allocate(sizes.stateSizeInBytes), scratch = allocate(sizes.withoutOverlapScratchSizeInBytes);
-        denoised = (CUdeviceptr)zeros<float4>(size_t(width) * height);
-        for (CUdeviceptr& guide : guides)
-            guide = (CUdeviceptr)zeros<char>(size_t(width) * height * sizes.internalGuideLayerPixelSizeInBytes);
+        const CUdeviceptr s = allocate(sizes.stateSizeInBytes), w = allocate(sizes.withoutOverlapScratchSizeInBytes);
+        state = s, scratch = w;
+        if (!denoised) {
+            denoised = (CUdeviceptr)zeros<float4>(size_t(width) * height);
+            for (CUdeviceptr& guide : guides)
+                guide = (CUdeviceptr)zeros<char>(size_t(width) * height * sizes.internalGuideLayerPixelSizeInBytes);
+        }
         CHECK(optixDenoiserSetup(denoiser, nullptr, width, height, state, sizes.stateSizeInBytes, scratch,
             sizes.withoutOverlapScratchSizeInBytes));
     };
@@ -1217,6 +1220,26 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         scene.waveState = scene.waveRestir = nullptr, scene.waveKeys = scene.wavePerm = nullptr, waveTrails = false;
     };
 #endif
+    const auto dropTrace = [&] { // Closures and waves let go so denoiser allocations can take their place
+        bool freed = scene.closures != nullptr;
+        if (scene.closures) release((CUdeviceptr)scene.closures);
+        scene.closures = nullptr, closureSlots = 0;
+#ifndef VK_VERSION_1_0
+        freed |= scene.waveState || scene.waveKeys || scene.wavePerm || scene.waveRestir;
+        unwave();
+#endif
+        return freed;
+    };
+    bool denoising = false;
+    reclaim = [&] {
+        if (view.settings.denoise != 1) return false;
+        if (denoising) return dropTrace();
+        if (!state && !scratch) return false;
+        if (state) release(state);
+        if (scratch) release(scratch);
+        state = scratch = 0;
+        return true;
+    };
 #ifndef VK_VERSION_1_0
     std::string remembered; // The op set this renderer added to them
     const auto remember = [&](const Params& params) { // Its op set the last scene's, for the one its edits had before
@@ -1696,8 +1719,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     const unsigned width = request.view.width, height = request.view.height;
                     CHECK(optixDenoiserComputeMemoryResources(denoiser, width, height, &sizes));
                     state = scratch = denoised = guides[0] = guides[1] = 0;
-                    // OptiX's denoiser's, DLSS's none; a still's, denoised once, as its samples are done (readied)
-                    if (request.view.settings.denoise < 3 && request.persist != 3) readied(width, height);
+                    // OptiX's denoiser's, DLSS's none; a denoise-1 view's (still, animation, motion blur), denoised
+                    // once its samples are done, as they end (readied)
+                    if (request.view.settings.denoise == 2) readied(width, height);
                     scene.mean = zeros<float4>(pixels), scene.flow = zeros<float2>(pixels);
                     scene.trust = zeros<float>(pixels);
                     scene.albedo = zeros<float4>(pixels), scene.normal = zeros<float4>(pixels);
@@ -1773,15 +1797,16 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         const size_t threads = std::max(pixels * *std::max_element(depths, depths + PASSES),
             shifting * size_t(restir != 0)) * (view.bidirectional ? 2 : 1); // A bidirectional launch's light paths'
         // vertices in a second slot each
-        // None for a still already drawn, which let them go to be denoised
+        const unsigned samples = reused ? request.reuse : request.samples;
+        const auto tracing = [&] { return done < samples || (persist && !reused && scene.sample - done < WARMUP); };
+        // Skip growing or reallocating closures on a denoise-1 request that has no samples left to trace
         if (scene.closureCount && threads * scene.closureCount > closureSlots
-            && (request.persist != 3 || done < request.samples)) {
+            && (view.settings.denoise != 1 || tracing())) {
             if (scene.closures) release((CUdeviceptr)scene.closures);
             closureSlots = threads * scene.closureCount;
             scene.closures = (ClosureSlot*)allocate(closureSlots * sizeof(ClosureSlot));
         }
         scene.anchor = (const Scene*)(table + offsetof(Record, data));
-        const unsigned samples = reused ? request.reuse : request.samples;
 #ifdef DLSS
         if (view.settings.denoise == 3) { // A DLSS frame of each request: its samples alone, at its offset
             running = 0;
@@ -1798,8 +1823,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         launched = 0;
         bool warm = false; // Whether this frame fills the reservoirs, counting as none of the samples
         CUdeviceptr held = 0; // The view's sums, which its warm-up's frames leave as they were
-        for (unsigned batch = 1; launched < request.launches && (done < samples || (persist && !reused
-            && scene.sample - done < WARMUP)); launched += !warm * batch, done += !warm * batch, scene.sample += batch,
+        for (unsigned batch = 1; launched < request.launches && tracing(); launched += !warm * batch, done += !warm * batch, scene.sample += batch,
             scene.frame += batch) {
             batch = 1;
             warm = done == samples; // Past the samples, each reusing the last: the samples' own stay independent
@@ -2195,12 +2219,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         CUdeviceptr result = (CUdeviceptr)scene.accumulation;
         const bool denoise = view.settings.denoise && (done == samples || view.settings.denoise > 1);
         if (denoise) {
-            if (!state && view.settings.denoise < 3) { // In the place of the closures' and the waves' state, done with
-                if (scene.closures) release((CUdeviceptr)scene.closures);
-                scene.closures = nullptr, closureSlots = 0;
-#ifndef VK_VERSION_1_0
-                unwave();
-#endif
+            denoising = true;
+            if (!state && view.settings.denoise < 3) {
+                const size_t need = sizes.stateSizeInBytes + sizes.withoutOverlapScratchSizeInBytes
+                    + (denoised ? 0 : size_t(view.width) * view.height
+                        * (sizeof(float4) + 2 * sizes.internalGuideLayerPixelSizeInBytes));
+                // Free closures and waves for a still (done with) or whenever the card lacks room for both
+                if (request.persist == 3 || freeMemory() < need) dropTrace();
                 readied(view.width, view.height);
             }
             for (unsigned k = 0; k <= PASSES; ++k) records[k].data = scene;
@@ -2243,6 +2268,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             scene.previousVertices = scene.vertices;
             scene.denoisedCamera = scene.camera, scene.denoisedCameraProjection = scene.cameraProjection;
             history = true;
+            denoising = false;
         }
         if (denoise) CHECK(cuMemcpyDtoH(sums, result, shown * sizeof(float4)));
         else read_sums(sums, 0, 4 * shown);
