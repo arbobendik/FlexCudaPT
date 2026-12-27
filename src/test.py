@@ -223,8 +223,7 @@ class Viewport:  # Stands in for the engine instance Blender creates for a viewp
     engine = bpy.types.RenderEngine.bl_rna_get_subclass_py('FLEX')
     start = engine.start
     restart = engine.restart
-    trace = engine.trace
-    ask = engine.ask  # trace's two halves, which an F12 calls apart
+    ask = engine.ask  # A trace's two halves, which an F12 calls apart
     answer = engine.answer
     unidirectional = engine.unidirectional
     name_skipped = engine.name_skipped
