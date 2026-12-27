@@ -4902,6 +4902,10 @@ class Flex(bpy.types.RenderEngine):
                     # None behind the light or along its plane, where the tangent turns negative
                     shaped = 'MULTIPLY', ('MAXIMUM', ('MULTIPLY', ('SUBTRACT', math.tan(half), tangent),
                         1 / (math.tan(half) - half) if half > 0.05 else 3 / half ** 3), 0), shaped
+                    # A sheared one's face isn't across its axis and shows behind it too, where the tangent is negative
+                    face = numpy.cross(a, b)
+                    if numpy.linalg.norm(numpy.cross(face, z)) > 1e-5 * numpy.linalg.norm(face):
+                        shaped = 'MULTIPLY', ('LESS_THAN', 0, cosine), shaped
                 # None past its limit of bounces: its light samples ask it at the depth of the ray after their surface
                 last = None if isinstance(light, types.SimpleNamespace) else limit(light)
                 if last is not None: shaped = 'MULTIPLY', ('LESS_THAN', LIGHT_DEPTH, last + 1.5), shaped
