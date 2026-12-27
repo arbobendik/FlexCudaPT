@@ -1580,42 +1580,6 @@ void atomicAddFloat(float* p, float v) {
 }
 #endif
 
-// A panorama's direction at u, v of its window, whether it sees there and a pixel's angle, as renderer.cu's
-// Its window's u, v a direction is seen at, (-1, -1) for none
-float2 unpanorama(Projection p, float3 d) {
-    const float r[8] = p.range;
-    if (p.type == 2) {
-        if (d.x <= 0) return float2(-1, -1);
-        return float2(0.5f - atan(d.y / d.x) * 2 / PI, 0.5f + atan(d.z / d.x) * 2 / PI);
-    }
-    if (p.type == 3) {
-        const float3 n = normalize(d) + float3(1, 0, 0);
-        const float l = length(n);
-        if (l == 0) return float2(-1, -1);
-        return float2(0.5f - n.y / l / r[2], 0.5f + n.z / l / r[3]);
-    }
-    if (p.type >= 4 && p.type <= 6) {
-        const float theta = acos(min(max(d.x / length(d), -1.0f), 1.0f)), side = sqrt(d.y * d.y + d.z * d.z);
-        if (theta > (p.type == 6 ? r[7] : r[0]) / 2) return float2(-1, -1);
-        float radius = p.type == 4 ? 2 * theta / r[0] : p.type == 5 ? 2 * r[1] * sin(theta / 2)
-            : r[1] != 0 ? -theta / r[1] : 0;
-        if (p.type == 6) {
-            for (int i = 0; i < 8; ++i) {
-                const float slope = -(r[1] + radius * (2 * r[2] + radius * (3 * r[3] + radius * 4 * r[4])));
-                if (slope == 0) break;
-                radius -= (fisheyeAngle(p, radius) - theta) / slope;
-            }
-        }
-        const float2 f = fisheyeFrame(p);
-        const float s = side > 0 ? radius / side : 0;
-        return float2(0.5f - d.y * s / f.x, 0.5f + d.z * s / f.y);
-    }
-    const float phi = atan2(d.y, d.x);
-    if (p.type == 7) return float2((phi - r[0]) / (r[1] - r[0]),
-        (d.z / sqrt(d.x * d.x + d.y * d.y) - r[2]) / (r[3] - r[2]));
-    return float2((phi - r[1]) / r[0], (acos(d.z / length(d)) - r[3]) / r[2]);
-}
-
 // Nearest forward hit of a ray with the world volume's box past the camera's far plane, up to POW32, NONE if missed
 Hit hitBox(Scene* scene, float3 origin, float3 direction) {
     const Instance box = scene.instances[scene.box];
