@@ -4,6 +4,7 @@
 import bpy, bmesh, bpy_extras.object_utils, gc, gpu, io, math, numpy, os, struct, subprocess, sys, threading, time, types
 import code, colorsys, concurrent.futures, contextlib, ctypes, fcntl, functools, select, shutil, sqlite3, tempfile
 import warnings, weakref, zlib
+os.environ['FLEX_NATIVE_ANEW'] = '1'  # A render's first eight launches the built-in programs', whatever ran before it
 from mathutils import Color, Matrix, Vector
 
 SIZE = 64
@@ -3289,9 +3290,6 @@ def view(one, samples=64):  # The view anew, its image and last answer
     return image, answered[-1]
 preferences.device, flex.Flex.ask, flex.Flex.answer, began = 'OPTIX', asked, traced, time.time()
 os.environ['FLEX_WAVE'], os.environ['FLEX_NATIVE_EXACT'], held = 'off', '1', 0
-def unnoted():  # No view's own programs noted: the first launches of the next F12 are the built-in ones'
-    with contextlib.suppress(FileNotFoundError): os.remove(os.environ['OPTIX_CACHE_PATH'] + '/flex-native-views')
-unnoted()
 built = view(True, 1)[0]
 while time.time() - began < 120:
     held += any(mark.name.endswith('.ptx.modules') and mark.stat().st_mtime > began
@@ -3360,7 +3358,6 @@ def settled(value, kind, made=waves):  # Kept F12s until every sample is of the 
     # holds
     spawned(value, made, FLEX_NATIVE_EXACT='1')
     samples, last, began, held = made.flex_samples, None, time.time(), 0
-    unnoted()
     built = fresh(made, 1)[0]
     for pair in range(60):
         held += any(mark.name.endswith('.ptx.modules') and mark.stat().st_mtime > began
@@ -10386,6 +10383,26 @@ with tempfile.TemporaryDirectory() as natives:
         after, own = entries(), f'ptx-{os.path.getsize(ptx)}-'
         assert any(key.startswith(own) and at > since for key, at in after.items() if key in before), (
             'native by the second render', kept, mark, before, after, since)
+    # Another view of the scene takes that set from its second launch on: 7 samples load its module, in one of five
+    # renders at least, as a busy machine may bring the scene's own too late; those of a render that takes no earlier
+    # view's don't, and both see the same to rounding
+    time.sleep(1)
+    helpless()
+    scene.camera.location.x, scene.flex_samples, own = 0.1, 7, f'ptx-{os.path.getsize(ptx)}-'
+    pictures, loaded = [], []
+    for anew in (True, False):
+        if not anew: del os.environ['FLEX_NATIVE_ANEW']
+        since = int(time.time())
+        time.sleep(1.1)
+        for _ in range(1 if anew else 5):
+            picture = render()
+            found = any(key.startswith(own) and at > since for key, at in entries().items())
+            if found: break
+        pictures.append(picture)
+        loaded.append(found)
+    os.environ['FLEX_NATIVE_ANEW'] = '1'
+    assert loaded == [False, True] and numpy.allclose(*pictures, atol=1e-4), ('native from the second launch', loaded,
+        float(numpy.abs(pictures[0] - pictures[1]).max()))
     preferences.device = device
     if runtime is None: del os.environ['XDG_RUNTIME_DIR']
     else: os.environ['XDG_RUNTIME_DIR'] = runtime
@@ -10650,7 +10667,6 @@ for value, kind in (('8', 1), ('off', 0)):
     furnace.render.use_persistent_data = False
     furnace.render.use_persistent_data = True
     began, held, furnace.flex_samples = time.time(), 0, 1
-    unnoted()
     furnace.camera = beside
     render(furnace, 16)
     furnace.camera = view
