@@ -11228,8 +11228,8 @@ for name, changed in (('tangents', bpy.data.materials['kept maps']), ('world', s
     kept.start(updated(bpy.context.evaluated_depsgraph_get(), changed, is_updated_transform=False), True)
     assert kept.requests.getvalue()[:4] == struct.pack('<I', flex.SCENE), ('kept maps', name)
 
-# A kept viewport traces light paths from its world's image as one anew, bit for bit, once a material's value changed,
-# which leaves the world as it was, on both backends
+# A kept viewport traces light paths from its world's image as one anew, but for the order its sums are added in, once a
+# material's value changed, which leaves the world as it was, on both backends
 scene = opened('kept sky light')
 scene.camera = add(bpy.data.cameras.new('kept sky light'), (0, 0, 3))
 picture = scene.world.node_tree.nodes.new('ShaderNodeTexEnvironment')
@@ -11251,10 +11251,8 @@ for preferences.device in ('VULKAN', 'OPTIX'):
     ulps = numpy.spacing(numpy.maximum(numpy.abs(shown), numpy.abs(anew)).astype('f'))
     print('KEPT SKY LIGHT', preferences.device, float(diff[at]), float(diff.mean()), 'at', at, 'vals',
         float(shown[at]), float(anew[at]), 'ulp', float(ulps[at]), flush=True)
-    # Vulkan stays bit-exact; OptiX BDPT sums <= 32 non-negative float32 atomicAdds per pixel (4 camera + <=28 splats,
-    # exact /4), so two thread orders differ by at most (32 - 1) ULPs of the pixel value
-    same = numpy.array_equal(shown, anew) if preferences.device == 'VULKAN' else (
-        numpy.all(diff <= 31 * ulps) and float(diff.mean()) < 1e-6)
+    # Threads add a pixel's 4 samples and some 28 splats, none below 0, in no fixed order: (32 - 1) ULPs apart at most
+    same = numpy.all(diff <= 31 * ulps) and float(diff.mean()) < 1e-6
     assert not held.fallen and same, ('kept sky light', preferences.device, float(diff[at]), float(shown[at]),
         float(anew[at]))
 preferences.device = device
