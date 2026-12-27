@@ -77,5 +77,23 @@ int main() {
     const bool bounded = bounds == " 044444 044404 044400 004400 000111111";
     std::filesystem::remove_all(directory);
     std::printf("native sets kept under three limits:%s%s\n", bounds.c_str(), bounded ? "" : "  FAILED");
-    return !same || !sun || !bounded;
+    // Of a scene's noted sets, the one whose programs cover the most of a view's calls, 98 % at least and its modules
+    // cached: of calls 99 to 1, with both's set and without it, 97 to 3 and none
+    char notes[] = "/tmp/flex-noted-XXXXXX";
+    const std::string noted = mkdtemp(notes), scene = "scene";
+    keepView(noted, scene, "first.ptx", {0}), keepView(noted, scene, "gone.ptx", {0, 14});
+    keepView(noted, scene, "both.ptx", {0, 14}), keepView(noted, "other", "second.ptx", {14});
+    for (const char* set : {"first.ptx", "both.ptx", "second.ptx"})
+        std::ofstream(noted + "/" + set) << ours, std::ofstream(noted + "/" + set + ".modules") << driverVersion();
+    std::string covers;
+    for (const auto& [one, other] : {std::pair{99, 1}, {97, 3}, {0, 0}}) {
+        std::vector<unsigned> calls(29);
+        calls[0] = one, calls[14] = other, covers += ' ' + covering(noted, scene, ops, calls);
+        if (one == 99) std::filesystem::remove(noted + "/both.ptx"), covers += ' ' + covering(noted, scene, ops, calls),
+            std::ofstream(noted + "/both.ptx") << ours;
+    }
+    std::filesystem::remove_all(noted);
+    const bool covered = covers == " both.ptx first.ptx both.ptx ";
+    std::printf("noted sets that cover a view:%s%s\n", covers.c_str(), covered ? "" : "  FAILED");
+    return !same || !sun || !bounded || !covered;
 }
