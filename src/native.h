@@ -12,6 +12,7 @@
 #include <fstream>
 #include <mutex>
 #include <regex>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -250,6 +251,26 @@ inline std::string nativeBuild() {
         if (path.filename().string().find(".so") == std::string::npos) build += read(path);
     }
     return build;
+}
+
+// The native set each of the latest 256 views chose, a line of the view's key and the set's name: the next renderer of
+// the same view takes it from its second launch on, where its calls would first be counted for NATIVE_AFTER
+constexpr const char* NATIVE_VIEWS = "/flex-native-views";
+inline std::string viewed(const std::string& directory, const std::string& view) {
+    const std::string views = read(directory + NATIVE_VIEWS);
+    const size_t at = views.find(view + ' ');
+    const size_t set = at + view.size() + 1;
+    return at == std::string::npos ? "" : views.substr(set, views.find('\n', at) - set);
+}
+inline void keepView(const std::string& directory, const std::string& view, const std::string& set) {
+    if (viewed(directory, view) == set) return;
+    std::istringstream views(read(directory + NATIVE_VIEWS));
+    std::string kept = view + ' ' + set + '\n', line;
+    for (unsigned k = 1; k < 256 && std::getline(views, line);) if (line.rfind(view, 0)) kept += line + '\n', ++k;
+    const std::string whole = directory + NATIVE_VIEWS + '.' + std::to_string(getpid()); // Written whole, then renamed
+    std::ofstream(whole, std::ios::binary) << kept;
+    std::error_code ignored;
+    std::filesystem::rename(whole, directory + NATIVE_VIEWS, ignored);
 }
 
 // The helper process: renderer.cu shipped beside the binary, with dir/native.cuh, which it removes once read, through
