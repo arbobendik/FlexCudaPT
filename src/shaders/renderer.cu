@@ -112,6 +112,7 @@ template <class F> __device__ float3 each(float3 a, F f) { return make_float3(f(
 template <class F> __device__ float3 each(float3 a, float3 b, F f) {
     return make_float3(f(a.x, b.x), f(a.y, b.y), f(a.z, b.z));
 }
+// Kept per-file: CUDA uses each(), Slang uses vector min/max
 __device__ float3 fromHsl(float3 c) {
     const float3 n = make_float3(fabsf(c.x * 6 - 3) - 1, 2 - fabsf(c.x * 6 - 2), 2 - fabsf(c.x * 6 - 4));
     const float chroma = (1 - fabsf(2 * c.z - 1)) * c.y;
