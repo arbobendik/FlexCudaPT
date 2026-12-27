@@ -7306,6 +7306,9 @@ def eyed():
                 'Volume'])
             render_.use_motion_blur, slide.expression = blurred, 'frame * 0.2' if blurred else '0'
             own = case in ('CAMERAS', 'TRAVEL', 'MIRRORED')
+            # Of the views drawn again below no launch past the eighth (NATIVE_AFTER), from which on a scene's own
+            # programs may take over, equal to rounding alone: one renderer draws both views
+            scene.flex_samples = 4 if case in ('TRAVEL', 'MIRRORED') else 16
             apart[1].scale.y = -1 if case == 'MIRRORED' else 1
             for camera, away, x, shift in zip(apart, travel, (-0.5, 0.5), (0.5 / 3 * sensor, -0.5 / 3 * sensor)):
                 camera.location.x = 3 * x if own else x  # The cube within either's picture
