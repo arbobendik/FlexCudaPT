@@ -4,6 +4,7 @@
 import bpy, bmesh, bpy_extras.object_utils, gc, gpu, io, math, numpy, os, struct, subprocess, sys, threading, time, types
 import code, colorsys, concurrent.futures, contextlib, ctypes, fcntl, functools, select, shutil, sqlite3, tempfile
 import warnings, weakref, zlib
+os.environ['FLEX_NATIVE_ANEW'] = '1'  # A render's first eight launches the built-in programs', whatever ran before it
 from mathutils import Color, Matrix, Vector
 
 SIZE = 64
@@ -3289,9 +3290,6 @@ def view(one, samples=64):  # The view anew, its image and last answer
     return image, answered[-1]
 preferences.device, flex.Flex.ask, flex.Flex.answer, began = 'OPTIX', asked, traced, time.time()
 os.environ['FLEX_WAVE'], os.environ['FLEX_NATIVE_EXACT'], held = 'off', '1', 0
-def unnoted():  # No view's own programs noted: the first launches of the next F12 are the built-in ones'
-    with contextlib.suppress(FileNotFoundError): os.remove(os.environ['OPTIX_CACHE_PATH'] + '/flex-native-views')
-unnoted()
 built = view(True, 1)[0]
 while time.time() - began < 120:
     held += any(mark.name.endswith('.ptx.modules') and mark.stat().st_mtime > began
@@ -3360,7 +3358,6 @@ def settled(value, kind, made=waves):  # Kept F12s until every sample is of the 
     # holds
     spawned(value, made, FLEX_NATIVE_EXACT='1')
     samples, last, began, held = made.flex_samples, None, time.time(), 0
-    unnoted()
     built = fresh(made, 1)[0]
     for pair in range(60):
         held += any(mark.name.endswith('.ptx.modules') and mark.stat().st_mtime > began
@@ -10341,6 +10338,14 @@ with tempfile.TemporaryDirectory() as natives:
         after, own = entries(), f'ptx-{os.path.getsize(ptx)}-'
         assert any(key.startswith(own) and at > since for key, at in after.items() if key in before), (
             'native by the second render', kept, mark, before, after, since)
+    # Another view of the scene takes that set from its second launch on: 4 samples the built-in programs' to rounding
+    scene.camera.location.x, scene.flex_samples = 0.1, 4
+    built = render()
+    del os.environ['FLEX_NATIVE_ANEW']
+    taken = render()
+    os.environ['FLEX_NATIVE_ANEW'] = '1'
+    assert numpy.allclose(taken, built, atol=1e-4) and not numpy.array_equal(taken, built), (
+        'native from the second launch', float(numpy.abs(taken - built).max()))
     preferences.device = device
     if runtime is None: del os.environ['XDG_RUNTIME_DIR']
     else: os.environ['XDG_RUNTIME_DIR'] = runtime
@@ -10605,7 +10610,6 @@ for value, kind in (('8', 1), ('off', 0)):
     furnace.render.use_persistent_data = False
     furnace.render.use_persistent_data = True
     began, held, furnace.flex_samples = time.time(), 0, 1
-    unnoted()
     furnace.camera = beside
     render(furnace, 16)
     furnace.camera = view
