@@ -1185,7 +1185,7 @@ def shaded(expression, uv, cache, memo):  # Values, as shaded, of math and linea
                 if extension == 'MIRROR' else numpy.clip(k, 0, n - 1)
             c = [filtered(texels[at(j + k // 2, texels.shape[0]), at(i + k % 2, texels.shape[1])]) for k in range(4)]
             x, y = (x - i)[:, None], (y - j)[:, None]
-            value = (c[0] * (1 - x) + c[1] * x) * (1 - y) + (c[2] * (1 - x) + c[3] * x) * y
+            value = blended(c, x, y)
             value = value[:, 3:] if name.startswith('ALPHA') else value[:, :3]
         else:
             parts = [shaded(part, uv, cache, memo) for part in operands]
@@ -1196,13 +1196,15 @@ def shaded(expression, uv, cache, memo):  # Values, as shaded, of math and linea
 def sampled(expression, uv, cache):  # As shaded(), each part once at the same rows whichever units of a cut it is in
     return shaded(expression, uv, cache, cache['values'].setdefault(uv.tobytes(), {}))
 
+def blended(c, x, y): return (c[0] * (1 - x) + c[1] * x) * (1 - y) + (c[2] * (1 - x) + c[3] * x) * y
+
 def strays(expression, low, span, sizes, cache):  # Per size of texels a bake over the domain may take, whether it,
     qs = [numpy.random.default_rng(0).random((64, 2)) * size - 0.5 for size in sizes]  # read back linearly, strays
     points = [low + numpy.concatenate([numpy.floor(q) + (k % 2, k // 2) + 0.5 for k in range(4)] + [q + 0.5]) / size
         * span for q, size in zip(qs, sizes)]  # past BAKE_TOLERANCE from shading live, at 64 points: around each the
     c = sampled(expression, numpy.concatenate(points), cache).reshape(len(sizes), 5, 64, 3)  # texels baked; of all
     xys = [(q - numpy.floor(q)).T[..., None] for q in qs]  # sizes in one evaluation
-    return [(abs((c[0] * (1 - x) + c[1] * x) * (1 - y) + (c[2] * (1 - x) + c[3] * x) * y - c[4]) > BAKE_TOLERANCE)
+    return [(abs(blended(c, x, y) - c[4]) > BAKE_TOLERANCE)
         .any() for c, (x, y) in zip(c, xys)]
 
 def image_lattice(expression, cache):  # Of a unit of the UV alone, what uv_domain() takes of it whatever its UVs:
@@ -1549,7 +1551,7 @@ def length(vector):
 INSTANCER, IDS = {}, {}  # Of an instancer's levels by its name and their outer ids, its instances' rows by id
 def instanced(name, index):
     k = 2 * INSTANCER[name]
-    return (('INSTANCER', k), ('INSTANCER', k), ('DOT_PRODUCT', ('INSTANCER', k), numpy.full(3, 1 / 3)),
+    return (('INSTANCER', k), ('INSTANCER', k), ('DOT_PRODUCT', ('INSTANCER', k), WEIGHTS['VECTOR']),
         ('INSTANCER', k + 1))[index]
 
 def instancer(instance):  # Its instancer attributes, float4 each: each level of geometry nodes' instances, from the
@@ -1825,9 +1827,11 @@ def severed(socket, groups):
     if node.type == 'SHADERTORGB': return bool(skipped(node, value=True))
     index = [*node.outputs].index(link.from_socket) if node.type in ('GROUP', 'GROUP_INPUT') else 0
     if node.type == 'GROUP_INPUT': return bool(groups) and severed(groups[-1].inputs[index], groups[:-1])
-    inner = node.type == 'GROUP' and node.node_tree and next((inner for inner in node.node_tree.nodes if inner.type
-        == 'GROUP_OUTPUT' and inner.is_active_output), None)
+    inner = node.type == 'GROUP' and node.node_tree and inside_of(node)
     return bool(inner) and severed(inner.inputs[index], (*groups, node))
+
+def inside_of(node): return next((inner for inner in node.node_tree.nodes if inner.type == 'GROUP_OUTPUT'
+    and inner.is_active_output), None)
 
 def point_of(node, value, default=('GENERATED',)):  # A texture node's point: its vector input's value where linked
     return value if fed(node.inputs[0], SIDE['groups']) else default
@@ -1835,9 +1839,7 @@ def point_of(node, value, default=('GENERATED',)):  # A texture node's point: it
 # Of a noise texture node of 1D to 4D points, at the generated point without a vector, as Cycles': its fractal, the
 # type of which the renderer numbers, at the point distorted by signed noise, for its color also at two offsets
 def noise(node, inputs, index):
-    get, dimensions = dict(zip((socket.name for socket in node.inputs if socket.enabled), inputs)).get, \
-        int(node.noise_dimensions[0])
-    point, w = (vector(get('W'), 0, 0), 0) if dimensions == 1 else (point_of(node, get('Vector')), get('W', 0))
+    get, dimensions, point, w = placed_by(node, inputs, node.noise_dimensions)
     kind = 'UNNORMALIZED' if node.noise_type == 'FBM' and not node.normalize else node.noise_type
     kind = ('FBM', 'UNNORMALIZED', 'MULTIFRACTAL', 'HETERO_TERRAIN', 'HYBRID_MULTIFRACTAL',
         'RIDGED_MULTIFRACTAL').index(kind)
@@ -1860,9 +1862,7 @@ def white_noise(node, inputs, index):
 # point without a vector, normalized by the farthest distance its metric makes; or its distance to edges or n-sphere
 # radius
 def voronoi(node, inputs, index):
-    get = dict(zip((socket.name for socket in node.inputs if socket.enabled), inputs)).get
-    dimensions = int(node.voronoi_dimensions[0])
-    point, w = (vector(get('W'), 0, 0), 0) if dimensions == 1 else (point_of(node, get('Vector')), get('W', 0))
+    get, dimensions, point, w = placed_by(node, inputs, node.voronoi_dimensions)
     metric = 0 if dimensions == 1 else ('EUCLIDEAN', 'MANHATTAN', 'CHEBYCHEV', 'MINKOWSKI').index(node.distance)
     feature = ('F1', 'F2', 'SMOOTH_F1', 'DISTANCE_TO_EDGE', 'N_SPHERE_RADIUS').index(node.feature)
     farthest = ('POWER', dimensions, ('DIVIDE', 1, get('Exponent'))) if metric == 3 else (dimensions ** 0.5,
@@ -1875,9 +1875,14 @@ def voronoi(node, inputs, index):
         get('Roughness', 0), get('Lacunarity', 0)), vector(farthest, ('MULTIPLY', w, get('Scale')), dimensions))
     return ('DIVIDE', value, get('Scale')) if output > 1 else value
 
+def placed_by(node, inputs, dimensions):
+    get = dict(zip((socket.name for socket in node.inputs if socket.enabled), inputs)).get
+    return get, int(dimensions[0]), *((vector(get('W'), 0, 0), 0) if dimensions == '1D' else (point_of(node,
+        get('Vector')), get('W', 0)))
+
 def magic(node, inputs, index):  # Of a magic texture node at the generated point without a vector, as Cycles'
     color = 'MAGIC', point_of(node, inputs[0]), vector(inputs[1], node.turbulence_depth, inputs[2])
-    return ('DOT_PRODUCT', color, numpy.full(3, 1 / 3)) if index else color
+    return ('DOT_PRODUCT', color, WEIGHTS['VECTOR']) if index else color
 
 def brick(node, inputs, index):  # Of a brick texture node at the generated point without a vector, as Cycles'
     p, color1, color2, mortar, scale, size, smooth, bias, width, height = inputs
@@ -1886,12 +1891,13 @@ def brick(node, inputs, index):  # Of a brick texture node at the generated poin
     tint, factor = ('DOT_PRODUCT', f, numpy.eye(3)[0]), ('DOT_PRODUCT', f, numpy.eye(3)[1])
     return factor if index else mix(mix(color1, color2, tint), mortar, factor)
 
+eased = lambda t: ('MULTIPLY', ('MULTIPLY', t, t), ('SUBTRACT', 3, ('MULTIPLY', t, 2)))
 def gradient(node, inputs, index):  # Of a gradient texture node at the generated point without a vector, as Cycles'
     p = point_of(node, inputs[0])
     x, y = ('DOT_PRODUCT', p, numpy.eye(3)[0]), ('DOT_PRODUCT', p, numpy.eye(3)[1])
     r = 'MAXIMUM', ('SUBTRACT', 0.999999, length(p)), 0
     return clamp({'LINEAR': x, 'QUADRATIC': ('MULTIPLY', ('MAXIMUM', x, 0), ('MAXIMUM', x, 0)),
-        'EASING': ('MULTIPLY', ('MULTIPLY', clamp(x), clamp(x)), ('SUBTRACT', 3, ('MULTIPLY', clamp(x), 2))),
+        'EASING': eased(clamp(x)),
         'DIAGONAL': ('MULTIPLY', ('ADD', x, y), 0.5),
         'RADIAL': ('ADD', ('DIVIDE', ('ARCTAN2', y, x), 2 * math.pi), 0.5), 'SPHERICAL': r,
         'QUADRATIC_SPHERE': ('MULTIPLY', r, r)}[node.gradient_type])
@@ -2104,7 +2110,7 @@ NODES = {'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs
         else read if node.attribute_type == 'GEOMETRY' and (read := grid(node.attribute_name, ('color', 'color',
         'float', 'alpha')[index])) is not None
         else (('VERTEX_COLOR',), ('VERTEX_COLOR',), ('DOT_PRODUCT', ('VERTEX_COLOR',),
-        numpy.full(3, 1 / 3)), ('VERTEX_ALPHA',))[index] if node.attribute_type == 'GEOMETRY' and any(
+        WEIGHTS['VECTOR']), ('VERTEX_ALPHA',))[index] if node.attribute_type == 'GEOMETRY' and any(
         node.attribute_name in mesh.color_attributes for mesh in bpy.data.meshes) else resolve(node.outputs[index]),
     'VOLUME_INFO': lambda node, inputs, index: grid(('color', 'density', 'flame', 'temperature')[index],  # A fluid
         'color' if index == 0 else 'float') or 0,  # domain's grids by name; 0 elsewhere
@@ -2653,7 +2659,7 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
                 if operands[0] not in attributes and not colored: refused(f"getattribute of '{operands[0]}'")
                 values[args[0]], values[args[2]] = 1, attributes[operands[0]] if operands[0] in attributes else (
                     'VERTEX_COLOR',) if kinds[2] in TRIPLES else ('DOT_PRODUCT', ('VERTEX_COLOR',),
-                    numpy.full(3, 1 / 3))
+                    WEIGHTS['VECTOR'])
             elif (op == 'matrix' or op == 'assign' and kinds[0] == 'matrix' and not isinstance(operands[0], Entries)) \
                     and not any(isinstance(o, str) for o in operands):  # Of 16 values, or 1 on its diagonal
                 values[args[0]] = Entries(operands if len(operands) == 16 else [operands[0] if k % 5 == 0 else 0.0
@@ -2945,7 +2951,7 @@ def resolve(socket, groups=()):
         value = ([resolve(passed.from_socket, groups) for passed in node.internal_links if passed.to_socket == output]
             or [resolve(output)])[0]
     elif node.type == 'GROUP':
-        inner = next(inner for inner in node.node_tree.nodes if inner.type == 'GROUP_OUTPUT' and inner.is_active_output)
+        inner = inside_of(node)
         value = resolve(inner.inputs[index], (*groups, node))
     elif node.type in NODES:
         inputs = [resolve(input, groups) for input in node.inputs if input.enabled]
@@ -3349,7 +3355,7 @@ def grid(name, kind):  # Of the domain or volume shaded, its grid of that name, 
     # A vector grid's components; a domain's color interpolated, then unpremultiplied
     color = vector(*reads) if len(reads) == 3 else vector(*(('DIVIDE', read, reads[3]) for read in reads[:3]))
     alpha = reads[3] if len(reads) == 4 else 1
-    return alpha if kind == 'alpha' else color if kind == 'color' else ('DOT_PRODUCT', color, numpy.full(3, 1 / 3))
+    return alpha if kind == 'alpha' else color if kind == 'color' else ('DOT_PRODUCT', color, WEIGHTS['VECTOR'])
 # A shader socket's closures as Cycles keeps them: each (its weight, its surface), a Mix Shader's sides weighed by
 # 1 - factor and factor, its factor clamped, an Add Shader's both kept; no shader, an emission and a holdout none, as
 # the surface's own emission stands
@@ -3363,7 +3369,7 @@ def closures(socket, groups=(), weight=1):
     if node.mute: return next((closures(passed.from_socket, groups, weight) for passed in node.internal_links
         if passed.to_socket == output), [])
     if node.type == 'GROUP':
-        inner = next(inner for inner in node.node_tree.nodes if inner.type == 'GROUP_OUTPUT' and inner.is_active_output)
+        inner = inside_of(node)
         return closures(inner.inputs[[*node.outputs].index(output)], (*groups, node), weight)
     if node.type == 'MIX_SHADER':
         factor = clamp(resolve(node.inputs[0], groups))
@@ -4833,7 +4839,7 @@ class Flex(bpy.types.RenderEngine):
                     shaped = 'LESS_THAN', edge, cosine
                     if light.spot_blend:
                         t = clamp(('MULTIPLY', ('SUBTRACT', cosine, edge), 1 / ((1 - edge) * light.spot_blend)))
-                        shaped = 'MULTIPLY', ('MULTIPLY', t, t), ('SUBTRACT', 3, ('MULTIPLY', t, 2))
+                        shaped = eased(t)
                 if light.type == 'AREA' and light.spread < math.pi:
                     cosine = 'DOT_PRODUCT', ('INCOMING',), -z
                     half = (light.spread or SPREAD_ZERO) / 2
