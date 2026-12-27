@@ -38,7 +38,7 @@ __device__ __forceinline__ uint3 launchDimensions() {
 #endif
 constexpr float PI = 3.14159265f;
 constexpr float INV_PI = 0.3183098861837907f;
-#if defined(STANDIN) || !defined(NATIVE)
+#if defined(STANDIN) || defined(BDPT_MODULE)
 #define SHADE_INLINE __noinline__
 #else
 #define SHADE_INLINE __forceinline__
