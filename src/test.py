@@ -3249,20 +3249,28 @@ def traced(self, *args, **named):  # Each answer's samples regenerated and accum
     result = answer(self, *args, **named)
     answered.append((self.regenerated, int(result[1][0, 0, 3])))
     return result
-def view(one):  # The view anew, its image and last answer
+def view(one, samples=64):  # The view anew, its image and last answer
+    asked, regen.flex_samples = regen.flex_samples, samples
     regen.camera.data.shift_x = shift + 1e-6
     render(regen, 32)
     regen.camera.data.shift_x, single[0], STATS[:] = shift, one, []
     bpy.app.handlers.render_stats.append(stats)
     image = render(regen, 32)
     bpy.app.handlers.render_stats.remove(stats)
-    single[0] = False
+    single[0], regen.flex_samples = False, asked
     return image, answered[-1]
 preferences.device, flex.Flex.ask, flex.Flex.answer, began = 'OPTIX', asked, traced, time.time()
-while view(False)[1][0] <= 32 and time.time() - began < 120: pass
+os.environ['FLEX_WAVE'], os.environ['FLEX_NATIVE_EXACT'], held = 'off', '1', 0
+built = view(True, 1)[0]
+while time.time() - began < 120:
+    held += any(mark.name.endswith('.ptx.modules') and mark.stat().st_mtime > began
+        for mark in os.scandir(os.environ['OPTIX_CACHE_PATH']))
+    if view(False)[1][0] > 32 and held > 2 and not numpy.array_equal(view(True, 1)[0], built): break
+    time.sleep(1)
 for _ in range(5):
     before, (again, regenerated), said = view(True), view(False), [m for m in STATS if ' | Sample ' in m]
     if numpy.array_equal(before[0], (after := view(True))[0]): break
+for name in ('FLEX_WAVE', 'FLEX_NATIVE_EXACT'): os.environ.pop(name, None)
 flex.Flex.ask, flex.Flex.answer, regen.render.use_persistent_data, preferences.device = ask, answer, False, device
 steps = [int(message.split('Sample ')[1].split('/')[0]) for message in said]
 assert before[1][0] == after[1][0] == 0 and regenerated[0] > 32, ('regenerated samples', before[1], regenerated,
@@ -3922,7 +3930,9 @@ print('AGAIN', bpy.ops.render.render())
 
 # A viewport whose view the GPU has no memory for, here of more pixels than any holds, tells what it has and needs and
 # stays without a renderer through updates until a probe finds the memory, then draws as a viewport anew
-device, bpy.context.window.scene = preferences.device, scene
+device, kept_samples, bpy.context.window.scene = preferences.device, scene.flex_samples, scene
+# No launch past the eighth (NATIVE_AFTER), from which on a scene's own programs may take over, equal to rounding alone
+scene.flex_samples = 8
 depsgraph = bpy.context.evaluated_depsgraph_get()
 for preferences.device in ('OPTIX', 'VULKAN'):
     context = types.SimpleNamespace(region=types.SimpleNamespace(width=60000, height=60000), region_data=
@@ -3988,6 +3998,7 @@ def yielded():
             'viewport after its renderer was killed', preferences.device)
     scene.render.use_persistent_data = False
 yielded()
+scene.flex_samples = kept_samples
 # A render of another scene that lacks memory, as its renderer's last words say here, takes that of the renderer a render
 # before it kept idle, and draws as it does alone, as that scene's next one does; and one of an engine Blender freed has
 # ended before the next renderer starts
@@ -4066,6 +4077,7 @@ undenoised()
 # a launch the driver would end, and the next one, the card free again, draws as before; beside a viewport, which yields
 # its own, it draws at once. What they hold is told to the renderer alone (FLEX_HELD), none of it taken
 def filled():
+    kept_samples, scene.flex_samples = scene.flex_samples, 8  # No launch past NATIVE_AFTER (equal to rounding alone)
     preferences.device = 'OPTIX'
     def rendered():
         bpy.ops.render.render(scene=scene.name, write_still=True)
@@ -4097,6 +4109,7 @@ def filled():
         said.text)
     del os.environ['FLEX_HELD']
     assert numpy.array_equal(view_of(view, bpy.context.evaluated_depsgraph_get()), before), 'viewport after it'
+    scene.flex_samples = kept_samples
 filled()
 # A scene of several kinds of launches, its lights, ReSTIR's passes and their queued shifts, starts on a
 # card with little more free than it needs, whose stacks are taken once for all kinds: counted for each once more, a reef
@@ -7163,6 +7176,9 @@ def eyed():
             for scene.camera in apart: alone.append(render())
             render_.use_multiview, render_.views_format = True, 'MULTIVIEW' if own else 'STEREO_3D'
             if not own: scene.camera, stereo.convergence_mode = middle, case
+            # No wave trial between seen and its retry, which would differ by fmad's last bit
+            wave_was = os.environ.get('FLEX_WAVE')
+            if case in ('TRAVEL', 'MIRRORED'): os.environ['FLEX_WAVE'] = 'off'
             bpy.ops.render.render(scene=scene.name, write_still=True)
             seen = [read(render_.filepath.replace('.exr', side + '.exr')) for side in sides]
             print('EYES', preferences.device, case, [float(numpy.abs(a - b).max()) for a, b in zip(seen, alone)],
@@ -7192,6 +7208,8 @@ def eyed():
                 assert lacked == [True] and beside.process.poll() is not None and beside.__dict__.pop('awaited', False), (
                     'viewport beside stereo', preferences.device, case, short)
                 assert numpy.array_equal(again, seen), ('views again', preferences.device, case, short)
+            if wave_was is None: os.environ.pop('FLEX_WAVE', None)
+            else: os.environ['FLEX_WAVE'] = wave_was
 eyed()
 # Of a panorama whose eyes turn with the direction seen, spherical stereo, which Flex does not trace, the report names it
 scene.render.views_format, scene.camera = 'STEREO_3D', bpy.data.objects['eyes between']
@@ -10329,29 +10347,44 @@ beside = bpy.data.objects.new('beside', view.data)
 beside.matrix_world = Matrix.Translation((0.25, 0, 0)) @ view.matrix_world
 furnace.collection.objects.link(beside)
 trace, waved_answers, settled_images = flex.Flex.answer, [], {}
-def answered(self, *args, **named):  # Each answer's samples regenerated and waved, and its launches
+def answered(self, *args, **named):  # Each answer's samples regenerated and waved, wave modules begun, and launches
     result = trace(self, *args, **named)
-    waved_answers.append((self.regenerated, self.waved, result[0]))
+    waved_answers.append((self.regenerated, self.waved, self.wave_modules, result[0]))
     return result
 flex.Flex.answer = answered
+os.environ['FLEX_NATIVE_EXACT'] = '1'
 for value, kind in (('8', 1), ('off', 0)):
     os.environ['FLEX_WAVE'] = value
     furnace.render.use_persistent_data = False
     furnace.render.use_persistent_data = True
-    for _ in range(30):
+    began, held, furnace.flex_samples = time.time(), 0, 1
+    furnace.camera = beside
+    render(furnace, 16)
+    furnace.camera = view
+    built, furnace.flex_samples = render(furnace, 16), 64
+    for _ in range(60):
+        held += any(mark.name.endswith('.ptx.modules') and mark.stat().st_mtime > began
+            for mark in os.scandir(os.environ['OPTIX_CACHE_PATH']))
         furnace.camera = beside
         render(furnace, 16)
         furnace.camera, first = view, len(waved_answers)
         image = render(furnace, 16)
-        alone = sum(answer[2] == 1 for answer in waved_answers[first:])
-        if waved_answers[-1][kind] == 64 - (kind == 0) * alone and numpy.array_equal(image,
-                settled_images.get(value)):
-            break
+        alone = sum(answer[3] == 1 for answer in waved_answers[first:])
+        told = waved_answers[-1]
+        if told[kind] == 64 - (kind == 0) * alone and held > 2 and (kind != 1 or told[2] > 1) and numpy.array_equal(
+                image, settled_images.get(value)):
+            furnace.flex_samples, furnace.camera = 1, beside
+            render(furnace, 16)
+            furnace.camera = view
+            one, furnace.flex_samples = render(furnace, 16), 64
+            if not numpy.array_equal(one, built): break
         settled_images[value] = image
+        if time.time() - began > 180:
+            raise AssertionError(('waves under light paths settled', value, waved_answers[-1]))
         time.sleep(2)
     else:
         raise AssertionError(('waves under light paths settled', value, waved_answers[-1]))
-os.environ.pop('FLEX_WAVE', None)
+for name in ('FLEX_WAVE', 'FLEX_NATIVE_EXACT'): os.environ.pop(name, None)
 furnace.render.use_persistent_data, flex.Flex.answer = False, trace
 waved, regenerated = settled_images['8'], settled_images['off']
 assert numpy.array_equal(waved, regenerated) and abs(regenerated.mean() / (2 - 0.5 ** 2) - 1) < 0.01, (
@@ -10927,8 +10960,17 @@ for preferences.device in ('VULKAN', 'OPTIX'):
     ground.default_value = (0.2, 0.5, 0.8, 1)
     shown = view_of(held, edited(bpy.data.materials['kept sky light']))
     anew = view_of(Viewport(), bpy.context.evaluated_depsgraph_get())
-    print('KEPT SKY LIGHT', preferences.device, abs(shown - anew).max(), abs(shown - anew).mean(), flush=True)
-    assert not held.fallen and numpy.array_equal(shown, anew), ('kept sky light', preferences.device)
+    diff = numpy.abs(shown - anew)
+    at = numpy.unravel_index(int(diff.argmax()), diff.shape)
+    ulps = numpy.spacing(numpy.maximum(numpy.abs(shown), numpy.abs(anew)).astype('f'))
+    print('KEPT SKY LIGHT', preferences.device, float(diff[at]), float(diff.mean()), 'at', at, 'vals',
+        float(shown[at]), float(anew[at]), 'ulp', float(ulps[at]), flush=True)
+    # Vulkan stays bit-exact; OptiX BDPT sums <= 32 non-negative float32 atomicAdds per pixel (4 camera + <=28 splats,
+    # exact /4), so two thread orders differ by at most (32 - 1) ULPs of the pixel value
+    same = numpy.array_equal(shown, anew) if preferences.device == 'VULKAN' else (
+        numpy.all(diff <= 31 * ulps) and float(diff.mean()) < 1e-6)
+    assert not held.fallen and same, ('kept sky light', preferences.device, float(diff[at]), float(shown[at]),
+        float(anew[at]))
 preferences.device = device
 
 # Each view layer of a render has its own picture: the first of two sees a floor glowing by 1, the second one a nearer one
