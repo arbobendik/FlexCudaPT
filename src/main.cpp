@@ -965,7 +965,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     unsigned running = 0; // Samples in the running sums
 #ifndef VK_VERSION_1_0
     CUdeviceptr whole = 0;
-    CUfunction folds;
+    CUfunction folds, joins;
     bool roomy = true;
 #else
     std::vector<float> whole;
@@ -1080,6 +1080,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     CHECK(cuModuleLoadData(&gatherModule, build_gather_ptx));
     CHECK(cuModuleGetFunction(&gather, gatherModule, "gather"));
     CHECK(cuModuleGetFunction(&folds, gatherModule, "fold"));
+    CHECK(cuModuleGetFunction(&joins, gatherModule, "join"));
     CUdeviceptr gatherPartings; // Where it finds the partings' sums, none without dispersive glass
     CHECK(cuModuleGetGlobal(&gatherPartings, nullptr, gatherModule, "gatherPartings"));
     CHECK(cuModuleGetGlobal(&passScene, nullptr, gatherModule, "gatherScene"));
@@ -2338,11 +2339,27 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             history = true;
             denoising = false;
         }
+#ifndef VK_VERSION_1_0
+        const bool joined = !denoise && parted && freeMemory() > pixels * sizeof(float4) + (size_t(256) << 20);
+        if (joined) { // On the card, else below
+            const CUdeviceptr light = allocate(pixels * sizeof(float4));
+            const float4* const partings = scene.accumulation + planes * pixels;
+            const unsigned count = pixels;
+            const float samples = scene.sample;
+            void* const arguments[] = {&scene.accumulation, (void*)&partings, (void*)&light, (void*)&count,
+                (void*)&samples};
+            CHECK(cuLaunchKernel(joins, (count + 255) / 256, 1, 1, 256, 1, 1, 0, nullptr, (void**)arguments, nullptr));
+            CHECK(cuMemcpyDtoH(sums, light, pixels * sizeof(float4)));
+            release(light);
+        } else
+#else
+        const bool joined = false;
+#endif
         if (denoise) CHECK(cuMemcpyDtoH(sums, result, shown * sizeof(float4)));
         else read_sums(sums, 0, 4 * shown);
         if (std::lock_guard guard(stacking); true) stacks_held = stacks; // Their launches ended well
-        if (!denoise) join(sums);
-        else for (size_t i = 0; i < shown; ++i) sums[i] = {sums[i].x * done, sums[i].y * done,
+        if (!denoise && !joined) join(sums);
+        else if (denoise) for (size_t i = 0; i < shown; ++i) sums[i] = {sums[i].x * done, sums[i].y * done,
             sums[i].z * done, float(done)};
         if (view.film) {
             std::vector<float> clear(pixels);
