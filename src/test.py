@@ -9897,6 +9897,25 @@ for preferences.device in ('OPTIX', 'VULKAN'):
         preferences.device)
 scene.render.use_motion_blur, preferences.device = False, device
 
+# The dispersive sphere half matte under a coat, white: it reads less light the higher its index, so per channel it is
+# due FK's weights' mean by wavelength of what it reads without dispersion at the index there, a cubic through four:
+# within 0.006, 5 SD of one image's channel; a coat's share at the d line's index for all reads 0.02 too dark in blue,
+# which alone turns the row, as red and green lie within the mark by it too
+bpy.context.window.scene = scene = bpy.data.scenes['dispersion']
+for name, value in (('Transmission Weight', 0.5), ('Coat Weight', 1), ('Transmission Dispersion Abbe Number', 2)):
+    spread.inputs[name].default_value = value
+scene.flex_restir, indices = False, (1.34, 1.5, 1.7, 2.03)
+n = 1.5 + 0.5 / 2 / 1.90962409973144531 * (1 / lengths ** 2 - 2.89662933349609375)
+for preferences.device in ('OPTIX', 'VULKAN'):
+    spread.inputs['Transmission Dispersion Scale'].default_value, read = 0, []
+    for spread.inputs['IOR'].default_value in indices: read.append(render()[covered].mean())
+    due = numpy.polyval(numpy.polyfit(indices, read, 3), n) @ weights / weights.sum(0)
+    spread.inputs['IOR'].default_value, spread.inputs['Transmission Dispersion Scale'].default_value = 1.5, 1
+    seen = render()[covered].mean(0)
+    print('COATED DISPERSION', preferences.device, seen, 'due', due, 'at', indices, read, flush=True)
+    assert numpy.allclose(seen, due, rtol=0.006), ('coated dispersion', preferences.device)
+preferences.device = device
+
 # The interim stand-in on content, a baked texture, an image world and a fog volume: a UI viewport's first frame from
 # an empty OptiX cache, where the stand-in of the scene's own op set renders while its own module compiles, matches the
 # headless one's mean within 4 errors, its spread measured from 8 more frames' 4-sample increments
