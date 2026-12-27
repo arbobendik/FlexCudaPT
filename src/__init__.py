@@ -5567,14 +5567,17 @@ class FlexPreferences(bpy.types.AddonPreferences):  # The API the renderer trace
             button.enabled = key in runnable
             button.prop_enum(self, 'device', key)
 
-class RENDER_PT_flex(bpy.types.Panel):  # Render properties of the Flex engine, the viewport's and renders' below
-    bl_label = 'Flex'
+class Below:  # What Flex's own panels share: drawn under Flex, where the context has what they show
     bl_space_type = 'PROPERTIES'
     bl_region_type = 'WINDOW'
-    bl_context = 'render'
+    shown = 'engine'  # Which it always has
 
     @classmethod
-    def poll(cls, context): return context.engine == Flex.bl_idname
+    def poll(cls, context): return context.engine == Flex.bl_idname and getattr(context, cls.shown)
+
+class RENDER_PT_flex(Below, bpy.types.Panel):  # Render properties of the Flex engine, the viewport's and renders' below
+    bl_label = 'Flex'
+    bl_context = 'render'
 
     def draw(self, context):
         self.layout.prop(context.scene.render, 'film_transparent', text='Transparent Background')
@@ -5633,14 +5636,10 @@ class RENDER_PT_flex_render(Sampling, bpy.types.Panel):
     bl_label = 'Render'
     viewport = False
 
-class DATA_PT_flex_light(bpy.types.Panel):  # A light's settings the engine reads, of its type
+class DATA_PT_flex_light(Below, bpy.types.Panel):  # A light's settings the engine reads, of its type
     bl_label = 'Light'
-    bl_space_type = 'PROPERTIES'
-    bl_region_type = 'WINDOW'
     bl_context = 'data'
-
-    @classmethod
-    def poll(cls, context): return context.engine == Flex.bl_idname and context.light
+    shown = 'light'
 
     def draw(self, context):
         light = context.light
@@ -5684,14 +5683,9 @@ class DATA_PT_flex_lens(bpy.types.Panel):  # A panorama's or custom camera's set
                 }.get(camera.panorama_type, ()):
             self.layout.prop(camera, name)
 
-class OBJECT_PT_flex_visibility(bpy.types.Panel):  # An object's visibility the engine reads
+class OBJECT_PT_flex_visibility(Below, bpy.types.Panel):  # An object's visibility the engine reads
     bl_label = 'Visibility'
-    bl_space_type = 'PROPERTIES'
-    bl_region_type = 'WINDOW'
-    bl_context = 'object'
-
-    @classmethod
-    def poll(cls, context): return context.engine == Flex.bl_idname and context.object
+    bl_context = shown = 'object'
 
     def draw(self, context):
         self.layout.use_property_split = True
@@ -5702,14 +5696,9 @@ class OBJECT_PT_flex_visibility(bpy.types.Panel):  # An object's visibility the 
         rays.prop(context.object, 'visible_camera', text='Camera')
         rays.prop(context.object, 'visible_shadow', text='Shadow')
 
-class WORLD_PT_flex(bpy.types.Panel):  # The world's settings of the Flex engine
+class WORLD_PT_flex(Below, bpy.types.Panel):  # The world's settings of the Flex engine
     bl_label = 'Flex'
-    bl_space_type = 'PROPERTIES'
-    bl_region_type = 'WINDOW'
-    bl_context = 'world'
-
-    @classmethod
-    def poll(cls, context): return context.engine == Flex.bl_idname and context.world
+    bl_context = shown = 'world'
 
     def draw(self, context):
         self.layout.use_property_split = True
