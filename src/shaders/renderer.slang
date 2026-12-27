@@ -2600,24 +2600,7 @@ struct VkScene : IScene {
 #endif
 };
 
-// Pixel coordinates a camera sees a position at
-float2 project(Camera camera, Projection projection, float3 position, uint3 size) {
-    const float3 d = position - camera.origin;
-    if (PANORAMIC(projection) && projection.type == CUSTOM_CAMERA) return float2(-1, -1); // None to reproject
-    if (PANORAMIC(projection)) {
-        const float2 uv = unpanorama(projection, local(camera, d));
-        return float2((uv.x - projection.shift[0]) * size.x, (1 - uv.y + projection.shift[1]) * size.y);
-    }
-    if (camera.lens.ortho != 0)
-        return float2((1 + dot(d - camera.z, camera.x) / dot(camera.x, camera.x)) * 0.5f * size.x,
-            (1 - dot(d - camera.z, camera.y) / dot(camera.y, camera.y)) * 0.5f * size.y);
-    // d = (x * u + y * v + z) * s, det = dot(cross(x, y), z)
-    // depth = dot(cross(x, y), d) = s * det, dot(cross(d, y), z) = u * s * det, dot(cross(x, d), z) = v * s * det
-    // => u = dot(cross(d, y), z) / depth, v = dot(cross(x, d), z) / depth
-    const float depth = dot(cross(camera.x, camera.y), d);
-    return float2((1 + dot(cross(d, camera.y), camera.z) / depth) * 0.5f * size.x,
-        (1 - dot(cross(camera.x, d), camera.z) / depth) * 0.5f * size.y);
-}
+#include "project.h"
 
 
 // A texel of the bake the frame numbers, its top bit the pass: the albedo the program's surface takes there
