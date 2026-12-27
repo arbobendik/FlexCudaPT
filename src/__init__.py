@@ -161,6 +161,7 @@ UNFILTERED = (0, 3, 4, 6, 8, 9, 10, 11, 12, 15, 16, 17, 18)
 # Of those and the volume's emission after them, the ones a varying medium reads at points inside, which have no UV:
 # absorption, density, scattering color and emission, shaded live and never baked over UV space
 LIVE = (10, 11, 12, 19)
+LAYERS = None, 0, 0, 0, 0
 # Albedo, metallic, roughness, emissive, its strength, transparency and ior per shader node, each the name of an input
 # or a constant; an ior of 1 reflects nothing specularly, as Cycles' diffuse shaders. Volume shaders on surfaces
 # reflect nothing, and rays pass through a portal without a position or direction; any other shader is diffuse. The
@@ -172,12 +173,12 @@ SHARES = {'Alpha', 'Metallic', 'Roughness', 'Transmission Weight', 'Subsurface W
 SHADERS = {'BSDF_PRINCIPLED': ('Base Color', 'Metallic', 'Roughness', 'Emission Color', 'Emission Strength',
         'Transmission Weight', 'IOR'), 'BSDF_METALLIC': ('Base Color', 1, 'Roughness', 0, 0, 0, 1.5),
     'EEVEE_SPECULAR': ('Base Color', 0, 'Roughness', 'Emissive Color', 1, 'Transparency', 1.5),
-    **dict.fromkeys(('PRINCIPLED_VOLUME', 'VOLUME_ABSORPTION', 'VOLUME_SCATTER', 'VOLUME_COEFFICIENTS'),
-        (0, 0, 1, 0, 0, 0, 1)), 'BSDF_RAY_PORTAL': ('Color', 0, 0, 0, 0, 1, 1),
+    **dict.fromkeys(('PRINCIPLED_VOLUME', 'VOLUME_ABSORPTION', 'VOLUME_SCATTER', 'VOLUME_COEFFICIENTS',
+        'BSDF_TRANSLUCENT', 'BSDF_SHEEN'), (0, 0, 1, 0, 0, 0, 1)),
+    **dict.fromkeys(('BSDF_RAY_PORTAL', 'BSDF_TRANSPARENT'), ('Color', 0, 0, 0, 0, 1, 1)),
     'BSDF_GLOSSY': ('Color', 1, 'Roughness', 0, 0, 0, 1.5), 'BSDF_GLASS': ('Color', 0, 'Roughness', 0, 0, 1, 'IOR'),
-    'BSDF_REFRACTION': ('Color', 0, 'Roughness', 0, 0, 1, 'IOR'), 'BSDF_TRANSPARENT': ('Color', 0, 0, 0, 0, 1, 1),
+    'BSDF_REFRACTION': ('Color', 0, 'Roughness', 0, 0, 1, 'IOR'),
     'EMISSION': (0, 0, 1, 'Color', 'Strength', 0, 1), 'BACKGROUND': (0, 0, 1, 'Color', 'Strength', 0, 1),
-    'BSDF_TRANSLUCENT': (0, 0, 1, 0, 0, 0, 1), 'BSDF_SHEEN': (0, 0, 1, 0, 0, 0, 1),
     'SUBSURFACE_SCATTERING': ('Color', 0, 'Roughness', 0, 0, 0, 'IOR')}
 # Absorption color, density and scattering color per volume shader node; any other absorbs and scatters nothing
 VOLUMES = {'VOLUME_ABSORPTION': ('Color', 'Density', 0), 'VOLUME_SCATTER': (1, 'Density', 'Color'),
@@ -3149,7 +3150,7 @@ def resolve(socket, groups=()):
         # Its diffuse's roughness after a coat, hair, velvet, toon and dispersion or none, where it has a diffuse
         rough = get('Roughness' if node.type == 'BSDF_DIFFUSE' else 'Diffuse Roughness')
         if nonzero(rough) and nonzero(fold(('MULTIPLY', ('SUBTRACT', 1, metallic), ('SUBTRACT', 1, transparency)))):
-            value += [None, 0, 0, 0, 0][len(value) - 19:] + [rough]
+            value += [*LAYERS[len(value) - 19:], rough]
         sss_parts = None
         if nonzero(sss_share) and nonzero(fold(('SUBTRACT', 1, sss_share))):
             bright = ('MULTIPLY', factor, 2)
@@ -3221,7 +3222,7 @@ def resolve(socket, groups=()):
                 shares = [(1, row + [None][len(row) - 19:] + [0, 0, 0, ('THIN', -1)])]
             diffuse = part(('MULTIPLY', color, ('SUBTRACT', 1, through)), 0, roughness, 0, ior, tint, bright,
                 translucent=nonzero(within) and ('TRANSLUCENT', ('MULTIPLY', color, through)) or 0)
-            if nonzero(rough): diffuse += [None, 0, 0, 0, 0][len(diffuse) - 19:] + [rough]  # On both sides
+            if nonzero(rough): diffuse += [*LAYERS[len(diffuse) - 19:], rough]  # On both sides
             for share, side in ((r, part(mirror, 1, roughness, 0, 1, 1, 1)), (('SUBTRACT', 1, passing), diffuse),
                     (metallic, part(color, 1, roughness, 0, 1, tint, bright)), (solid, value)):  # Each over those
                 # before it by its share
@@ -3231,7 +3232,7 @@ def resolve(socket, groups=()):
                 row = [x if x is y else mix(x, y, share) for x, y in zip(row, side)]
             SIDE['parts'], value = shares, row + value[len(row):]
             if len(shares[0][1]) > 23 and not (len(value) > 23 and marks(value[23], 'DISPERSION')):  # As a whole a sheet too, where rough, so as to ask for no code of rough glass
-                value += [None, 0, 0, 0, 0][len(value) - 19:]
+                value += LAYERS[len(value) - 19:]
                 value[23] = 'THIN', -1
     if hasattr(output, 'default_value') and animated(output): value = 'ANIMATED', value  # As of a value node
     if socket.type in ('VALUE', 'BOOLEAN') and output.type in WEIGHTS: return 'DOT_PRODUCT', value, WEIGHTS[output.type]
@@ -4406,17 +4407,16 @@ class Flex(bpy.types.RenderEngine):
             if nonzero(surface[2]): surface = [*surface[:2], ('METAL', surface[2]), *surface[3:]]
             # Its translucent color, sheen and anisotropy only marked: scenes without them run programs that compile
             # them out
-            if len(surface) == 28 and not marks(surface[25], 'COAT'): surface = surface[:25]  # Its coat
-            if len(surface) == 25 and not any(marks(surface[24], name) for name in ('DISPERSION', 'THIN')):
-                surface = surface[:24]  # Its dispersion
-            if len(surface) == 24 and not marks(surface[23], 'TOON'): surface = surface[:23]  # Its toon
-            if len(surface) == 23 and not marks(surface[22], 'VELVET'): surface = surface[:22]  # Its velvet
-            if len(surface) == 22 and not marks(surface[21], 'PHASE'): surface = surface[:21]  # Its phase's asymmetry
-            if len(surface) == 21 and not marks(surface[20], 'HAIR'): surface = surface[:20]  # Its hair too
-            if len(surface) == 20 and not nonzero(surface[19]): surface = surface[:19]  # Its volume's emission too
-            if len(surface) == 19 and not marks(surface[16], 'ANISOTROPIC'): surface = surface[:16]
-            if len(surface) == 16 and not marks(surface[14], 'SHEEN'): surface = surface[:14]
-            if len(surface) == 14 and not marks(surface[13], 'TRANSLUCENT'): surface = surface[:13]
+            for most, k, *names in ((28, 25, 'COAT'),  # Its coat
+                    (25, 24, 'DISPERSION', 'THIN'),  # Its dispersion
+                    (24, 23, 'TOON'),  # Its toon
+                    (23, 22, 'VELVET'),  # Its velvet
+                    (22, 21, 'PHASE'),  # Its phase's asymmetry
+                    (21, 20, 'HAIR'),  # Its hair too
+                    (20, 19),  # Its volume's emission too
+                    (19, 16, 'ANISOTROPIC'), (16, 14, 'SHEEN'), (14, 13, 'TRANSLUCENT')):
+                if len(surface) == most and not (any(marks(surface[k], name) for name in names) if names else
+                        nonzero(surface[k])): surface = surface[:k]
             emit(surface, [], textures, texels, alpha, uses, keys=keyed)
             load = CODES['LOAD']
             # The slots a step reads, by a LOAD or as its operand, and keeps its result in, numbered once per value
