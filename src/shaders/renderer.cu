@@ -1095,31 +1095,7 @@ __device__ __noinline__ float3 triangled(const Scene& scene, const Point& point,
         : vertex[output - 1] - vertex[0];
 }
 #endif
-// Instance of a triangle by its number in the scene's order
-__device__ unsigned owner(const Scene& scene, unsigned number) { return scene.materials[number].hidden >> 1; }
-// Number of an instance's triangle in the scene's order, and the triangle a number names
-__device__ unsigned key(const Scene& scene, unsigned instance, unsigned triangle) {
-    return scene.instances[instance].key + triangle - scene.instances[instance].first;
-}
-__device__ unsigned key(const Scene& scene, Hit hit) { return key(scene, hit.instance, hit.triangle); }
-__device__ Hit owned(const Scene& scene, unsigned key) {
-    const unsigned instance = owner(scene, key);
-    return {scene.instances[instance].first + key - scene.instances[instance].key, instance};
-}
-// Of a triangle of an instance at its barycentrics
-__device__ Point at(const Scene& scene, unsigned instance, unsigned triangle, float s, float t) {
-    const float2* uv = scene.uvs + 3 * triangle;
-    const Corners vertex = corners(scene.vertices, scene.instances[instance], triangle);
-    const float3* generated = scene.generated + 3 * triangle;
-    const float3* object = scene.objects + 3 * triangle;
-    const float4* color = scene.colors + 3 * triangle;
-    return {uv[0].x + (uv[1].x - uv[0].x) * s + (uv[2].x - uv[0].x) * t,
-        uv[0].y + (uv[1].y - uv[0].y) * s + (uv[2].y - uv[0].y) * t,
-        generated[0] + (generated[1] - generated[0]) * s + (generated[2] - generated[0]) * t,
-        object[0] + (object[1] - object[0]) * s + (object[2] - object[0]) * t,
-        color[0] + (color[1] - color[0]) * s + (color[2] - color[0]) * t,
-        vertex.at(s, t), s, t, triangle, instance};
-}
+#include "triangle.h"
 #ifdef EXTENDED
 // A strand segment's point, normal and axis direction in its object, at its uv as hit
 __device__ float3 strandPoint(const Scene& scene, unsigned segment, float2 uv, float3& n, float3& along) {

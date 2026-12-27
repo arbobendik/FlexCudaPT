@@ -19,9 +19,11 @@ build/bluenoise: tools/bluenoise.cpp src/shaders/flexkernels/noise.cpp
 	$(CXX) -std=c++20 -O2 -fopenmp -ffunction-sections -Wl,--gc-sections -Isrc/shaders/flexkernels \
 		-I$(SLANG_PATH)/include $< -o $@
 
+# The helpers that renderer.cu and renderer.slang both include, each header where its functions stood
+SHARED := src/shaders/project.h src/shaders/strand.h src/shaders/triangle.h
 # What the native programs' helper compiles with NVRTC, which it ships: the renderer's source and the headers it reads
 build/native: src/shaders/renderer.cu src/shaders/renderer.h src/shaders/common.h src/shaders/adapter.h \
-	src/shaders/adapter.cuh src/shaders/project.h src/shaders/strand.h \
+	src/shaders/adapter.cuh $(SHARED) \
 	src/shaders/reuse.cuh src/shaders/flexkernels/pathtracer.cuh src/shaders/flexkernels/regen.cuh \
 	src/shaders/flexkernels/wave.cuh src/shaders/flexkernels/bdpt.cuh | $(OPTIX_PATH)/include/optix.h
 	rm -rf $@ && mkdir -p $@/flexkernels
@@ -44,7 +46,7 @@ build/renderer: src/main.cpp src/loader.h src/environment.h src/native.h src/dls
 # The walk's CUDA reads Slang's prelude from the Slang it pins
 PTXFLAGS = -std=c++20 -ptx -arch=compute_75 --use_fast_math -rdc=true -I$(OPTIX_PATH)/include -I$(SLANG_PATH)/include
 SHADER_SOURCES := src/shaders/renderer.cu src/shaders/renderer.h src/shaders/common.h src/shaders/adapter.h \
-	src/shaders/adapter.cuh src/shaders/project.h src/shaders/strand.h \
+	src/shaders/adapter.cuh $(SHARED) \
 	src/shaders/reuse.cuh src/shaders/flexkernels/pathtracer.cuh src/shaders/flexkernels/regen.cuh src/shaders/noise.cu \
 	src/shaders/flexkernels/wave.cuh src/shaders/flexkernels/bdpt.cuh \
 	src/shaders/flexkernels/noise.cuh \
@@ -96,8 +98,8 @@ build/renderer-vulkan: src/main.cpp src/loader.h src/environment.h src/shaders/r
 	$(CXX) -Isrc/vulkan -I$(OPTIX_PATH)/include -Ibuild/vulkan $(CXXFLAGS) -ffp-contract=off $< -o $@ -lvulkan
 
 # Under the name of the PTX, which the host loads; shading fills its program's stack before reading it
-build/vulkan/shaders.h: src/shaders/renderer.slang src/shaders/renderer.h src/shaders/common.h src/shaders/project.h \
-	src/shaders/strand.h src/shaders/flexkernels/pathtracer.slang-module \
+build/vulkan/shaders.h: src/shaders/renderer.slang src/shaders/renderer.h src/shaders/common.h $(SHARED) \
+	src/shaders/flexkernels/pathtracer.slang-module \
 	src/shaders/flexkernels/noise-start.spv src/shaders/flexkernels/noise-sweep.spv \
 	src/shaders/flexkernels/bdpt/pathtracer.slang-module \
 	$(SLANGC)

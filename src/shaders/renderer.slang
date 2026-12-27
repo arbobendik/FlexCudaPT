@@ -972,31 +972,7 @@ Corners corners(float3* vertices, Instance instance, uint triangle) {
 Corners cornerNormals(float3* normals, Instance instance, uint triangle) {
     return Corners(normals + 3 * triangle, instance, true);
 }
-// Instance of a triangle by its number in the scene's order
-uint owner(Scene* scene, uint number) { return scene.materials[number].hidden >> 1; }
-// Number of an instance's triangle in the scene's order, and the triangle a number names
-uint key(Scene* scene, uint instance, uint triangle) {
-    return scene.instances[instance].key + triangle - scene.instances[instance].first;
-}
-uint key(Scene* scene, Hit hit) { return key(scene, hit.instance, hit.triangle); }
-Hit owned(Scene* scene, uint key) {
-    const uint instance = owner(scene, key);
-    return Hit(scene.instances[instance].first + key - scene.instances[instance].key, instance, float2(0, 0));
-}
-// Of a triangle of an instance at its barycentrics
-Point at(Scene* scene, uint instance, uint triangle, float s, float t) {
-    float2* uv = scene.uvs + 3 * triangle;
-    const Corners vertex = corners(scene.vertices, scene.instances[instance], triangle);
-    float3* generated = scene.generated + 3 * triangle;
-    float3* object = scene.objects + 3 * triangle;
-    float4* color = scene.colors + 3 * triangle;
-    return Point(uv[0].x + (uv[1].x - uv[0].x) * s + (uv[2].x - uv[0].x) * t,
-        uv[0].y + (uv[1].y - uv[0].y) * s + (uv[2].y - uv[0].y) * t,
-        generated[0] + (generated[1] - generated[0]) * s + (generated[2] - generated[0]) * t,
-        object[0] + (object[1] - object[0]) * s + (object[2] - object[0]) * t,
-        color[0] + (color[1] - color[0]) * s + (color[2] - color[0]) * t,
-        vertex.at(s, t), s, t, triangle, instance);
-}
+#include "triangle.h"
 // A strand segment's point and normal in its object, at its uv as hit
 float3 strandPoint(Scene* scene, uint segment, float2 uv, out float3 n) {
     const uint code = asuint(uv.y), p = scene.segments[2 * segment];

@@ -39,6 +39,8 @@
 #define SH_XYZ(v) make_float3((v).x, (v).y, (v).z)
 #define SH_CLAMP(x, a, b) fminf(fmaxf(x, a), b)
 #define SH_UNSET // Slang takes no variable read before it may be set
+#define SH_PTR(T) const T*
+#define SH_NEW(T, ...) T{__VA_ARGS__}
 #else
 #define SH_FN
 #define SH_INLINE
@@ -78,6 +80,8 @@
 #define SH_XYZ(v) (v).xyz
 #define SH_CLAMP(x, a, b) clamp(x, a, b)
 #define SH_UNSET = float3(0)
+#define SH_PTR(T) T*
+#define SH_NEW(T, ...) T(__VA_ARGS__)
 #endif
 
 SH_FN float lightPath(SH_CREF(Ray) ray, int output) {
