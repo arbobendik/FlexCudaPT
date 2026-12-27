@@ -11883,6 +11883,38 @@ def rippled_sun():
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 rippled_sun()
 
+# An area lamp of a spread turned under a parent scaled by 2 along x is sheared: its face stands 36.87 degrees off its
+# axis. A plate 2 m along the axis reflects P / pi^2 tan(h) / (tan(h) - h) cos(36.87) / 2^2, h half the spread, as the
+# lamp and the view are too small to leave the axis by more than 0.3 % of it; one behind the axis, which the face still
+# shows itself to, gets nothing. Path traced and by light paths too, none of its samples of another light
+def sheared_lamp():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene = opened('sheared lamp', (0, 0, 0))
+    scene.flex_samples, scene.flex_restir, scene.flex_denoise = 64, False, False
+    lamp = add(bpy.data.lights.new('sheared lamp', 'AREA'), (0, 0, 0), (0, math.pi / 4, 0))
+    lamp.data.shape, lamp.data.size, lamp.data.energy, lamp.data.spread = 'DISK', 0.004, 100, math.pi / 3
+    lamp.parent = bpy.data.objects.new('sheared lamp parent', None)
+    scene.collection.objects.link(lamp.parent)
+    lamp.parent.scale = 2, 1, 1
+    plane('sheared plate', 0).inputs['Base Color'].default_value = (1, 1, 1, 1)
+    plate, scene.camera = bpy.data.objects['sheared plate'], add(bpy.data.cameras.new('sheared lamp'), (0, 0, 0))
+    scene.camera.data.angle = 0.004
+    half = math.pi / 6
+    due = 100 / math.pi ** 2 * math.tan(half) / (math.tan(half) - half) * 0.8 / 4
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for along, expected in (((-2, 0, -1), due), ((1, 0, -1), 0)):
+            along = Vector(along).normalized()
+            plate.location, scene.camera.location = 2 * along, along
+            plate.rotation_euler = scene.camera.rotation_euler = along.to_track_quat('-Z', 'Y').to_euler()
+            for scene.flex_light_paths in (False, True):
+                seen = render().mean()
+                print('SHEARED LAMP', preferences.device, scene.flex_light_paths, seen, expected, flush=True)
+                assert abs(seen - expected) <= 0.01 * expected, ('sheared lamp', preferences.device,
+                    scene.flex_light_paths, seen, expected)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+sheared_lamp()
+
 # A clear ball without a bump over a bumped plate, a lamp of radius 0.1 above it: once a scene has a bump, Bidirectional
 # told which side of a groove light had met on glass by its normals, which there are one but for rounding, and took the
 # side never met at its chance, 3e-8: pixels past a million. Nothing seen outshines the lamp, P / (4 pi^2 r^2), and both
