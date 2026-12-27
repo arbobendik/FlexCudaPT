@@ -310,8 +310,10 @@ inline std::string covering(const std::string& directory, const std::string& sce
 // then its module (main()). It outlives its renderer, so a scene ended before its compile finds both cached next time,
 // and exits once done. Extended as the scene's module is. Without NVRTC (libnvrtc beside it), none: the scene keeps
 // the interpreter. The regenerating module's half (REGEN_MODULE) beside it on a thread of its own, cached first under
-// the name's .regen, none where it fails, with the compiler's words under .failed, which the renderer tells
-inline int compileNative(const char* dir, bool extended, const char* cached, const char* ops0, const char* ops1) {
+// the name's .regen, none where it fails, with the compiler's words under .failed, which the renderer tells. Of a view
+// traced bidirectionally that half is BDPT_MODULE's in its place, and none of waves
+inline int compileNative(const char* dir, bool extended, bool bidirectional, const char* cached, const char* ops0,
+    const char* ops1) {
     const std::string here = nativeDirectory();
     const std::string source = read(here + "/renderer.cu"), cases = read(std::string(dir) + "/native.cuh");
     std::filesystem::remove_all(dir); // Read, so removed on any outcome
@@ -347,9 +349,10 @@ inline int compileNative(const char* dir, bool extended, const char* cached, con
         options.push_back("-DMAPPED_CASTERS"); // caster's mapped normal
     const bool casters = (MANIFOLD < 64 ? mask0 : mask1) >> (MANIFOLD & 63) & 1;
     if (casters) options.push_back("-DCASTERS");
-    // Keep the shading interpreter out of line in the main ReSTIR/non-wave native module (never WAVE_MODULE) when
-    // manifold casters and a large op set blow up local stack: threshold 48 is drawn between classroom+ball (pop=45,
-    // +1.62%) and reef (pop=52, -8.73%), keeping std_ball (pop=6, +2.05%) and all smaller/non-caster scenes untouched
+    // Keep the shading interpreter out of line in the main ReSTIR/non-wave and the bidirectional native modules (never
+    // WAVE_MODULE) when manifold casters and a large op set blow up local stack: threshold 48 is drawn between
+    // classroom+ball (pop=45, +1.62%) and reef (pop=52, -8.73%), keeping std_ball (pop=6, +2.05%) and all
+    // smaller/non-caster scenes untouched
     constexpr int INTERPRETER_APART_OPS = 48;
     const bool mainApart = casters && std::popcount(mask0) + std::popcount(mask1) >= INTERPRETER_APART_OPS;
     if (std::getenv("FLEX_NATIVE_EXACT")) options.push_back("--fmad=false"); // An identity check's, as its build
@@ -382,8 +385,9 @@ inline int compileNative(const char* dir, bool extended, const char* cached, con
     // Halves compiled sequentially to avoid parallel NVRTC CPU/RAM spikes; always emit .regen so cached keys work
     // under both ReSTIR on and off
     const std::string ptx = half(nullptr, mainApart);
-    const std::string regen = !ptx.empty() ? half("-DREGEN_MODULE") : std::string();
-    const std::string wave = !ptx.empty() ? half("-DWAVE_MODULE") : std::string();
+    const std::string regen = !ptx.empty() ? half(bidirectional ? "-DBDPT_MODULE" : "-DREGEN_MODULE",
+        bidirectional && mainApart) : std::string();
+    const std::string wave = !ptx.empty() && !bidirectional ? half("-DWAVE_MODULE") : std::string();
     dlclose(nvrtc);
     for (void* builtins : loaded) dlclose(builtins);
     malloc_trim(0); // The compiles' freed heap given back
