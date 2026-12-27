@@ -3281,6 +3281,9 @@ def view(one, samples=64):  # The view anew, its image and last answer
     return image, answered[-1]
 preferences.device, flex.Flex.ask, flex.Flex.answer, began = 'OPTIX', asked, traced, time.time()
 os.environ['FLEX_WAVE'], os.environ['FLEX_NATIVE_EXACT'], held = 'off', '1', 0
+def unnoted():  # No view's own programs noted: the first launches of the next F12 are the built-in ones'
+    with contextlib.suppress(FileNotFoundError): os.remove(os.environ['OPTIX_CACHE_PATH'] + '/flex-native-views')
+unnoted()
 built = view(True, 1)[0]
 while time.time() - began < 120:
     held += any(mark.name.endswith('.ptx.modules') and mark.stat().st_mtime > began
@@ -3349,6 +3352,7 @@ def settled(value, kind, made=waves):  # Kept F12s until every sample is of the 
     # holds
     spawned(value, made, FLEX_NATIVE_EXACT='1')
     samples, last, began, held = made.flex_samples, None, time.time(), 0
+    unnoted()
     built = fresh(made, 1)[0]
     for pair in range(60):
         held += any(mark.name.endswith('.ptx.modules') and mark.stat().st_mtime > began
@@ -10589,6 +10593,7 @@ for value, kind in (('8', 1), ('off', 0)):
     furnace.render.use_persistent_data = False
     furnace.render.use_persistent_data = True
     began, held, furnace.flex_samples = time.time(), 0, 1
+    unnoted()
     furnace.camera = beside
     render(furnace, 16)
     furnace.camera = view
