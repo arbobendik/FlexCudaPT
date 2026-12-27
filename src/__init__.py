@@ -3287,7 +3287,7 @@ def volume_grid(ob, name, frame, lattices):
     return lattices[ob.name, name][2]
 # The box of a volume's bounds as a mesh: 12 triangles' corners, flat normals, texture space, no UVs or colors
 def boxed(ob, grown):  # Or of the grown one, generated points those of its own
-    start, end = numpy.array(ob.bound_box).min(0), numpy.array(ob.bound_box).max(0)
+    start, end = extent(numpy.array(ob.bound_box))
     low, high = grown or (start, end)
     corners = numpy.array([(i & 1, i >> 1 & 1, i >> 2) for i in range(8)], 'f')  # Faces of -z, z, -y, y, -x, x
     faces = numpy.array(((0, 2, 3, 1), (4, 5, 7, 6), (0, 1, 5, 4), (2, 6, 7, 3), (0, 4, 6, 2), (1, 3, 7, 5)))
@@ -3309,7 +3309,7 @@ def fluid(ob, frame, lattices):  # Of a gas domain or a volume object, its name,
         and m.domain_settings.domain_type == 'GAS'), None)
     if not domain: return {}
     # The box the evaluated (adaptive) domain spans
-    low, high = numpy.array(ob.bound_box).min(0), numpy.array(ob.bound_box).max(0)
+    low, high = extent(numpy.array(ob.bound_box))
     point = 'DIVIDE', ('SUBTRACT', ('OBJECT',), low), high - low
     # Heat at the simulation's resolution, the others at the noise's; color as RGBA, RGB premultiplied
     def read(name):
@@ -3680,6 +3680,11 @@ PANORAMAS = ('EQUIRECTANGULAR', 'EQUIANGULAR_CUBEMAP_FACE', 'MIRRORBALL', 'FISHE
 # over u and v, or a fisheye's field of view, focal length or polynomial and frame, zeros past them) and shift; a
 # custom camera's the number after them, its program's first step (lensing) and no shift
 CUSTOM = len(PANORAMAS) + 1
+def framed(data, width, height):
+    across = data.sensor_fit == 'HORIZONTAL' or data.sensor_fit == 'AUTO' and width >= height
+    fit = data.sensor_height if data.sensor_fit == 'VERTICAL' else data.sensor_width
+    return (fit, fit * height / width) if across else (fit * width / height, fit)
+
 def panorama(camera, width, height, lensing=0, mirrored=False):  # Of a mirrored one upside down, as ask() has it
     data = camera and camera.type == 'CAMERA' and camera.data
     if data and data.type == 'CUSTOM': return CUSTOM, lensing, *[0.0] * 9
@@ -3687,9 +3692,7 @@ def panorama(camera, width, height, lensing=0, mirrored=False):  # Of a mirrored
     radius = data.central_cylindrical_radius
     # A fisheye's frame in millimetres: the sensor's width or height along the side its fit names, the larger by
     # default, the other side by the image's aspect
-    across = data.sensor_fit == 'HORIZONTAL' or data.sensor_fit == 'AUTO' and width >= height
-    fit = data.sensor_height if data.sensor_fit == 'VERTICAL' else data.sensor_width
-    frame = (fit, fit * height / width) if across else (fit * width / height, fit)
+    frame = framed(data, width, height)
     low, high, bottom, top = (data.latitude_min, data.latitude_max, data.central_cylindrical_range_v_min,
         data.central_cylindrical_range_v_max)
     if mirrored: low, high, bottom, top = -high, -low, -top, -bottom
@@ -3744,9 +3747,7 @@ thin = lambda camera: types.SimpleNamespace(type='CAMERA', data=types.SimpleName
     dof=camera.data.dof, lens=camera.data.lens), matrix_world=camera.matrix_world)  # camera's as a thin lens
 def lensed(camera, width, height):
     data = camera.data
-    across = data.sensor_fit == 'HORIZONTAL' or data.sensor_fit == 'AUTO' and width >= height
-    fit = data.sensor_height if data.sensor_fit == 'VERTICAL' else data.sensor_width
-    frame = (fit, fit * height / width) if across else (fit * width / height, fit)
+    frame = framed(data, width, height)
     radius, focus, _, _, ratio = lens(thin(camera))
     focus = focus if data.dof.use_dof else data.dof.focus_distance
     sample = ('INCOMING',)
@@ -4997,13 +4998,13 @@ class Flex(bpy.types.RenderEngine):
         world = program(surface)
         materials += [[(*world[:2], 0, last + 1 << 15 if last is not None else 0, world[1])], *lit]
         self.lensing = program(lensed(viewer, *resolution))[1] if custom else 0  # The custom camera's, run per sample
-        has_caster = any(int(row[2]) & 64 for row in rows.values())
-        bypassed = bypassed or any(int(row[2]) & 512 for row in rows.values())  # Or a surface tells shadow rays
+        marked = lambda bit, rows=rows.values(): any(int(row[2]) & bit for row in rows)
+        has_caster = marked(CASTER)
+        bypassed = bypassed or marked(512)  # Or a surface tells shadow rays
         for key, row in rows.items():
             if int(row[1]) in spared and (material := key[0] if isinstance(key, tuple) else key):
                 SKIPPED[f"High Fidelity Caustics of '{material.name}' (path traced, for its bent normal)"] = True
-        has_mapped = any(int(row[2]) & MAPPED for row in rows.values())
-        has_bent = any(int(row[2]) & BENT for row in rows.values())
+        has_mapped, has_bent = marked(MAPPED), marked(BENT)
         shape = [op[0] for op in ops + aside[0]], [(row[1], row[2], row[0] > 0, *row[3:]) for row in rows.values()], \
             textures
         self.rays = any(op[0] & CODE == CODES['LIGHT_PATH'] and push[1] not in (SHADOW_RAY, LIMITED)  # Past Is Shadow Ray
