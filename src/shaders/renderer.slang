@@ -580,28 +580,6 @@ float4 texel(Scene* scene, Op op, uint image, int x, int y) {
     const float4 c = float4(b) * (1.0f / 255);
     return (asuint(op.value.z) >> 29 & 1) != 0 ? float4(decode(c.x), decode(c.y), decode(c.z), c.w) : c;
 }
-// v from object to world or back, or from world to camera or back, by mode: point, direction or normal
-float3 transform(Scene* scene, float3 v, int mode, Info info) {
-    const float3 x = float3(info.axes[0], info.axes[1], info.axes[2]), y = float3(info.axes[3], info.axes[4], info.axes[5]);
-    const float3 z = float3(info.axes[6], info.axes[7], info.axes[8]);
-    const float3 t = float3(info.location[0], info.location[1], info.location[2]);
-    const Camera c = scene.camera;
-    const float3 r = normalize(c.x), u = normalize(c.y), f = normalize(cross(c.y, c.x));
-    const float3 i = cross(y, z) / dot(x, cross(y, z)), j = cross(z, x) / dot(x, cross(y, z));
-    const float3 k = cross(x, y) / dot(x, cross(y, z)); // The rows of the axes' inverse
-    if (mode == 3) v = v - t;
-    if (mode == 6) v = v - c.origin;
-    switch (mode) {
-        case 0: return x * v.x + y * v.y + z * v.z + t;
-        case 1: return x * v.x + y * v.y + z * v.z;
-        case 2: return normalize(i * v.x + j * v.y + k * v.z);
-        case 3: case 4: return float3(dot(i, v), dot(j, v), dot(k, v));
-        case 5: return normalize(float3(dot(x, v), dot(y, v), dot(z, v)));
-        case 6: case 7: return float3(dot(r, v), dot(u, v), dot(f, v));
-        case 8: return c.origin + r * v.x + u * v.y + f * v.z;
-        default: return r * v.x + u * v.y + f * v.z;
-    }
-}
 // Point shaded: UV, generated and object points, color, position, barycentrics, triangle and instance
 struct Point {
     float u, v; float3 generated, object; float4 color; float3 position; float s, t; uint triangle, instance;
