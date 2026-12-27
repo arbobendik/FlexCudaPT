@@ -2857,6 +2857,7 @@ struct VkScene : IScene {
         for (uint k = 0; k < 3; ++k) atomicAddFloat(sum + k, value[k]);
     }
     void splat(float2 raster, float3 value) { splatTo(scene.accumulation, raster, value); }
+    float lightSpread(uint index) { return scene.lamps[4 * index + 3].w; }
     override void splatParting(float2 raster, float3 value) { splatTo(partings(), raster, value); }
     float3 sceneExtent() { return scene.boxExtent; }
     uint4 bdptLights() { return uint4(scene.starts[0], scene.starts[1], scene.starts[2], scene.starts[3]); }

@@ -4807,15 +4807,17 @@ class Flex(bpy.types.RenderEngine):
                     half = (light.spread or SPREAD_ZERO) / 2
                     tangent = 'DIVIDE', length(('CROSS_PRODUCT', ('INCOMING',), -z)), cosine
                     # None behind the light or along its plane, where the tangent turns negative
-                    shaped = 'MULTIPLY', ('MAXIMUM', ('MULTIPLY', ('SUBTRACT', math.tan(half), tangent),
-                        1 / (math.tan(half) - half) if half > 0.05 else 3 / half ** 3), 0), shaped
+                    shaped = 'MULTIPLY', ('MULTIPLY', ('LESS_THAN', 0, cosine), ('MAXIMUM', ('MULTIPLY',
+                        ('SUBTRACT', math.tan(half), tangent),
+                        1 / (math.tan(half) - half) if half > 0.05 else 3 / half ** 3), 0)), shaped
                 # None past its limit of bounces: its light samples ask it at the depth of the ray after their surface
                 last = None if isinstance(light, types.SimpleNamespace) else limit(light)
                 if last is not None: shaped = 'MULTIPLY', ('LESS_THAN', LIGHT_DEPTH, last + 1.5), shaped
                 if isinstance(shaped, tuple): emission = 'MULTIPLY', emission, shaped
                 # Its rows, its power that of its emission unshaped a unit away, as a hint takes
-                # it, and its cone along -z, and its emission; moved, its rows alone, but a spot's or a shaped area
-                # light's, whose program holds its axis: its steps too
+                # it, and its cone along -z, an area light's by the squared sine of half its spread, and its emission;
+                # moved, its rows alone, but a spot's or a shaped area light's, whose program holds its axis: its
+                # steps too
                 name = ob.name_full, *instance.persistent_id
                 if moved and (light.type == 'SPOT' or light.type == 'AREA' and light.spread < math.pi or axial
                         or light.type == 'AREA' and light.normalize and name in self.named and not math.isclose(
@@ -4823,9 +4825,15 @@ class Flex(bpy.types.RenderEngine):
                         self.lights[4 * self.named.index(name) + 1:][:2]))), rel_tol=1e-6)):  # Scaled: another radiance
                     swung.append(types.SimpleNamespace(id=light, is_updated_geometry=False,
                         is_updated_transform=False))
+                cross = numpy.cross(a, b)
+                unit_n = cross / (numpy.linalg.norm(cross) or 1)
+                tilt = math.atan2(float(numpy.linalg.norm(numpy.cross(unit_n, z))), float(numpy.dot(unit_n, z))) \
+                    if light.type == 'AREA' else 0
                 lights += [(*(SUN_FAR * z if light.type == 'SUN' else instance.matrix_world.translation), radius),
                     (*a, ellipse or soft), (*b, math.pi * lamp_power(unshaped, 1e-3 * radiance * sum(light.color)) * area),
-                    (*-z, math.cos(light.spot_size / 2) if light.type == 'SPOT' else 1 if light.type == 'AREA' else -1)]
+                    (*-z, math.cos(light.spot_size / 2) if light.type == 'SPOT' else
+                        math.sin(min(math.pi / 2, (light.spread or SPREAD_ZERO) / 2 + tilt)) ** 2 if light.type == 'AREA'
+                        else -1)]
                 named.append(name)
                 if not moved:
                     lit.append(tabled([program([*BLACK[:4], emission, *BLACK[5:]])], ob))

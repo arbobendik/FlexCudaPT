@@ -776,6 +776,7 @@ static __device__ FKLight fcptLight(unsigned index) {
     return {make_float3(lamp.x, lamp.y, lamp.z), 0, {}, 0, fmaxf(lamp.w, 0)};
 }
 static __device__ float4 fcptLightShape(unsigned index, unsigned row) { return hookScene().lamps[4 * index + 1 + row]; }
+static __device__ float fcptLightSpread(unsigned index) { return hookScene().lamps[4 * index + 3].w; }
 static __device__ unsigned fcptTriangleOffset(unsigned instance) { return hookScene().instances[instance].first; }
 static __device__ __noinline__ float3 fcptCalculatePointLightContrib(unsigned index, float3 dir, unsigned depth,
     unsigned lobe, float length) {  // A lamp's, by its program, as the world's, kept out of the walk's hit path; none

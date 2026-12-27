@@ -11884,6 +11884,83 @@ def rippled_sun():
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 rippled_sun()
 
+# An area lamp of a degree's spread over a clear pane, in thin fog: its light rays start within the spread, where one in
+# 13,000 of the half-sphere's did, and light paths alone bring its beam through glass. The lamp sends out its watts
+# whatever its spread, of which a pane passes (1 - r) / (1 + r), r = 0.04, and a metre of the beam scatters a density's
+# share, all around: across the picture's S metres, watts * density / (4 pi S), less what the fog takes on its way and
+# by the slant of the view, sqrt(1 + v^2) of a pixel v up the picture, a unit away
+def narrow_lamp():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene, watts, density, passed = opened('narrow lamp', (0, 0, 0)), 100, 0.01, 0.96 / 1.04
+    scene.flex_light_paths, scene.flex_restir, scene.flex_denoise = True, False, False
+    lamp = bpy.data.lights.new('narrow lamp', 'AREA')
+    lamp.shape, lamp.size, lamp.energy, lamp.spread = 'DISK', 0.2, watts, math.radians(1)
+    add(lamp, (0, 0, 3))
+    pane = shape('narrow pane', lambda bm: bmesh.ops.create_cube(bm, size=1), (0, 0, 2.8))
+    bpy.data.objects['narrow pane'].scale = 1, 1, 0.1
+    for name, value in (('Base Color', (1, 1, 1, 1)), ('Transmission Weight', 1), ('Roughness', 0), ('IOR', 1.5)):
+        pane.inputs[name].default_value = value
+    fog = shape('narrow fog', lambda bm: bmesh.ops.create_cube(bm, size=8), (0, 0, 0)).id_data
+    scatter = fog.nodes.new('ShaderNodeVolumeScatter')
+    scatter.inputs['Color'].default_value, scatter.inputs['Density'].default_value = (1, 1, 1, 1), density
+    fog.links.new(scatter.outputs[0], fog.nodes['Material Output'].inputs['Volume'])
+    fog.links.remove(fog.nodes['Material Output'].inputs['Surface'].links[0])
+    scene.camera = add(bpy.data.cameras.new('narrow lamp'), (0, -3, 0), (math.pi / 2, 0, 0))
+    scene.camera.data.angle = 2 * math.atan(1 / 3)  # 2 m of the beam
+    due = watts * density * passed / (4 * math.pi * 2) * math.exp(-density * (3 + 3)) * (1 + (1 / 3) ** 2 / 6)
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for spread in (1, 0.05):
+            lamp.spread = math.radians(spread)
+            pixels = render().mean(-1)
+            noise = numpy.diff(pixels, axis=0).std() / pixels.mean()  # Along the beam, which is even
+            print('NARROW LAMP', preferences.device, spread, 'over due', pixels.mean() / due, 'noise', noise,
+                flush=True)
+            assert abs(pixels.mean() / due - 1) < 0.03 and noise < 1.5, ('narrow lamp', preferences.device, spread,
+                pixels.mean(), due, noise)
+    # Truly sheared area lamp (parent scale (2, 1, 1) + child rotate_y 45 deg => tilt 36.87 deg between -(a x b) and -z):
+    # front plate along -z holds analytic due for both PT and BDPT; back plate behind -z (in front of face) holds 0
+    scene = opened('sheared lamp', (0, 0, 0))
+    scene.flex_restir, scene.flex_denoise, scene.flex_samples = False, False, 2048
+    spread_deg, dist = 60.0, 2.0
+    half = math.radians(spread_deg) / 2
+    parent = bpy.data.objects.new('shear parent', None)
+    scene.collection.objects.link(parent)
+    parent.location, parent.scale = (0, 0, 3), (2, 1, 1)
+    slamp = bpy.data.lights.new('sheared lamp', 'AREA')
+    slamp.shape, slamp.size, slamp.energy, slamp.spread = 'DISK', 0.04, watts, math.radians(spread_deg)
+    slamp_ob = bpy.data.objects.new('sheared lamp', slamp)
+    scene.collection.objects.link(slamp_ob)
+    slamp_ob.parent, slamp_ob.rotation_euler = parent, (0, math.pi / 4, 0)
+    s5, s2 = math.sqrt(5.0), math.sqrt(2.0)
+    neg_z, back_dir = Vector((-2.0 / s5, 0.0, -1.0 / s5)), Vector((1.0 / s2, 0.0, -1.0 / s2))
+    p_front, p_back = Vector((0.0, 0.0, 3.0)) + dist * neg_z, Vector((0.0, 0.0, 3.0)) + dist * back_dir
+    for pname, pos, face in (('front plate', p_front, -neg_z), ('back plate', p_back, -back_dir)):
+        bsdf = shape(pname, lambda bm: bmesh.ops.create_grid(bm, size=0.5), pos)
+        for k, v in (('Base Color', (1, 1, 1, 1)), ('Roughness', 1), ('Specular IOR Level', 0)):
+            bsdf.inputs[k].default_value = v
+        bpy.data.objects[pname].rotation_euler = face.to_track_quat('Z', 'Y').to_euler()
+    cam = add(bpy.data.cameras.new('sheared cam'), (0, 0, 0))
+    cam.data.angle = math.radians(2.0)
+    scene.camera = cam
+    due_front = (watts / math.pi ** 2) * (math.tan(half) / (math.tan(half) - half)) * 0.8 / dist ** 2
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        bpy.data.objects['front plate'].hide_render = False
+        cam.location = p_front - neg_z + Vector((0, -0.2, 0))
+        cam.rotation_euler = (p_front - cam.location).to_track_quat('-Z', 'Y').to_euler()
+        for scene.flex_light_paths in (False, True):
+            got = render().mean()
+            assert abs(got / due_front - 1) < 0.04, ('sheared front', preferences.device, scene.flex_light_paths, got,
+                due_front)
+        bpy.data.objects['front plate'].hide_render = True
+        cam.location = p_back - back_dir + Vector((0, -0.2, 0))
+        cam.rotation_euler = (p_back - cam.location).to_track_quat('-Z', 'Y').to_euler()
+        for scene.flex_light_paths in (False, True):
+            got = render().mean()
+            assert got == 0, ('sheared back', preferences.device, scene.flex_light_paths, got)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+narrow_lamp()
+
 # A clear ball without a bump over a bumped plate, a lamp of radius 0.1 above it: once a scene has a bump, Bidirectional
 # told which side of a groove light had met on glass by its normals, which there are one but for rounding, and took the
 # side never met at its chance, 3e-8: pixels past a million. Nothing seen outshines the lamp, P / (4 pi^2 r^2), and both

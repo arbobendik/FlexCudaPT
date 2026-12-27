@@ -363,7 +363,7 @@ inline LightNode* loadLights(const std::vector<float3>& vertices, const std::vec
         if (!(row[11] > 0)) continue; // Of no power, sampled by no light
         const OptixAabb box = lampBox(row);
         lights.push_back({{box.minX, box.minY, box.minZ}, {box.maxX, box.maxY, box.maxZ}, {row[12], row[13], row[14]},
-            row[11], row[15],
+            row[11], row[3] > 0 ? row[15] : 1, // A flat one's spread is its light paths' alone (bdptSpread)
             unsigned(materials.size() - lamps.size() / 4) + k, k,
             row[3] > 0 ? 2 + 3 * (row[7] > 0) : 3 + (row[7] > 0)}); // A soft sphere's 5
     }
