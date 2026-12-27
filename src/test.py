@@ -1224,13 +1224,13 @@ for tint in ((1, 1, 1, 1), (1, 0.08, 0.375, 1)):
     assert (abs(shifts.mean(0)) < 5 * shifts.std(0, ddof=1) / len(shifts) ** 0.5).all(), f'restir furnace {tint}'
 scene.render.resolution_x = scene.render.resolution_y = SIZE
 # Huge, black and turned 60 degrees under the white sky, the colored plane reflects FlexLight's specular albedo at that
-# angle
+# angle: 0.0774 over the picture, the white sky by GGX at IOR 1.5 with Smith's G1 toward the light
 colored.inputs['Base Color'].default_value = (0, 0, 0, 1)
 colored.inputs['Specular Tint'].default_value, colored.inputs['Roughness'].default_value = (1, 1, 1, 1), 0.434
 bpy.data.objects['colored'].location, bpy.data.objects['colored'].rotation_euler = (0, 0, 0), (math.radians(60), 0, 0)
 bpy.data.objects['colored'].scale, scene.camera.data.angle = (100, 100, 1), math.radians(10)
 pixels = render()[:56]
-assert abs(pixels.mean() - 0.0735) < 0.004, 'grazing specular'
+assert abs(pixels.mean() - 0.0774) < 0.001, ('grazing specular', pixels.mean())  # A roughness 0.01 off is past it
 # Metallic blends a metal and a dielectric linearly: under a black ceiling, the white sky a white plane of IOR 1 passes
 # halfway between them is the mean of what each passes
 for ob in scene.objects: ob.hide_render = ob != scene.camera
