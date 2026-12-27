@@ -1443,7 +1443,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 }
             }
         }
-        if (chosen && !known && !cached.empty()) keepView(cache, viewKey(), cached.substr(cache.size() + 1)), known = true;
+        if (chosen && !known && !cached.empty())
+            keepView(cache, viewKey(), cached.substr(cache.size() + 1)), known = true;
         swapNative(interactive);
         trimSpecial();
 #endif
@@ -1881,10 +1882,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 trial = {current, view.width, view.height, restir}, unfit = false;
             // A short render of a view whose trial a render of it before ended on this set: its choice, no trial again
             const auto trialled = [&] { return viewKey() + (restir ? "r" : "-") + std::to_string(view.width) + "x"
-                + std::to_string(view.height); };
+                + std::to_string(view.height) + '.'; }; // Ended, as 128 begins 1280
             if (ready && !trial.step && !trial.warm && current == native && samples <= 128)
-                if (const std::string waves = viewed(cache, trialled()); !waves.empty())
+                if (const std::string waves = viewed(cache, trialled()); !waves.empty()) {
                     trial.step = steps, trial.warm = true, trial.waves = waves == "waves";
+                    if (!trial.waves) unwave(); // Begun by the tier before it
+                }
             // Not a native tier's while its helper compiles that wave module: begun as the helper ends, from the cache
             if (canWave && (waveDepth >= 0 || ready) && !(helper && current == native)) beginWave(*current, restir);
             const bool waveable = canWave && (waveDepth >= 0 || ready) && (done || !view.passes) // Not the sample that
@@ -2207,7 +2210,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 trial.ms[waving] += ms / batch, ++trial.step;
                 trial.waves = trial.ms[1] < 0.97f * trial.ms[0];
                 if (trial.step == steps && !trial.waves) unwave(); // Regenerating launches': the waves' state let go
-                if (trial.step == steps && current == native) keepView(cache, trialled(), trial.waves ? "waves" : "none");
+                if (trial.step == steps && current == native)
+                    keepView(cache, trialled(), trial.waves ? "waves" : "none");
             }
 #endif
             scene.previousCamera = scene.camera, scene.previousCameraProjection = scene.cameraProjection;
