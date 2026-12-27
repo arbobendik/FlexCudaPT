@@ -35,6 +35,10 @@
 #define SH_FLOOR3(v) make_float3(floorf((v).x), floorf((v).y), floorf((v).z))
 #define SH_CREF(T) const T&
 #define SH_SCENE const Scene&
+#define SH_ASFLOAT(x) __uint_as_float(x)
+#define SH_XYZ(v) make_float3((v).x, (v).y, (v).z)
+#define SH_CLAMP(x, a, b) fminf(fmaxf(x, a), b)
+#define SH_UNSET // Slang takes no variable read before it may be set
 #else
 #define SH_FN
 #define SH_INLINE
@@ -70,6 +74,10 @@
 #define SH_FLOOR3(v) floor(v)
 #define SH_CREF(T) T
 #define SH_SCENE Scene*
+#define SH_ASFLOAT(x) asfloat(x)
+#define SH_XYZ(v) (v).xyz
+#define SH_CLAMP(x, a, b) clamp(x, a, b)
+#define SH_UNSET = float3(0)
 #endif
 
 SH_FN float lightPath(SH_CREF(Ray) ray, int output) {
