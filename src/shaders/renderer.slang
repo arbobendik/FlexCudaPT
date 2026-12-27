@@ -1227,37 +1227,7 @@ struct Domain {
     float3 throughput; // A custom camera's sample's, else one
 };
 
-// Nearest hit before t past lo of a ray and a strand's segment from a to b: the union of their spheres and
-// tangent cone; uv its axis parameter and its normal's polar angles, 16 bits each
-bool strand(float3 o, float3 d, float4 a, float4 b, float lo, inout float t, inout float2 uv) {
-    const float3 axis = b.xyz - a.xyz, w = normalize(axis);
-    const float s = dot(a.xyz + axis * 0.5f - o, d) / dot(d, d); // From beside the segment, for float precision
-    o = o + d * s, lo -= s, t -= s; // t and lo shifted alike
-    const float length2 = dot(axis, axis), k = (a.w - b.w) / sqrt(length2), c = sine(k), t0 = t;
-    float3 n = float3(0);
-    for (int end = 0; end < 2; ++end) { // Each sphere
-        const float3 center = end == 1 ? b.xyz : a.xyz, oc = o - center;
-        const float r = end == 1 ? b.w : a.w, q = dot(oc, d), h = q * q - dot(d, d) * (dot(oc, oc) - r * r);
-        for (float sign = -1; sign <= 1; sign += 2) {
-            const float root = (-q + sign * sqrt(h)) / dot(d, d);
-            if (h >= 0 && root > lo && root < t) t = root, n = (o + d * root - center) / r;
-        }
-    }
-    const float3 oa = o - a.xyz, dp = d - w * dot(d, w), op = oa - w * dot(oa, w); // The cone, where the radius at
-    const float m = k / max(c, 1e-6f), r0 = a.w / max(c, 1e-6f) - dot(oa, w) * m; // height y along the axis is r0 - y m
-    const float qa = dot(dp, dp) - dot(d, w) * dot(d, w) * m * m, qb = dot(op, dp) + r0 * dot(d, w) * m;
-    const float h = qb * qb - qa * (dot(op, op) - r0 * r0);
-    for (float sign = -1; sign <= 1; sign += 2) {
-        const float root = (-qb + sign * sqrt(h)) / qa, y = dot(oa + d * root, w);
-        if (h >= 0 && c > 0 && root > lo && root < t && y >= a.w * k && y <= sqrt(length2) + b.w * k && r0 - root
-            * dot(d, w) * m >= 0) t = root, n = normalize(oa + d * root - w * y) * c + w * k; // Between its circles
-    }
-    if (!(t < t0)) { t += s; return false; }
-    uv = float2(clamp(dot(o + d * t - a.xyz, axis) / length2, 0.0f, 1.0f), asfloat(uint(acos(clamp(n.z, -1.0f, 1.0f))
-        / PI * 65535.0f + 0.5f) << 16 | uint((atan2(n.y, n.x) / (2 * PI) + 0.5f) * 65535.0f + 0.5f)));
-    t += s;
-    return true;
-}
+#include "strand.h"
 // Whether segment number lies apart from segment other: not next to it in its strand
 bool apart(Scene* scene, uint instance, uint number, uint other) {
     Instance* placed = &scene.instances[instance];

@@ -1433,34 +1433,7 @@ extern "C" __global__ void __intersection__lamp() {
         optixReportIntersection(t - before, 0);
 }
 #ifdef EXTENDED
-// Nearest hit before t past lo of a ray and a strand's segment from a to b: the union of their spheres and
-// tangent cone; uv its axis parameter and its normal's polar angles, 16 bits each
-__device__ bool strand(float3 o, float3 d, float4 a, float4 b, float lo, float& t, float2& uv) {
-    const float3 e = make_float3(a.x, a.y, a.z), axis = make_float3(b.x, b.y, b.z) - e, w = normalize(axis);
-    const float s = dot(e + axis * 0.5f - o, d) / dot(d, d); // From beside the segment, for float precision
-    o = o + d * s, lo -= s, t -= s; // t and lo shifted alike
-    const float length2 = dot(axis, axis), k = (a.w - b.w) / sqrtf(length2), c = sine(k), t0 = t;
-    float3 n;
-    for (int end = 0; end < 2; ++end) { // Each sphere
-        const float3 center = end ? make_float3(b.x, b.y, b.z) : e, oc = o - center;
-        const float r = end ? b.w : a.w, q = dot(oc, d), h = q * q - dot(d, d) * (dot(oc, oc) - r * r);
-        for (float sign : {-1.0f, 1.0f}) if (const float root = (-q + sign * sqrtf(h)) / dot(d, d); h >= 0 && root > lo
-            && root < t) t = root, n = (o + d * root - center) / r;
-    }
-    const float3 oa = o - e, dp = d - w * dot(d, w), op = oa - w * dot(oa, w); // The cone, where the radius at height y
-    const float m = k / fmaxf(c, 1e-6f), r0 = a.w / fmaxf(c, 1e-6f) - dot(oa, w) * m; // along the axis is r0 - y m
-    const float qa = dot(dp, dp) - dot(d, w) * dot(d, w) * m * m, qb = dot(op, dp) + r0 * dot(d, w) * m;
-    const float h = qb * qb - qa * (dot(op, op) - r0 * r0);
-    for (float sign : {-1.0f, 1.0f}) if (const float root = (-qb + sign * sqrtf(h)) / qa, y = dot(oa + d * root, w);
-        h >= 0 && c > 0 && root > lo && root < t && y >= a.w * k && y <= sqrtf(length2) + b.w * k && r0 - root
-        * dot(d, w) * m >= 0) t = root, n = normalize(oa + d * root - w * y) * c + w * k; // Between its tangent circles
-    if (!(t < t0)) { t += s; return false; }
-    uv = make_float2(fminf(fmaxf(dot(o + d * t - e, axis) / length2, 0.0f), 1.0f), __uint_as_float(unsigned(acosf(
-        fminf(fmaxf(n.z, -1.0f), 1.0f)) / PI * 65535.0f + 0.5f) << 16 | unsigned((atan2f(n.y, n.x) / (2 * PI) + 0.5f)
-        * 65535.0f + 0.5f)));
-    t += s;
-    return true;
-}
+#include "strand.h"
 extern "C" __global__ void __intersection__strand() {
     const HitData& data = *(const HitData*)optixGetSbtDataPointer();
     const unsigned segment = data.instances[optixGetInstanceIndex()].first + optixGetPrimitiveIndex();
