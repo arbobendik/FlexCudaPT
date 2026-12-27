@@ -10276,6 +10276,31 @@ def denoised():  # The OptiX denoiser
     assert all(numpy.isfinite(frame).all() and frame.max() > 0 for frame in nudged), 'denoised viewport'
     preferences.device = device
 denoised()
+# A viewport traces by the settings of its own panel, those of renders set otherwise, as an F12 by those of renders: the
+# rows above and below have the viewport take renders' (module['quality'])
+def previewed():
+    kept, asked, ask = bpy.context.window.scene, [], flex.Flex.ask
+    own = opened('previewed')
+    own.camera = add(bpy.data.cameras.new('previewed'), (0, 0, 3), into=own)
+    own.flex_samples, own.flex_paths, own.flex_restir, own.flex_light_paths = 2, 1, False, False
+    own.flex_preview_samples, own.flex_preview_paths = 5, 3
+    own.flex_preview_restir, own.flex_preview_light_paths = True, False
+    def heard(self, width, height, chosen, most, configured, *view):
+        asked.append((chosen[0], configured[4], configured[0]))
+        return ask(self, width, height, chosen, most, configured, *view)
+    taken, module['quality'], flex.Flex.ask = module['quality'], quality, heard
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        view = Viewport()
+        view.ask = types.MethodType(heard, view)
+        view_of(view, bpy.context.evaluated_depsgraph_get(), camera=own.camera)
+        seen, asked[:] = {*asked}, []
+        render(own)
+        drawn, asked[:] = {*asked}, []
+        print('PREVIEWED', preferences.device, 'viewport', seen, view.count, 'render', drawn, flush=True)
+        assert seen == {(5, 3, True)} and view.count == 5 and drawn == {(2, 1, False)}, ('viewport by its own settings',
+            preferences.device, seen, view.count, drawn)
+    module['quality'], flex.Flex.ask, preferences.device, bpy.context.window.scene = taken, ask, device, kept
+previewed()
 
 # The OptiX denoiser guided by the albedo and normal of each pixel's first hits: a checker's 4 samples denoised within
 # 0.055 at its edges of 1024 undenoised, as its beauty and motion alone were not (0.059; guided 0.053)
