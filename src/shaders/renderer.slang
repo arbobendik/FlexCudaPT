@@ -2510,7 +2510,8 @@ struct VkScene : IScene {
         const float3 sun = scene.sunAim;
         const float ior = scene.sunIor;
         float3 dir = sun, turned = sun, off = float3(0); float width = 0;
-        for (uint k = 0; k < 4u; ++k) {
+        bool fell = false;
+        for (uint k = 0; k < 4u;) {
             float3 pos = origin, entered = float3(0), n = float3(0); uint skip = NONE; bool left = false;
             for (uint hop = 0; hop < 8u && !left; ++hop) {
                 float d = 0;
@@ -2524,6 +2525,14 @@ struct VkScene : IScene {
                 } else if ((mark & 1) != 0) break;
                 pos = pos + dir * d;
                 skip = d >= MARGIN ? key(scene, h) : NONE;
+            }
+            if (!left && k == 0 && !fell && abs(sun.z) > 1e-3f) {
+                const float within0 = 1 - (1 - sun.z * sun.z) / (ior * ior);
+                if (within0 > 0) {
+                    dir = normalize(float3(sun.x / ior, sun.y / ior, (sun.z < 0 ? -1.0f : 1.0f) * sqrt(within0)));
+                    turned = dir; fell = true;
+                    continue;
+                }
             }
             const float up = dot(n, sun), within = 1 - (1 - up * up) / (ior * ior);
             if (!left || !(up > 0) || !(within > 0)) break;
@@ -2539,6 +2548,7 @@ struct VkScene : IScene {
             width = scene.sunWidth + dot(apart, apart);
             dir = normalize(next - (next - turned) * lean);
             turned = next; off = apart;
+            ++k;
         }
         return float4(dir, width);
     }
