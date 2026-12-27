@@ -253,9 +253,10 @@ inline std::string nativeBuild() {
     return build;
 }
 
-// The native set the latest views chose, a line of the view's key and the set's name: the next renderer of that view
-// takes it from its second launch on, where its calls would first be counted for NATIVE_AFTER. A line more by ReSTIR
-// mode and size tells how its trial of waves ended, 256 lines in all
+// What the latest views chose, 256 lines at most, each of a key: a scene's steps, a native set of them and its
+// programs, so that the next renderer of the scene takes a set that covers its own first launch's calls from its second
+// launch on, where they would first be counted for NATIVE_AFTER; or a view's ReSTIR mode and size and how its trial of
+// waves ended
 constexpr const char* NATIVE_VIEWS = "/flex-native-views";
 inline std::string viewed(const std::string& directory, const std::string& view) {
     const std::string views = read(directory + NATIVE_VIEWS);
@@ -263,15 +264,45 @@ inline std::string viewed(const std::string& directory, const std::string& view)
     const size_t set = at + view.size() + 1;
     return at == std::string::npos ? "" : views.substr(set, views.find('\n', at) - set);
 }
-inline void keepView(const std::string& directory, const std::string& view, const std::string& set) {
-    if (viewed(directory, view) == set) return;
+// Its line in place of the key's last one, or with programs of the key's last one of the same set
+inline void keepView(const std::string& directory, const std::string& view, const std::string& set,
+    const std::vector<unsigned>& programs = {}) {
+    std::string kept = view + ' ' + set, line;
+    const std::string same = programs.empty() ? view + ' ' : kept + ' ';
+    for (const unsigned program : programs) kept += ' ' + std::to_string(program);
+    kept += '\n';
     std::istringstream views(read(directory + NATIVE_VIEWS));
-    std::string kept = view + ' ' + set + '\n', line;
-    for (unsigned k = 1; k < 256 && std::getline(views, line);) if (line.rfind(view, 0)) kept += line + '\n', ++k;
+    if (views.str().starts_with(kept)) return;
+    for (unsigned k = 1; k < 256 && std::getline(views, line);) if (line.rfind(same, 0)) kept += line + '\n', ++k;
     const std::string whole = directory + NATIVE_VIEWS + '.' + std::to_string(getpid()); // Written whole, then renamed
     std::ofstream(whole, std::ios::binary) << kept;
     std::error_code ignored;
     std::filesystem::rename(whole, directory + NATIVE_VIEWS, ignored);
+}
+// The set of the scene's lines whose programs cover the most of the calls' cost, 98 % at least (chooseNative takes
+// 99 %, of which another view of a scene keeps all but a little), its modules cached: none empty
+inline std::string covering(const std::string& directory, const std::string& scene, const std::vector<Op>& ops,
+    const std::vector<unsigned>& calls) {
+    std::istringstream views(read(directory + NATIVE_VIEWS));
+    std::string line, best;
+    double total = 0, most = 0.98;
+    const auto cost = [&](unsigned start) {
+        unsigned end = start;
+        for (; ops[end].code; ++end) {}
+        return double(calls[start]) * (end - start);
+    };
+    for (unsigned start = 0; start < calls.size(); ++start) if (calls[start]) total += cost(start);
+    while (std::getline(views, line)) if (line.starts_with(scene + ' ')) {
+        std::istringstream words(line.substr(scene.size() + 1));
+        std::string set;
+        double covered = 0;
+        words >> set;
+        for (unsigned program; words >> program;)
+            if (program < calls.size() && calls[program]) covered += cost(program);
+        if (total > 0 && covered >= most * total && translated(directory + "/" + set))
+            best = set, most = covered / total;
+    }
+    return best;
 }
 
 // The helper process: renderer.cu shipped beside the binary, with dir/native.cuh, which it removes once read, through
