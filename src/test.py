@@ -2,8 +2,8 @@
 # sky with Flex through a render border and checks the pixels, then draws the same view through the engine's viewport
 # methods and compares.
 import bpy, bmesh, bpy_extras.object_utils, gc, gpu, io, math, numpy, os, struct, subprocess, sys, threading, time, types
-import code, colorsys, concurrent.futures, contextlib, ctypes, functools, select, shutil, sqlite3, tempfile, weakref
-import warnings, zlib
+import code, colorsys, concurrent.futures, contextlib, ctypes, fcntl, functools, select, shutil, sqlite3, tempfile
+import warnings, weakref, zlib
 from mathutils import Color, Matrix, Vector
 
 SIZE = 64
@@ -10173,31 +10173,61 @@ with tempfile.TemporaryDirectory() as cold, tempfile.TemporaryDirectory() as ren
 # A render as of Blender's window starts on the stand-in in an empty cache; ended before its scene's own module has
 # compiled, it leaves that to a helper outliving it, one however many such renders follow, so that a later one, of the
 # same mean, finds it in OptiX's cache
-with tempfile.TemporaryDirectory() as cold:
-    cache_was, os.environ['OPTIX_CACHE_PATH'], preferences.device = os.environ.get('OPTIX_CACHE_PATH'), cold, 'OPTIX'
-    scene = opened('own module', (0, 0, 0))
+# Both compile beside each other for about as long: a module compiled as the render ends leaves nothing, but is in the
+# cache, and another cache, its stand-in there already, as at the add-on's start, takes the row. The helper waits at
+# the lock of its set meanwhile, so that it is there as the renders after it end, however slowly
+def left_own():
+    global scene
+    device, was = preferences.device, {name: os.environ.get(name) for name in ('OPTIX_CACHE_PATH', 'XDG_RUNTIME_DIR')}
+    preferences.device, scene = 'OPTIX', opened('own module', (0, 0, 0))
     scene.camera = add(bpy.data.cameras.new('own module'), (0, 0, 2))
     scene.flex_samples, scene.flex_denoise = 4, False
     plane('own module', 0, 0, 2)
     add(bpy.data.lights.new('own module', 'SUN'), (0, 0, 0)).data.energy = 3
     awaiting, flex.subprocess = flex.subprocess, types.SimpleNamespace(PIPE=subprocess.PIPE, DEVNULL=subprocess.DEVNULL,
         run=subprocess.run, Popen=lambda command, **options: subprocess.Popen(command[:-1], **options))  # Not headless
-    runtime, os.environ['XDG_RUNTIME_DIR'] = os.environ.get('XDG_RUNTIME_DIR'), cold  # No other scene's helper there
-    first, *_ = render(), render(), render()
-    time.sleep(1)
-    left = subprocess.run(('pgrep', '-f', cold + '/flex-own'), capture_output=True, text=True).stdout.split()
-    for _ in range(300):
-        if os.path.exists(os.path.join(cold, 'flex-own.modules')): break
-        time.sleep(1)
-    flex.subprocess = awaiting
-    assert len(left) == 1 and os.path.exists(os.path.join(cold, 'flex-own.modules')), ('own module left', left,
-        os.listdir(cold))
-    assert numpy.allclose(first.mean((0, 1)), render().mean((0, 1)), rtol=0.01), 'own module'
-    preferences.device = device
-    if runtime is None: del os.environ['XDG_RUNTIME_DIR']
-    else: os.environ['XDG_RUNTIME_DIR'] = runtime
-    if cache_was is None: del os.environ['OPTIX_CACHE_PATH']
-    else: os.environ['OPTIX_CACHE_PATH'] = cache_was
+    def ended():  # An F12, its renderer gone, which started its helper before
+        image = render()
+        gc.collect(), flex.renderers[-1][1].wait(60)
+        return image
+    helpers = lambda: subprocess.run(('pgrep', '-f', cold + '/flex-own'), capture_output=True, text=True).stdout.split()
+    def warmed(sets):  # The stand-in of the last scene's op set compiled into the cache
+        open(os.path.join(cold, 'flex-sets'), 'w').write('\n'.join(('before', *sets[1:])))
+        subprocess.run((flex.BINARY, 'sets'), check=True)
+    sets = []
+    for turn in range(5):
+        with tempfile.TemporaryDirectory() as cold, open(os.path.join(cold, 'flex-own.lock'), 'w') as lock:
+            os.environ['OPTIX_CACHE_PATH'] = os.environ['XDG_RUNTIME_DIR'] = cold  # No other scene's helper there
+            if sets: warmed(sets)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            first, left = ended(), helpers()
+            if not left:
+                sets = open(os.path.join(cold, 'flex-sets')).read().split('\n')
+                warmed(sets)
+                with contextlib.closing(sqlite3.connect(os.path.join(cold, 'optix7cache.db'))) as cache:
+                    kept = [key for key, in cache.execute('select key from cache_info')]
+                print('OWN MODULE compiled as its F12 ended', turn, kept, flush=True)
+                assert len(kept) > 1, ('own module neither cached nor left', kept, os.listdir(cold))
+                continue
+            ended(), ended()
+            for _ in range(600):  # The later ones' leave as they find it
+                if len(later := helpers()) == 1: break
+                time.sleep(0.1)
+            assert len(left) == 1 and later == left, ('own module left', left, later, os.listdir(cold))
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            for _ in range(300):
+                if not helpers(): break
+                time.sleep(1)
+            flex.subprocess = awaiting
+            assert os.path.exists(os.path.join(cold, 'flex-own.modules')), ('own module compiled', os.listdir(cold))
+            assert numpy.allclose(first.mean((0, 1)), render().mean((0, 1)), rtol=0.01), 'own module'
+            break
+    else: assert False, ('own module compiled before each F12 ended', turn)
+    flex.subprocess, preferences.device = awaiting, device
+    for name, value in was.items():
+        if value is None: del os.environ[name]
+        else: os.environ[name] = value
+left_own()
 
 # A native helper holds none of its renderer's descriptors, which one outliving it would keep open, their readers
 # waiting on it (Blender on its answers, a caller on Blender's output): each helper of a fresh cache, its renderer kept,
