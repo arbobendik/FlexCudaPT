@@ -1087,12 +1087,20 @@ __device__ float3 objectNormal(const Scene& scene, const Instance& instance, flo
     const float* m = instance.matrix, * a = instance.adjugate;
     return instance.world ? transform(scene, n, 5, instance.info) : n * sign(m[0] * a[0] + m[1] * a[3] + m[2] * a[6]);
 }
-// A triangle's corners and normals in the world, placed and turned by the instance
+// A triangle's corners and normals in the world, placed and turned by the instance; points in fused steps alone, that
+// every call rounds alike: a Bump forms its height's points and its own apart, a last digit off a slope on wide triangles
 struct Corners {
     const float3* p; const Instance& instance; bool normal;
-    __device__ float3 operator[](int k) const { return normal ? turn(instance, p[k]) : place(instance, p[k]); }
+    __device__ float3 placed(float3 v) const {
+        const float* m = instance.matrix;
+        const auto row = [&](int k) { return fmaf(m[k], v.x, fmaf(m[k + 1], v.y, fmaf(m[k + 2], v.z, m[k + 3]))); };
+        return make_float3(row(0), row(4), row(8));
+    }
+    __device__ float3 operator[](int k) const { return normal ? turn(instance, p[k]) : placed(p[k]); }
     __device__ float3 at(float s, float t) const {
-        return place(instance, p[0] + (p[1] - p[0]) * s + (p[2] - p[0]) * t);
+        const auto along = [&](float a, float b, float c) { return fmaf(c - a, t, fmaf(b - a, s, a)); };
+        return placed(make_float3(along(p[0].x, p[1].x, p[2].x), along(p[0].y, p[1].y, p[2].y),
+            along(p[0].z, p[1].z, p[2].z)));
     }
     __device__ float3 face() const { return turn(instance, cross(p[1] - p[0], p[2] - p[0])); }
 };
