@@ -11,10 +11,22 @@ int main() {
     ops[27].code = MULTIPLY | IMMEDIATE;
     std::vector<unsigned> first(29), second(29);
     first[0] = second[14] = 10, first[14] = second[0] = 9;
-    const std::string a = generateNative(ops, chooseNative(ops, first), false);
-    const std::string b = generateNative(ops, chooseNative(ops, second), false);
-    const bool same = a == b && a.find("native14") != std::string::npos;
-    std::printf("native source of the same programs in two cost orders: %s\n", same ? "one" : "two  FAILED");
+    const std::string a = generateNative(ops, chooseNative(ops, first), false, 29);
+    const std::string b = generateNative(ops, chooseNative(ops, second), false, 29);
+    // Of few steps both are native though one alone is met, and nothing is left past them; one alone chosen, or one
+    // with a step that no native program has, leaves the interpreter
+    std::vector<unsigned> met(29);
+    met[0] = 1;
+    const std::string c = generateNative(ops, chooseNative(ops, met), false, 29);
+    const std::string d = generateNative(ops, {0}, false, 29);
+    std::vector<Op> foreign = ops;
+    foreign[27].code = HAIR_INFO;
+    const std::string e = generateNative(foreign, chooseNative(foreign, met), false, 29);
+    const auto has = [](const std::string& text, const char* part) { return text.find(part) != std::string::npos; };
+    const bool same = a == b && a == c && has(a, "native14") && has(a, "default:") && !has(d, "default:")
+        && has(e, "native0(") && !has(e, "native14(") && !has(e, "default:");
+    std::printf("native source of the same programs in two cost orders, or one unmet: %s\n", same ? "one"
+        : "two  FAILED");
     // The world's luminance CDF of an 8 x 4 map of 0 with a sun of 114500, past a half's range, its light linear between
     // the texels' centers: 3 / 4 of its row's in its own cell, 1 / 8 in each beside it, a share in the rows about it too
     LuminanceCDF luminance{8, 4};
