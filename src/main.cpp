@@ -867,7 +867,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     unsigned waved = 0, temporals = 0; // The view's samples run in waves, and those that reuse reservoirs
     bool unfit = false; // Whether the view's waves' state didn't fit the device's free memory: it regenerates
     bool chosen = false; // Whether their programs were chosen since, none or some
-    bool sought = false, known = false; // Whether the set the same view chose before was looked for; it is noted
+    bool sought = false, known = false; // Whether a set an earlier view of the scene chose was looked for; it is noted
+    std::vector<unsigned> programs; // Those chosen
+    const bool anew = std::getenv("FLEX_NATIVE_ANEW"); // No earlier view's choices taken, as tests to the bit ask
     std::vector<Tier*> retiring; // Those of earlier op sets, compiling still or awaiting their end
     // The native tier set aside as new steps came, its modules and pipelines kept: taken again as the steps' native
     // tier where its PTX is theirs, not compiled anew
@@ -1309,24 +1311,28 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     };
 #ifndef VK_VERSION_1_0
     const auto stored = [&] { return (kept && kept->cached == cached) || translated(cached); };
-    // The view's key by which its native programs are found again: its steps, op set, camera, counts of triangles and
-    // lamps and this build
-    const auto viewKey = [&] {
+    // The key by which a scene's native programs are found again, its steps, op set, count of lamps and this build, and
+    // a view's by which its trial of waves is, with its camera and count of triangles
+    const auto viewKey = [&](bool camera) {
         static const size_t build = std::hash<std::string>{}(nativeBuild());
         const auto bytes = [](const auto& value) { return std::string((const char*)&value, sizeof(value)); };
-        std::string steps((const char*)loaded.ops.data(), loaded.ops.size() * sizeof(Op));
+        std::string steps((const char*)loaded.ops.data(), loaded.rows * sizeof(Op)); // None of the bakes
         char key[17];
         std::snprintf(key, sizeof(key), "%016zx", std::hash<std::string>{}(steps + bytes(special->params.ops)
-            + bytes(scene.camera) + bytes(scene.cameraProjection) + bytes(scene.count) + bytes(scene.lampCount)
+            + (camera ? bytes(scene.camera) + bytes(scene.cameraProjection) + bytes(scene.count) : "")
+            + bytes(scene.lampCount)
             + bytes(build) + char('0' + (std::getenv("FLEX_NATIVE_EXACT") != nullptr))));
         return std::string(key);
+    };
+    const auto called = [&] { // The calls of its programs so far
+        std::vector<unsigned> calls(loaded.rows);
+        CHECK(cuMemcpyDtoH(calls.data(), (CUdeviceptr)scene.calls, calls.size() * sizeof(unsigned)));
+        return calls;
     };
     // The scene's native programs, chosen by their calls so far: whether they need a helper, their source in its
     // directory, their modules not cached
     const auto choose = [&] {
-        std::vector<unsigned> calls(loaded.rows);
-        CHECK(cuMemcpyDtoH(calls.data(), (CUdeviceptr)scene.calls, calls.size() * sizeof(unsigned)));
-        const std::vector<unsigned> programs = chooseNative(loaded.ops, calls);
+        programs = chooseNative(loaded.ops, called());
         const bool exact = std::getenv("FLEX_NATIVE_EXACT"), rare = extended(special->params);
         const std::string text = generateNative(loaded.ops, programs, exact);
         const std::string words[2] = {std::to_string(special->params.ops[0]),
@@ -1427,10 +1433,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         }
         // Its helper gone with no PTX, another helper compiling the same op set: adopted as that one stores it
         if (chosen && !helper && !native && !cached.empty() && std::filesystem::exists(cached)) adopt();
-        if (!chosen && counted && !sought && special && current == special) { // Once: those the view chose before
+        if (!chosen && counted && !sought && !anew && special && current == special) { // Once: those of an earlier view
             sought = true;
-            const std::string set = viewed(cache, viewKey());
-            if (!set.empty() && translated(cache + "/" + set)) cached = cache + "/" + set, known = true;
+            const std::string set = covering(cache, viewKey(false), loaded.ops, called());
+            if (!set.empty()) cached = cache + "/" + set, known = true;
         }
         if (!chosen && (counted >= NATIVE_AFTER || known) && special && current == special) {
             chosen = true;
@@ -1445,8 +1451,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 }
             }
         }
-        if (chosen && !known && !cached.empty())
-            keepView(cache, viewKey(), cached.substr(cache.size() + 1)), known = true;
+        if (chosen && !known && !programs.empty())
+            keepView(cache, viewKey(false), cached.substr(cache.size() + 1), programs), known = true;
         swapNative(interactive);
         trimSpecial();
 #endif
@@ -1883,9 +1889,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (ready && (trial.tier != current || trial.width != view.width || trial.height != view.height || trial.restir != restir))
                 trial = {current, view.width, view.height, restir}, unfit = false;
             // A short render of a view whose trial a render of it before ended on this set: its choice, no trial again
-            const auto trialled = [&] { return viewKey() + (restir ? "r" : "-") + std::to_string(view.width) + "x"
+            const auto trialled = [&] { return viewKey(true) + (restir ? "r" : "-") + std::to_string(view.width) + "x"
                 + std::to_string(view.height) + '.'; }; // Ended, as 128 begins 1280
-            if (ready && !trial.step && !trial.warm && current == native && samples <= 128)
+            if (ready && !trial.step && !trial.warm && !anew && current == native && samples <= 128)
                 if (const std::string waves = viewed(cache, trialled()); !waves.empty()) {
                     trial.step = steps, trial.warm = true, trial.waves = waves == "waves";
                     if (!trial.waves) unwave(); // Begun by the tier before it
