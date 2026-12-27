@@ -5409,6 +5409,7 @@ class Flex(bpy.types.RenderEngine):
         started = time.perf_counter()
         count = 0  # Shown none yet: a view that already has its samples is shown once
         pixels = numpy.empty((result.resolution_y, result.resolution_x, 4), 'f')  # Each batch's scaled into
+        passes = {name: numpy.empty((*pixels.shape[:2], len(channels)), 'f') for name, channels, _ in given}  # And its
         def ask(most):  # A batch of at most so many samples; over a shutter of its moment's, whose sums run on
             nonlocal camera
             chosen = sampling(scene, False, follows, animating)
@@ -5428,17 +5429,22 @@ class Flex(bpy.types.RenderEngine):
             launched, sums = self.answer(width, height, configured)
             if sums is None or count and not launched: break
             count = self.count
-            shown = sums[y:y + result.resolution_y, x:x + result.resolution_x]  # In threads, numpy freeing the GIL
-            [*pool.map(lambda rows: numpy.multiply(shown[rows], 1 / count, out=pixels[rows]), chunks(len(pixels)))]
-            # The next batch asked for before this one is shown, the renderer tracing it meanwhile into the sums,
-            # read already
-            for name, *_ in given:  # The first sample's depth, 1e10 where it met nothing; the samples' mean of light
-                told = self.told_passes[0][y:y + result.resolution_y, x:x + result.resolution_x]
-                told = numpy.where(told[..., 3], told[..., 3], numpy.float32(1e10)) if name == 'Depth' else \
-                    told[..., :3] / numpy.float32(count)
-                result.layers[0].passes[name].rect.foreach_set(told.ravel())
+            shown, *told = (part[y:y + result.resolution_y, x:x + result.resolution_x]
+                for part in (sums, *self.told_passes))
+            # In threads, numpy freeing the GIL: the samples' mean of light; the first one's depth, 1e10 where it met
+            # nothing
+            def scaled(rows):
+                numpy.multiply(shown[rows], 1 / count, out=pixels[rows])
+                for name, values in passes.items():
+                    light, depth = numpy.split(told[0][rows], [3], -1)
+                    if name == 'Depth': values[rows] = numpy.where(depth, depth, numpy.float32(1e10))
+                    else: numpy.divide(light, numpy.float32(count), out=values[rows])
+            [*pool.map(scaled, chunks(len(pixels)))]
+            # The next batch asked for before this one is shown, the renderer tracing it meanwhile into the sums and
+            # the passes, read already
             asked = not self.test_break()
             if asked: ask(min(count, RENDER_SAMPLES))
+            for name, values in passes.items(): result.layers[0].passes[name].rect.foreach_set(values.ravel())
             result.layers[0].passes['Combined'].rect.foreach_set(pixels.ravel())
             self.update_result(result)
             self.update_progress((k + count / scene.flex_samples) / views)
