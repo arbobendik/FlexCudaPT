@@ -3875,6 +3875,7 @@ class Flex(bpy.types.RenderEngine):
             requests.close()
         self.device = device()  # That of the renderer, which the preference may change since
         self.pace = 0  # Seconds a sample of the viewport's last redraw, none before
+        self.count = 0  # Samples traced in the current view by this renderer
         self.lacking = None  # Once it stopped, the MiB of GPU memory the viewport's next one awaits, 0 for none
         self.ending = False  # Whether a still's last sample is asked, which its denoiser follows, the others in
         end = time.monotonic() + 10  # Those of engines Blender freed end first, as at a render of another scene before:
@@ -5472,7 +5473,7 @@ class Flex(bpy.types.RenderEngine):
         factor = [*UPSCALES.values()][shown[-3]]
         w, h = max(1, int(region.width / factor)), max(1, int(region.height / factor))
         start = time.monotonic()
-        launches = 1 if not self.texture or self.pace >= SLOW_SAMPLE else VIEWPORT_SAMPLES
+        launches = 1 if not self.texture or not self.count or self.pace >= SLOW_SAMPLE else VIEWPORT_SAMPLES
         launched, sums = self.trace(w, h, sampling(scene, True, True), launches, shown,
             context.region_data.view_matrix.inverted(), context.region_data.window_matrix, cam_eval,
             context.space_data.clip_end)
