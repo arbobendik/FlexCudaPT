@@ -5673,6 +5673,18 @@ for change, touched, held in ((lambda: setattr(data.materials[0].node_tree.nodes
     assert len(before) == 2 and sum(any(a is b for b in before) for a in after) == held, ('mixed skies held', held)
 bpy.context.window.scene = scene
 
+def worked():  # The calls of Python functions an export of the scene makes, alike on any machine however busy, counted no
+    calls = 0  # further than past 2^18: a second's work, a quarter of the 2^20 that a part taken anew each time comes to
+    def counted(frame, event, _):
+        nonlocal calls
+        calls += event == 'call'
+        if calls > 1 << 18: sys.setprofile(None)
+    exporter, depsgraph = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0), \
+        bpy.context.evaluated_depsgraph_get()
+    sys.setprofile(counted)
+    Viewport.engine.start(exporter, depsgraph)
+    sys.setprofile(None)
+    return calls
 # A chain of mixes, each multiplying the last into itself at a factor of a half, which keeps it in both of the mix's
 # terms, shares the first one's expression 2^20 times: folding, keying and summarizing each shared part once, and
 # emitting its steps by keys hashed once, its export takes linear time, not exponential
@@ -5687,10 +5699,9 @@ for _ in range(20):
     chain.id_data.links.new(last, mix.inputs[6])
     last = mix.outputs[2]
 chain.id_data.links.new(last, chain.inputs['Base Color'])
-start = time.perf_counter()
-Viewport.engine.start(types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0),
-    bpy.context.evaluated_depsgraph_get())
-assert time.perf_counter() - start < 1, 'shared expressions once'
+calls = worked()
+print('CALLS', 'shared expressions once', calls, flush=True)
+assert calls <= 1 << 18, ('shared expressions once', calls)
 # An image read at a point of such a chain on the UV: measuring how fast the point moves along the UV, its parts
 # taken at a UV each once and shared still, its export takes linear time too
 read = plane('read', 2, 0)
@@ -5705,10 +5716,9 @@ image = read.id_data.nodes.new('ShaderNodeTexImage')
 image.image = texture.image
 read.id_data.links.new(last, image.inputs['Vector'])
 read.id_data.links.new(image.outputs['Color'], read.inputs['Base Color'])
-start = time.perf_counter()
-Viewport.engine.start(types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0),
-    bpy.context.evaluated_depsgraph_get())
-assert time.perf_counter() - start < 1, 'shared points once'
+calls = worked()
+print('CALLS', 'shared points once', calls, flush=True)
+assert calls <= 1 << 18, ('shared points once', calls)
 
 # Classroom's schoolDesk_wood rebuilt: one image three times under mappings and curves, mixed by the object's random
 # number, overlaid with a color attribute and bumping its diffuse shader by the mix. It keeps 37 values for reuse but
