@@ -7738,7 +7738,10 @@ empties[2].rotation_euler, empties[2].scale = (0.3, 0.2, 0.5), (1, 1.5, 1)
 exporter = exported()
 header = numpy.frombuffer(exporter.requests.getvalue(), 'I', count=10)
 assert header[0] == flex.SCENE and (header[1], header[8], header[9]) == (6, 2, 3), 'mesh piped once'
+# No launch past the eighth (NATIVE_AFTER), from which on a scene's own programs may take over, equal to rounding alone
+scene.flex_samples = 8
 instanced = render()
+scene.flex_samples = 256
 # A bake reads its own mesh's UVs past the instances sharing one: a noise baked over a plane after them renders as
 # when they're hidden, its plane's mesh then the first; the bottom rows see it alone
 baking = plane('baking', 0, -0.5, 0.3)
@@ -7758,6 +7761,7 @@ for empty in empties:
     copy.location, copy.rotation_euler, copy.scale = empty.location, empty.rotation_euler, empty.scale
     scene.collection.objects.link(copy)
     empty.hide_render = True
+scene.flex_samples = 8  # As the instances' picture
 assert numpy.array_equal(instanced, render()), 'instances as copies'
 
 # Blender's other instancing pipes a mesh once and renders exactly as copies of their own of its instances do: linked
