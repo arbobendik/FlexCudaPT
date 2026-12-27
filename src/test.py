@@ -11116,6 +11116,41 @@ def low_sun(metal):
         metal, fell, read)
 for metal in (False, True): low_sun(metal)
 
+# A lamp of 1 degree of spread, whose light a flat mirror throws on a floor, where light paths alone find it, caustics
+# off: all its watts, so that the picture's mean is 1, each pixel as the lamp's straight light from where the mirror
+# shows it, path traced, but for noise of 1.2, where light paths started over the half-sphere, of which one in 13,000
+# carries light, leave 16
+def narrow_lamp():
+    global scene
+    shown, kept, turn, side = scene, bpy.context.window.scene, math.radians(20), 0.1
+    scene = opened('narrow lamp', (0, 0, 0))
+    scene.flex_denoise, scene.flex_restir, scene.flex_manifold, scene.cycles.max_bounces = False, False, False, 2
+    floor = shape('narrow floor', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0))
+    floor.inputs['Base Color'].default_value, floor.inputs['Specular IOR Level'].default_value = (1, 1, 1, 1), 0
+    metal = shape('narrow mirror', lambda bm: bmesh.ops.create_grid(bm, size=0.1), (0, 0, 2), (0, -turn / 2, 0))
+    metal.inputs['Base Color'].default_value = (1, 1, 1, 1)
+    metal.inputs['Metallic'].default_value, metal.inputs['Roughness'].default_value = 1, 0
+    scene.camera = add(bpy.data.cameras.new('narrow lamp'), (2 * math.tan(turn), 0, 1))
+    scene.camera.data.angle = 2 * math.atan(side / 2)
+    lamp = add(bpy.data.lights.new('narrow lamp', 'AREA'), (0, 0, 0))
+    lamp.data.shape, lamp.data.size, lamp.data.size_y, lamp.data.spread = 'RECTANGLE', 0.02, 0.01, math.radians(1)
+    lamp.data.energy = math.pi * side ** 2
+    was, fell = module['Flex'].answer, set()  # Why any was path traced where asked bidirectionally
+    module['Flex'].answer = lambda self, *args: (fell.update(self.fallen), was(self, *args))[1]
+    read = []
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for scene.flex_light_paths, scene.flex_samples, lamp.location, lamp.rotation_euler in ((False, 256, (
+                -math.sin(turn), 0, 2 + math.cos(turn)), (0, -turn, 0)), (True, 64, (0, 0, 1), (math.pi, 0, 0))):
+            bpy.data.objects['narrow mirror'].hide_render = not scene.flex_light_paths
+            seen = render()
+            if not scene.flex_light_paths: due = seen
+        read.append((preferences.device, float(due.mean()), float(seen.mean()), float((seen - due).std())))
+        print('NARROW LAMP', *read[-1], flush=True)
+    module['Flex'].answer, preferences.device, scene, bpy.context.window.scene = was, device, shown, kept
+    assert not fell and all(max(abs(due - 1), abs(seen - 1)) < 0.02 and off < 3 for _, due, seen, off in read), (
+        'narrow lamp', fell, read)
+narrow_lamp()
+
 # What an animation changes of a lamp's shadow, of an object's hiding and color and of a material's pass index, which
 # Blender reports as a change of shading alone, reaches an engine kept from the frame before: all anew, and an object's
 # color beside a material's value as its info, before the steps
