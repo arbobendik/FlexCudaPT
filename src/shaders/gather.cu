@@ -2,7 +2,6 @@
 // of no domain (w 0) none: a module of its own, which leaves the reuse passes' as they were
 #include "renderer.h"
 __constant__ const Scene* gatherScene;
-__constant__ float4* gatherPartings; // Of a scene with dispersive glass, its light's partings' sums, else none
 extern "C" __global__ void gather() {
     const Scene& scene = *gatherScene;
     const unsigned pixels = scene.width * scene.height, i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -13,20 +12,6 @@ extern "C" __global__ void gather() {
         if (color.w != 0) sum = make_float4(sum.x + color.x, sum.y + color.y, sum.z + color.z, sum.w + color.w);
     }
     scene.accumulation[i] = sum;
-    if (gatherPartings) { // Theirs past the items' colours
-        sum = gatherPartings[i];
-        for (unsigned item = scene.items + i; item < 2 * scene.items; item += pixels) {
-            const float4 parting = scene.regenerated[item];
-            if (parting.w != 0)
-                sum = make_float4(sum.x + parting.x, sum.y + parting.y, sum.z + parting.z, sum.w + parting.w);
-        }
-        gatherPartings[i] = sum;
-        // Whether half of the pixel's paths into dispersive glass or more left it parted too wide, of its last ones
-        unsigned& known = partingsKnown(scene)[i];
-        unsigned wide = known % PARTED / PARTED_WIDE, met = known / PARTED;
-        if (met >= PARTINGS_KEPT) wide /= 2, met /= 2;
-        known = met * PARTED + wide * PARTED_WIDE + (met > 0 && 2 * wide >= met);
-    }
     if (scene.regenAlbedo) {
         const float4 ba = scene.regenAlbedo[i], bn = scene.regenNormal[i];
         if (ba.w != 0) {
@@ -39,17 +24,10 @@ extern "C" __global__ void gather() {
         }
     }
 }
-// The light's sums with the partings' means added, where a scene has any, over the samples so far or a pixel's own of a
-// shutter's moment, by name rounded as the processor does; of a transparent film with done less what passed as w
-extern "C" __global__ void join(const float4* sums, const float4* partings, const float* clear, float4* light,
-    unsigned pixels, float samples, float done) {
+// The light's sums of a transparent film with done less what passed as w
+extern "C" __global__ void join(const float4* sums, const float* clear, float4* light, unsigned pixels, float done) {
     const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= pixels) return;
-    const float4 sum = sums[i], own = partings ? partings[i] : make_float4(0, 0, 0, 0);
-    const float share = own.w > 0 ? __fdiv_rn(fminf(sum.w, samples), own.w) : 0;
-    light[i] = own.w > 0 ? make_float4(__fadd_rn(sum.x, __fmul_rn(own.x, share)), __fadd_rn(sum.y, __fmul_rn(own.y,
-        share)), __fadd_rn(sum.z, __fmul_rn(own.z, share)), sum.w) : sum;
-    if (clear) light[i].w = __fsub_rn(done, clear[i]);
+    if (i < pixels) light[i] = make_float4(sums[i].x, sums[i].y, sums[i].z, __fsub_rn(done, clear[i]));
 }
 // The view's running sums, n numbers, added to its whole ones and begun anew with what that addition rounded off; but its
 // first surface's depth, told once: each fourth number of the passes' plane, which begins at depths and ends at ends

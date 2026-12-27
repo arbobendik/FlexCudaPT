@@ -121,9 +121,9 @@ template <class T> static __device__ bool fcptManifoldRefound(const T& trail, fl
 #ifdef BDPT_MODULE
 // Bidirectional phases by sibling direct callables (adapter.cuh), so their stacks don't sum
 template <class L, class S> static __device__ unsigned fcptBdptLight(unsigned seed, uint2 bundle, unsigned last,
-    float scale, float share, float hero, float3 spectral_weight, bool parted, unsigned* parts, L* lights, S* start);
+    float scale, float share, float hero, float3 spectral_weight, L* lights, S* start);
 template <class D, class L, class S> static __device__ void fcptBdptSample(const D& dom, unsigned seed, unsigned last,
-    float share, unsigned count, L* lights, const S& start, float hero, unsigned* parts, float3* color);
+    float share, unsigned count, L* lights, const S& start, float hero, float3 spectral_weight, float3* color);
 #endif
 static __device__ float fcptMajorant(unsigned filling);
 static __device__ float4 fcptMajorantCells(unsigned filling, float3 p);
