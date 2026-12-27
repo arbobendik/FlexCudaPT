@@ -928,6 +928,21 @@ static __device__ Shift fcptShiftPrevious(FKDomain dom, Reservoir r) {
     return optixDirectCall<Shift>(hookScene().sample == 0 ? 2 : 1, &native, &r, 0.0f, (Selection*)nullptr);
 }
 #ifdef BDPT_MODULE
+static __device__ unsigned probeProgram(unsigned instance, unsigned triangle) { // The step a material's program starts at, which tells the material
+    return instance == NONE ? 0 : hookScene().materials[key(hookScene(), instance, triangle)].program;
+}
+template <class P> static __device__ __noinline__ void fcptProbe(P* path, unsigned seed, unsigned kind, unsigned t, float3 light, float weight, float hero) {
+    const uint3 at = optixGetLaunchIndex();
+    printf("PT %u %u %u k %u t %u L %.4g %.4g %.4g w %.3g hero %.4f n %u\n", at.x, at.y, seed, kind, t, light.x, light.y, light.z, weight, hero, path->n);
+    for (unsigned i = 0; i < path->n && i < 14u; ++i) printf("PS %u %u %u %u %u %u %.4g %.4g %.4g %.3g\n", at.x, at.y, seed, i, path->code[i], probeProgram(path->instance[i], path->triangle[i]),
+        path->a[i].x, path->a[i].y, path->a[i].z, path->a[i].w);
+}
+static __device__ __noinline__ void fcptProbeLight(unsigned seed, unsigned i, unsigned instance, unsigned triangle, float3 p, float beta) {
+    printf("PL %u %u %u %.4g %.4g %.4g %.3g\n", seed, i, instance == NONE ? 1u : probeProgram(instance, triangle), p.x, p.y, p.z, beta);
+}
+static __device__ __noinline__ void fcptProbeSplat(float2 raster, unsigned seed, unsigned n, unsigned kind, float3 light, float weight, float hero) {
+    printf("PX %.1f %.1f %u n %u k %u L %.4g %.4g %.4g w %.3g hero %.4f\n", raster.x, raster.y, seed, n, kind, light.x, light.y, light.z, weight, hero);
+}
 // Bidirectional phases in sibling direct callables (slots 1 and 2) so OptiX takes max, not sum, of their stacks
 template <class L, class S> static __device__ unsigned fcptBdptLight(unsigned seed, uint2 bundle, unsigned last,
     float scale, float share, float hero, float3 spectral_weight, bool parted, unsigned* parts, L* lights, S* start) {

@@ -120,6 +120,9 @@ template <class V> static __device__ float3 fcptManifoldCallable(const V& v, uns
 template <class T> static __device__ bool fcptManifoldRefound(const T& trail, float3 light, FKHit lit, unsigned seed);
 #ifdef BDPT_MODULE
 // Bidirectional phases by sibling direct callables (adapter.cuh), so their stacks don't sum
+template <class P> static __device__ __noinline__ void fcptProbe(P* path, unsigned seed, unsigned kind, unsigned t, float3 light, float weight, float hero);
+static __device__ __noinline__ void fcptProbeLight(unsigned seed, unsigned i, unsigned instance, unsigned triangle, float3 p, float beta);
+static __device__ __noinline__ void fcptProbeSplat(float2 raster, unsigned seed, unsigned n, unsigned kind, float3 light, float weight, float hero);
 template <class L, class S> static __device__ unsigned fcptBdptLight(unsigned seed, uint2 bundle, unsigned last,
     float scale, float share, float hero, float3 spectral_weight, bool parted, unsigned* parts, L* lights, S* start);
 template <class D, class L, class S> static __device__ void fcptBdptSample(const D& dom, unsigned seed, unsigned last,

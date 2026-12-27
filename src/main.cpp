@@ -1404,7 +1404,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #endif
         std::_Exit(0);
     };
-    for (unsigned done = 0, launched, kind; std::fread(&kind, sizeof(kind), 1, stdin) || ended(); std::fflush(stdout)) {
+    static FILE* const probeAnswers = fdopen(dup(1), "wb"); // PROBE: what the card prints goes to a file, the answers where they went
+    if (const int file = open(std::getenv("PROBE_LOG"), O_WRONLY | O_CREAT | O_TRUNC, 0644); file >= 0) dup2(file, 1), close(file);
+    CHECK(cuCtxSetLimit(CU_LIMIT_PRINTF_FIFO_SIZE, size_t(256) << 20));
+    for (unsigned done = 0, launched, kind; std::fread(&kind, sizeof(kind), 1, stdin) || ended(); std::fflush(probeAnswers)) {
         // At a frame's start, every launch before it ended: the scene's module swapped in once compiled, its renders
         // a stand-in's to rounding; those of earlier op sets dropped once compiled
         swapSpecial(interactive);
@@ -2262,19 +2265,19 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 OPTIX_BUILD_OPERATION_BUILD, anchorTop, loaded);
         }
         stale |= request.persist == 3; // An animation from the frame after it starts anew, not from an older anchor
-        std::fwrite(&launched, sizeof(launched), 1, stdout);
+        std::fwrite(&launched, sizeof(launched), 1, probeAnswers);
         counted += launched;
         const float memory[] = {float(memory_used) / (1024 * 1024), float(memory_peak) / (1024 * 1024)};
-        std::fwrite(memory, sizeof(memory), 1, stdout);
-        std::fwrite(&view.settings.denoise, sizeof(view.settings.denoise), 1, stdout);
-        std::fwrite(&regenerated, sizeof(regenerated), 1, stdout); // Then the view's samples run regenerating
-        std::fwrite(&waved, sizeof(waved), 1, stdout); // And those in waves, and the wave modules begun
-        std::fwrite(&waveModules, sizeof(waveModules), 1, stdout);
-        std::fwrite(&temporals, sizeof(temporals), 1, stdout); // And those that reuse reservoirs
-        std::fwrite(&done, sizeof(done), 1, stdout); // And all it has
+        std::fwrite(memory, sizeof(memory), 1, probeAnswers);
+        std::fwrite(&view.settings.denoise, sizeof(view.settings.denoise), 1, probeAnswers);
+        std::fwrite(&regenerated, sizeof(regenerated), 1, probeAnswers); // Then the view's samples run regenerating
+        std::fwrite(&waved, sizeof(waved), 1, probeAnswers); // And those in waves, and the wave modules begun
+        std::fwrite(&waveModules, sizeof(waveModules), 1, probeAnswers);
+        std::fwrite(&temporals, sizeof(temporals), 1, probeAnswers); // And those that reuse reservoirs
+        std::fwrite(&done, sizeof(done), 1, probeAnswers); // And all it has
         // Then, once, what the compiler said of a native program it failed on, of so many bytes
         const unsigned length = lacking == lackingTold ? 0 : lacking.size();
-        std::fwrite(&length, sizeof(length), 1, stdout), std::fwrite(lacking.data(), 1, length, stdout);
+        std::fwrite(&length, sizeof(length), 1, probeAnswers), std::fwrite(lacking.data(), 1, length, probeAnswers);
         lackingTold = lacking;
         if (!launched) continue;
         // Raw linear sums with the sample count in w, less on a transparent film those seeing nothing, by the pixel an
