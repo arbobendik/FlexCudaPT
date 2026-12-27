@@ -398,61 +398,6 @@ float edge(float q[4], int dims, float randomness, bool sphere) {
     return extra.z == 0 ? float3(1, 1, 1) * sum.distance : extra.z == 1 ? sum.color : extra.z == 2
         ? float3(sum.position[0], sum.position[1], sum.position[2]) : float3(1, 1, 1) * sum.position[3];
 }
-// Magic texture by the scale, depth and distortion in params
-float3 magic(float3 p, float3 params) {
-    const float d = params.z;
-    p = float3(fmod(p.x * params.x, 2 * PI), fmod(p.y * params.x, 2 * PI), fmod(p.z * params.x, 2 * PI));
-    float x = sinpi((p.x + p.y + p.z) * 5 * INV_PI), y = cospi((-p.x + p.y - p.z) * 5 * INV_PI);
-    float z = -cospi((-p.x - p.y + p.z) * 5 * INV_PI);
-    if (params.y > 0) { x *= d; y *= d; z *= d; }
-    for (int i = 0; i < min(params.y, 10); ++i) switch (i) {
-        case 0: y = -cospi((x - y + z) * INV_PI) * d; break;
-        case 1: x = cospi((x - y - z) * INV_PI) * d; break;
-        case 2: z = sinpi((-x - y - z) * INV_PI) * d; break;
-        case 3: x = -cospi((-x + y - z) * INV_PI) * d; break;
-        case 4: y = -sinpi((-x + y + z) * INV_PI) * d; break;
-        case 5: y = -cospi((-x + y + z) * INV_PI) * d; break;
-        case 6: x = cospi((x + y + z) * INV_PI) * d; break;
-        case 7: z = sinpi((x + y - z) * INV_PI) * d; break;
-        case 8: x = -cospi((-x - y + z) * INV_PI) * d; break;
-        default: y = -sinpi((x - y + z) * INV_PI) * d; break;
-    }
-    return float3(0.5f, 0.5f, 0.5f) - float3(x, y, z) / (d != 0 ? 2 * d : 1);
-}
-// Brick texture's tint and mortar; a: mortar size, smoothness, bias; b: width, height, offset; c: frequencies
-float3 brick(float3 p, float3 a, float3 b, float3 c) {
-    const int row = int(floor(p.y / b.y)), offset_frequency = int(c.x), squash_frequency = int(c.z);
-    float width = b.x, offset = 0;
-    if (offset_frequency != 0 && squash_frequency != 0) {
-        width *= rem(row, squash_frequency) != 0 ? 1 : c.y;
-        offset = rem(row, offset_frequency) != 0 ? 0 : width * b.z;
-    }
-    const int column = int(floor((p.x + offset) / width));
-    const float x = p.x + offset - width * column, y = p.y - b.y * row;
-    uint n = uint(((row << 16) + (column & 0xFFFF) + 1013) & 0x7fffffff); // Integer noise of the brick
-    n = (n >> 13) ^ n;
-    const float noise = 0.5f * float((n * (n * n * 60493u + 19990303u) + 1376312589u) & 0x7fffffffu) / 1073741824.0f;
-    float distance = min(min(x, y), min(width - x, b.y - y)), mortar = float((distance) < a.x);
-    if (mortar != 0 && a.y != 0) {
-        distance = min(max((1 - distance / a.x) / a.y, 0), 1);
-        mortar = distance * distance * (3 - 2 * distance);
-    }
-    return float3(min(max(noise + a.z, 0), 1), mortar, 0);
-}
-float ramp(float a, float b, float blend) { return min(max((a / (a + b) - 0.5f * (1 - blend)) / blend, 0), 1); }
-// Weights of the box projection's axes by the normal
-float3 box(float3 n, float blend) {
-    n = abs(n) / (abs(n.x) + abs(n.y) + abs(n.z));
-    const float limit = 0.5f * (1 + blend);
-    if (n.x > limit * (n.x + n.y) && n.x > limit * (n.x + n.z)) return float3(1, 0, 0);
-    if (n.y > limit * (n.x + n.y) && n.y > limit * (n.y + n.z)) return float3(0, 1, 0);
-    if (n.z > limit * (n.x + n.z) && n.z > limit * (n.y + n.z)) return float3(0, 0, 1);
-    if (blend <= 0) return float3(1, 0, 0);
-    if (n.z < (1 - limit) * (n.y + n.x)) return float3(ramp(n.x, n.y, blend), 1 - ramp(n.x, n.y, blend), 0);
-    if (n.x < (1 - limit) * (n.y + n.z)) return float3(0, ramp(n.y, n.z, blend), 1 - ramp(n.y, n.z, blend));
-    if (n.y < (1 - limit) * (n.x + n.z)) return float3(ramp(n.x, n.z, blend), 0, 1 - ramp(n.x, n.z, blend));
-    return (n * (2 - limit) + float3(1, 1, 1) * (limit - 1)) / (2 * limit - 1);
-}
 // Gradient of a lattice point picked by its hash, at the offset f from it; the noise forward differentiable, so slope()
 // takes its derivatives by its own steps
 [ForwardDifferentiable] float gradient(uint h, float f[4], int dims) {
@@ -645,15 +590,6 @@ float convolved(float3 p, int dims, float3 direction, float bandwidth, int impul
     return kind == 1 || kind == 3 ? 0.5f * v + 0.5f : v;
 }
 #endif
-// Cubic B-spline weights of the four texels around t
-float spline(float t, int k) {
-    return k == 0 ? (1 - t) * (1 - t) * (1 - t) / 6 : k == 1 ? (t * t * (3 * t - 6) + 4) / 6
-        : k == 2 ? (t * (t * (3 - 3 * t) + 3) + 1) / 6 : t * t * t / 6;
-}
-float splineSlope(float t, int k) { // Their derivatives
-    return k == 0 ? (t - 1) * (1 - t) / 2 : k == 1 ? t * (3 * t - 4) / 2 : k == 2
-        ? (t * (2 - 3 * t) + 1) / 2 : t * t / 2;
-}
 #ifdef EXTENDED
 float iesCubic(float a, float b, float c, float d, float x) { // Catmull-Rom between b and c
     return 0.5f * (((d + 3.0f * (b - c) - a) * x + (2.0f * a - 5.0f * b + 4.0f * c - d)) * x + (c - a)) * x + b;
