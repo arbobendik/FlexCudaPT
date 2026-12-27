@@ -876,6 +876,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     bool chosen = false; // Whether their programs were chosen since, none or some
     bool sought = false, known = false; // Whether a set an earlier view of the scene chose was looked for; it is noted
     std::vector<unsigned> programs; // Those chosen
+    // Whether they are the last render's, this one's calls not yet held against them; the calls before the first sample;
+    // and what a pixel's sample of them cost where the programs were chosen by them
+    bool early = false;
+    unsigned* tally = nullptr; // The calls' counts on the card, scene.calls while they are asked for
+    std::vector<unsigned> before;
+    double spent = 0;
     const bool anew = std::getenv("FLEX_NATIVE_ANEW"); // No earlier view's choices taken, as tests to the bit ask
     std::vector<Tier*> retiring; // Those of earlier op sets, compiling still or awaiting their end
     // The native tier set aside as new steps came, its modules and pipelines kept: taken again as the steps' native
@@ -1223,7 +1229,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (kept) retiring.push_back(kept);
             kept = std::exchange(native, nullptr);
         }
-        counted = 0, chosen = sought = known = false;
+        counted = 0, chosen = sought = known = early = false;
     };
     bool waveTrails = false; // Whether the waves' state holds the paths' trails through casters, behind their states
     const auto unwave = [&] { // The waves' state let go
@@ -1332,7 +1338,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     };
     const auto called = [&] { // The calls of its programs so far
         std::vector<unsigned> calls(loaded.rows);
-        CHECK(cuMemcpyDtoH(calls.data(), (CUdeviceptr)scene.calls, calls.size() * sizeof(unsigned)));
+        CHECK(cuMemcpyDtoH(calls.data(), (CUdeviceptr)tally, calls.size() * sizeof(unsigned)));
+        return calls;
+    };
+    const auto sampled = [&] { // Those of the samples so far
+        std::vector<unsigned> calls = called();
+        std::transform(calls.begin(), calls.end(), before.begin(), calls.begin(), std::minus{});
         return calls;
     };
     // The scene's native programs, chosen by their calls so far: whether they need a helper, their source in its
@@ -1431,6 +1442,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 if (regenerating && !native->regenPtx.empty()) beginRegen(*native);
             } else if (held >= 0) close(held);
         };
+        const auto awaitNative = [&] { // Up to NATIVE_WAIT ms, so that this frame takes the native tier
+            std::unique_lock lock(workers.mutex);
+            workers.changed.wait_for(lock, std::chrono::milliseconds(NATIVE_WAIT),
+                [&] { return !native || (compiled(native->module) && settled(native->regenModule)); });
+        };
         int status;
         // Its native modules compiled and cached by its helper, which compiles the tier's wave half on: adopted now
         if (helper && !native && translated(cached)) adopt();
@@ -1442,22 +1458,31 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         }
         // Its helper gone with no PTX, another helper compiling the same op set: adopted as that one stores it
         if (chosen && !helper && !native && !cached.empty() && std::filesystem::exists(cached)) adopt();
+        // The last render's set, once this one's calls tell what of them the interpreter ran: chosen anew where that is
+        // more than covering() lets go
+        if (early && counted >= NATIVE_AFTER) {
+            early = false;
+            std::vector<unsigned> lacked = sampled(); // Not those of the set's own that have no native form
+            std::istringstream own(viewed(cache, viewKey(false) + cached.substr(cache.size()).replace(0, 1, " ")));
+            for (unsigned program; own >> program;) lacked.at(program) = 0;
+            if (callCost(loaded.ops, lacked) > 0.02 * spent * pixels * counted) {
+                // The waves' state let go, whose room the built-in program's stacks may need
+                unnative(), unwave(), keepView(cache, viewKey(false) + 'v', "none");
+                CHECK(cuMemsetD32((CUdeviceptr)tally, 0, loaded.rows));
+            }
+        }
         if (!chosen && counted && !sought && !anew && special && current == special) { // Once: those of an earlier view
             sought = true;
             const std::string set = covering(cache, viewKey(false), loaded.ops, called());
             if (!set.empty()) cached = cache + "/" + set, known = true;
         }
         if (!chosen && (counted >= NATIVE_AFTER || known) && special && current == special) {
-            chosen = true;
+            chosen = true, spent = callCost(loaded.ops, sampled()) / (double(pixels) * counted);
             if (!known && choose()) lacking = read(cached + ".failed"), assist(false); // Compiled by the helper, which
             // outlives this renderer, whose failure the next one tells then
             else if (stored()) {
                 adopt(); // Its modules OptiX's cache holds, loaded behind launches only between frames: awaited here
-                if (!interactive) {
-                    std::unique_lock lock(workers.mutex); // up to NATIVE_WAIT ms, so this frame takes the native tier
-                    workers.changed.wait_for(lock, std::chrono::milliseconds(NATIVE_WAIT),
-                        [&] { return !native || (compiled(native->module) && settled(native->regenModule)); });
-                }
+                if (!interactive) awaitNative();
             }
         }
         if (chosen && !known && !programs.empty())
@@ -1483,9 +1508,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (kind == SCENE) scene.camera = Camera{.x = {1, 0, 0}, .y = {0, 1, 0}}, scene.cameraProjection = {};
 #ifndef VK_VERSION_1_0
             if (kind != UPDATE) { // Its programs' calls, counted from none
-                if (scene.calls) release((CUdeviceptr)scene.calls);
-                scene.calls = (unsigned*)allocate(loaded.rows * sizeof(unsigned));
-                CHECK(cuMemsetD32((CUdeviceptr)scene.calls, 0, loaded.rows));
+                if (tally) release((CUdeviceptr)tally);
+                scene.calls = tally = (unsigned*)allocate(loaded.rows * sizeof(unsigned));
+                CHECK(cuMemsetD32((CUdeviceptr)tally, 0, loaded.rows));
             }
 #endif
             // Moved objects change no step: the op set as the last request left it, not as exported
@@ -1862,6 +1887,21 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             scene.jitter = dlssJitter(scene.frame / DLSS_SAMPLES % 256 + 1); // Halton's first 256, as of 1024 samples
         }
 #endif
+#ifndef VK_VERSION_1_0
+        // A view rendered last in its scene takes the set it ended on from its first launch on, whose built-in program
+        // would hold its own stacks to the end, 7.7 GB more in a reef
+        if (!counted) before = called();
+        if (!counted && !chosen && !anew && !interactive && current == special) {
+            std::istringstream last(viewed(cache, viewKey(false) + 'v'));
+            std::string key, set;
+            if (last >> key >> set >> spent && key == viewKey(true) && translated(cache + "/" + set)) {
+                cached = cache + "/" + set, chosen = sought = known = early = true, adopt(), awaitNative();
+                swapNative(false);
+                if (current != native) unnative(); // Not loaded in time: taken as another view's, by calls
+            }
+        }
+#endif
+        scene.calls = chosen && !early ? nullptr : tally;
         // Samples launched: regenerating, up to REGENERATED a launch, each a frame
         launched = 0;
         bool warm = false; // Whether this frame fills the reservoirs, counting as none of the samples
@@ -2265,6 +2305,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         stale |= request.persist == 3; // An animation from the frame after it starts anew, not from an older anchor
         std::fwrite(&launched, sizeof(launched), 1, stdout);
         counted += launched;
+#ifndef VK_VERSION_1_0
+        if (launched && done == samples && chosen && !early && !anew && !interactive) // Else as noted still
+            keepView(cache, viewKey(false) + 'v', viewKey(true) + ' ' + cached.substr(cache.size() + 1) + ' '
+                + std::to_string(spent));
+#endif
         const float memory[] = {float(memory_used) / (1024 * 1024), float(memory_peak) / (1024 * 1024)};
         std::fwrite(memory, sizeof(memory), 1, stdout);
         std::fwrite(&view.settings.denoise, sizeof(view.settings.denoise), 1, stdout);
