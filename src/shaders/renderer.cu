@@ -975,7 +975,9 @@ constexpr bool SLOPED = false;
 // Surface the program resolves to at the point; at a hot call site, counted, and a native program's own code if any;
 // SLOPED, its values' derivatives too
 #if defined(NATIVE) && defined(REGEN_MODULE) // The interpreter once for all of a regenerating program's call sites: of
+#ifndef INTERPRETER_APART
 #define INTERPRETER_APART // the materials without native code, a hundredth of the hot calls
+#endif
 #endif
 #ifdef INTERPRETER_APART
 template <bool SLOPED> __device__ __noinline__ Surface interpreted(const Scene& scene, unsigned program, float3 normal,
