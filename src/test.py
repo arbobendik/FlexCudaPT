@@ -11309,12 +11309,14 @@ print('LAYERS APART', *seen, flush=True)
 assert numpy.allclose(seen, (1, 3), 1e-3), ('layers apart', seen)
 
 # Code compiled for a scene without rough glass or metal leaves out what they alone need: a material marks ROUGH_GLASS
-# where it transmits and is rough or is brushed metal, METAL where it is metal, by values or links; smooth glass, a
-# cutout, whose uncovered share passes smooth, and matte ones, brushed too, mark neither. An edit bringing the first or taking the last away pipes
-# the scene anew, whose program is then another, one between two such values its steps alone
+# where it transmits, is rough and bends light by an IOR other than 1, or is brushed metal, METAL where it is metal, by
+# values or links; smooth glass, a cutout, whose uncovered share passes smooth, a Transparent, whose IOR is 1, and matte
+# ones, brushed too, mark neither. An edit bringing the first or taking the last away pipes the scene anew, whose
+# program is then another, one between two such values its steps alone
 scene = opened('lobe marks', (0, 0, 0))
 scene.camera = add(bpy.data.cameras.new('lobe marks'), (0, 0, 2))
 sheet = plane('lobe marks', 0, 0, 2)
+sheet.inputs['IOR'].default_value = 1.45  # Which bends light, as the planes' 1 does not
 def lobes(**values):  # The marks the scene pipes with the sheet's inputs of those values, a socket given linked
     was, links = {name: sheet.inputs[name].default_value for name in values}, []
     for name, value in values.items():
@@ -11333,6 +11335,7 @@ seen = {'matte': lobes() == [], 'smooth glass': lobes(**{'Transmission Weight': 
     'cutout': lobes(Alpha=0.5) == lobes(Alpha=alpha) == [], 'glass': lobes(**{'Transmission Weight': 1}) == lobes(
         **{'Transmission Weight': grey}) == lobes(**{'Transmission Weight': 1, 'Roughness': grey}) == ['ROUGH_GLASS'],
     'cut glass': lobes(**{'Transmission Weight': 0.5, 'Alpha': 0.5}) == ['ROUGH_GLASS'],
+    'unbent glass': lobes(**{'Transmission Weight': 1, 'IOR': 1}) == [],
     'metal': lobes(Metallic=0.5) == lobes(Metallic=grey) == lobes(Metallic=1, Roughness=0, Anisotropic=0.5) == ['METAL'],
     'brushed metal': lobes(Metallic=1, Anisotropic=0.5) == lobes(Metallic=grey, Anisotropic=grey) == ['ROUGH_GLASS',
         'METAL'], 'brushed plastic': lobes(Anisotropic=0.5) == []}
@@ -11342,6 +11345,14 @@ links.new(sheet.outputs[0], mix.inputs[1]), links.new(glass.outputs[0], mix.inpu
 glass.inputs['Roughness'].default_value = 0.3
 links.new(mix.outputs[0], nodes['Material Output'].inputs['Surface'])
 seen['rough closure'] = lobes() == ['ROUGH_GLASS']
+clear, glossy = nodes.new('ShaderNodeBsdfTransparent'), nodes.new('ShaderNodeBsdfAnisotropic')  # A Transparent as one,
+glossy.inputs['Roughness'].default_value = 0.3  # of IOR 1, beside a rough one, by a factor given or linked
+links.new(glossy.outputs[0], mix.inputs[1]), links.new(clear.outputs[0], mix.inputs[2])
+seen['clear closure'] = lobes() == ['METAL']
+faded = links.new(alpha, mix.inputs[0])
+seen['clear closure by a texture'] = lobes() == ['METAL']
+links.remove(faded), links.new(glass.outputs[0], mix.inputs[1])
+seen['rough glass beside a clear closure'] = lobes() == ['ROUGH_GLASS']
 links.new(sheet.outputs[0], nodes['Material Output'].inputs['Surface'])
 exporter, material = exported(), bpy.data.materials['lobe marks']
 exporter.start = lambda *given: Viewport.engine.start(exporter, *given)
