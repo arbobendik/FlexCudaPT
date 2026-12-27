@@ -195,40 +195,9 @@ float lightPath(Ray ray, int output) {
     }
 }
 
-// Logarithm of a to the base b, zero where undefined
-float logarithm(float a, float b) { return a > 0 && b > 0 && b != 1 ? log(a) / log(b) : 0; }
+#include "common.h"
 float3 logarithm(float3 a, float3 b) { return float3(logarithm(a.x, b.x), logarithm(a.y, b.y), logarithm(a.z, b.z)); }
-// sRGB to linear
-float decode(float c) { return c < 0.04045f ? max(c, 0) / 12.92f : pow((c + 0.055f) / 1.055f, 2.4f); }
-// a to the power of b, zero where undefined
-float power(float a, float b) {
-    return b == 0 ? 1 : a == 0 || a < 0 && b != trunc(b) ? 0 : a > 0 ? pow(a, b)
-        : (fmod(b, 2) == 0 ? 1 : -1) * pow(-a, b);
-}
 float3 power(float3 a, float3 b) { return float3(power(a.x, b.x), power(a.y, b.y), power(a.z, b.z)); }
-// RGB to HSV and HSL and back
-float3 toHsv(float3 c) {
-    const float high = max(c.x, max(c.y, c.z)), delta = high - min(c.x, min(c.y, c.z));
-    if (high == 0 || delta == 0) return float3(0, 0, high);
-    const float3 d = (float3(high, high, high) - c) / delta;
-    const float h = (c.x == high ? d.z - d.y : c.y == high ? 2 + d.x - d.z : 4 + d.y - d.x) / 6;
-    return float3(h < 0 ? h + 1 : h, delta / high, high);
-}
-float3 fromHsv(float3 c) {
-    const float s = c.y, v = c.z, h = (c.x == 1 ? 0 : c.x) * 6, i = floor(h), f = h - i;
-    const float p = v * (1 - s), q = v * (1 - s * f), t = v * (1 - s * (1 - f));
-    return s == 0 ? float3(v, v, v) : i == 0 ? float3(v, t, p) : i == 1 ? float3(q, v, p)
-        : i == 2 ? float3(p, v, t) : i == 3 ? float3(p, q, v) : i == 4 ? float3(t, p, v)
-        : float3(v, p, q);
-}
-float3 toHsl(float3 c) {
-    const float high = max(c.x, max(c.y, c.z)), low = min(c.x, min(c.y, c.z));
-    const float l = min(1, (high + low) / 2), delta = high - low;
-    if (delta == 0) return float3(0, 0, l);
-    const float h = c.x == high ? (c.y - c.z) / delta + (c.y < c.z ? 6 : 0) : c.y == high ? (c.z - c.x) / delta + 2
-        : (c.x - c.y) / delta + 4;
-    return float3(h / 6, l > 0.5f ? delta / (2 - high - low) : delta / (high + low), l);
-}
 float3 fromHsl(float3 c) {
     const float3 n = float3(abs(c.x * 6 - 3) - 1, 2 - abs(c.x * 6 - 2), 2 - abs(c.x * 6 - 4));
     const float chroma = (1 - abs(2 * c.z - 1)) * c.y;
