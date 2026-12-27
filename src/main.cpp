@@ -1431,6 +1431,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 if (regenerating && !native->regenPtx.empty()) beginRegen(*native);
             } else if (held >= 0) close(held);
         };
+        const auto awaitNative = [&] { // Up to NATIVE_WAIT ms, so that this frame takes the native tier
+            std::unique_lock lock(workers.mutex);
+            workers.changed.wait_for(lock, std::chrono::milliseconds(NATIVE_WAIT),
+                [&] { return !native || (compiled(native->module) && settled(native->regenModule)); });
+        };
         int status;
         // Its native modules compiled and cached by its helper, which compiles the tier's wave half on: adopted now
         if (helper && !native && translated(cached)) adopt();
@@ -1453,11 +1458,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // outlives this renderer, whose failure the next one tells then
             else if (stored()) {
                 adopt(); // Its modules OptiX's cache holds, loaded behind launches only between frames: awaited here
-                if (!interactive) {
-                    std::unique_lock lock(workers.mutex); // up to NATIVE_WAIT ms, so this frame takes the native tier
-                    workers.changed.wait_for(lock, std::chrono::milliseconds(NATIVE_WAIT),
-                        [&] { return !native || (compiled(native->module) && settled(native->regenModule)); });
-                }
+                if (!interactive) awaitNative();
             }
         }
         if (chosen && !known && !programs.empty())
@@ -1862,6 +1863,14 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             scene.jitter = dlssJitter(scene.frame / DLSS_SAMPLES % 256 + 1); // Halton's first 256, as of 1024 samples
         }
 #endif
+#ifndef VK_VERSION_1_0
+        // A view rendered last in its scene takes the set it ended on from its first launch on, whose built-in program
+        // would hold its own stacks to the end, 7.7 GB more in a reef
+        if (!counted && !chosen && !anew && !interactive && current == special)
+            if (const std::string last = viewed(cache, viewKey(false) + 'v'), set = last.substr(last.find(' ') + 1);
+                last.starts_with(viewKey(true) + ' ') && translated(cache + "/" + set))
+                cached = cache + "/" + set, chosen = sought = known = true, adopt(), awaitNative();
+#endif
         // Samples launched: regenerating, up to REGENERATED a launch, each a frame
         launched = 0;
         bool warm = false; // Whether this frame fills the reservoirs, counting as none of the samples
@@ -2264,6 +2273,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         stale |= request.persist == 3; // An animation from the frame after it starts anew, not from an older anchor
         std::fwrite(&launched, sizeof(launched), 1, stdout);
         counted += launched;
+#ifndef VK_VERSION_1_0
+        if (launched && done == samples && chosen && !anew && !interactive)
+            keepView(cache, viewKey(false) + 'v', viewKey(true) + cached.substr(cache.size()).replace(0, 1, " "));
+#endif
         const float memory[] = {float(memory_used) / (1024 * 1024), float(memory_peak) / (1024 * 1024)};
         std::fwrite(memory, sizeof(memory), 1, stdout);
         std::fwrite(&view.settings.denoise, sizeof(view.settings.denoise), 1, stdout);
