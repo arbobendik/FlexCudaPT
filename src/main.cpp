@@ -867,6 +867,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     unsigned waved = 0, temporals = 0; // The view's samples run in waves, and those that reuse reservoirs
     bool unfit = false; // Whether the view's waves' state didn't fit the device's free memory: it regenerates
     bool chosen = false; // Whether their programs were chosen since, none or some
+    bool sought = false, known = false; // Whether the set the same view chose before was looked for; it is noted
     std::vector<Tier*> retiring; // Those of earlier op sets, compiling still or awaiting their end
     // The native tier set aside as new steps came, its modules and pipelines kept: taken again as the steps' native
     // tier where its PTX is theirs, not compiled anew
@@ -1214,7 +1215,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (kept) retiring.push_back(kept);
             kept = std::exchange(native, nullptr);
         }
-        counted = 0, chosen = false;
+        counted = 0, chosen = sought = known = false;
     };
     bool waveTrails = false; // Whether the waves' state holds the paths' trails through casters, behind their states
     const auto unwave = [&] { // The waves' state let go
@@ -1308,6 +1309,18 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     };
 #ifndef VK_VERSION_1_0
     const auto stored = [&] { return (kept && kept->cached == cached) || translated(cached); };
+    // The view's key by which its native programs are found again: its steps, op set, camera, counts of triangles and
+    // lamps and this build
+    const auto viewKey = [&] {
+        static const size_t build = std::hash<std::string>{}(nativeBuild());
+        const auto bytes = [](const auto& value) { return std::string((const char*)&value, sizeof(value)); };
+        std::string steps((const char*)loaded.ops.data(), loaded.ops.size() * sizeof(Op));
+        char key[17];
+        std::snprintf(key, sizeof(key), "%016zx", std::hash<std::string>{}(steps + bytes(special->params.ops)
+            + bytes(scene.camera) + bytes(scene.cameraProjection) + bytes(scene.count) + bytes(scene.lampCount)
+            + bytes(build) + char('0' + (std::getenv("FLEX_NATIVE_EXACT") != nullptr))));
+        return std::string(key);
+    };
     // The scene's native programs, chosen by their calls so far: whether they need a helper, their source in its
     // directory, their modules not cached
     const auto choose = [&] {
@@ -1412,10 +1425,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         }
         // Its helper gone with no PTX, another helper compiling the same op set: adopted as that one stores it
         if (chosen && !helper && !native && !cached.empty() && std::filesystem::exists(cached)) adopt();
-        if (!chosen && counted >= NATIVE_AFTER && special && current == special) {
+        if (!chosen && counted && !sought && special && current == special) { // Once: those the view chose before
+            sought = true;
+            const std::string set = viewed(cache, viewKey());
+            if (!set.empty() && translated(cache + "/" + set)) cached = cache + "/" + set, known = true;
+        }
+        if (!chosen && (counted >= NATIVE_AFTER || known) && special && current == special) {
             chosen = true;
-            if (choose()) lacking = read(cached + ".failed"), assist(false); // Compiled by the helper, which outlives
-            // this renderer, whose failure the next one tells then
+            if (!known && choose()) lacking = read(cached + ".failed"), assist(false); // Compiled by the helper, which
+            // outlives this renderer, whose failure the next one tells then
             else if (stored()) {
                 adopt(); // Its modules OptiX's cache holds, loaded behind launches only between frames: awaited here
                 if (!interactive) {
@@ -1425,6 +1443,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 }
             }
         }
+        if (chosen && !known && !cached.empty()) keepView(cache, viewKey(), cached.substr(cache.size() + 1)), known = true;
         swapNative(interactive);
         trimSpecial();
 #endif
