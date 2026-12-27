@@ -660,40 +660,6 @@ __device__ bool used(unsigned code) {
 // A fisheye's frame, in its circle's radii (equidistant) or millimetres, and the angle off forward at a radius on it:
 // equidistant in proportion, equisolid 2 asin(radius / 2f), lens polynomial -(k0 + k1 r + ... + k4 r^4) (its field of
 // view last)
-__device__ float2 unpanorama(const Projection& p, float3 d) {
-    const float* r = p.range;
-    if (p.type == 2) { // Equiangular cubemap face: behind it none
-        if (d.x <= 0) return make_float2(-1, -1);
-        return make_float2(0.5f - atanf(d.y / d.x) * 2 / PI, 0.5f + atanf(d.z / d.x) * 2 / PI);
-    }
-    if (p.type == 3) { // Mirror ball: the disc's point whose normal halves backward and the direction; none straight
-        // back
-        const float3 n = normalize(d) + make_float3(1, 0, 0);
-        const float l = length(n);
-        if (l == 0) return make_float2(-1, -1);
-        return make_float2(0.5f - n.y / l / r[2], 0.5f + n.z / l / r[3]);
-    }
-    if (p.type >= 4 && p.type <= 6) { // Fisheye: off the image past its field of view
-        const float theta = acosf(fminf(fmaxf(d.x / length(d), -1.0f), 1.0f)), side = sqrtf(d.y * d.y + d.z * d.z);
-        if (theta > (p.type == 6 ? r[7] : r[0]) / 2) return make_float2(-1, -1);
-        float radius = p.type == 4 ? 2 * theta / r[0] : p.type == 5 ? 2 * r[1] * sinf(theta / 2)
-            : r[1] != 0 ? -theta / r[1] : 0;
-        if (p.type == 6) { // The polynomial's radius at the angle: Newton's from its slope at the centre
-            for (int i = 0; i < 8; ++i) {
-                const float slope = -(r[1] + radius * (2 * r[2] + radius * (3 * r[3] + radius * 4 * r[4])));
-                if (slope == 0) break;
-                radius -= (fisheyeAngle(p, radius) - theta) / slope;
-            }
-        }
-        const float2 f = fisheyeFrame(p);
-        const float s = side > 0 ? radius / side : 0;
-        return make_float2(0.5f - d.y * s / f.x, 0.5f + d.z * s / f.y);
-    }
-    const float phi = atan2f(d.y, d.x);
-    if (p.type == 7) return make_float2((phi - r[0]) / (r[1] - r[0]),
-        (d.z / sqrtf(d.x * d.x + d.y * d.y) - r[2]) / (r[3] - r[2]));
-    return make_float2((phi - r[1]) / r[0], (acosf(d.z / length(d)) - r[3]) / r[2]);
-}
 #endif
 // What a program reads at its point: the scene, its normal, frame, point, incoming direction, side, ray, instance and
 // material's pass index; the point's UV, generated and object coordinates, color and position, which at() moves to

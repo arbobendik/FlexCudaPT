@@ -214,3 +214,39 @@ SH_FN float spread(SH_CREF(Projection) p, float u, float v, float du, float dv) 
     return SH_MAX(length(normalize(panorama(p, u + du, v)) - d), length(normalize(panorama(p, u, v + dv)) - d));
 }
 #endif
+#if !defined(__CUDACC__) || defined(EXTENDED)
+// Its window's u, v a direction is seen at, (-1, -1) for none
+SH_FN float2 unpanorama(SH_CREF(Projection) p, float3 d) {
+    SH_RANGE(p);
+    if (p.type == 2) {
+        if (d.x <= 0) return SH_F2(-1, -1);
+        return SH_F2(0.5f - SH_ATAN(d.y / d.x) * 2 / PI, 0.5f + SH_ATAN(d.z / d.x) * 2 / PI);
+    }
+    if (p.type == 3) {
+        const float3 n = normalize(d) + SH_F3(1, 0, 0);
+        const float l = length(n);
+        if (l == 0) return SH_F2(-1, -1);
+        return SH_F2(0.5f - n.y / l / r[2], 0.5f + n.z / l / r[3]);
+    }
+    if (p.type >= 4 && p.type <= 6) {
+        const float theta = SH_ACOS(SH_MIN(SH_MAX(d.x / length(d), -1.0f), 1.0f)), side = SH_SQRT(d.y * d.y + d.z * d.z);
+        if (theta > (p.type == 6 ? r[7] : r[0]) / 2) return SH_F2(-1, -1);
+        float radius = p.type == 4 ? 2 * theta / r[0] : p.type == 5 ? 2 * r[1] * SH_SIN(theta / 2)
+            : r[1] != 0 ? -theta / r[1] : 0;
+        if (p.type == 6) {
+            for (int i = 0; i < 8; ++i) {
+                const float slope = -(r[1] + radius * (2 * r[2] + radius * (3 * r[3] + radius * 4 * r[4])));
+                if (slope == 0) break;
+                radius -= (fisheyeAngle(p, radius) - theta) / slope;
+            }
+        }
+        const float2 f = fisheyeFrame(p);
+        const float s = side > 0 ? radius / side : 0;
+        return SH_F2(0.5f - d.y * s / f.x, 0.5f + d.z * s / f.y);
+    }
+    const float phi = SH_ATAN2(d.y, d.x);
+    if (p.type == 7) return SH_F2((phi - r[0]) / (r[1] - r[0]),
+        (d.z / SH_SQRT(d.x * d.x + d.y * d.y) - r[2]) / (r[3] - r[2]));
+    return SH_F2((phi - r[1]) / r[0], (SH_ACOS(d.z / length(d)) - r[3]) / r[2]);
+}
+#endif
