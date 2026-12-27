@@ -1521,8 +1521,11 @@ def mix(a, b, factor):  # Expression of a fading into b, surfaces attribute by a
     if isinstance(a, list):
         a, b = media(*coated(a, b), factor)
         f = 0.5 if isinstance(factor, tuple) else float(numpy.mean(factor))  # A varying factor joins hair halfway
-        return hairy([None if x is None else x if k == 23 and x is y else mix(x, y, factor)  # One dispersion or sheet
-            for k, (x, y) in enumerate(zip(a, b))], a, b, 1 - f, f)
+        faded, iors = [None if x is None else x if k == 23 and x is y else mix(x, y, factor)  # One dispersion or sheet
+            for k, (x, y) in enumerate(zip(a, b))], [fold(x[6]) for x in (a, b)]
+        # One constant IOR stays it at any factor, no sum a last bit off: a Transparent's 1, which bends no light
+        if not any(isinstance(ior, tuple) for ior in iors) and numpy.all(numpy.equal(*iors)): faded[6] = iors[0]
+        return hairy(faded, a, b, 1 - f, f)
     if isinstance(a, tuple) and a == ('NORMAL',) and b == ('NORMAL',): return a
     return 'ADD', ('MULTIPLY', a, ('SUBTRACT', 1, factor)), ('MULTIPLY', b, factor)
 
@@ -4400,8 +4403,10 @@ class Flex(bpy.types.RenderEngine):
             if nonzero(surface[11]): surface = [*surface[:11], ('DENSE', surface[11]), *surface[12:]]
             # Its share transmitted where it is rough too, and its metal: code compiled for a scene marking neither leaves
             # out what rough glass and metal alone need; brushed metal's facets pass light on as rough glass's do, and a
-            # sheet has no inside to meet its facets again from
-            if nonzero(surface[3]) and (nonzero(surface[5]) and not (len(surface) > 24 and marks(surface[24], 'THIN'))
+            # sheet has no inside to meet its facets again from, nor has a Transparent, whose IOR of 1 bends no light
+            thin = len(surface) > 24 and marks(surface[24], 'THIN')
+            bends = not thin and nonzero(fold(('SUBTRACT', surface[6], 1)))
+            if nonzero(surface[3]) and (nonzero(surface[5]) and bends
                     or nonzero(surface[2]) and len(surface) > 16 and marks(surface[16], 'ANISOTROPIC')):
                 surface = [*surface[:5], ('ROUGH_GLASS', surface[5]), *surface[6:]]
             if nonzero(surface[2]): surface = [*surface[:2], ('METAL', surface[2]), *surface[3:]]
