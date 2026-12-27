@@ -343,62 +343,6 @@ __device__ __noinline__ float3 fractalVoronoi(float3 p, float3 kind, float3 extr
     return extra.z == 0 ? make_float3(1, 1, 1) * sum.distance : extra.z == 1 ? sum.color : extra.z == 2
         ? make_float3(sum.position.x, sum.position.y, sum.position.z) : make_float3(1, 1, 1) * sum.position.w;
 }
-// Magic texture by the scale, depth and distortion in params
-__device__ float3 magic(float3 p, float3 params) {
-    const float d = params.z;
-    const auto sine = [](float a) { return sinpif(a * INV_PI); };
-    const auto cosine = [](float a) { return cospif(a * INV_PI); };
-    p = make_float3(fmodf(p.x * params.x, 2 * PI), fmodf(p.y * params.x, 2 * PI), fmodf(p.z * params.x, 2 * PI));
-    float x = sine((p.x + p.y + p.z) * 5), y = cosine((-p.x + p.y - p.z) * 5), z = -cosine((-p.x - p.y + p.z) * 5);
-    if (params.y > 0) x *= d, y *= d, z *= d;
-    for (int i = 0; i < fminf(params.y, 10); ++i) switch (i) {
-        case 0: y = -cosine(x - y + z) * d; break;
-        case 1: x = cosine(x - y - z) * d; break;
-        case 2: z = sine(-x - y - z) * d; break;
-        case 3: x = -cosine(-x + y - z) * d; break;
-        case 4: y = -sine(-x + y + z) * d; break;
-        case 5: y = -cosine(-x + y + z) * d; break;
-        case 6: x = cosine(x + y + z) * d; break;
-        case 7: z = sine(x + y - z) * d; break;
-        case 8: x = -cosine(-x - y + z) * d; break;
-        default: y = -sine(x - y + z) * d; break;
-    }
-    return make_float3(0.5f, 0.5f, 0.5f) - make_float3(x, y, z) / (d != 0 ? 2 * d : 1);
-}
-// Brick texture's tint and mortar; a: mortar size, smoothness, bias; b: width, height, offset; c: frequencies
-__device__ float3 brick(float3 p, float3 a, float3 b, float3 c) {
-    const int row = int(floorf(p.y / b.y)), offset_frequency = int(c.x), squash_frequency = int(c.z);
-    float width = b.x, offset = 0;
-    if (offset_frequency && squash_frequency) {
-        width *= row % squash_frequency ? 1 : c.y;
-        offset = row % offset_frequency ? 0 : width * b.z;
-    }
-    const int column = int(floorf((p.x + offset) / width));
-    const float x = p.x + offset - width * column, y = p.y - b.y * row;
-    unsigned n = ((row << 16) + (column & 0xFFFF) + 1013) & 0x7fffffff; // Integer noise of the brick
-    n = (n >> 13) ^ n;
-    const float noise = 0.5f * float((n * (n * n * 60493 + 19990303) + 1376312589) & 0x7fffffff) / 1073741824.0f;
-    float distance = fminf(fminf(x, y), fminf(width - x, b.y - y)), mortar = distance < a.x;
-    if (mortar && a.y != 0) {
-        distance = fminf(fmaxf((1 - distance / a.x) / a.y, 0), 1);
-        mortar = distance * distance * (3 - 2 * distance);
-    }
-    return make_float3(fminf(fmaxf(noise + a.z, 0), 1), mortar, 0);
-}
-// Weights of the box projection's axes by the normal
-__device__ float3 box(float3 n, float blend) {
-    n = make_float3(fabsf(n.x), fabsf(n.y), fabsf(n.z)) / (fabsf(n.x) + fabsf(n.y) + fabsf(n.z));
-    const float limit = 0.5f * (1 + blend);
-    const auto ramp = [&](float a, float b) { return fminf(fmaxf((a / (a + b) - 0.5f * (1 - blend)) / blend, 0), 1); };
-    if (n.x > limit * (n.x + n.y) && n.x > limit * (n.x + n.z)) return make_float3(1, 0, 0);
-    if (n.y > limit * (n.x + n.y) && n.y > limit * (n.y + n.z)) return make_float3(0, 1, 0);
-    if (n.z > limit * (n.x + n.z) && n.z > limit * (n.y + n.z)) return make_float3(0, 0, 1);
-    if (blend <= 0) return make_float3(1, 0, 0);
-    if (n.z < (1 - limit) * (n.y + n.x)) return make_float3(ramp(n.x, n.y), 1 - ramp(n.x, n.y), 0);
-    if (n.x < (1 - limit) * (n.y + n.z)) return make_float3(0, ramp(n.y, n.z), 1 - ramp(n.y, n.z));
-    if (n.y < (1 - limit) * (n.x + n.z)) return make_float3(ramp(n.x, n.z), 0, 1 - ramp(n.x, n.z));
-    return (n * (2 - limit) + make_float3(1, 1, 1) * (limit - 1)) / (2 * limit - 1);
-}
 // The noise below is of numbers and points of floats; in the programs of scenes with a caster of a mapped normal, whose
 // derivatives they take (MAPPED_CASTERS), of either kind, so that no other scene's change
 #ifdef MAPPED_CASTERS
@@ -634,17 +578,6 @@ __device__ __noinline__ float noiseExtra(float3 p, float3 a, float3 b, float3 c)
     const float v = kind < 2 ? periodic(p, a.x, dims, b, c.x) : kind < 4 ? simplex(p, a.x, dims)
         : convolved(p, dims, b, c.x, int(c.y), c.z != 0);
     return kind == 1 || kind == 3 ? 0.5f * v + 0.5f : v;
-}
-#endif
-// Cubic B-spline weights of the four texels around t
-__device__ float spline(float t, int k) {
-    return k == 0 ? (1 - t) * (1 - t) * (1 - t) / 6 : k == 1 ? (t * t * (3 * t - 6) + 4) / 6
-        : k == 2 ? (t * (t * (3 - 3 * t) + 3) + 1) / 6 : t * t * t / 6;
-}
-#ifdef MAPPED_CASTERS
-__device__ float splineSlope(float t, int k) { // Their derivatives
-    return k == 0 ? (t - 1) * (1 - t) / 2 : k == 1 ? t * (3 * t - 4) / 2 : k == 2
-        ? (t * (2 - 3 * t) + 1) / 2 : t * t / 2;
 }
 #endif
 // Texel of the op's image by its extension; RGBA8 as k / 255, sRGB decoded to linear
