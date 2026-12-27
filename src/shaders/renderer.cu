@@ -1555,21 +1555,6 @@ __device__ float3 smoothNormal(const Scene& scene, Hit hit) {
     return normalize(normals[0] * (1 - hit.uv.x - hit.uv.y) + normals[1] * hit.uv.x + normals[2] * hit.uv.y);
 }
 
-// Uniform point of the aperture, squeezed horizontally by ratio
-// Disk: CDF(radius) = radius^2 / aperture^2 = u => radius = aperture * sqrt(u)
-// Polygon: a blade's triangle of height aperture * cos(half), its width 2 * x * tan(half) growing with x
-// CDF(x) = x^2 / (aperture * cos(half))^2 = u => x = radius * cos(half), y uniform across the width
-// => y = radius * (2 * (sector - floor(sector)) - 1) * sin(half)
-static __device__ __forceinline__ float2 aperture(const Lens& lens, float2 lens_uv) {
-    float angle = 2 * PI * lens_uv.x;
-    float radius = lens.aperture * sqrtf(lens_uv.y), x = radius, y = 0;
-    if (lens.blades >= 3) {
-        const float sector = angle * lens.blades / (2 * PI), half = PI / lens.blades;
-        x = radius * cosf(half), y = radius * (2 * (sector - floorf(sector)) - 1) * sinf(half);
-        angle = 2 * half * floorf(sector) + lens.rotation;
-    }
-    return make_float2((x * cosf(angle) - y * sinf(angle)) / lens.ratio, x * sinf(angle) + y * cosf(angle));
-}
 __device__ float2 aperture(const Lens& lens, unsigned seed) { return aperture(lens, drawPair(seed, NOISE_LENS_X)); }
 
 // Nearest forward hit of a ray with the world volume's box past the camera's far plane, up to POW32, NONE if missed
