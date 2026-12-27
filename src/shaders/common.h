@@ -162,3 +162,55 @@ SH_FN float splineSlope(float t, int k) { // Their derivatives
         ? (t * (2 - 3 * t) + 1) / 2 : t * t / 2;
 }
 #endif
+#if !defined(__CUDACC__) || defined(EXTENDED)
+SH_FN float2 fisheyeFrame(SH_CREF(Projection) p) {
+    return p.type == 6 ? SH_F2(p.range[5], p.range[6]) : SH_F2(p.range[2], p.range[3]);
+}
+SH_FN float fisheyeAngle(SH_CREF(Projection) p, float radius) {
+    SH_RANGE(p);
+    if (p.type == 6) return -(r[0] + radius * (r[1] + radius * (r[2] + radius * (r[3] + radius * r[4]))));
+    return p.type == 4 ? radius * r[0] / 2 : 2 * SH_ASIN(SH_MIN(radius / (2 * r[1]), 1.0f));
+}
+// A panorama's direction at u, v of its window and back: x forward, y left, z up
+SH_FN float3 panorama(SH_CREF(Projection) p, float u, float v) {
+    SH_RANGE(p);
+    if (p.type == 7) {
+        const float theta = r[0] + (r[1] - r[0]) * u;
+        return SH_F3(SH_COS(theta), SH_SIN(theta), r[2] + (r[3] - r[2]) * v);
+    }
+    if (p.type == 2) return SH_F3(1, -SH_TAN((u - 0.5f) * PI / 2), SH_TAN((v - 0.5f) * PI / 2));
+    if (p.type == 3) {
+        const float x = (u - 0.5f) * r[2], y = (v - 0.5f) * r[3], c = SH_SQRT(SH_MAX(1 - x * x - y * y, 0.0f));
+        return SH_F3(2 * c * c - 1, -2 * c * x, 2 * c * y);
+    }
+    if (p.type >= 4 && p.type <= 6) {
+        const float2 f = fisheyeFrame(p);
+        const float x = (u - 0.5f) * f.x, y = (v - 0.5f) * f.y, radius = SH_SQRT(x * x + y * y);
+        const float theta = fisheyeAngle(p, radius), s = radius > 0 ? SH_SIN(theta) / radius : 0;
+        return SH_F3(SH_COS(theta), -x * s, y * s);
+    }
+    const float phi = r[0] * u + r[1], theta = r[2] * v + r[3];
+    return SH_F3(SH_SIN(theta) * SH_COS(phi), SH_SIN(theta) * SH_SIN(phi), SH_COS(theta));
+}
+// Whether a panorama sees anything at u, v
+SH_FN bool panoramaSees(SH_CREF(Projection) p, float u, float v) {
+    SH_RANGE(p);
+    if (p.type == 3) return (u - 0.5f) * (u - 0.5f) * r[2] * r[2] + (v - 0.5f) * (v - 0.5f) * r[3] * r[3] <= 1;
+    if (p.type < 4 || p.type > 6) return true;
+    const float2 f = fisheyeFrame(p);
+    const float x = (u - 0.5f) * f.x, y = (v - 0.5f) * f.y, radius = SH_SQRT(x * x + y * y);
+    if (p.type == 6) return fisheyeAngle(p, radius) <= r[7] / 2;
+    return p.type == 4 ? radius <= 1 : radius <= 2 * r[1] && 2 * SH_ASIN(radius / (2 * r[1])) <= r[0] / 2;
+}
+// From the camera's panorama frame to the world and back
+SH_FN float3 world(SH_CREF(Camera) c, float3 d) {
+    return normalize(cross(c.y, c.x)) * d.x - normalize(c.x) * d.y + normalize(c.y) * d.z;
+}
+SH_FN float3 local(SH_CREF(Camera) c, float3 d) {
+    return SH_F3(dot(d, normalize(cross(c.y, c.x))), -dot(d, normalize(c.x)), dot(d, normalize(c.y)));
+}
+SH_FN float spread(SH_CREF(Projection) p, float u, float v, float du, float dv) {
+    const float3 d = normalize(panorama(p, u, v));
+    return SH_MAX(length(normalize(panorama(p, u + du, v)) - d), length(normalize(panorama(p, u, v + dv)) - d));
+}
+#endif

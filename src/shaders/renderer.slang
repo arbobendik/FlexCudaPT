@@ -1576,49 +1576,6 @@ void atomicAddFloat(float* p, float v) {
 #endif
 
 // A panorama's direction at u, v of its window, whether it sees there and a pixel's angle, as renderer.cu's
-float2 fisheyeFrame(Projection p) {
-    return p.type == 6 ? float2(p.range[5], p.range[6]) : float2(p.range[2], p.range[3]);
-}
-float fisheyeAngle(Projection p, float radius) {
-    const float r[8] = p.range;
-    if (p.type == 6) return -(r[0] + radius * (r[1] + radius * (r[2] + radius * (r[3] + radius * r[4]))));
-    return p.type == 4 ? radius * r[0] / 2 : 2 * asin(min(radius / (2 * r[1]), 1.0f));
-}
-float3 panorama(Projection p, float u, float v) {
-    const float r[8] = p.range;
-    if (p.type == 7) {
-        const float theta = r[0] + (r[1] - r[0]) * u;
-        return float3(cos(theta), sin(theta), r[2] + (r[3] - r[2]) * v);
-    }
-    if (p.type == 2) return float3(1, -tan((u - 0.5f) * PI / 2), tan((v - 0.5f) * PI / 2));
-    if (p.type == 3) {
-        const float x = (u - 0.5f) * r[2], y = (v - 0.5f) * r[3], c = sqrt(max(1 - x * x - y * y, 0.0f));
-        return float3(2 * c * c - 1, -2 * c * x, 2 * c * y);
-    }
-    if (p.type >= 4 && p.type <= 6) {
-        const float2 f = fisheyeFrame(p);
-        const float x = (u - 0.5f) * f.x, y = (v - 0.5f) * f.y, radius = sqrt(x * x + y * y);
-        const float theta = fisheyeAngle(p, radius), s = radius > 0 ? sin(theta) / radius : 0;
-        return float3(cos(theta), -x * s, y * s);
-    }
-    const float phi = r[0] * u + r[1], theta = r[2] * v + r[3];
-    return float3(sin(theta) * cos(phi), sin(theta) * sin(phi), cos(theta));
-}
-bool panoramaSees(Projection p, float u, float v) {
-    const float r[8] = p.range;
-    if (p.type == 3) return (u - 0.5f) * (u - 0.5f) * r[2] * r[2] + (v - 0.5f) * (v - 0.5f) * r[3] * r[3] <= 1;
-    if (p.type < 4 || p.type > 6) return true;
-    const float2 f = fisheyeFrame(p);
-    const float x = (u - 0.5f) * f.x, y = (v - 0.5f) * f.y, radius = sqrt(x * x + y * y);
-    if (p.type == 6) return fisheyeAngle(p, radius) <= r[7] / 2;
-    return p.type == 4 ? radius <= 1 : radius <= 2 * r[1] && 2 * asin(radius / (2 * r[1])) <= r[0] / 2;
-}
-float3 world(Camera c, float3 d) {
-    return normalize(cross(c.y, c.x)) * d.x - normalize(c.x) * d.y + normalize(c.y) * d.z;
-}
-float3 local(Camera c, float3 d) {
-    return float3(dot(d, normalize(cross(c.y, c.x))), -dot(d, normalize(c.x)), dot(d, normalize(c.y)));
-}
 // Its window's u, v a direction is seen at, (-1, -1) for none
 float2 unpanorama(Projection p, float3 d) {
     const float r[8] = p.range;
@@ -1652,10 +1609,6 @@ float2 unpanorama(Projection p, float3 d) {
     if (p.type == 7) return float2((phi - r[0]) / (r[1] - r[0]),
         (d.z / sqrt(d.x * d.x + d.y * d.y) - r[2]) / (r[3] - r[2]));
     return float2((phi - r[1]) / r[0], (acos(d.z / length(d)) - r[3]) / r[2]);
-}
-float spread(Projection p, float u, float v, float du, float dv) {
-    const float3 d = normalize(panorama(p, u, v));
-    return max(length(normalize(panorama(p, u + du, v)) - d), length(normalize(panorama(p, u, v + dv)) - d));
 }
 
 // Nearest forward hit of a ray with the world volume's box past the camera's far plane, up to POW32, NONE if missed
