@@ -4,6 +4,7 @@
 // with the renderer's source by NVRTC in a helper process, off the frames; the interpreter renders until they swap in.
 #include "shaders/renderer.h"
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -288,13 +289,21 @@ inline int compileNative(const char* dir, bool extended, const char* cached, con
         include.c_str(), "-DNATIVE", define0.c_str(), define1.c_str(), "-DINFINITY=__int_as_float(0x7f800000)",
         "-DNAN=__int_as_float(0x7fc00000)"};
     if (extended) options.push_back("-DEXTENDED");
-    if (std::strtoull(ops1, nullptr, 10) >> (MAPPED_CASTER & 63) & 1) // The derivatives of a
+    const uint64_t mask0 = std::strtoull(ops0, nullptr, 10), mask1 = std::strtoull(ops1, nullptr, 10);
+    if (mask1 >> (MAPPED_CASTER & 63) & 1) // The derivatives of a
         options.push_back("-DMAPPED_CASTERS"); // caster's mapped normal
-    if (std::strtoull(MANIFOLD < 64 ? ops0 : ops1, nullptr, 10) >> (MANIFOLD & 63) & 1) options.push_back("-DCASTERS");
+    const bool casters = (MANIFOLD < 64 ? mask0 : mask1) >> (MANIFOLD & 63) & 1;
+    if (casters) options.push_back("-DCASTERS");
+    // Keep the shading interpreter out of line in the main ReSTIR/non-wave native module (never WAVE_MODULE) when
+    // manifold casters and a large op set blow up local stack: threshold 48 is drawn between classroom+ball (pop=45,
+    // +1.62%) and reef (pop=52, -8.73%), keeping std_ball (pop=6, +2.05%) and all smaller/non-caster scenes untouched
+    constexpr int INTERPRETER_APART_OPS = 48;
+    const bool mainApart = casters && std::popcount(mask0) + std::popcount(mask1) >= INTERPRETER_APART_OPS;
     if (std::getenv("FLEX_NATIVE_EXACT")) options.push_back("--fmad=false"); // An identity check's, as its build
-    const auto half = [&](const char* module) { // Its PTX, of the module's define given (none: the scene's), empty
-        std::vector<const char*> these = options; // where it fails
+    const auto half = [&](const char* module, bool apart = false) { // Its PTX, of the module's define given (none:
+        std::vector<const char*> these = options; // the scene's), empty where it fails
         if (module) these.push_back(module);
+        if (apart) these.push_back("-DINTERPRETER_APART");
         void* program;
         size_t bytes = 0;
         if (create(&program, source.c_str(), "renderer.cu", 1, &header, &name)) return std::string();
@@ -319,7 +328,7 @@ inline int compileNative(const char* dir, bool extended, const char* cached, con
     };
     // Halves compiled sequentially to avoid parallel NVRTC CPU/RAM spikes; always emit .regen so cached keys work
     // under both ReSTIR on and off
-    const std::string ptx = half(nullptr);
+    const std::string ptx = half(nullptr, mainApart);
     const std::string regen = !ptx.empty() ? half("-DREGEN_MODULE") : std::string();
     const std::string wave = !ptx.empty() ? half("-DWAVE_MODULE") : std::string();
     dlclose(nvrtc);
