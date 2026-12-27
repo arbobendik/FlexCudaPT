@@ -933,12 +933,12 @@ template <class D, class L, class S> static __device__ void fcptBdptSample(const
 // The camera phase's light samples and its joins, called by it (slots 3 and 4)
 template <class J> static __device__ float3 fcptBdptLit(J* joining, float dvc, float hero, float share, bool passing,
     unsigned last) {
-    return optixDirectCall<float3, J*, float, float, float, unsigned, unsigned>(3, joining, dvc, hero, share, passing,
+    return optixDirectCall<float3, J*, float, float, float, unsigned, unsigned>(4, joining, dvc, hero, share, passing,
         last);
 }
 template <class J, class V, class S> static __device__ float3 fcptBdptJoined(J* joining, V* y, unsigned index, S* start,
     float dvcm, float dvc, float hero, unsigned limits) {
-    return optixDirectCall<float3, J*, V*, unsigned, S*, float, float, float, unsigned>(4, joining, y, index, start,
+    return optixDirectCall<float3, J*, V*, unsigned, S*, float, float, float, unsigned>(3, joining, y, index, start,
         dvcm, dvc, hero, limits);
 }
 #endif
