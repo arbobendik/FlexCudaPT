@@ -2124,8 +2124,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                         .hitgroupRecordBase = bdptHitBase, .hitgroupRecordStrideInBytes = sizeof(HitRecord),
                         .hitgroupRecordCount = 3, .callablesRecordBase = bdptCalledBase,
                         .callablesRecordStrideInBytes = sizeof(Record), .callablesRecordCount = b.apart ? 4u : 3u};
-                    CHECK(launchFitting(b.pipeline, nullptr, launch, offsetof(Params, left), &own, view.width,
-                        view.height, 1));
+                    // The native half of a caster's mapped normal knows tiles, unlike the built-in one: told of none
+                    CHECK(launchFitting(b.pipeline, nullptr, launch, current->regenPtx.empty() ? offsetof(Params, left)
+                        : launchSize, &own, view.width, view.height, 1));
                     continue;
                 }
 #ifndef VK_VERSION_1_0
