@@ -2353,14 +2353,16 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             denoising = false;
         }
 #ifndef VK_VERSION_1_0
-        const bool joined = !denoise && parted && freeMemory() > pixels * sizeof(float4) + (size_t(256) << 20);
+        const bool joined = !denoise && (parted || view.film) && shown == pixels
+            && freeMemory() > pixels * sizeof(float4) + (size_t(256) << 20);
         if (joined) { // On the card, else below
             const CUdeviceptr light = allocate(pixels * sizeof(float4));
-            const float4* const partings = scene.accumulation + planes * pixels;
+            const float4* const past = scene.accumulation + planes * pixels, * const partings = parted ? past : nullptr;
+            const float* const clear = view.film ? (const float*)(past + parted * pixels) : nullptr;
             const unsigned count = pixels;
-            const float samples = scene.sample;
-            void* const arguments[] = {&scene.accumulation, (void*)&partings, (void*)&light, (void*)&count,
-                (void*)&samples};
+            const float samples = scene.sample, all = done;
+            void* const arguments[] = {&scene.accumulation, (void*)&partings, (void*)&clear, (void*)&light,
+                (void*)&count, (void*)&samples, (void*)&all};
             CHECK(cuLaunchKernel(joins, (count + 255) / 256, 1, 1, 256, 1, 1, 0, nullptr, (void**)arguments, nullptr));
             CHECK(cuMemcpyDtoH(sums, light, pixels * sizeof(float4)));
             release(light);
@@ -2374,7 +2376,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         if (!denoise && !joined) join(sums);
         else if (denoise) for (size_t i = 0; i < shown; ++i) sums[i] = {sums[i].x * done, sums[i].y * done,
             sums[i].z * done, float(done)};
-        if (view.film) {
+        if (view.film && !joined) {
             std::vector<float> clear(pixels);
             read_sums(clear.data(), 4 * (planes + parted) * pixels, pixels);
             for (size_t i = 0; i < shown; ++i) sums[i].w = done - clear[i / view.outputWidth * view.height
