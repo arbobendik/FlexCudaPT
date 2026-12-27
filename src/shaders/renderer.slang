@@ -1438,36 +1438,10 @@ float3 smoothNormal(Scene* scene, Hit hit) {
     return normalize(normals[0] * (1 - hit.uv.x - hit.uv.y) + normals[1] * hit.uv.x + normals[2] * hit.uv.y);
 }
 
-// Uniform point of the aperture, squeezed horizontally by ratio
-// Disk: CDF(radius) = radius^2 / aperture^2 = u => radius = aperture * sqrt(u)
-// Polygon: a blade's triangle of height aperture * cos(half), its width 2 * x * tan(half) growing with x
-// CDF(x) = x^2 / (aperture * cos(half))^2 = u => x = radius * cos(half), y uniform across the width
-// => y = radius * (2 * (sector - floor(sector)) - 1) * sin(half)
-float2 aperture(Lens lens, float2 lens_uv) {
-    float angle = 2 * PI * lens_uv.x;
-    float radius = lens.aperture * sqrt(lens_uv.y), x = radius, y = 0;
-    if (lens.blades >= 3) {
-        const float sector = angle * lens.blades / (2 * PI), half = PI / lens.blades;
-        x = radius * cos(half);
-        y = radius * (2 * (sector - floor(sector)) - 1) * sin(half);
-        angle = 2 * half * floor(sector) + lens.rotation;
-    }
-    return float2((x * cos(angle) - y * sin(angle)) / lens.ratio, x * sin(angle) + y * cos(angle));
-}
 float2 aperture(Lens lens, uint seed) { return aperture(lens, drawPair(seed, NOISE_LENS_X)); }
 #ifdef BDPT_ENTRY
 // A bidirectional view's camera, perspective alone, as renderer.cu's adapter.cuh has it (pbrt-v3's PerspectiveCamera):
 // its forward, its image's area at depth 1, its lens's, and the pixel a ray from a lens point reaches
-float3 cameraForward(Camera camera) { return normalize(cross(camera.y, camera.x)); }
-float imageArea(Camera camera) {
-    const float depth = dot(camera.z, cameraForward(camera));
-    return 4 * length(camera.x) * length(camera.y) / (depth * depth);
-}
-float lensArea(Lens lens) {
-    if (!(lens.aperture > 0)) return 1;
-    const float r2 = lens.aperture * lens.aperture;
-    return (lens.blades >= 3 ? 0.5f * lens.blades * r2 * sin(2 * PI / lens.blades) : PI * r2) / lens.ratio;
-}
 float2 rasterOf(Camera camera, Projection projection, float3 o, float3 dir, float c, uint2 size) {
     const float3 q = camera.lens.aperture > 0 ? o + dir * (camera.lens.focus / c) : o + dir;
     const float2 raster = project(camera, projection, q, uint3(size, 1));

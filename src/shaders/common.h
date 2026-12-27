@@ -219,6 +219,35 @@ SH_FN float3 turn(SH_CREF(Instance) instance, float3 n) { // Through the instanc
         n.x * instance.adjugate[1] + n.y * instance.adjugate[4] + n.z * instance.adjugate[7],
         n.x * instance.adjugate[2] + n.y * instance.adjugate[5] + n.z * instance.adjugate[8]));
 }
+// Uniform point of the aperture, squeezed horizontally by ratio
+// Disk: CDF(radius) = radius^2 / aperture^2 = u => radius = aperture * sqrt(u)
+// Polygon: a blade's triangle of height aperture * cos(half), its width 2 * x * tan(half) growing with x
+// CDF(x) = x^2 / (aperture * cos(half))^2 = u => x = radius * cos(half), y uniform across the width
+// => y = radius * (2 * (sector - floor(sector)) - 1) * sin(half)
+SH_INLINE float2 aperture(SH_CREF(Lens) lens, float2 lens_uv) {
+    float angle = 2 * PI * lens_uv.x;
+    float radius = lens.aperture * SH_SQRT(lens_uv.y), x = radius, y = 0;
+    if (lens.blades >= 3) {
+        const float sector = angle * lens.blades / (2 * PI), half = PI / lens.blades;
+        x = radius * SH_COS(half);
+        y = radius * (2 * (sector - SH_FLOOR(sector)) - 1) * SH_SIN(half);
+        angle = 2 * half * SH_FLOOR(sector) + lens.rotation;
+    }
+    return SH_F2((x * SH_COS(angle) - y * SH_SIN(angle)) / lens.ratio, x * SH_SIN(angle) + y * SH_COS(angle));
+}
+#if defined(BDPT_MODULE) || defined(BDPT_ENTRY) // A bidirectional view's: the camera's forward, its image's area at
+// depth 1 and its lens's
+SH_INLINE float3 cameraForward(SH_CREF(Camera) camera) { return normalize(cross(camera.y, camera.x)); }
+SH_INLINE float imageArea(SH_CREF(Camera) camera) {
+    const float depth = dot(camera.z, cameraForward(camera));
+    return 4 * length(camera.x) * length(camera.y) / (depth * depth);
+}
+SH_INLINE float lensArea(SH_CREF(Lens) lens) { // aperture()'s: the disk's, or the polygon's of its blades
+    if (!(lens.aperture > 0)) return 1;
+    const float r2 = lens.aperture * lens.aperture;
+    return (lens.blades >= 3 ? 0.5f * lens.blades * r2 * SH_SIN(2 * PI / lens.blades) : PI * r2) / lens.ratio;
+}
+#endif
 #if !defined(__CUDACC__) || defined(MAPPED_CASTERS)
 SH_FN float splineSlope(float t, int k) { // Derivatives of spline's weights
     return k == 0 ? (t - 1) * (1 - t) / 2 : k == 1 ? t * (3 * t - 4) / 2 : k == 2
