@@ -635,30 +635,22 @@ static __device__ __noinline__ float4 fcptAim(float3 origin) {
     }
     return make_float4(dir.x, dir.y, dir.z, width);
 }
-#ifdef BDPT_MODULE // Within its sample's callable, functions of its own (renderer.cu), not callables of the tier's
-static __device__ __noinline__ float3 manifoldSampled(const void* v, unsigned seed, float3 throughput, float3 weight);
-static __device__ __noinline__ bool manifoldMet(const void* trail, float3 light, const FKHit* lit, unsigned seed);
-#endif
-// SMS's callable past the pipeline's walks: the tier's three, else the regenerating or wave walk's one
+// SMS's callable past the pipeline's walks: the tier's three, the regenerating or wave walk's one, else bidirectional
+// tracing's five
 template <class V> static __device__ float3 fcptManifoldCallable(const V& v, unsigned seed, float3 throughput,
     float3 spectral_weight) {
 #ifdef BDPT_MODULE
-    return used(MANIFOLD) ? manifoldSampled(&v, seed, throughput, spectral_weight) : make_float3(0, 0, 0);
-#else
-#if defined(REGEN_MODULE) || defined(WAVE_MODULE)
+    constexpr unsigned SMS_CALLABLE = 5;
+#elif defined(REGEN_MODULE) || defined(WAVE_MODULE)
     constexpr unsigned SMS_CALLABLE = 1;
 #else
     constexpr unsigned SMS_CALLABLE = 3;
 #endif
     return optixDirectCall<float3, const V*, unsigned, float3, float3>(SMS_CALLABLE, &v, seed, throughput,
         spectral_weight);
-#endif
 }
 // Its other callable, past the one apart's: whether SMS finds the light a path met past casters again
 template <class T> static __device__ bool fcptManifoldRefound(const T& trail, float3 light, FKHit lit, unsigned seed) {
-#ifdef BDPT_MODULE
-    return used(MANIFOLD) && manifoldMet(&trail, light, &lit, seed);
-#else
 #if defined(REGEN_MODULE) || defined(WAVE_MODULE)
     constexpr unsigned REFOUND_CALLABLE = 3;
 #else
@@ -666,7 +658,6 @@ template <class T> static __device__ bool fcptManifoldRefound(const T& trail, fl
 #endif
     return optixDirectCall<unsigned, const T*, float3, const FKHit*, unsigned>(REFOUND_CALLABLE, &trail, light, &lit,
         seed) != 0;
-#endif
 }
 static __device__ __noinline__ float3 fcptManifoldSegment(FKRay ray, float l, float3* extinction, uint2* filling,
     unsigned random_state, unsigned depth, unsigned lobe, bool surface, float length, float width, FKHit left,
@@ -938,6 +929,17 @@ template <class D, class L, class S> static __device__ void fcptBdptSample(const
     float share, unsigned count, L* lights, const S& start, float hero, unsigned* parts, float3* color) {
     optixDirectCall<void, const D*, unsigned, unsigned, float, unsigned, L*, const S*, float, unsigned*, float3*>(
         2, &dom, seed, last, share, count, lights, &start, hero, parts, color);
+}
+// The camera phase's light samples and its joins, called by it (slots 3 and 4)
+template <class J> static __device__ float3 fcptBdptLit(J* joining, float dvc, float hero, float share, bool passing,
+    unsigned last) {
+    return optixDirectCall<float3, J*, float, float, float, unsigned, unsigned>(3, joining, dvc, hero, share, passing,
+        last);
+}
+template <class J, class V, class S> static __device__ float3 fcptBdptJoined(J* joining, V* y, unsigned index, S* start,
+    float dvcm, float dvc, float hero, unsigned limits) {
+    return optixDirectCall<float3, J*, V*, unsigned, S*, float, float, float, unsigned>(4, joining, y, index, start,
+        dvcm, dvc, hero, limits);
 }
 #endif
 static __device__ unsigned fcptSamples() { return hookScene().settings.paths; }
