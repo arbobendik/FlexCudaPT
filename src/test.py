@@ -6180,7 +6180,8 @@ metal_furnace()
 
 # Rough white glass takes no light: whatever its facets stop bounces on until it leaves, so a ball and a pane of it
 # under a white sky of 1 read 1 in every pixel, of roughness 0.3 and 1, path traced by as many bounces as asked, and
-# bidirectionally as path traced by 30
+# bidirectionally as path traced by 30, but for chance: each of a pixel's 1024 paths ended by the bounces takes 1/1024, so
+# where both pictures lose n of them they lie within 5 sqrt(n) of one another, and one more for the file's rounding
 def rough_glass():  # Rough glass's furnace
     shown, was, drew = bpy.context.window.scene, flex.Flex.answer, set()  # The devices that drew, and why path traced
     flex.Flex.answer = lambda self, *args: (drew.add((self.device, *self.fallen)), was(self, *args))[1]
@@ -6214,8 +6215,10 @@ def rough_glass():  # Rough glass's furnace
                         seen.max(), flush=True)
                     assert drew == {(preferences.device,)}, (lit.name, *drew)
                 whole, ended, light = pictures  # Light paths take 30 bounces at most: past them as much light is lost
-                assert abs(whole - 1).max() < 0.01 and abs(light - ended).max() < 0.03 and abs(light.mean() - ended.mean()
-                    ) < 0.001, (lit.name, preferences.device, roughness.default_value, [(seen.mean(), seen.min(),
+                chance = (5 * (numpy.maximum(2 - light - ended, 0) * 1024) ** 0.5 + 1) / 1024
+                print('ROUGH GLASS', 'at most', (abs(light - ended) / chance).max(), 'of its chance', flush=True)
+                assert abs(whole - 1).max() < 0.01 and (abs(light - ended) <= chance).all() and abs(light.mean() -
+                    ended.mean()) < 0.001, (lit.name, preferences.device, roughness.default_value, [(seen.mean(), seen.min(),
                     seen.max()) for seen in pictures])
     flex.Flex.answer, preferences.device, bpy.context.window.scene = was, device, shown
 rough_glass()
