@@ -11390,8 +11390,10 @@ def mirrored_cameras():
         scene.flex_restir, scene.flex_light_paths = False, True
         compare('bidirectional')
         scene.flex_light_paths, scene.flex_restir = False, True
-        # A frame reusing the last one's reservoirs, the camera moving on
+        # A frame reusing the last one's reservoirs, the camera moving on. No launch of the three past the eighth
+        # (NATIVE_AFTER), from which on the scene's own program may take over in one film and not in the other
         scene.frame_start, scene.frame_end, scene.flex_reuse = 1, 3, True
+        scene.flex_samples, scene.flex_reuse_samples = 4, 2
         for frame in (1, 3):
             camera.location.x = 0.1 * frame
             camera.keyframe_insert('location', frame=frame)
@@ -11403,6 +11405,7 @@ def mirrored_cameras():
         camera.animation_data_clear()
         camera.location.x = 0.3
         scene.flex_denoise, scene.flex_reuse, scene.flex_restir, scene.render.filepath = False, False, False, plain
+        scene.flex_samples = 8
         dof.use_dof, data.type, data.ortho_scale = False, 'ORTHO', 2.5
         compare('orthographic')
         data.type, data.latitude_min, data.latitude_max = 'PANO', -0.6, 1.2
