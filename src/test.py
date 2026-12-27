@@ -3891,6 +3891,10 @@ for backend, told, cause in ((backend, *case) for backend in ('OPTIX', 'VULKAN')
             "process.kill())[0]"),
         (gone, "flex.BINARY = '/none'"),
         ('Error: Flex: the export', "flex.Flex.start = lambda *_: (_ for _ in ()).throw(ValueError('Flex: the export'))"))):
+    if backend not in flex.runnable:  # Each device judged where it is
+        print('NOT JUDGED', backend, "does not start here: 'renderer stopped as written to' and 'render after an export "
+            "that raised' by", cause[:60], flush=True)
+        continue
     stopped = subprocess.run([bpy.app.binary_path, '-b', '--factory-startup', '--python-exit-code', '1', '--python-expr',
         f"""
 import bpy, os, sys, time, addon_utils
