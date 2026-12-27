@@ -16,10 +16,12 @@ template <int T, int X, int Y, int Z, int D> static __device__ float3 _slang_sel
 template <int T, int X, int Y, int Z, int D> static __device__ float3 _slang_select(bool c, float3 a,
     ConstF3<T, X, Y, Z, D> b) { return _slang_select(c, a, float3(b)); }
 template <int T, int X, int Y, int Z, int D> static __device__ bool3 operator!=(ConstF3<T, X, Y, Z, D> a, float3 b) {
-    return float3(a) != b;
+    const float3 v = a;
+    return make_bool3(v.x != b.x, v.y != b.y, v.z != b.z);
 }
 template <int T, int X, int Y, int Z, int D> static __device__ bool3 operator!=(float3 a, ConstF3<T, X, Y, Z, D> b) {
-    return a != float3(b);
+    const float3 v = b;
+    return make_bool3(a.x != v.x, a.y != v.y, a.z != v.z);
 }
 template <int T, int X, int Y, int Z, int D> static __device__ bool3 operator==(ConstF3<T, X, Y, Z, D> a, float3 b) {
     const float3 v = a;
