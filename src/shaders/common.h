@@ -24,6 +24,13 @@
 #define SH_ACOS(x) acosf(x)
 #define SH_ATAN(x) atanf(x)
 #define SH_ATAN2(y, x) atan2f(y, x)
+#define SH_NOINLINE __noinline__
+#define SH_ASUINT(x) __float_as_uint(x)
+#define SH_INOUT(T) T&
+#define SH_EXP(x) expf(x)
+#define SH_EXP2(x) exp2f(x)
+#define SH_RSQRT(x) rsqrtf(x)
+#define SH_FLOOR3(v) make_float3(floorf((v).x), floorf((v).y), floorf((v).z))
 #define SH_CREF(T) const T&
 #define SH_RANGE(p) const float* r = (p).range
 #else
@@ -50,6 +57,13 @@
 #define SH_ACOS(x) acos(x)
 #define SH_ATAN(x) atan(x)
 #define SH_ATAN2(y, x) atan2(y, x)
+#define SH_NOINLINE [noinline]
+#define SH_ASUINT(x) asuint(x)
+#define SH_INOUT(T) inout T
+#define SH_EXP(x) exp(x)
+#define SH_EXP2(x) exp2(x)
+#define SH_RSQRT(x) rsqrt(x)
+#define SH_FLOOR3(v) floor(v)
 #define SH_CREF(T) T
 #define SH_RANGE(p) const float r[8] = (p).range
 #endif
@@ -258,3 +272,47 @@ SH_FN float2 unpanorama(SH_CREF(Projection) p, float3 d) {
     return SH_F2((phi - r[1]) / r[0], (SH_ACOS(d.z / length(d)) - r[3]) / r[2]);
 }
 #endif
+// Light Path's outputs: camera, shadow, diffuse, glossy, singular, reflection, transmission, ray length, depth, passes
+SH_FN float lightPath(SH_CREF(Ray) ray, int output) {
+    switch (output) {
+        case 0: return float(ray.camera);
+        case 1: return float(ray.shadow);
+        case 2: return float(ray.lobe == LOBE_DIFFUSE || ray.lobe == LOBE_SHEEN_VELVET || ray.lobe == LOBE_TOON);
+        case 3: return float(ray.lobe == LOBE_REFRACT || ray.lobe == LOBE_REFLECT || ray.lobe == LOBE_COAT);
+        case 5: return float(ray.lobe == LOBE_DIFFUSE || ray.lobe == LOBE_REFLECT || ray.lobe == LOBE_SHEEN_VELVET
+            || ray.lobe == LOBE_TOON || ray.lobe == LOBE_COAT);
+        case 6: return float(ray.lobe == LOBE_REFRACT);
+        case 8: return ray.length;
+        case 12: return float(SH_U32(ray.depth) >> 16); // Its transparent passes, above its bounces
+        default: return float(SH_U32(ray.depth) & 65535);
+    }
+}
+SH_FN float extent(float3 v) { return SH_ABS(v.x) + SH_ABS(v.y) + SH_ABS(v.z); }
+SH_FN SH_U32 rotate(SH_U32 x, int k) { return x << k | x >> (32 - k); }
+// Bob Jenkins' lookup3 hash of n keys
+SH_FN SH_U32 jenkins(int n, SH_U32 x, SH_U32 y = 0, SH_U32 z = 0, SH_U32 w = 0) {
+    SH_U32 a = 0xdeadbeefu + SH_U32(n << 2) + 13 + x, b = 0xdeadbeefu + SH_U32(n << 2) + 13 + y;
+    SH_U32 c = 0xdeadbeefu + SH_U32(n << 2) + 13 + z;
+    if (n == 4) {
+        a -= c; a ^= rotate(c, 4); c += b; b -= a; b ^= rotate(a, 6); a += c; c -= b; c ^= rotate(b, 8); b += a;
+        a -= c; a ^= rotate(c, 16); c += b; b -= a; b ^= rotate(a, 19); a += c; c -= b; c ^= rotate(b, 4); b += a;
+        a += w;
+    }
+    c ^= b; c -= rotate(b, 14); a ^= c; a -= rotate(c, 11); b ^= a; b -= rotate(a, 25); c ^= b; c -= rotate(b, 16);
+    a ^= c; a -= rotate(c, 4); b ^= a; b -= rotate(a, 14); c ^= b; c -= rotate(b, 24);
+    return c;
+}
+// Hash of the bits of n floats, in [0, 1]
+SH_FN float hashed(int n, float x, float y = 0, float z = 0, float w = 0) {
+    return float(jenkins(n, SH_ASUINT(x), SH_ASUINT(y), SH_ASUINT(z), SH_ASUINT(w))) / float(0xFFFFFFFFu);
+}
+// White noise of the first dims components of p, w the fourth, its value or color
+SH_NOINLINE SH_FN float3 white(float3 p, int dims, bool color, float w) {
+    const float v = dims == 1 ? hashed(1, p.x) : dims == 2 ? hashed(2, p.x, p.y) : dims == 3 ? hashed(3, p.x, p.y, p.z)
+        : hashed(4, p.x, p.y, p.z, w);
+    if (!color) return SH_F3(v, v, v);
+    return dims == 1 ? SH_F3(v, hashed(2, p.x, 1), hashed(2, p.x, 2)) : dims == 2
+        ? SH_F3(v, hashed(3, p.x, p.y, 1), hashed(3, p.x, p.y, 2)) : dims == 3
+        ? SH_F3(v, hashed(4, p.x, p.y, p.z, 1), hashed(4, p.x, p.y, p.z, 2))
+        : SH_F3(v, hashed(4, p.z, p.x, w, p.y), hashed(4, w, p.z, p.y, p.x));
+}

@@ -91,54 +91,12 @@ constexpr float CONE_SHARE = 0.35355339f;
 // and its cone: its width where it hits and the mip level of the hit's UVs that width covers
 struct Ray { bool camera, shadow; unsigned lobe; float depth, length, width, level; float2 raster = {-1, -1}; }; // Its
 // sample's raster point at a camera ray's first hit, (-1, -1) else
-__device__ float lightPath(const Ray& ray, int output) {
-    switch (output) {
-        case 0: return ray.camera;
-        case 1: return ray.shadow;
-        case 2: return ray.lobe == LOBE_DIFFUSE || ray.lobe == LOBE_SHEEN_VELVET || ray.lobe == LOBE_TOON;
-        case 3: return ray.lobe == LOBE_REFRACT || ray.lobe == LOBE_REFLECT || ray.lobe == LOBE_COAT;
-        case 5: return ray.lobe == LOBE_DIFFUSE || ray.lobe == LOBE_REFLECT || ray.lobe == LOBE_SHEEN_VELVET
-            || ray.lobe == LOBE_TOON || ray.lobe == LOBE_COAT;
-        case 6: return ray.lobe == LOBE_REFRACT;
-        case 8: return ray.length;
-        case 12: return unsigned(ray.depth) >> 16; // Its transparent passes, above its bounces
-        default: return unsigned(ray.depth) & 65535;
-    }
-}
 
 #include "common.h"
 // Of f per component
 template <class F> __device__ float3 each(float3 a, F f) { return make_float3(f(a.x), f(a.y), f(a.z)); }
 template <class F> __device__ float3 each(float3 a, float3 b, F f) {
     return make_float3(f(a.x, b.x), f(a.y, b.y), f(a.z, b.z));
-}
-__device__ unsigned rotate(unsigned x, int k) { return x << k | x >> (32 - k); }
-// Bob Jenkins' lookup3 hash of n keys
-__device__ unsigned jenkins(int n, unsigned x, unsigned y = 0, unsigned z = 0, unsigned w = 0) {
-    unsigned a = 0xdeadbeef + (n << 2) + 13 + x, b = 0xdeadbeef + (n << 2) + 13 + y, c = 0xdeadbeef + (n << 2) + 13 + z;
-    if (n == 4) {
-        a -= c; a ^= rotate(c, 4); c += b; b -= a; b ^= rotate(a, 6); a += c; c -= b; c ^= rotate(b, 8); b += a;
-        a -= c; a ^= rotate(c, 16); c += b; b -= a; b ^= rotate(a, 19); a += c; c -= b; c ^= rotate(b, 4); b += a;
-        a += w;
-    }
-    c ^= b; c -= rotate(b, 14); a ^= c; a -= rotate(c, 11); b ^= a; b -= rotate(a, 25); c ^= b; c -= rotate(b, 16);
-    a ^= c; a -= rotate(c, 4); b ^= a; b -= rotate(a, 14); c ^= b; c -= rotate(b, 24);
-    return c;
-}
-// Hash of the bits of n floats, in [0, 1]
-__device__ float hashed(int n, float x, float y = 0, float z = 0, float w = 0) {
-    return float(jenkins(n, __float_as_uint(x), __float_as_uint(y), __float_as_uint(z), __float_as_uint(w)))
-        / float(0xFFFFFFFFu);
-}
-// White noise of the first dims components of p, w the fourth, its value or color
-__device__ __noinline__ float3 white(float3 p, int dims, bool color, float w) {
-    const float v = dims == 1 ? hashed(1, p.x) : dims == 2 ? hashed(2, p.x, p.y) : dims == 3 ? hashed(3, p.x, p.y, p.z)
-        : hashed(4, p.x, p.y, p.z, w);
-    if (!color) return make_float3(v, v, v);
-    return dims == 1 ? make_float3(v, hashed(2, p.x, 1), hashed(2, p.x, 2)) : dims == 2
-        ? make_float3(v, hashed(3, p.x, p.y, 1), hashed(3, p.x, p.y, 2)) : dims == 3
-        ? make_float3(v, hashed(4, p.x, p.y, p.z, 1), hashed(4, p.x, p.y, p.z, 2))
-        : make_float3(v, hashed(4, p.z, p.x, w, p.y), hashed(4, w, p.z, p.y, p.x));
 }
 // PCG hash of 2 to 4 integers, shifting signed
 __device__ uint4 pcg4(uint4 v, int dims) {
@@ -1477,7 +1435,6 @@ struct Domain {
 // Nearest hit of a ray within far and its distance, NONE on a miss
 // Rays start past near; leaving the skipped triangle, back by near, to keep triangles there
 constexpr float MARGIN = 1e-4f;  // Rays passing a surface straight, a lamp or leaving a strand start past
-__device__ float extent(float3 v) { return fabsf(v.x) + fabsf(v.y) + fabsf(v.z); }
 // How far before the hit the walk takes it, half the way at most, so that the ray keeps its direction: by its instance's
 // size where that is told, as |o| <= size + sqrt(3) t, else by the ray's own start
 __device__ float retreat(const Scene& scene, Hit hit, float3 origin, float distance) {
