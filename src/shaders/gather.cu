@@ -39,16 +39,17 @@ extern "C" __global__ void gather() {
         }
     }
 }
-// The light's sums with the partings' means added, over the samples so far or a pixel's own of a shutter's moment, by
-// name rounded as the processor does
-extern "C" __global__ void join(const float4* sums, const float4* partings, float4* light, unsigned pixels,
-    float samples) {
+// The light's sums with the partings' means added, where a scene has any, over the samples so far or a pixel's own of a
+// shutter's moment, by name rounded as the processor does; of a transparent film with done less what passed as w
+extern "C" __global__ void join(const float4* sums, const float4* partings, const float* clear, float4* light,
+    unsigned pixels, float samples, float done) {
     const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= pixels) return;
-    const float4 sum = sums[i], own = partings[i];
+    const float4 sum = sums[i], own = partings ? partings[i] : make_float4(0, 0, 0, 0);
     const float share = own.w > 0 ? __fdiv_rn(fminf(sum.w, samples), own.w) : 0;
     light[i] = own.w > 0 ? make_float4(__fadd_rn(sum.x, __fmul_rn(own.x, share)), __fadd_rn(sum.y, __fmul_rn(own.y,
         share)), __fadd_rn(sum.z, __fmul_rn(own.z, share)), sum.w) : sum;
+    if (clear) light[i].w = __fsub_rn(done, clear[i]);
 }
 // Linear sRGB <-> D65-preserving ACES AP0 so dispersive spectral light stays non-negative through OptiX's denoiser
 extern "C" __global__ void wideGamut(const float4* src, float4* dst, unsigned pixels, int inverse) {
