@@ -1037,6 +1037,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     bool bounded = false, sphered = false; // Whether the scene's bounding sphere is current, which views of flat lamps
     // and bidirectional ones find first, and where the light paths of these start
     double sky = 0; // The world's mean luminance over the sphere, where it bakes over a grid, else none
+    double carried = 1; // The CDF's total over the emitters' power, below 1 of flat lamps of a narrow spread
     std::vector<std::pair<unsigned, float>> emitters; // The light tree's leaves light paths start from, by slot and
     // power
     // Of a denoised view's state and scratch, besides its denoised means and the internal guides of the frame last
@@ -1951,20 +1952,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 // sphere's at distance d), the tree's emitters' phi; the sun the brightest lamp of a radius of 1e4 or
                 // more, a sphere far off
                 sphered = true;
-                // The emitters' CDF by power, each slot's share of it, and their total, in double
-                double fromTree = 0;
-                for (const auto& [slot, phi] : emitters) fromTree += phi;
-                std::vector<float> cdf(emitters.size()), shares(scene.count + 1 + scene.lampCount);
-                std::vector<unsigned> slots(emitters.size());
-                double sum = 0;
-                for (size_t k = 0; k < emitters.size(); ++k)
-                    sum += emitters[k].second, cdf[k] = k + 1 < cdf.size() ? float(sum / fromTree) : 1,
-                    slots[k] = emitters[k].first, shares[emitters[k].first] = cdf[k] - (k ? cdf[k - 1] : 0); // As
-                    // picked: by the CDF's floats
-                for (CUdeviceptr array : {(CUdeviceptr)scene.pickCdf, (CUdeviceptr)scene.pickSlots,
-                    (CUdeviceptr)scene.slotShares}) if (array) release(array);
-                scene.pickCdf = upload(cdf), scene.pickSlots = upload(slots), scene.slotShares = upload(shares);
-                scene.pickCount = emitters.size();
                 unsigned sun = NONE;
                 for (unsigned k = 0; 4 * k < loaded.lamps.size(); ++k) if (loaded.lamps[4 * k].w >= 1e4f && (sun == NONE
                     || loaded.lamps[4 * k + 2].w > loaded.lamps[4 * sun + 2].w)) sun = k;
@@ -1981,7 +1968,33 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     fromSun = (x * std::abs(center.x) + y * std::abs(center.y) + z * std::abs(center.z)) / std::sqrt(d2)
                         * loaded.lamps[4 * sun + 2].w / (4 * M_PI * d2);
                 }
+                // The emitters' CDF by power, a flat lamp's times the share of its half-sphere's cosines within its spread,
+                // where all its paths start: as many as would of a whole half-sphere's; but no less a share than the mean's
+                // excess over the least, 1 / 64 at most, as beside wide lamps so few would leave the narrow ones' light
+                // noisy. Each slot's share of it, and the total, in double
+                const auto spread = [&](unsigned slot) {
+                    const unsigned k = slot - scene.count - 1;
+                    return slot > scene.count && loaded.lamps[4 * k].w <= 0 ? double(loaded.lamps[4 * k + 3].w) : 1.;
+                };
+                double phis = fromSky + fromSun, live = phis, least = 1, fromTree = 0; // Least 1 without narrow ones
+                for (const auto& [slot, phi] : emitters)
+                    phis += phi, live += phi * spread(slot), least = std::min(least, spread(slot));
+                const double floor = phis > 0 ? std::min(live / phis - least, 1. / 64) : 0;
+                for (const auto& [slot, phi] : emitters) fromTree += phi * std::max(spread(slot), floor);
+                std::vector<float> cdf(emitters.size()), shares(scene.count + 1 + scene.lampCount);
+                std::vector<unsigned> slots(emitters.size());
+                double sum = 0;
+                for (size_t k = 0; k < emitters.size(); ++k)
+                    sum += emitters[k].second * std::max(spread(emitters[k].first), floor),
+                    cdf[k] = k + 1 < cdf.size() ? float(sum / fromTree) : 1,
+                    slots[k] = emitters[k].first, shares[emitters[k].first] = cdf[k] - (k ? cdf[k - 1] : 0); // As
+                    // picked: by the CDF's floats
+                for (CUdeviceptr array : {(CUdeviceptr)scene.pickCdf, (CUdeviceptr)scene.pickSlots,
+                    (CUdeviceptr)scene.slotShares}) if (array) release(array);
+                scene.pickCdf = upload(cdf), scene.pickSlots = upload(slots), scene.slotShares = upload(shares);
+                scene.pickCount = emitters.size();
                 const double total = fromSky + fromSun + fromTree;
+                carried = least < 1 && phis > 0 ? total / phis : 1;
                 const float sky = total > 0 ? fromSky / total : 0, sunny = total > 0 ? fromSun / total : 0;
                 const unsigned starts[] = {sun, std::bit_cast<unsigned>(sky), std::bit_cast<unsigned>(sunny), 0};
                 std::copy(starts, starts + 3, scene.starts);
@@ -1989,6 +2002,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // Whether the scene has volumes and, past it, the light paths per sample asked, and their bounces, as the
             // view has them
             if (view.bidirectional) scene.starts[3] = view.bidirectional >> 1, scene.lightBounces = view.lightBounces;
+            // Fewer bundles of 64 where narrow lamps' paths all start within their spread, by the CDF's total
+            if (view.bidirectional && carried < 1) {
+                const unsigned tiles = (view.width + 7) / 8 * ((view.height + 7) / 8), asked = scene.starts[3] >> 1;
+                const unsigned bundles = asked ? std::min((asked + 63) / 64, tiles) : tiles;
+                scene.starts[3] = scene.starts[3] & 1 | std::max(1l, std::lround(bundles * carried)) * 64 << 1;
+            }
             // The reservoirs it ends with kept for the next sample's temporal reuse, and after the last for the anchor, which
             // a still has none of
             const bool kept = temporal || (done + 1 == samples && request.persist != 3);
