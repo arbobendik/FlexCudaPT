@@ -1159,9 +1159,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // OptiX's denoiser made ready for a view of the size, of the memory sizes tells
     const auto readied = [&](unsigned width, unsigned height) {
         state = allocate(sizes.stateSizeInBytes), scratch = allocate(sizes.withoutOverlapScratchSizeInBytes);
-        denoised = (CUdeviceptr)zeros<float4>(size_t(width) * height);
-        for (CUdeviceptr& guide : guides)
-            guide = (CUdeviceptr)zeros<char>(size_t(width) * height * sizes.internalGuideLayerPixelSizeInBytes);
+        if (!denoised) {
+            denoised = (CUdeviceptr)zeros<float4>(size_t(width) * height);
+            for (CUdeviceptr& guide : guides)
+                guide = (CUdeviceptr)zeros<char>(size_t(width) * height * sizes.internalGuideLayerPixelSizeInBytes);
+        }
         CHECK(optixDenoiserSetup(denoiser, nullptr, width, height, state, sizes.stateSizeInBytes, scratch,
             sizes.withoutOverlapScratchSizeInBytes));
     };
@@ -1696,8 +1698,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     const unsigned width = request.view.width, height = request.view.height;
                     CHECK(optixDenoiserComputeMemoryResources(denoiser, width, height, &sizes));
                     state = scratch = denoised = guides[0] = guides[1] = 0;
-                    // OptiX's denoiser's, DLSS's none; a still's, denoised once, as its samples are done (readied)
-                    if (request.view.settings.denoise < 3 && request.persist != 3) readied(width, height);
+                    // OptiX's denoiser's, DLSS's none; a denoise-1 view's (still, animation, motion blur), denoised
+                    // once its samples are done, as they end (readied)
+                    if (request.view.settings.denoise == 2) readied(width, height);
                     scene.mean = zeros<float4>(pixels), scene.flow = zeros<float2>(pixels);
                     scene.trust = zeros<float>(pixels);
                     scene.albedo = zeros<float4>(pixels), scene.normal = zeros<float4>(pixels);
@@ -1773,15 +1776,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         const size_t threads = std::max(pixels * *std::max_element(depths, depths + PASSES),
             shifting * size_t(restir != 0)) * (view.bidirectional ? 2 : 1); // A bidirectional launch's light paths'
         // vertices in a second slot each
-        // None for a still already drawn, which let them go to be denoised
+        const unsigned samples = reused ? request.reuse : request.samples;
+        // None for a denoise-1 view already drawn, which let them go to be denoised
         if (scene.closureCount && threads * scene.closureCount > closureSlots
-            && (request.persist != 3 || done < request.samples)) {
+            && (view.settings.denoise != 1 || done < samples || (persist && !reused && scene.sample - done < WARMUP))) {
             if (scene.closures) release((CUdeviceptr)scene.closures);
             closureSlots = threads * scene.closureCount;
             scene.closures = (ClosureSlot*)allocate(closureSlots * sizeof(ClosureSlot));
         }
         scene.anchor = (const Scene*)(table + offsetof(Record, data));
-        const unsigned samples = reused ? request.reuse : request.samples;
 #ifdef DLSS
         if (view.settings.denoise == 3) { // A DLSS frame of each request: its samples alone, at its offset
             running = 0;
@@ -2195,10 +2198,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         CUdeviceptr result = (CUdeviceptr)scene.accumulation;
         const bool denoise = view.settings.denoise && (done == samples || view.settings.denoise > 1);
         if (denoise) {
-            if (!state && view.settings.denoise < 3) { // In the place of the closures' and the waves' state, done with
+            if (!state && view.settings.denoise < 3) { // In the place of the closures', regen and waves' state, done with
                 if (scene.closures) release((CUdeviceptr)scene.closures);
                 scene.closures = nullptr, closureSlots = 0;
+                if (scene.regenerated) release((CUdeviceptr)scene.regenerated);
+                scene.regenerated = nullptr;
 #ifndef VK_VERSION_1_0
+                for (CUdeviceptr array : {(CUdeviceptr)scene.regenAlbedo, (CUdeviceptr)scene.regenNormal})
+                    if (array) release(array);
+                scene.regenAlbedo = scene.regenNormal = nullptr;
                 unwave();
 #endif
                 readied(view.width, view.height);
@@ -2246,6 +2254,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         }
         if (denoise) CHECK(cuMemcpyDtoH(sums, result, shown * sizeof(float4)));
         else read_sums(sums, 0, 4 * shown);
+        if (denoise && view.settings.denoise == 1) { // Let state and scratch go before the next frame allocates closures
+            if (state) release(state);
+            if (scratch) release(scratch);
+            state = scratch = 0;
+        }
         if (std::lock_guard guard(stacking); true) stacks_held = stacks; // Their launches ended well
         if (!denoise) join(sums);
         else for (size_t i = 0; i < shown; ++i) sums[i] = {sums[i].x * done, sums[i].y * done,
