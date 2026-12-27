@@ -12205,14 +12205,41 @@ def rippled_sun():
             fog.links.remove(fog.nodes['Material Output'].inputs['Surface'].links[0])
             scene.camera.location, scene.camera.rotation_euler = (0, 0, -depth), (math.pi / 2, 0, -math.pi / 2)
             scene.camera.data.angle = 0.05
-        # Bidirectional aims its camera rays from fog too, by one density both its subpaths ask of a point
+        # Bidirectional aims its camera rays from both fog and surfaces, by one density both its subpaths ask of a point.
+        # Holding the path tracer's own strategies at equal samples, Bidirectional on floor may not be noisier than path
+        # tracing: over 64x64 pixels the sample std's relative SE is 1 / sqrt(2 * 4096) ~ 1.1% (still <5% with ripple
+        # correlation), so 1.2x path-tracing noise gives clear margin while catching un-aimed BDPT (~3.2x).
         for preferences.device in ('OPTIX', 'VULKAN'):
-            for scene.flex_light_paths in (False, True)[:1 + (name == 'fog')]:
+            pt_noise = None
+            for scene.flex_light_paths in (False, True):
                 pixels = render().mean(-1)
+                rel = pixels.std() / pixels.mean()
                 print('RIPPLED SUN', preferences.device, name, scene.flex_light_paths, 'over due', pixels.mean() / due,
-                    'noise', pixels.std() / pixels.mean(), flush=True)
+                    'noise', rel, flush=True)
                 assert abs(pixels.mean() / due - 1) < 0.03 and pixels.std() < pixels.mean(), ('rippled sun', name,
                     preferences.device, scene.flex_light_paths, pixels.mean(), due, pixels.std())
+                if not scene.flex_light_paths: pt_noise = rel
+                elif name == 'floor':
+                    assert rel <= 1.2 * pt_noise, ('rippled sun floor noise', preferences.device, rel, pt_noise)
+    # Flat bumped water over a floor in absorbing fog (vol_b=0, diff_b=1): check BDPT agrees with PT on the mean
+    scene.cycles.volume_bounces, scene.cycles.diffuse_bounces, scene.flex_light_bounces = 0, 1, 4
+    nodes['Principled BSDF'].inputs['Roughness'].default_value = 0.0
+    noise.inputs['Detail'].default_value, bump.inputs['Strength'].default_value = 0, 1e-4
+    bpy.data.objects['ripples fog'].location = (0, 0, -30.2)
+    take.inputs['Density'].default_value, spread.inputs['Density'].default_value = 0.05, 0.25
+    floor = shape('ripples floor', lambda bm: bmesh.ops.create_grid(bm, size=30), (0, 0, -depth)).id_data
+    diffuse = floor.nodes.new('ShaderNodeBsdfDiffuse')
+    diffuse.inputs['Color'].default_value = (0.8, 0.8, 0.8, 1)
+    floor.links.new(diffuse.outputs[0], floor.nodes['Material Output'].inputs['Surface'])
+    scene.camera.location, scene.camera.rotation_euler, scene.camera.data.angle = (0, -1.5, -0.8), (1.2, 0, 0), 1.0
+    scene.render.resolution_x = scene.render.resolution_y = 96
+    scene.flex_samples = 4096
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        pair = []
+        for scene.flex_light_paths in (False, True): pair.append(render(None, 96).mean(-1))
+        ratio = pair[1].mean() / pair[0].mean()
+        print('RIPPLED SUN FLAT', preferences.device, 'pt', pair[0].mean(), 'bd', pair[1].mean(), 'ratio', ratio, flush=True)
+        assert abs(ratio - 1) < 0.002, ('rippled sun flat', preferences.device, pair[0].mean(), pair[1].mean(), ratio)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 rippled_sun()
 
