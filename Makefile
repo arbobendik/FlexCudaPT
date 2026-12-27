@@ -23,14 +23,14 @@ build/bluenoise: tools/bluenoise.cpp src/shaders/flexkernels/noise.cpp
 build/native: src/shaders/renderer.cu src/shaders/renderer.h src/shaders/common.h src/shaders/adapter.h \
 	src/shaders/adapter.cuh \
 	src/shaders/reuse.cuh src/shaders/flexkernels/pathtracer.cuh src/shaders/flexkernels/regen.cuh \
-	src/shaders/flexkernels/wave.cuh | $(OPTIX_PATH)/include/optix.h
+	src/shaders/flexkernels/wave.cuh src/shaders/flexkernels/bdpt.cuh | $(OPTIX_PATH)/include/optix.h
 	rm -rf $@ && mkdir -p $@/flexkernels
-	cp $(filter-out %pathtracer.cuh %regen.cuh %wave.cuh,$^) $(SLANG_PATH)/include/slang-cuda-prelude.h \
+	cp $(filter-out %pathtracer.cuh %regen.cuh %wave.cuh %bdpt.cuh,$^) $(SLANG_PATH)/include/slang-cuda-prelude.h \
 		$(CUDA_PATH)/include/cuda_fp16.h \
 		$(CUDA_PATH)/include/cuda_fp16.hpp $@
 	cp -r $(OPTIX_PATH)/include/* $@
 	cp src/shaders/flexkernels/pathtracer.cuh src/shaders/flexkernels/regen.cuh src/shaders/flexkernels/wave.cuh \
-		$@/flexkernels
+		src/shaders/flexkernels/bdpt.cuh $@/flexkernels
 	cp -L $(CUDA_PATH)/lib64/libnvrtc.so.13 $(CUDA_PATH)/lib64/libnvrtc-builtins.so.13.? $@
 
 # With DLSS where the DLSS SDK's headers are given, as Blender builds it, its runtime the driver's
