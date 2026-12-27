@@ -10340,13 +10340,13 @@ with tempfile.TemporaryDirectory() as natives:
             'native by the second render', kept, mark, before, after, since)
     # Another view of the scene takes that set from its second launch on: 7 samples load its module, in one of five
     # renders at least, as a busy machine may bring the scene's own too late; those of a render that takes no earlier
-    # view's don't, and both see the same to rounding
+    # view's don't, and both see the same to rounding. The view rendered last does from its first: 1 sample
     time.sleep(1)
     helpless()
-    scene.camera.location.x, scene.flex_samples, own = 0.1, 7, f'ptx-{os.path.getsize(ptx)}-'
+    scene.camera.location.x, own = 0.1, f'ptx-{os.path.getsize(ptx)}-'
     pictures, loaded = [], []
-    for anew in (True, False):
-        if not anew: del os.environ['FLEX_NATIVE_ANEW']
+    for anew, scene.flex_samples in ((True, 7), (False, 7), (False, 1)):
+        if not anew: os.environ.pop('FLEX_NATIVE_ANEW', None)
         since = int(time.time())
         time.sleep(1.1)
         for _ in range(1 if anew else 5):
@@ -10356,7 +10356,7 @@ with tempfile.TemporaryDirectory() as natives:
         pictures.append(picture)
         loaded.append(found)
     os.environ['FLEX_NATIVE_ANEW'] = '1'
-    assert loaded == [False, True] and numpy.allclose(*pictures, atol=1e-4), ('native from the second launch', loaded,
+    assert loaded == [False, True, True] and numpy.allclose(*pictures[:2], atol=1e-4), ('native by views', loaded,
         float(numpy.abs(pictures[0] - pictures[1]).max()))
     # Traced bidirectionally it has a set of its own, which compiles whole in a scene without a mix of shaders too
     scene.flex_light_paths, scene.flex_samples = True, 64

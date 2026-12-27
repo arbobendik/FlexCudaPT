@@ -268,8 +268,8 @@ inline std::string nativeBuild() {
 
 // What the latest views chose, 256 lines at most, each of a key: a scene's steps, a native set of them and its
 // programs, so that the next renderer of the scene takes a set that covers its own first launch's calls from its second
-// launch on, where they would first be counted for NATIVE_AFTER; or a view's ReSTIR mode and size and how its trial of
-// waves ended
+// launch on, where they would first be counted for NATIVE_AFTER; its last rendered view and that one's set; or a view's
+// ReSTIR mode and size and how its trial of waves ended
 constexpr const char* NATIVE_VIEWS = "/flex-native-views";
 inline std::string viewed(const std::string& directory, const std::string& view) {
     const std::string views = read(directory + NATIVE_VIEWS);
