@@ -202,7 +202,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             std::filesystem::remove(std::string(argv[4]) + ".modules", absent);
         int failed = 0;
         if (std::filesystem::exists(argv[4])) std::filesystem::remove_all(argv[2], absent);
-        else if (*argv[2]) failed = compileNative(argv[2], argv[3][0] == '1', argv[4], argv[5], argv[6]);
+        else if (*argv[2]) failed = compileNative(argv[2], argv[3][0] == '1', argv[3][4] == '1', argv[4],
+            argv[5], argv[6]);
         if (failed && !own) return failed;
         boundNative(std::filesystem::path(argv[4]).parent_path(), NATIVE_BYTES); // Its own set held, so kept
         if (decided.exchange(true)) return 0; // Its renderer gone, not the survivor: no GPU context, no modules
@@ -260,7 +261,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             : build_regen_ptx_len), read(argv[4] + std::string(".wave"))};
         const Params words{{std::strtoull(argv[5], nullptr, 10), std::strtoull(argv[6], nullptr, 10)}};
         if (argv[3][2] == '1') ptxs[4] = builtIn(words, rare, false); // The scene's own
-        if (!*argv[2] && mode || occludes(words)) ptxs[2].clear(); // A ReSTIR view regenerates none
+        if (!*argv[2] && mode || occludes(words) || argv[3][4] == '1') ptxs[2].clear(); // A ReSTIR view regenerates
+        // none, nor does a bidirectional one, whose half ptxs[1] is
         const OptixModuleCompileBoundValueEntry bound[] = {{0, sizeof(words.ops), &words},
             {offsetof(Params, restir), sizeof(mode), &mode}};
         const OptixModuleCompileOptions options{.boundValues = bound, .numBoundValues = 1};
@@ -402,7 +404,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         Params params; OptixModule module; OptixProgramGroup groups[PASSES + 14]; OptixPipeline pipeline, regen;
         bool quick;
         std::string ptx;
-        OptixModule regenModule; std::string regenPtx; // Its regenerating raygen's and walk's, of the native PTX's half
+        OptixModule regenModule; std::string regenPtx; // Its regenerating raygen's and walk's, the native PTX's half;
+        // of a bidirectional view's set that half is bdpt's
         std::string cached; // A native tier's PTX in the cache, which keys its programs, options and op set
         int held = -1; // That PTX, open and locked shared while the tier lives, so that boundNative leaves its set
         // Its callable apart, of its own module and its regenerating one; none of a scene without ambient occlusion and
@@ -412,7 +415,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             OptixProgramGroup apart;
         };
         Wave waves[2]; std::string wavePtx; // One wave module per ReSTIR mode (off/on, bound in params.restir)
-        // Its bidirectional module, of the built-in PTX at the tier's op set, compiled once a bidirectional view asks:
+        // Its bidirectional module, of its own half or the built-in PTX at its op set, begun once such a view asks:
         // its raygen, sample callable, any-hit and lamps' and strands' intersection programs and its own pipeline
         struct Bdpt {
             OptixModule module; OptixProgramGroup groups[7]; OptixPipeline pipeline; bool failed;
@@ -754,31 +757,35 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         return true;
     };
 #endif
-    // A bidirectional view's module on the tier, of the built-in PTX at its op set, begun on the view's first launch
+    // A bidirectional view's module on the tier, native or of the built-in PTX at its op set, begun on its first launch
     // and awaited there, as no launch of the view traces another way; then its programs and pipeline, linked once.
     // False where it failed to compile: the view path traced, as where waves fail
     const auto bidirectionalModule = [&](Tier& tier) {
         Tier::Bdpt& b = tier.bdpt;
         if (b.failed) return false;
-        if (!b.module) {
+        while (!b.module) {
             const OptixModuleCompileBoundValueEntry bound{0, sizeof(tier.params.ops), &tier.params};
             const OptixModuleCompileOptions options{.boundValues = &bound, .numBoundValues = 1};
-            const bool rare = extended(tier.params), step = occludes(tier.params);
+            const bool rare = extended(tier.params), step = occludes(tier.params), own = !tier.regenPtx.empty();
             OptixTask first = nullptr;
-            if (optixModuleCreateWithTasks(context, &options, &compile, (const char*)(step
-                ? build_extended_bdpt_occlusion_ptx : rare ? build_extended_bdpt_ptx : build_bdpt_ptx), step
-                ? build_extended_bdpt_occlusion_ptx_len : rare ? build_extended_bdpt_ptx_len : build_bdpt_ptx_len,
-                nullptr, nullptr, &b.module, &first)) return !(b.failed = true);
-            if (first) give(first);
-        }
-        {
-            std::unique_lock lock(workers.mutex);
-            workers.changed.wait(lock, [&] { return settled(b.module); });
+            if (optixModuleCreateWithTasks(context, &options, &compile, own ? tier.regenPtx.data() : (const char*)(step
+                ? build_extended_bdpt_occlusion_ptx : rare ? build_extended_bdpt_ptx : build_bdpt_ptx), own
+                ? tier.regenPtx.size() : step ? build_extended_bdpt_occlusion_ptx_len : rare
+                ? build_extended_bdpt_ptx_len : build_bdpt_ptx_len, nullptr, nullptr, &b.module, &first))
+                b.module = nullptr;
+            else {
+                if (first) give(first);
+                std::unique_lock lock(workers.mutex);
+                workers.changed.wait(lock, [&] { return settled(b.module); });
+                OptixModuleCompileState state;
+                CHECK(optixModuleGetCompilationState(b.module, &state));
+                if (state == OPTIX_MODULE_COMPILE_STATE_COMPLETED) break;
+            }
+            if (!own) return !(b.failed = true);
+            if (b.module) CHECK(optixModuleDestroy(std::exchange(b.module, nullptr)));
+            tier.regenPtx.clear(); // Its own half refused: the built-in one in its place
         }
         if (b.pipeline) return true;
-        OptixModuleCompileState state;
-        CHECK(optixModuleGetCompilationState(b.module, &state));
-        if (state != OPTIX_MODULE_COMPILE_STATE_COMPLETED) return !(b.failed = true);
         OptixProgramGroupDesc raygen{.kind = OPTIX_PROGRAM_GROUP_KIND_RAYGEN, .raygen = {b.module, "__raygen__bdpt"}};
         CHECK(optixProgramGroupCreate(context, &raygen, 1, &groupOptions, nullptr, nullptr, &b.groups[0]));
         OptixProgramGroupDesc skip{.kind = OPTIX_PROGRAM_GROUP_KIND_HITGROUP,
@@ -1320,8 +1327,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         char key[17];
         std::snprintf(key, sizeof(key), "%016zx", std::hash<std::string>{}(steps + bytes(special->params.ops)
             + (camera ? bytes(scene.camera) + bytes(scene.cameraProjection) + bytes(scene.count) : "")
-            + bytes(scene.lampCount)
-            + bytes(build) + char('0' + (std::getenv("FLEX_NATIVE_EXACT") != nullptr))));
+            + bytes(scene.lampCount) + bytes(build)
+            + char('0' + 2 * (view.bidirectional != 0) + (std::getenv("FLEX_NATIVE_EXACT") != nullptr))));
         return std::string(key);
     };
     const auto called = [&] { // The calls of its programs so far
@@ -1338,7 +1345,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         const std::string words[2] = {std::to_string(special->params.ops[0]),
             std::to_string(special->params.ops[1])}; // Of its op set, which its module binds
         char key[17]; // Its source's, of this build, its options and its op set
-        std::snprintf(key, sizeof(key), "%016zx", std::hash<std::string>{}(text + char('0' + 2 * exact + rare)
+        std::snprintf(key, sizeof(key), "%016zx", std::hash<std::string>{}(text
+            + char('0' + 4 * (view.bidirectional != 0) + 2 * exact + rare)
             + words[0] + ',' + words[1] + nativeBuild()));
         cached = cache + "/" + NATIVE_SET + key + ".ptx";
         char dir[] = "/tmp/flex-native-XXXXXX";
@@ -1351,9 +1359,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     const auto assist = [&](bool own) { // The helper started for them; own: also for the scene's module, or it alone
         std::string words[2] = {std::to_string(special->params.ops[0]), std::to_string(special->params.ops[1])};
         char self[] = "/proc/self/exe", mode[] = "native", options[] = {char('0' + extended(special->params)),
-            char('0' + (scene.settings.restir != 0)), char('0' + own),
-            char('0' + (special->params.ops[CAMERA_MEDIUM >> 6] >> (CAMERA_MEDIUM & 63) & 1)), 0};
-            // Extended, the view's ReSTIR mode, and whether a volume or world volume may hold its camera: one by one
+            char('0' + (scene.settings.restir != 0 && !view.bidirectional)), char('0' + own),
+            char('0' + (special->params.ops[CAMERA_MEDIUM >> 6] >> (CAMERA_MEDIUM & 63) & 1)),
+            char('0' + (view.bidirectional != 0)), 0};
+            // Extended, the view's ReSTIR mode, whether a volume or world volume may hold its camera: one by one; and
+            // whether it is traced bidirectionally, by a half of its own
         std::string parent = std::to_string(getpid()); // Which the helper ends with
         char* args[] = {self, mode, helping.data(), options, cached.data(), words[0].data(), words[1].data(),
             parent.data(), nullptr};
@@ -1673,6 +1683,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #endif
                 retier(next, [] {});
             }
+#ifndef VK_VERSION_1_0
+            if (!view.bidirectional != !request.view.bidirectional) unnative(); // Each way's programs its own
+#endif
         }
         if (request.view.settings.noise != scene.noiseSize) noised(request.view.settings.noise); // A size changed
         // Fewer samples than the view has done, as a kept engine's later render asks, against the limit the view runs
