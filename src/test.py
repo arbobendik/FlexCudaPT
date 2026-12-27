@@ -10929,7 +10929,7 @@ def low_sun(metal):
                 read.append((module['device'](), scene.flex_light_paths, frame, float(seen[:, :3].mean())))
                 print('LOW SUN', 'metal' if metal else 'matte', *read[-1], 'due 1', flush=True)
     module['Flex'].answer, preferences.device, scene, bpy.context.window.scene = was, device, shown, kept
-    assert not fell and all(abs(seen - 1) < (0.04 if metal else 0.02) for *_, seen in read), ('low sun',
+    assert not fell and all(abs(seen - 1) < 0.02 for *_, seen in read), ('low sun',
         metal, fell, read)
 for metal in (False, True): low_sun(metal)
 
