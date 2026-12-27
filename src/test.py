@@ -10220,7 +10220,11 @@ left_own()
 # A native helper holds none of its renderer's descriptors, which one outliving it would keep open, their readers
 # waiting on it (Blender on its answers, a caller on Blender's output): each helper of a fresh cache, its renderer kept,
 # reads /dev/null, writes /dev/null and logs to the cache's flex-helper.log, sharing no pipe, socket or memfd with it
-with tempfile.TemporaryDirectory() as natives:
+# Looked at as it holds its set, by the lock beside its PTX, which it takes once it let go of what it was started with;
+# and still there, its PTX stored, as it waits for the lock of the helpers' one GPU context, held here meanwhile
+with tempfile.TemporaryDirectory() as natives, open(os.path.join(natives, 'flex-helper.lock'), 'w') as lock:
+    runtime, os.environ['XDG_RUNTIME_DIR'] = os.environ.get('XDG_RUNTIME_DIR'), natives  # No other scene's helper there
+    fcntl.flock(lock, fcntl.LOCK_EX)
     cache_was, os.environ['OPTIX_CACHE_PATH'], preferences.device = os.environ.get('OPTIX_CACHE_PATH'), natives, 'OPTIX'
     scene = opened('helper pipes', (0, 0, 0))
     scene.camera = add(bpy.data.cameras.new('helper pipes'), (0, 0, 2))
@@ -10229,7 +10233,16 @@ with tempfile.TemporaryDirectory() as natives:
     plane('helper pipes', 0, 0, 2)
     add(bpy.data.lights.new('helper pipes', 'SUN'), (0, 0, 0)).data.energy = 3
     render()
-    leads = [lead for pid in subprocess.run(('pgrep', '-f', natives), capture_output=True, text=True).stdout.split()
+    helpers = lambda: subprocess.run(('pgrep', '-f', natives), capture_output=True, text=True).stdout.split()
+    def holding():  # Whether a helper holds its set
+        sets = [open(os.path.join(natives, name)) for name in os.listdir(natives) if name.endswith('.ptx.lock')]
+        held = [ctypes.CDLL(None).flock(taken.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB) for taken in sets]
+        for taken in sets: taken.close()
+        return any(held)
+    for _ in range(6000):
+        if holding() or not helpers(): break
+        time.sleep(0.01)
+    leads = [lead for pid in helpers()
         if len(lead := subprocess.run(['readlink'] + [f'/proc/{pid}/fd/{fd}' for fd in range(3)], capture_output=True,
         text=True).stdout.split()) == 3]  # Where each helper's stdin, stdout and stderr lead, its cache in its PTX's
     # path; none of one ended meanwhile
@@ -10237,13 +10250,16 @@ with tempfile.TemporaryDirectory() as natives:
         text=True).stdout.split())
     parent = lambda pid: subprocess.run(('ps', '-o', 'ppid=', '-p', pid), capture_output=True, text=True).stdout.strip()
     shared = [links(pid) & {link for link in links(parent(pid)) if link.startswith(('pipe:', 'socket:', '/memfd:'))}
-        for pid in subprocess.run(('pgrep', '-f', natives), capture_output=True, text=True).stdout.split()]
+        for pid in helpers()]
     assert leads and all(lead == ['/dev/null', '/dev/null', os.path.join(natives, 'flex-helper.log')]
         for lead in leads) and not any(shared), ('helper pipes', leads, shared)
+    fcntl.flock(lock, fcntl.LOCK_UN)
     for _ in range(300):  # Its PTX stored, the helper's work done before its cache goes
-        if any(name.endswith('.ptx') for name in os.listdir(natives)): break
+        if any(name.endswith('.ptx') for name in os.listdir(natives)) and not helpers(): break
         time.sleep(1)
     scene.render.use_persistent_data, preferences.device = False, device
+    if runtime is None: del os.environ['XDG_RUNTIME_DIR']
+    else: os.environ['XDG_RUNTIME_DIR'] = runtime
     if cache_was is None: del os.environ['OPTIX_CACHE_PATH']
     else: os.environ['OPTIX_CACHE_PATH'] = cache_was
 
