@@ -4548,6 +4548,12 @@ blocks = lambda pixels: pixels.reshape(8, 8, 8, 8, 3).mean((1, 3))  # Of 8 x 8 p
 def render_on(device):
     preferences.device = device
     return render()
+def starting(*rows):  # The devices that start here, those that don't named as not judged by the rows
+    here = [device for device in ('OPTIX', 'VULKAN') if device in flex.runnable]
+    assert here, ('no device starts here', *rows)
+    for device in {'OPTIX', 'VULKAN'}.difference(here):
+        print('NOT JUDGED', device, 'does not start here:', *rows, sep=' | ', flush=True)
+    return here
 
 for restir in (False, True):
     scene.flex_restir = restir
@@ -4613,17 +4619,18 @@ driven(ob, 'location', '', 0)
 add(bpy.data.lights.new('blurring', 'SUN'), (0, 0, 1)).data.energy, scene.camera.location.x = 2, 0
 square.inputs['Base Color'].default_value = (0.5, 0.5, 0.5, 1)
 scene.flex_restir = False  # Each sample alone, so that moments change none
-still = [render() for preferences.device in ('OPTIX', 'VULKAN')]
+here = starting('motion blur of a still scene', 'no motion blur of')
+still = [render() for preferences.device in here]
 scene.render.use_motion_blur = False
-assert min(seen.max() for seen in still) > 0 and numpy.array_equal(still, [render() for preferences.device in ('OPTIX',
-    'VULKAN')]), 'motion blur of a still scene'
+assert min(seen.max() for seen in still) > 0 and numpy.array_equal(still, [render() for preferences.device in
+    here]), 'motion blur of a still scene'
 scene.render.use_motion_blur = True
 shape('offside', lambda bm: bmesh.ops.create_grid(bm, size=0.2), (0, 9, 0))
 driven(bpy.data.objects['offside'], 'location', 'frame', 0)  # Out of view, beside an object and a camera without blur
 for own in ob, scene.camera:
     driven(own, 'location', '(frame - 10) * 1.6', 0)
     own.cycles.use_motion_blur = False
-    assert numpy.allclose(still, [render() for preferences.device in ('OPTIX', 'VULKAN')], atol=2e-3), (
+    assert numpy.allclose(still, [render() for preferences.device in here], atol=2e-3), (
         'no motion blur of', own.name)
 # Each moment pipes what moved alone, all of them less than a fifth of what the scene itself takes, beside a floor
 # of 20,000 triangles that stands: a cube that moves, one that bends by a shape key, one within the world's fog, and a
@@ -7970,10 +7977,11 @@ shape('turned', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=48, v_segmen
 ball = bpy.data.objects['turned']
 ball.data.shade_smooth()
 ball.scale = (1, 0.5, 0.7)
-turned = [render_on(device) for device in ('OPTIX', 'VULKAN')]
+here = starting('turned instance', 'turned instance blocks', 'mirrored instance')
+turned = [render_on(device) for device in here]
 ball.data.transform(ball.matrix_world)
 ball.matrix_world = Matrix.Identity(4)
-for device, before in zip(('OPTIX', 'VULKAN'), turned):
+for device, before in zip(here, turned):
     after = render_on(device)
     assert numpy.isclose(before.mean(), after.mean(), rtol=0.01), f'turned instance {device}'
     assert numpy.allclose(blocks(before), blocks(after), atol=0.02), f'turned instance blocks {device}'
@@ -8012,11 +8020,11 @@ for look in (whole.materials[0], looks('clear', True), looks('colored', True, Tr
             ball.data.polygons.foreach_set('material_index', [int(face.center.z > 0) for face in whole.polygons])
         ball.scale = (-1, 1, 1) if 'mapped' in look.name else (-1, 0.5, 0.7)
         ball.rotation_euler = (0.4, 0.3, 0.2)
-        mirrored = [render_on(device) for device in ('OPTIX', 'VULKAN')]
+        mirrored = [render_on(device) for device in here]
         ball.data.transform(ball.matrix_world)
         ball.data.flip_normals()
         ball.matrix_world = Matrix.Identity(4)
-        for device, before in zip(('OPTIX', 'VULKAN'), mirrored):
+        for device, before in zip(here, mirrored):
             after, at = render_on(device), (look.name, device, scene.flex_light_paths)
             off = numpy.abs(blocks(before) - blocks(after)).max()
             print('MIRRORED INSTANCE', *at, before.mean(), after.mean(), off, flush=True)
@@ -8075,7 +8083,7 @@ for k in (0, 1):
 grown.show_instancer_for_render = False  # Its hair alone: a scene of no triangle but the lights'
 assert all(hue(render_on(device), 0) > 0.5 * hue(haired[0], 0) for device in ('OPTIX', 'VULKAN')), 'hair alone'
 grown.modifiers['hair'].show_render, green.hide_render = False, True
-assert all(hue(render_on(device), 0) == hue(render_on(device), 1) == 0 for device in ('OPTIX', 'VULKAN')), 'hidden'
+assert all(hue(render_on(device), 0) == hue(render_on(device), 1) == 0 for device in starting('hidden')), 'hidden'
 preferences.device = 'OPTIX'
 
 # Strands, a volume no surface bounds, the camera within it, and a lamp are drawn on once a value of another object's
@@ -9506,7 +9514,9 @@ noisier()
 # aperture point and focus distance focus as the thin lens does, the image's mean alike
 def lensed():  # OSL camera scripts
     shown, lit, was = bpy.context.window.scene, opened('osl camera', sky=(0, 0, 0)), preferences.device
-    lit.flex_restir, lit.flex_samples, preferences.device = False, 16, 'OPTIX'
+    here = starting('osl camera', 'osl camera throughput', 'osl camera return', 'osl camera viewport',
+        'osl camera focus', 'osl cubemap camera')  # What it is compared with drawn on the first
+    lit.flex_restir, lit.flex_samples, preferences.device = False, 16, here[0]
     lit.render.resolution_x = lit.render.resolution_y = 32
     lit.camera = add(bpy.data.cameras.new('osl camera'), (0, 0, 0), into=lit)
     lit.camera.location = 0, 0, 1
@@ -9546,11 +9556,10 @@ def lensed():  # OSL camera scripts
     seen = through(template, focal_length=data.lens)
     assert numpy.ptp(perspective) > 0.1 and numpy.abs(seen - perspective).max() < 1e-4, ('osl camera',
         numpy.abs(seen - perspective).max())
-    preferences.device = 'VULKAN'  # And on Vulkan as OptiX's camera
-    seen = through(template, focal_length=data.lens)
-    preferences.device = 'OPTIX'
-    assert numpy.abs(seen - perspective).max() < 1e-4, ('osl camera on Vulkan', numpy.abs(seen - perspective).max())
-    for preferences.device in ('OPTIX', 'VULKAN'):
+    for preferences.device in here[1:]:  # And on Vulkan as OptiX's camera
+        seen = through(template, focal_length=data.lens)
+        assert numpy.abs(seen - perspective).max() < 1e-4, ('osl camera on Vulkan', numpy.abs(seen - perspective).max())
+    for preferences.device in here:
         weighed = through(template.replace('direction = normalize', 'throughput = P[0] < 0.5 ? 0 : 0.5;\n  direction '
             '= normalize'), focal_length=data.lens)
         assert not weighed[:, :16].any() and numpy.abs(weighed[:, 16:] - perspective[:, 16:] / 2).max() < 1e-4, (
@@ -9560,7 +9569,7 @@ def lensed():  # OSL camera scripts
             '    throughput = 0;\n    return;\n  }\n  direction = normalize'), focal_length=data.lens)
         assert numpy.abs(returned - weighed).max() < 1e-6, ('osl camera return', preferences.device,
             numpy.abs(returned - weighed).max())
-    preferences.device = 'OPTIX'
+    preferences.device = here[0]
     # In a viewport's camera view the custom camera draws as its render does, on OptiX and Vulkan: weighed by its
     # throughput, its left half black and its right half the perspective's at half, which a plain view's draw is not
     data.type, data.custom_mode, data.custom_shader = 'CUSTOM', 'INTERNAL', bpy.data.texts.new('viewed camera.osl')
@@ -9571,7 +9580,7 @@ def lensed():  # OSL camera scripts
     view = types.SimpleNamespace(region=types.SimpleNamespace(width=32, height=32), region_data=types.SimpleNamespace(
         view_matrix=lit.camera.matrix_world.inverted(), window_matrix=lit.camera.calc_matrix_camera(depsgraph, x=32,
         y=32), view_perspective='CAMERA'), space_data=types.SimpleNamespace(camera=lit.camera, clip_end=1000))
-    for preferences.device in ('OPTIX', 'VULKAN'):
+    for preferences.device in here:
         engine, offscreen = Viewport(), gpu.types.GPUOffScreen(32, 32, format='RGBA32F')
         with offscreen.bind():
             gpu.matrix.load_matrix(Matrix.Identity(4))
@@ -9586,7 +9595,7 @@ def lensed():  # OSL camera scripts
         assert numpy.abs(drawn[..., :3] - halved).mean() < 0.01 and drawn[:, :16, :3].mean() < 0.01, (
             'osl camera viewport', preferences.device, numpy.abs(drawn[..., :3] - halved).mean())
     data.type = 'PERSP'
-    preferences.device = 'OPTIX'
+    preferences.device = here[0]
     # The plane's edges in view, which the lens blurs: across it alone, whose color runs evenly, a pinhole reads alike
     data.dof.use_dof, data.dof.focus_distance, data.dof.aperture_fstop, plane.location.z = False, 0.5, 0.25, 0.2
     lit.flex_samples, plane.scale = 256, (0.2, 0.2, 1)
@@ -9600,7 +9609,7 @@ def lensed():  # OSL camera scripts
   getattribute("cam:aperture_position", position);
   direction = normalize(direction * focus / direction[2] - position);''')
     assert focusing != template, 'camera template without the line replaced'
-    for preferences.device in ('OPTIX', 'VULKAN'):
+    for preferences.device in here:
         focused = through(focusing, focal_length=data.lens)
         print('CAMERA FOCUS', preferences.device, numpy.abs(focused - thin).mean(), numpy.abs(thin - pinhole).mean())
         assert abs(focused.mean() / thin.mean() - 1) < 0.02 and numpy.abs(focused - thin).mean() < 0.02, (
@@ -9616,7 +9625,7 @@ def lensed():  # OSL camera scripts
     for name in list(data.cycles_custom.keys()): del data.cycles_custom[name]
     data.custom_shader = bpy.data.texts.load(os.path.join(bpy.utils.system_resource('SCRIPTS'), 'templates_osl',
         'cubemap_camera.osl'), internal=True)
-    for preferences.device in ('OPTIX', 'VULKAN'):
+    for preferences.device in here:
         data.type, data.custom_mode = 'CUSTOM', 'INTERNAL'
         bpy.ops.render.render(scene=lit.name, write_still=True)
         crossed = numpy.array(bpy.data.images.load(lit.render.filepath).pixels).reshape(48, 64, 4)[..., :3]
