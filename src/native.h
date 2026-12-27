@@ -268,8 +268,8 @@ inline std::string nativeBuild() {
 
 // What the latest views chose, 256 lines at most, each of a key: a scene's steps, a native set of them and its
 // programs, so that the next renderer of the scene takes a set that covers its own first launch's calls from its second
-// launch on, where they would first be counted for NATIVE_AFTER; or a view's ReSTIR mode and size and how its trial of
-// waves ended
+// launch on, where they would first be counted for NATIVE_AFTER; its last rendered view and that one's set; or a view's
+// ReSTIR mode and size and how its trial of waves ended
 constexpr const char* NATIVE_VIEWS = "/flex-native-views";
 inline std::string viewed(const std::string& directory, const std::string& view) {
     const std::string views = read(directory + NATIVE_VIEWS);
@@ -291,6 +291,13 @@ inline void keepView(const std::string& directory, const std::string& view, cons
     std::ofstream(whole, std::ios::binary) << kept;
     std::error_code ignored;
     std::filesystem::rename(whole, directory + NATIVE_VIEWS, ignored);
+}
+// What the calls of the steps' programs cost: each program's times its length
+inline double callCost(const std::vector<Op>& ops, const std::vector<unsigned>& calls) {
+    double cost = 0;
+    for (unsigned start = 0, at = 0; at < calls.size(); ++at)
+        if (!ops[at].code) cost += double(calls[start]) * (at - start), start = at + 1;
+    return cost;
 }
 // The set of the scene's lines whose programs cover the most of the calls' cost, 98 % at least (chooseNative takes
 // 99 %, of which another view of a scene keeps all but a little), its modules cached: none empty
