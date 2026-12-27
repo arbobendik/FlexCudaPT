@@ -89,9 +89,13 @@ SH_FN float3 toHsl(float3 c) {
 SH_FN float3 fromHsl(float3 c) {
     const float3 n = SH_F3(SH_ABS(c.x * 6 - 3) - 1, 2 - SH_ABS(c.x * 6 - 2), 2 - SH_ABS(c.x * 6 - 4));
     const float chroma = (1 - SH_ABS(2 * c.z - 1)) * c.y;
+#ifdef __CUDACC__
     return SH_F3((SH_MIN(SH_MAX(n.x, 0), 1) - 0.5f) * chroma + c.z,
         (SH_MIN(SH_MAX(n.y, 0), 1) - 0.5f) * chroma + c.z,
         (SH_MIN(SH_MAX(n.z, 0), 1) - 0.5f) * chroma + c.z);
+#else
+    return (min(max(n, 0), 1) - 0.5f) * chroma + c.z;
+#endif
 }
 // Magic texture by the scale, depth and distortion in params
 SH_FN float3 magic(float3 p, float3 params) {
@@ -140,7 +144,11 @@ static __device__ __forceinline__
 float ramp(float a, float b, float blend) { return SH_MIN(SH_MAX((a / (a + b) - 0.5f * (1 - blend)) / blend, 0), 1); }
 // Weights of the box projection's axes by the normal
 SH_FN float3 box(float3 n, float blend) {
+#ifdef __CUDACC__
     n = SH_F3(SH_ABS(n.x), SH_ABS(n.y), SH_ABS(n.z)) / (SH_ABS(n.x) + SH_ABS(n.y) + SH_ABS(n.z));
+#else
+    n = abs(n) / (abs(n.x) + abs(n.y) + abs(n.z));
+#endif
     const float limit = 0.5f * (1 + blend);
     if (n.x > limit * (n.x + n.y) && n.x > limit * (n.x + n.z)) return SH_F3(1, 0, 0);
     if (n.y > limit * (n.x + n.y) && n.y > limit * (n.y + n.z)) return SH_F3(0, 1, 0);
