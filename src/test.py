@@ -1051,7 +1051,9 @@ with offscreen.bind():
     viewport.view_draw(context, depsgraph)  # Real renderer synchronously in windowed mode, still no timers
     assert not timers and viewport.__dict__.pop('redraw', False), ('viewport windowed sync', timers)
     module['bpy'], region_data.view_matrix = bpy, placed
-assert numpy.allclose(drawn[:56, :, :3], pixels[:56], rtol=0.05, atol=0.01), 'viewport'
+scene.render.use_border = False  # The whole, whose pixels draw the viewport's random numbers
+assert numpy.allclose(drawn[..., :3], render(), rtol=0.05, atol=0.01), 'viewport'
+scene.render.use_border = True
 # Light sampling passes through the cutout and emission it reaches is not added again: the cutout changes no light
 bpy.data.objects['cutout'].hide_render = True
 uncut = render()
@@ -11522,6 +11524,13 @@ def mirrored_cameras():
                 off = float(abs(render() - numpy.stack(due, -1)).max())  # Below 0 too, light as any
                 print('MIRRORED', preferences.device, output, *camera.scale, off, flush=True)
                 assert off < 0.02, ('mirrored coordinates', preferences.device, output, *camera.scale, off)
+                border, inside = scene.render, numpy.zeros((SIZE, SIZE, 1))  # A border's part, off the middle, alike
+                border.use_border, inside[32:60, 16:40] = True, 1
+                border.border_min_x, border.border_max_x, border.border_min_y, border.border_max_y = .25, .625, .5, .9375
+                off = float(abs(render() - inside * numpy.stack(due, -1)).max())
+                border.use_border = False
+                print('BORDER', preferences.device, output, *camera.scale, off, flush=True)
+                assert off < 0.02, ('border', preferences.device, output, *camera.scale, off)
     # A viewport that leaves the mirrored camera's view, of which Blender tells it no update, shows the window upright
     tree.links.new(places.outputs['Window'], out.inputs['Color'])
     camera.scale = (-1, 1, 1)

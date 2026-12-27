@@ -5011,6 +5011,7 @@ class Flex(bpy.types.RenderEngine):
             textures
         self.rays = any(op[0] & CODE == CODES['LIGHT_PATH'] and push[1] not in (SHADOW_RAY, LIMITED)  # Past Is Shadow Ray
             for steps in [ops + aside[0]] for push, op in zip(steps, steps[1:]))
+        self.framed = any(op[0] & CODE in (CODES['WINDOW'], CODES['FOOTPRINT']) for op in ops + aside[0])  # By its frame
         if not shaded:  # The texels the materials' programs read first, then those only bakes read, flagged in bit 30;
             starts = numpy.cumsum([0, *map(len, texels)])[:-1] // 4  # the images they read apart, by their index,
             read = {texel for code, texel, _, height in ops if NAMES[code & CODE] in (*READS, 'GRID', 'IES')  # in 31
@@ -5380,6 +5381,13 @@ class Flex(bpy.types.RenderEngine):
         border = depsgraph.scene.render
         x = int(border.use_border * border.border_min_x * width)
         y = int(border.use_border * border.border_min_y * height)
+        crop = Matrix()  # A border's part is traced alone, the view narrowed to it, but of a panorama or where a program
+        if border.use_border and not self.framed and (camera.original if view else scene.camera).data.type in ('PERSP',
+                'ORTHO'):  # reads the picture's own frame, traced whole
+            w, h = result.resolution_x, result.resolution_y
+            crop[0][0], crop[0][3], crop[1][1], crop[1][3] = (width / w, (width - 2 * x - w) / w, height / h,
+                (height - 2 * y - h) / h)
+            width, height, x, y, configured = w, h, 0, 0, (*configured[:-2], w, h)
         animating = self.is_animation and views == 1  # Another view's samples between are none to reuse
         follows = animating and scene.frame_current == self.following and not shutter
         self.following = scene.frame_current + scene.frame_step
@@ -5408,7 +5416,8 @@ class Flex(bpy.types.RenderEngine):
             rest = (chosen[1] if self.temporals else chosen[0]) - count if configured[5] and count else 0
             if rest > 1: most = min(most, rest - 1)
             self.ending = scene.name if rest == 1 else ''
-            self.ask(width, height, chosen, most, configured, *camera)
+            matrix, projection, eye = camera
+            self.ask(width, height, chosen, most, configured, matrix, crop @ projection, eye)
         asked, launched = not self.test_break(), 0
         if asked: ask(1)
         while asked:
