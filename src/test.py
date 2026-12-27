@@ -10368,6 +10368,33 @@ with tempfile.TemporaryDirectory() as natives:
     halves = sorted(name[36:] for name in os.listdir(natives) if name.startswith('flex-native-bounded-'))
     assert halves.count('.ptx.modules') == 2 and '.ptx.failed' not in halves, (
         'bidirectional programs of its own', halves)
+    # So has one with a caster's normal mapped, launched by tiles by paths alone: its picture is the built-in program's,
+    # its alpha 1, not weighed by words of a tile, in a renderer of its own as after the same view by paths in one
+    glass = shape('mapped pane', lambda bm: bmesh.ops.create_grid(bm, size=0.5, calc_uvs=True), (0, 0, 0.5))
+    glass.inputs['Transmission Weight'].default_value, tree, seen = 1, glass.id_data, []
+    tree.links.new((bent := tree.nodes.new('ShaderNodeNormalMap')).outputs['Normal'], glass.inputs['Normal'])
+    tree.links.new((texel := tree.nodes.new('ShaderNodeTexImage')).outputs['Color'], bent.inputs['Color'])
+    texel.image = bpy.data.images.new('mapped pane', 8, 8, float_buffer=True, is_data=True)
+    texel.image.pixels, scene.flex_restir, scene.flex_manifold = (0.5, 0.5, 1, 1, 0.53, 0.5, 1, 1) * 32, False, True
+    # Several tiles of several guesses a launch, whose words weigh and shift; its own program from the second launch on
+    scene.render.resolution_x = scene.render.resolution_y = 128
+    scene.flex_manifold_guesses, _ = 4, os.environ.pop('FLEX_NATIVE_ANEW')
+    for scene.flex_light_paths, scene.flex_samples, scene.render.use_persistent_data in ((True, 256, False), (True, 256,
+            False), (False, 4, True), (True, 256, True)):
+        time.sleep(1.1)
+        since = int(time.time())
+        render(size=128)
+        while sum(name.endswith('.modules') for name in os.listdir(natives)) < 3 and time.time() < since + 280:
+            time.sleep(1)  # Its set's modules cached by the first's helper
+        half = max((os.path.join(natives, name) for name in os.listdir(natives) if name.endswith('.regen')),
+            key=os.path.getmtime)  # The set's own, loaded or not
+        own = f'ptx-{os.path.getsize(half)}-'
+        seen.append((any(key.startswith(own) and at >= since for key, at in entries().items()), *numpy.array(
+            bpy.data.images.load(scene.render.filepath).pixels).reshape(-1, 4).mean(0)))
+    helpless()
+    assert all(it[0] and it[4] == 1 and numpy.allclose(it[1:], seen[0][1:], rtol=0.005) for it in seen[1::2]), (
+        'mapped caster by its own bidirectional program', seen)
+    scene.render.use_persistent_data, os.environ['FLEX_NATIVE_ANEW'] = False, '1'
     preferences.device = device
     if runtime is None: del os.environ['XDG_RUNTIME_DIR']
     else: os.environ['XDG_RUNTIME_DIR'] = runtime
