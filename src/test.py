@@ -4074,6 +4074,54 @@ def undenoised():
     assert not numpy.allclose(render(), made[0], rtol=2e-3), 'the next one denoised'
     scene.render.use_persistent_data, scene, preferences.device = False, kept, device
 undenoised()
+# So is a frame of an animation, each on its own, blurred by motion or, past the first, of the Reuse Samples alone: the
+# second, whose denoiser lacks memory, keeps its samples but the last, the third is not denoised either, so that the
+# film doesn't flicker between both, and the next job is; and so is a still blurred by motion
+def undenoised_frames():
+    global scene
+    kept, answer, preferences.device = scene, flex.Flex.answer, 'OPTIX'
+    scene, asked = opened('undenoised frames', (0.2, 0.3, 0.4)), []
+    scene.camera = add(bpy.data.cameras.new('undenoised camera'), (0, 0, 3))
+    shape('undenoised plate', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0))
+    mover = bpy.data.objects['undenoised plate']
+    for frame in (0, 4):
+        mover.location.x = frame / 10
+        mover.keyframe_insert('location', frame=frame)
+    scene.frame_start, scene.frame_end, scene.flex_denoise = 1, 3, True
+    scene.flex_samples, scene.flex_reuse_samples = 8, 6
+    def lacks(self, width, height, configured, *given):
+        before, (launched, sums) = self.count, answer(self, width, height, configured, *given)
+        if not launched: return launched, sums
+        if self.count == 1: asked.append((configured[5], [], []))
+        _, counts, seen = asked[-1]
+        counts.append(self.count)
+        if len(asked) == failing and self.count == ends:
+            self.count = before  # As last answered
+            return self.stopped(struct.pack('<i3f', 2, 500, 7500, 1e6))
+        seen[:] = [sums[..., :3] / self.count]
+        return launched, sums
+    split, whole, blurred, reused = [1, 2, 4, 7, 8], [1, 2, 4, 8], [*range(1, 9)], [1, 2, 4, 5, 6]
+    for way, failing, ends, due in (('frames', 2, 8, (split, split, whole)), ('reused', 2, 6, (split, reused, whole)),
+            ('blurred', 2, 8, (blurred,) * 3), ('blurred still', 1, 8, (blurred,))):
+        scene.flex_restir = scene.flex_reuse = way == 'reused'
+        scene.render.use_motion_blur, film, asked[:] = 'blurred' in way, way != 'blurred still', []
+        flex.Flex.answer = lacks
+        with Printed() as said: code.InteractiveInterpreter(globals()).runsource(
+            f'bpy.ops.render.render(scene=scene.name, animation={film}, write_still=True)')
+        flex.Flex.answer = answer
+        told = [frame[:2] for frame in asked]  # Whether denoised, and the samples answered
+        print('UNDENOISED', way, told, flush=True)
+        assert [counts for _, counts in told] == [*due], ('each frame traced once', way, told, said.text)
+        assert [denoised for denoised, _ in told] == [1, 1, 0][:len(due)], ('denoised', way, told)
+        assert said.text.count('without them, of ') == 1 and 'Error' not in said.text, ('told once', way, said.text)
+        for k, (_, _, seen) in enumerate(asked):
+            path = scene.render.frame_path(frame=k + 1) if film else scene.render.filepath
+            image = bpy.data.images.load(path, check_existing=False)
+            assert numpy.allclose(numpy.array(image.pixels).reshape(SIZE, SIZE, 4)[..., :3], seen[0], rtol=2e-3), (
+                'frame kept', way, k + 1)
+        assert not flex.undenoised, ('the next job denoised', way)
+    scene, preferences.device = kept, device
+undenoised_frames()
 # Where other programs hold the card but for less than the stacks of a first launch, a render says what it needs, before
 # a launch the driver would end, and the next one, the card free again, draws as before; beside a viewport, which yields
 # its own, it draws at once. What they hold is told to the renderer alone (FLEX_HELD), none of it taken
