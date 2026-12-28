@@ -1853,6 +1853,7 @@ struct VkScene : IScene {
     bool hairUsed() { return used(HAIR); }
     bool dispersionUsed() { return used(DISPERSION); }
     bool lampsUsed() { return used(LAMP); }
+    float lampWidth(uint index) { return used(AIMED_LAMP) ? 1 + min(scene.lamps[4 * index + 1].w, 0) : 1; }
     bool cameraMediaUsed() { return used(CAMERA_MEDIUM); }
     bool subsurfaceUsed() { return used(SUBSURFACE); }
     bool fogSkyUsed() { return used(FOG_SKY); }
