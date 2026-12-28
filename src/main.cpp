@@ -1075,6 +1075,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // denoised and the next; whether those hold one of its sequence
     OptixDenoiserSizes sizes;
     CUdeviceptr state = 0, scratch = 0, denoised = 0, guides[2]{};
+    CUdeviceptr below[2]{}; // With dispersive glass its means' light below 0, a layer of its own, and that denoised
     bool history = false;
     std::string lacking, lackingTold; // The compiler's words on the scene's native programs that failed, and those told
     CUarray noiseArray = nullptr; // The blue-noise tensor's layers, once built or read
@@ -1102,6 +1103,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     CHECK(cuModuleGetFunction(&gather, gatherModule, "gather"));
     CHECK(cuModuleGetFunction(&folds, gatherModule, "fold"));
     CHECK(cuModuleGetFunction(&joins, gatherModule, "join"));
+    CUfunction split, rejoin; // A picture's light below 0 to a layer of its own for the denoiser, and back
+    CHECK(cuModuleGetFunction(&split, gatherModule, "split"));
+    CHECK(cuModuleGetFunction(&rejoin, gatherModule, "rejoin"));
     CUdeviceptr gatherPartings; // Where it finds the partings' sums, none without dispersive glass
     CHECK(cuModuleGetGlobal(&gatherPartings, nullptr, gatherModule, "gatherPartings"));
     CHECK(cuModuleGetGlobal(&passScene, nullptr, gatherModule, "gatherScene"));
@@ -1204,6 +1208,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             denoised = (CUdeviceptr)zeros<float4>(size_t(width) * height);
             for (CUdeviceptr& guide : guides)
                 guide = (CUdeviceptr)zeros<char>(size_t(width) * height * sizes.internalGuideLayerPixelSizeInBytes);
+#ifndef VK_VERSION_1_0
+            if (parted) for (CUdeviceptr& layer : below) layer = (CUdeviceptr)zeros<float4>(size_t(width) * height);
+#endif
         }
         CHECK(optixDenoiserSetup(denoiser, nullptr, width, height, state, sizes.stateSizeInBytes, scratch,
             sizes.withoutOverlapScratchSizeInBytes));
@@ -1811,7 +1818,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     anchorTop = allocate(0), scene.anchorHandle = 0, anchorInstances = (Instance*)allocate(0);
                 }
                 if (view.settings.denoise) for (CUdeviceptr array : {state, scratch, denoised, guides[0], guides[1],
-                    (CUdeviceptr)scene.mean, (CUdeviceptr)scene.flow, (CUdeviceptr)scene.trust,
+                    below[0], below[1], (CUdeviceptr)scene.mean, (CUdeviceptr)scene.flow, (CUdeviceptr)scene.trust,
                     (CUdeviceptr)scene.seen, (CUdeviceptr)scene.previousSeen, (CUdeviceptr)scene.albedo,
                     (CUdeviceptr)scene.normal, (CUdeviceptr)scene.specular, (CUdeviceptr)scene.depth,
                     (CUdeviceptr)scene.specularFlow, (CUdeviceptr)scene.deferred, (CUdeviceptr)scene.mirrors})
@@ -1822,7 +1829,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 if (request.view.settings.denoise) {
                     const unsigned width = request.view.width, height = request.view.height;
                     CHECK(optixDenoiserComputeMemoryResources(denoiser, width, height, &sizes));
-                    state = scratch = denoised = guides[0] = guides[1] = 0;
+                    state = scratch = denoised = guides[0] = guides[1] = below[0] = below[1] = 0;
                     scene.mean = nullptr, scene.flow = nullptr, scene.trust = nullptr, scene.previousSeen = nullptr;
                     // OptiX's denoiser's, DLSS's none; a denoise-1 view's (still, animation, motion blur), denoised
                     // once its samples are done, as they end (readied)
@@ -2382,10 +2389,16 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         const bool denoise = view.settings.denoise && (done == samples || view.settings.denoise > 1);
         if (denoise) {
             denoising = true;
+#ifndef VK_VERSION_1_0
+            const bool apart = parted && view.settings.denoise < 3; // Its light below 0 in a layer of its own
+#else
+            const bool apart = false;
+#endif
             if (!state && view.settings.denoise < 3) {
                 const size_t need = sizes.stateSizeInBytes + sizes.withoutOverlapScratchSizeInBytes
                     + (denoised ? 0 : size_t(view.width) * view.height
-                        * (3 * sizeof(float4) + 2 * sizes.internalGuideLayerPixelSizeInBytes)); // imaged's too
+                        * ((3 + 2 * apart) * sizeof(float4) // imaged's too
+                            + 2 * sizes.internalGuideLayerPixelSizeInBytes));
                 // Free closures and waves for a still (done with) or whenever the card lacks room for both
                 if (request.persist == 3 || freeMemory() < need) dropTrace();
                 readied(view.width, view.height);
@@ -2404,10 +2417,26 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 return OptixImage2D{data, view.width, view.height, view.width * bytes, bytes, format}; };
             const unsigned stride = sizes.internalGuideLayerPixelSizeInBytes;
             const OptixImage2D beauty = image((CUdeviceptr)scene.mean, sizeof(float4), OPTIX_PIXEL_FORMAT_FLOAT4);
-            OptixDenoiserLayer layer{.input = beauty, .previousOutput = beauty, .output = beauty,
-                .type = OPTIX_DENOISER_AOV_TYPE_BEAUTY};
-            layer.output.data = result = denoised;
-            if (history) layer.previousOutput.data = denoised;
+            OptixDenoiserLayer layers[2]{{.input = beauty, .previousOutput = beauty, .output = beauty,
+                .type = OPTIX_DENOISER_AOV_TYPE_BEAUTY}};
+            layers[0].output.data = result = denoised;
+            if (history) layers[0].previousOutput.data = denoised;
+#ifndef VK_VERSION_1_0
+            const auto run = [&](CUfunction kernel, std::array<CUdeviceptr, 3> given) {
+                const unsigned count = pixels;
+                std::vector<void*> arguments;
+                for (CUdeviceptr& array : given) if (array) arguments.push_back(&array);
+                arguments.push_back((void*)&count);
+                CHECK(cuLaunchKernel(kernel, (count + 255) / 256, 1, 1, 256, 1, 1, 0, nullptr, arguments.data(),
+                    nullptr));
+            };
+            if (apart) {
+                run(split, {(CUdeviceptr)scene.mean, below[0]});
+                layers[1] = layers[0], layers[1].type = OPTIX_DENOISER_AOV_TYPE_NONE;
+                layers[1].input.data = below[0], layers[1].output.data = below[1];
+                layers[1].previousOutput.data = below[history];
+            }
+#endif
             const OptixDenoiserParams params{.temporalModeUsePreviousLayers = history};
             const OptixDenoiserGuideLayer guide{
                 .albedo = image((CUdeviceptr)scene.albedo, sizeof(float4), OPTIX_PIXEL_FORMAT_FLOAT4),
@@ -2417,11 +2446,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 .outputInternalGuideLayer = image(guides[1], stride, OPTIX_PIXEL_FORMAT_INTERNAL_GUIDE_LAYER),
                 .flowTrustworthiness = image((CUdeviceptr)scene.trust, sizeof(float), OPTIX_PIXEL_FORMAT_FLOAT1)};
             if (view.settings.denoise < 3) CHECK(optixDenoiserInvoke(denoiser, nullptr, &params, state,
-                sizes.stateSizeInBytes, &guide, &layer, 1, 0, 0, scratch, sizes.withoutOverlapScratchSizeInBytes));
+                sizes.stateSizeInBytes, &guide, layers, 1 + apart, 0, 0, scratch,
+                sizes.withoutOverlapScratchSizeInBytes));
 #ifdef DLSS
             else dlssRun(upscaler, {(CUdeviceptr)scene.mean, (CUdeviceptr)scene.depth, (CUdeviceptr)scene.albedo,
                 (CUdeviceptr)scene.specular, (CUdeviceptr)scene.normal, (CUdeviceptr)scene.flow,
                 (CUdeviceptr)scene.specularFlow}, scene.jitter, result = upscaled, !history);
+#endif
+#ifndef VK_VERSION_1_0
+            if (apart) run(rejoin, {denoised, below[1], result = (CUdeviceptr)scene.mean});
 #endif
             // The frame denoised is the last one now
             std::swap(guides[0], guides[1]);
