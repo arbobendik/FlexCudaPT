@@ -14977,3 +14977,43 @@ def mixed_metal():
             assert abs(whole / halves - 1).max() < 0.004, ('mixed metal', *row, whole, halves)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 mixed_metal()
+# A volume moved in an open viewport into another, or out of it, leaves into the medium it now stands in, as in a fresh
+# export: a glass of fog in water that held nothing, in water that holds a stone, out of either, and a cloud round a
+# body moved round another in a sea. One moved past none, and a mesh of no volume, send their update alone
+def volumes_moved():
+    global scene
+    shown, kept = scene, bpy.context.window.scene
+    def body(name, x, half, glass=False, fill=True, z=0):
+        data, bm, made = bpy.data.meshes.new(name), bmesh.new(), bpy.data.materials.new(name)
+        bmesh.ops.create_cube(bm, size=2 * half)
+        bm.to_mesh(data)
+        nodes, links = made.node_tree.nodes, made.node_tree.links
+        if not glass: nodes.remove(nodes['Principled BSDF'])
+        if fill:
+            links.new(nodes.new('ShaderNodeVolumeAbsorption').outputs[0], nodes['Material Output'].inputs['Volume'])
+        data.materials.append(made)
+        return add(data, (x, 0, z))
+    def moved(exporter, ob, x, whole):
+        ob.location.x = x
+        bpy.context.view_layer.update()
+        depsgraph, exporter.requests = bpy.context.evaluated_depsgraph_get(), io.BytesIO()
+        exporter.start = lambda *given: Viewport.engine.start(exporter, *given)
+        exporter.start(updated(depsgraph, ob.evaluated_get(depsgraph)))
+        seen, fresh = exporter.requests.getvalue(), exported()
+        due = fresh.requests.getvalue()
+        assert (exporter.parents, exporter.alone) == (fresh.parents, fresh.alone) and (
+            seen == due if whole else 0 < len(seen) < len(due)), ('volumes moved', scene.name, ob.name, x, len(seen),
+            len(due), exporter.parents, fresh.parents, exporter.alone, fresh.alone)
+    for stone in False, True:
+        scene = opened(f'volumes moved {stone}')
+        body('water', 0, 5), (glass := body('glass', 20, 1, True)), (plain := body('plain', 40, 1, True, False))
+        if stone: body('stone', 0, 0.5, True, z=3)
+        exporter = exported()
+        for x, whole in (22, False), (0, True), (1, False), (20, True): moved(exporter, glass, x, whole)
+        moved(exporter, plain, 0, False)
+    scene = opened('volumes moved round')
+    body('sea', 0, 9), body('stone', 0, 0.5, True, z=7), body('core', 40, 0.5, True), body('other', 0, 0.5, True)
+    cloud, exporter = body('cloud', 40, 2), exported()
+    for x, whole in (0, True), (40, True): moved(exporter, cloud, x, whole)
+    scene, bpy.context.window.scene = shown, kept
+volumes_moved()
