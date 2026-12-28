@@ -8911,19 +8911,22 @@ for block, value, name, due in ((stand, 'words', 'tint', (0,) * 4), (seed.data, 
         if x.is_instance)
     assert numpy.allclose(seen, due), ('tinted stand', block.name, name, seen, due)
 # An object that is no instance has its own, else its mesh's; and a kept engine pipes either anew as its keys change it,
-# beside a world's volume too, whose box has none
+# beside a world's volume too, whose box has none, and beside a value of a material changed with it; the Empty hidden
 kept, tree = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0), scene.world.node_tree
 kept.start = lambda *given: Viewport.engine.start(kept, *given)
 tree.links.new(tree.nodes.new('ShaderNodeVolumePrincipled').outputs[0], tree.nodes['World Output'].inputs['Volume'])
-read.attribute_name = 'tint'
+read.attribute_name, stand.show_instancer_for_viewport, stand.show_instancer_for_render = 'tint', False, False
 for holder, kind in ((stand, 'COLLECTION'), (seed, 'NONE')):
     stand.instance_type = kind
     if holder is seed: scene.collection.objects.link(seed)
-    for value in 0.25, 0.5:
+    for value, beside in (0.25, ()), (0.5, ()), (0.75, [bpy.data.materials['tinted stand']]):
         holder['tint'] = value
         holder.update_tag(refresh={'TIME'}), bpy.context.view_layer.update()
         kept.requests = io.BytesIO()
-        kept.start(updated(bpy.context.evaluated_depsgraph_get(), holder, is_updated_transform=False), True)
+        graph = updated(bpy.context.evaluated_depsgraph_get(), holder, is_updated_transform=False)
+        graph.updates += [types.SimpleNamespace(id=id, is_updated_geometry=False, is_updated_transform=False) for id in
+            beside]
+        kept.start(graph, True)
         assert struct.pack('<4f', *(value,) * 3, 1) in kept.requests.getvalue(), ('tinted kept', holder.name, value)
 
 # A leaf card, open and lit only from behind, passes at most a thousandth of what the same panel gives it from the front,
