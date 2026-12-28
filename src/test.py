@@ -14182,3 +14182,48 @@ def glow_under_layers():
     assert not failed, ('glow under layers', failed)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 glow_under_layers()
+# A pane of glass 1 km over a floor, in facets of 100 m, whose upper face breaks at a ridge, both halves leaning 0.14
+# mrad, and a lamp of 1 cm radius 1 km above: a floor point sees it by two ways, one through each half, 0.07 m apart
+# on the glass. High Fidelity Caustics, which brings the light of so small a lamp, as no path meets it, owes both,
+# twice what one flat pane lets through, by Fresnel's equations and Snell's law: 2 T^2 / (pi D^2) of its intensity, T
+# = 0.96 the light a face lets through, D the way less the pane's third, for a point; the lamp's own size changes that
+# by some 1e-5, as it is as large as that on the way, and nine tries leave 0.7 % of it. Taken for one way they bring
+# half. It holds near ways apart, not one way to one payment; and not in facets of 4 km, where the solver's ball
+# outgrew the ways' distance on the processor: open. Within 3 %, the noise 0.2 %; two bounces alone, as more would
+# find the pane's edges, which mirror the lamp
+def near_ways():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene, far, lean = opened('near ways', (0, 0, 0)), 1024, 1.4e-4
+    due = 2 * 0.96 ** 2 / math.pi / (2 - 0.1 / 3) ** 2
+    scene.flex_restir, scene.flex_denoise, scene.flex_manifold, scene.cycles.max_bounces = False, False, True, 2
+    floor = shape('near floor', lambda bm: bmesh.ops.create_grid(bm, size=2e-5 * far), (0, 0, 0))
+    floor.inputs['Base Color'].default_value, floor.inputs['IOR'].default_value = (1, 1, 1, 1), 1
+    pane = bpy.data.meshes.new('near pane')
+    x, y = (numpy.arange(41) - 20) / 10 * far, (numpy.arange(41) - 14.5) / 10 * far
+    top, low = (lambda i, j: 41 * i + j), (lambda i, j: 41 * i + j + 41 ** 2)
+    pane.from_pydata([(u, v, -lean * abs(u)) for u in x for v in y] + [(u, v, -0.1 * far) for u in x for v in y], [], [
+        face for i in range(40) for j in range(40) for face in (
+        (top(i, j), top(i + 1, j), top(i + 1, j + 1), top(i, j + 1)),
+        (low(i, j), low(i, j + 1), low(i + 1, j + 1), low(i + 1, j)))] + [face for k in range(40) for face in (
+        (top(k, 0), low(k, 0), low(k + 1, 0), top(k + 1, 0)), (top(k + 1, 40), low(k + 1, 40), low(k, 40), top(k, 40)),
+        (top(0, k + 1), low(0, k + 1), low(0, k), top(0, k)), (top(40, k), low(40, k), low(40, k + 1),
+        top(40, k + 1)))])
+    pane.materials.append(bpy.data.materials.new('near pane'))
+    glass = pane.materials[0].node_tree.nodes['Principled BSDF']
+    for name, value in (('Base Color', (1, 1, 1, 1)), ('Transmission Weight', 1), ('Roughness', 0), ('IOR', 1.5)):
+        glass.inputs[name].default_value = value
+    add(pane, (0, 0, 1.1 * far))
+    lamp = add(bpy.data.lights.new('near lamp', 'POINT'), (0, 0, 2 * far))
+    lamp.data.shadow_soft_size, lamp.data.use_soft_falloff = 0.01, False  # A ball, of intensity far ** 2
+    lamp.data.energy = 4 * math.pi * far ** 2
+    scene.camera = add(bpy.data.cameras.new('near ways'), (0, 0, 0.1 * far))
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 2e-5 * far
+    scene.camera.data.clip_start, scene.camera.data.clip_end = 0.001 * far, 10 * far
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        pixels = render()
+        seen, noise = pixels.mean(), pixels.mean(2).std() / SIZE
+        print('NEAR WAYS', preferences.device, 'seen', seen, '+-', noise, 'due', due, 'ratio', seen / due, flush=True)
+        assert abs(seen / due - 1) < 0.03, ('near ways', preferences.device, seen, due)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+near_ways()
