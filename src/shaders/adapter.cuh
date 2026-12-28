@@ -1151,71 +1151,13 @@ static __device__ float2 rasterOf(const Camera& camera, float3 o, float3 dir, fl
     return raster.x >= 0 && raster.y >= 0 && raster.x < hookScene().width && raster.y < hookScene().height ? raster
         : make_float2(-1, -1);
 }
-// A light path's vertex p connected to the camera (t = 1): a lens point by u, as aperture() draws it from its pair,
-// the start of the ray from it toward p on the near plane, the pixel that ray reaches, its importance, and the lens
-// point's density over solid angle at p; no importance where p is behind, off the image or outside the near and far
-// planes
-static __device__ CameraSample fcptSampleCamera(float3 p, float2 u) {
-    const Camera& camera = hookScene().camera;
-    float3 o = camera.origin;
-    if (camera.lens.aperture > 0) {
-        const float2 point = aperture(camera.lens, u);
-        o = o + normalize(camera.x) * point.x + normalize(camera.y) * point.y;
-    }
-    const float3 d = p - o;
-    const float distance = length(d);
-    const float3 dir = d / distance;
-    const float c = dot(dir, cameraForward(camera)), area = lensArea(camera.lens);
-    CameraSample sample{};
-    sample.origin = o, sample.start = o, sample.raster = make_float2(-1, -1);
-    if (!(c > 0) || !(distance > 0)) return sample;
-    sample.start = o + dir * (camera.lens.near / c), sample.raster = rasterOf(camera, o, dir, c);
-    const float depth = distance * c; // Along forward, between the planes
-    if (sample.raster.x < 0 || depth < camera.lens.near || depth > camera.lens.far) return sample;
-    sample.importance = 1 / (imageArea(camera) * area * c * c * c * c);
-    sample.pdf = distance * distance / (c * area);
-    return sample;
-}
-// The camera's density of a camera ray starting at x0 along dir over solid angle, which it drew from its lens point:
-// that point, back from the near plane; none off the image
-static __device__ CameraPdf fcptCameraPdf(float3 x0, float3 dir) {
-    const Camera& camera = hookScene().camera;
-    const float c = dot(dir, cameraForward(camera));
-    CameraPdf pdf{};
-    pdf.origin = x0;
-    if (!(c > 0)) return pdf;
-    pdf.origin = x0 - dir * (camera.lens.near / c);
-    if (rasterOf(camera, pdf.origin, dir, c).x >= 0) pdf.pdf_dir = 1 / (imageArea(camera) * c * c * c);
-    return pdf;
-}
 // Where light paths start (main.cpp): the sun's lamp, NONE for none, then the shares of the sky and of the sun, then
 // whether the scene has volumes (bit 0) and the light paths per sample asked (past it)
 static __device__ uint4 fcptBdptLights() {
     const unsigned* starts = hookScene().starts;
     return make_uint4(starts[0], starts[1], starts[2], starts[3]);
 }
-// An emitter by u over the CDF of their power (main.cpp), its light slot, NONE for none; a slot's share of that power
-static __device__ unsigned fcptBdptPick(float u) {
-    const Scene& scene = hookScene();
-    if (!scene.pickCount) return NONE;
-    unsigned low = 0, high = scene.pickCount - 1;
-    while (low < high) {
-        const unsigned middle = (low + high) / 2;
-        if (scene.pickCdf[middle] > u) high = middle;
-        else low = middle + 1;
-    }
-    return scene.pickSlots[low];
-}
-static __device__ float fcptBdptShare(unsigned j) { return j == NONE ? 0 : hookScene().slotShares[j]; }
-// The most bounces a lamp's light takes, NONE without a limit: one more in its material's bits from 15 on
-static __device__ unsigned fcptLampLimit(unsigned index) {
-    return (hookScene().materials[hookScene().count + 1 + index].opaque >> 15) - 1;
-}
-// The bounces of light paths, at most the scene's Total bounces (main.cpp)
-static __device__ unsigned fcptLightBounces() { return hookScene().lightBounces; }
-// Half the extent of the box about the scene's triangles and strands (main.cpp's boundingBox), about whose center
-// fcptSceneSphere lies
-static __device__ float3 fcptSceneExtent() { return hookScene().boxExtent; }
+#include "connect.h"
 // A light path's contribution to the pixel at raster, of the 1 px box filter the camera's jitter draws: added to its
 // sum, its samples not counted, as every pixel's sample traces one light path
 static __device__ void splatTo(float4* sums, float2 raster, float3 value) {

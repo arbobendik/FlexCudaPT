@@ -2229,41 +2229,8 @@ struct VkScene : IScene {
     override void addParting(int2 p, float4 parting) { addTo(partings(), p, parting); }
     float4 sceneSphere() { return float4(scene.sphereCenter, scene.sphereRadius); }
 #ifdef BDPT_ENTRY
-    // A light path's vertex p connected to the camera (t = 1), as adapter.cuh's fcptSampleCamera
-    CameraSample sampleCamera(float3 p, float2 u) {
-        const Camera camera = scene.camera;
-        float3 o = camera.origin;
-        if (camera.lens.aperture > 0) {
-            const float2 point = aperture(camera.lens, u);
-            o = o + normalize(camera.x) * point.x + normalize(camera.y) * point.y;
-        }
-        const float3 d = p - o;
-        const float distance = length(d);
-        const float3 dir = d / distance;
-        const float c = dot(dir, cameraForward(camera)), area = lensArea(camera.lens);
-        CameraSample sample = {};
-        sample.origin = o, sample.start = o, sample.raster = float2(-1, -1);
-        if (!(c > 0) || !(distance > 0)) return sample;
-        sample.start = o + dir * (camera.lens.near / c);
-        sample.raster = rasterOf(camera, scene.cameraProjection, o, dir, c, renderSize());
-        const float depth = distance * c;
-        if (sample.raster.x < 0 || depth < camera.lens.near || depth > camera.lens.far) return sample;
-        sample.importance = 1 / (imageArea(camera) * area * c * c * c * c);
-        sample.pdf = distance * distance / (c * area);
-        return sample;
-    }
-    // The camera's density of a camera ray from x0 along dir, as adapter.cuh's fcptCameraPdf
-    CameraPdf cameraPdf(float3 x0, float3 dir) {
-        const Camera camera = scene.camera;
-        const float c = dot(dir, cameraForward(camera));
-        CameraPdf pdf = {};
-        pdf.origin = x0;
-        if (!(c > 0)) return pdf;
-        pdf.origin = x0 - dir * (camera.lens.near / c);
-        if (rasterOf(camera, scene.cameraProjection, pdf.origin, dir, c, renderSize()).x >= 0)
-            pdf.pdf_dir = 1 / (imageArea(camera) * c * c * c);
-        return pdf;
-    }
+#include "connect.h"
+    uint4 bdptLights() { return uint4(scene.starts[0], scene.starts[1], scene.starts[2], scene.starts[3]); }
     // A light path's contribution to the pixel at raster, of the camera's 1 px box: added to its sum, uncounted
     void splatTo(float4* sums, float2 raster, float3 value) {
         const int2 p = int2(floor(raster));
@@ -2274,22 +2241,6 @@ struct VkScene : IScene {
     void splat(float2 raster, float3 value) { splatTo(scene.accumulation, raster, value); }
     float lightSpread(uint index) { return scene.lamps[4 * index + 3].w; }
     override void splatParting(float2 raster, float3 value) { splatTo(partings(), raster, value); }
-    float3 sceneExtent() { return scene.boxExtent; }
-    uint4 bdptLights() { return uint4(scene.starts[0], scene.starts[1], scene.starts[2], scene.starts[3]); }
-    uint lightBounces() { return scene.lightBounces; }
-    // An emitter by u over the CDF of their power, and a slot's share of it, as adapter.cuh's
-    uint bdptPick(float u) {
-        if (scene.pickCount == 0) return NONE;
-        uint low = 0, high = scene.pickCount - 1;
-        while (low < high) {
-            const uint middle = (low + high) / 2;
-            if (scene.pickCdf[middle] > u) high = middle;
-            else low = middle + 1;
-        }
-        return scene.pickSlots[low];
-    }
-    float bdptShare(uint j) { return j == NONE ? 0 : scene.slotShares[j]; }
-    uint lampLimit(uint index) { return (scene.materials[scene.count + 1 + index].opaque >> 15) - 1; }  // As adapter.cuh's
 #endif
 };
 

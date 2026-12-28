@@ -45,7 +45,9 @@
 #define SH_MADE(T, ...) {__VA_ARGS__} // What a function returns
 #define SH_NO_UV // Zeros by itself
 #define SH_HOOK(cuda, slang) fcpt##cuda // Of FlexKernels' scene
+#define SH_RASTER(o, dir, c) rasterOf(camera, o, dir, c)
 #define SH_HELD const Scene& scene = hookScene(); // Which Vulkan's holds
+#define SH_HERE hookScene() // As it, asked in place
 #define SH_MATERIAL Material&
 #define SH_HOOKED static __device__
 #define SH_HOOKING hookScene()
@@ -98,7 +100,9 @@
 #define SH_MADE(T, ...) T(__VA_ARGS__)
 #define SH_NO_UV , float2(0, 0)
 #define SH_HOOK(cuda, slang) slang
+#define SH_RASTER(o, dir, c) rasterOf(camera, scene.cameraProjection, o, dir, c, renderSize())
 #define SH_HELD
+#define SH_HERE scene
 #define SH_MATERIAL SceneMaterial
 #define SH_HOOKED // Of VkScene, whose scene they read
 #define SH_HOOKING scene
