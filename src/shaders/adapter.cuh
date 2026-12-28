@@ -23,36 +23,7 @@ static __device__ __forceinline__ unsigned fcptSeen(unsigned kind) {
 // margin, as from a medium's vertex or past a lamp, skipping the face or lamp it starts on, if any. Seen straight from
 // the camera, hidden layers passed as pixelDomain passes them
 // Inlined as the one walk had it, whose caller it was alone, beside the regenerating walk's calls
-static __device__ __forceinline__ FKHit fcptTraverseInstanceBVH(FKRay ray, bool consider_point_lights, float max_len,
-    bool surface, FKHit left, bool viewed, unsigned kind, float gone) {
-    const unsigned mask = fcptSeen(kind);
-    const Scene& scene = hookScene();
-    float distance = 0;
-    Hit hit = traverse(scene, ray.origin, ray.unit_direction, max_len, distance, left.is_point_light
-        ? fcptLightSlot(left) : left.instance_index != NONE && (!surface || left.distance >= MARGIN)
-        ? key(scene, nativeHit(left)) : NONE, surface && left.instance_index != NONE ? MARGIN : 0, mask, gone);
-    const unsigned veil = used(VEILED) && kind <= 18 ? VEIL << kind / 6 : 0; // Of lamps, one instance all
-    bool first = true; // From what is hidden on, if a scene hides any, a soft lamp's disk facing as
-    bool straight = used(LAMP) && (used(VEILED) || used(UNSEEN)) && gone > 0;
-    while ((viewed || veil) && hit.triangle != NONE && (viewed && scene.materials[key(scene, hit)].hidden & 1
-        || scene.materials[key(scene, hit)].opaque & veil)) // before, but by layers once that gets no further
-        if (straight) {
-            const float last = distance, past = last * (1 - 4.76837158203125e-7f);
-            hit = traverse(scene, ray.origin + ray.unit_direction * past, ray.unit_direction, max_len - past, distance,
-                key(scene, hit), 0, mask, gone + past);
-            distance += past, straight = distance > last, first = true;
-        } else {
-            if (first) distance = __uint_as_float(__float_as_uint(distance) - 1);
-            hit = nextLayer(scene, ray.origin, ray.unit_direction, max_len, distance, first ? NONE : key(scene, hit),
-                mask);
-            first = false;
-        }
-    // At its FK light number, where the scene has lamps
-    const bool lamp = used(LAMP) && hit.triangle != NONE && scene.instances[hit.instance].world == LAMPS;
-    return {hit.uv, hit.triangle == NONE ? NONE : lamp ? hit.triangle - scene.instances[hit.instance].first
-        : hit.instance, lamp ? 0 : hit.triangle, lamp,
-        lamp ? distance : distance - retreat(scene, hit, ray.origin, distance)};
-}
+#include "nearest.h"
 // Blocked, all zero; the medium's scattering passing reads none of. The vertex's ray: its incoming segment and cone
 // width
 static __device__ __noinline__ float3 fcptShadowTransmittanceIn(FKRay ray, float l, float3 extinction, uint2 filling,
