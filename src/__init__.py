@@ -4603,21 +4603,22 @@ class Flex(bpy.types.RenderEngine):
         variant = lambda material: (material, None) if material in subsurface and not SEALING['closed'] else material
         # An object's slots; a volume object without any, one empty slot the default volume fills
         slotted = lambda ob: ob.material_slots or [types.SimpleNamespace(material=None)] * (ob.type == 'VOLUME')
-        # A kept engine's rows: recorded as shaded, keyed once piped, taken again where key and places match
-        listed = lambda p: ('LIST', *map(listed, p)) if isinstance(p, list) else p
-        digest = lambda a: a is not None and hashlib.sha1(numpy.ascontiguousarray(a).tobytes()).digest()
-        def keyed(material, filler, closed, sealed, cut):
-            output = material and material.node_tree and material.node_tree.get_output_node('CYCLES')
-            SIDE['reads'] = carrying(material)[0]
-            parts = [resolve(output.inputs[name]) if output.inputs[name].is_linked and not SIDE.update(volume=name ==
-                'Volume') else None for name in ('Surface', 'Volume', 'Displacement')] if output else None
-            SIDE.update(volume=False, reads={})
-            return (material, filler, closed, sealed, tuple(INSTANCER.items()), digest(cut.get('uv')),
-                digest(cut.get('triangles')), repr(cut.get('scales')), parts and expression_key(listed(parts)))
+        # A kept engine's rows: recorded as shaded, taken again where Blender told of none of a row's nodes. By its
+        # place, as an update of steps shades the last scene's rows in their order over its cuts, and by what its nodes
+        # read outside their trees, which an update tells of by others or not at all: whether the film is transparent,
+        # the world's distance of occlusion, the instancer attributes' numbers and whether any mesh has a color of an
+        # attribute's name; what names stand for on its meshes is in visible
+        keyed = lambda material, at: (material, at, SIDE['film'], SIDE['distance'], tuple(INSTANCER.items()),
+            *(any(node.attribute_name in mesh.color_attributes for mesh in bpy.data.meshes) for node in nodes_of(material)
+            if node.type == 'ATTRIBUTE'))
         # Whether Blender evaluated it anew, freeing the nodes its row holds: by its name or that of a tree it reads, a
         # group's within a group too, as it tells of a group alone where what changed in it is no part of its result
         stale = lambda material: material and not renewed.isdisjoint(tree.original for tree in (material,
             material.node_tree, *(node.node_tree for node in nodes_of(material) if node.type == 'GROUP')) if tree)
+        # Whether it reads what may be another untold: a script's or light profile's text or file, or which of its values
+        # are animated, as Blender tells of an Action alone where one no more is; a sequence's frame is in visible
+        untold = lambda material: any(node.type in ('SCRIPT', 'TEX_IES') or node.id_data.animation_data
+            for node in nodes_of(material))
         spots = lambda: (len(ops), len(aside[0]), len(bakes), len(placed), baked[0])
         heard = lambda: (derived, subsurface, SKIPPED)  # What rows tell of themselves, two of them the same at times
         ledgers = lambda: (*heard(), hints, relief, aimed, aside[1], tilings, units, textures)
@@ -4625,17 +4626,16 @@ class Flex(bpy.types.RenderEngine):
         # Its row, apart for open objects of a material with subsurface scattering
         def shaded_row(material, filler=False):
             recording, at = (shaded or keeping) and not GRIDS, spots()
-            context = recording and (material, filler, SEALING['closed'], material in subsurface, dict(current))
-            key = shaded and recording and keyed(*context)
-            # Not where its nodes were evaluated anew: a ramp's or curves' values are no part of its key. Nor where a
-            # unit it took of a row before holds another's now, or one it baked is such a row's now
-            if key in kept and kept[key][0] == at and not stale(material) and all(lent(unit) == place for unit, place
+            key = recording and keyed(material, at)
+            # Not where its nodes were evaluated anew, which are no part of its key, or may read another text. Nor where
+            # a unit it took of a row before holds another's now, or one it baked is such a row's now
+            if key in kept and not stale(material) and not untold(material) and all(lent(unit) == place for unit, place
                     in kept[key][1].items()):
                 _, _, made, row, baked[0], lists, own = kept[key]
                 for target, items in zip((ops, aside[0], bakes, placed), lists): target.extend(items)
                 for target, items in zip(ledgers(), own): target.update(items)
                 current.get('made', []).extend(made)
-                spans.append((key, context, kept[key]))
+                spans.append((key, kept[key]))
                 return row
             hairs, others, count = dict(HAIRS), [ledger.copy() for ledger in heard()], len(current.get('made', ()))
             for ledger in heard(): ledger.clear()
@@ -4647,14 +4647,14 @@ class Flex(bpy.types.RenderEngine):
             own = [ledger.copy() for ledger in heard()]
             for ledger, other, said in zip(heard(), others, own):
                 ledger.clear(), ledger.update(other), ledger.update(said)
-            if recording and HAIRS == hairs: spans.append((key, context, (at, dict(lendings), current.get('made', [])[
+            if recording and HAIRS == hairs: spans.append((key, (at, dict(lendings), current.get('made', [])[
                 count:], row, spots(), own)))
             return row
         # This export's rows by key, all each holds, as an update of steps lays it down again: a scene's at its final
         # texels; not which of a row's bakes ran again, as taken again it has none to
         def recorded():
             rows = {}
-            for key, context, record in spans:
+            for key, record in spans:
                 if len(record) == 6:
                     at, borrowed, made, row, end, own = record
                     span = lambda k, given: given[at[k]:end[k]]
@@ -4666,7 +4666,7 @@ class Flex(bpy.types.RenderEngine):
                         *(within(0, ledger) for ledger in (hints, relief, aimed)), within(1, aside[1]),
                         {t: tilings[t] for c, t, w, h in steps if c == 0 and w and not h >> 28 & 1}, {unit: bake
                         for _, unit, bake, *_ in new}, {bake: textures[bake] for _, _, bake, *_ in new}]
-                rows[key or keyed(*context)] = record
+                rows[key] = record
             return rows
         slots, volumes = [], {}  # Index, triangle count and key of each instance exported; BVHs of those filling volumes
         lone, centers, blocks = set(), {}, {}  # Of those, the volumes alone, whose medium adds to the one around it;

@@ -3264,6 +3264,66 @@ for held, kind in (('c', flex.STEPS), ('b', flex.STEPS), ('a', flex.SCENE), ('c'
         and flex.NAMES[step[0] & flex.CODE] in flex.READS]
     assert not freed, ('a material reads what only bakes did', held, freed)
     assert piped[:4] == struct.pack('<I', kind), ('picture swapped', held, piped[:4])
+# A row kept is shaded anew where its nodes read what Blender tells of by none of them, beside another material's value:
+# a light profile's text, an instancer attribute's number as another name comes before its own or no more, the film, of
+# whose glass of IOR 1 the report tells, the world's distance of occlusion as keyed over frames, a value whose curve is
+# taken off its Action, a volume's density of a name that a mesh outside of the scene takes on, and the place of an
+# Empty in no scene, whose space a material's point is in
+heard, worn = opened('heard'), {}
+for k, name in enumerate(('profiled', 'asking', 'clear', 'occluded', 'keyed', 'dyed', 'pointed', 'twice', 'beside')):
+    data, bm = bpy.data.meshes.new(name), bmesh.new()
+    bm.loops.layers.uv.new()
+    (bmesh.ops.create_cube if name == 'dyed' else bmesh.ops.create_grid)(bm, size=1, calc_uvs=True), bm.to_mesh(data)
+    data.materials.append(worn.setdefault(name, bpy.data.materials.new(name)))
+    heard.collection.objects.link(cube := bpy.data.objects.new(name, data))
+    cube.location.x = 2 * k
+nodes = {name: material.node_tree.nodes for name, material in worn.items()}
+inputs = {name: held['Principled BSDF'].inputs for name, held in nodes.items()}
+def linked(name, kind, socket):
+    worn[name].node_tree.links.new((node := nodes[name].new(kind)).outputs[0], inputs[name][socket])
+    return node
+(shone := linked('profiled', 'ShaderNodeTexIES', 'Emission Strength')).mode = 'INTERNAL'
+shone.ies = text = bpy.data.texts.new('heard')
+(asked := linked('asking', 'ShaderNodeAttribute', 'Roughness')).attribute_type, asked.attribute_name = 'INSTANCER', 'm'
+(idle := nodes['beside'].new('ShaderNodeAttribute')).attribute_type, idle.attribute_name = 'INSTANCER', 'b'
+inputs['clear']['Transmission Weight'].default_value, inputs['clear']['IOR'].default_value = 1, 1
+linked('occluded', 'ShaderNodeAmbientOcclusion', 'Metallic').inputs['Distance'].default_value = 0
+for frame in (1, 9):
+    heard.world.light_settings.distance = frame
+    heard.world.light_settings.keyframe_insert('distance', frame=frame)
+linked('keyed', 'ShaderNodeTexNoise', 'Metallic').inputs['Scale'].keyframe_insert('default_value', frame=1)
+inputs['keyed']['Roughness'].keyframe_insert('default_value', frame=1)
+curves = flex.anim_utils.action_get_channelbag_for_slot((held := worn['keyed'].node_tree.animation_data).action,
+    held.action_slot).fcurves
+nodes['dyed'].remove(nodes['dyed']['Principled BSDF'])
+dye = nodes['dyed'].new('ShaderNodeVolumeScatter')
+worn['dyed'].node_tree.links.new(dye.outputs[0], nodes['dyed']['Material Output'].inputs['Volume'])
+(tone := nodes['dyed'].new('ShaderNodeAttribute')).attribute_name = 'tone'
+worn['dyed'].node_tree.links.new(tone.outputs['Fac'], (most := nodes['dyed'].new('ShaderNodeClamp')).inputs[0])
+worn['dyed'].node_tree.links.new(most.outputs[0], dye.inputs['Density'])
+(pointed := linked('pointed', 'ShaderNodeTexCoord', 'Base Color')).object = bpy.data.objects.new('unseen', None)
+worn['pointed'].node_tree.links.new(pointed.outputs['Object'], inputs['pointed']['Base Color'])
+linked('twice', 'ShaderNodeTexNoise', 'Metallic')  # Baked over the UVs of each of two that wear it
+heard.collection.objects.link(larger := bpy.data.objects.new('larger', bpy.data.meshes['twice'].copy()))
+larger.data.transform(flex.Matrix.Scale(3, 4)), setattr(larger, 'location', (0, 4, 0))
+aside = bpy.data.meshes.new('aside')
+aside.from_pydata([(0, 0, 0)], [], [])
+lines = 'IESNA:LM-63-2002\nTILT=NONE\n1 1000 1 2 2 1 1 0 0 0\n1 1 1\n0 90\n0 90\n100 0\n50 0\n'
+viewed = kept()
+for number, (title, change) in enumerate((('a profile', lambda: text.write(lines)), ('none', text.clear), (
+        'a name after', lambda: setattr(idle, 'attribute_name', 'z')), ('before', lambda: setattr(idle,
+        'attribute_name', 'b')), ('film', lambda: setattr(heard.render, 'film_transparent', True)), ('no film', lambda:
+        setattr(heard.render, 'film_transparent', False)), ('frame', 3), ('next frame', 6), ('a curve less', lambda:
+        curves.remove(curves[0])), ('a color', lambda: aside.color_attributes.new('tone', 'FLOAT_COLOR', 'POINT')), (
+        'a place', lambda: setattr(pointed.object, 'location', (0.5, 0, 0))), ('beside', lambda: None))):
+    if callable(change): change()
+    put(inputs['beside']['Metallic'])(0.2 + number / 20)
+    viewed[0].requests, graph = Piped(), reported(None if callable(change) else change)
+    viewed[0].start(graph, True)
+    told, piped = {*flex.SKIPPED}, viewed[0].requests.getvalue()
+    assert numpy.array_equal(stepped(piped), stepped((fresh := exported()).requests.getvalue())), ('heard', title)
+    assert told == {*flex.SKIPPED}, ('heard of glass', title, told ^ {*flex.SKIPPED})
+assert piped[:4] == struct.pack('<I', flex.STEPS), 'steps alone beside rows kept'
 bpy.context.window.scene = scene
 # Mips: a diffuse plane of a checker of single texels, 1024 a side over 100 units, under a sky of one, seen 10 degrees
 # below the horizon from a unit above at 4 samples. Its far rows, where a pixel spans tens of texels, read its base
