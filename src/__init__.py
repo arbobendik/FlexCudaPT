@@ -1202,6 +1202,31 @@ def majorant_cells(materials, boxes, matrix):
     cells = numpy.max([numpy.broadcast_to(numpy.abs(medium(m, cell)), n ** 3) for m in materials], 0)
     return numpy.concatenate((glow, ghigh, cells)).astype('f')
 
+# Of volumes, each its object's box, matrix and majorant cells: of each its cells' bounds with the largest added that
+# each later one's cells hold where they reach it, in order
+def together(volumes):
+    n, sums = MAJORANT_CELLS, []
+    first = numpy.stack(numpy.meshgrid(*[numpy.arange(n)] * 3, indexing='ij'), -1).reshape(-1, 3)[:, ::-1]  # x fastest
+    for i, ((low, high), matrix, cells) in enumerate(volumes):
+        total = cells[6:].astype('f8')
+        for (others_low, others_high), others, held in volumes[i + 1:]:
+            held = held[6:].reshape(n, n, n)
+            # One flat or scaled to nothing: its largest anywhere, as its cells have no width to tell where
+            if not numpy.linalg.cond(others[:3, :3] * (others_high - others_low)) < 1e6:
+                total += held.max()
+                continue
+            # From this one's cells to the other's, affine: a cell's corner there, and its box's from its three edges
+            to = numpy.linalg.inv(others) @ matrix
+            steps, scale = to[:3, :3] * (high - low) / n, n / (others_high - others_low)[:, None]
+            corner = (to[:3, 3] + to[:3, :3] @ low - others_low) * scale[:, 0] + first @ (steps * scale).T
+            least = numpy.floor(corner + numpy.minimum(steps * scale, 0).sum(1) - 1e-3).astype(int).clip(0, n)
+            most = numpy.floor(corner + numpy.maximum(steps * scale, 0).sum(1) + 1e-3).astype(int).clip(-1, n - 1) + 1
+            for k in numpy.flatnonzero((least < most).all(1)):
+                (x, y, z), (right, back, top) = least[k], most[k]
+                total[k] += held[z:top, y:back, x:right].max()
+        sums.append(numpy.nextafter(total.astype('f'), numpy.float32(numpy.inf)))
+    return sums
+
 # Of the materials filling a volume, over its boxes and by its object's matrix: its largest extinction as medium() has
 # it, and its majorant cells, where it varies or stands alone
 def bounded(materials, boxes, matrix, alone=False):
@@ -1214,6 +1239,9 @@ def bounded(materials, boxes, matrix, alone=False):
     # A constant volume alone: its box's cells alike, which bound where it adds
     return kind, numpy.concatenate((*boxes['GENERATED'], numpy.full(MAJORANT_CELLS ** 3, abs(kind))), dtype='f') \
         if alone else None
+
+# Of a constant volume, whose bound tells none: its largest extinction, which the cells of one that overlaps hold
+def constant(materials, boxes): return max(abs(medium(m, {**boxes, 'CELL': True})) for m in materials)
 
 # Whether a volume of a new bound is tracked rightly under the one it was piped with: where neither varies or one is
 # drawn exactly, the same alone; else where no cell reaches past its own, and not so far below that it slows the walk
@@ -4931,9 +4959,10 @@ class Flex(bpy.types.RenderEngine):
                         else variant(slot.material)] = row
                 held_bound = True  # Of a volume whose material was evaluated anew: the one it is piped with
                 if i in self.limits and any(stale(slot.material) for slot in ob.material_slots):
-                    filled, boxes, alone, piped = self.limits[i]
-                    held_bound = holds_bound(bounded([slotted(ob)[k].material for k in filled], boxes,
-                        instance.matrix_world, alone), piped)
+                    filled, boxes, alone, piped, whole = self.limits[i]
+                    filling = [slotted(ob)[k].material for k in filled]
+                    held_bound = holds_bound(bounded(filling, boxes, instance.matrix_world, alone), piped) and (
+                        i not in self.sets or piped[0] > 0 or numpy.float32(constant(filling, boxes)) == whole)
                 current.clear(), GRIDS.clear()
                 if not held_bound: return self.start(depsgraph, keeping, frame)
                 continue
@@ -5210,7 +5239,9 @@ class Flex(bpy.types.RenderEngine):
                     and (slotted(ob)[k].material or ob.type == 'VOLUME')]
                 filling = [slotted(ob)[k].material for k in filled]
                 kind, cells = bounded(filling, boxes, instance.matrix_world, all(alone))
-                limits[i] = filled, boxes, all(alone), (kind, cells)
+                # Of a constant one alone its extinction, for its cells in a set, while its grids are at hand
+                whole = numpy.float32(constant(filling, boxes)) if all(alone) and kind <= 0 else 0
+                limits[i] = filled, boxes, all(alone), (kind, cells), whole
                 media = (*space[0], *space[1]), kind
                 if cells is not None: media = *media, sum(map(len, majorants))
                 if cells is not None: majorants.append(cells)
@@ -5463,12 +5494,20 @@ class Flex(bpy.types.RenderEngine):
             SKIPPED["overlapping volumes past 30, not added: '" + "', '".join(names) + "'"] = True
         # Of each volume, the innermost larger other of its kind (alone or not) holding its box's center: its parent,
         # the key of its first triangle filling one, which leaving the volume enters; of one that overlaps its set,
-        # and the keys of those by their bits after all cells, whose first tells where
+        # and the keys of those by their bits after all cells, whose first tells where, and before them each one's cells
+        # with the later ones' added, the last one's first
         self.parents = {i: parent for i in centers if (parent := parent_of(i, centers, volumes, lone)) is not None}
         for i, parent in self.parents.items():
             instances[index[i]][3][-1:] = numpy.array([self.slots[parent][0] + volumes[parent][1]], 'u4').view('f')
         for i, key in self.sets.items(): instances[index[i]][3][-1:] = numpy.array([key], 'u4').view('f')
         if self.sets:
+            laid = {}
+            for i, item in enumerate(depsgraph.object_instances):
+                if i not in self.sets: continue
+                _, boxes, _, (kind, cells), whole = limits[i]
+                if kind <= 0: cells[6:] = whole
+                laid[i] = boxes['OBJECT'], numpy.array(item.matrix_world), cells  # A constant one's read here alone
+            majorants += together([laid[i] for i in self.sets])[::-1]
             majorants[0] = numpy.array([sum(map(len, majorants))], 'u4').view('f')
             majorants.append(numpy.array([self.slots[i][0] + volumes[i][1] for i in self.sets], 'u4').view('f'))
         self.held, self.cuts, self.placed, self.piped = extents, cuts, placed, piped
