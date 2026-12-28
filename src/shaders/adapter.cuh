@@ -664,48 +664,14 @@ static __device__ SlangMatrix<float, 3, 3> fcptWorldTriangle(unsigned instance, 
     const Corners corner = corners(hookScene().vertices, hookScene().instances[instance], triangle);
     return makeMatrix<float, 3, 3>(corner[0], corner[1], corner[2]);
 }
-// The light tree's nodes as FlexLight's texels: x whether a leaf (0 a node, 1 a triangle, 2 a lamp, of shape w), a
-// leaf's y its instance and z its triangle within it, a lamp's y its FK light, which a node's leave meaningless; a
-// node's second child, the first following it
-static __device__ LightBounds fcptLightBounds(unsigned n) {
-    const LightNode& node = hookScene().lights[n];
-    return {node.low, node.high, node.w, node.phi, node.cos_theta_o};
-}
-static __device__ uint4 fcptLightNode(unsigned n) {
-    const LightNode& node = hookScene().lights[n];
-    return make_uint4(min(node.leaf, 2), node.instance,
-        node.leaf == 1 ? node.child - hookScene().instances[node.instance].first : 0, max(node.leaf, 2) - 2);
-}
-static __device__ unsigned fcptLightSecond(unsigned n) { return hookScene().lights[n].child; }
-// A light's slot, its triangle's number or a lamp's material's, whose trail of 64 bits is x low and y high; none of a
-// strand, which no light sampling picks
-static __device__ unsigned fcptLightSlot(FKHit hit) {
-    return hit.is_point_light ? hookScene().count + 1 + hit.instance_index
-        : STRAND(hookScene(), hit.instance_index) ? NONE : key(hookScene(), nativeHit(hit));
-}
-// The kinds of rays a light is hidden from, a bit each from a diffuse one's on
-static __device__ unsigned fcptLightHidden(FKHit light) {
-    const unsigned slot = used(VEILED) && light.instance_index != NONE ? fcptLightSlot(light) : NONE;
-    return slot != NONE ? hookScene().materials[slot].opaque / VEIL % 16 : 0;
-}
-static __device__ uint4 fcptLightTrail(unsigned j) {
-    const unsigned long long trail = hookScene().trails[j];
-    return make_uint4(unsigned(trail), unsigned(trail >> 32), 0, 0);
-}
+#include "lights.h"
 static __device__ bool fcptSlotLeaf(unsigned n, unsigned j) {
     if (j >= hookScene().count + 1) // A lamp's slot, owned by none, held by a lamp's leaf alone
         return hookScene().lights[n].leaf >= 2 && hookScene().lights[n].child == j;
     const Hit light = owned(hookScene(), j);
     return hookScene().lights[n].child == light.triangle && hookScene().lights[n].instance == light.instance;
 }
-// FK: its lights the lamps, each at its center of its radius, shaded as emitters
-static __device__ FKLight fcptLight(unsigned index) {
-    const float4 lamp = hookScene().lamps[4 * index];
-    return {make_float3(lamp.x, lamp.y, lamp.z), 0, {}, 0, fmaxf(lamp.w, 0)};
-}
-static __device__ float4 fcptLightShape(unsigned index, unsigned row) { return hookScene().lamps[4 * index + 1 + row]; }
 static __device__ float fcptLightSpread(unsigned index) { return hookScene().lamps[4 * index + 3].w; }
-static __device__ unsigned fcptTriangleOffset(unsigned instance) { return hookScene().instances[instance].first; }
 // A lamp's, by its program, as the world's, kept out of the walk's hit path; none compiled where the scene has no lamp
 static __device__ __noinline__ float3 lampAlong(unsigned index, float3 dir, unsigned depth, unsigned lobe,
     float length) {
@@ -740,18 +706,6 @@ static __device__ float3 fcptEnvMapSample(float3 dir, unsigned depth, unsigned l
 static __device__ float4 fcptEnvironmentCdf(uint2 cell) {
     const float2 c = hookScene().environmentCdf[cell.y * hookScene().cdfWidth + cell.x];
     return make_float4(c.x, c.y, 0, 0);
-}
-static __device__ uint2 fcptEnvironmentCdfSize() {
-    return used(SKY) ? make_uint2(hookScene().cdfWidth, hookScene().cdfHeight) : make_uint2(0, 0);
-}
-static __device__ uint2 fcptEnvironmentMapSize() { return make_uint2(2, 2); }
-static __device__ float3 fcptAmbient() { return make_float3(0, 0, 0); }
-static __device__ unsigned fcptMaxBounces() { return hookScene().settings.bounces; }
-// The Cycles light paths past the bounces, as Blender holds them: the per-kind bounces in six bits each (diffuse,
-// glossy, transmission, volume, transparent)
-static __device__ unsigned fcptBounceLimits() {
-    const Settings& s = hookScene().settings;
-    return s.diffuse | s.glossy << 6 | s.transmission << 12 | s.volume << 18 | s.transparent << 24;
 }
 static __device__ FKHit fcptReservoirHit(Reservoir r) { return {r.rc.uv, r.rc.instance, r.rc.triangle, 0, 0}; }
 static __device__ void fcptWithReservoirHit(Reservoir* r, const FKHit* hit) { r->rc = nativeHit(*hit); }
