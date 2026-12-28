@@ -77,6 +77,7 @@ static __device__ __forceinline__ bool fcptTranslucentUsed();
 #define FK_VELVET fcptVelvetUsed()
 #define FK_ANISOTROPY fcptAnisotropyUsed()
 #define FK_TRANSLUCENT fcptTranslucentUsed()
+#define FK_DISPERSIVE fcptDispersionUsed()
 #endif
 static __device__ float4 fcptSceneSphere();
 static __device__ __forceinline__ constexpr bool fcptShadowFirst();
