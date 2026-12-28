@@ -4815,6 +4815,24 @@ def piped_moments():
             for link in fog.outputs[0].links: links.remove(link)
     flex.Flex.spawn = spawn
 piped_moments()
+# A shutter of 0, which Blender allows, blurs nothing: no moments, and the export as without motion blur, wherever the
+# shutter opens, as an object and the camera move; one above it samples them
+def shut():
+    global scene
+    kept, shown, scene = scene, bpy.context.window.scene, opened('shut shutter')
+    scene.camera = add(bpy.data.cameras.new('shut shutter'), (0, 0, 5))
+    shape('shut shutter', lambda bm: bmesh.ops.create_cube(bm, size=1), (0, 0, 0))
+    for own in bpy.data.objects['shut shutter'], scene.camera: driven(own, 'location', 'frame * 0.4', 0)
+    scene.frame_set(10)
+    still, scene.render.use_motion_blur = exported().requests.getvalue(), True
+    for scene.render.motion_blur_position in ('START', 'CENTER', 'END'):
+        scene.render.motion_blur_shutter = 0
+        assert flex.moments(scene) == [] and exported().requests.getvalue() == still, ('shutter of 0',
+            scene.render.motion_blur_position)
+        scene.render.motion_blur_shutter = 0.5
+        assert len({moment[1:] for moment in flex.moments(scene)}) > 1, 'open shutter'
+    scene, bpy.context.window.scene = kept, shown
+shut()
 preferences.device, bpy.context.window.scene = device, shown
 
 # Stacked planes of half coverage, coincident or closer than shadow rays used to step over, each let half of the light
