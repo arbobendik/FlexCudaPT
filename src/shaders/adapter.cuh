@@ -463,7 +463,7 @@ static __device__ __forceinline__ bool fcptClears(float share) {
     return true;
 }
 static __device__ __forceinline__ bool fcptManifoldUsed() { return used(MANIFOLD); }
-static __device__ __forceinline__ bool fcptPassUsed() { return used(PASSED); }
+static __device__ __forceinline__ bool fcptPassUsed() { return used(VIEWED); }
 // Side-effect-free surface evaluation for manifold walks (no denoising guides or closure slot writes), as a ray arriving
 // along dir sees it
 static __device__ __noinline__ FKSurface fcptSurfaceAt(FKHit hit, float3 origin, unsigned random_state, float3 dir, float length) {

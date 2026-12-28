@@ -914,8 +914,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // DLSS's Upscale Mode and the output's size, DLSS's upscaled, apart from the scene's settings: the host's alone, as
     // is whether it traces bidirectionally, by its own module, without ReSTIR, regeneration or waves (bit 0), whether its
     // scene has volumes (bit 1) and, past them, the light paths per sample asked; whether its film is transparent;
-    // and, giving passes beside its picture, 1 and the bits of the alpha from which on a surface tells its depth, else 0;
-    // then the bounces of its light paths
+    // and, giving passes beside its picture, 1 and the bits of the alpha from which on a surface tells its depth, bit
+    // 31 for the Emission pass among them, else 0; then the bounces of its light paths
     struct View {
         unsigned width, height; Settings settings; unsigned box, bidirectional, film, passes, lightBounces, upscale,
             outputWidth, outputHeight;
@@ -1735,7 +1735,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #ifndef VK_VERSION_1_0
             next = guided(next, request.view.settings.denoise);
 #endif
-            for (const auto [op, on] : {std::pair{FILM, request.view.film != 0}, {PASSED, request.view.passes != 0}})
+            for (const auto [op, on] : {std::pair{FILM, request.view.film != 0}, {PASSED, request.view.passes != 0},
+                {VIEWED, request.view.passes >> 31 != 0}})
                 next.ops[op >> 6] = next.ops[op >> 6] & ~(1ull << (op & 63)) | (unsigned long long)on << (op & 63);
             if (std::memcmp(&next, &special->params, PARAMS_SIZE)) {
 #ifndef VK_VERSION_1_0
@@ -2155,7 +2156,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (!kept) framed.previousHead = nullptr;
             // A render's Depth its first sample's, of its initial pass alone, which launches it alone, a thread a pixel
             framed.threshold = -1;
-            const float telling = view.passes && !done ? std::bit_cast<float>(view.passes - 1) : -1;
+            const float telling = view.passes && !done ? std::bit_cast<float>((view.passes & ~0u >> 1) - 1) : -1;
             for (Record& record : records) record.data = framed;
             Scene& anchored = records[0].data;
             anchored.handle = scene.anchorHandle, anchored.vertices = scene.anchorVertices;
