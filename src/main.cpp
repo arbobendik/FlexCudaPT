@@ -967,10 +967,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // the room, asked once a view; Vulkan, which has none, keeps them here and adds them to what an answer reads
     constexpr unsigned FOLDED = 1024;
     unsigned running = 0; // Samples in the running sums
+    bool roomy = true;
 #ifndef VK_VERSION_1_0
     CUdeviceptr whole = 0;
     CUfunction folds, joins;
-    bool roomy = true;
 #else
     std::vector<float> whole;
 #endif
@@ -1539,10 +1539,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 hit[1].points = scene.points, hit[2].lamps = scene.lamps;
                 CHECK(cuMemcpyHtoD(sbt.hitgroupRecordBase, hit, sizeof(hit))); // The strands' program reads them, loaded
             });
-            hasManifold = std::any_of(loaded.materials.begin(), loaded.materials.end(),
-                [](const Material& m) { return (m.opaque & MANIFOLD_CASTER) != 0; });
-            hasMapped = std::any_of(loaded.materials.begin(), loaded.materials.end(),
-                [](const Material& m) { return (m.opaque & MAPPED) != 0; });
+            const auto marked = [&](unsigned mark) { return std::ranges::any_of(loaded.materials,
+                [&](const Material& m) { return (m.opaque & mark) != 0; }); };
+            hasManifold = marked(MANIFOLD_CASTER), hasMapped = marked(MAPPED);
             hasBent = false;
             for (const Op& op : loaded.ops)
                 if ((op.code & CODE) == SUNWARD) hasBent = true, scene.sunIor = std::bit_cast<float>(op.texel);
@@ -1639,9 +1638,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 CHECK(cuMemcpyHtoD((CUdeviceptr)scene.materials, materials.data(), materials.size() * sizeof(Material)));
                 records[PASSES - 1].data = scene;
                 CHECK(cuMemcpyHtoD(table + (PASSES - 1) * sizeof(Record), &records[PASSES - 1], sizeof(Record)));
-                OptixShaderBindingTable own = sbt; // An emission's ambient occlusion calls and traces
-                own.raygenRecord = table + (PASSES - 1) * sizeof(Record);
-                CHECK(launchFitting(pipeline, nullptr, launch, launchSize, &own, scene.count, 1, 1));
+                sbt.raygenRecord = table + (PASSES - 1) * sizeof(Record);
+                CHECK(launchFitting(pipeline, nullptr, launch, launchSize, &sbt, // An emission's ambient occlusion
+                    scene.count, 1, 1)); // calls and traces
                 CHECK(cuMemcpyDtoH(materials.data(), (CUdeviceptr)scene.materials, materials.size() * sizeof(Material)));
             }
             if (kind == SCENE) scene.environmentCdf = {}, scene.cdfWidth = scene.cdfHeight = 0, scene.sunShare = 0; // Freed with its arrays
@@ -1656,9 +1655,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     records[PASSES - 1].data = scene, records[PASSES - 1].data.bakeTexels = (float4*)band;
                     records[PASSES - 1].data.frame = 1u << 30 | row;
                     CHECK(cuMemcpyHtoD(table + (PASSES - 1) * sizeof(Record), &records[PASSES - 1], sizeof(Record)));
-                    OptixShaderBindingTable own = sbt; // As above
-                    own.raygenRecord = table + (PASSES - 1) * sizeof(Record);
-                    CHECK(launchFitting(pipeline, nullptr, launch, launchSize, &own, width, span, 1));
+                    sbt.raygenRecord = table + (PASSES - 1) * sizeof(Record); // As above
+                    CHECK(launchFitting(pipeline, nullptr, launch, launchSize, &sbt, width, span, 1));
                     CHECK(cuMemcpyDtoH(texels.data(), band, span * size_t(width) * sizeof(float4)));
                     luminance.add(texels.data(), row, span);
                 }
@@ -2026,16 +2024,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #ifndef VK_VERSION_1_0
             if (scene.items && view.settings.denoise && !scene.regenAlbedo)
                 scene.regenAlbedo = zeros<float4>(pixels), scene.regenNormal = zeros<float4>(pixels);
-            if (scene.items)
-                CHECK(optixSbtRecordPackHeader(current->groups[PASSES + 5], &records[RECORD_REGEN_WALK]));
-            if (scene.items && current->groups[GROUP_REGEN_SMS])
-                CHECK(optixSbtRecordPackHeader(current->groups[GROUP_REGEN_SMS], &records[RECORD_REGEN_SMS]));
-            if (scene.items && current->groups[GROUP_REGEN_REFOUND])
-                CHECK(optixSbtRecordPackHeader(current->groups[GROUP_REGEN_REFOUND], &records[RECORD_REGEN_REFOUND]));
-            if (scene.items && current->regenApart)
-                CHECK(optixSbtRecordPackHeader(current->regenApart, &records[RECORD_REGEN_APART]));
-            if (scene.items)
-                CHECK(optixSbtRecordPackHeader(current->groups[PASSES + 6], &records[RECORD_REGEN_RAYGEN]));
+            if (scene.items) for (const auto& [group, record] : {
+                std::pair(current->groups[PASSES + 5], RECORD_REGEN_WALK),
+                {current->groups[GROUP_REGEN_SMS], RECORD_REGEN_SMS},
+                {current->groups[GROUP_REGEN_REFOUND], RECORD_REGEN_REFOUND}, {current->regenApart, RECORD_REGEN_APART},
+                {current->groups[PASSES + 6], RECORD_REGEN_RAYGEN}})
+                if (group || record == RECORD_REGEN_WALK || record == RECORD_REGEN_RAYGEN) // Those two always there
+                    CHECK(optixSbtRecordPackHeader(group, &records[record]));
 #endif
             // Temporal reuse on the first sample of a view reusing the last one's, and on every sample of a persisting
             // view with reservoirs of its own; a still's samples, one image, would only replay, so their spatial round
@@ -2292,11 +2287,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             scene.previousCamera = scene.camera, scene.previousCameraProjection = scene.cameraProjection;
             scene.previousJitter = scene.jitter;
             if (warm) CHECK(cuMemcpyDtoD((CUdeviceptr)scene.accumulation, held, summed(view) * sizeof(float)));
-#ifndef VK_VERSION_1_0
             else if ((running += batch) >= FOLDED && roomy) fold();
-#else
-            else if ((running += batch) >= FOLDED) fold();
-#endif
         }
         if (held) release(held);
         // On a persisting view each frame, whose reservoirs and camera the next frame reprojects from
