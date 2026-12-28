@@ -3129,6 +3129,69 @@ for number, (title, kind, change) in enumerate((('object', flex.SCENE, fill(0)),
     follow(*viewed, 'varying', title)
     piped = viewed[0].requests.getvalue()[:4]
     assert piped == struct.pack('<I', kind), ('varying', title, piped)
+# So beside a volume object's grids and a gas domain's, read once: steps alone, of the texels they were piped at; the
+# whole scene as their material, their frame or their place changes, the gas or another grid is read. Each export that
+# reads a volume object's grids adds a scene for a moment, of which Blender tells next as another collection
+grids = opened('grids')
+soot = bpy.data.materials.new('grids')
+soot.node_tree.nodes.remove(soot.node_tree.nodes['Principled BSDF'])
+(dense := soot.node_tree.nodes.new('ShaderNodeVolumePrincipled')).inputs['Density Attribute'].default_value = 'density'
+soot.node_tree.links.new(dense.outputs[0], soot.node_tree.nodes['Material Output'].inputs['Volume'])
+making = bpy.data.node_groups.new('grids', 'GeometryNodeTree')
+making.interface.new_socket('Out', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+making.links.new((block := making.nodes.new('GeometryNodeVolumeCube')).outputs[0], making.nodes.new('NodeGroupOutput')
+    .inputs[0])
+for k in 'XYZ': block.inputs['Resolution ' + k].default_value = 8
+grids.collection.objects.link(maker := bpy.data.objects.new('grids', bpy.data.volumes.new('grids')))
+maker.modifiers.new('grids', 'NODES').node_group = making
+for k in (1, 2, 3):
+    block.inputs['Density'].default_value = k / 4
+    maker.evaluated_get(bpy.context.evaluated_depsgraph_get()).data.grids.save(os.path.join(bpy.app.tempdir,
+        f'grids_{k:04}.vdb'))
+bpy.data.objects.remove(maker)
+grids.collection.objects.link(played := bpy.data.objects.new('played', bpy.data.volumes.new('played')))
+played.data.filepath, played.data.is_sequence = os.path.join(bpy.app.tempdir, 'grids_0001.vdb'), True
+played.data.frame_start, played.data.frame_duration = 1, 3
+def cube(name, size, *materials):
+    data, bm = bpy.data.meshes.new(name), bmesh.new()
+    bmesh.ops.create_cube(bm, size=size), bm.to_mesh(data)
+    for material in materials: data.materials.append(material)
+    grids.collection.objects.link(made := bpy.data.objects.new(name, data))
+    return made
+tank, source, beside = cube('tank', 2, soot), cube('source', 0.5), cube('beside', 1, bpy.data.materials.new('dry'))
+played.data.materials.append(soot), setattr(beside.location, 'x', 5), setattr(source, 'hide_render', True)
+rough = beside.data.materials[0].node_tree.nodes['Principled BSDF'].inputs['Roughness']
+for name in ('Base Color', 'Emission Color'):  # Pictures, numbered from 0 apart from grids, so that one bears a grid's
+    (read := rough.id_data.nodes.new('ShaderNodeTexImage')).image = bpy.data.images.new(name, 4, 4)
+    rough.id_data.links.new(read.outputs[0], rough.node.inputs[name])
+rough.node.inputs['Emission Strength'].default_value = 1
+tank.location.x = -5
+source.parent = tank
+for body, kind in ((tank, 'DOMAIN'), (source, 'FLOW')): body.modifiers.new('fluid', 'FLUID').fluid_type = kind
+gas = tank.modifiers['fluid'].domain_settings
+gas.domain_type, gas.resolution_max, gas.cache_type = 'GAS', 16, 'REPLAY'
+gas.cache_directory = os.path.join(bpy.app.tempdir, 'grids')
+flow = source.modifiers['fluid'].flow_settings
+flow.flow_type, flow.flow_behavior = 'SMOKE', 'INFLOW'
+for frame in (1, 2): grids.frame_set(frame)
+viewed = kept()
+for number, (title, kind, change) in enumerate((('beside', flex.STEPS, put(rough)), ('its glow', flex.SCENE, put(
+        dense.inputs['Anisotropy'])), ('beside again', flex.STEPS, put(rough)), ('frame', flex.SCENE, 3), ('beside it',
+        flex.STEPS, put(rough)), ('moved', flex.SCENE, lambda x: setattr(played.location, 'z', x)), ('beside them',
+        flex.STEPS, put(rough)), ('the tank moved', flex.SCENE, lambda x: setattr(tank.location, 'z', x)), (
+        'beside both', flex.STEPS, put(rough)), ('another gas', flex.SCENE, lambda _: setattr(gas, 'time_scale', 2)), (
+        'beside that', flex.STEPS, put(rough)), ('its source', flex.SCENE, lambda _: setattr(flow, 'density', 0.5)), (
+        'beside this', flex.STEPS, put(rough)), ('another grid', flex.SCENE, lambda _: setattr(
+        dense.inputs['Density Attribute'], 'default_value', 'heat')), ('beside at last', flex.STEPS, put(rough)))):
+    if change != 3: change(0.2 + number / 20)
+    follow(*viewed, 'grids', title, graph=reported(3) if change == 3 else None)
+    piped = viewed[0].requests.getvalue()[:4]
+    assert piped == struct.pack('<I', kind), ('grids', title, piped)
+    if kind == flex.STEPS: assert any(step[0] & flex.CODE == flex.CODES['GRID'] for step in stepped(viewed[0].requests
+        .getvalue())), ('grids read', title)
+    texels = lambda exporter: [(i, name, channel.size, channel.values.tolist()) for i, read in exporter.gridded.items()
+        for name, channels in read.items() for channel in channels]
+    assert (ours := texels(viewed[0])) and ours == texels(exported()), ('texels of the grids', title)
 bpy.context.window.scene = scene
 # Mips: a diffuse plane of a checker of single texels, 1024 a side over 100 units, under a sky of one, seen 10 degrees
 # below the horizon from a unit above at 4 samples. Its far rows, where a pixel spans tens of texels, read its base
