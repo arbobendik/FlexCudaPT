@@ -3239,6 +3239,39 @@ for order in (('listed', 'spread'), ('spread', 'listed')):
         follow(*viewed, 'tiles', *order, value)
         told = listed(viewed[0].requests.getvalue())
         assert told and told[0][0] and all(named == brought for named, brought in told), ('tiles', *order, told)
+# A row kept is shaded anew where its nodes read what Blender tells of by none of them, beside another material's value:
+# a light profile's text, an instancer attribute's number as another name comes before its own or no more, and the film,
+# of whose glass of IOR 1 the report tells
+heard, worn = opened('heard'), {}
+for k, name in enumerate(('profiled', 'asking', 'clear', 'beside')):
+    data, bm = bpy.data.meshes.new(name), bmesh.new()
+    bmesh.ops.create_cube(bm, size=1, calc_uvs=True), bm.to_mesh(data)
+    data.materials.append(worn.setdefault(name, bpy.data.materials.new(name)))
+    heard.collection.objects.link(cube := bpy.data.objects.new(name, data))
+    cube.location.x = 2 * k
+nodes = {name: material.node_tree.nodes for name, material in worn.items()}
+inputs = {name: held['Principled BSDF'].inputs for name, held in nodes.items()}
+def linked(name, kind, socket):
+    worn[name].node_tree.links.new((node := nodes[name].new(kind)).outputs[0], inputs[name][socket])
+    return node
+(shone := linked('profiled', 'ShaderNodeTexIES', 'Emission Strength')).mode = 'INTERNAL'
+shone.ies = text = bpy.data.texts.new('heard')
+(asked := linked('asking', 'ShaderNodeAttribute', 'Roughness')).attribute_type, asked.attribute_name = 'INSTANCER', 'm'
+(idle := nodes['beside'].new('ShaderNodeAttribute')).attribute_type, idle.attribute_name = 'INSTANCER', 'b'
+inputs['clear']['Transmission Weight'].default_value, inputs['clear']['IOR'].default_value = 1, 1
+lines = 'IESNA:LM-63-2002\nTILT=NONE\n1 1000 1 2 2 1 1 0 0 0\n1 1 1\n0 90\n0 90\n100 0\n50 0\n'
+viewed = kept()
+for number, (title, change) in enumerate((('a profile', lambda: text.write(lines)), ('none', text.clear), (
+        'a name after', lambda: setattr(idle, 'attribute_name', 'z')), ('before', lambda: setattr(idle,
+        'attribute_name', 'b')), ('film', lambda: setattr(heard.render, 'film_transparent', True)), ('no film', lambda:
+        setattr(heard.render, 'film_transparent', False)), ('beside', lambda: None))):
+    change(), put(inputs['beside']['Metallic'])(0.2 + number / 20)
+    viewed[0].requests, graph = Piped(), reported()
+    viewed[0].start(graph, True)
+    told, piped = {*flex.SKIPPED}, viewed[0].requests.getvalue()
+    assert numpy.array_equal(stepped(piped), stepped((fresh := exported()).requests.getvalue())), ('heard', title)
+    assert told == {*flex.SKIPPED}, ('heard of glass', title, told ^ {*flex.SKIPPED})
+assert piped[:4] == struct.pack('<I', flex.STEPS), 'steps alone beside rows kept'
 bpy.context.window.scene = scene
 # Mips: a diffuse plane of a checker of single texels, 1024 a side over 100 units, under a sky of one, seen 10 degrees
 # below the horizon from a unit above at 4 samples. Its far rows, where a pixel spans tens of texels, read its base
