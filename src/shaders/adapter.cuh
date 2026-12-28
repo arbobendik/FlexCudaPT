@@ -428,6 +428,7 @@ static __device__ __forceinline__ bool fcptRoughDiffuseUsed() { return used(ROUG
 // mark walkMaterial hands none, a weight of a texture, a node or an animation marked like any
 static __device__ __forceinline__ bool fcptCoatUsed() { return used(COAT); }
 static __device__ __forceinline__ bool fcptCoatTintUsed() { return used(COAT_TINT); }
+static __device__ __forceinline__ bool fcptCoatPartUsed() { return used(COAT_PART); }
 static __device__ __forceinline__ bool fcptSheenUsed() { return used(SHEEN); }
 static __device__ __forceinline__ bool fcptVelvetUsed() { return used(VELVET); }
 static __device__ __forceinline__ bool fcptAnisotropyUsed() { return used(ANISOTROPIC); }
