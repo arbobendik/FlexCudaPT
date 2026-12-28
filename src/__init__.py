@@ -4742,18 +4742,15 @@ class Flex(bpy.types.RenderEngine):
                         numpy.array([(*system.mcol_on_emitter(modifier, particle=particle, particle_no=k,
                         vcol_no=layers.find(name)), 1)]) if name in layers else None
                 # Of the render's steps in a render, children alone if any, but parents shown too
-                steps = 2 ** (settings.render_step if depsgraph.mode == 'RENDER' else settings.display_step) + 1
-                parents, children = len(system.particles), len(system.child_particles)
-                radius = lambda n: (settings.tip_radius + (settings.root_radius - settings.tip_radius) * (1
-                    - numpy.linspace(0, 1, n)) ** (1 + settings.shape if settings.shape < 0 else 1 / (1
-                    - settings.shape) if settings.shape < 1 else numpy.inf)) * settings.radius_scale / 2 * (
-                    numpy.arange(n) < n - settings.use_close_tip)  # Half its thickness by its shape, of n points
+                steps = 2 ** (settings.render_step if depsgraph.mode == 'RENDER' else settings.display_step) + 1 \
+                    + settings.kink_extra_steps * (settings.kink == 'SPIRAL')  # A spiral's curl, after them
+                parents, children, strands = len(system.particles), len(system.child_particles), []
                 for k in [*(range(parents) if not children or settings.use_parent_particles else ()),
-                        *range(parents, parents + children)]:  # In the world of the original, moved into its space;
-                    # its steps up to its own end, past which a shorter child's are the origin
+                        *range(parents, parents + children)]:  # In the world of the original, its steps up to its own
+                    # end, past which a shorter child's are the origin
                     co = numpy.array([system.co_hair(ob, particle_no=k, step=s) for s in range(steps)])
                     n = int(numpy.argmin(numpy.append(co[1:].any(1), False))) + 1
-                    paths.append(numpy.column_stack((transformed(co[:n], ob.matrix_world.inverted()), radius(n))))
+                    strands.append(co[:n])
                     counts.append(n)
                     index.append(settings.material - 1)
                     particle = system.particles[min(k, parents - 1)]  # A child's by its number, its parent iterated past
@@ -4762,6 +4759,17 @@ class Flex(bpy.types.RenderEngine):
                         ob.data.color_attributes.render_color_index, 0)), 1) if ob.data.color_attributes else (0,) * 4)
                     six = fill(numpy.array([(*uvs[-1], *colors[-1])]), places, lambda name: four(name, particle, k))
                     uvs[-1], colors[-1] = six[0, :2], six[0, 2:]
+                if not strands: continue
+                # Moved into its space, half as thick as the way from a strand's root to each point says by its shape
+                at, long = transformed(numpy.concatenate(strands), ob.matrix_world.inverted()), [*map(len, strands)]
+                last = numpy.repeat(numpy.cumsum(long) - 1, long)
+                way = numpy.linalg.norm(numpy.diff(at, axis=0, prepend=at[:1]), axis=1).cumsum()
+                way -= way[last - numpy.repeat(long, long) + 1]
+                left = 1 - way / numpy.where(way[last], way[last], 1)
+                paths.append(numpy.column_stack((at, (settings.tip_radius + (settings.root_radius
+                    - settings.tip_radius) * left ** (1 + settings.shape if settings.shape < 0 else 1 / (1
+                    - settings.shape) if settings.shape < 1 else numpy.inf)) * settings.radius_scale / 2
+                    * (numpy.arange(len(at)) < last + (not settings.use_close_tip)))))
             if ob.type == 'CURVES' and len(ob.data.curves):  # Its points by curve and their radius (Blender's default
                 # without), its own space
                 curves, offsets = ob.data, numpy.empty(len(ob.data.curves) + 1, 'i')
