@@ -1463,20 +1463,7 @@ float3 environment(Scene* scene, float3 direction, Ray ray, uint world = 0) {
 }
 
 static const Medium NO_MEDIUM = {float3(0), float3(0), 0};
-// Of the volume filling the inside of a surface, behind its faces
-Medium volume(Surface surface) {
-    return Medium(surface.scatter * surface.density,
-        (surface.scatter + float3(1, 1, 1) - surface.absorption) * surface.density, surface.phase);
-}
-// Of the volume behind a face of an instance's triangle: of one varying or alone (bit 16), its material's key, else NONE
-uint fills(Scene* scene, uint instance, uint triangle) {
-    return used(MEDIUM) && (scene.instances[instance].majorant != 0
-        || (scene.materials[key(scene, instance, triangle)].opaque & 16) != 0) ? key(scene, instance, triangle) : NONE;
-}
-// Whether a face bounds a volume: shaded dense, or always of a varying one
-bool encloses(Scene* scene, Surface surface, uint instance) {
-    return used(DENSE) && (surface.density > 0 || used(MEDIUM) && scene.instances[instance].majorant != 0);
-}
+#include "volume.h"
 // Coefficients of a varying medium at a point inside, by its material's volume there
 [noinline] Medium inside(Scene* scene, uint material, float3 p, float3 direction, Ray ray, out float3 glow) {
     const uint filled = owner(scene, material);
@@ -1490,27 +1477,7 @@ bool encloses(Scene* scene, Surface surface, uint instance) {
     glow = surface.glow;
     return volume(surface);
 }
-// Medium entered leaving a volume through the face of hit at p: none through its inner shell (bit 32), a cavity it
-// encloses; else its parent's at p; else the world's inside its box, else none. Of one that varies
-// its value at p, whose key outsideFills() gives
-Medium outside(Scene* scene, Hit hit, float3 p) {
-    const uint instance = hit.instance, parent = scene.instances[instance].parent;
-    float3 glow;
-    if (used(MEDIUM) && (scene.materials[key(scene, hit)].opaque & 32) != 0) return NO_MEDIUM;
-    if (used(MEDIUM) && parent != NONE)
-        return inside(scene, parent, p, float3(0, 0, 1), Ray(false, false, LOBE_NONE, 0.0f, 0.0f), glow);
-    if (!used(WORLD) || scene.box == NONE || instance == scene.box) return NO_MEDIUM;
-    const uint first = scene.instances[scene.box].first;
-    return volume(shade(scene, scene.box, first, 0, 0, cornerNormals(scene.normals, scene.instances[scene.box],
-        first)[0], float3(0, 0, 1), Ray(false, false, LOBE_NONE, 0.0f, 0.0f)));
-}
-// The key of the medium outside() enters where it varies, the parent's, a varying world's box too, which a path goes on
-// tracked by past the face; else NONE
-uint outsideFills(Scene* scene, Hit hit) {
-    const uint parent = scene.instances[hit.instance].parent;
-    return used(MEDIUM) && (scene.materials[key(scene, hit)].opaque & 32) == 0 && parent != NONE
-        && scene.instances[owner(scene, parent)].majorant != 0 ? parent : NONE;
-}
+#include "outside.h"
 
 // Light a shaded occluder passes toward the light: FlexKernels' occluderTransmittance of its material
 float3 occluding(float3 toward, Surface surface) {
