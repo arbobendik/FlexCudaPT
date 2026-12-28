@@ -428,6 +428,25 @@ def table(node):  # Colors of a wavelength, blackbody, ramp or curves node, RGB 
     TABLES[key] = colors
     return colors
 
+# How steep a table is: the largest change from a texel to the next, were it so over all its width, by its largest
+# value: 1 for a ramp from black at 0 to white at 1. Values too, along 128 lines of 64 steps, each noise going
+# its own way there within 0.1 to 0.9, and a coordinate, slower across a surface than a noise, a quarter as far a step
+STRIDE = 0.00625
+def strolled(k, noise):  # Of the kth part that varies
+    random, step = numpy.random.default_rng(k), STRIDE if noise else STRIDE / 4
+    starts = random.permuted(numpy.tile(numpy.arange(128), (3, 1)), axis=1) / 127 * ((0.8 if noise else 1) - 64 * step)
+    way = numpy.where(random.random((3, 128, 1)) < 0.5, numpy.arange(65), numpy.arange(65)[::-1])
+    values = (starts[..., None] + way * step + 0.1 * noise).reshape(3, -1).T
+    return values[:, [0, 0, 0]] if noise else values
+HARD = 'LESS_THAN', 'FLOOR', 'SNAP', 'MODULO'  # Steps that cut, as a table does, where a noise crosses their edge
+def steepness(node, alpha):
+    colors = numpy.array(table(node))[..., 3:] if alpha else numpy.array(table(node))[..., :3]
+    return max(abs(numpy.diff(colors, axis=k)).max(initial=0) * n for k, n in enumerate(colors.shape[:-1])) / (
+        abs(colors).max() or 1)
+def steepest_by_noise(values):
+    values = numpy.nan_to_num(values, posinf=0, neginf=0)
+    return abs(numpy.diff(values.reshape(128, 65, 3), axis=1)).max() / STRIDE / (abs(values).max() or 1)
+
 LIBC = ctypes.CDLL(None if os.name == 'posix' else 'msvcrt')  # strtod and strtol, which read an IES file's numbers
 LIBC.strtod.restype, LIBC.strtol.restype = ctypes.c_double, ctypes.c_long
 # Of an IES Texture node, its file or text read and processed as Cycles' IESFile does, in its float arithmetic, then as
@@ -820,9 +839,11 @@ def trivial(material):
 # clipped read, which a unit over UV space can't measure); its point
 # inputs; and the texels across the UVs it needs, eight per period of its noises' finest octave of at least a 256th of
 # the first's amplitude, as gradient noise holds more than its frequency and distortion adds to it (two left Fog of
-# tokyo's 0.1% bright).
+# tokyo's 0.1% bright); how steep it is by its noises, None without one; and by its tables no noise looks up, None
+# without a table or a cut of a noise: both but for a Bump's; and the texels it needs times up to 2 where few octaves
+# bend its noises more between two texels than three of half the amplitude each, as an edge shows it.
 def summarize(expression, table, scales):
-    if not isinstance(expression, tuple): return set(), False, 1, set(), 0
+    if not isinstance(expression, tuple): return set(), False, 1, set(), 0, None, None, 0
     if id(expression) in table: return table[id(expression)]  # A part shared, summarized already
     name, *operands = expression
     parts = [summarize(operand, table, scales) for operand in operands]
@@ -840,6 +861,7 @@ def summarize(expression, table, scales):
     along = lambda: sum(jacobian(operands[0], input) * scales[input] for input in parts[0][3] & scales.keys())
     need = max([0, *(part[4] for part in parts), *([max(decoded(node.image).size) * along()] if scales and read
         else [])])
+    bent = max([0, *(part[7] for part in parts)])
     if scales and name == 'NOISE':
         detail, roughness, lacunarity = (0, 1, 1) if isinstance(operands[1], tuple) else triple(operands[1])
         lacunarity = max(1, abs(lacunarity))  # Below 1 the first octave is the finest
@@ -847,7 +869,25 @@ def summarize(expression, table, scales):
         octaves = detail if rate >= 1 else min(detail, math.log(1 / 256) / math.log(max(rate, 1e-3)))  # samples
         need = math.inf if isinstance(operands[1], tuple) else max(need, (16 if 'BUMP' in scales else 8) * lacunarity
             ** octaves * along())
-    table[id(expression)] = reads, affine, points, inputs, need
+        amplitudes = abs(roughness) ** numpy.arange(int(max(octaves, 0)) + 1)
+        bend = (amplitudes * lacunarity ** (2 * (numpy.arange(len(amplitudes)) - octaves))).sum() / amplitudes.sum()
+        bent = max(bent, need * max(1, 2 * math.sqrt(bend)))
+    steeps, tables = ([part[k] for part in parts if part[k] is not None] for k in (5, 6))
+    steep, tables = max(steeps, default=None), max(tables, default=None)
+    if scales and 'BUMP' not in scales:
+        cache, values = table.setdefault('values', ({None: None}, {}))  # Of its parts by their ids, as the table
+        if name == 'NOISE':  # What bends its point is beside it to what reads it
+            if tables is not None: tables = max(tables, steep or 0)
+            steep, values[id(expression)] = 0, strolled(len(values), True)
+        elif name in POINTS: values[id(expression)] = strolled(len(values), False)
+        else:
+            looked = name in READS and not read
+            if steep is not None and points is not None and not reads:
+                steep = steepest_by_noise(shaded(expression, numpy.zeros((128 * 65, 2)), cache, values))
+            elif looked and steep is not None: steep = max(steep, steepness(operands[-1], name.startswith('ALPHA')))
+            if looked or name in HARD and (steep or 0) > 5.1:
+                tables = max(tables or 0, steepness(operands[-1], name.startswith('ALPHA')) if steep is None else 0)
+    table[id(expression)] = reads, affine, points, inputs, need, steep, tables, bent
     return table[id(expression)]
 
 def channel(expression, k):  # Of an expression, its kth channel when constant whatever its parts that vary: a product
@@ -4600,8 +4640,19 @@ class Flex(bpy.types.RenderEngine):
             # fine as its frequencies need; of the UV alone over UV space as uv_domain() plans it, once for every object
             # where it repeats with the UV. Never affine in one image's read: it would only bake that texture again
             nonlocal ops, hints
-            reads, affine, cost, inputs, need = summaries[id(expression)] if isinstance(expression, tuple) \
-                else (set(), False, None, set(), 0)
+            reads, affine, cost, inputs, need, steep, tables, bent = summaries[id(expression)] if isinstance(
+                expression, tuple) else (set(), False, None, set(), 0, None, None, 0)
+            # Of a noise and a table what is steep, a ramp over less than a fifth of the noise's range, a cut of it or a
+            # sky's horizon, is live, as no bake holds its edge, and what it takes of the noise 8 times finer, as its
+            # error shows there; what is steeper than a ramp over half the range 2.5 times finer: at most one point in a
+            # thousand is off by over 2 % then. To 2K at most, 32 MiB; by fixed factors, as each other size pipes a
+            # viewport's scene anew, at every step of a ramp dragged
+            fine, sharp = steep is not None and memo.get('fine', False), lambda part: part[6] is not None and max(
+                part[5] or 0, part[6]) > 5.1
+            worst = max(steep, tables or 0) if steep is not None and (fine or tables is not None) else 0
+            live = worst > 5.1
+            if live: need = math.inf
+            elif fine or worst > 2: need = max(need, min((8 if fine else 2.5) * bent, 2048))
             uvs = current.get('uv', numpy.empty((0, 3, 2))).reshape(-1, 2)
             # An image's read is never one, but a ramp's or curves' lookup, a read of its table, is a step as others
             unit = isinstance(expression, tuple) and expression[0] != 'UNASSOCIATE' and not (expression[0] in READS
@@ -4619,11 +4670,13 @@ class Flex(bpy.types.RenderEngine):
                 if not isinstance(expression, tuple) or domain != () and summaries[id(expression)][1] is None and len(
                         summaries[id(expression)][0]) == 1:  # Inexact on one image, live whole: baked parts add fetches
                     return expression  # Else as its operands are, but the alpha read an unassociation divides by
+                if live and not fine and not any(sharp(summaries[id(part)]) for part in expression[1:] if isinstance(
+                        part, tuple)): memo = memo.setdefault('finer', {'fine': True})  # Steep by this step itself
                 return (expression[0], *(bake(part, memo) for part in expression[1:])) \
                     if expression[0] != 'UNASSOCIATE' else (expression[0], bake(expression[1], memo), expression[2])
             point = ('DIVIDE', ('SUBTRACT', ('UV',), domain[0]), domain[1]) if domain else ('UV',)
             key = None if domain and domain[3] else tuple(numpy.r_[domain[0], domain[1]]) if domain else int(
-                current['triangles'][0]), expression_key(expression, keys)
+                current['triangles'][0]), expression_key(expression, keys), *(fine,)[:fine]
             lendings.setdefault(key, lent(key))
             if key in units:  # Baked over the same UVs,
                 current['made'] += [units[key]] * (key[0] is not None)  # its row the object's own unless repeating
