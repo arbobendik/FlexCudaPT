@@ -1240,6 +1240,11 @@ def texels_of(source, cache):  # An image's or table's texels as the export hold
             height & 0xFFFFFF, width, 4), filtered
     return cache[key]
 
+def within(k, n, source):  # Texels k of n as an image or table goes on past them: repeated, mirrored over it and its
+    extension = getattr(source, 'extension', 'REPEAT')  # reflection as the GPU reads it, or extended
+    return k % n if extension == 'REPEAT' else numpy.minimum(k % (2 * n), 2 * n - 1 - k % (2 * n)) \
+        if extension == 'MIRROR' else numpy.clip(k, 0, n - 1)
+
 ROWS = ('RGB_TO_HSV', 'HSV_TO_RGB', 'RGB_TO_HSL', 'HSL_TO_RGB', 'EQUIRECTANGULAR', 'MIRROR_BALL')  # Steps of one vector
 def shaded(expression, uv, cache, memo):  # Values, as shaded, of math and linear reads of the UV at rows of UVs
     if not isinstance(expression, tuple): return numpy.broadcast_to(triple(expression), (len(uv), 3))
@@ -1252,18 +1257,17 @@ def shaded(expression, uv, cache, memo):  # Values, as shaded, of math and linea
             texels, filtered = texels_of(source, cache)
             x, y = (shaded(operands[0], uv, cache, memo)[:, :2] * texels.shape[1::-1] - 0.5).T
             i, j = numpy.floor(x).astype(int), numpy.floor(y).astype(int)
-            # Repeated, mirrored over the image and its reflection as the GPU reads it, or extended
-            extension = getattr(source, 'extension', 'REPEAT')
-            at = lambda k, n: k % n if extension == 'REPEAT' else numpy.minimum(k % (2 * n), 2 * n - 1 - k % (2 * n)) \
-                if extension == 'MIRROR' else numpy.clip(k, 0, n - 1)
-            c = [filtered(texels[at(j + k // 2, texels.shape[0]), at(i + k % 2, texels.shape[1])]) for k in range(4)]
+            c = [filtered(texels[within(j + k // 2, texels.shape[0], source), within(i + k % 2, texels.shape[1],
+                source)]) for k in range(4)]
             x, y = (x - i)[:, None], (y - j)[:, None]
+            if name in ('IMAGE', 'ALPHA'): x, y = x >= 0.5, y >= 0.5  # A constant ramp's, its nearest texel
             value = blended(c, x, y)
             value = value[:, 3:] if name.startswith('ALPHA') else value[:, :3]
         else:
             parts = [shaded(part, uv, cache, memo) for part in operands]
             value = OPS[name](*parts) if name not in ROWS[2:] else [OPS[name](*row) for row in zip(*parts)]
-        memo[id(expression)] = numpy.broadcast_to(numpy.asarray(value, 'f8'), (len(uv), 3))
+        value = numpy.asarray(value, 'f8')
+        memo[id(expression)] = value if value.shape == (len(uv), 3) else numpy.broadcast_to(value, (len(uv), 3))
     return memo[id(expression)]
 
 def sampled(expression, uv, cache):  # As shaded(), each part once at the same rows whichever units of a cut it is in
@@ -1279,6 +1283,100 @@ def strays(expression, low, span, sizes, cache):  # Per size of texels a bake ov
     xys = [(q - numpy.floor(q)).T[..., None] for q in qs]  # sizes in one evaluation
     return [(abs(blended(c, x, y) - c[4]) > BAKE_TOLERANCE)
         .any() for c, (x, y) in zip(c, xys)]
+
+# Steps whose value jumps: what of their operands takes them from one side to the other, and the side by its value
+SIDES = {'LESS_THAN': (lambda a, b: ('SUBTRACT', a, b), lambda v: v < 0), 'FLOOR': (lambda a: a, numpy.floor),
+    'SNAP': (lambda a, b: ('DIVIDE', a, b), numpy.floor), 'MODULO': (lambda a, b: ('DIVIDE', a, b), numpy.trunc),
+    'SELECT': (lambda c, *_: c, numpy.sign)}
+
+def closer(value, side, near, far, times, n, cache):  # Points between which a step's side changes, n^times times closer
+    was, t = side(shaded(value, near, cache, {}))[:, None], numpy.arange(n + 1)[:, None] / n
+    for _ in range(times):
+        points = near[:, None] + (far - near)[:, None] * t
+        same = (side(shaded(value, points[:, 1:-1].reshape(-1, 2), cache, {})).reshape(len(near), n - 1, 3) ==
+            was).all(2)
+        k = numpy.where(same.all(1), n - 1, same.argmin(1))
+        near, far = points[numpy.arange(len(k)), k], points[numpy.arange(len(k)), k + 1]
+    return near, far
+
+def crossings(step, value, side, low, span, size, whole, cache, keys):  # Neighbors along x or y over the domain between
+    # which a step's side changes, of the texels of its image as exported, else of the size's: all, or some, brought
+    # close to where it does
+    if (key := ((name := expression_key(step, keys)), whole, low.tobytes(), span.tobytes(), *size)) in cache:
+        return cache[key]  # For another unit of the step
+    if (name, 'lattice') not in cache: cache[name, 'lattice'] = image_lattice(step, cache) or (None,) * 5
+    _, o, s, *_ = cache[name, 'lattice']
+    reads = {id(e): e for e in walked([value]) if s is not None and e[0] in READS and isinstance(e[-1], ImageRead)}
+    held = {k: texels_of(e[-1].node, cache) for k, e in reads.items()}
+    if not reads: o, s = -low / span, 1 / span
+    count = numpy.array(next(iter(held.values()))[0].shape[1::-1]) if reads else size
+    reach = numpy.sort((o + s * numpy.array((low, low + span))) * count, 0) + ((1e-6,), (-1e-6,))
+    first, size = numpy.floor(reach[0]).astype(int), (numpy.ceil(reach[1]) - numpy.floor(reach[0])).astype(int)
+    places = lambda x, y: ((first + numpy.stack((x, y), -1) + 0.5) / count - o) / s
+    ends = [numpy.minimum(numpy.arange(-(-(n + 1) // 32) * 32), n) for n in size]  # In blocks of 32, one texel more
+    tall, wide = (len(n) // 32 for n in ends[::-1])  # than the domain's, as it may repeat
+    at = {k: [within(first[axis] + ends[axis], count[axis], e[-1].node) for axis in (1, 0)] for k, e in reads.items()}
+    row, column = numpy.divmod(numpy.arange(32 * 32), 32)
+    of = lambda read, color: numpy.broadcast_to(color[:, 3:] if read[0].startswith('ALPHA') else color[:, :3], (
+        len(color), 3)).astype('f8')
+    y, x = ([n[::32], n[31::32]] for n in ends[::-1])
+    corners = [places(*(v.ravel() for v in numpy.meshgrid(x[k], y[k]))) for k in (0, 1)]
+    boxes = {'UV': [numpy.pad(f(*corners), ((0, 0), (0, 1))) for f in (numpy.minimum, numpy.maximum)]}
+    for k, e in reads.items():  # The least and the most of each block
+        if (block := ('blocks', e[-1].node, *first, *size)) not in cache:
+            def ranged(some, texels=held[k][0], columns=at[k][1]):
+                some = texels[some][:, columns].reshape(32, wide, 32, 4)
+                return some.min((0, 2)), some.max((0, 2))
+            cache[block] = [held[k][1](numpy.concatenate(v)) for v in zip(*pool.map(ranged, at[k][0].reshape(-1, 32)))]
+        boxes['read', k] = [of(e, v) for v in cache[block]]
+    leaf = lambda e: (('read', id(e)),) if id(e) in reads else leaf(e[1]) if e[0] == 'UNASSOCIATE' else None
+    if (bounded := ('bounded', *key[:1], *key[2:])) not in cache: cache[bounded] = [numpy.broadcast_to(side(v), (tall *
+        wide, 3)) for v in bounds(mapped(value, leaf, {}), boxes, {})]
+    least, most = cache[bounded]
+    opened, ONE = numpy.flatnonzero(~(least == most).all(1)), numpy.sqrt((1, 2, 3))  # The blocks not bounded to one
+    def asked(some, inner=slice(None)):  # side, and three channels' as one number; the sides at those texels of blocks
+        j, i = (some[:, None] // wide * 32 + row[inner]).ravel(), (some[:, None] % wide * 32 + column[inner]).ravel()
+        memo = {k: of(e, held[k][1](held[k][0][at[k][0][j], at[k][1][i]])) for k, e in reads.items()}
+        sides = side(shaded(value, places(ends[0][i], ends[1][j]), cache, memo))
+        return (numpy.broadcast_to(sides, (len(i), 3)) @ ONE).astype('f4').reshape(-1, len(row[inner]))
+    def changes(grids):  # By grid
+        for across in ((1, 0), (0, 1)):
+            n, j, i = numpy.nonzero(grids[:, :, 1:] != grids[:, :, :-1] if across[0] else grids[:, 1:] != grids[:, :-1])
+            yield n, j, i, numpy.array(across) / count / s
+    cache[key] = []
+    if whole and (len(opened) or (least != least[0]).any()):
+        sides, split = numpy.repeat((least @ ONE).astype('f4')[:, None], 32 * 32, 1), numpy.split(opened, range(32, len(
+            opened), 32))
+        for some, got in zip(split, readers.map(asked, split)): sides[some] = got
+        grid = sides.reshape(tall, wide, 32, 32).swapaxes(1, 2).reshape(1, tall * 32, -1)
+        for _, j, i, step in changes(grid[:, :size[1] + 1, :size[0] + 1]):
+            for k in range(0, len(i), 1 << 12):
+                near = places(i[k:k + (1 << 12)], j[k:k + (1 << 12)])
+                cache[key].append((near, near + step))
+    elif not whole:  # Of 16 texels of 256 blocks, which tell apart those where it changes for sure
+        some = numpy.random.default_rng(0).permutation(opened)[:256]
+        some = some[numpy.ptp(asked(some, numpy.add.outer((0, 320, 672, 992), (0, 10, 21, 31)).ravel()), 1) > 0][:4]
+        for n, j, i, step in changes(asked(some).reshape(-1, 32, 32)):
+            near = places(some[n] % wide * 32 + i, some[n] // wide * 32 + j)[:4]
+            cache[key].append(closer(value, side, near, near + step, 4, 64, cache))
+    return cache[key]
+
+def torn(expression, low, span, size, cache, keys):  # Whether a unit jumps over the domain by more than BAKE_TOLERANCE,
+    # which a bake, linear between its texels, smears however fine: found where a step of it changes sides, not at
+    # random points, which miss a small mark; at some places of every step first, then at all
+    differs = lambda near, far: (abs(shaded(expression, near, cache, {}) - shaded(expression, far, cache, {})) >
+        BAKE_TOLERANCE).any(1)
+    steps = [(e, SIDES[e[0]][0](*e[1:]), SIDES[e[0]][1]) if e[0] in SIDES else (e, e, lambda v: v) for e in walked([
+        expression]) if e[0] in SIDES or e[0] in ('IMAGE', 'ALPHA') and not isinstance(e[-1], ImageRead)]
+    for whole in (False, True):
+        for step, value, side in steps:
+            for near, far in crossings(step, value, side, low, span, size, whole, cache, keys):
+                for _ in range(4 * whole):  # Those left between whose ends the unit still differs
+                    near, far = closer(value, side, near, far, 6, 2, cache)
+                    near, far = (v[left] for left in [differs(near, far)] for v in (near, far))
+                    if not len(near): break
+                if len(near) and differs(near, far).any(): return True
+    return False
 
 def image_lattice(expression, cache):  # Of a unit of the UV alone, what uv_domain() takes of it whatever its UVs:
     # whether it has noise, and of the image lattice its reads share its origin and step in the UV, texels a UV and
@@ -1303,7 +1401,7 @@ def uv_domain(expression, uvs, need, cache, keys):  # Of a unit of the UV alone:
     # the domain its bake covers, and whether it repeats there; aligned, with an odd count of samples a texel, to the
     # texels of the image lattice its reads share, so their filtering's kinks are samples, and as fine as keeps it
     # within BAKE_TOLERANCE of shading live, measured at points of it (noise alone: eight samples per period); None
-    # where 4K can't, or noise and reads mix, which can't be measured here
+    # where 4K can't, or noise and reads mix, which can't be measured here; empty where it jumps, whose parts still may
     key = 'odd', expression_key(expression, keys)  # Its samples a texel, as measured for another object of it
     if (key, 'lattice') not in cache: cache[key, 'lattice'] = image_lattice(expression, cache)  # Once an export
     if cache[key, 'lattice'] is None: return None
@@ -1325,6 +1423,9 @@ def uv_domain(expression, uvs, need, cache, keys):  # Of a unit of the UV alone:
         size = sized(k)
         if not k or (size > 4096).any(): return None
         if noise or key in cache or not stray[k]:
+            if (cut := (key, 'torn', None if repeat else low.tobytes(), tuple(size))) not in cache:
+                cache[cut] = not noise and torn(expression, low, span, size, cache, keys)
+            if cache[cut]: return ()
             return cache.setdefault(key, k) and (numpy.r_[cache.setdefault((key, 'low'), low) if repeat else low, 0],
                 numpy.r_[span, 1], size, repeat)  # Repeating, at the first object's corner, as it was baked there
     cache[key] = None
@@ -4351,7 +4452,7 @@ class Flex(bpy.types.RenderEngine):
                 if isinstance(expression, tuple) and expression[0] == 'BUMP': return bumped(*expression[1:], memo)
                 if memo.get('whole'): return expression  # Baked whole or not at all
                 if variant := stepped(expression, memo): return variant  # Baked by the steps it's live for
-                if not isinstance(expression, tuple) or summaries[id(expression)][1] is None and len(
+                if not isinstance(expression, tuple) or domain != () and summaries[id(expression)][1] is None and len(
                         summaries[id(expression)][0]) == 1:  # Inexact on one image, live whole: baked parts add fetches
                     return expression  # Else as its operands are, but the alpha read an unassociation divides by
                 return (expression[0], *(bake(part, memo) for part in expression[1:])) \
