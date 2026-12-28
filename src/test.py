@@ -2884,7 +2884,8 @@ def stepped(piped):  # The steps of a scene or of an update of them
     head, count = (44, struct.unpack('<11I', piped[:44])[2]) if piped[:4] == struct.pack('<I', flex.SCENE) else \
         (8, struct.unpack('<2I', piped[:8])[1])
     steps = numpy.frombuffer(piped, '<u4', 4 * count, head).reshape(-1, 4).copy()
-    steps[(steps[:, 0] == 0) & (steps[:, 2] == 0), 3] = 0  # A list of no tiles, which a scene alone flags the bakes'
+    steps[steps[:, 0] == 0, 3] &= numpy.uint32((1 << 30) - 1)  # A list of tiles, which a scene alone flags by its
+    # place, as the bake pass reads it from the bakes' texels alone
     return steps
 def rerun(piped):  # Of an update of steps, the tables it brings by their first texels, and the bakes it runs again
     at, tables = 8 + 16 * struct.unpack('<2I', piped[:8])[1], {}
@@ -3054,6 +3055,38 @@ exporter.requests, broken.broken = broken, True
 with contextlib.suppress(OSError): exporter.start(reported(), True)
 assert exporter.visible is None, 'an update broken off'
 follow(exporter, held, 'after an update broken off')
+# A bake run again has its list of tiles in the update, the first list here, whose number, 0, the empty one of a bake
+# over UV space bears too, as the scene's first image follows that, numbered apart; the two in either order
+def listed(piped):  # The bakes run again, each with how many tiles its steps name and how many the update brings
+    at, found = 8 + 16 * struct.unpack('<2I', piped[:8])[1], {}
+    while (place := struct.unpack('<2I', piped[at:at + 8])) != (0, 0):
+        if place[0] >> 31: found[place[0] & 2 ** 31 - 1] = place[1]
+        at += 8 + 16 * place[1]
+    lists = [stepped(piped)[k - 2] for k in rerun(piped)[1]]
+    return [(int(count), found.get(int(first), 0)) for _, first, count, _ in lists]
+picture = bpy.data.images.new('tiles', 4, 4)
+for order in (('listed', 'spread'), ('spread', 'listed')):
+    tiled, added = opened(' '.join(order)), {}
+    for name in order:  # Each a square over its whole texture
+        data = bpy.data.meshes.new(name)
+        data.from_pydata([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)], [], [(0, 1, 2, 3)])
+        for k, corner in enumerate(data.uv_layers.new().data): corner.uv = data.vertices[k].co[:2]
+        data.materials.append(bpy.data.materials.new(name))
+        tiled.collection.objects.link(bpy.data.objects.new(name, data))
+        nodes, links = data.materials[0].node_tree.nodes, data.materials[0].node_tree.links
+        noise, added[name] = nodes.new('ShaderNodeTexNoise'), nodes.new('ShaderNodeMath')
+        links.new(noise.outputs['Fac'], added[name].inputs[0])
+        links.new(added[name].outputs[0], nodes['Principled BSDF'].inputs['Metallic'])
+        if name == 'listed': continue
+        links.new(nodes.new('ShaderNodeTexCoord').outputs['UV'], noise.inputs['Vector'])
+        links.new((read := nodes.new('ShaderNodeTexImage')).outputs[0], nodes['Principled BSDF'].inputs['Base Color'])
+        read.image = picture
+    viewed = kept()
+    for value in (0.2, 0.3):
+        added['listed'].inputs[1].default_value = value
+        follow(*viewed, 'tiles', *order, value)
+        told = listed(viewed[0].requests.getvalue())
+        assert told and told[0][0] and all(named == brought for named, brought in told), ('tiles', *order, told)
 bpy.context.window.scene = scene
 # Mips: a diffuse plane of a checker of single texels, 1024 a side over 100 units, under a sky of one, seen 10 degrees
 # below the horizon from a unit above at 4 samples. Its far rows, where a pixel spans tens of texels, read its base
