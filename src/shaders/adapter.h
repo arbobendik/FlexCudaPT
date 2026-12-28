@@ -69,16 +69,19 @@ static __device__ __forceinline__ bool fcptRoughDiffuseUsed();
 #ifndef PASS_KERNELS // The passes know no marks, their kernels then taking each as there
 static __device__ __forceinline__ bool fcptCoatUsed();
 static __device__ __forceinline__ bool fcptCoatTintUsed();
+static __device__ __forceinline__ bool fcptCoatPartUsed();
 static __device__ __forceinline__ bool fcptSheenUsed();
 static __device__ __forceinline__ bool fcptVelvetUsed();
 static __device__ __forceinline__ bool fcptAnisotropyUsed();
 static __device__ __forceinline__ bool fcptTranslucentUsed();
 static __device__ __forceinline__ bool fcptMixedMetalUsed();
 #define FK_COAT fcptCoatUsed()
-#ifdef HAS_OP // Known as the text is read, so that a program without one is what it was
+#ifdef HAS_OP // Known as the text is read, so that a program without them is what it was
 #define FK_COAT_TINT HAS_OP(COAT_TINT)
+#define FK_COAT_PART HAS_OP(COAT_PART)
 #else
 #define FK_COAT_TINT fcptCoatTintUsed()
+#define FK_COAT_PART fcptCoatPartUsed()
 #endif
 #define FK_SHEEN fcptSheenUsed()
 #define FK_VELVET fcptVelvetUsed()
