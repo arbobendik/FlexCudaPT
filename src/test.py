@@ -14412,6 +14412,44 @@ def foreseen_parting():
     assert (noise[0] < 1.1 * noise[1]).all(), ('foreseen parting noise', noise)
 foreseen_parting()
 
+# Denoised, the picture past glass that parts colours keeps the raw one's light by channel within 0.5 %, over what the
+# denoiser does to it without dispersion, by four sizes, which draw other samples, their mean's error under 0.25 %. The
+# raw one is right and holds light below 0, which OptiX's denoiser takes for 0: 2 to 3 % too bright in red and blue
+def denoised_parting():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene, preferences.device = opened('denoised parting', (0.1, 0.1, 0.1)), 'OPTIX'
+    scene.flex_samples, scene.flex_restir = 64, False
+    ball = shape('denoised ball', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=64, v_segments=32, radius=1),
+        (0, 0, 0))
+    for name, value in (('Transmission Weight', 1), ('Roughness', 0), ('IOR', 1.5),
+            ('Transmission Dispersion Abbe Number', 5)):
+        ball.inputs[name].default_value = value
+    bpy.data.meshes['denoised ball'].shade_smooth()
+    for k in range(5):
+        bar = shape(f'denoised bar {k}', lambda bm: bmesh.ops.create_grid(bm, size=1), (k - 2, 0, -3))
+        bpy.data.objects[f'denoised bar {k}'].scale = 0.03, 6, 1
+        bar.inputs['Emission Color'].default_value, bar.inputs['Emission Strength'].default_value = (1, 1, 1, 1), 60
+    scene.camera = add(bpy.data.cameras.new('denoised parting'), (0, 0, 4))
+    scene.camera.data.angle, sizes, kept_light, below = 0.7, (252, 256, 260, 264), {}, {}
+    for scale in (1, 0):
+        ball.inputs['Transmission Dispersion Scale'].default_value = scale
+        for size in sizes:
+            scene.render.resolution_x = scene.render.resolution_y = size
+            raw, denoised = [render(size=size).astype('f8') for scene.flex_denoise in (False, True)]
+            kept_light[scale, size] = denoised.mean((0, 1)) / raw.mean((0, 1))
+            below[scale, size] = numpy.maximum(-raw, 0).sum((0, 1)) / raw.sum((0, 1))
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+    off = numpy.array([kept_light[1, size] - kept_light[0, size] for size in sizes])
+    error = off.std(0, ddof=1) / len(sizes) ** 0.5
+    parted, plain = (numpy.mean([below[scale, size] for size in sizes], 0) for scale in (1, 0))
+    print('DENOISED PARTING raw light below 0', parted, 'without dispersion', plain, 'denoised light over the raw',
+        off.mean(0), '+-', error, flush=True)
+    assert (parted > 0.005).any() and not plain.any() and (error < 0.0025).all(), ('denoised parting not judged',
+        parted, plain, error)
+    assert (abs(off.mean(0)) < 0.005).all(), ('denoised parting', off.mean(0), error)
+denoised_parting()
+
 # The glow of a Principled BSDF passes its own coat and sheen on its way out, seen head on, at 60 and 80 degrees,
 # within 1 %, and at 60 by the light it throws on a small white tile, by paths, with ReSTIR and by Bidirectional, over
 # the same without a coat. Due: a smooth coat of IOR 1.5, its tint and one whose own normal leans, by Fresnel's

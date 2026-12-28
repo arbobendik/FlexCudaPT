@@ -51,6 +51,23 @@ extern "C" __global__ void join(const float4* sums, const float4* partings, cons
         share)), __fadd_rn(sum.z, __fmul_rn(own.z, share)), sum.w) : sum;
     if (clear) light[i].w = __fsub_rn(done, clear[i]);
 }
+// OptiX's denoiser takes a channel below 0 for 0, which brightens a picture past dispersive glass by all that lies
+// there: light taken off where colours part, and a wavelength's own colour, outside sRGB. So that goes with a layer of
+// its own, its sign turned, by the weights the denoiser gives the rest,
+extern "C" __global__ void split(float4* light, float4* below, unsigned pixels) {
+    const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= pixels) return;
+    const float4 c = light[i];
+    light[i] = make_float4(fmaxf(c.x, 0), fmaxf(c.y, 0), fmaxf(c.z, 0), c.w);
+    below[i] = make_float4(fmaxf(-c.x, 0), fmaxf(-c.y, 0), fmaxf(-c.z, 0), c.w);
+}
+// and is taken off again after
+extern "C" __global__ void rejoin(const float4* above, const float4* below, float4* light, unsigned pixels) {
+    const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= pixels) return;
+    const float4 c = above[i], own = below[i];
+    light[i] = make_float4(c.x - own.x, c.y - own.y, c.z - own.z, c.w);
+}
 // The view's running sums, n numbers, added to its whole ones and begun anew with what that addition rounded off; but its
 // first surface's depth, told once: each fourth number of the passes' plane, which begins at depths and ends at ends
 extern "C" __global__ void fold(float* sums, float* whole, size_t n, size_t depths, size_t ends) {
