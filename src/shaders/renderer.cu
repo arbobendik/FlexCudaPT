@@ -2040,9 +2040,8 @@ extern "C" __global__ void __raygen__wave() {
 }
 #elif defined(BDPT_MODULE) // The bidirectional module: FlexKernels' bdpt over the pixels, each its own camera and
 // light paths and their connections, the latter splatted onto the pixels they reach (adapter.cuh's fcptSplat)
-// The bidirectional sample in a direct callable, its light and camera phases in two sibling callables so their stacks
-// don't sum in one frame, the camera phase's light samples and joins in two more that it calls; its raygen calls the
-// outer sample callable
+// Each thread's paths in a direct callable, its camera paths in a second, begun anew as they end from the pixels no thread
+// has taken; that one calls the light path before each, its light samples and its joins, each in one of its own
 template <unsigned N, class T> struct Param;
 template <unsigned N, class R, class A, class... B> struct Param<N, R(A, B...)> : Param<N - 1, R(B...)> {};
 template <class R, class A, class... B> struct Param<0, R(A, B...)> { using type = A; };
@@ -2051,10 +2050,8 @@ extern "C" __device__ unsigned __direct_callable__bdpt_light(unsigned seed, uint
     Param<9, decltype(bdpt_light_hook)>::type lights, Param<10, decltype(bdpt_light_hook)>::type start) {
     return bdpt_light_hook(seed, bundle, last, scale, share, hero, spectral_weight, parted != 0, parts, lights, start);
 }
-extern "C" __device__ void __direct_callable__bdpt_sample(const Param<0, decltype(bdpt_sample_hook)>::type* dom,
-    unsigned seed, unsigned last, float share, unsigned count, Param<5, decltype(bdpt_sample_hook)>::type lights,
-    const Param<6, decltype(bdpt_sample_hook)>::type* start, float hero, unsigned* parts, float3* color) {
-    bdpt_sample_hook(*dom, seed, last, share, count, lights, *start, hero, parts, color);
+extern "C" __device__ void __direct_callable__bdpt_sample(int2 p, unsigned last, unsigned bundles) {
+    bdpt_sample_hook(p, last, bundles);
 }
 #if !defined(NATIVE) || defined(CASTERS) // Called in scenes with casters alone (adapter.cuh)
 extern "C" __device__ float3 __direct_callable__bdpt_lit(Param<0, decltype(bdpt_lit_hook)>::type joining, float dvc,

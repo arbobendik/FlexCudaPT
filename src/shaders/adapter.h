@@ -122,8 +122,7 @@ template <class T> static __device__ bool fcptManifoldRefound(const T& trail, fl
 // Bidirectional phases by sibling direct callables (adapter.cuh), so their stacks don't sum
 template <class L, class S> static __device__ unsigned fcptBdptLight(unsigned seed, uint2 bundle, unsigned last,
     float scale, float share, float hero, float3 spectral_weight, bool parted, unsigned* parts, L* lights, S* start);
-template <class D, class L, class S> static __device__ void fcptBdptSample(const D& dom, unsigned seed, unsigned last,
-    float share, unsigned count, L* lights, const S& start, float hero, unsigned* parts, float3* color);
+static __device__ void fcptBdptSample(int2 p, unsigned last, unsigned bundles);
 template <class J> static __device__ float3 fcptBdptLit(J* joining, float dvc, float hero, float share, bool passing,
     unsigned last);
 template <class J, class V, class S> static __device__ float3 fcptBdptJoined(J* joining, V* y, unsigned index, S* start,

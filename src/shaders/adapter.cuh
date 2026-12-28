@@ -299,7 +299,7 @@ static __device__ float* clearSamples() { // A transparent film's, a pixel each 
     return (float*)(partings() + (used(DISPERSION) ? hookScene().width * hookScene().height : 0));
 }
 static __device__ unsigned guided() { // The pixel the initial pass's thread walks
-#ifdef REGEN_MODULE
+#if defined(REGEN_MODULE) || defined(BDPT_MODULE)
     return hookScene().seen[threadIndex()];
 #else
     return guideSlot();
@@ -476,7 +476,7 @@ static __device__ __forceinline__ bool fcptFlagsEscapes() { return used(GUIDED);
 // Past cutouts and clear panes of IOR 1 a transparent film shows no sky either, counting the share they let through
 static __device__ __forceinline__ bool fcptClears(float share) {
     if (!used(FILM)) return false;
-#ifdef REGEN_MODULE
+#if defined(REGEN_MODULE) || defined(BDPT_MODULE)
     const unsigned i = __float_as_uint(clearSamples()[hookScene().width * hookScene().height + threadIndex()]);
 #else
     const unsigned i = guideSlot();
@@ -848,14 +848,14 @@ static __device__ bool fcptCurrentDomain(int2 p, FKDomain* dom) {
 }
 static __device__ bool fcptStoredDomainInitial(int2 p, unsigned seed, FKDomain* dom) {
     if (used(GUIDED) && hookScene().guiding) { // A path's guides start, its pixel's own
-#ifdef REGEN_MODULE
+#if defined(REGEN_MODULE) || defined(BDPT_MODULE)
         const unsigned t = threadIndex();
         hookScene().deferred[t] = make_float4(1, 1, 1, 1), hookScene().seen[t] = pixelIndex(p);
 #else
         hookScene().deferred[pixelIndex(p)] = make_float4(1, 1, 1, LATER ? 0 : 1);
 #endif
     }
-#ifdef REGEN_MODULE
+#if defined(REGEN_MODULE) || defined(BDPT_MODULE)
     if (used(FILM)) clearSamples()[hookScene().width * hookScene().height + threadIndex()] = __uint_as_float(pixelIndex(p));
 #endif
     if (!onImage(p)) return false;
@@ -919,16 +919,15 @@ static __device__ Shift fcptShiftPrevious(FKDomain dom, Reservoir r) {
     return optixDirectCall<Shift>(hookScene().sample == 0 ? 2 : 1, &native, &r, 0.0f, (Selection*)nullptr);
 }
 #ifdef BDPT_MODULE
-// Bidirectional phases in sibling direct callables (slots 1 and 2) so OptiX takes max, not sum, of their stacks
+// Bidirectional phases in direct callables of their own, slot 2 the camera paths a thread walks one after another, slot 1
+// the light path before each of them, which it calls
 template <class L, class S> static __device__ unsigned fcptBdptLight(unsigned seed, uint2 bundle, unsigned last,
     float scale, float share, float hero, float3 spectral_weight, bool parted, unsigned* parts, L* lights, S* start) {
     return optixDirectCall<unsigned, unsigned, uint2, unsigned, float, float, float, float3, unsigned, unsigned*, L*, S*>(
         1, seed, bundle, last, scale, share, hero, spectral_weight, parted, parts, lights, start);
 }
-template <class D, class L, class S> static __device__ void fcptBdptSample(const D& dom, unsigned seed, unsigned last,
-    float share, unsigned count, L* lights, const S& start, float hero, unsigned* parts, float3* color) {
-    optixDirectCall<void, const D*, unsigned, unsigned, float, unsigned, L*, const S*, float, unsigned*, float3*>(
-        2, &dom, seed, last, share, count, lights, &start, hero, parts, color);
+static __device__ void fcptBdptSample(int2 p, unsigned last, unsigned bundles) {
+    optixDirectCall<void, int2, unsigned, unsigned>(2, p, last, bundles);
 }
 // The camera phase's light samples and its joins, called by it (slots 3 and 4) so that their stacks share that of SMS's
 // solver; a scene without casters has none and is faster with them in place
