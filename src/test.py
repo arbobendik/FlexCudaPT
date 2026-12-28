@@ -13474,3 +13474,45 @@ def glow_under_layers():
     assert not failed, ('glow under layers', failed)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 glow_under_layers()
+# White matte and white metal of roughness 0.7 by halves in a Mix Shader, seen head on under a sun of 50 degrees about
+# the normal, whose light its light samples and the paths that meet it share by one weight, or some is lost: 0.980 on
+# weights asked of two different facets. Due is the light of the same cone as a world whose light isn't sampled, by
+# paths alone, which need no weight: of radiance energy / (pi sin^2 50) both. Within 0.6 %, a third of the fault, the
+# noise of both pictures about 0.1 %
+def mixed_under_lamp():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene, half = opened('mixed under lamp', (0, 0, 0)), math.radians(50)
+    scene.flex_restir, scene.flex_denoise, scene.flex_samples = False, False, 1024
+    metal = shape('mixed plate', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0))
+    metal.inputs['Base Color'].default_value = 1, 1, 1, 1
+    metal.inputs['Metallic'].default_value, metal.inputs['Roughness'].default_value = 1, 0.7
+    nodes, links = metal.id_data.nodes, metal.id_data.links
+    matte, mix = nodes.new('ShaderNodeBsdfDiffuse'), nodes.new('ShaderNodeMixShader')
+    matte.inputs['Color'].default_value, mix.inputs[0].default_value = (1, 1, 1, 1), 0.5
+    links.new(matte.outputs[0], mix.inputs[1]), links.new(metal.outputs[0], mix.inputs[2])
+    links.new(mix.outputs[0], nodes['Material Output'].inputs['Surface'])
+    scene.camera = add(bpy.data.cameras.new('mixed under lamp'), (0, 0, 1))
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 0.1
+    sun = add(bpy.data.lights.new('mixed sun', 'SUN'), (0, 0, 9))
+    sun.data.energy, sun.data.angle = math.pi * math.sin(half) ** 2, 2 * half  # Of radiance 1
+    nodes, links = scene.world.node_tree.nodes, scene.world.node_tree.links
+    apart, cone = nodes.new('ShaderNodeSeparateXYZ'), nodes.new('ShaderNodeMath')
+    cone.operation, cone.inputs[1].default_value = 'GREATER_THAN', math.cos(half)
+    links.new(nodes.new('ShaderNodeTexCoord').outputs['Generated'], apart.inputs[0])
+    links.new(apart.outputs['Z'], cone.inputs[0])
+    nodes['Background'].inputs['Color'].default_value, scene.world.flex_sample_light = (1, 1, 1, 1), False
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        links.new(cone.outputs[0], nodes['Background'].inputs['Strength'])
+        sun.hide_render = True
+        due = render()
+        links.remove(nodes['Background'].inputs['Strength'].links[0])
+        nodes['Background'].inputs['Strength'].default_value, sun.hide_render = 0, False
+        seen = render()
+        noise = math.hypot(seen.mean(2).std() / seen.mean(), due.mean(2).std() / due.mean()) / SIZE
+        print('MIXED UNDER LAMP', preferences.device, 'seen', seen.mean(), 'by paths alone', due.mean(), 'ratio',
+            seen.mean() / due.mean(), '+-', noise, flush=True)
+        assert abs(seen.mean() / due.mean() - 1) < 0.006, ('mixed under lamp', preferences.device, seen.mean(),
+            due.mean())
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+mixed_under_lamp()
