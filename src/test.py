@@ -15020,11 +15020,11 @@ def mixed_metal():
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 mixed_metal()
 # Volume objects one wholly within another add up where both lie, as light meets each: a medium that takes red alone
-# round one that takes the rest, three in a chain, and one turned, of coarser voxels, in another. Before a white world,
-# from above and from the middle, by a sun's shadow, and by a lamp in the middle, by paths and by Bidirectional's light
-# paths, over the light where nothing stands. Due: exp(-the sum of each one's density times its length), a grid reaching
-# 0.875 of a voxel past its ends, within 1 %, 2 % by the lamp. And three that scatter, each with its own color and
-# phase, lit by a lamp aside: due by a count without Flex, 0.1 % off, within 2 %
+# round one that takes the rest, three in a chain, one turned, of coarser voxels, in another, and two of one box. Before
+# a white world, from above and from the middle, by a sun's shadow, and by a lamp in the middle, by paths and by
+# Bidirectional's light paths, over the light where nothing stands. Due: exp(-the sum of each one's density times its
+# length), a grid reaching 0.875 of a voxel past its ends, within 1 %, 2 % by the lamp. And three that scatter, each
+# with its own color and phase, lit by a lamp aside: due by a count without Flex, 0.1 % off, within 2 %
 def volumes_nested():
     global scene
     shown, kept, device = scene, bpy.context.window.scene, preferences.device
@@ -15055,11 +15055,14 @@ def volumes_nested():
     for half, density in (2, 0.15), (1, 0.3), (0.5, 0.6): fog(12, (half,) * 3, density)
     fog(18, (1, 1, 1), 0.5)
     leaning = fog(18, (0.4, 0.7, 0.4), 1, voxels=32, turned=(math.pi / 2, 0, 0.6))  # Its y upright
+    fog(30, (1, 1, 1), 0.4, (0, 1, 1)), fog(30, (1, 1, 1), 0.7)  # Two of one box, one as inner as the other
     scattering = [fog(24, *given) for given in (((1.3, 0.4, 0.4), 0.8, (0.9, 0.5, 0.2), 0.8), ((0.7, 0.3, 0.3), 1.2,
         (0.2, 0.6, 0.9), -0.6), ((0.3, 0.2, 0.2), 2, (0.7, 0.7, 0.3), 0.3))]
     fine, coarse = 1 + 0.875 / 63, 1 + 0.875 / 31
     cases = ('red in the rest', numpy.exp([-2 * fine] * 3)), ('a chain of three', numpy.exp([-1.8 * fine] * 3)), (
-        'a turned one', numpy.exp([-fine - 1.4 * coarse] * 3))
+        'a turned one', numpy.exp([-fine - 1.4 * coarse] * 3)), (
+        'two of one box', numpy.exp([-2.2 * fine, -1.4 * fine, -1.4 * fine]))
+    places = 6, 12, 18, 30
     scene.camera = add(bpy.data.cameras.new('volumes nested'), (0, 0, 0))
     sun = add(bpy.data.lights.new('nested sun', 'SUN'), (0, 0, 9))
     lamp = add(bpy.data.lights.new('nested lamp', 'POINT'), (0, 0, 0))
@@ -15092,15 +15095,15 @@ def volumes_nested():
         for ob in (floor, sun, lamp, *scattering): ob.hide_render = True
         sky.inputs['Strength'].default_value = 1
         for k, (name, due) in enumerate(cases):
-            judged(f'{name} before the world', seen_at(6 * k + 6, 9), due)
-            judged(f'{name} from within', seen_at(6 * k + 6, 2), due ** 0.5)
+            judged(f'{name} before the world', seen_at(places[k], 9), due)
+            judged(f'{name} from within', seen_at(places[k], 2), due ** 0.5)
         sky.inputs['Strength'].default_value, floor.hide_render, sun.hide_render = 0, False, False
         bare = seen_at(0, -0.5)
-        for k, (name, due) in enumerate(cases): judged(f'{name} by a sun', seen_at(6 * k + 6, -0.5) / bare, due)
+        for k, (name, due) in enumerate(cases): judged(f'{name} by a sun', seen_at(places[k], -0.5) / bare, due)
         view.type, view.angle, sun.hide_render, lamp.hide_render, lamp.data.energy = 'PERSP', 0.2, True, False, 100
         for scene.flex_light_paths in (False, True):
             lit = []
-            for x in 0, 6, 12, 18:
+            for x in (0, *places):
                 lamp.location = x, 0, 2
                 lit.append(seen_at(x, -0.2))
             for (name, due), light in zip(cases, lit[1:]):
