@@ -14790,6 +14790,55 @@ def glow_under_layers():
     assert not failed, ('glow under layers', failed)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 glow_under_layers()
+# A smooth metal under a coat, a bump in the normal of the one or of the other: white returns an even white sky within 2 %
+# at a flat view; and in a closed matte room no pixel outshines the lamp, one of radiance 10, and Bidirectional draws what
+# paths draw, within 3 %, of white and of copper. Both shone without end where the coat was seen from the side it leans to
+def bumped_coated_metal():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene = opened('bumped coated metal', (1, 1, 1))
+    scene.flex_restir, scene.flex_denoise, scene.flex_samples = False, False, 256
+    plane = shape('bumped metal', lambda bm: bmesh.ops.create_grid(bm, size=100), (0, 0, 0))
+    block = shape('bumped block', lambda bm: bmesh.ops.create_cube(bm, size=0.7), (0.2, 0.3, 499.4), (0, 0, 0.35))
+    matte = shape('bumped room', lambda bm: bmesh.ops.create_cube(bm, size=2), (0, 0, 500))
+    for input, value in (('Base Color', (0.5, 0.5, 0.5, 1)), ('Roughness', 1), ('Specular IOR Level', 0)):
+        matte.inputs[input].default_value = value
+    bumps = []
+    for node in (plane, block):
+        for input, value in (('Metallic', 1), ('Coat Weight', 1), ('Coat IOR', 1.5), ('Coat Roughness', 0)):
+            node.inputs[input].default_value = value
+        noise, bump = (node.id_data.nodes.new('ShaderNode' + name) for name in ('TexNoise', 'Bump'))
+        noise.inputs['Scale'].default_value = 100
+        node.id_data.links.new(noise.outputs[0], bump.inputs['Height'])
+        bumps.append(bump)
+    lamp = bpy.data.lights.new('bumped lamp', 'AREA')
+    lamp.size, lamp.energy = 0.8, 6.4 * math.pi
+    add(lamp, (0, 0, 500.98))
+    scene.camera, failed = add(bpy.data.cameras.new('bumped metal'), (0, 0, 0)), []
+    scene.camera.data.clip_end, view = 1000, math.radians(80)  # Perspective, or light paths fall back
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for bumped, other in (('Normal', 'Coat Normal'), ('Coat Normal', 'Normal')):
+            for node, bump in zip((plane, block), bumps):
+                for link in node.inputs[other].links: node.id_data.links.remove(link)
+                node.id_data.links.new(bump.outputs[0], node.inputs[bumped])
+            for rough, color, room in (*((rough, (1, 1, 1, 1), room) for rough in (0, 0.01, 0.1) for room in (0, 1)), (
+                    0, (0.95, 0.5, 0.2, 1), 1)):
+                for node in (plane, block):
+                    node.inputs['Roughness'].default_value, node.inputs['Base Color'].default_value = rough, color
+                scene.camera.location, scene.camera.rotation_euler, scene.camera.data.angle, scene.camera.data.clip_start = (
+                    ((0, -0.95, 500), (math.pi / 2, 0, 0), 1.3, 0.01) if room else
+                    ((10 * math.sin(view), 0, 10 * math.cos(view)), (0, view, 0), 0.004, 0.1))
+                pictures = []
+                for scene.flex_light_paths in (False, True): pictures.append(render())
+                means, most = [picture.mean((0, 1)) for picture in pictures], max(picture.max() for picture in pictures)
+                print('BUMPED COATED METAL', preferences.device, bumped, rough, color[2], 'room' if room else 'sky', *means,
+                    'brightest', most, flush=True)
+                if abs(means[1] / means[0] - 1).max() > 0.03 or most > 10.1 or \
+                        not room and abs(numpy.array(means) - 1).max() > 0.02:
+                    failed.append((preferences.device, bumped, rough, color, room, *means, most))
+    assert not failed, ('bumped coated metal', failed)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+bumped_coated_metal()
 # A pane of glass 1 km over a floor, in facets of 100 m, whose upper face breaks at a ridge, both halves leaning 0.14
 # mrad, and a lamp of 1 cm radius 1 km above: a floor point sees it by two ways, one through each half, 0.07 m apart
 # on the glass. High Fidelity Caustics, which brings the light of so small a lamp, as no path meets it, owes both,
