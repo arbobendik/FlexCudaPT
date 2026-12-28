@@ -1282,6 +1282,8 @@ def axed(expression, matrix, memo):
 # an area light's face, of a ball or toward the point lit, and its UV, where a picture lies: over an area light's face,
 # a spot's cone, a sun's disc or around a point light; of a sun, which has no point, its UV alone
 def lamp_place(light, matrix, ball):
+    if light.type == 'SUN' and not light.angle:  # A parallel sun shines its picture's middle, as Blender's does
+        return {'UV': numpy.array((0.5, 0.5, 0))}
     aim, away = (vector(*(('DOT_PRODUCT', v, numpy.array(row)) for row in matrix.inverted_safe().to_3x3()))
         for v in (('INCOMING',), ('SUBTRACT', ('POSITION',), numpy.array(matrix.translation))))
     z = numpy.array(matrix.to_3x3().col[2].normalized())

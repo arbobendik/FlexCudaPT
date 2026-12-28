@@ -6133,6 +6133,30 @@ def lamps_pictured_lighting():
     preferences.device = 'OPTIX'
 lamps_pictured_lighting()
 
+# A sun of angle 0 shines the middle of its picture, as in Blender, not the mean over a disc: by U and V squared, each
+# 0.25 in the middle and 0.3125 in the mean, a floor of 0.8 under pi of light is 0.2, all of it free of noise
+def sun_parallel():
+    global scene
+    scene = opened('parallel', sky=(0, 0, 0))
+    scene.flex_samples = 256
+    scene.camera = add(bpy.data.cameras.new('parallel'), (0, 0, 10))
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 4
+    floor = plane('parallel floor', 0, size=20)
+    floor.inputs['Base Color'].default_value, floor.inputs['Roughness'].default_value = (0.8, 0.8, 0.8, 1), 1
+    floor.inputs['Specular IOR Level'].default_value = 0
+    light = bpy.data.lights.new('parallel', 'SUN')
+    light.angle, light.energy, light.use_nodes = 0, math.pi, True
+    tree = light.node_tree
+    (square := tree.nodes.new('ShaderNodeVectorMath')).operation = 'MULTIPLY'
+    for socket in square.inputs[:2]: tree.links.new(tree.nodes.new('ShaderNodeTexCoord').outputs['UV'], socket)
+    tree.links.new(square.outputs['Vector'], tree.nodes['Emission'].inputs['Color'])
+    add(light, (0, 0, 5))
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        image = render()
+        assert abs(image - (0.2, 0.2, 0)).max() < 0.001, ('parallel sun', preferences.device, image.mean((0, 1)))
+    preferences.device = 'OPTIX'
+sun_parallel()
+
 # A mesh renders with the UV map marked for rendering, as in Cycles, not the one selected for editing: a plane's render
 # map of a quarter everywhere is the one it exports
 scene = opened('render uv')
