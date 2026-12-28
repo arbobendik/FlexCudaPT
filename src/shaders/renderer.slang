@@ -1765,35 +1765,7 @@ struct VkScene : IScene {
     }
     // Nearest hit, from past a surface's margin or from a medium's vertex or a lamp; from the camera past hidden layers;
     // the lamps but one left
-    FKHit traverseInstanceBVH(FKRay ray, bool consider_point_lights, float max_len, bool surface, FKHit left,
-        bool viewed, uint kind, float gone) {
-        const uint mask = seen(kind);
-        float distance = 0;
-        Hit hit = traverse(scene, ray.origin, ray.unit_direction, max_len, distance,
-            left.is_point_light != 0 ? lightSlot(left) : left.instance_index != NONE && (!surface
-            || left.distance >= MARGIN) ? key(scene, nativeHit(left)) : NONE,
-            surface && left.instance_index != NONE ? MARGIN : 0, mask, gone);
-        const uint veil = used(VEILED) && kind <= 18 ? VEIL << kind / 6 : 0;  // Of lamps, one instance all
-        bool first = true, straight = used(LAMP) && gone > 0; // From what is hidden on, a soft lamp's disk facing as
-        while ((viewed || veil != 0) && hit.triangle != NONE && (viewed && scene.materials[key(scene, hit)].hidden % 2
-            != 0 || (scene.materials[key(scene, hit)].opaque & veil) != 0)) // before; by layers where that ends
-            if (straight) {
-                const float last = distance, past = last * (1 - 4.76837158203125e-7f);
-                hit = traverse(scene, ray.origin + ray.unit_direction * past, ray.unit_direction, max_len - past,
-                    distance, key(scene, hit), 0, mask, gone + past);
-                distance += past, straight = distance > last, first = true;
-            } else {
-                if (first) distance = asfloat(asuint(distance) - 1);
-                hit = nextLayer(scene, ray.origin, ray.unit_direction, max_len, distance, first ? NONE
-                    : key(scene, hit), mask);
-                first = false;
-            }
-        // At its FK number, where the scene has lamps
-        const bool lamp = used(LAMP) && hit.triangle != NONE && scene.instances[hit.instance].world == LAMPS;
-        return FKHit(hit.uv, hit.triangle == NONE ? NONE : lamp ? hit.triangle - scene.instances[hit.instance].first
-            : hit.instance, lamp ? 0 : hit.triangle, uint(lamp), lamp ? distance
-            : distance - retreat(scene, hit, ray.origin, distance));
-    }
+#include "nearest.h"
     // What objects hidden from a path's rays of a kind let through of its vertex's shadow ray, of the lobe and depth given
     float3 veilTransmittance(FKRay ray, float l, uint kind, uint lobe, uint depth, FKHit light, uint random_state) {
         if (!used(VEILED) || light.instance_index != NONE && (light.is_point_light != 0 || lightSlot(light) != NONE)
