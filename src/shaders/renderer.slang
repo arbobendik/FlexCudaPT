@@ -24,7 +24,8 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     ARCTANGENT, ARCTAN2, SINH, COSH, TANH, CROSS_PRODUCT, RGB_TO_HSV, HSV_TO_RGB, RGB_TO_HSL, HSL_TO_RGB,
     ROTATE, EQUIRECTANGULAR, MIRROR_BALL, POSITION, INCOMING, BACKFACING, DIELECTRIC,
     LIGHT_PATH, WHITE_NOISE, VORONOI, MAGIC, BRICK, OBJECT, VERTEX_COLOR, VERTEX_ALPHA,
-    OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
+    OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, MIXED_METAL, LOAD, ANIMATED, BAKED,
+    SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
@@ -44,6 +45,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
 // program takes, a scene with a volume or a world volume the camera may start in; DENSE a material's density, of a
 // volume or subsurface scattering, without which a scene compiles no medium; ROUGH_GLASS a share transmitted by a rough
 // surface, without which none meets its facets again; METAL a material's metal, which only CUDA's programs of one scene fold;
+// MIXED_METAL, beside METAL, one of a mix that is whole or may be, whose lobe the kernels weigh by the view then alone;
 // FILM, which no program takes, a transparent film, whose samples that see nothing are counted past the sums, a number
 // a pixel (a request switching it recompiles);
 // PASSED, which no program takes, a render giving passes beside its picture, four numbers a pixel between the sums and a
@@ -608,6 +610,13 @@ bool velvety() { return used(VELVET); }
 bool brushed() { return used(ANISOTROPIC); }
 bool lucent() { return used(TRANSLUCENT); }
 bool coated() { return used(COAT); }
+bool alloyed() {  // For fkMixedMetalUsed, as adapter.cuh's
+#ifdef BDPT_ENTRY
+    return false;
+#else
+    return used(MIXED_METAL);
+#endif
+}
 // A caster of a mapped normal: its derivatives' code in the program of scenes with one alone (the Makefile's mapped)
 #ifdef MAPPED_CASTERS
 #define NORMALS_SLOPED used(MAPPED_CASTER)
@@ -680,7 +689,6 @@ float3 layered(float3 v, float3 n, float3 coat, float3 tint, float3 coat_normal,
         } else
         switch (code) {
         CASE(PUSH) stack[top++] = op.value; break;
-        CASE(STORE) saved[asuint(op.value.x)] = stack[top - 1]; break;
         CASE(LOAD) stack[top++] = saved[asuint(op.value.x)]; break;
         CASE(LOOP) top -= int(asuint(op.value.y)); left = int(asuint(op.value.x)); back = op;
             for (int i = 0; i < int(asuint(op.value.y)); ++i) saved[SLOTS - 1 - i] = stack[top + i];
@@ -703,6 +711,7 @@ float3 layered(float3 v, float3 n, float3 coat, float3 tint, float3 coat_normal,
         CASE(DENSE) break;
         CASE(ROUGH_GLASS) break;
         CASE(METAL) break;
+        CASE(MIXED_METAL) break;
         CASE(RAY_LENGTH) break;
         CASE(CLOSURES) break;
         CASE(HAIR) stack[top - 1] = normalize(transform(scene, tbn[0], 1, info)) * stack[top - 1].x; break; // Its fiber
@@ -1078,7 +1087,6 @@ Surface shade(Scene* scene, uint instance, uint triangle, float s, float t, floa
     switch (code) {
     case SPECULAR: case TRANSLUCENT: case SHEEN: case ANISOTROPIC: case PHASE: case VELVET: case TOON:
     case DISPERSION: case COAT: case CLOSURES: case LOOP: case NEXT: return; // Marks, and loops' moves
-    case STORE: for (int k = 0; k < 3; ++k) slopes.kept[asuint(op.value.x)][k] = slopes.d[top - 1][k]; return;
     case LOAD: for (int k = 0; k < 3; ++k) r[k] = slopes.kept[asuint(op.value.x)][k]; break;
     case PUSH: case LESS_THAN: case FLOOR: r[0] = r[1] = r[2] = zero; break;
     case UV: case POSITION: case GENERATED: case OBJECT: case VERTEX_COLOR: case VERTEX_ALPHA: { // Linear in the
@@ -2660,6 +2668,8 @@ export public bool fkVelvetUsed() { return fcpt.velvety(); }
 export public bool fkAnisotropyUsed() { return fcpt.brushed(); }
 export public bool fkTranslucencyUsed() { return fcpt.lucent(); }
 export public bool fkCoatUsed() { return fcpt.coated(); }
+// Whether some mix has a whole metal, whose lobe the kernels then weigh by the view
+export public bool fkMixedMetalUsed() { return fcpt.alloyed(); }
 export public uint fkBlueNoiseSize() {
     const uint size = fcpt.launch.record.scene.noiseSize;
     return size != 0 ? size : 512;

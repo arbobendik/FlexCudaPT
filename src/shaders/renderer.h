@@ -25,7 +25,8 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
     SINH, COSH, TANH, CROSS_PRODUCT, RGB_TO_HSV, HSV_TO_RGB, RGB_TO_HSL, HSL_TO_RGB,
     ROTATE, EQUIRECTANGULAR, MIRROR_BALL, POSITION, INCOMING, BACKFACING, DIELECTRIC,
     LIGHT_PATH, WHITE_NOISE, VORONOI, MAGIC, BRICK, OBJECT, VERTEX_COLOR, VERTEX_ALPHA,
-    OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, STORE, LOAD, ANIMATED, BAKED, SPECULAR,
+    OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, MIXED_METAL, LOAD, ANIMATED, BAKED,
+    SPECULAR,
     TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
@@ -47,9 +48,10 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
 // takes, a scene with a volume or a world volume the camera may start in; DENSE a material's density, of a volume or
 // subsurface scattering, without which a scene compiles no medium; ROUGH_GLASS a share transmitted by a rough
 // surface, without which none meets its facets again, as what a cutout passes is smooth; METAL a material's metal,
-// without which a program compiled for a scene knows it as 0; VEILED, which no program takes, a scene of objects
-// hidden from kinds of rays; UNSEEN, which none takes either, one of lamps and something hidden from the camera, read
-// on CUDA alone, whose number renderer.slang gives nothing else; DEEP, which none takes, a scene whose programs need
+// without which a program compiled for a scene knows it as 0; MIXED_METAL, beside METAL, one of a mix that is whole or
+// may be, without which the kernels weigh every mix's by the facet drawn; VEILED, which no program takes, a scene of
+// objects hidden from kinds of rays; UNSEEN, which none takes either, one of lamps and something hidden from the camera,
+// read on CUDA alone, whose number renderer.slang gives nothing else; DEEP, which none takes, a scene whose programs need
 // more memory than its module's interpreter has; RELIEF, which none takes either, one of
 // bumps, normal maps or displacements; SHADOWLESS, which none takes either, one of a surface that shadow rays pass otherwise
 // than paths, or of a lamp casting none; RAY_LENGTH Light Path's length or a depth, for which the

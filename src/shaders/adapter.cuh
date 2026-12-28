@@ -439,6 +439,14 @@ static __device__ __forceinline__ bool fcptCoatUsed() { return used(COAT); }
 static __device__ __forceinline__ bool fcptSheenUsed() { return used(SHEEN); }
 static __device__ __forceinline__ bool fcptVelvetUsed() { return used(VELVET); }
 static __device__ __forceinline__ bool fcptAnisotropyUsed() { return used(ANISOTROPIC); }
+// Not bidirectionally, where each pair's own half vector weighs a metal alike for all strategies
+static __device__ __forceinline__ bool fcptMixedMetalUsed() {
+#ifdef BDPT_MODULE
+    return false;
+#else
+    return used(MIXED_METAL);
+#endif
+}
 static __device__ __forceinline__ bool fcptTranslucentUsed() { return used(TRANSLUCENT); }
 // The sphere about the scene's triangles and strands (main.cpp's boundingSphere): its center and radius,
 // 0 where neither a bidirectional view nor a flat lamp asks for it
