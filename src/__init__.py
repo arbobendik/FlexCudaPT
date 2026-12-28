@@ -2907,7 +2907,7 @@ def unread(depsgraph):  # Of the scene's such settings, those it has; motion blu
             and getattr(layer, p.identifier)]
         viewer = depsgraph.scene.camera  # A panorama's eyes are apart one way for all its directions
         texts += ['spherical stereo'] * bool(render.use_multiview and render.views_format == 'STEREO_3D' and viewer and
-            viewer.type == 'CAMERA' and viewer.data.type == 'PANO' and viewer.data.stereo.use_spherical_stereo)
+            optics(viewer).type == 'PANO' and viewer.data.stereo.use_spherical_stereo)
         if render.use_motion_blur:  # An object is blurred whole or not, line by line of the picture alike
             texts += [f"the motion blur of the shape of '{ob.name}' switched off" for ob in depsgraph.scene.objects
                 if ob.cycles.use_motion_blur and not ob.cycles.use_deform_motion]
@@ -3911,13 +3911,19 @@ PANORAMAS = ('EQUIRECTANGULAR', 'EQUIANGULAR_CUBEMAP_FACE', 'MIRRORBALL', 'FISHE
 # over u and v, or a fisheye's field of view, focal length or polynomial and frame, zeros past them) and shift; a
 # custom camera's the number after them, its program's first step (lensing) and no shift
 CUSTOM = len(PANORAMAS) + 1
+# The camera data of an object looked through, which may be any: Blender hands out the matrices of one that is no camera
+# (a lamp's lens as wide as its spot, another's 35 mm, without a shift) and clips a render of it as here, but a viewport
+# by its own clips; its data are no camera's
+def optics(ob): return ob.data if ob.type == 'CAMERA' else types.SimpleNamespace(type='PERSP', clip_start=0.1,
+    clip_end=100, dof=types.SimpleNamespace(use_dof=False))
+
 def framed(data, width, height):
     across = data.sensor_fit == 'HORIZONTAL' or data.sensor_fit == 'AUTO' and width >= height
     fit = data.sensor_height if data.sensor_fit == 'VERTICAL' else data.sensor_width
     return (fit, fit * height / width) if across else (fit * width / height, fit)
 
 def panorama(camera, width, height, lensing=0, mirrored=False):  # Of a mirrored one upside down, as ask() has it
-    data = camera and camera.type == 'CAMERA' and camera.data
+    data = camera and optics(camera)
     if data and data.type == 'CUSTOM': return CUSTOM, lensing, *[0.0] * 9
     if not data or data.type != 'PANO': return 0, *[0.0] * 10
     radius = data.central_cylindrical_radius
@@ -3952,7 +3958,7 @@ def panorama(camera, width, height, lensing=0, mirrored=False):  # Of a mirrored
 def lens(camera):  # Its thin lens: radius in scene units, focus depth, blades, rotation and anamorphic ratio; an
     # orthographic one's radius 1 / (2 f-stop), its rays of one scene unit to one at every depth as of a focal length 1;
     # none of a custom one, whose script has it (lensed())
-    if camera is None or camera.type != 'CAMERA' or camera.data.type == 'CUSTOM' or not camera.data.dof.use_dof:
+    if camera is None or optics(camera).type == 'CUSTOM' or not optics(camera).dof.use_dof:
         return 0, 0, 0, 0, 1
     dof = camera.data.dof
     distance = dof.focus_distance
@@ -4269,7 +4275,7 @@ class Flex(bpy.types.RenderEngine):
                 getattr(update.id, 'type', '') == 'VOLUME') for update in told): lattices.clear()
         viewer = depsgraph.scene_eval.camera
         viewer, stands = vars(self).get('eye') or (viewer, viewer and viewer.matrix_world)
-        panoramic = bool(viewer and viewer.type == 'CAMERA' and viewer.data.type in ('PANO', 'CUSTOM'))
+        panoramic = bool(viewer and optics(viewer).type in ('PANO', 'CUSTOM'))
         # A custom camera's script, settings and image, which its program holds
         render = depsgraph.scene_eval.render
         resolution = [render.resolution_x * render.resolution_percentage // 100, render.resolution_y
@@ -4287,7 +4293,7 @@ class Flex(bpy.types.RenderEngine):
             and custom == self.custom and mirrored == self.upended
         # A camera that moved or changed changes no step, as each request carries it, unless it changed the world's box,
         # which holds its near plane's center: neither its object nor its data geometry
-        near = viewer and viewer.type == 'CAMERA' and stands @ Vector((0, 0, -viewer.data.clip_start))
+        near = viewer and stands @ Vector((0, 0, -optics(viewer).clip_start))
         unmoved = lambda: bool(self.held and near) and all(map(numpy.array_equal, (numpy.minimum(self.held[0], near),
             numpy.maximum(self.held[1], near)), self.held[2:]))  # The box as exported, the center where it is now
         camera = lambda update: (isinstance(update.id, bpy.types.Camera)
@@ -5543,7 +5549,7 @@ class Flex(bpy.types.RenderEngine):
         # has behind the view; and end on the far one, at the clip end: a perspective one's as set, which its matrix
         # holds too coarsely at wide clip ranges
         near, far = (((1 + projection[2][3]) / projection[2][2], (projection[2][3] - 1) / projection[2][2]) if ortho
-            else (projection[2][3] / (projection[2][2] - 1), camera.data.clip_end if camera else clip_end))
+            else (projection[2][3] / (projection[2][2] - 1), optics(camera).clip_end if clip_end is None else clip_end))
         # The volume the rays start in: of an instance filling one that a ray up from the near plane's center leaves an
         # odd number of times, its first triangle of a material filling it, or none
         held = [(i, first) for i, (tree, first) in self.volumes.items() if inside(tree, matrix.translation - back * near)]
@@ -5646,6 +5652,7 @@ class Flex(bpy.types.RenderEngine):
         render, camera = depsgraph.scene.render, self.camera_override
         x, y = render.resolution_x, render.resolution_y
         projection = camera.calc_matrix_camera(depsgraph, x=x, y=y)
+        if camera.type != 'CAMERA': return camera.matrix_world.normalized(), projection, camera  # No eyes apart
         fit, aspect = camera.data.sensor_fit, y * render.pixel_aspect_y / (x * render.pixel_aspect_x)
         side = 1 if fit == 'HORIZONTAL' or fit == 'AUTO' and aspect <= 1 else aspect  # What shifts are shares of
         shift = 2 * side * (self.camera_shift_x(camera) - camera.data.shift_x)
@@ -5696,7 +5703,7 @@ class Flex(bpy.types.RenderEngine):
         x, y = (int(border.use_border * numpy.float32(least) * numpy.float32(side)) for least, side in (
             (border.border_min_x, width), (border.border_min_y, height)))  # As Blender's floats: 0.7 of 1920 is 1344
         crop = Matrix()  # A border's part is traced alone, the view narrowed to it, but of a panorama or where a program
-        if border.use_border and not self.framed and (camera.original if view else scene.camera).data.type in ('PERSP',
+        if border.use_border and not self.framed and optics(camera.original if view else scene.camera).type in ('PERSP',
                 'ORTHO'):  # reads the picture's own frame, traced whole
             w, h = result.resolution_x, result.resolution_y
             crop[0][0], crop[0][3], crop[1][1], crop[1][3] = (width / w, (width - 2 * x - w) / w, height / h,
@@ -5819,7 +5826,8 @@ class Flex(bpy.types.RenderEngine):
         start = time.monotonic()
         launches = 1 if not self.texture or not self.count or self.pace >= SLOW_SAMPLE else VIEWPORT_SAMPLES
         self.ask(w, h, sampling(scene, True, True), launches, shown, context.region_data.view_matrix.inverted(),
-            context.region_data.window_matrix, cam_eval, context.space_data.clip_end)
+            context.region_data.window_matrix, cam_eval,
+            (cam_eval.data if cam_eval and cam_eval.type == 'CAMERA' else context.space_data).clip_end)
         launched, sums = self.answer(w, h, shown)
         if sums is None:  # Stopped: nothing to trace until a renderer is started
             self.visible, self.probe, self.edited = None, None, False
