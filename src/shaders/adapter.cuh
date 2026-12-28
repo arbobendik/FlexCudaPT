@@ -12,12 +12,7 @@ static __device__ unsigned fkBlueNoise(unsigned x, unsigned y, unsigned t) {
 }
 static __device__ unsigned fkBlueNoiseSize() { return params.noise ? params.noise : 512; }
 static __device__ Hit nativeHit(FKHit hit) { return {hit.triangle_index, hit.instance_index, hit.uv}; }
-// The visibility bits of a ray by the last bounce of its path, 0 a diffuse one, 6 glossy, 12 transmitted, 18 a volume's,
-// past them the camera's: of all but the objects hidden from it
-static __device__ __forceinline__ unsigned fcptSeen(unsigned kind) {
-    if (used(SHADOWLESS) && kind == 36) return VEILS; // Of FlexKernels' KIND_PASSING: what shadow rays pass otherwise
-    return used(VEILED) && kind <= 18 ? KINDS << kind / 6 | LAMPED : 255;
-}
+#include "seen.h"
 // A miss has no instance, as the walk tests it; every lamp but one left met. Off a surface from its lifted start; past
 // a margin from a straight pass, skipping the face it leaves by, if it was reached past that margin; from no
 // margin, as from a medium's vertex or past a lamp, skipping the face or lamp it starts on, if any. Seen straight from
@@ -43,17 +38,6 @@ static __device__ __noinline__ float3 fcptShadowTransmittanceIn(FKRay ray, float
 }
 static __device__ __forceinline__ bool fcptVeiledUsed() { return used(VEILED); }
 static __device__ __forceinline__ bool fcptShadowlessUsed() { return used(SHADOWLESS); }
-// 1 to 15 where shadow rays to a light, none the sky, pass the surface hit otherwise than paths: a bit for each kind of rays that
-// meets it; 16 where it glows and is the light's own object, whose light paths alone bring (FlexKernels' MET_*)
-static __device__ unsigned fcptShadowless(FKHit hit, FKHit light) {
-    const Scene& scene = hookScene();
-    const bool lit = light.instance_index != NONE;
-    const unsigned slot = lit ? fcptLightSlot(light) : NONE;
-    const Material& material = scene.materials[key(scene, nativeHit(hit))];
-    if (!(material.opaque & (2 | 8 | 512)) && !(slot != NONE && scene.materials[slot].opaque & 4)) return 0; // Or it casts none
-    return lit && !light.is_point_light && light.instance_index == hit.instance_index && material.emitted > 0 ? 16
-        : 15 & ~(material.opaque / VEIL);
-}
 // Whether a light casts shadows
 static __device__ bool fcptCasts(FKHit light) {
     return !light.is_point_light && fcptLightSlot(light) == NONE
