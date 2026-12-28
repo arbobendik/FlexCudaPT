@@ -1210,6 +1210,10 @@ def together(volumes):
         total = cells[6:].astype('f8')
         for (others_low, others_high), others, held in volumes[i + 1:]:
             held = held[6:].reshape(n, n, n)
+            # One flat or scaled to nothing: its largest anywhere, as its cells have no width to tell where
+            if not numpy.linalg.cond(others[:3, :3] * (others_high - others_low)) < 1e6:
+                total += held.max()
+                continue
             # From this one's cells to the other's, affine: a cell's corner there, and its box's from its three edges
             to = numpy.linalg.inv(others) @ matrix
             steps, scale = to[:3, :3] * (high - low) / n, n / (others_high - others_low)[:, None]
