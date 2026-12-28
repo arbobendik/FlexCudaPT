@@ -5951,6 +5951,117 @@ def lamps_pictured():
     preferences.device = 'OPTIX'
 lamps_pictured()
 
+# A lamp's nodes read the point its light comes from, as Blender's: an area light's its place on its face from 0 to 1 by
+# UV, turned, scaled and mirrored, a ball's the longitude and latitude of its normal, both their point in the world and
+# in their own space, by Object and Generated, and their normal. Each lamp of a radiance of 1, seen in perspective,
+# shows half and a share of the value where the view's ray meets it, a pixel's the mean over it, within 0.002 as above
+def lamps_placed():
+    global scene
+    scene = opened('placed', sky=(0, 0, 0))
+    scene.flex_samples = 256
+    scene.camera = add(bpy.data.cameras.new('placed'), (0, 0, 0))
+    scene.camera.data.angle = math.pi / 6
+    at = numpy.stack(numpy.meshgrid(*[((numpy.arange(8 * SIZE) + 0.5) / 4 / SIZE - 1) * math.tan(math.pi / 12)] * 2),
+        -1)
+    ray = numpy.concatenate((at, -numpy.ones_like(at[..., :1])), -1)
+    ray /= numpy.linalg.norm(ray, axis=-1, keepdims=True)
+    turn = Matrix.Rotation(math.pi + 0.3, 4, 'X') @ Matrix.Rotation(0.2, 4, 'Y') @ Matrix.Rotation(0.7, 4, 'Z')
+    side, center = Matrix.Rotation(1.3, 4, 'X') @ Matrix.Rotation(0.4, 4, 'Z'), numpy.array((0.2, 0.1, -5))
+    for name, kind, matrix in (('face', 'AREA', turn @ Matrix.Diagonal((1.5, 1, 2, 1))),
+            ('mirrored', 'AREA', turn @ Matrix.Diagonal((-1.5, 1, 2, 1))), ('ball', 'POINT', side)):
+        light = bpy.data.lights.new('placed ' + name, kind)
+        light.energy, light.use_nodes = 45 * math.pi if kind == 'AREA' else 16 * math.pi ** 2, True
+        if kind == 'AREA': light.shape, light.size, light.size_y = 'RECTANGLE', 5, 6
+        else: light.shadow_soft_size, light.use_soft_falloff = 2, False
+        lamp = add(light, (0, 0, 0))
+        lamp.matrix_world, lamp.visible_camera = Matrix.Translation(center) @ matrix, True
+        bpy.context.view_layer.update()
+        frame = numpy.array(lamp.matrix_world.to_3x3())
+        if kind == 'AREA':
+            normal = -frame[:, 2] / numpy.linalg.norm(frame[:, 2])
+            point = ray * (center @ normal / (ray @ normal))[..., None]
+            normal = numpy.broadcast_to(normal, point.shape)
+        else:
+            along = ray @ center
+            point = ray * (along - numpy.sqrt(along ** 2 - center @ center + 4))[..., None]
+            normal = (point - center) / 2
+        own = (point - center) @ numpy.linalg.inv(frame).T
+        x, y, z = numpy.moveaxis(own, -1, 0)
+        flat = (x / 5 + 0.5, y / 6 + 0.5) if kind == 'AREA' else (0.5 - numpy.arctan2(x, y) / 2 / math.pi,
+            1 - numpy.arccos(z / 2) / math.pi)
+        tree = light.node_tree
+        shown = tree.nodes.new('ShaderNodeVectorMath')
+        shown.operation, shown.inputs[2].default_value = 'MULTIPLY_ADD', [0.5] * 3
+        tree.links.new(shown.outputs[0], tree.nodes['Emission'].inputs['Color'])
+        geometry, texture = tree.nodes.new('ShaderNodeNewGeometry'), tree.nodes.new('ShaderNodeTexCoord')
+        for output, due, share in ((texture.outputs['UV'], numpy.stack((*flat, 0 * x), -1), 1),
+                (texture.outputs['Object'], own, 1 / 16), (texture.outputs['Generated'], own, 1 / 16),
+                (geometry.outputs['Position'], point, 1 / 16), (geometry.outputs['Normal'], normal, 1 / 2)):
+            tree.links.new(output, shown.inputs[0])
+            shown.inputs[1].default_value = [share] * 3
+            due = (0.5 + share * due).reshape(SIZE, 8, SIZE, 8, 3).mean((1, 3))
+            assert due.min() >= 0, (name, output.name, 'due')
+            for preferences.device in ('OPTIX', 'VULKAN'):
+                off = abs(render() - due)
+                assert off.max() < 0.002, ('placed lamp', name, output.name, preferences.device, off.max((0, 1)))
+        lamp.hide_render = True
+    preferences.device = 'OPTIX'
+lamps_placed()
+
+# A picture on an area light and on a ball lights a floor alike by light samples alone, no bounce after them, by paths
+# that also meet the lamp, reused or not, and by light paths, as all three read it at the lamp's own point: each tile of
+# 8 x 8 pixels holds 0.8 / pi of the irradiance summed over the lamp's face, whose picture is its UV, within 1 %, its
+# chance at 1024 samples a pixel well under half of that
+def lamps_pictured_lighting():
+    global scene
+    scene = opened('softbox', sky=(0, 0, 0))
+    scene.flex_samples = 1024
+    scene.camera = add(bpy.data.cameras.new('softbox'), (0, 0, 10))
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 4
+    floor = plane('softbox floor', 0, size=20)
+    floor.inputs['Base Color'].default_value, floor.inputs['Roughness'].default_value = (0.8, 0.8, 0.8, 1), 1
+    floor.inputs['Specular IOR Level'].default_value = 0
+    place = ((numpy.arange(SIZE) + 0.5) / SIZE - 0.5) * 4
+    for name, kind, place_z in (('face', 'AREA', 1), ('ball', 'POINT', 2)):
+        light = bpy.data.lights.new('softbox ' + name, kind)
+        light.use_nodes, light.energy = True, 80 * math.pi if kind == 'AREA' else 40 * math.pi ** 2
+        if kind == 'AREA': light.shape, light.size, light.size_y = 'RECTANGLE', 2, 1  # Of a radiance of 40, the ball 10
+        else: light.shadow_soft_size, light.use_soft_falloff = 1, False
+        tree = light.node_tree
+        tree.links.new(tree.nodes.new('ShaderNodeTexCoord').outputs['UV'], tree.nodes['Emission'].inputs['Color'])
+        lamp = add(light, (0, 0, place_z), (0, 0, 0.5))
+        lamp.visible_camera = False
+        p, q = ((numpy.mgrid[:192, :192] + 0.5) / 192).reshape(2, -1)
+        if kind == 'AREA':
+            own, normal, weight = numpy.stack((2 * p - 1, q - 0.5, 0 * p), -1), numpy.array(((0, 0, -1),)), 2 / 192 ** 2
+            u, v = p, q
+        else:
+            z, turn = 2 * p - 1, 2 * math.pi * q
+            own = normal = numpy.stack((numpy.sqrt(1 - z * z) * numpy.cos(turn), numpy.sqrt(1 - z * z)
+                * numpy.sin(turn), z), -1)
+            u, v = 0.5 - numpy.arctan2(own[:, 0], own[:, 1]) / 2 / math.pi, 1 - numpy.arccos(z) / math.pi
+            weight = 4 * math.pi / 192 ** 2
+        turned = numpy.array(Matrix.Rotation(0.5, 3, 'Z'))
+        own, normal = own @ turned.T + (0, 0, place_z), normal @ turned.T
+        due = numpy.empty((SIZE, SIZE, 3))
+        for row, col in numpy.ndindex(SIZE, SIZE):
+            to = own - (place[col], place[row], 0)
+            square = (to * to).sum(-1)
+            shed = numpy.maximum(-(to * normal).sum(-1), 0) * to[:, 2] / square ** 2 * weight
+            due[row, col] = numpy.stack((u, v, 0 * u), -1).T @ shed
+        due *= 0.8 / math.pi * (40 if kind == 'AREA' else 10)
+        tiles = lambda image: image.reshape(8, 8, 8, 8, 3).mean((1, 3))[..., :2]
+        for preferences.device in ('OPTIX', 'VULKAN'):
+            for way, bounces, scene.flex_restir, scene.flex_light_paths in (('samples alone', 0, False, False),
+                    ('paths', 4, False, False), ('reused', 4, True, False), ('light paths', 4, False, True)):
+                scene.cycles.max_bounces = bounces
+                off = tiles(render()) / tiles(due) - 1
+                assert abs(off).max() < 0.01, ('softbox', name, way, preferences.device, off.mean((0, 1)),
+                    abs(off).max((0, 1)))
+        lamp.hide_render = True
+    preferences.device = 'OPTIX'
+lamps_pictured_lighting()
+
 # A mesh renders with the UV map marked for rendering, as in Cycles, not the one selected for editing: a plane's render
 # map of a quarter everywhere is the one it exports
 scene = opened('render uv')
