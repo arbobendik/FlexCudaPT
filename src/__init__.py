@@ -4140,8 +4140,9 @@ class Flex(bpy.types.RenderEngine):
             random = instance.random_id % 2 ** 32 / 0xFFFFFFFF if instance.is_instance else hashed(functools.reduce(
                 lambda h, c: (h * 37 + c) & 0xFFFFFFFF, ob.name.encode(), 0), 0)
             matrix = instance.matrix_world
+            tinted = instance.parent if instance.is_instance else ob  # Whose color Blender gives an instance
             instances.append((*entry, numpy.concatenate((numpy.array(matrix, 'f')[:3].ravel(),
-                adjugate(matrix).ravel(), [*matrix.translation, *ob.color,
+                adjugate(matrix).ravel(), [*matrix.translation, *tinted.color,
                 ob.pass_index, random, *numpy.array(matrix.to_3x3()).T.ravel()],
                 numpy.array([attributed(instance)], 'u4').view('f'), numpy.array((*media[0], media[1]), 'f'),
                 numpy.array([media[2] if len(media) > 2 else 2 ** 32 - 1, 2 ** 32 - 1], 'u4').view('f')),
