@@ -6293,13 +6293,13 @@ lamps_placed()
 # A picture on an area light and on a ball lights a floor alike by light samples alone, no bounce after them, and by
 # paths that also meet the lamp, reused or not, as each reads it at the lamp's own point: each tile of 8 x 8 pixels
 # holds 0.8 / pi of the irradiance summed over the lamp's face, whose picture is its UV, within 1 %, its chance at 1024
-# samples a pixel well under half of that
+# samples a pixel well under half of that. Light paths too, on tiles of 16 x 16 at 16384 samples, as they scatter more,
+# by 1.5 % a tile of 8 x 8 at 1024 below the area light; without the lamp's point they are 54 % off there in the mean
 def lamps_pictured_lighting():
     global scene
     scene = opened('softbox', sky=(0, 0, 0))
-    scene.flex_samples = 1024
     scene.camera = add(bpy.data.cameras.new('softbox'), (0, 0, 10))
-    scene.camera.data.angle = 2 * math.atan(0.2)  # 4 m of the floor
+    scene.camera.data.angle = 2 * math.atan(0.2)  # 4 m of the floor; light paths need a perspective
     was, drew = flex.Flex.answer, set()  # The devices that drew, and why path traced
     flex.Flex.answer = lambda self, *args: (drew.add((self.device, *self.fallen)), was(self, *args))[1]
     floor = plane('softbox floor', 0, size=20)
@@ -6334,13 +6334,14 @@ def lamps_pictured_lighting():
             shed = numpy.maximum(-(to * normal).sum(-1), 0) * to[:, 2] / square ** 2 * weight
             due[row, col] = numpy.stack((u, v, 0 * u), -1).T @ shed
         due *= 0.8 / math.pi * (40 if kind == 'AREA' else 10)
-        tiles = lambda image: image.reshape(8, 8, 8, 8, 3).mean((1, 3))[..., :2]
+        tiles = lambda image, n: image.reshape(SIZE // n, n, SIZE // n, n, 3).mean((1, 3))[..., :2]
         for preferences.device in ('OPTIX', 'VULKAN'):
-            for way, bounces, scene.flex_restir, scene.flex_light_paths in (('samples alone', 0, False, False),
-                    ('paths', 4, False, False), ('reused', 4, True, False)):
+            for way, bounces, scene.flex_restir, scene.flex_light_paths, scene.flex_samples, wide in (
+                    ('samples alone', 0, False, False, 1024, 8), ('paths', 4, False, False, 1024, 8),
+                    ('reused', 4, True, False, 1024, 8), ('light paths', 4, False, True, 16384, 16)):
                 scene.cycles.max_bounces = bounces
                 drew.clear()
-                off = tiles(render()) / tiles(due) - 1
+                off = tiles(render(), wide) / tiles(due, wide) - 1
                 assert abs(off).max() < 0.01, ('softbox', name, way, preferences.device, off.mean((0, 1)),
                     abs(off).max((0, 1)))
                 assert drew == {(preferences.device,)}, ('softbox', name, way, 'drawn by', drew)
