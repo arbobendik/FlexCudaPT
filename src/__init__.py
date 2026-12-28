@@ -3996,7 +3996,9 @@ class Reported:
         if isinstance(error, BrokenPipeError): self.engine.stopped(b'')  # Its renderer gone while written to
         elif error:
             self.engine.lacking = 0  # Its next render starts a renderer, as this one may await the rest of a scene
-            self.engine.report({'ERROR'}, f'{error}' if f'{error}'.startswith('Flex') else f'Flex: {error!r}')
+            text = f'{error}' if f'{error}'.startswith('Flex') else f'Flex: {error!r}'
+            self.engine.report({'ERROR'}, text)
+            if self.engine in viewports: self.engine.update_stats('', text)  # Over it, whose last picture is gone
 
 # A render that lacks memory beside rendered viewports ends their renderers and starts anew; until its job is done they
 # show their last picture, then start again
@@ -4016,6 +4018,7 @@ class _ViewportReader:  # Reads viewport answers off the UI thread so view_draw(
         self.cond = threading.Condition(self.lock)
         self.pending = self.result = self.done_key = self.yield_key = None
         self.dirty, self.closed, self.yield_until, self.awaited = False, False, 0.0, False
+        self.first = False  # Whether what is asked is a scene's first picture, not yet said to take its time
         threading.Thread(target=self._run, daemon=True).start()
         weakref.finalize(engine, self.close)
 
@@ -4044,7 +4047,13 @@ class _ViewportReader:  # Reads viewport answers off the UI thread so view_draw(
             bpy.app.timers.register(self.redraw)
 
     def redraw(self):  # A timer, at each turn of Blender's loop until the answer is read: its main thread's alone, as
-        if self.pending is not None and not self.closed: return 0.0  # Blender guards its timers by no lock
+        pending, engine = self.pending, self.engine()  # Blender guards its timers by no lock
+        if pending is not None and not self.closed:
+            if self.first and engine and engine.visible and time.monotonic() - pending[3] > 1:  # Since it was asked
+                self.first = False
+                engine.update_stats('', 'Flex: prepares the scene')
+                engine.tag_redraw()
+            return 0.0
         self.awaited = False
         if not self.closed: _redraw(self.engine)
 
@@ -4073,6 +4082,7 @@ def _finish_draw(self, context, depsgraph, scene, launched, sums, elapsed):
         self.lacked = self.extent(context, depsgraph)
         if self.lacking: bpy.app.timers.register(functools.partial(revive, weakref.ref(self)))
         return False
+    self.update_stats('', '')  # What was said until this picture
     if launched:
         self.pace = elapsed / launched
         pixels = (sums * (1 / self.count)).ravel()
@@ -4153,6 +4163,7 @@ class Flex(bpy.types.RenderEngine):
         # unit's place (first texel of tiles, key, texture, program's hint and steps, value, its tables' values), as
         # updates of values have changed them since; texels piped before bakes
         self.texture = None  # The viewport's view as last traced
+        self.sent = False  # Whether a scene, or steps of other programs, went out since a viewport's last request
         self.memory = (0, 0)  # Renderer allocations: used and peak in MiB
         self.regenerated = 0  # The view's samples the renderer ran in regenerating launches, as last answered
         self.waved = 0  # Of the view's samples, those it ran in waves, as last answered
@@ -5459,6 +5470,7 @@ class Flex(bpy.types.RenderEngine):
         ops += [(CODES[name], value, 1, int(manifold != 0)) for name, value, any in (
             ('VEILED', 0, unshadowed and marked(CASTER) and not veiled and not grid[0]),
             ('SUNWARD', int(numpy.float32(next(iter(aimed.values()), 0)).view('I')), grid[0] and marked(BENT))) if any]
+        codes = {code & CODE for code, *_ in ops}  # Which the renderer compiles its programs of
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
             if shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != self.hairs or any(
                 # textures, and hair tables, keep their shape,
@@ -5496,6 +5508,7 @@ class Flex(bpy.types.RenderEngine):
                 numpy.array([*hints.items(), (2 ** 32 - 1, 0)], 'u4, f4'), struct.pack('<I', len(reruns)),
                 numpy.array(reruns, 'I'), struct.pack('<2I', *regrid)))
             self.visible, self.kept, self.placed = visible, recorded(), placed
+            self.sent, self.codes = self.sent or codes != self.codes, codes
             return
         self.shape, self.hairs = shape, [*HAIRS]
         self.shadowless = shadowless  # A lamp casting no shadow, which bidirectional tracing can't skip
@@ -5546,6 +5559,7 @@ class Flex(bpy.types.RenderEngine):
             numpy.array([shape for _, shape in images], 'I'), *(entry for entry, _ in images),
             struct.pack('<I', len(attributes) * len(INSTANCER)), *attributes, struct.pack('<2I', *grid)))
         self.visible, self.kept, self.lights, self.named = visible, recorded() if keeping else {}, lights, named
+        self.sent, self.codes = True, codes
         # Return export's temporary buffers to the OS before the renderer compiles shaders beside Blender
         del columns, materials, texels, images, majorants
         AHEAD.clear(), freed(SHOWN if keeping else ())
@@ -5886,6 +5900,7 @@ class Flex(bpy.types.RenderEngine):
             start = time.monotonic()
             launches = 1 if not self.texture or not self.count or self.pace >= SLOW_SAMPLE else VIEWPORT_SAMPLES
             self.ask(w, h, samp, launches, shown, view_inv, window_matrix, cam_eval, clip_end)
+            reader.first, self.sent = self.sent, False
             reader.submit(w, h, shown, start, key)
         def told(answer, lacking, width, height, settings, elapsed):  # The samples launched, None if none can be shown
             launched, sums = self.answer(width, height, settings, (answer, lacking))
