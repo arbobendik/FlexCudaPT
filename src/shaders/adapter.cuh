@@ -503,52 +503,7 @@ static __device__ SlangMatrix<float, 4, 4> fcptManifoldNormal(FKHit hit, float a
 #endif
     return {};
 }
-// Whether a material casts for SMS; bidirectional tracing's program has no derivatives of a mapped normal: such a caster
-// stays its paths'
-static __device__ __forceinline__ bool castsManifold(unsigned opaque) {
-#ifdef BDPT_MODULE
-    return (opaque & (MANIFOLD_CASTER | MAPPED)) == MANIFOLD_CASTER;
-#else
-    return (opaque & MANIFOLD_CASTER) != 0;
-#endif
-}
-static __device__ bool fcptIsManifoldCaster(FKHit hit) {
-    if (!used(MANIFOLD) || hit.instance_index == NONE || hit.is_point_light) return false;
-    const Scene& scene = hookScene();
-    if (STRAND(scene, hit.instance_index)) return false;
-    return castsManifold(scene.materials[key(scene, nativeHit(hit))].opaque);
-}
-// A caster's material by its program, which one object's slots may differ in
-static __device__ unsigned fcptManifoldMaterial(FKHit hit) {
-    if (!used(MANIFOLD)) return 0;
-    return hookScene().materials[key(hookScene(), nativeHit(hit))].program;
-}
-// Light-axis-localized mixture-cone caster seeding (Snell cone + medium cone + full sphere for strict support)
-static __device__ __noinline__ FKHit fcptSampleManifoldCaster(float3 origin, float3 axis, float3 u) {
-    if (!used(MANIFOLD)) return FKHit{{}, NONE, NONE, 0, 0};
-    const float3 up = fabsf(axis.z) < 0.999f ? make_float3(0, 0, 1) : make_float3(1, 0, 0);
-    const float3 t1 = normalize(cross(up, axis)), t2 = cross(axis, t1);
-    const float cos_max = u.x < 0.50f ? 0.94f : u.x < 0.85f ? 0.57f : -1.0f;
-    const float cos_t = 1.0f - u.y * (1.0f - cos_max), sin_t = sqrtf(fmaxf(0.0f, 1.0f - cos_t * cos_t));
-    const float phi = 2.0f * PI * u.z;
-    const float3 dir = (t1 * cosf(phi) + t2 * sinf(phi)) * sin_t + axis * cos_t;
-    const Scene& scene = hookScene();
-    float3 pos = origin; float total = 0; unsigned skip = NONE;
-    for (unsigned hop = 0; hop < 32u; ++hop) {
-        float d = 0;
-        const Hit h = traverse(scene, pos, dir, 4294967296.0f, d, skip, hop ? MARGIN : 0, 255 & ~LAMPED);
-        if (h.triangle == NONE) return FKHit{{}, NONE, NONE, 0, 0};
-        total += d;
-        const unsigned opq = scene.materials[key(scene, h)].opaque;
-        if (!STRAND(scene, h.instance) && castsManifold(opq))
-            return FKHit{h.uv, h.instance, h.triangle, 0, total};
-        // Past what diffuse or a medium's rays may pass: a seed alone, whose chain's own rays are held to their kinds
-        if (opq & 1 && !(used(VEILED) && opq & (VEIL | VEIL << 3))) return FKHit{{}, NONE, NONE, 0, 0};
-        pos = pos + dir * d;
-        skip = d >= MARGIN ? key(scene, h) : NONE;
-    }
-    return FKHit{{}, NONE, NONE, 0, 0};
-}
+#include "casters.h"
 static __device__ __forceinline__ bool fcptAimUsed() { return used(SUNWARD); }
 static __device__ __forceinline__ float fcptAimShare() { return hookScene().sunShare; }
 // Where glass of a bent normal (BENT) bends the sun to a point: met along dir, its mesh's normal n there turns the sun to
