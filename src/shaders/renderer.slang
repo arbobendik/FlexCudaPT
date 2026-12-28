@@ -581,22 +581,7 @@ float3 layered(float3 v, float3 n, float3 coat, float3 tint, float3 coat_normal,
             if (--left > 0 && saved[SLOTS - 1].x == 0) op = back;
             break;
         CASE(CARRIED) stack[top++] = saved[SLOTS - 1 - asuint(op.value.x)]; break;
-        CASE(SPECULAR) break;
-        CASE(TRANSLUCENT) break;
-        CASE(SHEEN) break;
-        CASE(ANISOTROPIC) break;
-        CASE(PHASE) break;
-        CASE(VELVET) break;
-        CASE(TOON) break;
-        CASE(DISPERSION) break;
-        CASE(COAT) break;
-        CASE(SUBSURFACE) break;
-        CASE(DENSE) break;
-        CASE(ROUGH_GLASS) break;
-        CASE(METAL) break;
-        CASE(MIXED_METAL) break;
-        CASE(RAY_LENGTH) break;
-        CASE(CLOSURES) break;
+        IDLE_CASES
         CASE(HAIR) stack[top - 1] = normalize(transform(scene, tbn[0], 1, info)) * stack[top - 1].x; break; // Its fiber
         CASE(UV) stack[top++] = float3(at.u, at.v, 0); break;
         CASE(GENERATED) stack[top++] = at.generated; break;
