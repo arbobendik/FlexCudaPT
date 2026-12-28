@@ -1870,18 +1870,30 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #else
         const size_t shifting = std::max<size_t>(pixels / 64, 1) * 64;
 #endif
-        const size_t threads = std::max(pixels * *std::max_element(depths, depths + PASSES),
-            shifting * size_t(restir != 0)) * (view.bidirectional ? 2 : 1); // A bidirectional launch's light paths'
-        // vertices in a second slot each
-        const unsigned samples = reused ? request.reuse : request.samples;
-        const auto tracing = [&] { return done < samples || (persist && !reused && scene.sample - done < WARMUP); };
-        // Skip growing or reallocating closures on a denoise-1 request that has no samples left to trace
-        if (scene.closureCount && threads * scene.closureCount > closureSlots
-            && (view.settings.denoise != 1 || tracing())) {
+        // A bidirectional launch's rows, which hold the light paths asked, a thread each, by tiles as FlexKernels' bdpt lays
+        // them, and as many threads as run at once; else a thread a pixel
+        const auto bidirectionalRows = [&]([[maybe_unused]] unsigned asked) {
+#ifndef VK_VERSION_1_0
+            const unsigned across = view.width / 8, tiles = (view.width + 7) / 8 * ((view.height + 7) / 8);
+            const unsigned bundles = asked ? std::min((asked + 63) / 64, tiles) : tiles;
+            if (view.settings.paths == 1 && across)
+                return std::min(view.height, std::max((bundles + across - 1) / across * 8, resident / view.width + 1));
+#endif
+            return view.height;
+        };
+        const auto slotted = [&](size_t threads) { // Closure slots for so many threads
+            if (threads * scene.closureCount <= closureSlots) return;
             if (scene.closures) release((CUdeviceptr)scene.closures);
             closureSlots = threads * scene.closureCount;
             scene.closures = (ClosureSlot*)allocate(closureSlots * sizeof(ClosureSlot));
-        }
+        };
+        const size_t threads = view.bidirectional ? size_t(view.width) * bidirectionalRows(view.bidirectional >> 2) * 2
+            : std::max(pixels * *std::max_element(depths, depths + PASSES), shifting * size_t(restir != 0));
+        // Its light paths' vertices in a second slot each
+        const unsigned samples = reused ? request.reuse : request.samples;
+        const auto tracing = [&] { return done < samples || (persist && !reused && scene.sample - done < WARMUP); };
+        // Skip growing or reallocating closures on a denoise-1 request that has no samples left to trace
+        if (view.settings.denoise != 1 || tracing()) slotted(threads);
         scene.anchor = (const Scene*)(table + offsetof(Record, data));
 #ifdef DLSS
         if (view.settings.denoise == 3) { // A DLSS frame of each request: its samples alone, at its offset
@@ -2109,6 +2121,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             const bool kept = temporal || (done + 1 == samples && request.persist != 3);
             if (kept) loadKept(scene, reservoirs);
             if (temporal) loadTemporal(scene, reservoirs);
+            const bool bidirectional = view.bidirectional && bidirectionalModule(*current);
+            if (view.bidirectional && !bidirectional) slotted(pixels); // Path traced then, a thread a pixel
             Scene framed = scene;
             if (temporal) framed.temporal = scene.temporal, framed.temporalHead = scene.temporalHead,
                 framed.temporalBounces = scene.temporalBounces;
@@ -2135,7 +2149,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 = records[RECORD_REGEN_RAYGEN].data.guiding = view.settings.denoise != 0 && !warm;
             records[PASS_INITIAL + 1].data.threshold = walk[0].data.threshold = walk[3].data.threshold
                 = records[RECORD_REGEN_RAYGEN].data.threshold = telling;
-            const bool bidirectional = view.bidirectional && bidirectionalModule(*current);
             if (bidirectional) { // Its module's raygen on the scene of the frame
                 records[RECORD_BIDIRECTIONAL].data = framed;
                 // Its camera paths sum the guides
@@ -2176,12 +2189,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                         .hitgroupRecordBase = bdptHitBase, .hitgroupRecordStrideInBytes = sizeof(HitRecord),
                         .hitgroupRecordCount = 3, .callablesRecordBase = bdptCalledBase,
                         .callablesRecordStrideInBytes = sizeof(Record), .callablesRecordCount = b.apart ? 8u : 7u};
-#ifndef VK_VERSION_1_0 // A thread a pixel: those with light paths, then the others, which the first threads take in turn
+#ifndef VK_VERSION_1_0 // The threads walk the pixels with light paths first, then take the others in turn
                     CHECK(cuMemsetD32((CUdeviceptr)scene.queue, 0, 1));
 #endif
                     // The native half of a caster's mapped normal knows tiles, unlike the built-in one: told of none
                     CHECK(launchFitting(b.pipeline, nullptr, launch, current->regenPtx.empty() ? offsetof(Params, left)
-                        : launchSize, &own, view.width, view.height, 1));
+                        : launchSize, &own, view.width, bidirectionalRows(scene.starts[3] >> 1), 1));
                     continue;
                 }
 #ifndef VK_VERSION_1_0
