@@ -7974,6 +7974,45 @@ for kind, d, uv in (('EQUIRECTANGULAR', (math.cos(up) * math.cos(right), -math.c
     centroid = numpy.array(((seen * x).sum(), (seen * y).sum())) / seen.sum()
     assert numpy.hypot(*(centroid - at)) < 0.5 and abs(seen[numpy.hypot(x - at[0], y - at[1]) > 6]).max() < 1e-5, \
         ('panorama', kind, centroid, at)
+# Any object may be looked through, as in Blender: a mesh, an empty and a spot lamp are, in an F12 and in a viewport, as
+# a camera is of Blender's lens for it, 35 mm or as wide as the spot, bit for bit: clipped at 0.1 and 100 in the F12,
+# which misses a wall 105 off, and in the viewport by its own clips, here at 1000, which shows it
+def looked_through():
+    global scene
+    kept, shown, scene = scene, bpy.context.window.scene, opened('looked through')
+    scene.flex_samples = scene.flex_preview_samples = 1  # As sums of more differ in their last digit from draw to draw
+    scene.flex_denoise = scene.flex_preview_denoise = False
+    shape('looked floor', lambda bm: bmesh.ops.create_grid(bm, size=3), (0, 0, 0))
+    wall = shape('looked wall', lambda bm: bmesh.ops.create_grid(bm, size=60), (0, 105 * math.sin(1.4) - 4, 1 - 105
+        * math.cos(1.4)), (1.4, 0, 0))  # Square to the view
+    wall.inputs['Emission Color'].default_value, wall.inputs['Emission Strength'].default_value = (0, 1, 0, 1), 1
+    shape('looked mesh', lambda bm: (bmesh.ops.create_grid(bm, size=0.1), bmesh.ops.translate(bm, verts=bm.verts,
+        vec=(0, 0, 1))), (0, 0, 0))  # Its face behind the view
+    empty, lamp = bpy.data.objects.new('looked empty', None), bpy.data.lights.new('looked lamp', 'SPOT')
+    scene.collection.objects.link(empty)
+    lamp.energy, lamp.spot_size, real = 100, 1, add(bpy.data.cameras.new('looked camera'), (0, 0, 0))
+    through = bpy.data.objects['looked mesh'], empty, add(lamp, (0, 0, 0))
+    real.data.clip_start = 0.1
+    projected = lambda ob: numpy.array(ob.calc_matrix_camera(bpy.context.evaluated_depsgraph_get(), x=SIZE, y=SIZE))
+    for ob, due in zip(through, (35, 35, 16 / math.tan(0.5))):
+        for one in (ob, real):  # The mesh scaled
+            one.location, one.rotation_euler, one.scale = (0, -4, 1), (1.4, 0, 0), [1 + (ob is through[0])] * 3
+        real.data.lens, real.data.clip_end = due, 100
+        assert numpy.array_equal(projected(real), projected(ob)), ('the lens of', ob.name)
+        for preferences.device in ('OPTIX', 'VULKAN'):
+            pictures = []
+            for scene.camera in (real, ob):
+                real.data.clip_end = 100
+                pictures.append(render())
+                real.data.clip_end = 1000
+                view = types.SimpleNamespace(region=region, region_data=types.SimpleNamespace(view_perspective='CAMERA',
+                    view_matrix=ob.matrix_world.inverted(), window_matrix=Matrix(projected(ob))),
+                    space_data=types.SimpleNamespace(camera=scene.camera, clip_end=1000))
+                pictures.append(view_of(Viewport(), bpy.context.evaluated_depsgraph_get(), view))
+            assert all(map(numpy.array_equal, pictures[:2], pictures[2:])), ('looked through', ob.name,
+                preferences.device)
+    scene, preferences.device, bpy.context.window.scene = kept, device, shown
+looked_through()
 # A panorama's every pixel: under a world colored by its direction, 0.5 + 0.5 * direction, each pixel holds that color
 # averaged over the directions its area maps to, within 1e-3 on the mean, black where it sees nothing, on OptiX. The
 # directions are taken from the camera settings as Blender documents them, apart from Flex, and where the manual leaves
