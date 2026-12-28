@@ -15126,3 +15126,22 @@ def volumes_nested():
     assert not failed, ('volumes overlap', failed)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 volumes_nested()
+
+# An export marks its program UNSEEN, which lengthens every nearest hit, where a lamp shines and an object or a lamp is
+# hidden from the camera, and nowhere else, so not where the only lamp isn't rendered. Exports alone
+def unseen_marks():
+    global scene
+    shown, kept = scene, bpy.context.window.scene
+    scene = opened('unseen marks', (0, 0, 0))
+    scene.camera = add(bpy.data.cameras.new('unseen marks'), (0, 0, 5))
+    shape('unseen marks', lambda bm: bmesh.ops.create_cube(bm, size=1), (0, 0, 0))
+    cube, lamp = bpy.data.objects['unseen marks'], add(bpy.data.lights.new('unseen lamp', 'POINT'), (0, 0, 3))
+    def marked(camera, light, rendered=True):
+        cube.visible_camera, lamp.visible_camera, lamp.hide_render = camera, light, not rendered
+        bpy.context.view_layer.update()
+        piped = numpy.frombuffer(exported().requests.getvalue(), 'u4')
+        return flex.CODES['UNSEEN'] in piped[11:11 + 4 * piped[2]:4] & flex.CODE
+    told = marked(True, True), marked(False, True), marked(True, False), marked(False, True, False)
+    assert told == (False, True, True, False), ('marked UNSEEN: all seen, a cube hidden, a lamp, no lamp', told)
+    scene, bpy.context.window.scene = shown, kept
+unseen_marks()
