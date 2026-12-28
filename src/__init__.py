@@ -1200,6 +1200,27 @@ def majorant_cells(materials, boxes, matrix):
     cells = numpy.max([numpy.broadcast_to(numpy.abs(medium(m, cell)), n ** 3) for m in materials], 0)
     return numpy.concatenate((glow, ghigh, cells)).astype('f')
 
+# Of the materials filling a volume, over its boxes and by its object's matrix: its largest extinction as medium() has
+# it, and its majorant cells, where it varies or stands alone
+def bounded(materials, boxes, matrix, alone=False):
+    kinds = [medium(material, boxes) for material in materials]
+    if any(kinds):  # One varying, all are tracked under one bound: the constant ones' in it, as in cells
+        kinds = [kind or medium(m, {**boxes, 'CELL': True}) for kind, m in zip(kinds, materials)]
+    exact = kinds and kinds[0] < 0 and kinds.count(kinds[0]) == len(kinds)  # As all its volumes are, alike
+    kind = kinds[0] if exact else max([0, *map(abs, kinds)])
+    if kind > 0: return kind, majorant_cells(materials, boxes, matrix)
+    # A constant volume alone: its box's cells alike, which bound where it adds
+    return kind, numpy.concatenate((*boxes['GENERATED'], numpy.full(MAJORANT_CELLS ** 3, abs(kind))), dtype='f') \
+        if alone else None
+
+# Whether a volume of a new bound is tracked rightly under the one it was piped with: where neither varies or one is
+# drawn exactly, the same alone; else where no cell reaches past its own, and not so far below that it slows the walk
+BOUND_SLACK = 4
+def holds_bound(new, piped):
+    (kind, cells), (most, walls) = new, piped
+    return kind == most if min(kind, most) <= 0 else most <= BOUND_SLACK * kind and kind <= most and \
+        (cells <= walls).all()
+
 # The box a world's fog of an extinction fills about the scene's, low to high: of the ends of rays out of that, along
 # each axis, a little aside of it, as a fog may vary by height, and over the sphere, whose steps each are a tenth longer
 # than the last, the fog of one the middle of its bounds there
@@ -4062,6 +4083,7 @@ class Flex(bpy.types.RenderEngine):
         self.fallen = []  # Why the last view was path traced where bidirectional tracing was asked, as reported
         self.slots = {}  # First triangle, triangle count and key of each instance exported, by its index
         self.varying = set()  # Of those, the ones whose volume varies: their bounds, made where they are, made anew
+        self.limits = {}  # Of each volume, what its bound hangs on and that as piped, which a value may move
         self.alone = set()  # Of those, the volumes alone, which the camera's second slot may start in
         self.parents = {}  # Of each volume, the innermost larger one of its kind holding it
         self.volumes = {}  # Of each instance exported filling a volume, by its index: its triangles' BVH in the world and
@@ -4700,6 +4722,7 @@ class Flex(bpy.types.RenderEngine):
         lone, centers, blocks = set(), {}, {}  # Of those, the volumes alone, whose medium adds to the one around it;
         # their boxes' centers and whether volume objects; their rows, which a linked duplicate or strands don't pipe
         varying = set()  # Those whose volume varies, bounded inside where they are: moved, exported anew
+        limits = {}  # Of each volume, the slots filling it, its boxes, whether it stands alone and its bound as piped
         gridded = {}  # Of each of a gas domain or volume object, its grids read, by name
         # For the mark of fog that samples the sky: the volumes and media, the clear sheets that pass no shadow ray and
         # their meshes, and whether any object passes one that it stops for a path's ray: by casting no shadow or by its
@@ -4880,9 +4903,6 @@ class Flex(bpy.types.RenderEngine):
                 if i in self.meshed[5]: sheets[i] = around(instance, ob)
                 for column in columns: column.append(column[0])
                 continue
-            # A varying volume whose material was evaluated anew: its bounds may have moved
-            if shaded and i in self.varying and any(stale(slot.material) for slot in ob.material_slots):
-                return self.start(depsgraph, keeping, frame)
             if shaded and ob.type != 'LIGHT':  # Its rows alone, cut over its UVs as the last export's, of its grids
                 SEALING['closed'], own = closed(ob, ob.data), spanned(ob, instance.matrix_world)
                 if i in self.gridded: GRIDS.update(fluid(ob, own, self.at, lattices)), GRIDS.update(self.gridded[i])
@@ -4893,7 +4913,13 @@ class Flex(bpy.types.RenderEngine):
                     row = shaded_row(slot.material, ob.type == 'VOLUME' and own[1])
                     rows[(slot.material, own) if current['made'] or GRIDS or current['scales'] is None
                         else variant(slot.material)] = row
+                held_bound = True  # Of a volume whose material was evaluated anew: the one it is piped with
+                if i in self.limits and any(stale(slot.material) for slot in ob.material_slots):
+                    filled, boxes, alone, piped = self.limits[i]
+                    held_bound = holds_bound(bounded([slotted(ob)[k].material for k in filled], boxes,
+                        instance.matrix_world, alone), piped)
                 current.clear(), GRIDS.clear()
+                if not held_bound: return self.start(depsgraph, keeping, frame)
                 continue
             key = ob.type != 'LIGHT' and not moved and (ob.data and ob.data.as_pointer(), ob.visible_camera,
                 ob.visible_shadow, veil(ob), tuple(slot.material for slot in ob.material_slots))
@@ -5164,21 +5190,15 @@ class Flex(bpy.types.RenderEngine):
                 spaced = [(k - space[0]) / (2 * space[1]) + 0.5 for k in inside]
                 boxes = {'POSITION': (low, high), 'OBJECT': inside, 'GENERATED': (numpy.minimum(*spaced),
                     numpy.maximum(*spaced))}
-                filling = [slotted(ob)[k].material for k in sorted(set(index.tolist())) if k < len(slotted(ob))
+                filled = [k for k in sorted(set(index.tolist())) if k < len(slotted(ob))
                     and (slotted(ob)[k].material or ob.type == 'VOLUME')]
-                kinds = [medium(material, boxes) for material in filling]
-                if any(kinds):  # One varying, all are tracked under one bound: the constant ones' in it, as in cells
-                    kinds = [kind or medium(m, {**boxes, 'CELL': True}) for kind, m in zip(kinds, filling)]
-                exact = kinds and kinds[0] < 0 and kinds.count(kinds[0]) == len(kinds)  # As all its volumes are, alike
-                media = (*space[0], *space[1]), kinds[0] if exact else max([0, *map(abs, kinds)])
-                if media[1] > 0:  # Varying: its majorant cells
-                    media = *media, sum(map(len, majorants))
-                    majorants.append(majorant_cells(filling, boxes, instance.matrix_world))
-                elif all(alone):  # A constant volume alone: its box's cells alike, which bound where it adds
-                    media = *media, sum(map(len, majorants))
-                    majorants.append(numpy.concatenate((*boxes['GENERATED'], numpy.full(MAJORANT_CELLS ** 3,
-                        abs(media[1]))), dtype='f'))
-                if media[1]: varying.add(i)
+                filling = [slotted(ob)[k].material for k in filled]
+                kind, cells = bounded(filling, boxes, instance.matrix_world, all(alone))
+                limits[i] = filled, boxes, all(alone), (kind, cells)
+                media = (*space[0], *space[1]), kind
+                if cells is not None: media = *media, sum(map(len, majorants))
+                if cells is not None: majorants.append(cells)
+                if kind: varying.add(i)
                 fogs[i] = low, high, sealing and all(stops) and not any(alone), [*map(media_key, filling)]
             GRIDS.clear()
             record(i, instance, ob, entry, media)
@@ -5193,16 +5213,17 @@ class Flex(bpy.types.RenderEngine):
         resized = False  # Whether a value moved the walls of the box of a constant fog, which go before the steps
         if box:  # A margin past all it holds, out to where its fog ends, which another extinction moves; a value may
             # turn its medium's kind too, from constant to emitting
-            if shaded and (not self.held or -2 ** 31 in self.varying and stale(scene.world)):  # None as exported, or
-                return self.start(depsgraph, keeping, frame)  # varying, its cells moved as an object's bounds above
+            if shaded and not self.held: return self.start(depsgraph, keeping, frame)  # None as exported
             rows[box], (low, high) = shaded_row(box), (extents or self.held)[2:]
             margin = BOX_MARGIN * max(numpy.linalg.norm(high - low), 1)
             low, high = fog_box(thinned, low - margin, high + margin)
             boxes = dict.fromkeys(('POSITION', 'OBJECT', 'GENERATED'), (low, high))
-            kind = medium(box, boxes)
-            resized = shaded and self.fog != (*low, *high, kind)
-            if resized and (kind or self.fog[-1]): return self.start(depsgraph, keeping, frame)
-            self.fog = *low, *high, kind
+            kind, cells = self.fog[1] if shaded and not stale(scene.world) else bounded([box], boxes,
+                Matrix.Identity(4))
+            resized = shaded and self.fog[0] != (*low, *high)
+            if resized and kind or shaded and not holds_bound((kind, cells), self.fog[1]):
+                return self.start(depsgraph, keeping, frame)
+            self.fog = (*low, *high), self.fog[1] if shaded else (kind, cells)
         if box and (resized or not shaded):  # Its triangles in the world, generated points over it
             cube = bmesh.new()
             bmesh.ops.create_cube(cube, size=1, matrix=Matrix.LocRotScale(Vector((low + high) / 2), None,
@@ -5219,7 +5240,7 @@ class Flex(bpy.types.RenderEngine):
             if kind:
                 media, centers[i] = ((0.5,) * 6, kind, *(sum(map(len, majorants)),) * (kind > 0)), ((low + high) / 2,
                     False, numpy.inf)
-                varying.add(i), kind > 0 and majorants.append(majorant_cells([box], boxes, Matrix.Identity(4)))
+                varying.add(i), kind > 0 and majorants.append(cells)
             entry, index = (sum(map(len, columns[0])), len(positions), True), numpy.zeros(len(positions), 'i')
             for column, array in zip(columns, (positions, normals, positions if kind else (positions - low) / (high
                 - low), positions, *(numpy.zeros((len(positions), 3, n), 'f') for n in (2, 4, 4)), index)):
@@ -5233,7 +5254,7 @@ class Flex(bpy.types.RenderEngine):
         # Update on stdin: slot count; per slot its first triangle and triangle count, then its arrays as in a scene, its
         # object's info and its transform's rows and adjugate; then the lamps moved: their count, each its number, rows
         def pipe(moves):
-            self.volumes.update(volumes)
+            self.volumes.update(volumes), self.limits.update(limits)
             faced = [k for k, slot in enumerate(slots) if slot[1]]  # One without triangles has the next one's number
             self.requests.writelines((struct.pack('<2I', UPDATE, len(faced)), *(array for k in faced for array in (
                 struct.pack('<2I', self.slots[slots[k][0]][0], len(columns[0][k + 1])),
@@ -5241,8 +5262,10 @@ class Flex(bpy.types.RenderEngine):
                 instances[k][3][:21].astype('f'))), struct.pack('<I', len(moves)),
                 *(struct.pack('<I', j) + numpy.array(rows, 'f').tobytes() for j, rows in moves.items())))
         if moved:
-            if varying or not all(self.slots.get(i, ())[1:] == (count, key) for i, count, key in slots) or holds and \
-                    not all(map(numpy.array_equal, extents[2:], self.held[2:])):  # Or the world's box is another
+            # No update carries a bound: anew where one is due, or was piped, as of a fog whose glow goes out as it moves
+            if varying or self.varying & {i for i, *_ in slots} or not all(self.slots.get(i, ())[1:] == (count, key)
+                    for i, count, key in slots) or holds and not all(map(numpy.array_equal, extents[2:],
+                    self.held[2:])):  # Or the world's box is another
                 return self.start(depsgraph, keeping, frame)
             if not set(named) <= set(self.named): return self.start(depsgraph, keeping, frame)  # A new lamp
             moves = {self.named.index(key): lights[4 * k:4 * k + 4] for k, key in enumerate(named)}  # By number
@@ -5360,10 +5383,8 @@ class Flex(bpy.types.RenderEngine):
             ('VEILED', 0, unshadowed and marked(CASTER) and not veiled and not grid[0]),
             ('SUNWARD', int(numpy.float32(next(iter(aimed.values()), 0)).view('I')), grid[0] and marked(BENT))) if any]
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
-            glows = lambda key: nonzero(fold(unanimated(MEDIA.get(key, (0,) * 4)[3])))
-            if any(glows(key) for i, fog in fogs.items() if i not in self.varying for key in fog[3]) or shape[:2] != \
-                    self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != self.hairs or any(
-                # textures, and hair tables, keep their shape, no constant volume begins to glow,
+            if shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != self.hairs or any(
+                # textures, and hair tables, keep their shape,
                     textures[key][:3] != entry[:3] for key, entry in self.shape[2].items() if isinstance(key, Bake)) \
                     or any(entry[2] >> 26 & 2 for key, entry in textures.items()  # and no image a Bump now
                     if isinstance(key, tuple) and key[0] in derived) \
@@ -5403,7 +5424,7 @@ class Flex(bpy.types.RenderEngine):
         self.shadowless = shadowless  # A lamp casting no shadow, which bidirectional tracing can't skip
         firsts = numpy.cumsum([0] + [count for _, count, _ in slots])
         self.slots = {i: (int(first), count, key) for (i, count, key), first in zip(slots, firsts)}
-        self.volumes, self.varying, self.gridded = volumes, varying, gridded
+        self.volumes, self.varying, self.gridded, self.limits = volumes, varying, gridded, limits
         self.box = len(slots) - 1 if box else 2 ** 32 - 1
         # A mesh's volume alone holding another volume bounds that one's medium (water around glass): no longer alone
         index = {i: k for k, (i, *_) in enumerate(slots)}
