@@ -9241,6 +9241,21 @@ for k in range(12):
 links.new(value, shade.inputs['Roughness']), bpy.context.view_layer.update()
 widths = [int(entry[1]) for key, entry in exported().shape[2].items() if isinstance(key, flex.Bake)]
 assert widths == [86], ('turned picture', widths)
+# Of a lacunarity below 1 the first octave is the finest: as many texels as at 1, at its UVs and at generated points; of
+# one below 0, by a link, as many as of its absolute value; each also as a bump's height
+for name in 'UV', 'Generated', 'UV bump', 'Generated bump':
+    (point, *bumped), sizes, scene = name.split(), [], opened('falling ' + name)
+    shade = plane('falling ' + name, 0)
+    nodes, links = shade.id_data.nodes, shade.id_data.links
+    noise, place, bump, value = (nodes.new('ShaderNode' + kind) for kind in ('TexNoise', 'TexCoord', 'Bump', 'Value'))
+    for a, b in ((place.outputs[point], noise.inputs['Vector']), (value.outputs[0], noise.inputs['Lacunarity']),
+            (noise.outputs[0], bump.inputs['Height'] if bumped else shade.inputs['Metallic'])): links.new(a, b)
+    if bumped: links.new(bump.outputs[0], shade.inputs['Normal'])
+    noise.inputs['Scale'].default_value = 20
+    for value.outputs[0].default_value in 1, 0.5, 0.1, 0, -0.5, 2, -2:
+        bpy.context.view_layer.update()
+        sizes.append([entry[1:3] for key, entry in exported().shape[2].items() if isinstance(key, flex.Bake)])
+    assert all(sizes) and sizes[:5] == sizes[:1] * 5 and sizes[5] == sizes[6] != sizes[0], (name, sizes)
 
 # A leaf card, open and lit only from behind, passes at most a thousandth of what the same panel gives it from the front,
 # though its shading normals lean 15 degrees: a bounce arriving behind a shading normal keeps the face's sides
