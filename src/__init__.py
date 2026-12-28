@@ -1277,6 +1277,23 @@ def axed(expression, matrix, memo):
         return normalize(v) if mode in (2, 5) else ('ADD', v, t) if mode == 0 else v
     return mapped(expression, change, memo)
 
+# What a lamp's nodes read of the place its light comes from, as Cycles': its UV, where a picture lies: over a spot's
+# cone, a sun's disc or around a soft point light, by the direction it shines along in its object's space
+def lamp_place(light, matrix, ball):
+    if light.type == 'AREA' or light.type == 'POINT' and ball: return {}  # By its point, which no node is told
+    aim = vector(*(('DOT_PRODUCT', ('INCOMING',), numpy.array(row)) for row in matrix.inverted_safe().to_3x3()))
+    z = numpy.array(matrix.to_3x3().col[2].normalized())
+    own = numpy.eye(3)
+    if light.type == 'POINT':
+        x, y, up = (('DOT_PRODUCT', normalize(aim), axis) for axis in own)
+        uv = vector(('ADD', 0.5, ('DIVIDE', ('ARCTAN2', x, y), -2 * math.pi)), ('SUBTRACT', 1, ('DIVIDE',
+            ('ARCCOSINE', up), math.pi)), 0)
+    else:
+        uv = 'ADD', 0.5, ('DIVIDE', aim, ('MULTIPLY', ('DOT_PRODUCT', aim, own[2]), -2 * math.tan(light.spot_size / 2))
+            if light.type == 'SPOT' else ('MULTIPLY', length(('SUBTRACT', z, ('INCOMING',))),
+            -2 * math.sin(max(light.angle, SUN_MIN_ANGLE) / 4)))
+    return {'UV': ('MULTIPLY', uv, own[0] + own[1])}
+
 def mapped(expression, change, memo):  # The expression, or a surface, its parts changed where change gives a value
     if isinstance(expression, list): return [mapped(part, change, memo) for part in expression]  # (not None), each
     if not isinstance(expression, tuple): return expression  # shared part once and shared still
@@ -4872,13 +4889,15 @@ class Flex(bpy.types.RenderEngine):
                     light.node_tree.get_output_node('CYCLES')):  # By its nodes, as Cycles', unless one is unknown
                     emission = 'MULTIPLY', emission, (endless if light.type == 'SUN' else resolve)(
                         out.inputs['Surface'])[4]
-                # Its nodes' transforms between object and world by its matrix, and its object's info, which its program
-                # holds as constants
-                axial = any(e[0] == 'OBJECT_INFO' or e[0] == 'TRANSFORM' and e[2] < 6 for e in walked([emission]))
+                # Its nodes' transforms between object and world and the place on it by its matrix, and its object's
+                # info, which its program holds as constants; a ball of no radius takes its ray's direction for a normal
+                asked = {e[0] if e[0] != 'TRANSFORM' or e[2] < 6 else '' for e in walked([emission])}
+                axial = asked & {'OBJECT_INFO', 'TRANSFORM', 'UV'}
+                place = lamp_place(light, instance.matrix_world, not soft and light.shadow_soft_size) if axial else {}
                 info = numpy.array(informed(instance, ob))
                 info = info[:3], info[3:6], info[6], info[7], 0, info[8]  # By output; no material's pass index
                 emission = mapped(axed(emission, instance.matrix_world, {}),
-                    lambda e: info[int(e[1])] if e[0] == 'OBJECT_INFO' else None, {})
+                    lambda e: info[int(e[1])] if e[0] == 'OBJECT_INFO' else place.get(e[0]), {})
                 if isinstance(light, types.SimpleNamespace):  # A sky's sun, through the world's emission
                     emission = 'MULTIPLY', emission, light.emission
                 shaped, unshaped = 1, emission
