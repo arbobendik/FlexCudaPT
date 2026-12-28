@@ -8808,6 +8808,36 @@ grown.modifiers['hair'].show_render, green.hide_render = False, True
 assert all(hue(render_on(device), 0) == hue(render_on(device), 1) == 0 for device in starting('hidden')), 'hidden'
 preferences.device = 'OPTIX'
 
+# A particle system's strands are piped with every point Blender hands over, a spiral's curl too, and as thick as the
+# way along them to each point says, from the root's radius to none at the tip
+def strands(kink):
+    global scene
+    kept, shown, scene = scene, bpy.context.window.scene, opened(f'strands {kink}')
+    shape(f'strands {kink}', lambda bm: bmesh.ops.create_grid(bm, size=0.5), (3, 2, 1))
+    ob = bpy.data.objects[f'strands {kink}']
+    settings = ob.modifiers.new('hair', 'PARTICLE_SYSTEM').particle_system.settings
+    settings.type, settings.count, settings.hair_length, settings.brownian_factor = 'HAIR', 20, 1, 0.05
+    settings.child_type, settings.child_percent, settings.kink = 'INTERPOLATED', 5, kink
+    settings.display_step, settings.kink_extra_steps, settings.kink_amplitude = 3, 4, 0.2
+    settings.root_radius, settings.radius_scale = 1, 0.02
+    pipe, real = exported().requests.getvalue(), ob.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    system, due = real.particle_systems[0], []
+    first = len(system.particles)
+    for k in range(first, first + len(system.child_particles)):  # Past its last point Blender gives the origin
+        points = numpy.array([p for step in range(64) if any(p := system.co_hair(real, particle_no=k, step=step))])
+        way = numpy.append(0, numpy.linalg.norm(numpy.diff(points, axis=0), axis=1).cumsum())
+        due.append(numpy.column_stack((points - (3, 2, 1), 0.01 * (1 - way / way[-1]))))
+    place = pipe.index(module['transformed'](numpy.array(system.co_hair(real, particle_no=first, step=0)),
+        ob.matrix_world.inverted()).astype('f').tobytes())
+    count, segments, _ = struct.unpack('<3I', pipe[place - 12:place])
+    piped, due_count = numpy.frombuffer(pipe, 'f', 4 * count, place).reshape(-1, 4), sum(map(len, due))
+    print('STRANDS', kink, len(due), 'strands, points', count, 'due', due_count, flush=True)
+    assert (count, segments) == (due_count, due_count - len(due)), ('strands cut short', kink, count, due_count)
+    off = numpy.abs(piped - numpy.concatenate(due)).max(0)
+    assert off.max() < 2e-6, ('strands off by', kink, off)  # Of a radius of 0.01 at the root
+    scene, bpy.context.window.scene = kept, shown
+for kink in ('SPIRAL', 'NO'): strands(kink)
+
 # Strands, a volume no surface bounds, the camera within it, and a lamp are drawn on once a value of another object's
 # material changes: a kept viewport, piped steps alone, which read no mesh, draws as a viewport anew, bit for bit, on both
 # backends. So where denoising is on as the value changes, whose marks are more than the scene's, then off again, which
