@@ -3198,8 +3198,10 @@ def resolve(socket, groups=()):
             HAIRS.setdefault(entry, sum(other[6] for other in HAIRS))
             hair = 'HAIR', ('ADD', 1 + HAIRS[entry], ('MINIMUM', 15, ('FLOOR', ('MULTIPLY', 16, ('POWER', random, 0.5))))
                 if entry[6] > 1 else 0)
-        # Whether its grids of color and density are read, which Blender does where its density isn't a constant 0
-        thick = node.type == 'PRINCIPLED_VOLUME' and nonzero(fold(density))
+        # Whether its grids of color and density are read, which Blender does where its density isn't a constant of 0 or
+        # below, an animated one as it stands
+        thick = node.type == 'PRINCIPLED_VOLUME' and (isinstance(still := fold(unanimated(density)), tuple)
+            or numpy.max(still) > 0)
         if thick and (read := grid(node.inputs['Color Attribute'].default_value, 'color')):
             scatter = 'MULTIPLY', scatter, read  # Its scattering color times its grid of that name
         if node.type == 'PRINCIPLED_VOLUME':  # Absorbs what it does not scatter by the absorption color, not its root
@@ -3556,9 +3558,10 @@ def spanned(ob, matrix):
 def fluid(ob, own, frame, lattices):  # Of a gas domain or a volume object, spanned(), grids' names and how one is read
     if ob.type == 'VOLUME':
         ob.data.grids.load()
-        # Integer grids too, which Get Named Grid reads as float
-        return {None: own, 'fillers': [slot.material for slot in ob.material_slots], 'names': [g.name for g in
-            ob.data.grids if g.data_type in ('FLOAT', 'VECTOR_FLOAT', 'INT')],
+        # Its materials as Blender counts them, by its evaluated data: out of geometry nodes, their one. Of its grids the
+        # integer ones too, which Get Named Grid reads as float
+        return {None: own, 'fillers': [slot.material for slot in ob.material_slots][:len(ob.data.materials)],
+            'names': [g.name for g in ob.data.grids if g.data_type in ('FLOAT', 'VECTOR_FLOAT', 'INT')],
             'read': lambda name: volume_grid(ob, name, frame, lattices)}
     domain = next((m.domain_settings for m in ob.modifiers if m.type == 'FLUID' and m.fluid_type == 'DOMAIN'
         and m.domain_settings.domain_type == 'GAS'), None)
@@ -3695,7 +3698,8 @@ def divided(value, by):  # A volume's density or glow by a number above 0: withi
     inner = within(value)
     return inner[1] if inner and len(walked([inner[1]])) <= len(walked([value])) else ('DIVIDE', value, by)
 # Whether what fills a material reads a grid, a product with 0 folded as Blender's
-def reads_grid(filled): return any(e[0] == 'GRID' for e in walked(fold([*filled[10:13], filled[4], filled[16]])))
+def reads_grid(filled): return any(e[0] == 'GRID' for e in walked([fold(unanimated(e)) for e in (*filled[10:13],
+    filled[4], filled[16])]))
 # Of a volume object's material what fills it: its Volume output's, the default volume where none is linked
 def filler_of(material):
     output = material and material.node_tree.get_output_node('CYCLES')
