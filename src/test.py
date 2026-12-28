@@ -4444,6 +4444,17 @@ def volumed():  # Volume objects
     glowing.node_tree.links.new(none, lit.inputs['Density'])
     assert piped[2] == piped[3] == exported().requests.getvalue(), ('unread grid glowing', [len(bytes) for bytes in
         piped])
+    none.default_value = -1  # So too below 0, and keyed at 0 through a Math node
+    kept_dark, none.default_value = [exported().requests.getvalue()], 0
+    none.keyframe_insert('default_value', frame=alone.frame_current)
+    (twice := glowing.node_tree.nodes.new('ShaderNodeMath')).operation, twice.inputs[1].default_value = 'MULTIPLY', 2
+    glowing.node_tree.links.new(none, twice.inputs[0])
+    glowing.node_tree.links.new(twice.outputs[0], lit.inputs['Density'])
+    for lit.inputs['Emission Strength'].default_value in (0, 1):
+        kept_dark.append(exported().requests.getvalue())
+    assert kept_dark[0] == piped[2] and kept_dark[1] == kept_dark[2], ('unread grid glowing, below 0 or keyed',
+        [len(bytes) for bytes in kept_dark])
+    glowing.node_tree.animation_data_clear()
     lit = glowing.node_tree.nodes.new('ShaderNodeVolumeScatter')
     (by_grid := glowing.node_tree.nodes.new('ShaderNodeAttribute')).attribute_name = 'density'
     glowing.node_tree.links.new(lit.outputs[0], ends)
@@ -4461,8 +4472,12 @@ def volumed():  # Volume objects
     for fog.inputs['Density'].default_value in (0, 0.3): piped.append(exported().requests.getvalue())
     assert piped[6] != piped[7], ('grid of the second material', [len(bytes) for bytes in piped])
     bpy.data.objects.remove(pair)
-    plain.hide_render = False
-    assigned.inputs['Material'].default_value = unread
+    # The second kept by hand on an object whose geometry nodes set the first alone, it is no material of the volume's
+    plain.hide_render, assigned.inputs['Material'].default_value = False, unread
+    for material in (unread, glowing): plain.data.materials.append(material)
+    for fog.inputs['Density'].default_value in (0, 0.3): piped.append(exported().requests.getvalue())
+    assert piped[8] == piped[9], ('grid of a material by hand', [len(bytes) for bytes in piped])
+    plain.data.materials.clear()
     # In an open viewport it comes and goes with the grid's read, all exported each time as in a viewport opened anew
     made_of, sent = unread.node_tree, []
     (named := made_of.nodes.new('ShaderNodeAttribute')).attribute_name = 'density'
