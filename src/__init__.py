@@ -5350,7 +5350,7 @@ class Flex(bpy.types.RenderEngine):
                 return self.start(depsgraph, keeping, frame)
             read = {texel for code, texel, *_ in ops if NAMES[code & CODE][:5] in ('IMAGE', 'ALPHA')}  # The tables
             tables = {key: [] for key, entry in textures.items()
-                if not isinstance(key, (tuple, Bake)) and entry[0] in read}
+                if not isinstance(key, (tuple, Bake, Grid)) and entry[0] in read}
             # read, rebuilt from their evaluated nodes; their means, which the hints take, as the renderer has them
             means = {key: texture(SOURCES[key], {}, tables[key])[3] for key in tables}
             if any((means[key] != textures[key][3]).any() for key in tables):

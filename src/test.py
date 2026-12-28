@@ -3179,6 +3179,10 @@ def swapped(_):  # One of the scene's file and a library's of its name, each to 
     inner.objects.unlink(moving), outer.objects.unlink(namesake)
     inner.objects.link(namesake), outer.objects.link(moving)
 rough = beside.data.materials[0].node_tree.nodes['Principled BSDF'].inputs['Roughness']
+for name in ('Base Color', 'Emission Color'):  # Pictures, numbered from 0 apart from grids, so that one bears a grid's
+    (read := rough.id_data.nodes.new('ShaderNodeTexImage')).image = bpy.data.images.new(name, 4, 4)
+    rough.id_data.links.new(read.outputs[0], rough.node.inputs[name])
+rough.node.inputs['Emission Strength'].default_value = 1
 tank.location.x = -5
 source.parent = tank
 for body, kind in ((tank, 'DOMAIN'), (source, 'FLOW')): body.modifiers.new('fluid', 'FLUID').fluid_type = kind
