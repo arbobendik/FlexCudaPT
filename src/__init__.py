@@ -4263,6 +4263,14 @@ class Flex(bpy.types.RenderEngine):
         shaded = same and self.shape and len(updates) and not moved and all(not (geometric(update)
             or update.is_updated_transform and not camera(update) or isinstance(update.id, bpy.types.Image))
             for update in updates)
+        # A script's reload of an image, which Blender tells by its material or group alone, as a node moved, frees its
+        # pixels: all anew where its file isn't the one they were read from, by the time it was written then, unknown of
+        # those Blender had read before
+        written = lambda image: os.path.isfile(path := image.filepath_from_user()) and os.path.getmtime(path)
+        shaded = shaded and all(image.has_data or image.session_uid not in self.stamps or written(image)
+            == self.stamps[image.session_uid] for image in bpy.data.images)
+        stamps = {} if moved or shaded else {image.session_uid: vars(self).get('stamps', {}).get(image.session_uid)
+            if image.has_data else written(image) for image in bpy.data.images}
         self.visible, self.tints = None, tints  # Until piped: an export that raises exports anew next
         renewed = {update.id.original for update in updates}  # What Blender evaluated anew
         # The files of its materials' images, read ahead in threads, as Blender decodes one after another; Blender reads
@@ -5376,6 +5384,8 @@ class Flex(bpy.types.RenderEngine):
             self.visible, self.kept, self.placed = visible, recorded(), placed
             return
         self.shape, self.hairs = shape, [*HAIRS]
+        self.stamps = {key[0].session_uid: stamps[key[0].session_uid] for key in textures if isinstance(key, tuple)
+            and isinstance(key[0], bpy.types.Image)}
         self.shadowless = shadowless  # A lamp casting no shadow, which bidirectional tracing can't skip
         firsts = numpy.cumsum([0] + [count for _, count, _ in slots])
         self.slots = {i: (int(first), count, key) for (i, count, key), first in zip(slots, firsts)}

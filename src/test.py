@@ -9315,6 +9315,49 @@ for name in 'UV first', 'UV last', 'Generated first', 'Generated last':
     updating(lambda _, graph: kept.start(graph, True), lambda: setattr(shade.inputs['Roughness'], 'default_value', 0.3))
     assert kept.requests.getvalue()[:4] == struct.pack('<I', flex.STEPS), ('broken, a value', name)
 
+# Pictures a script reloads, told by their material alone, are piped anew once their files are others, though a value
+# moved between, one's reload came an update after another's or none came before; a reload of the same file, a node
+# labelled and a picture swapped out and deleted pipe the steps alone
+scene = opened('reloaded')
+shades, paths = zip(*((plane(f'reloaded {k}', k), f'{bpy.app.tempdir}reloaded {k}.png') for k in range(2)))
+def saved(red, *which):
+    for k in which:
+        made = bpy.data.images.new('saved', 4, 4)
+        made.pixels.foreach_set([red, 0, 0, 1] * 16)
+        made.filepath_raw, made.file_format = paths[k], 'PNG'
+        made.save(), bpy.data.images.remove(made)
+        os.utime(paths[k], (1e9 + 1e4 * red,) * 2)  # Another time, however soon it is written again
+saved(1, 0, 1)
+first, second = [shade.id_data.nodes.new('ShaderNodeTexImage') for shade in shades]
+for shade, node, path in zip(shades, (first, second), paths):
+    node.image, shade.inputs['Metallic'].default_value = bpy.data.images.load(path), 0.3
+    node.image.colorspace_settings.name = 'Non-Color'
+    shade.id_data.links.new(node.outputs['Color'], shade.inputs['Base Color'])
+kept = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)
+kept.start = lambda *given: Viewport.engine.start(kept, *given)
+bpy.context.view_layer.update(), kept.start(bpy.context.evaluated_depsgraph_get(), True)
+label = lambda name: lambda: setattr(first, 'label', name)
+value = lambda metal: lambda: setattr(shades[0].inputs['Metallic'], 'default_value', metal)
+def swapped():
+    gone, second.image = second.image, first.image
+    return gone
+for name, change, due, reds in (
+        ('first', lambda: (saved(0.8, 0), first.image.reload()), flex.SCENE, (0.8, 1)),
+        ('labelled', label('a'), flex.STEPS, (0.8, 1)),
+        ('written', lambda: (saved(0.6, 0, 1), value(0.1)()), flex.STEPS, (0.8, 1)),
+        ('one', lambda: first.image.reload(), flex.SCENE, (0.6, 1)),
+        ('other', lambda: second.image.reload(), flex.SCENE, (0.6, 0.6)),
+        ('again', label('b'), flex.STEPS, (0.6, 0.6)),
+        ('same', lambda: first.image.reload(), flex.STEPS, (0.6, 0.6)),
+        ('at once', lambda: (saved(0.4, 1), second.image.reload()), flex.SCENE, (0.6, 0.4)),
+        ('swapped', lambda: globals().update(gone=swapped()), flex.STEPS, (0.6, 0.4)),
+        ('deleted', lambda: (bpy.data.images.remove(gone), value(0.2)()), flex.STEPS, (0.6, 0.4))):
+    kept.requests = io.BytesIO()
+    updating(lambda _, graph: kept.start(graph, True), change)
+    sent = struct.unpack('<I', kept.requests.getvalue()[:4])[0]
+    held = [float(entry[3][0]) for key, entry in kept.shape[2].items() if isinstance(key, tuple)]
+    assert sent == due and numpy.allclose(held, reds, atol=0.01), ('reloaded', name, sent, held)
+
 # A leaf card, open and lit only from behind, passes at most a thousandth of what the same panel gives it from the front,
 # though its shading normals lean 15 degrees: a bounce arriving behind a shading normal keeps the face's sides
 scene = opened('leaf', (0, 0, 0))
