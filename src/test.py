@@ -6953,7 +6953,7 @@ lamps_pictured_lighting()
 # paths and ReSTIR. The lamp's ball of 1 cm would throw it 2 cm wide. A rough metal floor is held to the
 # mean of its own lit side. In the scene of 10 cm, whose lamp is 3 cm up, the ball is 0.3 of its distance: aimed at its
 # center its light is up to 1.025 of the point's, and rays that meet it by chance leave up to a hundredth in the shadow
-def lamps_sizeless(size, ways=('paths', 'restir', 'light paths'), devices=('OPTIX', 'VULKAN')):
+def lamps_sizeless(size, ways=('paths', 'restir'), devices=('OPTIX', 'VULKAN')):
     global scene
     kept, device, scene = scene, preferences.device, opened(f'sizeless {size}', sky=(0, 0, 0))
     scene.flex_samples, high = 256, size / 3
@@ -6994,8 +6994,8 @@ for size in (6, 1, 0.1): lamps_sizeless(size)
 
 # Over a matte floor a lamp less wide than its ball, or as wide or wider, gives each point its light by the inverse
 # square of the distance d from its center, softened by its own radius a alone, 1 / (d^2 + a^2), as a disk facing the
-# point does: near and far, by every way of tracing. The pictures' means stray under 0.5 %, or 3 times their noise
-def lamps_sizeless_ways(ways=('paths', 'restir', 'light paths'), devices=('OPTIX', 'VULKAN')):
+# point does: near and far, by paths and ReSTIR. The pictures' means stray under 0.5 %, or 3 times their noise
+def lamps_sizeless_ways(ways=('paths', 'restir'), devices=('OPTIX', 'VULKAN')):
     global scene
     kept, device, scene = scene, preferences.device, opened('sizeless ways', sky=(0, 0, 0))
     scene.flex_samples, scene.cycles.max_bounces = 256, 1
@@ -7028,9 +7028,9 @@ def lamps_sizeless_ways(ways=('paths', 'restir', 'light paths'), devices=('OPTIX
 lamps_sizeless_ways()
 
 # Near rough metal with nothing before it a lamp of less than 1 cm shines as its ball of 1 cm does, so no size steps:
-# from 1.2 to 5 of the ball's radii off, by every way of tracing, the pictures' means lie within 5 %, or 3 times their
+# from 1.2 to 5 of the ball's radii off, by paths and ReSTIR, the pictures' means lie within 5 %, or 3 times their
 # noise
-def lamps_sizeless_metal(ways=('paths', 'restir', 'light paths'), devices=('OPTIX', 'VULKAN')):
+def lamps_sizeless_metal(ways=('paths', 'restir'), devices=('OPTIX', 'VULKAN')):
     global scene
     kept, device, scene = scene, preferences.device, opened('sizeless metal', sky=(0, 0, 0))
     scene.flex_samples, scene.cycles.max_bounces = 256, 1
@@ -7059,6 +7059,93 @@ def lamps_sizeless_metal(ways=('paths', 'restir', 'light paths'), devices=('OPTI
                 way, apart, noise)
     flex.Flex.answer, preferences.device, scene = was, device, kept
 lamps_sizeless_metal()
+
+# A lamp under 1 cm that glass comes nearer to than 1 cm goes over as a ball of 1 cm does, to the byte, plain and soft;
+# one beside glass farther off, about it or hidden, or within something opaque, keeps its width, and so in a kept
+# viewport as the glass moves or its material changes. Where bidirectional tracing is asked every lamp goes over as its
+# ball, there and back as a fresh export
+def lamps_sizeless_glass():
+    global scene
+    kept, scene = scene, opened('sizeless glass', sky=(0, 0, 0))
+    lamp = add(bpy.data.lights.new('sizeless glass', 'POINT'), (0.3, 0, 1))
+    def fresh(size=0, bidirectional=0):  # What an export pipes of the lamp of that size
+        lamp.data.shadow_soft_size = size
+        bpy.context.view_layer.update()
+        exporter = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0, manifold=0,
+            bidirectional=bidirectional)
+        Viewport.engine.start(exporter, bpy.context.evaluated_depsgraph_get())
+        return exporter
+    def width(exporter): return 1 + min(exporter.lights[1][3], 0)
+    def bulb(name, radius, clear=1, off=(0, 0, 0)):
+        bsdf = shape(name, lambda bm: bmesh.ops.create_icosphere(bm, subdivisions=3, radius=radius), lamp.location)
+        bsdf.inputs['Transmission Weight'].default_value = clear
+        bpy.data.objects[name].location += Vector(off)
+        return bpy.data.objects[name], bsdf
+    for name, radius, clear, off, due in (('small', 5e-3, 1, 0, 1), ('wide', 0.03, 1, 0, 0), ('opaque', 5e-3, 0, 0, 0),
+            ('beside', 0.02, 1, 0.025, 1), ('off', 0.02, 1, 0.031, 0)):
+        body, _ = bulb(f'sizeless {name}', radius, clear, (off, 0, 0))
+        for lamp.data.use_soft_falloff in (False, True):
+            told = width(fresh()), width(fresh(5e-3))
+            assert told == ((1, 1) if due else (0, 0.5)), ('sizeless glass', name, lamp.data.use_soft_falloff, told)
+            same = fresh().requests.getvalue() == fresh(0.01).requests.getvalue()
+            assert same == bool(due), ('sizeless glass bytes', name, lamp.data.use_soft_falloff)
+        body.hide_render = True
+        assert width(fresh()) == 0, ('sizeless hidden glass', name)
+        bpy.data.objects.remove(body)
+    lamp.data.use_soft_falloff = False
+    # A cube whose faces lie 1.1 cm off, rounded to under 1 cm by its modifier; and an instance of it alone
+    bsdf = shape('sizeless cube', lambda bm: bmesh.ops.create_cube(bm, size=0.022), lamp.location)
+    bsdf.inputs['Transmission Weight'].default_value = 1
+    cube = bpy.data.objects['sizeless cube']
+    cubed = [width(fresh())]
+    cube.modifiers.new('round', 'SUBSURF').levels = 2
+    cubed.append(width(fresh()))
+    group = bpy.data.collections.new('sizeless group')
+    group.objects.link(cube), scene.collection.objects.unlink(cube)
+    cube.location = 0, 0, 0
+    cubed.append(width(fresh()))
+    holder = bpy.data.objects.new('sizeless holder', None)
+    holder.instance_type, holder.instance_collection, holder.location = 'COLLECTION', group, lamp.location
+    scene.collection.objects.link(holder)
+    cubed.append(width(fresh()))
+    assert cubed == [0, 1, 0, 1], ('sizeless glass shapes', cubed)
+    bpy.data.objects.remove(holder)
+    # In a kept viewport: the glass moved off and back, its material opaque and clear again, then bidirectional and back
+    body, bsdf = bulb('sizeless followed', 5e-3)
+    exporter = fresh()
+    exporter.start = lambda *given: Viewport.engine.start(exporter, *given)
+    glass, scened = bsdf.id_data, scene
+    def moved(x): body.location.x = x
+    def cleared(value): bsdf.inputs['Transmission Weight'].default_value = value
+    def asked(value): exporter.bidirectional = value
+    for change, value, what, due in ((moved, 1, body, 0), (moved, 0.3, body, 1), (cleared, 0, glass, 0), (cleared, 1,
+            glass, 1), (cleared, 0, glass, 0), (asked, 1, scened, 1), (asked, 0, scened, 0)):
+        change(value)
+        bpy.context.view_layer.update()
+        exporter.requests = io.BytesIO()
+        exporter.start(updated(bpy.context.evaluated_depsgraph_get(), what, is_updated_transform=what is body))
+        assert width(exporter) == due, ('sizeless glass followed', change.__name__, value, width(exporter))
+        assert exporter.requests.getvalue() == fresh(0, vars(exporter).get('bidirectional', 0)).requests.getvalue(), (
+            'sizeless glass anew', change.__name__, value)
+    # In an animation, as Blender reports it, the glass off, near and off again from frame to frame
+    cleared(1)
+    for frame, x in ((1, 1), (2, 0.3)):
+        body.location.x = x
+        body.keyframe_insert('location', index=0, frame=frame)
+    told = []
+    def framed(_, graph):
+        exporter.requests = io.BytesIO()
+        exporter.start(graph)
+        told.append(width(exporter))
+    bpy.app.handlers.frame_change_post.append(framed)
+    for frame in (1, 2, 1): scene.frame_set(frame)
+    bpy.app.handlers.frame_change_post.remove(framed)
+    assert told == [0, 1, 0], ('sizeless glass animated', told)
+    for soft in (False, True):
+        lamp.data.use_soft_falloff = soft
+        assert fresh(0, 1).requests.getvalue() == fresh(0.01).requests.getvalue(), ('sizeless bidirectional', soft)
+    scene = kept
+lamps_sizeless_glass()
 
 # A mirror beside a matte floor gives it the lamp's light once more, as from the lamp's image behind it, whatever the
 # lamp's size: rays that leave the floor and come off the mirror meet the lamp's ball and bring that light alone. By
