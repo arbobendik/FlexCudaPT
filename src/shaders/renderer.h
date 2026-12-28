@@ -75,7 +75,8 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
 // CUDA hand on for it alone; renderer.slang always does
 // SUNWARD, which no program takes, a scene with glass of a bent normal whose caustics are asked for but left to paths,
 // under a mapped sky: fog's paths aim at its sun through that glass; its texel the glass's IOR, as a float's bits
-// COAT_TINT a coat's tint that isn't white, without which a scene compiles none of a tint's ways through the coat;
+// COAT_TINT a coat of a tint that isn't white or over a part of the surface, without which a scene compiles none of
+// the two parts' own ways through the coat;
 // LAYERED what a surface's own coat and sheen pass of its emission toward the incoming direction, by FlexKernels
 // OVERLAP, which no program takes, a scene of volumes of no surface that overlap, whose media add
 struct Op { unsigned code; union { float3 value; struct { unsigned texel, width, height; }; }; };
