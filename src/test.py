@@ -1142,13 +1142,20 @@ hair = nodes.new('ShaderNodeBsdfHairPrincipled')
 fit = lambda x: ((((0.245 * x + 5.574) * x - 10.73) * x + 2.532) * x - 0.215) * x + 5.969  # As Cycles' source has it
 hair.parametrization, hair.inputs['Tint'].default_value = 'MELANIN', (1, 0.5, 0.25, 1)
 tint = numpy.array(hair.inputs['Tint'].default_value[:3])
-for melanin, redness, roughness in ((0.2, 0, 0.3), (0.5, 0.5, 0.5), (0.8, 1, 0.9)):
+strand, spread = (nodes.new('ShaderNodeValue').outputs[0] for _ in range(2))  # In place of its random number
+links.new(strand, hair.inputs['Random']), links.new(spread, hair.inputs['Random Color'])
+for melanin, redness, roughness, spread.default_value, strand.default_value in ((0.2, 0, 0.3, 0, 0), (0.5, 0.5, 0.5, 0,
+        1), (0.8, 1, 0.9, 0, 0.5), (0.8, 1, 0.9, 0.5, 0), (0.5, 0.5, 0.5, 1, 0.75), (0.8, 1, 0.9, 0.5, 1), (0.5, 0.5,
+        0.5, 2, 0.75), (0.5, 0.5, 0.5, -1, 0.75)):
     for name, value in (('Melanin', melanin), ('Melanin Redness', redness), ('Radial Roughness', roughness)):
         hair.inputs[name].default_value = value
     m, r, x = (hair.inputs[name].default_value for name in ('Melanin', 'Melanin Redness', 'Radial Roughness'))
+    m *= 1 + (2 * strand.default_value - 1) * min(max(spread.default_value, 0), 1)  # Varied before its logarithm
     sigma = -numpy.log(max(1 - m, 1e-4)) * ((1 - r) * numpy.array((0.506, 0.841, 1.653)) + r * numpy.array((0.343,
         0.733, 1.924))) + (numpy.log(tint) / fit(x)) ** 2
-    assert numpy.allclose(surface_of(hair)[1], numpy.exp(-2 * sigma)), ('hair by melanin', melanin)
+    assert numpy.allclose(surface_of(hair)[1], numpy.exp(-2 * sigma)), ('hair by melanin', melanin,
+        spread.default_value, strand.default_value, surface_of(hair)[1], numpy.exp(-2 * sigma))
+for name in ('Random', 'Random Color'): links.remove(hair.inputs[name].links[0])
 hair.parametrization = 'ABSORPTION'
 sigma = numpy.array(hair.inputs['Absorption Coefficient'].default_value)
 assert numpy.allclose(surface_of(hair)[1], numpy.exp(-2 * sigma)), 'hair by absorption'
