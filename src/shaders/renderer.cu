@@ -947,22 +947,7 @@ template <bool HOT = false SLOPED_KIND> __device__ SHADE_INLINE Surface shade(co
             if (--left > 0 && saved[SLOTS - 1].x == 0) op = back;
             break;
         CASE(CARRIED) *top++ = saved[SLOTS - 1 - op->texel]; break;
-        CASE(SPECULAR) break;
-        CASE(TRANSLUCENT) break;
-        CASE(SHEEN) break;
-        CASE(ANISOTROPIC) break;
-        CASE(PHASE) break;
-        CASE(VELVET) break;
-        CASE(TOON) break;
-        CASE(DISPERSION) break;
-        CASE(COAT) break;
-        CASE(SUBSURFACE) break;
-        CASE(DENSE) break;
-        CASE(ROUGH_GLASS) break;
-        CASE(METAL) break;
-        CASE(MIXED_METAL) break;
-        CASE(RAY_LENGTH) break;
-        CASE(CLOSURES) break;
+        IDLE_CASES
         CASE(HAIR) top[-1] = op_HAIR(x, top[-1]); break;
         CASE(UV) *top++ = op_UV(x); break;
         CASE(GENERATED) *top++ = op_GENERATED(x); break;
