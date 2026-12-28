@@ -5122,13 +5122,17 @@ class Flex(bpy.types.RenderEngine):
             rest = numpy.reshape(corners[bool(near):], (-1, 3))
             extents = numpy.min(rest, 0, initial=numpy.inf), numpy.max(rest, 0, initial=-numpy.inf), \
                 numpy.min(corners, 0), numpy.max(corners, 0)
-        if box:
-            rows[box] = shaded_row(box)
-        if box and not shaded:  # A margin past all it holds; its triangles in the world, generated points over it
-            low, high = extents[2:]
+        if box:  # A margin past all it holds, out to where its fog ends, which another extinction moves; a value may
+            # turn its medium's kind too, from constant to emitting
+            if shaded and not self.held: return self.start(depsgraph, keeping, frame)  # None as exported
+            rows[box], (low, high) = shaded_row(box), (extents or self.held)[2:]
             margin = BOX_MARGIN * max(numpy.linalg.norm(high - low), 1)
-            low, high = low - margin, high + margin
-            low, high = fog_box(thinned, low, high)
+            low, high = fog_box(thinned, low - margin, high + margin)
+            boxes = dict.fromkeys(('POSITION', 'OBJECT', 'GENERATED'), (low, high))
+            kind = medium(box, boxes)
+            if shaded and self.fog != (*low, *high, kind): return self.start(depsgraph, keeping, frame)
+            self.fog = *low, *high, kind
+        if box and not shaded:  # Its triangles in the world, generated points over it
             cube = bmesh.new()
             bmesh.ops.create_cube(cube, size=1, matrix=Matrix.LocRotScale(Vector((low + high) / 2), None,
                 Vector(high - low)))
@@ -5139,8 +5143,7 @@ class Flex(bpy.types.RenderEngine):
             cube.free()
             # Varying or emitting, tracked by its majorant cells as an object's; its generated points then the world's
             # own, as Blender's, and it the parent of the volumes in it, which leaving them enters
-            boxes = dict.fromkeys(('POSITION', 'OBJECT', 'GENERATED'), (low, high))
-            kind, i = medium(box, boxes), -2 ** 31  # Apart from the objects' indices and their strands'
+            i = -2 ** 31  # Apart from the objects' indices and their strands'
             media = (*(low + high) / 2, *(high - low) / 2), kind
             if kind:
                 media, centers[i] = ((0.5,) * 6, kind, *(sum(map(len, majorants)),) * (kind > 0)), ((low + high) / 2,
