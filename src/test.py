@@ -12122,6 +12122,11 @@ floor.color, tinted.inputs['IOR'].default_value = (0.25, 0.5, 0.75, 1), 1.7
 sent = piped(floor, material)
 assert sent[:4] == struct.pack('<I', flex.UPDATE) and struct.pack('<5f', *floor.color, 0) in sent, 'kept color'
 assert piped(material)[:4] == struct.pack('<I', flex.STEPS), 'kept color as last piped'
+# A mesh without triangles, whose number is the next one's, isn't named as it moves: it took the next object with it
+bare = add(bpy.data.meshes.new('looks bare'), (0, 0, 0))
+piped(bare)
+bare.location.z = 5
+assert piped(bare, moved=True) == struct.pack('<3I', flex.UPDATE, 0, 0), 'kept bare'
 
 # An area lamp scaled spreads its watts over its new area, a radiance its program holds: its rows, then the steps, while
 # one that moved or turned alone pipes its rows; as the exporter itself pipes the steps, by a start of their own
