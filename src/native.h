@@ -56,12 +56,12 @@ inline std::vector<unsigned> chooseNative(const std::vector<Op>& ops, const std:
 // o its fields); a step without an entry leaves its program to the interpreter
 struct Emitter { unsigned code; const char* name; char kind; int pops; const char* lead; };
 #define E(code, kind, pops, lead) {code, #code, kind, pops, lead}
-constexpr Emitter EMITTERS[] = {E(PUSH, 'p', 0, ""), E(STORE, 's', 0, ""), E(LOAD, 'l', 0, ""), E(SHIFT, 'h', 0, ""),
+constexpr Emitter EMITTERS[] = {E(PUSH, 'p', 0, ""), E(LOAD, 'l', 0, ""), E(SHIFT, 'h', 0, ""),
     E(SHIFTED, 'H', 0, ""), E(CAMERA_POINT, 'c', 0, ""), E(WINDOW, 'c', 0, ""),
     E(SPECULAR, 'm', 0, ""), E(TRANSLUCENT, 'm', 0, ""), E(SHEEN, 'm', 0, ""), E(ANISOTROPIC, 'm', 0, ""),
     E(PHASE, 'm', 0, ""), E(VELVET, 'm', 0, ""), E(TOON, 'm', 0, ""), E(DISPERSION, 'm', 0, ""), E(COAT, 'm', 0, ""),
     E(CLOSURES, 'm', 0, ""), E(DENSE, 'm', 0, ""), E(ROUGH_GLASS, 'm', 0, ""), E(METAL, 'm', 0, ""),
-    E(RAY_LENGTH, 'm', 0, ""), E(ROUGH_DIFFUSE, 'm', 0, ""),
+    E(MIXED_METAL, 'm', 0, ""), E(RAY_LENGTH, 'm', 0, ""), E(ROUGH_DIFFUSE, 'm', 0, ""),
     E(UV, 'f', 0, "x"), E(GENERATED, 'f', 0, "x"), E(OBJECT, 'f', 0, "x"), E(VERTEX_COLOR, 'f', 0, "x"),
     E(SUBSURFACE, 'm', 0, ""),
     E(VERTEX_ALPHA, 'f', 0, "x"), E(NORMAL, 'f', 0, "x"), E(POSITION, 'f', 0, "x"), E(INCOMING, 'f', 0, "x"),
@@ -107,7 +107,6 @@ inline std::string nativeProgram(const std::vector<Op>& ops, unsigned start, boo
         const std::string own = "o[" + std::to_string(end - start) + "]";
         if (code == ROUGH_DIFFUSE) rough = stack.back() + ".y";
         if (e->kind == 'p') stack.push_back(own + ".value");
-        else if (e->kind == 's') saved[ops[end].texel] = stack.back();
         else if (e->kind == 'l' && saved[ops[end].texel].empty()) return {};
         else if (e->kind == 'l') stack.push_back(saved[ops[end].texel]);
         else if (e->kind == 'h') body += "    op_SHIFT(x, " + stack.back() + ");\n";
