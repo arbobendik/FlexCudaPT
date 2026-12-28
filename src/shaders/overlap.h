@@ -5,7 +5,7 @@ SH_HOOKED float SH_HOOK(Majorant, majorant)(SH_U32 filling) {
     if (!several(filling)) return majorantOf(filling);
     float sum = 0;
     bool exact = true;  // Negative as one's own, where all are constant
-    for (SH_U32 k = 0; k < 31; ++k)
+    for (SH_U32 k = 0; past(filling, k); ++k)
         if ((filling >> k & 1) != 0) {
             const float one = majorantOf(member(SH_HOOKING, k));
             sum += SH_ABS(one), exact = exact && one < 0;
@@ -19,7 +19,7 @@ SH_HOOKED float SH_HOOK(MajorantCell, majorantCell)(SH_U32 filling, SH_U32 cell)
     if (!several(filling)) return cellOf(filling, cell);
     const SH_U32 most = first(filling);
     float sum = cellOf(member(SH_HOOKING, most), cell);
-    for (SH_U32 k = most + 1; k < 31; ++k)
+    for (SH_U32 k = most + 1; past(filling, k); ++k)
         if ((filling >> k & 1) != 0) sum += SH_ABS(majorantOf(member(SH_HOOKING, k)));
     return sum;
 }
@@ -34,7 +34,7 @@ SH_HOOKED Medium held(SH_U32 key, float3 p, float3 dir, SH_CREF(Ray) ray, SH_INO
 SH_HOOKED Medium summed(SH_U32 filling, float3 p, float3 dir, SH_CREF(Ray) ray, SH_INOUT(float3) glow) {
     Medium sum = NO_MEDIUM;
     glow = SH_F3(0, 0, 0);
-    for (SH_U32 k = 0; k < 31; ++k)
+    for (SH_U32 k = 0; past(filling, k); ++k)
         if ((filling >> k & 1) != 0) {
             float3 lit = SH_F3(0, 0, 0);
             const Medium one = held(member(SH_HOOKING, k), p, dir, ray, lit);
@@ -51,7 +51,7 @@ SH_HOOKED Medium met(SH_U32 filling, float3 p, float3 dir, SH_CREF(Ray) ray, flo
     const SH_U32 most = first(filling);
     SH_U32 one = most;
     float left = u * bound, own = bound;
-    for (SH_U32 k = most + 1; k < 31 && one == most; ++k)
+    for (SH_U32 k = most + 1; past(filling, k) && one == most; ++k)
         if ((filling >> k & 1) != 0) {
             const float next = SH_ABS(majorantOf(member(SH_HOOKING, k)));
             if (left < next) one = k, own = next;
