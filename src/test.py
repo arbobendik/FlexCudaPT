@@ -9437,6 +9437,52 @@ for kind, name in [(kind, name) for kind in ('HOSEK_WILKIE', 'MULTIPLE_SCATTERIN
     assert numpy.array_equal(flex.bounds(('IMAGE_LINEAR', ('UV',), heaven), {}, {}), (texels.min(0), texels.max(0))), \
         ('sky bounds', kind)
 
+# A sky in a material with nothing linked to its vector, or under a sun disc, which takes that input away even linked, is
+# read at the generated point, so an object keeps its colors as it moves; so by a vector linked. Within 2 % of Cycles'
+# where that point's length is 1, elsewhere of Cycles' by its direction linked, as Flex and EEVEE go by that alone where
+# Cycles takes its height as it is. The world's is read along the ray, in a group too
+for kind, disc, linked in (('HOSEK_WILKIE', False, False), ('MULTIPLE_SCATTERING', False, False), ('MULTIPLE_SCATTERING',
+        True, False), ('MULTIPLE_SCATTERING', True, True), ('HOSEK_WILKIE', False, True), ('MULTIPLE_SCATTERING', False,
+        True)):
+    scene = opened(f'sky {kind} {disc} {linked}', (0, 0, 0))
+    tree = shape(scene.name, lambda bm: bmesh.ops.create_grid(bm, size=1, calc_uvs=True), (0, 0, 0)).id_data
+    heaven, guide, own, led, aim, place, unit = map(tree.nodes.new, ('ShaderNodeTexSky', 'ShaderNodeTexSky',
+        'ShaderNodeEmission', 'ShaderNodeEmission', 'ShaderNodeCombineXYZ', 'ShaderNodeTexCoord', 'ShaderNodeVectorMath'))
+    heaven.sky_type = guide.sky_type = kind
+    heaven.sun_disc, guide.sun_disc, unit.operation = False, False, 'NORMALIZE'
+    aim.inputs['X'].default_value, aim.inputs['Z'].default_value = 0.6, 0.8
+    if linked: tree.links.new(aim.outputs[0], heaven.inputs['Vector'])
+    heaven.sun_disc = disc
+    tree.links.new(aim.outputs[0] if linked and not disc else place.outputs['Generated'], unit.inputs[0])
+    tree.links.new(unit.outputs[0], guide.inputs['Vector'])
+    for sky, glow in (heaven, own), (guide, led): tree.links.new(sky.outputs[0], glow.inputs['Color'])
+    scene.camera = add(bpy.data.cameras.new(scene.name), (0, 0, 0))
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 0.01
+    scene.render.resolution_x = scene.render.resolution_y = 4
+    scene.render.engine, scene.cycles.samples, scene.cycles.use_denoising = 'CYCLES', 4, False
+    for at in (3, 1, 2), (-1, 4, 0.5):
+        for x, y in (0.6, 0.39 ** 0.5), (0.85, 0.0275 ** 0.5), (0.2, 0.3), (0.9, 0.8):
+            seen, long = Vector(at) + Vector((2 * x - 1, 2 * y - 1, 0)), abs(x * x + y * y - 0.75) > 1e-6
+            bpy.data.objects[scene.name].location, scene.camera.location = at, seen + Vector((0, 0, 1))
+            tree.links.new((led if long else own).outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+            read = flex.resolve(own.inputs['Color'])
+            for leaf, point in ('GENERATED', (x, y, 0.5)), ('POSITION', seen):
+                read = flex.moved_to(read, numpy.array(point), {}, leaf)
+            ours, due = (color @ (0.2126, 0.7152, 0.0722) for color in (flex.shaded(read, numpy.zeros((1, 2)),
+                {None: None}, {})[0], render(size=4).mean((0, 1))))
+            print('SKY IN A MATERIAL', kind, disc, linked, at, (x, y), long, ours, 'due', due, flush=True)
+            assert abs(ours / due - 1) < 0.02, ('sky in a material', kind, disc, linked, at, (x, y), long, ours, due)
+inner, world = bpy.data.node_groups.new('sky', 'ShaderNodeTree'), scene.world.node_tree
+inner.interface.new_socket('Color', in_out='OUTPUT', socket_type='NodeSocketColor')
+inner.links.new(inner.nodes.new('ShaderNodeTexSky').outputs[0], inner.nodes.new('NodeGroupOutput').inputs[0])
+(grouped := world.nodes.new('ShaderNodeGroup')).node_tree = inner
+for source in world.nodes.new('ShaderNodeTexSky'), grouped:
+    world.links.new(source.outputs[0], world.nodes['Background'].inputs['Color'])
+    exported()
+    leaves = {e[0] for e in flex.walked([flex.endless(bpy.context.evaluated_depsgraph_get().scene_eval.world.node_tree
+        .get_output_node('CYCLES').inputs['Surface'])[4]])}
+    assert 'POSITION' in leaves and 'GENERATED' not in leaves, ('sky in the world', source.type, leaves)
+
 # A leaf card, open and lit only from behind, passes at most a thousandth of what the same panel gives it from the front,
 # though its shading normals lean 15 degrees: a bounce arriving behind a shading normal keeps the face's sides
 scene = opened('leaf', (0, 0, 0))
