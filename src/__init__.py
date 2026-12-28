@@ -4935,10 +4935,17 @@ class Flex(bpy.types.RenderEngine):
             GRIDS.clear()
             record(i, instance, ob, entry, media)
         if holds and not corners: corners.append(Vector())  # The world's volume alone: a box about the origin
+        # Of the box, the extent of what it holds but the camera's near plane's center, and its own (both before its
+        # margin): a camera that moves that center within the first leaves the box as it is
+        extents = None
+        if holds and not shaded:
+            rest = numpy.reshape(corners[bool(near):], (-1, 3))
+            extents = numpy.min(rest, 0, initial=numpy.inf), numpy.max(rest, 0, initial=-numpy.inf), \
+                numpy.min(corners, 0), numpy.max(corners, 0)
         if box:
             rows[box] = shaded_row(box)
         if box and not shaded:  # A margin past all it holds; its triangles in the world, generated points over it
-            low, high = numpy.min(corners, 0), numpy.max(corners, 0)
+            low, high = extents[2:]
             margin = BOX_MARGIN * max(numpy.linalg.norm(high - low), 1)
             low, high = low - margin, high + margin
             low, high = fog_box(thinned, low, high)
@@ -4972,9 +4979,8 @@ class Flex(bpy.types.RenderEngine):
         # Update on stdin: slot count; per slot its first triangle and triangle count, then its arrays as in a scene, its
         # object's info and its transform's rows and adjugate; then the lamps moved: their count, each its number, rows
         if moved:
-            bounds_now = holds and (numpy.min(corners, 0), numpy.max(corners, 0))
             if varying or not all(self.slots.get(i, ())[1:] == (count, key) for i, count, key in slots) or holds and \
-                    not all(map(numpy.array_equal, bounds_now, self.held[2:])):  # Or the world's box is another
+                    not all(map(numpy.array_equal, extents[2:], self.held[2:])):  # Or the world's box is another
                 return self.start(depsgraph, keeping, frame)
             self.volumes.update(volumes)
             if not set(named) <= set(self.named): return self.start(depsgraph, keeping, frame)  # A new lamp
@@ -4985,10 +4991,7 @@ class Flex(bpy.types.RenderEngine):
                 instances[k][3][:21].astype('f'))), struct.pack('<I', len(moves)),
                 *(struct.pack('<I', j) + numpy.array(rows, 'f').tobytes() for j, rows in moves.items())))
             for j, rows in moves.items(): self.lights[4 * j:4 * j + 4] = rows
-            self.visible = visible
-            if holds:
-                rest = numpy.reshape(corners[bool(near):], (-1, 3))
-                self.held = numpy.min(rest, 0, initial=numpy.inf), numpy.max(rest, 0, initial=-numpy.inf), *bounds_now
+            self.visible, self.held = visible, extents
             if retags or swung: self.start(types.SimpleNamespace(scene_eval=depsgraph.scene_eval, scene=depsgraph.scene,
                 mode=depsgraph.mode, object_instances=depsgraph.object_instances, updates=[*retags, *swung],
                 view_layer=getattr(depsgraph, 'view_layer', None)), keeping, frame)
@@ -5144,12 +5147,7 @@ class Flex(bpy.types.RenderEngine):
         self.parents = {i: parent for i in centers if (parent := parent_of(i, centers, volumes, lone)) is not None}
         for i, parent in self.parents.items():
             instances[index[i]][3][-1:] = numpy.array([self.slots[parent][0] + volumes[parent][1]], 'u4').view('f')
-        # Of the box, the extent of what it holds but the camera's near plane's center, and its own (both before its
-        # margin): a camera that moves that center within the first leaves the box as it is
-        rest = numpy.reshape(corners[bool(box and near):], (-1, 3))
-        self.held = box and (numpy.min(rest, 0, initial=numpy.inf), numpy.max(rest, 0, initial=-numpy.inf),
-            numpy.min(corners, 0), numpy.max(corners, 0))
-        self.cuts, self.placed, self.piped = cuts, placed, piped
+        self.held, self.cuts, self.placed, self.piped = extents, cuts, placed, piped
         materials = numpy.concatenate(materials)
         # Scene on stdin: triangle, step, texel, baked texel and bake counts, the steps of the materials' programs and
         # the texels only bakes read, mesh triangle, instance and image counts; the steps of 4 integers, first, as the
