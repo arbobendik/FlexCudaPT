@@ -3938,7 +3938,8 @@ class Flex(bpy.types.RenderEngine):
         # a sky's light samples may reach
         self.kept = {}  # Of the scene last piped, the rows a later export may take again, by their keys
         self.cuts, self.placed, self.piped = {}, [], 0  # Of the scene last piped: what each row was cut over, each
-        # unit's place (first texel of tiles, key, texture, program's hint and steps, value); texels piped before bakes
+        # unit's place (first texel of tiles, key, texture, program's hint and steps, value, its tables' values), as
+        # updates of values have changed them since; texels piped before bakes
         self.texture = None  # The viewport's view as last traced
         self.memory = (0, 0)  # Renderer allocations: used and peak in MiB
         self.regenerated = 0  # The view's samples the renderer ran in regenerating launches, as last answered
@@ -4288,17 +4289,21 @@ class Flex(bpy.types.RenderEngine):
             source = expression  # Over the UVs, as a read whose point it is sees through it to its mip level
             if domain:  # Over UV space the texels' own UVs, the bake pass baking texel by texel
                 expression = moved_to(expression, ('ADD', ('MULTIPLY', ('UV',), domain[1]), domain[0]), {})
-            # In an update of values the last export's unit, its steps and value again unless its expression changed;
-            # its steps and hint among the bakes'
+            # In an update of values the last export's unit, its steps and value again unless its expression changed or
+            # what its tables hold, whose nodes its key names alone; its steps and hint among the bakes'
+            ramps = [step[-1] for step in walked([expression]) if step[0] in READS and not isinstance(step[-1],
+                ImageRead)]
+            values = [numpy.array(table(ramp), 'f').tobytes() for ramp in ramps]
             (ops, hints), outer = aside, (ops, hints)
-            tile, last, units[key], steps, value = places[len(bakes)] if len(bakes) < len(places) else (
-                sum(map(len, texels)) // 4, None, Bake(), None, None)
+            tile, last, units[key], steps, value, read = places[len(bakes)] if len(bakes) < len(places) else (
+                sum(map(len, texels)) // 4, None, Bake(), None, None, None)
             units[key].source = source
             ops.append((0, tile, len(tiles), 0))
             tilings[tile] = tiles.astype('u4').view('f').ravel()  # Its own, though another's empty list starts there
             texels.append(tilings[tile])
             ops.append((0, baked[0], size[0], size[1] | 1 << 28))
-            if last == key:
+            if last == key and read == values:
+                for ramp in ramps: texture(ramp, textures, texels)  # Read from now, as Blender freed the last's nodes
                 hints[len(ops)] = steps[0]
                 bakes.append(len(ops))
                 ops.extend(steps[1])
@@ -4306,7 +4311,7 @@ class Flex(bpy.types.RenderEngine):
                 bakes.append(program([GRAY[0], expression, *GRAY[2:]], cut=False)[1])
                 value = triple(emit(expression, [], textures, texels, set(), {}))
                 if last: again.append(bakes[-1])
-            placed.append((tile, key, units[key], (hints[bakes[-1]], ops[bakes[-1]:]), value))
+            placed.append((tile, key, units[key], (hints[bakes[-1]], ops[bakes[-1]:]), value, values))
             current['made'].append(bakes[-1])
             textures[units[key]] = (baked[0], size[0], size[1] | 1 << 28 | bool(domain and domain[3]) << 29,
                 numpy.array((*value, 1)))
@@ -5103,8 +5108,8 @@ class Flex(bpy.types.RenderEngine):
                     else (code, texel, width, height)
                     for code, texel, width, height in ops]
             ops[:], aside[0][:] = relocated(ops), relocated(aside[0])
-            placed = [(at[tile][0], key, unit, (hint, relocated(steps)), value)
-                for tile, key, unit, (hint, steps), value in placed]
+            placed = [(at[tile][0], key, unit, (hint, relocated(steps)), *rest)
+                for tile, key, unit, (hint, steps), *rest in placed]
             textures.update({key: (*at[entry[0]][:1], entry[1], entry[2] | at[entry[0]][1] << 30 | form(entry[0]),
                 entry[3])
                 for key, entry in textures.items() if not isinstance(key, Bake)})
@@ -5173,7 +5178,7 @@ class Flex(bpy.types.RenderEngine):
                 width, data in tables for part in (struct.pack('<2I', first, width), *data)), struct.pack('<2I', 0, 0),
                 numpy.array([*hints.items(), (2 ** 32 - 1, 0)], 'u4, f4'), struct.pack('<I', len(again)),
                 numpy.array(again, 'I'), struct.pack('<2I', *regrid)))
-            self.visible, self.kept = visible, recorded(None)
+            self.visible, self.kept, self.placed = visible, recorded(None), placed
             return
         self.shape, self.hairs = shape, [*HAIRS]
         self.shadowless = shadowless  # A lamp casting no shadow, which bidirectional tracing can't skip
