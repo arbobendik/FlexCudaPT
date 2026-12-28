@@ -51,6 +51,34 @@ extern "C" __global__ void join(const float4* sums, const float4* partings, cons
         share)), __fadd_rn(sum.z, __fmul_rn(own.z, share)), sum.w) : sum;
     if (clear) light[i].w = __fsub_rn(done, clear[i]);
 }
+// OptiX's denoiser takes a channel below 0 for 0, which brightens a picture past dispersive glass by all that lies
+// there: light taken off where colours part, and a wavelength's own colour, outside sRGB. So the light of a tile of
+// side x side pixels pays what is below 0 in it first, each channel its own and in proportion, but no pixel more than
+// SETTLED of its light, as one speck may lie further below 0 than all about it above: the rest stays below 0, and the
+// tile's sums as they were. An infinite number or none at all neither owes nor pays
+constexpr float SETTLED = 0.15f; // Under half a pixel's light in all four sizes of tiles, 1 - (1 - SETTLED)^4 = 0.48
+extern "C" __global__ void settle(float4* light, unsigned width, unsigned height, unsigned side) {
+    const unsigned across = (width + side - 1) / side, i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= across * ((height + side - 1) / side)) return;
+    const unsigned left = i % across * side, top = i / across * side;
+    const unsigned right = min(left + side, width), bottom = min(top + side, height);
+    const auto finite = [](float c) { return fabsf(c) <= 3.4028234e38f; };
+    float above[3]{}, below[3]{};
+    for (unsigned y = top; y < bottom; ++y) for (unsigned x = left; x < right; ++x) for (unsigned k = 0; k < 3; ++k) {
+        const float c = (&light[y * width + x].x)[k];
+        if (finite(c)) (c > 0 ? above : below)[k] += fabsf(c);
+    }
+    if (!(below[0] > 0 || below[1] > 0 || below[2] > 0)) return;
+    for (unsigned k = 0; k < 3; ++k) {
+        const float most = SETTLED * above[k], paid = fminf(below[k], most);
+        if (!(paid > 0 && finite(paid))) continue;
+        const float gives = 1 - paid / above[k], owes = 1 - paid / below[k];
+        for (unsigned y = top; y < bottom; ++y) for (unsigned x = left; x < right; ++x) {
+            float& c = (&light[y * width + x].x)[k];
+            if (finite(c)) c *= c < 0 ? owes : gives;
+        }
+    }
+}
 // The view's running sums, n numbers, added to its whole ones and begun anew with what that addition rounded off; but its
 // first surface's depth, told once: each fourth number of the passes' plane, which begins at depths and ends at ends
 extern "C" __global__ void fold(float* sums, float* whole, size_t n, size_t depths, size_t ends) {

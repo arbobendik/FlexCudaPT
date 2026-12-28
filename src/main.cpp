@@ -1092,6 +1092,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     CHECK(cuModuleGetFunction(&gather, gatherModule, "gather"));
     CHECK(cuModuleGetFunction(&folds, gatherModule, "fold"));
     CHECK(cuModuleGetFunction(&joins, gatherModule, "join"));
+    CUfunction settle; // A picture's light below 0, paid by the light near it before it is denoised
+    CHECK(cuModuleGetFunction(&settle, gatherModule, "settle"));
     CUdeviceptr gatherPartings; // Where it finds the partings' sums, none without dispersive glass
     CHECK(cuModuleGetGlobal(&gatherPartings, nullptr, gatherModule, "gatherPartings"));
     CHECK(cuModuleGetGlobal(&passScene, nullptr, gatherModule, "gatherScene"));
@@ -2386,6 +2388,14 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 CHECK(cuMemsetD32((CUdeviceptr)scene.trust, 0, pixels));
                 if (view.settings.denoise == 3) CHECK(cuMemsetD32((CUdeviceptr)scene.specularFlow, 0, 2 * pixels));
             }
+#ifndef VK_VERSION_1_0
+            if (parted && view.settings.denoise < 3) for (unsigned side = 2; side <= 16; side *= 2) {
+                const unsigned tiles = (view.width + side - 1) / side * ((view.height + side - 1) / side);
+                void* const arguments[] = {&scene.mean, &view.width, &view.height, &side};
+                CHECK(cuLaunchKernel(settle, (tiles + 255) / 256, 1, 1, 256, 1, 1, 0, nullptr, (void**)arguments,
+                    nullptr));
+            }
+#endif
             const auto image = [&](CUdeviceptr data, unsigned bytes, OptixPixelFormat format) {
                 return OptixImage2D{data, view.width, view.height, view.width * bytes, bytes, format}; };
             const unsigned stride = sizes.internalGuideLayerPixelSizeInBytes;
