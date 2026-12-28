@@ -7906,6 +7906,58 @@ for preferences.device in ('OPTIX', 'VULKAN'):
         # To rounding: the kept engine may run the native tier, which differs from the special by fmad's rounding alone
         assert numpy.mean(numpy.abs(kept - anew()) > 1e-3) < 0.005, ('kept export', name)
 preferences.device = device
+# A mesh takes no room for the UVs, colors, tangents and points in its object it lacks or has as its vertices: 156 bytes
+# of a triangle's 424 beside its acceleration structure's, 65 on OptiX (vertices, normals and generated points 108, its
+# pass and material 24, and as this mesh glows its trail and light nodes 136). Read all the same they are zeros, and its
+# points its vertices, by formula; and once a kept engine's mesh has them, or bends, or one that fills a volume moves,
+# it renders what one anew does
+scene = opened('lacking', (0, 0, 0))
+scene.camera = add(bpy.data.cameras.new('lacking'), (0, 0, 3))
+scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 2
+scene.flex_samples, scene.flex_denoise, scene.flex_restir, scene.cycles.max_bounces = 4, False, False, 0
+def telling(name, location, create, **extent):  # Glowing by its points in its object, UVs and colors, zeros at first
+    tree = shape(name, lambda bm: create(bm, matrix=Matrix.Translation((0.4, 0.4, 0)), **extent), location).id_data
+    told = bpy.data.meshes[name].color_attributes.new('told', 'FLOAT_COLOR', 'CORNER').data
+    told.foreach_set('color', [0.0] * 4 * len(told))  # White as Blender makes them
+    points, uvs, colors, both, total, glow, fog = (tree.nodes.new(f'ShaderNode{kind}') for kind in ('TexCoord', 'UVMap',
+        'VertexColor', 'VectorMath', 'VectorMath', 'Emission', 'VolumeAbsorption'))
+    colors.layer_name, out = 'told', tree.nodes['Material Output'].inputs
+    for output, input in ((points.outputs['Object'], both.inputs[0]), (uvs.outputs[0], both.inputs[1]), (
+            both.outputs[0], total.inputs[0]), (colors.outputs[0], total.inputs[1]), (total.outputs[0], glow.inputs[0]),
+            (glow.outputs[0], out['Surface']), *((fog.outputs[0], out['Volume']),) * (name == 'filled')):
+        tree.links.new(output, input)
+    return bpy.data.objects[name]
+sheet, fine, filled = telling('told', (-0.9, 0.1, 0), bmesh.ops.create_grid, size=0.4), telling('fine', (0.1, 0.1, 0),
+    bmesh.ops.create_grid, x_segments=300, y_segments=300, size=0.4), telling('filled', (-0.9, -0.9, 0),
+    bmesh.ops.create_cube, size=0.8)
+sheet.shape_key_add(name='basis'), sheet.shape_key_add(name='bent')
+for point in sheet.data.shape_keys.key_blocks['bent'].data: point.co.x /= 2
+used, answer = [], flex.Flex.answer
+flex.Flex.answer = lambda self, *given: (answer(self, *given), used.append(self.memory[0]))[0]
+x, y = numpy.meshgrid(*[(numpy.arange(SIZE) + 0.5) / SIZE * 2 - 1] * 2)
+for preferences.device in ('OPTIX', 'VULKAN'):
+    for name, u, blue, bent, low in (('made', 0, 0, 0, -0.9), ('gained', 0.125, 0.5, 0, -0.9), ('bent', 0.125, 0.5, 1,
+            -0.9), ('moved', 0.125, 0.5, 1, -0.8)):
+        if name != 'made': render()  # The engine kept for the edit
+        for loop, color in zip(sheet.data.uv_layers[0].uv, sheet.data.color_attributes[0].data) if not bent else ():
+            loop.vector, color.color = (u, 0), (0, 0, blue, blue)
+        if name != 'moved': sheet.data.shape_keys.key_blocks['bent'].value = bent  # Its mesh's data too: a scene anew
+        filled.location.y = low
+        kinds[:], flex.Flex.start, scene.render.use_persistent_data = [], tapped, True
+        kept, due = render(), numpy.zeros((SIZE, SIZE, 3))
+        flex.Flex.start = start
+        for left, bottom, width, more in (-0.9, 0.1, 0.8 - 0.4 * bent, (u, 0, blue)), (0.1, 0.1, 0.8, (0, 0, 0)), (
+                -0.9, low, 0.8, (0, 0, 0.4)):  # The box's near face 0.4 above its center
+            inside = (abs(x - left - width / 2) < width / 2 - 2 / SIZE) & (abs(y - bottom - 0.4) < 0.4 - 2 / SIZE)
+            due[inside] = numpy.stack((x - left, y - bottom, 0 * x), -1)[inside] + more
+        off = numpy.abs(kept - due)[due.any(-1)].max()
+        print('LACKING', preferences.device, name, 'kinds', kinds, 'off its due at most', off, flush=True)
+        assert off < 0.03 and numpy.array_equal(kept, anew()) and kinds == [flex.UPDATE if name == 'moved' else
+            flex.SCENE], ('corners a mesh lacks', preferences.device, name, kinds, float(off))
+    rooms = [(anew(), used[-1])[1] for fine.hide_render in (True, False)]
+    print('LACKING', preferences.device, 'bytes', each := (rooms[1] - rooms[0]) * 2 ** 20 / 180000, flush=True)
+    assert each < 410, ('bytes a triangle of a mesh that lacks corners', preferences.device, each)
+preferences.device, flex.Flex.answer, scene.render.use_persistent_data = device, answer, False
 scene.render.use_persistent_data = False
 # A camera moved, its lens changed with it, adds no step to a value edited in the same update: a kept export pipes the
 # steps, not the scene
