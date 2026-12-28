@@ -190,7 +190,7 @@ static __device__ __noinline__ FKSurface fcptLightSurfaceAt(FKHit hit, float3 po
     if (hit.is_point_light) {  // A lamp's, its emission alone
         FKSurface lamp{};
         lamp.material.emissive = fcptCalculatePointLightContrib(hit.instance_index, dir, depth + 1, LOBE_SAMPLED,
-            length);
+            length, point);
         lamp.random_state = random_state;
         return lamp;
     }
@@ -771,10 +771,23 @@ static __device__ FKLight fcptLight(unsigned index) {
 static __device__ float4 fcptLightShape(unsigned index, unsigned row) { return hookScene().lamps[4 * index + 1 + row]; }
 static __device__ float fcptLightSpread(unsigned index) { return hookScene().lamps[4 * index + 3].w; }
 static __device__ unsigned fcptTriangleOffset(unsigned instance) { return hookScene().instances[instance].first; }
-static __device__ __noinline__ float3 fcptCalculatePointLightContrib(unsigned index, float3 dir, unsigned depth,
-    unsigned lobe, float length) {  // A lamp's, by its program, as the world's, kept out of the walk's hit path; none
-    if (!used(LAMP)) return make_float3(0, 0, 0); // compiled where the scene has no lamp
+// A lamp's, by its program, as the world's, kept out of the walk's hit path; none compiled where the scene has no lamp
+static __device__ __noinline__ float3 lampAlong(unsigned index, float3 dir, unsigned depth, unsigned lobe,
+    float length) {
+    if (!used(LAMP)) return make_float3(0, 0, 0);
     return environment(hookScene(), dir, Ray{lobe == LOBE_NONE, false, lobe, float(depth), length}, 1 + index);
+}
+static __device__ __noinline__ float3 lampAt(unsigned index, float3 dir, unsigned depth, unsigned lobe, float length,
+    float3 point) {
+    if (!used(LAMP)) return make_float3(0, 0, 0);
+    return shed(hookScene(), dir, Ray{lobe == LOBE_NONE, false, lobe, float(depth), length}, 1 + index, point);
+}
+static __device__ __forceinline__ float3 fcptCalculatePointLightContrib(unsigned index, float3 dir, unsigned depth,
+    unsigned lobe, float length, float3 point) {
+#ifdef HAS_OP // A scene's own programs carry the point only where a lamp reads it
+    if (!HAS_OP(LAMP_POINT)) return lampAlong(index, dir, depth, lobe, length);
+#endif
+    return lampAt(index, dir, depth, lobe, length, point);
 }
 // The world the renderer shades escapes by, along an escape's direction from FK's vertex b, the renderer's bounce
 // b + 2, left by FK's lobe; FK takes it for its environment map wherever its size passes 1 x 1, which none has: the
