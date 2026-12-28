@@ -254,6 +254,10 @@ static __device__ float fcptBdptShare(unsigned j);
 static __device__ unsigned fcptLampLimit(unsigned index);
 static __device__ unsigned fcptLightBounces();
 #endif
+#ifdef NATIVE // Past 128 bytes NVVM reads a surface or a material handed whole through its parameter's address, which a
+// small program of OptiX's loses, ending with error 700: a scene's own has what takes one written into its callers
+#define FK_WHOLE(otherwise) __forceinline__
+#endif
 #ifdef WAVE_MODULE // The wave walk alone, a module of its own, compiled only when a view's switch asks for waves
 #include "flexkernels/wave.cuh"
 #elif defined(BDPT_MODULE) // The bidirectional walk alone, a module of its own, compiled only for bidirectional views
