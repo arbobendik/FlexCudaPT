@@ -685,11 +685,6 @@ class Key(tuple):  # An expression's key, of its parts' keys: equal keys made on
         return table.setdefault(key, key)
     def __hash__(self): return self.hash
 
-def interned(key, table):  # A key of another table into this one, its parts first
-    if isinstance(key, Key) and key not in table:
-        for part in key: interned(part, table)
-        table[key] = key
-
 KEYS = {}  # Expression keys interned across calls of an export so equal keys share identity
 # Recursions over resolve()'s expressions, whose parts are shared, take each part once per outermost call: memo by its
 # id, which the parts keep as they outlive the call, made by that call and passed down; keys made one in table, by
@@ -4211,7 +4206,7 @@ class Flex(bpy.types.RenderEngine):
             or update.is_updated_transform and not camera(update) or isinstance(update.id, bpy.types.Image))
             for update in updates)
         self.visible, self.tints = None, tints  # Until piped: an export that raises exports anew next
-        tagged = {update.id.original for update in updates if isinstance(update.id, bpy.types.Material)}
+        renewed = {update.id.original for update in updates}  # What Blender evaluated anew
         # The files of its materials' images, read ahead in threads, as Blender decodes one after another; Blender reads
         # those of other kinds, packed, tiled or missing, edited or decoded already, and those whose alpha it changes
         AHEAD.clear(), SHOWN.clear()
@@ -4261,7 +4256,9 @@ class Flex(bpy.types.RenderEngine):
         HAIRS.clear(), PROGRAMS.clear(), SKIPPED.clear(), SKIPPED.update(unread(depsgraph))
         if vars(self).get('still') and not (moved or shaded):  # Exported whole, where they are at this moment
             SKIPPED['the motion blur switched off on objects'] = True
-        shaded or (FOLDED.clear(), SOURCES.clear(), KEYS.clear())  # An update keeps each folded chain's table, its key
+        # The tables an update of values takes on from this engine's last export, not another's or an update of moves'
+        global FOLDED, SOURCES, KEYS
+        FOLDED, SOURCES, KEYS = self.tables if shaded else ({}, {}, {})
         textures = dict(self.shape[2]) if shaded else {}  # First texel, width, height and mean per image and ramp
         texels = [numpy.ones(4, 'f')]  # Linear floats after a white texel: the renderer loads no empty array
         majorants = [numpy.zeros(1, 'f')]  # The varying volumes' majorant cells, after a 0 for the same reason
@@ -4287,7 +4284,6 @@ class Flex(bpy.types.RenderEngine):
         current = {}  # Of the object whose materials are shaded: the triangles of the material, their UVs, the scales
         # of its point inputs along them if they lie in [0, 1] without overlap, the bakes made over them
         places = self.placed if shaded else []  # The last export's units, which an update of values keeps in place
-        for place in places: interned(place[1][1], KEYS)  # So a unit kept compares its key in its arity
         def bake(expression, memo=None):  # Each part once per outermost call, as the recursions above
             memo = {} if memo is None else memo
             if id(expression) not in memo: memo[id(expression)] = baking(expression, memo)
@@ -4560,51 +4556,58 @@ class Flex(bpy.types.RenderEngine):
             SIDE.update(volume=False, reads={})
             return (material, filler, closed, sealed, tuple(INSTANCER.items()), digest(cut.get('uv')),
                 digest(cut.get('triangles')), repr(cut.get('scales')), parts and expression_key(listed(parts)))
+        # Whether Blender evaluated it anew, freeing the nodes its row holds: by its name or that of a tree it reads, a
+        # group's within a group too, as it tells of a group alone where what changed in it is no part of its result
+        stale = lambda material: material and not renewed.isdisjoint(tree.original for tree in (material,
+            material.node_tree, *(node.node_tree for node in nodes_of(material) if node.type == 'GROUP')) if tree)
         spots = lambda: (len(ops), len(aside[0]), len(bakes), len(placed), baked[0])
-        ledgers = lambda: (hints, aside[1], textures, tilings, units, SOURCES, MEDIA, FOLDED, PROGRAMS, SKIPPED, relief,
-            aimed)
+        heard = lambda: (derived, subsurface, SKIPPED)  # What rows tell of themselves, two of them the same at times
+        ledgers = lambda: (*heard(), hints, relief, aimed, aside[1], tilings, units, textures)
         kept, spans = self.kept if shaded else {}, []
         # Its row, apart for open objects of a material with subsurface scattering
         def shaded_row(material, filler=False):
             recording, at = (shaded or keeping) and not GRIDS, spots()
             context = recording and (material, filler, SEALING['closed'], material in subsurface, dict(current))
             key = shaded and recording and keyed(*context)
-            # Not where Blender evaluated its nodes anew, whose copies its row holds are freed: a ramp's or curves'
-            # values are no part of its key. Nor where a unit it took of a row before holds another's now, or one it
-            # baked is such a row's now
-            if key in kept and kept[key][0] == at and getattr(material, 'original', None) not in tagged and all(
-                    lent(unit) == place for unit, place in kept[key][3][2].items()):
-                lists, dicts, sets, made, row, baked[0] = kept[key][1:]
+            # Not where its nodes were evaluated anew: a ramp's or curves' values are no part of its key. Nor where a
+            # unit it took of a row before holds another's now, or one it baked is such a row's now
+            if key in kept and kept[key][0] == at and not stale(material) and all(lent(unit) == place for unit, place
+                    in kept[key][1].items()):
+                _, _, made, row, baked[0], lists, own = kept[key]
                 for target, items in zip((ops, aside[0], bakes, placed), lists): target.extend(items)
-                for target, items in zip(ledgers(), dicts): target.update(items)
-                derived.update(sets[0]), subsurface.update(sets[1]), current.get('made', []).extend(made)
+                for target, items in zip(ledgers(), own): target.update(items)
+                current.get('made', []).extend(made)
                 spans.append((key, context, kept[key]))
                 return row
-            before, hairs = recording and ([dict(d) for d in ledgers()], dict(HAIRS), set(derived), set(subsurface),
-                len(current.get('made', ()))), dict(HAIRS)
+            hairs, others, count = dict(HAIRS), [ledger.copy() for ledger in heard()], len(current.get('made', ()))
+            for ledger in heard(): ledger.clear()
             SEALING['asked'] = False
             lendings.clear()
             row = shade(material, program, filler)
             SIDE['reads'] = {}
             if SEALING['asked']: subsurface.add(material)
-            if recording and HAIRS == hairs: spans.append((key, context, (at, spots(), [{k: v for k, v in d.items()
-                if k not in b or b[k] is not v} for d, b in zip(ledgers(), before[0])], (derived - before[2],
-                subsurface - before[3], dict(lendings)), current.get('made', [])[before[4]:], row)))
+            own = [ledger.copy() for ledger in heard()]
+            for ledger, other, said in zip(heard(), others, own):
+                ledger.clear(), ledger.update(other), ledger.update(said)
+            if recording and HAIRS == hairs: spans.append((key, context, (at, dict(lendings), current.get('made', [])[
+                count:], row, spots(), own)))
             return row
-        # This export's rows by key in the steps path's form: a scene's at its final texels, of textures the bakes'; not
-        # which of a row's bakes ran again, as taken again it has none to
-        def recorded(moved):
+        # This export's rows by key, all each holds, as an update of steps lays it down again: a scene's at its final
+        # texels; not which of a row's bakes ran again, as taken again it has none to
+        def recorded():
             rows = {}
             for key, context, record in spans:
                 if len(record) == 6:
-                    at, end, dicts, sets, made, row = record
-                    steps = [(0, t, w, h & ~(3 << 30)) if moved is not None and c == 0 and not h >> 28 & 1
-                        else (c, t, w, h) for c, t, w, h in aside[0][at[1]:end[1]]]
-                    if moved is not None:
-                        dicts[3] = {moved[tile][0]: tiles for tile, tiles in dicts[3].items()}
-                        dicts[2] = {k: v for k, v in dicts[2].items() if isinstance(k, Bake)}
-                    record = at, [ops[at[0]:end[0]], steps, bakes[at[2]:end[2]], placed[
-                        at[3]:end[3]]], dicts, sets, made, row, end[4]
+                    at, borrowed, made, row, end, own = record
+                    span = lambda k, given: given[at[k]:end[k]]
+                    within = lambda k, ledger: {i: ledger[i] for i in range(at[k], end[k]) if i in ledger}
+                    new = span(3, placed)
+                    steps = [(0, t, w, h & ~(3 << 30)) if c == 0 and not h >> 28 & 1 else (c, t, w, h) for c, t, w, h
+                        in span(1, aside[0])]
+                    record = at, borrowed, made, row, end[4], [span(0, ops), steps, span(2, bakes), new], [*own,
+                        *(within(0, ledger) for ledger in (hints, relief, aimed)), within(1, aside[1]),
+                        {tile: tilings[tile] for tile, *_ in new}, {unit: bake for _, unit, bake, *_ in new},
+                        {bake: textures[bake] for _, _, bake, *_ in new}]
                 rows[key or keyed(*context)] = record
             return rows
         slots, volumes = [], {}  # Index, triangle count and key of each instance exported; BVHs of those filling volumes
@@ -5196,6 +5199,7 @@ class Flex(bpy.types.RenderEngine):
             ops[:], aside[0][:] = relocated(ops), relocated(aside[0])
             placed = [(at[tile][0], key, unit, (hint, relocated(steps)), *rest)
                 for tile, key, unit, (hint, steps), *rest in placed]
+            tilings = {at[tile][0]: tiles for tile, tiles in tilings.items()}
             textures.update({key: (*at[entry[0]][:1], entry[1], entry[2] | at[entry[0]][1] << 30 | form(entry[0]),
                 entry[3])
                 for key, entry in textures.items() if not isinstance(key, Bake)})
@@ -5264,7 +5268,7 @@ class Flex(bpy.types.RenderEngine):
                 width, data in tables for part in (struct.pack('<2I', first, width), *data)), struct.pack('<2I', 0, 0),
                 numpy.array([*hints.items(), (2 ** 32 - 1, 0)], 'u4, f4'), struct.pack('<I', len(reruns)),
                 numpy.array(reruns, 'I'), struct.pack('<2I', *regrid)))
-            self.visible, self.kept, self.placed = visible, recorded(None), placed
+            self.visible, self.kept, self.placed = visible, recorded(), placed
             return
         self.shape, self.hairs = shape, [*HAIRS]
         self.shadowless = shadowless  # A lamp casting no shadow, which bidirectional tracing can't skip
@@ -5283,6 +5287,7 @@ class Flex(bpy.types.RenderEngine):
         for i, parent in self.parents.items():
             instances[index[i]][3][-1:] = numpy.array([self.slots[parent][0] + volumes[parent][1]], 'u4').view('f')
         self.held, self.cuts, self.placed, self.piped = extents, cuts, placed, piped
+        self.tables = FOLDED, SOURCES, KEYS
         materials = numpy.concatenate(materials)
         # Scene on stdin: triangle, step, texel, baked texel and bake counts, the steps of the materials' programs and
         # the texels only bakes read, mesh triangle, instance and image counts; the steps of 4 integers, first, as the
@@ -5312,7 +5317,7 @@ class Flex(bpy.types.RenderEngine):
             *texels, numpy.array(runs, 'I'),
             numpy.array([shape for _, shape in images], 'I'), *(entry for entry, _ in images),
             struct.pack('<I', len(attributes) * len(INSTANCER)), *attributes, struct.pack('<2I', *grid)))
-        self.visible, self.kept, self.lights, self.named = visible, recorded(at) if keeping else {}, lights, named
+        self.visible, self.kept, self.lights, self.named = visible, recorded() if keeping else {}, lights, named
         # Return export's temporary buffers to the OS before the renderer compiles shaders beside Blender
         del columns, materials, texels, images, majorants
         AHEAD.clear(), freed(SHOWN if keeping else ())
