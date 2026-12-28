@@ -3608,6 +3608,9 @@ def shade(material, program, filler=False):
         # share not metallic, its ior that of the share not metallic
         base = surface[:10]
         metallic, share = base[2], base[5]
+        # A bump of the coat alone over a metal is handed longer than 1, by which FlexKernels meets it as its groove
+        meshes = [isinstance(normal, tuple) and normal == ('NORMAL',) for normal in (base[0], coat and coat[0])]
+        if coat and nonzero(metallic) and meshes == [True, False]: coat = [('MULTIPLY', coat[0], 1.5), *coat[1:]]
         base[5] = 'DIVIDE', share, ('SUBTRACT', 1, metallic)
         base[6] = 'ADD', 1, ('DIVIDE', ('SUBTRACT', base[6], 1), ('SUBTRACT', 1, metallic))
         # Its diffuse's roughness marked beside its roughness, where it has any
