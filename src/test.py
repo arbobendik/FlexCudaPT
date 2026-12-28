@@ -5738,6 +5738,40 @@ def instances_random():
     preferences.device = 'OPTIX'
 instances_random()
 
+# Object Info's Color and Alpha of an instance are its instancer's, as in Blender, its Object Index the object's own:
+# two instances of a plane glowing by each, their instancers of a color and an index of their own, constants without
+# noise, within 0.2 % as above
+def instances_colored():
+    global scene
+    scene = opened('instanced color', sky=(0, 0, 0))
+    scene.flex_samples = 4
+    scene.camera = add(bpy.data.cameras.new('instanced color view'), (4, 4, 10))
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 8  # 8 pixels a plane's side
+    bsdf = plane('instanced color', 0)
+    tree, held = bsdf.id_data, bpy.data.collections.new('instanced color')
+    face = bpy.data.objects['instanced color']
+    face.color, face.pass_index = (0.2, 0.9, 0.5, 0.3), 3
+    held.objects.link(face), scene.collection.objects.unlink(face)
+    bsdf.inputs['Emission Strength'].default_value, bsdf.inputs['Base Color'].default_value = 1, (0, 0, 0, 1)
+    bsdf.inputs['Specular IOR Level'].default_value = 0
+    for k in (1, 2):
+        empty = bpy.data.objects.new(f'instanced color {k}', None)
+        empty.instance_type, empty.instance_collection, empty.location = 'COLLECTION', held, (2 * k, 4, 0)
+        empty.color, empty.pass_index = (0.3 * k, 0.8, 0.4 * k, 0.45 * k), 9
+        scene.collection.objects.link(empty)
+    info = tree.nodes.new('ShaderNodeObjectInfo')
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for name, due in (('Color', lambda k: (0.3 * k, 0.8, 0.4 * k)), ('Alpha', lambda k: 0.45 * k),
+                ('Object Index', lambda k: 3)):
+            tree.links.new(info.outputs[name], bsdf.inputs['Emission Color'])
+            image = render()
+            for k in (1, 2):
+                seen = image[30:34, 16 * k - 2:16 * k + 2]
+                assert (abs(seen / numpy.resize(due(k), 3) - 1) < 2e-3).all(), ('instance color', name,
+                    preferences.device, k, seen.mean((0, 1)), due(k))
+    preferences.device = 'OPTIX'
+instances_colored()
+
 # A mesh renders with the UV map marked for rendering, as in Cycles, not the one selected for editing: a plane's render
 # map of a quarter everywhere is the one it exports
 scene = opened('render uv')
