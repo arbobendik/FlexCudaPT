@@ -28,9 +28,10 @@ density, color, flame, heat and temperature, a volume object's float grids) as P
 Info and Attribute nodes read them. The world's volume, constant or varying, goes on without an end, as in Cycles:
 past it the world's own light and a sun reach nothing. Lights emit by their node trees. A world that varies by
 direction is sampled toward its bright parts, as lights are, unless Sample World Light is off in its Flex panel of the
-world properties. Script nodes' OSL computes values by arithmetic and math; a script using what Flex does not
-translate yet (branches, loops, globals, closures, textures) is refused by name. Panoramic cameras, a volume object's
-vector grids and true displacement are not supported; displacement shades as a bump. Max samples, max bounces, paths
+world properties. Script nodes' OSL computes values by arithmetic, math, noise, branches and loops, reads the shading
+point's globals and images and gives closures; a script using what Flex does not translate yet (a loop whose count
+varies per hit, say) is refused by name. Cameras are perspective, orthographic, panoramic by each of Blender's types or
+custom by an OSL script. True displacement is not supported: it shades as a bump. Max samples, max bounces, paths
 per sample and, with OptiX, denoising are set in the Flex panel of the render properties; its ReSTIR subpanel toggles
 ReSTIR, its biased decorrelation, the number of spatial neighbors and the reuse of the last view's samples up to a
 camera jump. Camera properties include Cycles' depth of field and aperture settings, used in final renders and
