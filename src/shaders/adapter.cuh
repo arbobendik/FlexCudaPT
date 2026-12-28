@@ -766,6 +766,7 @@ static __device__ __noinline__ float3 lampAlong(unsigned index, float3 dir, unsi
 static __device__ __noinline__ float3 lampAt(unsigned index, float3 dir, unsigned depth, unsigned lobe, float length,
     float3 point) {
     if (!used(LAMP)) return make_float3(0, 0, 0);
+    if (hookScene().lamps[4 * index].w >= 1e4f) point = -dir; // A sun's, as Blender's: the direction it shines along
     return shed(hookScene(), dir, Ray{lobe == LOBE_NONE, false, lobe, float(depth), length}, 1 + index, point);
 }
 static __device__ __forceinline__ float3 fcptCalculatePointLightContrib(unsigned index, float3 dir, unsigned depth,
