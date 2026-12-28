@@ -8977,6 +8977,46 @@ for own.attribute_type, value in (('INSTANCER', 0.25), ('OBJECT', 0.5)):
     power.append(exported().lights[2][3])
 assert 0 < power[0] and math.isclose(power[1], 2 * power[0], rel_tol=1e-5), ('tinted lamp', power)
 
+# A noise whose detail, roughness or lacunarity is linked has no finest octave to bake: live over UVs as on a mesh
+# without, at generated points, where its export ended, and at its UVs
+scene = opened('octaves')
+shade, mesh, live = plane('octaves', 0), bpy.data.meshes['octaves'], []
+nodes, links = shade.id_data.nodes, shade.id_data.links
+noise, place, part, glow = (nodes.new('ShaderNode' + kind) for kind in ('TexNoise', 'TexCoord', 'SeparateXYZ',
+    'Blackbody'))
+links.new(noise.outputs['Color'], shade.inputs['Metallic'])
+for mapped in True, False:
+    if not mapped: mesh.uv_layers.remove(mesh.uv_layers[0])
+    for point, source, name in ((point, source, name) for point in ('Generated', 'UV') for source in (part, glow)
+            for name in ('Detail', 'Roughness', 'Lacunarity')):
+        links.new(place.outputs[point], noise.inputs['Vector']), links.new(place.outputs[point], part.inputs[0])
+        link = links.new(source.outputs[0], noise.inputs[name])
+        bpy.context.view_layer.update()
+        live.append(exported().shape[0])
+        assert flex.CODES['NOISE'] in {code & flex.CODE for code in live[-1]}, ('octaves', mapped, point, name)
+        links.remove(link)
+assert live[:12] == live[12:], 'octaves live'
+# Nor has one whose finest octave no integer counts, while math of a picture, whose texels size its bake, keeps it where
+# a ramp turns the coordinate
+scene = opened('turned picture')
+shade = plane('turned picture', 0)
+nodes, links = shade.id_data.nodes, shade.id_data.links
+place, ramp, total, picture, noise = (nodes.new('ShaderNode' + kind) for kind in ('TexCoord', 'ValToRGB', 'VectorMath',
+    'TexImage', 'TexNoise'))
+picture.image = bpy.data.images.new('turned picture', 64, 64)
+for name, value in (('Detail', 15), ('Roughness', 1), ('Lacunarity', 16)): noise.inputs[name].default_value = value
+for a, b in ((place.outputs['UV'], ramp.inputs[0]), (place.outputs['UV'], total.inputs[0]), (ramp.outputs[0],
+        total.inputs[1]), (total.outputs[0], picture.inputs['Vector']), (place.outputs['UV'], noise.inputs['Vector']),
+        (noise.outputs[0], shade.inputs['Metallic'])): links.new(a, b)
+value = picture.outputs[0]
+for k in range(12):
+    step = nodes.new('ShaderNodeMath')
+    step.operation, step.inputs[1].default_value = 'POWER', 1.1
+    value = links.new(value, step.inputs[0]) and step.outputs[0]
+links.new(value, shade.inputs['Roughness']), bpy.context.view_layer.update()
+widths = [int(entry[1]) for key, entry in exported().shape[2].items() if isinstance(key, flex.Bake)]
+assert widths == [86], ('turned picture', widths)
+
 # A leaf card, open and lit only from behind, passes at most a thousandth of what the same panel gives it from the front,
 # though its shading normals lean 15 degrees: a bounce arriving behind a shading normal keeps the face's sides
 scene = opened('leaf', (0, 0, 0))
