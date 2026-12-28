@@ -142,7 +142,7 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'THIN': lambda k: k, 'FOG_SKY': None, 'UNSEEN': None, 'RELIEF': None,
     'SHADOWLESS': None, 'DEEP': None, 'MAPPED_CASTER': None, 'SUNWARD': None, 'LAMP_POINT': None, 'LAYERED': None,
     'COAT_TINT': lambda tint: tint, 'COAT_PART': lambda tint: tint,
-    'COAT_BUMPED': lambda normal: normal}
+    'COAT_BUMPED': lambda normal: normal, 'AIMED_LAMP': None}
 NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT',
@@ -150,8 +150,9 @@ MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VE
     'COAT_TINT', 'COAT_PART', 'COAT_BUMPED')
 # Light Path's length, bounces and transparent passes, marked, as straight passes only then are told from bounces; and
 # those bounces by an output no node has, as a lamp's or the world's limit asks them: bidirectional tracing, which holds
-# light to its limit itself, tells that read from a node's
-RAY_LENGTH, RAY_DEPTH, RAY_PASSES, LIGHT_DEPTH = (('RAY_LENGTH', ('LIGHT_PATH', output)) for output in (8, 9, 12, 10))
+# light to its limit itself, tells that read from a node's; so a small soft lamp's length, whose half the renderer cuts
+RAY_LENGTH, RAY_DEPTH, RAY_PASSES, LIGHT_DEPTH, LAMP_LENGTH = (('RAY_LENGTH', ('LIGHT_PATH', output)) for output in (
+    8, 9, 12, 10, 8.5))
 # Surface: expressions of its normal, albedo, metallic, roughness, emissive, transparency, ior, specular tint, specular
 # level, coverage, absorption, density, scattering color, translucent color, sheen color and roughness, and anisotropy,
 # its rotation and tangent, the last six of which a program carries only marked
@@ -1549,7 +1550,7 @@ def emit(expression, ops, textures, texels, alphas, uses, slots=None, shift=None
         | FIRST * (kept == 0))
     ops.append((code, *(payload[:3] if own is None else triple(operands[own]).astype('f').view('I')))
         + (() if kept is None else (held[kept], None)))
-    if name == 'LIGHT_PATH': return float(values[0] in (8, 9))  # Of no ray, length and depth one, as lights' samples
+    if name == 'LIGHT_PATH': return float(values[0] in (8, 8.5, 9))  # Of no ray, length and depth one
     value = OPS[name](*values) if OPS[name] else triple(payload[3][3:] if 'ALPHA' in name else payload[3][:3])
     if slots is None: uses[key] = [1, value]
     elif name != 'SHIFT' and uses[key][0] > 1:
@@ -3851,8 +3852,8 @@ def settings(scene, viewport, device, width, height, layer=None):
 # place: strands, a program reading the Light Path node (Light Falloff's too, by the ray's length) but for its Is Shadow
 # Ray, an object hidden from any kind of ray (but a lamp, which camera rays may see or not in both) or a lamp
 # casting none, an orthographic, panoramic or custom camera, and DLSS's frames, whose samples all sit at one offset
-SHADOW_RAY, LIMITED = (int(numpy.float32(k).view('I')) for k in (1, 10))  # Its output's number, and LIGHT_DEPTH's, as
-# pushed before Light Path's step
+SHADOW_RAY, LIMITED, SPANNED = (int(numpy.float32(k).view('I')) for k in (1, 10, 8.5))  # Its output's number, and
+# LIGHT_DEPTH's and LAMP_LENGTH's, as pushed before Light Path's step
 FALLBACKS = ('hair, Light Path nodes but for Is Shadow Ray, Light', 'Falloff nodes, objects hidden from kinds of '
     'rays,', 'lamps without shadows,', 'orthographic, panoramic and custom cameras, and DLSS')
 
@@ -4265,22 +4266,24 @@ class Flex(bpy.types.RenderEngine):
             for node in tree.nodes if node.type == 'ATTRIBUTE' and node.attribute_type in ('INSTANCER', 'OBJECT')})))
         tints = {}  # Each object's color and pass index, which its info tells: another, piped with it as if it moved
         # Whether some object or lamp is hidden from the camera, some from other kinds of rays, some object from shadow
-        # rays, and some lamp casts no shadow, each asked, as two may bear one name
-        unseen = veiled = unshadowed = shadowless = False
+        # rays, some lamp casts no shadow, and some is less wide than its ball, each asked, as two may bear one name
+        unseen = veiled = unshadowed = shadowless = aims = False
         dark = lambda ob: ob.type == 'LIGHT' and not ob.data.use_shadow
+        width = lambda ob: min(ob.data.shadow_soft_size / float(numpy.float32(0.01)), 1) if ob.type == 'LIGHT' \
+            and ob.data.type in ('POINT', 'SPOT') else 1  # A lamp's over its ball's, which has 1 cm at least
         for instance in depsgraph.object_instances:
             ob = instance.object
             visible[0].append(ob.name)
             unseen |= not ob.visible_camera
             veiled = veiled or bool(veil(ob))
             unshadowed = unshadowed or not ob.visible_shadow and ob.type not in (*BODILESS, 'LIGHT')
-            shadowless = shadowless or dark(ob)
+            shadowless, aims = shadowless or dark(ob), aims or width(ob) < 1
             if ob.name not in visible[1]:  # Its materials' pass indices, whether renders hide it or its instancer and a
                 # lamp's shadow too, whose animation Blender reports as a change of shading alone
                 slots = [slot.material for slot in ob.material_slots]
                 visible[1][ob.name] = (ob.visible_camera, ob.visible_shadow, *(m and m.name for m in slots), *(m and
                     m.pass_index for m in slots), ob.hide_render, ob.show_instancer_for_render, ob.type == 'LIGHT'
-                    and ob.data.use_shadow, ob.type == 'LIGHT' and limit(ob.data), veil(ob))
+                    and ob.data.use_shadow, ob.type == 'LIGHT' and limit(ob.data), width(ob), veil(ob))
                 tints[ob.name] = *ob.color, ob.pass_index
             # And what the nodes ask of it, its data, its instancer, which may be hidden, and its particles' settings
             for block in (ob, ob.data, instance.parent, (system := instance.particle_system) and system.settings) if \
@@ -5160,8 +5163,10 @@ class Flex(bpy.types.RenderEngine):
                 face = numpy.cross(a, b)  # Its normal, tilted off z where it is sheared
                 tilt = math.atan2(numpy.linalg.norm(numpy.cross(face, z)), numpy.dot(face, z))
                 ellipse = light.type == 'AREA' and light.shape in {'DISK', 'ELLIPSE'}
-                # Soft falloff: a point or spot light's disk facing the point lit, as Cycles', flagged as an ellipse is
-                soft = light.type in {'POINT', 'SPOT'} and light.use_soft_falloff
+                # Soft falloff: a point or spot light's disk facing the point lit, as Cycles', flagged as an ellipse is;
+                # but of a lamp less wide than 1 cm, a ball that fades by its own disk's law
+                falls, own = light.type in {'POINT', 'SPOT'} and light.use_soft_falloff, width(ob)
+                soft, fades = falls and own == 1, falls and 0 < own < 1
                 area = 4 * math.pi * radius ** 2 or numpy.linalg.norm(face) * (math.pi if ellipse else 4)
                 # Sun irradiance, else watts, by the exposure; unless normalized, by Cycles' area of the light as well:
                 # a sphere's, 4 of a point; a sun's of its angle, 1 of a parallel one; the area light's
@@ -5181,7 +5186,7 @@ class Flex(bpy.types.RenderEngine):
                 # info, which its program holds as constants; a ball of no radius takes its ray's direction for a normal
                 asked = {e[0] if e[0] != 'TRANSFORM' or e[2] < 6 else '' for e in walked([emission])}
                 axial = asked & {'OBJECT_INFO', 'TRANSFORM', 'UV', 'OBJECT', 'GENERATED', 'NORMAL', 'INSTANCER'}
-                place = lamp_place(light, instance.matrix_world, not soft and light.shadow_soft_size) if axial else {}
+                place = lamp_place(light, instance.matrix_world, not falls and light.shadow_soft_size) if axial else {}
                 info = numpy.array(informed(instance, ob))
                 info = info[:3], info[3:6], info[6], info[7], 0, info[8]  # By output; no material's pass index
                 emission = mapped(axed(emission, instance.matrix_world, {}),
@@ -5213,20 +5218,26 @@ class Flex(bpy.types.RenderEngine):
                 # None past its limit of bounces: its light samples ask it at the depth of the ray after their surface
                 last = None if isinstance(light, types.SimpleNamespace) else limit(light)
                 if last is not None: shaped = 'MULTIPLY', ('LESS_THAN', LIGHT_DEPTH, last + 1.5), shaped
+                if fades:  # By the distance d from its center to the point lit, d^2 / (d^2 + size^2), as its disk's
+                    pointed, away = True, ('SUBTRACT', ('ADD', ('POSITION',), ('MULTIPLY', ('INCOMING',),
+                        LAMP_LENGTH)), numpy.array(instance.matrix_world.translation))
+                    squared = 'DOT_PRODUCT', away, away
+                    shaped = 'MULTIPLY', ('DIVIDE', squared, ('ADD', squared, light.shadow_soft_size ** 2)), shaped
                 if isinstance(shaped, tuple): emission = 'MULTIPLY', emission, shaped
                 # Its rows, its power that of its emission unshaped a unit away, as a hint takes
                 # it, and its cone along -z, an area light's sin^2 of the angle about its face's normal it shines within,
                 # its half spread and the face's tilt off its axis, and its emission; moved, its rows alone, but a spot's
                 # or a shaped area light's, whose program holds its axis: its steps too
                 name = ob.name_full, *instance.persistent_id
-                if moved and (light.type == 'SPOT' or light.type == 'AREA' and light.spread < math.pi or axial
+                if moved and (light.type == 'SPOT' or light.type == 'AREA' and light.spread < math.pi or axial or fades
                         or light.type == 'AREA' and light.normalize and name in self.named and not math.isclose(
                         numpy.linalg.norm(face), numpy.linalg.norm(numpy.cross(*(row[:3] for row in
                         self.lights[4 * self.named.index(name) + 1:][:2]))), rel_tol=1e-6)):  # Scaled: another radiance
                     swung.append(types.SimpleNamespace(id=light, is_updated_geometry=False,
                         is_updated_transform=False))
                 lights += [(*(SUN_FAR * z if light.type == 'SUN' else instance.matrix_world.translation), radius),
-                    (*a, ellipse or soft), (*b, math.pi * lamp_power(unshaped, 1e-3 * radiance * sum(light.color)) * area),
+                    (*a, ellipse or soft or own - 1), (*b, math.pi * lamp_power(unshaped, 1e-3 * radiance
+                        * sum(light.color)) * area),  # Below 0 how much less wide than its ball a lamp is
                     (*-z, math.cos(light.spot_size / 2) if light.type == 'SPOT' else math.sin(min((light.spread
                         or SPREAD_ZERO) / 2 + tilt, math.pi / 2)) ** 2 if light.type == 'AREA' else -1)]
                 named.append(name)
@@ -5382,7 +5393,7 @@ class Flex(bpy.types.RenderEngine):
                 SKIPPED[f"High Fidelity Caustics of '{material.name}' (path traced, for its bent normal)"] = True
         shape = [op[0] for op in ops + aside[0]], [(row[1], row[2], row[0] > 0, *row[3:]) for row in rows.values()], \
             textures
-        self.rays = any(op[0] & CODE == CODES['LIGHT_PATH'] and push[1] not in (SHADOW_RAY, LIMITED)  # Past Is Shadow Ray
+        self.rays = any(op[0] & CODE == CODES['LIGHT_PATH'] and push[1] not in (SHADOW_RAY, LIMITED, SPANNED)
             for steps in [ops + aside[0]] for push, op in zip(steps, steps[1:]))
         self.framed = any(op[0] & CODE in (CODES['WINDOW'], CODES['FOOTPRINT']) for op in ops + aside[0])  # By its frame
         if not shaded:  # The texels the materials' programs read first, then those only bakes read, flagged in bit 30;
@@ -5443,7 +5454,8 @@ class Flex(bpy.types.RenderEngine):
         ops += [(CODES[name], 0, 0, 0) for name, any in (('MEDIUM', sole),
             ('CURVES', strands), ('WORLD', box), ('SKY', grid[0]), ('PANORAMA', panoramic),
             ('WORLD_PATH', world_path), ('GUIDED', self.denoising), ('DLSS_GUIDED', self.denoising == 3),
-            ('LAMP', lights), ('LAMP_POINT', pointed), ('CAMERA_MEDIUM', media or box), ('DENSE', media or box),
+            ('LAMP', lights), ('LAMP_POINT', pointed), ('AIMED_LAMP', aims), ('CAMERA_MEDIUM', media or box),
+            ('DENSE', media or box),
             ('MANIFOLD', casting), ('FILM', depsgraph.scene.render.film_transparent),
             ('PASSED', depsgraph.mode == 'RENDER' and any(getattr(depsgraph.view_layer, p) for p in PASSES)),
             # An object hidden from shadow rays alone still hides a mapped sky from a glossy lobe's light sample, and a
