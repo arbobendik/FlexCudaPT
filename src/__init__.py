@@ -138,7 +138,7 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'FILM': None, 'PASSED': None,
     'ROUGH_DIFFUSE': lambda roughness: roughness, 'VEILED': None, 'SUBSURFACE': lambda g: g, 'OCCLUSION': None,
     'THIN': lambda k: k, 'FOG_SKY': None, 'UNSEEN': None, 'RELIEF': None,
-    'SHADOWLESS': None, 'DEEP': None, 'MAPPED_CASTER': None, 'SUNWARD': None, 'LAMP_POINT': None}
+    'SHADOWLESS': None, 'DEEP': None, 'MAPPED_CASTER': None, 'SUNWARD': None, 'LAMP_POINT': None, 'LAYERED': None}
 NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT',
@@ -1493,7 +1493,7 @@ PUSHES = ('PUSH', 'LOAD', 'CARRIED', 'UV', 'GENERATED', 'OBJECT', 'CAMERA_POINT'
     'VERTEX_ALPHA', 'FOOTPRINT', 'NORMAL', 'POSITION', 'INCOMING', 'BACKFACING')
 POPS = {'TRANSFORM': 1, 'SHIFTED': 1, 'BUMP': 4, 'MULTIPLY_ADD': 2, 'SELECT': 2, 'NOISE': 3, 'NOISE_EXTRA': 3,
     'BRICK': 3, 'MAGIC': 1, 'VORONOI': 4, 'WHITE_NOISE': 1, 'SNAP': 1, 'BOX': 1, 'DIELECTRIC': 1, 'ROTATE': 2,
-    'OCCLUSION': 1}
+    'OCCLUSION': 1, 'LAYERED': 5}
 def deep(ops):  # Whether a program of the steps, ended by END each, puts more on the stack or keeps more than SHALLOW,
     # or has a loop, whose carried values take the last slots
     effect = numpy.zeros(256, int)
@@ -3209,8 +3209,16 @@ def resolve(socket, groups=()):
         # Transmitting and refracting by the share of the energy not metallic, as Cycles' shaders mix it. A volume
         # shader's Alpha is its Draine phase's α, which covers nothing
         alpha = 1 if hasattr(node, 'phase') else get('Alpha', 1)
+        # Its emission toward the view, by what its own coat and sheen pass, both over it; seen from within, neither is
+        glow, weight = ('MULTIPLY', ('MULTIPLY', emissive, strength), alpha), get('Coat Weight')
+        if (nonzero(weight) or sheen) and nonzero(fold(glow)):
+            passed = ('LAYERED', get('Normal'), vector(weight, get('Coat Roughness'), get('Coat IOR')),
+                get('Coat Tint'), get('Coat Normal'), sheen and sheen[1], get('Sheen Roughness'))
+            if nonzero(inner := fold(('MULTIPLY', transparency, solid))):
+                passed = 'SELECT', ('MULTIPLY', ('BACKFACING',), ('LESS_THAN', 0, inner)), 1, passed
+            glow = 'MULTIPLY', glow, passed
         value = [get('Normal', ('NORMAL',)), albedo, metallic, roughness,
-            ('MULTIPLY', ('MULTIPLY', emissive, strength), alpha), ('MULTIPLY', transparency, ('SUBTRACT', 1,
+            glow, ('MULTIPLY', transparency, ('SUBTRACT', 1,
             metallic)), ('ADD', 1, ('MULTIPLY', ('SUBTRACT', ior, 1), ('SUBTRACT', 1, metallic))),
             tint, level, alpha, absorption, density, scatter,
             ('TRANSLUCENT', get('Color')) if node.type == 'BSDF_TRANSLUCENT' else 0, sheen,
@@ -3224,7 +3232,6 @@ def resolve(socket, groups=()):
             w = 1 if node.component == 'DIFFUSE' else -1
             value += [None, 0, 0, ('TOON', vector(w, ('MULTIPLY', w, get('Size')), ('MULTIPLY', w, get('Smooth'))))]
         # A coat follows as the surface of a clear dielectric covering by its weight, emitting nothing of its own
-        weight = get('Coat Weight')
         if nonzero(weight):
             value.append([get('Coat Normal'), get('Coat Tint'), 0, get('Coat Roughness'), 0, 1, get('Coat IOR'), 1, 1,
                 weight])
