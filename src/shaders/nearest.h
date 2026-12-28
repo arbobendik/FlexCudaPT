@@ -1,11 +1,6 @@
-#ifdef __CUDACC__
-static __device__ __forceinline__ FKHit fcptTraverseInstanceBVH(FKRay ray, bool consider_point_lights, float max_len,
-    bool surface, FKHit left, bool viewed, unsigned kind, float gone) {
-    const Scene& scene = hookScene();
-#else // Of VkScene, whose scene it reads
-FKHit traverseInstanceBVH(FKRay ray, bool consider_point_lights, float max_len, bool surface, FKHit left, bool viewed,
-    uint kind, float gone) {
-#endif
+SH_INLINE FKHit SH_HOOK(TraverseInstanceBVH, traverseInstanceBVH)(FKRay ray, bool consider_point_lights, float max_len,
+    bool surface, FKHit left, bool viewed, SH_U32 kind, float gone) {
+    SH_HELD
     const SH_U32 mask = SH_HOOK(Seen, seen)(kind);
     float distance = 0;
     Hit hit = traverse(scene, ray.origin, ray.unit_direction, max_len, distance, left.is_point_light != 0
