@@ -3767,7 +3767,7 @@ def sampling(scene, viewport, follows, animating=False):  # A frame's later mome
 # shutter reaching over a marker that switches the camera is open on the frame's side of it alone
 def moments(scene):
     render, samples = scene.render, scene.flex_samples
-    if not render.use_motion_blur: return []
+    if not render.use_motion_blur or not render.motion_blur_shutter: return []  # A shutter of 0 is the frame's instant
     many = min(samples, max(MOMENTS, samples // MOMENT_SAMPLES))
     ends, random = numpy.arange(many + 1) * samples // many, numpy.random.default_rng(scene.frame_current % 2 ** 32)
     # Alike every time the frame is rendered
