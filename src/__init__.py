@@ -4269,6 +4269,8 @@ class Flex(bpy.types.RenderEngine):
         # bake's program, each unit's texture, what each expression of the surface the cut takes is as a unit, each
         # unit's place, and the bakes to run again. A unit's texture's steps, and the end before its program with its
         # first texel and size, count from the baked texels, as halves two to a texel, flagged in their height's bit 28.
+        lent = lambda key: key in units and textures[units[key]][:3]  # Its texture, of a unit baked already
+        lendings = {}  # Of each unit the row being shaded takes, by its key, what lent() told as it was first asked for
         images, keys = {None: None if shaded else (textures, texels)}, {}  # Images units over UVs read; parts' keys, a
         # memo of expression_key's for the export, holding its parts as it does, its keys made one with the last's
         current = {}  # Of the object whose materials are shaded: the triangles of the material, their UVs, the scales
@@ -4344,8 +4346,10 @@ class Flex(bpy.types.RenderEngine):
                 return (expression[0], *(bake(part, memo) for part in expression[1:])) \
                     if expression[0] != 'UNASSOCIATE' else (expression[0], bake(expression[1], memo), expression[2])
             point = ('DIVIDE', ('SUBTRACT', ('UV',), domain[0]), domain[1]) if domain else ('UV',)
-            if (key := (None if domain and domain[3] else tuple(numpy.r_[domain[0], domain[1]]) if domain else int(
-                    current['triangles'][0]), expression_key(expression, keys))) in units:  # Baked over the same UVs,
+            key = None if domain and domain[3] else tuple(numpy.r_[domain[0], domain[1]]) if domain else int(
+                current['triangles'][0]), expression_key(expression, keys)
+            lendings.setdefault(key, lent(key))
+            if key in units:  # Baked over the same UVs,
                 current['made'] += [units[key]] * (key[0] is not None)  # its row the object's own unless repeating
                 return 'BAKED', point, units[key]
             t = current['uv'][:0 if domain else None] * size[0]  # Over UV space none: the bake pass takes every texel
@@ -4551,8 +4555,10 @@ class Flex(bpy.types.RenderEngine):
             context = recording and (material, filler, SEALING['closed'], material in subsurface, dict(current))
             key = shaded and recording and keyed(*context)
             # Not where Blender evaluated its nodes anew, whose copies its row holds are freed: a ramp's or curves'
-            # values are no part of its key
-            if key in kept and kept[key][0] == at and getattr(material, 'original', None) not in tagged:
+            # values are no part of its key. Nor where a unit it took of a row before holds another's now, or one it
+            # baked is such a row's now
+            if key in kept and kept[key][0] == at and getattr(material, 'original', None) not in tagged and all(
+                    lent(unit) == place for unit, place in kept[key][3][2].items()):
                 lists, dicts, sets, made, row, baked[0] = kept[key][1:]
                 for target, items in zip((ops, aside[0], bakes, placed, again), lists): target.extend(items)
                 for target, items in zip(ledgers(), dicts): target.update(items)
@@ -4562,12 +4568,13 @@ class Flex(bpy.types.RenderEngine):
             before, hairs = recording and ([dict(d) for d in ledgers()], dict(HAIRS), set(derived), set(subsurface),
                 len(current.get('made', ()))), dict(HAIRS)
             SEALING['asked'] = False
+            lendings.clear()
             row = shade(material, program, filler)
             SIDE['reads'] = {}
             if SEALING['asked']: subsurface.add(material)
             if recording and HAIRS == hairs: spans.append((key, context, (at, spots(), [{k: v for k, v in d.items()
                 if k not in b or b[k] is not v} for d, b in zip(ledgers(), before[0])], (derived - before[2],
-                subsurface - before[3]), current.get('made', [])[before[4]:], row)))
+                subsurface - before[3], dict(lendings)), current.get('made', [])[before[4]:], row)))
             return row
         # This export's rows by key in the steps path's form: a scene's at its final texels, of textures the bakes'
         def recorded(moved):
