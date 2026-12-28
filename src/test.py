@@ -3,7 +3,7 @@
 # methods and compares.
 import bpy, bmesh, bpy_extras.object_utils, gc, gpu, io, math, numpy, os, struct, subprocess, sys, threading, time, types
 import code, colorsys, concurrent.futures, contextlib, ctypes, fcntl, functools, select, shutil, sqlite3, tempfile
-import warnings, weakref, zlib
+import itertools, warnings, weakref, zlib
 os.environ['FLEX_NATIVE_ANEW'] = '1'  # A render's first eight launches the built-in programs', whatever ran before it
 from mathutils import Color, Matrix, Vector
 
@@ -6905,6 +6905,131 @@ def lamps_pictured_lighting():
         lamp.hide_render = True
     preferences.device, flex.Flex.answer = 'OPTIX', was
 lamps_pictured_lighting()
+
+# A lamp of size 0 throws shadows without a soft edge, whatever the size of the scene: under a black sheet halfway up to
+# the lamp, whose edge lies over the middle of a view of a hundredth of the scene, a matte floor holds 0.8 / pi of the
+# irradiance of a point within 3 %, or under a thousandth of it, from one pixel off the edge on, white and coloured, by
+# paths and ReSTIR. The lamp's ball of 1 cm would throw it 2 cm wide. A rough metal floor is held to the
+# mean of its own lit side. In the scene of 10 cm, whose lamp is 3 cm up, the ball is 0.3 of its distance: aimed at its
+# center its light is up to 1.025 of the point's, and rays that meet it by chance leave up to a hundredth in the shadow
+def lamps_sizeless(size, ways=('paths', 'restir', 'light paths'), devices=('OPTIX', 'VULKAN')):
+    global scene
+    kept, device, scene = scene, preferences.device, opened(f'sizeless {size}', sky=(0, 0, 0))
+    scene.flex_samples, high = 256, size / 3
+    camera = bpy.data.cameras.new(scene.name)  # In perspective, as light paths ask, over a hundredth of the scene
+    scene.camera = add(camera, (0, 0, 0.4 * high))
+    camera.angle, camera.clip_start = 2 * math.atan(size / 200 / (0.4 * high)), size / 1000
+    floor, sheet = plane(f'{scene.name} floor', 0, size=size), plane(f'{scene.name} sheet', -size / 4, size=size / 2)
+    bpy.data.objects[f'{scene.name} sheet'].location.z = high / 2
+    for bsdf, base in ((floor, 0.8), (sheet, 0)):
+        bsdf.inputs['Base Color'].default_value, bsdf.inputs['Roughness'].default_value = (base, base, base, 1), 1
+        bsdf.inputs['Specular IOR Level'].default_value = 0
+    x, y = numpy.meshgrid(*[((numpy.arange(SIZE) + 0.5) / SIZE - 0.5) * size / 100] * 2)
+    lit, dark = x > size / 100 / SIZE, x < -size / 100 / SIZE
+    lamp = add(bpy.data.lights.new(scene.name, 'POINT'), (0, 0, high))
+    lamp.data.energy = size ** 2
+    was, drew = flex.Flex.answer, set()  # The devices that drew, and why path traced where light paths were asked
+    flex.Flex.answer = lambda self, *args: (drew.add((self.device, *self.fallen)), was(self, *args))[1]
+    for kind, color, soft, metal in (('POINT', (1, 1, 1), False, 0), ('SPOT', (1, 0.4, 0.1), True, 0),
+            ('POINT', (1, 0.4, 0.1), True, 1)):
+        lamp.data.type = kind
+        light = lamp.data  # As Blender's of the new kind
+        light.shadow_soft_size, light.color, light.use_soft_falloff = 0, color, soft
+        floor.inputs['Metallic'].default_value, floor.inputs['Roughness'].default_value = metal, 1 - metal / 2
+        for preferences.device in devices:
+            for way in ways:
+                scene.flex_restir, scene.flex_light_paths = way == 'restir', way == 'light paths'
+                drew.clear()
+                seen = render() / color
+                due = 0.8 / math.pi * size ** 2 / (4 * math.pi) * high / (x * x + y * y + high ** 2) ** 1.5
+                due = numpy.where(lit, seen[lit].mean() if metal else due, 0)[..., None]
+                off, columns = abs(seen - due) / due.max(), (seen / due.max()).mean((0, 2))
+                told = off[lit].max(), off[dark].mean(), columns[SIZE // 2 - 6:SIZE // 2 + 6].round(4)
+                assert drew == {(preferences.device,)}, ('sizeless drawn by', *drew, way)
+                assert told[0] < (0.03 if size >= 1 and not metal else 0.05) and told[1] < (1e-3 if size >= 1
+                    else 1e-2), ('sizeless', size, kind, metal, preferences.device, way, *told)
+    flex.Flex.answer, preferences.device, scene = was, device, kept
+for size in (6, 1, 0.1): lamps_sizeless(size)
+
+# Over a matte floor a lamp less wide than its ball, or as wide or wider, gives each point its light by the inverse
+# square of the distance d from its center, softened by its own radius a alone, 1 / (d^2 + a^2), as a disk facing the
+# point does: near and far, by every way of tracing. The pictures' means stray under 0.5 %, or 3 times their noise
+def lamps_sizeless_ways(ways=('paths', 'restir', 'light paths'), devices=('OPTIX', 'VULKAN')):
+    global scene
+    kept, device, scene = scene, preferences.device, opened('sizeless ways', sky=(0, 0, 0))
+    scene.flex_samples, scene.cycles.max_bounces = 256, 1
+    floor = plane('sizeless ways', 0, size=2)
+    floor.inputs['Base Color'].default_value, floor.inputs['Specular IOR Level'].default_value = (0.8, 0.8, 0.8, 1), 0
+    floor.inputs['Roughness'].default_value = 1
+    lamp = add(bpy.data.lights.new('sizeless ways', 'POINT'), (0, 0, 0))
+    lamp.data.energy = 0.01
+    camera = bpy.data.cameras.new('sizeless ways')
+    camera.angle, camera.clip_start, scene.camera = 2 * math.atan(0.5), 0.001, add(camera, (0, 0, 0))
+    was, drew = flex.Flex.answer, set()
+    flex.Flex.answer = lambda self, *args: (drew.add((self.device, *self.fallen)), was(self, *args))[1]
+    for high, sizes in ((0.02, (0, 1e-3, 5e-3, 9e-3, 0.01)), (0.1, (0, 5e-3, 0.03))):
+        lamp.location.z, scene.camera.location.z = high, 4 * high
+        x, y = numpy.meshgrid(*[((numpy.arange(SIZE) + 0.5) / SIZE - 0.5) * 4 * high] * 2)
+        for size, lamp.data.use_soft_falloff in itertools.product(sizes, (False, True)):
+            lamp.data.shadow_soft_size = size
+            squared = x * x + y * y + high ** 2
+            due = 0.8 / math.pi * 0.01 / (4 * math.pi) * high / squared ** 0.5 / (
+                squared + size ** 2 * lamp.data.use_soft_falloff)
+            for preferences.device, way in itertools.product(devices, ways):
+                scene.flex_restir, scene.flex_light_paths = way == 'restir', way == 'light paths'
+                drew.clear()
+                seen = render().mean(-1)
+                assert drew == {(preferences.device,)}, ('sizeless ways drawn by', *drew, way)
+                apart, noise = seen.mean() / due.mean() - 1, (seen - due).std() / SIZE / due.mean()
+                assert abs(apart) < max(0.005, 3 * noise), ('sizeless ways', high, size, lamp.data.use_soft_falloff,
+                    preferences.device, way, apart, noise)
+    flex.Flex.answer, preferences.device, scene = was, device, kept
+lamps_sizeless_ways()
+
+# A scene is marked for a lamp of less than 1 cm alone, whose second row tells its width, followed in a kept viewport
+def lamps_sizeless_told():
+    global scene
+    kept, scene = scene, opened('sizeless told', sky=(0, 0, 0))
+    plane('sizeless told', 0)
+    lamp = add(bpy.data.lights.new('sizeless told', 'POINT'), (0, 0, 1))
+    def told(exporter):  # Its width over its ball's, by the row, and whether what was piped last holds the mark by it
+        width = 1 + min(exporter.lights[1][3], 0)
+        marked = struct.pack('4I', flex.CODES['AIMED_LAMP'], 0, 0, 0) in exporter.requests.getvalue()
+        assert marked == (width < 1), ('sizeless mark', width)
+        return round(width, 5)
+    marks = []
+    for size, kind in ((0, 'POINT'), (0.01, 'POINT'), (0, 'SPOT'), (0, 'SUN'), (0, 'AREA'), (1e-3, 'SPOT')):
+        lamp.data.type = kind
+        if kind != 'AREA': lamp.data.shadow_soft_size = size
+        bpy.context.view_layer.update()
+        marks.append(told(exported()))
+    assert marks == [0, 1, 0, 1, 1, 0.1], ('sizeless marks', marks)
+    for kind, size in (('POINT', 0), ('SPOT', 0), ('POINT', 0.01)):  # Soft falloff has no meaning at size 0
+        lamp.data.type = kind
+        lamp.data.shadow_soft_size = size
+        piped = []
+        for lamp.data.use_soft_falloff in (False, True):
+            bpy.context.view_layer.update()
+            piped.append(exported().requests.getvalue())
+        assert (piped[0] == piped[1]) == (size == 0), ('sizeless soft', kind, size)
+    lamp.data.shadow_soft_size, lamp.data.use_soft_falloff = 5e-3, True  # Faded by a length Bidirectional may trace
+    bpy.context.view_layer.update()
+    exporter = exported()
+    assert not exporter.rays and exporter.lights[1][3] < 0, ('sizeless fades', exporter.rays, exporter.lights[1])
+    lamp.data.use_soft_falloff = False
+    lamp.data.type = 'POINT'
+    lamp.data.shadow_soft_size = 0
+    bpy.context.view_layer.update()
+    exporter = exported(depsgraph := bpy.context.evaluated_depsgraph_get())
+    exporter.start = lambda *given: Viewport.engine.start(exporter, *given)
+    for size in (0.01, 0, 5e-3, 0.3, 0):
+        exporter.requests = io.BytesIO()
+        lamp.data.shadow_soft_size = size
+        bpy.context.view_layer.update()
+        exporter.start(updated(depsgraph, lamp.data, is_updated_geometry=True, is_updated_transform=False))
+        assert told(exporter) == min(size / 0.01, 1), ('sizeless told', size)
+    scene = kept
+lamps_sizeless_told()
 
 # A mesh renders with the UV map marked for rendering, as in Cycles, not the one selected for editing: a plane's render
 # map of a quarter everywhere is the one it exports
