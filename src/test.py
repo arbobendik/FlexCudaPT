@@ -14252,3 +14252,49 @@ def near_ways():
         assert abs(seen / due - 1) < 0.03, ('near ways', preferences.device, seen, due)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 near_ways()
+
+# A ball of glass over a floor, and a view 1.2 mm wide across a fold of its light, where two ways through the ball
+# meet and end: a sixth of the view is dark. A lamp of 1 cm, all else 1024 times larger, as in near_ways, so that High
+# Fidelity Caustics alone bring the light. No more than what is due may arrive: in the three columns at the fold's
+# edge, 37.25 of the lamp's intensity, and over the view, 10.20, by rays shot from the lamp through the same facets,
+# refracted by Snell's law and weighed by Fresnel's, their light counted where they land, no way searched. Finds of
+# one way beside each other, each paid as a way of its own, brought many times that at the edge. Within 10 % above,
+# the noise 2 %; below, it asks for half alone, as nine tries leave a part of the light so near a fold. Both limits
+# were set before this row first ran, but not blind: pictures of the fold by main and by the cure had been seen
+def fold_paid_once():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene, far, edge_due, view_due = opened('fold', (0, 0, 0)), 1024, 37.25, 10.20
+    scene.flex_restir, scene.flex_denoise, scene.flex_manifold, scene.cycles.max_bounces = False, False, True, 2
+    scene.flex_samples = 1024
+    middle = [far * v for v in (-0.156640691264, -0.232926115552, 1e-4)]
+    floor = shape('fold floor', lambda bm: bmesh.ops.create_grid(bm, size=2.4e-3 * far), middle)
+    floor.inputs['Base Color'].default_value, floor.inputs['IOR'].default_value = (1, 1, 1, 1), 1
+    t, p = numpy.meshgrid(numpy.arange(33) * math.pi / 32, numpy.arange(64) * math.pi / 32, indexing='ij')
+    out = numpy.stack((numpy.sin(t) * numpy.cos(p), numpy.sin(t) * numpy.sin(p), numpy.cos(t)), 2).reshape(-1, 3)
+    at, ball = (lambda i, j: 64 * i + j % 64), bpy.data.meshes.new('fold ball')
+    ball.from_pydata(((out / 2 + (0, 0, 0.7)) * far).tolist(), [], [face for i in range(32) for j in range(64)
+        for face in ((at(i, j), at(i + 1, j), at(i, j + 1)), (at(i, j + 1), at(i + 1, j), at(i + 1, j + 1)))[
+        i == 0:2 - (i == 31)]])
+    ball.shade_smooth()
+    ball.attributes.new('custom_normal', 'FLOAT_VECTOR', 'POINT').data.foreach_set('vector', out.astype('f').ravel())
+    ball.materials.append(bpy.data.materials.new('fold ball'))
+    glass = ball.materials[0].node_tree.nodes['Principled BSDF']
+    for name, value in (('Base Color', (1, 1, 1, 1)), ('Transmission Weight', 1), ('Roughness', 0), ('IOR', 1.45)):
+        glass.inputs[name].default_value = value
+    add(ball, (0, 0, 0))
+    lamp = add(bpy.data.lights.new('fold lamp', 'POINT'), [far * v for v in (0.509161592, 0.278714538, 1.78786933)])
+    lamp.data.shadow_soft_size, lamp.data.use_soft_falloff = 0.01, False  # A ball, of intensity far ** 2
+    lamp.data.energy = 4 * math.pi * far ** 2
+    scene.camera = add(bpy.data.cameras.new('fold'), (*middle[:2], 0.1001 * far), (0, 0, math.atan2(0.533209620,
+        -0.845983160)))  # Its x across the fold, into the light
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 1.2e-3 * far
+    scene.camera.data.clip_start, scene.camera.data.clip_end = 0.001 * far, 10 * far
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        pixels = render().mean(2)
+        edge, view = pixels[:, 9:12].mean() / edge_due, pixels.mean() / view_due
+        print('FOLD', preferences.device, 'edge', edge, 'view', view, 'of the due, largest pixel', pixels.max(),
+            flush=True)
+        assert 0.5 < edge < 1.1 and 0.5 < view < 1.1, ('fold paid once', preferences.device, edge, view)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+fold_paid_once()
