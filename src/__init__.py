@@ -4003,14 +4003,16 @@ class Flex(bpy.types.RenderEngine):
         # materials, which an update of moves or of the steps alone keeps as last piped: any of them changed, all anew.
         # Read as the instances are iterated, past which an instance's object is not valid
         # And the attributes its materials read by name, which its triangles carry, and the maps their tangents follow;
-        # then the world's name, of which Blender reports nothing once it is taken off
+        # then the world's name, of which Blender reports nothing once it is taken off, and whether caustics are
+        # sampled, which marks the glass that casts them
         world = depsgraph.scene_eval.world
         shading = {material: [*nodes_of(material)] for material in bpy.data.materials}
         most = depsgraph.scene.cycles.max_bounces  # A path's bounces, under which the limits of lamps
         # and the world lie
         limit = lambda light: light.cycles.max_bounces if light.cycles.max_bounces < most else None
         visible = [], {}, {}, {material.name: maps for material, nodes in shading.items() if (maps := [node.uv_map
-            for node in nodes if node.type == 'NORMAL_MAP'])}, world and (world.name, limit(world))
+            for node in nodes if node.type == 'NORMAL_MAP'])}, world and (world.name, limit(world)), getattr(self,
+            'manifold', 0) != 0
         naming, meshes = {material: (names, []) for material, nodes in shading.items() if (names := {*map(asked_name,
             nodes)} - {''})}, set()
         tints = {}  # Each object's color and pass index, which its info tells: another, piped with it as if it moved
@@ -5545,14 +5547,17 @@ class Flex(bpy.types.RenderEngine):
     def view_draw(self, context, depsgraph):  # Draws the viewport's view, non-blocking on interactive UI
         if self in yielding: return self.show(context, depsgraph.scene)
         if self.visible is None: return  # No scene piped to trace
-        if (context.region_data.view_matrix.determinant() < 0) != self.upended:  # In or out of a mirrored camera's view
-            self.view_update(context, depsgraph)  # without an update from Blender: the scene's programs turned over
-            if self.visible is None: return
         region, scene = context.region, depsgraph.scene
+        shown = settings(scene, True, self.device, region.width, region.height)
+        # In or out of a mirrored camera's view, or its caustics switched, without an update from Blender: the scene's
+        # programs turned over, or its glass marked anew
+        if (context.region_data.view_matrix.determinant() < 0) != self.upended or (shown[12] != 0) != (self.manifold
+                != 0):
+            self.view_update(context, depsgraph)
+            if self.visible is None: return
         camera = context.space_data.camera if context.region_data.view_perspective == 'CAMERA' else None
         cam_eval = camera.evaluated_get(depsgraph) if camera else None
         # Traced below its size by DLSS's factor
-        shown = settings(scene, True, self.device, region.width, region.height)
         factor = [*UPSCALES.values()][shown[-3]]
         w, h = max(1, int(region.width / factor)), max(1, int(region.height / factor))
         samp = sampling(scene, True, True)

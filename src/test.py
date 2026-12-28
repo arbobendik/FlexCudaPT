@@ -235,6 +235,7 @@ class Viewport:  # Stands in for the engine instance Blender creates for a viewp
     extent = engine.extent
     visible = ()
     upended = False  # No view drawn from a mirrored camera, as the engine's own __init__ sets it
+    manifold = 0  # Nor one of its caustics sampled
     shared = open(os.memfd_create('flex'), 'rb', 0)
     mapped = None  # The sums' map answer() reads, as the engine's own __init__ sets it before spawning
     skipped = set()  # Of SKIPPED, those reported
@@ -2702,6 +2703,29 @@ for name, input, value in (('matte', 'Roughness', 0.3), ('matte', 'Roughness', 0
     assert piped[:4] == struct.pack('<I', flex.STEPS) and aims(piped) == aims(whole) == [[flex.CODES['SUNWARD'], first,
         0, 0]], ('aim past bumped glass after a change', name, value, aims(piped), aims(whole))
     assert heard == carried() and len(heard) == 2, ('bumped glasses named after a change', name, value, heard)
+# High Fidelity Caustics switched on, off and on in a viewport, which Blender reports as the scene's alone if at all:
+# what is piped at once is a whole export's, with glass bumped and glass mapped by an image; a redraw alone does as well
+nodes, links = bpy.data.materials['second sheet'].node_tree.nodes, bpy.data.materials['second sheet'].node_tree.links
+links.new((bending := nodes.new('ShaderNodeNormalMap')).outputs['Normal'], sheets['second'].inputs['Normal'])
+links.new((ripples := nodes.new('ShaderNodeTexImage')).outputs['Color'], bending.inputs['Color'])
+ripples.image = bpy.data.images.new('ripples', 8, 8, float_buffer=True, is_data=True)
+exporter = exported()
+exporter.start = lambda *given: Viewport.engine.start(exporter, *given)
+for exporter.manifold in (1, 0, 1):
+    exporter.requests = io.BytesIO()
+    exporter.start(updated(bpy.context.evaluated_depsgraph_get(), aiming, is_updated_transform=False), True)
+    marks = {int(row[1]) & (flex.CASTER | flex.MAPPED | flex.BENT) for row in exporter.shape[1]}
+    assert exporter.requests.getvalue() == exported(manifold=exporter.manifold).requests.getvalue() and marks == ({0,
+        flex.BENT, flex.CASTER | flex.MAPPED} if exporter.manifold else {0}), ('caustics switched', exporter.manifold,
+        marks)
+class Switched(Viewport):  # A view drawn, updated or not
+    device, updates = 'OPTIX', 0
+    def __init__(self): pass  # No renderer
+    def view_update(self, *given): self.visible, self.updates = None, self.updates + 1
+(view := Switched()).visible, aiming.flex_preview_manifold = (), True
+view.view_draw(types.SimpleNamespace(region=types.SimpleNamespace(width=64, height=64), region_data=
+    types.SimpleNamespace(view_matrix=Matrix())), bpy.context.evaluated_depsgraph_get())
+assert view.updates == 1, 'caustics switched, a redraw alone'
 bpy.context.window.scene = scene
 # Three materials that share the units a node group bakes, the third reading the first one's and the second one's: as a
 # value in the group or of one of them changes, a viewport's steps are those a whole export of the scene as it is pipes
