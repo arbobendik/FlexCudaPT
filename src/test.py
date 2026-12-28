@@ -15085,3 +15085,49 @@ def volumes_overlap():
     assert not failed, ('volumes overlap', failed)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 volumes_overlap()
+
+# The bounds that volumes which overlap share are piped anew as one of them moves or changes, else a ray would pass a
+# volume grown denser than its cells tell: the bytes of a fresh export, whether one meets another, moves within it, or
+# parts from it, or a constant or a varying density grows; one that falls keeps the bounds, none of which is too low
+def volumes_moved():
+    global scene
+    shown, kept = scene, bpy.context.window.scene
+    scene = opened('volumes moved')
+    def box(name, x, varies=False):
+        data, bm, made = bpy.data.meshes.new(name), bmesh.new(), bpy.data.materials.new(name)
+        bmesh.ops.create_cube(bm, size=2)
+        bm.to_mesh(data)
+        nodes, links = made.node_tree.nodes, made.node_tree.links
+        nodes.remove(nodes['Principled BSDF'])
+        fill, place, parts, value = (nodes.new('ShaderNode' + kind) for kind in ('VolumeAbsorption', 'NewGeometry',
+            'SeparateXYZ', 'Math'))
+        value.operation, value.inputs[0].default_value = 'MULTIPLY_ADD', 0
+        value.inputs[1].default_value, value.inputs[2].default_value = 0.5, 1
+        links.new(place.outputs['Position'], parts.inputs[0]), links.new(value.outputs[0], fill.inputs['Density'])
+        if varies: links.new(parts.outputs['Z'], value.inputs[0])
+        links.new(fill.outputs[0], nodes['Material Output'].inputs['Volume'])
+        data.materials.append(made)
+        return add(data, (x, 0, 0)), made, value.inputs[2]
+    def piped(exporter, block, **flags):  # What it pipes as the block has changed, and what a fresh one does
+        bpy.context.view_layer.update()
+        depsgraph, exporter.requests = bpy.context.evaluated_depsgraph_get(), io.BytesIO()
+        exporter.start = lambda *given: Viewport.engine.start(exporter, *given)
+        exporter.start(updated(depsgraph, block.evaluated_get(depsgraph), **flags))
+        return exporter.requests.getvalue(), exported().requests.getvalue()
+    box('moved a', 0), (other := box('moved b', 9))
+    exporter = exported()
+    for x in 1.5, 1.2, 9:
+        other[0].location.x = x
+        seen, due = piped(exporter, other[0])
+        assert seen == due, ('a volume moved to', x, len(seen), len(due))
+    for varies in False, True:
+        box(f'moved c {varies}', 20 + 9 * varies), (last := box(f'moved d {varies}', 21.5 + 9 * varies, varies))
+        exporter = exported()
+        last[2].default_value = 3
+        seen, due = piped(exporter, last[1], is_updated_transform=False, is_updated_shading=True)
+        assert seen == due, ('a density grown, varying' if varies else 'a density grown', len(seen), len(due))
+    last[2].default_value = 2.9
+    seen, due = piped(exporter, last[1], is_updated_transform=False, is_updated_shading=True)
+    assert 0 < len(seen) < len(due) / 2, ('a density fallen a little pipes all', len(seen), len(due))
+    scene, bpy.context.window.scene = shown, kept
+volumes_moved()
