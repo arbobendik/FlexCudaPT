@@ -7098,11 +7098,12 @@ def lamps_sizeless_metal(ways=('paths', 'restir'), devices=('OPTIX', 'VULKAN')):
     flex.Flex.answer, preferences.device, scene = was, device, kept
 lamps_sizeless_metal()
 
-# A lamp under 1 cm that glass comes nearer to than 1 cm goes over as a ball of 1 cm does, to the byte, plain and soft;
-# one beside glass farther off, about it or hidden, or within something opaque, keeps its width, and so in a kept
-# viewport as the glass moves or its material changes. Where bidirectional tracing is asked every lamp goes over as its
-# ball, there and back as a fresh export
-def lamps_sizeless_glass():
+# A lamp of size 0 nearer than 1 cm to a surface that lets light through as it scatters it goes over as a ball of 1 cm
+# does, to the byte, plain and soft, and so does one of 5 mm beside any surface. One with nothing so near, or of size 0
+# beside or in an opaque or transparent surface, keeps its width, and so in a kept viewport as the glass moves or its
+# material changes. Where bidirectional tracing is asked every lamp goes over as its ball, there and back as a fresh
+# export
+def lamps_sizeless_near():
     global scene
     kept, scene = scene, opened('sizeless glass', sky=(0, 0, 0))
     lamp = add(bpy.data.lights.new('sizeless glass', 'POINT'), (0.3, 0, 1))
@@ -7119,18 +7120,38 @@ def lamps_sizeless_glass():
         bsdf.inputs['Transmission Weight'].default_value = clear
         bpy.data.objects[name].location += Vector(off)
         return bpy.data.objects[name], bsdf
-    for name, radius, clear, off, due in (('small', 5e-3, 1, 0, 1), ('wide', 0.03, 1, 0, 0), ('opaque', 5e-3, 0, 0, 0),
-            ('beside', 0.02, 1, 0.025, 1), ('off', 0.02, 1, 0.031, 0)):
+    for name, radius, clear, off, due in (('small', 5e-3, 1, 0, (1, 1)), ('wide', 0.03, 1, 0, (0, 0.5)),
+            ('opaque', 5e-3, 0, 0, (0, 1)), ('beside', 0.02, 1, 0.025, (1, 1)), ('off', 0.02, 1, 0.031, (0, 0.5)),
+            ('wall', 0.02, 0, 0.025, (0, 1))):
         body, _ = bulb(f'sizeless {name}', radius, clear, (off, 0, 0))
         for lamp.data.use_soft_falloff in (False, True):
             told = width(fresh()), width(fresh(5e-3))
-            assert told == ((1, 1) if due else (0, 0.5)), ('sizeless glass', name, lamp.data.use_soft_falloff, told)
-            same = fresh().requests.getvalue() == fresh(0.01).requests.getvalue()
-            assert same == bool(due), ('sizeless glass bytes', name, lamp.data.use_soft_falloff)
+            assert told == due, ('sizeless glass', name, lamp.data.use_soft_falloff, told)
+            same = [fresh(size).requests.getvalue() == fresh(0.01).requests.getvalue() for size in (0, 5e-3)]
+            assert same == [width == 1 for width in due], ('sizeless glass bytes', name, lamp.data.use_soft_falloff)
         body.hide_render = True
         assert width(fresh()) == 0, ('sizeless hidden glass', name)
         bpy.data.objects.remove(body)
-    lamp.data.use_soft_falloff = False
+    lamp.data.use_soft_falloff, told = False, {}
+    for kind in ('BsdfGlass', 'BsdfRefraction', 'BsdfTranslucent', 'SubsurfaceScattering', 'BsdfHair', 'BsdfDiffuse',
+            'BsdfTransparent', 'BsdfGlossy', 'Emission', 'Subsurface Weight', 'Transmission Weight'):
+        body, bsdf = bulb(f'sizeless {kind}', 5e-3, 0)
+        nodes, links = bsdf.id_data.nodes, bsdf.id_data.links
+        if kind.endswith('Weight'):
+            value = nodes.new('ShaderNodeValue')  # Of 0, which another value may follow
+            value.outputs[0].default_value = 0
+            links.new(value.outputs[0], bsdf.inputs[kind])
+        else: links.new(nodes.new(f'ShaderNode{kind}').outputs[0], nodes['Material Output'].inputs['Surface'])
+        told[kind] = width(fresh())
+        bpy.data.objects.remove(body)
+    assert [*told.values()] == [1] * 5 + [0] * 4 + [1] * 2, ('sizeless shades', told)
+    plane('sizeless floor', 0)  # The lamp exactly in a floor, then 5 mm to either side, then 11 mm over it
+    told = []
+    for off in (0, 5e-3, -5e-3, 0.011):
+        bpy.data.objects['sizeless floor'].location = lamp.location - Vector((0, 0, off))
+        told.append((width(fresh()), width(fresh(5e-3))))
+    assert told == [(0, 1)] * 3 + [(0, 0.5)], ('sizeless in a floor', told)
+    bpy.data.objects.remove(bpy.data.objects['sizeless floor'])
     # A cube whose faces lie 1.1 cm off, rounded to under 1 cm by its modifier; and an instance of it alone
     bsdf = shape('sizeless cube', lambda bm: bmesh.ops.create_cube(bm, size=0.022), lamp.location)
     bsdf.inputs['Transmission Weight'].default_value = 1
@@ -7183,7 +7204,7 @@ def lamps_sizeless_glass():
         lamp.data.use_soft_falloff = soft
         assert fresh(0, 1).requests.getvalue() == fresh(0.01).requests.getvalue(), ('sizeless bidirectional', soft)
     scene = kept
-lamps_sizeless_glass()
+lamps_sizeless_near()
 
 # A mirror beside a matte floor gives it the lamp's light once more, as from the lamp's image behind it, whatever the
 # lamp's size: rays that leave the floor and come off the mirror meet the lamp's ball and bring that light alone. By
