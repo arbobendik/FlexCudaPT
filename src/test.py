@@ -6088,7 +6088,9 @@ def lamps_pictured_lighting():
     scene = opened('softbox', sky=(0, 0, 0))
     scene.flex_samples = 1024
     scene.camera = add(bpy.data.cameras.new('softbox'), (0, 0, 10))
-    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 4
+    scene.camera.data.angle = 2 * math.atan(0.2)  # 4 m of the floor; light paths need a perspective
+    was, drew = flex.Flex.answer, set()  # The devices that drew, and why path traced
+    flex.Flex.answer = lambda self, *args: (drew.add((self.device, *self.fallen)), was(self, *args))[1]
     floor = plane('softbox floor', 0, size=20)
     floor.inputs['Base Color'].default_value, floor.inputs['Roughness'].default_value = (0.8, 0.8, 0.8, 1), 1
     floor.inputs['Specular IOR Level'].default_value = 0
@@ -6126,11 +6128,13 @@ def lamps_pictured_lighting():
             for way, bounces, scene.flex_restir, scene.flex_light_paths in (('samples alone', 0, False, False),
                     ('paths', 4, False, False), ('reused', 4, True, False), ('light paths', 4, False, True)):
                 scene.cycles.max_bounces = bounces
+                drew.clear()
                 off = tiles(render()) / tiles(due) - 1
                 assert abs(off).max() < 0.01, ('softbox', name, way, preferences.device, off.mean((0, 1)),
                     abs(off).max((0, 1)))
+                assert drew == {(preferences.device,)}, ('softbox', name, way, 'drawn by', drew)
         lamp.hide_render = True
-    preferences.device = 'OPTIX'
+    preferences.device, flex.Flex.answer = 'OPTIX', was
 lamps_pictured_lighting()
 
 # A sun of angle 0 shines the middle of its picture, as in Blender, not the mean over a disc: by U and V squared, each
