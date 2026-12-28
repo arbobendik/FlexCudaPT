@@ -1102,6 +1102,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     CHECK(cuModuleGetFunction(&gather, gatherModule, "gather"));
     CHECK(cuModuleGetFunction(&folds, gatherModule, "fold"));
     CHECK(cuModuleGetFunction(&joins, gatherModule, "join"));
+    CUfunction tone, rows, owed, pay; // What the denoiser is given of a scene with dispersive glass
+    CUdeviceptr owing;
+    CHECK(cuModuleGetFunction(&tone, gatherModule, "tone"));
+    CHECK(cuModuleGetFunction(&rows, gatherModule, "rows"));
+    CHECK(cuModuleGetFunction(&owed, gatherModule, "owed"));
+    CHECK(cuModuleGetFunction(&pay, gatherModule, "pay"));
+    CHECK(cuModuleGetGlobal(&owing, nullptr, gatherModule, "owing"));
     CUdeviceptr gatherPartings; // Where it finds the partings' sums, none without dispersive glass
     CHECK(cuModuleGetGlobal(&gatherPartings, nullptr, gatherModule, "gatherPartings"));
     CHECK(cuModuleGetGlobal(&passScene, nullptr, gatherModule, "gatherScene"));
@@ -2384,6 +2391,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             denoising = true;
             if (!state && view.settings.denoise < 3) {
                 const size_t need = sizes.stateSizeInBytes + sizes.withoutOverlapScratchSizeInBytes
+                    + 2 * parted * pixels * sizeof(float4)
                     + (denoised ? 0 : size_t(view.width) * view.height
                         * (3 * sizeof(float4) + 2 * sizes.internalGuideLayerPixelSizeInBytes)); // imaged's too
                 // Free closures and waves for a still (done with) or whenever the card lacks room for both
@@ -2409,15 +2417,47 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             layer.output.data = result = denoised;
             if (history) layer.previousOutput.data = denoised;
             const OptixDenoiserParams params{.temporalModeUsePreviousLayers = history};
-            const OptixDenoiserGuideLayer guide{
+            OptixDenoiserGuideLayer guide{
                 .albedo = image((CUdeviceptr)scene.albedo, sizeof(float4), OPTIX_PIXEL_FORMAT_FLOAT4),
                 .normal = image((CUdeviceptr)scene.normal, sizeof(float4), OPTIX_PIXEL_FORMAT_FLOAT4),
                 .flow = image((CUdeviceptr)scene.flow, sizeof(float2), OPTIX_PIXEL_FORMAT_FLOAT2),
                 .previousOutputInternalGuideLayer = image(guides[0], stride, OPTIX_PIXEL_FORMAT_INTERNAL_GUIDE_LAYER),
                 .outputInternalGuideLayer = image(guides[1], stride, OPTIX_PIXEL_FORMAT_INTERNAL_GUIDE_LAYER),
                 .flowTrustworthiness = image((CUdeviceptr)scene.trust, sizeof(float), OPTIX_PIXEL_FORMAT_FLOAT1)};
+#ifndef VK_VERSION_1_0
+            // Its picture, its last one and the albedo in XYZ, none of the picture's light below 0 (gather.cu)
+            CUdeviceptr debts[2]{};
+            const auto toned = [&](CUdeviceptr from, CUdeviceptr to, unsigned back) {
+                const unsigned count = pixels;
+                void* const arguments[] = {&from, &to, (void*)&count, &back};
+                CHECK(cuLaunchKernel(tone, (count + 255) / 256, 1, 1, 256, 1, 1, 0, nullptr, (void**)arguments,
+                    nullptr));
+            };
+            if (parted && view.settings.denoise < 3) {
+                for (CUdeviceptr& array : debts) array = allocate(pixels * sizeof(float4));
+                CUdeviceptr light = (CUdeviceptr)scene.mean;
+                toned(light, light, 0);
+                if (history) toned(denoised, denoised, 0);
+                int width = view.width, height = view.height, radius = 1;
+                const auto run = [&](CUfunction kernel, std::vector<void*> arguments) {
+                    for (int* size : {&width, &height, &radius}) arguments.push_back(size);
+                    CHECK(cuLaunchKernel(kernel, (unsigned(pixels) + 255) / 256, 1, 1, 256, 1, 1, 0, nullptr,
+                        arguments.data(), nullptr));
+                };
+                for (unsigned left = 1; left && radius < 2 * std::max(width, height); radius *= 2) {
+                    CHECK(cuMemsetD32(owing, 0, 1));
+                    run(rows, {&light, &debts[0]}), run(owed, {&light, &debts[0], &debts[1]});
+                    CHECK(cuMemcpyDtoH(&left, owing, sizeof(left)));
+                    if (left) run(rows, {&debts[1], &debts[0]}), run(pay, {&light, &debts[0], &debts[1]});
+                }
+                toned((CUdeviceptr)scene.albedo, guide.albedo.data = debts[0], 0);
+            }
+#endif
             if (view.settings.denoise < 3) CHECK(optixDenoiserInvoke(denoiser, nullptr, &params, state,
                 sizes.stateSizeInBytes, &guide, &layer, 1, 0, 0, scratch, sizes.withoutOverlapScratchSizeInBytes));
+#ifndef VK_VERSION_1_0
+            if (debts[0]) toned(denoised, denoised, 1), release(debts[0]), release(debts[1]);
+#endif
 #ifdef DLSS
             else dlssRun(upscaler, {(CUdeviceptr)scene.mean, (CUdeviceptr)scene.depth, (CUdeviceptr)scene.albedo,
                 (CUdeviceptr)scene.specular, (CUdeviceptr)scene.normal, (CUdeviceptr)scene.flow,
