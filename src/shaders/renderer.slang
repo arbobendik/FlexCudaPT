@@ -511,6 +511,7 @@ bool alloyed() {  // For fkMixedMetalUsed, as adapter.cuh's
 #else
 #define NORMALS_SLOPED false
 #endif
+#define STRAND(scene, i) (used(CURVES) && scene.instances[i].world == STRANDS)
 #define PANORAMIC(projection) (used(PANORAMA) && projection.type != 0)
 #define CASE(code) case code: if (!used(code)) break;
 // An operation on a and b, each on the stack, the step's own value or read from a slot; the n on the stack replaced
@@ -872,37 +873,7 @@ struct Corners {
     float3 at(float s, float t) { return place(instance, p[0] + (p[1] - p[0]) * s + (p[2] - p[0]) * t); }
     float3 face() { return turn(instance, cross(p[1] - p[0], p[2] - p[0])); }
 };
-Corners corners(float3* vertices, Instance instance, uint triangle) {
-    return Corners(vertices + 3 * triangle, instance, false);
-}
-Corners cornerNormals(float3* normals, Instance instance, uint triangle) {
-    return Corners(normals + 3 * triangle, instance, true);
-}
-// Instance of a triangle by its number in the scene's order
-uint owner(Scene* scene, uint number) { return scene.materials[number].hidden >> 1; }
-// Number of an instance's triangle in the scene's order, and the triangle a number names
-uint key(Scene* scene, uint instance, uint triangle) {
-    return scene.instances[instance].key + triangle - scene.instances[instance].first;
-}
-uint key(Scene* scene, Hit hit) { return key(scene, hit.instance, hit.triangle); }
-Hit owned(Scene* scene, uint key) {
-    const uint instance = owner(scene, key);
-    return Hit(scene.instances[instance].first + key - scene.instances[instance].key, instance, float2(0, 0));
-}
-// Of a triangle of an instance at its barycentrics
-Point at(Scene* scene, uint instance, uint triangle, float s, float t) {
-    float2* uv = scene.uvs + 3 * triangle;
-    const Corners vertex = corners(scene.vertices, scene.instances[instance], triangle);
-    float3* generated = scene.generated + 3 * triangle;
-    float3* object = scene.objects + 3 * triangle;
-    float4* color = scene.colors + 3 * triangle;
-    return Point(uv[0].x + (uv[1].x - uv[0].x) * s + (uv[2].x - uv[0].x) * t,
-        uv[0].y + (uv[1].y - uv[0].y) * s + (uv[2].y - uv[0].y) * t,
-        generated[0] + (generated[1] - generated[0]) * s + (generated[2] - generated[0]) * t,
-        object[0] + (object[1] - object[0]) * s + (object[2] - object[0]) * t,
-        color[0] + (color[1] - color[0]) * s + (color[2] - color[0]) * t,
-        vertex.at(s, t), s, t, triangle, instance);
-}
+#include "corners.h"
 // A strand segment's point and normal in its object, at its uv as hit
 float3 strandPoint(Scene* scene, uint segment, float2 uv, out float3 n) {
     const uint code = asuint(uv.y), p = scene.segments[2 * segment];
@@ -910,15 +881,6 @@ float3 strandPoint(Scene* scene, uint segment, float2 uv, out float3 n) {
     const float4 a = scene.points[p], b = scene.points[p + 1];
     n = float3(sin(theta) * cos(phi), sin(theta) * sin(phi), cos(theta));
     return a.xyz + (b.xyz - a.xyz) * uv.x + n * (a.w + (b.w - a.w) * uv.x);
-}
-// Along an edge only when a bump program asks for its height or position; the world's point stays fixed
-Point shifted(Scene* scene, Point point, Ray ray, int axis) {
-    if (point.triangle == NONE || used(CURVES) && scene.instances[point.instance].world == STRANDS) return point;
-    const Corners vertex = corners(scene.vertices, scene.instances[point.instance], point.triangle);
-    const float step = 1e-4f * max(ray.length, 1e-3f);
-    return at(scene, point.instance, point.triangle,
-        axis == 1 ? point.s + step / length(vertex[1] - vertex[0]) : point.s,
-        axis == 2 ? point.t + step / length(vertex[2] - vertex[0]) : point.t);
 }
 // Surface of an instance's triangle at its barycentrics
 Surface shade(Scene* scene, uint instance, uint triangle, float s, float t, float3 normal, float3 direction, Ray ray,
@@ -1285,13 +1247,6 @@ float3 faceNormal(Scene* scene, Hit hit) {
     return faceNormal(scene, hit.instance, hit.triangle);
 }
 
-float3 smoothNormal(Scene* scene, Hit hit) {
-    if (used(CURVES) && scene.instances[hit.instance].world == STRANDS) return faceNormal(scene, hit);
-    const Corners normals = cornerNormals(scene.normals, scene.instances[hit.instance], hit.triangle);
-    return normalize(normals[0] * (1 - hit.uv.x - hit.uv.y) + normals[1] * hit.uv.x + normals[2] * hit.uv.y);
-}
-
-float2 aperture(Lens lens, uint seed) { return aperture(lens, drawPair(seed, NOISE_LENS_X)); }
 #ifdef BDPT_ENTRY
 // A bidirectional view's camera, perspective alone, as renderer.cu's adapter.cuh has it (pbrt-v3's PerspectiveCamera):
 // its forward, its image's area at depth 1, its lens's, and the pixel a ray from a lens point reaches
