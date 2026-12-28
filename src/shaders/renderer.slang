@@ -29,7 +29,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
     FILM, PASSED, ROUGH_DIFFUSE, VEILED, SUBSURFACE, OCCLUSION, THIN, FOG_SKY,
-    UNSEEN, RELIEF, SHADOWLESS, DEEP, MAPPED_CASTER, SUNWARD };
+    UNSEEN, RELIEF, SHADOWLESS, DEEP, MAPPED_CASTER, SUNWARD, LAMP_POINT };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -1478,11 +1478,11 @@ Domain pixelDomain(Scene* scene, Camera camera, Projection projection, int pixel
     // Blind: -1; a panorama's cone by its pixel's span, a custom camera's a radian's share of a pixel
 }
 
-// World: equirectangular texture along the direction; world 1 on the lamps'
-float3 environment(Scene* scene, float3 direction, Ray ray, uint world = 0) {
+// World: equirectangular texture along the direction; world 1 on the lamps', each at its point
+float3 environment(Scene* scene, float3 direction, Ray ray, uint world = 0, float3 at = float3(0)) {
     const Point point = Point(0.5f - atan2(direction.y, direction.x) / (2 * PI),
         0.5f + atan2(direction.z, sqrt(direction.x * direction.x + direction.y * direction.y)) / PI, direction,
-        direction, float4(0, 0, 0, 0), direction, 0, 0, NONE, NONE);
+        direction, float4(0, 0, 0, 0), world != 0 ? at : direction, 0, 0, NONE, NONE);
     const Info info = {{0, 0, 0}, {0, 0, 0, 0}, 0, 0, {1, 0, 0, 0, 1, 0, 0, 0, 1}};
     return shade<false>(scene, scene.materials[scene.count + world].program, direction,
         float3x3(float3(0), float3(0), float3(0)), point, -direction, false, ray, info).emissive;
@@ -1843,7 +1843,7 @@ struct VkScene : IScene {
         if (hit.is_point_light != 0) {  // A lamp's, its emission alone
             FKSurface lamp = {};
             lamp.material.emissive = calculatePointLightContrib(hit.instance_index, dir, depth + 1, LOBE_SAMPLED,
-                length);
+                length, point);
             lamp.random_state = init_random_state;
             return lamp;
         }
@@ -2172,10 +2172,11 @@ struct VkScene : IScene {
     }
     float4 lightShape(uint index, uint row) { return scene.lamps[4 * index + 1 + row]; }
     uint triangleOffset(uint instance_index) { return scene.instances[instance_index].first; }
-    // A lamp's, by its program, as the world's
-    float3 calculatePointLightContrib(uint index, float3 dir, uint depth, uint lobe, float length) {
+    // A lamp's at its point, by its program, as the world's
+    float3 calculatePointLightContrib(uint index, float3 dir, uint depth, uint lobe, float length, float3 point) {
         if (!used(LAMP)) return float3(0, 0, 0); // None compiled where the scene has no lamp
-        return environment(scene, dir, Ray(lobe == LOBE_NONE, false, lobe, float(depth), length), 1 + index);
+        return environment(scene, dir, Ray(lobe == LOBE_NONE, false, lobe, float(depth), length), 1 + index,
+            point);
     }
     // The world along an escape's direction, shaded at bounce depth + 2 by lobe, by none a camera ray's, past a cutout:
     // where the world tells rays apart, its light samples ask by each lobe
