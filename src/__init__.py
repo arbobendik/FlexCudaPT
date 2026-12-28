@@ -1218,7 +1218,7 @@ def medium(material, boxes):
         high = sum(numpy.atleast_2d(bounds(part, boxes, {})[1]).max(-1) for part in parts)
         if not numpy.isfinite(high).all(): raise ValueError('Flex: the volume of material '
             f"'{material and material.name}' has no largest density to track it under")
-        high = numpy.maximum(high, medium_least(glow, boxes))
+        high = numpy.maximum(high, medium_least(fold(glow), boxes))  # Glows of 0 summed are none
         return high if len(high) > 1 else float(high[0])
     extinction = extinguished(absorption, scatter)
     absorption, density, scatter, glow = (fold(part) for part in (absorption, density, scatter, glow))
@@ -3052,7 +3052,7 @@ def unread(depsgraph):  # Of the scene's such settings, those it has; motion blu
     return dict.fromkeys(texts, True)
 def telling(depsgraph, updates):  # The depsgraph, reporting those updates in place of its own
     return types.SimpleNamespace(updates=updates, **{name: getattr(depsgraph, name, None) for name in ('scene',
-        'scene_eval', 'mode', 'object_instances', 'view_layer')})
+        'scene_eval', 'mode', 'object_instances', 'objects', 'view_layer')})
 def skipped(node, output='', value=None):  # The value read in its place, recorded
     tree = original(node).id_data
     owner = next((owner for owner in (*bpy.data.materials, *bpy.data.worlds, *bpy.data.lights) if owner.node_tree

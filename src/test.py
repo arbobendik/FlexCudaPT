@@ -15053,7 +15053,8 @@ def volumes_nested():
         return ob
     fog(6, (1, 1, 1), 1, (0, 1, 1)), fog(6, (0.5, 0.5, 0.5), 2, (1, 0, 0))
     for half, density in (2, 0.15), (1, 0.3), (0.5, 0.6): fog(12, (half,) * 3, density)
-    fog(18, (1, 1, 1), 0.5), fog(18, (0.4, 0.7, 0.4), 1, voxels=32, turned=(math.pi / 2, 0, 0.6))  # Its y upright
+    fog(18, (1, 1, 1), 0.5)
+    leaning = fog(18, (0.4, 0.7, 0.4), 1, voxels=32, turned=(math.pi / 2, 0, 0.6))  # Its y upright
     scattering = [fog(24, *given) for given in (((1.3, 0.4, 0.4), 0.8, (0.9, 0.5, 0.2), 0.8), ((0.7, 0.3, 0.3), 1.2,
         (0.2, 0.6, 0.9), -0.6), ((0.3, 0.2, 0.2), 2, (0.7, 0.7, 0.3), 0.3))]
     fine, coarse = 1 + 0.875 / 63, 1 + 0.875 / 31
@@ -15066,6 +15067,18 @@ def volumes_nested():
     floor = shape('nested floor', lambda bm: bmesh.ops.create_grid(bm, size=36), (12, 0, -1))
     floor.inputs['Base Color'].default_value, floor.inputs['Specular IOR Level'].default_value = (0.8,) * 3 + (1,), 0
     floor, sky, view = bpy.data.objects['nested floor'], scene.world.node_tree.nodes['Background'], scene.camera.data
+    # Of two that don't glow no cell bounds more than both's own bounds summed, 0.5 + 1
+    exporter, graph = exported(), bpy.context.evaluated_depsgraph_get()
+    place = next(k for k, item in enumerate(graph.object_instances) if item.object.original == leaning)
+    most = exporter.limits[place][3][1][7:].max()
+    assert 1.49 < most < 1.51, ('a glow of none in the cells of volumes nested', most)
+    # In an open viewport an object that moves as its material changes updates them beside these volumes
+    exporter.start, exporter.requests = lambda *given: Viewport.engine.start(exporter, *given), Piped()
+    rough = floor.active_material.node_tree.nodes['Principled BSDF'].inputs['Roughness']
+    floor.location.x, rough.default_value = 13, 0.7
+    exporter.start(reported(), True)
+    assert exporter.requests.getvalue()[:4] == struct.pack('<I', flex.STEPS), 'moved beside volumes nested'
+    floor.location.x = 12
     def seen_at(x, height):
         scene.camera.location = x, 0, height
         return render().mean((0, 1))
