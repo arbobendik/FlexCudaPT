@@ -1183,6 +1183,21 @@ coated.inputs['Coat Weight'].default_value = 0.5
 for shader in (nodes.new('ShaderNodeMixShader'), nodes.new('ShaderNodeAddShader')):
     links.new(diffuse.outputs[0], shader.inputs[-2]), links.new(coated.outputs[0], shader.inputs[-1])
     assert numpy.allclose(surface_of(shader)[19][9], 0.25), ('coat mixed', shader.type)
+# A coat over its surface's own normal is packed with none, 0, which FlexKernels reads as a flat coat all over; one
+# over a bumped base keeps the mesh's, one of a normal of its own that, and one bumped as its base is flat on it again
+links.new(coated.outputs[0], out.inputs['Surface'])
+grain, bumped = nodes.new('ShaderNodeTexNoise'), nodes.new('ShaderNodeBump')
+links.new(grain.outputs[0], bumped.inputs['Height'])
+def packed():  # The coat's normal as the material's program is given it
+    rows = []
+    flex.shade(closest, lambda row, *rest, **marks: rows.append(row) or (0, 0, 1))
+    return flex.fold(rows[0][27])
+for base, own, flat in ((0, 0, 1), (1, 0, 0), (0, 1, 0), (1, 1, 1)):
+    for name, linked in (('Normal', base), ('Coat Normal', own)):
+        if linked: links.new(bumped.outputs[0], coated.inputs[name])
+        elif coated.inputs[name].is_linked: links.remove(coated.inputs[name].links[0])
+    normal = packed()
+    assert not numpy.any(normal) if flat else normal[0] == ('BUMP' if own else 'NORMAL'), ('coat flat', base, own)
 # An Emission added to a smooth mirror leaves it the mirror, its metal and roughness, as in Cycles: main averaged them
 glossy, glow, summed = (nodes.new(name) for name in ('ShaderNodeBsdfGlossy', 'ShaderNodeEmission',
     'ShaderNodeAddShader'))
@@ -11190,6 +11205,15 @@ for preferences.device in ('OPTIX', 'VULKAN'):
         ring = (facing > low) & (facing <= high)
         print('COAT colored at cosines', low, high, pixels[ring].mean(0), 'derived', returned[ring].mean(0), flush=True)
         assert numpy.all(numpy.isclose(pixels[ring].mean(0), returned[ring].mean(0), rtol=rtol)), 'coat over color'
+# A metal of 0.5 under a clear coat, both of roughness 0.1 and of the mesh's normal, sends back near its middle what
+# smooth faces do there, F + (1 - F)^2 a / (1 - a F) = 0.5102 at F = 0.04, within 1 %: what it throws up meets the coat
+# as a lobe, most of which leaves, where it was taken for even light, 0.6 of it caught, and 0.322 came back
+for name, value in (('Base Color', (0.5, 0.5, 0.5, 1)), ('Coat Tint', (1, 1, 1, 1)), ('Metallic', 1),
+        ('Roughness', 0.1), ('Coat Roughness', 0.1)): coat.inputs[name].default_value = value
+for preferences.device in ('OPTIX', 'VULKAN'):
+    metal = render().mean(-1)[facing > 0.97]
+    print('COAT over metal', preferences.device, metal.mean(), 'due', due := 0.04 + 0.96 ** 2 * 0.5 / 0.98, flush=True)
+    assert abs(metal.mean() / due - 1) < 0.01, ('coat over metal', metal.mean())
 # A Ray Portal BSDF with neither position nor direction linked lets rays on as they were, tinted by its color: in front
 # of the white sky it reads that color. The Refraction BSDF renders as the Glass BSDF, with Fresnel reflection, which a
 # surface needs to keep the light it does not transmit: a closed sphere of it under the white sky is the glass one
