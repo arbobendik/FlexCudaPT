@@ -53,6 +53,9 @@
 #define SH_HELD const Scene& scene = hookScene(); // Which Vulkan's holds
 #define SH_HERE hookScene() // As it, asked in place
 #define SH_MATERIAL Material&
+#define SH_HOOKED static __device__
+#define SH_HOOKING hookScene()
+#define SH_OURS
 #define NO_MEDIUM Medium{}
 #define NO_HIT Hit{NONE}
 #define NO_CASTER FKHit{{}, NONE, NONE, 0, 0}
@@ -110,6 +113,9 @@
 #define SH_HELD
 #define SH_HERE scene
 #define SH_MATERIAL SceneMaterial
+#define SH_HOOKED // Of VkScene, whose scene they read
+#define SH_HOOKING scene
+#define SH_OURS fcpt.
 #define NO_HIT Hit(NONE, NONE, float2(0, 0))
 #define NO_CASTER FKHit(float2(0, 0), NONE, NONE, 0, 0)
 #endif
