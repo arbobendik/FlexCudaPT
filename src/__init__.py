@@ -1310,7 +1310,7 @@ def uv_domain(expression, uvs, need, cache, keys):  # Of a unit of the UV alone:
     else:
         low = -o / s + numpy.floor((low + o / s) * base) / base  # The corner of a texel at or below its UVs
         span = numpy.ones(2) if repeat else numpy.ceil((high - low) * base).clip(1) / base
-    sized = lambda k: numpy.ceil(span * base * (k or 0) - 1e-6).astype(int)
+    sized = lambda k: numpy.ceil((span * base).clip(max=4097) * (k or 0) - 1e-6).astype(int)  # Past 4K, however far
     tried = [] if noise or key in cache else [k for k in range(1, 9, 2) if not (sized(k) > 4096).any()]
     # As measured for another object of it over the same domain
     measured = key, low.tobytes(), span.tobytes(), tuple(tried)
@@ -4509,8 +4509,10 @@ class Flex(bpy.types.RenderEngine):
                 and isinstance(expression[-1], ImageRead)) and not (affine and len(reads) == 1) and (cost or 0) >= 10 \
                 and current.get('scales')
             domain = unit and inputs == {'UV'} and len(uvs) > 0 and uv_domain(expression, uvs, need, images, keys)
-            size = numpy.array(domain[2]) if domain else numpy.full(2, int(-(-max(64, round(need, 6)) // 16) * 16)) \
-                if unit and 'GENERATED' in (current.get('scales') or ()) and not reads and inputs and need else None
+            # Of a need without a bound, as a noise's of varying octaves, past 4K, so live
+            size = numpy.array(domain[2]) if domain else numpy.full(2, int(-(-min(max(64, round(need, 6)), 4097)
+                // 16) * 16)) if unit and 'GENERATED' in (current.get('scales') or ()) and not reads and inputs \
+                and need else None
             if size is None or (size > 4096).any():
                 if isinstance(expression, tuple) and expression[0] == 'BUMP': return bumped(*expression[1:], memo)
                 if memo.get('whole'): return expression  # Baked whole or not at all
