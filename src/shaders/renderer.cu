@@ -1594,8 +1594,11 @@ __device__ Domain pixelDomain(const Scene& scene, VIEWING(camera), int pixel, ui
 #endif
     if (camera.lens.aperture > 0 && !center) {
         const float2 point = aperture(camera.lens, seed);
-        const float3 offset = normalize(camera.x) * point.x + normalize(camera.y) * point.y;
-        const float3 forward = normalize(cross(camera.y, camera.x));
+        float3 offset = normalize(camera.x) * point.x + normalize(camera.y) * point.y;
+        float3 forward = normalize(cross(camera.y, camera.x));
+#ifdef EXTENDED // A panorama's lens faces each ray, in focus at that distance along it
+        if (PANORAMIC(camera)) offset = lensPoint(camera, direction, point), forward = direction;
+#endif
         direction = normalize(direction * (camera.lens.focus / dot(direction, forward)) - offset);
         origin = origin + offset;
     }
