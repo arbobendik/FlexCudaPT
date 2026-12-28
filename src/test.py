@@ -2775,6 +2775,39 @@ for changed, value in (('the group', 1.3), (('first', 'Metallic'), 3.5), (('firs
         ('the group', 1.2), (('second', 'Metallic'), 3.5), (('third', 'Metallic'), 4.5), (('first', 'Metallic'), 3.5)):
     owned[changed].default_value = value
     follow(*viewed, changed, value)
+# A color ramp, curves and a group within the group's: each value changed, set back as an undo does, changed, changed
+# once more and set back, another scene exported in between
+chain.links.new(step.inputs[0].links[0].from_socket, (ramp := chain.nodes.new('ShaderNodeValToRGB')).inputs[0])
+chain.links.new(ramp.outputs[0], step.inputs[0])
+inner = noise.outputs['Fac'].links[0].to_socket
+nested, within = bpy.data.node_groups.new('nested', 'ShaderNodeTree'), chain.nodes.new('ShaderNodeGroup')
+within.node_tree = nested
+nested.interface.new_socket('In', in_out='INPUT', socket_type='NodeSocketFloat')
+nested.interface.new_socket('Out', in_out='OUTPUT', socket_type='NodeSocketFloat')
+(twist := nested.nodes.new('ShaderNodeMath')).operation = 'POWER'
+nested.links.new(nested.nodes.new('NodeGroupInput').outputs[0], twist.inputs[0])
+nested.links.new(twist.outputs[0], nested.nodes.new('NodeGroupOutput').inputs[0])
+chain.links.new(noise.outputs['Fac'], within.inputs[0]), chain.links.new(within.outputs[0], inner)
+links = (tree := bpy.data.materials['second share'].node_tree).links
+curves, metal = tree.nodes.new('ShaderNodeRGBCurve'), tree.nodes['Principled BSDF'].inputs['Metallic']
+links.new(metal.links[0].from_socket, curves.inputs['Color']), links.new(curves.outputs[0], metal)
+def bend(y):
+    curves.mapping.curves[3].points[1].location.y = y
+    curves.mapping.update(), tree.update_tag()
+def put(socket): return lambda value: setattr(socket, 'default_value', value)
+for name, change in (('IOR beside a ramp', put(bpy.data.materials['first share'].node_tree.nodes['Principled BSDF']
+        .inputs['IOR'])), ('IOR beside curves', put(tree.nodes['Principled BSDF'].inputs['IOR'])), ('own value', put(
+        owned['first', 'Metallic'])), ("group's value", put(owned['the group'])), ("nested group's value", put(
+        twist.inputs[1])), ('ramp', lambda red: setattr(ramp.color_ramp.elements[1], 'color', (red, 0.4, 0.6, 1))),
+        ('curves', bend)):
+    change(0.5)
+    viewed = kept()
+    for value in (0.7, 0.5, 0.7, 0.9, 0.5):
+        if value == 0.9: bpy.context.window.scene = scene
+        if value == 0.9: exported()
+        bpy.context.window.scene = sharing
+        change(value)
+        follow(*viewed, name, value)
 bpy.context.window.scene = scene
 # Mips: a diffuse plane of a checker of single texels, 1024 a side over 100 units, under a sky of one, seen 10 degrees
 # below the horizon from a unit above at 4 samples. Its far rows, where a pixel spans tens of texels, read its base
