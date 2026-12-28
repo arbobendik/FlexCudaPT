@@ -13,9 +13,10 @@ extern "C" __global__ void gather() {
         if (color.w != 0) sum = make_float4(sum.x + color.x, sum.y + color.y, sum.z + color.z, sum.w + color.w);
     }
     scene.accumulation[i] = sum;
-    if (gatherPartings) { // Theirs past the items' colours
+    if (gatherPartings) { // Theirs past the items' colours, of the samples that are turns (fcptPartingTurn) alone
         sum = gatherPartings[i];
-        for (unsigned item = scene.items + i; item < 2 * scene.items; item += pixels) {
+        for (unsigned item = scene.items + i + (4 - scene.sample % 4) % 4 * pixels; item < 2 * scene.items;
+            item += 4 * pixels) {
             const float4 parting = scene.regenerated[item];
             if (parting.w != 0)
                 sum = make_float4(sum.x + parting.x, sum.y + parting.y, sum.z + parting.z, sum.w + parting.w);
