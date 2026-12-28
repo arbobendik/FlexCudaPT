@@ -1779,22 +1779,7 @@ struct VkScene : IScene {
     bool veiledUsed() { return used(VEILED); }
     bool reliefUsed() { return used(RELIEF); }
     bool shadowlessUsed() { return used(SHADOWLESS); }
-    // 1 to 15 where shadow rays to a light, none the sky, pass the surface hit otherwise than paths: a bit for each kind of rays that
-    // meets it; 16 where it glows and is the light's own object, whose light paths alone bring (FlexKernels' MET_*)
-    uint shadowless(FKHit hit, FKHit light) {
-        const bool lit = light.instance_index != NONE;
-        const uint slot = lit ? lightSlot(light) : NONE;
-        const SceneMaterial material = scene.materials[key(scene, nativeHit(hit))];
-        if ((material.opaque & (2 | 8 | 512)) == 0 && !(slot != NONE && (scene.materials[slot].opaque & 4) != 0)) return 0;
-        return lit && light.is_point_light == 0 && light.instance_index == hit.instance_index && material.emitted > 0
-            ? 16 : 15 & ~(material.opaque / VEIL);
-    }
-    // The visibility bits of a ray by the last bounce of its path, 0 a diffuse one, 6 glossy, 12 transmitted, 18 a
-    // volume's, past them the camera's: of all but the objects hidden from it
-    uint seen(uint kind) {
-        if (used(SHADOWLESS) && kind == 36) return VEILS; // Of KIND_PASSING: what shadow rays pass otherwise
-        return used(VEILED) && kind <= 18 ? KINDS << kind / 6 | LAMPED : 255;
-    }
+#include "seen.h"
     uint passingKind(FKHit light) {
         const uint slot = light.instance_index != NONE ? lightSlot(light) : NONE;
         return slot != NONE && (scene.materials[slot].opaque & 4) != 0 ? 30 : 36;
