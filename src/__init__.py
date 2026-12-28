@@ -2983,15 +2983,16 @@ def resolve(socket, groups=()):
         # Transmission and Secondary Reflection, no coat, its aspect ratio round; Blender's old Hair BSDF as Chiang of
         # its RoughnessU and V, its Reflection lobe R tinted by its color through nothing (u = 0), its Transmission
         # no R, its color absorbed. Its albedo is the fiber's transmittance u = e^(-2 sigma) per channel, sigma per hit:
-        # of its color at the radial roughness, its absorption, or its melanin, varied per strand by the random number,
+        # of its color at the radial roughness, its absorption, or its melanin, both varied by the strand's random number,
         # eumelanin's and pheomelanin's coefficients and its tint's, by the formulas Cycles' source reads them with
         hair, legacy, huang, hair_tint = node.type in ('BSDF_HAIR_PRINCIPLED', 'BSDF_HAIR'), node.type == 'BSDF_HAIR', \
             getattr(node, 'model', None) == 'HUANG', 1
         if hair:
-            fit, x, form = 0.245, get('RoughnessV' if legacy else 'Roughness' if huang else 'Radial Roughness'), \
-                getattr(node, 'parametrization', 'COLOR')
-            for c in (5.574, -10.73, 2.532, -0.215, 5.969): fit = 'MULTIPLY_ADD', fit, x, c
             random = get('Random') if 'Random' in node.inputs and node.inputs['Random'].is_linked else ('HAIR_INFO', 5)
+            fit, x, form = 0.245, ('MULTIPLY', get('RoughnessV' if legacy else 'Roughness' if huang else
+                'Radial Roughness'), ('ADD', 1, ('MULTIPLY', ('SUBTRACT', ('MULTIPLY', random, 2), 1),
+                get('Random Roughness')))), getattr(node, 'parametrization', 'COLOR')
+            for c in (5.574, -10.73, 2.532, -0.215, 5.969): fit = 'MULTIPLY_ADD', fit, x, c
             sigma = get('Absorption Coefficient') if form == 'ABSORPTION' else ('POWER', ('DIVIDE', ('LOGARITHM',
                 get('Color'), math.e), fit), 2)
             if form == 'MELANIN':  # Its amount from the input's perceptually linear one, varied before the logarithm
