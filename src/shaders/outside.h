@@ -21,9 +21,13 @@ SH_FN SH_U32 outsideFills(SH_SCENE scene, Hit hit) {
 }
 // Volumes alone that overlap (OVERLAP) add up: a ray in any of them holds a set for its second slot's key, bit 31 and a
 // bit each. Such a volume's parent is the set of it alone; of a set's bit k the volume's own key stands in the cells k
-// past the place their first number tells, the volumes of larger bounds first
+// past the place their first number tells, the volumes of larger bounds first; before that place, the first's nearest,
+// each one's majorant cells with all later volumes' bounds there added
 SH_INLINE bool several(SH_U32 key) { return used(OVERLAP) && key != NONE && key >> 31 != 0; }
 SH_INLINE SH_U32 member(SH_SCENE scene, SH_U32 k) { return SH_ASUINT(scene.cells[SH_ASUINT(scene.cells[0]) + k]); }
+SH_INLINE float together(SH_SCENE scene, SH_U32 k, SH_U32 cell) {
+    return scene.cells[SH_ASUINT(scene.cells[0]) - (k + 1) * MAJORANT_CELLS * MAJORANT_CELLS * MAJORANT_CELLS + cell];
+}
 // Whether a set holds a volume from bit k on, which ends a loop over it at its last
 SH_INLINE bool past(SH_U32 set, SH_U32 k) { return (set & 0x7FFFFFFFu) >> k != 0; }
 SH_INLINE SH_U32 first(SH_U32 set) {
