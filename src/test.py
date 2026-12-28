@@ -1220,13 +1220,21 @@ for shader in (nodes.new('ShaderNodeMixShader'), nodes.new('ShaderNodeAddShader'
     links.new(diffuse.outputs[0], shader.inputs[-2]), links.new(coated.outputs[0], shader.inputs[-1])
     assert numpy.allclose(surface_of(shader)[19][9], 0.25), ('coat mixed', shader.type)
 # Its tint is marked where it isn't white, else a scene compiles none of a tint's ways: of a constant, a node or an
-# animation, white or not at the frame, but not of nodes that add up to white
+# animation, white or not at the frame, but not of nodes that add up to white; and where its weight is neither 0 nor 1,
+# apart from the other, else none of a coat's own two parts
 links.new(coated.outputs[0], out.inputs['Surface'])
 hue, even, grain = coated.inputs['Coat Tint'], nodes.new('ShaderNodeRGB'), nodes.new('ShaderNodeTexNoise')
-def tint_marked():
+def tint_marked(name='COAT_TINT'):
     rows = []
     flex.shade(closest, lambda row, *rest, **marks: rows.append(row) or (0, 0, 1))
-    return flex.marks(flex.fold(rows[0][26]), 'COAT_TINT')
+    return flex.marks(flex.fold(rows[0][26]), name)
+part, both = coated.inputs['Coat Weight'], lambda: (tint_marked('COAT_PART'), tint_marked())
+seen = [both()]
+for part.default_value in (0.999, 1): seen.append(both())
+links.new(nodes.new('ShaderNodeTexNoise').outputs[0], part)
+seen.append(both())
+links.remove(part.links[0])
+assert seen == [(True, False), (True, False), (False, False), (True, False)], ('coat over a part marked', seen)
 seen = [tint_marked()]
 hue.default_value = (1, 0.999, 1, 1)
 seen.append(tint_marked())
@@ -1241,6 +1249,7 @@ for socket, color in ((even.outputs[0], (1, 1, 1, 1)), (even.outputs[0], (0.5, 1
     seen.append(tint_marked())
 links.remove(hue.links[0])
 assert seen == [False, True, True, False, True, True], ('coat tint marked', seen)
+part.default_value = 0.5
 # Nor of white mixed with white at any factor, which its steps bring to 1 but for a last bit
 varied, other, blend = ('NORMAL',), ('MULTIPLY', ('NORMAL',), 0.3), flex.mix
 even_mix, uneven_mix = blend(1, 1, varied), blend(1, 0.9, varied)

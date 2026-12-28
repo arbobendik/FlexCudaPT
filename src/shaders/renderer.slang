@@ -492,7 +492,8 @@ bool frosted() { return used(ROUGH_GLASS); }
 bool sheeted() { return used(THIN); } // For fkThinUsed past the namespace, where the macro finds no names
 bool matte() { return used(ROUGH_DIFFUSE); } // For fkRoughDiffuseUsed
 bool relieved() { return used(RELIEF); } // For fkReliefUsed
-// For fkSheenUsed, fkVelvetUsed, fkAnisotropyUsed, fkTranslucencyUsed, fkCoatUsed and fkCoatTintUsed
+// For fkSheenUsed, fkVelvetUsed, fkAnisotropyUsed, fkTranslucencyUsed, fkCoatUsed, fkCoatTintUsed
+// and fkCoatPartUsed
 bool sheened() { return used(SHEEN); }
 bool velvety() { return used(VELVET); }
 bool brushed() { return used(ANISOTROPIC); }
@@ -506,6 +507,7 @@ bool alloyed() {  // For fkMixedMetalUsed, as adapter.cuh's
 #endif
 }
 bool tinted() { return used(COAT_TINT); }
+bool parted() { return used(COAT_PART); }
 // A caster of a mapped normal: its derivatives' code in the program of scenes with one alone (the Makefile's mapped)
 #ifdef MAPPED_CASTERS
 #define NORMALS_SLOPED used(MAPPED_CASTER)
@@ -922,7 +924,8 @@ Surface shade(Scene* scene, uint instance, uint triangle, float s, float t, floa
     const uint triangle = p.triangle;
     switch (code) {
     case SPECULAR: case TRANSLUCENT: case SHEEN: case ANISOTROPIC: case PHASE: case VELVET: case TOON:
-    case DISPERSION: case COAT: case COAT_TINT: case CLOSURES: case LOOP: case NEXT: return; // Marks, and loops' moves
+    case DISPERSION: case COAT: case COAT_TINT: case COAT_PART: case CLOSURES: case LOOP: case NEXT:
+        return; // Marks, and loops' moves
     case LOAD: for (int k = 0; k < 3; ++k) r[k] = slopes.kept[asuint(op.value.x)][k]; break;
     case PUSH: case LESS_THAN: case FLOOR: r[0] = r[1] = r[2] = zero; break;
     case UV: case POSITION: case GENERATED: case OBJECT: case VERTEX_COLOR: case VERTEX_ALPHA: { // Linear in the
@@ -2354,6 +2357,7 @@ export public bool fkCoatUsed() { return fcpt.coated(); }
 // Whether some mix has a whole metal, whose lobe the kernels then weigh by the view
 export public bool fkMixedMetalUsed() { return fcpt.alloyed(); }
 export public bool fkCoatTintUsed() { return fcpt.tinted(); }
+export public bool fkCoatPartUsed() { return fcpt.parted(); }
 export public uint fkBlueNoiseSize() {
     const uint size = fcpt.launch.record.scene.noiseSize;
     return size != 0 ? size : 512;
