@@ -2187,7 +2187,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     own.callablesRecordCount = current->groups[GROUP_REGEN_REFOUND] ? 4 : current->regenApart ? 3 : 1;
                     // Only threads the device may run at once: those of a later block would walk their own paths alone,
                     // the queue taken by then; the items past the threads' own are taken from its first word on
-                    const unsigned rows = std::min(view.height, resident / view.width + 1);
+                    const unsigned rows = std::clamp(resident / view.width, 1u, view.height);
                     CHECK(cuMemsetD32((CUdeviceptr)scene.queue, view.width * rows, 1));
                     CHECK(launchFitting(current->regen, nullptr, launch, launchSize, &own, view.width, rows, 1));
                     continue;
