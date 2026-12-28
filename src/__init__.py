@@ -4178,6 +4178,7 @@ class Flex(bpy.types.RenderEngine):
         scene = depsgraph.scene_eval
         SIDE['distance'] = scene.world.light_settings.distance if scene.world else 10  # Blender's default
         SIDE['film'] = depsgraph.scene.render.film_transparent
+        SIDE.update(length=RAY_LENGTH, reads={})  # Else a surface's still whose refused script ended the last export
         # Per object, after none for a scene without triangles, in the renderer's order: vertices, normals, texture
         # coordinates (the points in the mesh's texture space), object coordinates (the points in the object's space),
         # UVs, colors of the render color attributes (zero without, as Cycles' missing ones), MikkTSpace tangents and
