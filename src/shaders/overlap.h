@@ -1,6 +1,6 @@
 // FlexKernels' hooks of a medium by its key, one volume's or a set's of volumes alone that overlap (joined()), whose
 // scattering, extinction and glow add: a set's bound is the sum of theirs, its cells those of its volume of the largest
-// bound, its first, under the others' whole bounds
+// bound, its first, each with what the others' cells there hold
 SH_HOOKED float SH_HOOK(Majorant, majorant)(SH_U32 filling) {
     if (!several(filling)) return majorantOf(filling);
     float sum = 0;
@@ -16,12 +16,7 @@ SH_HOOKED float4 SH_HOOK(MajorantCells, majorantCells)(SH_U32 filling, float3 p)
     return cellsOf(several(filling) ? member(SH_HOOKING, first(filling)) : filling, p);
 }
 SH_HOOKED float SH_HOOK(MajorantCell, majorantCell)(SH_U32 filling, SH_U32 cell) {
-    if (!several(filling)) return cellOf(filling, cell);
-    const SH_U32 most = first(filling);
-    float sum = cellOf(member(SH_HOOKING, most), cell);
-    for (SH_U32 k = most + 1; past(filling, k); ++k)
-        if ((filling >> k & 1) != 0) sum += SH_ABS(majorantOf(member(SH_HOOKING, k)));
-    return sum;
+    return several(filling) ? together(SH_HOOKING, first(filling), cell) : cellOf(filling, cell);
 }
 // A volume's coefficients at a point its box holds, else none: a face a ray missed leaves one in a set past its box
 SH_HOOKED Medium held(SH_U32 key, float3 p, float3 dir, SH_CREF(Ray) ray, SH_INOUT(float3) glow) {
@@ -44,22 +39,28 @@ SH_HOOKED Medium summed(SH_U32 filling, float3 p, float3 dir, SH_CREF(Ray) ray, 
         }
     return sum;
 }
-// The one of a set a collision under its bound there meets, u of that bound along theirs, the first's what the others'
-// whole ones leave of it; over its share of the bound
+// The one of a set a collision under its bound there meets, u of that bound along their own cells' bounds, the last's
+// what the others leave of it; over its share of the bound, so that their mean is the sum
 SH_HOOKED Medium met(SH_U32 filling, float3 p, float3 dir, SH_CREF(Ray) ray, float bound, float u,
     SH_INOUT(float3) glow) {
-    const SH_U32 most = first(filling);
-    SH_U32 one = most;
+    SH_U32 k = first(filling);
     float left = u * bound, own = bound;
-    for (SH_U32 k = most + 1; past(filling, k) && one == most; ++k)
-        if ((filling >> k & 1) != 0) {
-            const float next = SH_ABS(majorantOf(member(SH_HOOKING, k)));
-            if (left < next) one = k, own = next;
-            else left -= next, own -= next;
+    for (; past(filling, k + 1); ++k) {
+        if ((filling >> k & 1) == 0) continue;
+        const SH_U32 key = member(SH_HOOKING, k);
+        const float4 c = cellsOf(key, p);
+        float cell = 0;  // None past its box
+        if (c.x >= 0 && c.y >= 0 && c.z >= 0 && c.x < c.w && c.y < c.w && c.z < c.w)
+            cell = cellOf(key, (SH_U32(c.z) * MAJORANT_CELLS + SH_U32(c.y)) * MAJORANT_CELLS + SH_U32(c.x));
+        if (left < cell) {
+            own = SH_MIN(cell, own);
+            break;
         }
+        left -= cell, own -= cell;
+    }
     glow = SH_F3(0, 0, 0);
     if (!(own > 0)) return NO_MEDIUM;
-    Medium medium = held(member(SH_HOOKING, one), p, dir, ray, glow);
+    Medium medium = held(member(SH_HOOKING, k), p, dir, ray, glow);
     medium.scatter = medium.scatter * (bound / own);
     medium.extinction = medium.extinction * (bound / own);
     glow = glow * (bound / own);
