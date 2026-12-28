@@ -13514,6 +13514,85 @@ def fog_glows():
     assert numpy.array_equal(seen, anew) and means[1] > 0.01, ('fog glow drawn', means)
 fog_glows()
 
+# A tracked fog's own values go by steps while the bound it is piped with holds, its largest extinction and that of each
+# of its cells, and whole past it or below a quarter of it, as piped by a viewport anew, bit for bit: a tinted glowing
+# one, one of noise, a volume object's and a gas domain's grid. One of a single gray extinction, which its walk draws
+# exactly, goes whole at each step of its density, but by steps as its glow goes on. A glow that begins asks for a least
+# bound, which the noise's is past already. Moved and scaled between, each is bounded where it is then: a plain one, of
+# no bound until it glows, by an update of moves, the others whole
+def fog_bounds():
+    global scene
+    scene = opened('fog bounds')
+    scene.camera = add(bpy.data.cameras.new('fog bounds'), (0, 0, 5))
+    making = bpy.data.node_groups.new('fog bounds', 'GeometryNodeTree')
+    making.interface.new_socket('Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    block, laid, place, length, out = (making.nodes.new(kind) for kind in ('GeometryNodeVolumeCube',
+        'GeometryNodeSetMaterial', 'GeometryNodeInputPosition', 'ShaderNodeVectorMath', 'NodeGroupOutput'))
+    length.operation = 'LENGTH'  # A density by the place
+    for link in ((place.outputs[0], length.inputs[0]), (length.outputs['Value'], block.inputs['Density']),
+            (block.outputs[0], laid.inputs[0]), (laid.outputs[0], out.inputs[0])): making.links.new(*link)
+    for name in ('tinted', 'gray', 'plain', 'noise', 'grid', 'gas'):
+        for ob in scene.collection.objects[1:]: bpy.data.objects.remove(ob)
+        if name == 'grid':
+            laid.inputs['Material'].default_value = material = bpy.data.materials.new('bound grid')
+            add(bpy.data.volumes.new('bound grid'), (0, 0, 0)).modifiers.new('fog', 'NODES').node_group = making
+        else:
+            shape('bound ' + name, lambda bm: bmesh.ops.create_cube(bm, size=2), (0, 0, 0))
+            material = bpy.data.materials['bound ' + name]
+        if name == 'gas':  # Filled over four frames by a cube in it
+            shape('bound inflow', lambda bm: bmesh.ops.create_cube(bm, size=1), (0, 0, 0))
+            gas, source = (bpy.data.objects['bound ' + of].modifiers.new('fluid', 'FLUID') for of in ('gas', 'inflow'))
+            gas.fluid_type, source.fluid_type, source.id_data.hide_render = 'DOMAIN', 'FLOW', True
+            gas.domain_settings.domain_type, gas.domain_settings.resolution_max = 'GAS', 16
+            gas.domain_settings.cache_type, gas.domain_settings.cache_directory = 'REPLAY', bpy.app.tempdir + 'bound'
+            source.flow_settings.flow_type, source.flow_settings.flow_behavior = 'SMOKE', 'INFLOW'
+            for frame in range(1, 5): scene.frame_set(frame)
+        tree = material.node_tree
+        output = tree.nodes['Material Output']
+        haze, glow, both, noise, info, times = (tree.nodes.new('ShaderNode' + kind) for kind in ('VolumePrincipled'
+            if name == 'grid' else 'VolumeScatter', 'Emission', 'AddShader', 'TexNoise', 'VolumeInfo', 'Math'))
+        for link in output.inputs['Surface'].links: tree.links.remove(link)
+        for node, socket in ((haze, both.inputs[0]), (glow, both.inputs[1]), (both, output.inputs['Volume'])):
+            tree.links.new(node.outputs[0], socket)
+        haze.inputs['Color'].default_value = (1, 1, 0.7, 1) if name == 'tinted' else (1, 1, 1, 1)
+        value, glow = haze.inputs['Density'], glow.inputs['Strength']
+        if name in ('noise', 'gas'):
+            times.operation = 'MULTIPLY'
+            tree.links.new(noise.outputs['Fac'] if name == 'noise' else info.outputs['Density'], times.inputs[0])
+            tree.links.new(times.outputs[0], value)
+            value = times.inputs[1]
+        value.default_value, glow.default_value = 8, 0.2 if name in ('gray', 'tinted') else 0
+        bpy.context.view_layer.update()
+        exporter = exported(depsgraph := bpy.context.evaluated_depsgraph_get())
+        exporter.start = lambda *given: Viewport.engine.start(exporter, *given)
+        ob, plain, gray = scene.collection.objects['bound ' + name], name == 'plain', name == 'gray'
+        for socket, given, kind in ((value, 7, gray), (value, 8.5, not plain), (value, 3, gray), (value, 1.5,
+                not plain), (ob, 2, flex.UPDATE if plain else True), (value, 1.4, gray), (glow, 0.4,
+                name in ('plain', 'grid', 'gas')), (glow, 0.3, False)):
+            if socket == ob and name == 'gas': continue  # Which would begin its simulation again
+            if socket == ob: ob.location.x, ob.scale = 3, (given,) * 3
+            else: socket.default_value = given
+            exporter.requests, piped = io.BytesIO(), vars(exporter).get('limits')
+            bpy.context.view_layer.update()
+            exporter.start(updated(depsgraph, ob if socket == ob else material, is_updated_transform=socket == ob,
+                is_updated_shading=socket != ob))
+            sent, anew = exporter.requests.getvalue(), exported()
+            assert (sent == anew.requests.getvalue() if kind is True else sent[:4] == struct.pack('<I', kind
+                or flex.STEPS)), ('fog by steps', name, socket.name, given)
+            (_, boxes, _, (least, cells)), = anew.limits.values()
+            (_, held, _, (most, walls)), = exporter.limits.values()
+            assert abs(least) <= abs(most) and (cells is None or (cells <= walls).all()) and (kind is True
+                or exporter.limits is piped), ('fog bound', name, socket.name, given, least, most)
+            assert all(numpy.array_equal(boxes[key], held[key]) for key in boxes), ('fog box', name, socket.name, given)
+        if name == 'gas': continue
+        ob.location.x, glow.default_value, exporter.requests = 0, 0, io.BytesIO()  # Its glow gone in the update it moves
+        bpy.context.view_layer.update()
+        told = updated(depsgraph, ob)
+        told.updates += updated(depsgraph, material, is_updated_transform=False, is_updated_shading=True).updates
+        exporter.start(told)
+        assert exporter.requests.getvalue() == exported().requests.getvalue(), ('fog moved as its glow ends', name)
+fog_bounds()
+
 # White balls one in the other, half translucent and half transparent, under a white sky send on all they get: 1. Every
 # bounce of theirs crosses a wall, a transmission: path traced without diffuse bounces they lose none, nor traced
 # bidirectionally, on both backends; from inside, a crossing taken for a diffuse bounce ended the path
