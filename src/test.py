@@ -1183,6 +1183,21 @@ coated.inputs['Coat Weight'].default_value = 0.5
 for shader in (nodes.new('ShaderNodeMixShader'), nodes.new('ShaderNodeAddShader')):
     links.new(diffuse.outputs[0], shader.inputs[-2]), links.new(coated.outputs[0], shader.inputs[-1])
     assert numpy.allclose(surface_of(shader)[19][9], 0.25), ('coat mixed', shader.type)
+# A coat over its surface's own normal is packed with none, 0, which FlexKernels reads as a flat coat all over; one
+# over a bumped base keeps the mesh's, one of a normal of its own that, and one bumped as its base is flat on it again
+links.new(coated.outputs[0], out.inputs['Surface'])
+grain, bumped = nodes.new('ShaderNodeTexNoise'), nodes.new('ShaderNodeBump')
+links.new(grain.outputs[0], bumped.inputs['Height'])
+def packed():  # The coat's normal as the material's program is given it
+    rows = []
+    flex.shade(closest, lambda row, *rest, **marks: rows.append(row) or (0, 0, 1))
+    return flex.fold(rows[0][27])
+for base, own, flat in ((0, 0, 1), (1, 0, 0), (0, 1, 0), (1, 1, 1)):
+    for name, linked in (('Normal', base), ('Coat Normal', own)):
+        if linked: links.new(bumped.outputs[0], coated.inputs[name])
+        elif coated.inputs[name].is_linked: links.remove(coated.inputs[name].links[0])
+    normal = packed()
+    assert not numpy.any(normal) if flat else normal[0] == ('BUMP' if own else 'NORMAL'), ('coat flat', base, own)
 # An Emission added to a smooth mirror leaves it the mirror, its metal and roughness, as in Cycles: main averaged them
 glossy, glow, summed = (nodes.new(name) for name in ('ShaderNodeBsdfGlossy', 'ShaderNodeEmission',
     'ShaderNodeAddShader'))
