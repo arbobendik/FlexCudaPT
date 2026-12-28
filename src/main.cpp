@@ -817,8 +817,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         for (OptixProgramGroup group : b.groups) if (group) programs[made++] = group;
         if (b.apart) programs[made++] = b.apart;
         CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &b.pipeline));
-        stacked(b.pipeline, programs, made, {{b.groups[5], b.groups[6]},
-            {b.groups[7], b.groups[8], b.groups[9], b.groups[10]}}, b.apart, tier.params);
+        stacked(b.pipeline, programs, made, {{b.groups[6]},
+            {b.groups[5], b.groups[7], b.groups[8], b.groups[9], b.groups[10]}}, b.apart, tier.params);
         return true;
     };
     Tier* current = nullptr; // The tier launches take
@@ -2141,6 +2141,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 // Its camera paths sum the guides
                 records[RECORD_BIDIRECTIONAL].data.guiding = view.settings.denoise != 0;
                 records[RECORD_BIDIRECTIONAL].data.threshold = telling;
+#ifndef VK_VERSION_1_0
+                records[RECORD_BIDIRECTIONAL].data.items = pixels; // Which its threads take one after another
+#endif
                 CHECK(optixSbtRecordPackHeader(current->bdpt.groups[0], &records[RECORD_BIDIRECTIONAL]));
             }
             CHECK(cuMemcpyHtoD(table, records, sizeof(records)));
@@ -2173,6 +2176,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                         .hitgroupRecordBase = bdptHitBase, .hitgroupRecordStrideInBytes = sizeof(HitRecord),
                         .hitgroupRecordCount = 3, .callablesRecordBase = bdptCalledBase,
                         .callablesRecordStrideInBytes = sizeof(Record), .callablesRecordCount = b.apart ? 8u : 7u};
+#ifndef VK_VERSION_1_0 // A thread a pixel: those with light paths, then the others, which the first threads take in turn
+                    CHECK(cuMemsetD32((CUdeviceptr)scene.queue, 0, 1));
+#endif
                     // The native half of a caster's mapped normal knows tiles, unlike the built-in one: told of none
                     CHECK(launchFitting(b.pipeline, nullptr, launch, current->regenPtx.empty() ? offsetof(Params, left)
                         : launchSize, &own, view.width, view.height, 1));
