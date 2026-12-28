@@ -5696,6 +5696,40 @@ for device in ('OPTIX', 'VULKAN'):
     assert not image[rho > 0.5 + reach + 2 / SIZE].any(), ('parallel beam reach', device)
 preferences.device = device = 'OPTIX'
 
+# Object Info's Random of an instance is Blender's 32-bit number of it over the largest one, from 0 to 1, though Python
+# reads that number signed, below 0 past 0.5: eight instances of a plane glowing by it, some of them past it, each show
+# theirs, constants without noise, within 0.2 %, four times what half floats may err by
+def instances_random():
+    global scene
+    scene = opened('instanced random', sky=(0, 0, 0))
+    scene.flex_samples = 4
+    scene.camera = add(bpy.data.cameras.new('instanced random view'), (4, 4, 10))
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 8  # 8 pixels a plane's side
+    bsdf = plane('instanced random', 0)
+    tree, held = bsdf.id_data, bpy.data.collections.new('instanced random')
+    face = bpy.data.objects['instanced random']
+    held.objects.link(face), scene.collection.objects.unlink(face)
+    tree.links.new(tree.nodes.new('ShaderNodeObjectInfo').outputs['Random'], bsdf.inputs['Emission Color'])
+    bsdf.inputs['Emission Strength'].default_value, bsdf.inputs['Base Color'].default_value = 1, (0, 0, 0, 1)
+    bsdf.inputs['Specular IOR Level'].default_value = 0
+    for k in range(8):
+        empty = bpy.data.objects.new(f'instanced random {k}', None)
+        empty.instance_type, empty.instance_collection, empty.location = 'COLLECTION', held, (1 + 2 * (k % 4), 2 + 4
+            * (k // 4), 0)
+        scene.collection.objects.link(empty)
+    bpy.context.view_layer.update()
+    due = {tuple(int(8 * v) for v in instance.matrix_world.translation[1::-1]): instance.random_id % 2 ** 32
+        / 0xFFFFFFFF for instance in bpy.context.evaluated_depsgraph_get().object_instances if instance.is_instance}
+    assert len(due) == 8 and min(due.values()) < 0.5 < max(due.values()) and max(map(max, due)) < SIZE, due
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        image = render()
+        for (y, x), value in due.items():
+            seen = image[y - 2:y + 2, x - 2:x + 2]
+            assert (abs(seen / value - 1) < 2e-3).all(), ('instance random', preferences.device, (x, y),
+                seen.mean((0, 1)), value)
+    preferences.device = 'OPTIX'
+instances_random()
+
 # A mesh renders with the UV map marked for rendering, as in Cycles, not the one selected for editing: a plane's render
 # map of a quarter everywhere is the one it exports
 scene = opened('render uv')
