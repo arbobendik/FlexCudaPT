@@ -2185,7 +2185,7 @@ struct VkScene : IScene {
     float3 calculatePointLightContrib(uint index, float3 dir, uint depth, uint lobe, float length, float3 point) {
         if (!used(LAMP)) return float3(0, 0, 0); // None compiled where the scene has no lamp
         return environment(scene, dir, Ray(lobe == LOBE_NONE, false, lobe, float(depth), length), 1 + index,
-            point);
+            scene.lamps[4 * index].w >= 1e4 ? -dir : point); // A sun's, as Blender's: the direction it shines along
     }
     // The world along an escape's direction, shaded at bounce depth + 2 by lobe, by none a camera ray's, past a cutout:
     // where the world tells rays apart, its light samples ask by each lobe
