@@ -533,7 +533,8 @@ class File:  # A PNG or JPEG of 8 bits a channel, as texture() takes an image an
         self.levels = numpy.full((*self.size[::-1], 4), 255, 'u1')
         self.levels[..., :3] = (levels := levels.reshape(*self.size[::-1], n)[::-1])[..., :3 if n > 2 else 1]
         if n in (2, 4): self.levels[..., 3] = levels[..., -1]
-        self.converted = texture(self, {}, texels := [])[1:], *texels
+        self.converted = (width, height, _), held = texture(self, {}, texels := [])[1:], *texels
+        self.steepest = pool.submit(steepest, laid(held, width, height))  # Beside the export, which may ask for them
         del self.levels
         return self
 def decoded(image): return image in AHEAD and AHEAD[image].result() or image  # Its File, or itself: its size and format
@@ -1245,6 +1246,10 @@ def fog_box(extinction, low, high):
 
 BAKE_TOLERANCE = 2 ** -9  # Most a bake over UV space strays from shading live: a fifth of its test's seed floor (0.011)
 
+def laid(held, width, height):  # Texels as the export holds them, by row and column
+    return (held.view('u1') if height >> 26 & 1 else held)[:width * (height & 0xFFFFFF) * 4].reshape(height & 0xFFFFFF,
+        width, 4)
+
 def texels_of(source, cache):  # An image's or table's texels as the export holds them (read alone in an update,
     # cache[None] None), and what filters texels taken of them as the renderer: linear, associated; once an image
     if (key := source.image if source.type in ('TEX_IMAGE', 'TEX_ENVIRONMENT') else source) not in cache:
@@ -1254,8 +1259,7 @@ def texels_of(source, cache):  # An image's or table's texels as the export hold
         # RGBA8 as k / 255; from sRGB, a packed image's alone, each level decoded once and looked up
         linear = decode(numpy.arange(256, dtype='u1') * scale).__getitem__ if height >> 29 & 1 else lambda c: c * scale
         filtered = lambda c: numpy.concatenate((linear(c[..., :3]), c[..., 3:] * scale), -1)
-        cache[key] = (held.view('u1') if height >> 26 & 1 else held)[:width * (height & 0xFFFFFF) * 4].reshape(
-            height & 0xFFFFFF, width, 4), filtered
+        cache[key] = laid(held, width, height), filtered
     return cache[key]
 
 ROWS = ('RGB_TO_HSV', 'HSV_TO_RGB', 'RGB_TO_HSL', 'HSL_TO_RGB', 'EQUIRECTANGULAR', 'MIRROR_BALL')  # Steps of one vector
@@ -1279,9 +1283,12 @@ def shaded(expression, uv, cache, memo):  # Values, as shaded, of math and linea
             value = blended(c, x, y)
             value = value[:, 3:] if name.startswith('ALPHA') else value[:, :3]
         else:
-            parts = [shaded(part, uv, cache, memo) for part in operands]
-            value = OPS[name](*parts) if name not in ROWS[2:] else [OPS[name](*row) for row in zip(*parts)]
-        memo[id(expression)] = numpy.broadcast_to(numpy.asarray(value, 'f8'), (len(uv), 3))
+            parts = [shaded(part, uv, cache, memo) if isinstance(part, tuple) else triple(part)[None]
+                for part in operands]
+            value = OPS[name](*parts) if name not in ROWS[2:] else [OPS[name](*row) for row in zip(
+                *numpy.broadcast_arrays(*parts))]
+        value = numpy.asarray(value, 'f8')
+        memo[id(expression)] = value if value.shape == (len(uv), 3) else numpy.broadcast_to(value, (len(uv), 3))
     return memo[id(expression)]
 
 def sampled(expression, uv, cache):  # As shaded(), each part once at the same rows whichever units of a cut it is in
@@ -1298,6 +1305,43 @@ def strays(expression, low, span, sizes, cache):  # Per size of texels a bake ov
     return [(abs(blended(c, x, y) - c[4]) > BAKE_TOLERANCE)
         .any() for c, (x, y) in zip(c, xys)]
 
+def steepest(texels):  # Of an image, in its own UV, four points about each of 32 corners amid four texels: the
+    # steepest, by the channel its four are farthest apart in, of the 16 blocks of 16 x 16 that have the steepest, and
+    # of 16 others
+    steep, at = [], []
+    for j in range(0, max(len(texels) - 1, 1), 256):  # In rows of blocks, how steep and where
+        v = 0
+        for c in numpy.ascontiguousarray(texels[j:j + 257].transpose(2, 0, 1)):  # A channel in one run, for speed
+            high, low = (f(c[:, 1:], c[:, :-1]) for f in (numpy.maximum, numpy.minimum))
+            v = numpy.maximum(v, numpy.maximum(high[1:], high[:-1]) - numpy.minimum(low[1:], low[:-1]))
+        v = numpy.pad(v, [(0, -n % 16 if n else 16) for n in v.shape])
+        v = v.reshape(len(v) // 16, 16, -1, 16).swapaxes(1, 2)
+        across, v = v.shape[1], v.reshape(-1, 256)
+        k, n = v.argmax(1), numpy.arange(len(v))
+        steep.append(v[n, k]), at.append(numpy.stack((n % across * 16 + k % 16, j + n // across * 16 + k // 16), 1) + 1)
+    order = numpy.argsort(-numpy.concatenate(steep).astype('f4'), kind='stable')
+    order = numpy.r_[order[:16], numpy.random.default_rng(0).permutation(order[16:])[:16]]
+    about = (0, 0), (0.25, 0.25), (-0.25, -0.25), (0.25, -0.25)
+    return (numpy.concatenate(at)[order, None] + about).reshape(-1, 2) / texels.shape[1::-1]
+
+def torn(expression, low, span, size, reads, lattice, cache):  # Whether a bake of the size over the domain, read back
+    # linearly, strays by what one sees, 8 BAKE_TOLERANCE, from shading live where an image it reads is steepest, as a
+    # small mark or a cut lies between few texels: around each point the texels baked. The seam of a gradient of the UV
+    # alone, which no image tells of, and a mark in an image of one row or column aren't looked for
+    uv = []
+    for e in {e[-1].node.image: e for e in reads}.values():
+        _, _, o, s, *_ = lattice if lattice[3] is not None else image_lattice(e, cache)
+        if s is None: continue
+        if (key := ('steepest', file := decoded(e[-1].node.image))) not in cache:
+            cache[key] = file.steepest.result() if isinstance(file, File) else steepest(texels_of(e[-1].node, cache)[0])
+        uv.append((cache[key] - o) / s)
+    if not uv: return False
+    q = ((uv := numpy.concatenate(uv)) - low) / span * size - 0.5
+    x, y = (q - numpy.floor(q)).T[..., None]
+    c = sampled(expression, numpy.concatenate([low + (numpy.floor(q) + (k % 2, k // 2) + 0.5) / size * span for k in
+        range(4)] + [uv]), cache).reshape(5, -1, 3)
+    return (abs(blended(c, x, y) - c[4]) > 8 * BAKE_TOLERANCE).any()
+
 def image_lattice(expression, cache):  # Of a unit of the UV alone, what uv_domain() takes of it whatever its UVs:
     # whether it has noise, and of the image lattice its reads share its origin and step in the UV, texels a UV and
     # whether it repeats with the UV, else None for those; None where noise and reads mix
@@ -1311,21 +1355,21 @@ def image_lattice(expression, cache):  # Of a unit of the UV alone, what uv_doma
     o, s = point and p[0, :2], point and numpy.array((p[1, 0], p[2, 1])) - p[0, :2]
     if not (point and s.all() and len({(tuple(decoded(r[-1].node.image).size), expression_key(r[1])) for r in reads})
             == 1):
-        return noise, None, None, None, False
+        return reads, noise, None, None, None, False
     base = abs(s) * decoded(reads[0][-1].node.image).size  # Texels a UV; repeating with the UV where shading shows it
     q = numpy.random.default_rng(1).random((8, 2))
-    return noise, o, s, base, (base == numpy.round(base)).all() and all(numpy.allclose(sampled(expression, q, cache),
-        sampled(expression, q + d, cache)) for d in numpy.eye(2))
+    return reads, noise, o, s, base, (base == numpy.round(base)).all() and all(numpy.allclose(sampled(expression, q,
+        cache), sampled(expression, q + d, cache)) for d in numpy.eye(2))
 
 def uv_domain(expression, uvs, need, cache, keys):  # Of a unit of the UV alone: the low corner, span and texels of
     # the domain its bake covers, and whether it repeats there; aligned, with an odd count of samples a texel, to the
     # texels of the image lattice its reads share, so their filtering's kinks are samples, and as fine as keeps it
     # within BAKE_TOLERANCE of shading live, measured at points of it (noise alone: eight samples per period); None
-    # where 4K can't, or noise and reads mix, which can't be measured here
+    # where 4K can't, or noise and reads mix, which can't be measured here; empty where torn(), its parts still baked
     key = 'odd', expression_key(expression, keys)  # Its samples a texel, as measured for another object of it
     if (key, 'lattice') not in cache: cache[key, 'lattice'] = image_lattice(expression, cache)  # Once an export
     if cache[key, 'lattice'] is None: return None
-    noise, o, s, base, repeat = cache[key, 'lattice']
+    reads, noise, o, s, base, repeat = lattice = cache[key, 'lattice']
     low, high = (numpy.array((f(uvs[:, 0]), f(uvs[:, 1]))) for f in (numpy.min, numpy.max))  # By column: a reduce
     span = (high - low).clip(1e-6)  # over rows of two runs one row at a time
     if base is None: base = numpy.full(2, max(64, need))
@@ -1341,8 +1385,12 @@ def uv_domain(expression, uvs, need, cache, keys):  # Of a unit of the UV alone:
     stray = cache[measured]
     for k in [cache[key]] if key in cache else range(1, 9, 2):
         size = sized(k)
+        if k == 0: return ()
         if not k or (size > 4096).any(): return None
         if noise or key in cache or not stray[k]:
+            if reads and key not in cache and torn(expression, low, span, size, reads, lattice, cache):
+                cache[key] = 0
+                return ()
             return cache.setdefault(key, k) and (numpy.r_[cache.setdefault((key, 'low'), low) if repeat else low, 0],
                 numpy.r_[span, 1], size, repeat)  # Repeating, at the first object's corner, as it was baked there
     cache[key] = None
@@ -4484,7 +4532,7 @@ class Flex(bpy.types.RenderEngine):
                 if isinstance(expression, tuple) and expression[0] == 'BUMP': return bumped(*expression[1:], memo)
                 if memo.get('whole'): return expression  # Baked whole or not at all
                 if variant := stepped(expression, memo): return variant  # Baked by the steps it's live for
-                if not isinstance(expression, tuple) or summaries[id(expression)][1] is None and len(
+                if not isinstance(expression, tuple) or domain != () and summaries[id(expression)][1] is None and len(
                         summaries[id(expression)][0]) == 1:  # Inexact on one image, live whole: baked parts add fetches
                     return expression  # Else as its operands are, but the alpha read an unassociation divides by
                 return (expression[0], *(bake(part, memo) for part in expression[1:])) \
