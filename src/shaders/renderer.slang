@@ -1385,30 +1385,7 @@ void atomicAddFloat(float* p, float v) {
 }
 #endif
 
-// Nearest forward hit of a ray with the world volume's box past the camera's far plane, up to POW32, NONE if missed
-Hit hitBox(Scene* scene, float3 origin, float3 direction) {
-    const Instance box = scene.instances[scene.box];
-    Hit best = Hit(NONE, NONE, float2(0, 0));
-    float far = POW32;
-    for (uint k = 0; k < box.count; ++k) {
-        const uint tri = box.first + k;
-        const Corners c = corners(scene.vertices, box, tri);
-        const float3 e1 = c[1] - c[0], e2 = c[2] - c[0], p = cross(direction, e2);
-        const float det = dot(e1, p);
-        if (det == 0) continue;
-        const float inv = 1 / det;
-        const float3 s = origin - c[0];
-        const float u = dot(s, p) * inv;
-        const float3 q = cross(s, e1);
-        const float v = dot(direction, q) * inv;
-        const float t = dot(e2, q) * inv;
-        if (u >= -1e-5f && v >= -1e-5f && u + v <= 1 + 1e-5f && t > 0 && t < far) {
-            const float cu = min(max(u, 0.0f), 1.0f);
-            far = t, best = Hit(tri, scene.box, float2(cu, min(max(v, 0.0f), 1.0f - cu)));
-        }
-    }
-    return best;
-}
+#include "box.h"
 
 // Camera and primary hit of a pixel by its seed's jitter and lens point, or by both centers; on a miss x1 is one along
 // the ray

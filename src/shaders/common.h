@@ -41,6 +41,8 @@
 #define SH_UNSET // Slang takes no variable read before it may be set
 #define SH_PTR(T) const T*
 #define SH_NEW(T, ...) T{__VA_ARGS__}
+#define NO_HIT Hit{NONE}
+#define POW32 4294967296.0f
 #else
 #define SH_FN
 #define SH_INLINE
@@ -82,6 +84,7 @@
 #define SH_UNSET = float3(0)
 #define SH_PTR(T) T*
 #define SH_NEW(T, ...) T(__VA_ARGS__)
+#define NO_HIT Hit(NONE, NONE, float2(0, 0))
 #endif
 
 SH_FN float lightPath(SH_CREF(Ray) ray, int output) {
