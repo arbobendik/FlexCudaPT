@@ -28,12 +28,9 @@ SH_INLINE SH_U32 member(SH_SCENE scene, SH_U32 k) { return SH_ASUINT(scene.cells
 SH_INLINE float together(SH_SCENE scene, SH_U32 k, SH_U32 cell) {
     return scene.cells[SH_ASUINT(scene.cells[0]) - (k + 1) * MAJORANT_CELLS * MAJORANT_CELLS * MAJORANT_CELLS + cell];
 }
-// Whether a set holds a volume from bit k on, which ends a loop over it at its last
-SH_INLINE bool past(SH_U32 set, SH_U32 k) { return (set & 0x7FFFFFFFu) >> k != 0; }
-SH_INLINE SH_U32 first(SH_U32 set) {
-    SH_U32 k = 0;
-    while (k < 30 && (set >> k & 1) == 0) ++k;
-    return k;
+// Of a key, a set's of one volume that volume's own, which nothing about a set has to be asked of
+SH_INLINE SH_U32 single(SH_SCENE scene, SH_U32 key) {
+    return several(key) && (key & (key - 1) & SET_BITS) == 0 ? member(scene, SH_FIRST(key & SET_BITS)) : key;
 }
 // The key a ray holding one goes on with past a volume alone's face: entering it, whose own key is given, or leaving
 // it. Of one of no set its own, and its parent's, NONE for none; within a set, one past those it can hold, not added

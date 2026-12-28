@@ -41,6 +41,7 @@
 #define SH_UNSET // Slang takes no variable read before it may be set
 #define SH_NEW(T, ...) T{__VA_ARGS__}
 #define SH_HOOK(cuda, slang) fcpt##cuda // Of FlexKernels' scene
+#define SH_FIRST(bits) (__ffs(bits) - 1) // Its lowest set bit's place
 #define SH_HOOKED static __device__
 #define SH_HOOKING hookScene()
 #define SH_OURS
@@ -88,11 +89,13 @@
 #define SH_UNSET = float3(0)
 #define SH_NEW(T, ...) T(__VA_ARGS__)
 #define SH_HOOK(cuda, slang) slang
+#define SH_FIRST(bits) firstbitlow(bits)
 #define SH_HOOKED // Of VkScene, whose scene they read
 #define SH_HOOKING scene
 #define SH_OURS fcpt.
 #define NO_HIT Hit(NONE, NONE, float2(0, 0))
 #endif
+#define SET_BITS 0x7FFFFFFFu // Of the key of a set of volumes, a bit each
 
 SH_FN float lightPath(SH_CREF(Ray) ray, int output) {
     switch (output) {

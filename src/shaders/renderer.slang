@@ -2142,14 +2142,13 @@ struct VkScene : IScene {
     // Coefficients of a varying medium at a point inside: the renderer's inside(), behind FlexKernels' track()
     FKMedium mediumAt(uint filling, float3 p, float3 dir, MediumRay ray, out float3 glow) {
         const fcpt.Ray seen = fcpt.Ray(ray.camera, false, ray.lobe, float(ray.depth), ray.length, ray.width);
-        if (several(filling)) return summed(filling, p, dir, seen, glow);
+        if (used(OVERLAP)) return summed(filling, p, dir, seen, glow);
         return fcpt.inside(scene, filling, p, dir, seen, glow);
     }
     // Where volumes overlap, of a key's the one a collision meets
     FKMedium mediumMet(uint filling, float3 p, float3 dir, MediumRay ray, float bound, float u, out float3 glow) {
         const fcpt.Ray seen = fcpt.Ray(ray.camera, false, ray.lobe, float(ray.depth), ray.length, ray.width);
-        if (several(filling)) return met(filling, p, dir, seen, bound, u, glow);
-        return fcpt.inside(scene, filling, p, dir, seen, glow);
+        return met(filling, p, dir, seen, bound, u, glow);
     }
     void scattered(float3 scatter, float3 extinction) {} // No denoising guides on Vulkan
     float3 hitPosition(FKHit hit) { return fcpt.hitPosition(scene, scene.vertices, nativeHit(hit)); }
