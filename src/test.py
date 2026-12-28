@@ -13613,3 +13613,80 @@ def foreseen_parting():
         foreseen.mean((0, 1)), plain.mean((0, 1)), apart)
     assert (noise[0] < 1.1 * noise[1]).all(), ('foreseen parting noise', noise)
 foreseen_parting()
+
+# The glow of a Principled BSDF passes its own coat and sheen on its way out, seen head on, at 60 and 80 degrees,
+# within 1 %, and at 60 by the light it throws on a small white tile, by paths, with ReSTIR and by Bidirectional, over
+# the same without a coat. Due: a smooth coat of IOR 1.5, its tint and one whose own normal leans, by Fresnel's
+# equations, 1 - F times the tint; a sheen of 0.5 by a sum over the hemisphere of Estevez and Kulla's D and Neubelt's
+# V, apart from the kernels, to which its white sky, read without the glow from a million samples, agrees within
+# 0.0003; it over a coat by rays followed between both, at 80 degrees left to a test of its own; a layer's weight
+# mixes that with 1, a Mix Shader halves it, and an Emission added beside a coat keeps all. Not held here: a sheen
+# over a coat that leans away is still up to 0.11 too bright
+def glow_under_layers():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    def passes(angle):  # What a smooth face of IOR 1.5 lets through
+        a, b = math.cos(angle), math.sqrt(1 - math.sin(angle) ** 2 / 2.25)
+        return 1 - (((a - 1.5 * b) / (a + 1.5 * b)) ** 2 + ((1.5 * a - b) / (1.5 * a + b)) ** 2) / 2
+    def square(name, angle, place, coat, tint=(1, 1, 1), sheen=0, strength=1, beside=None, seen=None):
+        glow = shape(name, lambda bm: bmesh.ops.create_grid(bm, size=0.02), place, (0, angle, 0))
+        for input, value in (('Base Color', (0, 0, 0, 1)), ('Specular IOR Level', 0), ('IOR', 1), ('Coat IOR', 1.5), (
+                'Coat Roughness', 0), ('Coat Weight', coat), ('Coat Tint', (*tint, 1)), ('Sheen Weight', sheen), (
+                'Sheen Roughness', 0.5), ('Emission Color', (1, 1, 1, 1)), ('Emission Strength', strength)):
+            glow.inputs[input].default_value = value
+        bpy.data.objects[name].scale.x = 1 / math.cos(angle)  # Seen as wide
+        nodes, links = glow.id_data.nodes, glow.id_data.links
+        if seen is not None:  # The coat's own normal leans, so that the view meets it at this angle
+            normal = nodes.new('ShaderNodeCombineXYZ')
+            normal.inputs[0].default_value, normal.inputs[2].default_value = math.sin(seen), math.cos(seen)
+            links.new(normal.outputs[0], glow.inputs['Coat Normal'])
+        if beside:
+            both, other = nodes.new(f'ShaderNode{beside[0]}'), nodes.new(f'ShaderNode{beside[1]}')
+            other.inputs['Color'].default_value = (1, 1, 1, 1) if beside[1] == 'Emission' else (0, 0, 0, 1)
+            links.new(glow.outputs[0], both.inputs[-2]), links.new(other.outputs[0], both.inputs[-1])
+            links.new(both.outputs[0], nodes['Material Output'].inputs['Surface'])
+    scene = opened('glow under layers', (0, 0, 0))
+    scene.flex_restir, scene.flex_denoise, scene.cycles.max_bounces, scene.flex_samples = False, False, 1, 1024
+    angles, tint = [math.radians(angle) for angle in (0, 60, 80)], numpy.array((0.5, 0.8, 1))
+    kinds = (('bare', lambda let, soft: 1, dict(coat=0)), ('coat', lambda let, soft: let, dict(coat=1)),
+        ('tinted coat', lambda let, soft: let * tint, dict(coat=1, tint=tint)),
+        ('half a coat', lambda let, soft: (1 + let) / 2, dict(coat=0.5)),
+        ('coat, mixed', lambda let, soft: let / 2, dict(coat=1, beside=('MixShader', 'BsdfDiffuse'))),
+        ('sheen', lambda let, soft: soft, dict(coat=0, sheen=0.5)),
+        ('sheen over a coat', lambda let, soft: {0.9583: 0.9212, 0.8664: 0.799}.get(soft), dict(coat=1, sheen=0.5)),
+        ('coat beside an Emission', lambda let, soft: 1, dict(coat=1, strength=0, beside=('AddShader', 'Emission'))))
+    leaning = 3, 2  # In place of half a coat at 80 degrees, a coat leaning 30 degrees to the view
+    for k, angle in enumerate(angles):  # Each angle's far from the others, whose light none of its own meets
+        for j, (kind, _, given) in enumerate(kinds):
+            if (j, k) == leaning: given = dict(coat=1, seen=math.radians(50))
+            square(f'glow {kind} {k}', angle, (100 * k, j / 20, 0), **given)
+    for x, coat in ((300, 0), (400, 1)):  # Two tiles, each lit by a square of its own
+        square(f'glow lamp {coat}', angles[1], (x, 0, 0), coat)
+        tile = shape(f'glow tile {coat}', lambda bm: bmesh.ops.create_grid(bm, size=0.01), (x, 0, 1), (math.pi, 0, 0))
+        tile.inputs['Base Color'].default_value, tile.inputs['IOR'].default_value = (1, 1, 1, 1), 1
+    scene.camera = add(bpy.data.cameras.new('glow under layers'), (0, 0, 0))
+    scene.camera.data.ortho_scale, scene.camera.data.angle, scene.camera.data.clip_start = 0.4, 0.004, 0.001
+    failed = []
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        def judged(name, k, seen, due):
+            print('GLOW', preferences.device, name, round(math.degrees(angles[k])), seen, 'due', due, flush=True)
+            if not numpy.allclose(seen, due, *((0, 0.01) if 'sheen' in name else (0.01, 0))):
+                failed.append((preferences.device, name, k, seen, due))
+        scene.flex_light_paths = scene.flex_restir = False
+        scene.camera.data.type, scene.camera.rotation_euler.x = 'ORTHO', 0
+        for k, soft in enumerate((0.9583, 0.8664, 0.7618)):
+            scene.camera.location = 100 * k, 0.175, 1
+            image = render()
+            for j, (kind, due, _) in enumerate(kinds):
+                if (j, k) == leaning: kind, value = 'leaning coat', passes(math.radians(50))
+                else: value = due(passes(angles[k]), soft)
+                if value is not None: judged(kind, k, image[8 * j + 3:8 * j + 5, 31:33].mean((0, 1)), value)
+        scene.camera.data.type, scene.camera.rotation_euler.x = 'PERSP', math.pi  # Or light paths fall back
+        for way, scene.flex_light_paths, scene.flex_restir in (('paths', False, False), ('ReSTIR', False, True), (
+                'Bidirectional', True, False)):
+            lit = []
+            for scene.camera.location in ((300, 0, 0.5), (400, 0, 0.5)): lit.append(render().mean((0, 1)))
+            judged('a tile by ' + way, 1, lit[1] / lit[0], passes(angles[1]))
+    assert not failed, ('glow under layers', failed)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+glow_under_layers()
