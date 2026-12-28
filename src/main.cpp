@@ -1882,9 +1882,16 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #else
         const size_t shifting = std::max<size_t>(pixels / 64, 1) * 64;
 #endif
+        // A bidirectional launch's light paths' vertices in a second slot each, for the pixels of the tiles that have them
+        size_t lights = view.bidirectional ? pixels : 0;
+#ifndef VK_VERSION_1_0
+        if (lights && view.settings.paths == 1) {
+            const unsigned tiles = (view.width + 7) / 8 * ((view.height + 7) / 8), asked = view.bidirectional >> 2;
+            lights = size_t(asked ? std::min((asked + 63) / 64, tiles) : tiles) * 64;
+        }
+#endif
         const size_t threads = std::max(pixels * *std::max_element(depths, depths + PASSES),
-            shifting * size_t(restir != 0)) * (view.bidirectional ? 2 : 1); // A bidirectional launch's light paths'
-        // vertices in a second slot each
+            shifting * size_t(restir != 0)) + lights;
         const unsigned samples = reused ? request.reuse : request.samples;
         const auto tracing = [&] { return done < samples || (persist && !reused && scene.sample - done < WARMUP); };
         // Skip growing or reallocating closures on a denoise-1 request that has no samples left to trace
