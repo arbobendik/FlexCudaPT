@@ -41,6 +41,9 @@
 #define SH_UNSET // Slang takes no variable read before it may be set
 #define SH_NEW(T, ...) T{__VA_ARGS__}
 #define SH_HOOK(cuda, slang) fcpt##cuda // Of FlexKernels' scene
+#define SH_HOOKED static __device__
+#define SH_HOOKING hookScene()
+#define SH_OURS
 #define NO_MEDIUM Medium{}
 #define NO_HIT Hit{NONE}
 #define POW32 4294967296.0f
@@ -85,6 +88,9 @@
 #define SH_UNSET = float3(0)
 #define SH_NEW(T, ...) T(__VA_ARGS__)
 #define SH_HOOK(cuda, slang) slang
+#define SH_HOOKED // Of VkScene, whose scene they read
+#define SH_HOOKING scene
+#define SH_OURS fcpt.
 #define NO_HIT Hit(NONE, NONE, float2(0, 0))
 #endif
 
