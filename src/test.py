@@ -2065,7 +2065,7 @@ data = bpy.data.meshes.new('mixed fog')
 bm = bmesh.new()
 bmesh.ops.create_cube(bm, size=2)
 bm.to_mesh(data)
-mixed.collection.objects.link(bpy.data.objects.new('mixed fog', data))
+mixed.collection.objects.link(filled := bpy.data.objects.new('mixed fog', data))
 data.polygons[0].material_index = 1
 fogs = []
 for name in ('mixed varying', 'mixed constant'):
@@ -2081,7 +2081,8 @@ for a, b in ((nodes.new('ShaderNodeTexCoord').outputs['Generated'], ramp.inputs[
 for surfaced in (True, False):
     if not surfaced:
         for tree in fogs: tree.nodes.remove(tree.nodes['Principled BSDF'])
-    for density in (5, 15):
+    for density, side in (5, 0.1), (5, 100), (15, 100):
+        filled.scale = [side / 2] * 3
         fogs[1].nodes['Volume Scatter'].inputs['Density'].default_value = density
         piped = exported().requests.getvalue()
         header = numpy.frombuffer(piped, 'I', count=11)
@@ -2090,9 +2091,13 @@ for surfaced in (True, False):
         majorant = numpy.frombuffer(piped, 'f', count=52 * header[9], offset=at)[49]  # The one instance's
         at += 208 * header[9] + 4 * 67 * header[8]  # Past the instances and the triangles' columns
         at += 4 + 64 * int(numpy.frombuffer(piped, 'I', count=1, offset=at)[0])  # the lights
-        cells = numpy.frombuffer(piped, 'f', count=16 ** 3, offset=at + 4 + 4 * 7)  # and a 0 and their box's corners
-        due = numpy.maximum(10 * (numpy.arange(16) + 1) / 16, density)  # The least each cell along x may hold
-        assert majorant >= max(10, density) and numpy.allclose(cells.reshape(-1, 16), due), ('mixed fog', surfaced,
+        at += 4 + 4 * 7  # and a 0 and their box's corners
+        n = int(numpy.frombuffer(piped, 'f', count=1, offset=at)[0])  # Their count per axis
+        # Twice as many where a ray's way through is long enough to save tries by them, as many as before if not
+        assert n == module['MAJORANT_CELLS'] * (2 if density < 10 and side > 1 else 1), ('cells', density, side, n)
+        cells = numpy.frombuffer(piped, 'f', count=n ** 3, offset=at + 4)
+        due = numpy.maximum(10 * (numpy.arange(n) + 1) / n, density)  # The least each cell along x may hold
+        assert majorant >= max(10, density) and numpy.allclose(cells.reshape(-1, n), due), ('mixed fog', surfaced,
             density, majorant, cells.min())
 bpy.context.window.scene = scene
 # A mesh of edges alone, no faces, has no corners to read: it exports, as no triangles
