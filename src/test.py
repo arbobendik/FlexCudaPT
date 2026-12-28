@@ -12027,9 +12027,45 @@ def low_sun(metal):
                 seen = numpy.array(bpy.data.images.load(scene.render.frame_path(frame=frame)).pixels).reshape(-1, 4)
                 read.append((module['device'](), scene.flex_light_paths, frame, float(seen[:, :3].mean())))
                 print('LOW SUN', 'metal' if metal else 'matte', *read[-1], 'due 1', flush=True)
+    # The metal by the scene's own programs, which the frames above may end before, against the built-in ones, by paths
+    # and bidirectionally: alike within 0.003, over four errors of their difference, but not bit for bit, as where the
+    # built-in ones drew both, the scene's own not loaded in time; what both read wrong isn't seen
+    if metal:
+        preferences.device, anew, own, alike, marks = 'OPTIX', os.environ.pop('FLEX_NATIVE_ANEW'), [], [], lambda: max((
+            mark.stat().st_mtime for mark in os.scandir(os.environ['OPTIX_CACHE_PATH'])
+            if mark.name.endswith('.ptx.modules')), default=0)  # When a set's modules were last cached or taken up
+        for scene.flex_light_paths in (False, True):
+            for scene.flex_samples in (16, 1024):
+                for _ in range(140 if scene.flex_samples == 16 else 1):  # The first until it takes its own program up
+                    since = time.time()
+                    image, taken = render(size=8 * SIZE).mean(-1, 'd'), marks() > since
+                    if taken: break
+                    time.sleep(1)
+            own.append((taken, image))
+        places = {name: os.environ.get(name) for name in ('OPTIX_CACHE_PATH', 'XDG_RUNTIME_DIR')}
+        with tempfile.TemporaryDirectory() as bare, open(os.path.join(bare, 'flex-helper.lock'), 'w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)  # Which every helper there waits for: the built-in programs alone, as
+            # OptiX compiled them before
+            had, has = (sqlite3.connect(os.path.join(place, 'optix7cache.db')) for place in (places['OPTIX_CACHE_PATH'],
+                bare))
+            had.backup(has), had.close(), has.close()
+            os.environ.update(dict.fromkeys(places, bare))
+            for scene.flex_light_paths, (taken, image) in zip((False, True), own):
+                off = image - (built := render(size=8 * SIZE).mean(-1, 'd'))
+                alike.append((bool(taken and not marks() and off.any()), float(off.mean()), float(off.std()
+                    / off.size ** 0.5)))
+                print('LOW SUN own', 'bidirectional' if scene.flex_light_paths else 'paths', image.mean(), 'built-in',
+                    built.mean(), 'each by its own, off, +-', *alike[-1], flush=True)
+            subprocess.run(('pkill', '-9', '-f', bare))
+        os.environ['FLEX_NATIVE_ANEW'] = anew
+        for name, place in places.items():
+            if place is None: del os.environ[name]
+            else: os.environ[name] = place
     module['Flex'].answer, preferences.device, scene, bpy.context.window.scene = was, device, shown, kept
     assert not fell and all(abs(seen - 1) < 0.02 for *_, seen in read), ('low sun',
         metal, fell, read)
+    assert not metal or all(taken and error < 0.0007 and abs(off) < 0.003 for taken, off, error in alike), (
+        'low sun by its own programs', alike)
 for metal in (False, True): low_sun(metal)
 
 # A lamp of 1 degree of spread, whose light a flat mirror throws on a floor, where light paths alone find it, caustics
