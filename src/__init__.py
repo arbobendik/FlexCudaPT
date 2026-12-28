@@ -3156,12 +3156,14 @@ def resolve(socket, groups=()):
             HAIRS.setdefault(entry, sum(other[6] for other in HAIRS))
             hair = 'HAIR', ('ADD', 1 + HAIRS[entry], ('MINIMUM', 15, ('FLOOR', ('MULTIPLY', 16, ('POWER', random, 0.5))))
                 if entry[6] > 1 else 0)
-        if node.type == 'PRINCIPLED_VOLUME' and (read := grid(node.inputs['Color Attribute'].default_value, 'color')):
+        # Whether its grids of color and density are read, which Blender does where its density isn't a constant 0
+        thick = node.type == 'PRINCIPLED_VOLUME' and nonzero(fold(density))
+        if thick and (read := grid(node.inputs['Color Attribute'].default_value, 'color')):
             scatter = 'MULTIPLY', scatter, read  # Its scattering color times its grid of that name
         if node.type == 'PRINCIPLED_VOLUME':  # Absorbs what it does not scatter by the absorption color, not its root
             absorption = 'SUBTRACT', 1, ('MULTIPLY', ('SUBTRACT', 1, absorption),
                 ('MAXIMUM', 0, ('SUBTRACT', 1, scatter)))
-        if node.type == 'PRINCIPLED_VOLUME' and (read := grid(node.inputs['Density Attribute'].default_value, 'float')):
+        if thick and (read := grid(node.inputs['Density Attribute'].default_value, 'float')):
             density = 'MULTIPLY', density, read  # Its density times its grid of that name
         if node.type == 'VOLUME_COEFFICIENTS':  # Its coefficients per unit length as they are, of density 1, emitting
             absorption = 'SUBTRACT', 1, get('Absorption Coefficients')  # in a volume alone, isotropic for now
@@ -3465,8 +3467,8 @@ def fluid(ob, own, frame, lattices):  # Of a gas domain or a volume object, span
     if ob.type == 'VOLUME':
         ob.data.grids.load()
         # Integer grids too, which Get Named Grid reads as float
-        return {None: own, 'names': [g.name for g in ob.data.grids if g.data_type in ('FLOAT', 'VECTOR_FLOAT',
-            'INT')],
+        return {None: own, 'fillers': [slot.material for slot in ob.material_slots], 'names': [g.name for g in
+            ob.data.grids if g.data_type in ('FLOAT', 'VECTOR_FLOAT', 'INT')],
             'read': lambda name: volume_grid(ob, name, frame, lattices)}
     domain = next((m.domain_settings for m in ob.modifiers if m.type == 'FLUID' and m.fluid_type == 'DOMAIN'
         and m.domain_settings.domain_type == 'GAS'), None)
@@ -3597,12 +3599,23 @@ def divided(value, by):  # A volume's density or glow by a number above 0: withi
         return memo[id(e)]
     inner = within(value)
     return inner[1] if inner and len(walked([inner[1]])) <= len(walked([value])) else ('DIVIDE', value, by)
-def fog_of(ob, frame, lattices):  # A volume object's medium in its own points
-    material = ob.material_slots[0].material if ob.material_slots else None
+# Whether what fills a material reads a grid, a product with 0 folded as Blender's
+def reads_grid(filled): return any(e[0] == 'GRID' for e in walked(fold([*filled[10:13], filled[4], filled[16]])))
+# Of a volume object's material what fills it: its Volume output's, the default volume where none is linked
+def filler_of(material):
     output = material and material.node_tree.get_output_node('CYCLES')
-    GRIDS.update(fluid(ob, own := spanned(ob, ob.matrix_world), frame, lattices)), SIDE.update(volume=True)
-    fog = resolve(output.inputs['Volume'] if output and output.inputs['Volume'].is_linked else DEFAULT_VOLUME)
-    if own[1] != 1: fog = [*fog]; fog[11], fog[4] = divided(fog[11], own[1]), divided(fog[4], own[1])
+    return resolve(output.inputs['Volume'] if output and output.inputs['Volume'].is_linked else DEFAULT_VOLUME)
+def filler_medium(material, wide):  # As the attributes of a surface it fills, over its object's wide; None of nothing
+    # A volume object is the grids its materials read, as Blender's: where they read none, nothing
+    filled = filler_of(material)
+    if not reads_grid(filled) and not any(reads_grid(filler_of(other)) for other in GRIDS['fillers']
+            if other != material): return None
+    if wide != 1: filled = [*filled]; filled[11], filled[4] = divided(filled[11], wide), divided(filled[4], wide)
+    return filled
+def fog_of(ob, frame, lattices):  # A volume object's medium in its own points
+    material, own = ob.material_slots[0].material if ob.material_slots else None, spanned(ob, ob.matrix_world)
+    GRIDS.update(fluid(ob, own, frame, lattices)), SIDE.update(volume=True)
+    fog = filler_medium(material, own[1])
     GRIDS.clear(), SIDE.update(volume=False)
     return fog
 def fog_in(fog, host, ob):  # A medium of host in points of ob: p' = host^-1 ob p, generated (p' - low) / (high - low)
@@ -3663,12 +3676,11 @@ def shade(material, program, filler=False):
     surface = resolve(output.inputs['Surface']) if output and not filler else BLACK
     # Its volume, or the medium its subsurface scattering fills
     SIDE['volume'] = True
-    filled = filling and resolve(filling)
+    filled = filling and (filler_medium(material, filler) if filler else resolve(filling))
     fogs = GRIDS.get('fogs', ())
     if fogs: filled = functools.reduce(added, fogs)
     SIDE['volume'] = False
     volume, glow = (filled[10:13], filled[4]) if filled else (surface[10:13], 0)
-    if filler and filler != 1 and not fogs: volume[1], glow = divided(volume[1], filler), divided(glow, filler)
     MEDIA[media_key(material)] = *volume, glow
     if len(fogs) > 1: volume, filled[16] = scattering(filled, fogs)
     # Its phase's asymmetry, marked, or FlexKernels' PHASE_SUBSURFACE of a subsurface's medium, marked too, else none
