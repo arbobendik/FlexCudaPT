@@ -11,94 +11,28 @@ typealias FKLight = Light;
 // Names apart from the imported ones
 namespace fcpt {
 
-struct Lens { float aperture, focus, blades, rotation, ratio, ortho, near, far; }; // Orthographic: rays along
-// z's normal; near, far: depths rays start and end at
-struct Camera { float3 origin, x, y, z; Lens lens; };
-// A panorama: its number, 0 for none, its parameters (the range of directions over u and v, or a fisheye's) and the
-// shift of its window
-struct Projection { uint type; float range[8], shift[2]; };
-static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's first step in range[0], run per sample
-[UnscopedEnum] enum Code : uint { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY, DOT_PRODUCT,
-    MAXIMUM, LOGARITHM, MULTIPLY_ADD, IMAGE_LINEAR, ALPHA_LINEAR, DIVIDE, SNAP, GENERATED, NOISE, IMAGE_CUBIC,
-    ALPHA_CUBIC, POWER, EXPONENT, MINIMUM, LESS_THAN, FLOOR, MODULO, SINE, COSINE, TANGENT, ARCSINE, ARCCOSINE,
-    ARCTANGENT, ARCTAN2, SINH, COSH, TANH, CROSS_PRODUCT, RGB_TO_HSV, HSV_TO_RGB, RGB_TO_HSL, HSL_TO_RGB,
-    ROTATE, EQUIRECTANGULAR, MIRROR_BALL, POSITION, INCOMING, BACKFACING, DIELECTRIC,
-    LIGHT_PATH, WHITE_NOISE, VORONOI, MAGIC, BRICK, OBJECT, VERTEX_COLOR, VERTEX_ALPHA,
-    OBJECT_INFO, CAMERA_POINT, WINDOW, TRANSFORM, BOX, SHIFT, SHIFTED, BUMP, MIXED_METAL, LOAD, ANIMATED, BAKED,
-    SPECULAR,
-    TRANSLUCENT, SHEEN, INSTANCER, ANISOTROPIC, MEDIUM, CURVES, HAIR_INFO, HAIR, PHASE, WORLD, GRID, VELVET, SKY,
-    TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
-    DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
-    FILM, PASSED, ROUGH_DIFFUSE, VEILED, SUBSURFACE, OCCLUSION, THIN, FOG_SKY,
-    UNSEEN, RELIEF, SHADOWLESS, DEEP, MAPPED_CASTER, SUNWARD, LAMP_POINT, LAYERED, OVERLAP };
-// MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
-// sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
-// exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
-// distribution, TOON a toon lobe; SELECT, per channel, the second value where the first is not 0, else the third;
-// DISPERSION a transmission's IOR spread by wavelength; WORLD_PATH, which no program takes, a world that reads
-// Light Path; TRIANGLE of the hit's triangle its face normal, parameters or edges; NOISE_EXTRA periodic gradient,
-// simplex or sparse convolution noise;
-// COAT a coat's weight, roughness and IOR, its tint and normal following; FOOTPRINT the width of OSL's derivatives at
-// the hit, as Cycles' ray differentials; LAMP, which no program takes, a scene with lamps; CLOSURES, one per closure at
-// the start of a material's program whose Mix and Add Shaders keep several, which shading passes; IES an IES profile's
-// intensity along a vector, its counts, wrap flags, angles and intensities floats from texel on; CAMERA_MEDIUM, which no
-// program takes, a scene with a volume or a world volume the camera may start in; DENSE a material's density, of a
-// volume or subsurface scattering, without which a scene compiles no medium; ROUGH_GLASS a share transmitted by a rough
-// surface, without which none meets its facets again; METAL a material's metal, which only CUDA's programs of one scene fold;
-// MIXED_METAL, beside METAL, one of a mix that is whole or may be, whose lobe the kernels weigh by the view then alone;
-// FILM, which no program takes, a transparent film, whose samples that see nothing are counted past the sums, a number
-// a pixel (a request switching it recompiles);
-// PASSED, which no program takes, a render giving passes beside its picture, four numbers a pixel between the sums and a
-// transparent film's;
-// ROUGH_DIFFUSE the diffuse's roughness, beside the specular's in its slot;
-// SUBSURFACE the mark of a medium of subsurface scattering, on its phase;
-// OCCLUSION the share of rays about a normal that leave the hit for a distance unblocked, by its own object alone where
-// asked;
-// THIN a rough Thin Wall's sheet in DISPERSION's place, below 0, which FlexKernels passes light through unbent: in
-// extended programs alone, and no step to run;
-// MAPPED_CASTER, taken by no program, a scene with a caster of caustics whose normal is mapped or bumped
+// The steps' names, the constants and the structs as renderer.h has them, whose words for these are C++'s
+#define SLANG
+#define unsigned uint
+#define constexpr static const
+#define STEP_CODES [UnscopedEnum] enum Code : uint
+typealias Word = uint64_t;
+typealias Texel = uint4;
+typealias char2 = int8_t; // A pair's bytes apart
+#define Material SceneMaterial
+#include "renderer.h"
+#undef unsigned
+#undef constexpr
+#undef Material
 struct Op { Code code; float3 value; };
-// A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
-static const uint CODE = 255;
-static const uint IMMEDIATE = 1u << 31;
-static const uint LEFT = 1u << 30;
-// With FROM an operand, the first with FIRST, is read from the slot in bits 8 on; with KEEP the result is kept in the
-// slot in bits 13 on
-static const uint FROM = 1u << 29;
-static const uint FIRST = 1u << 28;
-static const uint KEEP = 1u << 27, LAST = 1u << 26;
 struct Surface {
     float3 normal, albedo; float metallic, roughness; float3 emissive; float transparency, ior; float3 tint;
     float level, coverage; float3 absorption; float density; float3 scatter, translucent, sheen; float sheen_roughness;
     float anisotropy, anisotropic_rotation; float3 tangent, glow, hair; float phase, velvet; float3 toon;
     float dispersion; float3 coat, coat_tint, coat_normal; float diffuse_roughness;
 };
-// Visibility bit of shadow rays; bits 6, 7 and 8 of SceneMaterial.opaque mark casters, surfaces passing no light and
-// casters whose normal is mapped
-static const uint SHADOWS = 1, MANIFOLD_CASTER = 64, SOLID = 128, MAPPED = 256, BENT = 32768;
 static const uint LOBE_SAMPLED = 7; // The lobe of a light's sample, of no kind of ray, nor a camera's
-static const uint BLOCKERS = 4; // Visibility bit of instances whose every triangle blocks shadow rays
-// The first of the bits of SceneMaterial.opaque that hide an object from kinds of rays, and of its instance's
-// visibility bits that show it to them, where such an instance has VEILS, and the mark
-// of an open mesh so hidden
-static const uint VEIL = 1024, KINDS = 8, VEILS = 128, OPENED = 16384;
-struct SceneMaterial { float emitted; uint program, hidden, opaque, emission; };
-struct Info { float location[3], color[4], index, random, axes[9]; uint attributes; };
 struct LightNode { float3 low, high, w; float phi, cos_theta_o; uint child, instance; uint8_t leaf; uint2 padding; };
-// texspace: location and size of the mesh's texture space; majorant: its volume's largest extinction
-static const uint STRANDS = 2; // An instance's world flag of strands, in its object's space
-static const uint LAMPS = 3, LAMPED = 2; // The lamps' instance's world flag, a box each, and their visibility bit
-// parent: the key of the innermost volume of its kind holding its box's center, which leaving it enters, NONE for none
-struct Instance { uint first, count, world; float matrix[12], adjugate[9]; Info info; float texspace[6], majorant;
-    uint cells, parent, key; float size; };
-static const uint MAJORANT_CELLS = 16; // Per axis over a varying volume's generated box, after that box's corners
-static const uint NONE = ~0u;
-struct Hit { uint triangle, instance; float2 uv; };
-struct Settings {
-    uint restir, decorrelation, neighbors, bounces, paths, denoise, noise, diffuse, glossy, transmission, volume,
-        transparent, medium, alone, manifold;  // alone: the volume alone the camera is in; manifold: SMS guesses, or 0
-};
-static const int PAIRING_SIZES[] = {254, 230, 210};
 static const uint QUEUE_HEADER = 3 + 2 * 40; // The shift queue's dispatch size, jobs per bin and jobs written per bin
 // The passes by their indices in renderer.h's PROGRAMS
 static const uint PASS_INITIAL = 0, PASS_TEMPORAL_COUNT = 1, PASS_TEMPORAL_PREPASS = 2, PASS_TEMPORAL_SHIFT = 3,
@@ -110,52 +44,6 @@ static const uint ROW_GROUPS = 65535;
 struct ClosureSlot { Material material; float weight; }; // A closure of a hit: its material and its weight there
 // Split from 16-byte header
 struct ReservoirTail { float3 f; float jac; uint4 rc; float3 dir, radiance; };
-struct Scene {
-    float4* accumulation; uint64_t handle; float3* vertices; float3* normals; float3* generated; float3* objects;
-    float2* uvs; float4* colors; float4* tangents; Instance* instances; float4* attributes; float* passes;
-    uint box; // The instance of the world's box, NONE without
-    SceneMaterial* materials; LightNode* lights; uint64_t* trails; Op* ops; uint4* texels; uint count; Camera camera;
-    ReservoirTail* previous; ReservoirTail* initial; ReservoirTail* temporal;
-    uint4* previousHead; uint4* initialHead; uint4* temporalHead;
-    uint* previousBounces; uint* initialBounces; uint* temporalBounces;
-    float* duplication; Shift* shifts; int8_t* pairing[3];
-    uint frame, sample; Camera previousCamera; Settings settings;
-    float4* mean; float2* flow; float* trust; uint* seen; uint* previousSeen; float3* previousVertices;
-    Camera denoisedCamera;
-    uint64_t anchorHandle; float3* anchorVertices; float3* anchorNormals; LightNode* anchorLights;
-    uint64_t* anchorTrails;
-    uint4* bakeTexels; // Texels only bakes read, images and tiles
-    uint64_t* images; // Of each image the materials read, its texture by its index
-    float4* points; uint* segments; // Strands: their points and radius, per segment its first point and strand,
-    float4* strands; // per strand its first point, point count and random number, its root's UV and color
-    float4* hairs; // Per level of a hair table
-    uint environmentWidth, environmentHeight; // The grid the world bakes over, none where the same every way
-    float2* environmentCdf; uint cdfWidth, cdfHeight; // Its luminance CDF, its marginal in the last column
-    float* cells; // The varying volumes' majorant cells, as renderer.h lists them
-    float4* lamps; uint lampCount; // Per point, spot or area light its rows, as renderer.h lists them
-    uint lampsSeen; // How many of them the camera sees: none, and camera rays look for no lamp
-    uint* queue; // The shift queue
-    Scene* anchor; // The anchor's scene, in its record
-    uint width, height; // The image's size, which shift passes launched over their queue need
-    Projection cameraProjection, previousCameraProjection, denoisedCameraProjection;
-    uint64_t* bakeTextures; // Each bake's texture, filtered by the hardware
-    uint* calls; // OptiX's alone: shade()'s calls per program at the hot call sites
-    float3* lensed; // Of a custom camera, per pixel its sample's throughput; none for other cameras
-    uint* noise; uint noiseSize; // The blue-noise tensor, of noiseSize^2 x 32 rank pairs by layer and row,
-    float threshold; // The alpha from which on a surface tells its depth, negative where a pass tells none
-    uint64_t noiseTexture; // while built; then as a layered texture of 32 layers
-    float4* albedo; float4* normal; float4* specular; float* depth; // OptiX's alone: the denoisers' guides
-    float2* specularFlow; float4* deferred; float4* mirrors; float2 jitter; float2 previousJitter; uint guiding;
-    ClosureSlot* closures; uint closureCount; // Per launched thread its hit's closures as shaded
-    uint items; float4* regenerated; // OptiX's alone: path regeneration's
-    float3 sphereCenter; float sphereRadius; // The sphere about the scene, as renderer.h has it
-    float3 sunAim; float sunWidth, sunShare, sunIor; // The mapped sky's sun and the glass before it, as there
-#ifdef BDPT_ENTRY // The bidirectional entry's alone, so that the other entries' Scene stays as it was
-    uint starts[4]; // And where its light paths start, as renderer.h has it
-    float* pickCdf; uint* pickSlots; uint pickCount; float* slotShares;
-    float3 boxExtent; uint lightBounces; // The box its light paths from the world start on and their bounces, as there
-#endif
-};
 // The images' textures, bindless: RGBA8 ones as their bytes, others as their floats' words
 [[vk::binding(0, 0)]] Texture2D<uint4> textures[];
 [[vk::binding(1, 0)]] Texture2D<float4> filtered[]; // And as floats, RGBA8 as k / 255 decoded from sRGB if it is

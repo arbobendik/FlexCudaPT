@@ -1,8 +1,13 @@
 #pragma once
+// renderer.slang includes this for Vulkan too, whose words for C++'s it defines, past what SLANG leaves out
+#ifndef SLANG
 #ifndef __CUDACC_RTC__ // NVRTC has its own
 #include <vector_types.h>
 #endif
-// renderer.slang declares these layouts again for Vulkan
+#define STEP_CODES enum
+using Word = unsigned long long;
+using Texel = float4;
+#endif
 
 // Thin lens: aperture radius, depth of its focus plane, polygon sides (0 for a disk), rotation and anamorphic ratio.
 struct Lens { float aperture, focus, blades, rotation, ratio, ortho, near, far; }; // Orthographic: rays along
@@ -19,7 +24,7 @@ constexpr unsigned CUSTOM_CAMERA = 8;
 // combines the two or three topmost. It also pushes the generated point or replaces a point with the noise there, or a
 // point in [0, 1] over a grid's box with the grid's value there.
 // An animated value passes as it is, left to the program by frame rather than baked.
-enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY, DOT_PRODUCT, MAXIMUM, LOGARITHM,
+STEP_CODES { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY, DOT_PRODUCT, MAXIMUM, LOGARITHM,
     MULTIPLY_ADD, IMAGE_LINEAR, ALPHA_LINEAR, DIVIDE, SNAP, GENERATED, NOISE, IMAGE_CUBIC, ALPHA_CUBIC,
     POWER, EXPONENT, MINIMUM, LESS_THAN, FLOOR, MODULO, SINE, COSINE, TANGENT, ARCSINE, ARCCOSINE, ARCTANGENT, ARCTAN2,
     SINH, COSH, TANH, CROSS_PRODUCT, RGB_TO_HSV, HSV_TO_RGB, RGB_TO_HSL, HSL_TO_RGB,
@@ -51,7 +56,7 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
 // without which a program compiled for a scene knows it as 0; MIXED_METAL, beside METAL, one of a mix that is whole or
 // may be, without which the kernels weigh every mix's by the facet drawn; VEILED, which no program takes, a scene of
 // objects hidden from kinds of rays; UNSEEN, which none takes either, one of lamps and something hidden from the camera,
-// read on CUDA alone, whose number renderer.slang gives nothing else; DEEP, which none takes, a scene whose programs need
+// read on CUDA alone; DEEP, which none takes, a scene whose programs need
 // more memory than its module's interpreter has; RELIEF, which none takes either, one of
 // bumps, normal maps or displacements; SHADOWLESS, which none takes either, one of a surface that shadow rays pass otherwise
 // than paths, or of a lamp casting none; RAY_LENGTH Light Path's length or a depth, for which the
@@ -76,12 +81,15 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
 // under a mapped sky: fog's paths aim at its sun through that glass; its texel the glass's IOR, as a float's bits
 // LAYERED what a surface's own coat and sheen pass of its emission toward the incoming direction, by FlexKernels
 // OVERLAP, which no program takes, a scene of volumes of no surface that overlap, whose media add
+#ifndef SLANG
 struct Op { unsigned code; union { float3 value; struct { unsigned texel, width, height; }; }; };
+#endif
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
 constexpr unsigned CODE = 255, IMMEDIATE = 1u << 31, LEFT = 1u << 30;
 // With FROM an operand, the first with FIRST, is read from the slot in bits 8 on; with KEEP the result is kept in the
 // slot in bits 13 on; with LAST it ends the normal of a caster whose normal is mapped
 constexpr unsigned FROM = 1u << 29, FIRST = 1u << 28, KEEP = 1u << 27, LAST = 1u << 26;
+#ifndef SLANG
 // Raygen programs of a frame's passes, numbered as renderer.slang's main runs them: each round's count, queue and
 // queued shifts before its reuse pass, the temporal round's, then the spatial round's
 constexpr const char* PROGRAMS[] = {"__raygen__initial", "__raygen__temporal_count", "__raygen__temporal_prepass",
@@ -172,6 +180,9 @@ struct BSDFMaterial {
     OPT_F3(COAT, 33, 1) coat_tint{1, 1, 1}; OPT_F3(COAT, 34, 0) coat_normal{0, 0, 0};
     OPT_V(ROUGH_DIFFUSE, float, 39, 0) diffuse_roughness = 0;
 };
+// A closure of a hit as the walk weighs it: its material and its weight there
+struct ClosureSlot { BSDFMaterial material; float weight; };
+#endif
 // Initial light power hint, refined over each triangle by the lights pass; hidden surfaces (bit 0) let camera rays
 // through, the triangle's instance in the bits above: 2^31 of them, 8 times what one OptiX acceleration structure takes.
 // Opaque ones block shadow rays whatever the point; bit 1 marks a surface they pass whole, its instance outside their
@@ -185,8 +196,6 @@ constexpr unsigned BLOCKERS = 4; // Visibility bit of instances whose every tria
 // which no ray starts within but in its volume
 constexpr unsigned VEIL = 1024, KINDS = 8, VEILS = 128, OPENED = 16384;
 struct Material { float emitted; unsigned program, hidden, opaque, emission; };
-// A closure of a hit as the walk weighs it: its material and its weight there
-struct ClosureSlot { BSDFMaterial material; float weight; };
 // Of the object a triangle is of, as Cycles' object info node tells: its location, color, pass index and its random
 // number, then its axes, which with its location transform it into the world
 struct Info { float location[3], color[4], index, random, axes[9]; unsigned attributes; };
@@ -195,8 +204,10 @@ struct Info { float location[3], color[4], index, random, axes[9]; unsigned attr
 // interior node is followed by its first child, child is its second. A lamp's leaf, 2, 3, 4 or 5 of a sphere,
 // rectangle, ellipse or soft sphere's disk, holds its slot as child and its FK light number as instance. Padded to 64
 // bytes, so that a node spans two of the GPU's 32-byte sectors, not up to three.
+#ifndef SLANG
 struct LightNode { float3 low, high, w; float phi, cos_theta_o; unsigned child, instance; unsigned char leaf;
     unsigned padding[2]; };
+#endif
 // Per instance of a mesh: its first triangle and count, whether its mesh is in world space, its transform's rows, the
 // adjugate turning its normals, its object's info and its first triangle in the scene's order
 // Of an instance filling a volume: its mesh's texture space (location and size), by which a point inside has its
@@ -214,6 +225,7 @@ constexpr unsigned MAJORANT_CELLS = 16; // Per axis over a varying volume's gene
 // Point of a triangle of an instance at its barycentrics, triangle NONE for no point
 constexpr unsigned NONE = ~0u;
 struct Hit { unsigned triangle, instance; float2 uv; };
+#ifndef SLANG
 // ReSTIR sample of a pixel: the path its seed draws, described by path, and how to reconnect to it
 struct Reservoir {
     unsigned seed, path;
@@ -240,6 +252,7 @@ constexpr unsigned long long RESERVOIR_BYTES = sizeof(uint4) + sizeof(ReservoirT
 // Jacobian determinant of the shift, and the latter
 struct Shift;
 constexpr unsigned SHIFT_BYTES = 16;
+#endif
 // Of the scene: whether ReSTIR reuses paths, whether it lowers temporal reuse where samples repeat, which biases it, the
 // spatial neighbors it reuses from, the bounces of a path after the camera's hit and the paths per pixel and sample,
 // its denoising (1 once, 2 every result, 3 by DLSS), the side of its blue-noise tensor; its Cycles light paths, as
@@ -265,20 +278,20 @@ constexpr int PAIRING_SIZES[] = {254, 230, 210};
 // Of the scene the reservoirs a view's first frame reuses were traced in: its BVH, vertices, normals, light BVH and
 // trails.
 struct Scene {
-    float4* accumulation; unsigned long long handle; float3 *vertices, *normals, *generated, *objects; float2* uvs;
+    float4* accumulation; Word handle; float3 *vertices, *normals, *generated, *objects; float2* uvs;
     float4 *colors, *tangents; Instance* instances; float4* attributes; float* passes;
     unsigned box; // The instance of the world's box, NONE without
-    Material* materials; LightNode* lights; unsigned long long* trails; Op* ops; float4* texels; unsigned count; Camera camera;
+    Material* materials; LightNode* lights; Word* trails; Op* ops; Texel* texels; unsigned count; Camera camera;
     ReservoirTail *previous, *initial, *temporal; uint4 *previousHead, *initialHead, *temporalHead;
     unsigned *previousBounces, *initialBounces, *temporalBounces;
     float* duplication; Shift* shifts; char2* pairing[3];
     unsigned frame, sample; Camera previousCamera; Settings settings; // Random numbers, run on over frames; samples
     float4* mean; float2* flow; float* trust; unsigned *seen, *previousSeen; float3* previousVertices;
     Camera denoisedCamera;
-    unsigned long long anchorHandle; float3 *anchorVertices, *anchorNormals; LightNode* anchorLights;
-    unsigned long long* anchorTrails;
-    float4* bakeTexels; // Of the texels only bakes read, images and tiles: in the bake pass alone, then freed
-    unsigned long long* images; // Of each image the materials read, its texture by its index
+    Word anchorHandle; float3 *anchorVertices, *anchorNormals; LightNode* anchorLights;
+    Word* anchorTrails;
+    Texel* bakeTexels; // Of the texels only bakes read, images and tiles: in the bake pass alone, then freed
+    Word* images; // Of each image the materials read, its texture by its index
     float4* points; unsigned* segments; // Strands: their points and radius, per segment its first point and strand,
     float4* strands; // per strand its first point, point count and random number, its root's UV and color
     float4* hairs; // Per level of a hair table: R's width and coat, offset, its rows' image; its slices, rows, columns
@@ -291,15 +304,16 @@ struct Scene {
     // and the axis it shines along and its cone's cosine
     unsigned lampsSeen; // How many of them the camera sees: none, and camera rays look for no lamp
     unsigned* queue; // The shift queue
-    const Scene* anchor; // The anchor's scene, in its record
+    Scene* anchor; // The anchor's scene, in its record
     unsigned width, height; // The image's size, which shift passes launched over their queue need
     Projection cameraProjection, previousCameraProjection, denoisedCameraProjection;
-    unsigned long long* bakeTextures; // Each bake's texture, filtered by the hardware, which its readers take
+    Word* bakeTextures; // Each bake's texture, filtered by the hardware, which its readers take
+    // OptiX's alone, empty on Vulkan: calls, the denoisers' guides from albedo to guiding, items and regenerated
     unsigned* calls; // Per program, shade()'s calls at the hot call sites, which choose the native ones; null once they did
     float3* lensed; // Of a custom camera, per pixel its sample's throughput; none for other cameras
     unsigned* noise; unsigned noiseSize; // The blue-noise tensor, of noiseSize^2 x 32 rank pairs by layer and row,
     float threshold; // In its padding, the alpha from which on a surface tells its depth, below 0 where a pass tells none
-    unsigned long long noiseTexture; // while built; then as a layered texture of 32 layers
+    Word noiseTexture; // while built; then as a layered texture of 32 layers
     float4 *albedo, *normal; // Denoised, per pixel: the guides, means of its paths' diffuse albedo (w their count) and
     float4* specular; float* depth; // normal; DLSS's too: specular albedo, roughness in the normal's w, linear depth
     float2* specularFlow; // and the first reflection's motion
@@ -311,7 +325,7 @@ struct Scene {
     unsigned items; float4* regenerated; // Path regeneration's items, none where a launch regenerates none, and colour
     // per item, a launch's sample times the pixels plus the pixel: in closureCount's padding and the record's, so that
     // the records keep their size and every field its place
-#ifndef VK_VERSION_1_0
+#if !defined(VK_VERSION_1_0) && !defined(SLANG)
     // Wavefront path regeneration (OptiX): each path's state where its walk suspended and the key it suspended with,
     // WAVE_ENDED once it ended; the order a resuming launch takes them in, the vertex its walks suspend at (WAVE_ENDED:
     // none), whether it resumes, and the keys' count (material slots, then a miss bucket)
@@ -324,15 +338,21 @@ struct Scene {
     // sceneSphere): last, so that no field moves
     float3 sunAim; float sunWidth, sunShare, sunIor; // The mapped sky's sun: toward it, the squared half-width of the lobe
     // paths aim into, the share of them that do, 0 for none; and the IOR of the glass they aim through (fcptAim)
+#if !defined(SLANG) || defined(BDPT_ENTRY) // There the bidirectional entry's alone
     unsigned starts[4]; // And where they start (FlexKernels' bdptLights): the sun's lamp, NONE for none, and the
     // shares of light paths starting from the sky and from the sun, by the power each sends into the box, then
     // whether the scene has volumes (bit 0) and, past it, the light paths per sample asked; the rest from the light
     // tree: its emitters' CDF by power, each one's slot, their count, and per light slot its chance
-    float* pickCdf; unsigned* pickSlots; unsigned pickCount; // In its padding, so that no field moves, OptiX's alone:
-    float turn; float* slotShares; // the share a turn of light's parting has of a whole one's four samples (fcptAddParting)
+    float* pickCdf; unsigned* pickSlots; unsigned pickCount;
+#ifndef SLANG
+    float turn; // In pickCount's padding, so that no field moves, OptiX's alone: the share a turn of light's parting
+    // has of a whole one's four samples (fcptAddParting)
+#endif
+    float* slotShares;
     float3 boxExtent; // Half the extent of the box in that sphere, which its light paths from the world start on
     // (FlexKernels' sceneExtent)
     unsigned lightBounces; // And their bounces (FlexKernels' lightBounces)
+#endif
 };
 #ifdef __CUDACC__
 // Past the regenerated items' colours and partings, a word per pixel of a scene with dispersive glass: bit 0 whether its
@@ -342,6 +362,8 @@ static __device__ __forceinline__ unsigned* partingsKnown(const Scene& scene) {
     return (unsigned*)(scene.regenerated + 2 * REGENERATED * scene.width * scene.height);
 }
 #endif
+#ifndef SLANG
 // A wave path's state, the walk's WaveState exactly (checked where it is stored), and the key of a path that ended
 // Of a scene with casters the paths' trails through them (its ManifoldTrail) lie behind all the states
 constexpr unsigned WAVE_STATE_BYTES = 240, WAVE_RESTIR_BYTES = 128, WAVE_TRAIL_BYTES = 120, WAVE_ENDED = 0xFFFFFFFFu;
+#endif
