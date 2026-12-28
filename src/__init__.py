@@ -3632,10 +3632,12 @@ def shade(material, program, filler=False):
     if filling and (filler or not output.inputs['Surface'].is_linked): surface = [*BLACK[:9], 0, *BLACK[10:]]
     def composed(surface):  # Its base and the attributes its program leaves
         # A coat over it drawn by FlexKernels' coat lobe: its weight, roughness and IOR marked, then its tint, marked
-        # where it isn't white, without which a scene compiles none of a tint's ways, and normal; two coats mixed, one
-        # lobe of their values mixed
+        # where it isn't white or the weight neither 0 nor 1, without which a scene compiles none of a coat's own two
+        # parts, and normal; two coats mixed, one lobe of their values mixed
         coat = surface[19] if len(surface) > 19 and surface[19] else None
-        if coat and not white(fold(coat[1])):
+        weight = fold(coat[9]) if coat else 0
+        whole = not isinstance(weight, tuple) and (alike(weight, 0) or alike(weight, 1))
+        if coat and not (whole and white(fold(coat[1]))):
             coat = [coat[0], ('COAT_TINT', coat[1]), *coat[2:]]
         # FlexLight's BSDF transmits apart from metallic reflection: its transmission is the share transmitted of the
         # share not metallic, its ior that of the share not metallic
