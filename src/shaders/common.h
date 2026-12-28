@@ -40,6 +40,7 @@
 #define SH_CLAMP(x, a, b) fminf(fmaxf(x, a), b)
 #define SH_UNSET // Slang takes no variable read before it may be set
 #define SH_NEW(T, ...) T{__VA_ARGS__}
+#define NO_MEDIUM Medium{}
 #define NO_HIT Hit{NONE}
 #define POW32 4294967296.0f
 #else
