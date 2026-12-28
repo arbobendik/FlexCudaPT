@@ -2103,9 +2103,22 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #endif
             // A view's later frames keep its camera and scene, where the temporal round's queue finds no job: only a
             // view's first frame launches its count, queue and queued shifts, where the round queues them
+            // A measurement's alone: with FLEX_PASSTIME, a file, each pass's ms, the card waited for between them
+            static const char* const passFile = std::getenv("FLEX_PASSTIME");
+            static double passMs[PASSES + 1]; static unsigned passFrames; unsigned passOpen = PASSES;
+            auto passBegan = std::chrono::steady_clock::now();
+            const auto tick = [&](unsigned next) {
+                if (!passFile) return;
+                CHECK(cuCtxSynchronize());
+                const auto now = std::chrono::steady_clock::now();
+                passMs[passOpen] += std::chrono::duration<double, std::milli>(now - passBegan).count();
+                passBegan = now, passOpen = next;
+            };
+            tick(PASSES);
             for (unsigned pass = 0; pass < PASSES; ++pass) if (depths[pass] && (QUEUED_TEMPORAL && reproject
                 || pass < PASS_TEMPORAL_COUNT || pass > PASS_TEMPORAL_SHIFT) && (pass != PASS_TEMPORAL || temporal)
                 && (pass != PASS_DUPLICATES || kept)) { // The duplication map read with the reservoirs kept alone
+                tick(pass);
                 if (pass == PASS_TEMPORAL_COUNT || pass == PASS_COUNT)
                     CHECK(cuMemsetD32((CUdeviceptr)scene.queue, 0, QUEUE_HEADER));
                 sbt.raygenRecord = table + (pass + 1) * sizeof(Record);
@@ -2223,6 +2236,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #ifndef VK_VERSION_1_0
             if (scene.items) CHECK(cuLaunchKernel(gather, (unsigned(pixels) + 255) / 256, 1, 1, 256, 1, 1, 0, nullptr,
                 nullptr, nullptr));
+            tick(PASSES);
+            if (passFile && (passFrames += batch, done % 16 + batch >= 16)) {
+                if (FILE* f = std::fopen(passFile, "a")) {
+                    std::fprintf(f, "PASS done %u samples %u waving %d items %d restir %d ms", done + batch, passFrames,
+                        int(waving), scene.items != 0, int(restir));
+                    for (double& ms : passMs) std::fprintf(f, " %.3f", ms / passFrames), ms = 0;
+                    std::fprintf(f, "\n"), std::fclose(f), passFrames = 0;
+                }
+            }
             if (timing) { // The frame's GPU time a sample; after four, the choice: waves where 3 % faster
                 CHECK(cuEventRecord(trialTo, nullptr));
                 CHECK(cuEventSynchronize(trialTo));
