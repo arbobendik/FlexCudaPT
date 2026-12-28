@@ -9873,7 +9873,7 @@ def blurred(name, data, sees, focus, axis=None, ratio=1, size=128):  # sees: the
         numpy.sqrt(wide(image)), 'pinhole', numpy.sqrt(wide(pinhole)), 'off', *off, flush=True)
     fits = max(abs(off[0]).max(), abs(off[2]).max()) < 0.04 and abs(off[1]) < 0.06
     return [] if fits else [(preferences.device, name, *off)]
-def blurs():
+def blurs():  # Of a custom camera and of every panorama, which its lens faces along each ray, and one of ratio 2
     global scene
     kept, shown, was = scene, bpy.context.window.scene, preferences.device
     scene = opened('lens blur', (0, 0, 0))
@@ -9893,12 +9893,21 @@ def blurs():
   position = size * sqrt(N[0]) * vector(cos(M_2PI * N[1]), sin(M_2PI * N[1]), 0);
   direction = normalize(focus * vector(2 * P[0] - 1, 2 * P[1] - 1, 1) - position);
 }''')
+    data.longitude_min, data.longitude_max = data.central_cylindrical_range_u_min, \
+        data.central_cylindrical_range_u_max = -math.pi / 2, math.pi / 2
+    data.central_cylindrical_range_v_min, data.central_cylindrical_range_v_max = -1.5, 1.5
+    for k, value in enumerate((0, -0.12, 0, -2e-5, 0)): setattr(data, f'fisheye_polynomial_k{k}', value)
     def flat(u, v):  # Its directions, of 90 degrees each way
         d = numpy.stack((numpy.ones_like(u), 1 - 2 * u, 2 * v - 1), -1)
         return d / numpy.linalg.norm(d, axis=-1, keepdims=True)
     for preferences.device in starting('lens blur'):
         data.dof.aperture_fstop = 2.5  # Its radius 1 / (2 f-stop)
         wrong += blurred('custom', data, flat, 1, numpy.array((1.0, 0, 0)))
+        data.type, data.lens, data.dof.aperture_fstop = 'PANO', 50, 0.125  # Theirs 50 mm / (2 f-stop)
+        for data.panorama_type, ratio in (*((kind, 1) for kind in flex.PANORAMAS), ('EQUIRECTANGULAR', 2)):
+            wrong += blurred(data.panorama_type, data, lambda u, v: seen_directions(data, u, v, 128, 128), 0.5, None,
+                ratio)
+        data.type = 'CUSTOM'
     scene, bpy.context.window.scene, preferences.device = kept, shown, was
     assert not wrong, ('lens blur', *wrong)
 blurs()
