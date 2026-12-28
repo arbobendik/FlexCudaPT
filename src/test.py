@@ -6015,6 +6015,64 @@ def lamps_informed():
         'informed lamp recolored', stepped)
 lamps_informed()
 
+# A picture on a lamp without a vector, or by UV, lies where Blender lays it, by formulas of the direction v the lamp
+# shines along in its own space, turned and scaled: over a spot's cone, 0.5 - v.xy / (2 v.z tan(size / 2)); over a sun's
+# disc, 0.5 - v.xy / (2 sin(angle / 4) |axis - v|); around a soft point, by its longitude and latitude. The picture is
+# its own place, red along U and green along V, which its filter keeps, so each lamp of a radiance of 1 filling a
+# perspective view shows its formula, a pixel's the mean over it, within 0.002: a pixel spans 0.008 of the picture at
+# most, whose mean over 256 samples strays by 0.008 / sqrt(12 * 256) = 0.00015, and half floats err by 0.0003
+def lamps_pictured():
+    global scene
+    scene = opened('pictured', sky=(0, 0, 0))
+    scene.flex_samples = 256
+    scene.camera = add(bpy.data.cameras.new('pictured'), (0, 0, 0))
+    scene.camera.data.angle = math.pi / 6
+    ramp = bpy.data.images.new('pictured', 64, 64, float_buffer=True)
+    ramp.colorspace_settings.name = 'Non-Color'
+    v, u = (numpy.mgrid[:64, :64] + 0.5) / 64
+    ramp.pixels.foreach_set(numpy.stack((u, v, 0 * u + 0.5, 0 * u + 1), -1).astype('f').ravel())
+    at = numpy.stack(numpy.meshgrid(*[((numpy.arange(8 * SIZE) + 0.5) / 4 / SIZE - 1) * math.tan(math.pi / 12)] * 2),
+        -1)
+    away = numpy.concatenate((-at, numpy.ones_like(at[..., :1])), -1)  # From the lamps, down -z of the camera, to it
+    away /= numpy.linalg.norm(away, axis=-1, keepdims=True)
+    turn = Matrix.Rotation(math.pi + 0.1, 4, 'X') @ Matrix.Rotation(0.1, 4, 'Y') @ Matrix.Rotation(0.7, 4, 'Z')
+    side, ball = Matrix.Rotation(1.3, 4, 'X') @ Matrix.Rotation(0.4, 4, 'Z'), dict(shadow_soft_size=2)
+    lamps = [('spot', 'SPOT', dict(**ball, spot_size=2, spot_blend=0, use_soft_falloff=False), turn),
+        ('soft spot', 'SPOT', dict(**ball, spot_size=1.5, spot_blend=0, use_soft_falloff=True), turn),
+        ('sun', 'SUN', dict(angle=1.4), turn), ('soft point', 'POINT', dict(**ball, use_soft_falloff=True), side)]
+    for name, kind, values, matrix in lamps:
+        light = bpy.data.lights.new('pictured ' + name, kind)
+        for key, value in values.items(): setattr(light, key, value)
+        light.energy = math.pi * math.sin(0.7) ** 2 if kind == 'SUN' else 16 * math.pi ** 2  # Of a radiance of 1
+        light.use_nodes = True
+        (picture := light.node_tree.nodes.new('ShaderNodeTexImage')).image = ramp
+        light.node_tree.links.new(picture.outputs['Color'], light.node_tree.nodes['Emission'].inputs['Color'])
+        lamp = add(light, (0, 0, 0))
+        lamp.matrix_world = Matrix.Translation((0, 0, -5)) @ matrix @ Matrix.Diagonal((1.5, 2.5, 3, 1))
+        lamp.hide_render, lamp.visible_camera = True, True
+    bpy.context.view_layer.update()
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for name, kind, values, matrix in lamps:
+            lamp = bpy.data.objects['pictured ' + name]
+            local = away @ numpy.array(lamp.matrix_world.to_3x3().inverted()).T
+            x, y, z = numpy.moveaxis(local, -1, 0)
+            axis = numpy.array(lamp.matrix_world.to_3x3().col[2].normalized())
+            if kind == 'POINT': place = 0.5 - numpy.arctan2(x, y) / 2 / math.pi, \
+                1 - numpy.arccos(z / numpy.linalg.norm(local, axis=-1)) / math.pi
+            else:
+                across = 2 * z * math.tan(values['spot_size'] / 2) if kind == 'SPOT' else 2 * math.sin(1.4 / 4) \
+                    * numpy.linalg.norm(axis - away, axis=-1)
+                place = 0.5 - x / across, 0.5 - y / across
+            due = numpy.stack((*place, numpy.full_like(x, 0.5)), -1)
+            assert 0.01 < due.min() and due.max() < 0.99 and numpy.ptp(due[..., :2], (0, 1)).min() > 0.1, (name, 'due')
+            due = due.reshape(SIZE, 8, SIZE, 8, 3).mean((1, 3))
+            lamp.hide_render = False
+            off = abs(render() - due)
+            lamp.hide_render = True
+            assert off.max() < 0.002, ('pictured lamp', name, preferences.device, off.mean((0, 1)), off.max((0, 1)))
+    preferences.device = 'OPTIX'
+lamps_pictured()
+
 # A mesh renders with the UV map marked for rendering, as in Cycles, not the one selected for editing: a plane's render
 # map of a quarter everywhere is the one it exports
 scene = opened('render uv')
