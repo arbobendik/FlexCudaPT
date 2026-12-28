@@ -1103,6 +1103,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     CUevent trialFrom, trialTo;
     CHECK(cuEventCreate(&trialFrom, 0));
     CHECK(cuEventCreate(&trialTo, 0));
+    // A regenerating launch's GPU ms a sample, read once it ended, its samples meanwhile, 0 none: only where four take
+    // under LONGER_UNDER ms does one run more, so that no slow scene holds the card longer
+    constexpr float LONGER_UNDER = 150;
+    struct { CUevent from, to; unsigned samples; float ms; } pace{.ms = INFINITY};
+    CHECK(cuEventCreate(&pace.from, 0));
+    CHECK(cuEventCreate(&pace.to, 0));
     int resident; // The threads the device runs at once at most: 48 warps of 32 a multiprocessor
     CHECK(cuDeviceGetAttribute(&resident, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, 0));
     resident *= 48 * 32;
@@ -1807,6 +1813,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             scene.regenerated = nullptr; // Allocated once a launch of the view regenerates
             history = history && reused;
             done = scene.sample = regenerated = waved = temporals = 0, unfit = false;
+#ifndef VK_VERSION_1_0
+            pace.samples = 0, pace.ms = INFINITY; // Of another view
+#endif
             if (!(persist && reused)) scene.frame = 0; // Random numbers repeat per view, run on where they persist
             scene.camera = view.camera, scene.cameraProjection = view.projection;
             scene.settings = view.settings, scene.box = view.box;
@@ -1941,8 +1950,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 stacks = std::max(stacks, waveStacks);
             }
             if (compiledRegen && !waving && (done || !view.passes)) {
-                const unsigned left = samples - done; // The switch's trial times a turn a launch, as a wave's samples
-                batch = std::min({(timing ? TURN : REGENERATED) - (parted ? scene.sample % TURN : 0),
+                if (pace.samples && cuEventQuery(pace.to) == CUDA_SUCCESS) {
+                    CHECK(cuEventElapsedTime(&pace.ms, pace.from, pace.to));
+                    pace.ms /= pace.samples, pace.samples = 0;
+                }
+                const bool longer = !timing && TURN * pace.ms < LONGER_UNDER; // The trial times a turn a launch
+                const unsigned left = samples - done;
+                batch = std::min({(longer ? REGENERATED : TURN) - (parted ? scene.sample % TURN : 0),
                     request.launches - launched, left});
                 // Whole turns, and one cut short by the samples' end in a launch of its own, as it weighs less
                 if (const unsigned cut = (scene.sample + left) % TURN; parted && batch == left && cut < left) batch -= cut;
@@ -1962,6 +1976,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 scene.waveRestir = (unsigned char*)allocate(pixels * WAVE_RESTIR_BYTES);
             waved += waving && !warm;
             if (timing) CHECK(cuEventRecord(trialFrom, nullptr));
+            const bool paced = batch > 1 && !pace.samples;
+            if (paced) {
+                CHECK(cuEventRecord(pace.from, nullptr));
+                pace.samples = batch;
+            }
 #endif
             scene.items = batch > 1 ? batch * unsigned(pixels) : 0;
             if (scene.sample % TURN == 0) scene.turn = std::min(TURN, std::max(samples - done, 1u)) / float(TURN);
@@ -2227,6 +2246,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #ifndef VK_VERSION_1_0
             if (scene.items) CHECK(cuLaunchKernel(gather, (unsigned(pixels) + 255) / 256, 1, 1, 256, 1, 1, 0, nullptr,
                 nullptr, nullptr));
+            if (paced) CHECK(cuEventRecord(pace.to, nullptr));
             if (timing) { // The frame's GPU time a sample; after four, the choice: waves where 3 % faster
                 CHECK(cuEventRecord(trialTo, nullptr));
                 CHECK(cuEventSynchronize(trialTo));
