@@ -894,9 +894,10 @@ constexpr bool SLOPED = false;
 #ifdef INTERPRETER_APART
 template <bool SLOPED> __device__ __noinline__ Surface interpreted(const Scene& scene, unsigned program, float3 normal,
     SlangMatrix<float, 3, 3> tbn, Point point, float3 incoming, bool backfacing, Ray ray, Info info, // Its own copies
-    float material SLOPED_GIVEN) {
+    float material, bool hot SLOPED_GIVEN) {
     Shading x{scene, program, normal, tbn, point, incoming, backfacing, ray, info, material};
     x.at(point);
+    if (hot && scene.calls) atomicAdd(scene.calls + program, 1u); // Here alone, not at each call site
 #else
 template <bool HOT = false SLOPED_KIND> __device__ SHADE_INLINE Surface shade(const Scene& scene, unsigned program,
     float3 normal, SlangMatrix<float, 3, 3> tbn, const Point& point, float3 incoming, bool backfacing, const Ray& ray,
@@ -1063,8 +1064,8 @@ template <bool HOT = false SLOPED_KIND> __device__ SHADE_INLINE Surface shade(co
     Shading x{scene, program, normal, tbn, point, incoming, backfacing, ray, info, material};
     x.at(point);
     if (HOT) switch (program) { NATIVE_CASES }
-    if (HOT && scene.calls) atomicAdd(scene.calls + program, 1u);
-    return interpreted<SLOPED>(scene, program, normal, tbn, point, incoming, backfacing, ray, info, material SLOPES_ON);
+    return interpreted<SLOPED>(scene, program, normal, tbn, point, incoming, backfacing, ray, info, material,
+        HOT SLOPES_ON);
 }
 #endif
 // Object-space MikkTSpace frame interpolated at the triangle's barycentrics
