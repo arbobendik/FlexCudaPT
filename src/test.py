@@ -6326,6 +6326,44 @@ def sun_parallel():
     preferences.device = 'OPTIX'
 sun_parallel()
 
+# A sun's nodes read the unit direction it shines along as their point, as Blender's (asked of 5.3): Position itself,
+# Object and Generated it in the sun's space, moved and scaled, Normal its axis there, Camera it from the camera and
+# View Distance that way's length. By 0.5 and a sixteenth of it a parallel sun of pi lights a floor of 0.8, square to
+# none, by 0.8 times its height's cosine times that, all of it free of noise
+def sun_told():
+    global scene
+    scene = opened('told', sky=(0, 0, 0))
+    scene.flex_samples = 256
+    scene.camera = add(bpy.data.cameras.new('told'), (0.5, 0.25, 6), (0.1, 0.05, 0.3))
+    floor = plane('told floor', 0, size=40)
+    floor.inputs['Base Color'].default_value, floor.inputs['Roughness'].default_value = (0.8, 0.8, 0.8, 1), 1
+    floor.inputs['Specular IOR Level'].default_value = 0
+    light = bpy.data.lights.new('told', 'SUN')
+    light.angle, light.energy, light.use_nodes = 0, math.pi, True
+    lamp = add(light, (0.7, -0.4, 3), (0.5, 0.2, 0.4))
+    lamp.scale = 2, 1, 1
+    bpy.context.view_layer.update()
+    tree, frame = light.node_tree, lamp.matrix_world.inverted()
+    shines = -lamp.matrix_world.to_3x3().col[2].normalized()
+    seen = scene.camera.matrix_world.inverted() @ shines
+    shown = tree.nodes.new('ShaderNodeVectorMath')
+    shown.operation, shown.inputs[1].default_value, shown.inputs[2].default_value = 'MULTIPLY_ADD', [1 / 16] * 3, \
+        [0.5] * 3
+    tree.links.new(shown.outputs[0], tree.nodes['Emission'].inputs['Color'])
+    texture, geometry, camera = (tree.nodes.new('ShaderNode' + name) for name in ('TexCoord', 'NewGeometry',
+        'CameraData'))
+    for output, told in ((geometry.outputs['Position'], shines), (texture.outputs['Object'], frame @ shines),
+            (texture.outputs['Generated'], frame @ shines), (texture.outputs['Normal'], (0, 0, -1)),
+            (texture.outputs['Camera'], (seen.x, seen.y, -seen.z)), (camera.outputs['View Distance'],
+            [seen.length] * 3)):
+        tree.links.new(output, shown.inputs[0])
+        due = 0.8 * -shines.z * (0.5 + numpy.array(told) / 16)
+        for preferences.device in ('OPTIX', 'VULKAN'):
+            off = abs(render() - due).max((0, 1))
+            assert off.max() < 0.001, ('sun told', output.name, preferences.device, off, due)
+    preferences.device = 'OPTIX'
+sun_told()
+
 # A lamp's nodes read the point its light comes from, as Blender's: an area light's its place on its face from 0 to 1 by
 # UV, turned, scaled and mirrored, a ball's the longitude and latitude of its normal, both their point in the world and
 # in their own space, by Object and Generated, and their normal. Each lamp of a radiance of 1, seen in perspective,
