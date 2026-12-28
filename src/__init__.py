@@ -4434,8 +4434,8 @@ class Flex(bpy.types.RenderEngine):
                 sum(map(len, texels)) // 4, None, Bake(), None, None, None)
             units[key].source = source
             ops.append((0, tile, len(tiles), 0))
-            tilings[tile] = tiles.astype('u4').view('f').ravel()  # Its own, though another's empty list starts there
-            texels.append(tilings[tile])
+            texels.append(tiles.astype('u4').view('f').ravel())
+            if len(tiles): tilings[tile] = texels[-1]  # No empty list, whose number once piped may be another's too
             ops.append((0, baked[0], size[0], size[1] | 1 << 28))
             if last == key and read == values:
                 for ramp in ramps: texture(ramp, textures, texels)  # Read from now, as Blender freed the last's nodes
@@ -4660,8 +4660,8 @@ class Flex(bpy.types.RenderEngine):
                         in span(1, aside[0])]
                     record = at, borrowed, made, row, end[4], [span(0, ops), steps, span(2, bakes), new], [*own,
                         *(within(0, ledger) for ledger in (hints, relief, aimed)), within(1, aside[1]),
-                        {tile: tilings[tile] for tile, *_ in new}, {unit: bake for _, unit, bake, *_ in new},
-                        {bake: textures[bake] for _, _, bake, *_ in new}]
+                        {t: tilings[t] for c, t, w, h in steps if c == 0 and w and not h >> 28 & 1}, {unit: bake
+                        for _, unit, bake, *_ in new}, {bake: textures[bake] for _, _, bake, *_ in new}]
                 rows[key or keyed(*context)] = record
             return rows
         slots, volumes = [], {}  # Index, triangle count and key of each instance exported; BVHs of those filling volumes
@@ -5352,7 +5352,7 @@ class Flex(bpy.types.RenderEngine):
                 for key, entry in textures.items() if key in tables] + [(entry[0] | 1 << 31, len(data[0]) // 4, data)
                 for key, entry in textures.items() if again and isinstance(key, tuple) and entry[2] >> 30 & 1
                 for data in [anew(key)]] + [
-                (first | 1 << 31, len(tiles) // 4, [tiles]) for first, tiles in tilings.items() if again and len(tiles)]
+                (first | 1 << 31, len(tiles) // 4, [tiles]) for first, tiles in tilings.items() if again]
             self.requests.writelines((struct.pack('<2I', STEPS, len(ops)), numpy.array(ops, 'I'), *(part for first,
                 width, data in tables for part in (struct.pack('<2I', first, width), *data)), struct.pack('<2I', 0, 0),
                 numpy.array([*hints.items(), (2 ** 32 - 1, 0)], 'u4, f4'), struct.pack('<I', len(reruns)),
