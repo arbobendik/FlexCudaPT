@@ -3922,7 +3922,6 @@ class Flex(bpy.types.RenderEngine):
         self.waved = 0  # Of the view's samples, those it ran in waves, as last answered
         self.temporals = 0  # Of the view's samples, those that reused reservoirs, as last answered
         self.wave_modules = 0  # The wave modules the renderer began since it started, as last answered
-        self.count = 0  # The view's samples, as last answered
         self.following = None  # The frame after the last one rendered, which reuses its reservoirs in an animation
         self.shared = open(os.memfd_create('flex'), 'rb', 0)  # In memory file the renderer leaves its sums in
         self.mapped = None  # Its map as last read, kept while the sums' size holds: a new one faults its pages in anew
@@ -3964,9 +3963,8 @@ class Flex(bpy.types.RenderEngine):
             self.update_stats('', '')  # What was said over a viewport of the one before
 
     def told(self, depsgraph):  # What it reports as changed, but for what stays as at the frame over a shutter
-        still = vars(self).get('still')
-        return [update for update in depsgraph.updates if update.id.original not in still] if still else \
-            depsgraph.updates
+        still = vars(self).get('still', ())
+        return [update for update in depsgraph.updates if update.id.original not in still]
 
     # Starts the renderer on the exported scene when what it renders changed. Blender also reports selection, scene
     # settings and cameras, which need none. Objects that only moved or deformed update their triangles in place, as
@@ -5370,9 +5368,8 @@ class Flex(bpy.types.RenderEngine):
         if not k and (configured[0] or configured[13]) and scene.cycles.max_bounces > MAX_BOUNCES:
             self.report({'WARNING'}, f'Flex: traced at most {MAX_BOUNCES} bounces of the {scene.cycles.max_bounces} asked, '
                 'the most with ReSTIR or Bidirectional')
-        kept, shutter = scene.render.use_persistent_data or self.is_animation, moments(scene)
-        self.still = set()  # None from a render whose export raised at a moment
-        kept = kept or k + 1 < views  # For a later render, view or moment
+        kept = scene.render.use_persistent_data or self.is_animation or k + 1 < views  # For a later render or view
+        shutter, self.still = moments(scene), set()  # None still from a render whose export raised at a moment
         if view:
             self.active_view_set(view)
             matrix, _, camera = self.viewer(depsgraph)
