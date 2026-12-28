@@ -1973,6 +1973,11 @@ def inside_of(node): return next((inner for inner in node.node_tree.nodes if inn
 def point_of(node, value, default=('GENERATED',)):  # A texture node's point: its vector input's value where linked
     return value if fed(node.inputs[0], SIDE['groups']) else default
 
+def skyward(node, inputs):  # A sky node's direction: its vector's, which a sun disc disables, else the generated point,
+    # as Blender's engines', or in the world, by whose tree its outermost group or itself lies, the ray's
+    free = ('POSITION',) if (*SIDE['groups'], node)[0].id_data == SIDE['world'] else ('GENERATED',)
+    return point_of(node, (*inputs, free)[0], free)
+
 # Of a noise texture node of 1D to 4D points, at the generated point without a vector, as Cycles': its fractal, the
 # type of which the renderer numbers, at the point distorted by signed noise, for its color also at two offsets
 def noise(node, inputs, index):
@@ -2214,11 +2219,10 @@ NODES = {'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs
         ('SUBTRACT', inputs[1], ('MULTIPLY', inputs[2], 0.5))), 0),
     'RGBTOBW': lambda node, inputs, index: ('DOT_PRODUCT', inputs[0], WEIGHTS['RGBA']),
     'BLACKBODY': lambda node, inputs, index: blackbody(inputs[0], node),
-    'TEX_SKY': lambda node, inputs, index: ('IMAGE_LINEAR', ('EQUIRECTANGULAR', point_of(node, (*inputs,
-        ('POSITION',))[0], ('POSITION',)), *(1,)[:node.sky_type == 'HOSEK_WILKIE']), node) if node.sky_type in
-        ('HOSEK_WILKIE', 'MULTIPLE_SCATTERING') else skipped(node, node.sky_type, 0),
-    # Along its direction, sky()'s rows, or scattered_sky()'s equirectangular image, its vector disabled under a sun
-    # disc; other skies black
+    'TEX_SKY': lambda node, inputs, index: ('IMAGE_LINEAR', ('EQUIRECTANGULAR', skyward(node, inputs),
+        *(1,)[:node.sky_type == 'HOSEK_WILKIE']), node) if node.sky_type in ('HOSEK_WILKIE', 'MULTIPLE_SCATTERING')
+        else skipped(node, node.sky_type, 0),
+    # Along its direction, sky()'s rows, or scattered_sky()'s equirectangular image; other skies black
     'WAVELENGTH': wavelength,
     'HUE_SAT': lambda node, inputs, index: hue_saturation(*inputs),
     'SEPARATE_COLOR': lambda node, inputs, index: ('DOT_PRODUCT', MODES[node.mode][0](inputs[0]), numpy.eye(3)[index]),
@@ -3608,7 +3612,7 @@ def weighed(closures):
 # the groups around the node it makes the value of; a thin sheet's weighted closures, as resolve() tells closures(); and
 # the length of the ray and the scene's frame
 SIDE = {'volume': False, 'reads': {}, 'groups': (), 'distance': 10, 'film': False, 'parts': None, 'cleared': set(),
-    'length': RAY_LENGTH, 'frame': 0}
+    'length': RAY_LENGTH, 'frame': 0, 'world': None}
 def endless(socket):  # A sun's or the world's surface, by rays without an end
     SIDE['length'] = FLT_MAX
     surface = resolve(socket)
@@ -4403,6 +4407,7 @@ class Flex(bpy.types.RenderEngine):
         scene = depsgraph.scene_eval
         SIDE['distance'] = scene.world.light_settings.distance if scene.world else 10  # Blender's default
         SIDE['film'] = depsgraph.scene.render.film_transparent
+        SIDE['world'] = scene.world and scene.world.node_tree
         SIDE.update(length=RAY_LENGTH, reads={})  # Else a surface's still whose refused script ended the last export
         # Per object, after none for a scene without triangles, in the renderer's order: vertices, normals, texture
         # coordinates (the points in the mesh's texture space), object coordinates (the points in the object's space),
