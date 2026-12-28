@@ -24,6 +24,8 @@ SH_FN SH_U32 outsideFills(SH_SCENE scene, Hit hit) {
 // past the place their first number tells, the volumes of larger bounds first
 SH_INLINE bool several(SH_U32 key) { return used(OVERLAP) && key != NONE && key >> 31 != 0; }
 SH_INLINE SH_U32 member(SH_SCENE scene, SH_U32 k) { return SH_ASUINT(scene.cells[SH_ASUINT(scene.cells[0]) + k]); }
+// Whether a set holds a volume from bit k on, which ends a loop over it at its last
+SH_INLINE bool past(SH_U32 set, SH_U32 k) { return (set & 0x7FFFFFFFu) >> k != 0; }
 SH_INLINE SH_U32 first(SH_U32 set) {
     SH_U32 k = 0;
     while (k < 30 && (set >> k & 1) == 0) ++k;
