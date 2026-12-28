@@ -4235,8 +4235,10 @@ class Flex(bpy.types.RenderEngine):
         # mesh it shows is its data itself, by no modifier or parent another, and that changed in its shading alone
         data = {update.id.original: update.is_updated_geometry for update in updates}
         calm = {update.id for update in updates if not update.is_updated_geometry}
+        # Nor of the scene's collection, told of as lattice() adds a scene for a moment: what is in it, visible holds
         geometric = lambda update: update.is_updated_geometry and not camera(update) and not (
-            isinstance(update.id, bpy.types.Object) and update.id.data in calm)
+            isinstance(update.id, bpy.types.Object) and update.id.data in calm
+            or update.id.original == depsgraph.scene.collection)
         bent = {update.id.name for update in updates if isinstance(update.id, bpy.types.Object) and geometric(update)} \
             if moved else ()  # Asked of an update of moves alone
         shaded = same and self.shape and len(updates) and not moved and all(not (geometric(update)
@@ -4651,6 +4653,7 @@ class Flex(bpy.types.RenderEngine):
         lone, centers, blocks = set(), {}, {}  # Of those, the volumes alone, whose medium adds to the one around it;
         # their boxes' centers and whether volume objects; their rows, which a linked duplicate or strands don't pipe
         varying = set()  # Those whose volume varies, bounded inside where they are: moved, exported anew
+        gridded = {}  # Of each of a gas domain or volume object, its grids read, by name
         # For the mark of fog that samples the sky: the scattering volumes, the clear sheets that pass no shadow ray and
         # their meshes, and whether any object passes one that it stops for a path's ray: by casting no shadow or by its
         # program, not a cutout or a lamp, which both kinds of rays pass alike
@@ -4838,20 +4841,19 @@ class Flex(bpy.types.RenderEngine):
                 record(i, instance, ob, (0, self.slots[i][1], False))
                 for column in columns: column.append(column[0])
                 continue
-            # A varying volume of grids, or whose material was evaluated anew: its bounds may have moved
-            if shaded and i in self.varying and (ob.type == 'VOLUME' or any(m.type == 'FLUID' for m in ob.modifiers)
-                    or any(stale(slot.material) for slot in ob.material_slots)):
+            # A varying volume whose material was evaluated anew: its bounds may have moved
+            if shaded and i in self.varying and any(stale(slot.material) for slot in ob.material_slots):
                 return self.start(depsgraph, keeping, frame)
-            if shaded and ob.type != 'LIGHT':  # Its rows alone, cut over its UVs as the last export's
+            if shaded and ob.type != 'LIGHT':  # Its rows alone, cut over its UVs as the last export's, of its grids
                 SEALING['closed'], own = closed(ob, ob.data), spanned(ob, instance.matrix_world)
-                for slot in ob.material_slots:  # Of those the last export cut, not its linked duplicates'
-                    if variant(slot.material) in rows or (slot.material, own) in rows \
+                if i in self.gridded: GRIDS.update(fluid(ob, own, self.at, lattices)), GRIDS.update(self.gridded[i])
+                for slot in slotted(ob):  # Of those the last export cut, not its linked duplicates'
+                    if variant(slot.material) in rows and not GRIDS or (slot.material, own) in rows \
                         or (slot.material, own) not in self.cuts: continue
                     current.update(self.cuts[(slot.material, own)], made=[])
                     row = shaded_row(slot.material, ob.type == 'VOLUME' and own[1])
-                    rows[(slot.material, own) if current['made'] or ob.type == 'VOLUME' else variant(
-                        slot.material)] = row
-                current.clear()
+                    rows[(slot.material, own) if current['made'] or GRIDS else variant(slot.material)] = row
+                current.clear(), GRIDS.clear()
                 continue
             key = ob.type != 'LIGHT' and not moved and (ob.data and ob.data.as_pointer(), ob.visible_camera,
                 ob.visible_shadow, veil(ob), tuple(slot.material for slot in ob.material_slots))
@@ -4993,6 +4995,7 @@ class Flex(bpy.types.RenderEngine):
                     row = shaded_row(slot.material, ob.type == 'VOLUME' and own[1])
                     rows[(slot.material, own) if current['made'] or GRIDS else variant(slot.material)] = row
                 current.clear()
+                if GRIDS: gridded[i] = {name: GRIDS[name] for name in GRIDS['names'] if name in GRIDS}
                 shades = [rows.get((slot.material, own), rows.get(variant(slot.material)))
                     for slot in slotted(ob)] or [rows[None]]
             if ob.type == 'LIGHT':  # Lights shine down -z
@@ -5342,7 +5345,8 @@ class Flex(bpy.types.RenderEngine):
         self.shadowless = shadowless  # A lamp casting no shadow, which bidirectional tracing can't skip
         firsts = numpy.cumsum([0] + [count for _, count, _ in slots])
         self.slots = {i: (int(first), count, key) for (i, count, key), first in zip(slots, firsts)}
-        self.volumes, self.varying, self.box = volumes, varying, len(slots) - 1 if box else 2 ** 32 - 1
+        self.volumes, self.varying, self.gridded = volumes, varying, gridded
+        self.box = len(slots) - 1 if box else 2 ** 32 - 1
         # A mesh's volume alone holding another volume bounds that one's medium (water around glass): no longer alone
         index = {i: k for k, (i, *_) in enumerate(slots)}
         for i in [i for i in lone if not centers[i][1] and holding(volumes[i][0], i, centers)]:
