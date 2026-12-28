@@ -37,7 +37,7 @@ STEP_CODES { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MUL
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
     FILM, PASSED, ROUGH_DIFFUSE, VEILED, SUBSURFACE, OCCLUSION, THIN, FOG_SKY,
     UNSEEN, RELIEF, SHADOWLESS, DEEP, MAPPED_CASTER, SUNWARD, LAMP_POINT, LAYERED,
-    COAT_TINT, COAT_PART, AIMED_LAMP };
+    COAT_TINT, COAT_PART, COAT_BUMPED, AIMED_LAMP };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera; PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen
 // of the Sheen BSDF's Ashikhmin distribution, TOON a toon lobe; SELECT, per channel, the second value where the first
@@ -82,6 +82,8 @@ STEP_CODES { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MUL
 // under a mapped sky: fog's paths aim at its sun through that glass; its texel the glass's IOR, as a float's bits
 // COAT_TINT a coat's tint that isn't white, without which a scene compiles none of a tint's ways through the coat;
 // COAT_PART, on the tint too, a coat over a part of the surface, without which none of its own two parts' ways;
+// COAT_BUMPED a coat's normal over a base whose own is bent another way, without which a scene compiles FlexKernels' text
+// from before there was any such coat, to the letter (adapter.h);
 // AIMED_LAMP, which no program takes, a scene with a point or spot lamp of less than 1 cm, less wide than its ball,
 // whose shadows are those of its own width
 // LAYERED what a surface's own coat and sheen pass of its emission toward the incoming direction, by FlexKernels

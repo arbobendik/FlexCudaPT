@@ -1258,6 +1258,22 @@ seen = [flex.white(flex.fold(tint)) for tint in (1, numpy.ones(3), blend(numpy.o
     numpy.array((1, 0.999, 1)), uneven_mix, blend(uneven_mix, 1, other), blend(0.9, 0.9, varied), varied,
     ('ADD', varied, other), ('ADD', ('SUBTRACT', 1, varied), other))]
 assert seen == [True] * 7 + [False] * 8, ('white tint', seen)
+# A coat of a normal of its own is marked over a base bent another way, else a scene compiles nothing of such a coat, but not
+# over a metal alone
+links.new(coated.outputs[0], out.inputs['Surface'])
+grain, bumped = nodes.new('ShaderNodeTexNoise'), nodes.new('ShaderNodeBump')
+links.new(grain.outputs[0], bumped.inputs['Height'])
+def coat_marked():
+    rows = []
+    flex.shade(closest, lambda row, *rest, **marks: rows.append(row) or (0, 0, 1))
+    return flex.marks(flex.fold(rows[0][27]), 'COAT_BUMPED')
+for base, own in ((0, 0), (1, 0), (0, 1), (1, 1)):
+    for name, linked in (('Normal', base), ('Coat Normal', own)):
+        if linked: links.new(bumped.outputs[0], coated.inputs[name])
+        elif coated.inputs[name].is_linked: links.remove(coated.inputs[name].links[0])
+    seen = []
+    for coated.inputs['Metallic'].default_value in (1, 0): seen.append(coat_marked())
+    assert seen == [False, bool(base and not own)], ('coat over a bump marked', base, own, seen)
 # An Emission added to a smooth mirror leaves it the mirror, its metal and roughness, as in Cycles: main averaged them
 glossy, glow, summed = (nodes.new(name) for name in ('ShaderNodeBsdfGlossy', 'ShaderNodeEmission',
     'ShaderNodeAddShader'))
@@ -15017,6 +15033,70 @@ def seen_caustic():
                 preferences.device, unlike)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 seen_caustic()
+
+# A white matte or plastic bumped under a coat that isn't absorbs nothing: a fisheye sees it send all of a sun's light
+# back, within 3 %, which it sent up to three times where the bump faced a low sun. And of a color, under a level coat and one
+# leaning by a degree, Bidirectional draws what paths draw, within 2 %, and a view and a sun changed over read one BSDF,
+# within 5 %
+def coat_over_bumps():
+    global scene
+    shown, kept, device, failed = scene, bpy.context.window.scene, preferences.device, []
+    scene = opened('coat over bumps', (0, 0, 0))
+    scene.flex_restir, scene.flex_denoise = False, False
+    base = plane('coat over bumps', 0, size=100)
+    nodes, links = base.id_data.nodes, base.id_data.links
+    place, apart, wave, side, bump, lean = (nodes.new('ShaderNode' + kind) for kind in ('NewGeometry', 'SeparateXYZ', 'Math',
+        'Math', 'CombineXYZ', 'CombineXYZ'))
+    wave.operation, side.operation = 'SINE', 'MULTIPLY'
+    sign = nodes.new('ShaderNodeMath')
+    sign.operation = 'SIGN'
+    scaled = nodes.new('ShaderNodeMath')
+    scaled.operation, scaled.inputs[1].default_value = 'MULTIPLY', 3e4  # Ridges of 0.1 mm along y
+    for a, b in ((place.outputs['Position'], apart.inputs[0]), (apart.outputs[0], scaled.inputs[0]), (scaled.outputs[0],
+            wave.inputs[0]), (wave.outputs[0], sign.inputs[0]), (sign.outputs[0], side.inputs[0]), (side.outputs[0],
+            bump.inputs[0]), (bump.outputs[0], base.inputs['Normal'])): links.new(a, b)
+    for name, value in (('Roughness', 0.3), ('Coat Roughness', 0.3), ('Coat IOR', 1.5)): base.inputs[name].default_value = value
+    lamp = add(bpy.data.lights.new('coat over bumps', 'SUN'), (0, 0, 0))
+    lamp.data.energy, lamp.data.angle = 1, 0
+    eye = scene.camera = add(bpy.data.cameras.new('coat over bumps'), (0, 0, 0.1))
+    across = 2 * (numpy.arange(SIZE) + 0.5) / SIZE - 1
+    out = numpy.hypot(*numpy.meshgrid(across, across))  # Off straight down over 90 degrees: L cos dw by the pixel
+    angle = out * math.pi / 2
+    share = numpy.where(out < 1, numpy.cos(angle) * numpy.sin(angle) / out * math.pi / 2 * (2 / SIZE) ** 2, 0)[..., None]
+    def seen(sun, view=None):  # Both by their heights in degrees, on opposite sides; without a view all of it
+        lamp.rotation_euler = (0, math.radians(90 - sun), 0)
+        if view is None:
+            eye.location, eye.rotation_euler, eye.data.type, eye.data.panorama_type = (0, 0, 0.1), (0, 0, 0), 'PANO', \
+                'FISHEYE_EQUIDISTANT'
+            eye.data.fisheye_fov = math.pi
+            return (render() * share).sum((0, 1)) / math.sin(math.radians(sun))
+        turned = math.radians(view - 90)
+        eye.data.type, eye.data.angle = 'PERSP', 0.004
+        eye.location, eye.rotation_euler = (10 * math.sin(turned), 0, 10 * math.cos(turned)), (0, turned, 0)
+        return render().mean((0, 1)) / math.sin(math.radians(sun))
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for ior, degrees, weight, tilt in ((1.5, 30, 1, 0), (1, 15, 0.5, 1)):
+            base.inputs['IOR'].default_value, base.inputs['Coat Weight'].default_value = ior, weight
+            side.inputs[1].default_value, bump.inputs[2].default_value = (turn(math.radians(degrees)) for turn in (math.sin, math.cos))
+            lean.inputs[0].default_value, lean.inputs[2].default_value = math.sin(math.radians(tilt)), math.cos(math.radians(tilt))
+            if tilt: links.new(lean.outputs[0], base.inputs['Coat Normal'])
+            base.inputs['Base Color'].default_value, scene.flex_samples, scene.flex_light_paths = (1, 1, 1, 1), 256, False
+            for sun in (15 if tilt else 5, 45):
+                back = seen(sun).mean()
+                print('COAT OVER BUMPS', preferences.device, 'ior', ior, 'bump', degrees, 'coat', weight, 'lean', tilt, 'sun', sun,
+                    'sends back', back, flush=True)
+                if abs(back - 1) > 0.03: failed.append((preferences.device, ior, degrees, weight, tilt, sun, back))
+            base.inputs['Base Color'].default_value, scene.flex_samples, there = (0.8, 0.3, 0.1, 1), 1024, []
+            for scene.flex_light_paths in (False, True): there.append(seen(15, 60))
+            back = seen(60, 15)
+            print('COAT OVER BUMPS', preferences.device, 'ior', ior, 'bump', degrees, 'coat', weight, 'lean', tilt, 'paths', there[0],
+                'Bidirectional', there[1], 'changed over', back, flush=True)
+            if abs(there[1] / there[0] - 1).max() > 0.02 or abs(back / there[1] - 1).max() > 0.05:
+                failed.append((preferences.device, ior, degrees, weight, tilt, *there, back))
+        for link in base.inputs['Coat Normal'].links: links.remove(link)
+    assert not failed, ('coat over bumps', failed)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+coat_over_bumps()
 
 # Glass that parts light widely before bright bars, a pixel's wavelength taken at its first facet where its last paths
 # parted too wide (gather.cu), which regenerating launches alone know: the picture's colours are those of launches of two
