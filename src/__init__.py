@@ -4919,10 +4919,10 @@ class Flex(bpy.types.RenderEngine):
                         else variant(slot.material)] = row
                 held_bound = True  # Of a volume whose material was evaluated anew: the one it is piped with
                 if i in self.limits and any(stale(slot.material) for slot in ob.material_slots):
-                    filled, boxes, alone, piped = self.limits[i]
+                    filled, boxes, alone, piped, whole = self.limits[i]
                     filling = [slotted(ob)[k].material for k in filled]
                     held_bound = holds_bound(bounded(filling, boxes, instance.matrix_world, alone), piped) and (
-                        i not in self.sets or piped[0] > 0 or numpy.float32(constant(filling, boxes)) == piped[1][6])
+                        i not in self.sets or piped[0] > 0 or numpy.float32(constant(filling, boxes)) == whole)
                 current.clear(), GRIDS.clear()
                 if not held_bound: return self.start(depsgraph, keeping, frame)
                 continue
@@ -5198,7 +5198,9 @@ class Flex(bpy.types.RenderEngine):
                     and (slotted(ob)[k].material or ob.type == 'VOLUME')]
                 filling = [slotted(ob)[k].material for k in filled]
                 kind, cells = bounded(filling, boxes, instance.matrix_world, all(alone))
-                limits[i] = filled, boxes, all(alone), (kind, cells)
+                # Of a constant one alone its extinction, for its cells in a set, while its grids are at hand
+                whole = numpy.float32(constant(filling, boxes)) if all(alone) and kind <= 0 else 0
+                limits[i] = filled, boxes, all(alone), (kind, cells), whole
                 media = (*space[0], *space[1]), kind
                 if cells is not None: media = *media, sum(map(len, majorants))
                 if cells is not None: majorants.append(cells)
@@ -5458,8 +5460,8 @@ class Flex(bpy.types.RenderEngine):
             laid = {}
             for i, item in enumerate(depsgraph.object_instances):
                 if i not in self.sets: continue
-                filled, boxes, _, (kind, cells) = limits[i]
-                if kind <= 0: cells[6:] = constant([slotted(item.object)[k].material for k in filled], boxes)
+                _, boxes, _, (kind, cells), whole = limits[i]
+                if kind <= 0: cells[6:] = whole
                 laid[i] = boxes['OBJECT'], numpy.array(item.matrix_world), cells  # A constant one's read here alone
             majorants += together([laid[i] for i in self.sets])[::-1]
             majorants[0] = numpy.array([sum(map(len, majorants))], 'u4').view('f')
