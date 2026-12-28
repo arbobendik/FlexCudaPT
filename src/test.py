@@ -11009,6 +11009,60 @@ with tempfile.TemporaryDirectory() as natives:
     halves = sorted(name[36:] for name in os.listdir(natives) if name.startswith('flex-native-bounded-'))
     assert halves.count('.ptx.modules') == 2 and '.ptx.failed' not in halves, (
         'bidirectional programs of its own', halves)
+    # A scene of over 512 steps, whose set holds the programs its calls led to alone, keeps its set rendered again as it
+    # was. Once more bounces, an object moved or a mask painted bring another program into sight, the third render notes
+    # a set with it, and each shows what a render that takes no earlier view's choices does
+    scene = opened('struck', (1, 1, 1))
+    scene.camera = add(bpy.data.cameras.new('struck'), (0, 0, 2))
+    scene.flex_samples, scene.flex_denoise, scene.flex_restir, scene.cycles.max_bounces = 64, False, False, 0
+    def steep(name, x, z, size):  # A plane of a material of its own that takes some 200 steps
+        bsdf = plane(name, x, 0, size)
+        bpy.data.objects[name].location.z = z
+        tree, last = bsdf.id_data, None
+        place = tree.nodes.new('ShaderNodeTexCoord').outputs['Object']  # Not baked, as Generated is
+        for k in range(24):
+            noise, step = tree.nodes.new('ShaderNodeTexNoise'), tree.nodes.new('ShaderNodeMath')
+            noise.inputs['Scale'].default_value, noise.inputs['Detail'].default_value = 1 + x + z + size + 0.3 * k, 0
+            step.operation = 'MAXIMUM' if k % 2 else 'MULTIPLY'
+            tree.links.new(place, noise.inputs['Vector']), tree.links.new(noise.outputs[0], step.inputs[0])
+            if last: tree.links.new(last, step.inputs[1])
+            last = step.outputs[0]
+        tree.links.new(last, bsdf.inputs['Base Color'])
+        return bsdf
+    front, moved = steep('struck front', 0, 0, 2), 'struck far'
+    steep('struck aside', 4.2, -0.1, 6), steep(moved, 30, -50, 0.5), steep('struck below', 0, -0.1, 1)
+    plane('struck behind', 0, 0, 8)  # By whose light alone the plane aside is met, two bounces from the camera
+    bpy.data.objects['struck behind'].location.z = 3
+    mask = bpy.data.images.new('struck', 16, 16, alpha=True, float_buffer=True)
+    mask.pixels.foreach_set([1.0] * 1024)
+    texture = front.id_data.nodes.new('ShaderNodeTexImage')
+    texture.image = mask
+    front.id_data.links.new(texture.outputs['Alpha'], front.inputs['Alpha'])
+    def noted():  # The set noted for the scene's last view once no helper compiles
+        for _ in range(280):
+            if not subprocess.run(('pgrep', '-f', natives), capture_output=True).stdout: break
+            time.sleep(1)
+        lines = [line.split() for line in open(os.path.join(natives, 'flex-native-views'))]
+        return next((line[2] if len(line) > 2 else 'none' for line in lines if line[0].endswith('v')), None)
+    def bounce(): scene.cycles.max_bounces = 12
+    def move(): bpy.data.objects[moved].location = 0.3, 0, 0.5
+    def paint():
+        mask.pixels.foreach_set([1.0, 1.0, 1.0, 0.0] * 256)
+        mask.update()
+    told, wholes = [], []
+    for change in (None, bounce, move, paint):
+        if change: change()
+        os.environ.pop('FLEX_NATIVE_ANEW', None)
+        shown = [(render(), noted()) for _ in range(3)]
+        os.environ['FLEX_NATIVE_ANEW'] = '1'
+        wholes.append(whole := render())
+        noted()  # Its helper ended
+        told.append((change and change.__name__, [note for _, note in shown],
+            [float(numpy.abs(picture - whole).max()) for picture, _ in shown]))
+    last = [notes[-1] for _, notes, _ in told]
+    seen = [float(numpy.abs(one - other).max()) for one, other in zip(wholes, wholes[1:])]  # What each change changed
+    assert min(seen) > 0.01 and len({*told[0][1]}) == 1 and len({*last}) == 4 and 'none' not in last and max(
+        max(apart) for *_, apart in told) < 1e-4, ('native programs struck', seen, told)
     # Paths launch a caster whose normal an image maps by tiles, its bidirectional program the whole view at once: after
     # 1,024 samples of two rows of tiles in the renderer kept, whose words a launch told of none would read, its own
     # program sees a pane under a flat map as flat glass, whose mirrored and passed shares of a white sky sum to 1
