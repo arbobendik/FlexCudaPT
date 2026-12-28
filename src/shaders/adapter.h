@@ -64,6 +64,13 @@ static __device__ __forceinline__ bool fcptMediaUsed();
 static __device__ __forceinline__ bool fcptRoughGlassUsed();
 static __device__ __forceinline__ bool fcptRoughDiffuseUsed();
 #define FK_ROUGH_DIFFUSE fcptRoughDiffuseUsed()
+// FlexKernels' text with a bump under a coat of another normal, which a scene's own program takes by the mark alone, asked by
+// number as the preprocessor knows no enum; every other program takes it
+#define COAT_BUMPED_STEP 123
+static_assert(COAT_BUMPED == COAT_BUMPED_STEP, "the preprocessor asks for COAT_BUMPED by its number");
+#if !defined(NATIVE_OPS1) || NATIVE_OPS1 >> (COAT_BUMPED_STEP - 64) & 1
+#define FK_COAT_BUMPED
+#endif
 #ifndef PASS_KERNELS // The passes know no marks, their kernels then taking each as there
 static __device__ __forceinline__ bool fcptCoatUsed();
 static __device__ __forceinline__ bool fcptSheenUsed();

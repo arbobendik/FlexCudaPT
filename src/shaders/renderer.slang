@@ -492,12 +492,13 @@ bool frosted() { return used(ROUGH_GLASS); }
 bool sheeted() { return used(THIN); } // For fkThinUsed past the namespace, where the macro finds no names
 bool matte() { return used(ROUGH_DIFFUSE); } // For fkRoughDiffuseUsed
 bool relieved() { return used(RELIEF); } // For fkReliefUsed
-// For fkSheenUsed, fkVelvetUsed, fkAnisotropyUsed, fkTranslucencyUsed and fkCoatUsed
+// For fkSheenUsed, fkVelvetUsed, fkAnisotropyUsed, fkTranslucencyUsed, fkCoatUsed and fkCoatBumpedUsed
 bool sheened() { return used(SHEEN); }
 bool velvety() { return used(VELVET); }
 bool brushed() { return used(ANISOTROPIC); }
 bool lucent() { return used(TRANSLUCENT); }
 bool coated() { return used(COAT); }
+bool bumped() { return used(COAT_BUMPED); }
 bool alloyed() {  // For fkMixedMetalUsed, as adapter.cuh's
 #ifdef BDPT_ENTRY
     return false;
@@ -921,7 +922,7 @@ Surface shade(Scene* scene, uint instance, uint triangle, float s, float t, floa
     const uint triangle = p.triangle;
     switch (code) {
     case SPECULAR: case TRANSLUCENT: case SHEEN: case ANISOTROPIC: case PHASE: case VELVET: case TOON:
-    case DISPERSION: case COAT: case CLOSURES: case LOOP: case NEXT: return; // Marks, and loops' moves
+    case DISPERSION: case COAT: case COAT_BUMPED: case CLOSURES: case LOOP: case NEXT: return; // Marks, and loops' moves
     case LOAD: for (int k = 0; k < 3; ++k) r[k] = slopes.kept[asuint(op.value.x)][k]; break;
     case PUSH: case LESS_THAN: case FLOOR: r[0] = r[1] = r[2] = zero; break;
     case UV: case POSITION: case GENERATED: case OBJECT: case VERTEX_COLOR: case VERTEX_ALPHA: { // Linear in the
@@ -2350,6 +2351,7 @@ export public bool fkVelvetUsed() { return fcpt.velvety(); }
 export public bool fkAnisotropyUsed() { return fcpt.brushed(); }
 export public bool fkTranslucencyUsed() { return fcpt.lucent(); }
 export public bool fkCoatUsed() { return fcpt.coated(); }
+export public bool fkCoatBumpedUsed() { return fcpt.bumped(); }
 // Whether some mix has a whole metal, whose lobe the kernels then weigh by the view
 export public bool fkMixedMetalUsed() { return fcpt.alloyed(); }
 export public uint fkBlueNoiseSize() {

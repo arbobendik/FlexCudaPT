@@ -36,7 +36,8 @@ STEP_CODES { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MUL
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
     FILM, PASSED, ROUGH_DIFFUSE, VEILED, SUBSURFACE, OCCLUSION, THIN, FOG_SKY,
-    UNSEEN, RELIEF, SHADOWLESS, DEEP, MAPPED_CASTER, SUNWARD, LAMP_POINT, LAYERED };
+    UNSEEN, RELIEF, SHADOWLESS, DEEP, MAPPED_CASTER, SUNWARD, LAMP_POINT, LAYERED,
+    COAT_BUMPED };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera; PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen
 // of the Sheen BSDF's Ashikhmin distribution, TOON a toon lobe; SELECT, per channel, the second value where the first
@@ -79,6 +80,8 @@ STEP_CODES { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MUL
 // CUDA hand on for it alone; renderer.slang always does
 // SUNWARD, which no program takes, a scene with glass of a bent normal whose caustics are asked for but left to paths,
 // under a mapped sky: fog's paths aim at its sun through that glass; its texel the glass's IOR, as a float's bits
+// COAT_BUMPED a coat's normal over a base whose own is bent another way, without which a scene compiles FlexKernels' text
+// from before there was any such coat, to the letter (adapter.h);
 // LAYERED what a surface's own coat and sheen pass of its emission toward the incoming direction, by FlexKernels
 #ifndef SLANG
 struct Op { unsigned code; union { float3 value; struct { unsigned texel, width, height; }; }; };
