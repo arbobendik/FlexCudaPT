@@ -2910,15 +2910,23 @@ def baked(exporter, held):  # What the texture of each bake holds by the exporte
         held[int(steps[k - 1, 1])] = program.tobytes(), [tables[texel] for code, texel, *_ in program.tolist()
             if flex.NAMES[code & flex.CODE] in flex.READS and texel in tables]
     return held
-def numbered(exporter):  # What each row kept for the next update holds by a step's or a texel's number, by its place
-    return {record[0]: ([[[*map(int, step)] for step in steps] for steps in record[1][:2]], record[1][2], [(tile, hint,
-        [[*map(int, step)] for step in steps]) for tile, _, _, (hint, steps), *_ in record[1][3]], [{int(k): bytes(v)
-        if isinstance(v, numpy.ndarray) else v for k, v in record[2][k].items()} for k in (0, 1, 3, 10, 11)],
-        record[-2:]) for record in exporter.kept.values()}
-def follow(exporter, held, *change, frame=None):  # An update by what Blender reports as changed, at a frame if given:
-    # its steps and bakes a whole export's, its tables read from the nodes as evaluated now; the bakes run again those
-    # whose steps or tables changed alone, the rows kept those a whole export keeps
-    found, exporter.requests, before = [], io.BytesIO(), dict(held)
+def numbered(exporter):  # What each row kept for the next update holds, by its place: its steps, what goes by a step's
+    # or a texel's number, and what it tells of itself
+    listed = lambda steps: [[*map(int, step)] for step in steps]
+    counted = lambda ledger: {int(k): bytes(v) if isinstance(v, numpy.ndarray) else v for k, v in ledger.items()}
+    return {at: (*map(listed, steps), bakes, [(tile, hint, listed(steps)) for tile, _, _, (hint, steps), *_ in placed],
+        [*map(counted, numbers)], {image.name for image in images}, {material.name for material in unclosed},
+        {*skipped}, row, end) for at, _, _, row, end, (*steps, bakes, placed), (images, unclosed, skipped, *numbers, _,
+        _) in exporter.kept.values()}
+class Piped(io.BytesIO):  # What an update pipes, that of its moves let go as its steps follow, or broken off there
+    broken = False
+    def writelines(self, parts):
+        if self.getvalue()[:4] == struct.pack('<I', flex.UPDATE):
+            if self.broken: raise OSError('broken off')
+            self.seek(0), self.truncate()
+        super().writelines(parts)
+def reported(frame=None):  # What Blender reports as changed since, or at a frame, as an update holds it
+    found = []
     told = lambda _, graph: found.extend(types.SimpleNamespace(id=update.id, is_updated_geometry=
         update.is_updated_geometry, is_updated_transform=update.is_updated_transform) for update in graph.updates)
     if frame is None: updating(told)
@@ -2926,11 +2934,18 @@ def follow(exporter, held, *change, frame=None):  # An update by what Blender re
         bpy.app.handlers.frame_change_post.append(told)
         bpy.context.scene.frame_set(frame)
         bpy.app.handlers.frame_change_post.remove(told)
-    exporter.start(types.SimpleNamespace(**{name: getattr(graph := bpy.context.evaluated_depsgraph_get(), name) for name
-        in ('scene_eval', 'object_instances', 'objects', 'scene', 'mode', 'view_layer')}, updates=found), True)
+    return types.SimpleNamespace(**{name: getattr(graph := bpy.context.evaluated_depsgraph_get(), name) for name in (
+        'scene_eval', 'object_instances', 'objects', 'scene', 'mode', 'view_layer')}, updates=found)
+def follow(exporter, held, *change, graph=None):  # An update by what Blender reports as changed: its steps and bakes a
+    # whole export's, its tables read from the nodes as evaluated now; the bakes run again those whose steps or tables
+    # changed alone, the rows kept those a whole export keeps
+    exporter.requests, before, graph = Piped(), dict(held), graph or reported()
+    exporter.start(graph, True)
+    if exporter.requests.getvalue()[:4] in (b'', struct.pack('<I', flex.UPDATE)): return  # Moves alone
     for key in exporter.shape[2]:
         assert not isinstance(key, bpy.types.Node) or flex.SOURCES[key].as_pointer() == key.id_data.evaluated_get(
-            graph).nodes[key.name].as_pointer(), ('table read from a node of an export before', *change, key.name)
+            bpy.context.evaluated_depsgraph_get()).nodes[key.name].as_pointer(), (
+            'table read from a node of an export before', *change, key.name)
     baked(exporter, held)
     piped, whole = stepped(exporter.requests.getvalue()), stepped((fresh := exported()).requests.getvalue())
     assert numpy.array_equal(piped, whole), ('units after a change', *change, len(piped), len(whole))
@@ -2952,7 +2967,8 @@ for changed, value in (('the group', 1.3), (('first', 'Metallic'), 3.5), (('firs
         ('the group', 1.2), (('second', 'Metallic'), 3.5), (('third', 'Metallic'), 4.5), (('first', 'Metallic'), 3.5)):
     owned[changed].default_value = value
     follow(*viewed, changed, value)
-# A color ramp, curves and a group within the group's: each value changed, set back as an undo does, changed, changed
+# A color ramp, curves and a group within the group's, of a ramp too, and in both groups a node no result needs, of
+# whose change Blender tells by the group alone: each value changed, set back as an undo does, changed, changed
 # once more and set back, another scene exported in between
 chain.links.new(step.inputs[0].links[0].from_socket, (ramp := chain.nodes.new('ShaderNodeValToRGB')).inputs[0])
 chain.links.new(ramp.outputs[0], step.inputs[0])
@@ -2963,7 +2979,9 @@ nested.interface.new_socket('In', in_out='INPUT', socket_type='NodeSocketFloat')
 nested.interface.new_socket('Out', in_out='OUTPUT', socket_type='NodeSocketFloat')
 (twist := nested.nodes.new('ShaderNodeMath')).operation = 'POWER'
 nested.links.new(nested.nodes.new('NodeGroupInput').outputs[0], twist.inputs[0])
-nested.links.new(twist.outputs[0], nested.nodes.new('NodeGroupOutput').inputs[0])
+nested.links.new(twist.outputs[0], (inner_ramp := nested.nodes.new('ShaderNodeValToRGB')).inputs[0])
+nested.links.new(inner_ramp.outputs[0], nested.nodes.new('NodeGroupOutput').inputs[0])
+idle, idler = chain.nodes.new('ShaderNodeMath'), nested.nodes.new('ShaderNodeMath')  # Which no result needs
 chain.links.new(noise.outputs['Fac'], within.inputs[0]), chain.links.new(within.outputs[0], inner)
 links = (tree := bpy.data.materials['second share'].node_tree).links
 curves, metal = tree.nodes.new('ShaderNodeRGBCurve'), tree.nodes['Principled BSDF'].inputs['Metallic']
@@ -2976,7 +2994,9 @@ for name, change in (('IOR beside a ramp', put(bpy.data.materials['first share']
         .inputs['IOR'])), ('IOR beside curves', put(tree.nodes['Principled BSDF'].inputs['IOR'])), ('own value', put(
         owned['first', 'Metallic'])), ("group's value", put(owned['the group'])), ("nested group's value", put(
         twist.inputs[1])), ('ramp', lambda red: setattr(ramp.color_ramp.elements[1], 'color', (red, 0.4, 0.6, 1))),
-        ('curves', bend)):
+        ('curves', bend), ("group's idle value", put(idle.inputs[0])), ("nested group's idle value", put(
+        idler.inputs[0])), ("group's node muted", lambda value: setattr(idle, 'mute', value > 0.5)), (
+        "nested group's node muted", lambda value: setattr(idler, 'mute', value > 0.5))):
     change(0.5)
     viewed = kept()
     for value in (0.7, 0.5, 0.7, 0.9, 0.5):
@@ -3009,8 +3029,31 @@ def at_frame(scene, *_):
         name, input, value = turns[scene.frame_current - 2]
         owned[name, input].default_value = value + 0.05
 bpy.app.handlers.frame_change_pre.append(at_frame)
-for frame in range(2, 2 + len(turns)): follow(*viewed, 'frame', frame, frame=frame)
+for frame in range(2, 2 + len(turns)): follow(*viewed, 'frame', frame, graph=reported(frame))
 bpy.app.handlers.frame_change_pre.remove(at_frame)
+# A sky's table beside the ramps, in two viewports: objects moved between changes, and in one update with them, which
+# clears what no row reads anew; an update broken off between its moves and its steps, after which all is piped anew
+nodes, links = (tree := bpy.data.materials['one apart'].node_tree).nodes, tree.links
+links.new(nodes.new('ShaderNodeTexSky').outputs[0], (gamma := nodes.new('ShaderNodeGamma')).inputs[0])
+links.new(gamma.outputs[0], nodes['Principled BSDF'].inputs['Base Color'])
+gamma.inputs[1].default_value = 1.5
+def move(x): bpy.data.objects['three apart'].location.x = x
+def turn(name, input): return lambda value: setattr(owned[name, input], 'default_value', value)
+def tint(red): ramp.color_ramp.elements[1].color = (red, 0.4, 0.6, 1)
+viewed = kept(), kept()
+for number, changes in enumerate(((turn('one', 'Roughness'), ), (move, ), (turn('two', 'Roughness'), ), (move, tint), (
+        turn('three', 'Own'), ), (move, turn('one', 'Own')), (move, ), (move, put(idle.inputs[0])), (turn('one',
+        'Roughness'), ), (move, bend), (turn('two', 'Own'), ), (put(gamma.inputs[1]), ), (turn('three',
+        'Roughness'), ))):
+    for change in changes: change(0.3 + number / 20)
+    graph = reported()
+    for viewport in viewed: follow(*viewport, 'moves between', number, graph=graph)
+(exporter, held), broken = viewed[0], Piped()
+move(0.9), tint(0.9)
+exporter.requests, broken.broken = broken, True
+with contextlib.suppress(OSError): exporter.start(reported(), True)
+assert exporter.visible is None, 'an update broken off'
+follow(exporter, held, 'after an update broken off')
 bpy.context.window.scene = scene
 # Mips: a diffuse plane of a checker of single texels, 1024 a side over 100 units, under a sky of one, seen 10 degrees
 # below the horizon from a unit above at 4 samples. Its far rows, where a pixel spans tens of texels, read its base
