@@ -3054,6 +3054,40 @@ exporter.requests, broken.broken = broken, True
 with contextlib.suppress(OSError): exporter.start(reported(), True)
 assert exporter.visible is None, 'an update broken off'
 follow(exporter, held, 'after an update broken off')
+# An object of which Blender tells another geometry as a value of its material changes, as it does where its mesh is its
+# data itself: steps alone are piped, with a modifier that is off as with none, and the whole scene where in the same
+# update a modifier, what it reads or its parent's pose bent the mesh
+modified = opened('modified')
+data, bm = bpy.data.meshes.new('modified'), bmesh.new()
+bm.loops.layers.uv.new(), bmesh.ops.create_grid(bm, size=1, x_segments=2, y_segments=2, calc_uvs=True), bm.to_mesh(data)
+modified.collection.objects.link(ob := bpy.data.objects.new('modified', data))
+data.materials.append(bpy.data.materials.new('modified'))
+rough = data.materials[0].node_tree.nodes['Principled BSDF'].inputs['Roughness']
+smooth, wavy = [ob.modifiers.new(kind, kind) for kind in ('SUBSURF', 'DISPLACE')]
+smooth.show_viewport = wavy.show_viewport = False
+wavy.texture = bpy.data.textures.new('modified', 'CLOUDS')
+modified.collection.objects.link(rig := bpy.data.objects.new('modified rig', bpy.data.armatures.new('modified')))
+bpy.context.view_layer.objects.active = rig
+bpy.ops.object.mode_set(mode='EDIT')
+rig.data.edit_bones.new('bone').tail = 0, 0, 1
+bpy.ops.object.mode_set(mode='OBJECT')
+ob.vertex_groups.new(name='bone').add(range(9), 1, 'REPLACE')
+def pose(x):
+    def posed(): ob.parent, ob.parent_type, rig.pose.bones['bone'].location = rig, 'ARMATURE', (x, 0, 0)
+    return posed
+viewed = kept()
+for number, (title, kind, change) in enumerate((('off', flex.STEPS, None), ('on', flex.SCENE, lambda: setattr(smooth,
+        'show_viewport', True)), ('a value', flex.STEPS, None), ('levels', flex.SCENE, lambda: setattr(smooth, 'levels',
+        2)), ('off again', flex.SCENE, lambda: setattr(smooth, 'show_viewport', False)), ('another value', flex.STEPS,
+        None), ('displaced', flex.SCENE, lambda: setattr(wavy, 'show_viewport', True)), ('texture', flex.SCENE, lambda:
+        setattr(wavy.texture, 'noise_scale', 0.7)), ('a value of three', flex.STEPS, None), ('none', flex.SCENE,
+        ob.modifiers.clear), ('a value without', flex.STEPS, None), ('posed', flex.SCENE, pose(0.3)), ('a value posed',
+        flex.STEPS, None), ('posed again', flex.SCENE, pose(0.6)))):
+    rough.default_value = 0.2 + number / 20
+    if change: change()
+    follow(*viewed, 'modified', title)
+    piped = viewed[0].requests.getvalue()[:4]
+    assert piped == struct.pack('<I', kind), ('modified', title, piped)
 bpy.context.window.scene = scene
 # Mips: a diffuse plane of a checker of single texels, 1024 a side over 100 units, under a sky of one, seen 10 degrees
 # below the horizon from a unit above at 4 samples. Its far rows, where a pixel spans tens of texels, read its base
