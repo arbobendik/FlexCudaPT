@@ -154,7 +154,7 @@ static __device__ float4 fcptLightShape(unsigned index, unsigned row);
 static __device__ float fcptLightSpread(unsigned index);
 static __device__ unsigned fcptTriangleOffset(unsigned instance);
 static __device__ float3 fcptCalculatePointLightContrib(unsigned index, float3 dir, unsigned depth, unsigned lobe,
-    float length);
+    float length, float3 point);
 static __device__ float3 fcptEnvMapSample(float3 dir, unsigned depth, unsigned lobe);
 static __device__ float4 fcptEnvironmentCdf(uint2 cell);
 static __device__ uint2 fcptEnvironmentCdfSize();
