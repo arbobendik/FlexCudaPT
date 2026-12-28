@@ -3088,6 +3088,47 @@ for number, (title, kind, change) in enumerate((('off', flex.STEPS, None), ('on'
     follow(*viewed, 'modified', title)
     piped = viewed[0].requests.getvalue()[:4]
     assert piped == struct.pack('<I', kind), ('modified', title, piped)
+# Beside a volume whose density varies, in an object and in the world, a value of another material pipes steps alone;
+# one of the volume's own, or of a group in it, the whole scene, whose bounds it may move
+thick = opened('varying')
+data, bm = bpy.data.meshes.new('varying'), bmesh.new()
+bmesh.ops.create_cube(bm, size=1), bm.to_mesh(data)
+data.materials.append(bpy.data.materials.new('varying'))
+thick.collection.objects.link(bpy.data.objects.new('varying', data))
+thick.collection.objects.link(beside := bpy.data.objects.new('beside', data.copy()))
+beside.location.x, beside.data.materials[0] = 3, bpy.data.materials.new('beside')
+rough = beside.data.materials[0].node_tree.nodes['Principled BSDF'].inputs['Roughness']
+cells = bpy.data.node_groups.new('cells', 'ShaderNodeTree')
+cells.interface.new_socket('Value', in_out='OUTPUT', socket_type='NodeSocketFloat')
+cells.links.new((spots := cells.nodes.new('ShaderNodeTexNoise')).outputs['Fac'], (denser := cells.nodes.new(
+    'ShaderNodeMath')).inputs[0])
+denser.operation, denser.inputs[1].default_value = 'MULTIPLY', 2
+cells.links.new(denser.outputs[0], cells.nodes.new('NodeGroupOutput').inputs[0])
+inside = []
+for tree, output in ((data.materials[0].node_tree, 'Material Output'), (thick.world.node_tree, 'World Output')):
+    scatter, group = tree.nodes.new('ShaderNodeVolumeScatter'), tree.nodes.new('ShaderNodeGroup')
+    group.node_tree = cells
+    tree.links.new(group.outputs[0], scatter.inputs['Density'])
+    inside.append((tree, scatter, tree.nodes[output].inputs['Volume']))
+def fill(k): return lambda _: inside[k][0].links.new(inside[k][1].outputs[0], inside[k][2])
+def value(k): return lambda given: put(inside[k][1].inputs['Anisotropy'])(given)
+def wear(_): data.materials[0] = data.materials[0].copy()
+def other(given): put(data.materials[0].node_tree.nodes['Volume Scatter'].inputs['Anisotropy'])(given)
+def turn(_):
+    thick.world = thick.world.copy()
+    inside.append((None, thick.world.node_tree.nodes['Volume Scatter'], None))
+viewed = kept()
+for number, (title, kind, change) in enumerate((('object', flex.SCENE, fill(0)), ('beside it', flex.STEPS, put(rough)),
+        ('its own', flex.SCENE, value(0)), ('beside it again', flex.STEPS, put(rough)), ('a group in it', flex.SCENE,
+        put(denser.inputs[1])), ('world', flex.SCENE, fill(1)), ('beside both', flex.STEPS, put(rough)), (
+        "the world's own", flex.SCENE, value(1)), ('beside both again', flex.STEPS, put(rough)), ('the group in both',
+        flex.SCENE, put(denser.inputs[1])), ('worn anew', flex.SCENE, wear), ('beside another', flex.STEPS, put(rough)),
+        ('its value', flex.SCENE, other), ('another world', flex.SCENE, turn), ('beside that', flex.STEPS, put(rough)),
+        ('its own value', flex.SCENE, value(2)), ('beside at last', flex.STEPS, put(rough)))):
+    change(0.2 + number / 20)
+    follow(*viewed, 'varying', title)
+    piped = viewed[0].requests.getvalue()[:4]
+    assert piped == struct.pack('<I', kind), ('varying', title, piped)
 bpy.context.window.scene = scene
 # Mips: a diffuse plane of a checker of single texels, 1024 a side over 100 units, under a sky of one, seen 10 degrees
 # below the horizon from a unit above at 4 samples. Its far rows, where a pixel spans tens of texels, read its base
