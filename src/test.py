@@ -2850,6 +2850,14 @@ def stepped(piped):  # The steps of a scene or of an update of them
     steps = numpy.frombuffer(piped, '<u4', 4 * count, head).reshape(-1, 4).copy()
     steps[(steps[:, 0] == 0) & (steps[:, 2] == 0), 3] = 0  # A list of no tiles, which a scene alone flags the bakes'
     return steps
+def rerun(piped):  # Of an update of steps, the tables it brings by their first texels, and the bakes it runs again
+    at, tables = 8 + 16 * struct.unpack('<2I', piped[:8])[1], {}
+    while (place := struct.unpack('<2I', piped[at:at + 8])) != (0, 0):
+        tables[place[0] & 2 ** 31 - 1] = piped[at + 8:at + 8 + 16 * place[1]]
+        at += 8 + 16 * place[1]
+    at += 8
+    while struct.unpack('<I', piped[at:at + 4])[0] < 2 ** 32 - 1: at += 8  # The light power hints
+    return tables, struct.unpack_from(f'<{struct.unpack_from("<I", piped, at + 8)[0]}I', piped, at + 12)
 def baked(exporter, held):  # What the texture of each bake holds by the exporter's last request, by its first texel:
     # the steps it was last baked by, and what the tables they read held then
     piped = exporter.requests.getvalue()
@@ -2860,24 +2868,28 @@ def baked(exporter, held):  # What the texture of each bake holds by the exporte
             exporter.shape[2].items() if isinstance(key, bpy.types.Node)}
         run = [k + 2 for k in range(len(steps) - 1) if not steps[k:k + 2, 0].any() and steps[k + 1, 1] >= exporter.piped
             and steps[k + 1, 2:].all()]
-    else:
-        at = 8 + 16 * len(steps)
-        while (place := struct.unpack('<2I', piped[at:at + 8])) != (0, 0):
-            tables[place[0] & 2 ** 31 - 1] = piped[at + 8:at + 8 + 16 * place[1]]
-            at += 8 + 16 * place[1]
-        at += 8
-        while struct.unpack('<I', piped[at:at + 4])[0] < 2 ** 32 - 1: at += 8  # The light power hints
-        run = struct.unpack_from(f'<{struct.unpack_from("<I", piped, at + 8)[0]}I', piped, at + 12)
+    else: tables, run = rerun(piped)
     for k in run:
         program = steps[k:k + 1 + (steps[k:, 0] & flex.CODE == flex.CODES['END']).argmax()]
         held[int(steps[k - 1, 1])] = program.tobytes(), [tables[texel] for code, texel, *_ in program.tolist()
             if flex.NAMES[code & flex.CODE] in flex.READS and texel in tables]
     return held
-def follow(exporter, held, *change):  # A viewport's update by what Blender reports as changed: its steps and bakes a
-    # whole export's, its tables read from the nodes as evaluated now
-    found, exporter.requests = [], io.BytesIO()
-    updating(lambda _, graph: found.extend(types.SimpleNamespace(id=update.id, is_updated_geometry=
-        update.is_updated_geometry, is_updated_transform=update.is_updated_transform) for update in graph.updates))
+def numbered(exporter):  # What each row kept for the next update holds by a step's or a texel's number, by its place
+    return {record[0]: ([[[*map(int, step)] for step in steps] for steps in record[1][:2]], record[1][2], [(tile, hint,
+        [[*map(int, step)] for step in steps]) for tile, _, _, (hint, steps), *_ in record[1][3]], [{int(k): bytes(v)
+        if isinstance(v, numpy.ndarray) else v for k, v in record[2][k].items()} for k in (0, 1, 3, 10, 11)],
+        record[-2:]) for record in exporter.kept.values()}
+def follow(exporter, held, *change, frame=None):  # An update by what Blender reports as changed, at a frame if given:
+    # its steps and bakes a whole export's, its tables read from the nodes as evaluated now; the bakes run again those
+    # whose steps or tables changed alone, the rows kept those a whole export keeps
+    found, exporter.requests, before = [], io.BytesIO(), dict(held)
+    told = lambda _, graph: found.extend(types.SimpleNamespace(id=update.id, is_updated_geometry=
+        update.is_updated_geometry, is_updated_transform=update.is_updated_transform) for update in graph.updates)
+    if frame is None: updating(told)
+    else:
+        bpy.app.handlers.frame_change_post.append(told)
+        bpy.context.scene.frame_set(frame)
+        bpy.app.handlers.frame_change_post.remove(told)
     exporter.start(types.SimpleNamespace(**{name: getattr(graph := bpy.context.evaluated_depsgraph_get(), name) for name
         in ('scene_eval', 'object_instances', 'objects', 'scene', 'mode', 'view_layer')}, updates=found), True)
     for key in exporter.shape[2]:
@@ -2887,6 +2899,14 @@ def follow(exporter, held, *change):  # A viewport's update by what Blender repo
     piped, whole = stepped(exporter.requests.getvalue()), stepped((fresh := exported()).requests.getvalue())
     assert numpy.array_equal(piped, whole), ('units after a change', *change, len(piped), len(whole))
     assert held == baked(fresh, {}), ('units baked by another state after a change', *change)
+    if exporter.requests.getvalue()[:4] != struct.pack('<I', flex.STEPS): return
+    ran, other = [int(piped[k - 1, 1]) for k in rerun(exporter.requests.getvalue())[1]], {tile for tile in held if held[
+        tile] != before[tile]}
+    assert sorted(ran) == sorted(other), ('bakes run again after a change', *change, ran, other)
+    fresh.start = lambda *given: Viewport.engine.start(fresh, *given)
+    fresh.visible, fresh.requests = (), io.BytesIO()
+    fresh.start(bpy.context.evaluated_depsgraph_get(), True)
+    assert numbered(exporter) == numbered(fresh), ('rows kept after a change', *change)
 def kept():  # A viewport's exporter, the scene piped, and what its bakes hold
     exporter = exported()
     exporter.start = lambda *given: Viewport.engine.start(exporter, *given)
@@ -2929,6 +2949,32 @@ for name, change in (('IOR beside a ramp', put(bpy.data.materials['first share']
         bpy.context.window.scene = sharing
         change(value)
         follow(*viewed, name, value)
+# Three materials, each of a unit of its own: a value baked in one changes, then others of the others, in a viewport and
+# from frame to frame, as a script sets them at each
+apart = opened('units apart')
+owned = {}
+for name, own in (('one', 2.1), ('two', 2.2), ('three', 2.3)):
+    data, bm = bpy.data.meshes.new(name + ' apart'), bmesh.new()
+    bm.loops.layers.uv.new(), bmesh.ops.create_grid(bm, size=1, calc_uvs=True), bm.to_mesh(data)
+    apart.collection.objects.link(bpy.data.objects.new(name + ' apart', data))
+    data.materials.append(bpy.data.materials.new(name + ' apart'))
+    nodes, links = data.materials[0].node_tree.nodes, data.materials[0].node_tree.links
+    (use := nodes.new('ShaderNodeGroup')).node_tree, use.inputs[0].default_value = chain, own
+    links.new(use.outputs[0], nodes['Principled BSDF'].inputs['Metallic'])
+    owned[name, 'Own'], owned[name, 'Roughness'] = use.inputs[0], nodes['Principled BSDF'].inputs['Roughness']
+turns = (('one', 'Own', 2.7), ('two', 'Roughness', 0.31), ('three', 'Roughness', 0.32), ('two', 'Own', 2.9), ('three',
+    'Roughness', 0.33), ('one', 'Roughness', 0.34), ('three', 'Own', 2.8))
+viewed = kept()
+for *turn, value in turns:
+    owned[*turn].default_value = value
+    follow(*viewed, *turn, value)
+def at_frame(scene, *_):
+    if scene.name == apart.name and scene.frame_current > 1:
+        name, input, value = turns[scene.frame_current - 2]
+        owned[name, input].default_value = value + 0.05
+bpy.app.handlers.frame_change_pre.append(at_frame)
+for frame in range(2, 2 + len(turns)): follow(*viewed, 'frame', frame, frame=frame)
+bpy.app.handlers.frame_change_pre.remove(at_frame)
 bpy.context.window.scene = scene
 # Mips: a diffuse plane of a checker of single texels, 1024 a side over 100 units, under a sky of one, seen 10 degrees
 # below the horizon from a unit above at 4 samples. Its far rows, where a pixel spans tens of texels, read its base
