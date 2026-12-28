@@ -1183,6 +1183,36 @@ coated.inputs['Coat Weight'].default_value = 0.5
 for shader in (nodes.new('ShaderNodeMixShader'), nodes.new('ShaderNodeAddShader')):
     links.new(diffuse.outputs[0], shader.inputs[-2]), links.new(coated.outputs[0], shader.inputs[-1])
     assert numpy.allclose(surface_of(shader)[19][9], 0.25), ('coat mixed', shader.type)
+# Its tint is marked where it isn't white, else a scene compiles none of a tint's ways: of a constant, a node or an
+# animation, white or not at the frame, but not of nodes that add up to white
+links.new(coated.outputs[0], out.inputs['Surface'])
+hue, even, grain = coated.inputs['Coat Tint'], nodes.new('ShaderNodeRGB'), nodes.new('ShaderNodeTexNoise')
+def tint_marked():
+    rows = []
+    flex.shade(closest, lambda row, *rest, **marks: rows.append(row) or (0, 0, 1))
+    return flex.marks(flex.fold(rows[0][26]), 'COAT_TINT')
+seen = [tint_marked()]
+hue.default_value = (1, 0.999, 1, 1)
+seen.append(tint_marked())
+hue.default_value = (1, 1, 1, 1)
+hue.keyframe_insert('default_value', frame=1)
+seen.append(tint_marked())
+closest.node_tree.animation_data_clear()
+for socket, color in ((even.outputs[0], (1, 1, 1, 1)), (even.outputs[0], (0.5, 1, 1, 1)),
+        (grain.outputs['Color'], None)):
+    if color: socket.default_value = color
+    links.new(socket, hue)
+    seen.append(tint_marked())
+links.remove(hue.links[0])
+assert seen == [False, True, True, False, True, True], ('coat tint marked', seen)
+# Nor of white mixed with white at any factor, which its steps bring to 1 but for a last bit
+varied, other, blend = ('NORMAL',), ('MULTIPLY', ('NORMAL',), 0.3), flex.mix
+even_mix, uneven_mix = blend(1, 1, varied), blend(1, 0.9, varied)
+seen = [flex.white(flex.fold(tint)) for tint in (1, numpy.ones(3), blend(numpy.ones(3), 1, varied), blend(1, 1, other),
+    blend(even_mix, 1, other), blend(1, even_mix, other), blend(even_mix, blend(1, 1, other), varied), 0.9,
+    numpy.array((1, 0.999, 1)), uneven_mix, blend(uneven_mix, 1, other), blend(0.9, 0.9, varied), varied,
+    ('ADD', varied, other), ('ADD', ('SUBTRACT', 1, varied), other))]
+assert seen == [True] * 7 + [False] * 8, ('white tint', seen)
 # An Emission added to a smooth mirror leaves it the mirror, its metal and roughness, as in Cycles: main averaged them
 glossy, glow, summed = (nodes.new(name) for name in ('ShaderNodeBsdfGlossy', 'ShaderNodeEmission',
     'ShaderNodeAddShader'))
@@ -11169,7 +11199,9 @@ assert drawn == ['custom_mode', 'custom_shader', 'object.camera_custom_update', 
 # its area, the sky 1 past the rim. Over a white diffuse base instead it gives back all it receives and no more: the
 # light the coat lets in returns from the base and leaves through the coat's underside, its round trips between base
 # and coat summed by FlexKernels' coat lobe. Over a colored base (0.8, 0.2, 0.05) under a coat tinted (0.9, 0.5, 0.3),
-# a channel of albedo a returns F + (1 - F) t^2 a (1 - R) / (1 - t^2 a R), R the underside's diffuse reflectance. Each ring
+# t what is left of light in and out together straight on (OpenPBR 3.4.2), so t^(1 / 2w) of a crossing at cosine w
+# within the coat, a channel of albedo a returns F + (1 - F) t^(1 / 2w) a E / (1 - a Q), E and Q what of the base's
+# even light the underside lets out, t^(1 / 2w) of it left, and sends back, t^(1 / w) of it left. Each ring
 # within 3 SD of one image plus its mean's offset, as 16 independent renders (the sphere alone in a different cell of
 # an 8 x 2 canvas each) spread; the plain smooth dielectric reads the same offsets, 1.4% at the rim's ring, the facets'
 # and the pixels', not the coat's. The furnace reads 1 within 4 errors of its mean, that of its pixels' spread, less than
@@ -11214,9 +11246,12 @@ scene.flex_samples = samples
 coat.inputs['Base Color'].default_value = (0.8, 0.2, 0.05, 1)
 coat.inputs['Coat Tint'].default_value = (0.9, 0.5, 0.3, 1)
 t = numpy.array((0.9, 0.5, 0.3))
-returned = numpy.mean([fresnel(cosines(dx, dy))[..., None] + (1 - fresnel(cosines(dx, dy)))[..., None] * t ** 2
-    * (a := numpy.array((0.8, 0.2, 0.05))) * (1 - inner) / (1 - t ** 2 * a * inner) for dx in offsets
-    for dy in offsets], 0)
+share = fresnel(numpy.cos(angles), 1 / 1.5)[:, None]
+within, even = numpy.cos(angles)[:, None], numpy.sin(2 * angles)[:, None] * math.pi / 2 / 4096
+leaves, back = (even * (1 - share) * t ** (0.5 / within)).sum(0), (even * share * t ** (1 / within)).sum(0)
+returned = numpy.mean([fresnel(c := cosines(dx, dy))[..., None] + (1 - fresnel(c))[..., None]
+    * t ** (0.5 / numpy.sqrt(1 - (1 - c * c) / 2.25))[..., None] * (a := numpy.array((0.8, 0.2, 0.05))) * leaves
+    / (1 - a * back) for dx in offsets for dy in offsets], 0)
 for preferences.device in ('OPTIX', 'VULKAN'):
     pixels = render()[..., :3]
     for low, high, rtol in ((0.9, 1, (0.01, 0.03, 0.04)), (0.4, 0.6, (0.01, 0.03, 0.035))):
