@@ -11396,6 +11396,36 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     assert numpy.allclose(seen, due, rtol=0.006), ('coated dispersion', preferences.device)
 preferences.device = device
 
+# White metal under a flat clear coat or a sheen absorbs nothing: seen at one angle, round or brushed across the view,
+# it is as bright as the white sky about it, 1 by energy, within 0.01. One fit of what layers pass for metals of any
+# roughness and brushing reads 0.932 and 0.926 brushed at roughness 0.3 and 0.6, 0.966 and 0.971 round at 0.25
+def layered_metal():
+    global scene
+    shown, kept, device, failed = scene, bpy.context.window.scene, preferences.device, []
+    scene = opened('layered metal', sky=(1, 1, 1))
+    scene.camera = add(bpy.data.cameras.new('layered metal'), (0, 0, 0))
+    scene.camera.data.type, scene.camera.data.ortho_scale, scene.camera.data.clip_end = 'ORTHO', 1, 100
+    scene.flex_restir, scene.flex_denoise, scene.flex_samples = False, False, 1024
+    metal = plane('layered metal', 0, size=100)
+    along = metal.id_data.nodes.new('ShaderNodeCombineXYZ')
+    along.inputs[1].default_value = 1  # Brushed along y, the view lies over x
+    metal.id_data.links.new(along.outputs[0], metal.inputs['Tangent'])
+    for name, value in (('Base Color', (1, 1, 1, 1)), ('Specular Tint', (1, 1, 1, 1)), ('Metallic', 1),
+            ('Coat Roughness', 0.1), ('Coat IOR', 1.5), ('Sheen Roughness', 0.3)):
+        metal.inputs[name].default_value = value
+    turned = math.acos(0.2)
+    scene.camera.location, scene.camera.rotation_euler = (20 * math.sin(turned), 0, 4), (0, turned, 0)
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for layer, rough, brushed in (('Coat', 0.3, 1), ('Coat', 0.6, 1), ('Coat', 0.25, 0), ('Sheen', 0.25, 0)):
+            for name in ('Coat', 'Sheen'): metal.inputs[f'{name} Weight'].default_value = name == layer
+            metal.inputs['Roughness'].default_value, metal.inputs['Anisotropic'].default_value = rough, brushed
+            seen = render().mean()
+            print('LAYERED METAL', preferences.device, layer, rough, brushed, seen, flush=True)
+            if abs(seen - 1) > 0.01: failed.append((preferences.device, layer, rough, brushed, seen))
+    assert not failed, ('layered metal', failed)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+layered_metal()
+
 # The interim stand-in on content, a baked texture, an image world and a fog volume: a UI viewport's first frame from
 # an empty OptiX cache, where the stand-in of the scene's own op set renders while its own module compiles, matches the
 # headless one's mean within 4 errors, its spread measured from 8 more frames' 4-sample increments
