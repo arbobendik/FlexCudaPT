@@ -3381,15 +3381,16 @@ def around(instance, ob):  # An object's bounds in the world
     corners = [instance.matrix_world @ Vector(c) for c in ob.bound_box]
     return numpy.min(corners, 0), numpy.max(corners, 0)
 
-def shaded_fog(fogs, sheets):  # Whether every scattering volume, given by its bounds and whether a closed body that
-    # passes no shadow ray bounds it, is in such a one or right under a clear sheet that passes none, as sea under its
-    # surface: the sheet's bounds as wide and long, no more than a tenth of the volume's height off its top; or lies
-    # within another's bounds that is. By bounds alone, which a hole in the sheet escapes: there the sky lights the fog
-    # by its phase rays alone, right but noisier
+def shaded_fog(fogs, sheets):  # Whether every volume that scatters, given by its bounds, whether a closed body that
+    # passes no shadow ray bounds it, and its media, is in such a one or right under a clear sheet that passes none, as
+    # sea under its surface: the sheet's bounds as wide and long, no more than a tenth of the volume's height off its
+    # top; or lies within another's bounds that is. By bounds alone, which a hole in the sheet escapes: there the sky
+    # lights the fog by its phase rays alone, right but noisier
     def under(low, high):
         slack = 1e-3 * (high - low)[:2]
         return any((a[:2] <= low[:2] + slack).all() and (b[:2] >= high[:2] - slack).all()
-            and abs(a[2] - high[2]) <= (high - low)[2] / 10 for a, b in sheets)
+            and abs(a[2] - high[2]) <= (high - low)[2] / 10 for a, b in sheets.values())
+    fogs = [fog for *fog, media in fogs.values() if any(nonzero(MEDIA.get(key, (0,) * 4)[2]) for key in media)]
     held = [(low, high) for low, high, sealed in fogs if sealed or under(low, high)]
     return all(any((a <= low + 1e-3 * (high - low)).all() and (b >= high - 1e-3 * (high - low)).all() for a, b in held)
         for low, high, _ in fogs)
@@ -4159,7 +4160,7 @@ class Flex(bpy.types.RenderEngine):
         self.manifold = 0  # Its views' starting guesses of caustics' specular manifold sampling, 0 where off
         self.custom, self.lensing = False, 0  # Of its custom camera: what its program holds; the program's first step
         self.shape = None  # Of the scene last piped: its steps' codes, rows' programs, opacity and emission, textures
-        self.meshed = False, 0, False, False, [], []  # What its meshes held: a volume of no surface, strands, any
+        self.meshed = False, 0, False, False, {}, {}  # What its meshes held: a volume of no surface, strands, any
         # volume, fog a sky's light samples reach whatever covers it, its volumes and the sheets that may cover them
         self.kept = {}  # Of the scene last piped, the rows a later export may take again, by their keys
         self.cuts, self.placed, self.piped = {}, [], 0  # Of the scene last piped: what each row was cut over, each
@@ -4778,7 +4779,7 @@ class Flex(bpy.types.RenderEngine):
         # For the mark of fog that samples the sky: the volumes and media, the clear sheets that pass no shadow ray and
         # their meshes, and whether any object passes one that it stops for a path's ray: by casting no shadow or by its
         # program, not a cutout or a lamp, which both kinds of rays pass alike
-        fogs, sheets, clear, leaks = [], [], set(), []
+        fogs, sheets, clear, leaks = {}, {}, set(), []
         cuts = {}  # What each material of each object was cut over
         members = functools.cache(lambda collection: {name for ob in collection.all_objects for name in (ob.name, *(
             members(ob.instance_collection) if ob.instance_type == 'COLLECTION' and ob.instance_collection else ()))})
@@ -4975,6 +4976,7 @@ class Flex(bpy.types.RenderEngine):
                     instance.is_instance and instance.parent.name} & bent and not data.get(getattr(ob.data, 'original',
                     None)):
                 record(i, instance, ob, (0, self.slots[i][1], False))
+                if i in self.meshed[5]: sheets[i] = around(instance, ob)
                 for column in columns: column.append(column[0])
                 continue
             # A varying volume whose material was evaluated anew: its bounds may have moved
@@ -5000,7 +5002,7 @@ class Flex(bpy.types.RenderEngine):
             if key in entries:  # Another instance of a mesh, or another object linking it, with the same materials:
                 # its mesh and materials piped once
                 record(i, instance, ob, entries[key])
-                if key in clear: sheets.append(around(instance, ob))
+                if key in clear: sheets[i] = around(instance, ob)
                 continue
             if ob.type == 'VOLUME':  # The box of its bounds, as boxed() makes it
                 sealing, (co, vertex, loops, index, normal, uv, tangent, color, orco, space) = False, boxed(ob,
@@ -5243,7 +5245,7 @@ class Flex(bpy.types.RenderEngine):
             stops = [int(row[2]) & 1 for row in shades]
             leaks.append(not ob.visible_shadow or any(int(row[2]) & 512 for row in shades))
             if all(stops) and not leaks[-1] and not all(int(row[2]) & 128 for row in shades):
-                clear.add(key), sheets.append(around(instance, ob))
+                clear.add(key), sheets.update({i: around(instance, ob)})
             if i in volumes:  # A volume alone, no surface bounding it: bit 16, its faces the walk's second slot's alone
                 materials[-1][:, 3] += (16 + 262144) * numpy.array(alone)[numpy.minimum(index, len(alone) - 1)]  # Bits unset as yet
                 lone.update((i,) * all(alone)), blocks.update({i: materials[-1]})
@@ -5277,7 +5279,7 @@ class Flex(bpy.types.RenderEngine):
                     majorants.append(numpy.concatenate((*boxes['GENERATED'], numpy.full(MAJORANT_CELLS ** 3,
                         abs(media[1]))), dtype='f'))
                 if media[1]: varying.add(i)
-                fogs.append((low, high, sealing and all(stops) and not any(alone), [*map(media_key, filling)]))
+                fogs[i] = low, high, sealing and all(stops) and not any(alone), [*map(media_key, filling)]
             GRIDS.clear()
             record(i, instance, ob, entry, media)
         if holds and not corners: corners.append(Vector())  # The world's volume alone: a box about the origin
@@ -5352,6 +5354,11 @@ class Flex(bpy.types.RenderEngine):
             pipe(moves)
             for j, rows in moves.items(): self.lights[4 * j:4 * j + 4] = rows
             self.visible, self.held = visible, extents
+            if not self.meshed[3] and (fogs or sheets):  # The mark of fog that samples the sky, which steps hold
+                was = shaded_fog(*self.meshed[4:])
+                self.meshed[4].update(fogs), self.meshed[5].update(sheets)
+                if scene.world and shaded_fog(*self.meshed[4:]) != was: swung.append(types.SimpleNamespace(
+                    id=scene.world, is_updated_geometry=False, is_updated_transform=False))
             if retags or swung: self.start(telling(depsgraph, [*retags, *swung]), keeping, frame)
             return
         if shaded and lights != self.lights: return self.start(depsgraph, keeping, frame)  # Lights anew
@@ -5436,8 +5443,7 @@ class Flex(bpy.types.RenderEngine):
         if not shaded: self.meshed = bool(varying or lone), sum(map(len, hairs)), bool(volumes), \
             bool(box or any(leaks)), fogs, sheets
         sole, strands, media, bared, fogs, sheets = self.meshed  # Steps alone read no mesh: as in the scene last piped
-        bared = bared or not shaded_fog([fog for *fog, fillings in fogs if any(nonzero(MEDIA.get(key, (0,) * 4)[2])
-            for key in fillings)], sheets)  # But whether a volume scatters, as its value now has it
+        bared = bared or not shaded_fog(fogs, sheets)  # But whether a volume scatters, as its value now has it
         ops += [(CODES[name], 0, 0, 0) for name, any in (('MEDIUM', sole),
             ('CURVES', strands), ('WORLD', box), ('SKY', grid[0]), ('PANORAMA', panoramic),
             ('WORLD_PATH', world_path), ('GUIDED', self.denoising), ('DLSS_GUIDED', self.denoising == 3),
