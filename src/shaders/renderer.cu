@@ -1122,11 +1122,12 @@ __device__ Hit owned(const Scene& scene, unsigned key) {
 }
 // Of a triangle of an instance at its barycentrics
 __device__ Point at(const Scene& scene, unsigned instance, unsigned triangle, float s, float t) {
-    const float2* uv = scene.uvs + 3 * triangle;
-    const Corners vertex = corners(scene.vertices, scene.instances[instance], triangle);
+    const Instance& entry = scene.instances[instance];
+    const float2* uv = scene.uvs + cornerOf(triangle, entry.uvs);
+    const Corners vertex = corners(scene.vertices, entry, triangle);
     const float3* generated = scene.generated + 3 * triangle;
-    const float3* object = scene.objects + 3 * triangle;
-    const float4* color = scene.colors + 3 * triangle;
+    const float3* object = scene.objects + cornerOf(triangle, entry.objects);
+    const float4* color = scene.colors + cornerOf(triangle, entry.colors);
     return {uv[0].x + (uv[1].x - uv[0].x) * s + (uv[2].x - uv[0].x) * t,
         uv[0].y + (uv[1].y - uv[0].y) * s + (uv[2].y - uv[0].y) * t,
         generated[0] + (generated[1] - generated[0]) * s + (generated[2] - generated[0]) * t,
@@ -1185,13 +1186,14 @@ template <bool HOT = false SLOPED_KIND> __device__ __forceinline__ Surface shade
     // FOOTPRINT = width^2 / |cos| * UV_AREA / AREA, |cos| = |dot(face, direction)| / |face|
     // uv_cross = (uv[1] - uv[0]) x (uv[2] - uv[0]), UV_AREA / AREA = |uv_cross| / |face|
     // => level = log2(width * CONE_SHARE * sqrt(|uv_cross| / |dot(face, direction)|))
-    const float2* uv = scene.uvs + 3 * triangle;
+    const float2* uv = scene.uvs + cornerOf(triangle, vertex.instance.uvs);
     const float3 face = cross(vertex[1] - vertex[0], vertex[2] - vertex[0]);
     Ray cone = ray;
     cone.level = log2f(ray.width * CONE_SHARE * sqrtf(fabsf(((uv[1].x - uv[0].x) * (uv[2].y - uv[0].y)
         - (uv[2].x - uv[0].x) * (uv[1].y - uv[0].y)) / dot(face, direction))));
     return SHADED(scene, program, normal,
-        tangentSpace(scene.tangents + 3 * triangle, normalize(a + (b - a) * s + (c - a) * t), s, t),
+        tangentSpace(scene.tangents + cornerOf(triangle, vertex.instance.tangents),
+            normalize(a + (b - a) * s + (c - a) * t), s, t),
         at(scene, instance, triangle, s, t), -direction,
         dot(vertex.face(), direction) > 0, cone, object, scene.passes[triangle] SLOPES_ON);
 }
@@ -1226,14 +1228,15 @@ __device__ void slope(Slopes& s, const Shading& x, const Op& op, float3* stack, 
     case LOAD: for (int k = 0; k < 3; ++k) r[k] = s.kept[op.texel][k]; break;
     case PUSH: case LESS_THAN: case FLOOR: r[0] = r[1] = r[2] = zero; break;
     case UV: {
-        const float2* uv = scene.uvs + 3 * triangle;
+        const float2* uv = scene.uvs + cornerOf(triangle, instance.uvs);
         affine(make_float3(uv[0].x, uv[0].y, 0), make_float3(uv[1].x, uv[1].y, 0), make_float3(uv[2].x, uv[2].y, 0));
     } break;
     case POSITION: { const Corners c = corners(scene.vertices, instance, triangle); affine(c[0], c[1], c[2]); } break;
     case GENERATED: { const float3* g = scene.generated + 3 * triangle; affine(g[0], g[1], g[2]); } break;
-    case OBJECT: { const float3* g = scene.objects + 3 * triangle; affine(g[0], g[1], g[2]); } break;
+    case OBJECT: { const float3* g = scene.objects + cornerOf(triangle, instance.objects); affine(g[0], g[1], g[2]); }
+        break;
     case VERTEX_COLOR: case VERTEX_ALPHA: {
-        const float4* c = scene.colors + 3 * triangle;
+        const float4* c = scene.colors + cornerOf(triangle, instance.colors);
         const auto pick = [&](float4 v) { return code == VERTEX_ALPHA ? make_float3(1, 1, 1) * v.w
             : make_float3(v.x, v.y, v.z); };
         affine(pick(c[0]), pick(c[1]), pick(c[2]));
@@ -1339,7 +1342,7 @@ __device__ void slope(Slopes& s, const Shading& x, const Op& op, float3* stack, 
         const float3 tangent = x.tbn.rows[0], bitangent = x.tbn.rows[1], on = x.tbn.rows[2];
         const float3 m = tangent * v.x + bitangent * v.y + on * v.z, mapped = transform(scene, m, 2, x.info);
         if (!isfinite(dot(mapped, mapped))) { normal(); break; } // Its fallback, the smooth normal
-        const float4* t = scene.tangents + 3 * triangle;
+        const float4* t = scene.tangents + cornerOf(triangle, instance.tangents);
         const float3* corner = scene.normals + 3 * triangle;
         const float3 a = objectNormal(scene, instance, corner[0]), b = objectNormal(scene, instance, corner[1]);
         const float3 c = objectNormal(scene, instance, corner[2]);
@@ -1854,7 +1857,7 @@ extern "C" __global__ void __raygen__bake() {
     // Inside, or on an edge it takes by the top-left rule, on a grid of 512ths of a texel: one triangle
     // bakes each texel
     const Hit unit = owned(scene, tile.x); // Its mesh's triangle, whose UVs it bakes over
-    const float2* uv = scene.uvs + 3 * unit.triangle;
+    const float2* uv = scene.uvs + cornerOf(unit.triangle, scene.instances[unit.instance].uvs);
     long long px[3], py[3];
     for (int k = 0; k < 3; ++k)
         px[k] = floorf(uv[k].x * bake.width * 512), py[k] = floorf(uv[k].y * bake.height * 512);
