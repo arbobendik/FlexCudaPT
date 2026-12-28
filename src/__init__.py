@@ -141,12 +141,13 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'ROUGH_DIFFUSE': lambda roughness: roughness, 'VEILED': None, 'SUBSURFACE': lambda g: g, 'OCCLUSION': None,
     'THIN': lambda k: k, 'FOG_SKY': None, 'UNSEEN': None, 'RELIEF': None,
     'SHADOWLESS': None, 'DEEP': None, 'MAPPED_CASTER': None, 'SUNWARD': None, 'LAMP_POINT': None, 'LAYERED': None,
-    'COAT_TINT': lambda tint: tint, 'COAT_PART': lambda tint: tint}
+    'COAT_TINT': lambda tint: tint, 'COAT_PART': lambda tint: tint,
+    'COAT_BUMPED': lambda normal: normal}
 NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT',
     'DENSE', 'ROUGH_GLASS', 'METAL', 'RAY_LENGTH', 'SUBSURFACE', 'ROUGH_DIFFUSE', 'THIN', 'MIXED_METAL',
-    'COAT_TINT', 'COAT_PART')
+    'COAT_TINT', 'COAT_PART', 'COAT_BUMPED')
 # Light Path's length, bounces and transparent passes, marked, as straight passes only then are told from bounces; and
 # those bounces by an output no node has, as a lamp's or the world's limit asks them: bidirectional tracing, which holds
 # light to its limit itself, tells that read from a node's
@@ -3708,6 +3709,11 @@ def shade(material, program, filler=False):
         weight = fold(coat[9]) if coat else 0
         if isinstance(weight, tuple) or not (alike(weight, 0) or alike(weight, 1)):
             coat = [coat[0], ('COAT_PART', coat[1]), *coat[2:]]
+        # A normal of its own over a bump or a map marked, and handed 256 long, by which FlexKernels tells such a coat (COAT_TOLD);
+        # not over a metal alone, which it leaves as it is
+        plain, metal = expression_key(('NORMAL',)), fold(surface[2])
+        if coat and plain != expression_key(surface[0]) != expression_key(coat[0]) and (isinstance(metal, tuple)
+                or not alike(metal, 1)): coat = [('COAT_BUMPED', ('MULTIPLY', coat[0], 256)), *coat[1:]]
         # FlexLight's BSDF transmits apart from metallic reflection: its transmission is the share transmitted of the
         # share not metallic, its ior that of the share not metallic
         base = surface[:10]
