@@ -6,6 +6,7 @@
 #define SH_U32 unsigned
 #define SH_F2(x, y) make_float2(x, y)
 #define SH_F3(x, y, z) make_float3(x, y, z)
+#define SH_F4(x, y, z, w) make_float4(x, y, z, w)
 #define SH_MAX(a, b) fmaxf(a, b)
 #define SH_MIN(a, b) fminf(a, b)
 #define SH_ABS(x) fabsf(x)
@@ -19,6 +20,7 @@
 #define SH_COSPI(x) cospif(x)
 #define SH_REM(a, b) ((a) % (b))
 #define SH_SQRT(x) sqrtf(x)
+#define SH_COPYSIGN(x, y) copysignf(x, y)
 #define SH_SIN(x) sinf(x)
 #define SH_COS(x) cosf(x)
 #define SH_TAN(x) tanf(x)
@@ -50,6 +52,7 @@
 #define SH_U32 uint
 #define SH_F2(x, y) float2(x, y)
 #define SH_F3(x, y, z) float3(x, y, z)
+#define SH_F4(x, y, z, w) float4(x, y, z, w)
 #define SH_MAX(a, b) max(a, b)
 #define SH_MIN(a, b) min(a, b)
 #define SH_ABS(x) abs(x)
@@ -63,6 +66,7 @@
 #define SH_COSPI(x) cospi(x)
 #define SH_REM(a, b) rem(a, b)
 #define SH_SQRT(x) sqrt(x)
+#define SH_COPYSIGN(x, y) ((y) < 0 ? -(x) : (x))
 #define SH_SIN(x) sin(x)
 #define SH_COS(x) cos(x)
 #define SH_TAN(x) tan(x)
@@ -79,6 +83,7 @@
 #define SH_FLOOR3(v) floor(v)
 #define SH_CREF(T) T
 #define SH_SCENE Scene*
+#define STRAND(scene, i) (used(CURVES) && scene.instances[i].world == STRANDS)
 #define SH_ASFLOAT(x) asfloat(x)
 #define SH_XYZ(v) (v).xyz
 #define SH_CLAMP(x, a, b) clamp(x, a, b)
