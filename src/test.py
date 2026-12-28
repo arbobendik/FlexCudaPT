@@ -2703,6 +2703,52 @@ for name, input, value in (('matte', 'Roughness', 0.3), ('matte', 'Roughness', 0
         0, 0]], ('aim past bumped glass after a change', name, value, aims(piped), aims(whole))
     assert heard == carried() and len(heard) == 2, ('bumped glasses named after a change', name, value, heard)
 bpy.context.window.scene = scene
+# Three materials that share the units a node group bakes, the third reading the first one's and the second one's: as a
+# value in the group or of one of them changes, a viewport's steps are those a whole export of the scene as it is pipes
+sharing = opened('units shared')
+into, out = (chain := bpy.data.node_groups.new('units shared', 'ShaderNodeTree')).nodes.new('NodeGroupInput'), \
+    chain.nodes.new('NodeGroupOutput')
+chain.interface.new_socket('Own', in_out='INPUT', socket_type='NodeSocketFloat')
+chain.interface.new_socket('Value', in_out='OUTPUT', socket_type='NodeSocketFloat')
+noise = chain.nodes.new('ShaderNodeTexNoise')
+noise.inputs['Detail'].default_value = 0
+chain.links.new(chain.nodes.new('ShaderNodeTexCoord').outputs['UV'], noise.inputs['Vector'])
+value = noise.outputs['Fac']
+for k in range(9):  # Enough steps to bake, the last by the material's own value
+    (step := chain.nodes.new('ShaderNodeMath')).operation = 'ADD' if k % 2 else 'POWER'
+    chain.links.new(value, step.inputs[0])
+    step.inputs[1].default_value, value = 1.1 + k / 100, step.outputs[0]
+chain.links.new(into.outputs['Own'], step.inputs[1]), chain.links.new(value, out.inputs['Value'])
+owned = {'the group': chain.nodes['Math'].inputs[1]}
+for name, uses in (('first', {'Metallic': 1.5}), ('second', {'Metallic': 2.5}), ('third', {'Metallic': 1.5,
+        'Roughness': 2.5})):
+    data, bm = bpy.data.meshes.new(name + ' share'), bmesh.new()
+    bm.loops.layers.uv.new(), bmesh.ops.create_grid(bm, size=1, calc_uvs=True), bm.to_mesh(data)
+    sharing.collection.objects.link(bpy.data.objects.new(name + ' share', data))
+    data.materials.append(bpy.data.materials.new(name + ' share'))
+    nodes, links = data.materials[0].node_tree.nodes, data.materials[0].node_tree.links
+    for input, own in uses.items():
+        (use := nodes.new('ShaderNodeGroup')).node_tree, use.inputs[0].default_value = chain, own
+        links.new(use.outputs[0], nodes['Principled BSDF'].inputs[input])
+        owned[name, input] = use.inputs[0]
+def stepped(piped):  # The steps of a scene or of an update of them
+    head, count = (44, struct.unpack('<11I', piped[:44])[2]) if piped[:4] == struct.pack('<I', flex.SCENE) else \
+        (8, struct.unpack('<2I', piped[:8])[1])
+    steps = numpy.frombuffer(piped, '<u4', 4 * count, head).reshape(-1, 4).copy()
+    steps[(steps[:, 0] == 0) & (steps[:, 2] == 0), 3] = 0  # A list of no tiles, which a scene alone flags the bakes'
+    return steps
+exporter = exported()
+exporter.start = lambda *given: Viewport.engine.start(exporter, *given)
+for changed, value in (('the group', 1.3), (('first', 'Metallic'), 3.5), (('first', 'Metallic'), 4.5), ('the group', 1.2),
+        (('second', 'Metallic'), 3.5), (('third', 'Metallic'), 4.5), (('first', 'Metallic'), 3.5)):
+    owned[changed].default_value, exporter.requests, found = value, io.BytesIO(), []
+    updating(lambda _, graph: found.extend(types.SimpleNamespace(id=update.id, is_updated_geometry=
+        update.is_updated_geometry, is_updated_transform=update.is_updated_transform) for update in graph.updates))
+    exporter.start(types.SimpleNamespace(**{name: getattr(bpy.context.evaluated_depsgraph_get(), name) for name in (
+        'scene_eval', 'object_instances', 'objects', 'scene', 'mode', 'view_layer')}, updates=found), True)
+    piped, whole = stepped(exporter.requests.getvalue()), stepped(exported().requests.getvalue())
+    assert numpy.array_equal(piped, whole), ('units shared after a change', changed, value, len(piped), len(whole))
+bpy.context.window.scene = scene
 # Mips: a diffuse plane of a checker of single texels, 1024 a side over 100 units, under a sky of one, seen 10 degrees
 # below the horizon from a unit above at 4 samples. Its far rows, where a pixel spans tens of texels, read its base
 # color at the level the ray's cone covers (emission reads level 0): they spread across pixels as the same plane of the
