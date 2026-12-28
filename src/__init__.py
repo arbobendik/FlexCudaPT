@@ -5,6 +5,7 @@ import ctypes, gc, importlib.util, sys, threading
 from gpu_extras.presets import draw_texture_2d
 from mathutils import Color, Matrix, Vector
 from mathutils.bvhtree import BVHTree
+from mathutils.geometry import closest_point_on_tri
 from bl_ui.properties_data_camera import classes as CAMERA_PANELS
 from bpy_extras import anim_utils
 
@@ -3032,6 +3033,39 @@ def nodes_of(material):  # Its nodes not muted, and its groups', each group once
             if node.type == 'GROUP' and node.node_tree and node.node_tree not in trees: trees.append(node.node_tree)
             yield node
 
+# Of lamps' centers by their keys, the keys of those a refracting face lies nearer to than their balls' 1 cm: the ball
+# stands out of such glass, whose rays would meet it before the glass that hides its center from shadow rays. Asked only
+# of meshes drawn and seen by shadow rays, of a material that may refract, whose box comes that near
+def glazed(depsgraph, lamps, left_out):
+    refracts = lambda node: node.type in ('BSDF_GLASS', 'BSDF_REFRACTION', 'SCRIPT') or node.type == 'BSDF_PRINCIPLED' \
+        and (node.inputs['Transmission Weight'].is_linked or node.inputs['Transmission Weight'].default_value > 0)
+    found, clear = set(), functools.cache(lambda material: any(map(refracts, nodes_of(material))))
+    if not lamps or not any(map(clear, bpy.data.materials)): return found
+    for instance in depsgraph.object_instances:
+        ob = instance.object
+        if ob.type != 'MESH' or not ob.visible_shadow or left_out(instance, ob): continue
+        glass = numpy.array([clear(slot.material) for slot in ob.material_slots], bool)
+        if not glass.any(): continue
+        matrix = numpy.array(instance.matrix_world)
+        corners = numpy.array(ob.bound_box) @ matrix[:3, :3].T + matrix[:3, 3]
+        near = {key: at for key, at in lamps.items() if key not in found and (at > corners.min(0) - 0.01).all()
+            and (at < corners.max(0) + 0.01).all()}
+        if not near: continue
+        mesh = ob.to_mesh()
+        co, corner, face = numpy.empty(3 * len(mesh.vertices), 'f'), *(numpy.empty(n * len(mesh.loop_triangles), 'i')
+            for n in (3, 1))
+        mesh.vertices.foreach_get('co', co)
+        mesh.loop_triangles.foreach_get('vertices', corner)
+        mesh.loop_triangles.foreach_get('material_index', face)
+        ob.to_mesh_clear()
+        triangles = (co.reshape(-1, 3) @ matrix[:3, :3].T + matrix[:3, 3])[corner.reshape(-1, 3)[
+            glass[numpy.minimum(face, len(glass) - 1)]]]
+        low, high = triangles.min(1) - 0.01, triangles.max(1) + 0.01
+        for key, at in near.items():
+            if any((closest_point_on_tri(Vector(at), *map(Vector, triangle)) - Vector(at)).length < 0.01 for triangle
+                    in triangles[((at > low) & (at < high)).all(1)]): found.add(key)
+    return found
+
 def asked_name(node):  # The name it reads by, '' without
     return node.uv_map if node.type == 'UVMAP' else node.layer_name if node.type == 'VERTEX_COLOR' else \
         node.attribute_name if node.type == 'ATTRIBUTE' and node.attribute_type == 'GEOMETRY' else ''
@@ -4172,6 +4206,7 @@ class Flex(bpy.types.RenderEngine):
         self.panoramic = False  # Whether the scene's camera is panoramic, which a step tells the renderer
         self.denoising = 0  # Its views' denoising (settings), whose guides steps tell the renderer to compile in
         self.manifold = 0  # Its views' starting guesses of caustics' specular manifold sampling, 0 where off
+        self.bidirectional = 0  # Whether its views ask for bidirectional tracing, which knows no lamp under 1 cm
         self.custom, self.lensing = False, 0  # Of its custom camera: what its program holds; the program's first step
         self.shape = None  # Of the scene last piped: its steps' codes, rows' programs, opacity and emission, textures
         self.meshed = False, 0, False, False, {}, {}  # What its meshes held: a volume of no surface, strands, any
@@ -4267,17 +4302,30 @@ class Flex(bpy.types.RenderEngine):
         tints = {}  # Each object's color and pass index, which its info tells: another, piped with it as if it moved
         # Whether some object or lamp is hidden from the camera, some from other kinds of rays, some object from shadow
         # rays, some lamp casts no shadow, and some is less wide than its ball, each asked, as two may bear one name
-        unseen = veiled = unshadowed = shadowless = aims = False
+        unseen = veiled = unshadowed = shadowless = False
         dark = lambda ob: ob.type == 'LIGHT' and not ob.data.use_shadow
         width = lambda ob: min(ob.data.shadow_soft_size / float(numpy.float32(0.01)), 1) if ob.type == 'LIGHT' \
             and ob.data.type in ('POINT', 'SPOT') else 1  # A lamp's over its ball's, which has 1 cm at least
+        members = functools.cache(lambda collection: {name for ob in collection.all_objects for name in (ob.name, *(
+            members(ob.instance_collection) if ob.instance_type == 'COLLECTION' and ob.instance_collection else ()))})
+        def left_out(instance, ob):  # As Blender's renders leave it
+            return (ob.hide_render and not (instance.is_instance and instance.parent.instance_type not in ('VERTS',
+                'FACES') and not (instance.parent.instance_type == 'COLLECTION' and ob.name in members(
+                instance.parent.instance_collection))) or not (instance.is_instance or ob.show_instancer_for_render)
+                and (ob.particle_systems or ob.instance_type in ('VERTS', 'FACES')) or not instance.is_instance
+                and ob.parent and ob.parent.instance_type in ('VERTS', 'FACES')
+                or ob.type not in {'MESH', 'LIGHT', 'VOLUME'}
+                or ob.type == 'LIGHT' and ob.data.type == 'AREA' and ob.data.cycles.is_portal)
+        small = {}  # The centers of the lamps less wide than their balls, by name and place among instances
         for instance in depsgraph.object_instances:
             ob = instance.object
             visible[0].append(ob.name)
             unseen |= not ob.visible_camera
             veiled = veiled or bool(veil(ob))
             unshadowed = unshadowed or not ob.visible_shadow and ob.type not in (*BODILESS, 'LIGHT')
-            shadowless, aims = shadowless or dark(ob), aims or width(ob) < 1
+            shadowless = shadowless or dark(ob)
+            if width(ob) < 1:
+                small[ob.name_full, *instance.persistent_id] = numpy.array(instance.matrix_world.translation)
             if ob.name not in visible[1]:  # Its materials' pass indices, whether renders hide it or its instancer and a
                 # lamp's shadow too, whose animation Blender reports as a change of shading alone
                 slots = [slot.material for slot in ob.material_slots]
@@ -4301,6 +4349,10 @@ class Flex(bpy.types.RenderEngine):
                         if ob.type == 'MESH' else None, own.color_attributes[color].name if color >= 0 else None,
                         {name: sized(own.attributes.get(name)) for name in names if own and (name in own.attributes or
                         name in STANDARD)}))
+        # Of those, the ones that stay the balls they were, all where bidirectional tracing is asked, else those glass
+        # is near: any other of them, and the scene is exported anew
+        balls = {*small} if vars(self).get('bidirectional') else glazed(depsgraph, small, left_out)
+        if balls: visible[2][None] = balls
         shown = {name for looks in visible[1].values() for name in looks[2:]}
         self.at = SIDE['frame'] = depsgraph.scene.frame_current if frame is None else frame
         visible[-1].extend((owner.name, node.name, pictured(node.image_user, self.at)) for owner, nodes in (
@@ -4811,8 +4863,6 @@ class Flex(bpy.types.RenderEngine):
         # program, not a cutout or a lamp, which both kinds of rays pass alike
         fogs, sheets, clear, leaks = {}, {}, set(), []
         cuts = {}  # What each material of each object was cut over
-        members = functools.cache(lambda collection: {name for ob in collection.all_objects for name in (ob.name, *(
-            members(ob.instance_collection) if ob.instance_type == 'COLLECTION' and ob.instance_collection else ()))})
         points, segments, hairs, bounds, roots, spaces = [numpy.empty((0, 4), 'f')], [], [], [], [], {}  # Strands:
         # their points in their object's space and radius; per segment its first point and strand, material and bounds;
         # per strand its first point, point count, random number, root's UV and color; per object its texture space
@@ -5165,7 +5215,8 @@ class Flex(bpy.types.RenderEngine):
                 ellipse = light.type == 'AREA' and light.shape in {'DISK', 'ELLIPSE'}
                 # Soft falloff: a point or spot light's disk facing the point lit, as Cycles', flagged as an ellipse is;
                 # but of a lamp less wide than 1 cm, a ball that fades by its own disk's law
-                falls, own = light.type in {'POINT', 'SPOT'} and light.use_soft_falloff, width(ob)
+                falls, own = light.type in {'POINT', 'SPOT'} and light.use_soft_falloff, \
+                    1 if (ob.name_full, *instance.persistent_id) in balls else width(ob)
                 soft, fades = falls and own == 1, falls and 0 < own < 1
                 area = 4 * math.pi * radius ** 2 or numpy.linalg.norm(face) * (math.pi if ellipse else 4)
                 # Sun irradiance, else watts, by the exposure; unless normalized, by Cycles' area of the light as well:
@@ -5454,8 +5505,8 @@ class Flex(bpy.types.RenderEngine):
         ops += [(CODES[name], 0, 0, 0) for name, any in (('MEDIUM', sole),
             ('CURVES', strands), ('WORLD', box), ('SKY', grid[0]), ('PANORAMA', panoramic),
             ('WORLD_PATH', world_path), ('GUIDED', self.denoising), ('DLSS_GUIDED', self.denoising == 3),
-            ('LAMP', lights), ('LAMP_POINT', pointed), ('AIMED_LAMP', aims), ('CAMERA_MEDIUM', media or box),
-            ('DENSE', media or box),
+            ('LAMP', lights), ('LAMP_POINT', pointed), ('AIMED_LAMP', small.keys() - balls),
+            ('CAMERA_MEDIUM', media or box), ('DENSE', media or box),
             ('MANIFOLD', casting), ('FILM', depsgraph.scene.render.film_transparent),
             ('PASSED', depsgraph.mode == 'RENDER' and any(getattr(depsgraph.view_layer, p) for p in PASSES)),
             # An object hidden from shadow rays alone still hides a mapped sky from a glossy lobe's light sample, and a
@@ -5746,7 +5797,7 @@ class Flex(bpy.types.RenderEngine):
         configured = settings(scene, False, self.device, width, height, layer)
         if scene.name in undenoised: configured = (*configured[:5], 0, *configured[6:])
         given = [PASSES[name] for name in PASSES if getattr(layer, name)]
-        self.denoising, self.manifold = configured[5], configured[12]
+        self.denoising, self.manifold, self.bidirectional = configured[5], configured[12], configured[13]
         if not k and (configured[0] or configured[13]) and scene.cycles.max_bounces > MAX_BOUNCES:
             self.report({'WARNING'}, f'Flex: traced at most {MAX_BOUNCES} bounces of the {scene.cycles.max_bounces} asked, '
                 'the most with ReSTIR or Bidirectional')
@@ -5874,7 +5925,7 @@ class Flex(bpy.types.RenderEngine):
         self.restart()
         if reader := getattr(self, '_reader', None): reader.mark_dirty()
         configured = settings(depsgraph.scene, True, self.device, context.region.width, context.region.height)
-        self.denoising, self.manifold = configured[5], configured[12]
+        self.denoising, self.manifold, self.bidirectional = configured[5], configured[12], configured[13]
         self.facing = context.region_data.view_matrix.determinant() < 0
         with Reported(self): self.start(depsgraph, True)  # A viewport's engine is kept
 
