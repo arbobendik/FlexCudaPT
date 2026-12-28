@@ -1356,6 +1356,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         std::transform(calls.begin(), calls.end(), before.begin(), calls.begin(), std::minus{});
         return calls;
     };
+    // Until the cause of D173 is cured: a scene's own bidirectional program stops at a coat or a sheen with error 700
+    const auto barred = [&] { return view.bidirectional && (has(special->params, COAT) || has(special->params, SHEEN)
+        || has(special->params, VELVET)); };
     // The scene's native programs, chosen by their calls so far: whether they need a helper, their source in its
     // directory, their modules not cached
     const auto choose = [&] {
@@ -1429,7 +1432,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         // The scene's module still compiling: left to a helper that outlives the renderer, with the native programs its
         // launches would have chosen, so that the caches hold them for the next render, not a stand-in's again
         if (special && !compiled(special->module)) {
-            if (counted < NATIVE_AFTER || !choose()) helping.clear(), cached = cache + "/flex-own";
+            if (counted < NATIVE_AFTER || barred() || !choose()) helping.clear(), cached = cache + "/flex-own";
             assist(true);
         // Or the native tier's waves of a ReSTIR mode the helper of its set compiled none for
         } else if (native && !helper && native->waves[scene.settings.restir != 0].module
@@ -1496,12 +1499,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         if (!chosen && counted && !sought && !anew && special && current == special) { // Once: those of an earlier view
             sought = true;
             const std::string set = covering(cache, viewKey(false), loaded.ops, called());
-            if (!set.empty()) cached = cache + "/" + set, known = true;
+            if (!set.empty() && !barred()) cached = cache + "/" + set, known = true;
         }
         if (!chosen && (counted >= NATIVE_AFTER || known) && special && current == special) {
             chosen = true, spent = callCost(loaded.ops, sampled()) / (double(pixels) * counted);
-            if (!known && choose()) lacking = read(cached + ".failed"), assist(false); // Compiled by the helper, which
-            // outlives this renderer, whose failure the next one tells then
+            if (barred()) programs.clear(), cached.clear();
+            else if (!known && choose()) lacking = read(cached + ".failed"), assist(false); // Compiled by the helper,
+            // which outlives this renderer, whose failure the next one tells then
             else if (stored()) {
                 adopt(); // Its modules OptiX's cache holds, loaded behind launches only between frames: awaited here
                 if (!interactive) awaitNative();
@@ -1913,7 +1917,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         // A view rendered last in its scene takes the set it ended on from its first launch on, whose built-in program
         // would hold its own stacks to the end, 7.7 GB more in a reef
         if (!counted) before = called();
-        if (!counted && !chosen && !anew && !interactive && current == special) {
+        if (!counted && !chosen && !anew && !interactive && current == special && !barred()) {
             std::istringstream last(viewed(cache, viewKey(false) + 'v'));
             std::string key, set;
             if (last >> key >> set >> spent && key == viewKey(true) && translated(cache + "/" + set)) {
@@ -2332,7 +2336,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         std::fwrite(&launched, sizeof(launched), 1, stdout);
         counted += launched;
 #ifndef VK_VERSION_1_0
-        if (launched && done == samples && chosen && !early && !anew && !interactive) // Else as noted still
+        if (launched && done == samples && chosen && !early && !anew && !interactive && !barred()) // Else as noted
             keepView(cache, viewKey(false) + 'v', viewKey(true) + ' ' + cached.substr(cache.size() + 1) + ' '
                 + std::to_string(spent));
 #endif
