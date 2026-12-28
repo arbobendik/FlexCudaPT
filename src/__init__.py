@@ -4207,6 +4207,9 @@ class Flex(bpy.types.RenderEngine):
             for node in nodes if node.type == 'NORMAL_MAP'])}, world and (world.name, limit(world)), []
         naming, meshes = {material: (names, []) for material, nodes in shading.items() if (names := {*map(asked_name,
             nodes)} - {''})}, set()
+        trees = (*bpy.data.node_groups, *(material.node_tree for material in (*bpy.data.materials, *bpy.data.worlds)))
+        INSTANCER.clear(), INSTANCER.update((name, k) for k, name in enumerate(sorted({node.attribute_name for tree in
+            trees if tree for node in tree.nodes if node.type == 'ATTRIBUTE' and node.attribute_type == 'INSTANCER'})))
         tints = {}  # Each object's color and pass index, which its info tells: another, piped with it as if it moved
         # Whether some object or lamp is hidden from the camera, some from other kinds of rays, some object from shadow
         # rays, and some lamp casts no shadow, each asked, as two may bear one name
@@ -4226,6 +4229,11 @@ class Flex(bpy.types.RenderEngine):
                     m.pass_index for m in slots), ob.hide_render, ob.show_instancer_for_render, ob.type == 'LIGHT'
                     and ob.data.use_shadow, ob.type == 'LIGHT' and limit(ob.data), veil(ob))
                 tints[ob.name] = *ob.color, ob.pass_index
+            # And what the nodes ask of it, its data, its instancer, which may be hidden, and its particles' settings
+            for block in (ob, ob.data, instance.parent, (system := instance.particle_system) and system.settings) if \
+                    INSTANCER else ():
+                if block and (key := (block.id_type, block.name_full)) not in tints:
+                    tints[key] = [owned(block, name) for name in INSTANCER]
             # Each mesh of an object, as geometry nodes instance several under its name
             if naming and ob.data and (at := (ob.name, ob.data.as_pointer())) not in meshes:
                 meshes.add(at)
@@ -4266,7 +4274,6 @@ class Flex(bpy.types.RenderEngine):
             CARRIED[material] = carried(material, naming[material][1], spread)
             visible[2][material.name] = CARRIED[material][1], [(name, *map(numpy.ndarray.tolist, spread[name][:3]))
                 for name in sorted(spread)]
-        trees = (*bpy.data.node_groups, *(material.node_tree for material in (*bpy.data.materials, *bpy.data.worlds)))
         references = {node.object.name for tree in trees if tree for node in tree.nodes
             if node.type == 'TEX_COORD' and node.object}
         told = Flex.told(self, depsgraph)
@@ -4390,8 +4397,6 @@ class Flex(bpy.types.RenderEngine):
         # Instancer attributes the materials read by name, each instance's float4 of each after a row of zeros for those
         # without: its info names its first
         IDS.clear(), JACOBIANS.clear(), TABLES.clear()
-        INSTANCER.clear(), INSTANCER.update((name, k) for k, name in enumerate(sorted({node.attribute_name for tree in
-            trees if tree for node in tree.nodes if node.type == 'ATTRIBUTE' and node.attribute_type == 'INSTANCER'})))
         attributes = [numpy.zeros(4 * len(INSTANCER), 'f')]
         def attributed(i, instance):  # The first of its instancer attributes, the zeros' without and of the world's
             # box, and all their values
