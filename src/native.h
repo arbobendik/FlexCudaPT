@@ -28,6 +28,12 @@ inline std::vector<unsigned> everyProgram(const std::vector<Op>& ops, size_t row
     for (unsigned start = 0, at = 0; at < rows; ++at) if (!ops[at].code) starts.push_back(start), start = at + 1;
     return starts;
 }
+// What a program's calls cost, by its first step: their number times its length
+inline double callCost(const std::vector<Op>& ops, const std::vector<unsigned>& calls, unsigned start) {
+    unsigned end = start;
+    for (; ops[end].code; ++end) {}
+    return double(calls[start]) * (end - start);
+}
 // The programs worth native code: by shade()'s calls at the hot call sites times their length, the fewest covering
 // 99 %; of few steps all, met yet or not, so that no hit needs the interpreter's code beside it
 constexpr size_t NATIVE_WHOLE = 512;
@@ -37,9 +43,7 @@ inline std::vector<unsigned> chooseNative(const std::vector<Op>& ops, const std:
     double total = 0;
     for (unsigned start = 0; start < calls.size(); ++start) {
         if (!calls[start]) continue;
-        unsigned end = start;
-        for (; ops[end].code; ++end) {}
-        costs.push_back({double(calls[start]) * (end - start), start}), total += costs.back().first;
+        costs.push_back({callCost(ops, calls, start), start}), total += costs.back().first;
     }
     std::sort(costs.rbegin(), costs.rend());
     std::vector<unsigned> chosen;
@@ -304,20 +308,15 @@ inline std::string covering(const std::string& directory, const std::string& sce
     const std::vector<unsigned>& calls) {
     std::istringstream views(read(directory + NATIVE_VIEWS));
     std::string line, best;
-    double total = 0, most = 0.98;
-    const auto cost = [&](unsigned start) {
-        unsigned end = start;
-        for (; ops[end].code; ++end) {}
-        return double(calls[start]) * (end - start);
-    };
-    for (unsigned start = 0; start < calls.size(); ++start) if (calls[start]) total += cost(start);
+    double most = 0.98;
+    const double total = callCost(ops, calls);
     while (std::getline(views, line)) if (line.starts_with(scene + ' ')) {
         std::istringstream words(line.substr(scene.size() + 1));
         std::string set;
         double covered = 0;
         words >> set;
         for (unsigned program; words >> program;)
-            if (program < calls.size() && calls[program]) covered += cost(program);
+            if (program < calls.size() && calls[program]) covered += callCost(ops, calls, program);
         if (total > 0 && covered >= most * total && translated(directory + "/" + set))
             best = set, most = covered / total;
     }
