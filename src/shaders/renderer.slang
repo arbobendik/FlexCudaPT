@@ -30,7 +30,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
     FILM, PASSED, ROUGH_DIFFUSE, VEILED, SUBSURFACE, OCCLUSION, THIN, FOG_SKY,
-    UNSEEN, RELIEF, SHADOWLESS, DEEP, MAPPED_CASTER, SUNWARD, LAMP_POINT, LAYERED };
+    UNSEEN, RELIEF, SHADOWLESS, DEEP, MAPPED_CASTER, SUNWARD, LAMP_POINT, LAYERED, OVERLAP };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -597,7 +597,7 @@ bool used(uint code) { return ((code >> 6 == 0 ? OPS0 : OPS1) >> (code & 63) & 1
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
     && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && code != LOOP && code != CARRIED && code != NEXT \
     && code != FOOTPRINT && code != IES && code != MANIFOLD && code != VEILED && code != OCCLUSION \
-    && code != THIN && used(code)) // Nor loops, footprints, IES profiles, manifold caustics, occlusion or sheets
+    && code != THIN && code != OVERLAP && used(code)) // Nor loops, footprints, IES profiles, manifold caustics, occlusion or sheets
 #endif
 // Asked by the kernels past the namespace, where the macro's names are not known (fkRoughGlassUsed)
 bool frosted() { return used(ROUGH_GLASS); }
@@ -1621,13 +1621,14 @@ float depthOf(Scene* scene, Domain dom) {
         // The first face of a body that hides from a path's rays and is left, never entered: the ray starts within it
         const bool within = veil != 0 && leaves && !entered;
         entered = true;
-        if (within) before = 0, filling.y = (opaque & 16) != 0 ? fills(scene, hit.instance, hit.triangle) : NONE;
+        if (within) before = 0, filling.y = (opaque & 16) != 0 ? joined(scene, hit.instance, fills(scene, hit.instance,
+            hit.triangle), NONE) : NONE;
         if ((opaque & 16) != 0) {  // A volume alone's face: past it its second slot alone changes, entered or left;
-            // one hidden from shadows leaves it as it is. One slot: one entered inside another replaces it
+            // one hidden from shadows leaves it as it is
             transmitted = transmitted * DIMMED(medium, filling, before, at);
             if ((opaque & 8) == 0 || !shadow)
-                filling.y = !leaves ? fills(scene, hit.instance, hit.triangle)
-                    : veil != 0 ? NONE : scene.instances[hit.instance].parent;
+                filling.y = !leaves ? joined(scene, hit.instance, fills(scene, hit.instance, hit.triangle), filling.y)
+                    : veil != 0 && !several(filling.y) ? NONE : parted(scene, hit.instance, filling.y);
             continue;
         }
         if ((opaque & 8) != 0 && shadow) {  // A volume hidden from shadows: its faces and medium pass them whole
@@ -1670,9 +1671,11 @@ float depthOf(Scene* scene, Domain dom) {
     const Medium medium = held.triangle == NONE ? NO_MEDIUM : volume(shade(scene, held.instance, held.triangle, 0,
         0, cornerNormals(scene.normals, scene.instances[held.instance], held.triangle)[0], direction,
         Ray(true, false, LOBE_NONE, 0.0f, distance)));
-    const Hit alone = scene.settings.alone == NONE ? Hit(NONE, NONE, float2(0, 0)) : owned(scene, scene.settings.alone);
+    const bool set = several(scene.settings.alone);
+    const Hit alone = scene.settings.alone == NONE || set ? Hit(NONE, NONE, float2(0, 0))
+        : owned(scene, scene.settings.alone);
     filling = uint2(held.triangle == NONE ? NONE : fills(scene, held.instance, held.triangle),
-        alone.triangle == NONE ? NONE : fills(scene, alone.instance, alone.triangle));
+        set ? scene.settings.alone : alone.triangle == NONE ? NONE : fills(scene, alone.instance, alone.triangle));
     return medium;
 }
 
@@ -2040,7 +2043,7 @@ struct VkScene : IScene {
         return surface;
     }
     // Its size: stored negative, it marks an extinction drawn exactly, which FlexKernels' track() reads by its sign
-    float majorant(uint filling) {
+    float majorantOf(uint filling) {
         const float stored = scene.instances[owner(scene, filling)].majorant;
         if (stored != 0) return stored;
         float3 glow;  // A constant volume alone's, keyed for its slot: its extinction anywhere, exact (negative)
@@ -2049,7 +2052,7 @@ struct VkScene : IScene {
         return -max(medium.extinction.x, max(medium.extinction.y, medium.extinction.z));
     }
     // A varying medium's point in units of its majorant cells, w their count per axis, 0 for none; a cell's bound
-    float4 majorantCells(uint filling, float3 p) {
+    float4 cellsOf(uint filling, float3 p) {
         const Instance filled = scene.instances[owner(scene, filling)];
         if (filled.cells == NONE) return float4(0);
         const float3 o = transform(scene, p, 3, filled.info), low = float3(scene.cells[filled.cells],
@@ -2059,11 +2062,13 @@ struct VkScene : IScene {
             filled.texspace[3], filled.texspace[4], filled.texspace[5])) + 0.5f;
         return float4((g - low) / (high - low) * MAJORANT_CELLS, MAJORANT_CELLS);
     }
-    float majorantCell(uint filling, uint cell) {
+    float cellOf(uint filling, uint cell) {
         return scene.cells[scene.instances[owner(scene, filling)].cells + 6 + cell];
     }
+#include "overlap.h"
     // Whether varying media are compiled in
     bool varyingUsed() { return used(MEDIUM); }
+    bool overlapUsed() { return used(OVERLAP); }
     // The medium a ray leaving a volume through the face of hit enters
     FKMedium outsideMedium(FKHit hit) {
         return outside(scene, nativeHit(hit), hitPosition(scene, scene.vertices, nativeHit(hit)));
@@ -2128,15 +2133,23 @@ struct VkScene : IScene {
         return float4(dir, width);
     }
     bool mediaUsed() { return used(DENSE); }
-    // The volume alone a ray leaving one alone through the face of hit enters: its parent's, NONE for none
-    uint outsideAlone(FKHit hit) { return scene.instances[hit.instance_index].parent; }
+    // The key of the volumes alone past a face of one, entered or left
+    uint insideAlone(FKHit hit, uint fills, uint held) { return joined(scene, hit.instance_index, fills, held); }
+    uint outsideAlone(FKHit hit, uint held) { return parted(scene, hit.instance_index, held); }
     FKMedium cameraMedium(float3 direction, float distance, out uint2 filling) {
         return fcpt.cameraMedium(scene, direction, distance, filling);
     }
     // Coefficients of a varying medium at a point inside: the renderer's inside(), behind FlexKernels' track()
     FKMedium mediumAt(uint filling, float3 p, float3 dir, MediumRay ray, out float3 glow) {
-        return fcpt.inside(scene, filling, p, dir,
-            fcpt.Ray(ray.camera, false, ray.lobe, float(ray.depth), ray.length, ray.width), glow);
+        const fcpt.Ray seen = fcpt.Ray(ray.camera, false, ray.lobe, float(ray.depth), ray.length, ray.width);
+        if (several(filling)) return summed(filling, p, dir, seen, glow);
+        return fcpt.inside(scene, filling, p, dir, seen, glow);
+    }
+    // Where volumes overlap, of a key's the one a collision meets
+    FKMedium mediumMet(uint filling, float3 p, float3 dir, MediumRay ray, float bound, float u, out float3 glow) {
+        const fcpt.Ray seen = fcpt.Ray(ray.camera, false, ray.lobe, float(ray.depth), ray.length, ray.width);
+        if (several(filling)) return met(filling, p, dir, seen, bound, u, glow);
+        return fcpt.inside(scene, filling, p, dir, seen, glow);
     }
     void scattered(float3 scatter, float3 extinction) {} // No denoising guides on Vulkan
     float3 hitPosition(FKHit hit) { return fcpt.hitPosition(scene, scene.vertices, nativeHit(hit)); }
