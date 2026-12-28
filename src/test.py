@@ -11396,6 +11396,28 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     assert numpy.allclose(seen, due, rtol=0.006), ('coated dispersion', preferences.device)
 preferences.device = device
 
+# White round metal under a flat clear coat or a sheen absorbs nothing: seen at one angle it is as bright as
+# the white sky about it, 1 by energy, within 0.01. One fit of what layers pass for metals of any roughness and stretch
+# reads 0.966 and 0.971 where the view's cosine is 0.2 at roughness 0.25, and 1.033 at 0.05 and 0.4 under the coat
+scene = opened('layered metal', sky=(1, 1, 1))
+scene.camera = add(bpy.data.cameras.new('layered metal'), (0, 0, 0))
+scene.camera.data.type, scene.camera.data.ortho_scale, scene.camera.data.clip_end = 'ORTHO', 1, 100
+scene.flex_restir, scene.flex_samples = False, 1024
+layered = plane('layered metal', 0, size=100)
+for name, value in (('Base Color', (1, 1, 1, 1)), ('Specular Tint', (1, 1, 1, 1)), ('Metallic', 1),
+        ('Coat Roughness', 0.1), ('Coat IOR', 1.5), ('Sheen Roughness', 0.3)):
+    layered.inputs[name].default_value = value
+for preferences.device in ('OPTIX', 'VULKAN'):
+    for layer, roughness, cosine in (('Coat', 0.25, 0.2), ('Coat', 0.4, 0.05), ('Sheen', 0.25, 0.2)):
+        for name in ('Coat', 'Sheen'): layered.inputs[f'{name} Weight'].default_value = name == layer
+        layered.inputs['Roughness'].default_value, turned = roughness, math.acos(cosine)
+        scene.camera.location = 20 * math.sin(turned), 0, 20 * cosine
+        scene.camera.rotation_euler = 0, turned, 0
+        seen = render().mean()
+        print('LAYERED METAL', preferences.device, layer, roughness, cosine, seen, 'due 1', flush=True)
+        assert abs(seen - 1) < 0.01, ('layered metal', preferences.device, layer, roughness, cosine)
+preferences.device = device
+
 # The interim stand-in on content, a baked texture, an image world and a fog volume: a UI viewport's first frame from
 # an empty OptiX cache, where the stand-in of the scene's own op set renders while its own module compiles, matches the
 # headless one's mean within 4 errors, its spread measured from 8 more frames' 4-sample increments
