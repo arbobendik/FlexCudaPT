@@ -13750,6 +13750,32 @@ def fog_sky_marks():
     assert {name for name, mark in seen.items() if mark} == due, ('fog sky marks', seen)
 fog_sky_marks()
 
+# A kept viewport's fog gets and loses that mark as a viewport anew does, where a value turns its scattering on or off:
+# its color, black as exported, whose steps alone kept the mark as first piped
+def fog_sky_changed():
+    global scene
+    shown, kept = scene, bpy.context.window.scene
+    fog = under_sky('fog sky changed')
+    color, material = fog.nodes['Volume Scatter'].inputs['Color'], bpy.data.materials['fog sky changed fog']
+    color.default_value = 0, 0, 0, 1
+    bpy.context.view_layer.update()
+    exporter = exported(depsgraph := bpy.context.evaluated_depsgraph_get())
+    exporter.start = lambda *given: Viewport.engine.start(exporter, *given)
+    def marked(exporter):  # Whether what it piped is steps alone, and whether they hold the mark
+        piped = numpy.frombuffer(exporter.requests.getvalue(), 'u4')
+        steps = piped[0] == flex.STEPS
+        first, count = (2, piped[1]) if steps else (11, piped[2])
+        return steps, bool([*flex.OPS].index('FOG_SKY') in piped[first:first + 4 * count:4] & flex.CODE)
+    assert marked(exporter) == (False, False), 'fog sky black'
+    for light in (0.5, 0):
+        color.default_value, exporter.requests = (light, light, light, 1), io.BytesIO()
+        bpy.context.view_layer.update()
+        exporter.start(updated(depsgraph, material, is_updated_transform=False, is_updated_shading=True))
+        seen, due = marked(exporter), marked(exported())
+        assert seen == (True, light > 0) and due == (False, light > 0), ('fog sky changed', light, seen, due)
+    scene, bpy.context.window.scene = shown, kept
+fog_sky_changed()
+
 # A pool of fog under water sends a mapped sky's light back alike with the mark and without, within four errors of the
 # mean of their pixels' differences, itself under 1%, on both backends, also through a hole in the water, whose fog the
 # sky's samples reach, a soft lamp above it, which both kinds of rays pass: without them noisier, no darker
