@@ -676,7 +676,7 @@ static __device__ float4 fcptHairTexel(unsigned image, float2 uv) {
     return tex2DLod<float4>(hookScene().images[image], uv.x, uv.y, 0);
 }
 // Its size: stored negative, it marks an extinction drawn exactly, which FlexKernels' track() reads by its sign
-static __device__ float fcptMajorant(unsigned filling) {
+static __device__ float majorantOf(unsigned filling) {
     const float stored = hookScene().instances[owner(hookScene(), filling)].majorant;
     if (stored != 0) return stored;
     float3 glow;  // A constant volume alone's, keyed for its slot: its extinction anywhere, exact (negative)
@@ -686,7 +686,7 @@ static __device__ float fcptMajorant(unsigned filling) {
 }
 // A varying medium's point in units of its majorant cells, its generated point's over their box, w their count per
 // axis, 0 for none (a volume constant or none); a cell's bound
-static __device__ float4 fcptMajorantCells(unsigned filling, float3 p) {
+static __device__ float4 cellsOf(unsigned filling, float3 p) {
     const Scene& scene = hookScene();
     const Instance& filled = scene.instances[owner(scene, filling)];
     if (filled.cells == NONE) return make_float4(0, 0, 0, 0);
@@ -696,26 +696,40 @@ static __device__ float4 fcptMajorantCells(unsigned filling, float3 p) {
         ((o.y - space[1]) / (2 * space[4]) + 0.5f - cells[1]) / (cells[4] - cells[1]) * n,
         ((o.z - space[2]) / (2 * space[5]) + 0.5f - cells[2]) / (cells[5] - cells[2]) * n, n);
 }
-static __device__ float fcptMajorantCell(unsigned filling, unsigned cell) {
+static __device__ float cellOf(unsigned filling, unsigned cell) {
     return hookScene().cells[hookScene().instances[owner(hookScene(), filling)].cells + 6 + cell];
 }
+#include "overlap.h"
 // Whether varying media are compiled in: the renderer's own constant, which folds the walk's code for them
 static __device__ __forceinline__ bool fcptVaryingUsed() { return used(MEDIUM); }
+static __device__ __forceinline__ bool fcptOverlapUsed() { return used(OVERLAP); }
 // The medium a ray leaving a volume through the face of hit enters
 static __device__ FKMedium fcptOutsideMedium(FKHit hit) {
     return outside(hookScene(), nativeHit(hit), fcptHitPosition(hit));
 }
 // The key of that medium where it varies, else NONE
 static __device__ unsigned fcptOutsideFills(FKHit hit) { return outsideFills(hookScene(), nativeHit(hit)); }
-// The volume alone a ray leaving one alone through the face of hit enters: its parent's, NONE for none
-static __device__ unsigned fcptOutsideAlone(FKHit hit) { return hookScene().instances[hit.instance_index].parent; }
+// The key of the volumes alone past a face of one, entered or left
+static __device__ unsigned fcptInsideAlone(FKHit hit, unsigned fills, unsigned held) {
+    return joined(hookScene(), hit.instance_index, fills, held);
+}
+static __device__ unsigned fcptOutsideAlone(FKHit hit, unsigned held) {
+    return parted(hookScene(), hit.instance_index, held);
+}
 static __device__ __noinline__ FKMedium fcptCameraMedium(float3 direction, float distance, uint2* filling) {
     return cameraMedium(hookScene(), direction, distance, *filling);
 }
 // Coefficients of a varying medium at a point inside: the renderer's inside(), behind FlexKernels' track()
 static __device__ __noinline__ FKMedium fcptMediumAt(unsigned filling, float3 p, float3 dir, MediumRay ray, float3* glow) {
-    return inside(hookScene(), filling, p, dir, Ray{ray.camera, false, ray.lobe, float(ray.depth), ray.length,
-        ray.width}, *glow);
+    const Ray seen{ray.camera, false, ray.lobe, float(ray.depth), ray.length, ray.width};
+    return several(filling) ? summed(filling, p, dir, seen, *glow) : inside(hookScene(), filling, p, dir, seen, *glow);
+}
+// Where volumes overlap, of a key's the one a collision meets
+static __device__ __noinline__ FKMedium fcptMediumMet(unsigned filling, float3 p, float3 dir, MediumRay ray,
+    float bound, float u, float3* glow) {
+    const Ray seen{ray.camera, false, ray.lobe, float(ray.depth), ray.length, ray.width};
+    return several(filling) ? met(filling, p, dir, seen, bound, u, *glow)
+        : inside(hookScene(), filling, p, dir, seen, *glow);
 }
 static __device__ void fcptScattered(float3 scatter, float3 extinction) { // A scattering vertex's: its guides
     if (used(GUIDED) && hookScene().guiding) scattered(hookScene(), scatter, extinction);
