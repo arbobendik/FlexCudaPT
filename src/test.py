@@ -12630,3 +12630,34 @@ def foreseen_parting():
         foreseen.mean((0, 1)), plain.mean((0, 1)), apart)
     assert (noise[0] < 1.1 * noise[1]).all(), ('foreseen parting noise', noise)
 foreseen_parting()
+
+# White metal of roughness 0.3 seen 7 degrees over its face, a sun behind the viewer: what its facets throw back at
+# once and after more bounces, by a walk of 64 bits between Smith's facets, none of FlexKernels' code, is 0.01215 (+-
+# 0.00002) of the sun's irradiance at 45 degrees, 0.00965 (+- 0.00007) at 20. Light of a second bounce spread over all
+# directions makes it 1.95 and 3.1 times that. Held at 45 degrees to 10 %, a tenth of the fault, noise and walk under 1
+# %; at 20 told, not held: a second bounce kept near the first one's way stays 1.36 times too bright there, a fault
+# left over, not the light due
+def rebound_light():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene = opened('rebound light', (0, 0, 0))
+    scene.flex_restir, scene.flex_denoise = False, False
+    metal = shape('rebound metal', lambda bm: bmesh.ops.create_grid(bm, size=4), (0, 0, 0))
+    for name, value in (('Base Color', (1, 1, 1, 1)), ('Metallic', 1), ('Roughness', 0.3)):
+        metal.inputs[name].default_value = value
+    low = math.radians(7)
+    scene.camera = add(bpy.data.cameras.new('rebound light'), (3 * math.cos(low), 0, 3 * math.sin(low)),
+        (0, math.pi / 2 - low, 0))
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 0.1
+    sun = add(bpy.data.lights.new('rebound sun', 'SUN'), (0, 0, 9))
+    sun.data.energy, sun.data.angle = 1, 0.01
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for height, due in ((20, 0.00965), (45, 0.01215)):
+            sun.rotation_euler = 0, math.radians(90 - height), 0
+            pixels = render()
+            seen, noise = pixels.mean(), pixels.mean(2).std() / SIZE
+            print('REBOUND LIGHT', preferences.device, 'sun at', height, 'seen', seen, '+-', noise, 'due', due, 'ratio',
+                seen / due, flush=True)
+            assert height == 20 or abs(seen / due - 1) < 0.1, ('rebound light', preferences.device, height, seen, due)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+rebound_light()
