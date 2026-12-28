@@ -1659,8 +1659,9 @@ def owned(block, name):  # A data-block's property as the float4 Cycles reads, a
 
 def instancer(instance):  # Its instancer attributes, float4 each, in Cycles' order: its particles' settings' property;
     # each level of geometry nodes' instances, from the outermost, an inner level's overriding an outer's; its
-    # instancer's, object's and mesh's own property; zeros where none has one
-    holder, path = instance.parent, [i for i in reversed(instance.persistent_id) if i != 0x7FFFFFFF]
+    # instancer's, object's and mesh's own property, all an object that is no instance has; zeros where none has one
+    holder = parent = instance.parent or instance.object
+    path = [i for i in reversed(instance.persistent_id) if instance.is_instance and i != 0x7FFFFFFF]
     while path and holder.instance_type == 'COLLECTION':  # An Empty's, the object it instances, of whose nodes they are
         holder = holder.instance_collection.all_objects[path.pop(0)]
     geometry, level, read = len(path) > 1 and holder.evaluated_geometry(), (holder.name,), {}
@@ -1684,7 +1685,7 @@ def instancer(instance):  # Its instancer attributes, float4 each, in Cycles' or
     def found(name):
         yield instance.particle_system and owned(instance.particle_system.settings, name)
         yield read.get(name)
-        yield from (owned(block, name) for block in (instance.parent, instance.object, instance.object.data))
+        yield from (owned(block, name) for block in (parent, instance.object, instance.object.data))
         yield (0,) * 4
     return numpy.array([next(filter(None, found(name))) for name in INSTANCER], 'f')
 
@@ -4268,14 +4269,14 @@ class Flex(bpy.types.RenderEngine):
         def record(i, instance, ob, entry, media=((0,) * 6, 0)):  # An instance exported, of the object's
             # mesh entry, and of one filling a volume its texture space and largest extinction, 0 unless it varies, and
             # where it varies its majorant cells' first
-            matrix = instance.matrix_world
+            matrix, (first, tint) = instance.matrix_world, attributed(i, instance)
             instances.append((*entry, numpy.concatenate((numpy.array(matrix, 'f')[:3].ravel(),
                 adjugate(matrix).ravel(), [*informed(instance, ob), *numpy.array(matrix.to_3x3()).T.ravel()],
-                numpy.array([attributed(instance)], 'u4').view('f'), numpy.array((*media[0], media[1]), 'f'),
+                numpy.array([first], 'u4').view('f'), numpy.array((*media[0], media[1]), 'f'),
                 numpy.array([media[2] if len(media) > 2 else 2 ** 32 - 1, 2 ** 32 - 1], 'u4').view('f')),
                 dtype='f')))  # No parent as yet
             slots.append((i, entry[1], (ob.visible_camera, spanned(ob, matrix), [slot.material and slot.material.name
-                for slot in ob.material_slots])))
+                for slot in ob.material_slots], tint)))
         ops, hints, relief = [], {}, {}  # Steps of all programs; the light power hint of each by its first; those
         # whose normal a bump, a normal map or a displacement turns
         aside, tilings = ([], {}), {}  # The bakes' steps and hints, apart, which the renderer frees once baked; tiles
@@ -4294,10 +4295,10 @@ class Flex(bpy.types.RenderEngine):
         INSTANCER.clear(), INSTANCER.update((name, k) for k, name in enumerate(sorted({node.attribute_name for tree in
             trees if tree for node in tree.nodes if node.type == 'ATTRIBUTE' and node.attribute_type == 'INSTANCER'})))
         attributes = [numpy.zeros(4 * len(INSTANCER), 'f')]
-        def attributed(instance):  # The first of its instancer attributes, the zeros' without
-            values = instance.is_instance and INSTANCER and instancer(instance).ravel()
-            return values is not False and len(values) and values.any() and (attributes.append(values)
-                or len(attributes) - 1) * len(INSTANCER) or 0
+        def attributed(i, instance):  # The first of its instancer attributes, the zeros' without and of the world's
+            # box, and all their values
+            values = instancer(instance).ravel() if INSTANCER and i > -2 ** 31 else attributes[0]
+            return values.any() and (attributes.append(values) or len(attributes) - 1) * len(INSTANCER), values.tolist()
         derived = set()  # Images a Bump differentiates, kept floats
         baked, bakes, units, summaries, placed, again = [0], [], {}, {}, [], []  # Texels baked after those piped, each
         # bake's program, each unit's texture, what each expression of the surface the cut takes is as a unit, each
