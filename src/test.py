@@ -2627,6 +2627,46 @@ links.new((rays := nodes.new('ShaderNodeLightPath')).outputs['Is Shadow Ray'], c
 assert casting() == (flex.CASTER | flex.MAPPED, ['NORMAL_MAP']), 'glass clear to shadow rays alone a caster'
 links.new(rays.outputs['Is Camera Ray'], clear.inputs[0])
 assert casting() == (0, []), 'glass clear to camera rays no caster'
+# Two bumped glasses, whose caustics paths carry, aimed at the sun of a sky's picture by the first one's IOR: as a value
+# of another material or of a glass changes, a viewport's steps tell the IOR, and its report the glasses, that a whole
+# export of the scene as it is tells
+aiming = opened('bumped glasses under a sky')
+aiming.world.node_tree.links.new((heaven := aiming.world.node_tree.nodes.new('ShaderNodeTexEnvironment')).outputs[0],
+    aiming.world.node_tree.nodes['Background'].inputs['Color'])
+heaven.image = bpy.data.images.new('heaven', 8, 4, float_buffer=True)
+sheets = {}
+for name, ior in (('first', 1.3), ('second', 1.6), ('matte', None)):
+    data, bm = bpy.data.meshes.new(name + ' sheet'), bmesh.new()
+    bmesh.ops.create_grid(bm, size=1), bm.to_mesh(data)
+    aiming.collection.objects.link(bpy.data.objects.new(name + ' sheet', data))
+    data.materials.append(bpy.data.materials.new(name + ' sheet'))
+    nodes, links = data.materials[0].node_tree.nodes, data.materials[0].node_tree.links
+    sheets[name] = nodes['Principled BSDF']
+    if not ior: continue
+    for input, value in (('Transmission Weight', 1), ('Roughness', 0), ('IOR', ior)):
+        sheets[name].inputs[input].default_value = value
+    links.new((bump := nodes.new('ShaderNodeBump')).outputs['Normal'], sheets[name].inputs['Normal'])
+    links.new((noise := nodes.new('ShaderNodeTexNoise')).outputs['Fac'], bump.inputs['Height'])
+    links.new(nodes.new('ShaderNodeTexCoord').outputs['Object'], noise.inputs['Vector'])
+def aims(piped):  # The steps aiming at the sun, of a scene's steps or of an update's
+    head, count = (44, struct.unpack('<11I', piped[:44])[2]) if piped[:4] == struct.pack('<I', flex.SCENE) else \
+        (8, struct.unpack('<2I', piped[:8])[1])
+    steps = numpy.frombuffer(piped, '<u4', 4 * count, head).reshape(-1, 4)
+    return steps[steps[:, 0] == flex.CODES['SUNWARD']].tolist()
+carried = lambda: sorted(text for text in flex.SKIPPED if 'High Fidelity Caustics' in text)  # The glasses named
+exporter = exported(manifold=1)
+exporter.start = lambda *given: Viewport.engine.start(exporter, *given)
+for name, input, value in (('matte', 'Roughness', 0.3), ('matte', 'Roughness', 0.4), ('second', 'IOR', 1.7),
+        ('matte', 'Roughness', 0.6), ('first', 'IOR', 1.4), ('matte', 'Roughness', 0.7)):
+    sheets[name].inputs[input].default_value, exporter.requests = value, io.BytesIO()
+    (altered := bpy.data.materials[name + ' sheet']).update_tag()
+    exporter.start(updated(bpy.context.evaluated_depsgraph_get(), altered, is_updated_geometry=False,
+        is_updated_transform=False), True)
+    heard, piped, whole = carried(), exporter.requests.getvalue(), exported(manifold=1).requests.getvalue()
+    first = numpy.float32(sheets['first'].inputs['IOR'].default_value).view('I')
+    assert piped[:4] == struct.pack('<I', flex.STEPS) and aims(piped) == aims(whole) == [[flex.CODES['SUNWARD'], first,
+        0, 0]], ('aim past bumped glass after a change', name, value, aims(piped), aims(whole))
+    assert heard == carried() and len(heard) == 2, ('bumped glasses named after a change', name, value, heard)
 bpy.context.window.scene = scene
 # Mips: a diffuse plane of a checker of single texels, 1024 a side over 100 units, under a sky of one, seen 10 degrees
 # below the horizon from a unit above at 4 samples. Its far rows, where a pixel spans tens of texels, read its base
