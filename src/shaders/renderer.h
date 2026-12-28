@@ -30,7 +30,7 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
     FILM, PASSED, ROUGH_DIFFUSE, VEILED, SUBSURFACE, OCCLUSION, THIN, FOG_SKY,
-    UNSEEN, RELIEF, SHADOWLESS, DEEP, MAPPED_CASTER, SUNWARD, LAMP_POINT, LAYERED };
+    UNSEEN, RELIEF, SHADOWLESS, DEEP, MAPPED_CASTER, SUNWARD, LAMP_POINT, LAYERED, AIMED_LAMP };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera; PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen
 // of the Sheen BSDF's Ashikhmin distribution, TOON a toon lobe; SELECT, per channel, the second value where the first
@@ -72,6 +72,8 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
 // CUDA hand on for it alone; renderer.slang always does
 // SUNWARD, which no program takes, a scene with glass of a bent normal whose caustics are asked for but left to paths,
 // under a mapped sky: fog's paths aim at its sun through that glass; its texel the glass's IOR, as a float's bits
+// AIMED_LAMP, which no program takes, a scene with a lamp of size 0, whose shadows are those of its ball's center but
+// where it is traced bidirectionally
 // LAYERED what a surface's own coat and sheen pass of its emission toward the incoming direction, by FlexKernels
 struct Op { unsigned code; union { float3 value; struct { unsigned texel, width, height; }; }; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
@@ -179,8 +181,8 @@ constexpr unsigned SHADOWS = 1, MANIFOLD_CASTER = 64, SOLID = 128, MAPPED = 256,
 constexpr unsigned BLOCKERS = 4; // Visibility bit of instances whose every triangle blocks shadow rays
 // Bits 10 to 13 of opaque mark an object hidden from diffuse, glossy, transmitted and volume scattered rays, whose
 // visibility bits, from KINDS on in that order, its instance lacks, having VEILS; bit 14 one of an open mesh,
-// which no ray starts within but in its volume
-constexpr unsigned VEIL = 1024, KINDS = 8, VEILS = 128, OPENED = 16384;
+// which no ray starts within but in its volume; on a lamp, which has no mesh, one of size 0, aimed at its ball's center
+constexpr unsigned VEIL = 1024, KINDS = 8, VEILS = 128, OPENED = 16384, AIMED = 16384;
 struct Material { float emitted; unsigned program, hidden, opaque, emission; };
 // A closure of a hit as the walk weighs it: its material and its weight there
 struct ClosureSlot { BSDFMaterial material; float weight; };
