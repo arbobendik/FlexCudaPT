@@ -4384,6 +4384,62 @@ def volumed():  # Volume objects
         assigned.inputs['Material'].default_value = material
         piped.append(exported().requests.getvalue())
     assert piped[0] == piped[1] == piped[2], ('default volume', [len(bytes) for bytes in piped])
+    # Of a density typed in, no grid read, it is nothing, as Blender's, which bounds a volume object by the grids its
+    # material reads: exported as of density 0, byte for byte
+    unread = bpy.data.materials.new('grid unread')
+    unread.node_tree.nodes.remove(unread.node_tree.nodes['Principled BSDF'])
+    fog = unread.node_tree.nodes.new('ShaderNodeVolumeAbsorption')
+    fog.inputs['Color'].default_value = 0, 0, 0, 1
+    unread.node_tree.links.new(fog.outputs[0], unread.node_tree.nodes['Material Output'].inputs['Volume'])
+    assigned.inputs['Material'].default_value, piped = unread, []
+    for fog.inputs['Density'].default_value in (0, 0.3): piped.append(exported().requests.getvalue())
+    assert piped[0] == piped[1], ('unread grid', [len(bytes) for bytes in piped])
+    # Nor is a Principled Volume of density 0, which reads its grids at no point, however it glows; a fog of a typed
+    # density whose asymmetry alone reads the grid is one
+    glowing = bpy.data.materials.new('grid glowing')
+    glowing.node_tree.nodes.remove(glowing.node_tree.nodes['Principled BSDF'])
+    ends, lit = glowing.node_tree.nodes['Material Output'].inputs['Volume'], glowing.node_tree.nodes.new(
+        'ShaderNodeVolumePrincipled')
+    lit.inputs['Density'].default_value, assigned.inputs['Material'].default_value = 0, glowing
+    for lit.inputs['Emission Strength'].default_value in (0, 1):
+        glowing.node_tree.links.new(lit.outputs[0], ends)
+        piped.append(exported().requests.getvalue())
+    (none := glowing.node_tree.nodes.new('ShaderNodeValue').outputs[0]).default_value = 0  # By a link, too
+    glowing.node_tree.links.new(none, lit.inputs['Density'])
+    assert piped[2] == piped[3] == exported().requests.getvalue(), ('unread grid glowing', [len(bytes) for bytes in
+        piped])
+    lit = glowing.node_tree.nodes.new('ShaderNodeVolumeScatter')
+    (by_grid := glowing.node_tree.nodes.new('ShaderNodeAttribute')).attribute_name = 'density'
+    glowing.node_tree.links.new(lit.outputs[0], ends)
+    glowing.node_tree.links.new(by_grid.outputs['Fac'], lit.inputs['Anisotropy'])
+    for lit.inputs['Density'].default_value in (0, 0.3): piped.append(exported().requests.getvalue())
+    assert piped[4] != piped[5], ('grid of the asymmetry', [len(bytes) for bytes in piped])
+    # Of two materials of one object the first is drawn where the second alone reads the grid, as Blender's: a grid of
+    # a file, as an object out of geometry nodes keeps one
+    path, whole = os.path.join(bpy.app.tempdir, 'grid pair.vdb'), plain.evaluated_get(
+        bpy.context.evaluated_depsgraph_get()).data
+    whole.grids.load(), whole.grids.save(filepath=path)
+    alone.collection.objects.link(pair := bpy.data.objects.new('grid pair', bpy.data.volumes.new('grid pair')))
+    pair.data.filepath, plain.hide_render = path, True
+    for material in (unread, glowing): pair.data.materials.append(material)  # The latter reads it by its asymmetry
+    for fog.inputs['Density'].default_value in (0, 0.3): piped.append(exported().requests.getvalue())
+    assert piped[6] != piped[7], ('grid of the second material', [len(bytes) for bytes in piped])
+    bpy.data.objects.remove(pair)
+    plain.hide_render = False
+    assigned.inputs['Material'].default_value = unread
+    # In an open viewport it comes and goes with the grid's read, all exported each time as in a viewport opened anew
+    made_of, sent = unread.node_tree, []
+    (named := made_of.nodes.new('ShaderNodeAttribute')).attribute_name = 'density'
+    watched = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0, manifold=0)
+    watched.start = lambda graph, *_: Viewport.engine.start(watched, graph, True)
+    watched.start(bpy.context.evaluated_depsgraph_get())
+    for change in (lambda: made_of.links.new(named.outputs['Fac'], fog.inputs['Density']),
+            lambda: made_of.links.remove(fog.inputs['Density'].links[0])):
+        watched.requests = io.BytesIO()
+        updating(lambda _, graph: watched.start(graph), change)
+        sent.append(watched.requests.getvalue())
+        assert sent[-1] == exported().requests.getvalue(), ('unread grid in a viewport', len(sent), len(sent[-1]))
+    assert sent[0] != piped[1] == sent[1], ('unread grid in a viewport', [len(bytes) for bytes in (*piped, *sent)])
     bpy.context.window.scene = made
     evaluated = volume.evaluated_get(bpy.context.evaluated_depsgraph_get())
     # The render's 32^3 grid's bounds, half a voxel of 2 / 31 past its outermost centres at ±1, not the viewport's 8^3
@@ -4583,7 +4639,7 @@ def volumed():  # Volume objects
 volumed()
 # A volume object's density and emission count per unit of its Space. Object, the default: of the object's own, divided
 # by |M (1, 1, 1)| / sqrt(3) of its matrix M, the root of the mean of its scales' squares, along any ray; World: as set.
-# A cube of 0.2 over [-1, 1]^3 and half a voxel past it at 32^3, reading no grid, whose density falls off in that half,
+# A cube of 0.2 times its grid's 1 over [-1, 1]^3 at 32^3, which falls off past it as if half a voxel stood full there,
 # emitting 0.1 red per unit, seen straight down against a white sky: it passes T = exp(-0.2 x its depth in the world /
 # that), its red with 0.5 (1 - T) of its own light
 def volume_spaces():
@@ -4609,7 +4665,7 @@ def volume_spaces():
     glowing = nodes.new('ShaderNodeVolumePrincipled')
     glowing.inputs['Color'].default_value, glowing.inputs['Density'].default_value = (0, 0, 0, 1), 0.2
     glowing.inputs['Emission Color'].default_value = 1, 0, 0, 1
-    glowing.inputs['Emission Strength'].default_value, glowing.inputs['Density Attribute'].default_value = 0.1, ''
+    glowing.inputs['Emission Strength'].default_value = 0.1  # Its density times the grid of that name, as it comes
     material.node_tree.links.new(glowing.outputs[0], nodes['Material Output'].inputs['Volume'])
     assert volume.data.render.space == 'OBJECT', 'volume space by default'
     was, wrong = preferences.device, []
