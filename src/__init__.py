@@ -3209,11 +3209,12 @@ def resolve(socket, groups=()):
         # Transmitting and refracting by the share of the energy not metallic, as Cycles' shaders mix it. A volume
         # shader's Alpha is its Draine phase's α, which covers nothing
         alpha = 1 if hasattr(node, 'phase') else get('Alpha', 1)
-        # Its emission toward the view, by what its own coat and sheen pass, both over it; seen from within, neither is
+        # Its emission toward the view, by what its own coat and sheen pass, both over it; seen from within, neither is.
+        # It crosses the coat once, whose tint is of light in and out, as OpenPBR has coat_color, which Blender names
         glow, weight = ('MULTIPLY', ('MULTIPLY', emissive, strength), alpha), get('Coat Weight')
         if (nonzero(weight) or sheen) and nonzero(fold(glow)):
             passed = ('LAYERED', get('Normal'), vector(weight, get('Coat Roughness'), get('Coat IOR')),
-                get('Coat Tint'), get('Coat Normal'), sheen and sheen[1], get('Sheen Roughness'))
+                COMPOSITES['SQRT'](get('Coat Tint')), get('Coat Normal'), sheen and sheen[1], get('Sheen Roughness'))
             if nonzero(inner := fold(('MULTIPLY', transparency, solid))):
                 passed = 'SELECT', ('MULTIPLY', ('BACKFACING',), ('LESS_THAN', 0, inner)), 1, passed
             glow = 'MULTIPLY', glow, passed
