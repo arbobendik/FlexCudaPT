@@ -807,10 +807,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         CHECK(optixProgramGroupCreate(context, &sample, 1, &groupOptions, nullptr, nullptr, &b.groups[5]));
         sample.callables.entryFunctionNameDC = "__direct_callable__bdpt_sample";
         CHECK(optixProgramGroupCreate(context, &sample, 1, &groupOptions, nullptr, nullptr, &b.groups[6]));
-        sample.callables.entryFunctionNameDC = "__direct_callable__bdpt_lit";
-        CHECK(optixProgramGroupCreate(context, &sample, 1, &groupOptions, nullptr, nullptr, &b.groups[7]));
-        sample.callables.entryFunctionNameDC = "__direct_callable__bdpt_joined";
-        CHECK(optixProgramGroupCreate(context, &sample, 1, &groupOptions, nullptr, nullptr, &b.groups[8]));
+        stepCallable(MANIFOLD, "__direct_callable__bdpt_lit", tier.params, b.module, b.groups[7]);
+        stepCallable(MANIFOLD, "__direct_callable__bdpt_joined", tier.params, b.module, b.groups[8]);
         smsCallable(tier.params, b.module, b.groups[9]);
         refoundCallable(tier.params, b.module, b.groups[10]);
         apartCallable(tier.params, b.module, b.apart);

@@ -2056,6 +2056,7 @@ extern "C" __device__ void __direct_callable__bdpt_sample(const Param<0, decltyp
     const Param<6, decltype(bdpt_sample_hook)>::type* start, float hero, unsigned* parts, float3* color) {
     bdpt_sample_hook(*dom, seed, last, share, count, lights, *start, hero, parts, color);
 }
+#if !defined(NATIVE) || defined(CASTERS) // Called in scenes with casters alone (adapter.cuh)
 extern "C" __device__ float3 __direct_callable__bdpt_lit(Param<0, decltype(bdpt_lit_hook)>::type joining, float dvc,
     float hero, float share, unsigned passing, unsigned last) {
     return bdpt_lit_hook(joining, dvc, hero, share, passing != 0, last);
@@ -2065,6 +2066,7 @@ extern "C" __device__ float3 __direct_callable__bdpt_joined(Param<0, decltype(bd
     float dvcm, float dvc, float hero, unsigned limits) {
     return bdpt_joined_hook(joining, y, index, start, dvcm, dvc, hero, limits);
 }
+#endif
 extern "C" __device__ void __direct_callable__bdpt(uint3 index) { bdpt_hook(index); }
 extern "C" __global__ void __raygen__bdpt() { optixDirectCall<void, uint3>(0, optixGetLaunchIndex()); }
 #else

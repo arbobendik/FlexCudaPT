@@ -930,14 +930,17 @@ template <class D, class L, class S> static __device__ void fcptBdptSample(const
     optixDirectCall<void, const D*, unsigned, unsigned, float, unsigned, L*, const S*, float, unsigned*, float3*>(
         2, &dom, seed, last, share, count, lights, &start, hero, parts, color);
 }
-// The camera phase's light samples and its joins, called by it (slots 3 and 4)
+// The camera phase's light samples and its joins, called by it (slots 3 and 4) so that their stacks share that of SMS's
+// solver; a scene without casters has none and is faster with them in place
 template <class J> static __device__ float3 fcptBdptLit(J* joining, float dvc, float hero, float share, bool passing,
     unsigned last) {
+    if (!used(MANIFOLD)) return bdpt_lit_hook(joining, dvc, hero, share, passing, last);
     return optixDirectCall<float3, J*, float, float, float, unsigned, unsigned>(3, joining, dvc, hero, share, passing,
         last);
 }
 template <class J, class V, class S> static __device__ float3 fcptBdptJoined(J* joining, V* y, unsigned index, S* start,
     float dvcm, float dvc, float hero, unsigned limits) {
+    if (!used(MANIFOLD)) return bdpt_joined_hook(joining, y, index, start, dvcm, dvc, hero, limits);
     return optixDirectCall<float3, J*, V*, unsigned, S*, float, float, float, unsigned>(4, joining, y, index, start,
         dvcm, dvc, hero, limits);
 }
