@@ -1975,14 +1975,16 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // wave module compiled: begun when forced, or when the switch asks, on a tier final for now, special or
             // native; the view regenerating meanwhile. The switch's trial: waves, regenerating launches, waves,
             // regenerating launches, each sample timed, then the faster. Where light parts past dispersive glass, every fourth
-            // sample walks a part more, so each way is timed over all four
-            const unsigned steps = parted ? 8 : 4, least = parted && !restir ? 24 : 12;
+            // sample walks a part more, so each way is timed over all four, by regenerating launches within 33 samples
+            const unsigned steps = parted ? 8 : 4, least = parted && !restir ? 33 : 12;
             const bool compiledRegen = regenerating && current->regenModule && compiled(current->regenModule);
             const bool canWave = compiledRegen || (waveEligible && restir && (current == special || (current == native && !native->wavePtx.empty())));
-            const bool ready = waveAuto && !interactive && canWave && (current == special || current == native) && (trial.warm
-                || samples - done >= least); // Asked only with the samples for it: a wave, half the steps each, four at a time
-            if (ready && (trial.tier != current || trial.width != view.width || trial.height != view.height || trial.restir != restir))
-                trial = {current, view.width, view.height, restir}, unfit = false;
+            const bool same = trial.tier == current && trial.width == view.width && trial.height == view.height
+                && trial.restir == restir; // This view's own trial, which goes on whatever is left
+            const bool ready = waveAuto && !interactive && canWave && (current == special || current == native) && (same
+                && trial.warm || samples - done >= least); // Asked only with the samples for it: a wave, half the steps
+            // each, four at a time
+            if (ready && !same) trial = {current, view.width, view.height, restir}, unfit = false;
             // A short render of a view whose trial a render of it before ended on this set: its choice, no trial again
             const auto trialled = [&] { return viewKey(true) + (restir ? "r" : "-") + std::to_string(view.width) + "x"
                 + std::to_string(view.height) + '.'; }; // Ended, as 128 begins 1280

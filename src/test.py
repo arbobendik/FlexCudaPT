@@ -13716,6 +13716,35 @@ def parted():
     scene, preferences.device = kept, device
     bpy.context.window.scene = scene
 parted()
+# Such a view tries waves only where the samples left let the trial end, 29 to 33 by where it begins, by turns with
+# regenerating launches: of 28 samples, in which none ends, and of 32, in which one begun late doesn't, it begins none,
+# though views of 64 before and after, each of another size, for a trial of its own, show the wave module there
+def trials_ended():
+    global scene
+    kept, device, was, told = scene, preferences.device, flex.Flex.answer, []
+    def answered(self, *args, **named):  # Each answer's samples waved
+        result = was(self, *args, **named)
+        told.append(self.waved)
+        return result
+    scene, preferences.device, flex.Flex.answer = opened('trials', sky=(1, 1, 1)), 'OPTIX', answered
+    scene.camera, scene.flex_restir, scene.flex_denoise = add(bpy.data.cameras.new('trials'), (0, 0, 4)), False, False
+    ball = shape('trials ball', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=64, v_segments=32, radius=1),
+        (0, 0, 0))
+    for name, value in (('Transmission Weight', 1), ('Roughness', 0), ('Transmission Dispersion Scale', 1)):
+        ball.inputs[name].default_value = value
+    os.environ['FLEX_NATIVE_ANEW'], scene.render.use_persistent_data, began, tries = '1', True, time.time(), [0]
+    while not tries[0] or not tries[-1]:
+        assert time.time() - began < 180, ('trials of waves', tries)
+        tries.clear()
+        for size, scene.flex_samples in ((40, 64), (48, 28), (56, 32), (60, 64)):
+            scene.render.resolution_x = scene.render.resolution_y = size
+            render(size=size), tries.append(told[-1])
+    print('TRIALS', tries, 'samples waved of 64, 28, 32 and 64', flush=True)
+    del os.environ['FLEX_NATIVE_ANEW']
+    scene.render.use_persistent_data, flex.Flex.answer, scene, preferences.device = False, was, kept, device
+    bpy.context.window.scene = scene
+    assert not tries[1] and not tries[2], ('a trial of waves begun with too few samples left to end it', tries)
+trials_ended()
 
 # A final render's Depth pass, as Blender defines it: over a floor 4 below the camera its depth along the view at every
 # pixel, not its distance, but for a panoramic camera; 1e10 past the floor's edge; the depth of a pane 1 nearer from the
