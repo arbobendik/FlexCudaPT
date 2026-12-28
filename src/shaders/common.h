@@ -3,6 +3,7 @@
 #ifdef __CUDACC__
 #define SH_FN __device__
 #define SH_INLINE static __device__ __forceinline__
+#define SH_LOCAL static __device__
 #define SH_U32 unsigned
 #define SH_F2(x, y) make_float2(x, y)
 #define SH_F3(x, y, z) make_float3(x, y, z)
@@ -41,12 +42,15 @@
 #define SH_UNSET // Slang takes no variable read before it may be set
 #define SH_NEW(T, ...) T{__VA_ARGS__}
 #define SH_HOOK(cuda, slang) fcpt##cuda // Of FlexKernels' scene
+#define SH_HELD const Scene& scene = hookScene(); // Which Vulkan's holds
+#define SH_MATERIAL Material&
 #define NO_MEDIUM Medium{}
 #define NO_HIT Hit{NONE}
 #define POW32 4294967296.0f
 #else
 #define SH_FN
 #define SH_INLINE
+#define SH_LOCAL
 #define SH_U32 uint
 #define SH_F2(x, y) float2(x, y)
 #define SH_F3(x, y, z) float3(x, y, z)
@@ -85,6 +89,8 @@
 #define SH_UNSET = float3(0)
 #define SH_NEW(T, ...) T(__VA_ARGS__)
 #define SH_HOOK(cuda, slang) slang
+#define SH_HELD
+#define SH_MATERIAL SceneMaterial
 #define NO_HIT Hit(NONE, NONE, float2(0, 0))
 #endif
 
