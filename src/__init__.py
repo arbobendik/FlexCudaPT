@@ -1977,8 +1977,9 @@ def gamma(node, inputs, index):
     return mix(raised, 1, ('SUBTRACT', 1, ('LESS_THAN', 0, absolute(inputs[1])))) if varies else raised
 
 # Of a light falloff node: its strength by the ray's length to the power of the output's index, smoothed toward the
-# ray's start; by no ray (the lights pass's), a unit away, where every output is its strength
+# ray's start; by no ray (the lights pass's), a unit away, where every output is its strength; without an end that alone
 def light_falloff(node, inputs, index):
+    if SIDE['length'] == FLT_MAX: return inputs[0]
     distance = mix(1, RAY_LENGTH, ('LESS_THAN', 0, RAY_LENGTH))
     (strength, smooth), squared = inputs, ('MULTIPLY', distance, distance)
     strength = ('MULTIPLY', strength, ('POWER', distance, index)) if index else strength
@@ -2141,7 +2142,7 @@ NODES = {'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs
         node.attribute_name in mesh.color_attributes for mesh in bpy.data.meshes) else resolve(node.outputs[index]),
     'VOLUME_INFO': lambda node, inputs, index: grid(('color', 'density', 'flame', 'temperature')[index],  # A fluid
         'color' if index == 0 else 'float') or 0,  # domain's grids by name; 0 elsewhere
-    'LIGHT_PATH': lambda node, inputs, index: {8: RAY_LENGTH, 9: RAY_DEPTH, 12: RAY_PASSES}.get(index) or (
+    'LIGHT_PATH': lambda node, inputs, index: {8: SIDE['length'], 9: RAY_DEPTH, 12: RAY_PASSES}.get(index) or (
         ('LIGHT_PATH', index) if index in (0, 1, 2, 3, 5, 6) else resolve(node.outputs[index])),
     'TEX_NOISE': noise, 'TEX_WHITE_NOISE': white_noise, 'TEX_GRADIENT': gradient, 'TEX_CHECKER': checker,
     'TEX_WAVE': wave, 'TEX_VORONOI': voronoi, 'TEX_MAGIC': magic, 'TEX_BRICK': brick,
@@ -2266,6 +2267,7 @@ INTS = {'assign': lambda a: a, 'add': int.__add__, 'sub': int.__sub__, 'mul': in
     'eq': int.__eq__, 'neq': int.__ne__}  # On constants alone, as C's
 TRIPLES = ('color', 'point', 'vector', 'normal')
 FLT_MIN = 1.1754944e-38  # OSL's logarithms clamp their argument up to it
+FLT_MAX = 3.4028235e38  # The length of a ray without an end, to a sun or the world, as Cycles'
 PROGRAMS = {}  # Of each Script node met in an export, by its pointer, its bytecode's program: compiled once an export
 LOOPS = 1024  # Iterations a loop unrolls at most
 DEPTH = 200  # Steps a script's output may lie deep, the exporter's walks of expressions recursing per step
@@ -2425,7 +2427,8 @@ def depth(values, stacked=False):  # Of the values, the deepest step's depth fro
 def translated(node, inputs, scope=None):  # Of a Script node, its outputs by name as expressions of its inputs: its
     # main code run on expressions in order, its globals and attributes those of the scope (else a shading point's);
     # what that cannot express is refused by name
-    globals_, attributes = scope or (GLOBALS, {**ATTRIBUTES, 'NDC': upright(ATTRIBUTES['NDC'], 1)})
+    globals_, attributes = scope or (GLOBALS, {**ATTRIBUTES, 'NDC': upright(ATTRIBUTES['NDC'], 1),
+        'path:ray_length': SIDE['length']})
     if node.as_pointer() not in PROGRAMS: PROGRAMS[node.as_pointer()] = program(oso(node))
     symbols, steps, first = PROGRAMS[node.as_pointer()]
     def refused(what):
@@ -3479,8 +3482,15 @@ def weighed(closures):
     return closures
 
 # Whether resolve() resolves a material's Volume socket, where volume shaders emit; what it reads by name;
-# the groups around the node it makes the value of; and a thin sheet's weighted closures, as resolve() tells closures()
-SIDE = {'volume': False, 'reads': {}, 'groups': (), 'distance': 10, 'film': False, 'parts': None, 'cleared': set()}
+# the groups around the node it makes the value of; a thin sheet's weighted closures, as resolve() tells closures(); and
+# the length of the ray
+SIDE = {'volume': False, 'reads': {}, 'groups': (), 'distance': 10, 'film': False, 'parts': None, 'cleared': set(),
+    'length': RAY_LENGTH}
+def endless(socket):  # A sun's or the world's surface, by rays without an end
+    SIDE['length'] = FLT_MAX
+    surface = resolve(socket)
+    SIDE['length'] = RAY_LENGTH
+    return surface
 def sealed():
     SEALING['asked'] = True
     return SEALING['closed']
@@ -4692,7 +4702,7 @@ class Flex(bpy.types.RenderEngine):
         SIDE['volume'] = False
         suns = [sun for node in (output.id_data.nodes if output else ()) if node.type == 'TEX_SKY'  # Its skies' suns'
             and node.sky_type == 'MULTIPLE_SCATTERING' and node.sun_disc  # discs, lamps
-            and (sun := scattered_sun(node, resolve(output.inputs['Surface'])[4]))]
+            and (sun := scattered_sun(node, endless(output.inputs['Surface'])[4]))]
         swung = []  # The lamps moved whose programs hold their axis or area, whose steps go after the update of moves
         lights, lit, named = [], [], []  # Per point, spot or area light its rows, as renderer.h lists them, its
         # material and its object's full name and instance
@@ -4950,7 +4960,8 @@ class Flex(bpy.types.RenderEngine):
                     * (numpy.array(light.temperature_color) if light.use_temperature else 1)
                 if light.use_nodes and light.node_tree and known(light.node_tree) and (out :=
                     light.node_tree.get_output_node('CYCLES')):  # By its nodes, as Cycles', unless one is unknown
-                    emission = 'MULTIPLY', emission, resolve(out.inputs['Surface'])[4]
+                    emission = 'MULTIPLY', emission, (endless if light.type == 'SUN' else resolve)(
+                        out.inputs['Surface'])[4]
                 # Its nodes' transforms between object and world by its matrix, which its program holds as constants
                 axial = any(e[0] == 'TRANSFORM' and e[2] < 6 for e in walked([emission]))
                 emission = axed(emission, instance.matrix_world, {})
@@ -5123,7 +5134,7 @@ class Flex(bpy.types.RenderEngine):
                 view_layer=getattr(depsgraph, 'view_layer', None)), keeping, frame)
             return
         if shaded and lights != self.lights: return self.start(depsgraph, keeping, frame)  # Lights anew
-        surface = resolve(output.inputs['Surface']) if output else BLACK
+        surface = endless(output.inputs['Surface']) if output else BLACK
         # The grid the world bakes over: its largest Environment Texture's, else 1024 x 512; none where its emission is
         # the same every way or its light is not sampled
         sizes = [tuple(node.image.size) for node in output.id_data.nodes if node.type == 'TEX_ENVIRONMENT'
