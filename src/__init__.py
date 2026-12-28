@@ -139,7 +139,8 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'FILM': None, 'PASSED': None,
     'ROUGH_DIFFUSE': lambda roughness: roughness, 'VEILED': None, 'SUBSURFACE': lambda g: g, 'OCCLUSION': None,
     'THIN': lambda k: k, 'FOG_SKY': None, 'UNSEEN': None, 'RELIEF': None,
-    'SHADOWLESS': None, 'DEEP': None, 'MAPPED_CASTER': None, 'SUNWARD': None, 'LAMP_POINT': None, 'LAYERED': None}
+    'SHADOWLESS': None, 'DEEP': None, 'MAPPED_CASTER': None, 'SUNWARD': None, 'LAMP_POINT': None, 'LAYERED': None,
+    'VIEWED': None}
 NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT',
@@ -3759,7 +3760,8 @@ def light_rays(count): return max(64, min(count, 1 << 29) // 64 * 64)
 # the viewport denoises every result, with DLSS at its Upscale Mode where it runs, else not at all, as Cycles, which
 # DLSS does from 32 x 32; then whether it traces bidirectionally, as asked (ask() decides against the scene,
 # unidirectional()), whether the film is transparent, giving the passes of a render's view layer 1 and the bits of
-# the alpha from which on they tell a surface, the bounces of its light rays, at most the scene's Total bounces
+# the alpha from which on they tell a surface, bit 31 for the Emission pass among them, the bounces of its light rays,
+# at most the scene's Total bounces
 def settings(scene, viewport, device, width, height, layer=None):
     q = quality(scene, viewport)
     chosen = viewport and scene.flex_preview_denoiser == 'DLSS'
@@ -3768,8 +3770,9 @@ def settings(scene, viewport, device, width, height, layer=None):
     return q.restir, q.decorrelation, q.neighbors, bounces, q.paths, (device == 'OPTIX') * q.denoise * (
         0 if chosen and not upscaled else 1 + viewport + upscaled), 1 << q.noise_size.bit_length() - 1, *limits, \
         q.manifold * q.manifold_guesses, q.light_paths and 1 | light_rays(q.light_path_count) << 2, \
-        scene.render.film_transparent, 1 + struct.unpack('I', struct.pack('f', layer.pass_alpha_threshold))[0] if any(
-        getattr(layer, name, False) for name in PASSES) else 0, min(q.light_bounces, bounces), [*UPSCALES].index(
+        scene.render.film_transparent, layer.use_pass_emit << 31 | 1 + struct.unpack('I', struct.pack('f',
+        layer.pass_alpha_threshold))[0] if any(getattr(layer, name, False) for name in PASSES) else 0, \
+        min(q.light_bounces, bounces), [*UPSCALES].index(
         scene.flex_preview_denoising_upscale_quality) if upscaled else 0, width, height
 
 # What bidirectional tracing cannot trace as path tracing does, where a scene has it, path tracing then traced in its
@@ -5369,6 +5372,7 @@ class Flex(bpy.types.RenderEngine):
             ('LAMP', lights), ('LAMP_POINT', pointed), ('CAMERA_MEDIUM', media or box), ('DENSE', media or box),
             ('MANIFOLD', casting), ('FILM', depsgraph.scene.render.film_transparent),
             ('PASSED', depsgraph.mode == 'RENDER' and any(getattr(depsgraph.view_layer, p) for p in PASSES)),
+            ('VIEWED', depsgraph.mode == 'RENDER' and depsgraph.view_layer.use_pass_emit),
             # An object hidden from shadow rays alone still hides a mapped sky from a glossy lobe's light sample, and a
             # light from a caustic's; past those a scene of such pays for no mark
             ('VEILED', veiled or unshadowed and grid[0]),

@@ -1645,6 +1645,9 @@ assert flex.settings(split, False, 'OPTIX', 64, 64)[14] and flex.settings(split,
 split.view_layers[0].use_pass_z, split.view_layers[0].pass_alpha_threshold = True, 0.25
 assert flex.settings(split, False, 'OPTIX', 64, 64, split.view_layers[0])[15] == 0x3e800001 and not flex.settings(split,
     True, 'OPTIX', 64, 64)[15], 'passes of a render alone'
+split.view_layers[0].use_pass_emit = True
+assert flex.settings(split, False, 'OPTIX', 64, 64, split.view_layers[0])[15] == 0xbe800001, 'Emission told from Depth'
+split.view_layers[0].use_pass_emit = False
 split.flex_manifold_guesses = 3
 assert flex.settings(split, False, 'OPTIX', 64, 64)[12] == 3, 'caustics by three starting guesses'
 for viewport, prefix in ((True, 'flex_preview_'), (False, 'flex_')):
@@ -14035,6 +14038,9 @@ def glowing():
                 # 1 - 0.75 (1 + 0.5 + 0.25) / 3 = 0.5625, over the layer's threshold, lies 2 below
             assert numpy.allclose(both, seen, 1e-3) and abs(depth / 2 - 1) < 1e-4, ('Depth beside',
                 preferences.device, tag, both, depth)
+            none, alone, far = told(False, True)  # Whose program sums no Emission: the same picture and Depth
+            assert none is None and numpy.allclose(alone, picture, 1e-5) and far == depth, ('Depth alone',
+                preferences.device, tag, none, alone, picture, far, depth)
             pane.hide_render = block.hide_render = True
             lamp.hide_render, background.default_value, floor.inputs['Emission Strength'].default_value = False, 0, 0
             floor.inputs['Base Color'].default_value, floor.inputs['Specular IOR Level'].default_value = (0, 0, 0, 1), 0

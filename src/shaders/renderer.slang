@@ -29,7 +29,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
     FILM, PASSED, ROUGH_DIFFUSE, VEILED, SUBSURFACE, OCCLUSION, THIN, FOG_SKY,
-    UNSEEN, RELIEF, SHADOWLESS, DEEP, MAPPED_CASTER, SUNWARD, LAMP_POINT, LAYERED };
+    UNSEEN, RELIEF, SHADOWLESS, DEEP, MAPPED_CASTER, SUNWARD, LAMP_POINT, LAYERED, VIEWED };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -48,6 +48,8 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
 // a pixel (a request switching it recompiles);
 // PASSED, which no program takes, a render giving passes beside its picture, four numbers a pixel between the sums and a
 // transparent film's;
+// VIEWED, which no program takes, a render giving the Emission pass, whose light its walk sums apart; without it one
+// giving Depth alone sums none;
 // ROUGH_DIFFUSE the diffuse's roughness, beside the specular's in its slot;
 // SUBSURFACE the mark of a medium of subsurface scattering, on its phase;
 // OCCLUSION the share of rays about a normal that leave the hit for a distance unblocked, by its own object alone where
@@ -1882,7 +1884,7 @@ struct VkScene : IScene {
         return true;
     }
     [ForceInline] bool manifoldUsed() { return used(MANIFOLD); }
-    [ForceInline] bool passUsed() { return used(PASSED); }
+    [ForceInline] bool passUsed() { return used(VIEWED); }
     float3x3 worldNormals(uint instance_index, uint triangle_index) {
         const Corners normal = cornerNormals(scene.normals, scene.instances[instance_index], triangle_index);
         return float3x3(normal[0], normal[1], normal[2]);
