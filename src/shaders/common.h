@@ -483,6 +483,6 @@ SH_INLINE float3 transform(SH_SCENE scene, float3 v, int mode, SH_CREF(Info) inf
 // The marks a program runs no step for, told by its materials alone
 #define IDLE_CASES \
     CASE(SPECULAR) break; CASE(TRANSLUCENT) break; CASE(SHEEN) break; CASE(ANISOTROPIC) break; CASE(PHASE) break; \
-    CASE(VELVET) break; CASE(TOON) break; CASE(DISPERSION) break; CASE(COAT) break; CASE(SUBSURFACE) break; \
-    CASE(DENSE) break; CASE(ROUGH_GLASS) break; CASE(METAL) break; CASE(MIXED_METAL) break; \
+    CASE(VELVET) break; CASE(TOON) break; CASE(DISPERSION) break; CASE(COAT) break; CASE(COAT_TINT) break; \
+    CASE(SUBSURFACE) break; CASE(DENSE) break; CASE(ROUGH_GLASS) break; CASE(METAL) break; CASE(MIXED_METAL) break; \
     CASE(RAY_LENGTH) break; CASE(CLOSURES) break;
