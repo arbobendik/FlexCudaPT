@@ -323,6 +323,12 @@ SH_FN float3 world(SH_CREF(Camera) c, float3 d) {
 SH_FN float3 local(SH_CREF(Camera) c, float3 d) {
     return SH_F3(dot(d, normalize(cross(c.y, c.x))), -dot(d, normalize(c.x)), dot(d, normalize(c.y)));
 }
+// A panorama's point of its lens from its center: aperture()'s across its ray d, x toward the camera's forward, as
+// Blender has it, which a ray along forward has no side toward
+SH_FN float3 lensPoint(SH_CREF(Camera) c, float3 d, float2 point) {
+    const float3 y = cross(d, normalize(cross(c.y, c.x))), side = y * (1 / SH_MAX(length(y), 1e-30f));
+    return cross(side, d) * point.x + side * point.y;
+}
 // The angle a pixel at u, v spans: the chord to the farther of its next pixels' directions, du and dv on
 SH_FN float spread(SH_CREF(Projection) p, float u, float v, float du, float dv) {
     const float3 d = normalize(panorama(p, u, v));
