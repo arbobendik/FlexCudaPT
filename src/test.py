@@ -2729,17 +2729,52 @@ def stepped(piped):  # The steps of a scene or of an update of them
     steps = numpy.frombuffer(piped, '<u4', 4 * count, head).reshape(-1, 4).copy()
     steps[(steps[:, 0] == 0) & (steps[:, 2] == 0), 3] = 0  # A list of no tiles, which a scene alone flags the bakes'
     return steps
-exporter = exported()
-exporter.start = lambda *given: Viewport.engine.start(exporter, *given)
-for changed, value in (('the group', 1.3), (('first', 'Metallic'), 3.5), (('first', 'Metallic'), 4.5), ('the group', 1.2),
-        (('second', 'Metallic'), 3.5), (('third', 'Metallic'), 4.5), (('first', 'Metallic'), 3.5)):
-    owned[changed].default_value, exporter.requests, found = value, io.BytesIO(), []
+def baked(exporter, held):  # What the texture of each bake holds by the exporter's last request, by its first texel:
+    # the steps it was last baked by, and what the tables they read held then
+    piped = exporter.requests.getvalue()
+    steps, tables = stepped(piped), {}
+    if piped[:4] == struct.pack('<I', flex.SCENE):
+        held.clear()
+        tables = {entry[0]: numpy.array(flex.table(flex.SOURCES[key]), '<f4').tobytes() for key, entry in
+            exporter.shape[2].items() if isinstance(key, bpy.types.Node)}
+        run = [k + 2 for k in range(len(steps) - 1) if not steps[k:k + 2, 0].any() and steps[k + 1, 1] >= exporter.piped
+            and steps[k + 1, 2:].all()]
+    else:
+        at = 8 + 16 * len(steps)
+        while (place := struct.unpack('<2I', piped[at:at + 8])) != (0, 0):
+            tables[place[0] & 2 ** 31 - 1] = piped[at + 8:at + 8 + 16 * place[1]]
+            at += 8 + 16 * place[1]
+        at += 8
+        while struct.unpack('<I', piped[at:at + 4])[0] < 2 ** 32 - 1: at += 8  # The light power hints
+        run = struct.unpack_from(f'<{struct.unpack_from("<I", piped, at + 8)[0]}I', piped, at + 12)
+    for k in run:
+        program = steps[k:k + 1 + (steps[k:, 0] & flex.CODE == flex.CODES['END']).argmax()]
+        held[int(steps[k - 1, 1])] = program.tobytes(), [tables[texel] for code, texel, *_ in program.tolist()
+            if flex.NAMES[code & flex.CODE] in flex.READS and texel in tables]
+    return held
+def follow(exporter, held, *change):  # A viewport's update by what Blender reports as changed: its steps and bakes a
+    # whole export's, its tables read from the nodes as evaluated now
+    found, exporter.requests = [], io.BytesIO()
     updating(lambda _, graph: found.extend(types.SimpleNamespace(id=update.id, is_updated_geometry=
         update.is_updated_geometry, is_updated_transform=update.is_updated_transform) for update in graph.updates))
-    exporter.start(types.SimpleNamespace(**{name: getattr(bpy.context.evaluated_depsgraph_get(), name) for name in (
-        'scene_eval', 'object_instances', 'objects', 'scene', 'mode', 'view_layer')}, updates=found), True)
-    piped, whole = stepped(exporter.requests.getvalue()), stepped(exported().requests.getvalue())
-    assert numpy.array_equal(piped, whole), ('units shared after a change', changed, value, len(piped), len(whole))
+    exporter.start(types.SimpleNamespace(**{name: getattr(graph := bpy.context.evaluated_depsgraph_get(), name) for name
+        in ('scene_eval', 'object_instances', 'objects', 'scene', 'mode', 'view_layer')}, updates=found), True)
+    for key in exporter.shape[2]:
+        assert not isinstance(key, bpy.types.Node) or flex.SOURCES[key].as_pointer() == key.id_data.evaluated_get(
+            graph).nodes[key.name].as_pointer(), ('table read from a node of an export before', *change, key.name)
+    baked(exporter, held)
+    piped, whole = stepped(exporter.requests.getvalue()), stepped((fresh := exported()).requests.getvalue())
+    assert numpy.array_equal(piped, whole), ('units after a change', *change, len(piped), len(whole))
+    assert held == baked(fresh, {}), ('units baked by another state after a change', *change)
+def kept():  # A viewport's exporter, the scene piped, and what its bakes hold
+    exporter = exported()
+    exporter.start = lambda *given: Viewport.engine.start(exporter, *given)
+    return exporter, baked(exporter, {})
+viewed = kept()
+for changed, value in (('the group', 1.3), (('first', 'Metallic'), 3.5), (('first', 'Metallic'), 4.5),
+        ('the group', 1.2), (('second', 'Metallic'), 3.5), (('third', 'Metallic'), 4.5), (('first', 'Metallic'), 3.5)):
+    owned[changed].default_value = value
+    follow(*viewed, changed, value)
 bpy.context.window.scene = scene
 # Mips: a diffuse plane of a checker of single texels, 1024 a side over 100 units, under a sky of one, seen 10 degrees
 # below the horizon from a unit above at 4 samples. Its far rows, where a pixel spans tens of texels, read its base
