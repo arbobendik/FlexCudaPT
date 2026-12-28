@@ -1644,11 +1644,22 @@ def instanced(name, index):
     return (('INSTANCER', k), ('INSTANCER', k), ('DOT_PRODUCT', ('INSTANCER', k), WEIGHTS['VECTOR']),
         ('INSTANCER', k + 1))[index]
 
-def instancer(instance):  # Its instancer attributes, float4 each: each level of geometry nodes' instances, from the
-    # outermost, an inner level's overriding an outer's, as Cycles finds the nearest; zeros where none has one
-    values, geometry = numpy.zeros((len(INSTANCER), 4), 'f'), instance.parent.evaluated_geometry()
-    level = instance.parent.name,
-    for i in reversed([i for i in instance.persistent_id[1:] if i != 0x7FFFFFFF]):  # Its mesh first, then outwards
+def owned(block, name):  # A data-block's property as the float4 Cycles reads, a custom one of the name, else the one at
+    # its path; None where that isn't of up to four numbers
+    value = block[name] if name in block else functools.reduce(lambda x, key: getattr(x, key, None), name.split('.'),
+        block)
+    if isinstance(value, (bool, int, float)): return [float(value)] * 3 + [1]
+    parts = [*value] if hasattr(value, '__len__') and 0 < len(value) < 5 else ['']
+    return parts + [0, 0, 0, 1][len(parts):] if all(type(part) in (int, float) for part in parts) else None
+
+def instancer(instance):  # Its instancer attributes, float4 each, in Cycles' order: its particles' settings' property;
+    # each level of geometry nodes' instances, from the outermost, an inner level's overriding an outer's; its
+    # instancer's, object's and mesh's own property; zeros where none has one
+    holder, path = instance.parent, [i for i in reversed(instance.persistent_id) if i != 0x7FFFFFFF]
+    while path and holder.instance_type == 'COLLECTION':  # An Empty's, the object it instances, of whose nodes they are
+        holder = holder.instance_collection.all_objects[path.pop(0)]
+    geometry, level, read = len(path) > 1 and holder.evaluated_geometry(), (holder.name,), {}
+    for i in path[:-1]:  # But its mesh, the last
         points = geometry.instances_pointcloud()
         if not points: break
         if level not in IDS:  # Its ids, Blender's of instances of an id attribute, else their indices
@@ -1657,15 +1668,20 @@ def instancer(instance):  # Its instancer attributes, float4 each: each level of
             IDS[level] = dict(zip(ids.tolist(), range(len(ids))))
         level, i = (*level, i), IDS[level].get(i)
         if i is None: break
-        for name, k in INSTANCER.items():
+        for name in INSTANCER:
             if name in points.attributes:
                 item = points.attributes[name].data[i]
                 v = next(getattr(item, key) for key in ('color', 'vector', 'value') if hasattr(item, key))
                 v = [*v] if hasattr(v, '__len__') else [float(v)] * 3
-                values[k] = (*(v + [0, 0])[:3], v[3] if len(v) > 3 else 1)
+                read[name] = (*(v + [0, 0])[:3], v[3] if len(v) > 3 else 1)
         geometry = geometry.instance_references()[points.attributes['.reference_index'].data[i].value]
         if not isinstance(geometry, bpy.types.GeometrySet): break
-    return values
+    def found(name):
+        yield instance.particle_system and owned(instance.particle_system.settings, name)
+        yield read.get(name)
+        yield from (owned(block, name) for block in (instance.parent, instance.object, instance.object.data))
+        yield (0,) * 4
+    return numpy.array([next(filter(None, found(name))) for name in INSTANCER], 'f')
 
 def normalize(vector):  # Zero for zero, as Blender's
     return 'DIVIDE', vector, length(vector)
