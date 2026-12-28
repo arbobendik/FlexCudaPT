@@ -4191,8 +4191,9 @@ class Flex(bpy.types.RenderEngine):
         def record(i, instance, ob, entry, media=((0,) * 6, 0)):  # An instance exported, of the object's
             # mesh entry, and of one filling a volume its texture space and largest extinction, 0 unless it varies, and
             # where it varies its majorant cells' first
-            # Cycles' random number of an object, not instanced, by Jenkins' hash of its name's
-            random = instance.random_id / 0xFFFFFFFF if instance.is_instance else hashed(functools.reduce(
+            # Cycles' random number of an object, not instanced, by Jenkins' hash of its name's; an instance's its id,
+            # unsigned, which Python hands signed
+            random = instance.random_id % 2 ** 32 / 0xFFFFFFFF if instance.is_instance else hashed(functools.reduce(
                 lambda h, c: (h * 37 + c) & 0xFFFFFFFF, ob.name.encode(), 0), 0)
             matrix = instance.matrix_world
             instances.append((*entry, numpy.concatenate((numpy.array(matrix, 'f')[:3].ravel(),
