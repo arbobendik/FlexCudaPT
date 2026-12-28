@@ -2994,10 +2994,11 @@ def resolve(socket, groups=()):
             random = get('Random') if 'Random' in node.inputs and node.inputs['Random'].is_linked else ('HAIR_INFO', 5)
             sigma = get('Absorption Coefficient') if form == 'ABSORPTION' else ('POWER', ('DIVIDE', ('LOGARITHM',
                 get('Color'), math.e), fit), 2)
-            if form == 'MELANIN':  # Its amount from the input's perceptually linear one
+            if form == 'MELANIN':  # Its amount from the input's perceptually linear one, varied before the logarithm
                 tint = 'DIVIDE', ('LOGARITHM', get('Tint'), math.e), fit
-                melanin = 'MULTIPLY', ('MULTIPLY', -1, ('LOGARITHM', ('MAXIMUM', ('SUBTRACT', 1, get('Melanin')), 1e-4),
-                    math.e)), ('ADD', 1, ('MULTIPLY', ('SUBTRACT', ('MULTIPLY', random, 2), 1), get('Random Color')))
+                melanin = 'MULTIPLY', get('Melanin'), ('ADD', 1, ('MULTIPLY', ('SUBTRACT', ('MULTIPLY', random, 2), 1),
+                    clamp(get('Random Color'))))
+                melanin = 'MULTIPLY', -1, ('LOGARITHM', ('MAXIMUM', ('SUBTRACT', 1, melanin), 1e-4), math.e)
                 sigma = 'ADD', ('MULTIPLY', melanin, mix(numpy.array((0.506, 0.841, 1.653)),
                     numpy.array((0.343, 0.733, 1.924)), get('Melanin Redness'))), ('MULTIPLY', tint, tint)
             albedo, roughness = ('EXPONENT', ('MULTIPLY', sigma, -2)), 1
