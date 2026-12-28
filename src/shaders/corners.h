@@ -18,11 +18,11 @@ SH_FN Hit owned(SH_SCENE scene, SH_U32 key) {
 }
 // Of a triangle of an instance at its barycentrics
 SH_FN Point at(SH_SCENE scene, SH_U32 instance, SH_U32 triangle, float s, float t) {
-    SH_PTR(float2) uv = scene.uvs + 3 * triangle;
+    SH_PTR(float2) uv = scene.uvs + cornerOf(triangle, scene.instances[instance].uvs);
     const Corners vertex = corners(scene.vertices, scene.instances[instance], triangle);
     SH_PTR(float3) generated = scene.generated + 3 * triangle;
-    SH_PTR(float3) object = scene.objects + 3 * triangle;
-    SH_PTR(float4) color = scene.colors + 3 * triangle;
+    SH_PTR(float3) object = scene.objects + cornerOf(triangle, scene.instances[instance].objects);
+    SH_PTR(float4) color = scene.colors + cornerOf(triangle, scene.instances[instance].colors);
     return SH_MADE(Point, uv[0].x + (uv[1].x - uv[0].x) * s + (uv[2].x - uv[0].x) * t,
         uv[0].y + (uv[1].y - uv[0].y) * s + (uv[2].y - uv[0].y) * t,
         generated[0] + (generated[1] - generated[0]) * s + (generated[2] - generated[0]) * t,

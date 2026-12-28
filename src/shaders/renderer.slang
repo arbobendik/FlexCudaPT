@@ -897,13 +897,14 @@ Surface shade(Scene* scene, uint instance, uint triangle, float s, float t, floa
     // FOOTPRINT = width^2 / |cos| * UV_AREA / AREA, |cos| = |dot(face, direction)| / |face|
     // uv_cross = (uv[1] - uv[0]) x (uv[2] - uv[0]), UV_AREA / AREA = |uv_cross| / |face|
     // => level = log2(width * CONE_SHARE * sqrt(|uv_cross| / |dot(face, direction)|))
-    float2* uv = scene.uvs + 3 * triangle;
+    float2* uv = scene.uvs + cornerOf(triangle, scene.instances[instance].uvs);
     const float3 face = cross(vertex[1] - vertex[0], vertex[2] - vertex[0]);
     Ray cone = ray;
     cone.level = log2(ray.width * CONE_SHARE * sqrt(abs(((uv[1].x - uv[0].x) * (uv[2].y - uv[0].y) - (uv[2].x - uv[0].x)
         * (uv[1].y - uv[0].y)) / dot(face, direction))));
     return shade<false>(scene, program, normal,
-        tangentSpace(scene.tangents + 3 * triangle, normalize(a + (b - a) * s + (c - a) * t), s, t),
+        tangentSpace(scene.tangents + cornerOf(triangle, scene.instances[instance].tangents),
+            normalize(a + (b - a) * s + (c - a) * t), s, t),
         at(scene, instance, triangle, s, t), -direction,
         dot(vertex.face(), direction) > 0, cone, object, scene.passes[triangle]);
 }
@@ -928,10 +929,11 @@ Surface shade(Scene* scene, uint instance, uint triangle, float s, float t, floa
         float3 a[3]; // barycentrics, of their corners; at a shifted point along the length too
         const Corners corner = corners(scene.vertices, instance, triangle);
         for (int k = 0; k < 3; ++k) {
-            const float2 uv = scene.uvs[3 * triangle + k];
-            const float4 color = scene.colors[3 * triangle + k];
+            const float2 uv = scene.uvs[cornerOf(triangle, instance.uvs) + k];
+            const float4 color = scene.colors[cornerOf(triangle, instance.colors) + k];
             a[k] = code == UV ? float3(uv, 0) : code == POSITION ? corner[k] : code == GENERATED
-                ? scene.generated[3 * triangle + k] : code == OBJECT ? scene.objects[3 * triangle + k]
+                ? scene.generated[3 * triangle + k] : code == OBJECT
+                ? scene.objects[cornerOf(triangle, instance.objects) + k]
                 : code == VERTEX_COLOR ? color.xyz : float3(1, 1, 1) * color.w;
         }
         r[0] = a[1] - a[0], r[1] = a[2] - a[0];
@@ -967,7 +969,7 @@ Surface shade(Scene* scene, uint instance, uint triangle, float s, float t, floa
         const float3 v = slopes.in[4] * 2 - float3(1, 1, 1), n = stack[top - 1];
         const float3 m = tbn[0] * v.x + tbn[1] * v.y + tbn[2] * v.z, mapped = transform(scene, m, 2, info);
         if (!isfinite(dot(mapped, mapped))) { r = normalSlope(scene, p, normal); break; } // Its fallback
-        float4* t = scene.tangents + 3 * triangle;
+        float4* t = scene.tangents + cornerOf(triangle, instance.tangents);
         float3* corner = scene.normals + 3 * triangle;
         const float3 a = objectNormal(scene, instance, corner[0]), b = objectNormal(scene, instance, corner[1]);
         const float3 cn = objectNormal(scene, instance, corner[2]);
@@ -1725,7 +1727,8 @@ struct VkScene : IScene {
         for (slopes.halfway = used(BUMP); ; slopes.halfway = false) { // At half the length first, for a Bump's step
             slopes.axis = slopes.bump = 0;
             n = shade<true>(scene, scene.materials[key(scene, instance, triangle)].program, smooth,
-            tangentSpace(scene.tangents + 3 * triangle, normalize(a + (b - a) * s + (c - a) * t), s, t),
+            tangentSpace(scene.tangents + cornerOf(triangle, placed.tangents),
+                normalize(a + (b - a) * s + (c - a) * t), s, t),
             at(scene, instance, triangle, s, t), -smooth, dot(corners(scene.vertices, placed, triangle).face(),
             -smooth) > 0, Ray(false, false, LOBE_NONE, 1, slopes.halfway ? arriving / 2 : arriving), placed.info,
                 scene.passes[triangle]).normal;
@@ -2183,7 +2186,7 @@ void bake(uint3 p, Scene* scene) {
         return;
     }
     const Hit unit = owned(scene, tile.x); // Its mesh's triangle, whose UVs it bakes over
-    float2* uv = scene.uvs + 3 * unit.triangle;
+    float2* uv = scene.uvs + cornerOf(unit.triangle, scene.instances[unit.instance].uvs);
     int64_t px[3], py[3];
     for (int k = 0; k < 3; ++k) {
         px[k] = int64_t(floor(uv[k].x * width * 512)); py[k] = int64_t(floor(uv[k].y * height * 512));
