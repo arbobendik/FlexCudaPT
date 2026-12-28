@@ -141,12 +141,12 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'ROUGH_DIFFUSE': lambda roughness: roughness, 'VEILED': None, 'SUBSURFACE': lambda g: g, 'OCCLUSION': None,
     'THIN': lambda k: k, 'FOG_SKY': None, 'UNSEEN': None, 'RELIEF': None,
     'SHADOWLESS': None, 'DEEP': None, 'MAPPED_CASTER': None, 'SUNWARD': None, 'LAMP_POINT': None, 'LAYERED': None,
-    'OVERLAP': None, 'COAT_TINT': lambda tint: tint}
+    'OVERLAP': None, 'COAT_TINT': lambda tint: tint, 'COAT_LEANS': lambda normal: normal}
 NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT',
     'DENSE', 'ROUGH_GLASS', 'METAL', 'RAY_LENGTH', 'SUBSURFACE', 'ROUGH_DIFFUSE', 'THIN', 'MIXED_METAL',
-    'COAT_TINT')
+    'COAT_TINT', 'COAT_LEANS')
 # Light Path's length, bounces and transparent passes, marked, as straight passes only then are told from bounces; and
 # those bounces by an output no node has, as a lamp's or the world's limit asks them: bidirectional tracing, which holds
 # light to its limit itself, tells that read from a node's
@@ -3741,6 +3741,11 @@ def shade(material, program, filler=False):
         # share not metallic, its ior that of the share not metallic
         base = surface[:10]
         metallic, share = base[2], base[5]
+        # A bump of the coat alone is marked and handed longer than 1, by which FlexKernels meets it as its groove, but over
+        # glass, whose light comes from below too
+        meshes = [isinstance(normal, tuple) and normal == ('NORMAL',) for normal in (base[0], coat and coat[0])]
+        if coat and not nonzero(share) and meshes == [True, False]:
+            coat = [('COAT_LEANS', ('MULTIPLY', coat[0], 1.5)), *coat[1:]]
         base[5] = 'DIVIDE', share, ('SUBTRACT', 1, metallic)
         base[6] = 'ADD', 1, ('DIVIDE', ('SUBTRACT', base[6], 1), ('SUBTRACT', 1, metallic))
         # Its diffuse's roughness marked beside its roughness, where it has any

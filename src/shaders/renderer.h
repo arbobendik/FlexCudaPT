@@ -32,7 +32,7 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
     FILM, PASSED, ROUGH_DIFFUSE, VEILED, SUBSURFACE, OCCLUSION, THIN, FOG_SKY,
     UNSEEN, RELIEF, SHADOWLESS, DEEP, MAPPED_CASTER, SUNWARD, LAMP_POINT, LAYERED, OVERLAP,
-    COAT_TINT };
+    COAT_TINT, COAT_LEANS };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera; PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen
 // of the Sheen BSDF's Ashikhmin distribution, TOON a toon lobe; SELECT, per channel, the second value where the first
@@ -77,6 +77,8 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
 // under a mapped sky: fog's paths aim at its sun through that glass; its texel the glass's IOR, as a float's bits
 // COAT_TINT a coat of a tint that isn't white or over a part of the surface, without which a scene compiles none of
 // the two parts' own ways through the coat;
+// COAT_LEANS a coat with a bump of its own over a base without one, met as a groove, without which a scene compiles none
+// of it;
 // LAYERED what a surface's own coat and sheen pass of its emission toward the incoming direction, by FlexKernels
 // OVERLAP, which no program takes, a scene of volumes of no surface that overlap, whose media add
 struct Op { unsigned code; union { float3 value; struct { unsigned texel, width, height; }; }; };
