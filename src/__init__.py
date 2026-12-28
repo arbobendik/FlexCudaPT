@@ -3748,8 +3748,15 @@ def device():  # The backend picked, which its render says where it doesn't run;
 
 # Whether the point lies in the closed mesh of the BVH: a ray up from it crosses it an odd number of times, stepping a
 # float's precision past each crossing
-def holding(tree, i, centers):  # Whether the mesh holds the box center of another, smaller volume
-    return any(j != i and size < centers[i][2] and inside(tree, center) for j, (center, _, size) in centers.items())
+def surrounding(lone, centers, volumes, boxes):  # Of volumes alone, the meshes that hold the box center of a smaller
+    # volume, whose medium goes on around it, as water around glass; of those that hold others alone, the largest first,
+    # none whose box meets such a one's, whose medium its own would replace, where volumes alone add
+    held = {i: {j for j, (center, _, size) in centers.items() if j != i and size < centers[i][2]
+        and inside(volumes[i][0], center)} for i in lone if not centers[i][1]}
+    outer = {i for i in held if held[i] - lone}
+    for i in sorted((i for i in held if held[i] and i not in outer), key=lambda i: -centers[i][2]):
+        if i not in meeting([i, *outer], boxes): outer.add(i)
+    return outer
 def parent_of(i, centers, volumes, lone):  # The innermost larger volume of its kind holding its box's center, or None
     return min((j for j, (_, _, size) in centers.items() if size > centers[i][2] and (j in lone) == (i in lone)
         and inside(volumes[j][0], centers[i][0])), key=lambda j: centers[j][2], default=None)
@@ -4122,6 +4129,8 @@ class Flex(bpy.types.RenderEngine):
         self.varying = set()  # Of those, the ones whose volume varies: their bounds, made where they are, made anew
         self.limits = {}  # Of each volume, what its bound hangs on and that as piped, which a value may move
         self.alone = set()  # Of those, the volumes alone, which the camera's second slot may start in
+        self.around = set()  # Of the volumes of no surface, those that aren't alone but bound the medium around others
+        self.centers = {}  # Of each volume, its box's center, whether it is a volume object, and its box's size
         self.parents = {}  # Of each volume, the innermost larger one of its kind holding it
         self.sets = {}  # Of each volume alone that overlaps another, the key of it alone, a set's, whose media add
         self.volumes = {}  # Of each instance exported filling a volume, by its index: its triangles' BVH in the world and
@@ -5301,7 +5310,7 @@ class Flex(bpy.types.RenderEngine):
         # Update on stdin: slot count; per slot its first triangle and triangle count, then its arrays as in a scene, its
         # object's info and its transform's rows and adjugate; then the lamps moved: their count, each its number, rows
         def pipe(moves):
-            self.volumes.update(volumes), self.limits.update(limits)
+            self.volumes.update(volumes), self.limits.update(limits), self.centers.update(centers)
             faced = [k for k, slot in enumerate(slots) if slot[1]]  # One without triangles has the next one's number
             self.requests.writelines((struct.pack('<2I', UPDATE, len(faced)), *(array for k in faced for array in (
                 struct.pack('<2I', self.slots[slots[k][0]][0], len(columns[0][k + 1])),
@@ -5314,7 +5323,9 @@ class Flex(bpy.types.RenderEngine):
             if varying or self.varying & {i for i, *_ in slots} or not all(self.slots.get(i, ())[1:] == (count, key)
                     for i, count, key in slots) or holds and not all(map(numpy.array_equal, extents[2:],
                     self.held[2:])) or lone & self.alone and (self.sets  # Or the world's box is another
-                    or meeting(self.alone, {**self.meshed[4], **fogs})):
+                    or meeting(self.alone, {**self.meshed[4], **fogs})) or centers and self.around != surrounding(
+                    self.alone | self.around, {**self.centers, **centers}, {**self.volumes, **volumes},
+                    {**self.meshed[4], **fogs}):  # Or a volume now holds another, or no more
                 return self.start(depsgraph, keeping, frame)
             if not set(named) <= set(self.named): return self.start(depsgraph, keeping, frame)  # A new lamp
             moves = {self.named.index(key): lights[4 * k:4 * k + 4] for k, key in enumerate(named)}  # By number
@@ -5481,7 +5492,8 @@ class Flex(bpy.types.RenderEngine):
         self.box = len(slots) - 1 if box else 2 ** 32 - 1
         # A mesh's volume alone holding another volume bounds that one's medium (water around glass): no longer alone
         index = {i: k for k, (i, *_) in enumerate(slots)}
-        for i in [i for i in lone if not centers[i][1] and holding(volumes[i][0], i, centers)]:
+        self.centers, self.around = centers, surrounding(lone, centers, volumes, fogs)
+        for i in self.around:
             lone.discard(i), numpy.subtract(blocks[i][:, 3], 16, blocks[i][:, 3],
                 where=blocks[i][:, 3] % 32 >= 16)
         self.alone = lone
