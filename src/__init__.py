@@ -4016,6 +4016,7 @@ class Flex(bpy.types.RenderEngine):
         self.skipped = set()  # Of SKIPPED, those reported
         self.fallen = []  # Why the last view was path traced where bidirectional tracing was asked, as reported
         self.slots = {}  # First triangle, triangle count and key of each instance exported, by its index
+        self.nests = {}  # Of each volume object, the names of those whose media its rows hold too
         self.varying = set()  # Of those, the ones whose volume varies: their bounds, made where they are, made anew
         self.alone = set()  # Of those, the volumes alone, which the camera's second slot may start in
         self.parents = {}  # Of each volume, the innermost larger one of its kind holding it
@@ -4221,8 +4222,10 @@ class Flex(bpy.types.RenderEngine):
         # mesh it shows is its data itself, by no modifier or parent another, and that changed in its shading alone
         data = {update.id.original: update.is_updated_geometry for update in updates}
         calm = {update.id for update in updates if not update.is_updated_geometry}
+        # Nor of the scene's collection, told of as lattice() adds a scene for a moment: what is in it, visible holds
         geometric = lambda update: update.is_updated_geometry and not camera(update) and not (
-            isinstance(update.id, bpy.types.Object) and update.id.data in calm)
+            isinstance(update.id, bpy.types.Object) and update.id.data in calm
+            or update.id.original == depsgraph.scene.collection)
         bent = {update.id.name for update in updates if isinstance(update.id, bpy.types.Object) and geometric(update)} \
             if moved else ()  # Asked of an update of moves alone
         shaded = same and self.shape and len(updates) and not moved and all(not (geometric(update)
@@ -4637,6 +4640,7 @@ class Flex(bpy.types.RenderEngine):
         lone, centers, blocks = set(), {}, {}  # Of those, the volumes alone, whose medium adds to the one around it;
         # their boxes' centers and whether volume objects; their rows, which a linked duplicate or strands don't pipe
         varying = set()  # Those whose volume varies, bounded inside where they are: moved, exported anew
+        gridded = {}  # Of each of a gas domain or volume object, its grids read, by name
         # For the mark of fog that samples the sky: the scattering volumes, the clear sheets that pass no shadow ray and
         # their meshes, and whether any object passes one that it stops for a path's ray: by casting no shadow or by its
         # program, not a cutout or a lamp, which both kinds of rays pass alike
@@ -4787,8 +4791,8 @@ class Flex(bpy.types.RenderEngine):
         GRIDS.clear()  # Else a refused export's still
         clouds = {ob.name: ob for x in depsgraph.object_instances if (ob := x.object).type == 'VOLUME'
             and not x.is_instance and not ob.hide_render and ob.matrix_world.determinant() and not (ob.parent
-            and ob.parent.instance_type in ('VERTS', 'FACES'))} if bpy.data.volumes and not (moved or shaded) else {}
-        now = scene.frame_current if frame is None else frame
+            and ob.parent.instance_type in ('VERTS', 'FACES'))} if bpy.data.volumes and not moved else {}
+        now = self.at if shaded else scene.frame_current if frame is None else frame
         fogs_of = {name: fog_of(ob, now, lattices) for name, ob in clouds.items()} if len(clouds) > 1 else {}
         hosts = [clouds[name] for name, fog in fogs_of.items() if fog and not any(e[0] in ('OBJECT_INFO', 'INSTANCER',
             'TRANSFORM') for e in walked(fog))]
@@ -4805,6 +4809,7 @@ class Flex(bpy.types.RenderEngine):
             left.update(names[1:])
             for name in names: fogs_of[name] = cropped(fogs_of[name], *extent(numpy.array(
                 clouds[name].bound_box)))
+        if shaded and nests != self.nests: return self.start(depsgraph, keeping, frame)
         for i, instance in enumerate(x for instances in (depsgraph.object_instances, suns) for x in instances):
             ob = instance.object
             if ob.type == 'CURVES' or pathed(ob):  # Its strands: anew when it moved
@@ -4838,24 +4843,23 @@ class Flex(bpy.types.RenderEngine):
                 record(i, instance, ob, (0, self.slots[i][1], False))
                 for column in columns: column.append(column[0])
                 continue
-            # A varying volume of grids, or whose material was evaluated anew: its bounds may have moved
-            if shaded and i in self.varying and (ob.type == 'VOLUME' or any(m.type == 'FLUID' for m in ob.modifiers)
-                    or any(stale(slot.material) for slot in ob.material_slots)):
+            # A varying volume whose material was evaluated anew: its bounds may have moved
+            if shaded and i in self.varying and any(stale(slot.material) for slot in ob.material_slots):
                 return self.start(depsgraph, keeping, frame)
             if ob.name in left and not instance.is_instance: continue
             outer = () if instance.is_instance else nests.get(ob.name, ())
             summed = {'fogs': [fogs_of[ob.name]] * bool(fogs_of[ob.name]) + [fog_in(fogs_of[name], clouds[name], ob)
                 for name in outer]} if outer else {}
-            if shaded and ob.type != 'LIGHT':  # Its rows alone, cut over its UVs as the last export's
-                SEALING['closed'], own = closed(ob, ob.data), spanned(ob, instance.matrix_world)
-                for slot in ob.material_slots:  # Of those the last export cut, not its linked duplicates'
-                    if variant(slot.material) in rows or (slot.material, own) in rows \
+            if shaded and ob.type != 'LIGHT':  # Its rows alone, cut over its UVs as the last export's, of its grids
+                SEALING['closed'], own = closed(ob, ob.data), (*spanned(ob, instance.matrix_world), *outer)
+                if i in self.gridded: GRIDS.update({**fluid(ob, own, self.at, lattices), **self.gridded[i], **summed})
+                for slot in slotted(ob):  # Of those the last export cut, not its linked duplicates'
+                    if variant(slot.material) in rows and not GRIDS or (slot.material, own) in rows \
                         or (slot.material, own) not in self.cuts: continue
                     current.update(self.cuts[(slot.material, own)], made=[])
                     row = shaded_row(slot.material, ob.type == 'VOLUME' and own[1])
-                    rows[(slot.material, own) if current['made'] or ob.type == 'VOLUME' else variant(
-                        slot.material)] = row
-                current.clear()
+                    rows[(slot.material, own) if current['made'] or GRIDS else variant(slot.material)] = row
+                current.clear(), GRIDS.clear()
                 continue
             key = ob.type != 'LIGHT' and not moved and (ob.data and ob.data.as_pointer(), ob.visible_camera,
                 ob.visible_shadow, veil(ob), tuple(slot.material for slot in ob.material_slots), *outer)
@@ -4998,6 +5002,7 @@ class Flex(bpy.types.RenderEngine):
                     row = shaded_row(slot.material, ob.type == 'VOLUME' and own[1])
                     rows[(slot.material, own) if current['made'] or GRIDS else variant(slot.material)] = row
                 current.clear()
+                if GRIDS: gridded[i] = {name: GRIDS[name] for name in GRIDS['names'] if name in GRIDS}
                 shades = [rows.get((slot.material, own), rows.get(variant(slot.material)))
                     for slot in slotted(ob)] or [rows[None]]
             if ob.type == 'LIGHT':  # Lights shine down -z
@@ -5316,7 +5321,7 @@ class Flex(bpy.types.RenderEngine):
                 return self.start(depsgraph, keeping, frame)
             read = {texel for code, texel, *_ in ops if NAMES[code & CODE][:5] in ('IMAGE', 'ALPHA')}  # The tables
             tables = {key: [] for key, entry in textures.items()
-                if not isinstance(key, (tuple, Bake)) and entry[0] in read}
+                if not isinstance(key, (tuple, Bake, Grid)) and entry[0] in read}
             # read, rebuilt from their evaluated nodes; their means, which the hints take, as the renderer has them
             means = {key: texture(SOURCES[key], {}, tables[key])[3] for key in tables}
             if any((means[key] != textures[key][3]).any() for key in tables):
@@ -5347,7 +5352,8 @@ class Flex(bpy.types.RenderEngine):
         self.shadowless = shadowless  # A lamp casting no shadow, which bidirectional tracing can't skip
         firsts = numpy.cumsum([0] + [count for _, count, _ in slots])
         self.slots = {i: (int(first), count, key) for (i, count, key), first in zip(slots, firsts)}
-        self.volumes, self.varying, self.box = volumes, varying, len(slots) - 1 if box else 2 ** 32 - 1
+        self.volumes, self.varying, self.gridded, self.nests = volumes, varying, gridded, nests
+        self.box = len(slots) - 1 if box else 2 ** 32 - 1
         # A mesh's volume alone holding another volume bounds that one's medium (water around glass): no longer alone
         index = {i: k for k, (i, *_) in enumerate(slots)}
         for i in [i for i in lone if not centers[i][1] and holding(volumes[i][0], i, centers)]:
