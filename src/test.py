@@ -14426,6 +14426,36 @@ def glow_under_layers():
     assert not failed, ('glow under layers', failed)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 glow_under_layers()
+# White metal under a white coat whose own normal leans absorbs nothing: an even white sky comes back whole at flat views,
+# by paths and by Bidirectional, wherever the coat leans, within 2 %; a level coat's stays what it was
+def coat_leaning_over_metal():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene = opened('coat leaning over metal', (1, 1, 1))
+    scene.flex_restir, scene.flex_denoise, scene.flex_samples = False, False, 256
+    metal = shape('leaning coat', lambda bm: bmesh.ops.create_grid(bm, size=100), (0, 0, 0))
+    for input, value in (('Base Color', (1, 1, 1, 1)), ('Metallic', 1), ('Coat Weight', 1), ('Coat IOR', 1.5)):
+        metal.inputs[input].default_value = value
+    normal = metal.id_data.nodes.new('ShaderNodeCombineXYZ')
+    metal.id_data.links.new(normal.outputs[0], metal.inputs['Coat Normal'])
+    scene.camera, failed = add(bpy.data.cameras.new('leaning coat'), (0, 0, 0)), []
+    scene.camera.data.angle, scene.camera.data.clip_end = 0.004, 1000  # Perspective, or light paths fall back
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for view, lean, rough, coat in ((85, 0, 0.05, 0.1), (85, -15, 0.05, 0.1), (85, 15, 0.05, 0.1), (
+                80, -5, 0.05, 0), (85, -30, 0.3, 0.3), (89, -5, 0.05, 0.1), (89, 15, 0.05, 0.1)):
+            view, lean = math.radians(view), math.radians(lean)  # Toward the camera, away below 0
+            scene.camera.location = 10 * math.sin(view), 0, 10 * math.cos(view)
+            scene.camera.rotation_euler = 0, view, 0
+            metal.inputs['Roughness'].default_value, metal.inputs['Coat Roughness'].default_value = rough, coat
+            normal.inputs[0].default_value, normal.inputs[2].default_value = math.sin(lean), math.cos(lean)
+            for scene.flex_light_paths in (False, True):
+                mean = render().mean()
+                print('LEANING COAT', preferences.device, *(round(math.degrees(angle)) for angle in (view, lean)),
+                    rough, coat, 'Bidirectional' if scene.flex_light_paths else 'paths', mean, flush=True)
+                if abs(mean - 1) > 0.02: failed.append((preferences.device, view, lean, rough, coat, mean))
+    assert not failed, ('coat leaning over metal', failed)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+coat_leaning_over_metal()
 # A pane of glass 1 km over a floor, in facets of 100 m, whose upper face breaks at a ridge, both halves leaning 0.14
 # mrad, and a lamp of 1 cm radius 1 km above: a floor point sees it by two ways, one through each half, 0.07 m apart
 # on the glass. High Fidelity Caustics, which brings the light of so small a lamp, as no path meets it, owes both,
