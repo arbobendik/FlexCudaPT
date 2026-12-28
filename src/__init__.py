@@ -608,6 +608,10 @@ class Framed:  # An image node whose image is its sequence's Frame
         self.node, self.image = node, FRAMES[key]
         SHOWN.add(key)
     def __getattr__(self, name): return getattr(self.node, name)
+def stamped(textures):  # When the files of a scene's images were written, as Blender tells a script's reload of one by
+    # its material or group alone, as it does a node moved
+    return [os.path.getmtime(path) for key in textures if isinstance(key, tuple) and isinstance(key[0], bpy.types.Image)
+        and os.path.isfile(path := key[0].filepath_from_user())]
 def sequenced(node): return Framed(node) if node.image and node.image.source in ('SEQUENCE', 'MOVIE') else node
 
 # First texel, width, height, its top byte the extension and above it whether RGBA8 and, in bit 29, sRGB, and linear
@@ -5341,7 +5345,8 @@ class Flex(bpy.types.RenderEngine):
                 # textures, and hair tables, keep their shape,
                     textures[key][:3] != entry[:3] for key, entry in self.shape[2].items() if isinstance(key, Bake)) \
                     or any(entry[2] >> 26 & 2 for key, entry in textures.items()  # and no image a Bump now
-                    if isinstance(key, tuple) and key[0] in derived):  # differentiates stays compacted
+                    if isinstance(key, tuple) and key[0] in derived) \
+                    or stamped(textures) != self.stamps:  # differentiates stays compacted, and no file is another
                 return self.start(depsgraph, keeping, frame)
             read = {texel for code, texel, *_ in ops if NAMES[code & CODE][:5] in ('IMAGE', 'ALPHA')}  # The tables
             tables = {key: [] for key, entry in textures.items()
@@ -5372,7 +5377,7 @@ class Flex(bpy.types.RenderEngine):
                 numpy.array(reruns, 'I'), struct.pack('<2I', *regrid)))
             self.visible, self.kept, self.placed = visible, recorded(), placed
             return
-        self.shape, self.hairs = shape, [*HAIRS]
+        self.shape, self.hairs, self.stamps = shape, [*HAIRS], stamped(textures)
         self.shadowless = shadowless  # A lamp casting no shadow, which bidirectional tracing can't skip
         firsts = numpy.cumsum([0] + [count for _, count, _ in slots])
         self.slots = {i: (int(first), count, key) for (i, count, key), first in zip(slots, firsts)}

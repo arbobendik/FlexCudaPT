@@ -9293,6 +9293,28 @@ for name in 'UV', 'Generated', 'UV bump', 'Generated bump':
         sizes.append([entry[1:3] for key, entry in exported().shape[2].items() if isinstance(key, flex.Bake)])
     assert all(sizes) and sizes[:5] == sizes[:1] * 5 and sizes[5] == sizes[6] != sizes[0], (name, sizes)
 
+# A picture a script reloads, told by its material alone, is piped anew where its file is another; a node labelled, told
+# the same way, pipes the steps alone
+scene = opened('reloaded')
+shade, path = plane('reloaded', 0), bpy.app.tempdir + 'reloaded.png'
+def saved(red):
+    made = bpy.data.images.new('reloaded', 4, 4)
+    made.pixels.foreach_set([red, 0, 0, 1] * 16)
+    made.filepath_raw, made.file_format = path, 'PNG'
+    made.save(), bpy.data.images.remove(made)
+saved(1)
+read = shade.id_data.nodes.new('ShaderNodeTexImage')
+read.image = bpy.data.images.load(path)
+shade.id_data.links.new(read.outputs['Color'], shade.inputs['Base Color'])
+kept = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)
+kept.start = lambda *given: Viewport.engine.start(kept, *given)
+bpy.context.view_layer.update(), kept.start(bpy.context.evaluated_depsgraph_get(), True)
+for change, due in ((lambda: setattr(read, 'label', 'a'), flex.STEPS), (lambda: (saved(0), read.image.reload()),
+        flex.SCENE), (lambda: setattr(read, 'label', 'b'), flex.STEPS)):
+    kept.requests = io.BytesIO()
+    updating(lambda _, graph: kept.start(graph, True), change)
+    assert kept.requests.getvalue()[:4] == struct.pack('<I', due), ('reloaded', due)
+
 # A leaf card, open and lit only from behind, passes at most a thousandth of what the same panel gives it from the front,
 # though its shading normals lean 15 degrees: a bounce arriving behind a shading normal keeps the face's sides
 scene = opened('leaf', (0, 0, 0))
