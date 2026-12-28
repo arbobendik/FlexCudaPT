@@ -11528,6 +11528,54 @@ first, second = render(scene, 16), render(scene, 16)
 assert numpy.allclose(first, second, rtol=1e-3) and first[..., 1].min() > 0.5 > first[..., 0].max(), (
     'F12 twice', first.mean((0, 1)), second.mean((0, 1)))
 
+# Caustics switched on in a kept viewport, which pipes nothing, are drawn as by a viewport anew, bit for bit, on both
+# backends: a lamp's through glass an image maps, past a card hidden from shadow rays, and in fog the sun's of a sky's
+# picture, aimed at through glass a noise bumps; switched off again, as before
+def switched_view(device):  # Off, on and off again in one kept viewport, on in another
+    preferences.device, scene.flex_preview_manifold = device, False
+    views = [view_of(held := Viewport(), bpy.context.evaluated_depsgraph_get())]
+    for scene.flex_preview_manifold in (True, False):
+        views.append(view_of(held, updated(bpy.context.evaluated_depsgraph_get(), scene, is_updated_transform=False)))
+    scene.flex_preview_manifold = True
+    return *views, view_of(Viewport(), bpy.context.evaluated_depsgraph_get())
+device = preferences.device
+for kind in ('mapped', 'bent'):
+    scene = opened(f'switched {kind}', (0, 0, 0))
+    scene.flex_samples, scene.flex_denoise, scene.flex_restir = 4, False, False
+    scene.camera = add(bpy.data.cameras.new(scene.name), (0, -1.3, 0.4), (1.25, 0, 0))
+    shape(f'{scene.name} floor', lambda bm: bmesh.ops.create_grid(bm, size=2), (0, 0, 0))
+    glass = shape(f'{scene.name} glass', lambda bm: bmesh.ops.create_grid(bm, size=1, calc_uvs=True), (0, 0, 0.6))
+    glass.inputs['Transmission Weight'].default_value, glass.inputs['Roughness'].default_value = 1, 0.05
+    nodes, links = glass.id_data.nodes, glass.id_data.links
+    links.new((bending := nodes.new('ShaderNodeNormalMap' if kind == 'mapped' else 'ShaderNodeBump')).outputs['Normal'],
+        glass.inputs['Normal'])
+    if kind == 'mapped':
+        add(bpy.data.lights.new(scene.name, 'POINT'), (0.2, 0.1, 1.5)).data.energy = 50
+        links.new((ripples := nodes.new('ShaderNodeTexImage')).outputs['Color'], bending.inputs['Color'])
+        ripples.image = bpy.data.images.new(scene.name, 8, 8, float_buffer=True, is_data=True)
+        ripples.image.pixels.foreach_set([c for k in range(64) for c in (0.5 + k % 3 / 50, 0.5 - k % 5 / 50, 1, 1)])
+        shape(f'{scene.name} card', lambda bm: bmesh.ops.create_grid(bm, size=0.35), (0, 0.2, 0.2))
+        bpy.data.objects[f'{scene.name} card'].visible_shadow = False
+    else:
+        links.new((noise := nodes.new('ShaderNodeTexNoise')).outputs['Fac'], bending.inputs['Height'])
+        tree = scene.world.node_tree
+        tree.links.new((sky := tree.nodes.new('ShaderNodeTexEnvironment')).outputs[0],
+            tree.nodes['Background'].inputs[0])
+        sky.image = bpy.data.images.new(scene.name, 64, 32, float_buffer=True)
+        sky.image.pixels.foreach_set([c for k in range(2048) for c in (*(2000 if k == 1700 else 0.1,) * 3, 1)])
+        shape(f'{scene.name} fog', lambda bm: bmesh.ops.create_cube(bm, size=8), (0, 0, 0))
+        fog = bpy.data.materials[f'{scene.name} fog'].node_tree
+        fog.links.new(fog.nodes.new('ShaderNodeVolumeScatter').outputs[0],
+            fog.nodes['Material Output'].inputs['Volume'])
+        fog.links.remove(fog.nodes['Material Output'].inputs['Surface'].links[0])
+        fog.nodes['Volume Scatter'].inputs['Density'].default_value = 0.3
+    for name in ('OPTIX', 'VULKAN'):
+        off, on, again, anew = switched_view(name)
+        told = [float(numpy.abs(a - b).max()) for a, b in ((on, anew), (again, off), (on, off))]
+        print('SWITCHED', kind, name, *told, flush=True)
+        assert told[:2] == [0, 0] and told[2] > 0.01, ('caustics switched in a view', kind, name, told)
+preferences.device = device
+
 # Caustics by specular manifold sampling of a lamp above a sheet of glass, on the floor under it, by 1 and by 4 starting
 # guesses on both devices: of one mean, 4's noise between neighbouring pixels lower
 scene = opened('guesses', (0, 0, 0))
