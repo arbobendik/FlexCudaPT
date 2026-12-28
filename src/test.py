@@ -4926,6 +4926,64 @@ def filled():
     assert numpy.array_equal(view_of(view, bpy.context.evaluated_depsgraph_get()), before), 'viewport after it'
     scene.flex_samples = kept_samples
 filled()
+# An animation's frame lets the kept closures of its mixes go where the card has too little free for them and the
+# denoiser both, and the next frame makes them anew: a glowing plane that moves, past the picture's edges throughout, a
+# quarter of 0.6 and the rest of 0.2, is 0.3 in every pixel of both, to the denoiser's hundredth, and the renderer holds
+# less once the first is denoised than on a free card, where both stay, and as much again as it was traced with once the
+# second is traced. What others hold is told to it alone (FLEX_HELD), none taken
+# Not held to: an allocation the driver itself refuses, tried again once memory is let go, which takes a full card
+def traded():
+    global scene
+    kept, shown, scene, preferences.device = scene, bpy.context.window.scene, opened('traded', (0, 0, 0)), 'OPTIX'
+    scene.flex_samples, scene.flex_restir, scene.flex_denoise, scene.frame_end = 1, False, True, 2
+    scene.camera = add(bpy.data.cameras.new('traded'), (0, 0, 2))
+    scene.render.resolution_x = scene.render.resolution_y = 1024
+    first = shape('traded', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0))
+    nodes, links = first.id_data.nodes, first.id_data.links
+    mix, second = nodes.new('ShaderNodeMixShader'), nodes.new('ShaderNodeBsdfPrincipled')
+    mix.inputs[0].default_value = 0.25
+    for k, (bsdf, glow) in enumerate(((first, 0.2), (second, 0.6))):
+        bsdf.inputs['Base Color'].default_value, bsdf.inputs['Roughness'].default_value = (0, 0, 0, 1), 0.2 + 0.6 * k
+        bsdf.inputs['Emission Color'].default_value, bsdf.inputs['Emission Strength'].default_value = (1, 1, 1, 1), glow
+        links.new(bsdf.outputs[0], mix.inputs[1 + k])
+    links.new(mix.outputs[0], nodes['Material Output'].inputs['Surface'])
+    for frame, bpy.data.objects['traded'].location.x in ((1, 0), (2, 0.1)):  # Else the second has its samples already
+        bpy.data.objects['traded'].keyframe_insert('location', frame=frame)
+    answer, told = flex.Flex.answer, []
+    def counted(self, *args):  # In MiB what the renderer holds of the card once a frame is denoised, and of it what the
+        answered = answer(self, *args)  # scene took once traced, then and at most so far
+        if answered[0]: told.append((next((int(row.split(',')[1]) for row in subprocess.run(('nvidia-smi',
+            '--query-compute-apps=pid,used_memory', '--format=csv,noheader,nounits'), stdout=subprocess.PIPE, check=True
+            ).stdout.decode().splitlines() if int(row.split(',')[0]) == self.process.pid), 0), *self.memory))
+        return answered
+    def free():  # Without the renderer of the frames before, which ends as its engine is let go
+        scene.render.use_persistent_data = False
+        time.sleep(1)
+        return int(subprocess.run(('nvidia-smi', '--query-gpu=memory.free', '--format=csv,noheader,nounits'),
+            stdout=subprocess.PIPE, check=True).stdout)
+    def drawn():  # Both frames, and what was told at each one's end
+        told[:], scene.render.use_persistent_data = [], True
+        bpy.ops.render.render(scene=scene.name, animation=True)
+        return [numpy.array(bpy.data.images.load(scene.render.frame_path(frame=k), check_existing=False).pixels
+            ).reshape(-1, 4)[:, :3] for k in (1, 2)], [*told]
+    flex.Flex.answer = counted
+    roomy, free_card = drawn()
+    for _ in range(20):  # Until the card's other programs held as much after it as before, which counts as well
+        others = free()
+        os.environ['FLEX_HELD'] = str(max(others - free_card[0][0] + 64, 0))  # 64 MiB less than it held of a free card
+        with Printed() as said: code.InteractiveInterpreter(dict(drawn=drawn, made=(made := []))).runsource(
+            'made.append(drawn())')
+        del os.environ['FLEX_HELD']
+        if abs(free() - others) < 16: break
+    assert made, ('an animation on a short card', free_card, said.text)
+    (tight, short_card), = made
+    print('TRADED', 'MiB on a free card', free_card, 'on a short one', short_card, [(float(image.min()), float(
+        image.max())) for image in (*roomy, *tight)], flush=True)
+    (one, first_traced, _), (_, second_traced, _) = short_card
+    assert one < free_card[0][0] - 16 and second_traced > first_traced - 1 and all(numpy.allclose(image, 0.3,
+        atol=0.003) for image in (*roomy, *tight)), ('closures traded for the denoiser', free_card, short_card)
+    flex.Flex.answer, scene, preferences.device, bpy.context.window.scene = answer, kept, device, shown
+traded()
 # A scene of several kinds of launches, its lights, ReSTIR's passes and their queued shifts, starts on a
 # card with little more free than it needs, whose stacks are taken once for all kinds: counted for each once more, a reef
 # of 20 GB was refused on a card of 24
