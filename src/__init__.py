@@ -4249,18 +4249,18 @@ class Flex(bpy.types.RenderEngine):
         materials, entries, instances = [], {}, []  # A row per triangle of each mesh, as each object's mesh by its key
         # (its first triangle, count and whether in world space), and per instance its mesh, transform and adjugate and
         # its object's location, color, pass index, random number and axes, as Cycles' object info node tells
+        def informed(instance, ob):  # Its location, color, alpha, pass index and random number, as Cycles' object info
+            # node tells: not instanced, by Jenkins' hash of its name's; an instance's its id, unsigned, which Python
+            # hands signed, and its color its instancer's
+            return [*instance.matrix_world.translation, *(instance.parent if instance.is_instance else ob).color,
+                ob.pass_index, instance.random_id % 2 ** 32 / 0xFFFFFFFF if instance.is_instance else hashed(
+                functools.reduce(lambda h, c: (h * 37 + c) & 0xFFFFFFFF, ob.name.encode(), 0), 0)]
         def record(i, instance, ob, entry, media=((0,) * 6, 0)):  # An instance exported, of the object's
             # mesh entry, and of one filling a volume its texture space and largest extinction, 0 unless it varies, and
             # where it varies its majorant cells' first
-            # Cycles' random number of an object, not instanced, by Jenkins' hash of its name's; an instance's its id,
-            # unsigned, which Python hands signed
-            random = instance.random_id % 2 ** 32 / 0xFFFFFFFF if instance.is_instance else hashed(functools.reduce(
-                lambda h, c: (h * 37 + c) & 0xFFFFFFFF, ob.name.encode(), 0), 0)
             matrix = instance.matrix_world
-            tinted = instance.parent if instance.is_instance else ob  # Whose color Blender gives an instance
             instances.append((*entry, numpy.concatenate((numpy.array(matrix, 'f')[:3].ravel(),
-                adjugate(matrix).ravel(), [*matrix.translation, *tinted.color,
-                ob.pass_index, random, *numpy.array(matrix.to_3x3()).T.ravel()],
+                adjugate(matrix).ravel(), [*informed(instance, ob), *numpy.array(matrix.to_3x3()).T.ravel()],
                 numpy.array([attributed(instance)], 'u4').view('f'), numpy.array((*media[0], media[1]), 'f'),
                 numpy.array([media[2] if len(media) > 2 else 2 ** 32 - 1, 2 ** 32 - 1], 'u4').view('f')),
                 dtype='f')))  # No parent as yet
@@ -4999,9 +4999,13 @@ class Flex(bpy.types.RenderEngine):
                     light.node_tree.get_output_node('CYCLES')):  # By its nodes, as Cycles', unless one is unknown
                     emission = 'MULTIPLY', emission, (endless if light.type == 'SUN' else resolve)(
                         out.inputs['Surface'])[4]
-                # Its nodes' transforms between object and world by its matrix, which its program holds as constants
-                axial = any(e[0] == 'TRANSFORM' and e[2] < 6 for e in walked([emission]))
-                emission = axed(emission, instance.matrix_world, {})
+                # Its nodes' transforms between object and world by its matrix, and its object's info, which its program
+                # holds as constants
+                axial = any(e[0] == 'OBJECT_INFO' or e[0] == 'TRANSFORM' and e[2] < 6 for e in walked([emission]))
+                info = numpy.array(informed(instance, ob))
+                info = info[:3], info[3:6], info[6], info[7], 0, info[8]  # By output; no material's pass index
+                emission = mapped(axed(emission, instance.matrix_world, {}),
+                    lambda e: info[int(e[1])] if e[0] == 'OBJECT_INFO' else None, {})
                 if isinstance(light, types.SimpleNamespace):  # A sky's sun, through the world's emission
                     emission = 'MULTIPLY', emission, light.emission
                 shaped, unshaped = 1, emission
