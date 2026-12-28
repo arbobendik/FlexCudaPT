@@ -3073,23 +3073,29 @@ def nodes_of(material):  # Its nodes not muted, and its groups', each group once
             if node.type == 'GROUP' and node.node_tree and node.node_tree not in trees: trees.append(node.node_tree)
             yield node
 
-# Of lamps' centers by their keys, the keys of those a refracting face lies nearer to than their balls' 1 cm: the ball
-# stands out of such glass, whose rays would meet it before the glass that hides its center from shadow rays. Asked only
-# of meshes drawn and seen by shadow rays, of a material that may refract, whose box comes that near
-def glazed(depsgraph, lamps, left_out):
-    refracts = lambda node: node.type in ('BSDF_GLASS', 'BSDF_REFRACTION', 'SCRIPT') or node.type == 'BSDF_PRINCIPLED' \
-        and (node.inputs['Transmission Weight'].is_linked or node.inputs['Transmission Weight'].default_value > 0)
-    found, clear = set(), functools.cache(lambda material: any(map(refracts, nodes_of(material))))
-    if not lamps or not any(map(clear, bpy.data.materials)): return found
+# Of lamps under 1 cm, by their keys their centers and sizes, the keys of those that stay their balls of 1 cm, as a face
+# lies nearer. One of size 0 does beside a face that lets light through as it scatters it, glass or a translucent shade:
+# the ball stands out of it, and rays meet it before the face that hides its center from shadow rays. One of a size of
+# its own does beside any face, which cuts what it shines on at its width. A transparent face hides no center: shadow
+# rays pass it by its share. Asked only of meshes drawn and seen by shadow rays whose box comes that near
+def too_near(depsgraph, lamps, left_out):
+    passes = lambda node: node.type in ('BSDF_GLASS', 'BSDF_REFRACTION', 'BSDF_TRANSLUCENT', 'SUBSURFACE_SCATTERING',
+        'BSDF_HAIR', 'BSDF_HAIR_PRINCIPLED', 'BSDF_RAY_PORTAL', 'SCRIPT') or node.type == 'BSDF_PRINCIPLED' and any(
+        node.inputs[name].is_linked or node.inputs[name].default_value > 0 for name in ('Transmission Weight',
+        'Subsurface Weight'))
+    found, clear = set(), functools.cache(lambda material: any(map(passes, nodes_of(material))))
+    wide = any(size for _, size in lamps.values())
+    if not lamps or not wide and not any(map(clear, bpy.data.materials)): return found
     for instance in depsgraph.object_instances:
         ob = instance.object
         if ob.type != 'MESH' or not ob.visible_shadow or left_out(instance, ob): continue
-        glass = numpy.array([clear(slot.material) for slot in ob.material_slots], bool)
-        if not glass.any(): continue
+        shade = numpy.array([clear(slot.material) for slot in ob.material_slots] or [False])
+        if not wide and not shade.any(): continue
         matrix = numpy.array(instance.matrix_world)
         corners = numpy.array(ob.bound_box) @ matrix[:3, :3].T + matrix[:3, 3]
-        near = {key: at for key, at in lamps.items() if key not in found and (at > corners.min(0) - 0.01).all()
-            and (at < corners.max(0) + 0.01).all()}
+        low, high = corners.min(0) - 0.01, corners.max(0) + 0.01
+        near = {key: lamp for key, lamp in lamps.items() if key not in found and (lamp[1] or shade.any())
+            and (lamp[0] > low).all() and (lamp[0] < high).all()}
         if not near: continue
         mesh = ob.to_mesh()
         co, corner, face = numpy.empty(3 * len(mesh.vertices), 'f'), *(numpy.empty(n * len(mesh.loop_triangles), 'i')
@@ -3098,12 +3104,11 @@ def glazed(depsgraph, lamps, left_out):
         mesh.loop_triangles.foreach_get('vertices', corner)
         mesh.loop_triangles.foreach_get('material_index', face)
         ob.to_mesh_clear()
-        triangles = (co.reshape(-1, 3) @ matrix[:3, :3].T + matrix[:3, 3])[corner.reshape(-1, 3)[
-            glass[numpy.minimum(face, len(glass) - 1)]]]
-        low, high = triangles.min(1) - 0.01, triangles.max(1) + 0.01
-        for key, at in near.items():
+        triangles = (co.reshape(-1, 3) @ matrix[:3, :3].T + matrix[:3, 3])[corner.reshape(-1, 3)]
+        low, high, shade = triangles.min(1) - 0.01, triangles.max(1) + 0.01, shade[numpy.minimum(face, len(shade) - 1)]
+        for key, (at, size) in near.items():
             if any((closest_point_on_tri(Vector(at), *map(Vector, triangle)) - Vector(at)).length < 0.01 for triangle
-                    in triangles[((at > low) & (at < high)).all(1)]): found.add(key)
+                    in triangles[((at > low) & (at < high)).all(1) & (shade | (size > 0))]): found.add(key)
     return found
 
 def asked_name(node):  # The name it reads by, '' without
@@ -4383,7 +4388,7 @@ class Flex(bpy.types.RenderEngine):
                 and ob.parent and ob.parent.instance_type in ('VERTS', 'FACES')
                 or ob.type not in {'MESH', 'LIGHT', 'VOLUME'}
                 or ob.type == 'LIGHT' and ob.data.type == 'AREA' and ob.data.cycles.is_portal)
-        small = {}  # The centers of the lamps less wide than their balls, by name and place among instances
+        small = {}  # The lamps less wide than their balls, by name and place among instances: their centers and sizes
         for instance in depsgraph.object_instances:
             ob = instance.object
             visible[0].append(ob.name)
@@ -4392,7 +4397,8 @@ class Flex(bpy.types.RenderEngine):
             unshadowed = unshadowed or not ob.visible_shadow and ob.type not in (*BODILESS, 'LIGHT')
             shadowless = shadowless or dark(ob)
             if width(ob) < 1:
-                small[ob.name_full, *instance.persistent_id] = numpy.array(instance.matrix_world.translation)
+                small[ob.name_full, *instance.persistent_id] = numpy.array(instance.matrix_world.translation), \
+                    ob.data.shadow_soft_size
             if ob.name not in visible[1]:  # Its materials' pass indices, whether renders hide it or its instancer and a
                 # lamp's shadow too, whose animation Blender reports as a change of shading alone
                 slots = [slot.material for slot in ob.material_slots]
@@ -4416,9 +4422,9 @@ class Flex(bpy.types.RenderEngine):
                         if ob.type == 'MESH' else None, own.color_attributes[color].name if color >= 0 else None,
                         {name: sized(own.attributes.get(name)) for name in names if own and (name in own.attributes or
                         name in STANDARD)}))
-        # Of those, the ones that stay the balls they were, all where bidirectional tracing is asked, else those glass
-        # is near: any other of them, and the scene is exported anew
-        balls = {*small} if vars(self).get('bidirectional') else glazed(depsgraph, small, left_out)
+        # Of those, the ones that stay the balls they were, all where bidirectional tracing is asked, else those a
+        # surface is too near: any other of them, and the scene is exported anew
+        balls = {*small} if vars(self).get('bidirectional') else too_near(depsgraph, small, left_out)
         if balls: visible[2][None] = balls
         shown = {name for looks in visible[1].values() for name in looks[2:]}
         self.at = SIDE['frame'] = depsgraph.scene.frame_current if frame is None else frame
