@@ -935,7 +935,7 @@ def bounds(expression, boxes, memo):
         source = operands[-1]
         if isinstance(source, ImageRead):  # Without an image, black
             texels = image_texels(source.node)
-        else: texels = numpy.array(table(source), 'd')
+        else: texels = numpy.array(table(source), 'd').reshape(-1, 4)  # A sky's 2D
         texels = texels[:, 3:].repeat(3, 1) if name.startswith('ALPHA') else texels[:, :3]
         box = texels.min(0), texels.max(0)
     elif name == 'UNASSOCIATE':  # Its color over its alpha, both filtered by the same weights, none negative (linear's
