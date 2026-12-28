@@ -3765,7 +3765,7 @@ def nested(volumes):
     nests, full = {}, [i for i in boxes if volumes[i].medium]
     loose = {i for i in full for j in full if j != i and meet(i, j) and not holds(i, j) and not holds(j, i)}
     for i in boxes:
-        hosts = [j for j in full if j != i and holds(j, i) and not (holds(i, j) and j > i)]
+        hosts = [j for j in full if j != i and holds(j, i)]  # Of two of one box each holds the other's
         across = loose.intersection((i, *hosts)) or [k for j in (i, *hosts) for k in meshes if meet(j, k)
             and not holds(j, k) and not volumes[k].holds(ends[j][0][:, :3].mean(0))]
         if hosts and not across and volumes[i].seen and finite(volumes[i]) and all(volumes[j].seen == volumes[i].seen
