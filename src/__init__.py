@@ -4024,25 +4024,23 @@ class Flex(bpy.types.RenderEngine):
         naming, meshes = {material: (names, []) for material, nodes in shading.items() if (names := {*map(asked_name,
             nodes)} - {''})}, set()
         tints = {}  # Each object's color and pass index, which its info tells: another, piped with it as if it moved
-        # Whether some object or lamp is hidden from the camera, some from other kinds of rays, and some object from shadow
-        # rays, each asked, as two may bear one name
-        unseen = veiled = unshadowed = bypassed = False
+        # Whether some object or lamp is hidden from the camera, some from other kinds of rays, some object from shadow
+        # rays, and some lamp casts no shadow, each asked, as two may bear one name
+        unseen = veiled = unshadowed = shadowless = False
+        dark = lambda ob: ob.type == 'LIGHT' and not ob.data.use_shadow
         for instance in depsgraph.object_instances:
             ob = instance.object
             visible[0].append(ob.name)
             unseen |= not ob.visible_camera
             veiled = veiled or bool(veil(ob))
             unshadowed = unshadowed or not ob.visible_shadow and ob.type not in (*BODILESS, 'LIGHT')
-            # Or a lamp casting none: its light passes shadow rays where a path that meets it is blocked
-            bypassed = bypassed or (not ob.data.use_shadow if ob.type == 'LIGHT' else ob.type not in BODILESS
-                and not ob.visible_shadow)
+            shadowless = shadowless or dark(ob)
             if ob.name not in visible[1]:  # Its materials' pass indices, whether renders hide it or its instancer and a
                 # lamp's shadow too, whose animation Blender reports as a change of shading alone
                 slots = [slot.material for slot in ob.material_slots]
                 visible[1][ob.name] = (ob.visible_camera, ob.visible_shadow, *(m and m.name for m in slots), *(m and
                     m.pass_index for m in slots), ob.hide_render, ob.show_instancer_for_render, ob.type == 'LIGHT'
-                    and ob.data.use_shadow, ob.type == 'LIGHT' and limit(ob.data), veil(ob)
-                    or ob.type not in (*BODILESS, 'LIGHT') and not ob.visible_shadow)
+                    and ob.data.use_shadow, ob.type == 'LIGHT' and limit(ob.data), veil(ob))
                 tints[ob.name] = *ob.color, ob.pass_index
             # Each mesh of an object, as geometry nodes instance several under its name
             if naming and ob.data and (at := (ob.name, ob.data.as_pointer())) not in meshes:
@@ -4538,7 +4536,6 @@ class Flex(bpy.types.RenderEngine):
         # per strand its first point, point count, random number, root's UV and color; per object its texture space
         # Opaque in bit 0; hidden from shadows in bit 1, an object's or a light's casting none, which bit 2 marks too;
         # one filling a volume in bit 3 instead, its faces met by shadow rays, which pass it and its medium whole
-        dark = lambda ob: ob.type == 'LIGHT' and not ob.data.use_shadow
         tabled = lambda shades, ob, filling=False: numpy.array([(*row[:2], not ob.visible_camera, veil(ob) | (8 if filling
             else 2 | dark(ob) << 2 | int(row[2]) & 128 if not ob.visible_shadow or dark(ob) else int(row[2]) & ~(64 * (veil(ob) % 8192 > 0))),
             row[3] if len(row) > 3 else row[1]) for row in shades])  # Per slot a material, no caster (64) where hidden
@@ -5092,7 +5089,6 @@ class Flex(bpy.types.RenderEngine):
         self.lensing = program(lensed(viewer, *resolution))[1] if custom else 0  # The custom camera's, run per sample
         marked = lambda bit, rows=rows.values(): any(int(row[2]) & bit for row in rows)
         has_caster = marked(CASTER)
-        bypassed = bypassed or marked(512)  # Or a surface tells shadow rays
         for key, row in rows.items():
             if int(row[2]) & BENT and (material := key[0] if isinstance(key, tuple) else key):
                 SKIPPED[f"High Fidelity Caustics of '{material.name}' (path traced, for its bent normal)"] = True
@@ -5165,7 +5161,9 @@ class Flex(bpy.types.RenderEngine):
             # light from a caustic's; past those a scene of such pays for no mark
             ('VEILED', veiled or unshadowed and (grid[0] or has_caster and self.manifold != 0)),
             ('FOG_SKY', bared and grid[0] and (media or box or any(op[0] & CODE == CODES['DENSE'] for op in ops))),
-            ('SHADOWLESS', bypassed),
+            # An object hidden from shadow rays, a surface that tells them, or a lamp casting none, whose light passes
+            # them where a path that meets it is blocked
+            ('SHADOWLESS', unshadowed or shadowless or marked(512)),
             ('UNSEEN', lights and unseen), ('RELIEF', relief), ('DEEP', deep(ops)),
             ('MAPPED_CASTER', has_mapped and self.manifold != 0)) if any]
         if grid[0] and has_bent:  # The IOR its first has, for the direction alone
@@ -5208,8 +5206,7 @@ class Flex(bpy.types.RenderEngine):
             self.visible, self.kept = visible, recorded(None)
             return
         self.shape, self.hairs = shape, [*HAIRS]
-        self.shadowless = any(i.object.type == 'LIGHT' and not i.object.data.use_shadow
-            for i in depsgraph.object_instances)  # A lamp casting no shadow, which bidirectional tracing can't skip
+        self.shadowless = shadowless  # A lamp casting no shadow, which bidirectional tracing can't skip
         firsts = numpy.cumsum([0] + [count for _, count, _ in slots])
         self.slots = {i: (int(first), count, key) for (i, count, key), first in zip(slots, firsts)}
         self.volumes, self.varying, self.box = volumes, varying, len(slots) - 1 if box else 2 ** 32 - 1
