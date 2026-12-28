@@ -5526,8 +5526,8 @@ class Flex(bpy.types.RenderEngine):
         for name, channels, _ in given: self.add_pass(name, len(channels), channels, layer=layer.name)
         result = self.begin_result(0, 0, width, height, layer=layer.name, view=view)
         border = depsgraph.scene.render
-        x = int(border.use_border * border.border_min_x * width)
-        y = int(border.use_border * border.border_min_y * height)
+        x, y = (int(border.use_border * numpy.float32(least) * numpy.float32(side)) for least, side in (
+            (border.border_min_x, width), (border.border_min_y, height)))  # As Blender's floats: 0.7 of 1920 is 1344
         crop = Matrix()  # A border's part is traced alone, the view narrowed to it, but of a panorama or where a program
         if border.use_border and not self.framed and (camera.original if view else scene.camera).data.type in ('PERSP',
                 'ORTHO'):  # reads the picture's own frame, traced whole
