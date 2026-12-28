@@ -4,6 +4,7 @@
 #define SH_FN __device__
 #define SH_INLINE static __device__ __forceinline__
 #define SH_LOCAL static __device__
+#define SH_APART static __device__ __noinline__
 #define SH_U32 unsigned
 #define SH_F2(x, y) make_float2(x, y)
 #define SH_F3(x, y, z) make_float3(x, y, z)
@@ -54,11 +55,13 @@
 #define SH_OURS
 #define NO_MEDIUM Medium{}
 #define NO_HIT Hit{NONE}
+#define NO_CASTER FKHit{{}, NONE, NONE, 0, 0}
 #define POW32 4294967296.0f
 #else
 #define SH_FN
 #define SH_INLINE
 #define SH_LOCAL
+#define SH_APART
 #define SH_U32 uint
 #define SH_F2(x, y) float2(x, y)
 #define SH_F3(x, y, z) float3(x, y, z)
@@ -108,6 +111,7 @@
 #define SH_HOOKING scene
 #define SH_OURS fcpt.
 #define NO_HIT Hit(NONE, NONE, float2(0, 0))
+#define NO_CASTER FKHit(float2(0, 0), NONE, NONE, 0, 0)
 #endif
 
 SH_FN float lightPath(SH_CREF(Ray) ray, int output) {
