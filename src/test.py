@@ -7021,6 +7021,39 @@ def lamps_sizeless_metal(ways=('paths', 'restir', 'light paths'), devices=('OPTI
     flex.Flex.answer, preferences.device, scene = was, device, kept
 lamps_sizeless_metal()
 
+# A mirror beside a matte floor gives it the lamp's light once more, as from the lamp's image behind it, whatever the
+# lamp's size: rays that leave the floor and come off the mirror meet the lamp's ball and bring that light alone. By
+# 4,096 samples its share stays within 3 % of the inverse square's law, or 3 times its noise, by every way of tracing
+def lamps_sizeless_mirror(ways=('paths', 'restir', 'light paths'), devices=('OPTIX', 'VULKAN')):
+    global scene
+    kept, device, scene = scene, preferences.device, opened('sizeless mirror', sky=(0, 0, 0))
+    scene.flex_samples, scene.cycles.max_bounces = 4096, 4
+    floor, mirror = plane('sizeless mirror', 0, size=4), plane('sizeless mirror wall', 0, size=4)
+    bpy.data.objects['sizeless mirror wall'].rotation_euler = 0, math.pi / 2, 0
+    for bsdf, base, metal in ((floor, 0.8, 0), (mirror, 1, 1)):
+        bsdf.inputs['Base Color'].default_value, bsdf.inputs['Metallic'].default_value = (base, base, base, 1), metal
+        bsdf.inputs['Roughness'].default_value, bsdf.inputs['Specular IOR Level'].default_value = 1 - metal, metal / 2
+    lamp = add(bpy.data.lights.new('sizeless mirror', 'POINT'), (0.03, 0, 0.05))
+    lamp.data.energy, lamp.data.use_soft_falloff = 0.01, False
+    camera = bpy.data.cameras.new('sizeless mirror')
+    camera.angle, camera.clip_start, scene.camera = 2 * math.atan(0.1), 0.001, add(camera, (0.06, 0, 0.5))
+    x, y = numpy.meshgrid(*[((numpy.arange(SIZE) + 0.5) / SIZE - 0.5) * 0.1] * 2)
+    direct, image = (0.8 / math.pi * 0.01 / (4 * math.pi) * 0.05 / ((x + 0.06 - a) ** 2 + y ** 2 + 0.05 ** 2) ** 1.5
+        for a in (0.03, -0.03))
+    was, drew = flex.Flex.answer, set()
+    flex.Flex.answer = lambda self, *args: (drew.add((self.device, *self.fallen)), was(self, *args))[1]
+    for lamp.data.shadow_soft_size in (0.01, 5e-3, 0):
+        for preferences.device, way in itertools.product(devices, ways):
+            scene.flex_restir, scene.flex_light_paths = way == 'restir', way == 'light paths'
+            drew.clear()
+            share = render().mean(-1) - direct
+            assert drew == {(preferences.device,)}, ('sizeless mirror drawn by', *drew, way)
+            apart, noise = share.mean() / image.mean() - 1, (share - image).std() / SIZE / image.mean()
+            assert abs(apart) < max(0.03, 3 * noise), ('sizeless mirror', round(lamp.data.shadow_soft_size, 4),
+                preferences.device, way, apart, noise)
+    flex.Flex.answer, preferences.device, scene = was, device, kept
+lamps_sizeless_mirror()
+
 # A scene is marked for a lamp of less than 1 cm alone, whose second row tells its width, followed in a kept viewport
 def lamps_sizeless_told():
     global scene
