@@ -1141,6 +1141,19 @@ def bounds(expression, boxes, memo):
     memo[id(expression)] = pick(numpy.isnan(numpy.broadcast_arrays(*box)).any(0), unbounded, box)
     return memo[id(expression)]
 
+def extinguished(absorption, scatter):  # What a medium extinguishes, over its density
+    # Principled Volume's, s + k max(0, 1 - s) of its color s and k = 1 - A, bounded as max(s, k + s (1 - k)): equal
+    # for k in [0, 1], above it elsewhere, of s once, so tight for a constant k, where its parts bounded apart lose that
+    # it absorbs what it does not scatter, twice its extinction for a varying color absorbing nothing
+    match absorption:
+        case ('SUBTRACT', 1, ('MULTIPLY', ('SUBTRACT', 1, a), ('MAXIMUM', 0, ('SUBTRACT', 1, s)))):
+            return 'MAXIMUM', s, ('ADD', ('SUBTRACT', 1, a), ('MULTIPLY', s, a))
+    return 'SUBTRACT', ('ADD', scatter, 1), absorption
+
+def medium_least(glow, boxes):  # Of a volume that glows, its least collisions a length
+    whole = boxes.get('WHOLE', boxes['POSITION'])  # A cell's: its volume's whole box
+    return GLOW_COLLISIONS / numpy.linalg.norm(whole[1] - whole[0]) if nonzero(glow) else 0
+
 # Of the volume of a material filling an instance, varying from point to point (any of its absorption, density and
 # scattering color not a constant) or emitting, which the renderer gathers tracking it: the largest extinction it
 # reaches, (scatter + 1 - absorption) density as the renderer makes it, inside the boxes its point inputs span, 0 for
@@ -1158,14 +1171,15 @@ def limitless(material, boxes):  # Of such a volume, the first node of no larges
     node = first(material.node_tree.get_output_node('CYCLES').inputs['Volume'])
     return f": node '{node.name}' reaches any value, so limit it by a Clamp node after it" if node else ''
 def medium(material, boxes):
-    absorption, density, scatter, glow = map(unanimated, MEDIA.get(media_key(material), (0, 0, 0, 0)))
-    extinction = 'SUBTRACT', ('ADD', scatter, 1), absorption  # Over the density
-    # Principled Volume's, s + k max(0, 1 - s) of its color s and k = 1 - A, bounded as max(s, k + s (1 - k)): equal
-    # for k in [0, 1], above it elsewhere, of s once, so tight for a constant k, where its parts bounded apart lose that
-    # it absorbs what it does not scatter, twice its extinction for a varying color absorbing nothing
-    match absorption:
-        case ('SUBTRACT', 1, ('MULTIPLY', ('SUBTRACT', 1, a), ('MAXIMUM', 0, ('SUBTRACT', 1, s)))):
-            extinction = 'MAXIMUM', s, ('ADD', ('SUBTRACT', 1, a), ('MULTIPLY', s, a))
+    absorption, density, scatter, glow, *parts = map(unanimated, MEDIA.get(media_key(material), (0, 0, 0, 0)))
+    # One of several, chosen at each point: under the sum of all, and never exact, as a flight wouldn't choose anew
+    if parts:
+        high = sum(numpy.atleast_2d(bounds(part, boxes, {})[1]).max(-1) for part in parts)
+        if not numpy.isfinite(high).all(): raise ValueError('Flex: the volume of material '
+            f"'{material and material.name}' has no largest density to track it under")
+        high = numpy.maximum(high, medium_least(glow, boxes))
+        return high if len(high) > 1 else float(high[0])
+    extinction = extinguished(absorption, scatter)
     absorption, density, scatter, glow = (fold(part) for part in (absorption, density, scatter, glow))
     if 'CELL' not in boxes and not any(isinstance(part, tuple) for part in (absorption, density, scatter)) and \
             not nonzero(glow): return 0.0
@@ -1174,8 +1188,7 @@ def medium(material, boxes):
         f"'{material.name}' has no largest density to track it under{limitless(material, boxes)}")
     # An extinction bounded to one gray value is the medium's own, constant, proven so by the bound's conservatism: the
     # renderer, told so by its sign, draws free flights from it exactly
-    whole = boxes.get('WHOLE', boxes['POSITION'])  # A cell's: its volume's whole box
-    least = GLOW_COLLISIONS / numpy.linalg.norm(whole[1] - whole[0]) if nonzero(glow) else 0
+    least = medium_least(glow, boxes)
     def kind(low, high):
         if numpy.all(low == high) and numpy.ptp(high) == 0 and high[0] > 0: return -float(high[0])
         return max(float(high.max()), least, 0.0)
@@ -3658,6 +3671,100 @@ def reads_grid(filled): return any(e[0] == 'GRID' for e in walked([fold(unanimat
 def filler_of(material):
     output = material and material.node_tree.get_output_node('CYCLES')
     return resolve(output.inputs['Volume'] if output and output.inputs['Volume'].is_linked else DEFAULT_VOLUME)
+def filler_medium(material, wide):  # As the attributes of a surface it fills, over its object's wide; None of nothing
+    # A volume object is the grids its materials read, as Blender's: where they read none, nothing
+    filled = filler_of(material)
+    if not reads_grid(filled) and not any(reads_grid(filler_of(other)) for other in GRIDS['fillers']
+            if other != material): return None
+    if wide != 1: filled = [*filled]; filled[11], filled[4] = divided(filled[11], wide), divided(filled[4], wide)
+    return filled
+# Several media at a point as one: at each its own, as a mix of particles is, chosen with its share p of what they
+# extinguish there and 1 / p as dense, so their sum in the mean, each scattering by its own phase, and never denser than
+# the sum of their largest; by a hash of the point, on a grid of CHOICES a side of its box: so fine that a ray meets
+# very many, as few would show as a pattern. A path asks once at a collision and keeps what it met there; the same
+# point reached by another way may choose another. Each: absorption, density, scatter, glow, asymmetry
+CHOICES = 2 ** 18
+sum_of = lambda values: functools.reduce(lambda a, b: ('ADD', a, b), values)
+largest = lambda absorption, scatter: float(bounds(fold(unanimated(extinguished(absorption, scatter))), {}, {})[
+    1].max())
+def together(fogs):
+    glow, fogs = sum_of([fog[3] for fog in fogs]), [(largest(m[0], m[2]), *m) for m in fogs]
+    fogs = [fog for fog in fogs if fog[0] > 0] or [(1, 1, 0, 0, 0, 0)]
+    parts = [('MULTIPLY', most, density) for most, _, density, *_ in fogs]
+    total, picked = sum_of(parts), None
+    drawn = 'MULTIPLY', total, ('WHITE_NOISE', ('FLOOR', ('MULTIPLY', ('GENERATED',), CHOICES)), vector(3, 0, 0))
+    for k, (most, absorption, density, scatter, _, asymmetry) in reversed([*enumerate(fogs)]):
+        one = absorption, density if len(fogs) == 1 else ('DIVIDE', total, most), scatter, asymmetry
+        picked = one if picked is None else [a if expression_key(a) == expression_key(b) else ('SELECT', ('LESS_THAN',
+            drawn, sum_of(parts[:k + 1])), a, b) for a, b in zip(one, picked)]
+    return [*picked[:3]], glow, [*BLACK[:16], picked[3]], parts
+# Of a scene's volumes, by index, the volume objects each lies wholly in, whose media are handed over with its own, as a
+# volume in another takes its place there; none where that wouldn't be the light of both: an instance, or seen by other
+# kinds of rays; a medium read by what only its own object has, or without a largest; or one of them that overlaps in
+# part another or a mesh of no surface, which holds() tells from one around it, whose medium adds as a body's. Each: its
+# box and its matrix in the world, by what rays it is seen (None of an instance), its medium, None of nothing, and
+# of a mesh its holds(), whether a point of the world lies in it
+OWN = {'OBJECT_INFO', 'INSTANCER', 'VERTEX_COLOR', 'VERTEX_ALPHA', 'UV', 'TRANSFORM', 'NORMAL', 'BACKFACING', 'BAKED'}
+def nested(volumes):
+    corner = numpy.array([(i & 1, i >> 1 & 1, i >> 2, 1) for i in range(8)], 'd')
+    ends = {}
+    for i, v in volumes.items():
+        points = (corner * (*(v.high - v.low), 1) + (*v.low, 0)) @ v.matrix.T
+        ends[i] = points, points[:, :3].min(0), points[:, :3].max(0)
+    def holds(j, i):  # Whether the box of j holds that of i, to a rounding
+        points, v = (ends[i][0] @ numpy.linalg.inv(volumes[j].matrix).T)[:, :3], volumes[j]
+        slack = 1e-6 * (v.high - v.low)
+        return (points >= v.low - slack).all() and (points <= v.high + slack).all()
+    meet = lambda i, j: (ends[i][1] < ends[j][2]).all() and (ends[i][2] > ends[j][1]).all()
+    finite = lambda v: not v.medium or math.isfinite(largest(v.medium[0], v.medium[2]))
+    boxes, meshes = ([i for i, v in volumes.items() if bool(v.holds) == mesh] for mesh in (False, True))
+    nests, full = {}, [i for i in boxes if volumes[i].medium]
+    loose = {i for i in full for j in full if j != i and meet(i, j) and not holds(i, j) and not holds(j, i)}
+    for i in boxes:
+        hosts = [j for j in full if j != i and holds(j, i) and not (holds(i, j) and j > i)]
+        across = loose.intersection((i, *hosts)) or [k for j in (i, *hosts) for k in meshes if meet(j, k)
+            and not holds(j, k) and not volumes[k].holds(ends[j][0][:, :3].mean(0))]
+        if hosts and not across and volumes[i].seen and finite(volumes[i]) and all(volumes[j].seen == volumes[i].seen
+                and finite(volumes[j]) and not any(e[0] in OWN for e in walked(volumes[j].medium)) for j in hosts):
+            nests[i] = hosts
+    return nests
+def from_within(fog, low, high, to):  # A volume object's medium, of its box, read from another's points by the matrix
+    point = transform(to, ('OBJECT',))
+    points = {'OBJECT': point, 'GENERATED': ('DIVIDE', ('SUBTRACT', point, low), high - low)}
+    return mapped(fog, lambda e: points.get(e[0]), {})
+# Of the volume objects drawn nested()'s and, of each in others, their media in its own points, each with its material;
+# their grids into gridded, or of those given, so that a grid is handed over once
+def mingled(depsgraph, unseen, lattices, gridded, given, frame):
+    volumes, materials, names = {}, {}, {}
+    for i, instance in enumerate(depsgraph.object_instances):
+        ob = instance.object
+        outs = [slot.material and slot.material.node_tree.get_output_node('CYCLES') for slot in ob.material_slots] \
+            if ob.type == 'MESH' else ()
+        smoke = any(out and out.inputs['Volume'].is_linked for out in outs) and not any(out and out.inputs[
+            'Surface'].is_linked for out in outs)
+        if not (ob.type == 'VOLUME' or smoke) or unseen(instance, ob): continue
+        fog, holds, (low, high) = None, None, extent(numpy.array(ob.bound_box))
+        if smoke:
+            tree, back = BVHTree.FromObject(ob, depsgraph), instance.matrix_world.inverted_safe()
+            holds = lambda point, tree=tree, back=back: inside(tree, back @ Vector(point))
+        if ob.type == 'VOLUME':
+            material = ob.material_slots[0].material if ob.material_slots else None
+            GRIDS.clear(), GRIDS.update(fluid(ob, own := spanned(ob, instance.matrix_world), frame, lattices))
+            GRIDS.update(given.get(i, {}))
+            SIDE.update(volume=True, reads=carrying(material)[0])
+            if filled := filler_medium(material, own[1]): fog = [*filled[10:13], filled[4], filled[16]]
+            SIDE.update(volume=False, reads={})
+            gridded[i], materials[i] = {name: GRIDS[name] for name in GRIDS['names'] if name in GRIDS}, material
+            GRIDS.clear()
+        names[i] = ob.name, instance.is_instance
+        volumes[i] = types.SimpleNamespace(low=low, high=high, matrix=numpy.array(instance.matrix_world, 'd'),
+            seen=None if instance.is_instance else (ob.visible_camera, ob.visible_shadow, veil(ob)), medium=fog,
+            holds=holds)
+    volumes = {i: v for i, v in volumes.items() if (v.high > v.low).all() and numpy.linalg.det(v.matrix[:3, :3])}
+    # Not one that instances show too, which share its rows
+    nests = {i: hosts for i, hosts in nested(volumes).items() if (names[i][0], True) not in names.values()}
+    return nests, {i: [(from_within(v.medium, v.low, v.high, Matrix(numpy.linalg.inv(v.matrix) @ volumes[i].matrix)),
+        materials[j]) for j in hosts for v in [volumes[j]]] for i, hosts in nests.items()}
 # filler: a volume object's, spanned()'s: no surface, and the default volume where no Volume output is linked
 def shade(material, program, filler=False):
     SIDE['reads'] = carrying(material)[0]
@@ -3667,17 +3774,15 @@ def shade(material, program, filler=False):
     surface = resolve(output.inputs['Surface']) if output and not filler else BLACK
     # Its volume, or the medium its subsurface scattering fills
     SIDE['volume'] = True
-    filled = filling and resolve(filling)
-    # A volume object is the grids its materials read, as Blender's: where they read none, nothing
-    if filler and not reads_grid(filled) and not any(reads_grid(filler_of(other)) for other in GRIDS['fillers']
-            if other != material): filled = None
+    filled = filling and (filler_medium(material, filler) if filler else resolve(filling))
     SIDE['volume'] = False
     volume, glow = (filled[10:13], filled[4]) if filled else (surface[10:13], 0)
-    if filler and filler != 1: volume[1], glow = divided(volume[1], filler), divided(glow, filler)
+    hosts, parts = GRIDS.get('around', ()), []
+    if hosts: volume, glow, filled, parts = together([(*volume, glow, filled[16])] * bool(filled) + [*hosts])
     # Its phase's asymmetry, marked, or FlexKernels' PHASE_SUBSURFACE of a subsurface's medium, marked too, else none
     phase = nonzero(filled[16]) and ('PHASE', filled[16]) if filled else nonzero(fold(surface[11])) and ('SUBSURFACE',
         ('PHASE', 2 ** -11))
-    MEDIA[media_key(material)] = *volume, glow
+    MEDIA[media_key(material)] = *volume, glow, *parts
     # Displacement as a Bump of its height along the normal, as Flex moves no geometry
     displaced = lambda surface: surface
     if output and output.inputs['Displacement'].is_linked:
@@ -4136,6 +4241,7 @@ class Flex(bpy.types.RenderEngine):
         self.fallen = []  # Why the last view was path traced where bidirectional tracing was asked, as reported
         self.slots = {}  # First triangle, triangle count and key of each instance exported, by its index
         self.varying = set()  # Of those, the ones whose volume varies: their bounds, made where they are, made anew
+        self.nests = {}  # Of volume objects in others, those whose media their own rows hold too, nested()'s
         self.limits = {}  # Of each volume, what its bound hangs on and that as piped, which a value may move
         self.alone = set()  # Of those, the volumes alone, which the camera's second slot may start in
         self.parents = {}  # Of each volume, the innermost larger one of its kind holding it
@@ -4926,6 +5032,19 @@ class Flex(bpy.types.RenderEngine):
             r = light and max(light.shadow_soft_size, getattr(light, 'size', 0), getattr(light, 'size_y', 0), 0.01)
             corners.extend([instance.matrix_world.translation + Vector((x, y, z)) * r for x in (-1, 1) for y in (-1, 1)
                 for z in (-1, 1)] if light else [instance.matrix_world @ Vector(c) for c in ob.bound_box])
+        def unseen(instance, ob):
+            return (ob.hide_render and not (instance.is_instance and instance.parent.instance_type not in ('VERTS',
+                'FACES') and not (instance.parent.instance_type == 'COLLECTION' and ob.name in members(
+                instance.parent.instance_collection))) or not (instance.is_instance or ob.show_instancer_for_render)
+                and (ob.particle_systems or ob.instance_type in ('VERTS', 'FACES')) or not instance.is_instance
+                and ob.parent and ob.parent.instance_type in ('VERTS', 'FACES')
+                or ob.type not in {'MESH', 'LIGHT', 'VOLUME'}
+                or ob.type == 'LIGHT' and ob.data.type == 'AREA' and ob.data.cycles.is_portal)
+        # Of volume objects in one another those around each, whose media its own row holds too; anew where an update
+        # changes which
+        nests, lent_in = ({}, {}) if moved or sum(ob.type == 'VOLUME' for ob in depsgraph.objects) < 2 else mingled(
+            depsgraph, unseen, lattices, gridded, self.gridded if shaded else {}, self.at)
+        if shaded and nests != self.nests: return self.start(depsgraph, keeping, frame)
         for i, instance in enumerate(x for instances in (depsgraph.object_instances, suns) for x in instances):
             ob = instance.object
             if ob.type == 'CURVES' or pathed(ob):  # Its strands: anew when it moved
@@ -4942,14 +5061,7 @@ class Flex(bpy.types.RenderEngine):
             # particles, vertices or faces unless shown in renders; and the children a vertex or face instancer
             # instances, but as its instances. A curve's, text's, surface's or metaball's own entry: the mesh it
             # evaluates to follows as an instance. An area light that is a portal, which emits nothing
-            if ob.hide_render and not (instance.is_instance and instance.parent.instance_type not in ('VERTS', 'FACES')
-                and not (instance.parent.instance_type == 'COLLECTION' and ob.name in members(
-                instance.parent.instance_collection))) or not (instance.is_instance or ob.show_instancer_for_render) \
-                and (ob.particle_systems or ob.instance_type in ('VERTS', 'FACES')) or not instance.is_instance \
-                and ob.parent and ob.parent.instance_type in ('VERTS', 'FACES') \
-                or ob.type not in {'MESH', 'LIGHT', 'VOLUME'} \
-                or ob.type == 'LIGHT' and ob.data.type == 'AREA' and ob.data.cycles.is_portal:
-                continue
+            if unseen(instance, ob): continue
             if holds and not (ob.type == 'LIGHT' and ob.data.type == 'SUN'): held(instance, ob)
             if moved and ob.name not in moved and not (instance.is_instance and instance.parent.name in moved): continue
             # One that moved as it is, its mesh in its object's space: its transform and info alone
@@ -4963,6 +5075,7 @@ class Flex(bpy.types.RenderEngine):
             if shaded and ob.type != 'LIGHT':  # Its rows alone, cut over its UVs as the last export's, of its grids
                 SEALING['closed'], own = closed(ob, ob.data), spanned(ob, instance.matrix_world)
                 if i in self.gridded: GRIDS.update(fluid(ob, own, self.at, lattices)), GRIDS.update(self.gridded[i])
+                if i in nests: GRIDS['around'] = [fog for fog, _ in lent_in[i]]
                 for slot in slotted(ob):  # Of those the last export cut, not its linked duplicates'
                     if variant(slot.material) in rows and not GRIDS or (slot.material, own) in rows \
                         or (slot.material, own) not in self.cuts: continue
@@ -4971,7 +5084,8 @@ class Flex(bpy.types.RenderEngine):
                     rows[(slot.material, own) if current['made'] or GRIDS or current['scales'] is None
                         else variant(slot.material)] = row
                 held_bound = True  # Of a volume whose material was evaluated anew: the one it is piped with
-                if i in self.limits and any(stale(slot.material) for slot in ob.material_slots):
+                if i in self.limits and any(map(stale, [slot.material for slot in ob.material_slots] + [material
+                        for _, material in lent_in.get(i, ())])):
                     filled, boxes, alone, piped = self.limits[i]
                     held_bound = holds_bound(bounded([slotted(ob)[k].material for k in filled], boxes,
                         instance.matrix_world, alone), piped)
@@ -4979,7 +5093,7 @@ class Flex(bpy.types.RenderEngine):
                 if not held_bound: return self.start(depsgraph, keeping, frame)
                 continue
             key = ob.type != 'LIGHT' and not moved and (ob.data and ob.data.as_pointer(), ob.visible_camera,
-                ob.visible_shadow, veil(ob), tuple(slot.material for slot in ob.material_slots))
+                ob.visible_shadow, veil(ob), tuple(slot.material for slot in ob.material_slots), nests.get(i) and i)
             if key in entries:  # Another instance of a mesh, or another object linking it, with the same materials:
                 # its mesh and materials piped once
                 record(i, instance, ob, entries[key])
@@ -5099,6 +5213,8 @@ class Flex(bpy.types.RenderEngine):
                 GRIDS.clear()
                 own = spanned(ob, instance.matrix_world)
                 GRIDS.update(fluid(ob, own, scene.frame_current if frame is None else frame, lattices))
+                GRIDS.update(gridded.get(i, {}))  # Read already where it lies around another
+                if i in nests: GRIDS['around'] = [fog for fog, _ in lent_in[i]]
                 for slot in slotted(ob):  # Of a material with units baked over this object's UVs or filling a
                     # domain's grids, its own row
                     if variant(slot.material) in rows and not (GRIDS and (slot.material or ob.type == 'VOLUME')) \
@@ -5483,6 +5599,7 @@ class Flex(bpy.types.RenderEngine):
         firsts = numpy.cumsum([0] + [count for _, count, _ in slots])
         self.slots = {i: (int(first), count, key) for (i, count, key), first in zip(slots, firsts)}
         self.volumes, self.varying, self.gridded, self.limits = volumes, varying, gridded, limits
+        self.nests = nests
         self.box = len(slots) - 1 if box else 2 ** 32 - 1
         # A mesh's volume alone holding another volume bounds that one's medium (water around glass): no longer alone
         index = {i: k for k, (i, *_) in enumerate(slots)}
