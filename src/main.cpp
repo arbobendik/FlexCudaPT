@@ -2429,7 +2429,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #endif
         if (denoise) CHECK(cuMemcpyDtoH(sums, result, shown * sizeof(float4)));
         else read_sums(sums, 0, 4 * shown);
-        if (std::lock_guard guard(stacking); true) stacks_held = stacks; // Their launches ended well
+        stacks_held = stacks_taken; // Their launches ended well, one linked and never launched no part of it
         if (!denoise && !joined) join(sums);
         else if (denoise) for (size_t i = 0; i < shown; ++i) sums[i] = {sums[i].x * done, sums[i].y * done,
             sums[i].z * done, float(done)};
