@@ -1642,11 +1642,11 @@ def fraction(value):
 def length(vector):
     return 'POWER', ('DOT_PRODUCT', vector, vector), 0.5
 
-# Instancer attributes the export reads, by name their index; the Attribute node's outputs of one: its color, vector,
-# factor and alpha, as Cycles reads them, of the float4 its instance's info names
+# Instancer and object attributes the export reads, by name and type their index; the Attribute node's outputs of one:
+# its color, vector, factor and alpha, as Cycles reads them, of the float4 its instance's info names
 INSTANCER, IDS = {}, {}  # Of an instancer's levels by its name and their outer ids, its instances' rows by id
-def instanced(name, index):
-    k = 2 * INSTANCER[name]
+def instanced(key, index):
+    k = 2 * INSTANCER[key]
     return (('INSTANCER', k), ('INSTANCER', k), ('DOT_PRODUCT', ('INSTANCER', k), WEIGHTS['VECTOR']),
         ('INSTANCER', k + 1))[index]
 
@@ -1675,7 +1675,7 @@ def instancer(instance):  # Its instancer attributes, float4 each, in Cycles' or
             IDS[level] = dict(zip(ids.tolist(), range(len(ids))))
         level, i = (*level, i), IDS[level].get(i)
         if i is None: break
-        for name in INSTANCER:
+        for name, _ in INSTANCER:
             if name in points.attributes:
                 item = points.attributes[name].data[i]
                 v = next(getattr(item, key) for key in ('color', 'vector', 'value') if hasattr(item, key))
@@ -1683,12 +1683,14 @@ def instancer(instance):  # Its instancer attributes, float4 each, in Cycles' or
                 read[name] = (*(v + [0, 0])[:3], v[3] if len(v) > 3 else 1)
         geometry = geometry.instance_references()[points.attributes['.reference_index'].data[i].value]
         if not isinstance(geometry, bpy.types.GeometrySet): break
-    def found(name):
-        yield instance.particle_system and owned(instance.particle_system.settings, name)
-        yield read.get(name)
-        yield from (owned(block, name) for block in (parent, instance.object, instance.object.data))
+    def found(name, kind):  # Of type Object its object's and mesh's alone
+        if kind == 'INSTANCER':
+            yield instance.particle_system and owned(instance.particle_system.settings, name)
+            yield read.get(name)
+            yield owned(parent, name)
+        yield from (owned(block, name) for block in (instance.object, instance.object.data))
         yield (0,) * 4
-    return numpy.array([next(filter(None, found(name))) for name in INSTANCER], 'f')
+    return numpy.array([next(filter(None, found(*key))) for key in INSTANCER], 'f')
 
 def normalize(vector):  # Zero for zero, as Blender's
     return 'DIVIDE', vector, length(vector)
@@ -2223,7 +2225,7 @@ NODES = {'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs
     'OBJECT_INFO': lambda node, inputs, index: ('OBJECT_INFO', index),
     'HAIR_INFO': lambda node, inputs, index: ('HAIR_INFO', index),
     'ATTRIBUTE': lambda node, inputs, index: ('UV',) if node.attribute_name == 'surface_uv_coordinate' and index < 2
-        else instanced(node.attribute_name, index) if node.attribute_type == 'INSTANCER'
+        else instanced(key, index) if (key := (node.attribute_name, node.attribute_type)) in INSTANCER
         else read if node.attribute_type == 'GEOMETRY' and (read := grid(node.attribute_name, ('color', 'color',
         'float', 'alpha')[index])) is not None
         else (('VERTEX_COLOR',), ('VERTEX_COLOR',), ('DOT_PRODUCT', ('VERTEX_COLOR',),
@@ -4122,8 +4124,9 @@ class Flex(bpy.types.RenderEngine):
         naming, meshes = {material: (names, []) for material, nodes in shading.items() if (names := {*map(asked_name,
             nodes)} - {''})}, set()
         trees = (*bpy.data.node_groups, *(material.node_tree for material in (*bpy.data.materials, *bpy.data.worlds)))
-        INSTANCER.clear(), INSTANCER.update((name, k) for k, name in enumerate(sorted({node.attribute_name for tree in
-            trees if tree for node in tree.nodes if node.type == 'ATTRIBUTE' and node.attribute_type == 'INSTANCER'})))
+        INSTANCER.clear(), INSTANCER.update((key, k) for k, key in enumerate(sorted({(node.attribute_name,
+            node.attribute_type) for tree in (*trees, *(light.node_tree for light in bpy.data.lights)) if tree
+            for node in tree.nodes if node.type == 'ATTRIBUTE' and node.attribute_type in ('INSTANCER', 'OBJECT')})))
         tints = {}  # Each object's color and pass index, which its info tells: another, piped with it as if it moved
         # Whether some object or lamp is hidden from the camera, some from other kinds of rays, some object from shadow
         # rays, and some lamp casts no shadow, each asked, as two may bear one name
@@ -4147,7 +4150,7 @@ class Flex(bpy.types.RenderEngine):
             for block in (ob, ob.data, instance.parent, (system := instance.particle_system) and system.settings) if \
                     INSTANCER else ():
                 if block and (key := (block.id_type, block.name_full)) not in tints:
-                    tints[key] = [owned(block, name) for name in INSTANCER]
+                    tints[key] = [owned(block, name) for name, _ in INSTANCER]
             # Each mesh of an object, as geometry nodes instance several under its name
             if naming and ob.data and (at := (ob.name, ob.data.as_pointer())) not in meshes:
                 meshes.add(at)
@@ -4305,7 +4308,7 @@ class Flex(bpy.types.RenderEngine):
         textures = dict(self.shape[2]) if shaded else {}  # First texel, width, height and mean per image and ramp
         texels = [numpy.ones(4, 'f')]  # Linear floats after a white texel: the renderer loads no empty array
         majorants = [numpy.zeros(1, 'f')]  # The varying volumes' majorant cells, after a 0 for the same reason
-        # Instancer attributes the materials read by name, each instance's float4 of each after a row of zeros for those
+        # Instancer and object attributes read by name, each instance's float4 of each after a row of zeros for those
         # without: its info names its first
         IDS.clear(), JACOBIANS.clear(), TABLES.clear()
         attributes = [numpy.zeros(4 * len(INSTANCER), 'f')]
@@ -5021,12 +5024,13 @@ class Flex(bpy.types.RenderEngine):
                 # Its nodes' transforms between object and world and the place on it by its matrix, and its object's
                 # info, which its program holds as constants; a ball of no radius takes its ray's direction for a normal
                 asked = {e[0] if e[0] != 'TRANSFORM' or e[2] < 6 else '' for e in walked([emission])}
-                axial = asked & {'OBJECT_INFO', 'TRANSFORM', 'UV', 'OBJECT', 'GENERATED', 'NORMAL'}
+                axial = asked & {'OBJECT_INFO', 'TRANSFORM', 'UV', 'OBJECT', 'GENERATED', 'NORMAL', 'INSTANCER'}
                 place = lamp_place(light, instance.matrix_world, not soft and light.shadow_soft_size) if axial else {}
                 info = numpy.array(informed(instance, ob))
                 info = info[:3], info[3:6], info[6], info[7], 0, info[8]  # By output; no material's pass index
                 emission = mapped(axed(emission, instance.matrix_world, {}),
-                    lambda e: info[int(e[1])] if e[0] == 'OBJECT_INFO' else place.get(e[0]), {})
+                    lambda e: info[int(e[1])] if e[0] == 'OBJECT_INFO' else instancer(instance)[e[1] // 2][
+                    3 * (e[1] % 2):][:3] if e[0] == 'INSTANCER' else place.get(e[0]), {})
                 if isinstance(light, types.SimpleNamespace):  # A sky's sun, through the world's emission
                     emission = 'MULTIPLY', emission, moved_to(light.emission, ('MULTIPLY', ('INCOMING',), -1), {},
                         'POSITION')  # Whose position is the direction toward it
