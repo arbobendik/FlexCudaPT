@@ -87,8 +87,9 @@ enum Pass : unsigned { PASS_INITIAL, PASS_TEMPORAL_COUNT, PASS_TEMPORAL_PREPASS,
 static_assert(sizeof(PROGRAMS) / sizeof(*PROGRAMS) == PASS_DENOISE + 1, "a pass named per program");
 // The shift queue: dispatch size, jobs per bin and jobs written per bin of 40 bins, then the jobs
 constexpr unsigned QUEUE_HEADER = 3 + 2 * 40;
-// Path regeneration's samples per launch at most: a walk whose path ends takes the next of their paths
-constexpr unsigned REGENERATED = 4;
+// Path regeneration's samples per launch at most: a walk whose path ends takes the next of their paths, and a launch's last
+// ones walk alone, the less of it the longer it is. TURN: the samples one part of light past dispersive glass stands for
+constexpr unsigned REGENERATED = 8, TURN = 4;
 // Launch parameters, bound at compile time: per step code whether the scene's programs take it
 // noise: the blue-noise tensor's side, launched, not bound
 // A launch of a program with a caster's mapped normal, a tile's: its corner, the view's size, 0 of a launch over all

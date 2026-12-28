@@ -1061,7 +1061,7 @@ static __device__ void fcptAddColor(int2 p, float4 color) { addTo(hookScene().ac
 static __device__ __forceinline__ bool fcptPartsApart() { return used(DISPERSION); }
 static __device__ unsigned fcptPartingTurn(unsigned k) {
     const unsigned s = k - (hookScene().frame - hookScene().sample) * hookScene().settings.paths;
-    return s % 4 == 0 ? s / 4 : NONE;
+    return s % TURN == 0 ? s / TURN : NONE;
 }
 // A turn weighs the samples it stands for, the view's last one fewer than four where they are no multiple of it: turns of
 // foreseen partings (fcptForesees) have none, so that the others' mean over all is right for their own samples alone
@@ -1087,11 +1087,11 @@ static __device__ void fcptStoreParting(unsigned item, float4 parting) { // Past
     hookScene().regenerated[hookScene().items + item] = turned(parting);
 }
 // Whether a pixel's paths leave dispersive glass parted too wide, as gather found by its earlier launches (partingsKnown):
-// asked by launches of a whole turn alone, so that a turn and the samples it stands for are of one kind
+// asked by launches of whole turns alone, so that a turn and the samples it stands for are of one kind
 static __device__ bool fcptForesees(unsigned item) {
     const Scene& scene = hookScene();
     const unsigned pixels = scene.width * scene.height;
-    return scene.items == REGENERATED * pixels && scene.sample % REGENERATED == 0
+    return scene.items && scene.items % (TURN * pixels) == 0 && scene.sample % TURN == 0
         && partingsKnown(scene)[item % pixels] & 1;
 }
 static __device__ void fcptForetell(unsigned item, bool wide) { // No launch reads what its own paths tell

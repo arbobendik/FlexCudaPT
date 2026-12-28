@@ -1940,15 +1940,20 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 const std::lock_guard lock(stacking);
                 stacks = std::max(stacks, waveStacks);
             }
-            if (compiledRegen && !waving && (done || !view.passes)) batch = std::min({REGENERATED
-                - (parted ? scene.sample % REGENERATED : 0), request.launches - launched, samples - done}); // Whole turns
+            if (compiledRegen && !waving && (done || !view.passes)) {
+                const unsigned left = samples - done; // The switch's trial times a turn a launch, as a wave's samples
+                batch = std::min({(timing ? TURN : REGENERATED) - (parted ? scene.sample % TURN : 0),
+                    request.launches - launched, left});
+                // Whole turns, and one cut short by the samples' end in a launch of its own, as it weighs less
+                if (const unsigned cut = (scene.sample + left) % TURN; parted && batch == left && cut < left) batch -= cut;
+            }
             timing = timing && (waving || batch > 1 || restir); // A regenerating arm timed only where it regenerates: the
             // viewport's single launches and a render's last samples run, their trial step waiting
             if (timing && waving && !trial.warm) timing = false, trial.warm = true; // The waves' first, untimed
             if (timing && parted && batch == 1) { // Nor a sample of a kind this way took already
                 const unsigned kind = 1u << (scene.sample % 4 + 4 * waving);
                 timing = !(trial.seen & kind), trial.seen |= kind;
-            } else if (timing && parted) timing = batch == REGENERATED; // Regenerating, four at a time, all kinds at once
+            } else if (timing && parted) timing = batch == TURN; // Regenerating, four at a time, all kinds at once
             if (waving && !scene.waveState) scene.waveState = (unsigned char*)allocate(pixels * stateBytes),
                 waveTrails = trails,
                 scene.waveKeys = (unsigned*)allocate(pixels * sizeof(unsigned)),
@@ -1959,8 +1964,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (timing) CHECK(cuEventRecord(trialFrom, nullptr));
 #endif
             scene.items = batch > 1 ? batch * unsigned(pixels) : 0;
-            if (scene.sample % REGENERATED == 0) scene.turn = std::min(REGENERATED, std::max(samples - done, 1u))
-                / float(REGENERATED);
+            if (scene.sample % TURN == 0) scene.turn = std::min(TURN, std::max(samples - done, 1u)) / float(TURN);
             regenerated += batch > 1 ? batch : 0;
             if (scene.items && !scene.regenerated) {
                 scene.regenerated = zeros<float4>((1 + parted) * REGENERATED * pixels + (parted ? (pixels + 3) / 4 : 0));
