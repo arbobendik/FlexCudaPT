@@ -5904,6 +5904,66 @@ def instances_colored():
     preferences.device = 'OPTIX'
 instances_colored()
 
+# Object Info in a lamp's nodes tells of the lamp's own object, as Blender's does: four area lamps of a radiance of 1 by
+# one tree, two objects of one light and two instances of a collection's lamp of that light, seen straight, show their
+# place, color, alpha, pass index and random number: Jenkins' hash of the names of the two, the instances' own of the
+# others, whose color and alpha are their instancer's. Constants without noise, within 0.2 % as above. A lamp recolored
+# in a viewport takes its steps anew, its program holding them
+def lamps_informed():
+    global scene
+    scene = opened('informed', sky=(0, 0, 0))
+    scene.flex_samples = 4
+    scene.camera = add(bpy.data.cameras.new('informed'), (4, 4, 10))
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 8  # 8 pixels a lamp's side
+    light = bpy.data.lights.new('informed', 'AREA')
+    light.shape, light.size, light.energy, light.use_nodes = 'SQUARE', 1, math.pi, True
+    held = bpy.data.collections.new('informed')
+    inner, *lamps = [bpy.data.objects.new(name, light) for name in ('informed inner', 'informed a', 'informed b')]
+    held.objects.link(inner)
+    for k, ob in enumerate((inner, *lamps)):
+        ob.rotation_euler.x, ob.color, ob.pass_index = math.pi, (0.2 + k / 4, 0.9 - k / 4, 0.5, 0.3 + k / 4), 3 + k
+        ob.location = (0, 0, 0.5) if ob == inner else (2 * k, 2, k)
+        ob.visible_camera = True  # Off on a new light
+        if ob != inner: scene.collection.objects.link(ob)
+    for k in (1, 2):
+        empty = bpy.data.objects.new(f'informed {k}', None)
+        empty.instance_type, empty.instance_collection, empty.location = 'COLLECTION', held, (2 * k, 6, k)
+        empty.color, empty.pass_index = (0.3 * k, 0.8, 0.4 * k, 0.45 * k), 9
+        scene.collection.objects.link(empty)
+    bpy.context.view_layer.update()
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    due = {}  # By the pixel at each lamp's center
+    for instance in depsgraph.object_instances:
+        ob = instance.object
+        if ob.type == 'LIGHT': due[tuple(int(8 * v) for v in instance.matrix_world.translation[1::-1])] = {
+            'Location': instance.matrix_world.translation[:], 'Color': (tinted := (instance.parent if
+            instance.is_instance else ob).color)[:3], 'Alpha': tinted[3], 'Object Index': ob.pass_index, 'Random':
+            instance.random_id % 2 ** 32 / 0xFFFFFFFF if instance.is_instance else {'informed a': 0.9805530,
+            'informed b': 0.7327261}[ob.name]}
+    assert len(due) == 4 and max(map(max, due)) < SIZE, due
+    tree = light.node_tree
+    info, emission = tree.nodes.new('ShaderNodeObjectInfo'), tree.nodes['Emission']
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for name in ('Location', 'Color', 'Alpha', 'Object Index', 'Random'):
+            tree.links.new(info.outputs[name], emission.inputs['Color'])
+            image = render()
+            for (y, x), values in due.items():
+                seen = image[y - 2:y + 2, x - 2:x + 2]
+                assert (abs(seen / numpy.resize(values[name], 3) - 1) < 2e-3).all(), ('informed lamp', name,
+                    preferences.device, (x, y), seen.mean((0, 1)), values[name])
+    preferences.device = 'OPTIX'
+    exporter, stepped = exported(depsgraph := bpy.context.evaluated_depsgraph_get()), []
+    exporter.requests = io.BytesIO()
+    exporter.start = lambda *given: (stepped.append(exporter.requests.tell()),
+        Viewport.engine.start(exporter, *given))[1]
+    lamps[0].color[0] = 0.7
+    bpy.context.view_layer.update()
+    exporter.start(updated(depsgraph, lamps[0], is_updated_transform=False))
+    sent = exporter.requests.getvalue()
+    assert [sent[at:at + 4] for at in stepped] == [struct.pack('<I', kind) for kind in (flex.UPDATE, flex.STEPS)], (
+        'informed lamp recolored', stepped)
+lamps_informed()
+
 # A mesh renders with the UV map marked for rendering, as in Cycles, not the one selected for editing: a plane's render
 # map of a quarter everywhere is the one it exports
 scene = opened('render uv')
