@@ -10529,6 +10529,122 @@ def stepped():
 
 stepped()
 
+# What an image's bake strays by between few texels isn't baked, however small: a dot of 2 x 2 black texels in the
+# middle of 64 x 64 white ones, brought through nine ADD and POWER and then cut at 0.5 by GREATER_THAN, or by a constant
+# ramp, into the emission. Between texels c = 1 - w(x) w(y), w = 1.5 texels less the distance to the dot's middle, from
+# 0 to 1, so the emission is 0 where the nine take c below 0.5, else 1, and seen from above every pixel two pixels or
+# more off that edge is one of the two, to 0.001 as a float image rounds it. A bake is linear from one side's texel to
+# the other's, grey over up to a texel, 13 pixels here, by up to 0.55; 64 random points of its 4096 texels miss it.
+# What the cut reads still bakes, as does the cut of a dot of 0.9 in place of the black, which it doesn't tell from the
+# white: one bake each. An Overlay of the nine on a second image, all 0.2, live as its color is, switches at 0.5 the
+# same way: 0.4 c below, else 1 - 1.6 (1 - c), drawn as with every bake refused within the 1/256 two bakes may stray,
+# and that within 0.02 of the formula at the pixels' middles on average. As close are the nine of powers of 1.1, which
+# bend by up to 0.13, the Overlay baked whole, which bends at 0.5, c / c, 0 where c is, and Compare's band of 0.08 about
+# 0.55, which lies between two texels on whose sides alike it is 0
+def cuts():
+    shown, made = bpy.context.window.scene, opened('cuts', (0, 0, 0))
+    made.render.resolution_x = made.render.resolution_y = 64
+    made.camera = bpy.data.objects.new('cuts camera', bpy.data.cameras.new('cuts camera'))
+    made.collection.objects.link(made.camera)
+    made.camera.location.z, made.camera.data.type, made.camera.data.ortho_scale = 1, 'ORTHO', 5 / 64
+    surface = plane('cuts', 0, 0)  # Into the test scene, moved to this one
+    scene.collection.objects.unlink(ob := bpy.data.objects['cuts']), made.collection.objects.link(ob)
+    nodes, links = surface.id_data.nodes, surface.id_data.links
+    surface.inputs['Base Color'].default_value, surface.inputs['Emission Strength'].default_value = (0, 0, 0, 1), 1
+    read = nodes.new('ShaderNodeTexImage')
+    read.image = bpy.data.images.new('cuts', 64, 64, is_data=True)
+    def dotted(value):
+        texels = numpy.ones((64, 64, 4), 'f')
+        texels[31:33, 31:33, :3] = value
+        read.image.pixels.foreach_set(texels.ravel()), read.image.update()
+    d = (numpy.arange(64) + 0.5) / 64 * 5 - 2.5  # Of the pixels' middles to the dot's, in texels
+    w = numpy.clip(1.5 - abs(d), 0, 1)
+    due, last = 1 - w[:, None] * w, read.outputs['Color']
+    nine = [nodes.new('ShaderNodeMath') for _ in range(9)]
+    def through(c, power):  # The nine, by that power
+        for k, step in enumerate(nine):
+            step.operation, step.inputs[1].default_value = ('ADD', 0.01) if k % 2 == 0 else ('POWER', power)
+            c = c + 0.01 if k % 2 == 0 else c ** power
+        return c
+    for step in nine:
+        links.new(last, step.inputs[0])
+        last = step.outputs[0]
+    due = numpy.pad((middle := through(due, 1.0001)) > 0.5, 2, 'edge')
+    def sides(due):  # The pixels two or more off the edge, of either side
+        near = [due[2 + y:66 + y, 2 + x:66 + x] for y in range(-2, 3) for x in range(-2, 3)]
+        dark, light = ~numpy.any(near, 0), numpy.all(near, 0)
+        assert dark.sum() > 200 and light.sum() > 200, ('cuts due', dark.sum(), light.sum())
+        return dark, light
+    dark, light = sides(due)
+    past, ramp, wrong = nodes.new('ShaderNodeMath'), nodes.new('ShaderNodeValToRGB'), []
+    past.operation, past.inputs[1].default_value, ramp.color_ramp.interpolation = 'GREATER_THAN', 0.5, 'CONSTANT'
+    ramp.color_ramp.elements[1].position = 0.5
+    links.new(last, past.inputs[0]), links.new(last, ramp.inputs['Fac'])
+    over, beside = nodes.new('ShaderNodeMix'), nodes.new('ShaderNodeTexImage')
+    beside.image = bpy.data.images.new('cuts beside', 32, 32, is_data=True)
+    beside.image.pixels.foreach_set(numpy.tile(numpy.array((0.2, 0.2, 0.2, 1), 'f'), 32 * 32)), beside.image.update()
+    over.data_type, over.blend_type, over.inputs['Factor'].default_value = 'RGBA', 'OVERLAY', 1
+    times, info = nodes.new('ShaderNodeMix'), nodes.new('ShaderNodeObjectInfo')
+    times.data_type, times.blend_type, times.inputs['Factor'].default_value = 'RGBA', 'MULTIPLY', 1
+    links.new(beside.outputs['Color'], times.inputs[6]), links.new(info.outputs['Color'], times.inputs[7])
+    links.new(last, over.inputs[6]), links.new(times.outputs[2], over.inputs[7])
+    for name, output in (('math', past.outputs[0]), ('ramp', ramp.outputs['Color'])):
+        links.new(output, surface.inputs['Emission Color'])
+        for value in (0.9, 0):
+            dotted(value)
+            if (baked := len(exported().placed)) != 1: wrong.append((name, value, 'bakes', baked))
+        for preferences.device in ('OPTIX', 'VULKAN'):
+            drawn = render(made, 64)
+            off = max(abs(drawn[dark]).max(), abs(drawn[light] - 1).max())
+            if not off < 0.001: wrong.append((name, preferences.device, 'off its side by', round(float(off), 4)))
+    links.new(over.outputs[2], surface.inputs['Emission Color'])
+    middle, tolerance = numpy.where(middle < 0.5, 0.4 * middle, 1 - 1.6 * (1 - middle)), module['BAKE_TOLERANCE']
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        drawn, module['BAKE_TOLERANCE'] = render(made, 64), -1  # Then every bake strays
+        live, module['BAKE_TOLERANCE'] = render(made, 64), tolerance
+        off = abs(drawn - live).max(), abs(live[..., 0] - middle).mean()
+        if not (off[0] < 2 * tolerance and off[1] < 0.02): wrong.append(('overlay', preferences.device, off))
+    through(due, 1.1)
+    links.new(last, surface.inputs['Emission Color'])
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        drawn, module['BAKE_TOLERANCE'] = render(made, 64), -1
+        live, module['BAKE_TOLERANCE'] = render(made, 64), tolerance
+        if not (off := abs(drawn - live).max()) < 2 * tolerance: wrong.append(('nine', preferences.device, off))
+    through(due, 1.0001)
+    links.new(beside.outputs['Color'], over.inputs[7])
+    whole = nodes.new('ShaderNodeMath')
+    whole.operation = 'DIVIDE'
+    for k in range(2): links.new(read.outputs['Color'], whole.inputs[k])
+    band = nodes.new('ShaderNodeMath')
+    band.operation, band.inputs[1].default_value, band.inputs[2].default_value = 'COMPARE', 0.55, 0.08
+    links.new(last, band.inputs[0])
+    for name, output in (('bent overlay', over.outputs[2]), ('c / c', whole.outputs[0]), ('band', band.outputs[0])):
+        links.new(output, surface.inputs['Emission Color'])
+        for preferences.device in ('OPTIX', 'VULKAN'):
+            drawn, module['BAKE_TOLERANCE'] = render(made, 64), -1
+            live, module['BAKE_TOLERANCE'] = render(made, 64), tolerance
+            if not (off := abs(drawn - live).max()) < 2 * tolerance: wrong.append((name, preferences.device, off))
+    # A cut along either diagonal of 512 x 512 texels, on one of which the texels across each corner are alike, 4 texels
+    # beside the middle, where none of the 64 random points is within 4 of it, seen there, 13 pixels a texel again
+    read.image, made.camera.data.ortho_scale = bpy.data.images.new('cuts along', 512, 512, is_data=True), 5 / 512
+    made.camera.location.x = 4 / 512
+    links.new(past.outputs[0], surface.inputs['Emission Color'])
+    y, x = numpy.mgrid[:512, :512]
+    at = numpy.floor(place := 253 + (numpy.arange(64) + 0.5) / 64 * 5).astype(int)
+    for name, along in (('x - y', x > y + 4), ('x + y', x + y > 515)):
+        read.image.pixels.foreach_set(numpy.dstack([along] * 3 + [along | True]).astype('f').ravel())
+        read.image.update()
+        between = lambda c: c[at] + (c[at + 1] - c[at]) * (place - at)[:, None]  # Down the rows
+        dark, light = sides(numpy.pad(through(between(between(along[:, 4:] * 1.0).T).T, 1.0001) > 0.5, 2, 'edge'))
+        for preferences.device in ('OPTIX', 'VULKAN'):
+            drawn = render(made, 64)
+            off = max(abs(drawn[dark]).max(), abs(drawn[light] - 1).max())
+            if not off < 0.001: wrong.append((name, preferences.device, 'off its side by', round(float(off), 4)))
+    preferences.device, bpy.context.window.scene = device, shown
+    assert not wrong, ('cuts baked soft', wrong)
+
+cuts()
+
 # A Script node's Ng, u, v, dPdu and dPdv are of the hit's triangle: on one triangle, turned and tilted, smooth with its
 # normals bent away from its face, seen straight down by an orthographic camera, its light the script's Color reads
 # Ng the face's normal toward the camera (not the bent N), u and v the pixel's place along its edges from vertex 0,
