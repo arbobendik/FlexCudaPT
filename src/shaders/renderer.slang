@@ -1754,47 +1754,9 @@ struct VkScene : IScene {
         for (int k = 0; k < 3; ++k) mapped[k + 1] = float4(unit(n, slopes.d[0][k], 1 / length(slopes.raw)), 0);
         return mapped;
     }
-    // Whether a material casts for SMS; the bidirectional entry has no derivatives of a mapped normal: such a caster stays
-    // its paths'
-    bool castsManifold(uint opaque) {
-#ifdef BDPT_ENTRY
-        return (opaque & (MANIFOLD_CASTER | MAPPED)) == MANIFOLD_CASTER;
-#else
-        return (opaque & MANIFOLD_CASTER) != 0;
-#endif
-    }
-    bool isManifoldCaster(FKHit hit) {
-        if (!used(MANIFOLD) || hit.instance_index == NONE || hit.is_point_light != 0) return false;
-        if (used(CURVES) && scene.instances[hit.instance_index].world == STRANDS) return false;
-        return castsManifold(scene.materials[key(scene, nativeHit(hit))].opaque);
-    }
+#include "casters.h"
     uint manifoldMaterial(FKHit hit) {
         return used(MANIFOLD) ? scene.materials[key(scene, nativeHit(hit))].program : 0;
-    }
-    FKHit sampleManifoldCaster(float3 origin, float3 axis, float3 u) {
-        if (!used(MANIFOLD)) return FKHit(float2(0), NONE, NONE, 0, 0);
-        const float3 up = abs(axis.z) < 0.999f ? float3(0, 0, 1) : float3(1, 0, 0);
-        const float3 t1 = normalize(cross(up, axis)), t2 = cross(axis, t1);
-        const float cos_max = u.x < 0.50f ? 0.94f : u.x < 0.85f ? 0.57f : -1.0f;
-        const float cos_t = 1.0f - u.y * (1.0f - cos_max), sin_t = sqrt(max(0.0f, 1.0f - cos_t * cos_t));
-        const float phi = 2.0f * PI * u.z;
-        const float3 dir = (t1 * cos(phi) + t2 * sin(phi)) * sin_t + axis * cos_t;
-        float3 pos = origin; float total = 0; uint skip = NONE;
-        for (uint hop = 0; hop < 32u; ++hop) {
-            float d = 0;
-            const Hit h = traverse(scene, pos, dir, POW32, d, skip, hop > 0 ? MARGIN : 0, 255 & ~LAMPED);
-            if (h.triangle == NONE) return FKHit(float2(0), NONE, NONE, 0, 0);
-            total += d;
-            const uint opq = scene.materials[key(scene, h)].opaque;
-            if (!(used(CURVES) && scene.instances[h.instance].world == STRANDS) && castsManifold(opq))
-                return FKHit(h.uv, h.instance, h.triangle, 0, total);
-            // Past what diffuse or a medium's rays may pass: a seed alone, whose chain's own rays are held to their kinds
-            if ((opq & 1) != 0 && !(used(VEILED) && (opq & (VEIL | VEIL << 3)) != 0))
-                return FKHit(float2(0), NONE, NONE, 0, 0);
-            pos = pos + dir * d;
-            skip = d >= MARGIN ? key(scene, h) : NONE;
-        }
-        return FKHit(float2(0), NONE, NONE, 0, 0);
     }
     // SMS at a vertex: FlexKernels' own, called straight (CUDA's runs it as a direct callable), the mean over the
     // starting guesses asked, the first by the walk's own seed
