@@ -11431,7 +11431,8 @@ preferences.device = device
 
 # White metal under a flat clear coat absorbs nothing: seen at one angle, round or brushed across the view, it is as bright
 # as the white sky about it, 1 by energy, within 0.01. One fit of what a coat passes for metals of any roughness and
-# brushing reads 0.932 and 0.926 brushed at roughness 0.3 and 0.6, 0.966 round at 0.25
+# brushing reads 0.932 and 0.926 brushed at roughness 0.3 and 0.6, 0.966 round at 0.25. Grey metal within 2 % of light
+# walked from facet to facet through the coat, by GGX of Smith's shadows, index 1.5 and Schlick's metal, in two programs
 def layered_metal():
     global scene
     shown, kept, device, failed = scene, bpy.context.window.scene, preferences.device, []
@@ -11441,7 +11442,6 @@ def layered_metal():
     scene.flex_restir, scene.flex_denoise, scene.flex_samples = False, False, 1024
     metal = plane('layered metal', 0, size=100)
     along = metal.id_data.nodes.new('ShaderNodeCombineXYZ')
-    along.inputs[1].default_value = 1  # Brushed along y, the view lies over x
     metal.id_data.links.new(along.outputs[0], metal.inputs['Tangent'])
     for name, value in (('Base Color', (1, 1, 1, 1)), ('Specular Tint', (1, 1, 1, 1)), ('Metallic', 1),
             ('Coat Weight', 1), ('Coat Roughness', 0.1), ('Coat IOR', 1.5)):
@@ -11449,11 +11449,17 @@ def layered_metal():
     turned = math.acos(0.2)
     scene.camera.location, scene.camera.rotation_euler = (20 * math.sin(turned), 0, 4), (0, turned, 0)
     for preferences.device in ('OPTIX', 'VULKAN'):
-        for rough, brushed in ((0.3, 1), (0.6, 1), (0.25, 0)):
+        for grey, rough, brushed, over, due in ((1, 0.3, 1, 0, 1), (1, 0.6, 1, 0, 1), (1, 0.25, 0, 0, 1),
+                (0.5, 0.25, 0, 0, 0.5202), (0.5, 0.3, 1, 1, 0.5587), (0.5, 0.3, 1, 0, 0.4292),
+                (0.5, 0.6, 1, 0, 0.4055), (0.8, 0.25, 0, 0, 0.6966), (0.8, 0.3, 1, 1, 0.7741),
+                (0.8, 0.3, 1, 0, 0.5636), (0.8, 0.6, 1, 0, 0.5539)):
+            metal.inputs['Base Color'].default_value = grey, grey, grey, 1
+            along.inputs[0].default_value, along.inputs[1].default_value = over, 1 - over  # By x, the view's way, or y
             metal.inputs['Roughness'].default_value, metal.inputs['Anisotropic'].default_value = rough, brushed
             seen = render().mean()
-            print('LAYERED METAL', preferences.device, rough, brushed, seen, flush=True)
-            if abs(seen - 1) > 0.01: failed.append((preferences.device, rough, brushed, seen))
+            print('LAYERED METAL', preferences.device, grey, rough, brushed, over, seen, 'due', due, flush=True)
+            if abs(seen / due - 1) > (0.01 if grey == 1 else 0.02):
+                failed.append((preferences.device, grey, rough, brushed, over, seen, due))
     assert not failed, ('layered metal', failed)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 layered_metal()
