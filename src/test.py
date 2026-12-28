@@ -4277,8 +4277,8 @@ burning()
 # renders and 8^3 in the viewport (by Is Viewport: a render reads its own), turned and stretched, a pure absorber of its
 # Principled Volume's density 2 times that grid per unit of its own Space, Object, 1.19 of the world's by its scales'
 # mean square, seen straight down against a white sky: each quarter of the view passes exp(-2 / 1.19 x the density's
-# integral down it), which the grid, linear in its voxels, holds exactly; its density extended past the outermost
-# voxels' centers out to its bounds
+# integral down it), which the grid, linear in its voxels, holds exactly; its density falling to 0 over a voxel
+# past the outermost voxels' centers
 def volumed():  # Volume objects
     made = opened('grid', (1, 1, 1))
     made.render.resolution_x = made.render.resolution_y = 16
@@ -4457,8 +4457,8 @@ def volumed():  # Volume objects
     assert sent[0] != piped[1] == sent[1], ('unread grid in a viewport', [len(bytes) for bytes in (*piped, *sent)])
     bpy.context.window.scene = made
     evaluated = volume.evaluated_get(bpy.context.evaluated_depsgraph_get())
-    # The render's 32^3 grid's bounds, half a voxel of 2 / 31 past its outermost centres at ±1, not the viewport's 8^3
-    low, high = numpy.full(3, -1 - 1 / 31), numpy.full(3, 1 + 1 / 31)
+    # The render's 32^3 grid's read, down to 0 a voxel of 2 / 31 past its outermost centres at ±1, not the viewport's 8^3
+    low, high = numpy.full(3, -1 - 2 / 31), numpy.full(3, 1 + 2 / 31)
     inverse = numpy.array(evaluated.matrix_world.inverted())
     u = (numpy.arange(32) + 0.5) / 32 * 4 - 2  # Down 32 x 32 points across the view at 200 depths
     depth = (numpy.arange(200) + 0.5) / 200 * 3 - 1.5
@@ -4466,7 +4466,7 @@ def volumed():  # Volume objects
     local = view @ inverse[:3, :3].T + inverse[:3, 3]
     inside = ((local >= low) & (local <= high)).all(-1)
     clamped = numpy.clip(local, -1, 1)
-    # Past them, the voxels outside read 0 as Blender's: each axis's weight falls from 1 at ±1 to 1/2 at the bounds
+    # Past them, the voxels outside read 0 as Blender's: each axis's weight falls from 1 at ±1 to 0 at the bounds
     fade = numpy.clip(1 - (numpy.abs(local) - 1) * 31 / 2, 0, 1).prod(-1)
     due = numpy.exp(-2 / per_unit * ((1.5 + clamped[..., 0] + clamped[..., 1] / 2) * fade * inside).sum(-1) * 3 / 200)
     assert numpy.ptp(quarters(due)) > 0.1, ('grid quarters', quarters(due))
@@ -4643,7 +4643,11 @@ def volumed():  # Volume objects
     x, y = numpy.clip(v[None, :], -1, 1), numpy.clip(v[:, None], -1, 1)
     inside = (numpy.abs(v[None, :]) <= high[0]) & (numpy.abs(v[:, None]) <= high[1])
     c = numpy.stack(numpy.broadcast_arrays(0.5 + 0.4 * x, 0.5 - 0.4 * y, 0.3), -1)
-    due = numpy.stack([quarters(numpy.exp(-2 * (1 - c[..., k]) * 2 * high[2] * inside)) for k in range(3)], -1)
+    # Its color falls to 0 over the voxel past the last ones, its typed density not
+    z = (numpy.arange(256) + 0.5) / 128 * high[2] - high[2]
+    fall = [numpy.clip(1 - (numpy.abs(axis) - 1) * 31 / 2, 0, 1) for axis in (v[None, :], v[:, None], z)]
+    due = numpy.stack([quarters(numpy.exp(-2 * (1 - c[..., k] * fall[0] * fall[1] * fall[2].mean()) * 2 * high[2]
+        * inside)) for k in range(3)], -1)
     assert numpy.ptp(due[..., 0] - due[..., 1]) > 0.1, ('grid color', due)  # Its channels apart
     for preferences.device in ('OPTIX', 'VULKAN'):
         seen = render(colored, 16)
@@ -4652,11 +4656,12 @@ def volumed():  # Volume objects
     preferences.device = device
     bpy.context.window.scene = shown
 volumed()
+
 # A volume object's density and emission count per unit of its Space. Object, the default: of the object's own, divided
 # by |M (1, 1, 1)| / sqrt(3) of its matrix M, the root of the mean of its scales' squares, along any ray; World: as set.
-# A cube of 0.2 times its grid's 1 over [-1, 1]^3 at 32^3, which falls off past it as if half a voxel stood full there,
-# emitting 0.1 red per unit, seen straight down against a white sky: it passes T = exp(-0.2 x its depth in the world /
-# that), its red with 0.5 (1 - T) of its own light
+# A cube of 0.2 times its grid's 1 over [-1, 1]^3 at 32^3, which falls to 0 over the voxel past it, emitting 0.1 red per
+# unit in that voxel, too, as typed in, seen straight down against a white sky: it passes T = exp(-0.2 x its depth in the
+# world / that), its red with its own light, 0.1 x what each place passes, summed down its 33 voxels
 def volume_spaces():
     shown, filled = bpy.context.window.scene, bpy.data.node_groups.new('volume space', 'GeometryNodeTree')
     made = opened('volume space', (1, 1, 1))
@@ -4688,8 +4693,11 @@ def volume_spaces():
         for volume.data.render.space, volume.scale, unit in (('OBJECT', (1, 1, 1), 1), ('OBJECT', (10, 10, 10), 10),
                 ('OBJECT', (1, 2, 4), math.sqrt(7)), ('WORLD', (1, 1, 1), 1), ('WORLD', (10, 10, 10), 1),
                 ('WORLD', (1, 2, 4), 1)):
-            passed = math.exp(-0.2 * (2 + 2 / 31) * volume.scale.z / unit)
-            seen, due = render(made, 16).mean((0, 1)), numpy.array((0.5 + 0.5 * passed, passed, passed))
+            passed, voxel = math.exp(-0.2 * (2 + 2 / 31) * volume.scale.z / unit), 2 / 31 * volume.scale.z / unit
+            down = (numpy.arange(3300) + 0.5) / 100  # In voxels
+            above = numpy.cumsum(numpy.minimum(1, numpy.minimum(down, 33 - down))) / 100
+            glow = 0.1 * numpy.exp(-0.2 * voxel * above).sum() * voxel / 100
+            seen, due = render(made, 16).mean((0, 1)), numpy.array((passed + glow, passed, passed))
             case = preferences.device, volume.data.render.space, tuple(volume.scale), seen, due
             print('VOLUME SPACE', *case, flush=True)
             if numpy.abs(seen - due).max() > 0.01: wrong.append(case)  # Of 65,536 paths T pass: 0.002 of noise at most
