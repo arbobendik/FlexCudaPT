@@ -241,6 +241,7 @@ class Viewport:  # Stands in for the engine instance Blender creates for a viewp
     fallen = []  # Why its views are path traced where bidirectional tracing was asked
     pace = 0  # As spawn sets it
     texture = None  # As the engine's own __init__ sets it
+    sent = False  # As the engine's own __init__ sets it
     spawn = __init__ = engine.spawn
     def tag_redraw(self): self.redraw = True
     def tag_update(self): self.awaited = True
@@ -1059,6 +1060,41 @@ with offscreen.bind():
     print('VIEWPORT TIMERS', registered, vars(viewport).get('redraw'), flush=True)
     assert viewport.__dict__.pop('redraw', False) and {*registered} == {threading.main_thread()} and not timers, (
         'viewport timers', registered, timers)
+    # Where the first picture of a scene sent takes over a second, the view says so until it shows; not where a later
+    # one does, as of the view turned as an update sends nothing; and an edit the export refuses meanwhile is told there
+    answers, answered, placed = viewport.answers, threading.Event(), region_data.view_matrix
+    viewport.answers = types.SimpleNamespace(read=lambda size: answered.wait() and answers.read(size))
+    viewport._reader.close()
+    module['bpy'] = types.SimpleNamespace(**{**vars(bpy), 'app': Windowed()})
+    def ticked(seconds):  # Blender's loop for so long, or until the answer is read
+        end = time.monotonic() + seconds
+        while time.monotonic() < end and viewport._reader.pending is not None:
+            timers[:] = [f for f in timers[:] if f() is not None]
+            time.sleep(0.005)
+        return vars(viewport).get('info', '')
+    def updated_view(): viewport.view_update(context, depsgraph)
+    def refused(*_):
+        viewport.visible = None  # As start() has it until its scene is piped
+        raise ValueError('Flex: refused')
+    for sent, refuses in (True, False), (False, False), (True, True):
+        answered.clear()
+        if sent: viewport.visible = None  # So that the scene goes whole
+        else: region_data.view_matrix = Matrix.Translation((0.01, 0, 0)) @ placed
+        updated_view(), viewport.view_draw(context, depsgraph)
+        said = [ticked(0.5), ticked(1)]
+        if refuses:
+            viewport.start = refused
+            code.InteractiveInterpreter(dict(updated=updated_view)).runsource('updated()')  # Its error printed
+            said.append(ticked(0.1))
+            del viewport.start
+        answered.set()
+        ticked(60), viewport.view_draw(context, depsgraph)
+        said.append(ticked(0)), ticked(60)
+        print('VIEWPORT PREPARES', sent, refuses, said, flush=True)
+        assert said == ['', sent * 'Flex: prepares the scene'] + (['Flex: refused'] * 2 if refuses else ['']), (
+            'viewport prepares', sent, refuses, said)
+    module['bpy'], viewport.answers, region_data.view_matrix = bpy, answers, placed
+    viewport._reader.close()
 scene.render.use_border = False  # The whole, whose pixels draw the viewport's random numbers
 assert numpy.allclose(drawn[..., :3], render(), rtol=0.05, atol=0.01), 'viewport'
 scene.render.use_border = True
