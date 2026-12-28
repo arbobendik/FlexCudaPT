@@ -41,6 +41,7 @@
 #define SH_UNSET // Slang takes no variable read before it may be set
 #define SH_PTR(T) const T*
 #define SH_NEW(T, ...) T{__VA_ARGS__}
+#define SH_HOOK(cuda, slang) fcpt##cuda // Of FlexKernels' scene
 #define NO_MEDIUM Medium{}
 #define NO_HIT Hit{NONE}
 #define POW32 4294967296.0f
@@ -85,6 +86,7 @@
 #define SH_UNSET = float3(0)
 #define SH_PTR(T) T*
 #define SH_NEW(T, ...) T(__VA_ARGS__)
+#define SH_HOOK(cuda, slang) slang
 #define NO_HIT Hit(NONE, NONE, float2(0, 0))
 #endif
 
