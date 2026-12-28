@@ -877,6 +877,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     std::map<unsigned long long, unsigned> placed; // Each bake's texture by its texels' place and wrapping
     std::vector<std::array<unsigned, 3>> baked; // Each bake texture's texels in the room: their first, width, height
     Tier* native = nullptr;
+    Tier* coming = nullptr; // Their set's tier as its modules load, while native, of an earlier view's set, still draws
     pid_t helper = 0;
     std::string helping, cached; // Its directory, of the programs' source and the PTX; the PTX's in OptiX's cache
     unsigned counted = 0; // Launches since the steps changed
@@ -1240,10 +1241,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         if (helper) kill(helper, SIGKILL), waitpid(helper, nullptr, 0), helper = 0,
             std::filesystem::remove_all(helping);
         if (native && current == native) use(*special);
+        if (native && native->cached != cached) retiring.push_back(std::exchange(native, nullptr)); // An earlier view's
         if (native) {
             if (kept) retiring.push_back(kept);
             kept = std::exchange(native, nullptr);
         }
+        if (coming) retiring.push_back(std::exchange(coming, nullptr));
         counted = 0, chosen = sought = known = early = false;
     };
     bool waveTrails = false; // Whether the waves' state holds the paths' trails through casters, behind their states
@@ -1406,12 +1409,14 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     };
 #endif
     const auto swapNative = [&](bool asyncLink) { // The native tier once compiled: at a frame's start, or before a batch
-        if (native && current == special && compiled(native->module)) { // Linked once, a kept tier already
-            if (!linkReady(*native, !asyncLink)) return beginLink(*native);
+        Tier* const next = coming && compiled(coming->module) && settled(coming->regenModule) ? coming : native;
+        if (next && (current == special || next == coming) && compiled(next->module)) { // Linked once, or kept so
+            if (!linkReady(*next, !asyncLink)) return beginLink(*next);
 #ifndef VK_VERSION_1_0
-            if (!view.bidirectional && lacks(native->pipeline)) return; // The scene's module goes on, its stacks held
+            if (!view.bidirectional && lacks(next->pipeline)) return; // Those drawing go on, their stacks held
 #endif
-            use(*native);
+            use(*next);
+            if (next == coming) retiring.push_back(std::exchange(native, std::exchange(coming, nullptr)));
 #ifndef VK_VERSION_1_0
             trimSpecial();
 #endif
@@ -1447,28 +1452,30 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         // a stand-in's to rounding; those of earlier op sets dropped once compiled
         swapSpecial(interactive);
 #ifndef VK_VERSION_1_0
-        const auto adopt = [&] { // The PTX cached, compiled as the special's module
-            if (kept && kept->cached == cached) { // Kept from earlier steps: taken again, its modules as they are
-                native = std::exchange(kept, nullptr);
-                if (regenerating && !native->regenPtx.empty() && !native->regenModule) beginRegen(*native);
+        const auto adopt = [&](const std::string& set) { // The PTX cached, compiled as the special's module
+            Tier*& taken = native ? coming : native;
+            if (kept && kept->cached == set) { // Kept from earlier steps: taken again, its modules as they are
+                taken = std::exchange(kept, nullptr);
+                if (regenerating && !taken->regenPtx.empty() && !taken->regenModule) beginRegen(*taken);
                 return;
             }
-            const int held = open(cached.c_str(), O_RDONLY | O_CLOEXEC);
+            const int held = open(set.c_str(), O_RDONLY | O_CLOEXEC);
             flock(held, LOCK_SH | LOCK_NB);
-            if (const std::string ptx = read(cached); !ptx.empty()) {
+            if (const std::string ptx = read(set); !ptx.empty()) {
                 std::error_code absent; // Its use, by which boundNative keeps it
-                std::filesystem::last_write_time(cached + ".modules",
+                std::filesystem::last_write_time(set + ".modules",
                     std::filesystem::file_time_type::clock::now(), absent);
-                native = new Tier{.params = special->params, .ptx = ptx, .cached = cached, .held = held};
-                give(begin(*native));
-                native->regenPtx = read(cached + ".regen"); // Its regenerating half
+                taken = new Tier{.params = special->params, .ptx = ptx, .cached = set, .held = held};
+                give(begin(*taken));
+                taken->regenPtx = read(set + ".regen"); // Its regenerating half
                 // Its wavefront half, which a trial compiles as it wants waves
-                native->wavePtx = read(cached + ".wave");
+                taken->wavePtx = read(set + ".wave");
                 // Its regenerating module begun beside its own, so that a regenerating view's launches regenerate as
                 // the native tier takes over, not a module's compile later
-                if (regenerating && !native->regenPtx.empty()) beginRegen(*native);
+                if (regenerating && !taken->regenPtx.empty()) beginRegen(*taken);
             } else if (held >= 0) close(held);
         };
+        const auto awaited = [&] { return !coming && (!native || native->cached != cached); }; // Whether cached's lacks
         const auto awaitNative = [&] { // Up to NATIVE_WAIT ms, so that this frame takes the native tier
             std::unique_lock lock(workers.mutex);
             workers.changed.wait_for(lock, std::chrono::milliseconds(NATIVE_WAIT),
@@ -1476,15 +1483,15 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         };
         int status;
         // Its native modules compiled and cached by its helper, which compiles the tier's wave half on: adopted now
-        if (helper && !native && translated(cached)) adopt();
+        if (helper && awaited() && translated(cached)) adopt(cached);
         if (helper && waitpid(helper, &status, WNOHANG) == helper) {
             helper = 0, std::filesystem::remove_all(helping); // Its PTX in the cache; its directory gone,
             // however it ran
             lacking = read(cached + ".failed");
-            if (WIFEXITED(status) && !WEXITSTATUS(status) && !native) adopt();
+            if (WIFEXITED(status) && !WEXITSTATUS(status) && awaited()) adopt(cached);
         }
         // Its helper gone with no PTX, another helper compiling the same op set: adopted as that one stores it
-        if (chosen && !helper && !native && !cached.empty() && std::filesystem::exists(cached)) adopt();
+        if (chosen && !helper && awaited() && !cached.empty() && std::filesystem::exists(cached)) adopt(cached);
         // The last render's set, once this one's calls tell what of them the interpreter ran: chosen anew where that is
         // more than covering() lets go
         if (early && counted >= NATIVE_AFTER) {
@@ -1505,10 +1512,14 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         }
         if (!chosen && (counted >= NATIVE_AFTER || known) && special && current == special) {
             chosen = true, spent = callCost(loaded.ops, sampled()) / (double(pixels) * counted);
-            if (!known && choose()) lacking = read(cached + ".failed"), assist(false); // Compiled by the helper, which
-            // outlives this renderer, whose failure the next one tells then
-            else if (stored()) {
-                adopt(); // Its modules OptiX's cache holds, loaded behind launches only between frames: awaited here
+            if (!known && choose()) {
+                lacking = read(cached + ".failed"), assist(false); // Compiled by the helper, which outlives this
+                // renderer, whose failure the next one tells then. Meanwhile an earlier view's set draws, once loaded,
+                // where it covers a quarter of these calls, by which its takeover pays within a render's samples
+                if (const std::string set = anew ? "" : covering(cache, viewKey(false), loaded.ops, called(), 0.25);
+                    !set.empty()) adopt(cache + "/" + set);
+            } else if (stored()) {
+                adopt(cached); // Its modules OptiX's cache holds, loaded behind launches only between frames: awaited
                 if (!interactive) awaitNative();
             }
         }
@@ -1929,7 +1940,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             std::istringstream last(viewed(cache, viewKey(false) + 'v'));
             std::string key, set;
             if (last >> key >> set >> spent && key == viewKey(true) && translated(cache + "/" + set)) {
-                cached = cache + "/" + set, chosen = sought = known = early = true, adopt(), awaitNative();
+                cached = cache + "/" + set, chosen = sought = known = early = true, adopt(cached), awaitNative();
                 swapNative(false);
                 if (current != native) unnative(); // Not loaded in time: taken as another view's, by calls
             }
@@ -1958,9 +1969,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // Its wave module begun beside it, so the switch finds waves compiled when it first asks for them; the
             // native tier's as soon as it is adopted, still compiling, so that its waves are compiled as it takes over,
             // a ReSTIR view's too, which waves without regenerating
+            const bool helped = helper && native && native->cached == cached; // Its set the one the helper compiles
             if (!waveOff && (waveDepth >= 0 || (!interactive && (trial.warm || samples - done >= 12)))) {
                 if (regenerating && current == special) beginWave(*special, restir);
-                if (waveEligible && native && !native->wavePtx.empty() && !helper) beginWave(*native, restir);
+                if (waveEligible && native && !native->wavePtx.empty() && !helped) beginWave(*native, restir);
             }
             // Waves where the view regenerates, forced (FLEX_WAVE=N) or as the switch chose (unset), once the tier's
             // wave module compiled: begun when forced, or when the switch asks, on a tier final for now, special or
@@ -1983,7 +1995,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     if (!trial.waves) unwave(); // Begun by the tier before it
                 }
             // Not a native tier's while its helper compiles that wave module: begun as the helper ends, from the cache
-            if (canWave && (waveDepth >= 0 || ready) && !(helper && current == native)) beginWave(*current, restir);
+            if (canWave && (waveDepth >= 0 || ready) && !(helped && current == native)) beginWave(*current, restir);
             const bool waveable = canWave && (waveDepth >= 0 || ready) && (done || !view.passes) // Not the sample that
                 && waveReady(*current, restir); // tells the Depth pass, the initial pass's alone
             bool timing = waveable && ready && trial.step < steps;
@@ -2309,7 +2321,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 trial.ms[waving] += ms / batch, ++trial.step;
                 trial.waves = trial.ms[1] < 0.97f * trial.ms[0];
                 if (trial.step == steps && !trial.waves) unwave(); // Regenerating launches': the waves' state let go
-                if (trial.step == steps && current == native)
+                if (trial.step == steps && current == native && native->cached == cached)
                     keepView(cache, trialled(), trial.waves ? "waves" : "none");
             }
 #endif

@@ -299,13 +299,13 @@ inline double callCost(const std::vector<Op>& ops, const std::vector<unsigned>& 
         if (!ops[at].code) cost += double(calls[start]) * (at - start), start = at + 1;
     return cost;
 }
-// The set of the scene's lines whose programs cover the most of the calls' cost, 98 % at least (chooseNative takes
-// 99 %, of which another view of a scene keeps all but a little), its modules cached: none empty
+// The set of the scene's lines whose programs cover the most of the calls' cost, at least the share given (chooseNative
+// takes 99 %, of which another view of a scene keeps all but a little), its modules cached: none empty
 inline std::string covering(const std::string& directory, const std::string& scene, const std::vector<Op>& ops,
-    const std::vector<unsigned>& calls) {
+    const std::vector<unsigned>& calls, double most = 0.98) {
     std::istringstream views(read(directory + NATIVE_VIEWS));
     std::string line, best;
-    double total = 0, most = 0.98;
+    double total = 0;
     const auto cost = [&](unsigned start) {
         unsigned end = start;
         for (; ops[end].code; ++end) {}

@@ -11213,6 +11213,7 @@ with tempfile.TemporaryDirectory() as natives:
         return bsdf
     front, moved = steep('struck front', 0, 0, 2), 'struck far'
     steep('struck aside', 4.2, -0.1, 6), steep(moved, 30, -50, 0.5), steep('struck below', 0, -0.1, 1)
+    steep('struck late', -30, -50, 0.5)
     plane('struck behind', 0, 0, 8)  # By whose light alone the plane aside is met, two bounces from the camera
     bpy.data.objects['struck behind'].location.z = 3
     mask = bpy.data.images.new('struck', 16, 16, alpha=True, float_buffer=True)
@@ -11245,6 +11246,34 @@ with tempfile.TemporaryDirectory() as natives:
     seen = [float(numpy.abs(one - other).max()) for one, other in zip(wholes, wholes[1:])]  # What each change changed
     assert min(seen) > 0.01 and len({*told[0][1]}) == 1 and len({*last}) == 4 and 'none' not in last and max(
         max(apart) for *_, apart in told) < 1e-4, ('native programs struck', seen, told)
+    # Traced bidirectionally by a set of its own, then seen from beside, a quarter of the picture a program's that it
+    # lacks: until the view's own is compiled, by a helper held here, the first set draws, whose bidirectional half its
+    # first launch alone asks of OptiX's cache; and the renderer kept, asked for more samples, takes the own set by then
+    scene.flex_light_paths, scene.flex_samples = True, 512
+    os.environ.pop('FLEX_NATIVE_ANEW', None)
+    render()
+    def launched(note, since):  # Whether that set's half was asked for since
+        half = f"ptx-{os.path.getsize(os.path.join(natives, note + '.regen'))}-"
+        return any(key.startswith(half) and at > since for key, at in entries().items())
+    first, scene.render.use_persistent_data = noted(), True  # From the next renderer on
+    scene.camera.location.x, bpy.data.objects['struck late'].location = 0.05, (-0.75, 0, 0.5)
+    with open(os.path.join(natives, 'flex-helper.lock'), 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        since = int(time.time())
+        time.sleep(1.1)  # Times in whole seconds
+        render()
+        earlier = launched(first, since)
+    own, since, scene.flex_samples = noted(), int(time.time()), 1024
+    time.sleep(1.1)
+    both = render()  # The first half of its samples by the first set
+    later = launched(own, since)
+    scene.render.use_persistent_data, os.environ['FLEX_NATIVE_ANEW'] = False, '1'
+    whole = render()
+    noted()  # Its helper ended
+    off = float(numpy.abs(both - whole).max())
+    print('NATIVE MEANWHILE', earlier, later, first, own, off, flush=True)
+    assert earlier and later and len({first, own, None, 'none'}) == 4 and off < 1e-4, ('an earlier set meanwhile',
+        earlier, later, first, own, off)
     # Paths launch a caster whose normal an image maps by tiles, its bidirectional program the whole view at once: after
     # 1,024 samples of two rows of tiles in the renderer kept, whose words a launch told of none would read, its own
     # program sees a pane under a flat map as flat glass, whose mirrored and passed shares of a white sky sum to 1
