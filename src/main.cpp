@@ -75,6 +75,11 @@ constexpr unsigned WAVE_REGISTERS = 192;
 // Permanent stack growth automatic waves may add in a renderer that holds more than WAVE_MEMORY with them
 constexpr size_t WAVE_STACK_DELTA_MAX = size_t(512) << 20, WAVE_MEMORY = size_t(16) << 30;
 
+// Whether a mark of a scene is for High Fidelity Caustics alone: its width; its height tells whether they are on
+inline bool causticsAlone(const Op& op) {
+    const unsigned code = op.code & CODE;
+    return (code == SUNWARD || code == VEILED) && op.width;
+}
 // Whether an op set holds an op. Ambient occlusion's step three built-in PTXs alone hold (Makefile): a stand-in, which is
 // then the scene's own module too, one beside a caster's mapped normal and a bidirectional one; none regenerates or
 // waves, as its native ones do
@@ -1177,11 +1182,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         CHECK(cuTexObjectCreate(&scene.noiseTexture, &resource, &texture, nullptr));
         release((CUdeviceptr)scene.noise), scene.noise = nullptr;
     };
-    bool hasManifold = false, hasMapped = false, hasBent = false;
+    bool hasManifold = false, hasMapped = false, hasBent = false, hasVeiled = false, hidesCaustics = false;
     const auto manifolded = [&](Params params, unsigned mode) {
-        for (const auto [code, has] : {std::pair(unsigned(MANIFOLD), hasManifold), {MAPPED_CASTER, hasMapped}, {SUNWARD, hasBent}})
+        const bool on = mode != 0;
+        for (const auto [code, has] : {std::pair(unsigned(MANIFOLD), on && hasManifold),
+                {MAPPED_CASTER, on && hasMapped}, {SUNWARD, on && hasBent}, {VEILED, hasVeiled || on && hidesCaustics}})
             params.ops[code >> 6] = params.ops[code >> 6] & ~(1ull << (code & 63))
-                | (unsigned long long)(has && mode != 0) << (code & 63);
+                | (unsigned long long)has << (code & 63);
         return params;
     };
     const auto imaged = [&](size_t pixels) { // What the denoiser's own pass alone writes and reads
@@ -1547,7 +1554,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             // Moved objects change no step: the op set as the last request left it, not as exported
             Params next = kind == UPDATE ? special->params : Params{};
             if (kind != UPDATE)
-                for (const Op& op : loaded.ops) next.ops[(op.code & CODE) >> 6] |= 1ull << (op.code & 63);
+                for (const Op& op : loaded.ops)
+                    if (!causticsAlone(op) || op.height) next.ops[(op.code & CODE) >> 6] |= 1ull << (op.code & 63);
             stale |= kind == STEPS && (loaded.changed || (special->params.ops[SKY >> 6] ^ next.ops[SKY >> 6]) >> (SKY
                 & 63) & 1); // Other values, or the world sampled by its CDF now and not before, or the other way:
             // neither frame can weigh the other's
@@ -1564,9 +1572,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 [](const Material& m) { return (m.opaque & MANIFOLD_CASTER) != 0; });
             hasMapped = std::any_of(loaded.materials.begin(), loaded.materials.end(),
                 [](const Material& m) { return (m.opaque & MAPPED) != 0; });
-            hasBent = false;
+            hasBent = hasVeiled = hidesCaustics = false;
             for (const Op& op : loaded.ops)
                 if ((op.code & CODE) == SUNWARD) hasBent = true, scene.sunIor = std::bit_cast<float>(op.texel);
+                else if ((op.code & CODE) == VEILED) (causticsAlone(op) ? hidesCaustics : hasVeiled) = true;
             if (!scene.noiseSize) noised(512); // Its prepass, the first scene's: the default side, or a request's later
             // The piped texels in a buffer of so many: the room past them, zeroed, or none
             const auto room = [&](size_t texels) {
