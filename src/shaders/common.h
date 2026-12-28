@@ -35,12 +35,15 @@
 #define SH_RSQRT(x) rsqrtf(x)
 #define SH_FLOOR3(v) make_float3(floorf((v).x), floorf((v).y), floorf((v).z))
 #define SH_CREF(T) const T&
+#define SH_PTR(T) const T*
 #define SH_SCENE const Scene&
 #define SH_ASFLOAT(x) __uint_as_float(x)
 #define SH_XYZ(v) make_float3((v).x, (v).y, (v).z)
 #define SH_CLAMP(x, a, b) fminf(fmaxf(x, a), b)
 #define SH_UNSET // Slang takes no variable read before it may be set
 #define SH_NEW(T, ...) T{__VA_ARGS__}
+#define SH_MADE(T, ...) {__VA_ARGS__} // What a function returns
+#define SH_NO_UV // Zeros by itself
 #define SH_HOOK(cuda, slang) fcpt##cuda // Of FlexKernels' scene
 #define SH_HELD const Scene& scene = hookScene(); // Which Vulkan's holds
 #define SH_MATERIAL Material&
@@ -82,12 +85,15 @@
 #define SH_RSQRT(x) rsqrt(x)
 #define SH_FLOOR3(v) floor(v)
 #define SH_CREF(T) T
+#define SH_PTR(T) T*
 #define SH_SCENE Scene*
 #define SH_ASFLOAT(x) asfloat(x)
 #define SH_XYZ(v) (v).xyz
 #define SH_CLAMP(x, a, b) clamp(x, a, b)
 #define SH_UNSET = float3(0)
 #define SH_NEW(T, ...) T(__VA_ARGS__)
+#define SH_MADE(T, ...) T(__VA_ARGS__)
+#define SH_NO_UV , float2(0, 0)
 #define SH_HOOK(cuda, slang) slang
 #define SH_HELD
 #define SH_MATERIAL SceneMaterial
