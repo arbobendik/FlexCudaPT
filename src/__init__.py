@@ -4101,15 +4101,22 @@ class Flex(bpy.types.RenderEngine):
         # materials, which an update of moves or of the steps alone keeps as last piped: any of them changed, all anew.
         # Read as the instances are iterated, past which an instance's object is not valid
         # And the attributes its materials read by name, which its triangles carry, and the maps their tangents follow;
-        # then the world's name, of which Blender reports nothing once it is taken off, and the files of the image
-        # sequences shown, whose next frame it doesn't report either: in a viewport of those refreshed by themselves
+        # then the world's name, of which Blender reports nothing once it is taken off, what each collection holds and
+        # how far its instances are off, and the files of the image sequences shown, whose next frame it doesn't report
+        # either: in a viewport of those refreshed by themselves
         world = depsgraph.scene_eval.world
         shading = {material: [*nodes_of(material)] for material in bpy.data.materials}
         most = depsgraph.scene.cycles.max_bounces  # A path's bounces, under which the limits of lamps
         # and the world lie
         limit = lambda light: light.cycles.max_bounces if light.cycles.max_bounces < most else None
+        def numbers(found):  # Of IDs, as a library's may bear the name of one here
+            uids = numpy.empty(len(found), 'I')
+            found.foreach_get('session_uid', uids)
+            return uids.tobytes()
         visible = [], {}, {}, {material.name: maps for material, nodes in shading.items() if (maps := [node.uv_map
-            for node in nodes if node.type == 'NORMAL_MAP'])}, world and (world.name, limit(world)), []
+            for node in nodes if node.type == 'NORMAL_MAP'])}, world and (world.name, limit(world)), {
+            held.session_uid: (*held.instance_offset, held.hide_viewport, *map(numbers, (held.objects, held.children)))
+            for held in bpy.data.collections}, []
         naming, meshes = {material: (names, []) for material, nodes in shading.items() if (names := {*map(asked_name,
             nodes)} - {''})}, set()
         trees = (*bpy.data.node_groups, *(material.node_tree for material in (*bpy.data.materials, *bpy.data.worlds)))
@@ -4233,10 +4240,10 @@ class Flex(bpy.types.RenderEngine):
         # mesh it shows is its data itself, by no modifier or parent another, and that changed in its shading alone
         data = {update.id.original: update.is_updated_geometry for update in updates}
         calm = {update.id for update in updates if not update.is_updated_geometry}
-        # Nor of the scene's collection, told of as lattice() adds a scene for a moment: what is in it, visible holds
+        # Nor of a collection, as lattice() makes Blender tell of all: what each holds and its offset are in visible
         geometric = lambda update: update.is_updated_geometry and not camera(update) and not (
             isinstance(update.id, bpy.types.Object) and update.id.data in calm
-            or update.id.original == depsgraph.scene.collection)
+            or isinstance(update.id, bpy.types.Collection))
         bent = {update.id.name for update in updates if isinstance(update.id, bpy.types.Object) and geometric(update)} \
             if moved else ()  # Asked of an update of moves alone
         shaded = same and self.shape and len(updates) and not moved and all(not (geometric(update)
