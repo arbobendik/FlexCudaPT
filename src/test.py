@@ -1033,7 +1033,8 @@ with offscreen.bind():
     viewport.texture, viewport.pace, asked, seconds = None, 0, [], 0.26
     viewport.view_draw(context, depsgraph)
     assert asked == [1] and viewport.pace >= module['SLOW_SAMPLE'], ('frame 1 pace', asked, viewport.pace)
-    # In a window view_draw traces the current camera synchronously without timers, never showing a stale camera's picture
+    # In a window view_draw traces the current camera synchronously without timers, never showing a stale camera's
+    # picture; an export error in view_update is told over the view until the next picture clears it
     timers, placed = [], region_data.view_matrix
     app = types.SimpleNamespace(background=False, timers=types.SimpleNamespace(register=lambda f, **_: timers.append(f)))
     module['bpy'] = types.SimpleNamespace(**{**vars(bpy), 'app': app})
@@ -1051,6 +1052,15 @@ with offscreen.bind():
     viewport.view_draw(context, depsgraph)  # Real renderer synchronously in windowed mode, still no timers
     assert not timers and viewport.__dict__.pop('redraw', False), ('viewport windowed sync', timers)
     module['bpy'], region_data.view_matrix = bpy, placed
+    def refused(*_):
+        viewport.visible = None  # As start() has it until its scene is piped
+        raise ValueError('Flex: refused')
+    viewport.start = refused
+    code.InteractiveInterpreter(dict(f=lambda: viewport.view_update(context, depsgraph))).runsource('f()')
+    assert vars(viewport).get('info') == 'Flex: refused', ('viewport refused', vars(viewport).get('info'))
+    del viewport.start
+    viewport.view_update(context, depsgraph), viewport.view_draw(context, depsgraph)
+    assert vars(viewport).get('info') == '', ('viewport cleared', vars(viewport).get('info'))
 scene.render.use_border = False  # The whole, whose pixels draw the viewport's random numbers
 assert numpy.allclose(drawn[..., :3], render(), rtol=0.05, atol=0.01), 'viewport'
 scene.render.use_border = True
