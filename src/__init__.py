@@ -3757,25 +3757,31 @@ def lens(camera):  # Its thin lens: radius in scene units, focus depth, blades, 
 # Of a custom camera on a width x height image, its script's outputs as a program's surface: the rays' direction in
 # the normal's place, their origin in the albedo's and throughput in the emission's, all in the camera's space (x
 # right, y up, z forward), of the raster point (P) in [0, 1]^2 and three uniforms (N) its sample draws; its cam:
-# attributes the camera's: the frame in millimetres as a fisheye's, focus and aperture as its thin lens, and a point
-# on the aperture of N's first two, at radius sqrt(N.x) and angle 2 pi N.y
+# attributes the camera's: the frame in millimetres as a fisheye's, focus and aperture as an orthographic one's lens,
+# without depth of field focused at the least, 1e-5, and a point on the aperture of N's first two, as the renderer's
+# aperture() has it: at radius sqrt(N.x) and angle 2 pi N.y, or of its blades
 def script(data):  # What a custom camera runs: its bytecode, else its text or file
     return data.custom_bytecode_hash or data.custom_shader and data.custom_shader.as_string(), data.custom_filepath
 
-thin = lambda camera: types.SimpleNamespace(type='CAMERA', data=types.SimpleNamespace(type='PERSP',  # A custom
-    dof=camera.data.dof, lens=camera.data.lens), matrix_world=camera.matrix_world)  # camera's as a thin lens
+thin = lambda camera: types.SimpleNamespace(type='CAMERA', data=types.SimpleNamespace(type='ORTHO',  # A custom
+    dof=camera.data.dof), matrix_world=camera.matrix_world)  # camera's as a thin lens, its radius of no focal length
 def lensed(camera, width, height):
     data = camera.data
     frame = framed(data, width, height)
-    radius, focus, _, _, ratio = lens(thin(camera))
-    focus = focus if data.dof.use_dof else data.dof.focus_distance
+    radius, focus, blades, rotation, ratio = lens(thin(camera))
     sample = ('INCOMING',)
-    r, angle = ('POWER', ('DOT_PRODUCT', sample, numpy.eye(3)[0]), 0.5), ('MULTIPLY', ('DOT_PRODUCT', sample,
-        numpy.eye(3)[1]), 2 * math.pi)
+    r, turn, y = ('POWER', ('DOT_PRODUCT', sample, numpy.eye(3)[0]), 0.5), ('DOT_PRODUCT', sample, numpy.eye(3)[1]), 0
+    if blades:  # A blade's triangle, turned to its place
+        sector, half = ('MULTIPLY', turn, blades), math.pi / blades
+        turn = 'DIVIDE', ('ADD', ('FLOOR', sector), rotation / (2 * half)), blades
+        y = 'MULTIPLY', r, ('MULTIPLY', ('SUBTRACT', ('MULTIPLY', ('SUBTRACT', sector, ('FLOOR', sector)), 2), 1),
+            math.sin(half))
+        r = 'MULTIPLY', r, math.cos(half)
+    c, s = ((name, ('MULTIPLY', turn, 2 * math.pi)) for name in ('COSINE', 'SINE'))
     attributes = {'cam:sensor_size': numpy.array((*frame, 0.0)), 'cam:image_resolution': numpy.array((width, height,
-        0.0)), 'cam:focal_distance': focus, 'cam:aperture_size': radius, 'cam:aperture_aspect_ratio': ratio,
-        'cam:aperture_position': ('MULTIPLY', vector(('MULTIPLY', r, ('COSINE', angle)), ('MULTIPLY', r, ('SINE',
-        angle)), 0), radius)}
+        0.0)), 'cam:focal_distance': max(focus, 1e-5), 'cam:aperture_size': radius, 'cam:aperture_aspect_ratio': ratio,
+        'cam:aperture_position': ('MULTIPLY', vector(('SUBTRACT', ('MULTIPLY', r, c), ('MULTIPLY', y, s)), ('ADD', (
+        'MULTIPLY', r, s), ('MULTIPLY', y, c)), 0), numpy.array((radius / ratio, radius, 0)))}
     values = dict(data.cycles_custom)
     inputs = [types.SimpleNamespace(identifier=name, enabled=True, type='STRING' if isinstance(value, str) else 'INT'
         if isinstance(value, int) else 'FLOAT', default_value=value) for name, value in values.items()]
@@ -4022,8 +4028,9 @@ class Flex(bpy.types.RenderEngine):
             * render.resolution_percentage // 100]
         custom = panoramic and viewer.data.type == 'CUSTOM' and (*script(viewer.data), viewer.data.custom_mode,
             repr(dict(viewer.data.cycles_custom)), *resolution,
-            viewer.data.lens, viewer.data.sensor_width, viewer.data.sensor_height, viewer.data.sensor_fit,
-            *(getattr(viewer.data.dof, k) for k in ('use_dof', 'focus_distance', 'aperture_fstop', 'aperture_ratio')),
+            viewer.data.sensor_width, viewer.data.sensor_height, viewer.data.sensor_fit,
+            *(getattr(viewer.data.dof, k) for k in ('use_dof', 'focus_distance', 'aperture_fstop', 'aperture_blades',
+                'aperture_rotation', 'aperture_ratio')),
             lens(thin(viewer))[1])  # Its focus object's depth too, which moves with it and with the camera
         mirrored = vars(self).get('facing')
         if mirrored is None: mirrored = bool(viewer) and stands.determinant() < 0
