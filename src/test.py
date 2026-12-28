@@ -14579,3 +14579,80 @@ def fold_paid_once():
         assert 0.5 < edge < 1.1 and 0.5 < view < 1.1, ('fold paid once', preferences.device, edge, view)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 fold_paid_once()
+# A slab of clear glass whose upper face carries waves of 20 degrees at the steepest, once as a mesh, whose light by
+# plain paths is due, once as an image's normal map: seen from below through it at 60 degrees before a wide plate, and
+# by a floor under it that a ball lamp of radius 0.5 lights at a slant, the same one over mesh and map, where the
+# solver of High Fidelity Caustics runs. Paths that bend light by the map's normal alone, as on a face without a
+# groove, lose some, 11 % of what leaves glass at 35 degrees at once by a count of 64 bits. Every way within 2 % of
+# the mesh, three times the noise at least. On the floor the picture with High Fidelity Caustics differs from the one
+# without by over 1e-4, while through the slab, where no matte point asks the solver, right paths give both to some
+# 3e-6: that shows that it ran, not that it brings much
+# Once more with every second half of a wave flat, as real maps have flat places, where a bump paints no other side
+def mapped_glass(flat):
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene, wave, lean = opened('mapped glass', (0, 0, 0)), 0.02, math.tan(math.radians(20))
+    scene.flex_denoise = False
+    turn = (numpy.arange(256) + 0.5) / 256 * 2 * math.pi
+    slope = lean * (numpy.sin(2 * turn) * (turn < math.pi) if flat else numpy.cos(turn))
+    normals = numpy.stack((-slope, 0 * turn, 1 + 0 * turn), 1)
+    normals /= numpy.linalg.norm(normals, axis=1, keepdims=True)
+    waves = bpy.data.images.new('mapped waves', 256, 4, float_buffer=True, is_data=True)
+    waves.pixels.foreach_set(numpy.tile(numpy.column_stack((normals / 2 + 0.5, 0 * turn + 1)), (4, 1)).astype(
+        'f').ravel())
+    x, slabs = numpy.linspace(-1, 1, 4801), {}
+    for kind in ('mesh', 'map'):
+        data = bpy.data.meshes.new('mapped glass ' + kind)
+        at = 2 * math.pi * (x / wave % 1)
+        z = 0.5 + (kind == 'mesh') * lean * wave / (4 * math.pi) * ((1 - numpy.cos(2 * at)) * (at < math.pi) if flat else
+            2 * numpy.sin(at))
+        corners = [(u, y, h) for y in (-1, 1) for u, h in zip(x, z)] + [(u, y, h) for h in (0.3, 0.5) for y in (-1, 1)
+            for u in (-1, 1)]
+        data.from_pydata(corners, [], [(k, k + 1, k + 4802, k + 4801) for k in range(4800)] + [tuple(9602 + k for k in
+            face) for face in ((0, 2, 3, 1), (0, 1, 5, 4), (2, 6, 7, 3), (0, 4, 6, 2), (1, 3, 7, 5))])
+        data.uv_layers.new().uv.foreach_set('vector', numpy.array([(corners[loop.vertex_index][0] / wave,
+            corners[loop.vertex_index][1]) for loop in data.loops], 'f').ravel())
+        for k, name in enumerate((kind, 'sides')):
+            data.materials.append(material := bpy.data.materials.new('mapped glass ' + name))
+            glass = material.node_tree.nodes['Principled BSDF']
+            for input, value in (('Transmission Weight', 1), ('Roughness', 0), ('IOR', 1.5), ('Base Color', (1,) * 4)):
+                glass.inputs[input].default_value = value
+            if name != 'map': continue
+            nodes, links = material.node_tree.nodes, material.node_tree.links
+            read, bent = nodes.new('ShaderNodeTexImage'), nodes.new('ShaderNodeNormalMap')
+            read.image = waves
+            links.new(read.outputs['Color'], bent.inputs['Color']), links.new(bent.outputs[0], glass.inputs['Normal'])
+        data.polygons.foreach_set('material_index', [0] * 4800 + [1] * 5)
+        data.polygons.foreach_set('use_smooth', [True] * 4800 + [False] * 5)
+        slabs[kind] = add(data, (0, 0, 0))
+    plate = shape('mapped plate', lambda bm: bmesh.ops.create_grid(bm, size=100), (0, 0, 2))
+    plate.inputs['Base Color'].default_value, plate.inputs['Emission Color'].default_value = (0, 0, 0, 1), (1, 1, 1, 1)
+    shape('mapped floor', lambda bm: bmesh.ops.create_grid(bm, size=0.05), (0, 0, 0)).inputs['IOR'].default_value = 1
+    lamp = add(bpy.data.lights.new('mapped lamp', 'POINT'), (3, 0, 2))
+    lamp.data.shadow_soft_size, lamp.data.energy = 0.5, 1000
+    scene.camera = add(bpy.data.cameras.new('mapped glass'), (0, 0, 0))
+    scene.camera.data.angle, scene.camera.data.clip_start = 0.2, 0.001  # In perspective, or light paths fall back
+    ways = ('mesh by paths', 'mesh', False, False, False, 4096), ('map by paths', 'map', False, False, False, 1024), (
+        'High Fidelity Caustics', 'map', False, True, False, 1024), ('with ReSTIR', 'map', False, True, True, 1024), (
+        'Bidirectional', 'map', True, True, False, 1024)
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        shares = []
+        for floor in (False, True):
+            plate.inputs['Emission Strength'].default_value, lamp.hide_render = not floor, not floor
+            for name, hidden in (('plate', floor), ('floor', not floor)):
+                next(ob for ob in scene.objects if ob.name.startswith('mapped ' + name)).hide_render = hidden
+            scene.camera.location = (0, 0, 0.2) if floor else (-1.2, 0, -0.5)
+            scene.camera.rotation_euler.y, seen, noise = 0 if floor else math.radians(-120), {}, {}
+            for way, kind, scene.flex_light_paths, scene.flex_manifold, scene.flex_restir, scene.flex_samples in ways:
+                for name, slab in slabs.items(): slab.hide_render = name != kind
+                image = render().mean(2)
+                seen[way], noise[way] = image.mean(), numpy.diff(image).std() / image.mean()
+            ratios = {way: seen[way] / seen['mesh by paths'] for way in seen}
+            print('MAPPED GLASS', 'flat in places' if flat else 'waves', preferences.device, 'floor' if floor else
+                'through', seen['mesh by paths'], ratios, 'noise', noise, flush=True)
+            shares.append([*ratios.values()])
+        assert numpy.allclose(shares, 1, atol=0.02), ('mapped glass', flat, preferences.device, shares)
+        assert abs(seen['High Fidelity Caustics'] / seen['map by paths'] - 1) > 1e-4, ('no solver on the floor',
+            preferences.device)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+for flat in (False, True): mapped_glass(flat)
