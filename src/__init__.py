@@ -5008,11 +5008,10 @@ class Flex(bpy.types.RenderEngine):
         materials += [[(*world[:2], 0, last + 1 << 15 if last is not None else 0, world[1])], *lit]
         self.lensing = program(lensed(viewer, *resolution))[1] if custom else 0  # The custom camera's, run per sample
         marked = lambda bit, rows=rows.values(): any(int(row[2]) & bit for row in rows)
-        has_caster = marked(CASTER)
+        casting = marked(CASTER) and manifold != 0
         for key, row in rows.items():
             if int(row[2]) & BENT and (material := key[0] if isinstance(key, tuple) else key):
                 SKIPPED[f"High Fidelity Caustics of '{material.name}' (path traced, for its bent normal)"] = True
-        has_mapped, has_bent = marked(MAPPED), marked(BENT)
         shape = [op[0] for op in ops + aside[0]], [(row[1], row[2], row[0] > 0, *row[3:]) for row in rows.values()], \
             textures
         self.rays = any(op[0] & CODE == CODES['LIGHT_PATH'] and push[1] not in (SHADOW_RAY, LIMITED)  # Past Is Shadow Ray
@@ -5075,18 +5074,18 @@ class Flex(bpy.types.RenderEngine):
             ('CURVES', strands), ('WORLD', box), ('SKY', grid[0]), ('PANORAMA', panoramic),
             ('WORLD_PATH', world_path), ('GUIDED', self.denoising), ('DLSS_GUIDED', self.denoising == 3),
             ('LAMP', lights), ('CAMERA_MEDIUM', media or box), ('DENSE', media or box),
-            ('MANIFOLD', has_caster and self.manifold != 0), ('FILM', depsgraph.scene.render.film_transparent),
+            ('MANIFOLD', casting), ('FILM', depsgraph.scene.render.film_transparent),
             ('PASSED', depsgraph.mode == 'RENDER' and any(getattr(depsgraph.view_layer, p) for p in PASSES)),
             # An object hidden from shadow rays alone still hides a mapped sky from a glossy lobe's light sample, and a
             # light from a caustic's; past those a scene of such pays for no mark
-            ('VEILED', veiled or unshadowed and (grid[0] or has_caster and self.manifold != 0)),
+            ('VEILED', veiled or unshadowed and (grid[0] or casting)),
             ('FOG_SKY', bared and grid[0] and (media or box or any(op[0] & CODE == CODES['DENSE'] for op in ops))),
             # An object hidden from shadow rays, a surface that tells them, or a lamp casting none, whose light passes
             # them where a path that meets it is blocked
             ('SHADOWLESS', unshadowed or shadowless or marked(512)),
             ('UNSEEN', lights and unseen), ('RELIEF', relief), ('DEEP', deep(ops)),
-            ('MAPPED_CASTER', has_mapped and self.manifold != 0)) if any]
-        if grid[0] and has_bent:  # The IOR its first has, for the direction alone
+            ('MAPPED_CASTER', casting and marked(MAPPED))) if any]
+        if grid[0] and marked(BENT):  # The IOR its first has, for the direction alone
             ops.append((CODES['SUNWARD'], int(numpy.float32(next(iter(aimed.values()))).view('I')), 0, 0))
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
             if self.varying or shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != \
