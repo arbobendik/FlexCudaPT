@@ -1102,12 +1102,7 @@ struct Corners {
     }
     __device__ float3 face() const { return turn(instance, cross(p[1] - p[0], p[2] - p[0])); }
 };
-__device__ Corners corners(const float3* vertices, const Instance& instance, unsigned triangle) {
-    return {vertices + 3 * triangle, instance, false};
-}
-__device__ Corners cornerNormals(const float3* normals, const Instance& instance, unsigned triangle) {
-    return {normals + 3 * triangle, instance, true};
-}
+#include "corners.h"
 #ifdef EXTENDED
 // Of the hit's triangle in the world, none off one: its face normal toward the ray, the hit's parameters u and v along
 // its edges from vertex 0, P = v0 + u (v1 - v0) + v (v2 - v0) => dP/du = v1 - v0, dP/dv = v2 - v0
@@ -1118,31 +1113,6 @@ __device__ __noinline__ float3 triangled(const Scene& scene, const Point& point,
         : vertex[output - 1] - vertex[0];
 }
 #endif
-// Instance of a triangle by its number in the scene's order
-__device__ unsigned owner(const Scene& scene, unsigned number) { return scene.materials[number].hidden >> 1; }
-// Number of an instance's triangle in the scene's order, and the triangle a number names
-__device__ unsigned key(const Scene& scene, unsigned instance, unsigned triangle) {
-    return scene.instances[instance].key + triangle - scene.instances[instance].first;
-}
-__device__ unsigned key(const Scene& scene, Hit hit) { return key(scene, hit.instance, hit.triangle); }
-__device__ Hit owned(const Scene& scene, unsigned key) {
-    const unsigned instance = owner(scene, key);
-    return {scene.instances[instance].first + key - scene.instances[instance].key, instance};
-}
-// Of a triangle of an instance at its barycentrics
-__device__ Point at(const Scene& scene, unsigned instance, unsigned triangle, float s, float t) {
-    const float2* uv = scene.uvs + 3 * triangle;
-    const Corners vertex = corners(scene.vertices, scene.instances[instance], triangle);
-    const float3* generated = scene.generated + 3 * triangle;
-    const float3* object = scene.objects + 3 * triangle;
-    const float4* color = scene.colors + 3 * triangle;
-    return {uv[0].x + (uv[1].x - uv[0].x) * s + (uv[2].x - uv[0].x) * t,
-        uv[0].y + (uv[1].y - uv[0].y) * s + (uv[2].y - uv[0].y) * t,
-        generated[0] + (generated[1] - generated[0]) * s + (generated[2] - generated[0]) * t,
-        object[0] + (object[1] - object[0]) * s + (object[2] - object[0]) * t,
-        color[0] + (color[1] - color[0]) * s + (color[2] - color[0]) * t,
-        vertex.at(s, t), s, t, triangle, instance};
-}
 #ifdef EXTENDED
 // A strand segment's point, normal and axis direction in its object, at its uv as hit
 __device__ float3 strandPoint(const Scene& scene, unsigned segment, float2 uv, float3& n, float3& along) {
@@ -1155,16 +1125,6 @@ __device__ float3 strandPoint(const Scene& scene, unsigned segment, float2 uv, f
         + n * (a.w + (b.w - a.w) * uv.x);
 }
 #endif
-// Along an edge only when a bump program asks for its height or position; the world's point stays fixed
-__device__ Point shifted(const Scene& scene, const Point& point, const Ray& ray, int axis) {
-    if (point.triangle == NONE) return point;
-    if (STRAND(scene, point.instance)) return point; // No bump along a strand
-    const Corners vertex = corners(scene.vertices, scene.instances[point.instance], point.triangle);
-    const float step = 1e-4f * fmaxf(ray.length, 1e-3f);
-    return at(scene, point.instance, point.triangle,
-        axis == 1 ? point.s + step / length(vertex[1] - vertex[0]) : point.s,
-        axis == 2 ? point.t + step / length(vertex[2] - vertex[0]) : point.t);
-}
 // Surface of an instance's triangle at its barycentrics; at a hot call site, as there; SLOPED, with its derivatives
 template <bool HOT = false SLOPED_KIND> __device__ __forceinline__ Surface shade(const Scene& scene, unsigned instance,
     unsigned triangle, float s, float t, float3 normal, float3 direction, const Ray& ray, bool emission = false,
@@ -1520,14 +1480,6 @@ __device__ float3 faceNormal(const Scene& scene, Hit hit) {
 #endif
     return faceNormal(scene, hit.instance, hit.triangle);
 }
-
-__device__ float3 smoothNormal(const Scene& scene, Hit hit) {
-    if (STRAND(scene, hit.instance)) return faceNormal(scene, hit);
-    const Corners normals = cornerNormals(scene.normals, scene.instances[hit.instance], hit.triangle);
-    return normalize(normals[0] * (1 - hit.uv.x - hit.uv.y) + normals[1] * hit.uv.x + normals[2] * hit.uv.y);
-}
-
-__device__ float2 aperture(const Lens& lens, unsigned seed) { return aperture(lens, drawPair(seed, NOISE_LENS_X)); }
 
 #include "box.h"
 
