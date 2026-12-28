@@ -3680,6 +3680,9 @@ def holding(tree, i, centers):  # Whether the mesh holds the box center of anoth
 def parent_of(i, centers, volumes, lone):  # The innermost larger volume of its kind holding its box's center, or None
     return min((j for j, (_, _, size) in centers.items() if size > centers[i][2] and (j in lone) == (i in lone)
         and inside(volumes[j][0], centers[i][0])), key=lambda j: centers[j][2], default=None)
+def meeting(alone, fogs):  # Of these volumes, those whose box overlaps another's of them
+    low, high = (numpy.reshape([fogs[i][k] for i in alone], (-1, 3)) for k in (0, 1))
+    return [i for i, a, b in zip(alone, low, high) if ((low < b) & (high > a)).all(1).sum() > 1]
 def shelled(tree, triangles, slots):  # Of each triangle, whether most of 32 of its slot's, evenly spaced, are enclosed
     # (a slot covering both shells takes its majority's side)
     inner = numpy.zeros(len(triangles), bool)
@@ -4036,6 +4039,7 @@ class Flex(bpy.types.RenderEngine):
         self.varying = set()  # Of those, the ones whose volume varies: their bounds, made where they are, made anew
         self.alone = set()  # Of those, the volumes alone, which the camera's second slot may start in
         self.parents = {}  # Of each volume, the innermost larger one of its kind holding it
+        self.sets = {}  # Of each volume alone that overlaps another, the key of it alone, a set's, whose media add
         self.volumes = {}  # Of each instance exported filling a volume, by its index: its triangles' BVH in the world and
         # its first triangle of a material filling it
         self.box = 2 ** 32 - 1  # The instance of the world's box, none without a world volume
@@ -5223,7 +5227,8 @@ class Flex(bpy.types.RenderEngine):
                 *(struct.pack('<I', j) + numpy.array(rows, 'f').tobytes() for j, rows in moves.items())))
         if moved:
             if varying or not all(self.slots.get(i, ())[1:] == (count, key) for i, count, key in slots) or holds and \
-                    not all(map(numpy.array_equal, extents[2:], self.held[2:])):  # Or the world's box is another
+                    not all(map(numpy.array_equal, extents[2:], self.held[2:])) or lone & self.alone and (self.sets
+                    or meeting(self.alone, {**self.meshed[4], **fogs})):  # Or the world's box or a set is another
                 return self.start(depsgraph, keeping, frame)
             if not set(named) <= set(self.named): return self.start(depsgraph, keeping, frame)  # A new lamp
             moves = {self.named.index(key): lights[4 * k:4 * k + 4] for k, key in enumerate(named)}  # By number
@@ -5235,6 +5240,7 @@ class Flex(bpy.types.RenderEngine):
                 self.meshed[4].update(fogs), self.meshed[5].update(sheets)
                 if scene.world and shaded_fog(*self.meshed[4:]) != was: swung.append(types.SimpleNamespace(
                     id=scene.world, is_updated_geometry=False, is_updated_transform=False))
+            else: self.meshed[4].update(fogs)  # Their boxes, which may meet by a later move
             if retags or swung: self.start(telling(depsgraph, [*retags, *swung]), keeping, frame)
             return
         if shaded and lights != self.lights: return self.start(depsgraph, keeping, frame)  # Lights anew
@@ -5320,7 +5326,7 @@ class Flex(bpy.types.RenderEngine):
             bool(box or any(leaks)), fogs, sheets
         sole, strands, media, bared, fogs, sheets = self.meshed  # Steps alone read no mesh: as in the scene last piped
         bared = bared or not shaded_fog(fogs, sheets)  # But whether a volume scatters, as its value now has it
-        ops += [(CODES[name], 0, 0, 0) for name, any in (('MEDIUM', sole),
+        ops += [(CODES[name], 0, 0, 0) for name, any in (('MEDIUM', sole), ('OVERLAP', shaded and self.sets),
             ('CURVES', strands), ('WORLD', box), ('SKY', grid[0]), ('PANORAMA', panoramic),
             ('WORLD_PATH', world_path), ('GUIDED', self.denoising), ('DLSS_GUIDED', self.denoising == 3),
             ('LAMP', lights), ('LAMP_POINT', pointed), ('CAMERA_MEDIUM', media or box), ('DENSE', media or box),
@@ -5388,11 +5394,23 @@ class Flex(bpy.types.RenderEngine):
             lone.discard(i), numpy.subtract(blocks[i][:, 3], 16, blocks[i][:, 3],
                 where=blocks[i][:, 3] % 32 >= 16)
         self.alone = lone
+        # Of those that overlap each its bit, the largest bound's first, whose cells a set of them is tracked by
+        overlapping = sorted(meeting(lone, fogs), key=lambda i: (-abs(instances[index[i]][3][-3]), i))
+        self.sets = {i: 1 << 31 | 1 << k for k, i in enumerate(overlapping[:30])}
+        if self.sets: ops.append((CODES['OVERLAP'], 0, 0, 0))
+        if overlapping[30:]:
+            names = [item.object.name for i, item in enumerate(depsgraph.object_instances) if i in overlapping[30:]]
+            SKIPPED["overlapping volumes past 30, not added: '" + "', '".join(names) + "'"] = True
         # Of each volume, the innermost larger other of its kind (alone or not) holding its box's center: its parent,
-        # the key of its first triangle filling one, which leaving the volume enters
+        # the key of its first triangle filling one, which leaving the volume enters; of one that overlaps its set,
+        # and the keys of those by their bits after all cells, whose first tells where
         self.parents = {i: parent for i in centers if (parent := parent_of(i, centers, volumes, lone)) is not None}
         for i, parent in self.parents.items():
             instances[index[i]][3][-1:] = numpy.array([self.slots[parent][0] + volumes[parent][1]], 'u4').view('f')
+        for i, key in self.sets.items(): instances[index[i]][3][-1:] = numpy.array([key], 'u4').view('f')
+        if self.sets:
+            majorants[0] = numpy.array([sum(map(len, majorants))], 'u4').view('f')
+            majorants.append(numpy.array([self.slots[i][0] + volumes[i][1] for i in self.sets], 'u4').view('f'))
         self.held, self.cuts, self.placed, self.piped = extents, cuts, placed, piped
         self.tables = FOLDED, SOURCES, KEYS
         materials = numpy.concatenate(materials)
@@ -5487,9 +5505,10 @@ class Flex(bpy.types.RenderEngine):
         # The volume the rays start in: of an instance filling one that a ray up from the near plane's center leaves an
         # odd number of times, its first triangle of a material filling it, or none
         held = [(i, first) for i, (tree, first) in self.volumes.items() if inside(tree, matrix.translation - back * near)]
+        among = functools.reduce(int.__or__, (self.sets.get(i, 0) for i, _ in held), 0)  # Of those that overlap a set
         held = [(i, first) for i, first in held if not any(self.parents.get(j) == i for j, _ in held)]  # Innermost
         medium = next((self.slots[i][0] + first for i, first in held if i not in self.alone), 2 ** 32 - 1)
-        alone = next((self.slots[i][0] + first for i, first in held if i in self.alone), 2 ** 32 - 1)  # Its own slot
+        alone = among or next((self.slots[i][0] + first for i, first in held if i in self.alone), 2 ** 32 - 1)
         if self.process.poll() is not None: return  # Gone, as answer() finds
         # The renderer looks along the cross product of the rays' directions per NDC y and x, which points backwards in
         # a camera mirrored by a negative scale. It is asked for that camera upside down, one not mirrored: up, the
