@@ -2,8 +2,8 @@
 # sky with Flex through a render border and checks the pixels, then draws the same view through the engine's viewport
 # methods and compares.
 import bpy, bmesh, bpy_extras.object_utils, gc, gpu, io, math, numpy, os, struct, subprocess, sys, threading, time, types
-import code, colorsys, concurrent.futures, contextlib, ctypes, fcntl, functools, select, shutil, sqlite3, tempfile
-import warnings, weakref, zlib
+import code, colorsys, concurrent.futures, contextlib, ctypes, fcntl, functools, itertools, select, shutil, sqlite3
+import tempfile, warnings, weakref, zlib
 os.environ['FLEX_NATIVE_ANEW'] = '1'  # A render's first eight launches the built-in programs', whatever ran before it
 from mathutils import Color, Matrix, Vector
 
@@ -1111,6 +1111,21 @@ colored.inputs['IOR'].default_value = 1.5
 colored.inputs['Specular IOR Level'].default_value = 1
 colored.inputs['Specular Tint'].default_value = (0, 1, 0, 1)
 flex = sys.modules[Viewport.engine.__module__]
+
+# A step's code is its place in two lists, the exporter's OPS and renderer.h's STEP_CODES, which renderer.slang takes
+# too: both name the same steps in the same order, no more than an op set's words have bits. A new one goes to their
+# end, without a gap for another's: no program stored by one build is taken by the next, so the later of two to land
+# takes the next number
+def codes_agree():
+    names, text = [*flex.OPS], open(os.path.join(os.path.dirname(__file__), 'shaders', 'renderer.h')).read()
+    listed = text.split('STEP_CODES { ', 1)[1].split(' }', 1)[0].replace(',', ' ').split()
+    apart = [(code, *pair) for code, pair in enumerate(itertools.zip_longest(names, listed)) if pair[0] != pair[1]]
+    print('CODES', len(listed), 'beside the', len(names), 'of OPS; the first apart', apart[:1], flush=True)
+    assert not apart, ('a step has another code in renderer.h', apart[0])
+    room = 64 * int(text.split('unsigned long long ops[', 1)[1].split(']', 1)[0])
+    assert len(names) <= room, ('more steps than bits', len(names), room)
+codes_agree()
+
 surface = flex.fold(flex.resolve(colored.outputs[0].links[0].to_socket))
 assert surface[7][0] == 'SPECULAR' and numpy.allclose(numpy.array((surface[6], surface[7][1], surface[8])),
     ((1.5,) * 3, (0, 1, 0), (2,) * 3)), 'specular level'
