@@ -11496,30 +11496,46 @@ with tempfile.TemporaryDirectory() as natives:
     halves = sorted(name[36:] for name in os.listdir(natives) if name.startswith('flex-native-bounded-'))
     assert halves.count('.ptx.modules') == 2 and '.ptx.failed' not in halves, (
         'bidirectional programs of its own', halves)
-    # A scene with a coat or a sheen is drawn bidirectionally by the built-in programs alone, as its own stop with error
-    # 700 (D173): three renders of one renderer under a lamp, any helper awaited, whole and alike but for noise. It
-    # doesn't see a set left in the cache by an earlier version, nor its last view's note: making one means that stop.
-    # Nor a scene stopped by its surface's bytes alone, as a mix of shaders with a specular tint, which none saw stop
-    scene = opened('coated', (0, 0, 0))
-    scene.camera = add(bpy.data.cameras.new('coated'), (0, 0, 4))
-    scene.flex_denoise, scene.flex_restir, scene.flex_light_paths = False, False, True
-    add(bpy.data.lights.new('coated', 'POINT'), (0, 0, 2)).data.energy = 200
-    for k, layers in enumerate(({'Coat Weight': 1, 'Coat Roughness': 0.1}, {'Sheen Weight': 1, 'Sheen Roughness': 0.4},
-            {'Coat Weight': 0.7, 'Coat Tint': (0.5, 0.8, 1, 1), 'Sheen Weight': 0.5})):
-        coated = shape(f'coated {k}', lambda bm: bmesh.ops.create_grid(bm, size=0.4), (k - 1, 0, 0))
-        for name, value in layers.items(): coated.inputs[name].default_value = value
-    owned = lambda: sorted(name for name in os.listdir(natives) if name.endswith('.modules'))
-    before, drawn = owned(), []
-    scene.render.use_persistent_data = True
-    for scene.flex_samples in (16, 32, 48):  # More each time, as a view that has its samples launches none
-        drawn.append(render())
-        for _ in range(100):  # The helper's end, which it starts none for
-            if subprocess.run(('pgrep', '-f', natives), capture_output=True).returncode: break
+    # A surface of over 128 bytes, as a coat, a sheen, a bump or a mix makes it beside a specular tint, is handed from
+    # function to function of a scene's own bidirectional program, small ones of which lost it and stopped with error 700:
+    # under a lamp and glowing, that program draws, as OptiX's cache tells by its hit, what the built-in one does
+    glossed = {'Specular Tint': (0.5, 0.8, 1, 1), 'Emission Color': (1, 0.7, 0.4, 1), 'Emission Strength': 0.5}
+    coat = {'Coat Weight': 0.7, 'Coat Roughness': 0.1, 'Coat Tint': (0.5, 0.8, 1, 1)}
+    sheen = {'Sheen Weight': 1, 'Sheen Roughness': 0.4}
+    for name, layers in (('coat', coat), ('sheen', sheen), ('coat and sheen', coat | sheen), ('bump', {}), ('mix', {})):
+        scene = opened(name, (0, 0, 0))
+        scene.camera = add(bpy.data.cameras.new(name), (0, 0, 4))
+        scene.flex_samples, scene.flex_denoise, scene.flex_restir, scene.flex_light_paths = 64, False, False, True
+        add(bpy.data.lights.new(name, 'POINT'), (0, 0, 2)).data.energy = 200
+        shape(f'{name} floor', lambda bm: bmesh.ops.create_grid(bm, size=2), (0, 0, -0.5))
+        layered = shape(name, lambda bm: bmesh.ops.create_grid(bm, size=0.6), (0, 0, 0), (0.5, 0, 0))
+        for key, value in (glossed | layers).items(): layered.inputs[key].default_value = value
+        nodes, links = layered.id_data.nodes, layered.id_data.links
+        if name == 'bump':
+            bump = nodes.new('ShaderNodeBump')
+            links.new(nodes.new('ShaderNodeTexNoise').outputs[0], bump.inputs['Height'])
+            links.new(bump.outputs[0], layered.inputs['Normal'])
+        if name == 'mix':
+            mixed = nodes.new('ShaderNodeMixShader')
+            links.new(layered.outputs[0], mixed.inputs[1])
+            links.new(nodes.new('ShaderNodeBsdfGlossy').outputs[0], mixed.inputs[2])
+            links.new(mixed.outputs[0], layered.id_data.get_output_node('CYCLES').inputs['Surface'])
+        before = {*os.listdir(natives)}
+        built = render()
+        for _ in range(280):
+            made = [entry for entry in {*os.listdir(natives)} - before if entry.endswith('.modules')]
+            if made: break
             time.sleep(1)
-    scene.render.use_persistent_data = False
-    means = [float(picture.mean()) for picture in drawn]
-    assert owned() == before and numpy.isfinite(drawn).all() and min(means) > 0.01 and (
-        numpy.ptp(means) < 0.05 * means[0]), ('coat and sheen by built-in programs, bidirectionally', owned(), means)
+        helpless()
+        assert made, ('own bidirectional program made', name)
+        own = f'ptx-{os.path.getsize(os.path.join(natives, made[0].removesuffix(".modules") + ".regen"))}-'
+        since = int(time.time())
+        time.sleep(1.1)  # Times in whole seconds
+        drawn = render()
+        assert any(key.startswith(own) and at > since for key, at in entries().items()), (
+            'own bidirectional program loaded', name)
+        assert numpy.isfinite(drawn).all() and built.mean() > 0.01 and abs(drawn.mean() / built.mean() - 1) < 1e-3, (
+            'own bidirectional program', name, built.mean(), drawn.mean())
     # A scene of over 512 steps, whose set holds the programs its calls led to alone, keeps its set rendered again as it
     # was. Once more bounces, an object moved or a mask painted bring another program into sight, the third render notes
     # a set with it, and each shows what a render that takes no earlier view's choices does
