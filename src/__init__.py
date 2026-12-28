@@ -4673,7 +4673,7 @@ class Flex(bpy.types.RenderEngine):
             SIDE.update(volume=False, reads={})
             return (material, filler, closed, sealed, tuple(INSTANCER.items()), digest(cut.get('uv')),
                 digest(cut.get('triangles')), repr(cut.get('scales')), parts and expression_key(listed(parts)))
-        spots = lambda: (len(ops), len(aside[0]), len(bakes), len(placed), len(again), baked[0])
+        spots = lambda: (len(ops), len(aside[0]), len(bakes), len(placed), baked[0])
         ledgers = lambda: (hints, aside[1], textures, tilings, units, SOURCES, MEDIA, FOLDED, PROGRAMS, SKIPPED, relief,
             aimed)
         kept, spans = self.kept if shaded else {}, []
@@ -4688,7 +4688,7 @@ class Flex(bpy.types.RenderEngine):
             if key in kept and kept[key][0] == at and getattr(material, 'original', None) not in tagged and all(
                     lent(unit) == place for unit, place in kept[key][3][2].items()):
                 lists, dicts, sets, made, row, baked[0] = kept[key][1:]
-                for target, items in zip((ops, aside[0], bakes, placed, again), lists): target.extend(items)
+                for target, items in zip((ops, aside[0], bakes, placed), lists): target.extend(items)
                 for target, items in zip(ledgers(), dicts): target.update(items)
                 derived.update(sets[0]), subsurface.update(sets[1]), current.get('made', []).extend(made)
                 spans.append((key, context, kept[key]))
@@ -4704,7 +4704,8 @@ class Flex(bpy.types.RenderEngine):
                 if k not in b or b[k] is not v} for d, b in zip(ledgers(), before[0])], (derived - before[2],
                 subsurface - before[3], dict(lendings)), current.get('made', [])[before[4]:], row)))
             return row
-        # This export's rows by key in the steps path's form: a scene's at its final texels, of textures the bakes'
+        # This export's rows by key in the steps path's form: a scene's at its final texels, of textures the bakes'; not
+        # which of a row's bakes ran again, as taken again it has none to
         def recorded(moved):
             rows = {}
             for key, context, record in spans:
@@ -4715,8 +4716,8 @@ class Flex(bpy.types.RenderEngine):
                     if moved is not None:
                         dicts[3] = {moved[tile][0]: tiles for tile, tiles in dicts[3].items()}
                         dicts[2] = {k: v for k, v in dicts[2].items() if isinstance(k, Bake)}
-                    record = at, [ops[at[0]:end[0]], steps, bakes[at[2]:end[2]], placed[at[3]:end[3]],
-                        again[at[4]:end[4]]], dicts, sets, made, row, end[5]
+                    record = at, [ops[at[0]:end[0]], steps, bakes[at[2]:end[2]], placed[
+                        at[3]:end[3]]], dicts, sets, made, row, end[4]
                 rows[key or keyed(*context)] = record
             return rows
         slots, volumes = [], {}  # Index, triangle count and key of each instance exported; BVHs of those filling volumes
@@ -5351,7 +5352,7 @@ class Flex(bpy.types.RenderEngine):
             texels = [entry for entry, side in zip(texels, apart) if not side] + [
                 entry for entry, side in zip(texels, apart) if side == 1]
         piped, rows = self.piped if shaded else counts[0], len(ops)
-        bakes, again = [k + rows for k in bakes], [k + rows for k in again]  # The bakes' steps after the materials'
+        runs, reruns = [k + rows for k in bakes], [k + rows for k in again]  # The bakes' steps after the materials'
         ops = [(code, texel + piped, width, height & ~(1 << 28)) if (code == 0 or NAMES[code & CODE] in READS)
             and height >> 28 & 1 else (code, texel, width, height) for code, texel, width, height in ops + aside[0]]
         if not shaded: self.meshed = bool(varying or lone), sum(map(len, hairs)), bool(volumes), bool(box or any(leaks)
@@ -5407,8 +5408,8 @@ class Flex(bpy.types.RenderEngine):
                 (first | 1 << 31, len(tiles) // 4, [tiles]) for first, tiles in tilings.items() if again and len(tiles)]
             self.requests.writelines((struct.pack('<2I', STEPS, len(ops)), numpy.array(ops, 'I'), *(part for first,
                 width, data in tables for part in (struct.pack('<2I', first, width), *data)), struct.pack('<2I', 0, 0),
-                numpy.array([*hints.items(), (2 ** 32 - 1, 0)], 'u4, f4'), struct.pack('<I', len(again)),
-                numpy.array(again, 'I'), struct.pack('<2I', *regrid)))
+                numpy.array([*hints.items(), (2 ** 32 - 1, 0)], 'u4, f4'), struct.pack('<I', len(reruns)),
+                numpy.array(reruns, 'I'), struct.pack('<2I', *regrid)))
             self.visible, self.kept, self.placed = visible, recorded(None), placed
             return
         self.shape, self.hairs = shape, [*HAIRS]
@@ -5453,7 +5454,7 @@ class Flex(bpy.types.RenderEngine):
             *segments, *bounds, *roots, *(
             table[segment[:, 1]] for rows in [numpy.concatenate((numpy.empty((0, 5)), *hairs), dtype='f')]
             for table in [numpy.hstack((rows[:, :1].view('I'), rows[:, 1:].astype('I')))] for segment in segments),
-            *texels, numpy.array(bakes, 'I'),
+            *texels, numpy.array(runs, 'I'),
             numpy.array([shape for _, shape in images], 'I'), *(entry for entry, _ in images),
             struct.pack('<I', len(attributes) * len(INSTANCER)), *attributes, struct.pack('<2I', *grid)))
         self.visible, self.kept, self.lights, self.named = visible, recorded(at) if keeping else {}, lights, named
