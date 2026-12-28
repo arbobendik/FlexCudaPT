@@ -16,10 +16,12 @@ template <int T, int X, int Y, int Z, int D> static __device__ float3 _slang_sel
 template <int T, int X, int Y, int Z, int D> static __device__ float3 _slang_select(bool c, float3 a,
     ConstF3<T, X, Y, Z, D> b) { return _slang_select(c, a, float3(b)); }
 template <int T, int X, int Y, int Z, int D> static __device__ bool3 operator!=(ConstF3<T, X, Y, Z, D> a, float3 b) {
-    return float3(a) != b;
+    const float3 v = a;
+    return make_bool3(v.x != b.x, v.y != b.y, v.z != b.z);
 }
 template <int T, int X, int Y, int Z, int D> static __device__ bool3 operator!=(float3 a, ConstF3<T, X, Y, Z, D> b) {
-    return a != float3(b);
+    const float3 v = b;
+    return make_bool3(a.x != v.x, a.y != v.y, a.z != v.z);
 }
 template <int T, int X, int Y, int Z, int D> static __device__ bool3 operator==(ConstF3<T, X, Y, Z, D> a, float3 b) {
     const float3 v = a;
@@ -66,12 +68,18 @@ static __device__ __forceinline__ bool fcptRoughDiffuseUsed();
 #define FK_ROUGH_DIFFUSE fcptRoughDiffuseUsed()
 #ifndef PASS_KERNELS // The passes know no marks, their kernels then taking each as there
 static __device__ __forceinline__ bool fcptCoatUsed();
+static __device__ __forceinline__ bool fcptCoatTintUsed();
 static __device__ __forceinline__ bool fcptSheenUsed();
 static __device__ __forceinline__ bool fcptVelvetUsed();
 static __device__ __forceinline__ bool fcptAnisotropyUsed();
 static __device__ __forceinline__ bool fcptTranslucentUsed();
 static __device__ __forceinline__ bool fcptMixedMetalUsed();
 #define FK_COAT fcptCoatUsed()
+#ifdef HAS_OP // Known as the text is read, so that a program without one is what it was
+#define FK_COAT_TINT HAS_OP(COAT_TINT)
+#else
+#define FK_COAT_TINT fcptCoatTintUsed()
+#endif
 #define FK_SHEEN fcptSheenUsed()
 #define FK_VELVET fcptVelvetUsed()
 #define FK_ANISOTROPY fcptAnisotropyUsed()
