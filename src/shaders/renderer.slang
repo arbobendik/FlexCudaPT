@@ -1926,31 +1926,10 @@ struct VkScene : IScene {
         const Corners corner = corners(scene.vertices, scene.instances[instance_index], triangle_index);
         return float3x3(corner[0], corner[1], corner[2]);
     }
-    // Light tree node: x 0 a node, 1 a triangle, 2 a lamp; a leaf's y its instance, z its triangle, a lamp's y its FK
-    // light number; the first child next
-    LightBounds lightBounds(uint n) {
-        const LightNode node = scene.lights[n];
-        return {node.low, node.high, node.w, node.phi, node.cos_theta_o};
-    }
-    uint4 lightNode(uint n) {
-        const LightNode node = scene.lights[n];
-        return uint4(min(uint(node.leaf), 2), node.instance,
-            node.leaf == 1 ? node.child - scene.instances[node.instance].first : 0, max(uint(node.leaf), 2) - 2);
-    }
-    uint lightSecond(uint n) { return scene.lights[n].child; }
-    // A light's slot, its triangle's number or a lamp's material's; none of a strand
-    uint lightSlot(FKHit hit) {
-        return hit.is_point_light != 0 ? scene.count + 1 + hit.instance_index
-            : used(CURVES) && scene.instances[hit.instance_index].world == STRANDS ? NONE : key(scene, nativeHit(hit));
-    }
-    // The kinds of rays a light is hidden from, a bit each from a diffuse one's on
-    uint lightHidden(FKHit light) {
-        const uint slot = used(VEILED) && light.instance_index != NONE ? lightSlot(light) : NONE;
-        return slot != NONE ? scene.materials[slot].opaque / VEIL % 16 : 0;
-    }
-    uint4 lightTrail(uint j) {
-        const uint64_t trail = scene.trails[j];
-        return uint4(uint(trail), uint(trail >> 32), 0, 0);
+#include "lights.h"
+    // The lamps, each at its center of its radius, shaded as emitters
+    FKLight light(uint index) {
+        return {scene.lamps[4 * index].xyz, 0, float3(0), 0, max(scene.lamps[4 * index].w, 0)};
     }
     bool slotLeaf(uint n, uint j, uint4 trail_texel) {
         if (j >= scene.count + 1) // A lamp's slot, owned by none, held by a lamp's leaf alone
@@ -1958,12 +1937,6 @@ struct VkScene : IScene {
         const Hit light = owned(scene, j);
         return scene.lights[n].child == light.triangle && scene.lights[n].instance == light.instance;
     }
-    // The lamps, each at its center of its radius, shaded as emitters
-    FKLight light(uint index) {
-        return {scene.lamps[4 * index].xyz, 0, float3(0), 0, max(scene.lamps[4 * index].w, 0)};
-    }
-    float4 lightShape(uint index, uint row) { return scene.lamps[4 * index + 1 + row]; }
-    uint triangleOffset(uint instance_index) { return scene.instances[instance_index].first; }
     // A lamp's at its point, by its program, as the world's
     float3 calculatePointLightContrib(uint index, float3 dir, uint depth, uint lobe, float length, float3 point) {
         if (!used(LAMP)) return float3(0, 0, 0); // None compiled where the scene has no lamp
@@ -1983,16 +1956,6 @@ struct VkScene : IScene {
     float4 environmentCdf(uint2 cell) {
         const float2 c = scene.environmentCdf[cell.y * scene.cdfWidth + cell.x];
         return float4(c, 0, 0);
-    }
-    uint2 environmentCdfSize() { return used(SKY) ? uint2(scene.cdfWidth, scene.cdfHeight) : uint2(0, 0); }
-    uint2 environmentMapSize() { return uint2(2, 2); }
-    float3 ambient() { return float3(0, 0, 0); }
-    uint maxBounces() { return scene.settings.bounces; }
-    // The Cycles light paths past the bounces, as Blender holds them: the per-kind bounces in six bits each (diffuse,
-    // glossy, transmission, volume, transparent)
-    uint bounceLimits() {
-        const Settings s = scene.settings;
-        return s.diffuse | s.glossy << 6 | s.transmission << 12 | s.volume << 18 | s.transparent << 24;
     }
     // Hair's tables, which FlexKernels' baked hair reads: a level's record texel, and a texel of its running sums
     float4 hairRecord(uint index) { return scene.hairs[index]; }
