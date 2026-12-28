@@ -15094,6 +15094,66 @@ def volumes_overlap():
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 volumes_overlap()
 
+# Black volumes without a surface in a larger one, a sea: a set of three that overlap, none round another's box center;
+# and three whose middle one is round the others' centers, as a volume of a surface's medium around it is, which must
+# leave the sea in place. Before a white world, from above and from within, looking down, and by a lamp within, by paths
+# and by Bidirectional's light paths, over the same lamp's light where nothing stands. Due: exp(-the sum of each one's
+# extinction times its length), within 1 %, 2 % by the lamp
+def volumes_sea():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene, failed = opened('volumes sea', (1, 1, 1)), []
+    scene.flex_restir, scene.flex_denoise, scene.cycles.max_bounces = False, False, 1
+    def box(name, x, low, high, density, wide=1):
+        made, data, bm = bpy.data.materials.new(name), bpy.data.meshes.new(name), bmesh.new()
+        nodes, links = made.node_tree.nodes, made.node_tree.links
+        nodes.remove(nodes['Principled BSDF'])
+        fill = nodes.new('ShaderNodeVolumeAbsorption')
+        fill.inputs['Color'].default_value, fill.inputs['Density'].default_value = (0, 0, 0, 1), density
+        links.new(fill.outputs[0], nodes['Material Output'].inputs['Volume'])
+        bmesh.ops.create_cube(bm, size=2, matrix=Matrix.LocRotScale(None, None, Vector((wide, wide, (high - low) / 2))))
+        bm.to_mesh(data)
+        data.materials.append(made)
+        add(data, (x, 0, (low + high) / 2))
+    # Of each its low and high ends and density; all in a sea from 0 to 6 of density 0.1
+    stacks = ('a set in a sea', ((0.5, 2.5, 0.3), (2, 4, 0.2), (3.5, 5.5, 0.4))), ('one round the others in a sea', (
+        (1, 3, 0.3), (1.5, 5, 0.2), (4, 5.5, 0.4)))
+    for k, (name, parts) in enumerate(stacks):
+        box(name, 12 * k + 12, 0, 6, 0.1, 3)
+        for part in parts: box(f'{name} {part[0]}', 12 * k + 12, *part)
+    scene.camera = add(bpy.data.cameras.new('volumes sea'), (0, 0, 0))
+    lamp = add(bpy.data.lights.new('sea lamp', 'POINT'), (0, 0, 0))
+    lamp.data.energy, lamp.data.shadow_soft_size = 100, 0.05
+    floor = shape('sea floor', lambda bm: bmesh.ops.create_grid(bm, size=36), (12, 0, -1))
+    floor.inputs['Base Color'].default_value, floor.inputs['Specular IOR Level'].default_value = (0.8,) * 3 + (1,), 0
+    floor, sky, view = bpy.data.objects['sea floor'], scene.world.node_tree.nodes['Background'], scene.camera.data
+    def judged(name, seen, due, within=0.01):
+        print('OVERLAP', preferences.device, name, 'seen', seen, 'due', due, flush=True)
+        if not abs(seen / due - 1) < within: failed.append((preferences.device, name, seen, due))
+    def due(parts, top):  # From the height top down
+        return math.exp(-sum(max(min(high, top) - low, 0) * density for low, high, density in (*parts, (0, 6, 0.1))))
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        view.type, view.ortho_scale, view.clip_start, scene.flex_light_paths = 'ORTHO', 0.2, 0.001, False
+        sky.inputs['Strength'].default_value, floor.hide_render, lamp.hide_render = 1, True, True
+        scene.flex_samples = 512
+        for k, (name, parts) in enumerate(stacks):
+            for height, place in (9, 'from above'), (2.3, 'from within'):
+                scene.camera.location = 12 * k + 12, 0, height
+                judged(f'{name}, {place}', render().mean(), due(parts, height))
+        sky.inputs['Strength'].default_value, floor.hide_render, lamp.hide_render = 0, False, False
+        view.type, view.angle = 'PERSP', 0.2
+        for scene.flex_light_paths in (False, True):
+            lit = []
+            for x in 0, 12, 24:
+                lamp.location, scene.camera.location = (x, 0, 2.3), (x, 0, -0.2)
+                lit.append(render().mean())
+            for k, (name, parts) in enumerate(stacks):
+                judged(f"{name}, a lamp within by {'Bidirectional' if scene.flex_light_paths else 'paths'}",
+                    lit[k + 1] / lit[0], due(parts, 2.3), 0.02)
+    assert not failed, ('volumes overlap', failed)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+volumes_sea()
+
 # The bounds that volumes which overlap share are piped anew as one of them moves or changes, else a ray would pass a
 # volume grown denser than its cells tell: the bytes of a fresh export, whether one meets another, moves within it, or
 # parts from it, or a constant or a varying density grows; one that falls keeps the bounds, none of which is too low
@@ -15128,6 +15188,14 @@ def volumes_moved():
         other[0].location.x = x
         seen, due = piped(exporter, other[0])
         assert seen == due, ('a volume moved to', x, len(seen), len(due))
+    # One round another goes into a third, whose medium its own must then leave in place, and out again
+    (sea := box('moved sea', 60)[0]), (outer := box('moved round', 90)), box('moved core', 90)
+    sea.scale, outer[0].scale = (6,) * 3, (2,) * 3
+    exporter = exported()
+    for x in 60, 90:
+        outer[0].location.x = x
+        seen, due = piped(exporter, outer[0])
+        assert seen == due, ('a volume round another moved to', x, len(seen), len(due))
     for varies in False, True:
         box(f'moved c {varies}', 20 + 9 * varies), (last := box(f'moved d {varies}', 21.5 + 9 * varies, varies))
         exporter = exported()
