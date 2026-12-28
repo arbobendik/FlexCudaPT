@@ -11567,6 +11567,15 @@ for preferences.device in ('OPTIX', 'VULKAN'):
         ring = (facing > low) & (facing <= high)
         print('COAT colored at cosines', low, high, pixels[ring].mean(0), 'derived', returned[ring].mean(0), flush=True)
         assert numpy.all(numpy.isclose(pixels[ring].mean(0), returned[ring].mean(0), rtol=rtol)), 'coat over color'
+# A metal of 0.5 under a clear coat, both of roughness 0.1 and of the mesh's normal, sends back near its middle what
+# smooth faces do there, F + (1 - F)^2 a / (1 - a F) = 0.5102 at F = 0.04, within 1 %: what it throws up meets the coat
+# as a lobe, most of which leaves, where it was taken for even light, 0.6 of it caught, and 0.322 came back
+for name, value in (('Base Color', (0.5, 0.5, 0.5, 1)), ('Coat Tint', (1, 1, 1, 1)), ('Metallic', 1),
+        ('Roughness', 0.1), ('Coat Roughness', 0.1)): coat.inputs[name].default_value = value
+for preferences.device in ('OPTIX', 'VULKAN'):
+    metal = render().mean(-1)[facing > 0.97]
+    print('COAT over metal', preferences.device, metal.mean(), 'due', due := 0.04 + 0.96 ** 2 * 0.5 / 0.98, flush=True)
+    assert abs(metal.mean() / due - 1) < 0.01, ('coat over metal', metal.mean())
 # A Ray Portal BSDF with neither position nor direction linked lets rays on as they were, tinted by its color: in front
 # of the white sky it reads that color. The Refraction BSDF renders as the Glass BSDF, with Fresnel reflection, which a
 # surface needs to keep the light it does not transmit: a closed sphere of it under the white sky is the glass one
