@@ -3821,10 +3821,12 @@ def shade(material, program, filler=False):
             height) for k in (1, 2)), vector(1, 1, 0)), {}, 'NORMAL')
     surface = displaced(surface)
     if filling and (filler or not output.inputs['Surface'].is_linked): surface = [*BLACK[:9], 0, *BLACK[10:]]
-    def composed(surface):  # Its base and the attributes its program leaves
+    def composed(surface, normal):  # Its base and the attributes its program leaves, shaded with normal
         # A coat over it drawn by FlexKernels' coat lobe: its weight, roughness and IOR marked, then its tint and
-        # normal; two coats mixed, one lobe of their values mixed
+        # normal, 0 where it is normal, by the expression and so for all of a material; two coats mixed, one lobe of
+        # their values mixed
         coat = surface[19] if len(surface) > 19 and surface[19] else None
+        flat = coat and expression_key(coat[0]) == expression_key(normal)
         # FlexLight's BSDF transmits apart from metallic reflection: its transmission is the share transmitted of the
         # share not metallic, its ior that of the share not metallic
         base = surface[:10]
@@ -3837,10 +3839,11 @@ def shade(material, program, filler=False):
         # filled by its volume's emission, its phase's asymmetry and its sheen's velvet mark. Its hair, phase, velvet,
         # toon, dispersion and coat after the glow, as far as the last there
         marked = [surface[20] if len(surface) > 20 else 0, phase or 0, *(surface[k] if len(surface) > k else 0
-            for k in (21, 22, 23)), *((('COAT', vector(coat[9], coat[3], coat[6])), coat[1], coat[0]) if coat else ())]
+            for k in (21, 22, 23)), *((('COAT', vector(coat[9], coat[3], coat[6])), coat[1],
+            vector(0, 0, 0) if flat else coat[0]) if coat else ())]
         while marked and not marked[-1]: marked.pop()
         return base, [*base, *volume, *surface[13:19], glow, *marked]
-    base, attribute = composed(surface)
+    base, attribute = composed(surface, surface[0])
     # Its closures, where its Mix and Add Shaders keep more than one of weight not 0: each one's surface and weight
     # programs first, which the CLOSURES steps starting its own program name, with their count
     mixed = weighed(closures(output.inputs['Surface']) if output and not filler else ())
@@ -3857,7 +3860,7 @@ def shade(material, program, filler=False):
         for weight, part, _ in mixed), ('MULTIPLY', 0.1, summed(weight for weight, *_ in mixed))))
     viewed = isinstance(coats, tuple) or not numpy.all(coats >= 0)
     for weight, part, alpha in mixed if len(mixed) > 1 else ():
-        parts = composed(displaced(part))[1]
+        parts = composed(displaced(part), base[0])[1]
         # Its normal not shaded: its slot keeps its material and weight, the walk bends it by the row's. Its other
         # reads of a key its normal reads stay at level 0, as when they loaded the normal's
         memo = {}
