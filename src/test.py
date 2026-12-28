@@ -3239,6 +3239,31 @@ for order in (('listed', 'spread'), ('spread', 'listed')):
         follow(*viewed, 'tiles', *order, value)
         told = listed(viewed[0].requests.getvalue())
         assert told and told[0][0] and all(named == brought for named, brought in told), ('tiles', *order, told)
+# A picture swapped in a material goes as steps alone for one that materials read live too, and with the whole scene for
+# one that only bakes read, which the renderer frees once baked: no material's program names such a one
+swapping, pictures, reads = opened('swapping'), {name: bpy.data.images.new(name, 4, 4) for name in 'abc'}, {}
+for k, (name, held) in enumerate((('bakes', 'a'), ('live', 'b'), ('live too', 'c'), ('swapped', 'b'))):
+    bsdf = shape(name, lambda bm: bmesh.ops.create_grid(bm, size=1, calc_uvs=True), (3 * k, 0, 0))
+    swapping.collection.objects.link(ob := bpy.data.objects[name])
+    scene.collection.objects.unlink(ob)
+    nodes, links = bsdf.id_data.nodes, bsdf.id_data.links
+    (read := nodes.new('ShaderNodeTexImage')).image = pictures[held]
+    reads[name] = read
+    if name != 'bakes': links.new(read.outputs[0], bsdf.inputs['Base Color'])
+    else:  # Through a power, baked over the UVs
+        (power := nodes.new('ShaderNodeMath')).operation = 'POWER'
+        links.new(read.outputs[0], power.inputs[0]), links.new(power.outputs[0], bsdf.inputs['Metallic'])
+viewed = kept()
+for held, kind in (('c', flex.STEPS), ('b', flex.STEPS), ('a', flex.SCENE), ('c', flex.STEPS)):
+    reads['swapped'].image, viewed[0].requests = pictures[held], Piped()
+    viewed[0].start(reported(), True)
+    piped = viewed[0].requests.getvalue()
+    steps, firsts = stepped(piped), [first for first, *_ in viewed[0].shape[1]]
+    ends = [first + int(numpy.argmin(steps[first:, 0] & flex.CODE)) for first in firsts]  # Of its program's steps, END 0
+    freed = [step.tolist() for first, end in zip(firsts, ends) for step in steps[first:end] if step[3] >> 30 & 1
+        and flex.NAMES[step[0] & flex.CODE] in flex.READS]
+    assert not freed, ('a material reads what only bakes did', held, freed)
+    assert piped[:4] == struct.pack('<I', kind), ('picture swapped', held, piped[:4])
 bpy.context.window.scene = scene
 # Mips: a diffuse plane of a checker of single texels, 1024 a side over 100 units, under a sky of one, seen 10 degrees
 # below the horizon from a unit above at 4 samples. Its far rows, where a pixel spans tens of texels, read its base

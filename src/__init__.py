@@ -5344,7 +5344,9 @@ class Flex(bpy.types.RenderEngine):
                 # textures, and hair tables, keep their shape,
                     textures[key][:3] != entry[:3] for key, entry in self.shape[2].items() if isinstance(key, Bake)) \
                     or any(entry[2] >> 26 & 2 for key, entry in textures.items()  # and no image a Bump now
-                    if isinstance(key, tuple) and key[0] in derived):  # differentiates stays compacted
+                    if isinstance(key, tuple) and key[0] in derived) \
+                    or any(height >> 30 & 1 and NAMES[code & CODE] in (*READS, 'GRID', 'IES')  # differentiates stays
+                    for code, _, _, height in ops[:rows]):  # compacted, nor does a pixel read what only bakes did
                 return self.start(depsgraph, keeping, frame)
             read = {texel for code, texel, *_ in ops if NAMES[code & CODE][:5] in ('IMAGE', 'ALPHA')}  # The tables
             tables = {key: [] for key, entry in textures.items()
