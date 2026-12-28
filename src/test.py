@@ -2813,8 +2813,42 @@ for name, input, value in (('matte', 'Roughness', 0.3), ('matte', 'Roughness', 0
     heard, piped, whole = carried(), exporter.requests.getvalue(), exported(manifold=1).requests.getvalue()
     first = numpy.float32(sheets['first'].inputs['IOR'].default_value).view('I')
     assert piped[:4] == struct.pack('<I', flex.STEPS) and aims(piped) == aims(whole) == [[flex.CODES['SUNWARD'], first,
-        0, 0]], ('aim past bumped glass after a change', name, value, aims(piped), aims(whole))
+        1, 1]], ('aim past bumped glass after a change', name, value, aims(piped), aims(whole))
     assert heard == carried() and len(heard) == 2, ('bumped glasses named after a change', name, value, heard)
+# High Fidelity Caustics switched in a viewport, which Blender reports as the scene's alone if at all, pipe nothing:
+# glass bumped and glass mapped by an image are marked, and their normals' steps ended, whether caustics are on or off,
+# and the aim piped, so that the renderer goes by its request alone
+nodes, links = bpy.data.materials['second sheet'].node_tree.nodes, bpy.data.materials['second sheet'].node_tree.links
+links.new((bending := nodes.new('ShaderNodeNormalMap')).outputs['Normal'], sheets['second'].inputs['Normal'])
+links.new((ripples := nodes.new('ShaderNodeTexImage')).outputs['Color'], bending.inputs['Color'])
+ripples.image = bpy.data.images.new('ripples', 8, 8, float_buffer=True, is_data=True)
+def scened(manifold):  # Its rows' marks, its materials' steps and its scene's marks as piped, by name
+    whole = exported(manifold=manifold)
+    piped = whole.requests.getvalue()
+    steps = numpy.frombuffer(piped, '<u4', 4 * struct.unpack('<11I', piped[:44])[2], 44).reshape(-1, 4).tolist()
+    end = max(k for k, step in enumerate(steps) if step[0] & flex.CODE == flex.CODES['END']) + 1
+    return whole.shape[1], steps[:end], {flex.NAMES[code & flex.CODE]: rest for code, *rest in steps[end:]}
+def switched():  # The scene's marks with caustics on and off, all else piped the same
+    (rows, steps, on), (others, same, off) = scened(1), scened(0)
+    assert rows == others and steps == same, 'caustics switched, other rows or steps'
+    return on, off, {int(row[1]) & (flex.CASTER | flex.MAPPED | flex.BENT) for row in rows}, sum(step[0] & flex.LAST > 0
+        for step in steps)
+aim = int(numpy.float32(sheets['first'].inputs['IOR'].default_value).view('I'))
+on, off, marks, ends = switched()
+assert marks == {0, flex.BENT, flex.CASTER | flex.MAPPED} and ends == 1, ('caustics switched, marks', marks, ends)
+assert on['SUNWARD'] == [aim, 1, 1] and off['SUNWARD'] == [aim, 1, 0] and {*on} - {*off} == {'MANIFOLD',
+    'MAPPED_CASTER'}, ('caustics switched, aim', on, off)
+exporter = exported()
+for exporter.manifold in (1, 0, 1):
+    exporter.requests = io.BytesIO()
+    Viewport.engine.start(exporter, updated(bpy.context.evaluated_depsgraph_get(), aiming, is_updated_transform=False),
+        True)
+    assert not exporter.requests.getvalue(), ('caustics switched, piped', exporter.manifold)
+aiming.world.node_tree.links.remove(aiming.world.node_tree.nodes['Background'].inputs['Color'].links[0])
+bpy.data.objects['matte sheet'].visible_shadow = False
+on, off, *_ = switched()
+assert on['VEILED'] == [0, 1, 1] and off['VEILED'] == [0, 1, 0] and 'SUNWARD' not in on, (
+    'caustics switched, hidden', on, off)
 bpy.context.window.scene = scene
 # Three materials that share the units a node group bakes, the third reading the first one's and the second one's: as a
 # value in the group or of one of them changes, a viewport's steps are those a whole export of the scene as it is pipes
