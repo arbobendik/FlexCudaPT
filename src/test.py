@@ -13777,6 +13777,22 @@ def fog_sky_changed():
         exporter.start(updated(depsgraph, material, is_updated_transform=False, is_updated_shading=True))
         seen, due = marked(exporter), marked(exported())
         assert seen == (True, light > 0) and due == (False, light > 0), ('fog sky changed', light, seen, due)
+    # Water right over it, moved off and back, pipes the steps after its move where that turns the mark, else none
+    color.default_value = 1, 1, 1, 1
+    water(shape('fog sky cover', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0.02)))
+    cover = bpy.data.objects['fog sky cover']
+    bpy.context.view_layer.update()
+    repiped(exporter, depsgraph := bpy.context.evaluated_depsgraph_get())
+    assert marked(exporter) == (False, False), 'fog sky covered'
+    for off, turned in ((9, True), (8, False), (0, True)):
+        cover.location.x, exporter.requests = off, io.BytesIO()
+        bpy.context.view_layer.update()
+        exporter.start(updated(depsgraph, cover, is_updated_transform=True))
+        piped, exporter.requests = exporter.requests.getvalue(), io.BytesIO()
+        exporter.requests.write(piped[180:])  # Past the update: a slot of no triangles, its info and rows, no lamps
+        assert piped[:8] == struct.pack('<2I', flex.UPDATE, 1) and marked(exported())[1] == (off > 0) and (len(piped)
+            > 180 and marked(exporter) == (True, off > 0) if turned else len(piped) == 180), ('fog sky moved', off,
+            len(piped))
     scene, bpy.context.window.scene = shown, kept
 fog_sky_changed()
 
