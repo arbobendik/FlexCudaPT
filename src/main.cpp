@@ -2450,7 +2450,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     CHECK(cuMemcpyDtoH(&left, owing, sizeof(left)));
                     if (left) run(rows, {&debts[1], &debts[0]}), run(pay, {&light, &debts[0], &debts[1]});
                 }
-                toned((CUdeviceptr)scene.albedo, guide.albedo.data = debts[0], 0);
             }
 #endif
             if (view.settings.denoise < 3) CHECK(optixDenoiserInvoke(denoiser, nullptr, &params, state,
