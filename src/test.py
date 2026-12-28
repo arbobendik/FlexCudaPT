@@ -10400,6 +10400,45 @@ with tempfile.TemporaryDirectory() as natives:
     halves = sorted(name[36:] for name in os.listdir(natives) if name.startswith('flex-native-bounded-'))
     assert halves.count('.ptx.modules') == 2 and '.ptx.failed' not in halves, (
         'bidirectional programs of its own', halves)
+    # Paths launch a caster whose normal an image maps by tiles, its bidirectional program the whole view at once: after
+    # 1,024 samples of two rows of tiles in the renderer kept, whose words a launch told of none would read, its own
+    # program sees a pane under a flat map as flat glass, whose mirrored and passed shares of a white sky sum to 1
+    # (Fresnel) in every pixel. No ray meets another light, so 1e-3 bounds the rounding of 256 sums, 256 / 2^24, alone
+    scene = opened('mapped pane', (1, 1, 1))
+    scene.camera = add(bpy.data.cameras.new('mapped pane'), (0, 0, 2))
+    scene.render.resolution_x = scene.render.resolution_y = 65  # The second row of tiles one pixel high
+    scene.flex_denoise, scene.flex_restir, scene.flex_manifold = False, False, True
+    glass = shape('mapped pane', lambda bm: bmesh.ops.create_grid(bm, size=1, calc_uvs=True), (0, 0, 0))
+    glass.inputs['Base Color'].default_value = 1, 1, 1, 1
+    glass.inputs['Transmission Weight'].default_value, glass.inputs['Roughness'].default_value = 1, 0
+    nodes, links = glass.id_data.nodes, glass.id_data.links
+    links.new((flat := nodes.new('ShaderNodeNormalMap')).outputs['Normal'], glass.inputs['Normal'])
+    links.new((texel := nodes.new('ShaderNodeTexImage')).outputs['Color'], flat.inputs['Color'])
+    texel.image = bpy.data.images.new('mapped pane', 8, 8, float_buffer=True, is_data=True)
+    texel.image.pixels.foreach_set((0.5, 0.5, 1, 1) * 64)
+    assert max(int(row[1]) & (flex.CASTER | flex.MAPPED) for row in exported(manifold=1).shape[1]) == (
+        flex.CASTER | flex.MAPPED), 'pane of a flat map a caster'
+    sets = lambda: {name[:-8] for name in os.listdir(natives) if name.endswith('.ptx.modules')}
+    known, seen = sets(), []
+    for scene.flex_light_paths, scene.flex_samples in ((True, 16), (False, 1024), (True, 256)):
+        since = int(time.time())
+        time.sleep(1.1)  # Times in whole seconds
+        seen.append(render(size=65))
+        for _ in range(280 * (len(seen) == 1)):  # The first's helper awaited, which compiles the set
+            if sets() - known: break
+            time.sleep(1)
+        helpless()
+        if len(seen) == 1:
+            (own,), _ = sets() - known, os.environ.pop('FLEX_NATIVE_ANEW')  # Taken from the second launch on
+            scene.render.use_persistent_data = True
+    scene.render.use_persistent_data, os.environ['FLEX_NATIVE_ANEW'] = False, '1'
+    half = f"ptx-{os.path.getsize(os.path.join(natives, own + '.regen'))}-"
+    loaded = any(key.startswith(half) and at > since for key, at in entries().items())
+    for name, image in zip(('built-in bidirectional', 'paths', 'own bidirectional'), seen):
+        print('MAPPED PANE', name, 'mean', image.mean(), 'least', image.min(), 'most', image.max(), 'share of pixels',
+            'off', (abs(image - 1) > 1e-3).any(-1).mean(), *('loaded', loaded) * (name[:3] == 'own'), flush=True)
+    assert loaded and all(numpy.allclose(image, 1, atol=1e-3) for image in seen), (
+        'flat map on glass by its own bidirectional program', loaded, [float(image.mean()) for image in seen])
     preferences.device = device
     if runtime is None: del os.environ['XDG_RUNTIME_DIR']
     else: os.environ['XDG_RUNTIME_DIR'] = runtime
