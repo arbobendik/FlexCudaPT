@@ -538,6 +538,52 @@ class File:  # A PNG or JPEG of 8 bits a channel, as texture() takes an image an
         return self
 def decoded(image): return image in AHEAD and AHEAD[image].result() or image  # Its File, or itself: its size and format
 
+# Of an image user, the number of its sequence's file at a frame of the scene, as Blender's BKE_image_user_frame_get()
+def pictured(user, frame):
+    at, count = frame - user.frame_start + 1, user.frame_duration
+    return count and user.frame_offset + ((at - 1) % count + 1 if user.use_cyclic else min(max(at, 0), count))
+FRAMES, SHOWN = {}, set()  # Of each image sequence and number its Frame, which a kept engine's next exports take again,
+# and those this export reads; the others' pixels go, as those of all once a render is done
+def freed(kept=()):
+    for key in FRAMES.keys() - kept: FRAMES.pop(key).values = None  # Which a kept engine's textures hold as their key
+class Frame:  # A file of an image sequence, as texture() takes an image, read by Blender apart from the user's data;
+    # no size where it is missing; another once its file is written anew or its image's settings change
+    source, is_dirty, is_float, size, values = 'FILE', False, False, (0, 0), None
+    pixels = property(lambda self: self)
+    def __init__(self, image, number):
+        self.alpha_mode = image.alpha_mode
+        with bpy.data.temp_data() as data:
+            (user := data.textures.new('frame', 'IMAGE').image_user).frame_current = number
+            self.path = image.filepath_from_user(image_user=user)
+        self.key = image.session_uid, number, *self.now(image)
+        if os.path.isfile(self.path): self.values = self.load()
+    def now(self, image):
+        return os.path.isfile(self.path) and os.path.getmtime(self.path), image.filepath, image.alpha_mode, \
+            image.colorspace_settings.name
+    def load(self):
+        with bpy.data.temp_data() as data: return self.taken(data.images.load(self.path))
+    def taken(self, read):  # Its pixels of the image read; set where it differs alone, as Blender then reads it again
+        colors, name = read.colorspace_settings, self.key[-1]
+        if read.alpha_mode != self.alpha_mode: read.alpha_mode = self.alpha_mode
+        if name and colors.name != name: colors.name = name  # Else its file's own, as of an image never read
+        self.colorspace_settings = types.SimpleNamespace(name=colors.name, is_data=colors.is_data)
+        self.size, self.is_float, values = (*read.size,), read.is_float, numpy.empty(len(read.pixels), 'f')
+        read.pixels.foreach_get(values)
+        return values
+    def __eq__(self, other): return isinstance(other, Frame) and self.key == other.key
+    def __hash__(self): return hash(self.key)
+    def __len__(self): return 4 * self.size[0] * self.size[1]
+    def foreach_get(self, values): values[:] = self.load() if self.values is None else self.values
+class Framed:  # An image node whose image is its sequence's Frame
+    def __init__(self, node):
+        key = node.image.session_uid, pictured(node.image_user, SIDE['frame'])
+        if key not in FRAMES or FRAMES[key].key[2:] != FRAMES[key].now(node.image):
+            FRAMES[key] = Frame(node.image, key[1])
+        self.node, self.image = node, FRAMES[key]
+        SHOWN.add(key)
+    def __getattr__(self, name): return getattr(self.node, name)
+def sequenced(node): return Framed(node) if node.image and node.image.source == 'SEQUENCE' else node
+
 # First texel, width, height, its top byte the extension and above it whether RGBA8 and, in bit 29, sRGB, and linear
 # mean of an image node's image or of a node's color table, added as linear floats at first use; those Blender reads as
 # k / 255 exactly as RGBA8, four texels to a float4, which the shader decodes to the same floats and from sRGB, before
@@ -2072,6 +2118,9 @@ def normal_map(node, inputs, index):
 # its projected direction, by default its position's from the world's origin, as Blender's. Cycles dissociates colors
 # from their alpha where reading it unless the image packs channels, ignores its alpha, which is one then, or holds data.
 def image(node, inputs, index):
+    name, node = node.image and node.image.name, sequenced(node)
+    if name and isinstance(node, Framed) and not node.image:
+        SKIPPED[f"missing files of the image '{name}' (pink)"] = True
     if not (node.image and decoded(node.image).size[0]): return numpy.array((1, 0, 1))
     source = ImageRead(node, point_of(node, inputs[0], ('UV',)))
     point = point_of(node, inputs[0], ('UV',))
@@ -3506,9 +3555,9 @@ def weighed(closures):
 
 # Whether resolve() resolves a material's Volume socket, where volume shaders emit; what it reads by name;
 # the groups around the node it makes the value of; a thin sheet's weighted closures, as resolve() tells closures(); and
-# the length of the ray
+# the length of the ray and the scene's frame
 SIDE = {'volume': False, 'reads': {}, 'groups': (), 'distance': 10, 'film': False, 'parts': None, 'cleared': set(),
-    'length': RAY_LENGTH}
+    'length': RAY_LENGTH, 'frame': 0}
 def endless(socket):  # A sun's or the world's surface, by rays without an end
     SIDE['length'] = FLT_MAX
     surface = resolve(socket)
@@ -4116,14 +4165,15 @@ class Flex(bpy.types.RenderEngine):
         # materials, which an update of moves or of the steps alone keeps as last piped: any of them changed, all anew.
         # Read as the instances are iterated, past which an instance's object is not valid
         # And the attributes its materials read by name, which its triangles carry, and the maps their tangents follow;
-        # then the world's name, of which Blender reports nothing once it is taken off
+        # then the world's name, of which Blender reports nothing once it is taken off, and the files of the image
+        # sequences shown, whose next frame it doesn't report either: in a viewport of those refreshed by themselves
         world = depsgraph.scene_eval.world
         shading = {material: [*nodes_of(material)] for material in bpy.data.materials}
         most = depsgraph.scene.cycles.max_bounces  # A path's bounces, under which the limits of lamps
         # and the world lie
         limit = lambda light: light.cycles.max_bounces if light.cycles.max_bounces < most else None
         visible = [], {}, {}, {material.name: maps for material, nodes in shading.items() if (maps := [node.uv_map
-            for node in nodes if node.type == 'NORMAL_MAP'])}, world and (world.name, limit(world))
+            for node in nodes if node.type == 'NORMAL_MAP'])}, world and (world.name, limit(world)), []
         naming, meshes = {material: (names, []) for material, nodes in shading.items() if (names := {*map(asked_name,
             nodes)} - {''})}, set()
         tints = {}  # Each object's color and pass index, which its info tells: another, piped with it as if it moved
@@ -4156,6 +4206,13 @@ class Flex(bpy.types.RenderEngine):
                         if ob.type == 'MESH' else None, own.color_attributes[color].name if color >= 0 else None,
                         {name: sized(own.attributes.get(name)) for name in names if own and (name in own.attributes or
                         name in STANDARD)}))
+        shown = {name for looks in visible[1].values() for name in looks[2:]}
+        self.at = SIDE['frame'] = depsgraph.scene.frame_current if frame is None else frame
+        visible[-1].extend((owner.name, node.name, pictured(node.image_user, self.at)) for owner, nodes in (
+            *((material, nodes) for material, nodes in shading.items() if material.name in shown), *((owner, nodes_of(
+            owner)) for owner in (world, *bpy.data.lights) if owner)) for node in nodes if node.type in ('TEX_IMAGE',
+            'TEX_ENVIRONMENT') and node.image and node.image.source == 'SEQUENCE' and (depsgraph.mode
+            == 'RENDER' or node.image_user.use_auto_refresh))
         CARRIED.clear(), CARRIED.update((material, carried(material, found)) for material, (_, found) in naming.items())
         visible[2].update((material.name, places) for material, (_, places, _) in CARRIED.items())
         # Of those that ran out of numbers, their attributes' values, read once more over their meshes
@@ -4244,8 +4301,7 @@ class Flex(bpy.types.RenderEngine):
         tagged = {update.id.original for update in updates if isinstance(update.id, bpy.types.Material)}
         # The files of its materials' images, read ahead in threads, as Blender decodes one after another; Blender reads
         # those of other kinds, packed, tiled or missing, edited or decoded already, and those whose alpha it changes
-        AHEAD.clear()
-        shown = {name for looks in visible[1].values() for name in looks[2:]}
+        AHEAD.clear(), SHOWN.clear()
         images = {} if moved or shaded or not importlib.util.find_spec('OpenImageIO') else dict.fromkeys(node.image
             for material in bpy.data.materials if material.name in shown for node in nodes_of(material)
             if node.type == 'TEX_IMAGE' and node.image)
@@ -5199,8 +5255,8 @@ class Flex(bpy.types.RenderEngine):
         surface = endless(output.inputs['Surface']) if output else BLACK
         # The grid the world bakes over: its largest Environment Texture's, else 1024 x 512; none where its emission is
         # the same every way or its light is not sampled
-        sizes = [tuple(node.image.size) for node in output.id_data.nodes if node.type == 'TEX_ENVIRONMENT'
-            and node.image and node.image.size[0]] if output else []
+        sizes = [tuple(node.image.size) for node in map(sequenced, (node for node in output.id_data.nodes if
+            node.type == 'TEX_ENVIRONMENT')) if node.image and node.image.size[0]] if output else []
         grid = max(sizes, key=lambda size: size[0] * size[1], default=(1024, 512)) if output and \
             scene.world.flex_sample_light and isinstance(fold(surface)[4], tuple) else (0, 0)
         last = scene.world and limit(scene.world)
@@ -5377,7 +5433,7 @@ class Flex(bpy.types.RenderEngine):
         self.visible, self.kept, self.lights, self.named = visible, recorded(at) if keeping else {}, lights, named
         # Return export's temporary buffers to the OS before the renderer compiles shaders beside Blender
         del columns, materials, texels, images, majorants
-        AHEAD.clear()
+        AHEAD.clear(), freed(SHOWN if keeping else ())
         if bpy.app.background:
             for image in bpy.data.images: image.is_dirty or image.buffers_free()  # Edits kept
         gc.collect()
@@ -5696,6 +5752,9 @@ class Flex(bpy.types.RenderEngine):
         if (context.region_data.view_matrix.determinant() < 0) != self.upended:  # In or out of a mirrored camera's view
             self.view_update(context, depsgraph)  # without an update from Blender: the scene's programs turned over
             if self.visible is None: return
+        if self.visible[-1] and depsgraph.scene.frame_current != self.at:  # Nor does Blender tell of a sequence's frame
+            self.view_update(context, depsgraph)
+            if self.visible is None: return
         region, scene = context.region, depsgraph.scene
         camera = context.space_data.camera if context.region_data.view_perspective == 'CAMERA' else None
         cam_eval = camera.evaluated_get(depsgraph) if camera else None
@@ -5996,7 +6055,7 @@ def restore(scene, *_):
 def release(scene, *_):  # Only once the job is done: setting it off frees the depsgraph a job's frames keep
     for requests, process in takers:  # Their memory the viewports' again
         if process.poll() is None: requests.close(), process.wait()
-    takers.clear(), undenoised.clear()
+    takers.clear(), undenoised.clear(), freed()
     resumed = [*yielding]
     yielding.clear()
     for viewport in resumed: viewport.tag_update()
