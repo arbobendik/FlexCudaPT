@@ -4694,6 +4694,56 @@ def volumed():  # Volume objects
     bpy.context.window.scene = shown
 volumed()
 
+# A volume object is filled a whole voxel past the last voxels of the grids its material reads, as in Blender: a grid,
+# read between its voxels, falls to 0 over it, so a cube of N voxels of 1 a side is N voxels deep, seen straight
+# through, and one of a typed density that reads the grid in its color alone, N + 1; of 4, whose box Blender rounds up
+# to a block of 8 on one side, as of 8. So of a grid turned and stretched, its generated points those of Blender's box
+def fog_falls():
+    made = opened('fog falls', (1, 1, 1))
+    made.render.resolution_x, made.render.resolution_y, made.flex_samples, made.flex_denoise = 16, 16, 4096, False
+    made.camera = add(bpy.data.cameras.new('fog falls'), (0, 0, 10), into=made)
+    made.camera.data.type, made.camera.data.ortho_scale = 'ORTHO', 0.4
+    tree = bpy.data.node_groups.new('fog falls', 'GeometryNodeTree')
+    tree.interface.new_socket('Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    cube, turn, filled, out = (tree.nodes.new(kind) for kind in ('GeometryNodeVolumeCube', 'GeometryNodeTransform',
+        'GeometryNodeSetMaterial', 'NodeGroupOutput'))
+    for one, other in zip((cube, turn, filled), (turn, filled, out)):
+        tree.links.new(one.outputs[0], other.inputs['Geometry'])
+    fog = add(bpy.data.volumes.new('fog falls'), (0, 0, 0), into=made)
+    fog.modifiers.new('fog falls', 'NODES').node_group = tree
+    filled.inputs['Material'].default_value = haze = bpy.data.materials.new('fog falls')
+    nodes, links = haze.node_tree.nodes, haze.node_tree.links
+    nodes.remove(nodes['Principled BSDF'])
+    absorber, named, scaled = (nodes.new('ShaderNode' + kind) for kind in ('VolumeAbsorption', 'Attribute',
+        'VectorMath'))
+    absorber.inputs['Color'].default_value, named.attribute_name, scaled.operation = (0, 0, 0, 1), 'density', 'SCALE'
+    links.new(named.outputs['Color'], scaled.inputs[0])
+    links.new(absorber.outputs[0], nodes['Material Output'].inputs['Volume'])
+    was = preferences.device
+    for typed, n, rotation, scale in ((False, 8, (0.5, 0.3, 0.8), (1, 2, 0.5)), (False, 4, (0, 0, 0), (1, 1, 1)),
+            (False, 8, (0, 0, 0), (1, 1, 1)), (True, 4, (0, 0, 0), (1, 1, 1))):
+        for k in 'XYZ': cube.inputs['Resolution ' + k].default_value = n
+        turn.inputs['Rotation'].default_value, turn.inputs['Scale'].default_value = rotation, scale
+        scaled.inputs['Scale'].default_value, absorber.inputs['Density'].default_value = 1e-5 if typed else 0.3, 0.3
+        for link in [*scaled.outputs[0].links]: links.remove(link)
+        links.new(scaled.outputs[0], absorber.inputs['Color' if typed else 'Density'])
+        bpy.context.view_layer.update()
+        evaluated = fog.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        evaluated.data.grids.load()
+        ends = numpy.array([evaluated.data.grids['density'].matrix_object @ Vector((x, y, z)) for x in (-1, n)
+            for y in (-1, n) for z in (-1, n)])  # The voxels past the last ones, by their index
+        ends, own = (numpy.array((numpy.min(points, 0), numpy.max(points, 0))) for points in (ends,
+            evaluated.bound_box))
+        (_, boxes, *_), = exported().limits.values()
+        assert numpy.allclose(boxes['OBJECT'], ends, atol=1e-5) and numpy.allclose(boxes['GENERATED'],
+            (ends - own[0]) / (own[1] - own[0]), atol=1e-5), ('fog filled', typed, n, rotation, boxes, ends)
+        due = math.exp(-0.3 * (n + typed) * 2 / (n - 1))
+        for preferences.device in () if any(rotation) else ('OPTIX', 'VULKAN'):
+            seen = render(made, 16).mean()
+            assert abs(seen - due) < 0.003, ('fog falls', typed, n, preferences.device, float(seen), due)
+    preferences.device, bpy.context.window.scene = was, scene
+fog_falls()
+
 # A volume object's density and emission count per unit of its Space. Object, the default: of the object's own, divided
 # by |M (1, 1, 1)| / sqrt(3) of its matrix M, the root of the mean of its scales' squares, along any ray; World: as set.
 # A cube of 0.2 times its grid's 1 over [-1, 1]^3 at 32^3, which falls to 0 over the voxel past it, emitting 0.1 red per
