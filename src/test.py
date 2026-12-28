@@ -6969,7 +6969,7 @@ def lamps_sizeless_ways(ways=('paths', 'restir', 'light paths'), devices=('OPTIX
     camera.angle, camera.clip_start, scene.camera = 2 * math.atan(0.5), 0.001, add(camera, (0, 0, 0))
     was, drew = flex.Flex.answer, set()
     flex.Flex.answer = lambda self, *args: (drew.add((self.device, *self.fallen)), was(self, *args))[1]
-    for high, sizes in ((0.02, (0, 1e-3, 5e-3, 9e-3, 0.01)), (0.1, (0, 5e-3, 0.03))):
+    for high, sizes in ((0.02, (0, 1e-3, 5e-3, 9e-3, 0.01)), (0.03, (0, 1e-3, 5e-3, 0.01)), (0.1, (0, 5e-3, 0.03))):
         lamp.location.z, scene.camera.location.z = high, 4 * high
         x, y = numpy.meshgrid(*[((numpy.arange(SIZE) + 0.5) / SIZE - 0.5) * 4 * high] * 2)
         for size, lamp.data.use_soft_falloff in itertools.product(sizes, (False, True)):
@@ -6987,6 +6987,39 @@ def lamps_sizeless_ways(ways=('paths', 'restir', 'light paths'), devices=('OPTIX
                     preferences.device, way, apart, noise)
     flex.Flex.answer, preferences.device, scene = was, device, kept
 lamps_sizeless_ways()
+
+# Near rough metal with nothing before it a lamp of less than 1 cm shines as its ball of 1 cm does, so no size steps:
+# from 1.2 to 5 of the ball's radii off, by every way of tracing, the pictures' means lie within 5 %, or 3 times their
+# noise
+def lamps_sizeless_metal(ways=('paths', 'restir', 'light paths'), devices=('OPTIX', 'VULKAN')):
+    global scene
+    kept, device, scene = scene, preferences.device, opened('sizeless metal', sky=(0, 0, 0))
+    scene.flex_samples, scene.cycles.max_bounces = 256, 1
+    floor = plane('sizeless metal', 0, size=0.4)
+    floor.inputs['Base Color'].default_value, floor.inputs['Metallic'].default_value = (0.8, 0.8, 0.8, 1), 1
+    lamp = add(bpy.data.lights.new('sizeless metal', 'POINT'), (0, 0, 0))
+    lamp.data.energy, lamp.data.use_soft_falloff = 0.01, False
+    camera = bpy.data.cameras.new('sizeless metal')
+    camera.clip_start, scene.camera = 0.001, add(camera, (0, -math.sin(math.radians(5)), math.cos(math.radians(5))))
+    scene.camera.rotation_euler = math.radians(5), 0, 0
+    was, drew = flex.Flex.answer, set()
+    flex.Flex.answer = lambda self, *args: (drew.add((self.device, *self.fallen)), was(self, *args))[1]
+    for rough, high, way, preferences.device in itertools.product((0.1, 0.2, 0.5, 1), (0.012, 0.02, 0.03, 0.05), ways,
+            devices):
+        floor.inputs['Roughness'].default_value, lamp.location.z = rough, high
+        camera.angle = 2 * math.atan(high / 2)
+        scene.flex_restir, scene.flex_light_paths = way == 'restir', way == 'light paths'
+        drew.clear()
+        pictures = []
+        for lamp.data.shadow_soft_size in (0.01, 0, 5e-3): pictures.append(render().mean(-1))
+        assert drew == {(preferences.device,)}, ('sizeless metal drawn by', *drew, way)
+        for size, seen in zip((0, 5e-3), pictures[1:]):
+            due = pictures[0]
+            apart, noise = seen.mean() / due.mean() - 1, (seen - due).std() / SIZE / due.mean()
+            assert abs(apart) < max(0.05, 3 * noise), ('sizeless metal', rough, high, size, preferences.device,
+                way, apart, noise)
+    flex.Flex.answer, preferences.device, scene = was, device, kept
+lamps_sizeless_metal()
 
 # A scene is marked for a lamp of less than 1 cm alone, whose second row tells its width, followed in a kept viewport
 def lamps_sizeless_told():
