@@ -22,11 +22,12 @@ extern "C" __global__ void gather() {
                 sum = make_float4(sum.x + parting.x, sum.y + parting.y, sum.z + parting.z, sum.w + parting.w);
         }
         gatherPartings[i] = sum;
-        // Whether half of the pixel's paths into dispersive glass or more left it parted too wide, of its last ones
+        // Whether an eighth of the pixel's paths into dispersive glass or more left it parted too wide, of its last ones: each
+        // that does so unforeseen is walked in vain, five rays of it, and others lose but the noise three colours spare them
         unsigned& known = partingsKnown(scene)[i];
         unsigned wide = known % PARTED / PARTED_WIDE, met = known / PARTED;
         if (met >= PARTINGS_KEPT) wide /= 2, met /= 2;
-        known = met * PARTED + wide * PARTED_WIDE + (met > 0 && 2 * wide >= met);
+        known = met * PARTED + wide * PARTED_WIDE + (met > 0 && 8 * wide >= met);
     }
     if (scene.regenAlbedo) {
         const float4 ba = scene.regenAlbedo[i], bn = scene.regenNormal[i];
