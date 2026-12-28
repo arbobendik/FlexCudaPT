@@ -4838,6 +4838,10 @@ class Flex(bpy.types.RenderEngine):
                 record(i, instance, ob, (0, self.slots[i][1], False))
                 for column in columns: column.append(column[0])
                 continue
+            # A varying volume of grids, or whose material was evaluated anew: its bounds may have moved
+            if shaded and i in self.varying and (ob.type == 'VOLUME' or any(m.type == 'FLUID' for m in ob.modifiers)
+                    or any(stale(slot.material) for slot in ob.material_slots)):
+                return self.start(depsgraph, keeping, frame)
             if ob.name in left and not instance.is_instance: continue
             outer = () if instance.is_instance else nests.get(ob.name, ())
             summed = {'fogs': [fogs_of[ob.name]] * bool(fogs_of[ob.name]) + [fog_in(fogs_of[name], clouds[name], ob)
@@ -5147,7 +5151,8 @@ class Flex(bpy.types.RenderEngine):
                 numpy.min(corners, 0), numpy.max(corners, 0)
         if box:  # A margin past all it holds, out to where its fog ends, which another extinction moves; a value may
             # turn its medium's kind too, from constant to emitting
-            if shaded and not self.held: return self.start(depsgraph, keeping, frame)  # None as exported
+            if shaded and (not self.held or -2 ** 31 in self.varying and stale(scene.world)):  # None as exported, or
+                return self.start(depsgraph, keeping, frame)  # varying, its cells moved as an object's bounds above
             rows[box], (low, high) = shaded_row(box), (extents or self.held)[2:]
             margin = BOX_MARGIN * max(numpy.linalg.norm(high - low), 1)
             low, high = fog_box(thinned, low - margin, high + margin)
@@ -5303,9 +5308,8 @@ class Flex(bpy.types.RenderEngine):
             ('VEILED', 0, unshadowed and marked(CASTER) and not veiled and not grid[0]),
             ('SUNWARD', int(numpy.float32(next(iter(aimed.values()), 0)).view('I')), grid[0] and marked(BENT))) if any]
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
-            if self.varying or shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != \
-                    self.hairs or any(  # textures, and hair tables,
-                # keep their shape, and no volume varies, whose bounds a value changed may move
+            if shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != self.hairs or any(
+                # textures, and hair tables, keep their shape,
                     textures[key][:3] != entry[:3] for key, entry in self.shape[2].items() if isinstance(key, Bake)) \
                     or any(entry[2] >> 26 & 2 for key, entry in textures.items()  # and no image a Bump now
                     if isinstance(key, tuple) and key[0] in derived):  # differentiates stays compacted
