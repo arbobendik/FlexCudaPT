@@ -4454,7 +4454,7 @@ class Flex(bpy.types.RenderEngine):
                 sloped = all(not code & KEEP or code >> 13 & 31 < SLOPE_SLOTS for code, *_ in ops[first:end + 1])
                 if sloped: ops[end] = (ops[end][0] | LAST, *ops[end][1:])
             caster = glassy and (unbent or sloped)
-            if spare := glassy and not caster and manifold != 0: spared.add(first), aimed.append(scalar(6))
+            if spare := glassy and not caster and manifold != 0: aimed[first] = scalar(6)
             # One that shadow rays pass otherwise than paths, by Is Shadow Ray: lights past it are their samples' alone
             # A mix by its closures' programs too, and their weights'
             steps = lambda at: ops[at:next(k for k in range(at, len(ops)) if ops[k][0] & CODE == CODES['END'])]
@@ -4462,7 +4462,7 @@ class Flex(bpy.types.RenderEngine):
                 prefix for k in step[1:3])) for push, op in zip(steps(at), steps(at)[1:]))
             return hints[first], first, int(opaque) | (CASTER * int(caster)) | (128 * int(solid)) | (
                 MAPPED * int(sloped)) | (512 * int(told)) | (BENT * int(spare))
-        spared, aimed = set(), []  # Glass whose bent normal leaves its caustics to paths, by its first step; their IORs
+        aimed = {}  # The IOR of each glass whose bent normal leaves its caustics to paths, by its first step
         rows = {None: program(GRAY)}  # Rows of the surface each material renders; an empty slot renders gray
         subsurface = set()  # Materials whose subsurface scattering asked for their object's closedness: on open objects
         variant = lambda material: (material, None) if material in subsurface and not SEALING['closed'] else material
@@ -4480,7 +4480,8 @@ class Flex(bpy.types.RenderEngine):
             return (material, filler, closed, sealed, tuple(INSTANCER.items()), digest(cut.get('uv')),
                 digest(cut.get('triangles')), repr(cut.get('scales')), parts and expression_key(listed(parts)))
         spots = lambda: (len(ops), len(aside[0]), len(bakes), len(placed), len(again), baked[0])
-        ledgers = lambda: (hints, aside[1], textures, tilings, units, SOURCES, MEDIA, FOLDED, PROGRAMS, SKIPPED, relief)
+        ledgers = lambda: (hints, aside[1], textures, tilings, units, SOURCES, MEDIA, FOLDED, PROGRAMS, SKIPPED, relief,
+            aimed)
         kept, spans = self.kept if shaded else {}, []
         # Its row, apart for open objects of a material with subsurface scattering
         def shaded_row(material, filler=False):
@@ -5093,7 +5094,7 @@ class Flex(bpy.types.RenderEngine):
         has_caster = marked(CASTER)
         bypassed = bypassed or marked(512)  # Or a surface tells shadow rays
         for key, row in rows.items():
-            if int(row[1]) in spared and (material := key[0] if isinstance(key, tuple) else key):
+            if int(row[2]) & BENT and (material := key[0] if isinstance(key, tuple) else key):
                 SKIPPED[f"High Fidelity Caustics of '{material.name}' (path traced, for its bent normal)"] = True
         has_mapped, has_bent = marked(MAPPED), marked(BENT)
         shape = [op[0] for op in ops + aside[0]], [(row[1], row[2], row[0] > 0, *row[3:]) for row in rows.values()], \
@@ -5168,7 +5169,7 @@ class Flex(bpy.types.RenderEngine):
             ('UNSEEN', lights and unseen), ('RELIEF', relief), ('DEEP', deep(ops)),
             ('MAPPED_CASTER', has_mapped and self.manifold != 0)) if any]
         if grid[0] and has_bent:  # The IOR its first has, for the direction alone
-            ops.append((CODES['SUNWARD'], int(numpy.float32(aimed[0]).view('I')), 0, 0))
+            ops.append((CODES['SUNWARD'], int(numpy.float32(next(iter(aimed.values()))).view('I')), 0, 0))
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
             if self.varying or shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != \
                     self.hairs or any(  # textures, and hair tables,
