@@ -939,7 +939,6 @@ template <bool HOT = false SLOPED_KIND> __device__ SHADE_INLINE Surface shade(co
         } else
         switch (code) {
         CASE(PUSH) *top++ = op->value; break;
-        CASE(STORE) saved[op->texel] = top[-1]; break;
         CASE(LOAD) *top++ = saved[op->texel]; break;
         CASE(LOOP) top -= op->width, left = op->texel, back = op; // A loop's first carried values, then each run's
             for (unsigned i = 0; i < op->width; ++i) saved[SLOTS - 1 - i] = top[i];
@@ -961,6 +960,7 @@ template <bool HOT = false SLOPED_KIND> __device__ SHADE_INLINE Surface shade(co
         CASE(DENSE) break;
         CASE(ROUGH_GLASS) break;
         CASE(METAL) break;
+        CASE(MIXED_METAL) break;
         CASE(RAY_LENGTH) break;
         CASE(CLOSURES) break;
         CASE(HAIR) top[-1] = op_HAIR(x, top[-1]); break;
@@ -1231,7 +1231,6 @@ __device__ void slope(Slopes& s, const Shading& x, const Op& op, float3* stack, 
     switch (code) {
     case SPECULAR: case TRANSLUCENT: case SHEEN: case ANISOTROPIC: case PHASE: case VELVET: case TOON:
     case DISPERSION: case COAT: case CLOSURES: case LOOP: case NEXT: return; // Marks, and loops' moves
-    case STORE: for (int k = 0; k < 3; ++k) s.kept[op.texel][k] = d[top - 1][k]; return;
     case LOAD: for (int k = 0; k < 3; ++k) r[k] = s.kept[op.texel][k]; break;
     case PUSH: case LESS_THAN: case FLOOR: r[0] = r[1] = r[2] = zero; break;
     case UV: {
