@@ -949,6 +949,7 @@ template <bool HOT = false SLOPED_KIND> __device__ SHADE_INLINE Surface shade(co
         CASE(TOON) break;
         CASE(DISPERSION) break;
         CASE(COAT) break;
+        CASE(COAT_TINT) break;
         CASE(SUBSURFACE) break;
         CASE(DENSE) break;
         CASE(ROUGH_GLASS) break;
@@ -1221,7 +1222,7 @@ __device__ void slope(Slopes& s, const Shading& x, const Op& op, float3* stack, 
     };
     switch (code) {
     case SPECULAR: case TRANSLUCENT: case SHEEN: case ANISOTROPIC: case PHASE: case VELVET: case TOON:
-    case DISPERSION: case COAT: case CLOSURES: case LOOP: case NEXT: return; // Marks, and loops' moves
+    case DISPERSION: case COAT: case COAT_TINT: case CLOSURES: case LOOP: case NEXT: return; // Marks, and loops' moves
     case STORE: for (int k = 0; k < 3; ++k) s.kept[op.texel][k] = d[top - 1][k]; return;
     case LOAD: for (int k = 0; k < 3; ++k) r[k] = s.kept[op.texel][k]; break;
     case PUSH: case LESS_THAN: case FLOOR: r[0] = r[1] = r[2] = zero; break;
