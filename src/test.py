@@ -6429,6 +6429,57 @@ def lamps_pictured_lighting():
     preferences.device, flex.Flex.answer = 'OPTIX', was
 lamps_pictured_lighting()
 
+# A point and a spot lamp of size 0 are balls that shrink with a scene under 2.56 m: 8 cm above a floor of 10 cm, half
+# of it under a sheet 4 cm up, seen by its shadow alone, the ball of a 256th of 10 cm throws the sheet's edge 0.4 mm
+# wide to either side by similar triangles, and past that and a pixel of 0.6 mm the floor holds 0.8 / pi of the lamp's
+# irradiance within 2 %, or none, 3 m off the world's origin. A viewport's moves keep the ball; exported anew it grows
+# with another lamp's height too, and in a room of 3 m it is 1 cm to the bit
+def lamps_small():
+    global scene
+    scene = opened('small', sky=(0, 0, 0))
+    scene.flex_samples, scene.cycles.max_bounces = 256, 0
+    scene.camera = add(bpy.data.cameras.new('small view'), (3, 0, 0.2))
+    scene.camera.data.type, scene.camera.data.ortho_scale, scene.camera.data.clip_start = 'ORTHO', 0.04, 0.01
+    floor = plane('small floor', 3, size=0.1)
+    floor.inputs['Base Color'].default_value, floor.inputs['Roughness'].default_value = (0.8, 0.8, 0.8, 1), 1
+    floor.inputs['Specular IOR Level'].default_value = 0
+    plane('small sheet', 2.975, size=0.05)
+    sheet = bpy.data.objects['small sheet']
+    sheet.location.z, sheet.visible_camera = 0.04, False
+    x, y = numpy.meshgrid(*[((numpy.arange(SIZE) + 0.5) / SIZE - 0.5) * 0.04] * 2)
+    due = numpy.where(x > 0, 0.8 / math.pi / (4 * math.pi) * 0.08 / (x * x + y * y + 0.08 ** 2) ** 1.5, 0)
+    clear = abs(x) > 0.1 / 256 + 0.04 / SIZE
+    for kind in ('POINT', 'SPOT'):
+        light = bpy.data.lights.new('small ' + kind, kind)
+        light.energy, light.shadow_soft_size, light.use_soft_falloff = 1, 0, False
+        if kind == 'SPOT': light.spot_size, light.spot_blend = 2, 0
+        lamp = add(light, (3, 0, 0.08))
+        for preferences.device in ('OPTIX', 'VULKAN'):
+            off = abs(render().mean(-1) - due) / due.max()
+            assert off[clear].max() < 0.02, ('small scene shadow', kind, preferences.device, off[clear].max(),
+                [round(float(v), 3) for v in off.max(0)])
+        lamp.hide_render = True
+    preferences.device = 'OPTIX'
+    lamp.hide_render = False
+    ball = lambda exporter: exporter.lights[0][3]
+    bpy.context.view_layer.update()
+    exporter = exported(depsgraph := bpy.context.evaluated_depsgraph_get())
+    assert abs(ball(exporter) * 256 / 0.1 - 1) < 1e-5, ('small scene ball', ball(exporter))
+    high = bpy.data.objects['small POINT']  # Hidden, and not the last told
+    high.location.z = 0.2
+    bpy.context.view_layer.update()
+    assert abs(ball(exported()) * 256 / 0.2 - 1) < 1e-5, 'high lamp ball'
+    high.location.z = 0.08
+    bpy.context.view_layer.update()
+    exporter = exported(depsgraph)
+    exporter.start = lambda *given: Viewport.engine.start(exporter, *given)
+    sheet.location.x = 6
+    bpy.context.view_layer.update()
+    exporter.start(updated(depsgraph, sheet))
+    assert abs(ball(exporter) * 256 / 0.1 - 1) < 1e-5, ('small scene ball moved', ball(exporter))
+    assert ball(exported()) == 0.01, 'room ball'
+lamps_small()
+
 # A mesh renders with the UV map marked for rendering, as in Cycles, not the one selected for editing: a plane's render
 # map of a quarter everywhere is the one it exports
 scene = opened('render uv')

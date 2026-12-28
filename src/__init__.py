@@ -4108,7 +4108,7 @@ class Flex(bpy.types.RenderEngine):
         tints = {}  # Each object's color and pass index, which its info tells: another, piped with it as if it moved
         # Whether some object or lamp is hidden from the camera, some from other kinds of rays, some object from shadow
         # rays, and some lamp casts no shadow, each asked, as two may bear one name
-        unseen = veiled = unshadowed = shadowless = False
+        unseen = veiled = unshadowed = shadowless = tiny = False
         dark = lambda ob: ob.type == 'LIGHT' and not ob.data.use_shadow
         for instance in depsgraph.object_instances:
             ob = instance.object
@@ -4117,6 +4117,7 @@ class Flex(bpy.types.RenderEngine):
             veiled = veiled or bool(veil(ob))
             unshadowed = unshadowed or not ob.visible_shadow and ob.type not in (*BODILESS, 'LIGHT')
             shadowless = shadowless or dark(ob)
+            tiny = tiny or ob.type == 'LIGHT' and ob.data.type in ('POINT', 'SPOT') and ob.data.shadow_soft_size < 0.01
             if ob.name not in visible[1]:  # Its materials' pass indices, whether renders hide it or its instancer and a
                 # lamp's shadow too, whose animation Blender reports as a change of shading alone
                 slots = [slot.material for slot in ob.material_slots]
@@ -4755,6 +4756,15 @@ class Flex(bpy.types.RenderEngine):
         suns = [sun for node in (output.id_data.nodes if output else ()) if node.type == 'TEX_SKY'  # Its skies' suns'
             and node.sky_type == 'MULTIPLE_SCATTERING' and node.sun_disc  # discs, lamps
             and (sun := scattered_sun(node, endless(output.inputs['Surface'])[4]))]
+        # A lamp of next to no size is a ball of 1 cm, or of a 256th of the longest side of a scene under 2.56 m, its
+        # lamps' places counted, so that its shadows' edges are to a small scene as to a room; an update keeps the
+        # export's
+        if not (moved or shaded):
+            sides = numpy.ptp(numpy.concatenate([around(i, i.object) if i.object.type != 'LIGHT' else
+                [tuple(i.matrix_world.translation)] * 2  # Copied, as an instance is gone once the next is met
+                for i in depsgraph.object_instances if i.object.type not in BODILESS and getattr(i.object.data, 'type',
+                '') != 'SUN']), 0) if tiny else 0
+            self.least = min(0.01, numpy.max(sides) / 256 or 0.01)
         pointed = False  # Whether a lamp reads the point its light comes from
         swung = []  # The lamps moved whose programs hold their axis or area, whose steps go after the update of moves
         lights, lit, named = [], [], []  # Per point, spot or area light its rows, as renderer.h lists them, its
@@ -4963,7 +4973,7 @@ class Flex(bpy.types.RenderEngine):
                 # front facing -(a x b), and the area of either; a sun's sphere SUN_FAR away along +z, never
                 # as large: at 180 degrees rounding would take the scene into it, all around lit
                 radius = SUN_FAR * min(math.sin(max(light.angle, SUN_MIN_ANGLE) / 2), 1 - 1e-6) if light.type == 'SUN' \
-                    else max(light.shadow_soft_size, 0.01) * (light.type != 'AREA')
+                    else max(light.shadow_soft_size, self.least) * (light.type != 'AREA')
                 size = (light.size, light.size_y if light.shape in {'RECTANGLE', 'ELLIPSE'} else light.size) \
                     if light.type == 'AREA' else (0, 0)
                 a, b = (numpy.array(instance.matrix_world.to_3x3().col[k]) * size[k] / 2 for k in (0, 1))
