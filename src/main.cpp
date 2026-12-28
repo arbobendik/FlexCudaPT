@@ -1370,9 +1370,18 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         std::transform(calls.begin(), calls.end(), before.begin(), calls.begin(), std::minus{});
         return calls;
     };
-    // Until the cause of D173 is cured: a scene's own bidirectional program stops at a coat or a sheen with error 700
-    const auto barred = [&] { return view.bidirectional && (has(special->params, COAT) || has(special->params, SHEEN)
-        || has(special->params, VELVET)); };
+    // Until the cause of D173 is cured: a scene's own bidirectional program stops at a coat or a sheen with error 700.
+    // The suspect is its FKSurface passed by value past 128 bytes: 108 and those of the scene's marks (adapter.h), so
+    // none is made past that either, but for a scene of caustics' casters, as a reef of 172 is shown to draw
+    const auto barred = [&] {
+        unsigned bytes = 108 + 4 * (has(special->params, DISPERSION) || has(special->params, THIN));
+        for (const auto& [mark, more] : {std::pair(SPECULAR, 16u), {ANISOTROPIC, 20u}, {RELIEF, 16u},
+                {TRANSLUCENT, 12u}, {TOON, 12u}, {HAIR, 12u}, {CLOSURES, 8u}, {METAL, 4u}, {MEDIUM, 4u},
+                {ROUGH_DIFFUSE, 4u}})
+            bytes += has(special->params, mark) * more;
+        return view.bidirectional && (has(special->params, COAT) || has(special->params, SHEEN)
+            || has(special->params, VELVET) || bytes > 128 && !has(special->params, MANIFOLD));
+    };
     // The scene's native programs, chosen by their calls so far: whether they need a helper, their source in its
     // directory, their modules not cached
     const auto choose = [&] {
