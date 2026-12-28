@@ -225,6 +225,9 @@ SH_FN float spline(float t, int k) {
     return k == 0 ? (1 - t) * (1 - t) * (1 - t) / 6 : k == 1 ? (t * t * (3 * t - 6) + 4) / 6
         : k == 2 ? (t * (t * (3 - 3 * t) + 3) + 1) / 6 : t * t * t / 6;
 }
+// First corner of a mesh's triangle in an array of its own: an entry's shift from the scene's order there, or none, the
+// least number, for the array's first triangle, of zeros, which every triangle of a mesh without the array reads
+SH_FN SH_U32 cornerOf(SH_U32 triangle, int shift) { return shift == -2147483647 - 1 ? 0 : 3 * (triangle + shift); }
 SH_FN float3 place(SH_CREF(Instance) instance, float3 p) { // Through the instance's transform
     return SH_F3(
         instance.matrix[0] * p.x + instance.matrix[1] * p.y + instance.matrix[2] * p.z + instance.matrix[3],
