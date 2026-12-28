@@ -4624,8 +4624,8 @@ class Flex(bpy.types.RenderEngine):
                     e[1], tuple) for e in walked(surface)))
             unbent, bent = surface[0] == ('NORMAL',) if glassy else False, [*walked([raw])]
             # Its noises' scales and kinds and its bumps' strengths constant, two bumps at most, none in another's
-            # height, their bumpiness low; as any other surface's while the setting is off
-            sloped = (glassy and not unbent and manifold != 0 and all(e[0] in SLOPED and not (e[0] == 'NOISE'
+            # height, their bumpiness low; marked while the setting is off too, for a request that switches it on
+            sloped = (glassy and not unbent and all(e[0] in SLOPED and not (e[0] == 'NOISE'
                 and any(isinstance(x, tuple) for x in e[2:4]) or e[0] == 'BUMP' and isinstance(e[5], tuple))
                 for e in bent) and depth([raw], True) <= SLOPES and any(e[0] in ('NORMAL_MAP', 'BUMP')
                 for e in bent) and len({id(e) for e in bent if e[0] == 'BUMP'}) <= 2 and not any(f[0] == 'BUMP'
@@ -4636,7 +4636,7 @@ class Flex(bpy.types.RenderEngine):
                 sloped = all(not code & KEEP or code >> 13 & 31 < SLOPE_SLOTS for code, *_ in ops[first:end + 1])
                 if sloped: ops[end] = (ops[end][0] | LAST, *ops[end][1:])
             caster = glassy and (unbent or sloped)
-            if spare := glassy and not caster and manifold != 0: aimed[first] = scalar(6)
+            if spare := glassy and not caster: aimed[first] = scalar(6)
             # One that shadow rays pass otherwise than paths, by Is Shadow Ray: lights past it are their samples' alone
             # A mix by its closures' programs too, and their weights'
             steps = lambda at: ops[at:next(k for k in range(at, len(ops)) if ops[k][0] & CODE == CODES['END'])]
@@ -5296,7 +5296,7 @@ class Flex(bpy.types.RenderEngine):
         self.lensing = program(lensed(viewer, *resolution, aspect))[1] if custom else 0  # The custom camera's, run per sample
         marked = lambda bit, rows=rows.values(): any(int(row[2]) & bit for row in rows)
         casting = marked(CASTER) and manifold != 0
-        for key, row in rows.items():
+        for key, row in rows.items() if manifold else ():
             if int(row[2]) & BENT and (material := key[0] if isinstance(key, tuple) else key):
                 SKIPPED[f"High Fidelity Caustics of '{material.name}' (path traced, for its bent normal)"] = True
         shape = [op[0] for op in ops + aside[0]], [(row[1], row[2], row[0] > 0, *row[3:]) for row in rows.values()], \
@@ -5365,15 +5365,18 @@ class Flex(bpy.types.RenderEngine):
             ('PASSED', depsgraph.mode == 'RENDER' and any(getattr(depsgraph.view_layer, p) for p in PASSES)),
             # An object hidden from shadow rays alone still hides a mapped sky from a glossy lobe's light sample, and a
             # light from a caustic's; past those a scene of such pays for no mark
-            ('VEILED', veiled or unshadowed and (grid[0] or casting)),
+            ('VEILED', veiled or unshadowed and grid[0]),
             ('FOG_SKY', bared and grid[0] and (media or box or any(op[0] & CODE == CODES['DENSE'] for op in ops))),
             # An object hidden from shadow rays, a surface that tells them, or a lamp casting none, whose light passes
             # them where a path that meets it is blocked
             ('SHADOWLESS', unshadowed or shadowless or marked(512)),
             ('UNSEEN', lights and unseen), ('RELIEF', relief), ('DEEP', deep(ops)),
             ('MAPPED_CASTER', casting and marked(MAPPED))) if any]
-        if grid[0] and marked(BENT):  # The IOR its first has, for the direction alone
-            ops.append((CODES['SUNWARD'], int(numpy.float32(next(iter(aimed.values()))).view('I')), 0, 0))
+        # What caustics alone ask of a scene, in width, piped while they are off too, in height, as switching them pipes
+        # nothing: the light hidden from theirs, and the IOR the first bent glass has, for the direction alone
+        ops += [(CODES[name], value, 1, int(manifold != 0)) for name, value, any in (
+            ('VEILED', 0, unshadowed and marked(CASTER) and not veiled and not grid[0]),
+            ('SUNWARD', int(numpy.float32(next(iter(aimed.values()), 0)).view('I')), grid[0] and marked(BENT))) if any]
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
             if self.varying or shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != \
                     self.hairs or any(  # textures, and hair tables,
