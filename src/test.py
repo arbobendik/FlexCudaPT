@@ -9291,6 +9291,28 @@ for name in 'UV', 'Generated', 'UV bump', 'Generated bump':
         sizes.append([entry[1:3] for key, entry in exported().shape[2].items() if isinstance(key, flex.Bake)])
     assert all(sizes) and sizes[:5] == sizes[:1] * 5 and sizes[5] == sizes[6] != sizes[0], (name, sizes)
 
+# UVs of NaN or inf leave nothing to bake over: live there, by a row its own, and baked as ever on a clean plane of the
+# same material, exported before it or after; a value changed pipes the steps of both alone
+for name in 'UV first', 'UV last', 'Generated first', 'Generated last':
+    point, turn = name.split()
+    scene, pair, sizes = opened('broken ' + name), ['broken ' + name, 'clean ' + name], []
+    shade = [plane(body, k) for k, body in enumerate(pair[::1 if turn == 'first' else -1])][0]
+    nodes, links, mesh = shade.id_data.nodes, shade.id_data.links, bpy.data.meshes[pair[0]]
+    for body in pair: bpy.data.meshes[body].materials[0] = bpy.data.materials[pair[turn == 'last']]
+    noise, place = nodes.new('ShaderNodeTexNoise'), nodes.new('ShaderNodeTexCoord')
+    links.new(place.outputs[point], noise.inputs['Vector']), links.new(noise.outputs[0], shade.inputs['Metallic'])
+    for bad in 0, math.nan, math.inf:
+        mesh.uv_layers[0].uv.foreach_set('vector', numpy.array([bad, 0, 1, 0, 1, 1, 0, 1], 'f'))
+        mesh.update_tag(), bpy.context.view_layer.update()
+        sizes.append([int(entry[1]) for key, entry in exported().shape[2].items() if isinstance(key, flex.Bake)])
+    assert sizes[0] and sizes[1:] == [sizes[0][:1]] * 2, ('broken', name, sizes)
+    kept = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)
+    kept.start = lambda *given: Viewport.engine.start(kept, *given)
+    kept.start(bpy.context.evaluated_depsgraph_get(), True)
+    kept.requests = io.BytesIO()
+    updating(lambda _, graph: kept.start(graph, True), lambda: setattr(shade.inputs['Roughness'], 'default_value', 0.3))
+    assert kept.requests.getvalue()[:4] == struct.pack('<I', flex.STEPS), ('broken, a value', name)
+
 # A leaf card, open and lit only from behind, passes at most a thousandth of what the same panel gives it from the front,
 # though its shading normals lean 15 degrees: a bounce arriving behind a shading normal keeps the face's sides
 scene = opened('leaf', (0, 0, 0))
