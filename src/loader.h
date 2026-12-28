@@ -784,6 +784,45 @@ template <typename T> std::vector<T> read(size_t count) { // Piped in
     receive(data.data(), sizeof(T), count);
     return data;
 }
+inline bool blank(const void* data, size_t bytes) { // Whether of zeros alone
+    const char* const first = (const char*)data;
+    return !bytes || !*first && !std::memcmp(first, first + 1, bytes - 1);
+}
+// An array of the meshes' corners, those of the meshes that aren't all zero, past a triangle of zeros the others read,
+// each instance's entry told where (cornerOf)
+template <typename T> T* gather(const std::vector<T>& data, std::vector<Instance>& instances, int Instance::* shift) {
+    std::map<unsigned, std::pair<int, unsigned>> meshes; // Of each by its first triangle its shift and count
+    size_t triangles = 1;
+    for (Instance& instance : instances) {
+        if (instance.world >= STRANDS) continue;
+        const auto [mesh, fresh] = meshes.try_emplace(instance.first, BLANK, instance.count);
+        if (fresh && !blank(&data[3 * size_t(instance.first)], 3 * sizeof(T) * instance.count))
+            mesh->second.first = int(triangles - instance.first), triangles += instance.count;
+        instance.*shift = mesh->second.first;
+    }
+    T* const array = (T*)allocate(3 * triangles * sizeof(T));
+    CHECK(cuMemsetD32((CUdeviceptr)array, 0, 3 * sizeof(T) / sizeof(unsigned)));
+    for (const auto& [first, mesh] : meshes) if (mesh.first != BLANK)
+        CHECK(cuMemcpyHtoD((CUdeviceptr)(array + 3 * size_t(first + mesh.first)), &data[3 * size_t(first)],
+            3 * sizeof(T) * mesh.second));
+    return array;
+}
+// Room past the rest of such an array for a mesh that read its zeros and has corners of its own now: their shift
+template <typename T> int widen(T*& array, int Instance::* shift, unsigned first, unsigned count, const Scene& scene,
+    Loaded& loaded) {
+    CUdeviceptr base;
+    size_t held;
+    CHECK(cuMemGetAddressRange(&base, &held, (CUdeviceptr)array));
+    T* const wider = (T*)allocate(held + 3 * sizeof(T) * count);
+    CHECK(cuMemcpyDtoD((CUdeviceptr)wider, base, held));
+    std::replace(loaded.arrays.begin(), loaded.arrays.end(), base, (CUdeviceptr)wider);
+    release(base), array = wider;
+    const int at = int(held / (3 * sizeof(T)) - first);
+    for (Instance& i : loaded.instances) if (i.world < STRANDS && i.first == first) i.*shift = at;
+    CHECK(cuMemcpyHtoD((CUdeviceptr)scene.instances, loaded.instances.data(), loaded.instances.size()
+        * sizeof(Instance)));
+    return at;
+}
 // Rows and adjugate of no transform, of an instance of a mesh in world space
 constexpr float IDENTITY_ROWS[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
 constexpr float IDENTITY_ADJUGATE[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
@@ -844,10 +883,19 @@ inline void loadScene(OptixDeviceContext context, Scene& scene, Loaded& loaded) 
     instances.resize(header.instances), loaded.looks.clear();
     for (Instance& instance : instances) receive(&instance, offsetof(Instance, key), 1);
     std::erase_if(instances, [](const Instance& instance) { return !instance.count; }); // Of no triangles, nothing
-    loaded.vertices = read<float3>(3 * meshes), scene.vertices = upload(loaded.vertices);
+    loaded.vertices = read<float3>(3 * meshes);
+    size_t apart = 0; // The triangles of the meshes in world space, each one instance's
+    for (Instance& i : instances)
+        i.objects = i.world == 1 ? int(meshes + apart - i.first) : 0, apart += i.world == 1 ? i.count : 0;
+    scene.vertices = scene.objects = (float3*)allocate(3 * (meshes + apart) * sizeof(float3));
+    CHECK(cuMemcpyHtoD((CUdeviceptr)scene.vertices, loaded.vertices.data(), 3 * meshes * sizeof(float3)));
     scene.normals = upload(read<float3>(3 * meshes)), scene.generated = upload(read<float3>(3 * meshes));
-    scene.objects = upload(read<float3>(3 * meshes)), scene.uvs = upload(read<float2>(3 * meshes));
-    scene.colors = upload(read<float4>(3 * meshes)), scene.tangents = upload(read<float4>(3 * meshes));
+    const std::vector<float3> objects = read<float3>(3 * meshes);
+    for (const Instance& i : instances) if (i.world == 1) CHECK(cuMemcpyHtoD((CUdeviceptr)(scene.objects
+        + 3 * size_t(i.first + i.objects)), &objects[3 * size_t(i.first)], 3 * sizeof(float3) * i.count));
+    scene.uvs = gather(read<float2>(3 * meshes), instances, &Instance::uvs);
+    scene.colors = gather(read<float4>(3 * meshes), instances, &Instance::colors);
+    scene.tangents = gather(read<float4>(3 * meshes), instances, &Instance::tangents);
     scene.passes = upload(read<float>(meshes)); // Per triangle of the meshes its material's pass index, then its
     receive(&scene.lampCount, sizeof(unsigned), 1); // material, the world's and the lamps'
     loaded.lamps = read<float4>(4 * scene.lampCount), scene.lamps = upload(loaded.lamps);
@@ -922,8 +970,8 @@ inline void loadScene(OptixDeviceContext context, Scene& scene, Loaded& loaded) 
     scene.images = (CUtexObject*)allocate(images.size() * sizeof(CUtexObject), images.data());
     if (last != scene.previousVertices) release((CUdeviceptr)last);
     if (3 * meshes != corners) release((CUdeviceptr)scene.previousVertices), scene.previousVertices = scene.vertices;
-    loaded.arrays = {(CUdeviceptr)scene.normals, (CUdeviceptr)scene.generated, (CUdeviceptr)scene.objects,
-        (CUdeviceptr)scene.uvs, (CUdeviceptr)scene.colors, (CUdeviceptr)scene.tangents, (CUdeviceptr)scene.instances,
+    loaded.arrays = {(CUdeviceptr)scene.normals, (CUdeviceptr)scene.generated, (CUdeviceptr)scene.uvs,
+        (CUdeviceptr)scene.colors, (CUdeviceptr)scene.tangents, (CUdeviceptr)scene.instances,
         (CUdeviceptr)scene.passes, (CUdeviceptr)scene.materials, (CUdeviceptr)scene.lights, (CUdeviceptr)scene.trails,
         (CUdeviceptr)scene.cells,
         (CUdeviceptr)scene.ops, (CUdeviceptr)scene.texels, (CUdeviceptr)scene.images, (CUdeviceptr)scene.attributes,
@@ -992,20 +1040,32 @@ inline void updateScene(OptixDeviceContext context, Scene& scene, Loaded& loaded
             &loaded.vertices[3 * first], [](float3 a, float3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; });
         update(scene.normals, 3 * first, 3 * range.count, scratch.data());
         update(scene.generated, 3 * first, 3 * range.count, scratch.data());
-        update(scene.objects, 3 * first, 3 * range.count, scratch.data());
+        // Of a mesh in its own space the vertices again, its points in its object as they are
+        const Instance& placed = loaded.instances[instance];
+        if (placed.world) update(scene.objects, 3 * size_t(first + placed.objects), 3 * range.count, scratch.data());
+        else receive(scratch.data(), sizeof(float3), 3 * range.count);
         // What its materials read of it, compared unless the frame starts anew already, as of a deformed mesh: by their
         // hash, the last ones read back only where it is not known
         const size_t known = range.count ? std::exchange(loaded.looks[first], 0) : 0;
         size_t hash = 0;
-        const auto look = [&](auto* array, size_t at, size_t count) {
-            if (known || loaded.deformed || !count) update(array, at, count, scratch.data());
-            else loaded.deformed = renew(array, at, count, scratch.data());
-            if (!loaded.deformed) hash = 31 * hash + std::hash<std::string_view>{}({(const char*)scratch.data(),
-                count * sizeof(*array)});
+        const auto look = [&](auto*& array, int Instance::* shift, bool told) { // Its part of an array gathered, or of
+            const size_t count = (shift ? 3 : 1) * size_t(range.count), bytes = count * sizeof(*array); // the passes
+            receive(scratch.data(), sizeof(*array), count);
+            int at = shift ? loaded.instances[instance].*shift : 0;
+            const auto part = [&] { return CUdeviceptr(array + (shift ? 3 : 1) * size_t(first + at)); };
+            if (told && !known && !loaded.deformed && count) {
+                std::vector<char> old(bytes);
+                if (at != BLANK) CHECK(cuMemcpyDtoH(old.data(), part(), bytes));
+                loaded.deformed = std::memcmp(old.data(), scratch.data(), bytes) != 0;
+            }
+            if (at == BLANK && !blank(scratch.data(), bytes))
+                at = widen(array, shift, first, range.count, scene, loaded);
+            if (at != BLANK) CHECK(cuMemcpyHtoD(part(), scratch.data(), bytes));
+            if (told && !loaded.deformed) hash = 31 * hash + std::hash<std::string_view>{}({(const char*)scratch.data(),
+                bytes});
         };
-        look(scene.uvs, 3 * first, 3 * range.count), look(scene.colors, 3 * first, 3 * range.count);
-        update(scene.tangents, 3 * first, 3 * range.count, scratch.data());
-        look(scene.passes, first, range.count);
+        look(scene.uvs, &Instance::uvs, true), look(scene.colors, &Instance::colors, true);
+        look(scene.tangents, &Instance::tangents, false), look(scene.passes, nullptr, true);
         if (range.count && !loaded.deformed) loaded.looks[first] = hash, loaded.deformed = known && hash != known;
         Info info; // Its object's info
         receive(&info, sizeof(Info), 1);

@@ -205,9 +205,11 @@ constexpr unsigned LAMPS = 3, LAMPED = 2; // The lamps' instance's world flag, a
 // cells: the first of its majorant cells in the scene's, NONE for none (a volume constant or none); parent: the key
 // of the innermost volume of its kind (alone or not) holding its box's center, which leaving it enters, NONE for none
 // Past what is piped, key and size: size bounds the sum of |x|, |y| and |z|, its transform's terms each, at any of its
-// points, negative where its every triangle is SOLID, 0 past SIZES (loader.h's sized())
+// points, negative where its every triangle is SOLID, 0 past SIZES (loader.h's sized()); objects, uvs, colors and
+// tangents the shift from its triangles to theirs in those arrays (cornerOf), BLANK where it has none but zeros
 struct Instance { unsigned first, count, world; float matrix[12], adjugate[9]; Info info; float texspace[6], majorant;
-    unsigned cells, parent, key; float size; };
+    unsigned cells, parent, key; float size; int objects, uvs, colors, tangents; };
+constexpr int BLANK = -2147483647 - 1;
 constexpr float SIZES = 64; // Rays start by an instance's size up to it, 3e-5 off at most, else by each triangle's
 constexpr unsigned MAJORANT_CELLS = 16; // Per axis over a varying volume's generated box, after that box's corners
 // Point of a triangle of an instance at its barycentrics, triangle NONE for no point
@@ -250,7 +252,8 @@ struct Settings {
 };
 // Reuse texture sizes, different per neighbor to avoid repeating patterns (Sec. 3.2)
 constexpr int PAIRING_SIZES[] = {254, 230, 210};
-// Per triangle of the meshes, in their own space: three vertices, normals, generated points, points in their object,
+// Per triangle of the meshes, in their own space: three vertices, normals, generated points, points in their object
+// (the vertices themselves, past which lie those of meshes in world space),
 // UVs, colors and tangents, and its material's pass index. Per instance its entry, then the instancer attributes its
 // info names the first of, and their count. Per triangle of
 // the instances in the scene's order one material; the world's material last.
