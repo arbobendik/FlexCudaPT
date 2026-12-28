@@ -13215,7 +13215,8 @@ scene = opened('lobe marks', (0, 0, 0))
 scene.camera = add(bpy.data.cameras.new('lobe marks'), (0, 0, 2))
 sheet = plane('lobe marks', 0, 0, 2)
 sheet.inputs['IOR'].default_value = 1.45  # Which bends light, as the planes' 1 does not
-def lobes(**values):  # The marks the scene pipes with the sheet's inputs of those values, a socket given linked
+def lobes(names=('ROUGH_GLASS', 'METAL'), **values):  # The marks of names the scene pipes with the sheet's inputs
+    # of those values, a socket given linked
     was, links = {name: sheet.inputs[name].default_value for name in values}, []
     for name, value in values.items():
         if isinstance(value, bpy.types.NodeSocket): links.append(sheet.id_data.links.new(value, sheet.inputs[name]))
@@ -13224,7 +13225,7 @@ def lobes(**values):  # The marks the scene pipes with the sheet's inputs of tho
     for link in links: sheet.id_data.links.remove(link)
     for name, value in was.items(): sheet.inputs[name].default_value = value
     codes = piped[11:11 + 4 * piped[2]:4] & flex.CODE
-    return [name for name in ('ROUGH_GLASS', 'METAL') if [*flex.OPS].index(name) in codes]
+    return [name for name in names if [*flex.OPS].index(name) in codes]
 picture = sheet.id_data.nodes.new('ShaderNodeTexImage')
 picture.image = bpy.data.images.new('lobe marks', 2, 2, alpha=True)
 picture.image.pixels.foreach_set((1, 1, 1, 0.5) * 4)
@@ -13251,16 +13252,28 @@ faded = links.new(alpha, mix.inputs[0])
 seen['clear closure by a texture'] = lobes() == ['METAL']
 links.remove(faded), links.new(glass.outputs[0], mix.inputs[1])
 seen['rough glass beside a clear closure'] = lobes() == ['ROUGH_GLASS']
-links.new(sheet.outputs[0], nodes['Material Output'].inputs['Surface'])
-exporter, material = exported(), bpy.data.materials['lobe marks']
-exporter.start = lambda *given: Viewport.engine.start(exporter, *given)
-for name, value, anew in (('Transmission Weight', 0.5, True), ('Transmission Weight', 0.7, False),
-        ('Roughness', 0, True), ('Roughness', 0.4, True), ('Transmission Weight', 0, True), ('Metallic', 0.5, True), ('Metallic', 0.7, False),
-        ('Metallic', 0, True)):
-    exporter.requests, sheet.inputs[name].default_value = io.BytesIO(), value
-    Viewport.engine.start(exporter, updated(bpy.context.evaluated_depsgraph_get(), material, is_updated_transform=False,
-        is_updated_shading=True))
-    seen[name, value] = (struct.unpack('<I', exporter.requests.getvalue()[:4])[0] != flex.STEPS) == anew
+# MIXED_METAL a mix with a metal that is whole, or may be by a texture, but under coats of a mean weight of 0.1 or more
+matte, whole = nodes.new('ShaderNodeBsdfDiffuse'), lambda **values: lobes(('MIXED_METAL',), **values) != []
+links.new(sheet.outputs[0], mix.inputs[1]), links.new(matte.outputs[0], mix.inputs[2])
+seen['whole metal in a mix'] = all((whole(Metallic=1), whole(Metallic=grey), whole(Metallic=1, **{'Coat Weight': 0.1}),
+    whole(Metallic=1, **{'Coat Weight': grey})))
+seen['none in a mix'] = not any((whole(), whole(Metallic=0.99), whole(Metallic=1, **{'Coat Weight': 0.2})))
+material = bpy.data.materials['lobe marks']
+for shader, edits in ((mix, (('Metallic', 0.5, True), ('Metallic', 0.99, False), ('Metallic', 1, True),
+        ('Metallic', 0.99, True), ('Metallic', 0, True))),
+        (sheet, (('Transmission Weight', 0.5, True), ('Transmission Weight', 0.7, False),
+        ('Roughness', 0, True), ('Roughness', 0.4, True), ('Transmission Weight', 0, True), ('Metallic', 0.5, True),
+        ('Metallic', 0.7, False), ('Metallic', 0, True)))):
+    links.new(shader.outputs[0], nodes['Material Output'].inputs['Surface'])
+    exporter = exported()
+    exporter.start = lambda *given: Viewport.engine.start(exporter, *given)
+    for k, (name, value, anew) in enumerate(edits):
+        exporter.requests, sheet.inputs[name].default_value = io.BytesIO(), value
+        Viewport.engine.start(exporter, updated(bpy.context.evaluated_depsgraph_get(), material,
+            is_updated_transform=False, is_updated_shading=True))
+        seen[shader.name, k, name, value] = (struct.unpack('<I', exporter.requests.getvalue()[:4])[0] != flex.STEPS
+            ) == anew
+seen['whole metal alone'] = not whole(Metallic=1)
 print('LOBE MARKS', seen, flush=True)
 assert all(seen.values()), ('lobe marks', seen)
 
