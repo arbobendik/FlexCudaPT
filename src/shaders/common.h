@@ -6,8 +6,11 @@
 #define SH_LOCAL static __device__
 #define SH_APART static __device__ __noinline__
 #define SH_U32 unsigned
+#define SH_BYTE(x) x
 #define SH_F2(x, y) make_float2(x, y)
 #define SH_F3(x, y, z) make_float3(x, y, z)
+#define SH_U2(x, y) make_uint2(x, y)
+#define SH_U4(x, y, z, w) make_uint4(x, y, z, w)
 #define SH_MAX(a, b) fmaxf(a, b)
 #define SH_MIN(a, b) fminf(a, b)
 #define SH_ABS(x) fabsf(x)
@@ -60,8 +63,11 @@
 #define SH_LOCAL
 #define SH_APART
 #define SH_U32 uint
+#define SH_BYTE(x) uint(x)
 #define SH_F2(x, y) float2(x, y)
 #define SH_F3(x, y, z) float3(x, y, z)
+#define SH_U2(x, y) uint2(x, y)
+#define SH_U4(x, y, z, w) uint4(x, y, z, w)
 #define SH_MAX(a, b) max(a, b)
 #define SH_MIN(a, b) min(a, b)
 #define SH_ABS(x) abs(x)
