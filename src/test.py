@@ -11858,6 +11858,22 @@ def mirrored_cameras():
                 border.use_border = False
                 print('BORDER', preferences.device, output, *camera.scale, off, flush=True)
                 assert off < 0.02, ('border', preferences.device, output, *camera.scale, off)
+    # A border starts at the pixel Blender's single precision tells, 0.35 and 0.7 of 60 at 21 and 42, where double tells
+    # one less: its part is the whole picture's to half a pixel, by its own view and, of the picture's frame, whole
+    scene.render.resolution_x = scene.render.resolution_y = 60
+    camera.scale, scene.flex_samples = (1, 1, 1), 64
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for output, pixel in (('Camera', 2 * reach / 60), ('Window', 1 / 60)):
+            tree.links.new(places.outputs[output], out.inputs['Color'])
+            whole, inside = render(size=60), numpy.zeros((60, 60, 1))
+            border.use_border, inside[42:54, 21:39] = True, 1
+            border.border_min_x, border.border_max_x, border.border_min_y, border.border_max_y = .35, .65, .7, .9
+            off = float(abs(render(size=60) - inside * whole).max()) / pixel
+            border.use_border = False
+            print('BORDER at a rounded pixel', preferences.device, output, off, 'pixels off', flush=True)
+            assert off < 0.5, ('border at a rounded pixel', preferences.device, output, off)
+    scene.render.resolution_x = scene.render.resolution_y = SIZE
+    scene.flex_samples = 8
     # A viewport that leaves the mirrored camera's view, of which Blender tells it no update, shows the window upright
     tree.links.new(places.outputs['Window'], out.inputs['Color'])
     camera.scale = (-1, 1, 1)
