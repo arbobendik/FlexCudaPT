@@ -29,7 +29,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
     FILM, PASSED, ROUGH_DIFFUSE, VEILED, SUBSURFACE, OCCLUSION, THIN, FOG_SKY,
-    UNSEEN, RELIEF, SHADOWLESS, DEEP, MAPPED_CASTER, SUNWARD };
+    UNSEEN, RELIEF, SHADOWLESS, DEEP, MAPPED_CASTER, SUNWARD, LAYERED };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -645,6 +645,12 @@ static const int SLOPES = 10, SLOPE_SLOTS = 4; // Values and slots followed (Pyt
 struct Slopes { float3 d[SLOPES][3], kept[SLOPE_SLOTS][3], in[5], raw; int at, axis, bump;
     float along; float2 middle[2]; bool halfway; };
 static Slopes slopes;
+// What a coat of weight, roughness and IOR, its tint and normal, and a sheen and its roughness, over the normal n, pass
+// of the emission under them toward v, by FlexKernels
+float3 layered(float3 v, float3 n, float3 coat, float3 tint, float3 coat_normal, float3 sheen, float roughness) {
+    return emissionPass(v, dot(n, v) < 0 ? -n : n, Material(float3(0), float3(0), 0, 0, 0, 1, float3(0), float3(1), 1,
+        float3(0), sheen, roughness, 0, 0, float3(0), 0, float3(0), 0, coat.x, coat.y, coat.z, tint, coat_normal, 0));
+}
 // Surface the program resolves to at the point; SLOPED, its values' derivatives too, in slopes
 [noinline] Surface shade<let SLOPED : bool>(Scene* scene, uint program, float3 normal, float3x3 tbn, Point point,
     float3 incoming, bool backfacing, Ray ray, Info info, float material = 0) {
@@ -668,6 +674,9 @@ static Slopes slopes;
 #endif
         if (used(ROUGH_DIFFUSE) && code == ROUGH_DIFFUSE) {
             diffuse_roughness = stack[top - 1].y;
+        } else if (used(LAYERED) && code == LAYERED) {
+            top -= 5; stack[top - 1] = layered(incoming, normalize(stack[top - 1]), stack[top], stack[top + 1],
+                stack[top + 2], stack[top + 3], stack[top + 4].x);
         } else
         switch (code) {
         CASE(PUSH) stack[top++] = op.value; break;
