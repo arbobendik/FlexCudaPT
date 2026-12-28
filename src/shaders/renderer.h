@@ -31,7 +31,7 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
     FILM, PASSED, ROUGH_DIFFUSE, VEILED, SUBSURFACE, OCCLUSION, THIN, FOG_SKY,
-    UNSEEN, RELIEF, SHADOWLESS, DEEP, MAPPED_CASTER, SUNWARD, LAMP_POINT, LAYERED };
+    UNSEEN, RELIEF, SHADOWLESS, DEEP, MAPPED_CASTER, SUNWARD, LAMP_POINT, LAYERED, AIMED_LAMP };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera; PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen
 // of the Sheen BSDF's Ashikhmin distribution, TOON a toon lobe; SELECT, per channel, the second value where the first
@@ -74,6 +74,8 @@ enum { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MULTIPLY,
 // CUDA hand on for it alone; renderer.slang always does
 // SUNWARD, which no program takes, a scene with glass of a bent normal whose caustics are asked for but left to paths,
 // under a mapped sky: fog's paths aim at its sun through that glass; its texel the glass's IOR, as a float's bits
+// AIMED_LAMP, which no program takes, a scene with a point or spot lamp of less than 1 cm, less wide than its ball,
+// whose shadows are those of its own width
 // LAYERED what a surface's own coat and sheen pass of its emission toward the incoming direction, by FlexKernels
 struct Op { unsigned code; union { float3 value; struct { unsigned texel, width, height; }; }; };
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
@@ -286,8 +288,8 @@ struct Scene {
     float2* environmentCdf; unsigned cdfWidth, cdfHeight; // Its luminance CDF, its marginal in the last column
     float* cells; // The varying volumes' majorant cells, each volume's box's corners then its cells, x fastest
     float4* lamps; unsigned lampCount; // Per point, spot or area light, whose material follows the world's, its center
-    // and radius, a flat one's below 0 how far off its face rays meet it, FK's shape rows, the second's w its power,
-    // and the axis it shines along and its cone's cosine
+    // and radius, a flat one's below 0 how far off its face rays meet it, FK's shape rows, the first's w below 0 its
+    // width over its ball's less 1, the second's its power, and the axis it shines along and its cone's cosine
     unsigned lampsSeen; // How many of them the camera sees: none, and camera rays look for no lamp
     unsigned* queue; // The shift queue
     const Scene* anchor; // The anchor's scene, in its record
