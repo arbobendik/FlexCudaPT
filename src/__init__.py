@@ -139,7 +139,8 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'FILM': None, 'PASSED': None,
     'ROUGH_DIFFUSE': lambda roughness: roughness, 'VEILED': None, 'SUBSURFACE': lambda g: g, 'OCCLUSION': None,
     'THIN': lambda k: k, 'FOG_SKY': None, 'UNSEEN': None, 'RELIEF': None,
-    'SHADOWLESS': None, 'DEEP': None, 'MAPPED_CASTER': None, 'SUNWARD': None, 'LAMP_POINT': None, 'LAYERED': None}
+    'SHADOWLESS': None, 'DEEP': None, 'MAPPED_CASTER': None, 'SUNWARD': None, 'LAMP_POINT': None, 'LAYERED': None,
+    'AIMED_LAMP': None}
 NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT',
@@ -4186,22 +4187,24 @@ class Flex(bpy.types.RenderEngine):
             for node in tree.nodes if node.type == 'ATTRIBUTE' and node.attribute_type in ('INSTANCER', 'OBJECT')})))
         tints = {}  # Each object's color and pass index, which its info tells: another, piped with it as if it moved
         # Whether some object or lamp is hidden from the camera, some from other kinds of rays, some object from shadow
-        # rays, and some lamp casts no shadow, each asked, as two may bear one name
-        unseen = veiled = unshadowed = shadowless = False
+        # rays, some lamp casts no shadow, and some has size 0, each asked, as two may bear one name
+        unseen = veiled = unshadowed = shadowless = aims = False
         dark = lambda ob: ob.type == 'LIGHT' and not ob.data.use_shadow
+        sizeless = lambda ob: ob.type == 'LIGHT' and ob.data.type in ('POINT', 'SPOT') and not ob.data.shadow_soft_size
         for instance in depsgraph.object_instances:
             ob = instance.object
             visible[0].append(ob.name)
             unseen |= not ob.visible_camera
             veiled = veiled or bool(veil(ob))
             unshadowed = unshadowed or not ob.visible_shadow and ob.type not in (*BODILESS, 'LIGHT')
-            shadowless = shadowless or dark(ob)
+            shadowless, aims = shadowless or dark(ob), aims or sizeless(ob)
             if ob.name not in visible[1]:  # Its materials' pass indices, whether renders hide it or its instancer and a
                 # lamp's shadow too, whose animation Blender reports as a change of shading alone
                 slots = [slot.material for slot in ob.material_slots]
                 visible[1][ob.name] = (ob.visible_camera, ob.visible_shadow, *(m and m.name for m in slots), *(m and
                     m.pass_index for m in slots), ob.hide_render, ob.show_instancer_for_render, ob.type == 'LIGHT'
-                    and ob.data.use_shadow, ob.type == 'LIGHT' and limit(ob.data), veil(ob))
+                    and ob.data.use_shadow, ob.type == 'LIGHT' and limit(ob.data),
+                    sizeless(ob), veil(ob))
                 tints[ob.name] = *ob.color, ob.pass_index
             # And what the nodes ask of it, its data, its instancer, which may be hidden, and its particles' settings
             for block in (ob, ob.data, instance.parent, (system := instance.particle_system) and system.settings) if \
@@ -5152,6 +5155,7 @@ class Flex(bpy.types.RenderEngine):
                 if not moved:
                     lit.append(tabled([program([*BLACK[:4], emission, *BLACK[5:]])], ob))
                     if last is not None: lit[-1][:, 3] += last + 1 << 15  # Which bidirectional tracing reads there
+                    if sizeless(ob): lit[-1][:, 3] += 16384  # Bit 14: its light is aimed at its ball's center
                 continue
             passes = numpy.array([slot.material and slot.material.pass_index or 0 for slot in ob.material_slots] or [0])
             world = i in volumes  # In world space: filling a volume, kept apart
@@ -5362,7 +5366,8 @@ class Flex(bpy.types.RenderEngine):
         ops += [(CODES[name], 0, 0, 0) for name, any in (('MEDIUM', sole),
             ('CURVES', strands), ('WORLD', box), ('SKY', grid[0]), ('PANORAMA', panoramic),
             ('WORLD_PATH', world_path), ('GUIDED', self.denoising), ('DLSS_GUIDED', self.denoising == 3),
-            ('LAMP', lights), ('LAMP_POINT', pointed), ('CAMERA_MEDIUM', media or box), ('DENSE', media or box),
+            ('LAMP', lights), ('LAMP_POINT', pointed), ('AIMED_LAMP', aims), ('CAMERA_MEDIUM', media or box),
+            ('DENSE', media or box),
             ('MANIFOLD', casting), ('FILM', depsgraph.scene.render.film_transparent),
             ('PASSED', depsgraph.mode == 'RENDER' and any(getattr(depsgraph.view_layer, p) for p in PASSES)),
             # An object hidden from shadow rays alone still hides a mapped sky from a glossy lobe's light sample, and a
