@@ -5321,8 +5321,9 @@ class Flex(bpy.types.RenderEngine):
                     return self.start(depsgraph, keeping)
                 self.stood = stood
             moves = {self.named.index(key): lights[4 * k:4 * k + 4] for k, key in enumerate(named)}  # By number
-            self.requests.writelines((struct.pack('<2I', UPDATE, len(slots)), *(array for k, (i, count, _) in
-                enumerate(slots) for array in (struct.pack('<2I', self.slots[i][0], len(columns[0][k + 1])),
+            faced = [k for k, slot in enumerate(slots) if slot[1]]  # One without triangles has the next one's number
+            self.requests.writelines((struct.pack('<2I', UPDATE, len(faced)), *(array for k in faced for array in (
+                struct.pack('<2I', self.slots[slots[k][0]][0], len(columns[0][k + 1])),
                 *(column[k + 1].astype('f') for column in columns[:8]), instances[k][3][21:40].astype('f'),
                 instances[k][3][:21].astype('f'))), struct.pack('<I', len(moves)),
                 *(struct.pack('<I', j) + numpy.array(rows, 'f').tobytes() for j, rows in moves.items())))
