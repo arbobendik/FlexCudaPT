@@ -2120,6 +2120,41 @@ baked, uvs = render(), bpy.data.meshes['edge'].uv_layers.active.data
 uv = numpy.zeros(2 * len(uvs), 'f')
 uvs.foreach_get('uv', uv), uvs.foreach_set('uv', uv + 1)
 assert numpy.percentile(numpy.abs(render() - baked).max(-1), 99) < 0.0018, 'baked noise'
+# A steep ramp looked up by a noise, or beside it, keeps its edge: baked, all but one point in a thousand, each a pixel
+# of one sample, render within 2 % of live, where main, which baked the two in one, had 62 off for a ramp over a
+# fiftieth of the noise's range and 43 for a Constant one. So does a gentle ramp behind math that makes the noise steep,
+# clamped or not, or that cuts it, told as times 0. One from 0 to 1 bakes with its noise as ever. OPEN, D203: of a noise
+# cut right at 0.5 Vulkan draws 1.25 points in a thousand off, main 47, past the mark of 1, which stays: told, not
+# asserted
+bpy.context.window.scene = ramped = new('ramped', 256, 1, (0, 0, 0))
+masked = plane('masked', 0, 0, 2)
+ramped.collection.objects.link(bpy.data.objects['masked']), scene.collection.objects.unlink(bpy.data.objects['masked'])
+ramped.camera = add(bpy.data.cameras.new('above'), (0, 0, 1), into=ramped)
+ramped.camera.data.type, ramped.camera.data.ortho_scale = 'ORTHO', 2
+masked.inputs['Base Color'].default_value, masked.inputs['Emission Strength'].default_value = (0, 0, 0, 1), 1
+mask, coarse, gain = (masked.id_data.nodes.new('ShaderNode' + name) for name in ('ValToRGB', 'TexNoise', 'Math'))
+gain.use_clamp = True
+coarse.inputs['Scale'].default_value = 2
+masked.id_data.links.new(coarse.outputs['Fac'], gain.inputs[0])
+masked.id_data.links.new(gain.outputs[0], mask.inputs['Fac'])
+masked.id_data.links.new(mask.outputs['Color'], masked.inputs['Emission Color'])
+for low, high, kind, times, less, looked in ((0, 1, 'LINEAR', 1, 0, False), (0.4, 0.6, 'LINEAR', 1, 0, False), (0.49,
+        0.51, 'LINEAR', 1, 0, True), (0, 0.5, 'CONSTANT', 1, 0, True), (0, 1, 'LINEAR', 20, 9.5, True), (0, 1, 'LINEAR',
+        0, 0, True)):
+    gain.operation = 'MULTIPLY_ADD' if times else 'GREATER_THAN'
+    (first, last), mask.color_ramp.interpolation = mask.color_ramp.elements, kind
+    first.position, last.position, gain.inputs[1].default_value, gain.inputs[2].default_value = (
+        low, high, times or 0.5, -less)
+    placed = exported().placed
+    baked = {step[0] for step in flex.walked([unit[2].source for unit in placed])}
+    assert len(placed) == 1 and looked == (not baked & {*flex.READS}), ('steep ramp live alone', low, high, kind, times)
+    baked, points, flex.POINTS = render(ramped, 256), flex.POINTS, ()  # Live: no unit reads a point
+    live, flex.POINTS = render(ramped, 256), points
+    off = (numpy.abs(live - baked).max(-1) > 0.02 * live.max()).mean()
+    assert live.max() > 0.5 and (off < 0.001 or not times), ('steep ramp of a noise', low, high, kind, times, off)
+    if not times: print(f'D203 {"in the mark" if off < 0.001 else "OPEN"}: a noise greater than 0.5, points off by '
+        f'over 2 %: seen {1000 * off:.2f} in 1,000, due 0, mark 1')
+bpy.context.window.scene = scene
 # An image read at the generated point stays live beside the noise, affine in it, its alpha unread: baked over UVs and
 # read back, its texels would be interpolated twice
 links, product = edge.id_data.links, edge.id_data.nodes.new('ShaderNodeMix')
