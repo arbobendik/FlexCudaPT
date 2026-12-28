@@ -9025,12 +9025,13 @@ for a, b in ((tree.nodes.new('NodeGroupInput').outputs[0], spread.inputs['Mesh']
 stand = bpy.data.objects.new('distributed stand', None)  # And once more by an Empty, whose instances these are then
 stand.instance_type, stand.instance_collection = 'COLLECTION', bpy.data.collections.new('distributed')
 stand.instance_collection.objects.link(bpy.data.objects['distributed host']), scene.collection.objects.link(stand)
-module['IDS'].clear(), module['INSTANCER'].clear(), module['INSTANCER'].update(tint=0)
+module['IDS'].clear(), module['INSTANCER'].clear(), module['INSTANCER'].update({('tint', 'INSTANCER'): 0})
 read = [(flex.instancer(x)[0][:3], x.matrix_world.translation.copy()) for x in bpy.context.evaluated_depsgraph_get(
     ).object_instances if x.is_instance and x.object.name == 'distributed seed']
 assert len(read) > 10 and all(numpy.allclose(tint, where, atol=1e-5) for tint, where in read), 'distributed tint'
 # Of an Empty's instance, which no nodes make, it is the property of the name of the Empty, else of the object, else of
-# its mesh, a custom one or one at a path, as Cycles' pictures have it, and zeros without; its export ended a render
+# its mesh, a custom one or one at a path, as Cycles' pictures have it, and zeros without; of type Object, its
+# object's or mesh's alone
 scene = opened('tinted stand')
 shade, seed = plane('tinted stand', 0), bpy.data.objects['tinted stand']
 read = shade.id_data.nodes.new('ShaderNodeAttribute')
@@ -9039,15 +9040,17 @@ stand = bpy.data.objects.new('tinted stand', None)
 stand.instance_type, stand.instance_collection = 'COLLECTION', bpy.data.collections.new('tinted stand')
 stand.instance_collection.objects.link(seed), scene.collection.objects.unlink(seed)
 scene.collection.objects.link(stand)
-stand.color, read.attribute_type = (0.1, 0.2, 0.3, 0.4), 'INSTANCER'
-for block, value, name, due in ((stand, 'words', 'tint', (0,) * 4), (seed.data, 0.5, 'tint', (0.5, 0.5, 0.5, 1)), (seed,
-        (1, 2), 'tint', (1, 2, 0, 1)), (stand, 3, 'tint', (3, 3, 3, 1)), (stand, 3, 'color', stand.color)):
+stand.color = 0.1, 0.2, 0.3, 0.4
+for block, value, name, own, due in ((stand, 'words', 'tint', (0,) * 4, (0,) * 4), (seed.data, 0.5, 'tint',
+        (0.5, 0.5, 0.5, 1), (0.5, 0.5, 0.5, 1)), (seed, (1, 2), 'tint', (1, 2, 0, 1), (1, 2, 0, 1)),
+        (stand, 3, 'tint', (1, 2, 0, 1), (3, 3, 3, 1)), (stand, 3, 'color', (1,) * 4, stand.color)):
     block['tint'], read.attribute_name = value, name
     block.update_tag(), bpy.context.view_layer.update()
-    exported()
-    seen = next(flex.instancer(x)[0] for x in bpy.context.evaluated_depsgraph_get().object_instances
-        if x.is_instance)
-    assert numpy.allclose(seen, due), ('tinted stand', block.name, name, seen, due)
+    for kind, wanted in (('OBJECT', own), ('INSTANCER', due)):
+        read.attribute_type = kind
+        exported()
+        seen = [flex.instancer(x) for x in bpy.context.evaluated_depsgraph_get().object_instances if x.is_instance][0]
+        assert numpy.allclose(seen, [wanted]), ('tinted stand', block.name, name, kind, seen, wanted)
 # An object that is no instance has its own, else its mesh's; and a kept engine pipes either anew as its keys change it,
 # beside a world's volume too, whose box has none, and beside a value of a material changed with it; the Empty hidden
 kept, tree = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0), scene.world.node_tree
@@ -9066,6 +9069,18 @@ for holder, kind in ((stand, 'COLLECTION'), (seed, 'NONE')):
             beside]
         kept.start(graph, True)
         assert struct.pack('<4f', *(value,) * 3, 1) in kept.requests.getvalue(), ('tinted kept', holder.name, value)
+# A lamp's nodes read its own, by either type, though no material asks the name: twice the property, twice the power its
+# rows tell
+scene = opened('tinted lamp')
+beam = bpy.data.lights.new('tinted lamp', 'POINT')
+beam.use_nodes, lamp, nodes = True, add(beam, (0, 0, 2)), beam.node_tree.nodes
+own, power = nodes.new('ShaderNodeAttribute'), []
+beam.node_tree.links.new(own.outputs['Color'], nodes['Emission'].inputs['Color'])
+for own.attribute_type, value in (('INSTANCER', 0.25), ('OBJECT', 0.5)):
+    own.attribute_name, lamp['glow'] = 'glow', value
+    lamp.update_tag(), bpy.context.view_layer.update()
+    power.append(exported().lights[2][3])
+assert 0 < power[0] and math.isclose(power[1], 2 * power[0], rel_tol=1e-5), ('tinted lamp', power)
 
 # A leaf card, open and lit only from behind, passes at most a thousandth of what the same panel gives it from the front,
 # though its shading normals lean 15 degrees: a bounce arriving behind a shading normal keeps the face's sides
