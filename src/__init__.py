@@ -2804,6 +2804,9 @@ def unread(depsgraph):  # Of the scene's such settings, those it has; motion blu
                 'VOLUME' and ob.data.is_sequence or any(m.type == 'FLUID' and m.fluid_type == 'DOMAIN'
                 for m in ob.modifiers)]
     return dict.fromkeys(texts, True)
+def telling(depsgraph, updates):  # The depsgraph, reporting those updates in place of its own
+    return types.SimpleNamespace(updates=updates, **{name: getattr(depsgraph, name, None) for name in ('scene',
+        'scene_eval', 'mode', 'object_instances', 'view_layer')})
 def skipped(node, output='', value=None):  # The value read in its place, recorded
     tree = original(node).id_data
     owner = next((owner for owner in (*bpy.data.materials, *bpy.data.worlds, *bpy.data.lights) if owner.node_tree
@@ -4984,9 +4987,7 @@ class Flex(bpy.types.RenderEngine):
                 *(struct.pack('<I', j) + numpy.array(rows, 'f').tobytes() for j, rows in moves.items())))
             for j, rows in moves.items(): self.lights[4 * j:4 * j + 4] = rows
             self.visible, self.held = visible, extents
-            if retags or swung: self.start(types.SimpleNamespace(scene_eval=depsgraph.scene_eval, scene=depsgraph.scene,
-                mode=depsgraph.mode, object_instances=depsgraph.object_instances, updates=[*retags, *swung],
-                view_layer=getattr(depsgraph, 'view_layer', None)), keeping, frame)
+            if retags or swung: self.start(telling(depsgraph, [*retags, *swung]), keeping, frame)
             return
         if shaded and lights != self.lights: return self.start(depsgraph, keeping, frame)  # Lights anew
         surface = endless(output.inputs['Surface']) if output else BLACK
@@ -5361,9 +5362,7 @@ class Flex(bpy.types.RenderEngine):
             matrix, _, camera = self.viewer(depsgraph)
             self.eye = camera, matrix
         # Past the first view what changed is piped: anew where the camera's kind or place needs it alone
-        self.start(types.SimpleNamespace(scene_eval=depsgraph.scene_eval, scene=scene, mode=depsgraph.mode, updates=[],
-            object_instances=depsgraph.object_instances, view_layer=depsgraph.view_layer) if k else depsgraph,
-            kept or bool(shutter))
+        self.start(telling(depsgraph, []) if k else depsgraph, kept or bool(shutter))
         def viewed():
             if view: return *(own or self.viewer(depsgraph)[:2]), self.camera_override
             evaluated = scene.camera.evaluated_get(depsgraph)
