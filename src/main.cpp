@@ -1909,7 +1909,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             closureSlots = threads * scene.closureCount;
             scene.closures = (ClosureSlot*)allocate(closureSlots * sizeof(ClosureSlot));
         }
-        scene.anchor = (const Scene*)(table + offsetof(Record, data));
+        scene.anchor = (Scene*)(table + offsetof(Record, data));
 #ifdef DLSS
         if (view.settings.denoise == 3) { // A DLSS frame of each request: its samples alone, at its offset
             running = 0;
