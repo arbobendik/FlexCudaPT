@@ -2482,6 +2482,41 @@ def sequences():
     scene, bpy.context.window.scene, preferences.device = kept, shown, device
     folder.cleanup()
 sequences()
+# So is a movie, by its image user alike but for its first frame before it, of five colours Blender's sequencer writes
+def movies():
+    global scene
+    kept, shown, folder = scene, bpy.context.window.scene, tempfile.TemporaryDirectory()
+    colors, film = ((1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 0), (0, 1, 1)), bpy.data.scenes.new('film')
+    bpy.context.window.scene, made, film.frame_end = film, film.render, 5
+    strips = film.sequence_editor_create().strips
+    for k, color in enumerate(colors, 1):
+        strips.new_effect(name=f'film {k}', type='COLOR', channel=1, frame_start=k, length=1).color = color
+    made.resolution_x = made.resolution_y = 32
+    film.view_settings.view_transform, made.image_settings.media_type = 'Raw', 'VIDEO'
+    made.ffmpeg.format, made.ffmpeg.codec, made.ffmpeg.constant_rate_factor = 'MKV', 'FFV1', 'LOSSLESS'
+    made.filepath, made.use_file_extension = os.path.join(folder.name, 'film.mkv'), False
+    bpy.ops.render.render(animation=True, scene=film.name)
+    scene = opened('movies', sky=(0, 0, 0))
+    scene.camera = add(bpy.data.cameras.new('movies'), (0, 0, 2))
+    (floor := plane('movies', 0)).inputs['Emission Strength'].default_value = 1
+    (node := floor.id_data.nodes.new('ShaderNodeTexImage')).image = bpy.data.images.load(made.filepath)
+    floor.id_data.links.new(node.outputs['Color'], floor.inputs['Emission Color'])
+    user, held = node.image_user, len(bpy.data.images)
+    for user.frame_duration, user.frame_start, user.frame_offset, user.use_cyclic, due in (
+            (5, 1, 0, False, (1, 1, 2, 3, 5, 5)), (5, 3, 0, False, (1, 1, 1, 1, 3, 4)),
+            (3, 1, 2, False, (2, 3, 4, 5, 5, 5)), (3, 1, 0, True, (3, 1, 2, 3, 2, 3))):
+        for frame, number in zip((0, 1, 2, 3, 5, 6), due):
+            scene.frame_set(frame)
+            read = [mean[:3] for *_, mean in exported().shape[2].values()]
+            assert len(read) == 1 and numpy.allclose(read[0], colors[number - 1], atol=0.01), ('movie',
+                user.frame_duration, user.frame_start, user.frame_offset, frame, read)
+        assert len(module['MOVIES']) == 1, 'a movie kept open'
+    module['release'](scene)
+    assert not module['MOVIES'] and not module['FRAMES'], 'a movie closed once a render is done'
+    assert len(bpy.data.images) == held and numpy.allclose(node.image.pixels[:3], colors[0], atol=0.01), 'read apart'
+    scene, bpy.context.window.scene = kept, shown
+    folder.cleanup()
+movies()
 displaced = bpy.data.materials.new('displaced')
 nodes, links = displaced.node_tree.nodes, displaced.node_tree.links
 height, displacement = nodes.new('ShaderNodeTexNoise'), nodes.new('ShaderNodeDisplacement')
