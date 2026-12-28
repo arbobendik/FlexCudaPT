@@ -3123,7 +3123,8 @@ for number, (title, kind, change) in enumerate((('object', flex.SCENE, fill(0)),
     assert piped == struct.pack('<I', kind), ('varying', title, piped)
 # So beside a volume object's grids and a gas domain's, read once: steps alone, of the texels they were piped at; the
 # whole scene as their material, their frame or their place changes, the gas or another grid is read. Each export that
-# reads a volume object's grids adds a scene for a moment, of which Blender tells next as another collection
+# reads a volume object's grids adds a scene for a moment, of which Blender tells next as other collections; one of
+# another offset or that holds what another one held moves its instances, by a number, as names repeat
 grids = opened('grids')
 soot = bpy.data.materials.new('grids')
 soot.node_tree.nodes.remove(soot.node_tree.nodes['Principled BSDF'])
@@ -3152,6 +3153,22 @@ def cube(name, size, *materials):
     return made
 tank, source, beside = cube('tank', 2, soot), cube('source', 0.5), cube('beside', 1, bpy.data.materials.new('dry'))
 played.data.materials.append(soot), setattr(beside.location, 'x', 5), setattr(source, 'hide_render', True)
+grids.collection.children.link(rocks := bpy.data.collections.new('rocks'))
+rocks.objects.link(beside), grids.collection.objects.unlink(beside)  # Of a collection instanced beside too
+grids.collection.objects.link(again := bpy.data.objects.new('again', None))
+again.instance_type, again.instance_collection, again.location = 'COLLECTION', rocks, (0, 9, 0)
+inner, outer = (bpy.data.collections.new(name) for name in ('inner', 'outer'))  # Two instanced, by Empties not shown
+inner.objects.link(moving := bpy.data.objects.new('moving', beside.data))
+for k, held in enumerate((inner, outer)):
+    grids.collection.objects.link(shower := bpy.data.objects.new(held.name, None))
+    shower.instance_type, shower.instance_collection, shower.location = 'COLLECTION', held, (0, 12 + 3 * k, 0)
+    shower.show_instancer_for_viewport = shower.show_instancer_for_render = False
+bpy.data.libraries.write(library := os.path.join(bpy.app.tempdir, 'namesake.blend'), {moving})
+with bpy.data.libraries.load(library, link=True) as (_, held): held.objects = ['moving']
+outer.objects.link(namesake := held.objects[0])
+def swapped(_):  # One of the scene's file and a library's of its name, each to where the other was
+    inner.objects.unlink(moving), outer.objects.unlink(namesake)
+    inner.objects.link(namesake), outer.objects.link(moving)
 rough = beside.data.materials[0].node_tree.nodes['Principled BSDF'].inputs['Roughness']
 for name in ('Base Color', 'Emission Color'):  # Pictures, numbered from 0 apart from grids, so that one bears a grid's
     (read := rough.id_data.nodes.new('ShaderNodeTexImage')).image = bpy.data.images.new(name, 4, 4)
@@ -3174,7 +3191,8 @@ for number, (title, kind, change) in enumerate((('beside', flex.STEPS, put(rough
         'beside both', flex.STEPS, put(rough)), ('another gas', flex.SCENE, lambda _: setattr(gas, 'time_scale', 2)), (
         'beside that', flex.STEPS, put(rough)), ('its source', flex.SCENE, lambda _: setattr(flow, 'density', 0.5)), (
         'beside this', flex.STEPS, put(rough)), ('another grid', flex.SCENE, lambda _: setattr(
-        dense.inputs['Density Attribute'], 'default_value', 'heat')), ('beside at last', flex.STEPS, put(rough)))):
+        dense.inputs['Density Attribute'], 'default_value', 'heat')), ('an offset', flex.SCENE, lambda x: setattr(rocks,
+        'instance_offset', (x, 0, 0))), ('swapped', flex.SCENE, swapped), ('beside at last', flex.STEPS, put(rough)))):
     if change != 3: change(0.2 + number / 20)
     follow(*viewed, 'grids', title, graph=reported(3) if change == 3 else None)
     piped = viewed[0].requests.getvalue()[:4]
