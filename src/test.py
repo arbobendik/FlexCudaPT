@@ -3709,9 +3709,10 @@ def burning():  # Fire through Volume Info
 burning()
 # A volume object of a grid its geometry nodes make, a Volume Cube of density 1.5 + x + y / 2 over [-1, 1]^3 at 32^3 in
 # renders and 8^3 in the viewport (by Is Viewport: a render reads its own), turned and stretched, a pure absorber of its
-# Principled Volume's density 2 times that grid, seen straight down against a white sky: each quarter of the view passes
-# exp(-2 x the density's integral down it), which the grid, linear in its voxels, holds exactly; its density extended
-# past the outermost voxels' centers out to its bounds
+# Principled Volume's density 2 times that grid per unit of its own Space, Object, 1.19 of the world's by its scales'
+# mean square, seen straight down against a white sky: each quarter of the view passes exp(-2 / 1.19 x the density's
+# integral down it), which the grid, linear in its voxels, holds exactly; its density extended past the outermost
+# voxels' centers out to its bounds
 def volumed():  # Volume objects
     made = opened('grid', (1, 1, 1))
     made.render.resolution_x = made.render.resolution_y = 16
@@ -3719,7 +3720,7 @@ def volumed():  # Volume objects
     made.collection.objects.link(made.camera)
     made.camera.location.z, made.camera.data.type, made.camera.data.ortho_scale = 2, 'ORTHO', 4
     made.collection.objects.link(volume := bpy.data.objects.new('grid', bpy.data.volumes.new('grid')))
-    volume.rotation_euler.z, volume.scale.y = 0.5, 1.5
+    volume.rotation_euler.z, volume.scale.y, per_unit = 0.5, 1.5, math.sqrt((1 + 1.5 ** 2 + 1) / 3)
     tree = bpy.data.node_groups.new('grid', 'GeometryNodeTree')
     tree.interface.new_socket('Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
     cube, position, field = (tree.nodes.new(kind) for kind in ('GeometryNodeVolumeCube', 'GeometryNodeInputPosition',
@@ -3830,7 +3831,7 @@ def volumed():  # Volume objects
     clamped = numpy.clip(local, -1, 1)
     # Past them, the voxels outside read 0 as Blender's: each axis's weight falls from 1 at ±1 to 1/2 at the bounds
     fade = numpy.clip(1 - (numpy.abs(local) - 1) * 31 / 2, 0, 1).prod(-1)
-    due = numpy.exp(-2 * ((1.5 + clamped[..., 0] + clamped[..., 1] / 2) * fade * inside).sum(-1) * 3 / 200)
+    due = numpy.exp(-2 / per_unit * ((1.5 + clamped[..., 0] + clamped[..., 1] / 2) * fade * inside).sum(-1) * 3 / 200)
     assert numpy.ptp(quarters(due)) > 0.1, ('grid quarters', quarters(due))
     for preferences.device in ('OPTIX', 'VULKAN'):
         seen = quarters(render(made, 16).mean(2))
@@ -3955,7 +3956,7 @@ def volumed():  # Volume objects
     lerp = lambda a, b, t: a + (b - a) * t
     field = lerp(lerp(kept[i[..., 1], i[..., 0]], kept[i[..., 1], i[..., 0] + 1], f[..., 0]),
         lerp(kept[i[..., 1] + 1, i[..., 0]], kept[i[..., 1] + 1, i[..., 0] + 1], f[..., 0]), f[..., 1])
-    clipped = numpy.exp(-2 * (field * inside).sum(-1) * 3 / 200)
+    clipped = numpy.exp(-2 / per_unit * (field * inside).sum(-1) * 3 / 200)
     assert numpy.abs(quarters(clipped) - quarters(due)).max() > 0.1, ('clipping apart', quarters(clipped))
     volume.data.render.clipping = 1
     for preferences.device in ('OPTIX', 'VULKAN'):
@@ -4014,6 +4015,79 @@ def volumed():  # Volume objects
     preferences.device = device
     bpy.context.window.scene = shown
 volumed()
+# A volume object's density and emission count per unit of its Space. Object, the default: of the object's own, divided
+# by |M (1, 1, 1)| / sqrt(3) of its matrix M, the root of the mean of its scales' squares, along any ray; World: as set.
+# A cube of 0.2 over [-1, 1]^3 and half a voxel past it at 32^3, reading no grid, whose density falls off in that half,
+# emitting 0.1 red per unit, seen straight down against a white sky: it passes T = exp(-0.2 x its depth in the world /
+# that), its red with 0.5 (1 - T) of its own light
+def volume_spaces():
+    shown, filled = bpy.context.window.scene, bpy.data.node_groups.new('volume space', 'GeometryNodeTree')
+    made = opened('volume space', (1, 1, 1))
+    made.render.resolution_x = made.render.resolution_y = 16
+    made.camera = add(bpy.data.cameras.new('volume space'), (0, 0, 50), into=made)
+    made.camera.data.type, made.camera.data.ortho_scale = 'ORTHO', 1
+    filled.interface.new_socket('Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    cube = filled.nodes.new('GeometryNodeVolumeCube')
+    for k in 'XYZ': cube.inputs['Resolution ' + k].default_value = 32
+    filled.links.new(cube.outputs[0], filled.nodes.new('NodeGroupOutput').inputs[0])
+    maker = add(bpy.data.volumes.new('volume space maker'), (0, 0, 0), into=made)
+    maker.modifiers.new('volume space', 'NODES').node_group = filled
+    path = os.path.join(bpy.app.tempdir, 'volume space.vdb')
+    maker.evaluated_get(bpy.context.evaluated_depsgraph_get()).data.grids.save(path)
+    bpy.data.objects.remove(maker)
+    volume = add(bpy.data.volumes.new('volume space'), (0, 0, 0), into=made)
+    volume.data.filepath = path
+    volume.data.materials.append(material := bpy.data.materials.new('volume space'))
+    nodes = material.node_tree.nodes
+    nodes.remove(nodes['Principled BSDF'])
+    glowing = nodes.new('ShaderNodeVolumePrincipled')
+    glowing.inputs['Color'].default_value, glowing.inputs['Density'].default_value = (0, 0, 0, 1), 0.2
+    glowing.inputs['Emission Color'].default_value = 1, 0, 0, 1
+    glowing.inputs['Emission Strength'].default_value, glowing.inputs['Density Attribute'].default_value = 0.1, ''
+    material.node_tree.links.new(glowing.outputs[0], nodes['Material Output'].inputs['Volume'])
+    assert volume.data.render.space == 'OBJECT', 'volume space by default'
+    was, wrong = preferences.device, []
+    for preferences.device in starting('volume space'):
+        for volume.data.render.space, volume.scale, unit in (('OBJECT', (1, 1, 1), 1), ('OBJECT', (10, 10, 10), 10),
+                ('OBJECT', (1, 2, 4), math.sqrt(7)), ('WORLD', (1, 1, 1), 1), ('WORLD', (10, 10, 10), 1),
+                ('WORLD', (1, 2, 4), 1)):
+            passed = math.exp(-0.2 * (2 + 2 / 31) * volume.scale.z / unit)
+            seen, due = render(made, 16).mean((0, 1)), numpy.array((0.5 + 0.5 * passed, passed, passed))
+            case = preferences.device, volume.data.render.space, tuple(volume.scale), seen, due
+            print('VOLUME SPACE', *case, flush=True)
+            if numpy.abs(seen - due).max() > 0.01: wrong.append(case)  # Of 65,536 paths T pass: 0.002 of noise at most
+    preferences.device = was
+    assert not wrong, ('volume space', *wrong)
+    # A density is divided within the constants it is made of, by no step more: a clamped ramp of x by a power of x; of
+    # two factors in the one whose constant is nearest, the other kept; by a step where it has none, or shares it
+    x = ('BACKFACING',)
+    ramp = 'MULTIPLY', ('MINIMUM', ('MAXIMUM', ('ADD', 9, ('MULTIPLY', x, -8)), 2), 7), ('POWER', x, 0.5)
+    near = 'MULTIPLY', ('ADD', 1, ('MULTIPLY', x, 3)), ('MULTIPLY', ('POWER', x, 0.5), 46)
+    twice = ('MULTIPLY', x, 3)
+    shared = 'ADD', twice, ('MULTIPLY', ('POWER', twice, 0.5), 5)
+    at = lambda e, v: flex.fold(flex.moved_to(e, v, {}, 'BACKFACING'))
+    for value, more in (ramp, 0), (near, 0), (('POWER', x, 0.5), 1), (shared, 1):
+        thin = flex.divided(value, 4)
+        assert len(flex.walked([thin])) == len(flex.walked([flex.fold(value)])) + more and all(numpy.allclose(
+            at(thin, v) * 4, at(value, v)) for v in (0.1, 0.5, 0.95)), ('density divided', value, thin)
+    assert flex.divided(near, 4)[1] == near[1], ('density divided within the nearest constant', flex.divided(near, 4))
+    # Without a glow, a constant medium, scaled in a viewport: piped as afresh
+    volume.data.render.space, volume.scale = 'OBJECT', (1, 1, 1)
+    glowing.inputs['Emission Strength'].default_value = 0
+    exporter = exported()
+    exporter.start = lambda *args: Viewport.engine.start(exporter, *args)
+    def told(change):  # The updates it makes, as Blender tells them
+        updates = []
+        updating(lambda scene, graph: updates.extend(types.SimpleNamespace(id=u.id, **{k: getattr(u, k) for k in (
+            'is_updated_geometry', 'is_updated_transform', 'is_updated_shading')}) for u in graph.updates), change)
+        depsgraph = bpy.context.evaluated_depsgraph_get()
+        exporter.requests = io.BytesIO()
+        Viewport.engine.start(exporter, types.SimpleNamespace(scene_eval=depsgraph.scene_eval, scene=depsgraph.scene,
+            object_instances=depsgraph.object_instances, mode=depsgraph.mode, updates=updates))
+        return exporter.requests.getvalue()
+    assert told(lambda: setattr(volume, 'scale', (10, 10, 10))) == exported().requests.getvalue(), 'volume scaled'
+    bpy.context.window.scene = shown
+volume_spaces()
 
 # A renderer that fails while the scene is still written to it, here for want of a GPU, tells why and fails the F12
 # alone: cut off, the write left the render without a result, on which OpenEXR crashes Blender, so in one of its own. So
