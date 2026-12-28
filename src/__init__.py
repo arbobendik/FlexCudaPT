@@ -546,12 +546,31 @@ FRAMES, SHOWN = {}, set()  # Of each image sequence and number its Frame, which 
 # and those this export reads; the others' pixels go, as those of all once a render is done
 def freed(kept=()):
     for key in FRAMES.keys() - kept: FRAMES.pop(key).values = None  # Which a kept engine's textures hold as their key
-class Frame:  # A file of an image sequence, as texture() takes an image, read by Blender apart from the user's data;
+    for uid in MOVIES.keys() - {uid for uid, _ in SHOWN}: MOVIES.pop(uid).close()
+MOVIES, SLOW = {}, {}  # Of each movie shown its Movie; of one whose frame took over a second to decode, what is said
+class Movie:  # Read by Blender apart from the user's data and open for its next frame, as one opened anew decodes again
+    # from its last key frame on, which may be its first
+    def __init__(self, path, settings):
+        self.settings, self.held = settings, bpy.data.temp_data()
+        data = self.held.__enter__()
+        self.texture, self.room = data.textures.new('movie', 'IMAGE'), 2 ** 30
+        self.texture.image = data.images.load(path)
+    def close(self): self.held.__exit__(None, None, None)
+    def show(self, number):  # Its image's pixels that frame's; those Blender decoded before go past 1 GiB of them
+        image, self.texture.image_user.frame_current, began = self.texture.image, number, time.monotonic()
+        if self.room < 0:
+            image.buffers_free()
+            self.room = 2 ** 30
+        self.texture.evaluate((0, 0, 0))
+        self.room -= 4 * image.size[0] * image.size[1]
+        if (took := time.monotonic() - began) > 1:
+            SLOW[self] = f"frame {number} of the movie '{os.path.basename(image.filepath)}' took {took:.1f} s to decode"
+class Frame:  # A file of an image sequence or a movie's frame, as texture() takes an image, read apart from the user's;
     # no size where it is missing; another once its file is written anew or its image's settings change
     source, is_dirty, is_float, size, values = 'FILE', False, False, (0, 0), None
     pixels = property(lambda self: self)
     def __init__(self, image, number):
-        self.alpha_mode = image.alpha_mode
+        self.alpha_mode, self.movie = image.alpha_mode, image.source == 'MOVIE'
         with bpy.data.temp_data() as data:
             (user := data.textures.new('frame', 'IMAGE').image_user).frame_current = number
             self.path = image.filepath_from_user(image_user=user)
@@ -561,11 +580,18 @@ class Frame:  # A file of an image sequence, as texture() takes an image, read b
         return os.path.isfile(self.path) and os.path.getmtime(self.path), image.filepath, image.alpha_mode, \
             image.colorspace_settings.name
     def load(self):
+        uid, number, *settings = self.key
+        if self.movie:
+            if uid in MOVIES and MOVIES[uid].settings != settings: MOVIES.pop(uid).close()
+            if uid not in MOVIES: MOVIES[uid] = Movie(self.path, settings)
+            return self.taken(MOVIES[uid].texture.image, lambda: MOVIES[uid].show(number))
         with bpy.data.temp_data() as data: return self.taken(data.images.load(self.path))
-    def taken(self, read):  # Its pixels of the image read; set where it differs alone, as Blender then reads it again
+    def taken(self, read, show=lambda: None):  # Its pixels of the image read, a movie's once shown; set
+        # where it differs alone, as Blender then reads it again
         colors, name = read.colorspace_settings, self.key[-1]
         if read.alpha_mode != self.alpha_mode: read.alpha_mode = self.alpha_mode
         if name and colors.name != name: colors.name = name  # Else its file's own, as of an image never read
+        show()
         self.colorspace_settings = types.SimpleNamespace(name=colors.name, is_data=colors.is_data)
         self.size, self.is_float, values = (*read.size,), read.is_float, numpy.empty(len(read.pixels), 'f')
         read.pixels.foreach_get(values)
@@ -582,7 +608,7 @@ class Framed:  # An image node whose image is its sequence's Frame
         self.node, self.image = node, FRAMES[key]
         SHOWN.add(key)
     def __getattr__(self, name): return getattr(self.node, name)
-def sequenced(node): return Framed(node) if node.image and node.image.source == 'SEQUENCE' else node
+def sequenced(node): return Framed(node) if node.image and node.image.source in ('SEQUENCE', 'MOVIE') else node
 
 # First texel, width, height, its top byte the extension and above it whether RGBA8 and, in bit 29, sRGB, and linear
 # mean of an image node's image or of a node's color table, added as linear floats at first use; those Blender reads as
@@ -4211,7 +4237,7 @@ class Flex(bpy.types.RenderEngine):
         visible[-1].extend((owner.name, node.name, pictured(node.image_user, self.at)) for owner, nodes in (
             *((material, nodes) for material, nodes in shading.items() if material.name in shown), *((owner, nodes_of(
             owner)) for owner in (world, *bpy.data.lights) if owner)) for node in nodes if node.type in ('TEX_IMAGE',
-            'TEX_ENVIRONMENT') and node.image and node.image.source == 'SEQUENCE' and (depsgraph.mode
+            'TEX_ENVIRONMENT') and node.image and node.image.source in ('SEQUENCE', 'MOVIE') and (depsgraph.mode
             == 'RENDER' or node.image_user.use_auto_refresh))
         CARRIED.clear(), CARRIED.update((material, carried(material, found)) for material, (_, found) in naming.items())
         visible[2].update((material.name, places) for material, (_, places, _) in CARRIED.items())
@@ -5463,6 +5489,8 @@ class Flex(bpy.types.RenderEngine):
         return reasons
 
     def name_skipped(self):  # Said once each
+        if SLOW: self.report({'INFO'}, 'Flex: ' + ', '.join(SLOW.values()) + ', from its last key frame on')
+        SLOW.clear()
         if new := [text for text in SKIPPED if text not in self.skipped]:
             self.skipped.update(new)
             self.report({'WARNING'}, 'Flex: rendered without nodes and settings it does not know, a node\'s input or a '
@@ -6055,7 +6083,7 @@ def restore(scene, *_):
 def release(scene, *_):  # Only once the job is done: setting it off frees the depsgraph a job's frames keep
     for requests, process in takers:  # Their memory the viewports' again
         if process.poll() is None: requests.close(), process.wait()
-    takers.clear(), undenoised.clear(), freed()
+    takers.clear(), undenoised.clear(), SHOWN.clear(), freed()
     resumed = [*yielding]
     yielding.clear()
     for viewport in resumed: viewport.tag_update()
@@ -6135,6 +6163,7 @@ def register():
     for handlers, handler in HANDLERS: handlers.append(handler)
 
 def unregister():
+    SHOWN.clear(), freed()
     pool.shutdown(), readers.shutdown()
     bpy.app.timers.unregister(reload)
     for handlers, handler in HANDLERS: handlers.remove(handler)
