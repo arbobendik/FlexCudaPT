@@ -4045,8 +4045,8 @@ class Flex(bpy.types.RenderEngine):
         self.manifold = 0  # Its views' starting guesses of caustics' specular manifold sampling, 0 where off
         self.custom, self.lensing = False, 0  # Of its custom camera: what its program holds; the program's first step
         self.shape = None  # Of the scene last piped: its steps' codes, rows' programs, opacity and emission, textures
-        self.meshed = False, 0, False, False  # What its meshes held: a volume of no surface, strands, any volume, fog
-        # a sky's light samples may reach
+        self.meshed = False, 0, False, False, [], []  # What its meshes held: a volume of no surface, strands, any
+        # volume, fog a sky's light samples reach whatever covers it, its volumes and the sheets that may cover them
         self.kept = {}  # Of the scene last piped, the rows a later export may take again, by their keys
         self.cuts, self.placed, self.piped = {}, [], 0  # Of the scene last piped: what each row was cut over, each
         # unit's place (first texel of tiles, key, texture, program's hint and steps, value, its tables' values), as
@@ -4662,7 +4662,7 @@ class Flex(bpy.types.RenderEngine):
         # their boxes' centers and whether volume objects; their rows, which a linked duplicate or strands don't pipe
         varying = set()  # Those whose volume varies, bounded inside where they are: moved, exported anew
         gridded = {}  # Of each of a gas domain or volume object, its grids read, by name
-        # For the mark of fog that samples the sky: the scattering volumes, the clear sheets that pass no shadow ray and
+        # For the mark of fog that samples the sky: the volumes and media, the clear sheets that pass no shadow ray and
         # their meshes, and whether any object passes one that it stops for a path's ray: by casting no shadow or by its
         # program, not a cutout or a lamp, which both kinds of rays pass alike
         fogs, sheets, clear, leaks = [], [], set(), []
@@ -5144,8 +5144,7 @@ class Flex(bpy.types.RenderEngine):
                     majorants.append(numpy.concatenate((*boxes['GENERATED'], numpy.full(MAJORANT_CELLS ** 3,
                         abs(media[1]))), dtype='f'))
                 if media[1]: varying.add(i)
-                if any(nonzero(MEDIA.get(media_key(material), (0,) * 4)[2]) for material in filling):
-                    fogs.append((low, high, sealing and all(stops) and not any(alone)))
+                fogs.append((low, high, sealing and all(stops) and not any(alone), [*map(media_key, filling)]))
             GRIDS.clear()
             record(i, instance, ob, entry, media)
         if holds and not corners: corners.append(Vector())  # The world's volume alone: a box about the origin
@@ -5296,9 +5295,11 @@ class Flex(bpy.types.RenderEngine):
         runs, reruns = [k + rows for k in bakes], [k + rows for k in again]  # The bakes' steps after the materials'
         ops = [(code, texel + piped, width, height & ~(1 << 28)) if (code == 0 or NAMES[code & CODE] in READS)
             and height >> 28 & 1 else (code, texel, width, height) for code, texel, width, height in ops + aside[0]]
-        if not shaded: self.meshed = bool(varying or lone), sum(map(len, hairs)), bool(volumes), bool(box or any(leaks)
-            or not shaded_fog(fogs, sheets))
-        sole, strands, media, bared = self.meshed  # Steps alone read no mesh: as in the scene last piped
+        if not shaded: self.meshed = bool(varying or lone), sum(map(len, hairs)), bool(volumes), \
+            bool(box or any(leaks)), fogs, sheets
+        sole, strands, media, bared, fogs, sheets = self.meshed  # Steps alone read no mesh: as in the scene last piped
+        bared = bared or not shaded_fog([fog for *fog, fillings in fogs if any(nonzero(MEDIA.get(key, (0,) * 4)[2])
+            for key in fillings)], sheets)  # But whether a volume scatters, as its value now has it
         ops += [(CODES[name], 0, 0, 0) for name, any in (('MEDIUM', sole),
             ('CURVES', strands), ('WORLD', box), ('SKY', grid[0]), ('PANORAMA', panoramic),
             ('WORLD_PATH', world_path), ('GUIDED', self.denoising), ('DLSS_GUIDED', self.denoising == 3),
