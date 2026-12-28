@@ -817,8 +817,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         for (OptixProgramGroup group : b.groups) if (group) programs[made++] = group;
         if (b.apart) programs[made++] = b.apart;
         CHECK(optixPipelineCreate(context, &compile, &link, programs, made, nullptr, nullptr, &b.pipeline));
-        stacked(b.pipeline, programs, made, {{b.groups[5], b.groups[6]},
-            {b.groups[7], b.groups[8], b.groups[9], b.groups[10]}}, b.apart, tier.params);
+        // The light phase calls none of the last four: beside them where a scene has them, else beside the camera's
+        stacked(b.pipeline, programs, made, {{b.groups[7] ? nullptr : b.groups[5], b.groups[6]},
+            {b.groups[7] ? b.groups[5] : nullptr, b.groups[7], b.groups[8], b.groups[9], b.groups[10]}}, b.apart,
+            tier.params);
         return true;
     };
     Tier* current = nullptr; // The tier launches take
