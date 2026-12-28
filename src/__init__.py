@@ -5673,10 +5673,8 @@ class RENDER_PT_flex(Below, bpy.types.Panel):  # Render properties of the Flex e
     def draw(self, context):
         self.layout.prop(context.scene.render, 'film_transparent', text='Transparent Background')
 
-class Sampling:  # Quality settings of the viewport or of renders, as Cycles' Sampling panel has them
+class Sampling(Below):  # Quality settings of the viewport or of renders, as Cycles' Sampling panel has them
     bl_parent_id = 'RENDER_PT_flex'
-    bl_space_type = 'PROPERTIES'
-    bl_region_type = 'WINDOW'
     bl_context = 'render'
 
     def draw(self, context):
@@ -5743,10 +5741,8 @@ class DATA_PT_flex_light(Below, bpy.types.Panel):  # A light's settings the engi
                 and (name != 'temperature' or light.use_temperature): self.layout.prop(light, name)
         self.layout.prop(light, 'use_shadow', text='Cast Shadow')
 
-class DATA_PT_flex_lens(bpy.types.Panel):  # A panorama's or custom camera's settings, Blender's, which its lens panel
-    bl_label = 'Projection'  # draws for Blender's own engine alone
-    bl_space_type = 'PROPERTIES'
-    bl_region_type = 'WINDOW'
+class DATA_PT_flex_lens(Below, bpy.types.Panel):  # A panorama's or custom camera's settings, Blender's, which its
+    bl_label = 'Projection'  # lens panel draws for Blender's own engine alone
     bl_context = 'data'
     bl_parent_id = 'DATA_PT_lens'
 
@@ -5795,14 +5791,9 @@ class WORLD_PT_flex(Below, bpy.types.Panel):  # The world's settings of the Flex
         self.layout.use_property_split = True
         self.layout.prop(context.world, 'flex_sample_light')
 
-class VIEWLAYER_PT_flex(bpy.types.Panel):  # The passes a render gives beside its picture
+class VIEWLAYER_PT_flex(Below, bpy.types.Panel):  # The passes a render gives beside its picture
     bl_label = 'Passes'
-    bl_space_type = 'PROPERTIES'
-    bl_region_type = 'WINDOW'
     bl_context = 'view_layer'
-
-    @classmethod
-    def poll(cls, context): return context.engine == Flex.bl_idname
 
     def draw(self, context):
         self.layout.use_property_split = True
