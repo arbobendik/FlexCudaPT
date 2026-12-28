@@ -401,6 +401,7 @@ static __device__ __forceinline__ bool fcptHairUsed() { return used(HAIR); }
 static __device__ __forceinline__ bool fcptDispersionUsed() { return used(DISPERSION); }
 static __device__ __forceinline__ bool fcptThinUsed() { return used(THIN); }
 static __device__ __forceinline__ bool fcptLampsUsed() { return used(LAMP); }  // Folding lamps out where none is
+static __device__ __forceinline__ bool fcptNarrowUsed() { return used(AIMED_LAMP); }  // Folding their width out
 // A lamp's own width over its ball's, 1 of all but one of less than 1 cm, which casts the shadows of its own
 static __device__ __forceinline__ float fcptLampWidth(unsigned index) {
     return used(AIMED_LAMP) ? 1 + fminf(hookScene().lamps[4 * index + 1].w, 0) : 1;
