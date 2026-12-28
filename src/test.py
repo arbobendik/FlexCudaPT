@@ -8845,10 +8845,32 @@ for a, b in ((tree.nodes.new('NodeGroupInput').outputs[0], spread.inputs['Mesh']
         on.inputs['Instance']), (on.outputs[0], tint.inputs['Geometry']), (tree.nodes.new('GeometryNodeInputPosition'
         ).outputs[0], tint.inputs['Value']), (tint.outputs[0], tree.nodes.new('NodeGroupOutput').inputs[0])):
     tree.links.new(a, b)
+stand = bpy.data.objects.new('distributed stand', None)  # And once more by an Empty, whose instances these are then
+stand.instance_type, stand.instance_collection = 'COLLECTION', bpy.data.collections.new('distributed')
+stand.instance_collection.objects.link(bpy.data.objects['distributed host']), scene.collection.objects.link(stand)
 module['IDS'].clear(), module['INSTANCER'].clear(), module['INSTANCER'].update(tint=0)
 read = [(flex.instancer(x)[0][:3], x.matrix_world.translation.copy()) for x in bpy.context.evaluated_depsgraph_get(
     ).object_instances if x.is_instance and x.object.name == 'distributed seed']
 assert len(read) > 10 and all(numpy.allclose(tint, where, atol=1e-5) for tint, where in read), 'distributed tint'
+# Of an Empty's instance, which no nodes make, it is the property of the name of the Empty, else of the object, else of
+# its mesh, a custom one or one at a path, as Cycles' pictures have it, and zeros without; its export ended a render
+scene = opened('tinted stand')
+shade, seed = plane('tinted stand', 0), bpy.data.objects['tinted stand']
+read = shade.id_data.nodes.new('ShaderNodeAttribute')
+shade.id_data.links.new(read.outputs['Color'], shade.inputs['Base Color'])
+stand = bpy.data.objects.new('tinted stand', None)
+stand.instance_type, stand.instance_collection = 'COLLECTION', bpy.data.collections.new('tinted stand')
+stand.instance_collection.objects.link(seed), scene.collection.objects.unlink(seed)
+scene.collection.objects.link(stand)
+stand.color, read.attribute_type = (0.1, 0.2, 0.3, 0.4), 'INSTANCER'
+for block, value, name, due in ((stand, 'words', 'tint', (0,) * 4), (seed.data, 0.5, 'tint', (0.5, 0.5, 0.5, 1)), (seed,
+        (1, 2), 'tint', (1, 2, 0, 1)), (stand, 3, 'tint', (3, 3, 3, 1)), (stand, 3, 'color', stand.color)):
+    block['tint'], read.attribute_name = value, name
+    block.update_tag(), bpy.context.view_layer.update()
+    exported()
+    seen = next(flex.instancer(x)[0] for x in bpy.context.evaluated_depsgraph_get().object_instances
+        if x.is_instance)
+    assert numpy.allclose(seen, due), ('tinted stand', block.name, name, seen, due)
 
 # A leaf card, open and lit only from behind, passes at most a thousandth of what the same panel gives it from the front,
 # though its shading normals lean 15 degrees: a bounce arriving behind a shading normal keeps the face's sides
