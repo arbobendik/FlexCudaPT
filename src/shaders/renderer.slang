@@ -29,7 +29,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
     FILM, PASSED, ROUGH_DIFFUSE, VEILED, SUBSURFACE, OCCLUSION, THIN, FOG_SKY,
-    UNSEEN, RELIEF, SHADOWLESS, DEEP, MAPPED_CASTER, SUNWARD, LAMP_POINT, LAYERED };
+    UNSEEN, RELIEF, SHADOWLESS, DEEP, MAPPED_CASTER, SUNWARD, LAMP_POINT, LAYERED, AIMED_LAMP };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -79,7 +79,7 @@ static const uint BLOCKERS = 4; // Visibility bit of instances whose every trian
 // The first of the bits of SceneMaterial.opaque that hide an object from kinds of rays, and of its instance's
 // visibility bits that show it to them, where such an instance has VEILS, and the mark
 // of an open mesh so hidden
-static const uint VEIL = 1024, KINDS = 8, VEILS = 128, OPENED = 16384;
+static const uint VEIL = 1024, KINDS = 8, VEILS = 128, OPENED = 16384, AIMED = 16384;
 struct SceneMaterial { float emitted; uint program, hidden, opaque, emission; };
 struct Info { float location[3], color[4], index, random, axes[9]; uint attributes; };
 struct LightNode { float3 low, high, w; float phi, cos_theta_o; uint child, instance; uint8_t leaf; uint2 padding; };
@@ -2066,6 +2066,13 @@ struct VkScene : IScene {
     bool hairUsed() { return used(HAIR); }
     bool dispersionUsed() { return used(DISPERSION); }
     bool lampsUsed() { return used(LAMP); }
+    bool lampAimed(uint index) {  // As adapter.cuh's
+#ifdef BDPT_ENTRY
+        return false;
+#else
+        return used(AIMED_LAMP) && (scene.materials[scene.count + 1 + index].opaque & AIMED) != 0;
+#endif
+    }
     bool cameraMediaUsed() { return used(CAMERA_MEDIUM); }
     bool subsurfaceUsed() { return used(SUBSURFACE); }
     bool fogSkyUsed() { return used(FOG_SKY); }
