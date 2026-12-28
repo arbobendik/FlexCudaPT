@@ -140,11 +140,13 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'FILM': None, 'PASSED': None,
     'ROUGH_DIFFUSE': lambda roughness: roughness, 'VEILED': None, 'SUBSURFACE': lambda g: g, 'OCCLUSION': None,
     'THIN': lambda k: k, 'FOG_SKY': None, 'UNSEEN': None, 'RELIEF': None,
-    'SHADOWLESS': None, 'DEEP': None, 'MAPPED_CASTER': None, 'SUNWARD': None, 'LAMP_POINT': None, 'LAYERED': None}
+    'SHADOWLESS': None, 'DEEP': None, 'MAPPED_CASTER': None, 'SUNWARD': None, 'LAMP_POINT': None, 'LAYERED': None,
+    'COAT_TINT': lambda tint: tint}
 NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT',
-    'DENSE', 'ROUGH_GLASS', 'METAL', 'RAY_LENGTH', 'SUBSURFACE', 'ROUGH_DIFFUSE', 'THIN', 'MIXED_METAL')
+    'DENSE', 'ROUGH_GLASS', 'METAL', 'RAY_LENGTH', 'SUBSURFACE', 'ROUGH_DIFFUSE', 'THIN', 'MIXED_METAL',
+    'COAT_TINT')
 # Light Path's length, bounces and transparent passes, marked, as straight passes only then are told from bounces; and
 # those bounces by an output no node has, as a lamp's or the world's limit asks them: bidirectional tracing, which holds
 # light to its limit itself, tells that read from a node's
@@ -1663,6 +1665,14 @@ def folded(expression, memo):
             or name == 'DIVIDE' and not isinstance(operands[0], tuple) and alike(operands[0], 0):
         return numpy.zeros(3)
     return name, *operands
+
+def white(value):  # Whether a folded value is 1 at any factor of its mixes, white * (1 - f) + white * f
+    if not isinstance(value, tuple): return alike(value, 1)
+    if value[0] != 'ADD': return False
+    faded, risen = ([e, e[2]] if e[0] == 'MULTIPLY' and white(e[1]) else [e] for e in value[1:]) if all(
+        isinstance(e, tuple) for e in value[1:]) else ((), ())
+    return any(isinstance(e, tuple) and e[0] == 'SUBTRACT' and not isinstance(e[1], tuple) and alike(e[1], 1)
+        and any(e[2] is f for f in risen) for e in faded)
 
 def unanimated(value, memo=None):  # The expression with its animated values, which its cut keeps from bakes, as
     memo = {} if memo is None else memo  # constants
@@ -3729,9 +3739,12 @@ def shade(material, program, filler=False):
     surface = displaced(surface)
     if filling and (filler or not output.inputs['Surface'].is_linked): surface = [*BLACK[:9], 0, *BLACK[10:]]
     def composed(surface):  # Its base and the attributes its program leaves
-        # A coat over it drawn by FlexKernels' coat lobe: its weight, roughness and IOR marked, then its tint and
-        # normal; two coats mixed, one lobe of their values mixed
+        # A coat over it drawn by FlexKernels' coat lobe: its weight, roughness and IOR marked, then its tint, marked
+        # where it isn't white, without which a scene compiles none of a tint's ways, and normal; two coats mixed, one
+        # lobe of their values mixed
         coat = surface[19] if len(surface) > 19 and surface[19] else None
+        if coat and not white(fold(coat[1])):
+            coat = [coat[0], ('COAT_TINT', coat[1]), *coat[2:]]
         # FlexLight's BSDF transmits apart from metallic reflection: its transmission is the share transmitted of the
         # share not metallic, its ior that of the share not metallic
         base = surface[:10]
