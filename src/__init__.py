@@ -4302,10 +4302,10 @@ class Flex(bpy.types.RenderEngine):
             # Its share transmitted where it is rough too, and its metal: code compiled for a scene marking neither leaves
             # out what rough glass and metal alone need; brushed metal's facets pass light on as rough glass's do, and a
             # sheet has no inside to meet its facets again from, nor has a Transparent, whose IOR of 1 bends no light
-            thin = len(surface) > 24 and marks(surface[24], 'THIN')
-            bends = not thin and nonzero(fold(('SUBTRACT', surface[6], 1)))
+            has = lambda k, name: len(surface) > k and marks(surface[k], name)
+            bends = not has(24, 'THIN') and nonzero(fold(('SUBTRACT', surface[6], 1)))
             if nonzero(surface[3]) and (nonzero(surface[5]) and bends
-                    or nonzero(surface[2]) and len(surface) > 16 and marks(surface[16], 'ANISOTROPIC')):
+                    or nonzero(surface[2]) and has(16, 'ANISOTROPIC')):
                 surface = [*surface[:5], ('ROUGH_GLASS', surface[5]), *surface[6:]]
             if nonzero(surface[2]): surface = [*surface[:2], ('METAL', surface[2]), *surface[3:]]
             # Its translucent color, sheen and anisotropy only marked: scenes without them run programs that compile
@@ -4359,8 +4359,7 @@ class Flex(bpy.types.RenderEngine):
                 plain[k][1] if isinstance(plain[k], tuple) and plain[k][0] == 'ROUGH_DIFFUSE' else plain[k])
             opaque = scalar(9) == 1 and (scalar(6) not in (None, 1) or scalar(5) == 0) and (not prefix or shut)
             hints[first] = max(emitted, 1e-6 if isinstance(surface[4], tuple) else 0)
-            solid = opaque and scalar(5) == 0 and not any(len(surface) > k and marks(surface[k], name)
-                for k, name in ((13, 'TRANSLUCENT'), (20, 'HAIR')))
+            solid = opaque and scalar(5) == 0 and not has(13, 'TRANSLUCENT') and not has(20, 'HAIR')
             # A caster of manifold sampling, whose paths through it the walk drops for SMS's: only where SMS evaluates
             # the very BSDF the walk would there, whatever the point: one closure covering whole, of transmission,
             # ior, dispersion and low roughness constant, isotropic and uncoated, its normal its mesh's or mapped or bumped
@@ -4371,8 +4370,7 @@ class Flex(bpy.types.RenderEngine):
                 surface, plain = met(surface, 0), met(plain, 0)
             glassy = (not prefix and scalar(9) == 1 and scalar(5) not in (None, 0) and scalar(6) not in (None, 1)
                 and scalar(3) is not None and scalar(3) <= 0.15 and isinstance(surface[0], tuple)
-                and not (len(surface) > 16 and marks(surface[16], 'ANISOTROPIC'))
-                and not (len(surface) > 25 and marks(surface[25], 'COAT'))
+                and not has(16, 'ANISOTROPIC') and not has(25, 'COAT')
                 and not any(e[0] == 'LIGHT_PATH' and e[1] not in (0, 1, 8) or e[0] == 'DISPERSION' and isinstance(
                     e[1], tuple) for e in walked(surface)))
             unbent, bent = surface[0] == ('NORMAL',) if glassy else False, [*walked([raw])]
