@@ -9312,6 +9312,39 @@ for name in 'UV first', 'UV last', 'Generated first', 'Generated last':
     updating(lambda _, graph: kept.start(graph, True), lambda: setattr(shade.inputs['Roughness'], 'default_value', 0.3))
     assert kept.requests.getvalue()[:4] == struct.pack('<I', flex.STEPS), ('broken, a value', name)
 
+# A sky linked into a socket of one number is exported, by a final render and by a kept viewport, whose next value then
+# goes by the steps alone; so into a coat's roughness, a Mix Shader's factor and a fog's density, and by a Gamma node,
+# the two folded into one table. A color a Mix Shader weighs is folded into its sky's table too, so another exports all.
+# Its bounds are the least and the greatest of its table, no texel of it left out
+for kind, name in [(kind, name) for kind in ('HOSEK_WILKIE', 'MULTIPLE_SCATTERING') for name in ('Roughness',
+        'Metallic', 'Transmission Weight', 'Coat Roughness', 'Gamma', 'Factor', 'Density')]:
+    scene = opened(f'{kind} into {name}')
+    shade = shape(scene.name, lambda bm: bmesh.ops.create_cube(bm, size=1, calc_uvs=True), (0, 0, 0))
+    nodes, links = shade.id_data.nodes, shade.id_data.links
+    heaven, gamma, mix, fog = map(nodes.new, ('ShaderNodeTexSky', 'ShaderNodeGamma', 'ShaderNodeMixShader',
+        'ShaderNodeVolumePrincipled'))
+    heaven.sky_type, shade.inputs['Coat Weight'].default_value, gamma.inputs['Gamma'].default_value = kind, 0.5, 2.2
+    links.new(heaven.outputs[0], {'Gamma': gamma, 'Factor': mix, 'Density': fog}.get(name, shade).inputs[name if name
+        != 'Gamma' else 'Color'])
+    if name == 'Gamma': links.new(gamma.outputs[0], shade.inputs['Roughness'])
+    if name == 'Factor':
+        links.new(shade.outputs[0], mix.inputs[1])
+        links.new(mix.outputs[0], nodes['Material Output'].inputs['Surface'])
+    if name == 'Density': links.new(fog.outputs[0], nodes['Material Output'].inputs['Volume'])
+    bpy.context.view_layer.update()
+    assert exported().requests.getvalue()[:4] == struct.pack('<I', flex.SCENE), ('sky', kind, name)
+    kept = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0)
+    kept.start = lambda *given: Viewport.engine.start(kept, *given)
+    kept.start(bpy.context.evaluated_depsgraph_get(), True)
+    kept.requests = io.BytesIO()
+    updating(lambda _, graph: kept.start(graph, True), lambda: setattr(shade.inputs['Base Color'], 'default_value',
+        (0.3, 0.5, 0.2, 1)))
+    assert kept.requests.getvalue()[:4] == struct.pack('<I', flex.SCENE if name == 'Factor' else flex.STEPS), \
+        ('sky, a value', kind, name)
+    texels = numpy.reshape(flex.table(heaven), (-1, 4))[:, :3]
+    assert numpy.array_equal(flex.bounds(('IMAGE_LINEAR', ('UV',), heaven), {}, {}), (texels.min(0), texels.max(0))), \
+        ('sky bounds', kind)
+
 # A leaf card, open and lit only from behind, passes at most a thousandth of what the same panel gives it from the front,
 # though its shading normals lean 15 degrees: a bounce arriving behind a shading normal keeps the face's sides
 scene = opened('leaf', (0, 0, 0))
