@@ -29,7 +29,7 @@ static const uint CUSTOM_CAMERA = 8; // A custom camera's type: its program's fi
     TOON, SELECT, PANORAMA, DISPERSION, WORLD_PATH, TRIANGLE, NOISE_EXTRA, COAT, LOOP, CARRIED, NEXT, GUIDED,
     DLSS_GUIDED, FOOTPRINT, LAMP, CLOSURES, IES, CAMERA_MEDIUM, MANIFOLD, DENSE, ROUGH_GLASS, METAL, RAY_LENGTH,
     FILM, PASSED, ROUGH_DIFFUSE, VEILED, SUBSURFACE, OCCLUSION, THIN, FOG_SKY,
-    UNSEEN, RELIEF, SHADOWLESS, DEEP, MAPPED_CASTER, SUNWARD, LAMP_POINT, LAYERED };
+    UNSEEN, RELIEF, SHADOWLESS, DEEP, MAPPED_CASTER, SUNWARD, LAMP_POINT, LAYERED, COAT_LEANS };
 // MEDIUM, CURVES, WORLD, SKY and PANORAMA no program takes: a scene's varying media, strands, world volume, world
 // sampled by its luminance and panoramic camera (CUDA's alone; its place kept, so the codes after it agree with the
 // exporter's); PHASE marks a volume's Henyey-Greenstein asymmetry, VELVET a sheen of the Sheen BSDF's Ashikhmin
@@ -602,12 +602,13 @@ bool frosted() { return used(ROUGH_GLASS); }
 bool sheeted() { return used(THIN); } // For fkThinUsed past the namespace, where the macro finds no names
 bool matte() { return used(ROUGH_DIFFUSE); } // For fkRoughDiffuseUsed
 bool relieved() { return used(RELIEF); } // For fkReliefUsed
-// For fkSheenUsed, fkVelvetUsed, fkAnisotropyUsed, fkTranslucencyUsed and fkCoatUsed
+// For fkSheenUsed, fkVelvetUsed, fkAnisotropyUsed, fkTranslucencyUsed, fkCoatUsed and fkCoatLeansUsed
 bool sheened() { return used(SHEEN); }
 bool velvety() { return used(VELVET); }
 bool brushed() { return used(ANISOTROPIC); }
 bool lucent() { return used(TRANSLUCENT); }
 bool coated() { return used(COAT); }
+bool leaned() { return used(COAT_LEANS); }
 // A caster of a mapped normal: its derivatives' code in the program of scenes with one alone (the Makefile's mapped)
 #ifdef MAPPED_CASTERS
 #define NORMALS_SLOPED used(MAPPED_CASTER)
@@ -699,6 +700,7 @@ float3 layered(float3 v, float3 n, float3 coat, float3 tint, float3 coat_normal,
         CASE(TOON) break;
         CASE(DISPERSION) break;
         CASE(COAT) break;
+        CASE(COAT_LEANS) break;
         CASE(SUBSURFACE) break;
         CASE(DENSE) break;
         CASE(ROUGH_GLASS) break;
@@ -1077,7 +1079,7 @@ Surface shade(Scene* scene, uint instance, uint triangle, float s, float t, floa
     const uint triangle = p.triangle;
     switch (code) {
     case SPECULAR: case TRANSLUCENT: case SHEEN: case ANISOTROPIC: case PHASE: case VELVET: case TOON:
-    case DISPERSION: case COAT: case CLOSURES: case LOOP: case NEXT: return; // Marks, and loops' moves
+    case DISPERSION: case COAT: case COAT_LEANS: case CLOSURES: case LOOP: case NEXT: return; // Marks, and loops' moves
     case STORE: for (int k = 0; k < 3; ++k) slopes.kept[asuint(op.value.x)][k] = slopes.d[top - 1][k]; return;
     case LOAD: for (int k = 0; k < 3; ++k) r[k] = slopes.kept[asuint(op.value.x)][k]; break;
     case PUSH: case LESS_THAN: case FLOOR: r[0] = r[1] = r[2] = zero; break;
@@ -2653,6 +2655,7 @@ export public bool fkVelvetUsed() { return fcpt.velvety(); }
 export public bool fkAnisotropyUsed() { return fcpt.brushed(); }
 export public bool fkTranslucencyUsed() { return fcpt.lucent(); }
 export public bool fkCoatUsed() { return fcpt.coated(); }
+export public bool fkCoatLeansUsed() { return fcpt.leaned(); }
 export public uint fkBlueNoiseSize() {
     const uint size = fcpt.launch.record.scene.noiseSize;
     return size != 0 ? size : 512;

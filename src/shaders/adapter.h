@@ -66,11 +66,13 @@ static __device__ __forceinline__ bool fcptRoughDiffuseUsed();
 #define FK_ROUGH_DIFFUSE fcptRoughDiffuseUsed()
 #ifndef PASS_KERNELS // The passes know no marks, their kernels then taking each as there
 static __device__ __forceinline__ bool fcptCoatUsed();
+static __device__ __forceinline__ bool fcptCoatLeansUsed();
 static __device__ __forceinline__ bool fcptSheenUsed();
 static __device__ __forceinline__ bool fcptVelvetUsed();
 static __device__ __forceinline__ bool fcptAnisotropyUsed();
 static __device__ __forceinline__ bool fcptTranslucentUsed();
 #define FK_COAT fcptCoatUsed()
+#define FK_COAT_LEANS fcptCoatLeansUsed()
 #define FK_SHEEN fcptSheenUsed()
 #define FK_VELVET fcptVelvetUsed()
 #define FK_ANISOTROPY fcptAnisotropyUsed()
