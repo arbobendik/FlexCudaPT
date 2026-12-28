@@ -4629,18 +4629,22 @@ class Flex(bpy.types.RenderEngine):
                         numpy.array([(*system.mcol_on_emitter(modifier, particle=particle, particle_no=k,
                         vcol_no=layers.find(name)), 1)]) if name in layers else None
                 # Of the render's steps in a render, children alone if any, but parents shown too
-                steps = 2 ** (settings.render_step if depsgraph.mode == 'RENDER' else settings.display_step) + 1
+                steps = 2 ** (settings.render_step if depsgraph.mode == 'RENDER' else settings.display_step) + 1 \
+                    + settings.kink_extra_steps * (settings.kink == 'SPIRAL')  # A spiral's curl, after them
                 parents, children = len(system.particles), len(system.child_particles)
-                radius = lambda n: (settings.tip_radius + (settings.root_radius - settings.tip_radius) * (1
-                    - numpy.linspace(0, 1, n)) ** (1 + settings.shape if settings.shape < 0 else 1 / (1
+                radius = lambda way: (settings.tip_radius + (settings.root_radius - settings.tip_radius) * (1
+                    - way / (way[-1] or 1)) ** (1 + settings.shape if settings.shape < 0 else 1 / (1
                     - settings.shape) if settings.shape < 1 else numpy.inf)) * settings.radius_scale / 2 * (
-                    numpy.arange(n) < n - settings.use_close_tip)  # Half its thickness by its shape, of n points
+                    numpy.arange(len(way)) < len(way) - settings.use_close_tip)  # Half its thickness by its
+                    # shape, at the way along it from its root to each of its points
                 for k in [*(range(parents) if not children or settings.use_parent_particles else ()),
                         *range(parents, parents + children)]:  # In the world of the original, moved into its space;
                     # its steps up to its own end, past which a shorter child's are the origin
                     co = numpy.array([system.co_hair(ob, particle_no=k, step=s) for s in range(steps)])
                     n = int(numpy.argmin(numpy.append(co[1:].any(1), False))) + 1
-                    paths.append(numpy.column_stack((transformed(co[:n], ob.matrix_world.inverted()), radius(n))))
+                    at = transformed(co[:n], ob.matrix_world.inverted())
+                    way = numpy.append(0, numpy.linalg.norm(numpy.diff(at, axis=0), axis=1).cumsum())
+                    paths.append(numpy.column_stack((at, radius(way))))
                     counts.append(n)
                     index.append(settings.material - 1)
                     particle = system.particles[min(k, parents - 1)]  # A child's by its number, its parent iterated past
