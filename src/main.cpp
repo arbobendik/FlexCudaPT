@@ -1390,10 +1390,22 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         if (posix_spawn(&helper, self, nullptr, nullptr, args, environ))
             helper = 0, std::filesystem::remove_all(helping); // None started (this build replaced), none left
     };
+    // Whether the card has no room for the stacks a pipeline's launch takes past those held and for so many bytes more
+    const auto lacks = [&](OptixPipeline pipeline, size_t bytes = 0) {
+        {
+            const std::lock_guard lock(stacking);
+            if (const auto at = stacks_of.find(pipeline); at != stacks_of.end() && at->second > stacks_taken)
+                bytes += at->second - stacks_taken;
+        }
+        return bytes > 0 && bytes > freeMemory() && (!reclaim() || bytes > freeMemory());
+    };
 #endif
     const auto swapNative = [&](bool asyncLink) { // The native tier once compiled: at a frame's start, or before a batch
         if (native && current == special && compiled(native->module)) { // Linked once, a kept tier already
             if (!linkReady(*native, !asyncLink)) return beginLink(*native);
+#ifndef VK_VERSION_1_0
+            if (!view.bidirectional && lacks(native->pipeline)) return; // The scene's module goes on, its stacks held
+#endif
             use(*native);
 #ifndef VK_VERSION_1_0
             trimSpecial();
@@ -1992,6 +2004,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             }
             if (compiledRegen && !waving && (done || !view.passes)) batch = std::min({REGENERATED
                 - (parted ? scene.sample % REGENERATED : 0), request.launches - launched, samples - done}); // Whole turns
+            // One a launch, as a view's first, where the card has no room for what they store beside the sums
+            if (batch > 1 && !current->regen) regenLinked(*current);
+            if (batch > 1 && lacks(current->regen, scene.regenerated ? 0 : sizeof(float4) * pixels
+                * ((1 + parted) * REGENERATED + parted + 2 * (view.settings.denoise != 0)))) batch = 1;
             timing = timing && (waving || batch > 1 || restir); // A regenerating arm timed only where it regenerates: the
             // viewport's single launches and a render's last samples run, their trial step waiting
             if (timing && waving && !trial.warm) timing = false, trial.warm = true; // The waves' first, untimed
@@ -2022,7 +2038,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #ifndef VK_VERSION_1_0
             if (scene.items && view.settings.denoise && !scene.regenAlbedo)
                 scene.regenAlbedo = zeros<float4>(pixels), scene.regenNormal = zeros<float4>(pixels);
-            if (scene.items && !current->regen) regenLinked(*current);
             if (scene.items)
                 CHECK(optixSbtRecordPackHeader(current->groups[PASSES + 5], &records[RECORD_REGEN_WALK]));
             if (scene.items && current->groups[GROUP_REGEN_SMS])
@@ -2427,7 +2442,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #endif
         if (denoise) CHECK(cuMemcpyDtoH(sums, result, shown * sizeof(float4)));
         else read_sums(sums, 0, 4 * shown);
-        if (std::lock_guard guard(stacking); true) stacks_held = stacks; // Their launches ended well
+        stacks_held = stacks_taken; // Their launches ended well, one linked and never launched no part of it
         if (!denoise && !joined) join(sums);
         else if (denoise) for (size_t i = 0; i < shown; ++i) sums[i] = {sums[i].x * done, sums[i].y * done,
             sums[i].z * done, float(done)};
