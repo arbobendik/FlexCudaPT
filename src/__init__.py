@@ -3310,11 +3310,18 @@ def boxed(ob, grown):  # Or of the grown one, generated points those of its own
     return points.ravel(), vertex, numpy.arange(n), numpy.zeros(n // 3, 'i'), normal.ravel(), \
         numpy.zeros(2 * n, 'f'), tangent, numpy.zeros((n, 4), 'f'), \
         (points - start) / (end - start) if grown else corners, ((start + end) / 2, (end - start) / 2)
-def fluid(ob, frame, lattices):  # Of a gas domain or a volume object, its name, grids' names and how a grid is read
+# Of an object in the world its name and what a volume object's density and emission are divided by: in its own Space,
+# Object, its matrix's length of (1, 1, 1) / sqrt(3), the root of the mean of its scales' squares, any way a ray goes;
+# to six digits, so that instances turned share a row
+def spanned(ob, matrix):
+    wide = (matrix.to_3x3() @ Vector((1, 1, 1))).length / math.sqrt(3) if ob.type == 'VOLUME' and ob.data.render.space \
+        == 'OBJECT' else 1
+    return ob.name, float(f'{max(wide, 1e-9):.6g}')
+def fluid(ob, own, frame, lattices):  # Of a gas domain or a volume object, spanned(), grids' names and how one is read
     if ob.type == 'VOLUME':
         ob.data.grids.load()
         # Integer grids too, which Get Named Grid reads as float
-        return {None: ob.name, 'names': [g.name for g in ob.data.grids if g.data_type in ('FLOAT', 'VECTOR_FLOAT',
+        return {None: own, 'names': [g.name for g in ob.data.grids if g.data_type in ('FLOAT', 'VECTOR_FLOAT',
             'INT')],
             'read': lambda name: volume_grid(ob, name, frame, lattices)}
     domain = next((m.domain_settings for m in ob.modifiers if m.type == 'FLUID' and m.fluid_type == 'DOMAIN'
@@ -3332,7 +3339,7 @@ def fluid(ob, frame, lattices):  # Of a gas domain or a volume object, its name,
         alpha = name == 'color' and Grid(values[3::4], size, point)
         return [Grid(values[k::4], size, point, alpha) for k in range(3)] + [alpha] if alpha \
             else [Grid(values, size, point)]
-    return {None: ob.name, 'names': ('density', 'flame', 'heat', 'temperature', 'color'), 'read': read}
+    return {None: own, 'names': ('density', 'flame', 'heat', 'temperature', 'color'), 'read': read}
 def grid(name, kind):  # Of the domain or volume shaded, its grid of that name, read once, as a float, color or alpha
     if not GRIDS or name not in GRIDS['names']: return None
     if name not in GRIDS: GRIDS[name] = GRIDS['read'](name)
@@ -3427,11 +3434,30 @@ DEFAULT_VOLUME.links = [types.SimpleNamespace(is_valid=True, is_muted=False, fro
     ('Absorption Color', 'RGBA', (0, 0, 0, 1)), ('Emission Strength', 'VALUE', 0), ('Emission Color', 'RGBA',
     (1, 1, 1, 1)), ('Blackbody Intensity', 'VALUE', 0), ('Blackbody Tint', 'RGBA', (1, 1, 1, 1)),
     ('Temperature', 'VALUE', 1000), ('Temperature Attribute', 'STRING', 'temperature')))))]
+def divided(value, by):  # A volume's density or glow by a number above 0: within the constants it is made of, the
+    # nearest where one of several factors takes it, so that its program has no step more; else, or where that would
+    # part what it shares within itself, by a step
+    value, memo = fold(value), {}
+    def within(e):  # The steps made anew and the quotient, None where no constant takes the number
+        if not isinstance(e, tuple): return 0, fold(('DIVIDE', e, by))
+        if id(e) not in memo:
+            name, *parts = e
+            inner = [*map(within, parts[:1] if name == 'DIVIDE' else parts if name in ('MULTIPLY', 'ADD', 'SUBTRACT',
+                'MINIMUM', 'MAXIMUM') else ())]
+            if name in ('MULTIPLY', 'DIVIDE'):
+                k = min(range(len(inner)), key=lambda k: inner[k][0] if inner[k] else math.inf)
+                inner = [part if i == k else (0, parts[i]) for i, part in enumerate([*inner, (0,)][:2])]
+            memo[id(e)] = (1 + sum(part[0] for part in inner), (name, *(part[1] for part in inner))) if inner and all(
+                inner) else None
+        return memo[id(e)]
+    inner = within(value)
+    return inner[1] if inner and len(walked([inner[1]])) <= len(walked([value])) else ('DIVIDE', value, by)
 def fog_of(ob, frame, lattices):  # A volume object's medium in its own points
     material = ob.material_slots[0].material if ob.material_slots else None
     output = material and material.node_tree.get_output_node('CYCLES')
-    GRIDS.update(fluid(ob, frame, lattices)), SIDE.update(volume=True)
+    GRIDS.update(fluid(ob, own := spanned(ob, ob.matrix_world), frame, lattices)), SIDE.update(volume=True)
     fog = resolve(output.inputs['Volume'] if output and output.inputs['Volume'].is_linked else DEFAULT_VOLUME)
+    if own[1] != 1: fog = [*fog]; fog[11], fog[4] = divided(fog[11], own[1]), divided(fog[4], own[1])
     GRIDS.clear(), SIDE.update(volume=False)
     return fog
 def fog_in(fog, host, ob):  # A medium of host in points of ob: p' = host^-1 ob p, generated (p' - low) / (high - low)
@@ -3483,7 +3509,7 @@ def scattering(whole, fogs):
         left = 'SUBTRACT', left, mean
     scatter = 'DIVIDE', ('MULTIPLY', scatter, total), whole[11]
     return [('ADD', ('SUBTRACT', whole[10], whole[12]), scatter), whole[11], scatter], asymmetry
-# filler: a volume object's: no surface, and the default volume where no Volume output is linked
+# filler: a volume object's, spanned()'s: no surface, and the default volume where no Volume output is linked
 def shade(material, program, filler=False):
     SIDE['reads'] = carrying(material)[0]
     output = material and material.node_tree.get_output_node('CYCLES')
@@ -3497,6 +3523,7 @@ def shade(material, program, filler=False):
     if fogs: filled = functools.reduce(added, fogs)
     SIDE['volume'] = False
     volume, glow = (filled[10:13], filled[4]) if filled else (surface[10:13], 0)
+    if filler and filler != 1 and not fogs: volume[1], glow = divided(volume[1], filler), divided(glow, filler)
     MEDIA[media_key(material)] = *volume, glow
     if len(fogs) > 1: volume, filled[16] = scattering(filled, fogs)
     # Its phase's asymmetry, marked, or FlexKernels' PHASE_SUBSURFACE of a subsurface's medium, marked too, else none
@@ -4114,7 +4141,7 @@ class Flex(bpy.types.RenderEngine):
                 numpy.array([attributed(instance)], 'u4').view('f'), numpy.array((*media[0], media[1]), 'f'),
                 numpy.array([media[2] if len(media) > 2 else 2 ** 32 - 1, 2 ** 32 - 1], 'u4').view('f')),
                 dtype='f')))  # No parent as yet
-            slots.append((i, entry[1], (ob.visible_camera, [slot.material and slot.material.name
+            slots.append((i, entry[1], (ob.visible_camera, spanned(ob, matrix), [slot.material and slot.material.name
                 for slot in ob.material_slots])))
         ops, hints, relief = [], {}, {}  # Steps of all programs; the light power hint of each by its first; those
         # whose normal a bump, a normal map or a displacement turns
@@ -4609,8 +4636,6 @@ class Flex(bpy.types.RenderEngine):
         clouds = {ob.name: ob for x in depsgraph.object_instances if (ob := x.object).type == 'VOLUME'
             and not x.is_instance and not ob.hide_render and ob.matrix_world.determinant() and not (ob.parent
             and ob.parent.instance_type in ('VERTS', 'FACES'))} if bpy.data.volumes and not (moved or shaded) else {}
-        for x in depsgraph.object_instances:  # Rows by an object's name alone, which its instances share
-            if x.is_instance: clouds.pop(x.object.name, None)
         now = scene.frame_current if frame is None else frame
         fogs_of = {name: fog_of(ob, now, lattices) for name, ob in clouds.items()} if len(clouds) > 1 else {}
         hosts = [clouds[name] for name, fog in fogs_of.items() if fog and not any(e[0] in ('OBJECT_INFO', 'INSTANCER',
@@ -4666,13 +4691,14 @@ class Flex(bpy.types.RenderEngine):
             summed = {'fogs': [fogs_of[ob.name]] * bool(fogs_of[ob.name]) + [fog_in(fogs_of[name], clouds[name], ob)
                 for name in outer]} if outer else {}
             if shaded and ob.type != 'LIGHT':  # Its rows alone, cut over its UVs as the last export's
-                SEALING['closed'] = closed(ob, ob.data)
+                SEALING['closed'], own = closed(ob, ob.data), spanned(ob, instance.matrix_world)
                 for slot in ob.material_slots:  # Of those the last export cut, not its linked duplicates'
-                    if variant(slot.material) in rows or (slot.material, ob.name) in rows \
-                        or (slot.material, ob.name) not in self.cuts: continue
-                    current.update(self.cuts[(slot.material, ob.name)], made=[])
-                    row = shaded_row(slot.material)
-                    rows[(slot.material, ob.name) if current['made'] else variant(slot.material)] = row
+                    if variant(slot.material) in rows or (slot.material, own) in rows \
+                        or (slot.material, own) not in self.cuts: continue
+                    current.update(self.cuts[(slot.material, own)], made=[])
+                    row = shaded_row(slot.material, ob.type == 'VOLUME' and own[1])
+                    rows[(slot.material, own) if current['made'] or ob.type == 'VOLUME' else variant(
+                        slot.material)] = row
                 current.clear()
                 continue
             key = ob.type != 'LIGHT' and not moved and (ob.data and ob.data.as_pointer(), ob.visible_camera,
@@ -4795,11 +4821,12 @@ class Flex(bpy.types.RenderEngine):
                             numbers[n][own] = part == 1 if full is None else full[:, c]
                 SEALING['closed'] = sealing
                 GRIDS.clear()
-                GRIDS.update({**fluid(ob, now, lattices), **summed})
+                own = *spanned(ob, instance.matrix_world), *outer
+                GRIDS.update({**fluid(ob, own, now, lattices), **summed})
                 for slot in slotted(ob):  # Of a material with units baked over this object's UVs or filling a
                     # domain's grids, its own row
                     if variant(slot.material) in rows and not (GRIDS and (slot.material or ob.type == 'VOLUME')) \
-                            or (slot.material, ob.name) in rows:
+                            or (slot.material, own) in rows:
                         continue
                     mask = numpy.isin(index, [k for k, other in enumerate(slotted(ob))
                         if other.material == slot.material])
@@ -4811,11 +4838,11 @@ class Flex(bpy.types.RenderEngine):
                     current.update(triangles=sum(slot[1] for slot in slots) + numpy.nonzero(mask)[0], uv=t, made=[],
                         scales=laid and not trivial(slot.material) and {'UV': 1, **(not moved and 0 < flat <= 1
                         and 0 <= t.min() and t.max() <= 1 and {'GENERATED': stretch(orco[mask], t)} or {})})
-                    cuts[(slot.material, ob.name)] = dict(current)
-                    row = shaded_row(slot.material, ob.type == 'VOLUME')
-                    rows[(slot.material, ob.name) if current['made'] or GRIDS else variant(slot.material)] = row
+                    cuts[(slot.material, own)] = dict(current)
+                    row = shaded_row(slot.material, ob.type == 'VOLUME' and own[1])
+                    rows[(slot.material, own) if current['made'] or GRIDS else variant(slot.material)] = row
                 current.clear()
-                shades = [rows.get((slot.material, ob.name), rows.get(variant(slot.material)))
+                shades = [rows.get((slot.material, own), rows.get(variant(slot.material)))
                     for slot in slotted(ob)] or [rows[None]]
             if ob.type == 'LIGHT':  # Lights shine down -z
                 light = ob.data
