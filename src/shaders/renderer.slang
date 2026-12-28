@@ -1849,8 +1849,14 @@ struct VkScene : IScene {
     bool hairUsed() { return used(HAIR); }
     bool dispersionUsed() { return used(DISPERSION); }
     bool lampsUsed() { return used(LAMP); }
-    bool narrowUsed() { return used(AIMED_LAMP); }
-    float lampWidth(uint index) { return used(AIMED_LAMP) ? 1 + min(scene.lamps[4 * index + 1].w, 0) : 1; }
+    bool narrowUsed() {  // As adapter.cuh's
+#ifdef BDPT_ENTRY
+        return false;
+#else
+        return used(AIMED_LAMP);
+#endif
+    }
+    float lampWidth(uint index) { return narrowUsed() ? 1 + min(scene.lamps[4 * index + 1].w, 0) : 1; }
     bool cameraMediaUsed() { return used(CAMERA_MEDIUM); }
     bool subsurfaceUsed() { return used(SUBSURFACE); }
     bool fogSkyUsed() { return used(FOG_SKY); }
