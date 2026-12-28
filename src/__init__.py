@@ -138,7 +138,7 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'FILM': None, 'PASSED': None,
     'ROUGH_DIFFUSE': lambda roughness: roughness, 'VEILED': None, 'SUBSURFACE': lambda g: g, 'OCCLUSION': None,
     'THIN': lambda k: k, 'FOG_SKY': None, 'UNSEEN': None, 'RELIEF': None,
-    'SHADOWLESS': None, 'DEEP': None, 'MAPPED_CASTER': None, 'SUNWARD': None}
+    'SHADOWLESS': None, 'DEEP': None, 'MAPPED_CASTER': None, 'SUNWARD': None, 'LAMP_POINT': None}
 NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT',
@@ -722,6 +722,7 @@ class Grid:  # A fluid domain's grid: its values, x fastest, its resolution, and
         if over: self.straight = tuple(numpy.full(3, f(numpy.append(values[over.values > 0] / over.values[over.values
             > 0], 0))) for f in (numpy.min, numpy.max))
 
+PLACED = 'POSITION', 'CAMERA_POINT', 'WINDOW', 'SHIFT', 'BUMP', 'FOOTPRINT', 'OCCLUSION'  # Steps that read the position
 READS = ('IMAGE', 'ALPHA', 'IMAGE_LINEAR', 'ALPHA_LINEAR', 'IMAGE_CUBIC', 'ALPHA_CUBIC', 'BAKED')
 # Steps affine in their operands, by which of these vary: a unit of them alone commutes with interpolating its reads
 AFFINE = {'ADD': lambda a, b: True, 'SUBTRACT': lambda a, b: True, 'MULTIPLY': lambda a, b: not (a and b),
@@ -1349,24 +1350,31 @@ def axed(expression, matrix, memo):
         return normalize(v) if mode in (2, 5) else ('ADD', v, t) if mode == 0 else v
     return mapped(expression, change, memo)
 
-# What a lamp's nodes read of the place its light comes from, as Cycles': its UV, where a picture lies: over a spot's
-# cone, a sun's disc or around a soft point light, by the direction it shines along in its object's space
+# What a lamp's nodes read of the place its light comes from, as Cycles': its point in its object's space, the normal of
+# an area light's face, of a ball or toward the point lit, and its UV, where a picture lies: over an area light's face,
+# a spot's cone, a sun's disc or around a point light; of a sun, which has no point, its UV alone
 def lamp_place(light, matrix, ball):
     if light.type == 'SUN' and not light.angle:  # A parallel sun shines its picture's middle, as Blender's does
         return {'UV': numpy.array((0.5, 0.5, 0))}
-    if light.type == 'AREA' or light.type == 'POINT' and ball: return {}  # By its point, which no node is told
-    aim = vector(*(('DOT_PRODUCT', ('INCOMING',), numpy.array(row)) for row in matrix.inverted_safe().to_3x3()))
+    aim, away = (vector(*(('DOT_PRODUCT', v, numpy.array(row)) for row in matrix.inverted_safe().to_3x3()))
+        for v in (('INCOMING',), ('SUBTRACT', ('POSITION',), numpy.array(matrix.translation))))
     z = numpy.array(matrix.to_3x3().col[2].normalized())
     own = numpy.eye(3)
-    if light.type == 'POINT':
-        x, y, up = (('DOT_PRODUCT', normalize(aim), axis) for axis in own)
+    if light.type == 'AREA':
+        size = light.size, light.size_y if light.shape in {'RECTANGLE', 'ELLIPSE'} else light.size, 1
+        uv = clamp(('ADD', 0.5, ('DIVIDE', away, numpy.array(size))))
+    elif light.type == 'POINT':
+        x, y, up = (('DOT_PRODUCT', normalize(away if ball else aim), axis) for axis in own)
         uv = vector(('ADD', 0.5, ('DIVIDE', ('ARCTAN2', x, y), -2 * math.pi)), ('SUBTRACT', 1, ('DIVIDE',
             ('ARCCOSINE', up), math.pi)), 0)
     else:
         uv = 'ADD', 0.5, ('DIVIDE', aim, ('MULTIPLY', ('DOT_PRODUCT', aim, own[2]), -2 * math.tan(light.spot_size / 2))
             if light.type == 'SPOT' else ('MULTIPLY', length(('SUBTRACT', z, ('INCOMING',))),
             -2 * math.sin(max(light.angle, SUN_MIN_ANGLE) / 4)))
-    return {'UV': ('MULTIPLY', uv, own[0] + own[1])}
+    if light.type == 'SUN': return {'UV': ('MULTIPLY', uv, own[0] + own[1])}
+    return {'UV': ('MULTIPLY', uv, own[0] + own[1]), 'OBJECT': away, 'GENERATED': away, 'NORMAL': -z
+        if light.type == 'AREA' else normalize(('SUBTRACT', ('POSITION',), numpy.array(matrix.translation)))
+        if ball else ('INCOMING',)}
 
 def mapped(expression, change, memo):  # The expression, or a surface, its parts changed where change gives a value
     if isinstance(expression, list): return [mapped(part, change, memo) for part in expression]  # (not None), each
@@ -4731,6 +4739,7 @@ class Flex(bpy.types.RenderEngine):
         suns = [sun for node in (output.id_data.nodes if output else ()) if node.type == 'TEX_SKY'  # Its skies' suns'
             and node.sky_type == 'MULTIPLE_SCATTERING' and node.sun_disc  # discs, lamps
             and (sun := scattered_sun(node, endless(output.inputs['Surface'])[4]))]
+        pointed = False  # Whether a lamp reads the point its light comes from
         swung = []  # The lamps moved whose programs hold their axis or area, whose steps go after the update of moves
         lights, lit, named = [], [], []  # Per point, spot or area light its rows, as renderer.h lists them, its
         # material and its object's full name and instance
@@ -4995,7 +5004,7 @@ class Flex(bpy.types.RenderEngine):
                 # Its nodes' transforms between object and world and the place on it by its matrix, and its object's
                 # info, which its program holds as constants; a ball of no radius takes its ray's direction for a normal
                 asked = {e[0] if e[0] != 'TRANSFORM' or e[2] < 6 else '' for e in walked([emission])}
-                axial = asked & {'OBJECT_INFO', 'TRANSFORM', 'UV'}
+                axial = asked & {'OBJECT_INFO', 'TRANSFORM', 'UV', 'OBJECT', 'GENERATED', 'NORMAL'}
                 place = lamp_place(light, instance.matrix_world, not soft and light.shadow_soft_size) if axial else {}
                 info = numpy.array(informed(instance, ob))
                 info = info[:3], info[3:6], info[6], info[7], 0, info[8]  # By output; no material's pass index
@@ -5003,6 +5012,8 @@ class Flex(bpy.types.RenderEngine):
                     lambda e: info[int(e[1])] if e[0] == 'OBJECT_INFO' else place.get(e[0]), {})
                 if isinstance(light, types.SimpleNamespace):  # A sky's sun, through the world's emission
                     emission = 'MULTIPLY', emission, light.emission
+                if light.type == 'SUN': emission = moved_to(emission, ('MULTIPLY', ('INCOMING',), -1), {}, 'POSITION')
+                pointed = pointed or any(e[0] in PLACED for e in walked([emission]))
                 shaped, unshaped = 1, emission
                 # Spot cone and area spread on the direction emitted, as Cycles'
                 if light.type == 'SPOT':
@@ -5247,7 +5258,7 @@ class Flex(bpy.types.RenderEngine):
         ops += [(CODES[name], 0, 0, 0) for name, any in (('MEDIUM', sole),
             ('CURVES', strands), ('WORLD', box), ('SKY', grid[0]), ('PANORAMA', panoramic),
             ('WORLD_PATH', world_path), ('GUIDED', self.denoising), ('DLSS_GUIDED', self.denoising == 3),
-            ('LAMP', lights), ('CAMERA_MEDIUM', media or box), ('DENSE', media or box),
+            ('LAMP', lights), ('LAMP_POINT', pointed), ('CAMERA_MEDIUM', media or box), ('DENSE', media or box),
             ('MANIFOLD', casting), ('FILM', depsgraph.scene.render.film_transparent),
             ('PASSED', depsgraph.mode == 'RENDER' and any(getattr(depsgraph.view_layer, p) for p in PASSES)),
             # An object hidden from shadow rays alone still hides a mapped sky from a glossy lobe's light sample, and a
