@@ -233,7 +233,7 @@ class Viewport:  # Stands in for the engine instance Blender creates for a viewp
     show = getattr(engine, 'show', None)
     stopped = engine.stopped
     extent = engine.extent
-    visible = ()
+    visible = [],  # Another than any scene's, of no image sequence
     upended = False  # No view drawn from a mirrored camera, as the engine's own __init__ sets it
     shared = open(os.memfd_create('flex'), 'rb', 0)
     mapped = None  # The sums' map answer() reads, as the engine's own __init__ sets it before spawning
@@ -2404,6 +2404,84 @@ def refused():
         assert exported().requests.getvalue() == before, ('an export after a refused one', name)
     scene, bpy.context.window.scene = kept, shown
 refused()
+# An image sequence is read at the file its user names at the scene's frame, by its length, start, offset and cycle, as
+# Blender's own image user gives it (0, a file there is none of, pink and named), in a data block apart from the user's
+def sequences():
+    global scene
+    kept, shown, scene = scene, bpy.context.window.scene, opened('sequences', sky=(0, 0, 0))
+    scene.camera, folder = add(bpy.data.cameras.new('sequences'), (0, 0, 2)), tempfile.TemporaryDirectory()
+    colors = (1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 0), (0, 1, 1)
+    for k, color in enumerate(colors, 1):
+        picture = bpy.data.images.new('sequences', 8, 8)
+        picture.pixels.foreach_set((*color, 1) * 64)
+        picture.filepath_raw, picture.file_format = os.path.join(folder.name, f'file{k:04d}.png'), 'PNG'
+        picture.save(), bpy.data.images.remove(picture)
+    floor = shape('sequences', lambda bm: bmesh.ops.create_grid(bm, size=1, calc_uvs=True), (0, 0, 0))
+    floor.inputs['Base Color'].default_value, floor.inputs['Emission Strength'].default_value = (0, 0, 0, 1), 1
+    floor.inputs['Specular IOR Level'].default_value = 0
+    (node := floor.id_data.nodes.new('ShaderNodeTexImage')).image = bpy.data.images.load(os.path.join(folder.name,
+        'file0001.png'))
+    floor.id_data.links.new(node.outputs['Color'], floor.inputs['Emission Color'])
+    node.image.source, user = 'SEQUENCE', node.image_user
+    user.use_auto_refresh, held = True, len(bpy.data.images)
+    for user.frame_duration, user.frame_start, user.frame_offset, user.use_cyclic, due in (
+            (5, 1, 0, False, (0, 0, 1, 2, 3, 5, 5, 5, 5)), (5, 3, 0, False, (0, 0, 0, 0, 1, 3, 4, 5, 5)),
+            (3, 1, 2, False, (2, 2, 3, 4, 5, 5, 5, 5, 5)), (3, 1, 0, True, (2, 3, 1, 2, 3, 2, 3, 1, 2)),
+            (2, 1, 0, False, (0, 0, 1, 2, 2, 2, 2, 2, 2))):
+        for frame, number in zip((-1, 0, 1, 2, 3, 5, 6, 7, 11), due):
+            scene.frame_set(frame)
+            read = [tuple(mean[:3].tolist()) for *_, mean in exported().shape[2].values()]
+            assert read == [colors[number - 1]] * (number > 0) and (number > 0) != any('missing files' in text for text
+                in module['SKIPPED']), ('sequence', user.frame_duration, user.frame_start, user.frame_offset, frame,
+                read)
+    assert len(bpy.data.images) == held and not node.image.has_data, 'a sequence read apart'
+    # A viewport reads a file once: not again as a slider or an object moves, nor as an object comes, nor at a frame of
+    # the same file; of two nodes only the one's whose file is another; and again once the file is written anew
+    beside, reads, load = floor.id_data.nodes.new('ShaderNodeTexImage'), [], module['Frame'].load
+    beside.image, beside.image_user.frame_duration, beside.image_user.use_auto_refresh = node.image, 5, True
+    floor.id_data.links.new(beside.outputs['Color'], floor.inputs['Base Color'])
+    module['Frame'].load = lambda self: (reads.append(self.key[1]), load(self))[1]
+    kept_view = types.SimpleNamespace(visible=(), requests=io.BytesIO(), denoising=0, manifold=0)
+    kept_view.start = lambda *given: Viewport.engine.start(kept_view, *given)
+    def told(change):  # The numbers read as it changes
+        reads.clear(), updating(pipe := lambda _, graph: kept_view.start(graph, True), change)
+        kept_view.start(bpy.context.evaluated_depsgraph_get(), True)  # As a view asks at a new frame, told of nothing
+        return sorted(reads)
+    scene.frame_set(1)
+    for change, due in ((lambda: None, [1]), (lambda: setattr(floor.inputs['Roughness'], 'default_value', 0.3), []),
+            (lambda: setattr(bpy.data.objects['sequences'].location, 'x', 0.1), []), (lambda: plane('beside', 3), []),
+            (lambda: scene.frame_set(2), [2]), (lambda: scene.frame_set(3), [3]), (lambda: (shutil.copyfile(
+            os.path.join(folder.name, 'file0005.png'), os.path.join(folder.name, 'file0003.png')), setattr(
+            floor.inputs['Roughness'], 'default_value', 0.4)), [3])):
+        assert (read := told(change)) == due, ('files read', due, read)
+    picture, = (picture for picture, _ in kept_view.shape[2] if picture.key[1] == 3)  # Now of the fifth's color, its
+    # pixels at hand once a render freed them
+    module['freed'](), picture.pixels.foreach_get(pixels := numpy.empty(len(picture.pixels), 'f'))
+    assert numpy.array_equal(pixels, (*colors[4], 1) * 64), ('a picture freed', pixels[:4])
+    module['Frame'].load = load
+    floor.id_data.nodes.remove(beside)
+    # Drawn: an animation, a still and a viewport, which takes a new frame without an update from Blender, as it reports
+    # none, but not where the image isn't refreshed by itself, as Blender's
+    scene.flex_samples, scene.frame_end = 4, 3
+    near = lambda image, number: numpy.allclose(image[..., :3], colors[number - 1], atol=0.01)
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        bpy.ops.render.render(animation=True, scene=scene.name)
+        film = [numpy.array(bpy.data.images.load(scene.render.frame_path(frame=k), check_existing=False).pixels
+            ).reshape(-1, 4) for k in (1, 2, 3)]
+        scene.frame_set(2)
+        view, still = Viewport(), render()
+        view.view_update = lambda context, update: update and Viewport.engine.view_update(view, context, update)
+        user.frame_duration, drawn = 5, []
+        for frame, user.use_auto_refresh, told in ((1, True, True), (3, True, False), (4, True, False),
+                (4, False, True), (5, False, False)):  # That setting's change it does report
+            scene.frame_set(frame)
+            drawn.append(view_of(view, bpy.context.evaluated_depsgraph_get() if told else None))
+        user.frame_duration, user.use_auto_refresh = 2, True
+        assert all(map(near, (*film, still, *drawn), (1, 2, 2, 2, 1, 5, 4, 4, 4))), ('sequence drawn',
+            preferences.device, [image[..., :3].mean((*range(image.ndim - 1),)) for image in (*film, still, *drawn)])
+    scene, bpy.context.window.scene, preferences.device = kept, shown, device
+    folder.cleanup()
+sequences()
 displaced = bpy.data.materials.new('displaced')
 nodes, links = displaced.node_tree.nodes, displaced.node_tree.links
 height, displacement = nodes.new('ShaderNodeTexNoise'), nodes.new('ShaderNodeDisplacement')
