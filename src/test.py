@@ -15024,3 +15024,91 @@ def mixed_metal():
             assert abs(whole / halves - 1).max() < 0.004, ('mixed metal', *row, whole, halves)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 mixed_metal()
+# Volume objects one wholly within another add up where both lie, as light meets each: a medium that takes red alone
+# round one that takes the rest, three in a chain, and one turned, of coarser voxels, in another. Before a white world,
+# from above and from the middle, by a sun's shadow, and by a lamp in the middle, by paths and by Bidirectional's light
+# paths, over the light where nothing stands. Due: exp(-the sum of each one's density times its length), a grid reaching
+# 0.875 of a voxel past its ends, within 1 %, 2 % by the lamp. And three that scatter, each with its own color and
+# phase, lit by a lamp aside: due by a count without Flex, 0.1 % off, within 2 %
+def volumes_nested():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene, failed = opened('volumes nested', (1, 1, 1)), []
+    scene.flex_restir, scene.flex_denoise = False, False
+    def fog(x, half, density, color=(0, 0, 0), phase=None, voxels=64, turned=(0, 0, 0)):  # Absorbs alone of no phase
+        made, data = bpy.data.materials.new('nested'), bpy.data.volumes.new('nested')
+        nodes, links = made.node_tree.nodes, made.node_tree.links
+        nodes.remove(nodes['Principled BSDF'])
+        fill, grid, scaled = (nodes.new('ShaderNode' + kind) for kind in (
+            'VolumeAbsorption' if phase is None else 'VolumeScatter', 'Attribute', 'Math'))
+        fill.inputs['Color'].default_value, grid.attribute_name = (*color, 1), 'density'
+        if phase is not None: fill.inputs['Anisotropy'].default_value = phase
+        scaled.operation, scaled.inputs[1].default_value = 'MULTIPLY', density
+        links.new(grid.outputs['Fac'], scaled.inputs[0]), links.new(scaled.outputs[0], fill.inputs['Density'])
+        links.new(fill.outputs[0], nodes['Material Output'].inputs['Volume'])
+        group = bpy.data.node_groups.new('nested', 'GeometryNodeTree')
+        group.interface.new_socket('Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+        cube, dressed = group.nodes.new('GeometryNodeVolumeCube'), group.nodes.new('GeometryNodeSetMaterial')
+        cube.inputs['Min'].default_value, cube.inputs['Max'].default_value = [-h for h in half], half
+        for axis in 'XYZ': cube.inputs['Resolution ' + axis].default_value = voxels
+        dressed.inputs['Material'].default_value = made
+        group.links.new(cube.outputs[0], dressed.inputs['Geometry'])
+        group.links.new(dressed.outputs[0], group.nodes.new('NodeGroupOutput').inputs[0])
+        (ob := add(data, (x, 0, 2), turned)).modifiers.new('nested', 'NODES').node_group = group
+        return ob
+    fog(6, (1, 1, 1), 1, (0, 1, 1)), fog(6, (0.5, 0.5, 0.5), 2, (1, 0, 0))
+    for half, density in (2, 0.15), (1, 0.3), (0.5, 0.6): fog(12, (half,) * 3, density)
+    fog(18, (1, 1, 1), 0.5), fog(18, (0.4, 0.7, 0.4), 1, voxels=32, turned=(math.pi / 2, 0, 0.6))  # Its y upright
+    scattering = [fog(24, *given) for given in (((1.3, 0.4, 0.4), 0.8, (0.9, 0.5, 0.2), 0.8), ((0.7, 0.3, 0.3), 1.2,
+        (0.2, 0.6, 0.9), -0.6), ((0.3, 0.2, 0.2), 2, (0.7, 0.7, 0.3), 0.3))]
+    fine, coarse = 1 + 0.875 / 63, 1 + 0.875 / 31
+    cases = ('red in the rest', numpy.exp([-2 * fine] * 3)), ('a chain of three', numpy.exp([-1.8 * fine] * 3)), (
+        'a turned one', numpy.exp([-fine - 1.4 * coarse] * 3))
+    scene.camera = add(bpy.data.cameras.new('volumes nested'), (0, 0, 0))
+    sun = add(bpy.data.lights.new('nested sun', 'SUN'), (0, 0, 9))
+    lamp = add(bpy.data.lights.new('nested lamp', 'POINT'), (0, 0, 0))
+    sun.data.energy, sun.data.angle, lamp.data.shadow_soft_size, scene.camera.data.clip_end = 3, 0, 0.05, 200
+    floor = shape('nested floor', lambda bm: bmesh.ops.create_grid(bm, size=36), (12, 0, -1))
+    floor.inputs['Base Color'].default_value, floor.inputs['Specular IOR Level'].default_value = (0.8,) * 3 + (1,), 0
+    floor, sky, view = bpy.data.objects['nested floor'], scene.world.node_tree.nodes['Background'], scene.camera.data
+    def seen_at(x, height):
+        scene.camera.location = x, 0, height
+        return render().mean((0, 1))
+    def judged(name, seen, due, within=0.01):  # By color
+        for color, a, b in zip('RGB', seen, due):
+            print('OVERLAP', preferences.device, name, color, 'seen', a, 'due', b, flush=True)
+            if not abs(a / b - 1) < within: failed.append((preferences.device, name, color, a, b))
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        view.type, view.ortho_scale, view.clip_start, scene.flex_light_paths = 'ORTHO', 0.2, 0.001, False
+        scene.flex_samples, scene.cycles.max_bounces, scene.camera.rotation_euler.x = 512, 1, 0
+        for ob in (floor, sun, lamp, *scattering): ob.hide_render = True
+        sky.inputs['Strength'].default_value = 1
+        for k, (name, due) in enumerate(cases):
+            judged(f'{name} before the world', seen_at(6 * k + 6, 9), due)
+            judged(f'{name} from within', seen_at(6 * k + 6, 2), due ** 0.5)
+        sky.inputs['Strength'].default_value, floor.hide_render, sun.hide_render = 0, False, False
+        bare = seen_at(0, -0.5)
+        for k, (name, due) in enumerate(cases): judged(f'{name} by a sun', seen_at(6 * k + 6, -0.5) / bare, due)
+        view.type, view.angle, sun.hide_render, lamp.hide_render, lamp.data.energy = 'PERSP', 0.2, True, False, 100
+        for scene.flex_light_paths in (False, True):
+            lit = []
+            for x in 0, 6, 12, 18:
+                lamp.location = x, 0, 2
+                lit.append(seen_at(x, -0.2))
+            for (name, due), light in zip(cases, lit[1:]):
+                judged(f"{name}, a lamp within by {'Bidirectional' if scene.flex_light_paths else 'paths'}",
+                    light / lit[0], due ** 0.5, 0.02)
+        floor.hide_render = True
+        for ob in scattering: ob.hide_render = False
+        lamp.location, lamp.data.energy, view.angle = (24, -6, 2), 1000, 2 * math.atan(1.3 / 40)
+        scene.camera.location, scene.camera.rotation_euler.x = (24, 20 * math.sqrt(3), 22), -math.pi / 3
+        scene.flex_samples, scene.cycles.max_bounces = 4096, 16
+        for scene.flex_light_paths in (False, True):  # Columns where two lie, then all three
+            lit = render()
+            for name, columns, due in ('two', [*range(17, 22), *range(42, 47)], (0.067892, 0.040112, 0.023439)), (
+                    'three', range(27, 37), (0.075983, 0.050513, 0.029838)):
+                judged(f"{name} that scatter by {'Bidirectional' if scene.flex_light_paths else 'paths'}",
+                    lit[:, columns].mean((0, 1)), due, 0.02)
+    assert not failed, ('volumes overlap', failed)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+volumes_nested()
