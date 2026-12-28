@@ -12990,8 +12990,10 @@ endless_fog()
 
 # A viewport's world fog ends as far out as its value now asks, not as the first did: from the origin, fog of a density
 # d reaches the 32 depths past which light is cut, 32 / d away, and less than half as far again, its next steps; thinner
-# or denser it is exported whole, as by a viewport anew, bit for bit, as one that begins to glow and is tracked by its
-# cells then, ends or begins; a color whose least channel stays, by which the light reaches furthest, sends steps alone
+# or denser its box alone goes before the steps, the one a viewport anew has, whose picture it draws bit for bit on both
+# backends: a dark fog with a lamp in it, past which a box too near lets the sky through; one that begins to glow and is
+# tracked by its cells then, ends or begins is exported whole; a color whose least channel stays, by which the light
+# reaches furthest, sends steps alone
 def fog_changed():
     global scene
     scene = opened('fog changed')
@@ -13012,18 +13014,36 @@ def fog_changed():
         bpy.context.view_layer.update()
         exporter.start(updated(depsgraph, scene.world, is_updated_transform=False, is_updated_shading=True))
         return exporter.requests.getvalue()
-    def depths(): return density.default_value / 32 * exporter.volumes[-2 ** 31][0].ray_cast((0, 0, 0), (1, 0, 0))[3]
+    walls = lambda exporter: [exporter.volumes[-2 ** 31][0].ray_cast((0, 0, 0), [sign * (i == k) for i in range(3)])[3]
+        for sign in (1, -1) for k in range(3)]
+    def moved():  # The box's twelve triangles, 67 floats each, and its info and rows, no lamps, then the steps
+        piped, due = sent(), walls(exported())
+        box = numpy.frombuffer(piped, 'f', 108, 16).reshape(-1, 3)
+        return piped[:8] == struct.pack('<2I', flex.UPDATE, 1) and piped[3396:3400] == struct.pack('<I', flex.STEPS) \
+            and walls(exporter) == due and numpy.allclose([*box.max(0), *-box.min(0)], due)
+    depths = lambda: density.default_value / 32 * walls(exporter)[0]
     assert 1 <= depths() < 1.5, ('fog as exported', depths())
     for density.default_value in (0.001, 0.2, 0.01):
-        piped = sent()
-        assert 1 <= depths() < 1.5 and piped == exported().requests.getvalue(), ('fog changed', depths())
+        assert moved() and 1 <= depths() < 1.5, ('fog changed', depths())
     color.default_value = 0.5, 0.7, 1, 1
-    assert sent() == exported().requests.getvalue(), 'fog of a darker color'
+    assert moved(), 'fog of a darker color'
     color.default_value = 1, 0.5, 0.5, 1
     assert sent()[:4] == struct.pack('<I', flex.STEPS), 'fog of a color as far'
     for value in (glow, density):
         for value.default_value in ((0.2, 0) if value == glow else (0, 0.01)):
             assert sent() == exported().requests.getvalue(), ('fog begun or ended', value.name, value.default_value)
+    scene.flex_samples, scene.flex_denoise, color.default_value = 16, False, (0.3, 0.3, 0.3, 1)
+    lamp = add(bpy.data.lights.new('fog changed', 'POINT'), (0.5, 0, 2)).data
+    lamp.energy = 100
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        density.default_value = 0.01
+        view_of(held := Viewport(), bpy.context.evaluated_depsgraph_get())
+        for density.default_value in (0.001, 0.2):
+            seen, anew = (view_of(viewport, update()) for viewport, update in ((held, lambda: edited(scene.world)),
+                (Viewport(), bpy.context.evaluated_depsgraph_get)))
+            assert numpy.array_equal(seen, anew), ('fog drawn', preferences.device, density.default_value, float(
+                abs(seen - anew).max()))
+    preferences.device = 'OPTIX'
 fog_changed()
 
 # White balls one in the other, half translucent and half transparent, under a white sky send on all they get: 1. Every

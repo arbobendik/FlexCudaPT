@@ -5130,6 +5130,7 @@ class Flex(bpy.types.RenderEngine):
             rest = numpy.reshape(corners[bool(near):], (-1, 3))
             extents = numpy.min(rest, 0, initial=numpy.inf), numpy.max(rest, 0, initial=-numpy.inf), \
                 numpy.min(corners, 0), numpy.max(corners, 0)
+        resized = False  # Whether a value moved the walls of the box of a constant fog, which go before the steps
         if box:  # A margin past all it holds, out to where its fog ends, which another extinction moves; a value may
             # turn its medium's kind too, from constant to emitting
             if shaded and not self.held: return self.start(depsgraph, keeping, frame)  # None as exported
@@ -5138,9 +5139,10 @@ class Flex(bpy.types.RenderEngine):
             low, high = fog_box(thinned, low - margin, high + margin)
             boxes = dict.fromkeys(('POSITION', 'OBJECT', 'GENERATED'), (low, high))
             kind = medium(box, boxes)
-            if shaded and self.fog != (*low, *high, kind): return self.start(depsgraph, keeping, frame)
+            resized = shaded and self.fog != (*low, *high, kind)
+            if resized and (kind or self.fog[-1]): return self.start(depsgraph, keeping, frame)
             self.fog = *low, *high, kind
-        if box and not shaded:  # Its triangles in the world, generated points over it
+        if box and (resized or not shaded):  # Its triangles in the world, generated points over it
             cube = bmesh.new()
             bmesh.ops.create_cube(cube, size=1, matrix=Matrix.LocRotScale(Vector((low + high) / 2), None,
                 Vector(high - low)))
@@ -5163,30 +5165,33 @@ class Flex(bpy.types.RenderEngine):
                 column.append(array)
             ob = types.SimpleNamespace(name=box.name, type='MESH', visible_camera=True, visible_shadow=True,
                 color=(1, 1, 1, 1), pass_index=0, material_slots=[types.SimpleNamespace(material=box)])
-            materials.append(tabled([rows[box]], ob)[index])
+            if not shaded: materials.append(tabled([rows[box]], ob)[index])
             volumes[i] = BVHTree.FromPolygons(positions.reshape(-1, 3).tolist(),
                 numpy.arange(len(positions) * 3).reshape(-1, 3).tolist()), 0
             record(i, types.SimpleNamespace(is_instance=False, matrix_world=Matrix.Identity(4)), ob, entry, media)
         # Update on stdin: slot count; per slot its first triangle and triangle count, then its arrays as in a scene, its
         # object's info and its transform's rows and adjugate; then the lamps moved: their count, each its number, rows
-        if moved:
-            if varying or not all(self.slots.get(i, ())[1:] == (count, key) for i, count, key in slots) or holds and \
-                    not all(map(numpy.array_equal, extents[2:], self.held[2:])):  # Or the world's box is another
-                return self.start(depsgraph, keeping, frame)
+        def pipe(moves):
             self.volumes.update(volumes)
-            if not set(named) <= set(self.named): return self.start(depsgraph, keeping, frame)  # A new lamp
-            moves = {self.named.index(key): lights[4 * k:4 * k + 4] for k, key in enumerate(named)}  # By number
             faced = [k for k, slot in enumerate(slots) if slot[1]]  # One without triangles has the next one's number
             self.requests.writelines((struct.pack('<2I', UPDATE, len(faced)), *(array for k in faced for array in (
                 struct.pack('<2I', self.slots[slots[k][0]][0], len(columns[0][k + 1])),
                 *(column[k + 1].astype('f') for column in columns[:8]), instances[k][3][21:40].astype('f'),
                 instances[k][3][:21].astype('f'))), struct.pack('<I', len(moves)),
                 *(struct.pack('<I', j) + numpy.array(rows, 'f').tobytes() for j, rows in moves.items())))
+        if moved:
+            if varying or not all(self.slots.get(i, ())[1:] == (count, key) for i, count, key in slots) or holds and \
+                    not all(map(numpy.array_equal, extents[2:], self.held[2:])):  # Or the world's box is another
+                return self.start(depsgraph, keeping, frame)
+            if not set(named) <= set(self.named): return self.start(depsgraph, keeping, frame)  # A new lamp
+            moves = {self.named.index(key): lights[4 * k:4 * k + 4] for k, key in enumerate(named)}  # By number
+            pipe(moves)
             for j, rows in moves.items(): self.lights[4 * j:4 * j + 4] = rows
             self.visible, self.held = visible, extents
             if retags or swung: self.start(telling(depsgraph, [*retags, *swung]), keeping, frame)
             return
         if shaded and lights != self.lights: return self.start(depsgraph, keeping, frame)  # Lights anew
+        if resized: pipe({})
         surface = endless(output.inputs['Surface']) if output else BLACK
         # The grid the world bakes over: its largest Environment Texture's, else 1024 x 512; none where its emission is
         # the same every way or its light is not sampled
