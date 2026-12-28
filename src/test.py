@@ -11489,7 +11489,8 @@ with tempfile.TemporaryDirectory() as natives:
         'bidirectional programs of its own', halves)
     # A scene with a coat or a sheen is drawn bidirectionally by the built-in programs alone, as its own stop with error
     # 700 (D173): three renders of one renderer under a lamp, any helper awaited, whole and alike but for noise. It
-    # doesn't see a set left in the cache by an earlier version, nor its last view's note: making one means that stop
+    # doesn't see a set left in the cache by an earlier version, nor its last view's note: making one means that stop.
+    # Nor a scene stopped by its surface's bytes alone, as a mix of shaders with a specular tint, which none saw stop
     scene = opened('coated', (0, 0, 0))
     scene.camera = add(bpy.data.cameras.new('coated'), (0, 0, 4))
     scene.flex_denoise, scene.flex_restir, scene.flex_light_paths = False, False, True
