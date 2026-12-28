@@ -1281,6 +1281,8 @@ def axed(expression, matrix, memo):
 # What a lamp's nodes read of the place its light comes from, as Cycles': its UV, where a picture lies: over a spot's
 # cone, a sun's disc or around a soft point light, by the direction it shines along in its object's space
 def lamp_place(light, matrix, ball):
+    if light.type == 'SUN' and not light.angle:  # A parallel sun shines its picture's middle, as Blender's does
+        return {'UV': numpy.array((0.5, 0.5, 0))}
     if light.type == 'AREA' or light.type == 'POINT' and ball: return {}  # By its point, which no node is told
     aim = vector(*(('DOT_PRODUCT', ('INCOMING',), numpy.array(row)) for row in matrix.inverted_safe().to_3x3()))
     z = numpy.array(matrix.to_3x3().col[2].normalized())
