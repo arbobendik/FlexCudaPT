@@ -127,7 +127,8 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
         + k * dot(k, v) * (1 - numpy.cos(a)), 'EQUIRECTANGULAR': equirectangular, 'MIRROR_BALL': mirror_ball,
     **dict.fromkeys(('POSITION', 'INCOMING', 'BACKFACING', 'DIELECTRIC', 'LIGHT_PATH', 'WHITE_NOISE', 'VORONOI',
     'MAGIC', 'BRICK', 'OBJECT', 'VERTEX_COLOR', 'VERTEX_ALPHA', 'OBJECT_INFO', 'CAMERA_POINT', 'WINDOW',
-    'TRANSFORM', 'BOX', 'SHIFT', 'SHIFTED', 'BUMP', 'STORE', 'LOAD', 'ANIMATED', 'BAKED')),
+    'TRANSFORM', 'BOX', 'SHIFT', 'SHIFTED', 'BUMP')), 'MIXED_METAL': lambda metallic: metallic,
+    **dict.fromkeys(('LOAD', 'ANIMATED', 'BAKED')),
     'SPECULAR': lambda tint: tint, 'TRANSLUCENT': lambda color: color, 'SHEEN': lambda color: color, 'INSTANCER': None,
     'ANISOTROPIC': lambda anisotropy: anisotropy, 'MEDIUM': None, 'CURVES': None, 'HAIR_INFO': None,
     'HAIR': lambda level: level, 'PHASE': lambda g: g, 'WORLD': None, 'GRID': None, 'VELVET': lambda v: v,
@@ -143,7 +144,7 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
 NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT',
-    'DENSE', 'ROUGH_GLASS', 'METAL', 'RAY_LENGTH', 'SUBSURFACE', 'ROUGH_DIFFUSE', 'THIN')
+    'DENSE', 'ROUGH_GLASS', 'METAL', 'RAY_LENGTH', 'SUBSURFACE', 'ROUGH_DIFFUSE', 'THIN', 'MIXED_METAL')
 # Light Path's length, bounces and transparent passes, marked, as straight passes only then are told from bounces; and
 # those bounces by an output no node has, as a lamp's or the world's limit asks them: bidirectional tracing, which holds
 # light to its limit itself, tells that read from a node's
@@ -1522,8 +1523,7 @@ def deep(ops):  # Whether a program of the steps, ended by END each, puts more o
     net[own] = (words[own] & IMMEDIATE != 0).astype(int) + (words[own] & FROM != 0) - 1
     held = numpy.append(0, numpy.cumsum(net))
     begun = numpy.maximum.accumulate(numpy.where(numpy.append(True, codes == 0), numpy.arange(len(held)), 0))
-    slots = numpy.where(words & KEEP, words >> 13 & 31, numpy.where(numpy.isin(codes, (CODES['STORE'], CODES['LOAD'])),
-        texels, 0))
+    slots = numpy.where(words & KEEP, words >> 13 & 31, numpy.where(codes == CODES['LOAD'], texels, 0))
     return bool((held - held[begun]).max() > SHALLOW[0] or slots.max() >= SHALLOW[1])
 
 def fold(expression, memo=None):  # The expression with its operations on constants alone computed, as the shader would
@@ -3670,6 +3670,11 @@ def shade(material, program, filler=False):
     if len(mixed) > 1 and not any(len(part) > 20 and part[20] for _, part, _ in mixed) and lone(0) and lone(1):
         mixed, attribute[0] = (), met(attribute[0], 0)
     prefix, shut = [], True  # Shut: every closure opaque, a shadow ray then passing none of the mix
+    # Under coats of a mean weight of 0.1 FlexKernels weighs a mix's metal as it does alone, by the facet drawn
+    summed = lambda values: functools.reduce(lambda a, b: ('ADD', a, b), values, 0)
+    coats = fold(('SUBTRACT', summed(('MULTIPLY', weight, part[19][9] if len(part) > 19 and part[19] else 0)
+        for weight, part, _ in mixed), ('MULTIPLY', 0.1, summed(weight for weight, *_ in mixed))))
+    viewed = isinstance(coats, tuple) or not numpy.all(coats >= 0)
     for weight, part, alpha in mixed if len(mixed) > 1 else ():
         parts = composed(displaced(part))[1]
         # Its normal not shaded: its slot keeps its material and weight, the walk bends it by the row's. Its other
@@ -3680,7 +3685,7 @@ def shade(material, program, filler=False):
             if e[0] in READS and expression_key(e, memo) in normal: unfiltered(e, set())
         parts[0] = ('NORMAL',)
         reads = [*parts, alpha]
-        closure = program(program(parts, reads, emitted=False), reads, cut=False)
+        closure = program(program(parts, reads, emitted=False), reads, cut=False, mixed=viewed)
         shut = shut and bool(closure[2] & 1)
         prefix.append((CODES['CLOSURES'], closure[1], program([*BLACK[:4], weight, *BLACK[5:]])[1], len(mixed)))
     whole = attribute[:]  # Covering whole, its closures' Alphas in their weights
@@ -4532,9 +4537,9 @@ class Flex(bpy.types.RenderEngine):
             return 'BUMP', bake(normal, memo), height, first, second, bake(factors, memo)
         # Counted, then emitted keeping what it uses again, its colors associated as in the surface reads, its units
         manifold = getattr(self, 'manifold', 0)  # Bound as a plain int so program()'s closure never keeps self alive
-        def program(surface, reads=None, cut=not moved, emitted=True, prefix=(), shut=True):  # baked, but in an update
-            # of moves: its bakes the last's; with emitted false only cut; prefix the steps it starts with, shut where
-            # its closures are all opaque
+        def program(surface, reads=None, cut=not moved, emitted=True, prefix=(), shut=True, mixed=False):  # baked, but
+            # in an update of moves: its bakes the last's; with emitted false only cut; prefix the steps it starts with,
+            # shut where its closures are all opaque; mixed one of a mix, whose metal FlexKernels weighs by the view
             surface = [skied(attribute, memo) for memo in [{}] for attribute in surface]  # Skies' chains read once
             surface, alpha, uses, slots, keyed = fold(surface), set(alpha_reads(reads or surface)), {}, {}, {}
             derived.update(differentiated(surface))
@@ -4561,6 +4566,8 @@ class Flex(bpy.types.RenderEngine):
             if nonzero(surface[3]) and (nonzero(surface[5]) and bends
                     or nonzero(surface[2]) and has(16, 'ANISOTROPIC')):
                 surface = [*surface[:5], ('ROUGH_GLASS', surface[5]), *surface[6:]]
+            if mixed and (isinstance(surface[2], tuple) or numpy.all(surface[2] >= 1)):  # Whole, or where painted so
+                surface = [*surface[:2], ('MIXED_METAL', surface[2]), *surface[3:]]
             if nonzero(surface[2]): surface = [*surface[:2], ('METAL', surface[2]), *surface[3:]]
             # Its translucent color, sheen and anisotropy only marked: scenes without them run programs that compile
             # them out
