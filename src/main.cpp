@@ -1887,6 +1887,21 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
 #else
         const size_t shifting = std::max<size_t>(pixels / 64, 1) * 64;
 #endif
+        // A denoised bidirectional view's launch has three quarters of the image's rows, by whole tiles, whose first third
+        // walk a second pixel each: begun first, they end long before the last. Others a thread a pixel, as the denoiser's
+        // seen tells a thread's pixel
+#ifndef VK_VERSION_1_0
+        const unsigned rows = view.bidirectional && view.settings.denoise ? std::min(view.height,
+            (view.height * 3 / 4 + 7) / 8 * 8) : view.height;
+#else
+        const unsigned rows = view.height;
+#endif
+        const auto slotted = [&](size_t threads) { // Closure slots for so many threads
+            if (threads * scene.closureCount <= closureSlots) return;
+            if (scene.closures) release((CUdeviceptr)scene.closures);
+            closureSlots = threads * scene.closureCount;
+            scene.closures = (ClosureSlot*)allocate(closureSlots * sizeof(ClosureSlot));
+        };
         // A bidirectional launch's light paths' vertices in a second slot each, for the pixels of the tiles that have them
         size_t lights = view.bidirectional ? pixels : 0;
 #ifndef VK_VERSION_1_0
@@ -1895,17 +1910,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             lights = size_t(asked ? std::min((asked + 63) / 64, tiles) : tiles) * 64;
         }
 #endif
-        const size_t threads = std::max(pixels * *std::max_element(depths, depths + PASSES),
+        const size_t threads = std::max(size_t(view.width) * rows * *std::max_element(depths, depths + PASSES),
             shifting * size_t(restir != 0)) + lights;
         const unsigned samples = reused ? request.reuse : request.samples;
         const auto tracing = [&] { return done < samples || (persist && !reused && scene.sample - done < WARMUP); };
         // Skip growing or reallocating closures on a denoise-1 request that has no samples left to trace
-        if (scene.closureCount && threads * scene.closureCount > closureSlots
-            && (view.settings.denoise != 1 || tracing())) {
-            if (scene.closures) release((CUdeviceptr)scene.closures);
-            closureSlots = threads * scene.closureCount;
-            scene.closures = (ClosureSlot*)allocate(closureSlots * sizeof(ClosureSlot));
-        }
+        if (view.settings.denoise != 1 || tracing()) slotted(threads);
         scene.anchor = (const Scene*)(table + offsetof(Record, data));
 #ifdef DLSS
         if (view.settings.denoise == 3) { // A DLSS frame of each request: its samples alone, at its offset
@@ -2136,6 +2146,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             const bool kept = temporal || (done + 1 == samples && request.persist != 3);
             if (kept) loadKept(scene, reservoirs);
             if (temporal) loadTemporal(scene, reservoirs);
+            const bool bidirectional = view.bidirectional && bidirectionalModule(*current);
+            if (view.bidirectional && !bidirectional) slotted(pixels); // Path traced then, a thread a pixel
             Scene framed = scene;
             if (temporal) framed.temporal = scene.temporal, framed.temporalHead = scene.temporalHead,
                 framed.temporalBounces = scene.temporalBounces;
@@ -2162,7 +2174,6 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 = records[RECORD_REGEN_RAYGEN].data.guiding = view.settings.denoise != 0 && !warm;
             records[PASS_INITIAL + 1].data.threshold = walk[0].data.threshold = walk[3].data.threshold
                 = records[RECORD_REGEN_RAYGEN].data.threshold = telling;
-            const bool bidirectional = view.bidirectional && bidirectionalModule(*current);
             if (bidirectional) { // Its module's raygen on the scene of the frame
                 records[RECORD_BIDIRECTIONAL].data = framed;
                 // Its camera paths sum the guides
@@ -2202,7 +2213,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                         .callablesRecordStrideInBytes = sizeof(Record), .callablesRecordCount = b.apart ? 8u : 7u};
                     // The native half of a caster's mapped normal knows tiles, unlike the built-in one: told of none
                     CHECK(launchFitting(b.pipeline, nullptr, launch, current->regenPtx.empty() ? offsetof(Params, left)
-                        : launchSize, &own, view.width, view.height, 1));
+                        : launchSize, &own, view.width, rows, 1));
                     continue;
                 }
 #ifndef VK_VERSION_1_0

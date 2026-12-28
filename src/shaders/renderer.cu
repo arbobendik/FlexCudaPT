@@ -2068,7 +2068,11 @@ extern "C" __device__ float3 __direct_callable__bdpt_joined(Param<0, decltype(bd
 }
 #endif
 extern "C" __device__ void __direct_callable__bdpt(uint3 index) { bdpt_hook(index); }
-extern "C" __global__ void __raygen__bdpt() { optixDirectCall<void, uint3>(0, optixGetLaunchIndex()); }
+extern "C" __global__ void __raygen__bdpt() { // A pixel, then in a launch of fewer rows than the image that so many below
+    const unsigned height = ((const Scene*)optixGetSbtDataPointer())->height;
+    for (uint3 at = optixGetLaunchIndex(); at.y < height; at.y += optixGetLaunchDimensions().y)
+        optixDirectCall<void, uint3>(0, at);
+}
 #else
 // A regenerating launch's initial pass, which takes its further paths, and its first walks, the walk's instance that
 // regenerates: the regenerating module's alone

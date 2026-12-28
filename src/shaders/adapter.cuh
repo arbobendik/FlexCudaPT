@@ -301,6 +301,8 @@ static __device__ float* clearSamples() { // A transparent film's, a pixel each 
 static __device__ unsigned guided() { // The pixel the initial pass's thread walks
 #ifdef REGEN_MODULE
     return hookScene().seen[threadIndex()];
+#elif defined(BDPT_MODULE) // Its second one's too, which only a launch that guides has (main.cpp)
+    return used(GUIDED) && hookScene().guiding ? hookScene().seen[threadIndex()] : threadIndex();
 #else
     return guideSlot();
 #endif
@@ -385,9 +387,10 @@ static __device__ unsigned closureSlots() {
 // path's vertex keeps its own meanwhile: by its tile's rank for the pixels that have light paths alone, else the thread's
 static __device__ unsigned lightSlots() {
     const Scene& scene = hookScene();
-    const uint3 i = optixGetLaunchIndex(), n = optixGetLaunchDimensions();
-    return (n.x * n.y + (scene.settings.paths > 1 ? i.y * n.x + i.x
-        : bdpt_rank_hook(make_uint2(i.x, i.y), fcptFrame()) * 64 + i.y % 8 * 8 + i.x % 8)) * scene.closureCount;
+    const uint3 n = optixGetLaunchDimensions();
+    const unsigned i = guided(), x = i % scene.width, y = i / scene.width;
+    return (n.x * n.y + (scene.settings.paths > 1 ? threadIndex()
+        : bdpt_rank_hook(make_uint2(x, y), fcptFrame()) * 64 + y % 8 * 8 + x % 8)) * scene.closureCount;
 }
 #endif
 // The surface as the walk's loop shades a hit; the initial pass's own guiding the denoiser. Where its material keeps
@@ -485,7 +488,7 @@ static __device__ __forceinline__ bool fcptClears(float share) {
 #ifdef REGEN_MODULE
     const unsigned i = __float_as_uint(clearSamples()[hookScene().width * hookScene().height + threadIndex()]);
 #else
-    const unsigned i = guideSlot();
+    const unsigned i = guided();
 #endif
     if (share > 0) atomicAdd(clearSamples() + i, share * SHARE);
     if (used(GUIDED) && share > 0 && hookScene().guiding) escaped(hookScene(), make_float3(0, 0, 0)); // Its guides end
@@ -854,7 +857,7 @@ static __device__ bool fcptCurrentDomain(int2 p, FKDomain* dom) {
 }
 static __device__ bool fcptStoredDomainInitial(int2 p, unsigned seed, FKDomain* dom) {
     if (used(GUIDED) && hookScene().guiding) { // A path's guides start, its pixel's own
-#ifdef REGEN_MODULE
+#if defined(REGEN_MODULE) || defined(BDPT_MODULE)
         const unsigned t = threadIndex();
         hookScene().deferred[t] = make_float4(1, 1, 1, 1), hookScene().seen[t] = pixelIndex(p);
 #else
@@ -1039,7 +1042,7 @@ static __device__ void fcptViewedLight(unsigned item, float3 light) {
 #ifdef REGEN_MODULE // Its walk always tells the item: asked, the thread's index would stay alive through all of it
     const unsigned pixels = scene.width * scene.height, i = item % pixels;
 #else
-    const unsigned pixels = scene.width * scene.height, i = item == NONE ? guideSlot() : item % pixels;
+    const unsigned pixels = scene.width * scene.height, i = item == NONE ? guided() : item % pixels;
 #endif
 #ifdef EXTENDED
     if (scene.lensed) light = light * scene.lensed[i];
