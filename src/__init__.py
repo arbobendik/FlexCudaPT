@@ -4208,12 +4208,12 @@ class Flex(bpy.types.RenderEngine):
             and update.is_updated_geometry) and not camera(update) for update in updates)) and changed  # At a moment
         # of a shutter their data too, as shape keys bend them, no material of a face changing within one
         # Materials' values alone changed, as an animated one's by frame: the steps go anew, while they keep their shape
-        # Blender 5.3 also flags an object's geometry where only a value of its material changed: not geometry where
-        # the object has no modifiers and its data changed in its shading alone
+        # Blender 5.3 also flags an object's geometry where only a value of its material changed: not geometry where the
+        # mesh it shows is its data itself, by no modifier or parent another, and that changed in its shading alone
         data = {update.id.original: update.is_updated_geometry for update in updates}
+        calm = {update.id for update in updates if not update.is_updated_geometry}
         geometric = lambda update: update.is_updated_geometry and not camera(update) and not (
-            isinstance(update.id, bpy.types.Object) and not update.id.modifiers
-            and data.get(getattr(update.id.data, 'original', None)) is False)
+            isinstance(update.id, bpy.types.Object) and update.id.data in calm)
         bent = {update.id.name for update in updates if isinstance(update.id, bpy.types.Object) and geometric(update)} \
             if moved else ()  # Asked of an update of moves alone
         shaded = same and self.shape and len(updates) and not moved and all(not (geometric(update)
