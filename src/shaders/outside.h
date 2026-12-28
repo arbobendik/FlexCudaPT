@@ -19,3 +19,26 @@ SH_FN SH_U32 outsideFills(SH_SCENE scene, Hit hit) {
     return used(MEDIUM) && (scene.materials[key(scene, hit)].opaque & 32) == 0 && parent != NONE
         && scene.instances[owner(scene, parent)].majorant != 0 ? parent : NONE;
 }
+// Volumes alone that overlap (OVERLAP) add up: a ray in any of them holds a set for its second slot's key, bit 31 and a
+// bit each. Such a volume's parent is the set of it alone; of a set's bit k the volume's own key stands in the cells k
+// past the place their first number tells, the volumes of larger bounds first
+SH_INLINE bool several(SH_U32 key) { return used(OVERLAP) && key != NONE && key >> 31 != 0; }
+SH_INLINE SH_U32 member(SH_SCENE scene, SH_U32 k) { return SH_ASUINT(scene.cells[SH_ASUINT(scene.cells[0]) + k]); }
+SH_INLINE SH_U32 first(SH_U32 set) {
+    SH_U32 k = 0;
+    while (k < 30 && (set >> k & 1) == 0) ++k;
+    return k;
+}
+// The key a ray holding one goes on with past a volume alone's face: entering it, whose own key is given, or leaving
+// it. Of one of no set its own, and its parent's, NONE for none; within a set, one past those it can hold, not added
+SH_INLINE SH_U32 joined(SH_SCENE scene, SH_U32 instance, SH_U32 own, SH_U32 held) {
+    if (!used(OVERLAP)) return own;
+    const SH_U32 one = scene.instances[instance].parent;
+    return several(one) ? several(held) ? held | one : one : several(held) ? held : own;
+}
+SH_INLINE SH_U32 parted(SH_SCENE scene, SH_U32 instance, SH_U32 held) {
+    const SH_U32 one = scene.instances[instance].parent;
+    if (!several(one)) return several(held) ? held : one;
+    const SH_U32 left = several(held) ? held & ~one : 0;
+    return left == 0 ? NONE : left | 1u << 31;
+}
