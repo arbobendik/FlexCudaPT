@@ -12940,6 +12940,44 @@ def endless_fog():
     scene, preferences.device = kept, device
 endless_fog()
 
+# A viewport's world fog ends as far out as its value now asks, not as the first did: from the origin, fog of a density
+# d reaches the 32 depths past which light is cut, 32 / d away, and less than half as far again, its next steps; thinner
+# or denser it is exported whole, as by a viewport anew, bit for bit, as one that begins to glow and is tracked by its
+# cells then, ends or begins; a color whose least channel stays, by which the light reaches furthest, sends steps alone
+def fog_changed():
+    global scene
+    scene = opened('fog changed')
+    scene.camera = add(bpy.data.cameras.new('fog changed'), (0, 0, 9))
+    plane('fog changed', 0)
+    tree = scene.world.node_tree
+    haze, volume = tree.nodes.new('ShaderNodeVolumeScatter'), tree.nodes['World Output'].inputs['Volume']
+    density, color = haze.inputs['Density'], haze.inputs['Color']
+    glow, both = tree.nodes.new('ShaderNodeEmission').inputs['Strength'], tree.nodes.new('ShaderNodeAddShader')
+    density.default_value, color.default_value, glow.default_value = 0.01, (1, 1, 1, 1), 0
+    for socket, node in zip(both.inputs, (haze, glow.node)): tree.links.new(node.outputs[0], socket)
+    tree.links.new(both.outputs[0], volume)
+    bpy.context.view_layer.update()
+    exporter = exported(depsgraph := bpy.context.evaluated_depsgraph_get())
+    exporter.start = lambda *given: Viewport.engine.start(exporter, *given)
+    def sent():  # What the view pipes as its world's values changed
+        exporter.requests = io.BytesIO()
+        bpy.context.view_layer.update()
+        exporter.start(updated(depsgraph, scene.world, is_updated_transform=False, is_updated_shading=True))
+        return exporter.requests.getvalue()
+    def depths(): return density.default_value / 32 * exporter.volumes[-2 ** 31][0].ray_cast((0, 0, 0), (1, 0, 0))[3]
+    assert 1 <= depths() < 1.5, ('fog as exported', depths())
+    for density.default_value in (0.001, 0.2, 0.01):
+        piped = sent()
+        assert 1 <= depths() < 1.5 and piped == exported().requests.getvalue(), ('fog changed', depths())
+    color.default_value = 0.5, 0.7, 1, 1
+    assert sent() == exported().requests.getvalue(), 'fog of a darker color'
+    color.default_value = 1, 0.5, 0.5, 1
+    assert sent()[:4] == struct.pack('<I', flex.STEPS), 'fog of a color as far'
+    for value in (glow, density):
+        for value.default_value in ((0.2, 0) if value == glow else (0, 0.01)):
+            assert sent() == exported().requests.getvalue(), ('fog begun or ended', value.name, value.default_value)
+fog_changed()
+
 # White balls one in the other, half translucent and half transparent, under a white sky send on all they get: 1. Every
 # bounce of theirs crosses a wall, a transmission: path traced without diffuse bounces they lose none, nor traced
 # bidirectionally, on both backends; from inside, a crossing taken for a diffuse bounce ended the path
