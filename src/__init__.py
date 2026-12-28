@@ -5004,7 +5004,8 @@ class Flex(bpy.types.RenderEngine):
                         or (slot.material, own) not in self.cuts: continue
                     current.update(self.cuts[(slot.material, own)], made=[])
                     row = shaded_row(slot.material, ob.type == 'VOLUME' and own[1])
-                    rows[(slot.material, own) if current['made'] or GRIDS else variant(slot.material)] = row
+                    rows[(slot.material, own) if current['made'] or GRIDS or current['scales'] is None
+                        else variant(slot.material)] = row
                 current.clear(), GRIDS.clear()
                 continue
             key = ob.type != 'LIGHT' and not moved and (ob.data and ob.data.as_pointer(), ob.visible_camera,
@@ -5143,10 +5144,12 @@ class Flex(bpy.types.RenderEngine):
                     laid = all(at == [0, 1] or at[0] > 1 for *_, at in carrying(slot.material)[1])
                     current.update(triangles=sum(slot[1] for slot in slots) + numpy.nonzero(mask)[0], uv=t, made=[],
                         scales=laid and not trivial(slot.material) and {'UV': 1, **(not moved and 0 < flat <= 1
-                        and 0 <= t.min() and t.max() <= 1 and {'GENERATED': stretch(orco[mask], t)} or {})})
+                        and 0 <= t.min() and t.max() <= 1 and {'GENERATED': stretch(orco[mask], t)} or {})}
+                        if math.isfinite(flat) else None)  # Live over UVs of inf or NaN, by a row its own
                     cuts[(slot.material, own)] = dict(current)
                     row = shaded_row(slot.material, ob.type == 'VOLUME' and own[1])
-                    rows[(slot.material, own) if current['made'] or GRIDS else variant(slot.material)] = row
+                    rows[(slot.material, own) if current['made'] or GRIDS or current['scales'] is None
+                        else variant(slot.material)] = row
                 current.clear()
                 if GRIDS: gridded[i] = {name: GRIDS[name] for name in GRIDS['names'] if name in GRIDS}
                 shades = [rows.get((slot.material, own), rows.get(variant(slot.material)))
