@@ -5484,8 +5484,10 @@ class Flex(bpy.types.RenderEngine):
             ('VEILED', 0, unshadowed and marked(CASTER) and not veiled and not grid[0]),
             ('SUNWARD', int(numpy.float32(next(iter(aimed.values()), 0)).view('I')), grid[0] and marked(BENT))) if any]
         if shaded:  # Steps on stdin: their count, then the steps as in a scene, while their codes, the rows and the
-            if shape[:2] != self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != self.hairs or any(
-                # textures, and hair tables, keep their shape,
+            glows = lambda key: nonzero(fold(unanimated(MEDIA.get(key, (0,) * 4)[3])))
+            if any(glows(key) for i, fog in fogs.items() if i not in self.varying for key in fog[3]) or shape[:2] != \
+                    self.shape[:2] or len(textures) != len(self.shape[2]) or [*HAIRS] != self.hairs or any(
+                # textures, and hair tables, keep their shape, no constant volume begins to glow,
                     textures[key][:3] != entry[:3] for key, entry in self.shape[2].items() if isinstance(key, Bake)) \
                     or any(entry[2] >> 26 & 2 for key, entry in textures.items()  # and no image a Bump now
                     if isinstance(key, tuple) and key[0] in derived) \
