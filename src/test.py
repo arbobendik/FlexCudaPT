@@ -14942,3 +14942,37 @@ def fold_paid_once():
         assert 0.5 < edge < 1.1 and 0.5 < view < 1.1, ('fold paid once', preferences.device, edge, view)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 fold_paid_once()
+
+# A Mix Shader of 0.5 is half the one shader and half the other: a white matte and a rough metal, white or coloured,
+# under a round lamp 50 degrees wide each way, mixed and each alone. Its light samples and its paths weighed one another
+# by the chances of two different facets, and white lost 1.85 % at a roughness of 0.7, seen straight on, and 1.68 % at
+# 1. Within 0.4 % in every colour, the noise of the three pictures together under 0.05 %; with ReSTIR and by
+# Bidirectional too, on both backends
+def mixed_metal():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene = opened('mixed metal', (0, 0, 0))
+    scene.flex_samples, scene.flex_denoise = 1024, False
+    lamp = add(bpy.data.lights.new('mixed metal', 'AREA'), (0, 0, 2))
+    lamp.data.shape, lamp.data.size, lamp.data.energy = 'DISK', 4 * math.tan(math.radians(50)), 100
+    nodes = plane('mixed metal', 0, size=100).id_data.nodes
+    matte, gloss, mix = (nodes.new('ShaderNode' + kind) for kind in ('BsdfDiffuse', 'BsdfAnisotropic', 'MixShader'))
+    matte.inputs['Color'].default_value = (1, 1, 1, 1)
+    gloss.distribution, mix.inputs[0].default_value = 'MULTI_GGX', 0.5
+    for k, node in enumerate((matte, gloss)): nodes.id_data.links.new(node.outputs[0], mix.inputs[k + 1])
+    scene.camera = add(bpy.data.cameras.new('mixed metal'), (0, 0, 1))
+    scene.camera.data.angle = 0.05  # Bidirectional traces no orthographic one
+    def seen(node):
+        nodes.id_data.links.new(node.outputs[0], nodes['Material Output'].inputs['Surface'])
+        return render().mean((0, 1))
+    white, brass = (1, 1, 1, 1), (0.9, 0.6, 0.3, 1)
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for rough, scene.flex_restir, scene.flex_light_paths, color in ((0.7, False, False, white), (0.7, True, False,
+            white), (1, False, False, white), (0.7, False, False, brass), (0.7, False, True, white)):
+            gloss.inputs['Roughness'].default_value, gloss.inputs['Color'].default_value = rough, color
+            halves, whole = (seen(matte) + seen(gloss)) / 2, seen(mix)
+            row = preferences.device, rough, scene.flex_restir, scene.flex_light_paths, color[2]
+            print('MIXED METAL', *row, whole, 'due', halves, 'off', whole / halves - 1, flush=True)
+            assert abs(whole / halves - 1).max() < 0.004, ('mixed metal', *row, whole, halves)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+mixed_metal()
