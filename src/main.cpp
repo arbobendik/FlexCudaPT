@@ -974,10 +974,10 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     // the room, asked once a view; Vulkan, which has none, keeps them here and adds them to what an answer reads
     constexpr unsigned FOLDED = 1024;
     unsigned running = 0; // Samples in the running sums
+    bool roomy = true;
 #ifndef VK_VERSION_1_0
     CUdeviceptr whole = 0;
     CUfunction folds, joins;
-    bool roomy = true;
 #else
     std::vector<float> whole;
 #endif
@@ -2315,11 +2315,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             scene.previousCamera = scene.camera, scene.previousCameraProjection = scene.cameraProjection;
             scene.previousJitter = scene.jitter;
             if (warm) CHECK(cuMemcpyDtoD((CUdeviceptr)scene.accumulation, held, summed(view) * sizeof(float)));
-#ifndef VK_VERSION_1_0
             else if ((running += batch) >= FOLDED && roomy) fold();
-#else
-            else if ((running += batch) >= FOLDED) fold();
-#endif
         }
         if (held) release(held);
         // On a persisting view each frame, whose reservoirs and camera the next frame reprojects from
