@@ -57,6 +57,7 @@ static __device__ __forceinline__ bool fcptHairUsed();
 static __device__ __forceinline__ bool fcptDispersionUsed();
 static __device__ __forceinline__ bool fcptThinUsed();
 static __device__ __forceinline__ bool fcptLampsUsed();
+static __device__ __forceinline__ bool fcptNarrowUsed();
 static __device__ __forceinline__ float fcptLampWidth(unsigned index);
 static __device__ __forceinline__ bool fcptCameraMediaUsed();
 static __device__ __forceinline__ bool fcptSubsurfaceUsed();
