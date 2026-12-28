@@ -1495,8 +1495,10 @@ Domain pixelDomain(Scene* scene, Camera camera, Projection projection, int pixel
     }
     if (camera.lens.aperture > 0 && !center) {
         const float2 point = aperture(camera.lens, seed);
-        const float3 offset = normalize(camera.x) * point.x + normalize(camera.y) * point.y;
-        const float3 forward = normalize(cross(camera.y, camera.x));
+        float3 offset = normalize(camera.x) * point.x + normalize(camera.y) * point.y;
+        float3 forward = normalize(cross(camera.y, camera.x));
+        if (PANORAMIC(projection)) offset = lensPoint(camera, direction, point), forward = direction; // Its lens faces
+        // each ray, in focus at that distance along it
         direction = normalize(direction * (camera.lens.focus / dot(direction, forward)) - offset);
         origin = origin + offset;
     }
