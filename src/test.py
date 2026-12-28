@@ -11180,6 +11180,29 @@ with tempfile.TemporaryDirectory() as natives:
     halves = sorted(name[36:] for name in os.listdir(natives) if name.startswith('flex-native-bounded-'))
     assert halves.count('.ptx.modules') == 2 and '.ptx.failed' not in halves, (
         'bidirectional programs of its own', halves)
+    # A scene with a coat or a sheen is drawn bidirectionally by the built-in programs alone, as its own stop with error
+    # 700 (D173): three renders of one renderer under a lamp, any helper awaited, whole and alike but for noise. It
+    # doesn't see a set left in the cache by an earlier version, nor its last view's note: making one means that stop
+    scene = opened('coated', (0, 0, 0))
+    scene.camera = add(bpy.data.cameras.new('coated'), (0, 0, 4))
+    scene.flex_denoise, scene.flex_restir, scene.flex_light_paths = False, False, True
+    add(bpy.data.lights.new('coated', 'POINT'), (0, 0, 2)).data.energy = 200
+    for k, layers in enumerate(({'Coat Weight': 1, 'Coat Roughness': 0.1}, {'Sheen Weight': 1, 'Sheen Roughness': 0.4},
+            {'Coat Weight': 0.7, 'Coat Tint': (0.5, 0.8, 1, 1), 'Sheen Weight': 0.5})):
+        coated = shape(f'coated {k}', lambda bm: bmesh.ops.create_grid(bm, size=0.4), (k - 1, 0, 0))
+        for name, value in layers.items(): coated.inputs[name].default_value = value
+    owned = lambda: sorted(name for name in os.listdir(natives) if name.endswith('.modules'))
+    before, drawn = owned(), []
+    scene.render.use_persistent_data = True
+    for scene.flex_samples in (16, 32, 48):  # More each time, as a view that has its samples launches none
+        drawn.append(render())
+        for _ in range(100):  # The helper's end, which it starts none for
+            if subprocess.run(('pgrep', '-f', natives), capture_output=True).returncode: break
+            time.sleep(1)
+    scene.render.use_persistent_data = False
+    means = [float(picture.mean()) for picture in drawn]
+    assert owned() == before and numpy.isfinite(drawn).all() and min(means) > 0.01 and (
+        numpy.ptp(means) < 0.05 * means[0]), ('coat and sheen by built-in programs, bidirectionally', owned(), means)
     # A scene of over 512 steps, whose set holds the programs its calls led to alone, keeps its set rendered again as it
     # was. Once more bounces, an object moved or a mask painted bring another program into sight, the third render notes
     # a set with it, and each shows what a render that takes no earlier view's choices does
