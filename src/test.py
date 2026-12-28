@@ -2358,6 +2358,25 @@ squared = operated('MULTIPLY', length, length)
 ratio = operated('DIVIDE', squared, operated('ADD', squared, 0.5))
 links.new(operated('MULTIPLY', operated('MULTIPLY', length, 3), ratio), bsdf.inputs['Emission Strength'])
 assert numpy.allclose(render(), by_node, atol=1e-4), 'light falloff'
+# A sun and the world, whose rays have no end, read Ray Length as the most a float holds, and Light Falloff there gives
+# its strength alone by any output, as in Cycles: the export is that of the value itself
+def endless():
+    global scene
+    kept, shown, scene = scene, bpy.context.window.scene, opened('endless', sky=(1, 1, 1))
+    scene.camera = add(bpy.data.cameras.new('endless'), (0, 0, 2))
+    lamp = add(bpy.data.lights.new('endless', 'SUN'), (0, 0, 0)).data
+    lamp.use_nodes, read = True, lambda: exported().requests.getvalue()
+    for tree, shader in ((lamp.node_tree, 'Emission'), (scene.world.node_tree, 'Background')):
+        strength, falloff = tree.nodes[shader].inputs['Strength'], tree.nodes.new('ShaderNodeLightFalloff')
+        falloff.inputs['Strength'].default_value, falloff.inputs['Smooth'].default_value = 3, 0.5
+        far = operated('GREATER_THAN', tree.nodes.new('ShaderNodeLightPath').outputs['Ray Length'], 3e38, tree=tree)
+        for value, output in (*((3, output) for output in falloff.outputs), (1, far)):
+            strength.default_value = value
+            due, link = read(), tree.links.new(output, strength)
+            assert read() == due, ('a ray without an end', shader, output.name)
+            tree.links.remove(link)
+    scene, bpy.context.window.scene = kept, shown
+endless()
 displaced = bpy.data.materials.new('displaced')
 nodes, links = displaced.node_tree.nodes, displaced.node_tree.links
 height, displacement = nodes.new('ShaderNodeTexNoise'), nodes.new('ShaderNodeDisplacement')
