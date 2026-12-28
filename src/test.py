@@ -1155,6 +1155,18 @@ for melanin, redness, roughness, spread.default_value, strand.default_value in (
         0.733, 1.924))) + (numpy.log(tint) / fit(x)) ** 2
     assert numpy.allclose(surface_of(hair)[1], numpy.exp(-2 * sigma)), ('hair by melanin', melanin,
         spread.default_value, strand.default_value, surface_of(hair)[1], numpy.exp(-2 * sigma))
+# Its color and its tint alone absorb by the roughness as varied per strand, Huang's by its one: down to none here
+hair.inputs['Melanin'].default_value = 0
+for hair.model, name in (('HUANG', 'Roughness'), ('CHIANG', 'Radial Roughness')):
+    hair.inputs[name].default_value = 0.6
+    for form, color, share, strand.default_value in ((*way, share, at) for way in (('COLOR', 'Color'),
+            ('MELANIN', 'Tint')) for share in (0, 0.5, 1) for at in (0, 0.5, 1)):
+        hair.parametrization, hair.inputs['Random Roughness'].default_value = form, share
+        hair.inputs[color].default_value = 0.9, 0.5, 0.1, 1
+        x = hair.inputs[name].default_value * (1 + (2 * strand.default_value - 1) * share)
+        due = numpy.exp(-2 * (numpy.log(numpy.array(hair.inputs[color].default_value[:3])) / fit(x)) ** 2)
+        assert numpy.allclose(surface_of(hair)[1], due), ('hair by a varied roughness', hair.model, color, share,
+            strand.default_value, surface_of(hair)[1], due)
 for name in ('Random', 'Random Color'): links.remove(hair.inputs[name].links[0])
 hair.parametrization = 'ABSORPTION'
 sigma = numpy.array(hair.inputs['Absorption Coefficient'].default_value)
