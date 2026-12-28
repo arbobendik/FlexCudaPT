@@ -1182,11 +1182,16 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 | (unsigned long long)(has && mode != 0) << (code & 63);
         return params;
     };
+    const auto imaged = [&](size_t pixels) { // What the denoiser's own pass alone writes and reads
+        scene.mean = zeros<float4>(pixels), scene.flow = zeros<float2>(pixels), scene.trust = zeros<float>(pixels);
+        scene.previousSeen = zeros<unsigned>(pixels);
+    };
     // OptiX's denoiser made ready for a view of the size, of the memory sizes tells
     const auto readied = [&](unsigned width, unsigned height) {
         const CUdeviceptr s = allocate(sizes.stateSizeInBytes), w = allocate(sizes.withoutOverlapScratchSizeInBytes);
         state = s, scratch = w;
         if (!denoised) {
+            imaged(size_t(width) * height);
             denoised = (CUdeviceptr)zeros<float4>(size_t(width) * height);
             for (CUdeviceptr& guide : guides)
                 guide = (CUdeviceptr)zeros<char>(size_t(width) * height * sizes.internalGuideLayerPixelSizeInBytes);
@@ -1811,11 +1816,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     const unsigned width = request.view.width, height = request.view.height;
                     CHECK(optixDenoiserComputeMemoryResources(denoiser, width, height, &sizes));
                     state = scratch = denoised = guides[0] = guides[1] = 0;
+                    scene.mean = nullptr, scene.flow = nullptr, scene.trust = nullptr, scene.previousSeen = nullptr;
                     // OptiX's denoiser's, DLSS's none; a denoise-1 view's (still, animation, motion blur), denoised
                     // once its samples are done, as they end (readied)
                     if (request.view.settings.denoise == 2) readied(width, height);
-                    scene.mean = zeros<float4>(pixels), scene.flow = zeros<float2>(pixels);
-                    scene.trust = zeros<float>(pixels);
+                    if (request.view.settings.denoise == 3) imaged(pixels);
                     scene.albedo = zeros<float4>(pixels), scene.normal = zeros<float4>(pixels);
                     const size_t upscaling = request.view.settings.denoise == 3 ? pixels : 0; // DLSS's alone
                     scene.specular = zeros<float4>(upscaling), scene.depth = zeros<float>(upscaling);
@@ -1826,7 +1831,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     if (set.settings.denoise == 3) upscaler = dlssCreate(width, height, set.outputWidth,
                         set.outputHeight, set.upscale), upscaled = (CUdeviceptr)zeros<float4>(shown);
 #endif
-                    scene.seen = zeros<unsigned>(pixels), scene.previousSeen = zeros<unsigned>(pixels);
+                    scene.seen = zeros<unsigned>(pixels);
                 }
             } else {
                 loadKept(scene, reservoirs);
@@ -2373,7 +2378,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             if (!state && view.settings.denoise < 3) {
                 const size_t need = sizes.stateSizeInBytes + sizes.withoutOverlapScratchSizeInBytes
                     + (denoised ? 0 : size_t(view.width) * view.height
-                        * (sizeof(float4) + 2 * sizes.internalGuideLayerPixelSizeInBytes));
+                        * (3 * sizeof(float4) + 2 * sizes.internalGuideLayerPixelSizeInBytes)); // imaged's too
                 // Free closures and waves for a still (done with) or whenever the card lacks room for both
                 if (request.persist == 3 || freeMemory() < need) dropTrace();
                 readied(view.width, view.height);
