@@ -711,7 +711,7 @@ static __device__ __noinline__ FKMedium fcptMediumAt(unsigned filling, float3 p,
 static __device__ __noinline__ FKMedium fcptMediumMet(unsigned filling, float3 p, float3 dir, MediumRay ray,
     float bound, float u, float3* glow) {
     const Ray seen{ray.camera, false, ray.lobe, float(ray.depth), ray.length, ray.width};
-    return several(filling) ? met(filling, p, dir, seen, bound, u, *glow)
+    return several(filling) ? met(filling, p, dir, seen, u, *glow)
         : inside(hookScene(), filling, p, dir, seen, *glow);
 }
 static __device__ void fcptScattered(float3 scatter, float3 extinction) { // A scattering vertex's: its guides
