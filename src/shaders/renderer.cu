@@ -838,6 +838,18 @@ OP op_MIRROR_BALL(float3 a) { // Image coordinates of a direction on a mirror ba
     return make_float3(0.5f * (d.x + 1), 0.5f * (d.z + 1), 0);
 }
 OP op_DIELECTRIC(float3 a, float3 b) { return make_float3(1, 1, 1) * fresnel(fabsf(a.x), 1, b.x); }
+// Of a coat's weight, roughness and IOR, its tint and normal, and a sheen and its roughness, over the normal n; called,
+// as its material would else lie in the stack of every shading, those without the step too
+__device__ __noinline__ float3 layered(float3 incoming, float3 n, float3 coat, float3 tint, float3 coat_normal,
+    float3 sheen, float3 roughness) {
+    return emissionPass(incoming, normalize(n) * copysignf(1, dot(n, incoming)), BSDFMaterial{.sheen = sheen,
+        .sheen_roughness = roughness.x, .coat = coat.x, .coat_roughness = coat.y, .coat_ior = coat.z, .coat_tint = tint,
+        .coat_normal = coat_normal});
+}
+OP op_LAYERED(const Shading& x, float3 n, float3 coat, float3 tint, float3 coat_normal, float3 sheen,
+    float3 roughness) {
+    return layered(x.incoming, n, coat, tint, coat_normal, sheen, roughness);
+}
 #undef OP
 #define CASE(code) case code: if (!used(code)) break;
 // An operation on a and b, each on the stack, the step's own value or read from a slot; the n on the stack replaced
@@ -914,6 +926,8 @@ template <bool HOT = false SLOPED_KIND> __device__ SHADE_INLINE Surface shade(co
 #endif
         if (used(ROUGH_DIFFUSE) && code == ROUGH_DIFFUSE) {
             diffuse_roughness = top[-1].y;
+        } else if (used(LAYERED) && code == LAYERED) {
+            top -= 5; top[-1] = op_LAYERED(x, top[-1], top[0], top[1], top[2], top[3], top[4]);
         } else
         switch (code) {
         CASE(PUSH) *top++ = op->value; break;
