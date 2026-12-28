@@ -3537,16 +3537,43 @@ def volume_grid(ob, name, frame, lattices):
     point = transform(ob.data.grids[name].matrix_object.inverted(), ('OBJECT',))
     point = 'DIVIDE', ('ADD', ('SUBTRACT', point, low), 0.5), size * step
     return [Grid(channel, size.tolist(), point) for channel in values.reshape(len(values), -1).T]
-# The box of a volume's bounds as a mesh: 12 triangles' corners, flat normals, texture space, no UVs or colors
-def boxed(ob):
-    low, high = extent(numpy.array(ob.bound_box))
+# The corners of an object's box, a volume object's half a voxel wider each way, as far as filled_box() may pass it, but
+# of a grid averaged over several, by less than the margin of the world's box, which asks
+def cornered(ob):
+    corners = numpy.array(ob.bound_box)
+    if ob.type == 'VOLUME':
+        ob.data.grids.load()
+        reach = numpy.max([numpy.abs(numpy.array(grid.matrix_object)[:3, :3]).sum(1) / 2 for grid in ob.data.grids], 0,
+            initial=0)
+        corners += numpy.sign(corners - corners.mean(0)) * reach
+    return corners
+# The box a volume object is filled in, as Blender's: a whole voxel past the last ones of the grids its materials read,
+# over which those, read between voxels, fall to 0; without a read its own box, which is rounded up to blocks of 8
+def filled_box(ob, frame, lattices):
+    GRIDS.update(fluid(ob, (ob.name, 1), frame, lattices))
+    SIDE['volume'], ends = True, []
+    for material in GRIDS['fillers'] or [None]: filler_of(material)  # Reads them, each once an export
+    SIDE['volume'] = False
+    for name in (name for name in GRIDS['names'] if name in GRIDS):
+        values, first, size, step = lattices[ob.name, name][1]
+        if size.prod() == 1 and not values.any(): continue  # Of no active voxel
+        x, y, z = zip(first - (step + 1) / 2, first + size * step + (step - 1) / 2)  # By their voxels' index
+        ends += [ob.data.grids[name].matrix_object @ Vector((a, b, c)) for a in x for b in y for c in z]
+    GRIDS.clear()
+    return extent(numpy.array(ends or ob.bound_box))
+# That box as a mesh: 12 triangles' corners, flat normals, no UVs or colors, and the texture space of the object's own
+# box, past which its generated points may run
+def boxed(ob, low, high):
+    start, end = extent(numpy.array(ob.bound_box))
     corners = numpy.array([(i & 1, i >> 1 & 1, i >> 2) for i in range(8)], 'f')  # Faces of -z, z, -y, y, -x, x
     faces = numpy.array(((0, 2, 3, 1), (4, 5, 7, 6), (0, 1, 5, 4), (2, 6, 7, 3), (0, 4, 6, 2), (1, 3, 7, 5)))
     vertex, n = faces[:, (0, 1, 2, 0, 2, 3)].ravel(), 36
     normal = numpy.repeat(numpy.array([[0, 0, -1], [0, 0, 1], [0, -1, 0], [0, 1, 0], [-1, 0, 0], [1, 0, 0]], 'f'), 6, 0)
     tangent = numpy.repeat(numpy.array([[1, 0, 0, 1]] * 4 + [[0, 1, 0, 1]] * 2, 'f'), 6, 0).reshape(-1, 3, 4)
-    return (low + corners * (high - low)).ravel(), vertex, numpy.arange(n), numpy.zeros(n // 3, 'i'), normal.ravel(), \
-        numpy.zeros(2 * n, 'f'), tangent, numpy.zeros((n, 4), 'f'), corners, ((low + high) / 2, (high - low) / 2)
+    points = low + corners * (high - low)
+    return points.ravel(), vertex, numpy.arange(n), numpy.zeros(n // 3, 'i'), normal.ravel(), numpy.zeros(2 * n, 'f'), \
+        tangent, numpy.zeros((n, 4), 'f'), (points - start) / numpy.where(end > start, end - start, 1), \
+        ((start + end) / 2, (end - start) / 2)
 # Of an object in the world its name and what a volume object's density and emission are divided by: in its own Space,
 # Object, its matrix's length of (1, 1, 1) / sqrt(3), the root of the mean of its scales' squares, any way a ray goes;
 # to six digits, so that instances turned share a row
@@ -4978,7 +5005,7 @@ class Flex(bpy.types.RenderEngine):
             light = ob.type == 'LIGHT' and ob.data
             r = light and max(light.shadow_soft_size, getattr(light, 'size', 0), getattr(light, 'size_y', 0), 0.01)
             corners.extend([instance.matrix_world.translation + Vector((x, y, z)) * r for x in (-1, 1) for y in (-1, 1)
-                for z in (-1, 1)] if light else [instance.matrix_world @ Vector(c) for c in ob.bound_box])
+                for z in (-1, 1)] if light else [instance.matrix_world @ Vector(c) for c in cornered(ob)])
         for i, instance in enumerate(x for instances in (depsgraph.object_instances, suns) for x in instances):
             ob = instance.object
             if ob.type == 'CURVES' or pathed(ob):  # Its strands: anew when it moved
@@ -5038,8 +5065,9 @@ class Flex(bpy.types.RenderEngine):
                 record(i, instance, ob, entries[key])
                 if key in clear: sheets[i] = around(instance, ob)
                 continue
-            if ob.type == 'VOLUME':  # The box of its bounds, as boxed() makes it
-                sealing, (co, vertex, loops, index, normal, uv, tangent, color, orco, space) = False, boxed(ob)
+            if ob.type == 'VOLUME':  # The box it is filled in, as boxed() makes it
+                sides = filled_box(ob, scene.frame_current if frame is None else frame, lattices)
+                sealing, (co, vertex, loops, index, normal, uv, tangent, color, orco, space) = False, boxed(ob, *sides)
             elif ob.type != 'LIGHT':  # Per corner of its triangles: index, vertex, normal (smooth, sharp or custom), UV
                 mesh = ob.to_mesh()
                 sealing = closed(ob, mesh)  # Read while the evaluated mesh lives
