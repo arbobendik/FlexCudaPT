@@ -12563,3 +12563,37 @@ def foreseen_parting():
         foreseen.mean((0, 1)), plain.mean((0, 1)), apart)
     assert (noise[0] < 1.1 * noise[1]).all(), ('foreseen parting noise', noise)
 foreseen_parting()
+
+# A pane of glass whose upper face breaks at a ridge, both halves leaning 0.14 mrad: a floor point under it sees a
+# lamp of no size by two ways, one through each half, 0.07 mm apart on the glass at 1 m. High Fidelity Caustics, which
+# brings all of such a lamp's light, owes both, twice what one flat pane lets through: 2 T^2 / (pi D^2) of its
+# intensity, T = 0.96 the light a face lets through, D the way less the pane's third. Taken for one way they bring
+# half. It holds near ways apart, not one way to one payment. Within 3 %, the noise 0.2 %, as the pane is wide enough
+# for most tries to meet it; two bounces alone, as more would find its edges, which mirror the lamp
+def near_ways():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene, lean, due = opened('near ways', (0, 0, 0)), 1.4e-4, 2 * 0.96 ** 2 / math.pi / (2 - 0.1 / 3) ** 2
+    scene.flex_restir, scene.flex_denoise, scene.flex_manifold, scene.cycles.max_bounces = False, False, True, 2
+    floor = shape('near floor', lambda bm: bmesh.ops.create_grid(bm, size=2e-5), (0, 0, 0))
+    floor.inputs['Base Color'].default_value, floor.inputs['IOR'].default_value = (1, 1, 1, 1), 1
+    pane = bpy.data.meshes.new('near pane')
+    pane.from_pydata([(x, y, -lean * abs(x)) for x in (-2, 0, 2) for y in (-1.4, 2.6)] + [(x, y, -0.1) for x in (
+        -2, 2) for y in (-1.4, 2.6)], [], [(0, 2, 3, 1), (2, 4, 5, 3), (6, 7, 9, 8), (0, 1, 7, 6), (4, 8, 9, 5),
+        (0, 6, 8, 4, 2), (1, 3, 5, 9, 7)])
+    pane.materials.append(bpy.data.materials.new('near pane'))
+    glass = pane.materials[0].node_tree.nodes['Principled BSDF']
+    for name, value in (('Base Color', (1, 1, 1, 1)), ('Transmission Weight', 1), ('Roughness', 0), ('IOR', 1.5)):
+        glass.inputs[name].default_value = value
+    add(pane, (0, 0, 1.1))
+    lamp = add(bpy.data.lights.new('near lamp', 'POINT'), (0, 0, 2))
+    lamp.data.shadow_soft_size, lamp.data.energy = 0, 4 * math.pi  # Of intensity 1
+    scene.camera = add(bpy.data.cameras.new('near ways'), (0, 0, 0.1))
+    scene.camera.data.type, scene.camera.data.ortho_scale, scene.camera.data.clip_start = 'ORTHO', 2e-5, 0.001
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        pixels = render()
+        seen, noise = pixels.mean(), pixels.mean(2).std() / SIZE
+        print('NEAR WAYS', preferences.device, 'seen', seen, '+-', noise, 'due', due, 'ratio', seen / due, flush=True)
+        assert abs(seen / due - 1) < 0.03, ('near ways', preferences.device, seen, due)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+near_ways()
