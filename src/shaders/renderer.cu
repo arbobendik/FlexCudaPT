@@ -892,11 +892,19 @@ constexpr bool SLOPED = false;
 #endif
 #endif
 #ifdef INTERPRETER_APART
+#ifdef BDPT_MODULE // Calls counted at each hot call site, else in the interpreter: each way the faster one in a reef
+#define COUNTED_WITHIN(...)
+#define COUNTED_HERE(...) __VA_ARGS__
+#else
+#define COUNTED_WITHIN(...) __VA_ARGS__
+#define COUNTED_HERE(...)
+#endif
 template <bool SLOPED> __device__ __noinline__ Surface interpreted(const Scene& scene, unsigned program, float3 normal,
     SlangMatrix<float, 3, 3> tbn, Point point, float3 incoming, bool backfacing, Ray ray, Info info, // Its own copies
-    float material SLOPED_GIVEN) {
+    float material COUNTED_WITHIN(, bool hot) SLOPED_GIVEN) {
     Shading x{scene, program, normal, tbn, point, incoming, backfacing, ray, info, material};
     x.at(point);
+    COUNTED_WITHIN(if (hot && scene.calls) atomicAdd(scene.calls + program, 1u);)
 #else
 template <bool HOT = false SLOPED_KIND> __device__ SHADE_INLINE Surface shade(const Scene& scene, unsigned program,
     float3 normal, SlangMatrix<float, 3, 3> tbn, const Point& point, float3 incoming, bool backfacing, const Ray& ray,
@@ -1063,8 +1071,9 @@ template <bool HOT = false SLOPED_KIND> __device__ SHADE_INLINE Surface shade(co
     Shading x{scene, program, normal, tbn, point, incoming, backfacing, ray, info, material};
     x.at(point);
     if (HOT) switch (program) { NATIVE_CASES }
-    if (HOT && scene.calls) atomicAdd(scene.calls + program, 1u);
-    return interpreted<SLOPED>(scene, program, normal, tbn, point, incoming, backfacing, ray, info, material SLOPES_ON);
+    COUNTED_HERE(if (HOT && scene.calls) atomicAdd(scene.calls + program, 1u);)
+    return interpreted<SLOPED>(scene, program, normal, tbn, point, incoming, backfacing, ray, info, material
+        COUNTED_WITHIN(, HOT) SLOPES_ON);
 }
 #endif
 // Object-space MikkTSpace frame interpolated at the triangle's barycentrics
