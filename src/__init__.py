@@ -4211,7 +4211,11 @@ class Flex(bpy.types.RenderEngine):
             or update.is_updated_transform and not camera(update) or isinstance(update.id, bpy.types.Image))
             for update in updates)
         self.visible, self.tints = None, tints  # Until piped: an export that raises exports anew next
-        tagged = {update.id.original for update in updates if isinstance(update.id, bpy.types.Material)}
+        # The materials Blender evaluated anew, by their name or that of a tree they read, a group's within a group too:
+        # it tells of a group alone where what changed in it is no part of its result
+        renewed = {update.id.original for update in updates}
+        tagged = {material for material, nodes in shading.items() if not renewed.isdisjoint((material,
+            material.node_tree, *(node.node_tree for node in nodes if node.type == 'GROUP')))}
         # The files of its materials' images, read ahead in threads, as Blender decodes one after another; Blender reads
         # those of other kinds, packed, tiled or missing, edited or decoded already, and those whose alpha it changes
         AHEAD.clear(), SHOWN.clear()

@@ -2916,7 +2916,8 @@ for changed, value in (('the group', 1.3), (('first', 'Metallic'), 3.5), (('firs
         ('the group', 1.2), (('second', 'Metallic'), 3.5), (('third', 'Metallic'), 4.5), (('first', 'Metallic'), 3.5)):
     owned[changed].default_value = value
     follow(*viewed, changed, value)
-# A color ramp, curves and a group within the group's: each value changed, set back as an undo does, changed, changed
+# A color ramp, curves and a group within the group's, of a ramp too, and in both groups a node no result needs, of
+# whose change Blender tells by the group alone: each value changed, set back as an undo does, changed, changed
 # once more and set back, another scene exported in between
 chain.links.new(step.inputs[0].links[0].from_socket, (ramp := chain.nodes.new('ShaderNodeValToRGB')).inputs[0])
 chain.links.new(ramp.outputs[0], step.inputs[0])
@@ -2927,7 +2928,9 @@ nested.interface.new_socket('In', in_out='INPUT', socket_type='NodeSocketFloat')
 nested.interface.new_socket('Out', in_out='OUTPUT', socket_type='NodeSocketFloat')
 (twist := nested.nodes.new('ShaderNodeMath')).operation = 'POWER'
 nested.links.new(nested.nodes.new('NodeGroupInput').outputs[0], twist.inputs[0])
-nested.links.new(twist.outputs[0], nested.nodes.new('NodeGroupOutput').inputs[0])
+nested.links.new(twist.outputs[0], (inner_ramp := nested.nodes.new('ShaderNodeValToRGB')).inputs[0])
+nested.links.new(inner_ramp.outputs[0], nested.nodes.new('NodeGroupOutput').inputs[0])
+idle, idler = chain.nodes.new('ShaderNodeMath'), nested.nodes.new('ShaderNodeMath')  # Which no result needs
 chain.links.new(noise.outputs['Fac'], within.inputs[0]), chain.links.new(within.outputs[0], inner)
 links = (tree := bpy.data.materials['second share'].node_tree).links
 curves, metal = tree.nodes.new('ShaderNodeRGBCurve'), tree.nodes['Principled BSDF'].inputs['Metallic']
@@ -2940,7 +2943,9 @@ for name, change in (('IOR beside a ramp', put(bpy.data.materials['first share']
         .inputs['IOR'])), ('IOR beside curves', put(tree.nodes['Principled BSDF'].inputs['IOR'])), ('own value', put(
         owned['first', 'Metallic'])), ("group's value", put(owned['the group'])), ("nested group's value", put(
         twist.inputs[1])), ('ramp', lambda red: setattr(ramp.color_ramp.elements[1], 'color', (red, 0.4, 0.6, 1))),
-        ('curves', bend)):
+        ('curves', bend), ("group's idle value", put(idle.inputs[0])), ("nested group's idle value", put(
+        idler.inputs[0])), ("group's node muted", lambda value: setattr(idle, 'mute', value > 0.5)), (
+        "nested group's node muted", lambda value: setattr(idler, 'mute', value > 0.5))):
     change(0.5)
     viewed = kept()
     for value in (0.7, 0.5, 0.7, 0.9, 0.5):
