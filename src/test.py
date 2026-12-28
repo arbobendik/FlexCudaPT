@@ -13480,6 +13480,40 @@ def fog_changed():
     preferences.device = 'OPTIX'
 fog_changed()
 
+# An object's fog of one density in a clear surface begins to glow and ends in a kept viewport, by an Emission beside
+# its scatter, as in a viewport anew, whose picture it draws bit for bit: exported whole, as a glowing one is tracked by
+# its cells, where its steps alone left it black; its color without a glow sends steps alone
+def fog_glows():
+    global scene
+    scene = opened('fog glows', (0, 0, 0))
+    scene.flex_samples, scene.flex_denoise = 16, False
+    scene.camera = add(bpy.data.cameras.new('fog glows'), (0, 0, 3))
+    tree = shape('fog glows', lambda bm: bmesh.ops.create_cube(bm, size=1), (0, 0, 0)).id_data
+    haze, emission, both, clear = (tree.nodes.new('ShaderNode' + name) for name in ('VolumeScatter', 'Emission',
+        'AddShader', 'BsdfTransparent'))
+    output = tree.nodes['Material Output']
+    for node, socket in zip((haze, emission, both, clear), (*both.inputs, output.inputs['Volume'],
+        output.inputs['Surface'])): tree.links.new(node.outputs[0], socket)
+    material, glow, color = bpy.data.materials['fog glows'], emission.inputs['Strength'], haze.inputs['Color']
+    haze.inputs['Density'].default_value, glow.default_value = 1, 0
+    bpy.context.view_layer.update()
+    exporter = exported(depsgraph := bpy.context.evaluated_depsgraph_get())
+    exporter.start = lambda *given: Viewport.engine.start(exporter, *given)
+    for value, light in ((color, (0.5, 0.5, 0.5, 1)), (glow, 0.2), (glow, 0), (color, (0.8, 0.8, 0.8, 1))):
+        value.default_value, exporter.requests = light, io.BytesIO()
+        bpy.context.view_layer.update()
+        exporter.start(updated(depsgraph, material, is_updated_transform=False, is_updated_shading=True))
+        piped = exporter.requests.getvalue()
+        assert (piped[:4] == struct.pack('<I', flex.STEPS) if value == color else piped == exported().requests
+            .getvalue()), ('fog glows', value.name, light)
+    preferences.device, glow.default_value = 'OPTIX', 0
+    view_of(held := Viewport(), bpy.context.evaluated_depsgraph_get())
+    glow.default_value = 0.2
+    seen, anew = view_of(held, edited(material)), view_of(Viewport(), bpy.context.evaluated_depsgraph_get())
+    means = [float(picture[..., :3].mean()) for picture in (seen, anew)]
+    assert numpy.array_equal(seen, anew) and means[1] > 0.01, ('fog glow drawn', means)
+fog_glows()
+
 # White balls one in the other, half translucent and half transparent, under a white sky send on all they get: 1. Every
 # bounce of theirs crosses a wall, a transmission: path traced without diffuse bounces they lose none, nor traced
 # bidirectionally, on both backends; from inside, a crossing taken for a diffuse bounce ended the path
