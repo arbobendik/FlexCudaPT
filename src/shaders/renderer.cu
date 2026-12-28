@@ -1175,7 +1175,7 @@ __device__ void slope(Slopes& s, const Shading& x, const Op& op, float3* stack, 
     };
     switch (code) {
     case SPECULAR: case TRANSLUCENT: case SHEEN: case ANISOTROPIC: case PHASE: case VELVET: case TOON:
-    case DISPERSION: case COAT: case CLOSURES: case LOOP: case NEXT: return; // Marks, and loops' moves
+    case DISPERSION: case COAT: case COAT_TINT: case CLOSURES: case LOOP: case NEXT: return; // Marks, and loops' moves
     case LOAD: for (int k = 0; k < 3; ++k) r[k] = s.kept[op.texel][k]; break;
     case PUSH: case LESS_THAN: case FLOOR: r[0] = r[1] = r[2] = zero; break;
     case UV: {
