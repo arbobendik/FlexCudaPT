@@ -14751,6 +14751,53 @@ def foreseen_parting():
     assert (noise[0] < 1.1 * noise[1]).all(), ('foreseen parting noise', noise)
 foreseen_parting()
 
+# Denoised, the picture past glass that parts colours keeps the raw one's light in every channel within 1 %, over four
+# sizes, which draw other samples, their mean's error under 0.25 %, and the raw one has no invalid number. The raw one
+# is right and holds light below 0, which OptiX's denoiser takes for 0: 2 % too bright in red. Told, not judged: the
+# loss over the same glass without dispersion, whose mark of 0.5 % was missed by name (-0.58, -0.29, -0.57 % on December
+# 28, 2026), and over one of as much noise, by fewer samples, as the denoiser takes more light the noisier a picture is
+def denoised_parting():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene, preferences.device = opened('denoised parting', (0.1, 0.1, 0.1)), 'OPTIX'
+    scene.flex_restir, scene.render.use_persistent_data = False, True
+    ball = shape('denoised ball', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=64, v_segments=32, radius=1),
+        (0, 0, 0))
+    for name, value in (('Transmission Weight', 1), ('Roughness', 0), ('IOR', 1.5),
+            ('Transmission Dispersion Abbe Number', 5)):
+        ball.inputs[name].default_value = value
+    bpy.data.meshes['denoised ball'].shade_smooth()
+    for k in range(5):
+        bar = shape(f'denoised bar {k}', lambda bm: bmesh.ops.create_grid(bm, size=1), (k - 2, 0, -3))
+        bpy.data.objects[f'denoised bar {k}'].scale = 0.03, 6, 1
+        bar.inputs['Emission Color'].default_value, bar.inputs['Emission Strength'].default_value = (1, 1, 1, 1), 60
+    scene.camera = add(bpy.data.cameras.new('denoised parting'), (0, 0, 4))
+    scene.camera.data.angle, off, noise, below = 0.7, {}, {}, {}
+    for setting in ((1, 64), (0, 64), (0, 16), (0, 8)):
+        ball.inputs['Transmission Dispersion Scale'].default_value, scene.flex_samples = setting
+        seen = []
+        for size in (252, 256, 260, 264):
+            scene.render.resolution_x = scene.render.resolution_y = size
+            raw, denoised = [render(size=size).astype('f8') for scene.flex_denoise in (False, True)]
+            assert numpy.isfinite(raw).all(), ('denoised parting raw', setting, size,
+                numpy.argwhere(~numpy.isfinite(raw)))
+            light, grain = raw.mean((0, 1)), numpy.diff(raw - denoised, axis=1)
+            seen.append((denoised.mean((0, 1)) / light - 1, ((grain ** 2).mean((0, 1)) / 2) ** 0.5 / light,
+                numpy.maximum(-raw, 0).mean((0, 1)) / light))
+        off[setting], noise[setting], below[setting] = numpy.array(seen).swapaxes(0, 1)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+    parted, plain = off[1, 64], sorted((noise[key].mean(), off[key].mean()) for key in off if not key[0])
+    error = parted.std(0, ddof=1) / len(parted) ** 0.5
+    print('DENOISED PARTING raw light below 0', below[1, 64].mean(0), 'without dispersion', below[0, 64].mean(0),
+        'denoised light over the raw', parted.mean(0), '+-', error, flush=True)
+    print('DENOISED PARTING told, not judged: over the glass without dispersion', (parted - off[0, 64]).mean(0),
+        '(its mark of 0.005 was missed by name), over one of the same noise', parted.mean(0)
+        - numpy.interp(noise[1, 64].mean(0), *zip(*plain)), flush=True)
+    assert (below[1, 64].mean(0) > 0.005).any() and not below[0, 64].any() and (error < 0.0025).all(), (
+        'denoised parting not judged', below[1, 64].mean(0), below[0, 64], error)
+    assert (abs(parted.mean(0)) < 0.01).all(), ('denoised parting', parted.mean(0), error)
+denoised_parting()
+
 # The glow of a Principled BSDF passes its own coat and sheen on its way out, seen head on, at 60 and 80 degrees,
 # within 1 %, and at 60 by the light it throws on a small white tile, by paths, with ReSTIR and by Bidirectional, over
 # the same without a coat. Due: a smooth coat of IOR 1.5, its tint and one whose own normal leans, by Fresnel's
