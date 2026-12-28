@@ -2385,6 +2385,33 @@ def endless():
             tree.links.remove(link)
     scene, bpy.context.window.scene = kept, shown
 endless()
+# An export that ends by a script Flex refuses, in the world, a sun or a floor, leaves nothing to the next, the script
+# gone: that is the one before it, of the floor glowing by Light Falloff and a lamp reading an attribute the floor reads
+def refused():
+    global scene
+    kept, shown, scene = scene, bpy.context.window.scene, opened('refused', sky=(1, 1, 1))
+    scene.camera = add(bpy.data.cameras.new('refused'), (0, 0, 2))
+    lamp = add(bpy.data.lights.new('named', 'POINT'), (0, 0, 1)).data
+    floor = shape('refused', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0))
+    bpy.data.meshes['refused'].attributes.new('named', 'FLOAT', 'POINT').data.foreach_set('value', (0.25, 0.5, 0.75, 1))
+    lamp.use_nodes, nodes = True, floor.id_data.nodes
+    for tree, socket in ((lamp.node_tree, lamp.node_tree.nodes['Emission'].inputs['Strength']), (floor.id_data,
+            floor.inputs['Emission Color'])):
+        (named := tree.nodes.new('ShaderNodeAttribute')).attribute_name = 'named'
+        tree.links.new(named.outputs['Fac'], socket)
+    floor.id_data.links.new(nodes.new('ShaderNodeLightFalloff').outputs['Linear'], floor.inputs['Emission Strength'])
+    sun = add(bpy.data.lights.new('refused', 'SUN'), (0, 0, 0)).data
+    sun.use_nodes, before = True, exported().requests.getvalue()
+    for tree, name, input in ((scene.world.node_tree, 'Background', 'Strength'), (sun.node_tree, 'Emission',
+            'Strength'), (floor.id_data, floor.name, 'Roughness')):
+        script = compiled(tree.nodes, 'refused', 'shader far(output float Value = 1) { Value = trace(P, N); }')
+        tree.links.new(script.outputs[0], tree.nodes[name].inputs[input])
+        with rejected() as said: bpy.context.view_layer.update()
+        assert 'which Flex does not translate' in said.getvalue(), ('refused', name, said.getvalue())
+        tree.nodes.remove(script)
+        assert exported().requests.getvalue() == before, ('an export after a refused one', name)
+    scene, bpy.context.window.scene = kept, shown
+refused()
 displaced = bpy.data.materials.new('displaced')
 nodes, links = displaced.node_tree.nodes, displaced.node_tree.links
 height, displacement = nodes.new('ShaderNodeTexNoise'), nodes.new('ShaderNodeDisplacement')
