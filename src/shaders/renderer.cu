@@ -558,7 +558,7 @@ __device__ bool used(unsigned code) {
 #define used(code) (code != MEDIUM && code != CURVES && code != HAIR_INFO && code != HAIR && code != GRID \
     && code != PANORAMA && code != TRIANGLE && code != NOISE_EXTRA && code != LOOP && code != CARRIED && code != NEXT \
     && code != FOOTPRINT && code != IES && code != MANIFOLD && code != OCCLUSION \
-    && code != THIN && used(code)) // Nor loops, footprints, IES profiles, manifold caustics, occlusion or sheets
+    && code != THIN && code != OVERLAP && used(code)) // Nor loops, footprints, IES profiles, manifold caustics, occlusion or sheets
 #define STRAND(scene, i) false
 #define VIEW(camera) camera
 #define VIEWING(camera) const Camera& camera
@@ -1757,17 +1757,18 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
         // The first face of a body that hides from a path's rays and is left, never entered: the ray starts within it
         const bool within = !end && !veiled_skip && veil && leaves && !entered;
         if (!end && !veiled_skip) entered = true;
-        if (within) before = 0, filling.y = opaque & 16 ? fills(scene, hit.instance, hit.triangle) : NONE;
+        if (within) before = 0, filling.y = opaque & 16 ? joined(scene, hit.instance, fills(scene, hit.instance,
+            hit.triangle), NONE) : NONE;
         const bool hidden_vol = !end && !veiled_skip && !(opaque & 16) && (opaque & 8 && shadow);
         if (end || !hidden_vol || !leaves)
             transmitted = transmitted * passMedium(medium, filling, from, toward, before, end ? left : at, state, ray);
         if (end) return false;
         if (veiled_skip) continue;
         if (opaque & 16) {  // A volume alone's face: past it its second slot alone changes, entered or left; one
-            // hidden from shadows leaves it as it is. One slot: one entered inside another replaces it
+            // hidden from shadows leaves it as it is
             if (!(opaque & 8 && shadow))
-                filling.y = !leaves ? fills(scene, hit.instance, hit.triangle)
-                    : veil ? NONE : scene.instances[hit.instance].parent;
+                filling.y = !leaves ? joined(scene, hit.instance, fills(scene, hit.instance, hit.triangle), filling.y)
+                    : veil && !several(filling.y) ? NONE : parted(scene, hit.instance, filling.y);
             continue;
         }
         if (hidden_vol) {  // A volume hidden from shadows: its faces and medium pass them whole
@@ -1803,9 +1804,10 @@ __device__ __forceinline__ Medium cameraMedium(const Scene& scene, float3 direct
     const Medium medium = held.triangle == NONE ? Medium{} : volume(shade(scene, held.instance, held.triangle, 0, 0,
         cornerNormals(scene.normals, scene.instances[held.instance], held.triangle)[0], direction,
         Ray{true, false, LOBE_NONE, 0.0f, distance}));
-    const Hit alone = scene.settings.alone == NONE ? Hit{NONE} : owned(scene, scene.settings.alone);
+    const bool set = several(scene.settings.alone);
+    const Hit alone = scene.settings.alone == NONE || set ? Hit{NONE} : owned(scene, scene.settings.alone);
     filling = make_uint2(held.triangle == NONE ? NONE : fills(scene, held.instance, held.triangle),
-        alone.triangle == NONE ? NONE : fills(scene, alone.instance, alone.triangle));
+        set ? scene.settings.alone : alone.triangle == NONE ? NONE : fills(scene, alone.instance, alone.triangle));
     return medium;
 }
 
