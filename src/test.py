@@ -9692,7 +9692,8 @@ noisier()
 # A custom camera's script renders as the renderer's own camera does where it describes one: Blender's basic camera
 # template at the camera's focal length as the perspective camera, on an emitting plane filling the view whose color is
 # its point, at the same jittered pixel points; its throughput weighs each sample, none leaving a pixel black; its
-# aperture point and focus distance focus as the thin lens does, the image's mean alike
+# aperture point and focus distance focus as the thin lens of that radius does, of 3 blades turned and an anamorphic
+# ratio, the image's mean alike: a custom camera's radius is 1 / (2 f-stop), of no focal length, as Blender's
 def lensed(both=False):  # OSL camera scripts; both: Vulkan's camera against OptiX's alone, which needs the two
     shown, lit, was = bpy.context.window.scene, opened('osl camera', sky=(0, 0, 0)), preferences.device
     here = ('OPTIX', 'VULKAN') if both else starting('osl camera', 'osl camera throughput', 'osl camera return',
@@ -9783,6 +9784,7 @@ def lensed(both=False):  # OSL camera scripts; both: Vulkan's camera against Opt
     preferences.device = here[0]
     # The plane's edges in view, which the lens blurs: across it alone, whose color runs evenly, a pinhole reads alike
     data.dof.use_dof, data.dof.focus_distance, data.dof.aperture_fstop, plane.location.z = False, 0.5, 0.25, 0.2
+    data.dof.aperture_blades, data.dof.aperture_rotation, data.dof.aperture_ratio = 3, 0.4, 2
     lit.flex_samples, plane.scale = 256, (0.2, 0.2, 1)
     pinhole, data.dof.use_dof = render(lit, 32), True
     thin = render(lit, 32)
@@ -9794,11 +9796,19 @@ def lensed(both=False):  # OSL camera scripts; both: Vulkan's camera against Opt
   getattribute("cam:aperture_position", position);
   direction = normalize(direction * focus / direction[2] - position);''')
     assert focusing != template, 'camera template without the line replaced'
+    data.dof.aperture_fstop *= 1e3 / data.lens  # The same radius, 0.1, whose f-stop holds no focal length: 5
     for preferences.device in here:
         focused = through(focusing, focal_length=data.lens)
         print('CAMERA FOCUS', preferences.device, numpy.abs(focused - thin).mean(), numpy.abs(thin - pinhole).mean())
         assert abs(focused.mean() / thin.mean() - 1) < 0.02 and numpy.abs(focused - thin).mean() < 0.02, (
             'osl camera focus', preferences.device, focused.mean() / thin.mean(), numpy.abs(focused - thin).mean())
+    data.dof.use_dof = False  # Its focal distance then the least, 1e-5, as Blender's
+    data.type, data.custom_shader = 'CUSTOM', bpy.data.texts.new('osl camera focal distance.osl')
+    data.custom_shader.write('shader camera(output point position = 0, output vector direction = vector(0, 0, 1),\n'
+        'output color throughput = 1) {\n  float focus;\n  getattribute("cam:focal_distance", focus);\n'
+        '  throughput = focus;\n}')
+    assert numpy.allclose(flex.fold(flex.lensed(lit.camera, 32, 32)[4]), 1e-5), 'osl camera focal distance'
+    data.type = 'PERSP'
     # Blender's cubemap template draws a cross of six faces, 4 x 3 of 16 pixels each: its front face sees as a
     # perspective camera of 90 degrees does, the corners outside the cross black under a lit sky, on OptiX and Vulkan
     data.dof.use_dof, plane.location.z, lit.flex_samples, data.angle, plane.scale = False, 0, 16, math.pi / 2, (1, 1, 1)
@@ -9825,6 +9835,73 @@ def lensed(both=False):  # OSL camera scripts; both: Vulkan's camera against Opt
     sky.default_value, preferences.device = dark, was
     bpy.context.window.scene = shown
 lensed()
+# A light of radius 0.5 and radiance 1, 10 off a lens of radius R = 0.2 focused at F, is blurred as geometry has it:
+# seen along d, whose point in focus is P = F d / (d . a), a the lens's axis, from the lens's point o whose ray through
+# P meets the light's center L: o = (L - s P) / (1 - s), s = L . a / F; by a share of the lens of the light's area over
+# that of the lens scaled by (1 - s)^2, across the ray. Its width along two axes across L is that image's and the
+# light's own, within 4 %, and its sum within 6 %: 1024 samples a pixel hit it 7,000 times or more, noise of 0.6 % and
+# 1.2 %, the rest its size's. In focus itself, it is as sharp as by a pinhole
+FACING = numpy.array((math.cos(math.radians(10)) * math.cos(math.radians(20)), -math.cos(math.radians(10)) * math.sin(
+    math.radians(20)), math.sin(math.radians(10))))  # The light's direction: forward, left and up
+def blurred(name, data, sees, focus, axis=None, ratio=1, size=128):  # sees: the directions at u, v; axis: a, or along d
+    v, u = numpy.meshgrid(*[(numpy.arange(4 * size) + 0.5) / (4 * size)] * 2, indexing='ij')
+    d, light, ahead = sees(u, v), 10 * FACING, numpy.array((1.0, 0, 0))
+    a = d if axis is None else numpy.broadcast_to(axis, d.shape)
+    dot = lambda x, y: (x * y).sum(-1, keepdims=True)
+    unit = lambda x: x / numpy.linalg.norm(x, axis=-1, keepdims=True)
+    P, s = focus * d / dot(d, a), dot(light, a) / focus
+    o = (light - s * P) / (1 - s)
+    x = unit(ahead - dot(ahead, d) * d) if axis is None else numpy.array((0, -1.0, 0))  # The lens's x: a panorama's
+    # across the ray toward forward, else right
+    inside = (numpy.hypot(dot(o, x) * ratio, dot(o, numpy.cross(a, x))) <= 0.2) & (s > 0)  # Ahead
+    share = (0.5 / 0.2) ** 2 * ratio / (1 - s) ** 2 * numpy.linalg.norm(P - o, axis=-1, keepdims=True) / focus
+    due = numpy.nan_to_num(numpy.where(inside, share, 0))[..., 0].reshape(size, 4, size, 4).mean((1, 3))
+    d = d.reshape(size, 4, size, 4, 3).mean((1, 3))
+    right = unit(ahead - (ahead @ FACING) * FACING)
+    front = numpy.where(d @ FACING > 0.5, d @ FACING, numpy.inf)  # Of the directions near the light's
+    at = [numpy.nan_to_num(d @ e / front) for e in (right, numpy.cross(FACING, right))]
+    wide = lambda image: numpy.array([(image * k * k).sum() / image.sum() for k in at])
+    data.dof.use_dof = False
+    pinhole = render(size=size).mean(2)
+    data.dof.use_dof, data.dof.aperture_ratio, data.dof.focus_distance = True, ratio, focus
+    image = render(size=size).mean(2)
+    data.dof.focus_distance = 10 if axis is None else 10 * FACING @ axis
+    sharp = render(size=size).mean(2)
+    off = numpy.sqrt(wide(image) / (wide(due) + wide(pinhole))) - 1, image.sum() / due.sum() - 1, numpy.sqrt(
+        wide(sharp) / wide(pinhole)) - 1
+    print('LENS BLUR', preferences.device, name, 'widths due', numpy.sqrt(wide(due) + wide(pinhole)), 'seen',
+        numpy.sqrt(wide(image)), 'pinhole', numpy.sqrt(wide(pinhole)), 'off', *off, flush=True)
+    fits = max(abs(off[0]).max(), abs(off[2]).max()) < 0.04 and abs(off[1]) < 0.06
+    return [] if fits else [(preferences.device, name, *off)]
+def blurs():
+    global scene
+    kept, shown, was = scene, bpy.context.window.scene, preferences.device
+    scene = opened('lens blur', (0, 0, 0))
+    scene.render.resolution_x = scene.render.resolution_y = 128
+    scene.flex_samples, scene.flex_denoise = 1024, False
+    scene.camera = add(bpy.data.cameras.new('lens blur'), (0, 0, 0), (math.pi / 2, 0, 0))  # Forward y, left -x, up z
+    glow = shape('lens blur', lambda bm: bmesh.ops.create_icosphere(bm, subdivisions=4, radius=0.5), 10 * Vector((
+        -FACING[1], FACING[0], FACING[2])))
+    glow.inputs['Base Color'].default_value, glow.inputs['Emission Strength'].default_value = (0, 0, 0, 1), 1
+    data, wrong = scene.camera.data, []
+    data.type, data.custom_mode, data.custom_shader = 'CUSTOM', 'INTERNAL', bpy.data.texts.new('lens blur.osl')
+    data.custom_shader.write('''shader camera(output point position = 0, output vector direction = 0,
+    output color throughput = 1) {
+  float focus, size;
+  getattribute("cam:focal_distance", focus);
+  getattribute("cam:aperture_size", size);
+  position = size * sqrt(N[0]) * vector(cos(M_2PI * N[1]), sin(M_2PI * N[1]), 0);
+  direction = normalize(focus * vector(2 * P[0] - 1, 2 * P[1] - 1, 1) - position);
+}''')
+    def flat(u, v):  # Its directions, of 90 degrees each way
+        d = numpy.stack((numpy.ones_like(u), 1 - 2 * u, 2 * v - 1), -1)
+        return d / numpy.linalg.norm(d, axis=-1, keepdims=True)
+    for preferences.device in starting('lens blur'):
+        data.dof.aperture_fstop = 2.5  # Its radius 1 / (2 f-stop)
+        wrong += blurred('custom', data, flat, 1, numpy.array((1.0, 0, 0)))
+    scene, bpy.context.window.scene, preferences.device = kept, shown, was
+    assert not wrong, ('lens blur', *wrong)
+blurs()
 if len(flex.runnable) == 2 or not isinstance(render, types.FunctionType): lensed(both=True)
 else: starting('osl camera on Vulkan')  # Judged where both start or a run in render()'s place has the other's picture
 # Under Flex a panorama's and a custom camera's settings, which Blender's lens panel draws for its own engine alone,
