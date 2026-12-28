@@ -14648,3 +14648,113 @@ def mixed_metal():
             assert abs(whole / halves - 1).max() < 0.004, ('mixed metal', *row, whole, halves)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 mixed_metal()
+
+# Volumes without a surface that overlap add up, as Blender adds them: of black Volume Absorption each, seen before a
+# white world and by a sun's shadow on a floor under them, by paths; from a camera within two of them, and within one
+# alone, looking on through the other; and by a lamp in either place, by its shadow rays and by Bidirectional's light
+# paths, which start there. Due: exp(-the sum of each one's extinction times its length), of a glow without any its
+# strength times its length. Within 1 %, 2 % where one varies before the world or a lamp lights. Two in part, three at
+# once, one volume object wholly within another, whose grids reach half a voxel past their cubes, a varying one with a
+# constant one, two that glow, two apart. From the side, flat over the floor beneath the boxes, where light paths weigh
+# more, the whole picture by Bidirectional is held to that by paths within 2 %, too: with nothing there, so that the
+# view itself is known to be fair, and by a lamp outside one mesh of a shell in another, but in its box, which another's
+# overlaps; so close to each other, as a ray leaves a volume at the first face out, which up is the other shell's
+def volumes_overlap():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    def medium(name, amount, glows=False, varies=False):  # Varying as its height over 2 there
+        made = bpy.data.materials.new(name)
+        nodes, links = made.node_tree.nodes, made.node_tree.links
+        nodes.remove(nodes['Principled BSDF'])
+        fill = nodes.new('ShaderNodeEmission' if glows else 'ShaderNodeVolumeAbsorption')
+        fill.inputs['Color'].default_value = (1, 1, 1, 1) if glows else (0, 0, 0, 1)
+        fill.inputs['Strength' if glows else 'Density'].default_value = amount
+        if varies:
+            place, parts, scaled = (nodes.new('ShaderNode' + kind) for kind in ('NewGeometry', 'SeparateXYZ', 'Math'))
+            scaled.operation, scaled.inputs[1].default_value = 'MULTIPLY', amount / 2
+            links.new(place.outputs['Position'], parts.inputs[0]), links.new(parts.outputs['Z'], scaled.inputs[0])
+            links.new(scaled.outputs[0], fill.inputs['Density'])
+        links.new(fill.outputs[0], nodes['Material Output'].inputs['Volume'])
+        return made
+    def box(name, place, amount, **given):  # A cube 2 wide
+        data, bm = bpy.data.meshes.new(name), bmesh.new()
+        bmesh.ops.create_cube(bm, size=2)
+        bm.to_mesh(data)
+        data.materials.append(medium(name, amount, **given))
+        add(data, place)
+    def cloud(name, place, half, amount):  # A volume object's grid from -half to half
+        group = bpy.data.node_groups.new(name, 'GeometryNodeTree')
+        group.interface.new_socket('Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+        cube, dressed = group.nodes.new('GeometryNodeVolumeCube'), group.nodes.new('GeometryNodeSetMaterial')
+        cube.inputs['Min'].default_value, cube.inputs['Max'].default_value = (-half,) * 3, (half,) * 3
+        dressed.inputs['Material'].default_value = medium(name, amount)
+        group.links.new(cube.outputs[0], dressed.inputs['Geometry'])
+        group.links.new(dressed.outputs[0], group.nodes.new('NodeGroupOutput').inputs[0])
+        add(bpy.data.volumes.new(name), place).modifiers.new(name, 'NODES').node_group = group
+    scene, reach = opened('volumes overlap', (1, 1, 1)), 1 + 1 / 31
+    scene.flex_restir, scene.flex_denoise, scene.cycles.max_bounces = False, False, 1
+    cases = ('none', 1), ('in part', math.exp(-3)), ('three at once', math.exp(-1.5 * reach)), ('one within another',
+        math.exp(-2 * reach)), ('one varying', math.exp(-1.25)), ('two that glow', 2), ('apart', math.exp(-2))
+    box('overlap a', (6, 0, 1), 0.5), box('overlap b', (6, 0, 2.2), 1)  # Neither holds the other's center
+    for height in (1, 1.5, 2.2): cloud(f'overlap three {height}', (12, 0, height), 1, 0.25)
+    cloud('overlap outer', (18, 0, 2), 2, 0.25), cloud('overlap inner', (18, 0, 2), 1, 0.5)
+    box('overlap varying', (24, 0, 1), 0.25, varies=True), box('overlap even', (24, 0, 2.2), 0.5)
+    box('overlap glow a', (30, 0, 1), 0.2, glows=True), box('overlap glow b', (30, 0, 2.2), 0.3, glows=True)
+    box('overlap low', (36, 0, 1), 0.5), box('overlap high', (36, 0, 3.5), 0.5)
+    data, bm = bpy.data.meshes.new('overlap shells'), bmesh.new()  # One 0.01 in another, one aside, over the lamp
+    for middle, half in ((0, 0, 0.8), (1, 1, 0.8)), ((0, 0, 0.8), (0.99, 0.99, 0.79)), ((3.2, 0, 2.7), (0.2, 0.2, 0.3)):
+        bmesh.ops.create_cube(bm, size=2, matrix=Matrix.LocRotScale(Vector(middle), None, Vector(half)))
+    bm.to_mesh(data)
+    data.materials.append(medium('overlap shells', 1))
+    add(data, (42, 0, 0)), box('overlap beside', (46.2, 0, 1), 1)
+    scene.camera = add(bpy.data.cameras.new('volumes overlap'), (0, 0, 0))
+    sun = add(bpy.data.lights.new('overlap sun', 'SUN'), (0, 0, 9))
+    lamp = add(bpy.data.lights.new('overlap lamp', 'POINT'), (0, 0, 0))
+    sun.data.energy, sun.data.angle, lamp.data.energy, lamp.data.shadow_soft_size = 3, 0, 100, 0.05
+    floor = shape('overlap floor', lambda bm: bmesh.ops.create_grid(bm, size=30), (18, 0, -1))
+    floor.inputs['Base Color'].default_value, floor.inputs['Specular IOR Level'].default_value = (0.8,) * 3 + (1,), 0
+    floor, sky, view = bpy.data.objects['overlap floor'], scene.world.node_tree.nodes['Background'], scene.camera.data
+    glowing, failed = [bpy.data.objects[f'overlap glow {name}'] for name in 'ab'], []
+    def judged(name, seen, due, within=0.01):
+        print('OVERLAP', preferences.device, name, 'seen', seen, 'due', due, flush=True)
+        if not abs(seen / due - 1) < within: failed.append((preferences.device, name, seen, due))
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        view.type, view.ortho_scale, view.clip_start, scene.flex_light_paths = 'ORTHO', 0.2, 0.001, False
+        sky.inputs['Strength'].default_value, floor.hide_render, sun.hide_render = 0, False, False
+        for ob in (lamp, *glowing): ob.hide_render = True  # Which would light the floor beside them
+        scene.flex_samples, floor_lit = 512, []  # Two million rays: exp(-3) to a third of a percent
+        for k, (name, due) in enumerate(cases):
+            scene.camera.location = 6 * k, 0, -0.5  # Over the first's, which holds nothing
+            floor_lit.append(render().mean())
+            if name != 'two that glow': judged(f'{name} by a sun', floor_lit[k] / floor_lit[0], due)
+        for ob in glowing: ob.hide_render = False
+        sky.inputs['Strength'].default_value, floor.hide_render, sun.hide_render = 1, True, True
+        for k, (name, due) in enumerate(cases):
+            scene.camera.location = 6 * k, 0, 9
+            judged(f'{name} before the world', render().mean(), due, 0.01 if k < 4 or k > 5 else 0.02)
+        within = (1, 'in part', 1.6, 1.6 * 0.5 + 0.4), (1, 'in part, the upper alone', 3, 1.8 + 2 * 0.5), (
+            3, 'one within another', 2, reach)
+        for k, name, height, depth in within:
+            scene.camera.location = 6 * k, 0, height
+            judged(f'{name} from within', render().mean(), math.exp(-depth))
+        sky.inputs['Strength'].default_value, floor.hide_render, lamp.hide_render, view.type = 0, False, False, 'PERSP'
+        view.angle = 0.2  # Or light paths fall back
+        for ob in glowing: ob.hide_render = True
+        for scene.flex_light_paths in (False, True):
+            for k, name, height, depth in within:
+                lit = []
+                for x in (6 * k, 0):  # Over the floor under the same lamp where nothing stands
+                    lamp.location, scene.camera.location = (x, 0, height), (x, 0, -0.2)
+                    lit.append(render().mean())
+                judged(f"{name}, a lamp within by {'Bidirectional' if scene.flex_light_paths else 'paths'}",
+                    lit[0] / lit[1], math.exp(-depth), 0.02)
+        view.angle, scene.flex_samples, scene.camera.rotation_euler.x = 0.5, 16384, math.pi / 2 - math.atan2(0.6, 8)
+        for x, name in (0, 'nothing there'), (42, 'a shell in another, not within'):
+            lamp.location, scene.camera.location, lit = (x, 0, 2.5), (x, -8, -0.4), []
+            for scene.flex_light_paths in (False, True): lit.append(render().mean())
+            judged(f'{name}, a lamp by Bidirectional over paths', lit[1] / lit[0], 1, 0.02)
+        scene.camera.rotation_euler.x = 0
+        for ob in glowing: ob.hide_render = False
+    assert not failed, ('volumes overlap', failed)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+volumes_overlap()
