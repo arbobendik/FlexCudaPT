@@ -351,6 +351,16 @@ static __device__ unsigned closureSlots() {
     const uint3 i = optixGetLaunchIndex(), n = optixGetLaunchDimensions();
     return ((i.z * n.y + i.y) * n.x + i.x) * hookScene().closureCount;
 }
+#ifdef BDPT_MODULE
+// The slots of a light path's vertex, past every launched thread's first (main.cpp allocates both), so that the camera
+// path's vertex keeps its own meanwhile: by its tile's rank for the pixels that have light paths alone, else the thread's
+static __device__ unsigned lightSlots() {
+    const Scene& scene = hookScene();
+    const uint3 i = optixGetLaunchIndex(), n = optixGetLaunchDimensions();
+    return (n.x * n.y + (scene.settings.paths > 1 ? i.y * n.x + i.x
+        : bdpt_rank_hook(make_uint2(i.x, i.y), fcptFrame()) * 64 + i.y % 8 * 8 + i.x % 8)) * scene.closureCount;
+}
+#endif
 // The surface as the walk's loop shades a hit; the initial pass's own guiding the denoiser. Where its material keeps
 // several closures, each one's material and weight shaded at the hit into the thread's slots, which the walk reads
 // through fkClosureMaterial and fkClosureWeight until the next hit's
@@ -373,12 +383,8 @@ static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 ori
     const Op* table = scene.ops + scene.materials[key(scene, at)].program;
     if (used(CLOSURES) && (table->code & CODE) == CLOSURES) {
         surface.closure_offset = closureSlots(), surface.closure_count = table->height;
-#ifdef BDPT_MODULE // A light path's vertex's into the thread's second slots, past every launched thread's first
-        // (main.cpp allocates both), so that the camera path's vertex keeps its own meanwhile
-        if (light) {
-            const uint3 size = optixGetLaunchDimensions();
-            surface.closure_offset = surface.closure_offset + size.x * size.y * size.z * scene.closureCount;
-        }
+#ifdef BDPT_MODULE
+        if (light) surface.closure_offset = lightSlots();
 #endif
         float total = 0;
         for (unsigned k = 0; k < table->height; ++k) {
