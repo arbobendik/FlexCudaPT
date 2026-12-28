@@ -556,7 +556,7 @@ passing.collection.objects.link(dim := bpy.data.objects.new('passing lamp', bpy.
 def named(mode):  # What an export of the kind of render names
     graph = bpy.context.evaluated_depsgraph_get()
     exported(types.SimpleNamespace(scene_eval=graph.scene_eval, scene=graph.scene, mode=mode, updates=[],
-        object_instances=graph.object_instances, view_layer=passing.view_layers[0]))
+        object_instances=graph.object_instances, objects=graph.objects, view_layer=passing.view_layers[0]))
     return set(module['SKIPPED'])
 assert named('RENDER') == set(), ('nothing passed over', module['SKIPPED'])
 passing.cycles.film_transparent_glass = True  # Of an opaque film, which it changes nothing of
@@ -2144,7 +2144,8 @@ exporter = exported()
 exporter.start, exporter.requests = lambda depsgraph: Viewport.engine.start(exporter, depsgraph), io.BytesIO()
 edge.inputs['Roughness'].default_value += 0.1
 Viewport.engine.start(exporter, types.SimpleNamespace(scene_eval=depsgraph.scene_eval,
-    object_instances=bpy.context.evaluated_depsgraph_get().object_instances, scene=depsgraph.scene, mode=depsgraph.mode,
+    object_instances=bpy.context.evaluated_depsgraph_get().object_instances, objects=depsgraph.objects,
+    scene=depsgraph.scene, mode=depsgraph.mode,
     updates=[types.SimpleNamespace(id=material, is_updated_geometry=False, is_updated_transform=False)]))
 assert numpy.frombuffer(exporter.requests.getvalue(), 'I', count=1)[0] == flex.STEPS, 'linked duplicate updates steps'
 edge.inputs['Roughness'].default_value -= 0.1
@@ -4354,7 +4355,7 @@ def volumed():  # Volume objects
         updating(handler, change)
         depsgraph = bpy.context.evaluated_depsgraph_get()
         return types.SimpleNamespace(scene_eval=depsgraph.scene_eval, object_instances=depsgraph.object_instances,
-            scene=depsgraph.scene, mode=depsgraph.mode, updates=updates)
+            objects=depsgraph.objects, scene=depsgraph.scene, mode=depsgraph.mode, updates=updates)
     # The viewport's export reads a grid once: not again for the updates its read makes, nor once its volume moved,
     # but once its geometry changed
     reads, read = [], module['lattice']
@@ -4756,7 +4757,8 @@ def volume_spaces():
         depsgraph = bpy.context.evaluated_depsgraph_get()
         exporter.requests = io.BytesIO()
         Viewport.engine.start(exporter, types.SimpleNamespace(scene_eval=depsgraph.scene_eval, scene=depsgraph.scene,
-            object_instances=depsgraph.object_instances, mode=depsgraph.mode, updates=updates))
+            object_instances=depsgraph.object_instances, objects=depsgraph.objects, mode=depsgraph.mode,
+            updates=updates))
         return exporter.requests.getvalue()
     assert told(lambda: setattr(volume, 'scale', (10, 10, 10))) == exported().requests.getvalue(), 'volume scaled'
     bpy.context.window.scene = shown
