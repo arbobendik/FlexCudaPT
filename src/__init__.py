@@ -4092,7 +4092,9 @@ class Reported:
         if isinstance(error, BrokenPipeError): self.engine.stopped(b'')  # Its renderer gone while written to
         elif error:
             self.engine.lacking = 0  # Its next render starts a renderer, as this one may await the rest of a scene
-            self.engine.report({'ERROR'}, f'{error}' if f'{error}'.startswith('Flex') else f'Flex: {error!r}')
+            text = f'{error}' if f'{error}'.startswith('Flex') else f'Flex: {error!r}'
+            self.engine.report({'ERROR'}, text)
+            if self.engine in viewports: self.engine.update_stats('', text)  # Over it, whose last picture is gone
 
 # A render that lacks memory beside rendered viewports ends their renderers and starts anew; until its job is done they
 # show their last picture, then start again
@@ -5945,6 +5947,7 @@ class Flex(bpy.types.RenderEngine):
             self.lacked = self.extent(context, depsgraph)
             if self.lacking: bpy.app.timers.register(functools.partial(revive, weakref.ref(self)))
             return
+        self.update_stats('', '')  # What was said until this picture
         if launched:
             self.pace = (time.monotonic() - start) / launched
             pixels = (sums * (1 / self.count)).ravel()
