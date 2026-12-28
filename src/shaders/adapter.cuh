@@ -417,6 +417,15 @@ static __device__ __forceinline__ bool fcptHairUsed() { return used(HAIR); }
 static __device__ __forceinline__ bool fcptDispersionUsed() { return used(DISPERSION); }
 static __device__ __forceinline__ bool fcptThinUsed() { return used(THIN); }
 static __device__ __forceinline__ bool fcptLampsUsed() { return used(LAMP); }  // Folding lamps out where none is
+// Whether a lamp has size 0: light samples ask whether its ball's center is seen, so that its shadows' edges are sharp;
+// not bidirectionally, whose light paths start all over the ball
+static __device__ __forceinline__ bool fcptLampAimed(unsigned index) {
+#ifdef BDPT_MODULE
+    return false;
+#else
+    return used(AIMED_LAMP) && (hookScene().materials[hookScene().count + 1 + index].opaque & AIMED) != 0;
+#endif
+}
 // The camera's medium crossed at a path's start only in a scene with a volume it may start in
 static __device__ __forceinline__ bool fcptCameraMediaUsed() { return used(CAMERA_MEDIUM); }
 static __device__ __forceinline__ bool fcptSubsurfaceUsed() { return used(SUBSURFACE); }

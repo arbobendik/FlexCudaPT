@@ -6891,6 +6891,118 @@ def lamps_pictured_lighting():
     preferences.device, flex.Flex.answer = 'OPTIX', was
 lamps_pictured_lighting()
 
+# A lamp of size 0 throws shadows without a soft edge, whatever the size of the scene: under a black sheet halfway up to
+# the lamp, whose edge lies over the middle of a view of a hundredth of the scene, a matte floor holds 0.8 / pi of the
+# irradiance of a point within 3 %, or under a thousandth of it, from one pixel off the edge on, white and coloured, by
+# paths and ReSTIR. The lamp's ball of 1 cm would throw it 2 cm wide. A rough metal floor is held to the
+# mean of its own lit side. In the scene of 10 cm, whose lamp is 3 cm up, the ball is 0.3 of its distance: aimed at its
+# center its light is up to 1.025 of the point's, and rays that meet it by chance leave up to a hundredth in the shadow
+def lamps_sizeless(size, ways=('paths', 'restir'), devices=('OPTIX', 'VULKAN')):
+    global scene
+    kept, device, scene = scene, preferences.device, opened(f'sizeless {size}', sky=(0, 0, 0))
+    scene.flex_samples, high = 256, size / 3
+    camera = bpy.data.cameras.new(scene.name)  # In perspective, as light paths ask, over a hundredth of the scene
+    scene.camera = add(camera, (0, 0, 0.4 * high))
+    camera.angle, camera.clip_start = 2 * math.atan(size / 200 / (0.4 * high)), size / 1000
+    floor, sheet = plane(f'{scene.name} floor', 0, size=size), plane(f'{scene.name} sheet', -size / 4, size=size / 2)
+    bpy.data.objects[f'{scene.name} sheet'].location.z = high / 2
+    for bsdf, base in ((floor, 0.8), (sheet, 0)):
+        bsdf.inputs['Base Color'].default_value, bsdf.inputs['Roughness'].default_value = (base, base, base, 1), 1
+        bsdf.inputs['Specular IOR Level'].default_value = 0
+    x, y = numpy.meshgrid(*[((numpy.arange(SIZE) + 0.5) / SIZE - 0.5) * size / 100] * 2)
+    lit, dark = x > size / 100 / SIZE, x < -size / 100 / SIZE
+    lamp = add(bpy.data.lights.new(scene.name, 'POINT'), (0, 0, high))
+    lamp.data.energy = size ** 2
+    was, drew = flex.Flex.answer, set()  # The devices that drew, and why path traced where light paths were asked
+    flex.Flex.answer = lambda self, *args: (drew.add((self.device, *self.fallen)), was(self, *args))[1]
+    for kind, color, soft, metal in (('POINT', (1, 1, 1), False, 0), ('SPOT', (1, 0.4, 0.1), True, 0),
+            ('POINT', (1, 0.4, 0.1), True, 1)):
+        lamp.data.type = kind
+        light = lamp.data  # As Blender's of the new kind
+        light.shadow_soft_size, light.color, light.use_soft_falloff = 0, color, soft
+        floor.inputs['Metallic'].default_value, floor.inputs['Roughness'].default_value = metal, 1 - metal / 2
+        for preferences.device in devices:
+            for way in ways:
+                scene.flex_restir, scene.flex_light_paths = way == 'restir', way == 'light paths'
+                drew.clear()
+                seen = render() / color
+                due = 0.8 / math.pi * size ** 2 / (4 * math.pi) * high / (x * x + y * y + high ** 2) ** 1.5
+                due = numpy.where(lit, seen[lit].mean() if metal else due, 0)[..., None]
+                off, columns = abs(seen - due) / due.max(), (seen / due.max()).mean((0, 2))
+                told = off[lit].max(), off[dark].mean(), columns[SIZE // 2 - 6:SIZE // 2 + 6].round(4)
+                assert drew == {(preferences.device,)}, ('sizeless drawn by', *drew, way)
+                assert told[0] < (0.03 if size >= 1 and not metal else 0.05) and told[1] < (1e-3 if size >= 1
+                    else 1e-2), ('sizeless', size, kind, metal, preferences.device, way, *told)
+    flex.Flex.answer, preferences.device, scene = was, device, kept
+for size in (6, 1, 0.1): lamps_sizeless(size)
+
+# Bidirectionally it stays the ball of 1 cm it was, to the bit that of a lamp of that size
+def lamps_sizeless_ways(devices=('OPTIX', 'VULKAN')):
+    global scene
+    kept, device, scene = scene, preferences.device, opened('sizeless ways', sky=(0, 0, 0))
+    scene.flex_samples, scene.flex_light_paths, scene.cycles.max_bounces = 64, True, 1
+    floor, sheet = plane('sizeless ways', 0, size=2), plane('sizeless ways sheet', -0.05, size=0.1)
+    bpy.data.objects['sizeless ways sheet'].location.z = 0.05
+    for bsdf in (floor, sheet):
+        bsdf.inputs['Specular IOR Level'].default_value, bsdf.inputs['Roughness'].default_value = 0, 1
+    lamp = add(bpy.data.lights.new('sizeless ways', 'POINT'), (0, 0, 0.1))
+    camera = bpy.data.cameras.new('sizeless ways')
+    camera.angle, scene.camera = 2 * math.atan(0.5), add(camera, (0, 0, 0.4))
+    was, drew = flex.Flex.answer, set()
+    flex.Flex.answer = lambda self, *args: (drew.add((self.device, *self.fallen)), was(self, *args))[1]
+    for lamp.data.use_soft_falloff in (False, True):
+        for preferences.device in devices:
+            drew.clear()
+            pictures = []
+            for lamp.data.shadow_soft_size in (0.01, 0): pictures.append(render())
+            assert drew == {(preferences.device,)}, ('sizeless ways drawn by', *drew)
+            assert pictures[0].max() > 0 and numpy.array_equal(*pictures), ('sizeless ways', lamp.data.use_soft_falloff,
+                preferences.device, abs(pictures[0] - pictures[1]).max())
+    flex.Flex.answer, preferences.device, scene = was, device, kept
+lamps_sizeless_ways()
+
+# Its mark and its lamp's flag go over with it alone, follow its size in a kept viewport, and leave any other lamp's
+# rows and materials as they are
+def lamps_sizeless_told():
+    global scene
+    kept, scene = scene, opened('sizeless told', sky=(0, 0, 0))
+    plane('sizeless told', 0)
+    lamp = add(bpy.data.lights.new('sizeless told', 'POINT'), (0, 0, 1))
+    def told(exporter):  # Whether what was piped last holds the mark, and a material the flag, the lamp's alone here
+        data = exporter.requests.getvalue()
+        mark = struct.pack('4I', flex.CODES['AIMED_LAMP'], 0, 0, 0) in data
+        words = numpy.frombuffer(data[:len(data) // 4 * 4], 'I')  # As a float a denormal, which no row holds
+        assert mark == ((words >= 2 ** 14) & (words < 2 ** 15)).any(), 'sizeless flag'
+        return mark
+    marks = []
+    for size, kind in ((0, 'POINT'), (0.01, 'POINT'), (0, 'SPOT'), (0, 'SUN'), (0, 'AREA'), (1e-3, 'SPOT')):
+        lamp.data.type = kind
+        if kind != 'AREA': lamp.data.shadow_soft_size = size
+        bpy.context.view_layer.update()
+        marks.append(told(exported()))
+    assert marks == [True, False, True, False, False, False], ('sizeless marks', marks)
+    for kind, size in (('POINT', 0), ('SPOT', 0), ('POINT', 0.01)):  # Soft falloff has no meaning at size 0
+        lamp.data.type = kind
+        lamp.data.shadow_soft_size = size
+        piped = []
+        for lamp.data.use_soft_falloff in (False, True):
+            bpy.context.view_layer.update()
+            piped.append(exported().requests.getvalue())
+        assert (piped[0] == piped[1]) == (size == 0), ('sizeless soft', kind, size)
+    lamp.data.type = 'POINT'
+    lamp.data.shadow_soft_size = 0
+    bpy.context.view_layer.update()
+    exporter = exported(depsgraph := bpy.context.evaluated_depsgraph_get())
+    exporter.start = lambda *given: Viewport.engine.start(exporter, *given)
+    for size in (0.01, 0, 0.3, 0):
+        exporter.requests = io.BytesIO()
+        lamp.data.shadow_soft_size = size
+        bpy.context.view_layer.update()
+        exporter.start(updated(depsgraph, lamp.data, is_updated_geometry=True, is_updated_transform=False))
+        assert told(exporter) == (size == 0), ('sizeless told', size)
+    scene = kept
+lamps_sizeless_told()
+
 # A mesh renders with the UV map marked for rendering, as in Cycles, not the one selected for editing: a plane's render
 # map of a quarter everywhere is the one it exports
 scene = opened('render uv')
