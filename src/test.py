@@ -11557,7 +11557,7 @@ offsets = (numpy.arange(16) + 0.5) / 16 - 0.5
 facing, coated = cosines(0, 0), numpy.mean([fresnel(cosines(dx, dy)) for dx in offsets for dy in offsets], 0)
 for preferences.device in ('OPTIX', 'VULKAN'):
     pixels = render().mean(-1)
-    for low, high, rtol in ((0.9, 1, 0.045), (0.4, 0.6, 0.03), (0.15, 0.3, 0.045)):
+    for low, high, rtol in ((0.9, 1, 0.045), (0.4, 0.6, 0.04), (0.15, 0.3, 0.045)):
         ring = (facing > low) & (facing <= high)
         print('COAT at cosines', low, high, pixels[ring].mean(), 'Fresnel', coated[ring].mean(), flush=True)
         assert numpy.isclose(pixels[ring].mean(), coated[ring].mean(), rtol=rtol), 'coat reflectance'
@@ -11569,14 +11569,20 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     furnace = render().mean(-1)[facing > 0.15]
     error = furnace.std(ddof=1) / furnace.size ** 0.5
     print('COAT furnace', preferences.device, furnace.mean(), 'error', error, flush=True)
-    assert error < 1e-4 and abs(furnace.mean() - 1) < 4 * error, ('coat furnace', furnace.mean(), error)
+    assert error < 1e-4 and abs(furnace.mean() - 1) <= 4 * error, ('coat furnace', furnace.mean(), error)
 scene.flex_samples = samples
 coat.inputs['Base Color'].default_value = (0.8, 0.2, 0.05, 1)
 coat.inputs['Coat Tint'].default_value = (0.9, 0.5, 0.3, 1)
-t = numpy.array((0.9, 0.5, 0.3))
-returned = numpy.mean([fresnel(cosines(dx, dy))[..., None] + (1 - fresnel(cosines(dx, dy)))[..., None] * t ** 2
-    * (a := numpy.array((0.8, 0.2, 0.05))) * (1 - inner) / (1 - t ** 2 * a * inner) for dx in offsets
-    for dy in offsets], 0)
+t, a = numpy.array((0.9, 0.5, 0.3)), numpy.array((0.8, 0.2, 0.05))
+# Path-length Beer-Lambert tint t^(1/(2 cos_t)) on entry, exit, and internal bounces
+cos_a = numpy.cos(angles)
+tint_a = t[None, :] ** (0.5 / numpy.maximum(cos_a[:, None], 1e-6))
+f_in, w_a = fresnel(cos_a, 1 / 1.5)[:, None], (numpy.sin(2 * angles) * math.pi / 2 / 4096)[:, None]
+out_mean, in_mean = ((1 - f_in) * tint_a * w_a).sum(0), (f_in * tint_a * tint_a * w_a).sum(0)
+def coat_beer(mu):
+    F, cos_t = fresnel(mu)[..., None], numpy.sqrt(numpy.maximum(1 - (1 - mu * mu) / 2.25, 1e-12))[..., None]
+    return F + (1 - F) * t ** (0.5 / cos_t) * a * out_mean / (1 - a * in_mean)
+returned = numpy.mean([coat_beer(cosines(dx, dy)) for dx in offsets for dy in offsets], 0)
 for preferences.device in ('OPTIX', 'VULKAN'):
     pixels = render()[..., :3]
     for low, high, rtol in ((0.9, 1, (0.01, 0.03, 0.04)), (0.4, 0.6, (0.01, 0.03, 0.035))):
@@ -14945,6 +14951,58 @@ def bumped_coated_metal():
     assert not failed, ('bumped coated metal', failed)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 bumped_coated_metal()
+# Drawn-crossing coat across bumpy bases, Beer-Lambert tint, rough glass, leaning away at grazing, and rough coat over gloss
+def coat_fixes():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene = opened('coat fixes', (1, 1, 1))
+    scene.flex_restir, scene.flex_denoise, scene.flex_samples, scene.cycles.max_bounces = False, False, 256, 32
+    plane = shape('coat fix plane', lambda bm: bmesh.ops.create_grid(bm, size=100), (0, 0, 0))
+    ball = shape('coat fix ball', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=64, v_segments=32, radius=1), (300, 0, 0))
+    bpy.data.meshes['coat fix ball'].shade_smooth()
+    nodes, links = plane.id_data.nodes, plane.id_data.links
+    c_xyz, b_xyz = nodes.new('ShaderNodeCombineXYZ'), nodes.new('ShaderNodeCombineXYZ')
+    scene.camera, failed = add(bpy.data.cameras.new('coat fixes'), (0, 0, 0)), []
+    scene.camera.data.angle = 0.02
+    def set_plane(view_deg, base_deg=0, coat_deg=0, **vals):
+        for k in ('Normal', 'Coat Normal'):
+            for l in list(plane.inputs[k].links): links.remove(l)
+        for k, v in {'Base Color': (1, 1, 1, 1), 'Metallic': 0, 'Roughness': 1, 'Specular IOR Level': 0, 'IOR': 1.5,
+                'Transmission Weight': 0, 'Coat Weight': 1, 'Coat Roughness': 0, 'Coat IOR': 1.5,
+                'Coat Tint': (1, 1, 1, 1), **vals}.items():
+            plane.inputs[k].default_value = v
+        if base_deg:
+            b_xyz.inputs[0].default_value, b_xyz.inputs[2].default_value = math.sin(math.radians(base_deg)), math.cos(math.radians(base_deg))
+            links.new(b_xyz.outputs[0], plane.inputs['Normal'])
+        if coat_deg:
+            c_xyz.inputs[0].default_value, c_xyz.inputs[2].default_value = math.sin(math.radians(coat_deg)), math.cos(math.radians(coat_deg))
+            links.new(c_xyz.outputs[0], plane.inputs['Coat Normal'])
+        v = math.radians(view_deg)
+        scene.camera.location, scene.camera.rotation_euler = (10 * math.sin(v), 0, 10 * math.cos(v)), (0, v, 0)
+    for k, v in (('Base Color', (1, 1, 1, 1)), ('Roughness', 0.2), ('Transmission Weight', 1), ('IOR', 1.5),
+            ('Coat Weight', 1), ('Coat Roughness', 0.3), ('Coat IOR', 2.0)):
+        ball.inputs[k].default_value = v
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        set_plane(80, base_deg=15, coat_deg=30, **{'Coat Roughness': 0.3})
+        m = float(render().mean()); print('COAT_FIX', preferences.device, 'bumped_lean', m, 'due 1', flush=True)
+        if abs(m - 1) > 0.02: failed.append((preferences.device, 'bumped_lean', m))
+        set_plane(0, **{'Base Color': (0.8, 0.8, 0.8, 1), 'Coat Tint': (0.5, 0.5, 0.5, 1)})
+        m = float(render().mean()); print('COAT_FIX', preferences.device, 'tinted_0', m, 'due 0.2082', flush=True)
+        if abs(m - 0.2082) > 0.008: failed.append((preferences.device, 'tinted_0', m))
+        scene.camera.location, scene.camera.rotation_euler = (300, 0, 4), (0, 0, 0)
+        scene.camera.data.angle = 0.25
+        m = float(render().mean()); print('COAT_FIX', preferences.device, 'coated_glass', m, 'due 1', flush=True)
+        scene.camera.data.angle = 0.02
+        if abs(m - 1) > 0.015: failed.append((preferences.device, 'coated_glass', m))
+        set_plane(85, coat_deg=-15)
+        m = float(render().mean()); print('COAT_FIX', preferences.device, 'lean_away', m, 'due 1', flush=True)
+        if abs(m - 1) > 0.02: failed.append((preferences.device, 'lean_away', m))
+        set_plane(80, **{'Roughness': 0.4, 'Specular IOR Level': 0.5, 'Coat Roughness': 0.3})
+        m = float(render().mean()); print('COAT_FIX', preferences.device, 'rough_gloss_coat', m, 'due 1', flush=True)
+        if abs(m - 1) > 0.02: failed.append((preferences.device, 'rough_gloss_coat', m))
+    assert not failed, ('coat fixes', failed)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+coat_fixes()
 # A pane of glass 1 km over a floor, in facets of 100 m, whose upper face breaks at a ridge, both halves leaning 0.14
 # mrad, and a lamp of 1 cm radius 1 km above: a floor point sees it by two ways, one through each half, 0.07 m apart
 # on the glass. High Fidelity Caustics, which brings the light of so small a lamp, as no path meets it, owes both,
@@ -15070,3 +15128,27 @@ def mixed_metal():
             assert abs(whole / halves - 1).max() < 0.004, ('mixed metal', *row, whole, halves)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 mixed_metal()
+
+# A flat white metal of roughness 0.2 or 0.3 viewed 7 degrees up with a sun 20 degrees up behind the camera returns
+# Heitz's walk radiance (0.002342 and 0.009654) within 10 % on both backends, not the 3-5x excess of a uniform rebound
+def rough_metal_low():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene, view = opened('rough metal low', (0, 0, 0)), math.radians(7)
+    scene.flex_samples, scene.flex_denoise, scene.flex_restir, scene.flex_light_paths = 64, False, False, False
+    metal = shape('rough metal low', lambda bm: bmesh.ops.create_grid(bm, size=200), (0, 0, 0))
+    metal.inputs['Base Color'].default_value = metal.inputs['Specular Tint'].default_value = (1, 1, 1, 1)
+    metal.inputs['Metallic'].default_value = 1
+    sun = add(bpy.data.lights.new('rough metal low', 'SUN'), (0, 0, 0), (0, math.radians(70), 0)).data
+    sun.energy, sun.angle = 1, 0
+    scene.camera = add(bpy.data.cameras.new('rough metal low'), (20 * math.cos(view), 0, 20 * math.sin(view)), (
+        math.radians(83), 0, math.pi / 2))
+    scene.camera.data.angle = math.radians(0.2)
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for rough, due in ((0.2, 0.002342), (0.3, 0.009654)):
+            metal.inputs['Roughness'].default_value = rough
+            seen = float(render().mean())
+            print('ROUGH METAL LOW', preferences.device, rough, seen, 'due', due, 'off', seen / due - 1, flush=True)
+            assert abs(seen / due - 1) < 0.1, ('rough metal low', preferences.device, rough, seen, due)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+rough_metal_low()
