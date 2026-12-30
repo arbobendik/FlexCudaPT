@@ -34,6 +34,7 @@ CODE, CLEAR_CLOSURE, IMMEDIATE, LEFT = 255, 1 << 8, 1 << 31, 1 << 30
 # on; any step keeping its result in a slot, flagged KEEP, its slot in bits 13 on
 FROM, FIRST, KEEP = 1 << 29, 1 << 28, 1 << 27
 LAST = 1 << 26  # Of the step ending the mapped normal of a caster of manifold sampling, where its derivatives stop
+DYNAMIC = 1 << 25  # Payload changes by frame: native code reads it from scene.ops instead of baking a literal
 LEVELS = numpy.arange(256, dtype='u1')
 BINARY = os.path.join(os.path.dirname(__file__), 'renderer')
 MODIFIED = os.path.getmtime(__file__)
@@ -712,6 +713,7 @@ KEYS = {}  # Expression keys interned across calls of an export so equal keys sh
 def expression_key(expression, memo=None, table=None):
     if type(expression) is str: return expression
     if isinstance(expression, tuple):
+        if expression[0] == 'ANIMATED' and not isinstance(expression[1], tuple): return ('ANIMATED', id(expression))
         memo = {} if memo is None else memo
         if id(expression) not in memo: memo[id(expression)] = expression, Key([expression_key(part, memo, table)
             for part in expression], KEYS if table is None else table)
@@ -733,8 +735,8 @@ class Bake:  # Texture the bake pass fills with a unit's value
 
 class Grid:  # A fluid domain's grid: its values, x fastest, its resolution, and its point in [0, 1] over its box; of a
     # color channel premultiplied by its alpha grid, that grid and the range of its straight values where alpha is not 0
-    def __init__(self, values, size, point, over=None):
-        self.values, self.size, self.point, self.over = values, size, point, over
+    def __init__(self, values, size, point, over=None, dynamic=False):
+        self.values, self.size, self.point, self.over, self.dynamic = values, size, point, over, dynamic
         if over: self.straight = tuple(numpy.full(3, f(numpy.append(values[over.values > 0] / over.values[over.values
             > 0], 0))) for f in (numpy.min, numpy.max))
 
@@ -1534,6 +1536,9 @@ def emit(expression, ops, textures, texels, alphas, uses, slots=None, shift=None
     if not isinstance(expression, tuple):
         ops.append((1, *triple(expression).astype('f').view('I')))
         return expression
+    if expression[0] == 'ANIMATED' and not isinstance(expression[1], tuple):
+        ops.append((1 | DYNAMIC, *triple(expression[1]).astype('f').view('I')))
+        return expression[1]
     name, *operands = expression
     key = shift, expression_key(expression, keys)
     if name != 'SHIFT' and key in (uses if slots is None else slots):
@@ -1561,7 +1566,7 @@ def emit(expression, ops, textures, texels, alphas, uses, slots=None, shift=None
         if slots is None: uses[key] = [1, numpy.ones(3)]
         elif uses[key][0] > 1: slots[key] = len(slots); ops[-1] = (*ops[-1], None, slots[key])
         return numpy.ones(3)
-    source = operands[-1] if name in READS else None
+    source = operands[-1] if name in (*READS, 'GRID') else None
     payload = texture(operands.pop(), textures, texels) if name in (*READS, 'GRID', 'IES') else (0, 0, 0,
         numpy.ones(4))
     if name == 'EQUIRECTANGULAR' and len(operands) > 1: payload = operands.pop(), 0, 0, numpy.ones(4)  # Its rows'
@@ -1574,16 +1579,19 @@ def emit(expression, ops, textures, texels, alphas, uses, slots=None, shift=None
             for around in (0.25, 0.75)), rel_tol=1e-3) else jacobian(point, 'UV')
         payload = (payload[0], payload[1] | (min(max(round(64 * math.log2(scale)), -2047), 2047) if 0 < scale < math.inf
             else -2048) % 4096 << 20, *payload[2:])
-    own = next((k for k in (1, 0) if name in IMMEDIATES and not isinstance(operands[k], tuple)), None)  # Its constant
+    dyn = lambda x: isinstance(x, tuple) and x[0] == 'ANIMATED' and not isinstance(x[1], tuple)
+    own = next((k for k in (1, 0) if name in IMMEDIATES and (not isinstance(operands[k], tuple) or dyn(operands[k]))),
+        None)  # Its constant (or dynamic constant)
     held = [slots.get((shift, expression_key(operand, keys))) if slots is not None and name in IMMEDIATES and k != own
         and isinstance(operand, tuple) and operand[0] != 'SHIFT' else None for k, operand in enumerate(operands)]
     kept = next((k for k in (1, 0) if name in IMMEDIATES and held[k] is not None), None)  # Its operand in a slot
-    values = [operand if k == own else uses[shift, expression_key(operand, keys)][1] if k == kept
-        else emit(operand, ops, textures, texels, alphas, uses, slots, operands[0] if name == 'SHIFTED' and k
-        else shift, keys) for k, operand in enumerate(operands)]
+    values = [(operand[1] if dyn(operand) else operand) if k == own else uses[shift, expression_key(operand, keys)][1]
+        if k == kept else emit(operand, ops, textures, texels, alphas, uses, slots, operands[0] if name == 'SHIFTED'
+        and k else shift, keys) for k, operand in enumerate(operands)]
     code = CODES[name] | (own is not None) * (IMMEDIATE | LEFT * (own == 0)) | (kept is not None) * (FROM
-        | FIRST * (kept == 0))
-    ops.append((code, *(payload[:3] if own is None else triple(operands[own]).astype('f').view('I')))
+        | FIRST * (kept == 0)) | DYNAMIC * (own is not None and dyn(operands[own])
+        or name == 'GRID' and getattr(source, 'dynamic', False))
+    ops.append((code, *(payload[:3] if own is None else triple(values[own]).astype('f').view('I')))
         + (() if kept is None else (held[kept], None)))
     if name == 'LIGHT_PATH': return float(values[0] in (8, 9))  # Of no ray, length and depth one, as lights' samples
     value = OPS[name](*values) if OPS[name] else triple(payload[3][3:] if 'ALPHA' in name else payload[3][:3])
@@ -1666,6 +1674,40 @@ def folded(expression, memo):
 def unanimated(value, memo=None):  # The expression with its animated values, which its cut keeps from bakes, as
     memo = {} if memo is None else memo  # constants
     return mapped(value, lambda e: unanimated(e[1], memo) if e[0] == 'ANIMATED' else None, memo)
+
+def fold_dynamic(expression, memo=None):  # Like fold(), collapsing animated+constant ops into ('ANIMATED', value)
+    memo = {} if memo is None else memo
+    if isinstance(expression, list): return [fold_dynamic(part, memo) for part in expression]
+    if not isinstance(expression, tuple): return expression
+    if id(expression) in memo: return memo[id(expression)]
+    name, *operands = [fold_dynamic(part, memo) if isinstance(part, tuple) else part for part in expression]
+    is_dyn = lambda x: isinstance(x, tuple) and x[0] == 'ANIMATED' and not isinstance(x[1], tuple)
+    if name == 'ANIMATED':
+        result = operands[0] if isinstance(operands[0], tuple) else ('ANIMATED', operands[0])
+    elif all(not isinstance(x, tuple) or is_dyn(x) for x in operands) and name != 'UNASSOCIATE' \
+            and name not in MARKS and OPS[name]:
+        val = OPS[name](*(triple(x[1] if is_dyn(x) else x) for x in operands))
+        result = ('ANIMATED', val) if any(map(is_dyn, operands)) else val
+    elif name == 'LOOP' and not any(isinstance(x, tuple) for x in operands[3:3 + operands[2]]) \
+            and (value := ran(*operands)) is not None:
+        result = value
+    else:
+        result = None
+        if name in ('ADD', 'SUBTRACT', 'MULTIPLY', 'DIVIDE'):
+            for i, value in enumerate(operands):
+                if isinstance(value, tuple): continue
+                if (name in ('ADD', 'MULTIPLY') or i == 1) and alike(value, 1 if name in ('MULTIPLY', 'DIVIDE') else 0):
+                    result = operands[1 - i]
+                    break
+        if result is None:
+            if name == 'ROTATE' and not isinstance(operands[2], tuple) and not numpy.any(operands[2]): result = operands[0]
+            elif name == 'BUMP' and not any(e[0] in MOVED for e in walked(operands[1:4])): result = operands[0]
+            elif name == 'MULTIPLY' and any(not isinstance(v, tuple) and alike(v, 0) for v in operands) \
+                    or name == 'DIVIDE' and not isinstance(operands[0], tuple) and alike(operands[0], 0):
+                result = numpy.zeros(3)
+            else: result = name, *operands
+    memo[id(expression)] = result
+    return result
 
 def nonzero(value):  # Whether a value resolved is an expression or a constant not zero, its animated ones as constants
     return isinstance(unanimated(value), tuple) or numpy.any(unanimated(value))
@@ -2154,9 +2196,10 @@ def wave(node, inputs, index):  # Of a wave texture node at the generated point 
     return fraction(n) if node.wave_profile == 'SAW' else ('MULTIPLY', absolute(('SUBTRACT', n, ('FLOOR', ('ADD', n,
         0.5)))), 2)
 
-def transform(matrix, point):  # The point by the affine matrix
-    return 'ADD', vector(*(('DOT_PRODUCT', point, numpy.array(row[:3])) for row in matrix[:3])), \
-        numpy.array(matrix.translation)
+def transform(matrix, point, dynamic=False):  # The point by the affine matrix
+    wrap = (lambda v: ('ANIMATED', v)) if dynamic else (lambda v: v)
+    return 'ADD', vector(*(('DOT_PRODUCT', point, wrap(numpy.array(row[:3]))) for row in matrix[:3])), \
+        wrap(numpy.array(matrix.translation))
 
 def facing(normal):  # Turned toward the incoming direction on the backs of faces, as Cycles' shading normals
     return 'MULTIPLY', normal, ('SUBTRACT', 1, ('MULTIPLY', ('BACKFACING',), 2))
@@ -2986,6 +3029,13 @@ def animated(socket):  # Whether the socket's value is keyframed or driven, whic
     bag = data and data.action and anim_utils.action_get_channelbag_for_slot(data.action, data.action_slot)
     return bool(data and (data.drivers.find(path) or bag and bag.fcurves.find(path)))
 
+def animated_id(block):  # Whether a datablock or object has animation, drivers, constraints, or an animated parent
+    data = getattr(block, 'animation_data', None)
+    bag = data and data.action and anim_utils.action_get_channelbag_for_slot(data.action, data.action_slot)
+    if data and (data.drivers or bag and bag.fcurves or data.nla_tracks): return True
+    return isinstance(block, bpy.types.Object) and (bool(block.constraints)
+        or block.parent is not None and animated_id(block.parent))
+
 def floating(value):  # Whether it reads a float image, whose pixels its bounds take, too many to at each export
     return any(isinstance(x, ImageRead) and x.node.image and decoded(x.node.image).is_float for e in walked([value])
         for x in e[1:])
@@ -3585,10 +3635,12 @@ def volume_grid(ob, name, frame, lattices):
     if lattices.get((ob.name, name), (None,))[0] != frame:  # Read anew on another frame
         values, low, size, step = read = dense(on_main(lambda: lattice(ob, name),
             f"the grids of volume '{ob.name}'"), ob.name, name)
-        point = transform(ob.data.grids[name].matrix_object.inverted(), ('OBJECT',))
-        point = 'DIVIDE', ('ADD', ('SUBTRACT', point, low), 0.5), size * step
-        lattices[ob.name, name] = frame, read, [Grid(channel, size.tolist(), point) for channel in values.reshape(
-            len(values), -1).T]
+        dyn = bool(getattr(ob.data, 'is_sequence', False))
+        wrap = (lambda v: ('ANIMATED', v)) if dyn else (lambda v: v)
+        point = transform(ob.data.grids[name].matrix_object.inverted(), ('OBJECT',), dyn)
+        point = 'DIVIDE', ('ADD', ('SUBTRACT', point, wrap(low)), 0.5), wrap(size * step)
+        lattices[ob.name, name] = frame, read, [Grid(channel, size.tolist(), point, dynamic=dyn) for channel in
+            values.reshape(len(values), -1).T]
     return lattices[ob.name, name][2]
 # The corners of an object's box, a volume object's half a voxel wider each way, as far as filled_box() may pass it, but
 # of a grid averaged over several, by less than the margin of the world's box, which asks
@@ -3647,16 +3699,16 @@ def fluid(ob, own, frame, lattices):  # Of a gas domain or a volume object, span
     if not domain: return {}
     # The box the evaluated (adaptive) domain spans
     low, high = extent(numpy.array(ob.bound_box))
-    point = 'DIVIDE', ('SUBTRACT', ('OBJECT',), low), high - low
+    point = 'DIVIDE', ('SUBTRACT', ('OBJECT',), ('ANIMATED', low)), ('ANIMATED', high - low)
     # Heat at the simulation's resolution, the others at the noise's; color as RGBA, RGB premultiplied
     def read(name):
         values = numpy.empty(len(getattr(domain, name + '_grid')), 'f')
         getattr(domain, name + '_grid').foreach_get(values)
         size = (numpy.array(domain.domain_resolution) * (domain.noise_scale if domain.use_noise and name != 'heat'
             else 1)).tolist()
-        alpha = name == 'color' and Grid(values[3::4], size, point)
-        return [Grid(values[k::4], size, point, alpha) for k in range(3)] + [alpha] if alpha \
-            else [Grid(values, size, point)]
+        alpha = name == 'color' and Grid(values[3::4], size, point, dynamic=True)
+        return [Grid(values[k::4], size, point, alpha, dynamic=True) for k in range(3)] + [alpha] if alpha \
+            else [Grid(values, size, point, dynamic=True)]
     return {None: own, 'names': ('density', 'flame', 'heat', 'temperature', 'color'), 'read': read}
 def grid(name, kind):  # Of the domain or volume shaded, its grid of that name, read once, as a float, color or alpha
     if not GRIDS or name not in GRIDS['names']: return None
@@ -3796,13 +3848,16 @@ def fog_of(ob, matrix, frame, lattices):  # A volume object's medium in its own 
     fog = filler_medium(material, own[1])
     GRIDS.clear(), SIDE.update(volume=False)
     return fog
-def fog_in(fog, host, matrix):  # A medium of host in points of matrix: p' = host^-1 matrix p, its own info and axes
+def fog_in(fog, host, matrix, dynamic=False):  # A medium of host in points of matrix: p' = host^-1 matrix p, its own info and axes
     ob, own, raw, attrs = host
-    point, (low, high) = transform(own.inverted_safe() @ matrix, ('OBJECT',)), extent(numpy.array(ob.bound_box))
+    dyn = dynamic or animated_id(ob) or ob.type == 'VOLUME' and bool(getattr(ob.data, 'is_sequence', False))
+    wrap = (lambda v: ('ANIMATED', v)) if dyn else (lambda v: v)
+    point, (low, high) = transform(own.inverted_safe() @ matrix, ('OBJECT',), dyn), extent(numpy.array(ob.bound_box))
     material, info = ob.material_slots[0].material if ob.material_slots else None, numpy.array(raw)
     info = info[:3], info[3:6], info[6], info[7], float(material.pass_index) if material else 0, info[8]
-    points = {'OBJECT': point, 'GENERATED': ('DIVIDE', ('SUBTRACT', point, low), numpy.where(high > low, high - low, 1))}
-    return mapped(axed(fog, own, {}), lambda e: info[int(e[1])] if e[0] == 'OBJECT_INFO' else (attrs[e[1] // 2][3]
+    points = {'OBJECT': point, 'GENERATED': ('DIVIDE', ('SUBTRACT', point, wrap(low)),
+        wrap(numpy.where(high > low, high - low, 1)))}
+    return mapped(axed(fog, own, {}), lambda e: wrap(info[int(e[1])]) if e[0] == 'OBJECT_INFO' else (attrs[e[1] // 2][3]
         if e[1] % 2 else attrs[e[1] // 2][:3]) if e[0] == 'INSTANCER' else points.get(e[0]), {})
 # Six ray visibility bits: camera, shadow, diffuse, glossy, transmission, volume scatter
 ray_mask = lambda ob: ob.visible_camera | ob.visible_shadow << 1 | (15 & ~(veil(ob) // 1024)) << 2
@@ -3838,8 +3893,9 @@ def joined_boxes(boxes):  # Groups of boxes, each with the one over all in its f
         groups = [group for group in groups if group[0] is not a and group[0] is not b]
         groups.append((a + b, sphered(whole[0], whole[1], extent(numpy.concatenate([whole[2], box_in(whole, other)])))))
     return groups
-def cropped(fog, low, high):  # A medium of density and glow 0 but where |p - middle| < half
-    inside = 'LESS_THAN', absolute(('SUBTRACT', ('OBJECT',), (low + high) / 2)), (high - low) / 2
+def cropped(fog, low, high, dynamic=False):  # A medium of density and glow 0 but where |p - middle| < half
+    wrap = (lambda v: ('ANIMATED', v)) if dynamic else (lambda v: v)
+    inside = 'LESS_THAN', absolute(('SUBTRACT', ('OBJECT',), wrap((low + high) / 2))), wrap((high - low) / 2)
     return [('MULTIPLY', ('LESS_THAN', 2.5, ('DOT_PRODUCT', inside, 1)), x) if k in (4, 11) else x
         for k, x in enumerate(fog)]
 # Media summed, sigma = sum sigma_i, each scattering by its own phase: at a point one i for all, by P_i = m_i / sum m,
@@ -4770,22 +4826,23 @@ class Flex(bpy.types.RenderEngine):
                 for attribute in surface: summarize(attribute, summaries, current.get('scales'))
                 surface = [attribute if k in LIVE else bake(attribute) for k, attribute in enumerate(surface)]
             if not emitted: return surface
-            surface, first = fold(unanimated(surface)), len(ops)
+            surface, first = fold_dynamic(surface), len(ops)
             if not isinstance(surface[0], tuple) or surface[0] != ('NORMAL',): relief[first] = True  # A constant's too
             # Its volume's density, or its subsurface scattering's: scenes marking none compile media out
             plain = surface
-            if nonzero(surface[11]): surface = [*surface[:11], ('DENSE', surface[11]), *surface[12:]]
+            has_val = lambda v: isinstance(v, tuple) or numpy.any(v)
+            if has_val(surface[11]): surface = [*surface[:11], ('DENSE', surface[11]), *surface[12:]]
             # Its share transmitted where it is rough too, and its metal: code compiled for a scene marking neither leaves
             # out what rough glass and metal alone need; brushed metal's facets pass light on as rough glass's do, and a
             # sheet has no inside to meet its facets again from, nor has a Transparent, whose IOR of 1 bends no light
             has = lambda k, name: len(surface) > k and marks(surface[k], name)
-            bends = not has(24, 'THIN') and nonzero(fold(('SUBTRACT', surface[6], 1)))
-            if nonzero(surface[3]) and (nonzero(surface[5]) and bends
-                    or nonzero(surface[2]) and has(16, 'ANISOTROPIC')):
+            bends = not has(24, 'THIN') and has_val(fold_dynamic(('SUBTRACT', surface[6], 1)))
+            if has_val(surface[3]) and (has_val(surface[5]) and bends
+                    or has_val(surface[2]) and has(16, 'ANISOTROPIC')):
                 surface = [*surface[:5], ('ROUGH_GLASS', surface[5]), *surface[6:]]
             if mixed and (isinstance(surface[2], tuple) or numpy.all(surface[2] >= 1)):  # Whole, or where painted so
                 surface = [*surface[:2], ('MIXED_METAL', surface[2]), *surface[3:]]
-            if nonzero(surface[2]): surface = [*surface[:2], ('METAL', surface[2]), *surface[3:]]
+            if has_val(surface[2]): surface = [*surface[:2], ('METAL', surface[2]), *surface[3:]]
             # Its translucent color, sheen and anisotropy only marked: scenes without them run programs that compile
             # them out
             for most, k, *names in ((28, 25, 'COAT'),  # Its coat
@@ -4797,7 +4854,7 @@ class Flex(bpy.types.RenderEngine):
                     (20, 19),  # Its volume's emission too
                     (19, 16, 'ANISOTROPIC'), (16, 14, 'SHEEN'), (14, 13, 'TRANSLUCENT')):
                 if len(surface) == most and not (any(marks(surface[k], name) for name in names) if names else
-                        nonzero(surface[k])): surface = surface[:k]
+                        has_val(surface[k])): surface = surface[:k]
             emit(surface, [], textures, texels, alpha, uses, keys=keyed)
             load = CODES['LOAD']
             # The slots a step reads, by a LOAD or as its operand, and keeps its result in, numbered once per value
@@ -4836,7 +4893,7 @@ class Flex(bpy.types.RenderEngine):
             scalar = lambda k: (lambda x: None if isinstance(x, tuple) else numpy.float32(triple(x)[0]))(
                 plain[k][1] if isinstance(plain[k], tuple) and plain[k][0] == 'ROUGH_DIFFUSE' else plain[k])
             opaque = scalar(9) == 1 and (scalar(6) not in (None, 1) or scalar(5) == 0) and (not prefix or shut)
-            hints[first] = max(emitted, 1e-6 if isinstance(surface[4], tuple) else 0)
+            hints[first] = max(emitted, 1e-6 if isinstance(unanimated(surface[4]), tuple) else 0)
             solid = opaque and scalar(5) == 0 and not has(13, 'TRANSLUCENT') and not has(20, 'HAIR')
             # A caster of manifold sampling, whose paths through it the walk drops for SMS's: only where SMS evaluates
             # the very BSDF the walk would there, whatever the point: one closure covering whole, of transmission,
@@ -5193,9 +5250,12 @@ class Flex(bpy.types.RenderEngine):
                 for column in columns: column.append(column[0])
                 continue
             host, outer, grow, cut, seen = spec if spec else (i, (), None, (), None)
-            part = lambda k: cropped(fogs_of[k], *box_of(k)) if k in cut else fogs_of[k]
+            dyn_ob = animated_id(ob) or ob.type == 'VOLUME' and bool(getattr(ob.data, 'is_sequence', False))
+            part = lambda k: cropped(fogs_of[k], *box_of(k), dyn_ob or animated_id(clouds[k][0])
+                or clouds[k][0].type == 'VOLUME' and bool(getattr(clouds[k][0].data, 'is_sequence', False))) \
+                if k in cut else fogs_of[k]
             summed = {'fogs': [part(host)] * bool(fogs_of.get(host)) + [fog_in(part(k), clouds[k],
-                instance.matrix_world) for k in outer]} if outer else {}
+                instance.matrix_world, dyn_ob) for k in outer]} if outer else {}
             if shaded and ob.type != 'LIGHT':  # Its rows alone, cut over its UVs as the last export's, of its grids
                 SEALING['closed'], own = closed(ob, ob.data), (*spanned(ob, instance.matrix_world),
                     *((i, *outer) if outer else ()))
@@ -5388,8 +5448,10 @@ class Flex(bpy.types.RenderEngine):
                 if not light.normalize:
                     radiance *= area if light.type == 'AREA' else (math.pi * math.sin(light.angle / 2) ** 2 or 1) \
                         if light.type == 'SUN' else 4 * math.pi * light.shadow_soft_size ** 2 or 4
-                emission = radiance * numpy.array(light.color) \
-                    * (numpy.array(light.temperature_color) if light.use_temperature else 1)
+                dyn_light = not isinstance(light, types.SimpleNamespace) and (animated_id(light) or animated_id(ob))
+                wrap_l = (lambda v: ('ANIMATED', v)) if dyn_light else (lambda v: v)
+                emission = wrap_l(radiance * numpy.array(light.color)
+                    * (numpy.array(light.temperature_color) if light.use_temperature else 1))
                 if light.use_nodes and light.node_tree and known(light.node_tree) and (out :=
                     light.node_tree.get_output_node('CYCLES')):  # By its nodes, as Cycles', unless one is unknown
                     emission = 'MULTIPLY', emission, (endless if light.type == 'SUN' else resolve)(
@@ -5411,20 +5473,21 @@ class Flex(bpy.types.RenderEngine):
                 shaped, unshaped = 1, emission
                 # Spot cone and area spread on the direction emitted, as Cycles'
                 if light.type == 'SPOT':
-                    local = vector(*(('DOT_PRODUCT', ('INCOMING',), numpy.array(row))
+                    local = vector(*(('DOT_PRODUCT', ('INCOMING',), wrap_l(numpy.array(row)))
                         for row in instance.matrix_world.inverted().to_3x3()))
                     cosine, edge = ('DOT_PRODUCT', normalize(local), -numpy.eye(3)[2]), math.cos(light.spot_size / 2)
-                    shaped = 'LESS_THAN', edge, cosine
+                    shaped = 'LESS_THAN', wrap_l(edge), cosine
                     if light.spot_blend:
-                        t = clamp(('MULTIPLY', ('SUBTRACT', cosine, edge), 1 / ((1 - edge) * light.spot_blend)))
+                        t = clamp(('MULTIPLY', ('SUBTRACT', cosine, wrap_l(edge)),
+                            wrap_l(1 / ((1 - edge) * light.spot_blend))))
                         shaped = eased(t)
                 if light.type == 'AREA' and light.spread < math.pi:
-                    cosine = 'DOT_PRODUCT', ('INCOMING',), -z
+                    cosine = 'DOT_PRODUCT', ('INCOMING',), wrap_l(-z)
                     half = (light.spread or SPREAD_ZERO) / 2
-                    tangent = 'DIVIDE', length(('CROSS_PRODUCT', ('INCOMING',), -z)), cosine
+                    tangent = 'DIVIDE', length(('CROSS_PRODUCT', ('INCOMING',), wrap_l(-z))), cosine
                     # None behind the light or along its plane, where the tangent turns negative
-                    shaped = 'MULTIPLY', ('MAXIMUM', ('MULTIPLY', ('SUBTRACT', math.tan(half), tangent),
-                        1 / (math.tan(half) - half) if half > 0.05 else 3 / half ** 3), 0), shaped
+                    shaped = 'MULTIPLY', ('MAXIMUM', ('MULTIPLY', ('SUBTRACT', wrap_l(math.tan(half)), tangent),
+                        wrap_l(1 / (math.tan(half) - half) if half > 0.05 else 3 / half ** 3)), 0), shaped
                     # A sheared one's face isn't across its axis and shows behind it too, where the tangent is negative
                     if tilt > 1e-5: shaped = 'MULTIPLY', ('LESS_THAN', 0, cosine), shaped
                 # None past its limit of bounces: its light samples ask it at the depth of the ray after their surface
@@ -5443,7 +5506,8 @@ class Flex(bpy.types.RenderEngine):
                     swung.append(types.SimpleNamespace(id=light, is_updated_geometry=False,
                         is_updated_transform=False))
                 lights += [(*(SUN_FAR * z if light.type == 'SUN' else instance.matrix_world.translation), radius),
-                    (*a, ellipse or soft), (*b, math.pi * lamp_power(unshaped, 1e-3 * radiance * sum(light.color)) * area),
+                    (*a, ellipse or soft), (*b, math.pi * lamp_power(unanimated(unshaped),
+                    1e-3 * radiance * sum(light.color)) * area),
                     (*-z, spot_cone(instance.matrix_world, light.spot_size) if light.type == 'SPOT' else math.sin(min(
                         (light.spread or SPREAD_ZERO) / 2 + tilt, math.pi / 2)) ** 2 if light.type == 'AREA' else -1)]
                 named.append(name)
@@ -5636,8 +5700,12 @@ class Flex(bpy.types.RenderEngine):
             form = lambda first: formats[first][1] << 26 if first in formats else 0
             chained = {texel for code, texel, width, _ in ops if NAMES[code & CODE] in ('IMAGE_LINEAR', 'ALPHA_LINEAR')
                 and width >> 20 != 2048}  # Read by a ray's cone at some level: a mip chain, flagged in bit 31 of width
+            dyn_grids = {texel for code, texel, _, _ in ops if code & DYNAMIC and NAMES[code & CODE] == 'GRID'}
             at, counts = {}, [0, 0, 0]
-            for first, entry, side in zip(starts, texels, apart):
+            order = sorted(range(len(texels)), key=lambda k: apart[k] == 0 and len(texels[k]) > 0
+                and starts[k] in dyn_grids)
+            for k in order:
+                first, entry, side = starts[k], texels[k], apart[k]
                 at[first], counts[side] = (counts[side], side), counts[side] + (len(entry) // 4 if side < 2 else 1)
             def relocated(ops):  # Of their reads' and tiles' firsts, those piped apart flagged
                 return [(code, at[texel][0], width, height | at[texel][1] << 30 | form(texel))
@@ -5655,7 +5723,7 @@ class Flex(bpy.types.RenderEngine):
                 .view('f') if form(first) else entry, (image[first][0] | (first in chained) << 31, image[first][1]
                 | form(first)))  # 16-bit: two
                 for first, entry, side in zip(starts, texels, apart) if side == 2]  # texels to a float4
-            texels = [entry for entry, side in zip(texels, apart) if not side] + [
+            texels = [texels[k] for k in order if not apart[k]] + [
                 entry for entry, side in zip(texels, apart) if side == 1]
         piped, rows = self.piped if shaded else counts[0], len(ops)
         runs, reruns = [k + rows for k in bakes], [k + rows for k in again]  # The bakes' steps after the materials'
