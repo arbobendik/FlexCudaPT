@@ -4789,15 +4789,115 @@ def volume_spaces():
             case = preferences.device, volume.data.render.space, tuple(volume.scale), seen, due
             print('VOLUME SPACE', *case, flush=True)
             if numpy.abs(seen - due).max() > 0.01: wrong.append(case)  # Of 65,536 paths T pass: 0.002 of noise at most
-    preferences.device, volume.data.render.space, volume.scale = was, 'WORLD', (1, 1, 1)
-    # One within it, half as wide, or as wide and beside it in part, adds its own: T = exp(-0.2 (2 + 2 / 31) (1 + wide))
+    volume.data.render.space, volume.scale = 'WORLD', (1, 1, 1)
+    # One within it, half as wide, or as wide and beside it in part, adds its own: T = exp(-sum(density * length)),
+    # including Object Info, Vector Transform, collection instances and differing shadow or glossy visibility
     glowing.inputs['Emission Strength'].default_value = 0
-    second = add(volume.data, (0, 0, 0), into=made)
-    for wide, second.location.x in (0.5, 0), (1, 0.4):
-        second.scale = (wide,) * 3
-        seen, due = render(made, 16).mean(), math.exp(-0.2 * (2 + 2 / 31) * (1 + wide))
-        if abs(seen / due - 1) > 0.01: wrong.append(('two volumes', wide, seen, due))
-    bpy.data.objects.remove(second)
+    L = 2 + 2 / 31
+    def vol_mat(name, kind):  # Purely absorbing volume whose density reads Object Info or Vector Transform
+        mat = bpy.data.materials.new(name)
+        ns, ls = mat.node_tree.nodes, mat.node_tree.links
+        ns.remove(ns['Principled BSDF'])
+        pv = ns.new('ShaderNodeVolumePrincipled')
+        pv.inputs['Color'].default_value = (0, 0, 0, 1)
+        cl = ns.new('ShaderNodeClamp')
+        if kind == 'info': ls.new(ns.new('ShaderNodeObjectInfo').outputs['Color'], cl.inputs['Value'])
+        else:
+            vt = ns.new('ShaderNodeVectorTransform')
+            vt.vector_type, vt.convert_from, vt.convert_to = 'POINT', 'OBJECT', 'WORLD'
+            vt.inputs['Vector'].default_value = (0, 0, 0)
+            sep = ns.new('ShaderNodeSeparateXYZ')
+            ls.new(vt.outputs[0], sep.inputs[0])
+            ls.new(sep.outputs['X'], cl.inputs['Value'])
+        ls.new(cl.outputs[0], pv.inputs['Density'])
+        ls.new(pv.outputs[0], ns['Material Output'].inputs['Volume'])
+        return mat
+    mat_info, mat_xform = vol_mat('volume overlap info', 'info'), vol_mat('volume overlap xform', 'xform')
+    second_data = bpy.data.volumes.new('volume space second')
+    second_data.filepath, second_data.render.space = path, 'WORLD'
+    second_data.materials.append(material)
+    second = add(second_data, (0, 0, 0), into=made)
+    inst_col = bpy.data.collections.new('volume space inst')
+    inst_vol = bpy.data.objects.new('volume space inst vol', volume.data)
+    inst_col.objects.link(inst_vol)
+    inst = bpy.data.objects.new('volume space inst', None)
+    inst.instance_type, inst.instance_collection = 'COLLECTION', inst_col
+    bm = bmesh.new()
+    bmesh.ops.create_grid(bm, size=4)
+    floor_mesh = bpy.data.meshes.new('volume space floor')
+    bm.to_mesh(floor_mesh), bm.free()
+    floor_mesh.materials.append(floor_mat := bpy.data.materials.new('volume space floor'))
+    fn, fl = floor_mat.node_tree.nodes, floor_mat.node_tree.links
+    fn.remove(fn['Principled BSDF'])
+    f_diff, f_gloss = fn.new('ShaderNodeBsdfDiffuse'), fn.new('ShaderNodeBsdfGlossy')
+    f_diff.inputs['Color'].default_value = f_gloss.inputs['Color'].default_value = (1, 1, 1, 1)
+    f_gloss.inputs['Roughness'].default_value = 0
+    floor = add(floor_mesh, (0, 0, -5), into=made)
+    sun = add(bpy.data.lights.new('volume space sun', 'SUN'), (0, 0, 0), into=made)
+    sun.data.energy, sun.data.angle = math.pi, 0
+    sky_bg = made.world.node_tree.nodes['Background'].inputs['Color']
+    def check_overlap(tag, due):
+        seen = render(made, 16).mean()
+        print('VOLUME OVERLAP', preferences.device, tag, seen, due, flush=True)
+        if abs(seen / due - 1) > 0.01: wrong.append(('two volumes', preferences.device, tag, seen, due))
+    for preferences.device in starting('volume space'):
+        floor.hide_render = sun.hide_render = True
+        floor.location.z = -5
+        sky_bg.default_value = (1, 1, 1, 1)
+        volume.data.materials[0], second.data.materials[0] = material, material
+        volume.color = second.color = (1, 1, 1, 1)
+        volume.visible_shadow = volume.visible_glossy = True
+        second.hide_render, second.visible_shadow, second.visible_glossy = False, True, True
+        for wide, second.location.x in (0.5, 0), (1, 0.4):
+            second.scale = (wide,) * 3
+            check_overlap(('plain', wide), math.exp(-0.2 * L * (1 + wide)))
+        # Case 1: outer volume's material reads Object Info (with distinct inner color)
+        volume.data.materials[0], volume.color, second.color = mat_info, (0.3, 0.3, 0.3, 1), (0.1, 0.1, 0.1, 1)
+        second.location.x, second.scale = 0, (0.5,) * 3
+        check_overlap('outer object info', math.exp(-L * (0.3 + 0.2 * 0.5)))
+        # Case 3: partial overlap where one reads Object Info or Vector Transform
+        volume.data.materials[0], volume.color = material, (0.1, 0.1, 0.1, 1)
+        second.location.x, second.scale, second.color = 0.4, (1, 1, 1), (0.3, 0.3, 0.3, 1)
+        second.data.materials[0] = mat_info
+        check_overlap('overlap object info', math.exp(-L * (0.2 + 0.3)))
+        second.data.materials[0] = mat_xform
+        check_overlap('overlap vector transform', math.exp(-L * (0.2 + 0.4)))
+        # Case 2: volume inside or overlapping a collection instance
+        second.hide_render = True
+        made.collection.objects.link(inst)
+        for wide, inst.location.x in (0.5, 0), (1, 0.4):
+            inst.scale = (wide,) * 3
+            check_overlap(('collection instance', wide), math.exp(-0.2 * L * (1 + wide)))
+        made.collection.objects.unlink(inst)
+        # Case 4: partial overlap differing in shadow or glossy visibility (camera + shadow/glossy bounce)
+        second.hide_render, second.data.materials[0], second.location.x, second.scale = False, material, 0.4, (1, 1, 1)
+        second.visible_shadow, second.visible_glossy = False, True
+        check_overlap('shadow vis camera', math.exp(-0.2 * L * 2))
+        fl.new(f_diff.outputs[0], fn['Material Output'].inputs['Surface'])
+        floor.hide_render = sun.hide_render = False
+        sky_bg.default_value = (0, 0, 0, 1)
+        check_overlap('shadow vis sun', math.exp(-0.2 * L * 3))
+        second.visible_shadow, second.visible_glossy = True, False
+        floor.hide_render = sun.hide_render = True
+        sky_bg.default_value = (1, 1, 1, 1)
+        check_overlap('glossy vis camera', math.exp(-0.2 * L * 2))
+        fl.new(f_gloss.outputs[0], fn['Material Output'].inputs['Surface'])
+        floor.hide_render = False
+        check_overlap('glossy vis mirror', math.exp(-0.2 * L * 3))
+        # Combined A.visible_shadow=False (0.2) + B.visible_glossy=False (0.3): mirror in A-B, diffuse+sun in A&B
+        volume.visible_shadow, second.visible_shadow, second.visible_glossy = False, True, False
+        second.data.materials[0], second.color = mat_info, (0.3, 0.3, 0.3, 1)
+        floor.location.z, second.location.x = 0, 1.6
+        check_overlap('shadow+glossy mirror in A-B', math.exp(-0.2 * L))
+        second.location.x, sky_bg.default_value, sun.hide_render = 0.4, (0, 0, 0, 1), False
+        fl.new(f_diff.outputs[0], fn['Material Output'].inputs['Surface'])
+        check_overlap('shadow+glossy sun in A&B', math.exp(-0.4 * L))
+        second.hide_render = True
+        check_overlap('shadow vis sun inside A', math.exp(-0.1 * L))
+    preferences.device, sky_bg.default_value = was, (1, 1, 1, 1)
+    volume.data.materials[0], volume.color, volume.visible_shadow = material, (1, 1, 1, 1), True
+    for ob in (second, floor, sun): bpy.data.objects.remove(ob)
+    bpy.data.objects.remove(inst), bpy.data.objects.remove(inst_vol), bpy.data.collections.remove(inst_col)
     assert not wrong, ('volume space', *wrong)
     # Media summed scatter each by its own phase: the mean of sigma_s' over the choice is sum sigma_i, of sigma_s' g
     # sum sigma_i g_i
