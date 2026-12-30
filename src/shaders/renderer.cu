@@ -1669,6 +1669,10 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
     bool entered = false;
     float before = 0, at = 0, occluder, layers = 0; // Those passed, each a transparent pass to the next
     const bool shadow = !(rays & ~SHADOWS); // Else a segment of SMS's, whose layers and volumes a path's ray meets
+    const bool unlit_alone = used(SHADOWLESS) && shadow && !veil && filling.y != NONE
+        && (scene.materials[filling.y].opaque & 8) != 0;
+    if (unlit_alone) filling.y = NONE;
+    bool entered_alone = false;
     transmitted = make_float3(1, 1, 1);
     // First hit from the start, lifted off its surface, a hair vertex's segment skipped;
     // where it lets light through, an instance blocking all light past it blocks the ray before any medium is
@@ -1687,7 +1691,7 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
     for (Hit hit = first; ; before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), mask)) {
         const bool end = hit.triangle == NONE;
         const unsigned opaque = end ? 0 : scene.materials[key(scene, hit)].opaque;
-        const bool veiled_skip = !end && veil && (!(opaque & veil) || opaque & 2);
+        const bool veiled_skip = !end && veil && (!(opaque & veil) || opaque & (2 | 8));
         if (!end && !veiled_skip && (opaque & 1)) return true;  // Shading it would pass nothing
         occluder = used(RAY_LENGTH) ? at : at - before; // As Light Path tells it, from the ray's start
         const bool leaves = !end && !veiled_skip && dot(faceNormal(scene, hit), toward) > 0;
@@ -1702,9 +1706,14 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
         if (veiled_skip) continue;
         if (opaque & 16) {  // A volume alone's face: past it its second slot alone changes, entered or left; one
             // hidden from shadows leaves it as it is. One slot: one entered inside another replaces it
-            if (!(opaque & 8 && shadow))
+            if (!(opaque & 8 && shadow)) {
+                if (unlit_alone && !entered_alone && leaves)
+                    transmitted = transmitted * passMedium(Medium{}, make_uint2(NONE,
+                        fills(scene, hit.instance, hit.triangle)), from, toward, 0, at, state, ray);
+                entered_alone = true;
                 filling.y = !leaves ? fills(scene, hit.instance, hit.triangle)
                     : veil ? NONE : scene.instances[hit.instance].parent;
+            }
             continue;
         }
         if (hidden_vol) {  // A volume hidden from shadows: its faces and medium pass them whole
