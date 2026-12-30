@@ -764,13 +764,15 @@ inline unsigned long long buildScene(OptixDeviceContext context, const float3* v
         0, 1, 0}, .visibilityMask = 255, .traversableHandle = meshes.begin()->second.handle});
     for (size_t i = 0; i < instances.size(); ++i) {
         std::copy_n(instances[i].matrix, 12, placed[i].transform);
+        const unsigned opaque = instances[i].count && instances[i].world != LAMPS
+            ? loaded.materials[instances[i].key].opaque : 0;
         placed[i].instanceId = instances[i].key, placed[i].visibilityMask = instances[i].world == LAMPS ? LAMPED
-            : instances[i].count && loaded.materials[instances[i].key].opaque & 2 ? 255 & ~SHADOWS & ~LAMPED
+            : opaque & VEIL_ONLY ? VEILS : opaque & 2 ? 255 & ~SHADOWS & ~LAMPED
             : 255 & ~LAMPED; // Hidden from shadows; the lamps apart
-        const unsigned kinds = instances[i].count && instances[i].world != LAMPS
-            ? loaded.materials[instances[i].key].opaque / VEIL % 16 : 0; // And from the kinds of rays it is hidden from
+        const unsigned kinds = opaque / VEIL % 16; // And from the kinds of rays it is hidden from
         const bool passed = i < loaded.passed.size() && loaded.passed[i];
-        placed[i].visibilityMask &= ~(kinds ? kinds * KINDS : passed ? 0 : VEILS);
+        if (!(opaque & VEIL_ONLY))
+            placed[i].visibilityMask &= ~(kinds ? kinds * KINDS : passed ? 0 : VEILS) & ~(opaque & UNVEILED ? VEILS : 0);
         if (i >= loaded.blockers.size() || !loaded.blockers[i]) placed[i].visibilityMask &= ~BLOCKERS;
         placed[i].sbtOffset = instances[i].world >= STRANDS ? instances[i].world - 1 : 0; // Strands and lamps by theirs
         placed[i].traversableHandle = meshes.at(instances[i].first | (instances[i].world >= STRANDS) << 31).handle;
