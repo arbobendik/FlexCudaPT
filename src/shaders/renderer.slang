@@ -1420,6 +1420,9 @@ float depthOf(Scene* scene, Domain dom) {
     bool entered = false;
     float before = 0, at = 0, occluder, layers = 0; // Those passed, each a transparent pass to the next
     const bool shadow = (rays & ~SHADOWS) == 0; // Else a segment of SMS's, whose layers and volumes a path's ray meets
+    const bool unlit_alone = !PAST && used(SHADOWLESS) && shadow && filling.y != NONE
+        && (scene.materials[filling.y].opaque & 8) != 0;
+    if (unlit_alone) filling.y = NONE;
     transmitted = float3(1, 1, 1);
     if (castless && !used(DENSE)) return false;
     // First hit from the start, lifted off its surface, a hair vertex's segment skipped;
@@ -1438,11 +1441,25 @@ float depthOf(Scene* scene, Domain dom) {
         const Hit again = nextLayer(scene, from, toward, left, at, NONE, mask, true);
         if (!used(CURVES) || again.triangle != NONE && key(scene, again) <= key(scene, first)) first = again;
     }
+    // Starting inside a shadow-hidden volume alone: find the innermost shadow-visible one enclosing the origin
+    if (unlit_alone && mask != 0 && (first.triangle == NONE || castless || (scene.materials[key(scene, first)].opaque & 1) == 0)) {
+        float probe = 0;
+        uint depth = 0;
+        for (Hit h = nextLayer(scene, from, toward, POW32, probe, NONE, mask); h.triangle != NONE;
+             h = nextLayer(scene, from, toward, POW32, probe, key(scene, h), mask)) {
+            const uint op = scene.materials[key(scene, h)].opaque;
+            if ((op & 16) != 0 && (op & 8) == 0) {
+                if (dot(faceNormal(scene, h), toward) <= 0) ++depth;
+                else if (depth != 0) --depth;
+                else { filling.y = fills(scene, h.instance, h.triangle); break; }
+            }
+        }
+    }
     for (Hit hit = first; hit.triangle != NONE;
         before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), mask)) {
         occluder = used(RAY_LENGTH) ? at : at - before; // As Light Path tells it, from the ray's start
         const uint opaque = scene.materials[key(scene, hit)].opaque;
-        if (veil != 0 && ((opaque & veil) == 0 || (opaque & 2) != 0)) { // Or shadow rays do
+        if (veil != 0 && ((opaque & veil) == 0 || (opaque & (2 | 8)) != 0)) { // Or shadow rays do
             transmitted = transmitted * DIMMED(medium, filling, before, at);
             continue;
         }
