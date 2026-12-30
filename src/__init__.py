@@ -3732,34 +3732,37 @@ def filler_medium(material, wide):  # As the attributes of a surface it fills, o
             if other != material): return None
     if wide != 1: filled = [*filled]; filled[11], filled[4] = divided(filled[11], wide), divided(filled[4], wide)
     return filled
-def fog_of(ob, frame, lattices):  # A volume object's medium in its own points
-    material, own = ob.material_slots[0].material if ob.material_slots else None, spanned(ob, ob.matrix_world)
+def fog_of(ob, matrix, frame, lattices):  # A volume object's medium in its own points
+    material, own = ob.material_slots[0].material if ob.material_slots else None, spanned(ob, matrix)
     GRIDS.update(fluid(ob, own, frame, lattices)), SIDE.update(volume=True)
     fog = filler_medium(material, own[1])
     GRIDS.clear(), SIDE.update(volume=False)
     return fog
-def fog_in(fog, host, ob):  # A medium of host in points of ob: p' = host^-1 ob p, generated (p' - low) / (high - low)
-    point, (low, high) = transform(host.matrix_world.inverted_safe() @ ob.matrix_world, ('OBJECT',)), extent(
-        numpy.array(host.bound_box))
-    points = {'OBJECT': point, 'GENERATED': ('DIVIDE', ('SUBTRACT', point, low), high - low)}
-    return mapped(fog, lambda e: points.get(e[0]), {})
+def fog_in(fog, host, matrix):  # A medium of host in points of matrix: p' = host^-1 matrix p, its own info and axes
+    ob, own, raw, attrs = host
+    point, (low, high) = transform(own.inverted_safe() @ matrix, ('OBJECT',)), extent(numpy.array(ob.bound_box))
+    material, info = ob.material_slots[0].material if ob.material_slots else None, numpy.array(raw)
+    info = info[:3], info[3:6], info[6], info[7], float(material.pass_index) if material else 0, info[8]
+    points = {'OBJECT': point, 'GENERATED': ('DIVIDE', ('SUBTRACT', point, low), numpy.where(high > low, high - low, 1))}
+    return mapped(axed(fog, own, {}), lambda e: info[int(e[1])] if e[0] == 'OBJECT_INFO' else (attrs[e[1] // 2][3]
+        if e[1] % 2 else attrs[e[1] // 2][:3]) if e[0] == 'INSTANCER' else points.get(e[0]), {})
 sight = lambda ob: (ob.visible_camera, ob.visible_shadow, veil(ob))
-def sphered(ob, box):  # A box of an object's space, its low and high, and a sphere round it in the world
+def sphered(key, ob, matrix, box):  # A box of an instance's space, its low and high, and a sphere round it in the world
     low, high = box
-    return ob, box, ob.matrix_world @ Vector((low + high) / 2), sum(axis.length * half for axis, half in zip(
-        ob.matrix_world.to_3x3().col, (high - low) / 2))
+    return key, ob, matrix, box, matrix @ Vector((low + high) / 2), sum(axis.length * half for axis, half in zip(
+        matrix.to_3x3().col, (high - low) / 2))
 def nearby(a, b):  # Whether two such spheres meet, their objects seen by the same rays
-    return (a[2] - b[2]).length <= a[3] + b[3] and sight(a[0]) == sight(b[0])
-def box_in(ob, other):  # The box over that of other in the space of ob
-    return extent(transformed(numpy.stack(numpy.meshgrid(*zip(*other[1])), -1).reshape(-1, 3),
-        ob.matrix_world.inverted_safe() @ other[0].matrix_world))
+    return (a[4] - b[4]).length <= a[5] + b[5] and sight(a[1]) == sight(b[1])
+def box_in(host, other):  # The box over that of other in the space of host
+    return extent(transformed(numpy.stack(numpy.meshgrid(*zip(*other[3])), -1).reshape(-1, 3),
+        host[2].inverted_safe() @ other[2]))
 def box_holds(host, other):  # Whether the one box holds the other: |p' - middle| <= half
-    low, high = host[1]
+    low, high = host[3]
     return nearby(host, other) and all((abs(p - (low + high) / 2) <= (high - low) * 0.500001).all()
-        for p in box_in(host[0], other))
+        for p in box_in(host, other))
 def crosses(a, b):  # Whether two boxes overlap along each axis of both, neither in the other
     over = lambda low, high, start, end: (low < end).all() and (start < high).all()
-    return nearby(a, b) and over(*a[1], *box_in(a[0], b)) and over(*b[1], *box_in(b[0], a)) and not (
+    return nearby(a, b) and over(*a[3], *box_in(a, b)) and over(*b[3], *box_in(b, a)) and not (
         box_holds(a, b) or box_holds(b, a))
 def joined_boxes(boxes):  # Groups of boxes, each with the one over all in its first's space, until none crosses another
     groups = [([box], box) for box in boxes]
@@ -3767,7 +3770,8 @@ def joined_boxes(boxes):  # Groups of boxes, each with the one over all in its f
             for x in (*a[0], a[1]) for y in (*b[0], b[1]))), None):
         (a, whole), (b, other) = pair
         groups = [group for group in groups if group[0] is not a and group[0] is not b]
-        groups.append((a + b, sphered(whole[0], extent(numpy.concatenate([whole[1], box_in(whole[0], other)])))))
+        groups.append((a + b, sphered(whole[0], whole[1], whole[2], extent(numpy.concatenate([whole[3],
+            box_in(whole, other)])))))
     return groups
 def cropped(fog, low, high):  # A medium of density and glow 0 but where |p - middle| < half
     inside = 'LESS_THAN', absolute(('SUBTRACT', ('OBJECT',), (low + high) / 2)), (high - low) / 2
@@ -4987,28 +4991,33 @@ class Flex(bpy.types.RenderEngine):
             r = light and max(light.shadow_soft_size, getattr(light, 'size', 0), getattr(light, 'size_y', 0), 0.01)
             corners.extend([instance.matrix_world.translation + Vector((x, y, z)) * r for x in (-1, 1) for y in (-1, 1)
                 for z in (-1, 1)] if light else [instance.matrix_world @ Vector(c) for c in cornered(ob)])
-        # A volume object within others takes their place where a ray enters it: its rows hold their media too, unless
-        # read from their own object
+        # A volume object within or overlapping others takes their media too, including instances and object-bound nodes
         GRIDS.clear()  # Else a refused export's still
-        clouds = {ob.name: ob for x in depsgraph.object_instances if (ob := x.object).type == 'VOLUME'
-            and not x.is_instance and not ob.hide_render and ob.matrix_world.determinant() and not (ob.parent
-            and ob.parent.instance_type in ('VERTS', 'FACES'))} if bpy.data.volumes and not moved else {}
+        hidden = lambda x, ob: ob.hide_render and not (x.is_instance and x.parent.instance_type not in ('VERTS',
+            'FACES') and not (x.parent.instance_type == 'COLLECTION' and ob.name in members(
+            x.parent.instance_collection))) or not (x.is_instance or ob.show_instancer_for_render) and (
+            ob.particle_systems or ob.instance_type in ('VERTS', 'FACES')) or not x.is_instance and ob.parent and \
+            ob.parent.instance_type in ('VERTS', 'FACES')
+        clouds = {i: (ob, x.matrix_world.copy(), informed(x, ob), instancer(x) if INSTANCER else None)
+            for i, x in enumerate(depsgraph.object_instances) if (ob := x.object).type == 'VOLUME' and not hidden(x, ob)
+            and x.matrix_world.determinant()} if bpy.data.volumes and not moved else {}
         now = self.at if shaded else scene.frame_current if frame is None else frame
-        fogs_of = {name: fog_of(ob, now, lattices) for name, ob in clouds.items()} if len(clouds) > 1 else {}
-        hosts = [clouds[name] for name, fog in fogs_of.items() if fog and not any(e[0] in ('OBJECT_INFO', 'INSTANCER',
-            'TRANSFORM') for e in walked(fog))]
+        fogs_of = {k: fog_of(ob, mat, now, lattices) for k, (ob, mat, *_) in clouds.items()} if len(clouds) > 1 else {}
+        filled_of = {}
+        box_of = lambda k: filled_of.get(clouds[k][0].name) or filled_of.setdefault(clouds[k][0].name,
+            filled_box(clouds[k][0], now, lattices))
         # Those that overlap in part are drawn as the first, in a box over all, the others left out
-        boxed_of = lambda ob: sphered(ob, filled_box(ob, now, lattices))
-        joined_of = joined_boxes([*map(boxed_of, hosts)])
+        joined_of = joined_boxes([sphered(k, clouds[k][0], clouds[k][1], box_of(k)) for k, fog in fogs_of.items()
+            if fog])
         nests, grown, left = {}, {}, set()
-        for group, whole in joined_of + [([box], box) for box in map(boxed_of, clouds.values()) if box[0] not in hosts]:
-            names, outer = [box[0].name for box in group], [box[0].name for others, box in joined_of
+        for group, whole in joined_of:
+            names, outer = [box[0] for box in group], [box[0] for others, box in joined_of
                 if others is not group and box_holds(box, whole) for box in others]
-            if len(names + outer) > 1: nests[names[0]] = names[1:] + outer
+            if len(names + outer) > 1: nests[names[0]] = tuple(names[1:] + outer)
             if len(names) == 1: continue
-            grown[names[0]] = whole[1]
+            grown[names[0]] = whole[3]
             left.update(names[1:])
-            for name in names: fogs_of[name] = cropped(fogs_of[name], *filled_box(clouds[name], now, lattices))
+            for name in names: fogs_of[name] = cropped(fogs_of[name], *box_of(name))
         if shaded and nests != self.nests: return self.start(depsgraph, keeping, frame)
         for i, instance in enumerate(x for instances in (depsgraph.object_instances, suns) for x in instances):
             ob = instance.object
@@ -5026,12 +5035,7 @@ class Flex(bpy.types.RenderEngine):
             # particles, vertices or faces unless shown in renders; and the children a vertex or face instancer
             # instances, but as its instances. A curve's, text's, surface's or metaball's own entry: the mesh it
             # evaluates to follows as an instance. An area light that is a portal, which emits nothing
-            if ob.hide_render and not (instance.is_instance and instance.parent.instance_type not in ('VERTS', 'FACES')
-                and not (instance.parent.instance_type == 'COLLECTION' and ob.name in members(
-                instance.parent.instance_collection))) or not (instance.is_instance or ob.show_instancer_for_render) \
-                and (ob.particle_systems or ob.instance_type in ('VERTS', 'FACES')) or not instance.is_instance \
-                and ob.parent and ob.parent.instance_type in ('VERTS', 'FACES') \
-                or ob.type not in {'MESH', 'LIGHT', 'VOLUME'} \
+            if hidden(instance, ob) or ob.type not in {'MESH', 'LIGHT', 'VOLUME'} \
                 or ob.type == 'LIGHT' and ob.data.type == 'AREA' and ob.data.cycles.is_portal:
                 continue
             if holds and not (ob.type == 'LIGHT' and ob.data.type == 'SUN'): held(instance, ob)
@@ -5044,12 +5048,13 @@ class Flex(bpy.types.RenderEngine):
                 if i in self.meshed[5]: sheets[i] = around(instance, ob)
                 for column in columns: column.append(column[0])
                 continue
-            if ob.name in left and not instance.is_instance: continue
-            outer = () if instance.is_instance else nests.get(ob.name, ())
-            summed = {'fogs': [fogs_of[ob.name]] * bool(fogs_of[ob.name]) + [fog_in(fogs_of[name], clouds[name], ob)
-                for name in outer]} if outer else {}
+            if i in left: continue
+            outer = nests.get(i, ())
+            summed = {'fogs': [fogs_of[i]] * bool(fogs_of.get(i)) + [fog_in(fogs_of[k], clouds[k],
+                instance.matrix_world) for k in outer]} if outer else {}
             if shaded and ob.type != 'LIGHT':  # Its rows alone, cut over its UVs as the last export's, of its grids
-                SEALING['closed'], own = closed(ob, ob.data), (*spanned(ob, instance.matrix_world), *outer)
+                SEALING['closed'], own = closed(ob, ob.data), (*spanned(ob, instance.matrix_world),
+                    *((i, *outer) if outer else ()))
                 if i in self.gridded: GRIDS.update({**fluid(ob, own, self.at, lattices), **self.gridded[i], **summed})
                 for slot in slotted(ob):  # Of those the last export cut, not its linked duplicates'
                     if variant(slot.material) in rows and not GRIDS or (slot.material, own) in rows \
@@ -5059,7 +5064,7 @@ class Flex(bpy.types.RenderEngine):
                     rows[(slot.material, own) if current['made'] or GRIDS or current['scales'] is None
                         else variant(slot.material)] = row
                 held_bound = True  # Of a volume whose material was evaluated anew: the one it is piped with
-                if i in self.limits and any(stale(slot.material) for x in (ob, *map(clouds.get, outer))
+                if i in self.limits and any(stale(slot.material) for x in (ob, *(clouds[k][0] for k in outer))
                         for slot in x.material_slots):
                     filled, boxes, alone, piped = self.limits[i]
                     held_bound = holds_bound(bounded([slotted(ob)[k].material for k in filled], boxes,
@@ -5075,7 +5080,7 @@ class Flex(bpy.types.RenderEngine):
                 if key in clear: sheets[i] = around(instance, ob)
                 continue
             if ob.type == 'VOLUME':  # The box it is filled in, as boxed() makes it
-                sides = outer and grown.get(ob.name) or filled_box(ob, now, lattices)
+                sides = outer and grown.get(i) or filled_box(ob, now, lattices)
                 sealing, (co, vertex, loops, index, normal, uv, tangent, color, orco, space) = False, boxed(ob, *sides)
             elif ob.type != 'LIGHT':  # Per corner of its triangles: index, vertex, normal (smooth, sharp or custom), UV
                 mesh = ob.to_mesh()
@@ -5187,7 +5192,7 @@ class Flex(bpy.types.RenderEngine):
                             numbers[n][own] = part == 1 if full is None else full[:, c]
                 SEALING['closed'] = sealing
                 GRIDS.clear()
-                own = *spanned(ob, instance.matrix_world), *outer
+                own = *spanned(ob, instance.matrix_world), *((i, *outer) if outer else ())
                 GRIDS.update({**fluid(ob, own, now, lattices), **summed})
                 for slot in slotted(ob):  # Of a material with units baked over this object's UVs or filling a
                     # domain's grids, its own row
