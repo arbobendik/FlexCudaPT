@@ -3,6 +3,7 @@
 // code and fields as literals, so the compiler folds its switch and keeps the stack in registers. They are compiled
 // with the renderer's source by NVRTC in a helper process, off the frames; the interpreter renders until they swap in.
 #include "shaders/renderer.h"
+constexpr unsigned DYNAMIC = 1u << 25; // Payload changes by frame; native code reads it from scene.ops
 #include <algorithm>
 #include <bit>
 #include <chrono>
@@ -108,7 +109,8 @@ inline std::string nativeProgram(const std::vector<Op>& ops, unsigned start, boo
         // A binary step pops two less its own and its saved operand, as the interpreter's
         if (e == std::end(EMITTERS) || stack.size() < (e->kind == 'b' ? 2u - bool(word & IMMEDIATE) - bool(word & FROM)
             : unsigned(e->pops))) return {};
-        const std::string own = "o[" + std::to_string(end - start) + "]";
+        const std::string own = !loaded && (word & DYNAMIC) ? "x.scene.ops[" + std::to_string(end) + "]"
+            : "o[" + std::to_string(end - start) + "]";
         if (code == ROUGH_DIFFUSE) rough = stack.back() + ".y";
         if (e->kind == 'p') stack.push_back(own + ".value");
         else if (e->kind == 'l' && saved[ops[end].texel].empty()) return {};
@@ -151,9 +153,10 @@ inline std::string nativeProgram(const std::vector<Op>& ops, unsigned start, boo
     std::string text, words; // Each step as an Op, its fields' bits cast to its value's floats, as no word array read
     for (unsigned k = start; k < end; ++k) { // through an Op* may be (its loads folded by the compiler as undefined)
         char word[160];
+        const bool dynamic = ops[k].code & DYNAMIC;
         std::snprintf(word, sizeof(word), "%s{%#xu, {{__builtin_bit_cast(float, %#xu), "
             "__builtin_bit_cast(float, %#xu), __builtin_bit_cast(float, %#xu)}}}", k > start ? ", " : "", ops[k].code,
-            ops[k].texel, ops[k].width, ops[k].height), words += word;
+            dynamic ? 0u : ops[k].texel, dynamic ? 0u : ops[k].width, dynamic ? 0u : ops[k].height), words += word;
     }
     if (!loaded) text = "__device__ const Op native" + std::to_string(start) + "_[] = {" + words + "};\n";
     text += "__device__ __forceinline__ Surface native" + std::to_string(start) + "(Shading& x) {\n    const Op* o = "
@@ -175,6 +178,23 @@ inline std::string generateNative(const std::vector<Op>& ops, const std::vector<
                 + std::to_string(start) + "(x);";
     if (written == everyProgram(ops, rows).size()) cases += " default: __builtin_unreachable();";
     return functions + cases + "\n";
+}
+// Steps' bytes for native keying, with dynamic payloads zeroed so animated values keep one key; static scenes match raw
+inline std::string maskedSteps(const Op* ops, size_t rows) {
+    std::string bytes((const char*)ops, rows * sizeof(Op));
+    Op* const out = (Op*)bytes.data();
+    for (size_t k = 0; k < rows; ++k) if (out[k].code & DYNAMIC) out[k].texel = out[k].width = out[k].height = 0;
+    return bytes;
+}
+// Whether two step lists compile to the exact same native programs (same codes and static payloads)
+inline bool sameNative(const std::vector<Op>& a, const std::vector<Op>& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t k = 0; k < a.size(); ++k) {
+        if (a[k].code != b[k].code) return false;
+        if (!(a[k].code & DYNAMIC) && (a[k].texel != b[k].texel || a[k].width != b[k].width
+            || a[k].height != b[k].height)) return false;
+    }
+    return true;
 }
 
 // Where the add-on ships what the helper compiles with: beside the renderer's binary

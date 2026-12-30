@@ -107,5 +107,15 @@ int main() {
     std::filesystem::remove_all(noted);
     const bool covered = covers == " both.ptx first.ptx both.ptx ";
     std::printf("noted sets that cover a view:%s%s\n", covers.c_str(), covered ? "" : "  FAILED");
-    return !same || !sun || !bounded || !covered;
+    // Dynamic steps read scene.ops at runtime so changing their payloads keeps identical native source and view key
+    std::vector<Op> dynA = ops, dynB = ops;
+    dynA[14].code = dynB[14].code = PUSH | DYNAMIC, dynA[27].code = dynB[27].code = MULTIPLY | IMMEDIATE | DYNAMIC;
+    dynA[14].value = {1, 2, 3}, dynB[14].value = {4, 5, 6};
+    dynA[27].value = {0.5f, 0.5f, 0.5f}, dynB[27].value = {2.0f, 2.0f, 2.0f};
+    const std::string da = generateNative(dynA, {0, 14}, false, 29), db = generateNative(dynB, {0, 14}, false, 29);
+    const bool dynamic = da == db && has(da, "x.scene.ops[14].value") && has(da, "x.scene.ops[27].value")
+        && sameNative(dynA, dynB) && !sameNative(dynA, ops)
+        && maskedSteps(dynA.data(), 29) == maskedSteps(dynB.data(), 29);
+    std::printf("dynamic steps keep native source and key: %s\n", dynamic ? "yes" : "no  FAILED");
+    return !same || !sun || !bounded || !covered || !dynamic;
 }
