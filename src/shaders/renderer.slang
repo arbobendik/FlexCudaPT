@@ -2030,13 +2030,13 @@ struct VkScene : IScene {
     // Within a view the camera and the scene stay, so every sample keeps its domain; a view's first frame reuses the
     // anchor's, whose scene it shifts into
     bool sceneUnchanged() { return scene.sample > 0; }
-    bool previousScenes() { return true; }
+    bool previousScenes() { return scene.sample == 0; }
     bool reservoirsKept() { return scene.previousHead != nullptr; } // None in a frame nobody reads them of
     Shift shiftPrevious(FKDomain dom, Reservoir r) {
         Selection sel = {};
         // Nothing to shift, or nothing seen there
         if (r.w <= 0.0f || dom.hit.instance_index == NONE) return Shift(float3(0, 0, 0), 0.0f);
-        return walkDomain<true>(VkScene(previousScene()), dom, r, 0.0f, sel);
+        return walkDomain<true>(VkScene(previousScene()), dom, r, scene.sample == 0 ? 1.0f : 0.0f, sel);
     }
     Shift walkCallable(FKDomain dom, Reservoir r, bool replay, float scale, inout Selection sel) {
         return replay ? walkDomain<true>(this, dom, r, scale, sel) : walkDomain<false>(this, dom, r, scale, sel);
@@ -2096,7 +2096,17 @@ struct VkScene : IScene {
     uint4 temporalShift(int2 p, uint layer) { return shiftData(p, layer); }
     void storeTemporalShift(int2 p, uint layer, uint4 value) { storeShiftData(p, layer, value); }
     void storeTemporalNeighbor(int2 p, int2 q) {
-        if (onImage(p)) scene.shifts[3 * index(p) + 2].f.x = asfloat(q.x < 0 ? -1 : int(index(q)));
+        if (onImage(p)) scene.shifts[3 * index(p) + 2] = Shift(float3(asfloat(q.x < 0 ? -1 : int(index(q))), 0, 0), 0);
+    }
+    void storeTemporalRadiance(int2 p, float3 radiance) {
+        if (onImage(p)) {
+            Shift* slot = scene.shifts + 3 * index(p) + 2;
+            slot.f.y = radiance.x; slot.f.z = radiance.y; slot.jac = radiance.z;
+        }
+    }
+    float3 loadTemporalRadiance(int2 p) {
+        const Shift slot = scene.shifts[3 * index(p) + 2];
+        return float3(slot.f.y, slot.f.z, slot.jac);
     }
     // Vulkan's temporal round queued, its passes in pipelines of their own
     bool temporalQueued() { return true; }
