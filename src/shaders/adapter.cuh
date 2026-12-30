@@ -816,12 +816,20 @@ static __device__ bool fcptSceneUnchanged() { // A view's later frames, but wher
     return scene.sample > 0 && !(used(DLSS_GUIDED) && (scene.jitter.x != scene.previousJitter.x
         || scene.jitter.y != scene.previousJitter.y));
 }
+#ifdef WAVE_MODULE
 static __device__ bool fcptPreviousScenes() { return true; }
+#else
+static __device__ bool fcptPreviousScenes() { return hookScene().sample == 0; }
+#endif
 static __device__ bool fcptReservoirsKept() { return hookScene().previousHead; } // None in a frame nobody reads them of
 // The walk as the callables run it: generating, or replaying in this scene or the previous frame's
 static __device__ Shift fcptWalk(FKDomain dom, const Reservoir& r, bool replay, float scale, Selection* sel) {
     const Domain native = nativeDomain(dom);
+#ifdef WAVE_MODULE
     return optixDirectCall<Shift>(replay ? 1 : 0, &native, &r, scale, replay ? nullptr : sel);
+#else
+    return optixDirectCall<Shift>(replay ? 1 : 0, &native, &r, scale, !replay || scale > 0.0f ? sel : nullptr);
+#endif
 }
 // A regenerating launch's first walks, by the walk's instance that regenerates
 static __device__ Shift fcptWalkRegen(FKDomain dom, Reservoir r, float scale, Selection* sel) {
@@ -832,7 +840,12 @@ static __device__ Shift fcptShiftPrevious(FKDomain dom, Reservoir r) {
     // Nothing to shift, or nothing seen there
     if (r.w <= 0.0f || dom.hit.instance_index == NONE) return Shift{make_float3(0, 0, 0), 0};
     const Domain native = nativeDomain(dom);
+#ifdef WAVE_MODULE
     return optixDirectCall<Shift>(hookScene().sample == 0 ? 2 : 1, &native, &r, 0.0f, (Selection*)nullptr);
+#else
+    return optixDirectCall<Shift>(hookScene().sample == 0 ? 2 : 1, &native, &r, hookScene().sample == 0 ? 1.0f : 0.0f,
+        (Selection*)nullptr);
+#endif
 }
 #ifdef BDPT_MODULE
 // Bidirectional phases in sibling direct callables (slots 1 and 2) so OptiX takes max, not sum, of their stacks
@@ -911,6 +924,18 @@ static __device__ void fcptStoreTemporalShift(int2 p, unsigned layer, uint4 valu
 static __device__ void fcptStoreTemporalNeighbor(int2 p, int2 q) {
     if (onImage(p)) hookScene().shifts[3 * pixelIndex(p) + 2].f.x = __int_as_float(q.x < 0 ? -1 : int(pixelIndex(q)));
 }
+#ifndef WAVE_MODULE
+static __device__ void fcptStoreTemporalRadiance(int2 p, float3 radiance) {
+    if (onImage(p)) {
+        Shift& slot = hookScene().shifts[3 * pixelIndex(p) + 2];
+        slot.f.y = radiance.x, slot.f.z = radiance.y, slot.jac = radiance.z;
+    }
+}
+static __device__ float3 fcptLoadTemporalRadiance(int2 p) {
+    const Shift& slot = hookScene().shifts[3 * pixelIndex(p) + 2];
+    return make_float3(slot.f.y, slot.f.z, slot.jac);
+}
+#endif
 // OptiX's temporal round unqueued: restir_temporal makes each pixel's two shifts itself
 static __device__ bool fcptTemporalQueued() { return false; }
 static __device__ int2 fcptLoadTemporalNeighbor(int2 p) {
