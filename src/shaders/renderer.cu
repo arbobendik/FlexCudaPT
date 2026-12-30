@@ -1763,10 +1763,12 @@ extern "C" __device__ Shift __direct_callable__first(const Domain* dom, const Re
     Selection* sel) {
     return walk_hook(fkDomain(*dom), *r, false, scale, sel);
 }
-extern "C" __device__ Shift __direct_callable__walk(const Domain* dom, const Reservoir* r, float scale, Selection*) {
+extern "C" __device__ Shift __direct_callable__walk(const Domain* dom, const Reservoir* r, float scale, Selection* sel) {
     Selection none; // Selects nothing: a replay reads of it alone that it doesn't sum
     none.sums = false;
-    return walk_hook(fkDomain(*dom), *r, true, scale, &none);
+    const Shift shifted = walk_hook(fkDomain(*dom), *r, true, scale, &none);
+    if (sel) sel->r.radiance = none.r.radiance;
+    return shifted;
 }
 #endif
 
