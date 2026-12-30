@@ -1690,6 +1690,9 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
     bool entered = false;
     float before = 0, at = 0, occluder, layers = 0; // Those passed, each a transparent pass to the next
     const bool shadow = !(rays & ~SHADOWS); // Else a segment of SMS's, whose layers and volumes a path's ray meets
+    const bool unlit_alone = used(SHADOWLESS) && shadow && !veil && filling.y != NONE
+        && (scene.materials[filling.y].opaque & 8) != 0;
+    if (unlit_alone) filling.y = NONE;
     transmitted = make_float3(1, 1, 1);
     if (castless && !used(DENSE)) return false;
     // First hit from the start, lifted off its surface, a hair vertex's segment skipped;
@@ -1706,10 +1709,24 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
         const Hit again = nextLayer(scene, from, toward, left, at, NONE, mask, true);
         if (!used(CURVES) || again.triangle != NONE && key(scene, again) <= key(scene, first)) first = again;
     }
+    // Starting inside a shadow-hidden volume alone: find the innermost shadow-visible one enclosing the origin
+    if (unlit_alone && mask && (first.triangle == NONE || castless || !(scene.materials[key(scene, first)].opaque & 1))) {
+        float probe = 0;
+        unsigned depth = 0;
+        for (Hit h = nextLayer(scene, from, toward, POW32, probe, NONE, mask); h.triangle != NONE;
+             h = nextLayer(scene, from, toward, POW32, probe, key(scene, h), mask)) {
+            const unsigned op = scene.materials[key(scene, h)].opaque;
+            if ((op & 16) && !(op & 8)) {
+                if (dot(faceNormal(scene, h), toward) <= 0) ++depth;
+                else if (depth) --depth;
+                else { filling.y = fills(scene, h.instance, h.triangle); break; }
+            }
+        }
+    }
     for (Hit hit = first; ; before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), mask)) {
         const bool end = hit.triangle == NONE;
         const unsigned opaque = end ? 0 : scene.materials[key(scene, hit)].opaque;
-        const bool veiled_skip = !end && veil && (!(opaque & veil) || opaque & 2);
+        const bool veiled_skip = !end && veil && (!(opaque & veil) || opaque & (2 | 8));
         if (!end && !veiled_skip && !castless && (opaque & 1)) return true;  // Shading it would pass nothing
         occluder = used(RAY_LENGTH) ? at : at - before; // As Light Path tells it, from the ray's start
         const bool leaves = !end && !veiled_skip && dot(faceNormal(scene, hit), toward) > 0;
