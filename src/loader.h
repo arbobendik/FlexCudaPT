@@ -4,6 +4,7 @@
 #include <vector>
 #include <string_view>
 #include <map>
+#include <set>
 #include <mutex>
 #include <optional>
 #include <tuple>
@@ -436,7 +437,12 @@ struct Loaded { std::vector<CUdeviceptr> arrays; std::vector<float3> vertices; s
     std::unordered_map<unsigned, size_t> looks; // Per mesh, by its first triangle, as instances share it, the hash of
     // its UVs, colors and passes as last piped, 0 not known
     unsigned changed{}; // What the last steps changed, not only sent again: a material's (1), the world's (2)
+    bool sceneSame{}; // Whether the last SCENE kept topology, rigid meshes, images, lamp geometry and material flags
+    size_t sceneDigest{}; // Fingerprint of those across SCENE loads, 0 when incompatible
     struct { unsigned count, ops, texels, baked, bakes, rows, only, triangles, instances, images; } header; }; // Its counts
+inline size_t hashBytes(size_t h, const void* data, size_t bytes) {
+    return h * 1099511628211ull ^ std::hash<std::string_view>{}({(const char*)data, bytes});
+}
 
 // Of an image's texels in its format, a level's of half its width and height, odd ones floored, each texel the mean of
 // the 2 x 2 it covers in linear light: floats as they are, halves rounded back, RGBA8 and 16-bit UNORM rounded to their
@@ -484,13 +490,18 @@ inline std::vector<char> halved(const std::vector<char>& above, unsigned width, 
 // textures: one the shaders read whole texels of its first level, RGBA8 as their bytes, others as their floats; and one
 // that filters linearly, by its extension, RGBA8 as k / 255 decoded from sRGB if it is, to the image's index's place
 // and the next. Its texels baked here instead where given
-inline void texture(unsigned width, unsigned shape, Loaded& loaded, CUtexObject* objects, const void* baked = nullptr) {
+inline void texture(unsigned width, unsigned shape, Loaded& loaded, CUtexObject* objects, const void* baked = nullptr,
+    size_t* digest = nullptr) {
     const bool chained = width >> 31;
     width &= ~(1u << 31);
     const unsigned form = shape >> 26 & 3, height = shape & 0xFFFFFF, sizes[] = {16, 4, 8, 8};
     std::vector<char> texels((size_t(width) * sizes[form] * height + 15) / 16 * 16); // As piped, in whole float4s
     if (baked) std::copy_n((const char*)baked, texels.size(), texels.data());
     else receive(texels.data(), 1, texels.size());
+    if (digest) {
+        const unsigned meta[] = {width | (unsigned(chained) << 31), shape};
+        *digest = hashBytes(hashBytes(*digest, meta, sizeof(meta)), texels.data(), texels.size());
+    }
     const decltype(CU_AD_FORMAT_FLOAT) formats[] = {CU_AD_FORMAT_FLOAT, CU_AD_FORMAT_UNSIGNED_INT8, CU_AD_FORMAT_HALF,
         CU_AD_FORMAT_UNSIGNED_INT16};
     const unsigned levels = chained ? std::bit_width(std::max(width, height)) : 1;
@@ -847,10 +858,14 @@ inline void loadScene(OptixDeviceContext context, Scene& scene, Loaded& loaded) 
     for (Instance& instance : instances) receive(&instance, offsetof(Instance, key), 1);
     std::erase_if(instances, [](const Instance& instance) { return !instance.count; }); // Of no triangles, nothing
     loaded.vertices = read<float3>(3 * meshes), scene.vertices = upload(loaded.vertices);
-    scene.normals = upload(read<float3>(3 * meshes)), scene.generated = upload(read<float3>(3 * meshes));
-    scene.objects = upload(read<float3>(3 * meshes)), scene.uvs = upload(read<float2>(3 * meshes));
-    scene.colors = upload(read<float4>(3 * meshes)), scene.tangents = upload(read<float4>(3 * meshes));
-    scene.passes = upload(read<float>(meshes)); // Per triangle of the meshes its material's pass index, then its
+    const std::vector<float3> normals = read<float3>(3 * meshes);
+    scene.normals = upload(normals), scene.generated = upload(read<float3>(3 * meshes));
+    scene.objects = upload(read<float3>(3 * meshes));
+    const std::vector<float2> uvs = read<float2>(3 * meshes);
+    const std::vector<float4> colors = read<float4>(3 * meshes);
+    scene.uvs = upload(uvs), scene.colors = upload(colors), scene.tangents = upload(read<float4>(3 * meshes));
+    const std::vector<float> passes = read<float>(meshes);
+    scene.passes = upload(passes); // Per triangle of the meshes its material's pass index, then its
     receive(&scene.lampCount, sizeof(unsigned), 1); // material, the world's and the lamps'
     loaded.lamps = read<float4>(4 * scene.lampCount), scene.lamps = upload(loaded.lamps);
     unsigned cells; // The varying volumes' majorant cells
@@ -905,10 +920,44 @@ inline void loadScene(OptixDeviceContext context, Scene& scene, Loaded& loaded) 
     loaded.bakes = read<unsigned>(header.bakes);
     const std::vector<unsigned> shapes = read<unsigned>(2 * header.images); // Each image a texture, found by its index
     std::vector<CUtexObject> images(2 * header.images); // Each image's two textures
-    for (unsigned k = 0; k < header.images; ++k) texture(shapes[2 * k], shapes[2 * k + 1], loaded, &images[2 * k]);
+    size_t digest = 14695981039346656037ull;
+    const bool compatible = !hair.segments && !header.bakes;
+    if (compatible) {
+        const unsigned meta[] = {header.count, header.triangles, header.images, scene.lampCount,
+            unsigned(instances.size())};
+        digest = hashBytes(digest, meta, sizeof(meta));
+        std::set<unsigned> hashed;
+        for (const Instance& inst : instances) {
+            const unsigned row[] = {inst.first, inst.count, inst.world, std::bit_cast<unsigned>(inst.info.random)};
+            digest = hashBytes(digest, row, sizeof(row));
+            if (!inst.world && hashed.insert(inst.first).second) {
+                digest = hashBytes(digest, &loaded.vertices[3 * size_t(inst.first)], 3 * size_t(inst.count) * sizeof(float3));
+                digest = hashBytes(digest, &normals[3 * size_t(inst.first)], 3 * size_t(inst.count) * sizeof(float3));
+            }
+        }
+        digest = hashBytes(digest, uvs.data(), uvs.size() * sizeof(float2));
+        digest = hashBytes(digest, colors.data(), colors.size() * sizeof(float4));
+        digest = hashBytes(digest, passes.data(), passes.size() * sizeof(float));
+        for (unsigned k = 0; k < scene.lampCount; ++k) {
+            float4 rows[4] = {loaded.lamps[4 * k], loaded.lamps[4 * k + 1], loaded.lamps[4 * k + 2],
+                loaded.lamps[4 * k + 3]};
+            rows[2].w = 0; // Power may vary across frames without moving lamp geometry
+            digest = hashBytes(digest, rows, sizeof(rows));
+        }
+        for (const Material& m : loaded.materials) {
+            const unsigned flags[] = {m.program, m.hidden, m.opaque, m.emission};
+            digest = hashBytes(digest, flags, sizeof(flags));
+        }
+    }
+    for (unsigned k = 0; k < header.images; ++k)
+        texture(shapes[2 * k], shapes[2 * k + 1], loaded, &images[2 * k], nullptr, compatible ? &digest : nullptr);
     unsigned attributes; // Instancer attributes, float4 each, each instance's info naming its first
     receive(&attributes, sizeof(unsigned), 1);
-    scene.attributes = upload(read<float4>(attributes));
+    const std::vector<float4> attrs = read<float4>(attributes);
+    if (compatible) digest = hashBytes(digest, attrs.data(), attrs.size() * sizeof(float4));
+    loaded.sceneSame = compatible && loaded.sceneDigest && loaded.sceneDigest == digest;
+    loaded.sceneDigest = compatible ? (digest ? digest : 1) : 0;
+    scene.attributes = upload(attrs);
     receive(&scene.environmentWidth, sizeof(unsigned), 2);
     offFaces(scene, loaded);
     scene.handle = buildScene(context, scene.vertices, instances, loaded.meshes, OPTIX_BUILD_OPERATION_BUILD,
@@ -948,7 +997,7 @@ inline void updateSteps(Scene& scene, Loaded& loaded) {
     for (unsigned table[2]; receive(table, sizeof(table), 1) && table[1];)
         if (table[0] >> 31) only.resize(std::max<size_t>(only.size(), (table[0] & ~(1u << 31)) + table[1])),
             receive(only.data() + (table[0] & ~(1u << 31)), sizeof(float4), table[1]);
-        else loaded.deformed |= renew(scene.texels, table[0], table[1], std::vector<float4>(table[1]).data()); // Ramps'
+        else renew(scene.texels, table[0], table[1], std::vector<float4>(table[1]).data()); // Ramps'
     std::unordered_map<unsigned, float> hints;
     for (std::pair<unsigned, float> hint; receive(&hint, sizeof(hint), 1) && hint.first != ~0u;)
         hints[hint.first] = hint.second;
@@ -1017,7 +1066,6 @@ inline void updateScene(OptixDeviceContext context, Scene& scene, Loaded& loaded
         if (range.count || entry.world != 1) { // Of strands and of a mesh that moved as it is, piped without arrays
             if (entry.world != 1) std::copy_n(rows, 12, entry.matrix), std::copy_n(rows + 12, 9, entry.adjugate);
             const unsigned attributes = entry.info.attributes; // Its instancer attributes as last piped
-            loaded.deformed |= std::memcmp(entry.info.color, info.color, 5 * sizeof(float)) != 0; // Its color and index
             entry.info = info, entry.info.attributes = attributes;
             if (entry.world < STRANDS) entry.size = sized(entry, reached(&loaded.vertices[3 * size_t(entry.first)],
                 3 * size_t(entry.count)), loaded.materials);
@@ -1026,9 +1074,13 @@ inline void updateScene(OptixDeviceContext context, Scene& scene, Loaded& loaded
     }
     unsigned lamps; // The lamps moved: each its number and rows, as a scene pipes them
     receive(&lamps, sizeof(lamps), 1);
-    loaded.deformed |= lamps > 0; // Their last places gone, as a deformed mesh's, which temporal reuse needs
     for (unsigned k = 0, j; k < lamps; ++k) {
-        receive(&j, sizeof(j), 1), update(scene.lamps, 4 * j, 4, &loaded.lamps[4 * j]);
+        receive(&j, sizeof(j), 1);
+        float4 was[4] = {loaded.lamps[4 * j], loaded.lamps[4 * j + 1], loaded.lamps[4 * j + 2], loaded.lamps[4 * j + 3]};
+        update(scene.lamps, 4 * j, 4, &loaded.lamps[4 * j]);
+        float4 now[4] = {loaded.lamps[4 * j], loaded.lamps[4 * j + 1], loaded.lamps[4 * j + 2], loaded.lamps[4 * j + 3]};
+        was[2].w = now[2].w = 0; // Power-only updates keep hit[2] lamp geometry valid
+        loaded.deformed |= std::memcmp(was, now, sizeof(was)) != 0;
         const OptixAabb box = lampBox(&loaded.lamps[4 * j].x); // Its box, refit with the rest
         CHECK(cuMemcpyHtoD(loaded.bounds + (loaded.instances.back().first + j) * sizeof(OptixAabb), &box, sizeof(box)));
     }

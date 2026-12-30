@@ -1050,8 +1050,17 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     Projection anchorProjection{};
     scene.anchorVertices = (float3*)allocate(0), scene.anchorNormals = (float3*)allocate(0);
     scene.anchorLights = (LightNode*)allocate(0), scene.anchorTrails = (unsigned long long*)allocate(0);
-    // Its instances as then, which a view's first temporal pass reads: a scene since only of instances moved keeps it
+    // Its instances and shading state as then, which a view's first temporal pass reads
     Instance* anchorInstances = (Instance*)allocate(0);
+    float3 *anchorGenerated = (float3*)allocate(0), *anchorObjects = (float3*)allocate(0);
+    Material* anchorMaterials = (Material*)allocate(0);
+    Op* anchorOps = (Op*)allocate(0);
+    float4 *anchorTexels = (float4*)allocate(0), *anchorLamps = (float4*)allocate(0);
+    float* anchorCells = (float*)allocate(0);
+    float2* anchorEnvCdf = nullptr;
+    unsigned anchorCdfWidth = 0, anchorCdfHeight = 0, anchorMedium = NONE, anchorAlone = NONE;
+    float3 anchorSunAim{};
+    float anchorSunWidth = 0, anchorSunShare = 0, anchorSunIor = 0;
     bool stale = false; // Whether the scene changed since otherwise: a new scene, a mesh deformed or other triangles
     // and lamps emitting, which the reservoirs' lights are numbered among, a texture, a world sampled or not, or
     // the values of steps, by whose light the reservoirs were weighed and stored; not steps sent again alike
@@ -1340,7 +1349,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     const auto viewKey = [&](bool camera) {
         static const size_t build = std::hash<std::string>{}(nativeBuild());
         const auto bytes = [](const auto& value) { return std::string((const char*)&value, sizeof(value)); };
-        std::string steps((const char*)loaded.ops.data(), loaded.rows * sizeof(Op)); // None of the bakes
+        const std::string steps = maskedSteps(loaded.ops.data(), loaded.rows); // None of the bakes
         char key[17];
         std::snprintf(key, sizeof(key), "%016zx", std::hash<std::string>{}(steps + bytes(special->params.ops)
             + (camera ? bytes(scene.camera) + bytes(scene.cameraProjection) + bytes(scene.count) : "")
@@ -1520,31 +1529,29 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 && (!tier->linking.valid() || tier->linking.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
                 && (drop(tier), true); });
         if (kind != REQUEST) {
-#ifndef VK_VERSION_1_0
-            if (kind != UPDATE) unnative(), trial = {}; // New steps: native programs dropped, calls counted anew, the
-            // switch's trial run again
-#endif
+            const std::vector<Op> prevSent = loaded.sent;
+            const Params prevParams = special ? special->params : Params{};
             const unsigned count = scene.count;
             kind == SCENE ? loadSteps(scene, loaded) : kind == UPDATE ? updateScene(context, scene, loaded)
                 : updateSteps(scene, loaded);
             // A light's power is told as in a renderer just started, not by the camera of the view before, as a stereo
             // eye's, where its emission reads the point in the camera
             if (kind == SCENE) scene.camera = Camera{.x = {1, 0, 0}, .y = {0, 1, 0}}, scene.cameraProjection = {};
-#ifndef VK_VERSION_1_0
-            if (kind != UPDATE) { // Its programs' calls, counted from none
-                if (tally) release((CUdeviceptr)tally);
-                scene.calls = tally = (unsigned*)allocate(loaded.rows * sizeof(unsigned));
-                CHECK(cuMemsetD32((CUdeviceptr)tally, 0, loaded.rows));
-            }
-#endif
             // Moved objects change no step: the op set as the last request left it, not as exported
             Params next = kind == UPDATE ? special->params : Params{};
             if (kind != UPDATE)
                 for (const Op& op : loaded.ops)
                     if (!causticsAlone(op) || op.height) next.ops[(op.code & CODE) >> 6] |= 1ull << (op.code & 63);
-            stale |= kind == STEPS && (loaded.changed || (special->params.ops[SKY >> 6] ^ next.ops[SKY >> 6]) >> (SKY
-                & 63) & 1); // Other values, or the world sampled by its CDF now and not before, or the other way:
-            // neither frame can weigh the other's
+            const bool sameParams = special && !std::memcmp(&next, &prevParams, PARAMS_SIZE);
+#ifndef VK_VERSION_1_0
+            if (kind != UPDATE && (!sameParams || !sameNative(prevSent, loaded.sent))) {
+                unnative(), trial = {}; // Program shape or op set changed: drop native and count calls anew
+                if (tally) release((CUdeviceptr)tally);
+                scene.calls = tally = (unsigned*)allocate(loaded.rows * sizeof(unsigned));
+                CHECK(cuMemsetD32((CUdeviceptr)tally, 0, loaded.rows));
+            }
+#endif
+            stale |= kind != UPDATE && !sameParams;
             scene.closureCount = 0; // The most closures a material keeps
             for (const Op& op : std::span(loaded.ops.data(), loaded.rows))
                 if ((op.code & CODE) == CLOSURES) scene.closureCount = std::max(scene.closureCount, op.height);
@@ -1660,6 +1667,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 CHECK(launchFitting(pipeline, nullptr, launch, launchSize, &own, scene.count, 1, 1));
                 CHECK(cuMemcpyDtoH(materials.data(), (CUdeviceptr)scene.materials, materials.size() * sizeof(Material)));
             }
+            const unsigned prevCdfW = scene.cdfWidth, prevCdfH = scene.cdfHeight;
             if (kind == SCENE) scene.environmentCdf = {}, scene.cdfWidth = scene.cdfHeight = 0, scene.sunShare = 0; // Freed with its arrays
             if (kind == SCENE || !(next.ops[SKY >> 6] >> (SKY & 63) & 1)) sky = 0; // Kept while its world is as it was
             if (kind != UPDATE && scene.environmentWidth) { // The world over its grid, 64 rows a launch, and its CDF
@@ -1692,7 +1700,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 if (scene.environmentCdf) std::replace(loaded.arrays.begin(), loaded.arrays.end(),
                     (CUdeviceptr)scene.environmentCdf, next), release((CUdeviceptr)scene.environmentCdf);
                 else loaded.arrays.push_back(next);
-                stale |= scene.cdfWidth != luminance.w + 1 || scene.cdfHeight != luminance.h; // Other cells, which the
+                stale |= prevCdfW != luminance.w + 1 || prevCdfH != luminance.h; // Other cells, which the
                 // last frame's sky samples were not drawn from
                 scene.environmentCdf = (float2*)next, scene.cdfWidth = luminance.w + 1, scene.cdfHeight = luminance.h;
             }
@@ -1706,8 +1714,9 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             scene.lights = lights, scene.trails = trails;
             view.camera = {};
             if (scene.count != count) view.width = 0;
-            stale |= kind == SCENE || std::exchange(loaded.deformed, false) || !std::ranges::equal(lit, emitters, {},
-                &std::pair<unsigned, float>::first, &std::pair<unsigned, float>::first);
+            stale |= (kind == SCENE && !loaded.sceneSame) || std::exchange(loaded.deformed, false)
+                || !std::ranges::equal(lit, emitters, {}, &std::pair<unsigned, float>::first,
+                    &std::pair<unsigned, float>::first);
             bounded = sphered = false, scene.sphereRadius = 0; // Not told where no view asks
             continue;
         }
@@ -1793,12 +1802,19 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 if (!request.view.settings.restir) { // Without ReSTIR no anchor's scene, as before the first view
                     for (CUdeviceptr array : {(CUdeviceptr)scene.anchorVertices, (CUdeviceptr)scene.anchorNormals,
                         (CUdeviceptr)scene.anchorLights, (CUdeviceptr)scene.anchorTrails, anchorTop,
-                        (CUdeviceptr)anchorInstances}) release(array);
+                        (CUdeviceptr)anchorInstances, (CUdeviceptr)anchorGenerated, (CUdeviceptr)anchorObjects,
+                        (CUdeviceptr)anchorMaterials, (CUdeviceptr)anchorOps, (CUdeviceptr)anchorTexels,
+                        (CUdeviceptr)anchorLamps, (CUdeviceptr)anchorCells}) release(array);
+                    if (anchorEnvCdf) release((CUdeviceptr)anchorEnvCdf), anchorEnvCdf = nullptr;
                     for (auto& [first, mesh] : std::exchange(anchorMeshes, {}))
                         release(mesh.temp), release(mesh.output);
                     scene.anchorVertices = (float3*)allocate(0), scene.anchorNormals = (float3*)allocate(0);
                     scene.anchorLights = (LightNode*)allocate(0), scene.anchorTrails = (unsigned long long*)allocate(0);
                     anchorTop = allocate(0), scene.anchorHandle = 0, anchorInstances = (Instance*)allocate(0);
+                    anchorGenerated = (float3*)allocate(0), anchorObjects = (float3*)allocate(0);
+                    anchorMaterials = (Material*)allocate(0), anchorOps = (Op*)allocate(0);
+                    anchorTexels = (float4*)allocate(0), anchorLamps = (float4*)allocate(0);
+                    anchorCells = (float*)allocate(0), anchorCdfWidth = anchorCdfHeight = 0;
                 }
                 if (view.settings.denoise) for (CUdeviceptr array : {state, scratch, denoised, guides[0], guides[1],
                     (CUdeviceptr)scene.mean, (CUdeviceptr)scene.flow, (CUdeviceptr)scene.trust,
@@ -2149,8 +2165,13 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             for (Record& record : records) record.data = framed;
             Scene& anchored = records[0].data;
             anchored.handle = scene.anchorHandle, anchored.vertices = scene.anchorVertices;
-            anchored.normals = scene.anchorNormals, anchored.lights = scene.anchorLights;
-            anchored.trails = scene.anchorTrails, anchored.instances = anchorInstances;
+            anchored.normals = scene.anchorNormals, anchored.generated = anchorGenerated, anchored.objects = anchorObjects;
+            anchored.lights = scene.anchorLights, anchored.trails = scene.anchorTrails, anchored.instances = anchorInstances;
+            anchored.materials = anchorMaterials, anchored.ops = anchorOps, anchored.texels = anchorTexels;
+            anchored.lamps = anchorLamps, anchored.cells = anchorCells;
+            anchored.environmentCdf = anchorEnvCdf, anchored.cdfWidth = anchorCdfWidth, anchored.cdfHeight = anchorCdfHeight;
+            anchored.sunAim = anchorSunAim, anchored.sunWidth = anchorSunWidth, anchored.sunShare = anchorSunShare;
+            anchored.sunIor = anchorSunIor, anchored.settings.medium = anchorMedium, anchored.settings.alone = anchorAlone;
             walk[0].data = walk[1].data = walk[3].data = records[RECORD_REGEN_WALK].data
                 = records[RECORD_REGEN_SMS].data = records[RECORD_REGEN_RAYGEN].data = framed, walk[2].data = anchored;
 #ifndef VK_VERSION_1_0
@@ -2325,11 +2346,26 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             CHECK(cuMemcpyDtoD(anchor, (CUdeviceptr)scene.previousHead, pixels * (RESERVOIR_BYTES + sizeof(float))));
             anchorCamera = view.camera, anchorJitter = scene.jitter;
             for (CUdeviceptr array : {(CUdeviceptr)scene.anchorVertices, (CUdeviceptr)scene.anchorNormals,
-                (CUdeviceptr)scene.anchorLights, (CUdeviceptr)scene.anchorTrails, (CUdeviceptr)anchorInstances})
+                (CUdeviceptr)scene.anchorLights, (CUdeviceptr)scene.anchorTrails, (CUdeviceptr)anchorInstances,
+                (CUdeviceptr)anchorGenerated, (CUdeviceptr)anchorObjects, (CUdeviceptr)anchorMaterials,
+                (CUdeviceptr)anchorOps, (CUdeviceptr)anchorTexels, (CUdeviceptr)anchorLamps,
+                (CUdeviceptr)anchorCells})
                 release(array);
+            if (anchorEnvCdf) release((CUdeviceptr)anchorEnvCdf), anchorEnvCdf = nullptr;
             anchorInstances = (Instance*)copy((CUdeviceptr)scene.instances), stale = false;
             scene.anchorVertices = (float3*)copy((CUdeviceptr)scene.vertices);
             scene.anchorNormals = (float3*)copy((CUdeviceptr)scene.normals);
+            anchorGenerated = (float3*)copy((CUdeviceptr)scene.generated);
+            anchorObjects = (float3*)copy((CUdeviceptr)scene.objects);
+            anchorMaterials = (Material*)copy((CUdeviceptr)scene.materials);
+            anchorOps = (Op*)copy((CUdeviceptr)scene.ops);
+            anchorTexels = (float4*)copy((CUdeviceptr)scene.texels);
+            anchorLamps = (float4*)copy((CUdeviceptr)scene.lamps);
+            anchorCells = (float*)copy((CUdeviceptr)scene.cells);
+            if (scene.environmentCdf) anchorEnvCdf = (float2*)copy((CUdeviceptr)scene.environmentCdf);
+            anchorCdfWidth = scene.cdfWidth, anchorCdfHeight = scene.cdfHeight;
+            anchorSunAim = scene.sunAim, anchorSunWidth = scene.sunWidth, anchorSunShare = scene.sunShare;
+            anchorSunIor = scene.sunIor, anchorMedium = scene.settings.medium, anchorAlone = scene.settings.alone;
             scene.anchorLights = (LightNode*)copy((CUdeviceptr)scene.lights);
             scene.anchorTrails = (unsigned long long*)copy((CUdeviceptr)scene.trails);
             scene.anchorHandle = buildScene(context, scene.anchorVertices, loaded.instances, anchorMeshes,
