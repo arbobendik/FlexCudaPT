@@ -577,6 +577,26 @@ due = {'transparent glass of the film',
 assert named('VIEWPORT') == due, ('passed over', module['SKIPPED'])
 assert named('RENDER') == due | {"the motion blur of the shape of 'passing over' switched off", 'the pass Normal'}, (
     'passed over', module['SKIPPED'])
+# A holdout, an object's own or its collection's, and a shadow catcher are named, as they render as any other object, but
+# not where nothing of them is drawn, nor a lamp, which Blender marks from the start as one that lights shadow catchers
+masked = passing.collection.objects[0]
+held = bpy.data.collections.new('held')
+passing.collection.children.link(held)
+known = named('VIEWPORT')
+for dim.data.type in ('POINT', 'SPOT', 'AREA', 'SUN'):
+    assert dim.is_shadow_catcher and named('VIEWPORT') == known and not any(dim.name in text for text in known), (
+        'shadow catcher', dim.data.type, module['SKIPPED'])
+for mask in (masked, passing.view_layers[0].layer_collection.children['held']):
+    if mask != masked: held.objects.link(masked)
+    setattr(mask, 'is_holdout' if mask == masked else 'holdout', True)
+    assert named('VIEWPORT') == known | {f"the holdout of '{masked.name}'"}, ('holdout', module['SKIPPED'])
+    setattr(mask, 'is_holdout' if mask == masked else 'holdout', False)
+masked.is_shadow_catcher = True
+assert named('VIEWPORT') == known | {f"the shadow catcher '{masked.name}'"}, ('shadow catcher', module['SKIPPED'])
+masked.hide_viewport = True
+assert not any('shadow catcher' in text for text in named('VIEWPORT')), ('a catcher not drawn', module['SKIPPED'])
+masked.hide_viewport = masked.is_shadow_catcher = False
+bpy.data.collections.remove(held)
 # On a transparent film a pane of IOR 1, which Flex takes for a Transparent's, is named, one that bends light is not
 pane = matte.node_tree.nodes['Principled BSDF'].inputs
 pane['Transmission Weight'].default_value = 1
