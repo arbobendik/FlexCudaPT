@@ -16052,3 +16052,36 @@ def displacement_space():
             'displacement space', preferences.device, seen)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 displacement_space()
+
+# Separate Color's HSL of a color whose largest and smallest channel add to 2 or 0, where Cycles' Saturation is infinite:
+# its Hue and Lightness hold, and its Saturation is still 1 under a Minimum with 1 and past 0.5, constant or varying
+def separated_hsl():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene = opened('separated hsl', (0, 0, 0))
+    scene.flex_samples, scene.flex_denoise, scene.flex_restir, scene.flex_light_paths = 16, False, False, False
+    scene.render.resolution_x = scene.render.resolution_y = 24
+    due = numpy.zeros((6, 6))
+    for x, (color, hue, saturation, lightness) in enumerate((((1.5, 0.5, 0.5), 0, math.inf, 1), ((0.5, -0.5, 0), 11 / 12,
+            math.inf, 0), ((0.8, 0.4, 0.2), 1 / 18, 0.6, 0.5)) * 2):
+        for y in range(5):  # Four pixels wide each, at coordinates past 0, whose Minimum with 0 no export folds
+            tree = shape(f'hsl {x} {y}', lambda bm: bmesh.ops.create_grid(bm, size=0.5), (x + 1, y + 1, 1)).id_data
+            tree.nodes.clear()
+            output, light, split = (tree.nodes.new('ShaderNode' + kind) for kind in ('OutputMaterial', 'Emission',
+                'SeparateColor'))
+            place, split.mode = tree.nodes.new('ShaderNodeNewGeometry').outputs['Position'], 'HSL'
+            tree.links.new(operated('ADD', operated('MINIMUM', place, (0, 0, 0), vector=True, tree=tree) if x > 2 else
+                (0, 0, 0), color, vector=True, tree=tree), split.inputs[0])
+            read = split.outputs[(0, 2, 1, 1, 1)[y]]
+            if y in (2, 3): read = operated(('MINIMUM', 'GREATER_THAN')[y - 2], read, (1, 0.5)[y - 2], tree=tree)
+            tree.links.new(read, light.inputs['Color']), tree.links.new(light.outputs[0], output.inputs['Surface'])
+        # An infinite light adds nothing to a pixel, as Cycles'
+        due[:5, x] = hue, lightness, min(saturation, 1), saturation > 0.5, saturation if saturation < math.inf else 0
+    scene.camera = add(bpy.data.cameras.new('hsl camera'), (3.5, 3.5, 3))
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 6
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        seen = render(size=24).reshape(6, 4, 6, 4, 3)[:, 1:3, :, 1:3]
+        assert numpy.allclose(seen, due[:, None, :, None, None], atol=1e-4), ('separated hsl', preferences.device,
+            seen.mean((1, 3, 4)), due)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+separated_hsl()
