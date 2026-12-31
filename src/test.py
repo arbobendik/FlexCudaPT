@@ -15589,3 +15589,53 @@ def hair_bake_antipodal():
         assert abs(seen - 1) < 0.0015, ('hair bake antipodal', preferences.device, seen)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 hair_bake_antipodal()
+
+# Principled BSDF Subsurface Weight is gated by (1 - Metallic) * (1 - Transmission), Specular IOR Level reads pre-SSS
+# Transmission, partial-SSS surfaces split lobes via closures, and mixed Transmission+SSS keeps clear glass interior
+def principled_sss_mask():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene = opened('principled sss mask', (1, 1, 1))
+    scene.flex_samples, scene.flex_denoise, scene.flex_restir = 32, False, False
+    scene.camera = add(bpy.data.cameras.new('principled sss mask'), (0, -3, 0), (math.pi / 2, 0, 0))
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 0.25
+    bsdf = shape('psm ball', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=32, v_segments=16, radius=1), (0, 0, 0))
+    bpy.data.meshes['psm ball'].shade_smooth()
+    bsdf.inputs['Subsurface Radius'].default_value, bsdf.inputs['IOR'].default_value = (1, 1, 1), 1.5
+    cases = (
+        ((0, 0, 0), 1.0, 0.0, 1.0, 0.5, 0.1, (0, 0, 0), 0.002),
+        ((1, 0, 0), 0.5, 0.0, 1.0, 0.5, 0.1, (1, 0.02, 0.02), 0.015),
+        ((0, 0, 0), 0.0, 0.0, 0.5, 0.0, 0.1, (0, 0, 0), 0.002),
+        ((1, 0, 0), 0.0, 0.0, 0.5, 0.0, 0.1, (1, 0, 0), 0.02),
+        ((0, 0, 0), 0.0, 0.5, 0.5, 0.0, 0.1, (0.02, 0.02, 0.02), 0.005),
+        ((0, 0, 0), 0.0, 0.0, 1.0, 0.0, 0.1, (0, 0, 0), 0.002),
+        ((1, 1, 1), 0.5, 0.0, 1.0, 0.5, 0.1, (1, 1, 1), 0.01),
+    )
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for col, met, tr, sss_w, sl, sc, due, tol in cases:
+            bsdf.inputs['Base Color'].default_value = (*col, 1)
+            bsdf.inputs['Metallic'].default_value, bsdf.inputs['Transmission Weight'].default_value = met, tr
+            bsdf.inputs['Subsurface Weight'].default_value, bsdf.inputs['Subsurface Scale'].default_value = sss_w, sc
+            bsdf.inputs['Roughness'].default_value, bsdf.inputs['Specular IOR Level'].default_value = 0.1, sl
+            seen = render(size=16).mean((0, 1))
+            assert numpy.allclose(seen, due, atol=tol), ('principled sss mask', preferences.device, col, met, tr,
+                sss_w, sl, seen, due)
+    # Non-black mixed Transmission+SSS sphere with small bright emitter behind it keeps focused clear-glass transmission
+    scene.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
+    scene.flex_samples, scene.camera.location, scene.camera.data.ortho_scale = 64, (0, -3.5, 0), 0.2
+    bar = shape('psm back', lambda bm: bmesh.ops.create_grid(bm, size=0.4), (0, 4, 0), (math.pi / 2, 0, 0))
+    bar.inputs['Base Color'].default_value = (0, 0, 0, 1)
+    bar.inputs['Emission Color'].default_value, bar.inputs['Emission Strength'].default_value = (1, 1, 1, 1), 10
+    bsdf.inputs['Base Color'].default_value, bsdf.inputs['Metallic'].default_value = (0.9, 0.4, 0.2, 1), 0
+    bsdf.inputs['Roughness'].default_value, bsdf.inputs['Specular IOR Level'].default_value = 0, 0.5
+    bsdf.inputs['Subsurface Scale'].default_value = 0.1
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        bsdf.inputs['Transmission Weight'].default_value, bsdf.inputs['Subsurface Weight'].default_value = 1, 0
+        pure = render(size=16).mean((0, 1))
+        for sss_w in (0.5, 1.0):
+            bsdf.inputs['Transmission Weight'].default_value, bsdf.inputs['Subsurface Weight'].default_value = 0.5, sss_w
+            mixed = render(size=16).mean((0, 1))
+            assert numpy.allclose(mixed, 0.25 * pure, rtol=0.06, atol=0.05), ('principled sss glass focus',
+                preferences.device, sss_w, mixed, 0.25 * pure)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+principled_sss_mask()
