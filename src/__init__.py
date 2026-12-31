@@ -4148,9 +4148,9 @@ def script(data):  # What a custom camera runs: its bytecode, else its text or f
 
 thin = lambda camera: types.SimpleNamespace(type='CAMERA', data=types.SimpleNamespace(type='ORTHO',  # A custom
     dof=camera.data.dof), matrix_world=camera.matrix_world)  # camera's as a thin lens, its radius of no focal length
-def lensed(camera, width, height):
+def lensed(camera, width, height, aspect=(1, 1)):
     data = camera.data
-    frame = framed(data, width, height)
+    frame = framed(data, width * aspect[0], height * aspect[1])
     radius, focus, blades, rotation, ratio = lens(thin(camera))
     sample = ('INCOMING',)
     r, turn, y = ('POWER', ('DOT_PRODUCT', sample, numpy.eye(3)[0]), 0.5), ('DOT_PRODUCT', sample, numpy.eye(3)[1]), 0
@@ -4437,8 +4437,9 @@ class Flex(bpy.types.RenderEngine):
         render = depsgraph.scene_eval.render
         resolution = [render.resolution_x * render.resolution_percentage // 100, render.resolution_y
             * render.resolution_percentage // 100]
+        aspect = (render.pixel_aspect_x, render.pixel_aspect_y) if depsgraph.mode == 'RENDER' else (1, 1)
         custom = panoramic and viewer.data.type == 'CUSTOM' and (*script(viewer.data), viewer.data.custom_mode,
-            repr(dict(viewer.data.cycles_custom)), *resolution,
+            repr(dict(viewer.data.cycles_custom)), *resolution, *aspect,
             viewer.data.sensor_width, viewer.data.sensor_height, viewer.data.sensor_fit,
             *(getattr(viewer.data.dof, k) for k in ('use_dof', 'focus_distance', 'aperture_fstop', 'aperture_blades',
                 'aperture_rotation', 'aperture_ratio')),
@@ -5568,7 +5569,7 @@ class Flex(bpy.types.RenderEngine):
         # asked per lobe, and by a light path at its own depth
         world = program(surface)
         materials += [[(*world[:2], 0, last + 1 << 15 if last is not None else 0, world[1])], *lit]
-        self.lensing = program(lensed(viewer, *resolution))[1] if custom else 0  # The custom camera's, run per sample
+        self.lensing = program(lensed(viewer, *resolution, aspect))[1] if custom else 0  # The custom camera's, run per sample
         marked = lambda bit, rows=rows.values(): any(int(row[2]) & bit for row in rows)
         casting = marked(CASTER) and manifold != 0
         for key, row in rows.items() if manifold else ():
@@ -5783,7 +5784,8 @@ class Flex(bpy.types.RenderEngine):
             self.report({'WARNING'}, 'Flex: rendered without nodes and settings it does not know, a node\'s input or a '
                 'constant read in its place: ' + ', '.join(new))
 
-    def ask(self, width, height, sampling, launches, settings, matrix, projection, camera=None, clip_end=None):
+    def ask(self, width, height, sampling, launches, settings, matrix, projection, camera=None, clip_end=None,
+            aspect=(1, 1)):
         right = matrix.col[0].xyz
         up = matrix.col[1].xyz
         back = matrix.col[2].xyz
@@ -5824,8 +5826,8 @@ class Flex(bpy.types.RenderEngine):
         # and whether orthographic, the near and far planes' depths, and its panorama.
         self.requests.write(struct.pack(f'<3I2f{7 + len(settings)}I20fI10f', REQUEST, *sampling, launches,
             width, height, *settings[:12], medium, alone, settings[12], self.box, *settings[13:], *matrix.translation,
-            *x, *y, *center, radius, focus, blades, rotation, ratio, ortho, near, far, *panorama(camera, width, height,
-            self.lensing, mirrored)))
+            *x, *y, *center, radius, focus, blades, rotation, ratio, ortho, near, far, *panorama(camera,
+            width * aspect[0], height * aspect[1], self.lensing, mirrored)))
         self.requests.flush()
 
     def answer(self, width, height, settings):
@@ -5993,7 +5995,8 @@ class Flex(bpy.types.RenderEngine):
             if rest > 1: most = min(most, rest - 1)
             self.ending = scene.name if rest == 1 else ''
             matrix, projection, eye = camera
-            self.ask(width, height, chosen, most, configured, matrix, crop @ projection, eye)
+            self.ask(width, height, chosen, most, configured, matrix, crop @ projection, eye,
+                aspect=(scene.render.pixel_aspect_x, scene.render.pixel_aspect_y))
         asked, launched = not self.test_break(), 0
         if asked: ask(1)
         while asked:
