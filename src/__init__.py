@@ -4025,13 +4025,14 @@ def settings(scene, viewport, device, width, height, layer=None):
         scene.flex_preview_denoising_upscale_quality) if upscaled else 0, width, height
 
 # What bidirectional tracing cannot trace as path tracing does, where a scene has it, path tracing then traced in its
-# place: strands, a program reading the Light Path node (Light Falloff's too, by the ray's length) but for its Is Shadow
-# Ray, an object hidden from any kind of ray (but a lamp, which camera rays may see or not in both) or a lamp
-# casting none, an orthographic, panoramic or custom camera, and DLSS's frames, whose samples all sit at one offset
+# place: strands, subsurface scattering, a program reading the Light Path node (Light Falloff's too, by the ray's
+# length) but for its Is Shadow Ray, an object hidden from any kind of ray (but a lamp, which camera rays may see or not
+# in both) or a lamp casting none, an orthographic, panoramic or custom camera, and DLSS's frames, whose samples all sit
+# at one offset
 SHADOW_RAY, LIMITED = (int(numpy.float32(k).view('I')) for k in (1, 10))  # Its output's number, and LIGHT_DEPTH's, as
 # pushed before Light Path's step
-FALLBACKS = ('hair, Light Path nodes but for Is Shadow Ray, Light', 'Falloff nodes, objects hidden from kinds of '
-    'rays,', 'lamps without shadows,', 'orthographic, panoramic and custom cameras, and DLSS')
+FALLBACKS = ('hair, subsurface scattering, Light Path nodes but for Is', 'Shadow Ray, Light Falloff nodes, objects '
+    'hidden from kinds', 'of rays, lamps without shadows, orthographic, panoramic', 'and custom cameras, and DLSS')
 
 # The scene's samples of a view and of one reusing the last one's reservoirs, then the distance and the cosine of the
 # angle its camera moves and turns at most from the last one's to reuse them and continue its denoised sequence; a view
@@ -5761,6 +5762,7 @@ class Flex(bpy.types.RenderEngine):
     def unidirectional(self, ortho, panoramic, dlss):
         reasons = [reason for reason, has in (
             ('hair', any(-2 ** 31 < i < 0 for i in self.slots)),
+            ('subsurface scattering', any(code & CODE == CODES['SUBSURFACE'] for code in self.shape[0])),
             ('Light Path nodes but for Is Shadow Ray or Light Falloff nodes', self.rays),
             ('objects hidden from kinds of rays', any(veiled or not shadowed or not seen and getattr(
                 bpy.data.objects.get(name), 'type', None) != 'LIGHT' for name, (seen, shadowed, *_, veiled) in

@@ -11345,6 +11345,18 @@ def waxed():
             for scene.cycles.volume_bounces in (12, 0): lit.append(render(scene, 16).mean((0, 1)))
             print('WAXED', flex.device(), 'volume bounces 12 and 0', color, radius, *lit, flush=True)
             assert numpy.allclose(*lit, atol=1e-3), ('wax by volume bounces', flex.device(), color, *lit)
+        # Asked for bidirectionally, subsurface falls back to path tracing so default bounce limits keep a white wax
+        # furnace at 1 instead of cutting its internal random walk
+        ball.inputs['Base Color'].default_value, ball.inputs['Subsurface Radius'].default_value = (1, 1, 1, 1), (1, 1, 1)
+        engine = exported()
+        engine.fallen, engine.report = [], lambda *_: None
+        assert 'subsurface scattering' in Viewport.engine.unidirectional(engine, False, False, False), (
+            'wax bidirectional fallback', engine.fallen)
+        scene.cycles.volume_bounces, scene.flex_light_paths = 0, True
+        bidir = render(scene, 16).mean((0, 1))
+        scene.flex_light_paths = False
+        print('WAXED', flex.device(), 'bidirectional white', bidir, flush=True)
+        assert numpy.allclose(bidir, 1, atol=0.01), ('wax bidirectional', flex.device(), bidir)
     preferences.device = device
     scene = bpy.context.window.scene = kept
 waxed()
