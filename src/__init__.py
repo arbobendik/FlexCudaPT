@@ -2546,7 +2546,7 @@ SOCKETS_OF = {'EMISSION': (('Color', 'RGBA', 1), ('Strength', 'VALUE', 1)),
     'BSDF_SHEEN': (('Color', 'RGBA', 0.8), ('Roughness', 'VALUE', 0.5), NORMAL),
     'BSDF_TOON': (('Color', 'RGBA', 0.8), ('Size', 'VALUE', 0.5), ('Smooth', 'VALUE', 0), NORMAL),
     'BSDF_METALLIC': (('Base Color', 'RGBA', 0.8), ('Roughness', 'VALUE', 0.5), ('Anisotropy', 'VALUE', 0),
-        ('Rotation', 'VALUE', 0), NORMAL, TANGENT, ('Specular Tint', 'RGBA', 1)),
+        ('Rotation', 'VALUE', 0), NORMAL, TANGENT, ('Edge Tint', 'RGBA', 1)),
     'SUBSURFACE_SCATTERING': (('Color', 'RGBA', 0.8), ('Scale', 'VALUE', 1), ('Radius', 'VECTOR', 1),
         ('IOR', 'VALUE', 1.4), ('Roughness', 'VALUE', 1), ('Anisotropy', 'VALUE', 0), NORMAL),
     'VOLUME_COEFFICIENTS': (('Absorption Coefficients', 'VECTOR', 0), ('Scatter Coefficients', 'VECTOR', 0),
@@ -2578,7 +2578,7 @@ CLOSURES = {'emission': ('EMISSION', lambda a: {}), 'background': ('BACKGROUND',
     'conductor_bsdf': ('BSDF_METALLIC', lambda a: {'Normal': a[0], 'Roughness': ('POWER', a[2], 0.5),
         'Base Color': conductance(a[4], a[5])}),
     'microfacet_f82_tint': ('BSDF_METALLIC', lambda a: {'Normal': a[1], 'Roughness': ('POWER', a[3], 0.5),
-        'Base Color': a[5], 'Specular Tint': a[6]}),  # Its F82 tint as the surface's specular tint, as Principled's
+        'Base Color': a[5], 'Edge Tint': a[6]}),  # Its F82 tint as the surface's specular tint, as Principled's
     'bssrdf': ('SUBSURFACE_SCATTERING', lambda a: {'Normal': a[1], 'Radius': a[2], 'Color': a[3], 'Scale': 1,
         **{BSSRDF[o]: v for o, v in zip(a[4::2], a[5::2])}}),
     'subsurface_bssrdf': ('SUBSURFACE_SCATTERING', lambda a: {'Normal': a[0], 'Color': a[1], 'Radius': a[2],
@@ -3353,7 +3353,8 @@ def resolve(socket, groups=()):
             density, scatter = 1, ('DIVIDE', single, path)
         # The specular level scales the reflectance at normal incidence of the share not transmitted, as Cycles'; a
         # tint or level off Blender's defaults marks the tint, the shader compiling both out for scenes marking none
-        tint, factor = get('Specular Tint', hair_tint), get('Specular IOR Level', 0.5)  # Hair's its R lobe's tint
+        tint, factor = get('Edge Tint' if node.type == 'BSDF_METALLIC' and node.fresnel_type == 'F82' else
+            'Specular Tint', hair_tint), get('Specular IOR Level', 0.5)  # Hair's its R lobe's tint
         level = mix(('MULTIPLY', factor, 2), 1, transparency)
         if any(isinstance(x, tuple) or numpy.any(x != y) for x, y in ((tint, 1), (factor, 0.5))):
             tint = 'SPECULAR', tint

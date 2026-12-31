@@ -1140,6 +1140,15 @@ metal.fresnel_type, metal.inputs['IOR'].default_value, metal.inputs['Extinction'
     'PHYSICAL_CONDUCTOR', (0.2, 1.5, 3), (3.9, 0, 1)
 n, k = (numpy.array(metal.inputs[name].default_value) for name in ('IOR', 'Extinction'))
 assert numpy.allclose(surface_of(metal)[1], ((n - 1) ** 2 + k ** 2) / ((n + 1) ** 2 + k ** 2)), 'physical conductor'
+# In F82 mode Metallic BSDF maps Edge Tint (constant or linked) to the marked SPECULAR tint slot
+metal.fresnel_type = 'F82'
+metal.inputs['Edge Tint'].default_value = (1, 0.2, 0.3, 1)
+edge = surface_of(metal)[7]
+assert isinstance(edge, tuple) and edge[0] == 'SPECULAR' and numpy.allclose(edge[1], (1, 0.2, 0.3)), ('f82 tint', edge)
+coord_m = nodes.new('ShaderNodeTexCoord')
+links.new(coord_m.outputs['Object'], metal.inputs['Edge Tint'])
+assert flex.marks(surface_of(metal)[7], 'SPECULAR'), ('f82 linked tint', surface_of(metal)[7])
+links.remove(metal.inputs['Edge Tint'].links[0]), nodes.remove(coord_m)
 hair = nodes.new('ShaderNodeBsdfHairPrincipled')
 fit = lambda x: ((((0.245 * x + 5.574) * x - 10.73) * x + 2.532) * x - 0.215) * x + 5.969  # As Cycles' source has it
 hair.parametrization, hair.inputs['Tint'].default_value = 'MELANIN', (1, 0.5, 0.25, 1)
@@ -10685,7 +10694,7 @@ def closured():  # OSL closures
             Smooth=0.1), component=part.upper())) for part in ('diffuse', 'glossy')),
             ('BSDF = conductor_bsdf(N, vector(0), 0.25, 0.25, vector(0.2, 0.9, 1.1), vector(3, 2.5, 2), "ggx");',
             physical.outputs[0]), ('BSDF = Tint * microfacet_f82_tint("ggx", N, vector(0), 0.25, 0.25, '
-            'color(1), color(1));', noded('ShaderNodeBsdfMetallic', **{'Base Color': tint})),
+            'color(1), color(1));', noded('ShaderNodeBsdfMetallic', **{'Base Color': tint, 'Edge Tint': (1, 1, 1, 1)})),
             ('BSDF = Tint * subsurface_bssrdf(N, color(1), vector(1, 0.2, 0.1), 0);', noded(
             'ShaderNodeSubsurfaceScattering', Color=tint, Scale=1)), ('BSDF = bssrdf("random_walk", N, '
             'vector(1, 0.2, 0.1), Tint, "ior", 1.3, "roughness", 0.5);', noded('ShaderNodeSubsurfaceScattering',
