@@ -439,7 +439,7 @@ float ies(Scene* scene, uint texel, float3 a) { // I(h, v), v = acos(-a.z), h = 
     const float vf = (va - floatAt(scene, v + j)) / (floatAt(scene, v + j + 1) - floatAt(scene, v + j));
     const float b = iesColumn(scene, rows + i * vn, j, vn, wraps, vf);
     const float c = iesColumn(scene, rows + (i + 1) * vn, j, vn, wraps, vf);
-    float first = b, last = b;
+    float first = b, last = c;
     if (i > 0) first = iesColumn(scene, rows + (i - 1) * vn, j, vn, wraps, vf);
     else if ((wraps & 1) != 0) first = iesColumn(scene, rows + (hn - 2) * vn, j, vn, wraps, vf);
     if (i + 2 < hn) last = iesColumn(scene, rows + (i + 2) * vn, j, vn, wraps, vf);

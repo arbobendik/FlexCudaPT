@@ -771,7 +771,7 @@ OP op_IES(const Shading& x, const Op& op, float3 a) { // I(h, v), v = acos(-a.z)
     };
     const float b = column(i), c = column(i + 1);
     const float f = iesCubic(i > 0 ? column(i - 1) : wraps & 1 ? column(hn - 2) : b, b, c,
-        i + 2 < hn ? column(i + 2) : wraps & 1 ? column(1) : b, hf);
+        i + 2 < hn ? column(i + 2) : wraps & 1 ? column(1) : c, hf);
     return make_float3(1, 1, 1) * fmaxf(f, 0);
 }
 #endif

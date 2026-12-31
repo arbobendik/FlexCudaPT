@@ -6527,7 +6527,7 @@ def candelas(packed, h, v):
     b, c = column(i), column(i + 1)
     a = numpy.where(i > 0, column(numpy.maximum(i - 1, 0)), column(numpy.full_like(i, h_count - 2)) if wraps & 1 else b)
     d = numpy.where(i + 2 < h_count, column(numpy.minimum(i + 2, h_count - 1)),
-        column(numpy.ones_like(i)) if wraps & 1 else b)
+        column(numpy.ones_like(i)) if wraps & 1 else c)
     return numpy.where(inside, numpy.maximum(cubic(a, b, c, d, hf), 0), f(0))
 
 # Blender's lights 2 m over Lambertian 0.8, seen from above: each ring of pixels about the light holds 0.8 / pi of the
@@ -6570,6 +6570,7 @@ for name, kind, values, irradiance in (('point', 'POINT', dict(shadow_soft_size=
         lambda length, k=k: 4 * length ** k * length ** 2 / (0.5 + length ** 2))) for k in range(3)),
         ('ies', 'AREA', dict(shape='DISK', size=1, use_nodes=True), disk(math.pi / 2) * 3),
         ('profiled', 'POINT', dict(shadow_soft_size=0, use_nodes=True), point),
+        ('type b', 'POINT', dict(shadow_soft_size=0, use_nodes=True), point),
         ('turned lobe', 'POINT', dict(shadow_soft_size=0, use_nodes=True), point),
         ('blackbody', 'AREA', dict(shape='DISK', size=1, use_nodes=True), disk(math.pi / 2,
         lambda length: 20 * length ** 2 * length ** 2 / (1 + length ** 2))),
@@ -6612,7 +6613,7 @@ for name, kind, values, irradiance in (('point', 'POINT', dict(shadow_soft_size=
             -2))).reshape(3, -1)
         lights[name] = lights[name][0], (point * numpy.maximum(-turned[2].reshape(x.shape) / (2 * d), 0))[..., None] \
             * numpy.ones(3)
-    if name in ('ies', 'profiled'):
+    if name in ('ies', 'profiled', 'type b'):
         (ies := light.node_tree.nodes.new('ShaderNodeTexIES')).inputs['Strength'].default_value = 0.03
         light.node_tree.links.new(ies.outputs[0], light.node_tree.nodes['Emission'].inputs['Strength'])
     if name == 'profiled':  # Its candelas at its angles by 4 pi / 177.83 W/sr each, cubic between, toward each pixel in
@@ -6633,12 +6634,22 @@ for name, kind, values, irradiance in (('point', 'POINT', dict(shadow_soft_size=
             -2))).reshape(3, -1)
         shone = candelas(packed, (numpy.arctan2(turned[0], turned[1]) + math.pi).reshape(x.shape), numpy.arccos(2 / d))
         lights[name] = lights[name][0], (500 / (4 * math.pi) * 0.01 * shone * 2 / d ** 3)[..., None] * numpy.ones(3)
+    if name == 'type b':  # Mirror-symmetric Type B (unwrapped h in [0, 180]): right boundary clamps to c, not b
+        ies.mode, ies.inputs['Strength'].default_value = 'INTERNAL', 0.05
+        ies.ies = bpy.data.texts.new('type_b')
+        ies.ies.from_string('IESNA:LM-63-2002\nTILT=NONE\n1 1000 1 3 2 2 1 0 0 0\n1 1 100\n0 45 90\n0 90\n'
+            '100 100 0\n100 100 0\n')
+        packed = flex.profile(ies)
+        assert numpy.allclose(candelas(packed, numpy.radians([22.5, 157.5]), numpy.radians([45, 45])),
+            numpy.array([50, 50]) * 0.0706650768394, rtol=1e-5), 'ies type b boundary'
+        shone = candelas(packed, numpy.arctan2(x, y) + math.pi, numpy.arccos(2 / d))
+        lights[name] = lights[name][0], (500 / (4 * math.pi) * 0.05 * shone * 2 / d ** 3)[..., None] * numpy.ones(3)
 rings = lambda image: numpy.array([image[(rho >= k * 0.375) & (rho < k * 0.375 + 0.375)].mean(0) for k in range(11)])
 for device in ('OPTIX', 'VULKAN'):
     preferences.device = device
     for name, (ob, irradiance) in lights.items():
         for other, _ in lights.values(): other.hide_render = other != ob
-        cells = quadrants if name in ('profiled', 'turned lobe') else rings  # Rings, of lights shaped about z alone
+        cells = quadrants if name in ('profiled', 'type b', 'turned lobe') else rings  # Rings, of lights shaped about z alone
         measured, expected = (cells(image) for image in (render(), 0.8 / math.pi * irradiance))
         peak = expected.max()
         assert all(abs(measured[expected > 0.1 * peak] / expected[expected > 0.1 * peak] - 1) < 0.03), (name, device)
