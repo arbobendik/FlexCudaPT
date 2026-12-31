@@ -3415,6 +3415,42 @@ def resolve(socket, groups=()):
         rough = get('Roughness' if node.type == 'BSDF_DIFFUSE' else 'Diffuse Roughness')
         if nonzero(rough) and nonzero(fold(('MULTIPLY', ('SUBTRACT', 1, metallic), ('SUBTRACT', 1, transparency)))):
             value += [*LAYERS[len(value) - 19:], rough]
+        sss_parts = None
+        if nonzero(sss_share) and nonzero(fold(('SUBTRACT', 1, sss_share))):
+            bright = ('MULTIPLY', factor, 2)
+            w_glass = fold(('MULTIPLY', ('SUBTRACT', 1, metallic), passing))
+            w_diff = fold(('SUBTRACT', ('SUBTRACT', ('SUBTRACT', 1, metallic), w_glass), sss_share))
+            # Volume-scattered SSS rays (BACKFACING & !Is_Transmission) exit solely through SSS; when glass is also
+            # present, clear glass rays hitting a backface keep glass weight while routing SSS share to opaque diffuse
+            # so glass never exits through the albedo=1 SSS lobe, matching Cycles two-face transmission
+            if nonzero(w_glass):
+                back_glass = ('MULTIPLY', ('BACKFACING',), ('LIGHT_PATH', 6))
+                exiting = ('MULTIPLY', ('BACKFACING',), ('SUBTRACT', 1, ('LIGHT_PATH', 6)))
+                stay = ('SUBTRACT', 1, exiting)
+                w_sss_lobe = fold(('ADD', ('MULTIPLY', sss_share, ('SUBTRACT', 1, ('BACKFACING',))), exiting))
+                w_diff_lobe = fold(('ADD', ('MULTIPLY', w_diff, stay), ('MULTIPLY', sss_share, back_glass)))
+                w_glass_lobe = fold(('MULTIPLY', w_glass, stay))
+                w_metal_lobe = fold(('MULTIPLY', metallic, stay))
+            else:
+                exiting = ('BACKFACING',)
+                stay = ('SUBTRACT', 1, exiting)
+                w_sss_lobe = mix(sss_share, 1, exiting)
+                w_diff_lobe = fold(('MULTIPLY', w_diff, stay))
+                w_glass_lobe = 0
+                w_metal_lobe = fold(('MULTIPLY', metallic, stay))
+            def lobe(alb, met, tr, ind, lev, keep_disp=False, keep_rough=False, keep_sss=False):
+                part = value[:]
+                part[1], part[2], part[5], part[6], part[8] = alb, met, tr, ind, lev
+                if not keep_sss: part[10], part[11], part[12] = 1, 0, 0
+                if not keep_disp and len(part) > 23 and marks(part[23], 'DISPERSION'): part[23] = 0
+                if not keep_rough and len(part) > 24: part[24] = 0
+                return part
+            sss_parts = [(w_sss_lobe, lobe(1, 0, 1, ior, bright, keep_sss=True))]
+            if nonzero(w_diff_lobe): sss_parts.append((w_diff_lobe,
+                lobe(color, 0, 0, ior, bright, keep_rough=True)))
+            if nonzero(w_glass_lobe): sss_parts.append((w_glass_lobe, lobe(color, 0, 1, ior, 1, keep_disp=True)))
+            if nonzero(w_metal_lobe): sss_parts.append((w_metal_lobe, lobe(color, 1, 0, 1, bright)))
+            if not nonzero(thin): SIDE['parts'] = sss_parts
         # Thin Wall, by Blender's manual a slab of no thickness, its layers mirrored around the base, as OpenPBR, which it
         # names, has it: its subsurface reflects (1 - g) / 2 of the color diffusely and passes (1 + g) / 2; its
         # transmission is two faces of reflectance F, a passed from one to the other, light going between them:
@@ -3454,7 +3490,9 @@ def resolve(socket, groups=()):
             for share, side in ((r, part(mirror, 1, roughness, 0, 1, 1, 1)), (('SUBTRACT', 1, passing), diffuse),
                     (metallic, part(color, 1, roughness, 0, 1, tint, bright)), (solid, value)):  # Each over those
                 # before it by its share
-                shares = [*((('MULTIPLY', w, ('SUBTRACT', 1, share)), x) for w, x in shares), (share, side)]
+                added_parts = [(('MULTIPLY', share, w), x) for w, x in sss_parts] if side is value and sss_parts \
+                    else [(share, side)]
+                shares = [*((('MULTIPLY', w, ('SUBTRACT', 1, share)), x) for w, x in shares), *added_parts]
                 row = [x if x is y else mix(x, y, share) for x, y in zip(row, side)]
             SIDE['parts'], value = shares, row + value[len(row):]
             if len(shares[0][1]) > 23:  # As a whole a sheet too, where rough, so as to ask for no code of rough glass
@@ -3888,7 +3926,7 @@ def shade(material, program, filler=False):
             height) for k in (1, 2)), vector(1, 1, 0)), {}, 'NORMAL')
     surface = displaced(surface)
     if filling and (filler or not output.inputs['Surface'].is_linked): surface = [*BLACK[:9], 0, *BLACK[10:]]
-    def composed(surface):  # Its base and the attributes its program leaves
+    def composed(surface, own=False):  # Its base and the attributes its program leaves
         # A coat over it drawn by FlexKernels' coat lobe: its weight, roughness and IOR marked, then its tint and
         # normal; two coats mixed, one lobe of their values mixed
         coat = surface[19] if len(surface) > 19 and surface[19] else None
@@ -3903,10 +3941,12 @@ def shade(material, program, filler=False):
         # It transmits the surface's translucent color diffusely and carries its sheen, anisotropy, hair and coat;
         # filled by its volume's emission, its phase's asymmetry and its sheen's velvet mark. Its hair, phase, velvet,
         # toon, dispersion and coat after the glow, as far as the last there
-        marked = [surface[20] if len(surface) > 20 else 0, phase or 0, *(surface[k] if len(surface) > k else 0
+        vol = surface[10:13] if own else volume
+        ph = (nonzero(fold(surface[11])) and ('SUBSURFACE', ('PHASE', 2 ** -11))) if own else phase
+        marked = [surface[20] if len(surface) > 20 else 0, ph or 0, *(surface[k] if len(surface) > k else 0
             for k in (21, 22, 23)), *((('COAT', vector(coat[9], coat[3], coat[6])), coat[1], coat[0]) if coat else ())]
         while marked and not marked[-1]: marked.pop()
-        return base, [*base, *volume, *surface[13:19], glow, *marked]
+        return base, [*base, *vol, *surface[13:19], glow, *marked]
     base, attribute = composed(surface)
     # Its closures, where its Mix and Add Shaders keep more than one of weight not 0: each one's surface and weight
     # programs first, which the CLOSURES steps starting its own program name, with their count
@@ -3924,7 +3964,7 @@ def shade(material, program, filler=False):
         for weight, part, _ in mixed), ('MULTIPLY', 0.1, summed(weight for weight, *_ in mixed))))
     viewed = isinstance(coats, tuple) or not numpy.all(coats >= 0)
     for weight, part, alpha in mixed if len(mixed) > 1 else ():
-        parts = composed(displaced(part))[1]
+        parts = composed(displaced(part), own=not filled)[1]
         # Its normal not shaded: its slot keeps its material and weight, the walk bends it by the row's. Its other
         # reads of a key its normal reads stay at level 0, as when they loaded the normal's
         memo = {}

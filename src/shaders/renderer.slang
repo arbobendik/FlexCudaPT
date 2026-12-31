@@ -1808,6 +1808,7 @@ struct VkScene : IScene {
         const uint program = scene.materials[key(scene, at)].program;
         uint first = 0, count = 0;
         // Its closures before its own surface, which closures shaded after it wrote over (closureWeight)
+        float total = 0;
         if (used(CLOSURES) && (scene.ops[program].code & CODE) == CLOSURES) {
             first = closureFirst, count = asuint(scene.ops[program].value.z);
 #ifdef BDPT_ENTRY // A light path's vertex's into the invocation's second slots, past every invocation's first, so
@@ -1816,14 +1817,26 @@ struct VkScene : IScene {
 #endif
             for (uint k = 0; k < count; ++k) {
                 const Op closure = scene.ops[program + k];
-                scene.closures[first + k].weight = closureWeight(scene, at, n, dir, ray, asuint(closure.value.y));
+                const float w = closureWeight(scene, at, n, dir, ray, asuint(closure.value.y));
+                scene.closures[first + k].weight = w;
                 scene.closures[first + k].material = walkMaterial(shade(scene, at.instance, at.triangle, at.uv.x,
                     at.uv.y, n, dir, ray, false, asuint(closure.value.x)));
+                total += w;
             }
         }
         FKSurface surface = walkSurface(scene, at, shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
             ray), position, init_random_state, dir, hit.distance);
         surface.closure_offset = first, surface.closure_count = count;
+        if (used(CLOSURES) && used(SUBSURFACE) && surface.encloses && !surface.alone && count > 0 && total > 0) {
+            float u = draw(init_random_state, 0x80000002u).value * total;
+            uint pick = 0;
+            while (pick + 1 < count && u >= scene.closures[first + pick].weight)
+                u -= scene.closures[first + pick++].weight;
+            const Surface chosen = shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir, ray, false,
+                asuint(scene.ops[program + pick].value.x));
+            if (encloses(scene, chosen, at.instance)) surface.volume = volume(chosen);
+            else { surface.volume = NO_MEDIUM; surface.fills = NONE; }
+        }
         // Bumps stand for their relief, those of a mix where no closure passes light
         if (reliefUsed() && any(surface.smooth_n != n) && !(used(HAIR) && dot(surface.hair, surface.hair) > 0)) {
             surface.relief_n = n;

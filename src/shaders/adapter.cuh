@@ -370,10 +370,24 @@ static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 ori
 #ifdef BDPT_MODULE
         if (light) surface.closure_offset = lightSlots();
 #endif
-        for (unsigned k = 0; k < table->height; ++k)
+        float total = 0;
+        for (unsigned k = 0; k < table->height; ++k) {
+            const float w = shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir, ray, false,
+                table[k].width).emissive.x;
             scene.closures[surface.closure_offset + k] = {walkMaterial(shade(scene, at.instance, at.triangle, at.uv.x,
-                at.uv.y, n, dir, ray, false, table[k].texel)), shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y,
-                n, dir, ray, false, table[k].width).emissive.x};
+                at.uv.y, n, dir, ray, false, table[k].texel)), w};
+            total += w;
+        }
+        if (used(SUBSURFACE) && surface.encloses && !surface.alone && total > 0) {
+            float u = draw(random_state, 0x80000002u).value * total;
+            unsigned pick = 0;
+            while (pick + 1 < table->height && u >= scene.closures[surface.closure_offset + pick].weight)
+                u -= scene.closures[surface.closure_offset + pick++].weight;
+            const Surface chosen = shade(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir, ray, false,
+                table[pick].texel);
+            if (encloses(scene, chosen, at.instance)) surface.volume = volume(chosen);
+            else surface.volume = FKMedium{}, surface.fills = NONE;
+        }
     }
     // Bumps stand for their relief, those of a mix where no closure passes light
     if (used(RELIEF) && !(surface.smooth_n == n) && !(used(HAIR) && dot(surface.hair, surface.hair) > 0)) {
