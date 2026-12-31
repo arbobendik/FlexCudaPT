@@ -3359,8 +3359,9 @@ def resolve(socket, groups=()):
             tint = 'SPECULAR', tint
         # Blender's sheen over the base by its weight and tint, or the Sheen BSDF's alone, marked where there is one
         sheen = get('Sheen Weight')
-        sheen = ('SHEEN', get('Color')) if node.type == 'BSDF_SHEEN' else nonzero(sheen) and ('SHEEN', ('MULTIPLY',
-            sheen, get('Sheen Tint', 1))) or 0
+        dye = fold(('MAXIMUM', 0, get('Color' if node.type == 'BSDF_SHEEN' else 'Sheen Tint', 1)))  # No most
+        sheen = ('SHEEN', dye) if node.type == 'BSDF_SHEEN' else nonzero(sheen) and ('SHEEN', ('MULTIPLY', sheen,
+            dye)) or 0
         # Its anisotropy, Principled's and the Metallic BSDF's by their aspect, the Glossy and Glass BSDFs' mapped onto
         # it, the sign swapping the axes, as Cycles maps both; turned about the normal from the tangent, marked where
         # there is one
