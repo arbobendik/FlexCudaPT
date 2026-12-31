@@ -1434,11 +1434,13 @@ float depthOf(Scene* scene, Domain dom) {
     const bool castless = !PAST && used(SHADOWLESS) && rays == 0;
     const uint mask = veil != 0 ? VEILS : castless ? SHADOWS : rays;
     bool entered = false;
+    uint hidden_depth = 0;
     float before = 0, at = 0, occluder, layers = 0; // Those passed, each a transparent pass to the next
     const bool shadow = (rays & ~SHADOWS) == 0; // Else a segment of SMS's, whose layers and volumes a path's ray meets
     const bool unlit_alone = !PAST && used(SHADOWLESS) && shadow && filling.y != NONE
         && (scene.materials[filling.y].opaque & 8) != 0;
     if (unlit_alone) filling.y = NONE;
+    const bool check_slot0 = !PAST && used(SHADOWLESS) && used(DENSE) && shadow && filling.x != NONE;
     transmitted = float3(1, 1, 1);
     if (castless && !used(DENSE)) return false;
     // First hit from the start, lifted off its surface, a hair vertex's segment skipped;
@@ -1471,6 +1473,9 @@ float depthOf(Scene* scene, Domain dom) {
             }
         }
     }
+    // Starting inside a shadow-hidden surface+volume: fall back to innermost shadow-visible ancestor without probes
+    if (check_slot0 && (first.triangle == NONE || castless || (scene.materials[key(scene, first)].opaque & 1) == 0))
+        sanitizeSlot0(scene, from, medium, filling);
     for (Hit hit = first; hit.triangle != NONE;
         before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), mask)) {
         occluder = used(RAY_LENGTH) ? at : at - before; // As Light Path tells it, from the ray's start
@@ -1493,14 +1498,17 @@ float depthOf(Scene* scene, Domain dom) {
                     : veil != 0 ? NONE : scene.instances[hit.instance].parent;
             continue;
         }
+        transmitted = transmitted * DIMMED(medium, filling, before, at);
         if ((opaque & 8) != 0 && shadow) {  // A volume hidden from shadows: its faces and medium pass them whole
-            if (!leaves)
-                transmitted = transmitted * DIMMED(medium, filling, before, at);
-            medium = leaves && veil == 0 ? outside(scene, hit, from + toward * at) : NO_MEDIUM;
-            filling.x = leaves && veil == 0 ? outsideFills(scene, hit) : NONE;
+            if (!PAST && used(SHADOWLESS) && used(DENSE) && (opaque & 32) == 0) {
+                if (!leaves) ++hidden_depth;
+                else if (hidden_depth != 0) --hidden_depth;
+                else if (filling.x == NONE
+                    && medium.extinction.x == 0 && medium.extinction.y == 0 && medium.extinction.z == 0)
+                    leaveSlot0(scene, hit, from + toward * at, shadow, medium, filling);
+            }
             continue;
         }
-        transmitted = transmitted * DIMMED(medium, filling, before, at);
         if (castless && !used(SUBSURFACE) && scene.instances[hit.instance].world != 1) continue;
         const float3 n = smoothNormal(scene, hit);
         const Ray shadowed = Ray(ray.camera && shadow, shadow, ray.lobe, ray.depth + 1 + (used(RAY_LENGTH)
@@ -1517,8 +1525,15 @@ float depthOf(Scene* scene, Domain dom) {
         const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed);
         if (!castless) transmitted = transmitted * (mixed ? through : occluding(toward, surface));
         if (encloses(scene, surface, hit.instance)) {
-            medium = !leaves ? volume(surface) : veil != 0 ? NO_MEDIUM : outside(scene, hit, from + toward * at);
-            filling.x = !leaves ? fills(scene, hit.instance, hit.triangle) : veil != 0 ? NONE : outsideFills(scene, hit);
+            if (!leaves) {
+                medium = volume(surface);
+                filling.x = fills(scene, hit.instance, hit.triangle);
+            } else if (veil != 0) {
+                medium = NO_MEDIUM;
+                filling.x = NONE;
+            } else {
+                leaveSlot0(scene, hit, from + toward * at, shadow, medium, filling);
+            }
         }
         if (rgb_to_greyscale(transmitted) <= 0)
             return true;

@@ -56,6 +56,7 @@
 #define NO_MEDIUM Medium{}
 #define NO_HIT Hit{NONE}
 #define NO_CASTER FKHit{{}, NONE, NONE, 0, 0}
+#define FILL_HOMOG 0x80000000u
 #define POW32 4294967296.0f
 #else
 #define SH_FN
