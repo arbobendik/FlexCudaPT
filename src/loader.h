@@ -570,7 +570,8 @@ inline void bakeHair(double so, double v, double v0, double r0, double s, double
     }
     const double d = 2 * pi / np, st = so / eta, ct = std::sqrt(1 - st * st), trim = 1 - 2 / (1 + std::exp(pi / s));
     const long nh = long(np) * 64;
-    const int reach = std::min(int(np / 2), int(std::ceil(20 * s / d)) + 1);
+    const int half = int(np / 2), reach = std::min(half, int(std::ceil(20 * s / d)) + 1),
+        first = reach == half ? -half + 1 : -reach;
     const auto logistic = [&](double x) { return 1 / (1 + std::exp(-x / s)); };
     std::vector<double> histogram(3 * np);
     for (size_t k = 0; k < sigmas.size(); ++k) {
@@ -594,8 +595,9 @@ inline void bakeHair(double so, double v, double v0, double r0, double s, double
         for (unsigned j = 0; j < np; ++j) {
             for (int p = 0; p < 3; ++p) {
                 double m = 0; // Each centre uniform in its column: the logistic over one column's box of another
-                for (int q = -reach; q <= reach; ++q) m += histogram[p * np + (j - q + np) % np] * (logistic((q + 1) * d)
-                    - logistic((q - 1) * d)) / 2 / trim;
+                for (int q = first; q <= reach; ++q) m += histogram[p * np + (j - q + np) % np]
+                    * (q == half ? (logistic(pi) - logistic((q - 1) * d)) / trim
+                        : (logistic((q + 1) * d) - logistic((q - 1) * d)) / 2 / trim);
                 into[4 * j + p] = m;
             }
             into[4 * j + 3] = rest / np;

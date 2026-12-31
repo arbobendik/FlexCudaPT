@@ -15458,3 +15458,32 @@ def denoised_parting():
         parted, plain, error)
     assert (abs(off.mean(0)) < 0.005).all(), ('denoised parting', off.mean(0), error)
 denoised_parting()
+
+# High radial roughness Chiang hair hits the azimuthal convolution reach cap np/2: counting the unique antipodal bin
+# once with its wrapped weight preserves unit mass (1.0000 instead of 1.00354) in a white furnace on OptiX and Vulkan
+def hair_bake_antipodal():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene = opened('hair bake antipodal', (1, 1, 1))
+    scene.flex_samples, scene.flex_denoise, scene.flex_restir = 4096, False, False
+    scene.camera = add(bpy.data.cameras.new('hair bake antipodal'), (0, -50, 0), (math.pi / 2, 0, 0))
+    scene.camera.data.type, scene.camera.data.ortho_scale, scene.camera.data.clip_end = 'ORTHO', 1, 200
+    strand = bpy.data.hair_curves.new('antipodal strand')
+    strand.add_curves([4])
+    strand.points.foreach_set('position', [c for z in range(4) for c in (0, 0, 20 * z - 30)])
+    (strand.attributes.get('radius') or strand.attributes.new('radius', 'FLOAT', 'POINT')).data.foreach_set('value',
+        [0.1] * 4)
+    mat = bpy.data.materials.new('antipodal strand')
+    nodes = mat.node_tree.nodes
+    fiber = nodes.new('ShaderNodeBsdfHairPrincipled')
+    fiber.model, fiber.parametrization, fiber.inputs['Color'].default_value = 'CHIANG', 'COLOR', (1, 1, 1, 1)
+    fiber.inputs['Coat'].default_value, fiber.inputs['Offset'].default_value = 0, 0
+    fiber.inputs['Roughness'].default_value = fiber.inputs['Radial Roughness'].default_value = 1
+    mat.node_tree.links.new(fiber.outputs[0], nodes['Material Output'].inputs['Surface'])
+    strand.materials.append(mat)
+    add(strand, (0, 0, 0))
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        seen = render(size=64)[8:56, 28:36].mean()
+        assert abs(seen - 1) < 0.0015, ('hair bake antipodal', preferences.device, seen)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+hair_bake_antipodal()
