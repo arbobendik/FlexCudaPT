@@ -192,8 +192,10 @@ constexpr unsigned SHADOWS = 1, MANIFOLD_CASTER = 64, SOLID = 128, MAPPED = 256,
 constexpr unsigned BLOCKERS = 4; // Visibility bit of instances whose every triangle blocks shadow rays
 // Bits 10 to 13 of opaque mark an object hidden from diffuse, glossy, transmitted and volume scattered rays, whose
 // visibility bits, from KINDS on in that order, its instance lacks, having VEILS; bit 14 one of an open mesh,
-// which no ray starts within but in its volume; bits 16 and 17 split volume copies clearing VEILS or keeping VEILS alone
-constexpr unsigned VEIL = 1024, KINDS = 8, VEILS = 128, OPENED = 16384, UNVEILED = 65536, VEIL_ONLY = 131072;
+// which no ray starts within but in its volume; bits 16 and 17 split volume copies clearing VEILS or keeping VEILS alone;
+// bit 18 marks a volume-only face (no surface shader), kept even when standing() clears slot-1 bit 16
+constexpr unsigned VEIL = 1024, KINDS = 8, VEILS = 128, OPENED = 16384, UNVEILED = 65536, VEIL_ONLY = 131072,
+    VOLUME_ONLY = 262144;
 struct Material { float emitted; unsigned program, hidden, opaque, emission; };
 // Of the object a triangle is of, as Cycles' object info node tells: its location, color, pass index and its random
 // number, then its axes, which with its location transform it into the world

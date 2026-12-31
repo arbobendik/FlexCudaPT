@@ -1205,7 +1205,7 @@ bool pastLayer(float t, uint triangle, float at, uint after) { return t > at || 
         float at = 0;
         Hit hit = traverse(scene, from, toward, asked.x, at, key(scene, point.instance, point.triangle), 0, SHADOWS);
         while (hit.triangle != NONE && (local && hit.instance != point.instance || hit.instance == scene.box
-            || (scene.materials[key(scene, hit)].opaque & 16) != 0))
+            || (scene.materials[key(scene, hit)].opaque & VOLUME_ONLY) != 0))
             hit = nextLayer(scene, from, toward, asked.x, at, key(scene, hit), SHADOWS);
         open += hit.triangle == NONE ? 1 : 0;
     }
@@ -1391,7 +1391,7 @@ float depthOf(Scene* scene, Domain dom) {
     float at = length(dom.x1 - dom.x0);
     for (Hit hit = dom.hit; hit.triangle != NONE; hit = nextLayer(scene, dom.x0, dir, far, at, key(scene, hit))) {
         const SceneMaterial material = scene.materials[key(scene, hit)];
-        if (material.hidden % 2 != 0 || (material.opaque & 16) != 0) continue;
+        if (material.hidden % 2 != 0 || hit.instance == scene.box || (material.opaque & VOLUME_ONLY) != 0) continue;
         if (scene.threshold > 0 && (material.opaque & 1) == 0) {
             const float3 n = smoothNormal(scene, hit);
             const Ray ray = Ray(true, false, LOBE_NONE, 0, at);

@@ -15589,3 +15589,43 @@ def hair_bake_antipodal():
         assert abs(seen - 1) < 0.0015, ('hair bake antipodal', preferences.device, seen)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 hair_bake_antipodal()
+
+# Volume-only meshes carry an immutable VOLUME_ONLY bit separate from standing()'s mutable slot-1 bit 16 so enclosing
+# another volume preserves AO=1 and Depth pass at pass_alpha_threshold=0 on OptiX and Vulkan
+def nested_volume_ao_depth():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene = opened('nested volume ao depth', (0, 0, 0))
+    scene.flex_samples, scene.flex_denoise, scene.flex_restir, scene.flex_light_paths = 16, False, False, False
+    scene.render.resolution_x = scene.render.resolution_y = 16
+    layer, out = scene.view_layers[0], scene.render.image_settings
+    layer.use_pass_z, layer.pass_alpha_threshold = True, 0.0
+    out.media_type, scene.render.filepath = 'MULTI_LAYER_IMAGE', bpy.app.tempdir + 'nvad.exr'
+    out.exr_codec, out.color_depth, out.use_exr_interleave = 'NONE', '32', True
+    fmat = shape('nvad floor', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0)).id_data
+    fmat.nodes.clear()
+    fo, fem, fao = (fmat.nodes.new(t) for t in ('ShaderNodeOutputMaterial', 'ShaderNodeEmission',
+        'ShaderNodeAmbientOcclusion'))
+    fao.samples, fao.inputs['Distance'].default_value = 16, 10
+    fmat.links.new(fao.outputs['AO'], fem.inputs['Color']), fmat.links.new(fem.outputs[0], fo.inputs['Surface'])
+    def vol(name, size, loc):
+        m = shape(name, lambda bm, s=size: bmesh.ops.create_cube(bm, size=s), loc).id_data
+        m.nodes.clear()
+        vo, va = m.nodes.new('ShaderNodeOutputMaterial'), m.nodes.new('ShaderNodeVolumeAbsorption')
+        va.inputs['Density'].default_value = 0
+        m.links.new(va.outputs[0], vo.inputs['Volume'])
+        return bpy.data.objects[name]
+    vol('nvad outer', 4, (0, 0, 0))
+    inner = vol('nvad inner', 0.4, (1.4, 0, 0))
+    scene.camera = add(bpy.data.cameras.new('nvad cam'), (0, 0, 3))
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 0.2
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for nested in (False, True):
+            inner.hide_render = not nested
+            bpy.ops.render.render(write_still=True)
+            ch = {name.split('.', 1)[1]: x for name, x in layers(scene.render.filepath).items()}
+            ao, depth = float(ch['Combined.R'].mean()), float(ch['Depth.Z'].mean())
+            assert abs(ao - 1) < 1e-4 and abs(depth - 3) < 1e-4, ('nested volume ao depth', preferences.device,
+                nested, ao, depth)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+nested_volume_ao_depth()

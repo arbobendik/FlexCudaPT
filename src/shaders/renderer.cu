@@ -1631,7 +1631,7 @@ static __device__ float depthOf(const Scene& scene, const Domain& dom) {
     float at = length(dom.x1 - dom.x0);
     for (Hit hit = dom.hit; hit.triangle != NONE; hit = nextLayer(scene, dom.x0, dir, far, at, key(scene, hit))) {
         const Material& material = scene.materials[key(scene, hit)];
-        if (material.hidden & 1 || material.opaque & 16) continue;
+        if (material.hidden & 1 || hit.instance == scene.box || material.opaque & VOLUME_ONLY) continue;
         if (scene.threshold > 0 && !(material.opaque & 1)) {
             const float3 n = smoothNormal(scene, hit);
             const Ray ray{true, false, LOBE_NONE, 0, at};
@@ -2012,7 +2012,7 @@ __device__ __forceinline__ float occlusion(const OcclusionRays& rays) {
         float at = 0;
         Hit hit = traverse(scene, from, toward, far, at, key(scene, point.instance, point.triangle), 0, SHADOWS);
         while (hit.triangle != NONE && (local && hit.instance != point.instance || hit.instance == scene.box
-            || scene.materials[key(scene, hit)].opaque & 16))
+            || scene.materials[key(scene, hit)].opaque & VOLUME_ONLY))
             hit = nextLayer(scene, from, toward, far, at, key(scene, hit), SHADOWS);
         open += hit.triangle == NONE;
     }
