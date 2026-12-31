@@ -3335,8 +3335,11 @@ def resolve(socket, groups=()):
         # A thin sheet where Thin Wall is above 0, which only what passes light shows; solid elsewhere
         thin = fold(('LESS_THAN', 0, get('Thin Wall'))) if nonzero(subsurface) or nonzero(transparency) else 0
         solid, color, passing, within = fold(('SUBTRACT', 1, thin)), albedo, transparency, subsurface
-        radius = fold(('MULTIPLY', get('Radius' if sss else 'Subsurface Radius'), get('Scale' if sss else
-            'Subsurface Scale'))) if nonzero(subsurface) and nonzero(solid) else 0
+        subsurface = subsurface if sss else fold(('MULTIPLY', subsurface, ('MULTIPLY', ('SUBTRACT', 1, metallic),
+            ('SUBTRACT', 1, passing))))
+        radius = fold(('MAXIMUM', 0, ('MULTIPLY', get('Radius' if sss else 'Subsurface Radius'), get('Scale' if sss
+            else 'Subsurface Scale')))) if nonzero(subsurface) and nonzero(solid) else 0
+        sss_share = 0
         if nonzero(radius) and sealed():  # Of no radius it stays the diffuse it is the limit of
             path = 'MAXIMUM', 1e-4, radius
             if isinstance(radius, tuple):  # There alone, where an image gives one, seen from outside: light within leaves
@@ -3348,13 +3351,15 @@ def resolve(socket, groups=()):
                 'POWER', albedo, 0.886)))), 2)
             # A channel of no radius beside others walks the least free path to its color, as near the diffuse
             # FlexKernels tints what refracts by the albedo, which the medium's color carries here alone
-            transparency, albedo = mix(transparency, 1, subsurface), mix(albedo, 1, subsurface)
+            sss_share = subsurface
+            if not nonzero(fold(('SUBTRACT', 1, sss_share))): transparency, albedo = 1, 1
+            else: transparency, albedo = mix(passing, 1, within), mix(albedo, 1, sss_share)
             absorption = 'SUBTRACT', 1, ('DIVIDE', ('SUBTRACT', 1, single), path)
             density, scatter = 1, ('DIVIDE', single, path)
         # The specular level scales the reflectance at normal incidence of the share not transmitted, as Cycles'; a
         # tint or level off Blender's defaults marks the tint, the shader compiling both out for scenes marking none
         tint, factor = get('Specular Tint', hair_tint), get('Specular IOR Level', 0.5)  # Hair's its R lobe's tint
-        level = mix(('MULTIPLY', factor, 2), 1, transparency)
+        level = mix(('MULTIPLY', factor, 2), 1, passing)
         if any(isinstance(x, tuple) or numpy.any(x != y) for x, y in ((tint, 1), (factor, 0.5))):
             tint = 'SPECULAR', tint
         # Blender's sheen over the base by its weight and tint, or the Sheen BSDF's alone, marked where there is one
