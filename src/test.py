@@ -15348,3 +15348,113 @@ def rough_metal_low():
             assert abs(seen / due - 1) < 0.1, ('rough metal low', preferences.device, rough, seen, due)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 rough_metal_low()
+
+# A volume moved in an open viewport into or out of another leaves into its new surroundings: exporter checks on
+# nested water, stone, cloud and ray-masked volumes, plus Beer-Lambert viewport renders on OptiX and Vulkan
+def volumes_moved():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    def body(name, x, half, glass=False, fill=True, z=0, density=0.2):
+        data, bm, made = bpy.data.meshes.new(name), bmesh.new(), bpy.data.materials.new(name)
+        bmesh.ops.create_cube(bm, size=2 * half)
+        bm.to_mesh(data)
+        nodes, links = made.node_tree.nodes, made.node_tree.links
+        if glass:
+            bsdf = nodes['Principled BSDF']
+            bsdf.inputs['Base Color'].default_value, bsdf.inputs['Transmission Weight'].default_value = (1, 1, 1, 1), 1
+            bsdf.inputs['IOR'].default_value, bsdf.inputs['Roughness'].default_value = 1, 0
+        else: nodes.remove(nodes['Principled BSDF'])
+        if fill:
+            vol = nodes.new('ShaderNodeVolumeAbsorption')
+            vol.inputs['Color'].default_value, vol.inputs['Density'].default_value = (0, 0, 0, 1), density
+            links.new(vol.outputs[0], nodes['Material Output'].inputs['Volume'])
+        data.materials.append(made)
+        return add(data, (x, 0, z))
+    def moved(exporter, ob, x, whole):
+        ob.location.x = x
+        bpy.context.view_layer.update()
+        depsgraph, exporter.requests = bpy.context.evaluated_depsgraph_get(), io.BytesIO()
+        exporter.start = lambda *given: Viewport.engine.start(exporter, *given)
+        exporter.start(updated(depsgraph, ob.evaluated_get(depsgraph)))
+        seen, fresh = exporter.requests.getvalue(), exported()
+        due = fresh.requests.getvalue()
+        assert (exporter.parents, exporter.alone) == (fresh.parents, fresh.alone) and (
+            seen == due if whole else 0 < len(seen) < len(due)), ('volumes moved', scene.name, ob.name, x, len(seen),
+            len(due), exporter.parents, fresh.parents, exporter.alone, fresh.alone)
+    for stone in False, True:
+        scene = opened(f'volumes moved {stone}')
+        body('water', 0, 5), (glass := body('glass', 20, 1, True)), (plain := body('plain', 40, 1, True, False))
+        if stone: body('stone', 0, 0.5, True, z=3)
+        exporter = exported()
+        for x, whole in (22, False), (0, True), (1, False), (20, True): moved(exporter, glass, x, whole)
+        moved(exporter, plain, 0, False)
+    scene = opened('volumes moved round')
+    body('sea', 0, 9), body('stone', 0, 0.5, True, z=7), body('core', 40, 0.5, True), body('other', 0, 0.5, True)
+    cloud, exporter = body('cloud', 40, 2), exported()
+    for x, whole in (0, True), (40, True): moved(exporter, cloud, x, whole)
+    scene = opened('volumes moved mask')
+    (water := body('water mask', 0, 5)).visible_shadow = False
+    glass, exporter = body('glass mask', 20, 1, True), exported()
+    for x, whole in (0, True), (20, True): moved(exporter, glass, x, whole)
+    due_in, due_out = math.exp(-2), math.exp(-0.4)
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for stone in False, True:
+            for start_x, moves in ((20, ((0, due_in), (20, due_out))), (0, ((20, due_out),))):
+                scene = opened(f'volumes moved view {preferences.device} {stone} {start_x}', (0, 0, 0))
+                scene.flex_samples, scene.flex_denoise, scene.flex_restir = 8, False, False
+                back = shape('volumes backdrop', lambda bm: bmesh.ops.create_grid(bm, size=40), (10, 8, 0), (math.pi / 2, 0, 0))
+                back.inputs['Base Color'].default_value, back.inputs['Emission Color'].default_value = (0, 0, 0, 1), (1, 1, 1, 1)
+                back.inputs['Emission Strength'].default_value = 1
+                body('water', 0, 5), (glass := body('glass', start_x, 1, True))
+                if stone: body('stone', 0, 0.5, True, z=3, density=1)
+                scene.camera = add(bpy.data.cameras.new('volumes moved cam'), (0, -10, 0), (math.pi / 2, 0, 0))
+                scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 0.5
+                vp = Viewport()
+                view_of(vp, bpy.context.evaluated_depsgraph_get())
+                for x, due in moves:
+                    glass.location.x, scene.camera.location.x = x, x
+                    bpy.context.view_layer.update()
+                    dg = bpy.context.evaluated_depsgraph_get()
+                    seen = float(view_of(vp, updated(dg, glass.evaluated_get(dg)))[..., :3].mean())
+                    assert abs(seen - due) < 0.015, ('volumes moved view', preferences.device, stone, start_x, x, seen, due)
+                vp.process.terminate()
+                vp.process.wait()
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+volumes_moved()
+
+# Denoised, dispersive glass keeps the raw picture's light by channel within 0.5 % over the same scene without
+# dispersion, across four sizes on OptiX (mean error under 0.25 %), without clipping out-of-gamut spectral channels
+def denoised_parting():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene, preferences.device = opened('denoised parting', (0.1, 0.1, 0.1)), 'OPTIX'
+    scene.flex_samples, scene.flex_restir = 64, False
+    ball = shape('denoised ball', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=64, v_segments=32, radius=1),
+        (0, 0, 0))
+    for name, value in (('Transmission Weight', 1), ('Roughness', 0), ('IOR', 1.5),
+            ('Transmission Dispersion Abbe Number', 5)):
+        ball.inputs[name].default_value = value
+    bpy.data.meshes['denoised ball'].shade_smooth()
+    for k in range(5):
+        bar = shape(f'denoised bar {k}', lambda bm: bmesh.ops.create_grid(bm, size=1), (k - 2, 0, -3))
+        bpy.data.objects[f'denoised bar {k}'].scale = 0.03, 6, 1
+        bar.inputs['Emission Color'].default_value, bar.inputs['Emission Strength'].default_value = (1, 1, 1, 1), 60
+    scene.camera = add(bpy.data.cameras.new('denoised parting'), (0, 0, 4))
+    scene.camera.data.angle, sizes, kept_light, below = 0.7, (252, 256, 260, 264), {}, {}
+    for scale in (1, 0):
+        ball.inputs['Transmission Dispersion Scale'].default_value = scale
+        for size in sizes:
+            scene.render.resolution_x = scene.render.resolution_y = size
+            raw, denoised = [render(size=size).astype('f8') for scene.flex_denoise in (False, True)]
+            assert numpy.isfinite(raw).all() and numpy.isfinite(denoised).all(), ('denoised parting', scale, size)
+            kept_light[scale, size] = denoised.mean((0, 1)) / raw.mean((0, 1))
+            below[scale, size] = numpy.maximum(-raw, 0).sum((0, 1)) / raw.sum((0, 1))
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+    off = numpy.array([kept_light[1, size] - kept_light[0, size] for size in sizes])
+    error = off.std(0, ddof=1) / len(sizes) ** 0.5
+    parted, plain = (numpy.mean([below[scale, size] for size in sizes], 0) for scale in (1, 0))
+    print('DENOISED PARTING raw below 0', parted, 'plain', plain, 'off', off.mean(0), '+-', error, flush=True)
+    assert (parted > 0.005).any() and not plain.any() and (error < 0.0025).all(), ('denoised parting not judged',
+        parted, plain, error)
+    assert (abs(off.mean(0)) < 0.005).all(), ('denoised parting', off.mean(0), error)
+denoised_parting()
