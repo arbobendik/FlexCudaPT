@@ -572,6 +572,40 @@ unbent = "'Principled BSDF' (an IOR of 1, clear on a transparent film) of 'passi
 for pane['IOR'].default_value, passing.render.film_transparent, says in ((1.45, True, False), (1, True, True), (1,
         False, False)):
     assert (unbent in named('VIEWPORT')) == says, ('pane of IOR 1', module['SKIPPED'])
+# Refraction BSDF with IOR != 1 warns that Flex renders it as Glass BSDF with Fresnel reflection; IOR 1 and Glass do not
+refract = matte.node_tree.nodes.new('ShaderNodeBsdfRefraction')
+matte.node_tree.links.new(refract.outputs[0], matte.node_tree.nodes['Material Output'].inputs['Surface'])
+refract_note = "'Refraction BSDF' (Fresnel reflection, rendered as Glass BSDF) of 'passing over'"
+for refract.inputs['IOR'].default_value, says in ((1.45, True), (1, False)):
+    assert (refract_note in named('VIEWPORT')) == says, ('refraction warning', module['SKIPPED'])
+matte.node_tree.links.new(matte.node_tree.nodes['Principled BSDF'].outputs[0],
+    matte.node_tree.nodes['Material Output'].inputs['Surface'])
+matte.node_tree.nodes.remove(refract)
+# Non-HG volume phases, nonzero Thin Film Thickness (Principled/Glass) and Ray Portal BSDF are reported in SKIPPED
+pane['IOR'].default_value, passing.render.film_transparent = 1.45, False
+film_note = "'Principled BSDF' (Thin Film) of 'passing over'"
+for pane['Thin Film Thickness'].default_value, says in ((0, False), (400, True)):
+    assert (film_note in named('VIEWPORT')) == says, ('principled thin film', module['SKIPPED'])
+pane['Thin Film Thickness'].default_value = 0
+for kind, setup, expected in (
+    ('ShaderNodeBsdfGlass', lambda n: setattr(n.inputs['Thin Film Thickness'], 'default_value', 400),
+        "'Glass BSDF' (Thin Film) of 'passing over'"),
+    ('ShaderNodeBsdfRayPortal', lambda n: None, "'Ray Portal BSDF' of 'passing over'"),):
+    extra = matte.node_tree.nodes.new(kind)
+    setup(extra)
+    matte.node_tree.links.new(extra.outputs[0], matte.node_tree.nodes['Material Output'].inputs['Surface'])
+    assert expected in named('VIEWPORT'), (kind, module['SKIPPED'])
+    matte.node_tree.nodes.remove(extra)
+matte.node_tree.links.new(matte.node_tree.nodes['Principled BSDF'].outputs[0],
+    matte.node_tree.nodes['Material Output'].inputs['Surface'])
+for kind in ('ShaderNodeVolumeScatter', 'ShaderNodeVolumeCoefficients'):
+    vol = matte.node_tree.nodes.new(kind)
+    matte.node_tree.links.new(vol.outputs[0], matte.node_tree.nodes['Material Output'].inputs['Volume'])
+    for vol.phase, says in (('HENYEY_GREENSTEIN', False), ('DRAINE', True), ('MIE', True), ('FOURNIER_FORAND', True),
+            ('RAYLEIGH', True)):
+        assert (f"'{vol.name}' ({vol.phase}) of 'passing over'" in named('VIEWPORT')) == says, (kind, vol.phase,
+            module['SKIPPED'])
+    matte.node_tree.nodes.remove(vol)
 # A Sky Texture's sun and a world's volume, whose box and lamp are the export's own, no objects of Blender's, export
 for kind, input, node_input in (('ShaderNodeTexSky', 'Background', 'Color'), ('ShaderNodeVolumeScatter', 'World Output',
         'Volume')):
@@ -1140,6 +1174,15 @@ metal.fresnel_type, metal.inputs['IOR'].default_value, metal.inputs['Extinction'
     'PHYSICAL_CONDUCTOR', (0.2, 1.5, 3), (3.9, 0, 1)
 n, k = (numpy.array(metal.inputs[name].default_value) for name in ('IOR', 'Extinction'))
 assert numpy.allclose(surface_of(metal)[1], ((n - 1) ** 2 + k ** 2) / ((n + 1) ** 2 + k ** 2)), 'physical conductor'
+# In F82 mode Metallic BSDF maps Edge Tint (constant or linked) to the marked SPECULAR tint slot
+metal.fresnel_type = 'F82'
+metal.inputs['Edge Tint'].default_value = (1, 0.2, 0.3, 1)
+edge = surface_of(metal)[7]
+assert isinstance(edge, tuple) and edge[0] == 'SPECULAR' and numpy.allclose(edge[1], (1, 0.2, 0.3)), ('f82 tint', edge)
+coord_m = nodes.new('ShaderNodeTexCoord')
+links.new(coord_m.outputs['Object'], metal.inputs['Edge Tint'])
+assert flex.marks(surface_of(metal)[7], 'SPECULAR'), ('f82 linked tint', surface_of(metal)[7])
+links.remove(metal.inputs['Edge Tint'].links[0]), nodes.remove(coord_m)
 hair = nodes.new('ShaderNodeBsdfHairPrincipled')
 fit = lambda x: ((((0.245 * x + 5.574) * x - 10.73) * x + 2.532) * x - 0.215) * x + 5.969  # As Cycles' source has it
 hair.parametrization, hair.inputs['Tint'].default_value = 'MELANIN', (1, 0.5, 0.25, 1)
@@ -1157,6 +1200,19 @@ for melanin, redness, roughness, spread.default_value, strand.default_value in (
         0.733, 1.924))) + (numpy.log(tint) / fit(x)) ** 2
     assert numpy.allclose(surface_of(hair)[1], numpy.exp(-2 * sigma)), ('hair by melanin', melanin,
         spread.default_value, strand.default_value, surface_of(hair)[1], numpy.exp(-2 * sigma))
+# Zero channels of a Melanin Tint absorb all, as Color's do, both constant and linked
+hair.inputs['Melanin'].default_value, hair.inputs['Melanin Redness'].default_value = 0, 0
+for zeroed in ((1, 0, 0, 1), (0, 0, 0, 1)):
+    hair.inputs['Tint'].default_value = zeroed
+    assert numpy.allclose(surface_of(hair)[1], zeroed[:3]), ('hair melanin zero tint', zeroed, surface_of(hair)[1])
+hair.inputs['Melanin'].default_value, hair.inputs['Tint'].default_value = 0.5, (1, 0, 0, 1)
+assert numpy.allclose(surface_of(hair)[1], (numpy.exp(-2 * -numpy.log(0.5) * 0.506), 0, 0)), ('hair melanin red tint',
+    surface_of(hair)[1])
+linked_tint, coord = nodes.new('ShaderNodeCombineColor'), nodes.new('ShaderNodeTexCoord')
+links.new(coord.outputs['Object'], linked_tint.inputs['Red'])
+links.new(linked_tint.outputs['Color'], hair.inputs['Tint'])
+assert flex.marks(surface_of(hair)[1], 'LESS_THAN'), ('hair melanin linked tint mask', surface_of(hair)[1])
+links.remove(hair.inputs['Tint'].links[0]), nodes.remove(linked_tint), nodes.remove(coord)
 # Its color and its tint alone absorb by the roughness as varied per strand, Huang's by its one: down to none here
 hair.inputs['Melanin'].default_value = 0
 for hair.model, name in (('HUANG', 'Roughness'), ('CHIANG', 'Radial Roughness')):
@@ -1185,6 +1241,18 @@ coated.inputs['Coat Weight'].default_value = 0.5
 for shader in (nodes.new('ShaderNodeMixShader'), nodes.new('ShaderNodeAddShader')):
     links.new(diffuse.outputs[0], shader.inputs[-2]), links.new(coated.outputs[0], shader.inputs[-1])
     assert numpy.allclose(surface_of(shader)[19][9], 0.25), ('coat mixed', shader.type)
+# Alpha covers the whole shader via coverage or closure weight, not scaling Coat Weight a second time
+coated.inputs['Alpha'].default_value, coated.inputs['Coat Weight'].default_value = 0.2, 1
+assert numpy.allclose(surface_of(coated)[9], 0.2) and numpy.allclose(surface_of(coated)[19][9], 1), ('alpha coat',
+    surface_of(coated)[9], surface_of(coated)[19][9])
+mix_coat = nodes.new('ShaderNodeMixShader')
+links.new(coated.outputs[0], mix_coat.inputs[1]), links.new(diffuse.outputs[0], mix_coat.inputs[2])
+links.new(mix_coat.outputs[0], out.inputs['Surface'])
+mix_w = flex.weighed(flex.closures(out.inputs['Surface']))
+assert numpy.allclose(flex.fold(mix_w[0][0]), 0.1) and numpy.allclose(flex.fold(mix_w[0][1][19][9]), 1), (
+    'alpha coat mixed', flex.fold(mix_w[0][0]), flex.fold(mix_w[0][1][19][9]))
+nodes.remove(mix_coat)
+coated.inputs['Alpha'].default_value, coated.inputs['Coat Weight'].default_value = 1, 0.5
 # An Emission added to a smooth mirror leaves it the mirror, its metal and roughness, as in Cycles: main averaged them
 glossy, glow, summed = (nodes.new(name) for name in ('ShaderNodeBsdfGlossy', 'ShaderNodeEmission',
     'ShaderNodeAddShader'))
@@ -10685,7 +10753,7 @@ def closured():  # OSL closures
             Smooth=0.1), component=part.upper())) for part in ('diffuse', 'glossy')),
             ('BSDF = conductor_bsdf(N, vector(0), 0.25, 0.25, vector(0.2, 0.9, 1.1), vector(3, 2.5, 2), "ggx");',
             physical.outputs[0]), ('BSDF = Tint * microfacet_f82_tint("ggx", N, vector(0), 0.25, 0.25, '
-            'color(1), color(1));', noded('ShaderNodeBsdfMetallic', **{'Base Color': tint})),
+            'color(1), color(1));', noded('ShaderNodeBsdfMetallic', **{'Base Color': tint, 'Edge Tint': (1, 1, 1, 1)})),
             ('BSDF = Tint * subsurface_bssrdf(N, color(1), vector(1, 0.2, 0.1), 0);', noded(
             'ShaderNodeSubsurfaceScattering', Color=tint, Scale=1)), ('BSDF = bssrdf("random_walk", N, '
             'vector(1, 0.2, 0.1), Tint, "ior", 1.3, "roughness", 0.5);', noded('ShaderNodeSubsurfaceScattering',
@@ -15589,3 +15657,105 @@ def hair_bake_antipodal():
         assert abs(seen - 1) < 0.0015, ('hair bake antipodal', preferences.device, seen)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 hair_bake_antipodal()
+
+# Mixing rough Thin Wall (-1 sentinel) with dispersive glass (+k) keeps positive DISPERSION on the merged row instead
+# of blending -1 with +k below zero, preserving chromatic dispersion across PT, ReSTIR and BDPT on OptiX and Vulkan
+def mix_thin_dispersion():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene = opened('mix thin dispersion', (0, 0, 0))
+    scene.render.resolution_x = scene.render.resolution_y = 16
+    scene.flex_samples, scene.flex_denoise, scene.flex_manifold = 32, False, False
+    scene.flex_light_path_count = 8192
+    scene.camera = add(bpy.data.cameras.new('mix thin dispersion'), (0, -2, 0), (math.pi / 2, 0, 0))
+    scene.camera.data.angle = math.radians(1.2)
+    t30 = math.tan(math.radians(30))
+    def wedge(bm):
+        v = [bm.verts.new((x, -0.3 if y < 0 else 0.3 + x * t30, z)) for z in (-0.5, 0.5)
+            for x, y in ((-0.5, -1), (0.5, -1), (0.5, 1), (-0.5, 1))]
+        for f in ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (2, 3, 7, 6), (0, 4, 7, 3), (1, 2, 6, 5)):
+            bm.faces.new([v[i] for i in f])
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    mat = shape('mtd wedge', wedge, (0, 0, 0)).id_data
+    bar = shape('mtd bar', lambda bm: bmesh.ops.create_grid(bm, size=5), (6.581, 5, 0), (math.pi / 2, 0, 0))
+    bar.inputs['Base Color'].default_value = (0, 0, 0, 1)
+    bar.inputs['Emission Color'].default_value, bar.inputs['Emission Strength'].default_value = (1, 1, 1, 1), 10
+    nodes, links = mat.nodes, mat.links
+    nodes.clear()
+    out = nodes.new('ShaderNodeOutputMaterial')
+    def bsdf(rough, thin, disp):
+        p = nodes.new('ShaderNodeBsdfPrincipled')
+        for k, val in (('Base Color', (1, 1, 1, 1)), ('Transmission Weight', 1), ('Roughness', rough), ('IOR', 1.5),
+                ('Thin Wall', bool(thin)), ('Transmission Dispersion Scale', disp),
+                ('Transmission Dispersion Abbe Number', 8)):
+            p.inputs[k].default_value = val
+        return p
+    thin_n, disp_n, mx = bsdf(0.25, True, 0), bsdf(0.0, False, 1), nodes.new('ShaderNodeMixShader')
+    mx.inputs['Fac'].default_value = 0.5
+    links.new(thin_n.outputs[0], mx.inputs[1])
+    links.new(disp_n.outputs[0], mx.inputs[2])
+    links.new(mx.outputs[0], out.inputs['Surface'])
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for rough, thresh in ((0.0, 1.5), (0.25, 0.5)):
+            disp_n.inputs['Roughness'].default_value = rough
+            seen = []
+            for restir, bdpt in ((False, False), (True, False), (False, True)):
+                scene.flex_restir, scene.flex_light_paths = restir, bdpt
+                rgb = render(size=16).mean((0, 1))
+                assert rgb[2] - rgb[0] > thresh, ('mix thin dispersion', preferences.device, rough, restir, bdpt, rgb)
+                seen.append(rgb)
+            assert numpy.allclose(seen[0], seen[2], rtol=0.08, atol=0.1), ('mix thin dispersion parity',
+                preferences.device, rough, seen)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+mix_thin_dispersion()
+
+# Principled BSDF Subsurface Weight is gated by (1 - Metallic) * (1 - Transmission), Specular IOR Level reads pre-SSS
+# Transmission, partial-SSS surfaces split lobes via closures, and mixed Transmission+SSS keeps clear glass interior
+def principled_sss_mask():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene = opened('principled sss mask', (1, 1, 1))
+    scene.render.resolution_x = scene.render.resolution_y = 16
+    scene.flex_samples, scene.flex_denoise, scene.flex_restir = 32, False, False
+    scene.camera = add(bpy.data.cameras.new('principled sss mask'), (0, -3, 0), (math.pi / 2, 0, 0))
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 0.25
+    bsdf = shape('psm ball', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=32, v_segments=16, radius=1), (0, 0, 0))
+    bpy.data.meshes['psm ball'].shade_smooth()
+    bsdf.inputs['Subsurface Radius'].default_value, bsdf.inputs['IOR'].default_value = (1, 1, 1), 1.5
+    cases = (
+        ((0, 0, 0), 1.0, 0.0, 1.0, 0.5, 0.1, (0, 0, 0), 0.002),
+        ((1, 0, 0), 0.5, 0.0, 1.0, 0.5, 0.1, (1, 0.02, 0.02), 0.015),
+        ((0, 0, 0), 0.0, 0.0, 0.5, 0.0, 0.1, (0, 0, 0), 0.002),
+        ((1, 0, 0), 0.0, 0.0, 0.5, 0.0, 0.1, (1, 0, 0), 0.02),
+        ((0, 0, 0), 0.0, 0.5, 0.5, 0.0, 0.1, (0.02, 0.02, 0.02), 0.005),
+        ((0, 0, 0), 0.0, 0.0, 1.0, 0.0, 0.1, (0, 0, 0), 0.002),
+        ((1, 1, 1), 0.5, 0.0, 1.0, 0.5, 0.1, (1, 1, 1), 0.01),
+    )
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for col, met, tr, sss_w, sl, sc, due, tol in cases:
+            bsdf.inputs['Base Color'].default_value = (*col, 1)
+            bsdf.inputs['Metallic'].default_value, bsdf.inputs['Transmission Weight'].default_value = met, tr
+            bsdf.inputs['Subsurface Weight'].default_value, bsdf.inputs['Subsurface Scale'].default_value = sss_w, sc
+            bsdf.inputs['Roughness'].default_value, bsdf.inputs['Specular IOR Level'].default_value = 0.1, sl
+            seen = render(size=16).mean((0, 1))
+            assert numpy.allclose(seen, due, atol=tol), ('principled sss mask', preferences.device, col, met, tr,
+                sss_w, sl, seen, due)
+    # Non-black mixed Transmission+SSS sphere with small bright emitter behind it keeps focused clear-glass transmission
+    scene.world.node_tree.nodes['Background'].inputs['Color'].default_value = (0, 0, 0, 1)
+    scene.flex_samples, scene.camera.location, scene.camera.data.ortho_scale = 64, (0, -3.5, 0), 0.2
+    bar = shape('psm back', lambda bm: bmesh.ops.create_grid(bm, size=0.4), (0, 4, 0), (math.pi / 2, 0, 0))
+    bar.inputs['Base Color'].default_value = (0, 0, 0, 1)
+    bar.inputs['Emission Color'].default_value, bar.inputs['Emission Strength'].default_value = (1, 1, 1, 1), 10
+    bsdf.inputs['Base Color'].default_value, bsdf.inputs['Metallic'].default_value = (0.9, 0.4, 0.2, 1), 0
+    bsdf.inputs['Roughness'].default_value, bsdf.inputs['Specular IOR Level'].default_value = 0, 0.5
+    bsdf.inputs['Subsurface Scale'].default_value = 0.1
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        bsdf.inputs['Transmission Weight'].default_value, bsdf.inputs['Subsurface Weight'].default_value = 1, 0
+        pure = render(size=16).mean((0, 1))
+        for sss_w in (0.5, 1.0):
+            bsdf.inputs['Transmission Weight'].default_value, bsdf.inputs['Subsurface Weight'].default_value = 0.5, sss_w
+            mixed = render(size=16).mean((0, 1))
+            assert numpy.allclose(mixed, 0.25 * pure, rtol=0.06, atol=0.05), ('principled sss glass focus',
+                preferences.device, sss_w, mixed, 0.25 * pure)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+principled_sss_mask()
