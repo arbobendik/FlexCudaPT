@@ -454,6 +454,10 @@ def map_range(node, inputs, index):
     if kind == 'SMOOTHERSTEP': t = 'MULTIPLY', ('MULTIPLY', ('MULTIPLY', t, t), t), ('ADD', ('MULTIPLY', t,
         ('SUBTRACT', ('MULTIPLY', t, 6), 15)), 10)
     value = 'ADD', to_low, ('MULTIPLY', t, ('SUBTRACT', to_high, to_low))
+    # Mapped from no range a number is 0 before it is clamped, but To Min where all is constant, as Cycles folds it
+    ranged = fold(('ADD', ('LESS_THAN', low, high), ('LESS_THAN', high, low)))
+    if node.data_type == 'FLOAT' and (isinstance(ranged, tuple) or not numpy.all(ranged)) and any(isinstance(fold(
+            unanimated(input)), tuple) for input in inputs): value = 'MULTIPLY', value, ranged
     return between(value, to_low, to_high) if node.clamp else value
 
 def hue_saturation(hue, saturation, value, factor, color):  # Of a hue saturation value node, as Cycles'
