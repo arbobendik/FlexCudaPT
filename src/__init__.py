@@ -3099,6 +3099,9 @@ def unread(depsgraph):  # Of the scene's such settings, those it has; motion blu
         texts += [f'the pass {p.name}' for p in (layer.bl_rna.properties if layer else ()) if
             p.identifier.startswith('use_pass_') and not p.default and p.identifier not in PASSES
             and getattr(layer, p.identifier)]
+        if layer:
+            texts += [f"the shader AOV '{aov.name}'" for aov in layer.aovs if aov.is_valid]
+            texts += [f"the light group '{group.name}'" for group in layer.lightgroups]
         viewer = depsgraph.scene.camera  # A panorama's eyes are apart one way for all its directions
         texts += ['spherical stereo'] * bool(render.use_multiview and render.views_format == 'STEREO_3D' and viewer and
             optics(viewer).type == 'PANO' and viewer.data.stereo.use_spherical_stereo)
