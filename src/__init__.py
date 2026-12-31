@@ -2045,13 +2045,15 @@ def reads_tangent(material, seen=None):
         node.direction_type == 'UV_MAP' or node.type in ('BSDF_HAIR', 'BSDF_HAIR_PRINCIPLED') or node.type == 'GROUP'
         and reads_tangent(node.node_tree, seen) for node in tree.nodes)
 
-# Of a tangent node, as Cycles': radial about an axis through the middle of the generated points, its sign aside,
-# or the active UV map's MikkTSpace tangent; in the world
+# Of a tangent node, as Cycles': radial about an axis through the middle of the generated points, turned into the
+# surface's plane, or the active UV map's MikkTSpace tangent; in the world
 def tangent(node, inputs, index):
-    return ('NORMAL_MAP', numpy.array((1, 0.5, 0.5))) if node.direction_type == 'UV_MAP' else radial(node.axis)
+    return ('NORMAL_MAP', numpy.array((1, 0.5, 0.5))) if node.direction_type == 'UV_MAP' else ('CROSS_PRODUCT', (
+        'NORMAL',), normalize(('CROSS_PRODUCT', radial(node.axis), ('NORMAL',))))
 
-def radial(axis):
-    return 'TRANSFORM', ('CROSS_PRODUCT', numpy.eye(3)['XYZ'.index(axis)], ('SUBTRACT', ('GENERATED',), 0.5)), 2
+def radial(axis):  # About y the other way round, as Cycles'
+    return 'TRANSFORM', ('CROSS_PRODUCT', numpy.diag((1, -1, 1))['XYZ'.index(axis)], ('SUBTRACT', ('GENERATED',),
+        0.5)), 2
 
 def vector(x, y, z):
     return 'ADD', ('ADD', ('MULTIPLY', x, numpy.eye(3)[0]), ('MULTIPLY', y, numpy.eye(3)[1])), \
