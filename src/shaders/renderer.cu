@@ -891,6 +891,25 @@ constexpr bool SLOPED = false;
 #define INTERPRETER_APART // the materials without native code, a hundredth of the hot calls
 #endif
 #endif
+#ifdef NATIVE
+#ifndef NATIVE_SURFACE_CASES
+#define NATIVE_SURFACE_CASES NATIVE_CASES
+#define NATIVE_EMISSION_CASES NATIVE_CASES
+#define NATIVE_VOLUME_CASES NATIVE_CASES
+#define NATIVE_WORLD_CASES NATIVE_CASES
+#endif
+#define NATIVE_DISPATCH(H) do { \
+    if constexpr ((H) == 1u) { switch (program) { NATIVE_SURFACE_CASES } } \
+    else if constexpr ((H) == 2u) { switch (program) { NATIVE_EMISSION_CASES } } \
+    else if constexpr ((H) == 3u) { switch (program) { NATIVE_VOLUME_CASES } } \
+    else if constexpr ((H) == 4u) { switch (program) { NATIVE_WORLD_CASES } } \
+    else if constexpr ((H) != 0u) { switch (program) { NATIVE_CASES } } \
+} while (0)
+#define NATIVE_APART __noinline__ // One copy of what holds a switch; without one it takes stack alone
+#else
+#define NATIVE_DISPATCH(H)
+#define NATIVE_APART
+#endif
 #ifdef INTERPRETER_APART
 #ifdef BDPT_MODULE // Calls counted at each hot call site, else in the interpreter: each way the faster one in a reef
 #define COUNTED_WITHIN(...)
@@ -906,13 +925,13 @@ template <bool SLOPED> __device__ __noinline__ Surface interpreted(const Scene& 
     x.at(point);
     COUNTED_WITHIN(if (hot && scene.calls) atomicAdd(scene.calls + program, 1u);)
 #else
-template <bool HOT = false SLOPED_KIND> __device__ SHADE_INLINE Surface shade(const Scene& scene, unsigned program,
+template <unsigned HOT = 0 SLOPED_KIND> __device__ SHADE_INLINE Surface shade(const Scene& scene, unsigned program,
     float3 normal, SlangMatrix<float, 3, 3> tbn, const Point& point, float3 incoming, bool backfacing, const Ray& ray,
     const Info& info, float material = 0 SLOPED_GIVEN) {
     Shading x{scene, program, normal, tbn, point, incoming, backfacing, ray, info, material};
     x.at(point);
 #ifdef NATIVE // Those of native code counted no more, the others while asked for
-    if (HOT) switch (program) { NATIVE_CASES }
+    NATIVE_DISPATCH(HOT);
 #endif
     if (HOT && scene.calls) atomicAdd(scene.calls + program, 1u);
 #endif
@@ -1050,15 +1069,15 @@ template <bool HOT = false SLOPED_KIND> __device__ SHADE_INLINE Surface shade(co
         diffuse_roughness};
 }
 #ifdef INTERPRETER_APART
-template <bool HOT = false SLOPED_KIND> __device__ SHADE_INLINE Surface shade(const Scene& scene, unsigned program,
+template <unsigned HOT = 0 SLOPED_KIND> __device__ SHADE_INLINE Surface shade(const Scene& scene, unsigned program,
     float3 normal, SlangMatrix<float, 3, 3> tbn, const Point& point, float3 incoming, bool backfacing, const Ray& ray,
     const Info& info, float material = 0 SLOPED_GIVEN) {
     Shading x{scene, program, normal, tbn, point, incoming, backfacing, ray, info, material};
     x.at(point);
-    if (HOT) switch (program) { NATIVE_CASES }
+    NATIVE_DISPATCH(HOT);
     COUNTED_HERE(if (HOT && scene.calls) atomicAdd(scene.calls + program, 1u);)
     return interpreted<SLOPED>(scene, program, normal, tbn, point, incoming, backfacing, ray, info, material
-        COUNTED_WITHIN(, HOT) SLOPES_ON);
+        COUNTED_WITHIN(, HOT != 0) SLOPES_ON);
 }
 #endif
 // Object-space MikkTSpace frame interpolated at the triangle's barycentrics
@@ -1111,7 +1130,7 @@ __device__ float3 strandPoint(const Scene& scene, unsigned segment, float2 uv, f
 }
 #endif
 // Surface of an instance's triangle at its barycentrics; at a hot call site, as there; SLOPED, with its derivatives
-template <bool HOT = false SLOPED_KIND> __device__ __forceinline__ Surface shade(const Scene& scene, unsigned instance,
+template <unsigned HOT = 0 SLOPED_KIND> __device__ __forceinline__ Surface shade(const Scene& scene, unsigned instance,
     unsigned triangle, float s, float t, float3 normal, float3 direction, const Ray& ray, bool emission = false,
     unsigned other = NONE SLOPED_GIVEN) { // Or another program at the hit: a closure's
     const Material& material = scene.materials[key(scene, instance, triangle)];
@@ -1548,15 +1567,16 @@ __device__ Domain pixelDomain(const Scene& scene, VIEWING(camera), int pixel, ui
 }
 
 // World: equirectangular texture along the direction; world 1 on the lamps', each at a point
-__device__ __forceinline__ float3 shed(const Scene& scene, float3 direction, const Ray& ray, unsigned world,
+static __device__ NATIVE_APART float3 shed(const Scene& scene, float3 direction, const Ray& ray, unsigned world,
     float3 at) {
     const Point point = {0.5f - atan2f(direction.y, direction.x) / (2 * PI),
         0.5f + atan2f(direction.z, sqrtf(direction.x * direction.x + direction.y * direction.y)) / PI, direction,
         direction, make_float4(0, 0, 0, 0), at, 0, 0, NONE};
-    return shade<true>(scene, scene.materials[scene.count + world].program, direction, SlangMatrix<float, 3, 3>{},
+    return shade<4>(scene, scene.materials[scene.count + world].program, direction, SlangMatrix<float, 3, 3>{},
         point, -direction, false, ray, Info{{}, {}, 0, 0, {1, 0, 0, 0, 1, 0, 0, 0, 1}}).emissive;
 }
-__device__ float3 environment(const Scene& scene, float3 direction, const Ray& ray, unsigned world = 0) {
+static __device__ __forceinline__ float3 environment(const Scene& scene, float3 direction, const Ray& ray,
+    unsigned world = 0) {
     return shed(scene, direction, ray, world, direction);
 }
 
@@ -1564,15 +1584,15 @@ __device__ float3 environment(const Scene& scene, float3 direction, const Ray& r
 using Medium = FKMedium;
 #include "volume.h"
 // Coefficients of a varying medium at a point inside, by its material's volume there
-__device__ Medium inside(const Scene& scene, unsigned material, float3 p, float3 direction, const Ray& ray,
-    float3& glow) {
+static __device__ NATIVE_APART Medium inside(const Scene& scene, unsigned material, float3 p, float3 direction,
+    const Ray& ray, float3& glow) {
     const unsigned filled = owner(scene, material);
     const Instance& instance = scene.instances[filled];
     const float* space = instance.texspace;
     const float3 o = transform(scene, p, 3, instance.info);
     const Point point{0, 0, make_float3((o.x - space[0]) / (2 * space[3]) + 0.5f, (o.y - space[1]) / (2 * space[4])
         + 0.5f, (o.z - space[2]) / (2 * space[5]) + 0.5f), o, make_float4(0, 0, 0, 0), p, 0, 0, NONE, filled};
-    const Surface surface = shade<true>(scene, scene.materials[material].program, -direction,
+    const Surface surface = shade<3>(scene, scene.materials[material].program, -direction,
         makeMatrix<float, 3, 3>(make_float3(1, 0, 0), make_float3(0, 1, 0), -direction), point, -direction, false, ray,
         instance.info);
     glow = surface.glow;
