@@ -539,9 +539,9 @@ EXTENSIONS = 'REPEAT', 'EXTEND', 'CLIP', 'MIRROR'
 AHEAD = {}  # Of each image whose file is read ahead of Blender, its File once converted, None where Blender is to read
 class File:  # A PNG or JPEG of 8 bits a channel, as texture() takes an image and its node, of Blender's very pixels
     type, extension, is_float = 'TEX_IMAGE', 'REPEAT', False
-    def __init__(self, path, alpha_mode, is_data):
+    def __init__(self, path, alpha_mode, is_data, colorspace):
         self.path, self.alpha_mode, self.image = path, alpha_mode, self
-        self.colorspace_settings = types.SimpleNamespace(is_data=is_data)
+        self.colorspace_settings = types.SimpleNamespace(is_data=is_data, name=colorspace)
     def read(self):  # Decoded and converted, in a thread
         import OpenImageIO as oiio
         config = oiio.ImageSpec()
@@ -664,7 +664,8 @@ def texture(source, textures, texels):
         if not ramp and image.alpha_mode == 'NONE': pixels.reshape(-1, 4)[:, 3] = 1
         width, height = (pixels.shape[-2], pixels.size // 4 // pixels.shape[-2]) if ramp else image.size  # A sky's 2D
         pixels = pixels.ravel()
-        srgb = not (ramp or image.is_float or image.colorspace_settings.is_data)
+        srgb = not (ramp or image.is_float or image.colorspace_settings.is_data) and \
+            image.colorspace_settings.name == 'sRGB'
         straight = not ramp and image.alpha_mode == 'STRAIGHT' and not image.colorspace_settings.is_data
         levels = numpy.zeros(-(-len(pixels) // 16) * 16, 'u1')  # Rounded, in whole float4s: read only where they are
         # k / 255 exactly. Colors associated by alpha, as Cycles keeps them, in linear light: in RGBA8 exactly by alphas
@@ -4696,7 +4697,8 @@ class Flex(bpy.types.RenderEngine):
             for material in bpy.data.materials if material.name in shown for node in nodes_of(material)
             if node.type == 'TEX_IMAGE' and node.image)
         reader = functools.cache(lambda *file: readers.submit(File(*file).read))  # Once each, as images may share it
-        AHEAD.update({image: reader(image.filepath_from_user(), image.alpha_mode, image.colorspace_settings.is_data)
+        AHEAD.update({image: reader(image.filepath_from_user(), image.alpha_mode, image.colorspace_settings.is_data,
+            image.colorspace_settings.name)
             for image in images if image.source == 'FILE' and image.alpha_mode in ('STRAIGHT', 'CHANNEL_PACKED')
             and not (image.packed_file or image.has_data or image.is_dirty or image.use_multiview
             or image.use_deinterlace)})
