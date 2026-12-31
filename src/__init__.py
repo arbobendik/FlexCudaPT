@@ -3425,6 +3425,7 @@ def resolve(socket, groups=()):
         # tint or level off Blender's defaults marks the tint, the shader compiling both out for scenes marking none
         tint, factor = get('Edge Tint' if node.type == 'BSDF_METALLIC' and node.fresnel_type == 'F82' else
             'Specular Tint', hair_tint), get('Specular IOR Level', 0.5)  # Hair's its R lobe's tint
+        factor = fold(('MAXIMUM', 0, factor))  # A linked one may be below 0
         level = mix(('MULTIPLY', factor, 2), 1, passing)
         if any(isinstance(x, tuple) or numpy.any(x != y) for x, y in ((tint, 1), (factor, 0.5))):
             tint = 'SPECULAR', tint
@@ -3485,6 +3486,25 @@ def resolve(socket, groups=()):
         rough = get('Roughness' if node.type == 'BSDF_DIFFUSE' else 'Diffuse Roughness')
         if nonzero(rough) and nonzero(fold(('MULTIPLY', ('SUBTRACT', 1, metallic), ('SUBTRACT', 1, transparency)))):
             value += [*LAYERS[len(value) - 19:], rough]
+        # With partial Transmission and a Specular IOR Level linked or not 0.5, split dielectric and glass so that it
+        # scales only the dielectric reflection before nonlinear Fresnel, matching Cycles; Specular Tint tints both
+        if principled and not nonzero(thin) and not (nonzero(radius) and sealed()) and nonzero(passing) \
+                and nonzero(fold(('SUBTRACT', 1, passing))) and nonzero(fold(('SUBTRACT', 1, metallic))) \
+                and (isinstance(factor, tuple) or numpy.any(factor != 0.5)):
+            def lobe(met, tr, ind, sp_tint, sp_lev, keep_disp=False, keep_rough=False):
+                part = value[:]
+                part[2], part[5], part[6], part[7], part[8] = met, tr, ind, sp_tint, sp_lev
+                if not keep_disp and len(part) > 23: part[23] = 0
+                if not keep_rough and len(part) > 24: part[24] = 0
+                return part
+            dielectric = fold(('SUBTRACT', 1, metallic))
+            parts = [
+                (fold(('MULTIPLY', dielectric, ('SUBTRACT', 1, passing))),
+                    lobe(0, 0, ior, tint, ('MULTIPLY', factor, 2), keep_rough=True)),
+                (fold(('MULTIPLY', dielectric, passing)),
+                    lobe(0, 1, ior, tint, 1, keep_disp=True))]
+            if nonzero(metallic): parts.append((metallic, lobe(1, 0, 1, tint, 1)))
+            SIDE['parts'] = parts
         sss_parts = None
         if nonzero(sss_share) and nonzero(fold(('SUBTRACT', 1, sss_share))):
             bright = ('MULTIPLY', factor, 2)
