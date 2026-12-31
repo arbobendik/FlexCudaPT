@@ -2222,6 +2222,14 @@ def bump(node, inputs, index):
     return 'BUMP', normal, height, ('SHIFTED', ('SHIFT', 1), height), ('SHIFTED', ('SHIFT', 2), height), \
         vector(strength, ('MULTIPLY', distance, -1 if node.invert else 1), 0)
 
+# Of a displacement node: its normal by its height above the midlevel, in object space along the normal there, whose
+# length the object's scale then stretches, as Cycles'
+def displacement(node, inputs, index):
+    height, midlevel, scale, normal = inputs
+    along = ('TRANSFORM', normal, 5) if node.space == 'OBJECT' else normal
+    moved = 'MULTIPLY', along, ('MULTIPLY', ('SUBTRACT', height, midlevel), scale)
+    return ('TRANSFORM', moved, 1) if node.space == 'OBJECT' else moved
+
 # Of a light falloff node: its strength by the ray's length to the power of the output's index, smoothed toward the
 # ray's start; by no ray (the lights pass's), a unit away, where every output is its strength; without an end that alone
 def light_falloff(node, inputs, index):
@@ -2375,8 +2383,7 @@ NODES = {'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs
     'NORMAL': lambda node, inputs, index: ('DOT_PRODUCT', normalize(inputs[0]), normalize(resolve(node.outputs[0])))
         if index else normalize(resolve(node.outputs[0])),
     'AMBIENT_OCCLUSION': occlusion,
-    'DISPLACEMENT': lambda node, inputs, index: ('MULTIPLY', inputs[3], ('MULTIPLY', ('SUBTRACT', *inputs[:2]),
-        inputs[2])),
+    'DISPLACEMENT': displacement,
     'VERTEX_COLOR': lambda node, inputs, index: ('VERTEX_ALPHA',) if index else ('VERTEX_COLOR',),
     'OBJECT_INFO': lambda node, inputs, index: ('OBJECT_INFO', index),
     'HAIR_INFO': lambda node, inputs, index: ('HAIR_INFO', index),
