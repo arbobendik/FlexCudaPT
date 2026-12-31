@@ -3968,6 +3968,9 @@ def parent_of(i, centers, volumes, lone):  # The innermost larger volume of its 
     return min((j for j, (_, _, size, mask) in centers.items() if size > centers[i][2] and (j in lone) == (i in lone)
         and centers[i][3] and (centers[i][3] & mask) == centers[i][3] and inside(volumes[j][0], centers[i][0])),
         key=lambda j: centers[j][2], default=None)
+def standing(lone, centers, volumes):  # Volumes still alone (not holding another) and each volume's enclosing parent
+    lone = {i for i in lone if centers[i][1] or not holding(volumes[i][0], i, centers)}
+    return lone, {i: p for i in centers if (p := parent_of(i, centers, volumes, lone)) is not None}
 def shelled(tree, triangles, slots):  # Of each triangle, whether most of 32 of its slot's, evenly spaced, are enclosed
     # (a slot covering both shells takes its majority's side)
     inner = numpy.zeros(len(triangles), bool)
@@ -4253,6 +4256,7 @@ class Flex(bpy.types.RenderEngine):
         self.limits = {}  # Of each volume, what its bound hangs on and that as piped, which a value may move
         self.alone = set()  # Of those, the volumes alone, which the camera's second slot may start in
         self.parents = {}  # Of each volume, the innermost larger one of its kind holding it
+        self.stood = set(), {}  # Raw volumes alone by material and each volume's box center, size and mask
         self.volumes = {}  # Of each instance exported filling a volume, by its index: its triangles' BVH in the world and
         # its first triangle of a material filling it
         self.box = 2 ** 32 - 1  # The instance of the world's box, none without a world volume
@@ -5530,6 +5534,11 @@ class Flex(bpy.types.RenderEngine):
                     self.held[2:])):  # Or the world's box is another
                 return self.start(depsgraph, keeping, frame)
             if not set(named) <= set(self.named): return self.start(depsgraph, keeping, frame)  # A new lamp
+            if volumes:  # Nor which volume holds which: anew where one that moved changes it
+                stood = self.stood[0] - centers.keys() | lone, {**self.stood[1], **centers}
+                if standing(*stood, {**self.volumes, **volumes}) != (self.alone, self.parents):
+                    return self.start(depsgraph, keeping, frame)
+                self.stood = stood
             moves = {self.named.index(key): lights[4 * k:4 * k + 4] for k, key in enumerate(named)}  # By number
             pipe(moves)
             for j, rows in moves.items(): self.lights[4 * j:4 * j + 4] = rows
@@ -5694,13 +5703,12 @@ class Flex(bpy.types.RenderEngine):
         self.box = len(slots) - 1 if box else 2 ** 32 - 1
         # A mesh's volume alone holding another volume bounds that one's medium (water around glass): no longer alone
         index = {i: k for k, (i, *_) in enumerate(slots)}
-        for i in [i for i in lone if not centers[i][1] and holding(volumes[i][0], i, centers)]:
-            lone.discard(i), numpy.subtract(blocks[i][:, 3], 16, blocks[i][:, 3],
-                where=blocks[i][:, 3] % 32 >= 16)
-        self.alone = lone
+        self.stood = lone, centers
+        self.alone, self.parents = standing(lone, centers, volumes)
+        for i in lone - self.alone:
+            numpy.subtract(blocks[i][:, 3], 16, blocks[i][:, 3], where=blocks[i][:, 3] % 32 >= 16)
         # Of each volume, the innermost larger other of its kind (alone or not) holding its box's center: its parent,
         # the key of its first triangle filling one, which leaving the volume enters
-        self.parents = {i: parent for i in centers if (parent := parent_of(i, centers, volumes, lone)) is not None}
         for i, parent in self.parents.items():
             instances[index[i]][3][-1:] = numpy.array([self.slots[parent][0] + volumes[parent][1]], 'u4').view('f')
         self.held, self.cuts, self.placed, self.piped = extents, cuts, placed, piped
