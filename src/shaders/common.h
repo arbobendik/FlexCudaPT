@@ -118,11 +118,12 @@ SH_FN float lightPath(SH_CREF(Ray) ray, int output) {
     switch (output) {
         case 0: return float(ray.camera);
         case 1: return float(ray.shadow);
-        case 2: return float(ray.lobe == LOBE_DIFFUSE || ray.lobe == LOBE_SHEEN_VELVET || ray.lobe == LOBE_TOON);
+        case 2: return float(ray.lobe == LOBE_DIFFUSE || ray.lobe == LOBE_DIFFUSE_TRANSMISSION
+            || ray.lobe == LOBE_SHEEN_VELVET || ray.lobe == LOBE_TOON);
         case 3: return float(ray.lobe == LOBE_REFRACT || ray.lobe == LOBE_REFLECT || ray.lobe == LOBE_COAT);
         case 5: return float(ray.lobe == LOBE_DIFFUSE || ray.lobe == LOBE_REFLECT || ray.lobe == LOBE_SHEEN_VELVET
             || ray.lobe == LOBE_TOON || ray.lobe == LOBE_COAT);
-        case 6: return float(ray.lobe == LOBE_REFRACT);
+        case 6: return float(ray.lobe == LOBE_REFRACT || ray.lobe == LOBE_DIFFUSE_TRANSMISSION);
         case 8: return ray.length;
         case 12: return float(SH_U32(ray.depth) >> 16); // Its transparent passes, above its bounces
         default: return float(SH_U32(ray.depth) & 65535);

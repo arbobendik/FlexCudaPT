@@ -268,7 +268,7 @@ static __device__ __noinline__ void dlssGuide(const Scene& scene, unsigned i, bo
     float4* mirror = scene.mirrors + 2 * i;
     if (depth == 0)
         mirror[0] = make_float4(position.x, position.y, position.z, 0), mirror[1] = make_float4(dir.x, dir.y, dir.z, 0);
-    if (depth == 1 && lobe != LOBE_REFRACT && lobe != LOBE_NONE) { // None through a cutout
+    if (depth == 1 && lobe != LOBE_REFRACT && lobe != LOBE_DIFFUSE_TRANSMISSION && lobe != LOBE_NONE) { // None through a cutout
         const float3 at = make_float3(mirror[0].x, mirror[0].y, mirror[0].z);
         const float3 image = at + make_float3(mirror[1].x, mirror[1].y, mirror[1].z) * length(position - at);
         const uint3 size = make_uint3(scene.width, scene.height, 1);
