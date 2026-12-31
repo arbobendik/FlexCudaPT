@@ -15589,3 +15589,48 @@ def hair_bake_antipodal():
         assert abs(seen - 1) < 0.0015, ('hair bake antipodal', preferences.device, seen)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 hair_bake_antipodal()
+
+# Non-uniformly scaled and sheared Spot lights pack the tight enclosing world-space cone cosine into LightNode.cos_theta_o
+# so BDPT emits outer-cone caustics matching the equivalent unscaled cone and PT on OptiX and Vulkan
+def scaled_spot_cone():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene = opened('scaled spot cone', (0, 0, 0))
+    scene.flex_samples, scene.flex_denoise, scene.flex_restir, scene.flex_manifold = 64, False, False, False
+    scene.flex_light_paths, scene.flex_light_path_count = True, 8192
+    spot = bpy.data.lights.new('ssc spot', 'SPOT')
+    spot.energy, spot.spot_blend, spot.shadow_soft_size = 2000, 0, 0
+    lob = add(spot, (0, 0, 2))
+    mir = shape('ssc mirror', lambda bm: bmesh.ops.create_grid(bm, size=0.6), (1.1, 0, 0))
+    mir.inputs['Base Color'].default_value = (1, 1, 1, 1)
+    mir.inputs['Metallic'].default_value, mir.inputs['Roughness'].default_value = 1, 0
+    wall = shape('ssc wall', lambda bm: bmesh.ops.create_grid(bm, size=0.6), (2.2, 0, 2), (math.pi, 0, 0))
+    wall.inputs['Base Color'].default_value = (1, 1, 1, 1)
+    wall.inputs['Roughness'].default_value, wall.inputs['Specular IOR Level'].default_value = 1, 0
+    scene.camera = add(bpy.data.cameras.new('ssc cam'), (2.2, 0, 1), (math.pi, 0, 0))
+    scene.camera.data.angle = math.radians(22)
+    wide = 2 * math.atan(3 * math.tan(math.radians(15)))
+    # Narrow-scale float32 packing stays strictly below 1.0f so BDPT never divides by 1 - cos_theta_o == 0
+    narrow_packed = numpy.float32(flex.spot_cone(Matrix.Diagonal((1e-4, 1e-4, 1.0, 1.0)), math.radians(30)))
+    assert narrow_packed < numpy.float32(1.0) and float(numpy.float32(1.0) - narrow_packed) > 0, narrow_packed
+    # Cross-hemisphere shear encloses transformed boundary ray about exported float32 axis (near cos == 0)
+    shear_m = Matrix(((6.732050895690918, -2, 1, 0), (7.464101791381836, 10, 2, 0),
+        (10.196152687072754, -6, 3, 0), (0, 0, 0, 1)))
+    shear_s = 0.5235987901687622
+    h = shear_s / 2 - 1e-10
+    ray = numpy.array(shear_m.to_3x3() @ Vector((math.sin(h), 0, -math.cos(h))), 'f8')
+    ray = (ray / numpy.linalg.norm(ray)).astype('f4')
+    axis = (-numpy.array(shear_m.to_3x3().col[2].normalized(), 'f4'))
+    shear_packed = numpy.float32(flex.spot_cone(shear_m, shear_s))
+    assert float(numpy.dot(ray, axis)) >= float(shear_packed), (float(numpy.dot(ray, axis)), float(shear_packed))
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        spot.spot_size, lob.scale = wide, (1, 1, 1)
+        ctrl = render(size=16)[..., 0].mean()
+        spot.spot_size, lob.scale = math.radians(30), (3, 3, 1)
+        scaled = render(size=16)[..., 0].mean()
+        spot.spot_size, lob.scale = math.radians(30), (1, 1, 1)
+        narrow = render(size=16)[..., 0].mean()
+        assert ctrl > 1.0 and math.isclose(scaled, ctrl, rel_tol=0.05) and narrow < 1e-4, (
+            'scaled spot cone', preferences.device, scaled, ctrl, narrow)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+scaled_spot_cone()
