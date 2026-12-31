@@ -15348,3 +15348,41 @@ def rough_metal_low():
             assert abs(seen / due - 1) < 0.1, ('rough metal low', preferences.device, rough, seen, due)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 rough_metal_low()
+
+# Denoised, dispersive glass keeps the raw picture's light by channel within 0.5 % over the same scene without
+# dispersion, across four sizes on OptiX (mean error under 0.25 %), without clipping out-of-gamut spectral channels
+def denoised_parting():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene, preferences.device = opened('denoised parting', (0.1, 0.1, 0.1)), 'OPTIX'
+    scene.flex_samples, scene.flex_restir = 64, False
+    ball = shape('denoised ball', lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=64, v_segments=32, radius=1),
+        (0, 0, 0))
+    for name, value in (('Transmission Weight', 1), ('Roughness', 0), ('IOR', 1.5),
+            ('Transmission Dispersion Abbe Number', 5)):
+        ball.inputs[name].default_value = value
+    bpy.data.meshes['denoised ball'].shade_smooth()
+    for k in range(5):
+        bar = shape(f'denoised bar {k}', lambda bm: bmesh.ops.create_grid(bm, size=1), (k - 2, 0, -3))
+        bpy.data.objects[f'denoised bar {k}'].scale = 0.03, 6, 1
+        bar.inputs['Emission Color'].default_value, bar.inputs['Emission Strength'].default_value = (1, 1, 1, 1), 60
+    scene.camera = add(bpy.data.cameras.new('denoised parting'), (0, 0, 4))
+    scene.camera.data.angle, sizes, kept_light, below = 0.7, (252, 256, 260, 264), {}, {}
+    for scale in (1, 0):
+        ball.inputs['Transmission Dispersion Scale'].default_value = scale
+        for size in sizes:
+            scene.render.resolution_x = scene.render.resolution_y = size
+            raw, denoised = [render(size=size).astype('f8') for scene.flex_denoise in (False, True)]
+            assert numpy.isfinite(raw).all() and numpy.isfinite(denoised).all(), ('denoised parting', scale, size)
+            kept_light[scale, size] = denoised.mean((0, 1)) / raw.mean((0, 1))
+            below[scale, size] = numpy.maximum(-raw, 0).sum((0, 1)) / raw.sum((0, 1))
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+    off = numpy.array([kept_light[1, size] - kept_light[0, size] for size in sizes])
+    error = off.std(0, ddof=1) / len(sizes) ** 0.5
+    parted, plain = (numpy.mean([below[scale, size] for size in sizes], 0) for scale in (1, 0))
+    print('DENOISED PARTING raw below 0', parted, 'plain', plain, 'off', off.mean(0), '+-', error, flush=True)
+    assert (parted > 0.005).any() and not plain.any() and (error < 0.0025).all(), ('denoised parting not judged',
+        parted, plain, error)
+    assert (abs(off.mean(0)) < 0.005).all(), ('denoised parting', off.mean(0), error)
+denoised_parting()
+

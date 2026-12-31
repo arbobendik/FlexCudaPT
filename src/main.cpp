@@ -1101,6 +1101,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     CHECK(cuModuleGetFunction(&gather, gatherModule, "gather"));
     CHECK(cuModuleGetFunction(&folds, gatherModule, "fold"));
     CHECK(cuModuleGetFunction(&joins, gatherModule, "join"));
+    CUfunction wideGamut;
+    CHECK(cuModuleGetFunction(&wideGamut, gatherModule, "wideGamut"));
     CUdeviceptr gatherPartings; // Where it finds the partings' sums, none without dispersive glass
     CHECK(cuModuleGetGlobal(&gatherPartings, nullptr, gatherModule, "gatherPartings"));
     CHECK(cuModuleGetGlobal(&passScene, nullptr, gatherModule, "gatherScene"));
@@ -2438,12 +2440,23 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 .previousOutputInternalGuideLayer = image(guides[0], stride, OPTIX_PIXEL_FORMAT_INTERNAL_GUIDE_LAYER),
                 .outputInternalGuideLayer = image(guides[1], stride, OPTIX_PIXEL_FORMAT_INTERNAL_GUIDE_LAYER),
                 .flowTrustworthiness = image((CUdeviceptr)scene.trust, sizeof(float), OPTIX_PIXEL_FORMAT_FLOAT1)};
+#ifndef VK_VERSION_1_0
+            const auto convert = [&](CUdeviceptr src, CUdeviceptr dst, int inverse) {
+                const unsigned count = pixels;
+                void* arguments[] = {&src, &dst, (void*)&count, &inverse};
+                CHECK(cuLaunchKernel(wideGamut, (count + 255) / 256, 1, 1, 256, 1, 1, 0, nullptr, arguments, nullptr));
+            };
+            if (parted && view.settings.denoise < 3) convert((CUdeviceptr)scene.mean, (CUdeviceptr)scene.mean, 0);
+#endif
             if (view.settings.denoise < 3) CHECK(optixDenoiserInvoke(denoiser, nullptr, &params, state,
                 sizes.stateSizeInBytes, &guide, &layer, 1, 0, 0, scratch, sizes.withoutOverlapScratchSizeInBytes));
 #ifdef DLSS
             else dlssRun(upscaler, {(CUdeviceptr)scene.mean, (CUdeviceptr)scene.depth, (CUdeviceptr)scene.albedo,
                 (CUdeviceptr)scene.specular, (CUdeviceptr)scene.normal, (CUdeviceptr)scene.flow,
                 (CUdeviceptr)scene.specularFlow}, scene.jitter, result = upscaled, !history);
+#endif
+#ifndef VK_VERSION_1_0
+            if (parted && view.settings.denoise < 3) convert(denoised, result = (CUdeviceptr)scene.mean, 1);
 #endif
             // The frame denoised is the last one now
             std::swap(guides[0], guides[1]);

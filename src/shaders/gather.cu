@@ -51,6 +51,19 @@ extern "C" __global__ void join(const float4* sums, const float4* partings, cons
         share)), __fadd_rn(sum.z, __fmul_rn(own.z, share)), sum.w) : sum;
     if (clear) light[i].w = __fsub_rn(done, clear[i]);
 }
+// Linear sRGB <-> D65-preserving ACES AP0 so dispersive spectral light stays non-negative through OptiX's denoiser
+extern "C" __global__ void wideGamut(const float4* src, float4* dst, unsigned pixels, int inverse) {
+    const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= pixels) return;
+    const float4 c = src[i];
+    dst[i] = inverse
+        ? make_float4(2.55248311f * c.x - 1.12950991f * c.y - 0.42297321f * c.z,
+            -0.27734416f * c.x + 1.37826659f * c.y - 0.10092244f * c.z,
+            -0.01713105f * c.x - 0.14986114f * c.y + 1.16699219f * c.z, c.w)
+        : make_float4(0.43393163f * c.x + 0.37625240f * c.y + 0.18981598f * c.z,
+            0.08861840f * c.x + 0.80927531f * c.y + 0.10210629f * c.z,
+            0.01775004f * c.x + 0.10944762f * c.y + 0.87280234f * c.z, c.w);
+}
 // The view's running sums, n numbers, added to its whole ones and begun anew with what that addition rounded off; but its
 // first surface's depth, told once: each fourth number of the passes' plane, which begins at depths and ends at ends
 extern "C" __global__ void fold(float* sums, float* whole, size_t n, size_t depths, size_t ends) {
