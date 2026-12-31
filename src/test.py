@@ -9220,6 +9220,51 @@ def eyed():
             if wave_was is None: os.environ.pop('FLEX_WAVE', None)
             else: os.environ['FLEX_WAVE'] = wave_was
 eyed()
+# A plane colored by world position shows how far a final camera sees along either axis, and where each stereo eye
+# centers its picture. Compare to Cycles with non-square pixels, with an explicit sensor fit as well as Auto.
+def camera_pixel_aspect():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene = opened('camera pixel aspect', (0, 0, 0))
+    out, size = scene.render, 24
+    out.resolution_x = out.resolution_y = size
+    out.image_settings.views_format, out.image_settings.color_depth = 'INDIVIDUAL', '32'
+    scene.flex_samples, scene.flex_denoise, scene.flex_restir, scene.flex_light_paths = 16, False, False, False
+    scene.cycles.device, scene.cycles.samples, scene.cycles.use_denoising = 'CPU', 1, False
+    scene.cycles.use_adaptive_sampling, scene.cycles.pixel_filter_type, scene.cycles.filter_width = False, 'BOX', 0.01
+    tree = shape('camera frame', lambda bm: bmesh.ops.create_grid(bm, size=4), (0, 0, 0)).id_data
+    light = tree.nodes.new('ShaderNodeEmission')
+    place = tree.nodes.new('ShaderNodeNewGeometry').outputs['Position']
+    tree.links.new(operated('ADD', place, (4, 4, 0), vector=True, tree=tree), light.inputs[0])
+    tree.links.new(light.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+    scene.camera = add(bpy.data.cameras.new('camera frame'), (0, 0, 4))
+    lens = scene.camera.data
+    lens.shift_x, lens.ortho_scale = 0.1, 3
+    stereo = lens.stereo
+    stereo.convergence_mode, stereo.interocular_distance, stereo.convergence_distance = 'OFFAXIS', 0.5, 2
+    def frame(engine):
+        out.engine = engine
+        bpy.ops.render.render(scene=scene.name, write_still=True)
+        rows = []
+        for side in ('_L', '_R') if out.use_multiview else ('',):
+            image = bpy.data.images.load(out.filepath.replace('.exr', side + '.exr'))
+            pixels = numpy.array(image.pixels).reshape(size, size, 4)
+            bpy.data.images.remove(image)
+            rows.extend((pixels[..., 0].mean(0), pixels[..., 1].mean(1)))
+        return numpy.array(rows)
+    cases = [(kind, fit, x, y, False) for kind in ('PERSP', 'ORTHO') for fit in ('AUTO', 'VERTICAL')
+        for x, y in ((2, 1), (1, 2))] + [('PERSP', 'AUTO', 1, 2, True)]
+    for kind, fit, x, y, eyes in cases:
+        lens.type, lens.sensor_fit = kind, fit
+        out.pixel_aspect_x, out.pixel_aspect_y, out.use_multiview = x, y, eyes
+        due = frame('CYCLES')
+        if eyes: assert abs((due[0] - due[2]).mean()) > 0.3, 'stereo reference has a shift'
+        for preferences.device in ('OPTIX', 'VULKAN'):
+            seen = frame('FLEX')
+            assert numpy.allclose(seen, due, atol=0.035), ('camera pixel aspect', preferences.device, kind, fit, x, y,
+                eyes, numpy.abs(seen - due).max())
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+camera_pixel_aspect()
 # Of a panorama whose eyes turn with the direction seen, spherical stereo, which Flex does not trace, the report names it
 scene.render.views_format, scene.camera = 'STEREO_3D', bpy.data.objects['eyes between']
 for scene.camera.data.type, spherical in (('PANO', True), ('PANO', False), ('PERSP', True)):
