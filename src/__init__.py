@@ -225,8 +225,8 @@ def rebuilt(mapping):
     mapping.update() if ordered else mapping.initialize()
     return mapping
 
-# Hosek and Wilkie's sky model: its RGB dataset (hosek_wilkie.LICENSE) by channel, ground albedo, turbidity, coefficient
-# and Bezier point over the cube root of the sun's elevation
+# Hosek and Wilkie's sky model: its XYZ dataset (hosek_wilkie.LICENSE), the one Cycles reads, by channel, ground albedo,
+# turbidity, coefficient and Bezier point over the cube root of the sun's elevation
 HOSEK_WILKIE = numpy.load(os.path.join(os.path.dirname(__file__), 'hosek_wilkie.npy'))
 
 # A Hosek-Wilkie sky node's radiance in scene linear as Blender's node, at the directions of an equirectangular image's
@@ -249,7 +249,8 @@ def sky(node, width=512, height=257):
     radiance = (1 + c[:, 0] * numpy.exp(c[:, 1] / (cos_theta + 0.01))) * (c[:, 2] + c[:, 3] * numpy.exp(c[:, 4] * gamma)
         + c[:, 5] * numpy.cos(gamma) ** 2 + c[:, 6] * (1 + numpy.cos(gamma) ** 2) / (1 + c[:, 8] ** 2 - 2 * c[:, 8]
         * numpy.cos(gamma)) ** 1.5 + c[:, 7] * numpy.sqrt(cos_theta)) * c[:, 9] * (2 * math.pi / 683)
-    return numpy.concatenate((radiance.transpose(1, 2, 0), numpy.ones((height, width, 1))), -1)
+    return numpy.concatenate((numpy.maximum(scene_linear(radiance.transpose(1, 2, 0)), 0), numpy.ones((height, width,
+        1))), -1)
 
 # Blender 5.3's Multiple Scattering sky (intern/sky/source/sky_multiple_scattering.cpp, MIT, by Fernando Garcia Linan
 # and the Blender Authors): its table of XYZ radiance off the sun's azimuth, at elevations l |l| pi / 2 of l = 2 v - 1,
