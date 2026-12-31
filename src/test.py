@@ -6067,9 +6067,9 @@ for device in ('OPTIX', 'VULKAN'):
     assert numpy.isfinite(bpy.data.images.load(scene.render.filepath).pixels[:]).all(), f'hidden lights {device}'
 preferences.device = device = 'OPTIX'
 
-# A Hosek-Wilkie sky seen straight up through a narrow lens holds the model's zenith radiance: (0.0112, 0.0230, 0.0441)
-# by the published formula at turbidity 2.9, ground albedo 0.3 and the sun 18.5 degrees up, as Blender's node scales it
-# (by 2 pi / 683), evaluated apart from Flex
+# A Hosek-Wilkie sky seen straight up through a narrow lens, and 45 degrees up away from the sun, holds the radiance of
+# the model's XYZ dataset there, the one Cycles reads, as Cycles 5.3.1 renders both views at turbidity 2.9, ground albedo
+# 0.3 and the sun 18.5 degrees up; its RGB dataset, a fit of its own, is 14 % less red at the zenith
 scene = new('sky texture', samples=16)
 dome = scene.world.node_tree.nodes.new('ShaderNodeTexSky')
 dome.sky_type, dome.turbidity, dome.ground_albedo, dome.sun_direction = 'HOSEK_WILKIE', 2.9, 0.3, (-0.946, 0.062, 0.318)
@@ -6078,7 +6078,10 @@ scene.camera = add(bpy.data.cameras.new('sky texture'), (0, 0, 0), (math.pi, 0, 
 scene.camera.data.angle = 0.01
 for device in ('OPTIX', 'VULKAN'):
     preferences.device = device
-    assert numpy.allclose(render().mean((0, 1)), (0.0112, 0.0230, 0.0441), rtol=0.02), ('zenith sky', device)
+    for turn, seen in (((math.pi / 2 + math.radians(45), 0, math.atan2(0.062, -0.946) + math.pi / 2), (0.02091, 0.03758,
+            0.06508)), ((math.pi, 0, 0), (0.01303, 0.02282, 0.04502))):
+        scene.camera.rotation_euler = turn
+        assert numpy.allclose(render().mean((0, 1)), seen, rtol=0.02), ('zenith sky', device, turn)
 preferences.device = device = 'OPTIX'
 # Through RGB curves, the sky's colour chain read as one table of it, the same: the curves at the zenith's colour, as
 # Blender's own curve evaluator takes them, the combined curve first
@@ -6089,29 +6092,28 @@ links.new(dome.outputs['Color'], curves.inputs['Color'])
 links.new(curves.outputs['Color'], scene.world.node_tree.nodes['Background'].inputs['Color'])
 curves.mapping.update()
 due = [curves.mapping.evaluate(curves.mapping.curves[c], curves.mapping.evaluate(curves.mapping.curves[3], value))
-    for c, value in enumerate((0.0112, 0.0230, 0.0441))]
+    for c, value in enumerate((0.01303, 0.02282, 0.04502))]
 for device in ('OPTIX', 'VULKAN'):
     preferences.device = device
     assert numpy.allclose(render().mean((0, 1)), due, rtol=0.02), ('folded sky', device, due)
 preferences.device = device = 'OPTIX'
 # Grazing the horizon, the same table: a view 0.1 degrees wide, 0.15 degrees up and 94 degrees from a sun 2 degrees up,
-# at turbidity 9 and ground albedo 0, holds the formula's mean over the view, (0.0027952, 0.0015028, 0.00047345),
-# evaluated apart from Flex
+# at turbidity 9 and ground albedo 0, holds Cycles' mean over the view, (0.0031177, 0.0013511, 0.00047211)
 links.new(dome.outputs['Color'], scene.world.node_tree.nodes['Background'].inputs['Color'])
 dome.turbidity, dome.ground_albedo, dome.sun_direction = 9, 0, (math.cos(math.radians(2)), 0, math.sin(math.radians(2)))
 scene.camera.rotation_euler = (math.pi / 2 + math.radians(0.15), 0, math.radians(4))
 scene.camera.data.sensor_width, scene.camera.data.lens = 1, 0.5 / math.tan(math.radians(0.05))
 for device in ('OPTIX', 'VULKAN'):
     preferences.device = device
-    assert numpy.allclose(render().mean((0, 1)), (0.0027952, 0.0015028, 0.00047345), rtol=0.02), ('grazing sky', device)
+    assert numpy.allclose(render().mean((0, 1)), (0.0031177, 0.0013511, 0.00047211), rtol=0.02), ('grazing sky', device)
 preferences.device = device = 'OPTIX'
 # Below the horizon, its zenith angle held at the horizon's and its angle to the sun the view's: 10 degrees down toward
-# the sun of the zenith's sky, (0.3154, 0.2863, 0.1828), not the horizon's below the sun
+# the sun of the zenith's sky, (0.3140, 0.2866, 0.1833), not the horizon's below the sun
 dome.turbidity, dome.ground_albedo, dome.sun_direction = 2.9, 0.3, (-0.946, 0.062, 0.318)
 scene.camera.rotation_euler = (math.pi / 2 - math.radians(10), 0, math.atan2(0.062, -0.946) - math.pi / 2)
 for device in ('OPTIX', 'VULKAN'):
     preferences.device = device
-    assert numpy.allclose(render().mean((0, 1)), (0.3154, 0.2863, 0.1828), rtol=0.05), ('sky below the horizon', device)
+    assert numpy.allclose(render().mean((0, 1)), (0.3140, 0.2866, 0.1833), rtol=0.05), ('sky below the horizon', device)
 preferences.device = device = 'OPTIX'
 # A value edited in a material whose emission is a folded sky chain pipes steps alone, the chain's table kept, as in a
 # material without one, where a table made anew would count as a new texture and export the scene anew; also after
