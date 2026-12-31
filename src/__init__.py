@@ -888,8 +888,9 @@ def summarize(expression, table, scales):
             if steep is not None and points is not None and not reads:
                 steep = steepest_by_noise(shaded(expression, numpy.zeros((128 * 65, 2)), cache, values))
             elif looked and steep is not None: steep = max(steep, steepness(operands[-1], name.startswith('ALPHA')))
-            if looked or name in HARD and (steep or 0) > 5.1:
-                tables = max(tables or 0, steepness(operands[-1], name.startswith('ALPHA')) if steep is None else 0)
+            if looked or name in HARD and (steep or 0) > 3.1:
+                tables = max(tables or 0, steepness(operands[-1], name.startswith('ALPHA')) if looked and steep is None
+                    else 6 if name in HARD else 0)
     table[id(expression)] = reads, affine, points, inputs, need, steep, tables, bent
     return table[id(expression)]
 
@@ -4808,6 +4809,14 @@ class Flex(bpy.types.RenderEngine):
             if any(variant[0] != 'BAKED' for variant in variants): return None
             for s in stepping: variants = [('SELECT', s, b, a) for a, b in zip(variants[::2], variants[1::2])]
             return variants[0]
+        SCALAR = ALIKE | {'NOISE', 'MODULO', 'SINE', 'COSINE', 'TANGENT', 'ARCSINE', 'ARCCOSINE', 'ARCTANGENT',
+            'ARCTAN2', 'SINH', 'COSH', 'TANH', 'ANIMATED'}
+        def scalar(x, seen):  # Whether all three channels of an expression are identical
+            if not isinstance(x, tuple): return len(set(triple(x))) == 1
+            if id(x) not in seen:
+                seen[id(x)] = x[0] in ('NOISE', 'DOT_PRODUCT') or x[0] in SCALAR and all(
+                    scalar(p, seen) for p in x[1:])
+            return seen[id(x)]
         def baking(expression, memo):  # A unit of math, ramps, noise and linear reads on the point inputs, costing two
             # reads, baked up to 4K and read at the UV: of generated points without reads over its object's UVs, as
             # fine as its frequencies need; of the UV alone over UV space as uv_domain() plans it, once for every object
@@ -4845,15 +4854,29 @@ class Flex(bpy.types.RenderEngine):
                     return expression  # Else as its operands are, but the alpha read an unassociation divides by
                 if live and not fine and not any(sharp(summaries[id(part)]) for part in expression[1:] if isinstance(
                         part, tuple)): memo = memo.setdefault('finer', {'fine': True})  # Steep by this step itself
+                elif live and not fine and expression[0] != 'UNASSOCIATE':
+                    finer, out = memo.setdefault('finer', {'fine': True}), [None] * len(expression[1:])
+                    for k, part in enumerate(expression[1:]):
+                        if isinstance(part, tuple) and sharp(summaries[id(part)]): out[k] = bake(part, memo)
+                    return (expression[0], *(finer[id(part)] if o is None and id(part) in finer else
+                        bake(part, memo) if o is None else o for o, part in zip(out, expression[1:])))
                 return (expression[0], *(bake(part, memo) for part in expression[1:])) \
                     if expression[0] != 'UNASSOCIATE' else (expression[0], bake(expression[1], memo), expression[2])
             point = ('DIVIDE', ('SUBTRACT', ('UV',), domain[0]), domain[1]) if domain else ('UV',)
+            # A fine scalar bake splits x = hi + lo across R and G of its RGBA16F texel so a hard cut stays exact
+            packed = fine and scalar(expression, {})
+            v = summaries.get('values', ({}, {}))[1].get(id(expression)) if packed else None
+            peak = float(abs(numpy.nan_to_num(v, posinf=0, neginf=0)).max()) if v is not None else 1.0
+            split = 2.0 ** min(max(9 - math.ceil(math.log2(max(peak, 1e-6))), -8), 14) if packed else 0.0
+            read_of = lambda unit: ('DOT_PRODUCT', ('BAKED', point, unit), numpy.array((1.0, 1.0, 0.0))) if packed \
+                else ('BAKED', point, unit)
             key = None if domain and domain[3] else tuple(numpy.r_[domain[0], domain[1]]) if domain else int(
-                current['triangles'][0]), expression_key(expression, keys), *(fine,)[:fine]
+                current['triangles'][0]), expression_key(expression, keys), *(('split', split) if packed else
+                (True,) if fine else ())
             lendings.setdefault(key, lent(key))
             if key in units:  # Baked over the same UVs,
                 current['made'] += [units[key]] * (key[0] is not None)  # its row the object's own unless repeating
-                return 'BAKED', point, units[key]
+                return read_of(units[key])
             t = current['uv'][:0 if domain else None] * size[0]  # Over UV space none: the bake pass takes every texel
             low, high = (numpy.clip((f(f(t[:, 0], t[:, 1]), t[:, 2]) + d) // 16, 0, size[0] // 16 - 1).astype(int)
                 for f, d in ((numpy.minimum, -1), (numpy.maximum, 1)))  # The 16 x 16 tiles of texels each triangle's
@@ -4865,6 +4888,11 @@ class Flex(bpy.types.RenderEngine):
             source = expression  # Over the UVs, as a read whose point it is sees through it to its mip level
             if domain:  # Over UV space the texels' own UVs, the bake pass baking texel by texel
                 expression = moved_to(expression, ('ADD', ('MULTIPLY', ('UV',), domain[1]), domain[0]), {})
+            if packed:
+                hi = 'MINIMUM', ('MAXIMUM', ('MULTIPLY', ('FLOOR', ('MULTIPLY', expression, split)), 1 / split),
+                    -65504.0), 65504.0
+                expression = 'SELECT', numpy.array((1.0, 0.0, 0.0)), hi, ('SELECT', numpy.array((0.0, 1.0, 0.0)),
+                    ('SUBTRACT', expression, hi), 0)
             # In an update of values the last export's unit, its steps and value again unless its expression changed or
             # what its tables hold, whose nodes its key names alone; its steps and hint among the bakes'
             ramps = [step[-1] for step in walked([expression]) if step[0] in READS and not isinstance(step[-1],
@@ -4893,7 +4921,7 @@ class Flex(bpy.types.RenderEngine):
                 numpy.array((*value, 1)))
             baked[0] += -(-size.prod() // 2)
             ops, hints = outer
-            return 'BAKED', point, units[key]
+            return read_of(units[key])
         # A Bump's heights as its height's gradient along its one point input, baked whole, at its shifted points, its
         # height at its own point no matter; where no gradient bakes, its height baked on its images' lattice, else all
         def bumped(normal, height, first, second, factors, memo):  # live, as a bake's texels differ none between points

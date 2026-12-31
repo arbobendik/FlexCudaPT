@@ -2327,9 +2327,7 @@ assert numpy.percentile(numpy.abs(render() - baked).max(-1), 99) < 0.0018, 'bake
 # A steep ramp looked up by a noise, or beside it, keeps its edge: baked, all but one point in a thousand, each a pixel
 # of one sample, render within 2 % of live, where main, which baked the two in one, had 62 off for a ramp over a
 # fiftieth of the noise's range and 43 for a Constant one. So does a gentle ramp behind math that makes the noise steep,
-# clamped or not, or that cuts it, told as times 0. One from 0 to 1 bakes with its noise as ever. OPEN, D203: of a noise
-# cut right at 0.5 Vulkan draws 1.25 points in a thousand off, main 47, past the mark of 1, which stays: told, not
-# asserted
+# clamped or not, or that cuts it, told as times 0. One from 0 to 1 bakes with its noise as ever.
 bpy.context.window.scene = ramped = new('ramped', 256, 1, (0, 0, 0))
 masked = plane('masked', 0, 0, 2)
 ramped.collection.objects.link(bpy.data.objects['masked']), scene.collection.objects.unlink(bpy.data.objects['masked'])
@@ -2355,10 +2353,37 @@ for low, high, kind, times, less, looked in ((0, 1, 'LINEAR', 1, 0, False), (0.4
     baked, points, flex.POINTS = render(ramped, 256), flex.POINTS, ()  # Live: no unit reads a point
     live, flex.POINTS = render(ramped, 256), points
     off = (numpy.abs(live - baked).max(-1) > 0.02 * live.max()).mean()
-    assert live.max() > 0.5 and (off < 0.001 or not times), ('steep ramp of a noise', low, high, kind, times, off)
-    if not times: print(f'D203 {"in the mark" if off < 0.001 else "OPEN"}: a noise greater than 0.5, points off by '
-        f'over 2 %: seen {1000 * off:.2f} in 1,000, due 0, mark 1')
-bpy.context.window.scene = scene
+    assert live.max() > 0.5 and off < 0.001, ('steep ramp of a noise', low, high, kind, times, off)
+# Hard cuts of a noise directly (Greater Than at 0.5 and 0.3, Less Than, Compare, Floor, Snap, Modulo, Fraction): one
+# fine bake each, under 1 point in 1,000 off by over 2 % on both OptiX and Vulkan
+bpy.context.window.scene = cuts = new('cuts', 768, 1, (0, 0, 0))
+cuts.camera = add(bpy.data.cameras.new('cuts_cam'), (0, 0, 1), into=cuts)
+cuts.camera.data.type, cuts.camera.data.ortho_scale = 'ORTHO', 6
+hard_ops = (('GREATER_THAN', 1, 0.5, 0), ('GREATER_THAN', 1, 0.3, 0), ('LESS_THAN', 1, 0.5, 0),
+    ('LESS_THAN', 1, 0.3, 0), ('COMPARE', 1, 0.5, 0.05), ('FLOOR', 4, 0, 0), ('SNAP', 1, 0.25, 0),
+    ('MODULO', 1, 0.25, 0), ('FRACT', 4, 0, 0))
+for k, (op, scale, b, c) in enumerate(hard_ops):
+    tile = plane(f'cut_{k}', -2 + 2 * (k % 3), -2 + 2 * (k // 3), 2)
+    cuts.collection.objects.link(bpy.data.objects[f'cut_{k}']), scene.collection.objects.unlink(bpy.data.objects[f'cut_{k}'])
+    tile.inputs['Base Color'].default_value, tile.inputs['Emission Strength'].default_value = (0, 0, 0, 1), 1
+    nt = tile.id_data
+    n, cut = nt.nodes.new('ShaderNodeTexNoise'), nt.nodes.new('ShaderNodeMath')
+    n.inputs['Scale'].default_value, cut.operation, cut.inputs[1].default_value, cut.inputs[2].default_value = 2, op, b, c
+    src = n.outputs['Fac']
+    if scale != 1:
+        mul = nt.nodes.new('ShaderNodeMath')
+        mul.operation, mul.inputs[1].default_value = 'MULTIPLY', scale
+        nt.links.new(src, mul.inputs[0]); src = mul.outputs[0]
+    nt.links.new(src, cut.inputs[0]), nt.links.new(cut.outputs[0], tile.inputs['Emission Color'])
+assert len(exported().placed) == 9, ('hard cuts single bake each', len(exported().placed))
+for preferences.device in ('OPTIX', 'VULKAN'):
+    baked, points, flex.POINTS = render(cuts, 768), flex.POINTS, ()
+    live, flex.POINTS = render(cuts, 768), points
+    for k, spec in enumerate(hard_ops):
+        ys, xs = slice((k // 3) * 256, (k // 3 + 1) * 256), slice((k % 3) * 256, (k % 3 + 1) * 256)
+        off = (numpy.abs(live[ys, xs] - baked[ys, xs]).max(-1) > 0.02 * live[ys, xs].max()).mean()
+        assert live[ys, xs].max() > 0.1 and off < 0.001, ('hard cut of a noise', preferences.device, spec, off)
+preferences.device, bpy.context.window.scene = device, scene
 # An image read at the generated point stays live beside the noise, affine in it, its alpha unread: baked over UVs and
 # read back, its texels would be interpolated twice
 links, product = edge.id_data.links, edge.id_data.nodes.new('ShaderNodeMix')
