@@ -2383,7 +2383,10 @@ NODES = {'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs
     # Along its direction, sky()'s rows, or scattered_sky()'s equirectangular image; other skies black
     'WAVELENGTH': wavelength,
     'HUE_SAT': lambda node, inputs, index: hue_saturation(*inputs),
-    'SEPARATE_COLOR': lambda node, inputs, index: ('DOT_PRODUCT', MODES[node.mode][0](inputs[0]), numpy.eye(3)[index]),
+    # HSL's Saturation is infinite where the largest and smallest channel add to 0 or 2, as Cycles has it, and zero times
+    # that no number: held to 1, the most a Hue and a Lightness are, for those two
+    'SEPARATE_COLOR': lambda node, inputs, index: ('DOT_PRODUCT', ('MINIMUM', MODES['HSL'][0](inputs[0]), 1)
+        if node.mode == 'HSL' and index != 1 else MODES[node.mode][0](inputs[0]), numpy.eye(3)[index]),
     'COMBINE_COLOR': lambda node, inputs, index: MODES[node.mode][1](NODES['COMBXYZ'](node, inputs, index)),
     'CURVE_RGB': curves, 'CURVE_VEC': curves, 'CURVE_FLOAT': curves,
     'MIX': blend, 'MAP_RANGE': map_range, 'CLAMP': lambda node, inputs, index: between(*inputs)
