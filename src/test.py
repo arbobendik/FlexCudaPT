@@ -15589,3 +15589,27 @@ def hair_bake_antipodal():
         assert abs(seen - 1) < 0.0015, ('hair bake antipodal', preferences.device, seen)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 hair_bake_antipodal()
+
+# Partial Transmission with a Specular IOR Level linked or not 0.5 splits dielectric and glass closures so that it scales
+# only the dielectric reflection before nonlinear Fresnel, matching Cycles at oblique angles; Specular Tint tints both
+# and splits none by itself, and a linked level below 0 is 0
+def principled_transmission_spec_level():
+    mat = bpy.data.materials.new('transmission spec level')
+    mat.use_nodes = True
+    p, out, links = (*(mat.node_tree.nodes[n] for n in ('Principled BSDF', 'Material Output')), mat.node_tree.links)
+    parts = lambda: flex.weighed(flex.closures(out.inputs['Surface']))
+    p.inputs['IOR'].default_value, p.inputs['Transmission Weight'].default_value = 1.5, 0.5
+    assert len(parts()) == 1, 'default level single closure'
+    p.inputs['Specular Tint'].default_value = (1, 0, 0, 1)
+    assert len(parts()) == 1, 'tinted default level single closure'
+    p.inputs['Specular IOR Level'].default_value = 0
+    value = mat.node_tree.nodes.new('ShaderNodeValue')
+    value.outputs[0].default_value = -0.5
+    for linked in (False, True):
+        if linked: links.new(value.outputs[0], p.inputs['Specular IOR Level'])
+        seen = parts()
+        assert len(seen) == 2 and all(numpy.allclose(flex.fold(weight), 0.5) and numpy.allclose(flex.fold(part[5]), glass)
+            and numpy.allclose(flex.fold(part[8]), glass) and part[7][0] == 'SPECULAR' and numpy.allclose(part[7][1],
+            (1, 0, 0)) for (weight, part, _), glass in zip(seen, (0, 1))), ('split specular level', linked, seen)
+    bpy.data.materials.remove(mat)
+principled_transmission_spec_level()
