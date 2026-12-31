@@ -6029,7 +6029,8 @@ class Flex(bpy.types.RenderEngine):
     def viewer(self, depsgraph):
         render, camera = depsgraph.scene.render, self.camera_override
         x, y = render.resolution_x, render.resolution_y
-        projection = camera.calc_matrix_camera(depsgraph, x=x, y=y)
+        projection = camera.calc_matrix_camera(depsgraph, x=x, y=y, scale_x=render.pixel_aspect_x,
+            scale_y=render.pixel_aspect_y)
         if camera.type != 'CAMERA': return camera.matrix_world.normalized(), projection, camera  # No eyes apart
         fit, aspect = camera.data.sensor_fit, y * render.pixel_aspect_y / (x * render.pixel_aspect_x)
         side = 1 if fit == 'HORIZONTAL' or fit == 'AUTO' and aspect <= 1 else aspect  # What shifts are shares of
@@ -6067,9 +6068,10 @@ class Flex(bpy.types.RenderEngine):
         self.start(telling(depsgraph, []) if k else depsgraph, kept or bool(shutter))
         def viewed():
             if view: return *(own or self.viewer(depsgraph)[:2]), self.camera_override
-            evaluated = scene.camera.evaluated_get(depsgraph)
+            evaluated, render = scene.camera.evaluated_get(depsgraph), scene.render
             return *(own or (evaluated.matrix_world.normalized(), evaluated.calc_matrix_camera(depsgraph,
-                x=scene.render.resolution_x, y=scene.render.resolution_y))), evaluated
+                x=render.resolution_x, y=render.resolution_y, scale_x=render.pixel_aspect_x,
+                scale_y=render.pixel_aspect_y))), evaluated
         own = None
         if shutter:  # Objects and their data, and the camera, whose own motion blur is off
             self.still = {part for ob in scene.objects if not ob.cycles.use_motion_blur for part in (ob, ob.data)}
