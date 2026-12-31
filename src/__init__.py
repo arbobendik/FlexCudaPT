@@ -3399,7 +3399,7 @@ def resolve(socket, groups=()):
         # A coat follows as the surface of a clear dielectric covering by its weight, emitting nothing of its own
         if nonzero(weight):
             value.append([get('Coat Normal'), get('Coat Tint'), 0, get('Coat Roughness'), 0, 1, get('Coat IOR'), 1, 1,
-                ('MULTIPLY', weight, alpha)])
+                weight])
         # Its wavelengths spread by k = Scale / Abbe where it transmits, marked, after a coat, or none, and a hair,
         # velvet and toon of none; none of an Abbe number of 0 or below
         dispersion = principled and fold(('DIVIDE', between(get('Transmission Dispersion Scale'), 0, 1),
