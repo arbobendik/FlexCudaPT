@@ -639,14 +639,14 @@ static __device__ float4 fcptMajorantCells(unsigned filling, float3 p) {
     const Scene& scene = hookScene();
     const Instance& filled = scene.instances[owner(scene, filling)];
     if (filled.cells == NONE) return make_float4(0, 0, 0, 0);
-    const float *cells = scene.cells + filled.cells, *space = filled.texspace, n = MAJORANT_CELLS;
+    const float *cells = scene.cells + filled.cells, *space = filled.texspace, n = cells[6];
     const float3 o = transform(scene, p, 3, filled.info);
     return make_float4(((o.x - space[0]) / (2 * space[3]) + 0.5f - cells[0]) / (cells[3] - cells[0]) * n,
         ((o.y - space[1]) / (2 * space[4]) + 0.5f - cells[1]) / (cells[4] - cells[1]) * n,
         ((o.z - space[2]) / (2 * space[5]) + 0.5f - cells[2]) / (cells[5] - cells[2]) * n, n);
 }
 static __device__ float fcptMajorantCell(unsigned filling, unsigned cell) {
-    return hookScene().cells[hookScene().instances[owner(hookScene(), filling)].cells + 6 + cell];
+    return hookScene().cells[hookScene().instances[owner(hookScene(), filling)].cells + 7 + cell];
 }
 // Whether varying media are compiled in: the renderer's own constant, which folds the walk's code for them
 static __device__ __forceinline__ bool fcptVaryingUsed() { return used(MEDIUM); }
