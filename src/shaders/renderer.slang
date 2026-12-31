@@ -1383,6 +1383,24 @@ float3 occluding(float3 toward, Surface surface) {
     }
     return true;
 }
+// Light a hit passes for the Depth pass, as renderer.cu's depthPass and depthThrough
+[ForceInline] float3 depthPass(float3 toward, Surface surface, bool clear) {
+    return select(float3(1 - surface.coverage), occluding(toward, surface), clear);
+}
+[ForceInline] float3 depthThrough(Scene* scene, Hit hit, float3 n, float3 toward, Ray ray, bool clear) {
+    const uint program = scene.materials[key(scene, hit)].program;
+    if (used(CLOSURES) && (scene.ops[program].code & CODE) == CLOSURES) {
+        float3 through = float3(0);
+        for (uint k = 0; k < asuint(scene.ops[program].value.z); ++k) {
+            const Op closure = scene.ops[program + k];
+            const float weight = max(closureWeight(scene, hit, n, toward, ray, asuint(closure.value.y)), 0.0f);
+            if (weight > 0) through += depthPass(toward, shade(scene, hit.instance, hit.triangle, hit.uv.x,
+                hit.uv.y, n, toward, ray, false, asuint(closure.value.x)), (closure.code & CLEAR_CLOSURE) != 0) * weight;
+        }
+        return through;
+    }
+    return depthPass(toward, shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, ray), clear);
+}
 // A camera ray's Depth, as renderer.cu's depthOf
 float depthOf(Scene* scene, Domain dom) {
     const float3 dir = normalize(dom.x1 - dom.x0), forward = normalize(cross(scene.camera.y, scene.camera.x));
@@ -1395,9 +1413,7 @@ float depthOf(Scene* scene, Domain dom) {
         if (scene.threshold > 0 && (material.opaque & 1) == 0) {
             const float3 n = smoothNormal(scene, hit);
             const Ray ray = Ray(true, false, LOBE_NONE, 0, at);
-            float3 through;
-            if (!throughClosures(scene, hit, n, dir, ray, through)) through = occluding(dir, shade(scene, hit.instance,
-                hit.triangle, hit.uv.x, hit.uv.y, n, dir, ray));
+            const float3 through = depthThrough(scene, hit, n, dir, ray, (material.opaque & DEPTH_CLEAR) != 0);
             if (1 - (through.x + through.y + through.z) / 3 < scene.threshold) continue;
         }
         const float3 p = dom.x0 + dir * at - scene.camera.origin;

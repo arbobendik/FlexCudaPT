@@ -29,7 +29,7 @@ KIND_BOUNCES = 31  # The most of one kind the walk counts, from which on it limi
 # Operations of two operands whose step takes a constant one as its own value, flagged IMMEDIATE, and LEFT if the first
 IMMEDIATES = ('ADD', 'SUBTRACT', 'MULTIPLY', 'DOT_PRODUCT', 'MAXIMUM', 'LOGARITHM', 'DIVIDE', 'POWER', 'MINIMUM',
     'LESS_THAN', 'MODULO', 'ARCTAN2', 'CROSS_PRODUCT')
-CODE, IMMEDIATE, LEFT = 255, 1 << 31, 1 << 30
+CODE, CLEAR_CLOSURE, IMMEDIATE, LEFT = 255, 1 << 8, 1 << 31, 1 << 30
 # Of those, one whose operand is kept in a slot reads it there, flagged FROM, and FIRST if the first, its slot in bits 8
 # on; any step keeping its result in a slot, flagged KEEP, its slot in bits 13 on
 FROM, FIRST, KEEP = 1 << 29, 1 << 28, 1 << 27
@@ -763,7 +763,7 @@ SLOPES, SLOPE_SLOTS = 10, 4  # Values on the stack, and slots, it follows them t
 CASTER_BUMPINESS = 0
 # Marks of a material's faces: a caster of manifold sampling, one of a mapped or bumped normal, and glass whose bent
 # normal leaves its caustics to paths, which fog's aim at the sun through it
-CASTER, MAPPED, BENT = 64, 256, 32768
+CASTER, MAPPED, BENT, DEPTH_CLEAR = 64, 256, 32768, 524288
 READ_COSTS = {'IMAGE_LINEAR': 5, 'IMAGE_CUBIC': 17}  # Texel fetches of the reads a unit over UV space may take
 # Largest change of an expression of math on the point inputs per unit of one of them, as its derivative halfway along
 # all, the noises in it held (their frequencies count of their own); infinite unless it's a function of the inputs
@@ -3390,6 +3390,7 @@ def resolve(socket, groups=()):
             ('TRANSLUCENT', get('Color')) if node.type == 'BSDF_TRANSLUCENT' else 0, sheen,
             get('Roughness' if node.type == 'BSDF_SHEEN' else 'Sheen Roughness', 0.5), anisotropy,
             get('Anisotropic Rotation' if principled else 'Rotation'), get('Tangent')] + ([None, hair] if hair else [])
+        if node.type in ('BSDF_TRANSPARENT', 'BSDF_RAY_PORTAL'): SIDE['cleared'].add(id(value))
         if node.type == 'BSDF_SHEEN' and node.distribution == 'ASHIKHMIN':  # Its velvet, marked, after a hair of none
             value += [None, 0, ('VELVET', 1)]
         # A toon lobe marked by weight, Size and Smooth, the glossy's weight negative, after a hair and velvet of none
@@ -3711,17 +3712,22 @@ def weighed(closures):
     if (lone or len(closures) > 1) and any(some(('SUBTRACT', 1, alpha)) for *_, alpha in closures):
         clear = 0
         for weight, _, alpha in closures: clear = 'ADD', clear, ('MULTIPLY', weight, ('SUBTRACT', 1, alpha))
-        closures = [closure for closure in (*((('MULTIPLY', weight, alpha), [*part[:9], 1, *part[10:]], alpha)
-            for weight, part, alpha in closures), (clear, [('NORMAL',), 1, 0, 0, 0, 1, *BLACK[6:]], 0))
-            if some(closure[0])]
+        blank = [('NORMAL',), 1, 0, 0, 0, 1, *BLACK[6:]]
+        SIDE['cleared'].add(id(blank))
+        copied = []
+        for weight, part, alpha in closures:
+            row = [*part[:9], 1, *part[10:]]
+            if id(part) in SIDE['cleared']: SIDE['cleared'].add(id(row))
+            copied.append((('MULTIPLY', weight, alpha), row, alpha))
+        closures = [closure for closure in (*copied, (clear, blank, 0)) if some(closure[0])]
     if lone and len(closures) == 1: closures.append((('SUBTRACT', 1, closures[0][0]), BLACK, 1))
     return closures
 
 # Whether resolve() resolves a material's Volume socket, where volume shaders emit; what it reads by name;
 # the groups around the node it makes the value of; a thin sheet's weighted closures, as resolve() tells closures(); and
 # the length of the ray and the scene's frame
-SIDE = {'volume': False, 'reads': {}, 'groups': (), 'distance': 10, 'film': False, 'parts': None, 'length': RAY_LENGTH,
-    'frame': 0, 'world': None}
+SIDE = {'volume': False, 'reads': {}, 'groups': (), 'distance': 10, 'film': False, 'parts': None, 'cleared': set(),
+    'length': RAY_LENGTH, 'frame': 0, 'world': None}
 def endless(socket):  # A sun's or the world's surface, by rays without an end
     SIDE['length'] = FLT_MAX
     surface = resolve(socket)
@@ -3905,12 +3911,16 @@ def shade(material, program, filler=False):
     base, attribute = composed(surface)
     # Its closures, where its Mix and Add Shaders keep more than one of weight not 0: each one's surface and weight
     # programs first, which the CLOSURES steps starting its own program name, with their count
+    SIDE['cleared'] = set()
     mixed = weighed(closures(output.inputs['Surface']) if output and not filler else ())
     # Where shadow rays meet one closure alone, whole, and all others one, as by Is Shadow Ray, the row blended by those
     # weights is each one's for its rays: no mix, its normal the others', so that glass so mixed can cast caustics
     lone = lambda shadow: sorted(-1 if isinstance(weight, tuple) else float(triple(weight)[0]) for weight in (met(
         weight, shadow) for weight, *_ in mixed)) == [*[0] * (len(mixed) - 1), 1]
+    depth_clear = len(mixed) == 1 and id(mixed[0][1]) in SIDE['cleared']
     if len(mixed) > 1 and not any(len(part) > 20 and part[20] for _, part, _ in mixed) and lone(0) and lone(1):
+        depth_clear = any(id(part) in SIDE['cleared'] and (isinstance(w := met(weight, 0), tuple) or numpy.any(w))
+            for weight, part, _ in mixed)
         mixed, attribute[0] = (), met(attribute[0], 0)
     prefix, shut = [], True  # Shut: every closure opaque, a shadow ray then passing none of the mix
     # Under coats of a mean weight of 0.1 FlexKernels weighs a mix's metal as it does alone, by the facet drawn
@@ -3930,11 +3940,13 @@ def shade(material, program, filler=False):
         reads = [*parts, alpha]
         closure = program(program(parts, reads, emitted=False), reads, cut=False, mixed=viewed)
         shut = shut and bool(closure[2] & 1)
-        prefix.append((CODES['CLOSURES'], closure[1], program([*BLACK[:4], weight, *BLACK[5:]])[1], len(mixed)))
+        prefix.append((CODES['CLOSURES'] | (CLEAR_CLOSURE if id(part) in SIDE['cleared'] else 0), closure[1],
+            program([*BLACK[:4], weight, *BLACK[5:]])[1], len(mixed)))
     whole = attribute[:]  # Covering whole, its closures' Alphas in their weights
     if prefix and any(nonzero(fold(('SUBTRACT', 1, alpha))) for *_, alpha in mixed): whole[9] = 1
     # Cut first, so the bakes the cut makes come before the row
-    row = program(program(whole, attribute, emitted=False), attribute, cut=False, prefix=prefix, shut=shut)
+    row = program(program(whole, attribute, emitted=False), attribute, cut=False, prefix=prefix, shut=shut,
+        depth_clear=depth_clear)
     # Light sampling reads the emission alone, its colors associated as in the row's program
     return *row, program([*BLACK[:4], base[4], *BLACK[5:]], [*base, *volume])[1]
 
@@ -4715,7 +4727,8 @@ class Flex(bpy.types.RenderEngine):
             return 'BUMP', bake(normal, memo), height, first, second, bake(factors, memo)
         # Counted, then emitted keeping what it uses again, its colors associated as in the surface reads, its units
         manifold = getattr(self, 'manifold', 0)  # Bound as a plain int so program()'s closure never keeps self alive
-        def program(surface, reads=None, cut=not moved, emitted=True, prefix=(), shut=True, mixed=False):  # baked, but
+        def program(surface, reads=None, cut=not moved, emitted=True, prefix=(), shut=True, mixed=False,
+                depth_clear=False):  # baked, but
             # in an update of moves: its bakes the last's; with emitted false only cut; prefix the steps it starts with,
             # shut where its closures are all opaque; mixed one of a mix, whose metal FlexKernels weighs by the view
             surface = [skied(attribute, memo) for memo in [{}] for attribute in surface]  # Skies' chains read once
@@ -4834,7 +4847,7 @@ class Flex(bpy.types.RenderEngine):
             told = any(op[0] & CODE == CODES['LIGHT_PATH'] and push[1] == SHADOW_RAY for at in (first, *(k for step in
                 prefix for k in step[1:3])) for push, op in zip(steps(at), steps(at)[1:]))
             return hints[first], first, int(opaque) | (CASTER * int(caster)) | (128 * int(solid)) | (
-                MAPPED * int(sloped)) | (512 * int(told)) | (BENT * int(spare))
+                MAPPED * int(sloped)) | (512 * int(told)) | (BENT * int(spare)) | (DEPTH_CLEAR * int(depth_clear))
         aimed = {}  # The IOR of each glass whose bent normal leaves its caustics to paths, by its first step
         rows = {None: program(GRAY)}  # Rows of the surface each material renders; an empty slot renders gray
         subsurface = set()  # Materials whose subsurface scattering asked for their object's closedness: on open objects

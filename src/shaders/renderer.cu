@@ -1621,6 +1621,27 @@ static __device__ __noinline__ float3 throughApart(const Scene& scene, Hit hit, 
     surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, ray);
     return throughLayer(scene, hit, n, toward, ray, surface);
 }
+// Light a hit passes for the Depth pass: transparent/portal closures by occluding(), any other by 1 - coverage
+__device__ __forceinline__ float3 depthPass(float3 toward, const Surface& surface, bool clear) {
+    return clear ? occluding(toward, surface)
+        : make_float3(1 - surface.coverage, 1 - surface.coverage, 1 - surface.coverage);
+}
+static __device__ __noinline__ float3 depthThrough(const Scene& scene, Hit hit, float3 n, float3 toward, const Ray& ray,
+    bool clear) {
+    const Op* table = scene.ops + scene.materials[key(scene, hit)].program;
+    if (used(CLOSURES) && (table->code & CODE) == CLOSURES) {
+        float3 through = make_float3(0, 0, 0);
+        for (unsigned k = 0; k < table->height; ++k) {
+            const float weight = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, ray,
+                false, table[k].width).emissive.x;
+            if (weight > 0)
+                through = through + depthPass(toward, shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y,
+                    n, toward, ray, false, table[k].texel), (table[k].code & CLEAR_CLOSURE) != 0) * weight;
+        }
+        return through;
+    }
+    return depthPass(toward, shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, ray), clear);
+}
 // A camera ray's Depth, as Blender tells it: of the first surface it meets whose alpha, 1 less the mean it passes of a
 // ray, is the view layer's threshold or more, any where that is 0, past volumes' own faces; along the view, a
 // panorama's from the camera; 0 where it meets none
@@ -1635,8 +1656,7 @@ static __device__ float depthOf(const Scene& scene, const Domain& dom) {
         if (scene.threshold > 0 && !(material.opaque & 1)) {
             const float3 n = smoothNormal(scene, hit);
             const Ray ray{true, false, LOBE_NONE, 0, at};
-            Surface surface;
-            const float3 through = throughApart(scene, hit, n, dir, ray, surface);
+            const float3 through = depthThrough(scene, hit, n, dir, ray, (material.opaque & DEPTH_CLEAR) != 0);
             if (1 - (through.x + through.y + through.z) / 3 < scene.threshold) continue;
         }
         const float3 p = dom.x0 + dir * at - scene.camera.origin;

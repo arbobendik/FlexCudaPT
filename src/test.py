@@ -14440,6 +14440,18 @@ def layered():
         assert abs(depth.min() - 4) < 0.02 and 5 < depth[depth < 1e9].max() < math.sqrt(16 + 18) + 0.01, ('panorama',
             preferences.device, depth.min())
         scene.camera.data.type, pane.location.z = 'PERSP', 1
+        # Opaque-alpha IOR 1.0 Glass stops Depth at the pane rather than punching through as a Transparent BSDF
+        ior1 = tree.nodes.new('ShaderNodeBsdfGlass')
+        ior1.inputs['IOR'].default_value, ior1.inputs['Roughness'].default_value = 1, 0
+        pane.hide_render, layer.pass_alpha_threshold = False, 0.5
+        tree.links.new(ior1.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+        assert numpy.allclose(told()['Depth.Z'][middle], 3, rtol=1e-4), ('ior1 glass depth', preferences.device)
+        tree.links.new(ior1.outputs[0], mix.inputs[2])
+        for mix.inputs[0].default_value, due in ((0.3, 4), (0.7, 3)):
+            tree.links.new(mix.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+            assert numpy.allclose(told()['Depth.Z'][middle], due, rtol=1e-4), ('ior1 mix depth', preferences.device,
+                due)
+        tree.links.new(glass.outputs[0], mix.inputs[2]), tree.nodes.remove(ior1)
     scene, preferences.device = kept, device
     bpy.context.window.scene = scene
 layered()

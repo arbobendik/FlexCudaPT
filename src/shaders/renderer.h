@@ -84,7 +84,7 @@ STEP_CODES { END, PUSH, UV, NORMAL, IMAGE, ALPHA, NORMAL_MAP, ADD, SUBTRACT, MUL
 struct Op { unsigned code; union { float3 value; struct { unsigned texel, width, height; }; }; };
 #endif
 // A step's code in its low byte; with IMMEDIATE an operation's second operand is its value, with LEFT its first
-constexpr unsigned CODE = 255, IMMEDIATE = 1u << 31, LEFT = 1u << 30;
+constexpr unsigned CODE = 255, CLEAR_CLOSURE = 1u << 8, IMMEDIATE = 1u << 31, LEFT = 1u << 30;
 // With FROM an operand, the first with FIRST, is read from the slot in bits 8 on; with KEEP the result is kept in the
 // slot in bits 13 on; with LAST it ends the normal of a caster whose normal is mapped
 constexpr unsigned FROM = 1u << 29, FIRST = 1u << 28, KEEP = 1u << 27, LAST = 1u << 26;
@@ -193,7 +193,8 @@ constexpr unsigned BLOCKERS = 4; // Visibility bit of instances whose every tria
 // Bits 10 to 13 of opaque mark an object hidden from diffuse, glossy, transmitted and volume scattered rays, whose
 // visibility bits, from KINDS on in that order, its instance lacks, having VEILS; bit 14 one of an open mesh,
 // which no ray starts within but in its volume; bits 16 and 17 split volume copies clearing VEILS or keeping VEILS alone
-constexpr unsigned VEIL = 1024, KINDS = 8, VEILS = 128, OPENED = 16384, UNVEILED = 65536, VEIL_ONLY = 131072;
+constexpr unsigned VEIL = 1024, KINDS = 8, VEILS = 128, OPENED = 16384, UNVEILED = 65536, VEIL_ONLY = 131072,
+    DEPTH_CLEAR = 524288;
 struct Material { float emitted; unsigned program, hidden, opaque, emission; };
 // Of the object a triangle is of, as Cycles' object info node tells: its location, color, pass index and its random
 // number, then its axes, which with its location transform it into the world
