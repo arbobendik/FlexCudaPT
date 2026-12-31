@@ -6592,6 +6592,7 @@ for name, kind, values, irradiance in (('point', 'POINT', dict(shadow_soft_size=
         lambda length, k=k: 4 * length ** k * length ** 2 / (0.5 + length ** 2))) for k in range(3)),
         ('ies', 'AREA', dict(shape='DISK', size=1, use_nodes=True), disk(math.pi / 2) * 3),
         ('profiled', 'POINT', dict(shadow_soft_size=0, use_nodes=True), point),
+        ('type b', 'POINT', dict(shadow_soft_size=0, use_nodes=True), point),
         ('turned lobe', 'POINT', dict(shadow_soft_size=0, use_nodes=True), point),
         ('blackbody', 'AREA', dict(shape='DISK', size=1, use_nodes=True), disk(math.pi / 2,
         lambda length: 20 * length ** 2 * length ** 2 / (1 + length ** 2))),
@@ -6634,7 +6635,7 @@ for name, kind, values, irradiance in (('point', 'POINT', dict(shadow_soft_size=
             -2))).reshape(3, -1)
         lights[name] = lights[name][0], (point * numpy.maximum(-turned[2].reshape(x.shape) / (2 * d), 0))[..., None] \
             * numpy.ones(3)
-    if name in ('ies', 'profiled'):
+    if name in ('ies', 'profiled', 'type b'):
         (ies := light.node_tree.nodes.new('ShaderNodeTexIES')).inputs['Strength'].default_value = 0.03
         light.node_tree.links.new(ies.outputs[0], light.node_tree.nodes['Emission'].inputs['Strength'])
     if name == 'profiled':  # Its candelas at its angles by 4 pi / 177.83 W/sr each, cubic between, toward each pixel in
@@ -6655,12 +6656,22 @@ for name, kind, values, irradiance in (('point', 'POINT', dict(shadow_soft_size=
             -2))).reshape(3, -1)
         shone = candelas(packed, (numpy.arctan2(turned[0], turned[1]) + math.pi).reshape(x.shape), numpy.arccos(2 / d))
         lights[name] = lights[name][0], (500 / (4 * math.pi) * 0.01 * shone * 2 / d ** 3)[..., None] * numpy.ones(3)
+    if name == 'type b':  # Mirror-symmetric Type B (unwrapped h in [0, 180]): right boundary clamps to c, not b
+        ies.mode, ies.inputs['Strength'].default_value = 'INTERNAL', 0.05
+        ies.ies = bpy.data.texts.new('type_b')
+        ies.ies.from_string('IESNA:LM-63-2002\nTILT=NONE\n1 1000 1 3 2 2 1 0 0 0\n1 1 100\n0 45 90\n0 90\n'
+            '100 100 0\n100 100 0\n')
+        packed = flex.profile(ies)
+        assert numpy.allclose(candelas(packed, numpy.radians([22.5, 157.5]), numpy.radians([45, 45])),
+            numpy.array([50, 50]) * 0.0706650768394, rtol=1e-5), 'ies type b boundary'
+        shone = candelas(packed, numpy.arctan2(x, y) + math.pi, numpy.arccos(2 / d))
+        lights[name] = lights[name][0], (500 / (4 * math.pi) * 0.05 * shone * 2 / d ** 3)[..., None] * numpy.ones(3)
 rings = lambda image: numpy.array([image[(rho >= k * 0.375) & (rho < k * 0.375 + 0.375)].mean(0) for k in range(11)])
 for device in ('OPTIX', 'VULKAN'):
     preferences.device = device
     for name, (ob, irradiance) in lights.items():
         for other, _ in lights.values(): other.hide_render = other != ob
-        cells = quadrants if name in ('profiled', 'turned lobe') else rings  # Rings, of lights shaped about z alone
+        cells = quadrants if name in ('profiled', 'type b', 'turned lobe') else rings  # Rings, of lights shaped about z alone
         measured, expected = (cells(image) for image in (render(), 0.8 / math.pi * irradiance))
         peak = expected.max()
         assert all(abs(measured[expected > 0.1 * peak] / expected[expected > 0.1 * peak] - 1) < 0.03), (name, device)
@@ -15492,3 +15503,89 @@ def denoised_parting():
         parted, plain, error)
     assert (abs(off.mean(0)) < 0.005).all(), ('denoised parting', off.mean(0), error)
 denoised_parting()
+
+# A lamp with Cast Shadow off still crosses medium exit faces when a receiver lies inside a Surface+Volume container,
+# while continuing to bypass opaque surface blockers (both outside and on the container itself), on OptiX and Vulkan
+def cast_shadow_off_medium():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene = opened('cast shadow off medium', (0, 0, 0))
+    scene.render.resolution_x = scene.render.resolution_y = 32
+    scene.flex_samples, scene.flex_restir, scene.flex_denoise = 16, False, False
+    scene.camera = add(bpy.data.cameras.new('cast shadow off medium'), (0, 0, 0.5))
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 0.4
+    floor = shape('csom floor', lambda bm: bmesh.ops.create_grid(bm, size=0.8), (0, 0, 0))
+    for name, value in (('Base Color', (1, 1, 1, 1)), ('Roughness', 1), ('Specular IOR Level', 0)):
+        floor.inputs[name].default_value = value
+    lamp = add(bpy.data.lights.new('csom lamp', 'POINT'), (0, 0, 8.5)).data
+    lamp.energy, lamp.shadow_soft_size = 4 * math.pi * math.pi * 8.5 ** 2, 0
+    box = shape('csom vol', lambda bm: bmesh.ops.create_cube(bm, size=2), (0, 0, 0.5)).id_data
+    nodes, links = box.nodes, box.links
+    nodes.clear()
+    out = nodes.new('ShaderNodeOutputMaterial')
+    clear, solid = nodes.new('ShaderNodeBsdfTransparent'), nodes.new('ShaderNodeBsdfDiffuse')
+    clear.inputs['Color'].default_value, solid.inputs['Color'].default_value = (1, 1, 1, 1), (0, 0, 0, 1)
+    vol = nodes.new('ShaderNodeVolumeAbsorption')
+    vol.inputs['Color'].default_value, vol.inputs['Density'].default_value = (0, 0, 0, 1), 1
+    links.new(vol.outputs[0], out.inputs['Volume'])
+    roof = shape('csom roof', lambda bm: bmesh.ops.create_grid(bm, size=4), (0, 0, 4))
+    roof.inputs['Base Color'].default_value = (0, 0, 0, 1)
+    roof_ob = bpy.data.objects['csom roof']
+    due = math.exp(-1.9)  # Camera clip_start 0.1 leaves 0.4 m camera path + 1.5 m shadow path inside volume
+    for opaque_shell, with_roof, cast, expected in ((False, False, True, due), (False, False, False, due),
+            (False, True, True, 0), (False, True, False, due), (True, False, True, 0), (True, False, False, due)):
+        links.new((solid if opaque_shell else clear).outputs[0], out.inputs['Surface'])
+        roof_ob.hide_render, lamp.use_shadow = not with_roof, cast
+        for preferences.device in ('OPTIX', 'VULKAN'):
+            seen = render(size=32).mean()
+            assert math.isclose(seen, expected, rel_tol=0.02, abs_tol=0.002), ('cast shadow off medium',
+                opaque_shell, with_roof, cast, preferences.device, seen, expected)
+    # Combined #438+#441: opaque blocker inside shadow-hidden volume-alone overlapping shadow-visible volume-alone
+    # must not suppress the enclosing-volume probe on a Cast Shadow off lamp
+    bpy.data.objects['csom vol'].hide_render, roof_ob.location, lamp.use_shadow = True, (0, 0, 1.5), False
+    for vname, size, loc, density, vis in (('csom outer', 4, (0, 0, 1), 0.5, True),
+            ('csom inner', 0.4, (0, 0, 0), 0.25, False)):
+        mat = shape(vname, lambda bm, s=size: bmesh.ops.create_cube(bm, size=s), loc).id_data
+        mat.nodes.clear()
+        vo, va = mat.nodes.new('ShaderNodeOutputMaterial'), mat.nodes.new('ShaderNodeVolumeAbsorption')
+        va.inputs['Color'].default_value, va.inputs['Density'].default_value = (0, 0, 0, 1), density
+        mat.links.new(va.outputs[0], vo.inputs['Volume'])
+        bpy.data.objects[vname].visible_shadow = vis
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        roof_ob.hide_render = True
+        clear_v = render(size=32).mean()
+        roof_ob.hide_render = False
+        blocked_v = render(size=32).mean()
+        assert math.isclose(blocked_v, clear_v, rel_tol=0.02, abs_tol=0.002) and blocked_v < 0.3, (
+            'cast shadow off overlapping volume probe', preferences.device, blocked_v, clear_v)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+cast_shadow_off_medium()
+
+# High radial roughness Chiang hair hits the azimuthal convolution reach cap np/2: counting the unique antipodal bin
+# once with its wrapped weight preserves unit mass (1.0000 instead of 1.00354) in a white furnace on OptiX and Vulkan
+def hair_bake_antipodal():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene = opened('hair bake antipodal', (1, 1, 1))
+    scene.flex_samples, scene.flex_denoise, scene.flex_restir = 4096, False, False
+    scene.camera = add(bpy.data.cameras.new('hair bake antipodal'), (0, -50, 0), (math.pi / 2, 0, 0))
+    scene.camera.data.type, scene.camera.data.ortho_scale, scene.camera.data.clip_end = 'ORTHO', 1, 200
+    strand = bpy.data.hair_curves.new('antipodal strand')
+    strand.add_curves([4])
+    strand.points.foreach_set('position', [c for z in range(4) for c in (0, 0, 20 * z - 30)])
+    (strand.attributes.get('radius') or strand.attributes.new('radius', 'FLOAT', 'POINT')).data.foreach_set('value',
+        [0.1] * 4)
+    mat = bpy.data.materials.new('antipodal strand')
+    nodes = mat.node_tree.nodes
+    fiber = nodes.new('ShaderNodeBsdfHairPrincipled')
+    fiber.model, fiber.parametrization, fiber.inputs['Color'].default_value = 'CHIANG', 'COLOR', (1, 1, 1, 1)
+    fiber.inputs['Coat'].default_value, fiber.inputs['Offset'].default_value = 0, 0
+    fiber.inputs['Roughness'].default_value = fiber.inputs['Radial Roughness'].default_value = 1
+    mat.node_tree.links.new(fiber.outputs[0], nodes['Material Output'].inputs['Surface'])
+    strand.materials.append(mat)
+    add(strand, (0, 0, 0))
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        seen = render(size=64)[8:56, 28:36].mean()
+        assert abs(seen - 1) < 0.0015, ('hair bake antipodal', preferences.device, seen)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+hair_bake_antipodal()
