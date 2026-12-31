@@ -992,15 +992,18 @@ def bounds(expression, boxes, memo):
         # reads past its faces)
         size = numpy.array(operands[1].size)
         values = operands[1].values.reshape(size[::-1])
-        def reach(point_low, point_high):
-            low = numpy.clip(numpy.floor(point_low * size - 0.5) - 1, -1, size).astype(int)
-            high = numpy.clip(numpy.ceil(point_high * size - 0.5) + 1, -1, size).astype(int)
-            near, far = numpy.clip(low, 0, size - 1), numpy.clip(high, 0, size - 1)
-            reached = values[near[2]:far[2] + 1, near[1]:far[1] + 1, near[0]:far[0] + 1].ravel()
-            if (low < 0).any() or (high > size - 1).any() or not reached.size: reached = numpy.append(reached, 0)
-            return reached.min(), reached.max()
         rows = numpy.broadcast_arrays(*parts[0])  # Of one cell, or a row each of many (majorant_cells())
-        reached = numpy.array([*map(reach, *map(numpy.atleast_2d, rows))])
+        low, high = map(numpy.atleast_2d, rows)
+        low = numpy.clip(numpy.floor(low * size - 0.5) - 1, -1, size).astype(int)
+        high = numpy.clip(numpy.ceil(high * size - 0.5) + 1, -1, size).astype(int)
+        near, far = numpy.clip(low, 0, size - 1), numpy.clip(high, 0, size - 1) + 1
+        past = (low < 0).any(1) | (high > size - 1).any(1) | (near >= far).any(1)
+        def reach(x, y, z, right, top, back):
+            reached = values[z:back, y:top, x:right]
+            return (reached.min(), reached.max()) if reached.size else (0, 0)
+        reached = numpy.array([reach(*row) for row in numpy.concatenate((near, far), 1).tolist()])
+        reached = numpy.where(past, (numpy.minimum(reached[:, 0], 0), numpy.maximum(reached[:, 1], 0)),
+            reached.T).T
         box = tuple(numpy.repeat(reached[:, k:k + 1], 3, -1).reshape(rows[0].shape) for k in (0, 1))
     elif name == 'IES':  # Cubic in each angle by weights of absolute sum at most 5 / 4, clamped at 0
         box = numpy.zeros(3), numpy.full(3, 25 / 16 * numpy.abs(table(operands[1])[1:]).max())
@@ -1028,8 +1031,8 @@ def bounds(expression, boxes, memo):
                 start = (0, 0) if e is a else bounds(e[2], boxes, memo)
                 box = numpy.maximum(box[0], start[0] + numpy.minimum(triple(d), 0) - near), numpy.minimum(box[1],
                     start[1] + numpy.maximum(triple(d), 0) + near)
-    elif name == 'MULTIPLY':  # Its factors; e times max(e, c)^a of the same e (c > 0, a >= -1 constants) rising in e,
-        # so bounded as that one function of e's box, not as two factors apart (a density's d^a scaling of its d)
+    elif name == 'MULTIPLY':  # Its factors; e times max(e, c)^a of the same e (c > 0, a >= -1 constants) and
+        # smoothstep / smootherstep polynomials of the same t in [0, 1] rising in it, so bounded as one function
         flat = lambda e: flat(e[1]) + flat(e[2]) if isinstance(e, tuple) and e[0] == 'MULTIPLY' else [e]
         factors, box = flat(expression), (numpy.ones(3), numpy.ones(3))
         keys = [expression_key(f) for f in factors]  # Of the factors not yet bounded; the same expression built
@@ -1040,6 +1043,25 @@ def bounds(expression, boxes, memo):
                         tuple not in map(type, (c, a)) and (triple(c) > 0).all() and (triple(a) >= -1).all():
                     keys[i] = keys[keys.index(expression_key(e))] = None
                     box = product(box, [numpy.maximum(x, triple(c)) ** triple(a) * x for x in bounds(e, boxes, memo)])
+                case ('SUBTRACT', c, ('MULTIPLY', e, d)) if keys[i] is not None and not isinstance(c, tuple) and \
+                        not isinstance(d, tuple) and alike(c, 3) and alike(d, 2) and (key := expression_key(e)) \
+                        is not None and len(slots := [j for j, k in enumerate(keys) if k == key]) >= 2:
+                    low, high = bounds(e, boxes, memo)
+                    if (low >= 0).all() and (high <= 1).all():
+                        keys[i] = keys[slots[0]] = keys[slots[1]] = None
+                        slack = 16 * 2 ** -24 * high * high  # Outward float32 roundoff; 0 when high == 0
+                        box = product(box, (numpy.maximum(0.0, low * low * (3 - 2 * low) - slack),
+                            high * high * (3 - 2 * high) + slack))
+                case ('ADD', ('MULTIPLY', a, ('SUBTRACT', ('MULTIPLY', b, c), d)), e) if keys[i] is not None and \
+                        not any(isinstance(v, tuple) for v in (c, d, e)) and alike(c, 6) and alike(d, 15) and \
+                        alike(e, 10) and (key := expression_key(a)) is not None and key == expression_key(b) and \
+                        len(slots := [j for j, k in enumerate(keys) if k == key]) >= 3:
+                    low, high = bounds(a, boxes, memo)
+                    if (low >= 0).all() and (high <= 1).all():
+                        keys[i] = keys[slots[0]] = keys[slots[1]] = keys[slots[2]] = None
+                        slack = 128 * 2 ** -24 * high ** 3  # Outward float32 roundoff; 0 when high == 0
+                        box = product(box, (numpy.maximum(0.0, low ** 3 * (low * (6 * low - 15) + 10) - slack),
+                            high ** 3 * (high * (6 * high - 15) + 10) + slack))
         for b in (bounds(f, boxes, memo) for f, k in zip(factors, keys) if k is not None): box = product(box, b)
         match operands:  # A projection of a, u (a . u) of a unit u, in (a -+ |a|) / 2
             case b, ('DIVIDE', ('DOT_PRODUCT', a, c), ('DOT_PRODUCT', d, _)) if b is c is d:
@@ -1100,12 +1122,10 @@ def bounds(expression, boxes, memo):
         box = tuple(numpy.repeat(v.sum(-1, keepdims=True), 3, -1) for v in (low, high))
     elif name in ('SINE', 'COSINE'):  # Its values at the ends and at the extrema between, two of which span [-1, 1]
         f, c = (numpy.sin, math.pi / 2) if name == 'SINE' else (numpy.cos, 0)
-        lows, highs = numpy.broadcast_arrays(*parts[0])
-        at = [f([low, high, *(c + k * math.pi for k in range(math.ceil((low - c) / math.pi),
-            math.floor((high - c) / math.pi) + 1)[:2])]) if high - low < 2 * math.pi else (-1, 1)
-            for low, high in zip(lows.ravel(), highs.ravel())]
-        box = numpy.array([min(v) for v in at]).reshape(lows.shape), numpy.array([max(v) for v in at]).reshape(
-            lows.shape)
+        low, high = parts[0]
+        first, last = numpy.ceil((low - c) / math.pi), numpy.floor((high - c) / math.pi)
+        within = hull(f(low), f(high), *(f(numpy.where(k <= last, c + k * math.pi, low)) for k in (first, first + 1)))
+        box = pick(high - low < 2 * math.pi, within, (-1, 1))
     elif name == 'DIVIDE':  # 0 by a divisor 0, next to which unbounded; a vector by its length within 1
         low, high = parts[1]
         none = (low <= 0) & (high >= 0)
@@ -1216,53 +1236,60 @@ def medium(material, boxes):
     # An extinction bounded to one gray value is the medium's own, constant, proven so by the bound's conservatism: the
     # renderer, told so by its sign, draws free flights from it exactly
     whole = boxes.get('WHOLE', boxes['POSITION'])  # A cell's: its volume's whole box
-    least = GLOW_COLLISIONS / numpy.linalg.norm(whole[1] - whole[0]) if nonzero(glow) else 0
-    def kind(low, high):
-        if numpy.all(low == high) and numpy.ptp(high) == 0 and high[0] > 0: return -float(high[0])
-        return max(float(high.max()), least, 0.0)
+    glow_box = bounds(glow, boxes, {}) if nonzero(glow) else None
+    least = numpy.where(((glow_box[0] != 0) | (glow_box[1] != 0)).any(-1), GLOW_COLLISIONS / numpy.linalg.norm(whole[1]
+        - whole[0]), 0.0) if glow_box is not None else 0.0
     low, high = numpy.broadcast_arrays(*box)  # Of one box, or a row each of many cells' (majorant_cells())
-    kinds = [*map(kind, *map(numpy.atleast_2d, (low, high)))]
-    return kinds[0] if low.ndim == 1 else numpy.array(kinds)
+    exact = (low == high).all(-1) & (high == high[..., :1]).all(-1) & (high[..., 0] > 0)
+    kinds = numpy.where(exact, -high[..., 0], numpy.maximum(high.max(-1), least))
+    return float(kinds) if kinds.ndim == 0 else kinds
 
 # Of a varying volume's materials over its box (as medium() takes it) and its object's matrix: the largest extinction
-# in each of MAJORANT_CELLS^3 cells of its generated box, x fastest, after that box's corners, which the renderer tracks
-# its volume under cell by cell; each cell's world box that of its corners, its emission's least collisions the whole's
-MAJORANT_CELLS = 16
-def majorant_cells(materials, boxes, matrix):
-    n, (olow, ohigh), (glow, ghigh) = MAJORANT_CELLS, boxes['OBJECT'], boxes['GENERATED']
-    corners, matrix, rows = numpy.array([(i & 1, i >> 1 & 1, i >> 2) for i in range(8)]), numpy.array(matrix), []
-    for z, y, x in numpy.ndindex(n, n, n):  # Each cell's boxes, a row each, x fastest
-        a, b = numpy.array((x, y, z)) / n, numpy.array((x + 1, y + 1, z + 1)) / n
-        low, high = olow + a * (ohigh - olow), olow + b * (ohigh - olow)
-        world = (matrix @ numpy.c_[low + corners * (high - low), numpy.ones(8)].T)[:3].T
-        rows.append((world.min(0), world.max(0), low, high, glow + a * (ghigh - glow), glow + b * (ghigh - glow)))
-    position_low, position_high, object_low, object_high, generated_low, generated_high = map(numpy.array, zip(*rows))
-    cell = {'POSITION': (position_low, position_high), 'OBJECT': (object_low, object_high), 'CELL': True,
-        'GENERATED': (generated_low, generated_high), 'WHOLE': boxes['POSITION']}
+# in each of MAJORANT_CELLS^3 cells of its generated box, x fastest, after that box's corners and their count per axis,
+# which the renderer tracks its volume under cell by cell; each cell's world box that of its corners, its emission's
+# least collisions the whole's. By twice as many per axis where these save tries of a collision enough for what they
+# add: a ray's mean way through a box of sides a, b, c is 4 V / S = 2 / (1 / a + 1 / b + 1 / c), on which it walks
+# as many cells as an axis has, and tries as many collisions as its cells' mean bound times that way
+MAJORANT_CELLS, CELL_TRIES = 16, 1 / 64  # The latter: what a cell more has to save
+def majorant_cells(materials, boxes, matrix, count=None):
+    n, (olow, ohigh), (glow, ghigh) = 2 * MAJORANT_CELLS, boxes['OBJECT'], boxes['GENERATED']
+    corners, matrix = numpy.array([(i & 1, i >> 1 & 1, i >> 2) for i in range(8)]), numpy.array(matrix)
+    at = numpy.indices((n, n, n))[::-1].reshape(3, -1).T  # Each cell's boxes, a row each, x fastest
+    (low, high), generated = (tuple(least + k / n * (most - least) for k in (at, at + 1)) for least, most in (
+        (olow, ohigh), (glow, ghigh)))
+    world = (low[:, None] + corners * (high - low)[:, None]) @ matrix[:3, :3].T + matrix[:3, 3]
+    cell = {'POSITION': (world.min(1), world.max(1)), 'OBJECT': (low, high), 'CELL': True, 'GENERATED': generated,
+        'WHOLE': boxes['POSITION']}
     # Every cell's at once, each material's expressions folded and bounded once over the rows
     cells = numpy.max([numpy.broadcast_to(numpy.abs(medium(m, cell)), n ** 3) for m in materials], 0)
-    return numpy.concatenate((glow, ghigh, cells)).astype('f')
+    coarse = cells.reshape((MAJORANT_CELLS, 2) * 3).max((1, 3, 5)).ravel()
+    way = 2 / (1 / numpy.maximum(numpy.linalg.norm(matrix[:3, :3], axis=0) * (ohigh - olow), 1e-9)).sum()
+    if count == MAJORANT_CELLS or count is None and (coarse.mean() - cells.mean()) * way <= CELL_TRIES * \
+            MAJORANT_CELLS: n, cells = MAJORANT_CELLS, coarse
+    return numpy.concatenate((glow, ghigh, (n,), cells)).astype('f')
 
 # Of the materials filling a volume, over its boxes and by its object's matrix: its largest extinction as medium() has
 # it, and its majorant cells, where it varies or stands alone
-def bounded(materials, boxes, matrix, alone=False):
+def bounded(materials, boxes, matrix, alone=False, count=None):
     kinds = [medium(material, boxes) for material in materials]
     if any(kinds):  # One varying, all are tracked under one bound: the constant ones' in it, as in cells
         kinds = [kind or medium(m, {**boxes, 'CELL': True}) for kind, m in zip(kinds, materials)]
     exact = kinds and kinds[0] < 0 and kinds.count(kinds[0]) == len(kinds)  # As all its volumes are, alike
     kind = kinds[0] if exact else max([0, *map(abs, kinds)])
-    if kind > 0: return kind, majorant_cells(materials, boxes, matrix)
+    if kind > 0: return kind, majorant_cells(materials, boxes, matrix, count)
     # A constant volume alone: its box's cells alike, which bound where it adds
-    return kind, numpy.concatenate((*boxes['GENERATED'], numpy.full(MAJORANT_CELLS ** 3, abs(kind))), dtype='f') \
+    n = count or MAJORANT_CELLS
+    return kind, numpy.concatenate((*boxes['GENERATED'], (n,), numpy.full(n ** 3, abs(kind))), dtype='f') \
         if alone else None
 
 # Whether a volume of a new bound is tracked rightly under the one it was piped with: where neither varies or one is
-# drawn exactly, the same alone; else where no cell reaches past its own, and not so far below that it slows the walk
+# drawn exactly, the same alone; else where it has as many cells and none reaches past its own, and not so far below
+# that it slows the walk
 BOUND_SLACK = 4
 def holds_bound(new, piped):
     (kind, cells), (most, walls) = new, piped
     return kind == most if min(kind, most) <= 0 else most <= BOUND_SLACK * kind and kind <= most and \
-        (cells <= walls).all()
+        len(cells) == len(walls) and (cells <= walls).all()
 
 # The box a world's fog of an extinction fills about the scene's, low to high: of the ends of rays out of that, along
 # each axis, a little aside of it, as a fog may vary by height, and over the sphere, whose steps each are a tenth longer
@@ -5177,7 +5204,7 @@ class Flex(bpy.types.RenderEngine):
                         for slot in x.material_slots):
                     filled, boxes, alone, piped = self.limits[i]
                     held_bound = holds_bound(bounded([slotted(ob)[k].material for k in filled], boxes,
-                        instance.matrix_world, alone), piped)
+                        instance.matrix_world, alone, int(piped[1][6]) if piped[1] is not None else None), piped)
                 current.clear(), GRIDS.clear()
                 if not held_bound: return self.start(depsgraph, keeping, frame)
                 continue
@@ -5486,7 +5513,7 @@ class Flex(bpy.types.RenderEngine):
             low, high = fog_box(thinned, low - margin, high + margin)
             boxes = dict.fromkeys(('POSITION', 'OBJECT', 'GENERATED'), (low, high))
             kind, cells = self.fog[1] if shaded and not stale(scene.world) else bounded([box], boxes,
-                Matrix.Identity(4))
+                Matrix.Identity(4), count=int(self.fog[1][1][6]) if shaded and self.fog[1][1] is not None else None)
             resized = shaded and self.fog[0] != (*low, *high)
             if resized and kind or shaded and not holds_bound((kind, cells), self.fog[1]):
                 return self.start(depsgraph, keeping, frame)

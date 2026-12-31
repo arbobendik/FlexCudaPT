@@ -425,6 +425,7 @@ def shade_at(e):
 a, b = ('SUBTRACT', ('MULTIPLY', P, 5), 2), ('ADD', ('MULTIPLY', module['vector'](*(('DOT_PRODUCT', P, eye[k])
     for k in (2, 0, 1))), 2), 0.7)
 axis, turn, made = numpy.array((0.6, 0, 0.8)), ('DOT_PRODUCT', P, eye[0]), module['COMPOSITES']
+s = module['clamp'](('ADD', ('MULTIPLY', P, 0.2), 0.7))
 for tag, e, share in (('multiply add', ('MULTIPLY_ADD', a, b, 0.5), 0), ('snap', ('SNAP', a, 0.7), 0), ('snap to a '
         'varying step', ('SNAP', a, b), 0.05), ('modulo', ('MODULO', a, 2), 0.01), ('modulo in a period', ('MODULO', P,
         3), 0), ('floored modulo', made['FLOORED_MODULO'](a, 0.7), 0.01), ('wrap', made['WRAP'](a, 2, -0.5), 0.01),
@@ -439,13 +440,24 @@ for tag, e, share in (('multiply add', ('MULTIPLY_ADD', a, b, 0.5), 0), ('snap',
         ('from hsl', ('HSL_TO_RGB', a), 0.05), ('length', made['LENGTH'](a), 0), ('normalized', made['NORMALIZE'](a),
         0.01), ('projected', made['PROJECT'](a, ('SUBTRACT', P, 0.5)), 0.3), ('clamped', module['clamp'](('DIVIDE', 0.1,
         ('SUBTRACT', P, 0.5))), 0), ('smooth maximum', made['SMOOTH_MAX'](a, numpy.zeros(3), 0.4), 0.03),
-        ('smooth minimum', made['SMOOTH_MIN'](numpy.ones(3), a, 0.4), 0.03)):
+        ('smooth minimum', made['SMOOTH_MIN'](numpy.ones(3), a, 0.4), 0.03),
+        ('smoothstep', ('ADD', 90, ('MULTIPLY', ('MULTIPLY', ('MULTIPLY', s, s), ('SUBTRACT', 3, ('MULTIPLY', s, 2))), -86)), 0.01),
+        ('smootherstep', ('ADD', 90, ('MULTIPLY', ('MULTIPLY', ('MULTIPLY', ('MULTIPLY', s, s), s), ('ADD', ('MULTIPLY', s,
+            ('SUBTRACT', ('MULTIPLY', s, 6), 15)), 10)), -86)), 0.01)):
     e, low, high = module['fold'](e), points.min(0), points.max(0)
     shaded, box = shade_at(e), module['bounds'](e, {'GENERATED': (low, high)}, {})
     assert (box[0] <= shaded + 1e-9).all() and (shaded <= box[1] + 1e-9).all(), ('step bounded', tag, box)
     assert box[1].max() <= shaded.max() + share * abs(shaded.max()) + 1e-6, ('step tight', tag, box, shaded.max())
     cells = module['bounds'](e, {'GENERATED': (numpy.array((low, high / 2)), numpy.array((high, high)))}, {})
     assert numpy.allclose([numpy.broadcast_to(v, (2, 3))[0] for v in cells], box), ('step in cells', tag, cells)
+# Float32 smootherstep can round above 1.0 (e.g. t = 0.9980646f); outward slack must enclose 1e6 * max(p(t) - 1, 0)
+tc = module['clamp'](P)
+ss_over = module['fold'](('MULTIPLY', 1e6, ('MAXIMUM', ('SUBTRACT', ('MULTIPLY', ('MULTIPLY', ('MULTIPLY', tc, tc), tc),
+    ('ADD', ('MULTIPLY', tc, ('SUBTRACT', ('MULTIPLY', tc, 6), 15)), 10)), 1), 0)))
+t32 = numpy.float32(0.9980645775794983)
+y32 = float(numpy.float32(1e6) * max(t32 * t32 * t32 * (t32 * (numpy.float32(6) * t32 - numpy.float32(15))
+    + numpy.float32(10)) - numpy.float32(1), numpy.float32(0)))
+assert module['bounds'](ss_over, {'GENERATED': (numpy.full(3, 0.99), numpy.ones(3))}, {})[1][0] >= y32
 # Where a float's rounding jumps, both sides hold: whole numbers' floors, powers by a whole exponent as computed, a
 # remainder of a large value, a period's end, a logarithm's base 1
 one, large = ('MULTIPLY', ('ADD', ('MULTIPLY', P, 0), 1), 1), ('MULTIPLY', P, 1e6)
@@ -2031,7 +2043,7 @@ data = bpy.data.meshes.new('mixed fog')
 bm = bmesh.new()
 bmesh.ops.create_cube(bm, size=2)
 bm.to_mesh(data)
-mixed.collection.objects.link(bpy.data.objects.new('mixed fog', data))
+mixed.collection.objects.link(filled := bpy.data.objects.new('mixed fog', data))
 data.polygons[0].material_index = 1
 fogs = []
 for name in ('mixed varying', 'mixed constant'):
@@ -2047,7 +2059,8 @@ for a, b in ((nodes.new('ShaderNodeTexCoord').outputs['Generated'], ramp.inputs[
 for surfaced in (True, False):
     if not surfaced:
         for tree in fogs: tree.nodes.remove(tree.nodes['Principled BSDF'])
-    for density in (5, 15):
+    for density, side in (5, 0.1), (5, 100), (15, 100):
+        filled.scale = [side / 2] * 3
         fogs[1].nodes['Volume Scatter'].inputs['Density'].default_value = density
         piped = exported().requests.getvalue()
         header = numpy.frombuffer(piped, 'I', count=11)
@@ -2056,10 +2069,47 @@ for surfaced in (True, False):
         majorant = numpy.frombuffer(piped, 'f', count=52 * header[9], offset=at)[49]  # The one instance's
         at += 208 * header[9] + 4 * 67 * header[8]  # Past the instances and the triangles' columns
         at += 4 + 64 * int(numpy.frombuffer(piped, 'I', count=1, offset=at)[0])  # the lights
-        cells = numpy.frombuffer(piped, 'f', count=16 ** 3, offset=at + 4 + 4 * 7)  # and a 0 and their box's corners
-        due = numpy.maximum(10 * (numpy.arange(16) + 1) / 16, density)  # The least each cell along x may hold
-        assert majorant >= max(10, density) and numpy.allclose(cells.reshape(-1, 16), due), ('mixed fog', surfaced,
+        at += 4 + 4 * 7  # and a 0 and their box's corners
+        n = int(numpy.frombuffer(piped, 'f', count=1, offset=at)[0])  # Their count per axis
+        # Twice as many where a ray's way through is long enough to save tries by them, as many as before if not
+        assert n == module['MAJORANT_CELLS'] * (2 if density < 10 and side > 1 else 1), ('cells', density, side, n)
+        cells = numpy.frombuffer(piped, 'f', count=n ** 3, offset=at + 4)
+        due = numpy.maximum(10 * (numpy.arange(n) + 1) / n, density)  # The least each cell along x may hold
+        assert majorant >= max(10, density) and numpy.allclose(cells.reshape(-1, n), due), ('mixed fog', surfaced,
             density, majorant, cells.min())
+# Per-cell glow floor: emission confined to x > 0.5 adds GLOW_COLLISIONS / diag only to cells where glow can exceed 0
+fogs[0].nodes['Volume Scatter'].inputs['Density'].default_value = 0
+for link in list(fogs[0].nodes['Volume Scatter'].inputs['Density'].links): fogs[0].links.remove(link)
+glow_node, sub_half, pos_half = (fogs[0].nodes.new(k) for k in ('ShaderNodeEmission', 'ShaderNodeMath', 'ShaderNodeMath'))
+sub_half.operation, sub_half.inputs[1].default_value = 'SUBTRACT', 0.5
+pos_half.operation, pos_half.inputs[1].default_value = 'MAXIMUM', 0.0
+for a, b in ((ramp.outputs['X'], sub_half.inputs[0]), (sub_half.outputs[0], pos_half.inputs[0]),
+        (pos_half.outputs[0], glow_node.inputs['Strength']), (glow_node.outputs[0], fogs[0].nodes['Material Output'].inputs['Volume'])):
+    fogs[0].links.new(a, b)
+data.polygons[0].material_index, filled.scale = 0, [1, 1, 1]
+piped = exported().requests.getvalue()
+header = numpy.frombuffer(piped, 'I', count=11)
+at = 44 + 16 * header[2] + tables(piped, 44 + 16 * header[2]) + 208 * header[9] + 4 * 67 * header[8]
+at += 4 + 64 * int(numpy.frombuffer(piped, 'I', count=1, offset=at)[0]) + 4 + 4 * 7
+n = int(numpy.frombuffer(piped, 'f', count=1, offset=at)[0])
+cells = numpy.frombuffer(piped, 'f', count=n ** 3, offset=at + 4).reshape(-1, n)
+assert (cells[:, :n // 2] == 0).all() and (cells[:, n // 2:] >= module['GLOW_COLLISIONS'] / math.sqrt(12) - 1e-4).all(), (
+    'per-cell glow floor', n, cells[:, :n // 2].max(), cells[:, n // 2:].min())
+# Negative-only emission (min(0, 0.5 - x)) with zero extinction must also retain the glow floor where nonzero
+sub_half.inputs[0].default_value = 0.5
+fogs[0].links.remove(sub_half.inputs[0].links[0])
+fogs[0].links.new(ramp.outputs['X'], sub_half.inputs[1])
+pos_half.operation = 'MINIMUM'
+piped = exported().requests.getvalue()
+header = numpy.frombuffer(piped, 'I', count=11)
+at = 44 + 16 * header[2] + tables(piped, 44 + 16 * header[2])
+majorant = numpy.frombuffer(piped, 'f', count=52 * header[9], offset=at)[49]
+at += 208 * header[9] + 4 * 67 * header[8] + 4 + 64 * int(numpy.frombuffer(piped, 'I', count=1, offset=at + 208 * header[9] + 4 * 67 * header[8])[0]) + 4 + 4 * 7
+n = int(numpy.frombuffer(piped, 'f', count=1, offset=at)[0])
+cells = numpy.frombuffer(piped, 'f', count=n ** 3, offset=at + 4).reshape(-1, n)
+assert majorant >= module['GLOW_COLLISIONS'] / math.sqrt(12) - 1e-4 and (cells[:, :n // 2] == 0).all() and (
+    cells[:, n // 2:] >= module['GLOW_COLLISIONS'] / math.sqrt(12) - 1e-4).all(), (
+    'negative-only glow floor', majorant, n, cells[:, :n // 2].max(), cells[:, n // 2:].min())
 bpy.context.window.scene = scene
 # A mesh of edges alone, no faces, has no corners to read: it exports, as no triangles
 (edges := bpy.data.meshes.new('edges alone')).from_pydata([(0, 0, 0), (1, 0, 0)], [(0, 1)], [])
@@ -14183,7 +14233,11 @@ def fog_bounds():
                 or flex.STEPS)), ('fog by steps', name, socket.name, given)
             (_, boxes, _, (least, cells)), = anew.limits.values()
             (_, held, _, (most, walls)), = exporter.limits.values()
-            assert abs(least) <= abs(most) and (cells is None or (cells <= walls).all()) and (kind is True
+            coarsen = lambda c: c[7:].reshape((int(c[6]) // 2, 2) * 3).max((1, 3, 5)).ravel()
+            covered = cells is None or (cells[:6] == walls[:6]).all() and (
+                (cells[7:] <= walls[7:]).all() if len(cells) == len(walls) else
+                (cells[7:] <= coarsen(walls)).all() if cells[6] < walls[6] else (coarsen(cells) <= walls[7:]).all())
+            assert abs(least) <= abs(most) and covered and (kind is True
                 or exporter.limits is piped), ('fog bound', name, socket.name, given, least, most)
             assert all(numpy.array_equal(boxes[key], held[key]) for key in boxes), ('fog box', name, socket.name, given)
         if name == 'gas': continue

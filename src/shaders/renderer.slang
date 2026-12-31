@@ -1850,12 +1850,13 @@ struct VkScene : IScene {
         const float3 o = transform(scene, p, 3, filled.info), low = float3(scene.cells[filled.cells],
             scene.cells[filled.cells + 1], scene.cells[filled.cells + 2]), high = float3(scene.cells[filled.cells + 3],
             scene.cells[filled.cells + 4], scene.cells[filled.cells + 5]);
+        const float n = scene.cells[filled.cells + 6];
         const float3 g = (o - float3(filled.texspace[0], filled.texspace[1], filled.texspace[2])) / (2 * float3(
             filled.texspace[3], filled.texspace[4], filled.texspace[5])) + 0.5f;
-        return float4((g - low) / (high - low) * MAJORANT_CELLS, MAJORANT_CELLS);
+        return float4((g - low) / (high - low) * n, n);
     }
     float majorantCell(uint filling, uint cell) {
-        return scene.cells[scene.instances[owner(scene, filling)].cells + 6 + cell];
+        return scene.cells[scene.instances[owner(scene, filling)].cells + 7 + cell];
     }
     // Whether varying media are compiled in
     bool varyingUsed() { return used(MEDIUM); }
