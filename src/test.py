@@ -1157,6 +1157,19 @@ for melanin, redness, roughness, spread.default_value, strand.default_value in (
         0.733, 1.924))) + (numpy.log(tint) / fit(x)) ** 2
     assert numpy.allclose(surface_of(hair)[1], numpy.exp(-2 * sigma)), ('hair by melanin', melanin,
         spread.default_value, strand.default_value, surface_of(hair)[1], numpy.exp(-2 * sigma))
+# Zero channels of a Melanin Tint absorb all, as Color's do, both constant and linked
+hair.inputs['Melanin'].default_value, hair.inputs['Melanin Redness'].default_value = 0, 0
+for zeroed in ((1, 0, 0, 1), (0, 0, 0, 1)):
+    hair.inputs['Tint'].default_value = zeroed
+    assert numpy.allclose(surface_of(hair)[1], zeroed[:3]), ('hair melanin zero tint', zeroed, surface_of(hair)[1])
+hair.inputs['Melanin'].default_value, hair.inputs['Tint'].default_value = 0.5, (1, 0, 0, 1)
+assert numpy.allclose(surface_of(hair)[1], (numpy.exp(-2 * -numpy.log(0.5) * 0.506), 0, 0)), ('hair melanin red tint',
+    surface_of(hair)[1])
+linked_tint, coord = nodes.new('ShaderNodeCombineColor'), nodes.new('ShaderNodeTexCoord')
+links.new(coord.outputs['Object'], linked_tint.inputs['Red'])
+links.new(linked_tint.outputs['Color'], hair.inputs['Tint'])
+assert flex.marks(surface_of(hair)[1], 'LESS_THAN'), ('hair melanin linked tint mask', surface_of(hair)[1])
+links.remove(hair.inputs['Tint'].links[0]), nodes.remove(linked_tint), nodes.remove(coord)
 # Its color and its tint alone absorb by the roughness as varied per strand, Huang's by its one: down to none here
 hair.inputs['Melanin'].default_value = 0
 for hair.model, name in (('HUANG', 'Roughness'), ('CHIANG', 'Radial Roughness')):

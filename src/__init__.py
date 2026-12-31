@@ -3286,7 +3286,8 @@ def resolve(socket, groups=()):
                 sigma = 'ADD', ('MULTIPLY', melanin, mix(numpy.array((0.506, 0.841, 1.653)),
                     numpy.array((0.343, 0.733, 1.924)), get('Melanin Redness'))), ('MULTIPLY', tint, tint)
             albedo, roughness = ('EXPONENT', ('MULTIPLY', sigma, -2)), 1
-            if form == 'COLOR': albedo = 'MULTIPLY', albedo, ('LESS_THAN', 0, get('Color'))  # A color of 0 absorbs all
+            if form in ('COLOR', 'MELANIN'):  # A color or tint of 0 absorbs all
+                albedo = 'MULTIPLY', albedo, ('LESS_THAN', 0, get('Color' if form == 'COLOR' else 'Tint'))
             if legacy: albedo, hair_tint = (0, get('Color')) if node.component == 'Reflection' else (albedo, 0)
             # Its table: roughness, radial roughness, offset, coat, IOR, Random Roughness, levels and lobe weights, at
             # their values unlinked; its strand's level by its random number, uniform in its square root
