@@ -3250,13 +3250,15 @@ def resolve(socket, groups=()):
         if node.type in ('MATH', 'MIX_RGB') and node.use_clamp or node.type == 'MIX' and node.clamp_result:
             value = clamp(value)
     else:  # Alpha covers a share of the shader, emitting by it; the rest passes rays straight through, as in Cycles
-        if node.type in ('HOLDOUT', 'LIGHT_ACCUMULATION'): skipped(node)
+        if node.type in ('HOLDOUT', 'LIGHT_ACCUMULATION', 'BSDF_RAY_PORTAL'): skipped(node)
         albedo, metallic, roughness, emissive, strength, transparency, ior, absorption, density, scatter = (get(source)
             if isinstance(source, str) else source for source in SHADERS.get(node.type, ('Color', 0, 1, 0, 0, 0, 1))
             + VOLUMES.get(node.type, (1, 0, 0)))
         if SIDE['film'] and node.type in ('BSDF_GLASS', 'BSDF_REFRACTION', 'BSDF_PRINCIPLED') and nonzero(transparency) \
                 and not nonzero(fold(('SUBTRACT', ior, 1))):  # A Transparent to the walk, where Blender's film stops at glass
             skipped(node, 'an IOR of 1, clear on a transparent film')
+        if node.type in ('BSDF_PRINCIPLED', 'BSDF_GLASS') and nonzero(get('Thin Film Thickness')):
+            skipped(node, 'Thin Film')
         if node.type in ('BSDF_TRANSPARENT', 'BSDF_RAY_PORTAL'):  # Crossed once per hit, tinted by its color there,
             albedo = 'MULTIPLY', albedo, albedo  # as Cycles: squared, a crossing at IOR 1 taking the albedo's root
         if node.type == 'BSDF_METALLIC' and node.fresnel_type == 'PHYSICAL_CONDUCTOR':  # Its reflectance at normal
@@ -3370,8 +3372,10 @@ def resolve(socket, groups=()):
         anisotropy = nonzero(anisotropy) and ('ANISOTROPIC', ('DIVIDE', ('MULTIPLY', glossy, ('SUBTRACT', 2,
             absolute(glossy))), -0.9) if node.type in ('BSDF_GLOSSY', 'BSDF_GLASS') else between(anisotropy, 0, 1)) or 0
         if node.type in VOLUMES:  # A volume's is its phase's Henyey-Greenstein asymmetry, short of ±1, where its
+            phase = getattr(node, 'phase', 'HENYEY_GREENSTEIN')
+            if phase != 'HENYEY_GREENSTEIN': skipped(node, phase)
             g = fold(between(get('Anisotropy', 0), -0.999, 0.999))  # density is 0 / 0; none at 0 nor of another phase
-            anisotropy = g if nonzero(g) and getattr(node, 'phase', 'HENYEY_GREENSTEIN') == 'HENYEY_GREENSTEIN' else 0
+            anisotropy = g if nonzero(g) and phase == 'HENYEY_GREENSTEIN' else 0
         # Transmitting and refracting by the share of the energy not metallic, as Cycles' shaders mix it. A volume
         # shader's Alpha is its Draine phase's α, which covers nothing
         alpha = 1 if hasattr(node, 'phase') else get('Alpha', 1)

@@ -572,6 +572,31 @@ unbent = "'Principled BSDF' (an IOR of 1, clear on a transparent film) of 'passi
 for pane['IOR'].default_value, passing.render.film_transparent, says in ((1.45, True, False), (1, True, True), (1,
         False, False)):
     assert (unbent in named('VIEWPORT')) == says, ('pane of IOR 1', module['SKIPPED'])
+# Non-HG volume phases, nonzero Thin Film Thickness (Principled/Glass) and Ray Portal BSDF are reported in SKIPPED
+pane['IOR'].default_value, passing.render.film_transparent = 1.45, False
+film_note = "'Principled BSDF' (Thin Film) of 'passing over'"
+for pane['Thin Film Thickness'].default_value, says in ((0, False), (400, True)):
+    assert (film_note in named('VIEWPORT')) == says, ('principled thin film', module['SKIPPED'])
+pane['Thin Film Thickness'].default_value = 0
+for kind, setup, expected in (
+    ('ShaderNodeBsdfGlass', lambda n: setattr(n.inputs['Thin Film Thickness'], 'default_value', 400),
+        "'Glass BSDF' (Thin Film) of 'passing over'"),
+    ('ShaderNodeBsdfRayPortal', lambda n: None, "'Ray Portal BSDF' of 'passing over'"),):
+    extra = matte.node_tree.nodes.new(kind)
+    setup(extra)
+    matte.node_tree.links.new(extra.outputs[0], matte.node_tree.nodes['Material Output'].inputs['Surface'])
+    assert expected in named('VIEWPORT'), (kind, module['SKIPPED'])
+    matte.node_tree.nodes.remove(extra)
+matte.node_tree.links.new(matte.node_tree.nodes['Principled BSDF'].outputs[0],
+    matte.node_tree.nodes['Material Output'].inputs['Surface'])
+for kind in ('ShaderNodeVolumeScatter', 'ShaderNodeVolumeCoefficients'):
+    vol = matte.node_tree.nodes.new(kind)
+    matte.node_tree.links.new(vol.outputs[0], matte.node_tree.nodes['Material Output'].inputs['Volume'])
+    for vol.phase, says in (('HENYEY_GREENSTEIN', False), ('DRAINE', True), ('MIE', True), ('FOURNIER_FORAND', True),
+            ('RAYLEIGH', True)):
+        assert (f"'{vol.name}' ({vol.phase}) of 'passing over'" in named('VIEWPORT')) == says, (kind, vol.phase,
+            module['SKIPPED'])
+    matte.node_tree.nodes.remove(vol)
 # A Sky Texture's sun and a world's volume, whose box and lamp are the export's own, no objects of Blender's, export
 for kind, input, node_input in (('ShaderNodeTexSky', 'Background', 'Color'), ('ShaderNodeVolumeScatter', 'World Output',
         'Volume')):
