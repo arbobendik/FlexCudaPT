@@ -1415,7 +1415,8 @@ float depthOf(Scene* scene, Domain dom) {
     inout uint2 filling, inout uint state, Ray ray, out float3 transmitted, uint skip = NONE, uint rays = SHADOWS,
     uint veils = 0) {
     const uint veil = PAST ? veils : 0; // Bits of opaque: past what has none of them
-    const uint mask = veil != 0 ? VEILS : rays;
+    const bool castless = !PAST && used(SHADOWLESS) && rays == 0;
+    const uint mask = veil != 0 ? VEILS : castless ? SHADOWS : rays;
     bool entered = false;
     float before = 0, at = 0, occluder, layers = 0; // Those passed, each a transparent pass to the next
     const bool shadow = (rays & ~SHADOWS) == 0; // Else a segment of SMS's, whose layers and volumes a path's ray meets
@@ -1424,12 +1425,13 @@ float depthOf(Scene* scene, Domain dom) {
     if (unlit_alone) filling.y = NONE;
     bool entered_alone = false;
     transmitted = float3(1, 1, 1);
+    if (castless && !used(DENSE)) return false;
     // First hit from the start, lifted off its surface, a hair vertex's segment skipped;
     // where it lets light through, an instance blocking all light past it blocks the ray before any medium is
     // tracked or layer shaded, else the layers start at it, whose distance is known: no ray more than finding it anew
     Hit first = traverse(scene, from, toward, left, at, skip, 0, mask);
-    if (first.triangle != NONE && (veil != 0 || (scene.materials[key(scene, first)].opaque & 1) == 0)) {
-        if (!used(VEILED) || mask == SHADOWS) { // Not where the ray passes what may block shadow rays
+    if (first.triangle != NONE && (veil != 0 || castless || (scene.materials[key(scene, first)].opaque & 1) == 0)) {
+        if (!castless && (!used(VEILED) || mask == SHADOWS)) { // Not where the ray passes what may block shadow rays
             RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
             query.TraceRayInline(RaytracingAccelerationStructure(scene.handle), RAY_FLAG_NONE, BLOCKERS,
                 RayDesc(from, at * (1 - 4.76837158203125e-7f), toward, left));
@@ -1448,7 +1450,7 @@ float depthOf(Scene* scene, Domain dom) {
             transmitted = transmitted * DIMMED(medium, filling, before, at);
             continue;
         }
-        if ((opaque & 1) != 0) return true;  // Shading it would pass nothing
+        if (!castless && (opaque & 1) != 0) return true;  // Shading it would pass nothing
         const bool leaves = dot(faceNormal(scene, hit), toward) > 0;
         // The first face of a body that hides from a path's rays and is left, never entered: the ray starts within it
         const bool within = veil != 0 && leaves && !entered;
@@ -1475,6 +1477,7 @@ float depthOf(Scene* scene, Domain dom) {
             continue;
         }
         transmitted = transmitted * DIMMED(medium, filling, before, at);
+        if (castless && !used(SUBSURFACE) && scene.instances[hit.instance].world != 1) continue;
         const float3 n = smoothNormal(scene, hit);
         const Ray shadowed = Ray(ray.camera && shadow, shadow, ray.lobe, ray.depth + 1 + (used(RAY_LENGTH)
             ? layers++ * 65536 : 0), occluder);
@@ -1486,9 +1489,9 @@ float depthOf(Scene* scene, Domain dom) {
             }
         }
         float3 through;
-        const bool mixed = throughClosures(scene, hit, n, toward, shadowed, through);
+        const bool mixed = !castless && throughClosures(scene, hit, n, toward, shadowed, through);
         const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed);
-        transmitted = transmitted * (mixed ? through : occluding(toward, surface));
+        if (!castless) transmitted = transmitted * (mixed ? through : occluding(toward, surface));
         if (encloses(scene, surface, hit.instance)) {
             medium = !leaves ? volume(surface) : veil != 0 ? NO_MEDIUM : outside(scene, hit, from + toward * at);
             filling.x = !leaves ? fills(scene, hit.instance, hit.triangle) : veil != 0 ? NONE : outsideFills(scene, hit);

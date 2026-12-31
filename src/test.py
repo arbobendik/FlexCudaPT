@@ -15458,3 +15458,42 @@ def denoised_parting():
         parted, plain, error)
     assert (abs(off.mean(0)) < 0.005).all(), ('denoised parting', off.mean(0), error)
 denoised_parting()
+
+# A lamp with Cast Shadow off still crosses medium exit faces when a receiver lies inside a Surface+Volume container,
+# while continuing to bypass opaque surface blockers (both outside and on the container itself), on OptiX and Vulkan
+def cast_shadow_off_medium():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene = opened('cast shadow off medium', (0, 0, 0))
+    scene.render.resolution_x = scene.render.resolution_y = 32
+    scene.flex_samples, scene.flex_restir, scene.flex_denoise = 16, False, False
+    scene.camera = add(bpy.data.cameras.new('cast shadow off medium'), (0, 0, 0.5))
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 0.4
+    floor = shape('csom floor', lambda bm: bmesh.ops.create_grid(bm, size=0.8), (0, 0, 0))
+    for name, value in (('Base Color', (1, 1, 1, 1)), ('Roughness', 1), ('Specular IOR Level', 0)):
+        floor.inputs[name].default_value = value
+    lamp = add(bpy.data.lights.new('csom lamp', 'POINT'), (0, 0, 8.5)).data
+    lamp.energy, lamp.shadow_soft_size = 4 * math.pi * math.pi * 8.5 ** 2, 0
+    box = shape('csom vol', lambda bm: bmesh.ops.create_cube(bm, size=2), (0, 0, 0.5)).id_data
+    nodes, links = box.nodes, box.links
+    nodes.clear()
+    out = nodes.new('ShaderNodeOutputMaterial')
+    clear, solid = nodes.new('ShaderNodeBsdfTransparent'), nodes.new('ShaderNodeBsdfDiffuse')
+    clear.inputs['Color'].default_value, solid.inputs['Color'].default_value = (1, 1, 1, 1), (0, 0, 0, 1)
+    vol = nodes.new('ShaderNodeVolumeAbsorption')
+    vol.inputs['Color'].default_value, vol.inputs['Density'].default_value = (0, 0, 0, 1), 1
+    links.new(vol.outputs[0], out.inputs['Volume'])
+    roof = shape('csom roof', lambda bm: bmesh.ops.create_grid(bm, size=4), (0, 0, 4))
+    roof.inputs['Base Color'].default_value = (0, 0, 0, 1)
+    roof_ob = bpy.data.objects['csom roof']
+    due = math.exp(-1.9)  # Camera clip_start 0.1 leaves 0.4 m camera path + 1.5 m shadow path inside volume
+    for opaque_shell, with_roof, cast, expected in ((False, False, True, due), (False, False, False, due),
+            (False, True, True, 0), (False, True, False, due), (True, False, True, 0), (True, False, False, due)):
+        links.new((solid if opaque_shell else clear).outputs[0], out.inputs['Surface'])
+        roof_ob.hide_render, lamp.use_shadow = not with_roof, cast
+        for preferences.device in ('OPTIX', 'VULKAN'):
+            seen = render(size=32).mean()
+            assert math.isclose(seen, expected, rel_tol=0.02, abs_tol=0.002), ('cast shadow off medium',
+                opaque_shell, with_roof, cast, preferences.device, seen, expected)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+cast_shadow_off_medium()
