@@ -15939,3 +15939,33 @@ def principled_transmission_spec_level():
             (1, 0, 0)) for (weight, part, _), glass in zip(seen, (0, 1))), ('split specular level', linked, seen)
     bpy.data.materials.remove(mat)
 principled_transmission_spec_level()
+
+# A Displacement of Object space counts its height in the object's units, one of World space in the world's: on an
+# upright plane stretched by 2 along its normal one of Object space shades as one of World space of twice its scale, and
+# under a sun from aside not as one of its own
+def displacement_space():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene = opened('displacement space', (0, 0, 0))
+    scene.flex_samples, scene.flex_denoise, scene.flex_restir = 64, False, False
+    scene.camera = add(bpy.data.cameras.new('displacement space'), (0, -5, 0), (math.pi / 2, 0, 0))
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 1
+    add(bpy.data.lights.new('displacing sun', 'SUN'), (0, 0, 0), (math.pi / 2, 0, math.pi / 4)).data.energy = math.pi
+    tree = shape('displaced plane', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0), (math.pi / 2, 0,
+        0)).id_data
+    bpy.data.objects['displaced plane'].scale = 4, 1, 2
+    nodes, links, out = tree.nodes, tree.links, tree.nodes['Material Output']
+    diffuse, displacement, axes = (nodes.new('ShaderNode' + kind) for kind in ('BsdfDiffuse', 'Displacement',
+        'SeparateXYZ'))
+    links.new(nodes.new('ShaderNodeTexCoord').outputs['Object'], axes.inputs[0])
+    links.new(axes.outputs['X'], displacement.inputs['Height'])
+    links.new(diffuse.outputs[0], out.inputs['Surface']), links.new(displacement.outputs[0], out.inputs['Displacement'])
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        seen = []
+        for displacement.space, displacement.inputs['Scale'].default_value in (('OBJECT', 0.5), ('WORLD', 1), ('WORLD',
+                0.5)):
+            seen.append(render().mean())
+        assert math.isclose(seen[0], seen[1], rel_tol=2e-3) and abs(seen[2] / seen[1] - 1) > 0.05, (
+            'displacement space', preferences.device, seen)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+displacement_space()
