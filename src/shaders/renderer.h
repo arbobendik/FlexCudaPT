@@ -222,7 +222,6 @@ constexpr unsigned LAMPS = 3, LAMPED = 2; // The lamps' instance's world flag, a
 struct Instance { unsigned first, count, world; float matrix[12], adjugate[9]; Info info; float texspace[6], majorant;
     unsigned cells, parent, key; float size; };
 constexpr float SIZES = 64; // Rays start by an instance's size up to it, 3e-5 off at most, else by each triangle's
-constexpr unsigned MAJORANT_CELLS = 16; // Per axis over a varying volume's generated box, after that box's corners
 // Point of a triangle of an instance at its barycentrics, triangle NONE for no point
 constexpr unsigned NONE = ~0u;
 struct Hit { unsigned triangle, instance; float2 uv; };
@@ -299,7 +298,8 @@ struct Scene {
     // and absorptions; its lobes' weights
     unsigned environmentWidth, environmentHeight; // The grid the world bakes over, none where the same every way
     float2* environmentCdf; unsigned cdfWidth, cdfHeight; // Its luminance CDF, its marginal in the last column
-    float* cells; // The varying volumes' majorant cells, each volume's box's corners then its cells, x fastest
+    float* cells; // The varying volumes' majorant cells, each volume's box's corners, its cells' count per
+        // axis, then its cells, x fastest
     float4* lamps; unsigned lampCount; // Per point, spot or area light, whose material follows the world's, its center
     // and radius, a flat one's below 0 how far off its face rays meet it, FK's shape rows, the second's w its power,
     // and the axis it shines along and its cone's cosine
