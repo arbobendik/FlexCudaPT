@@ -1135,6 +1135,22 @@ links.new(bump.outputs[0], flat.inputs['Normal'])
 assert surface_of(flat)[0] == ('NORMAL',), 'bump of a height no point moves'
 links.new(nodes.new('ShaderNodeTexCoord').outputs['UV'], height.inputs['Vector'])
 assert surface_of(flat)[0][0] == 'BUMP', 'bump of a height at the UV'
+# A radial Tangent of each axis at a generated point under a normal, of an object turned and stretched: as Cycles' source
+# has it, its vector about the axis through the object as a normal, turned into the plane the normal stands on
+def radial_tangent():
+    glow, tangent = nodes.new('ShaderNodeEmission'), nodes.new('ShaderNodeTangent')
+    links.new(tangent.outputs[0], glow.inputs['Color'])
+    tangent.direction_type = 'RADIAL'
+    x, y, z = point = numpy.array((0.9, 0.2, 0.7))
+    normal, unit = numpy.array((0.48, 0.6, 0.64)), lambda v: v / numpy.linalg.norm(v)
+    matrix = Matrix.Rotation(0.7, 4, (1, 2, 3)) @ Matrix.Diagonal((1, 2, 0.5, 1))
+    for tangent.axis, about in (('X', (0, 0.5 - z, y - 0.5)), ('Y', (0.5 - z, 0, x - 0.5)), ('Z', (0.5 - y, x - 0.5, 0))):
+        along = numpy.linalg.inv(numpy.array(matrix.to_3x3())).T @ about
+        due = numpy.cross(normal, unit(numpy.cross(along, normal)))
+        seen = flex.axed(flex.resolve(glow.inputs['Color']), matrix, {})
+        for leaf, value in (('GENERATED', point), ('NORMAL', normal)): seen = flex.moved_to(seen, value, {}, leaf)
+        assert numpy.allclose(flex.fold(seen), due, atol=1e-5), ('radial tangent', tangent.axis, flex.fold(seen), due)
+radial_tangent()
 metal = nodes.new('ShaderNodeBsdfMetallic')
 metal.fresnel_type, metal.inputs['IOR'].default_value, metal.inputs['Extinction'].default_value = \
     'PHYSICAL_CONDUCTOR', (0.2, 1.5, 3), (3.9, 0, 1)
