@@ -4203,6 +4203,33 @@ takers = []  # The input and process of each renderer of the render they yielded
 undenoised = set()  # The scenes of the running job whose denoiser lacked memory: its frames to come go without it, too
 renderers = []  # Every renderer that may still run: its engine, weakly, and its process
 
+# Cosine of the tight world-space cone about -z enclosing a spot light under non-uniform scale, reflection and shear,
+# with an outward float32 margin covering axis/dot quantization (including near 0) and strictly below 1 for nonzero cones
+def spot_cone(matrix, spot_size):
+    cols = numpy.array(matrix.to_3x3(), 'f8').T
+    cz_len = float(numpy.linalg.norm(cols[2]))
+    if not cz_len: return -1.0
+    z = cols[2] / cz_len
+    h = spot_size / 2
+    c, s = math.cos(h), math.sin(h)
+    a = cols[:2] @ z
+    p = cols[:2] - numpy.outer(a, z)
+    g00, g01, g11 = float(p[0] @ p[0]), float(p[0] @ p[1]), float(p[1] @ p[1])
+    span = math.hypot(g00 - g11, 2 * g01)
+    sigma_max = math.sqrt(max(0.5 * (g00 + g11 + span), 0.0))
+    along_min = cz_len * c - s * math.hypot(float(a[0]), float(a[1]))
+    if along_min > 0: bound = min(1.0, along_min / math.hypot(along_min, s * sigma_max))
+    elif along_min < 0:
+        sigma_min = math.sqrt(max(0.5 * (g00 + g11 - span), 0.0))
+        bound = max(-1.0, along_min / math.hypot(along_min, s * sigma_min))
+    else: bound = 0.0 if s * sigma_max > 0 else -1.0
+    if s * sigma_max > 0 and not (a[0] == 0 and a[1] == 0 and g01 == 0 and g00 == g11 == cz_len * cz_len):
+        bound = max(-1.0, bound - 1e-5)
+    packed = numpy.float32(bound)
+    if float(packed) > bound: packed = numpy.nextafter(packed, numpy.float32(-1.0))
+    if s * sigma_max > 0: packed = min(packed, numpy.nextafter(numpy.float32(1.0), numpy.float32(0.0)))
+    return float(packed)
+
 class Flex(bpy.types.RenderEngine):
     bl_idname = 'FLEX'
     bl_label = 'Flex'
@@ -5413,8 +5440,8 @@ class Flex(bpy.types.RenderEngine):
                 lights += [(*(SUN_FAR * z if light.type == 'SUN' else instance.matrix_world.translation), radius),
                     (*a, ellipse or soft), (*b, math.pi * lamp_power(unanimated(unshaped),
                     1e-3 * radiance * sum(light.color)) * area),
-                    (*-z, math.cos(light.spot_size / 2) if light.type == 'SPOT' else math.sin(min((light.spread
-                        or SPREAD_ZERO) / 2 + tilt, math.pi / 2)) ** 2 if light.type == 'AREA' else -1)]
+                    (*-z, spot_cone(instance.matrix_world, light.spot_size) if light.type == 'SPOT' else math.sin(min(
+                        (light.spread or SPREAD_ZERO) / 2 + tilt, math.pi / 2)) ** 2 if light.type == 'AREA' else -1)]
                 named.append(name)
                 if not moved:
                     lit.append(tabled([program([*BLACK[:4], emission, *BLACK[5:]])], ob))
