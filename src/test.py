@@ -564,6 +564,22 @@ def named(mode):  # What an export of the kind of render names
         object_instances=graph.object_instances, view_layer=passing.view_layers[0]))
     return set(module['SKIPPED'])
 assert named('RENDER') == set(), ('nothing passed over', module['SKIPPED'])
+# A shader AOV is a pass only when the view layer declares it and its name is valid.
+orphan = matte.node_tree.nodes.new('ShaderNodeOutputAOV')
+orphan.aov_name = 'Unlisted'
+assert named('RENDER') == set(), ('unlisted AOV output', module['SKIPPED'])
+layer = passing.view_layers[0]
+passing.render.engine = 'CYCLES'  # Validate the name against Cycles' passes before switching back to Flex.
+aov, invalid, group = layer.aovs.add(), layer.aovs.add(), layer.lightgroups.add()
+aov.name, invalid.name, group.name = 'Atmosphere', 'Combined', 'Key'
+passing.render.engine = 'FLEX'
+assert aov.is_valid and not invalid.is_valid, ('AOV validity', aov.name, invalid.name)
+assert named('RENDER') == {"the shader AOV 'Atmosphere'", "the light group 'Key'"}, ('named passes', module['SKIPPED'])
+assert named('VIEWPORT') == set(), ('named passes in the viewport', module['SKIPPED'])
+layer.aovs.remove(invalid)
+layer.aovs.remove(aov)
+layer.lightgroups.remove(group)
+matte.node_tree.nodes.remove(orphan)
 passing.cycles.film_transparent_glass = True  # Of an opaque film, which it changes nothing of
 assert named('RENDER') == set(), ('glass of an opaque film', module['SKIPPED'])
 passing.render.film_transparent = passing.render.use_motion_blur = passing.view_layers[0].use_pass_normal = True
