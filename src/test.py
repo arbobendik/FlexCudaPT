@@ -8796,14 +8796,14 @@ def circle(lens, width, height):  # A fisheye's frame and the radius on it past 
     return across, up, 2 * lens.fisheye_lens * math.sin(lens.fisheye_fov / 4)
 # Per pixel, bottom row first: its mean color, whether all its area sees and whether none of it does, by the fisheye's
 # circle against the pixel's rectangle on the frame: its farthest point inside, or its nearest outside
-def expected_panorama(lens, width, height, fine=8):
+def expected_panorama(lens, width, height, fine=8, aspect=(1, 1)):
     v, u = numpy.meshgrid((numpy.arange(height * fine) + 0.5) / (height * fine),
         (numpy.arange(width * fine) + 0.5) / (width * fine), indexing='ij')
-    d = seen_directions(lens, u, v, width, height)  # World: forward y, left -x, up z
+    d = seen_directions(lens, u, v, width * aspect[0], height * aspect[1])  # World: forward y, left -x, up z
     color = (0.5 + 0.5 * numpy.stack((-d[..., 1], d[..., 0], d[..., 2]), -1)).reshape(height, fine, width, fine, 3)
     if not lens.panorama_type.startswith('FISHEYE') and lens.panorama_type != 'MIRRORBALL':
         return color.mean((1, 3)), numpy.ones((height, width), bool), numpy.zeros((height, width), bool)
-    across, up, radius = circle(lens, width, height)
+    across, up, radius = circle(lens, width * aspect[0], height * aspect[1])
     x = (numpy.arange(width + 1) / width + lens.shift_x - 0.5) * across
     y = (numpy.arange(height + 1) / height + lens.shift_y - 0.5) * up
     near = lambda e: numpy.where(e[:-1] * e[1:] <= 0, 0, numpy.minimum(abs(e[:-1]), abs(e[1:])))
@@ -8823,17 +8823,19 @@ lens.type = 'PANO'
 preferences.device = 'OPTIX'
 # Mean abs error on seeing pixels and the most any blind one holds, on a width x height image (64 x 64 by default);
 # against another type's directions, or mirrored left to right (flip)
-def fisheye_row(kind, against=None, flip=False, width=64, height=64, **settings):
+def fisheye_row(kind, against=None, flip=False, width=64, height=64, aspect=(1, 1), **settings):
     lens.panorama_type, lens.shift_x, lens.shift_y, lens.sensor_fit = kind, 0, 0, 'AUTO'
     for k in range(5): lens.property_unset(f'fisheye_polynomial_k{k}')  # Of the row before
     scene.render.resolution_x, scene.render.resolution_y = width, height
+    scene.render.pixel_aspect_x, scene.render.pixel_aspect_y = aspect
     for name, value in settings.items(): setattr(lens, name, value)
     bpy.ops.render.render(scene=scene.name, write_still=True)
+    scene.render.pixel_aspect_x, scene.render.pixel_aspect_y = 1, 1
     got = numpy.array(bpy.data.images.load(scene.render.filepath).pixels).reshape(height, width, 4)[..., :3]
     held = types.SimpleNamespace(panorama_type=against, shift_x=lens.shift_x, shift_y=lens.shift_y) \
         if against == 'TANGENT_FACE' else lens  # A plain perspective over a right angle, which Blender has no type for
     if against and held is lens: lens.panorama_type = against
-    color, sees, blind = expected_panorama(held, width, height)
+    color, sees, blind = expected_panorama(held, width, height, aspect=aspect)
     if flip: color, sees, blind = color[:, ::-1], sees[:, ::-1], blind[:, ::-1]
     return abs(got - color)[sees].mean(), abs(got[blind]).max(initial=0), sees.sum(), blind.sum()
 # Positive controls, the panoramas #184 measured by a light's centroid, then the fisheyes at two settings each
@@ -8847,7 +8849,9 @@ PANORAMA_ROWS = (('EQUIRECTANGULAR', dict(longitude_min=-math.pi / 2, longitude_
         ('FISHEYE_EQUISOLID', dict(fisheye_lens=8, fisheye_fov=2.8, sensor_width=30, shift_x=0.04)),
         ('FISHEYE_EQUIDISTANT', dict(fisheye_fov=math.pi, width=96, height=64)),  # An ellipse across the whole frame
         ('FISHEYE_EQUISOLID', dict(fisheye_lens=10.5, fisheye_fov=math.pi, sensor_width=36, width=96, height=64)),
+        ('FISHEYE_EQUISOLID', dict(fisheye_lens=10.5, fisheye_fov=math.pi, sensor_width=36, aspect=(2, 1))),
         ('FISHEYE_LENS_POLYNOMIAL', dict(sensor_width=36, fisheye_fov=math.pi)),  # Blender's default coefficients
+        ('FISHEYE_LENS_POLYNOMIAL', dict(sensor_width=36, fisheye_fov=math.pi, aspect=(2, 1))),
         ('FISHEYE_LENS_POLYNOMIAL', dict(fisheye_polynomial_k0=0, fisheye_polynomial_k1=-0.12,
             fisheye_polynomial_k2=0, fisheye_polynomial_k3=-2e-5, fisheye_polynomial_k4=0, shift_y=0.05)),
         ('FISHEYE_LENS_POLYNOMIAL', dict(fisheye_fov=2.0, width=96, height=64)),
@@ -14508,6 +14512,18 @@ def layered():
         assert abs(depth.min() - 4) < 0.02 and 5 < depth[depth < 1e9].max() < math.sqrt(16 + 18) + 0.01, ('panorama',
             preferences.device, depth.min())
         scene.camera.data.type, pane.location.z = 'PERSP', 1
+        # Opaque-alpha IOR 1.0 Glass stops Depth at the pane rather than punching through as a Transparent BSDF
+        ior1 = tree.nodes.new('ShaderNodeBsdfGlass')
+        ior1.inputs['IOR'].default_value, ior1.inputs['Roughness'].default_value = 1, 0
+        pane.hide_render, layer.pass_alpha_threshold = False, 0.5
+        tree.links.new(ior1.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+        assert numpy.allclose(told()['Depth.Z'][middle], 3, rtol=1e-4), ('ior1 glass depth', preferences.device)
+        tree.links.new(ior1.outputs[0], mix.inputs[2])
+        for mix.inputs[0].default_value, due in ((0.3, 4), (0.7, 3)):
+            tree.links.new(mix.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+            assert numpy.allclose(told()['Depth.Z'][middle], due, rtol=1e-4), ('ior1 mix depth', preferences.device,
+                due)
+        tree.links.new(glass.outputs[0], mix.inputs[2]), tree.nodes.remove(ior1)
     scene, preferences.device = kept, device
     bpy.context.window.scene = scene
 layered()
@@ -15759,3 +15775,89 @@ def principled_sss_mask():
                 preferences.device, sss_w, mixed, 0.25 * pure)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 principled_sss_mask()
+
+# Non-uniformly scaled and sheared Spot lights pack the tight enclosing world-space cone cosine into LightNode.cos_theta_o
+# so BDPT emits outer-cone caustics matching the equivalent unscaled cone and PT on OptiX and Vulkan
+def scaled_spot_cone():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene = opened('scaled spot cone', (0, 0, 0))
+    scene.render.resolution_x = scene.render.resolution_y = 16
+    scene.flex_samples, scene.flex_denoise, scene.flex_restir, scene.flex_manifold = 64, False, False, False
+    scene.flex_light_paths, scene.flex_light_path_count = True, 8192
+    spot = bpy.data.lights.new('ssc spot', 'SPOT')
+    spot.energy, spot.spot_blend, spot.shadow_soft_size = 2000, 0, 0
+    lob = add(spot, (0, 0, 2))
+    mir = shape('ssc mirror', lambda bm: bmesh.ops.create_grid(bm, size=0.6), (1.1, 0, 0))
+    mir.inputs['Base Color'].default_value = (1, 1, 1, 1)
+    mir.inputs['Metallic'].default_value, mir.inputs['Roughness'].default_value = 1, 0
+    wall = shape('ssc wall', lambda bm: bmesh.ops.create_grid(bm, size=0.6), (2.2, 0, 2), (math.pi, 0, 0))
+    wall.inputs['Base Color'].default_value = (1, 1, 1, 1)
+    wall.inputs['Roughness'].default_value, wall.inputs['Specular IOR Level'].default_value = 1, 0
+    scene.camera = add(bpy.data.cameras.new('ssc cam'), (2.2, 0, 1), (math.pi, 0, 0))
+    scene.camera.data.angle = math.radians(22)
+    wide = 2 * math.atan(3 * math.tan(math.radians(15)))
+    # Narrow-scale float32 packing stays strictly below 1.0f so BDPT never divides by 1 - cos_theta_o == 0
+    narrow_packed = numpy.float32(flex.spot_cone(Matrix.Diagonal((1e-4, 1e-4, 1.0, 1.0)), math.radians(30)))
+    assert narrow_packed < numpy.float32(1.0) and float(numpy.float32(1.0) - narrow_packed) > 0, narrow_packed
+    # Cross-hemisphere shear encloses transformed boundary ray about exported float32 axis (near cos == 0)
+    shear_m = Matrix(((6.732050895690918, -2, 1, 0), (7.464101791381836, 10, 2, 0),
+        (10.196152687072754, -6, 3, 0), (0, 0, 0, 1)))
+    shear_s = 0.5235987901687622
+    h = shear_s / 2 - 1e-10
+    ray = numpy.array(shear_m.to_3x3() @ Vector((math.sin(h), 0, -math.cos(h))), 'f8')
+    ray = (ray / numpy.linalg.norm(ray)).astype('f4')
+    axis = (-numpy.array(shear_m.to_3x3().col[2].normalized(), 'f4'))
+    shear_packed = numpy.float32(flex.spot_cone(shear_m, shear_s))
+    assert float(numpy.dot(ray, axis)) >= float(shear_packed), (float(numpy.dot(ray, axis)), float(shear_packed))
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        spot.spot_size, lob.scale = wide, (1, 1, 1)
+        ctrl = render(size=16)[..., 0].mean()
+        spot.spot_size, lob.scale = math.radians(30), (3, 3, 1)
+        scaled = render(size=16)[..., 0].mean()
+        spot.spot_size, lob.scale = math.radians(30), (1, 1, 1)
+        narrow = render(size=16)[..., 0].mean()
+        assert ctrl > 1.0 and math.isclose(scaled, ctrl, rel_tol=0.05) and narrow < 1e-4, (
+            'scaled spot cone', preferences.device, scaled, ctrl, narrow)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+scaled_spot_cone()
+
+# Volume-only meshes carry an immutable VOLUME_ONLY bit separate from standing()'s mutable slot-1 bit 16 so enclosing
+# another volume preserves AO=1 and Depth pass at pass_alpha_threshold=0 on OptiX and Vulkan
+def nested_volume_ao_depth():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene = opened('nested volume ao depth', (0, 0, 0))
+    scene.flex_samples, scene.flex_denoise, scene.flex_restir, scene.flex_light_paths = 16, False, False, False
+    scene.render.resolution_x = scene.render.resolution_y = 16
+    layer, out = scene.view_layers[0], scene.render.image_settings
+    layer.use_pass_z, layer.pass_alpha_threshold = True, 0.0
+    out.media_type, scene.render.filepath = 'MULTI_LAYER_IMAGE', bpy.app.tempdir + 'nvad.exr'
+    out.exr_codec, out.color_depth, out.use_exr_interleave = 'NONE', '32', True
+    fmat = shape('nvad floor', lambda bm: bmesh.ops.create_grid(bm, size=1), (0, 0, 0)).id_data
+    fmat.nodes.clear()
+    fo, fem, fao = (fmat.nodes.new(t) for t in ('ShaderNodeOutputMaterial', 'ShaderNodeEmission',
+        'ShaderNodeAmbientOcclusion'))
+    fao.samples, fao.inputs['Distance'].default_value = 16, 10
+    fmat.links.new(fao.outputs['AO'], fem.inputs['Color']), fmat.links.new(fem.outputs[0], fo.inputs['Surface'])
+    def vol(name, size, loc):
+        m = shape(name, lambda bm, s=size: bmesh.ops.create_cube(bm, size=s), loc).id_data
+        m.nodes.clear()
+        vo, va = m.nodes.new('ShaderNodeOutputMaterial'), m.nodes.new('ShaderNodeVolumeAbsorption')
+        va.inputs['Density'].default_value = 0
+        m.links.new(va.outputs[0], vo.inputs['Volume'])
+        return bpy.data.objects[name]
+    vol('nvad outer', 4, (0, 0, 0))
+    inner = vol('nvad inner', 0.4, (1.4, 0, 0))
+    scene.camera = add(bpy.data.cameras.new('nvad cam'), (0, 0, 3))
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 0.2
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for nested in (False, True):
+            inner.hide_render = not nested
+            bpy.ops.render.render(write_still=True)
+            ch = {name.split('.', 1)[1]: x for name, x in layers(scene.render.filepath).items()}
+            ao, depth = float(ch['Combined.R'].mean()), float(ch['Depth.Z'].mean())
+            assert abs(ao - 1) < 1e-4 and abs(depth - 3) < 1e-4, ('nested volume ao depth', preferences.device,
+                nested, ao, depth)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+nested_volume_ao_depth()
