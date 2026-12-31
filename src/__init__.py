@@ -3334,7 +3334,8 @@ def resolve(socket, groups=()):
                 not unit(node.inputs[0], groups): inputs[0] = clamp(inputs[0])
         SIDE['groups'] = groups
         value = NODES[node.type](node, inputs, index)
-        if node.type in ('MATH', 'MIX_RGB') and node.use_clamp or node.type == 'MIX' and node.clamp_result:
+        if node.type in ('MATH', 'MIX_RGB') and node.use_clamp or node.type == 'MIX' and node.data_type == 'RGBA' \
+                and node.clamp_result:
             value = clamp(value)
     else:  # Alpha covers a share of the shader, emitting by it; the rest passes rays straight through, as in Cycles
         if node.type in ('HOLDOUT', 'LIGHT_ACCUMULATION', 'BSDF_RAY_PORTAL'): skipped(node)
