@@ -881,6 +881,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     bool chosen = false; // Whether their programs were chosen since, none or some
     bool sought = false, known = false; // Whether a set an earlier view of the scene chose was looked for; it is noted
     std::vector<unsigned> programs; // Those chosen
+    std::vector<unsigned char> roles; // The call sites that may ask each program, as the scene last loaded has them
     // Whether they are the last render's, this one's calls not yet held against them; the calls before the first sample;
     // and what a pixel's sample of them cost where the programs were chosen by them
     bool early = false;
@@ -1353,7 +1354,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         const auto bytes = [](const auto& value) { return std::string((const char*)&value, sizeof(value)); };
         const std::string steps = maskedSteps(loaded.ops.data(), loaded.rows); // None of the bakes
         char key[17];
-        std::snprintf(key, sizeof(key), "%016zx", std::hash<std::string>{}(steps + bytes(special->params.ops)
+        std::snprintf(key, sizeof(key), "%016zx", std::hash<std::string>{}(steps
+            + std::string((const char*)roles.data(), roles.size()) + bytes(special->params.ops)
             + (camera ? bytes(scene.camera) + bytes(scene.cameraProjection) + bytes(scene.count) : "")
             + bytes(scene.lampCount) + bytes(build)
             + char('0' + 2 * (view.bidirectional != 0) + (std::getenv("FLEX_NATIVE_EXACT") != nullptr))));
@@ -1374,7 +1376,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     const auto choose = [&] {
         programs = chooseNative(loaded.ops, called());
         const bool exact = std::getenv("FLEX_NATIVE_EXACT"), rare = extended(special->params);
-        const std::string text = generateNative(loaded.ops, programs, exact, loaded.rows);
+        const std::string text = generateNative(loaded.ops, programs, exact, loaded.rows, roles);
         const std::string words[2] = {std::to_string(special->params.ops[0]),
             std::to_string(special->params.ops[1])}; // Of its op set, which its module binds
         char key[17]; // Its source's, of this build, its options and its op set
@@ -1563,6 +1565,17 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 hit[1].points = scene.points, hit[2].lamps = scene.lamps;
                 CHECK(cuMemcpyHtoD(sbt.hitgroupRecordBase, hit, sizeof(hit))); // The strands' program reads them, loaded
             });
+#ifndef VK_VERSION_1_0
+            if (kind != UPDATE) { // Moves that change them pipe a scene. A set of the same steps lacks the case of a
+                const std::vector<unsigned char> last = std::exchange(roles, programRoles(loaded.ops, loaded.materials,
+                    loaded.instances, scene.count, loaded.rows)); // program a call site asks anew: dropped, calls anew
+                if (last.size() == roles.size() && !std::equal(roles.begin(), roles.end(), last.begin(),
+                    [](unsigned char now, unsigned char was) { return !(now & ~was); })) {
+                    unnative(), trial = {};
+                    CHECK(cuMemsetD32((CUdeviceptr)tally, 0, loaded.rows));
+                }
+            }
+#endif
             hasManifold = std::any_of(loaded.materials.begin(), loaded.materials.end(),
                 [](const Material& m) { return (m.opaque & MANIFOLD_CASTER) != 0; });
             hasMapped = std::any_of(loaded.materials.begin(), loaded.materials.end(),
