@@ -1730,7 +1730,7 @@ def coated(a, b):  # Two surfaces of one shape: one without a coat given the oth
     def shaped(x, y):
         x = [*x, *(None, 0, 0, 0, 0, 0)[len(x) - 19:max(len(x), len(y)) - 19]]
         if len(x) > 19 and not x[19] and len(y) > 19 and y[19]: x[19] = [*y[19][:9], 0]
-        if parted(y) and not parted(x): x[23] = y[23]
+        if dispersed(y) and not dispersed(x) or parted(y) and not parted(x): x[23] = y[23]
         return x
     return shaped(a, b), shaped(b, a)
 
@@ -1764,7 +1764,8 @@ def mix(a, b, factor):  # Expression of a fading into b, surfaces attribute by a
     if isinstance(a, list):
         a, b = media(*coated(a, b), factor)
         f = 0.5 if isinstance(factor, tuple) else float(numpy.mean(factor))  # A varying factor joins hair halfway
-        faded, iors = [None if x is None else mix(x, y, factor) for x, y in zip(a, b)], [fold(x[6]) for x in (a, b)]
+        faded, iors = [None if x is None else x if x is y and not isinstance(x, list) else mix(x, y, factor)
+            for x, y in zip(a, b)], [fold(x[6]) for x in (a, b)]
         # One constant IOR stays it at any factor, no sum a last bit off: a Transparent's 1, which bends no light
         if not any(isinstance(ior, tuple) for ior in iors) and numpy.all(numpy.equal(*iors)): faded[6] = iors[0]
         return hairy(faded, a, b, 1 - f, f)
@@ -1776,8 +1777,9 @@ def added(a, b):  # Of an add shader: two surfaces summed, attribute by attribut
     a, b = media(*coated(a, b), 0.5)  # takes the other's attributes whole
     bare = [not SIDE['volume'] and all(not nonzero(fold(x[k])) for k in (1, 5, 13, 14)) and numpy.all(fold(x[6]) == 1)
         for x in (a, b)]  # Volumes add by media() alone
-    kept = lambda x, y: y if bare == [True, False] else x if bare == [False, True] else mix(x, y, 0.5)
-    return hairy([None if x is None else kept(x, y) if k in (0, 2, 3, 7, 8, 10, 12, *range(15, 20), 24) else
+    kept = lambda x, y: y if bare == [True, False] else x if bare == [False, True] or x is y and not isinstance(
+        x, list) else mix(x, y, 0.5)
+    return hairy([None if x is None else kept(x, y) if k in (0, 2, 3, 7, 8, 10, 12, *range(15, 20), 23, 24) else
         ('SUBTRACT', ('ADD', x, y), 1) if k in (6, 9) else ('ADD', x, y) for k, (x, y) in enumerate(zip(a, b))],
         a, b, 1, 1)
 
@@ -3452,7 +3454,7 @@ def resolve(socket, groups=()):
                 shares = [*((('MULTIPLY', w, ('SUBTRACT', 1, share)), x) for w, x in shares), (share, side)]
                 row = [x if x is y else mix(x, y, share) for x, y in zip(row, side)]
             SIDE['parts'], value = shares, row + value[len(row):]
-            if len(shares[0][1]) > 23:  # As a whole a sheet too, where rough, so as to ask for no code of rough glass
+            if len(shares[0][1]) > 23 and not (len(value) > 23 and marks(value[23], 'DISPERSION')):  # As a whole a sheet too, where rough, so as to ask for no code of rough glass
                 value += LAYERS[len(value) - 19:]
                 value[23] = 'THIN', -1
     if hasattr(output, 'default_value') and animated(output): value = 'ANIMATED', value  # As of a value node

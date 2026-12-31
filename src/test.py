@@ -15589,3 +15589,53 @@ def hair_bake_antipodal():
         assert abs(seen - 1) < 0.0015, ('hair bake antipodal', preferences.device, seen)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 hair_bake_antipodal()
+
+# Mixing rough Thin Wall (-1 sentinel) with dispersive glass (+k) keeps positive DISPERSION on the merged row instead
+# of blending -1 with +k below zero, preserving chromatic dispersion across PT, ReSTIR and BDPT on OptiX and Vulkan
+def mix_thin_dispersion():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene = opened('mix thin dispersion', (0, 0, 0))
+    scene.flex_samples, scene.flex_denoise, scene.flex_manifold = 32, False, False
+    scene.flex_light_path_count = 8192
+    scene.camera = add(bpy.data.cameras.new('mix thin dispersion'), (0, -2, 0), (math.pi / 2, 0, 0))
+    scene.camera.data.angle = math.radians(1.2)
+    t30 = math.tan(math.radians(30))
+    def wedge(bm):
+        v = [bm.verts.new((x, -0.3 if y < 0 else 0.3 + x * t30, z)) for z in (-0.5, 0.5)
+            for x, y in ((-0.5, -1), (0.5, -1), (0.5, 1), (-0.5, 1))]
+        for f in ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (2, 3, 7, 6), (0, 4, 7, 3), (1, 2, 6, 5)):
+            bm.faces.new([v[i] for i in f])
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    mat = shape('mtd wedge', wedge, (0, 0, 0)).id_data
+    bar = shape('mtd bar', lambda bm: bmesh.ops.create_grid(bm, size=5), (6.581, 5, 0), (math.pi / 2, 0, 0))
+    bar.inputs['Base Color'].default_value = (0, 0, 0, 1)
+    bar.inputs['Emission Color'].default_value, bar.inputs['Emission Strength'].default_value = (1, 1, 1, 1), 10
+    nodes, links = mat.nodes, mat.links
+    nodes.clear()
+    out = nodes.new('ShaderNodeOutputMaterial')
+    def bsdf(rough, thin, disp):
+        p = nodes.new('ShaderNodeBsdfPrincipled')
+        for k, val in (('Base Color', (1, 1, 1, 1)), ('Transmission Weight', 1), ('Roughness', rough), ('IOR', 1.5),
+                ('Thin Wall', bool(thin)), ('Transmission Dispersion Scale', disp),
+                ('Transmission Dispersion Abbe Number', 8)):
+            p.inputs[k].default_value = val
+        return p
+    thin_n, disp_n, mx = bsdf(0.25, True, 0), bsdf(0.0, False, 1), nodes.new('ShaderNodeMixShader')
+    mx.inputs['Fac'].default_value = 0.5
+    links.new(thin_n.outputs[0], mx.inputs[1])
+    links.new(disp_n.outputs[0], mx.inputs[2])
+    links.new(mx.outputs[0], out.inputs['Surface'])
+    for preferences.device in ('OPTIX', 'VULKAN'):
+        for rough, thresh in ((0.0, 1.5), (0.25, 0.5)):
+            disp_n.inputs['Roughness'].default_value = rough
+            seen = []
+            for restir, bdpt in ((False, False), (True, False), (False, True)):
+                scene.flex_restir, scene.flex_light_paths = restir, bdpt
+                rgb = render(size=16).mean((0, 1))
+                assert rgb[2] - rgb[0] > thresh, ('mix thin dispersion', preferences.device, rough, restir, bdpt, rgb)
+                seen.append(rgb)
+            assert numpy.allclose(seen[0], seen[2], rtol=0.08, atol=0.1), ('mix thin dispersion parity',
+                preferences.device, rough, seen)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+mix_thin_dispersion()
