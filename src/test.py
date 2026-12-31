@@ -1135,6 +1135,22 @@ links.new(bump.outputs[0], flat.inputs['Normal'])
 assert surface_of(flat)[0] == ('NORMAL',), 'bump of a height no point moves'
 links.new(nodes.new('ShaderNodeTexCoord').outputs['UV'], height.inputs['Vector'])
 assert surface_of(flat)[0][0] == 'BUMP', 'bump of a height at the UV'
+# Mapped from no range a varying number is 0, then clamped, as Cycles' shader has it; a vector is To Min, as is a number
+# where all is constant, which Cycles folds
+def no_range():
+    glow, mapped, far = (nodes.new('ShaderNode' + kind) for kind in ('Emission', 'MapRange', 'TexCoord'))
+    of_glow = lambda: flex.fold(flex.moved_to(flex.resolve(glow.inputs['Color']), numpy.full(3, 0.3), {}, 'OBJECT'))
+    for kind, live, mapped.clamp, low, high, due in (('FLOAT', True, False, 0.5, 1.5, 0), ('FLOAT', True, True, 0.5,
+            1.5, 0.5), ('FLOAT', True, True, -1, -0.25, -0.25), ('FLOAT', False, False, 0.5, 1.5, 0.5), ('FLOAT_VECTOR',
+            True, False, 0.5, 1.5, 0.5)):
+        mapped.data_type = kind
+        value, *ends = [input for input in mapped.inputs if input.enabled]
+        for end, x in zip(ends, (0.7, 0.7, low, high)): end.default_value = x if kind == 'FLOAT' else (x,) * 3
+        links.new(next(output for output in mapped.outputs if output.enabled), glow.inputs['Color'])
+        if live: link = links.new(far.outputs['Object'], value)
+        assert numpy.allclose(of_glow(), due), ('map range of no range', kind, live, mapped.clamp, low, of_glow())
+        if live: links.remove(link)
+no_range()
 metal = nodes.new('ShaderNodeBsdfMetallic')
 metal.fresnel_type, metal.inputs['IOR'].default_value, metal.inputs['Extinction'].default_value = \
     'PHYSICAL_CONDUCTOR', (0.2, 1.5, 3), (3.9, 0, 1)
