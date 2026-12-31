@@ -1185,6 +1185,18 @@ coated.inputs['Coat Weight'].default_value = 0.5
 for shader in (nodes.new('ShaderNodeMixShader'), nodes.new('ShaderNodeAddShader')):
     links.new(diffuse.outputs[0], shader.inputs[-2]), links.new(coated.outputs[0], shader.inputs[-1])
     assert numpy.allclose(surface_of(shader)[19][9], 0.25), ('coat mixed', shader.type)
+# Alpha covers the whole shader via coverage or closure weight, not scaling Coat Weight a second time
+coated.inputs['Alpha'].default_value, coated.inputs['Coat Weight'].default_value = 0.2, 1
+assert numpy.allclose(surface_of(coated)[9], 0.2) and numpy.allclose(surface_of(coated)[19][9], 1), ('alpha coat',
+    surface_of(coated)[9], surface_of(coated)[19][9])
+mix_coat = nodes.new('ShaderNodeMixShader')
+links.new(coated.outputs[0], mix_coat.inputs[1]), links.new(diffuse.outputs[0], mix_coat.inputs[2])
+links.new(mix_coat.outputs[0], out.inputs['Surface'])
+mix_w = flex.weighed(flex.closures(out.inputs['Surface']))
+assert numpy.allclose(flex.fold(mix_w[0][0]), 0.1) and numpy.allclose(flex.fold(mix_w[0][1][19][9]), 1), (
+    'alpha coat mixed', flex.fold(mix_w[0][0]), flex.fold(mix_w[0][1][19][9]))
+nodes.remove(mix_coat)
+coated.inputs['Alpha'].default_value, coated.inputs['Coat Weight'].default_value = 1, 0.5
 # An Emission added to a smooth mirror leaves it the mirror, its metal and roughness, as in Cycles: main averaged them
 glossy, glow, summed = (nodes.new(name) for name in ('ShaderNodeBsdfGlossy', 'ShaderNodeEmission',
     'ShaderNodeAddShader'))
