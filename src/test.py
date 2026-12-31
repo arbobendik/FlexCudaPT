@@ -7372,6 +7372,17 @@ for preferences.device in ('OPTIX', 'VULKAN'):
     print('SHEEN furnace', preferences.device, 'ReSTIR on and off', furnaces, flush=True)
     assert abs(furnaces[0] - 1) <= 0.014 and abs(furnaces[1] - 1) <= 0.002, ('sheen furnace',
         preferences.device, furnaces)
+# A sheen's color linked and below 0 is 0 there, and as it is above 1, of a Sheen BSDF as of a Principled
+def sheen_below(shaders):
+    tree = shaders[0][0].id_data
+    out, below = tree.get_output_node('CYCLES').inputs['Surface'], tree.nodes.new('ShaderNodeCombineXYZ')
+    below.inputs[0].default_value, below.inputs[1].default_value = -1, 2
+    for shader, tint in shaders:
+        link = tree.links.new(below.outputs[0], shader.inputs[tint])
+        tree.links.new(shader.outputs[0], out)
+        assert numpy.allclose(flex.fold(flex.resolve(out))[14][1], (0, 2, 0)), ('sheen tint below 0', tint)
+        tree.links.remove(link)
+sheen_below(((sheen, 'Color'), (sheened, 'Sheen Tint')))
 scene.flex_restir, preferences.device = True, device
 # The Sheen BSDF's Ashikhmin distribution, white on the same sphere: at each view cosine its
 # albedo, D G / (4 cos) by midpoint quadrature over the hemisphere, of its roughness s, the node's Roughness;
