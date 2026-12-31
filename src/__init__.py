@@ -3086,10 +3086,10 @@ def telling(depsgraph, updates):  # The depsgraph, reporting those updates in pl
     return types.SimpleNamespace(updates=updates, **{name: getattr(depsgraph, name, None) for name in ('scene',
         'scene_eval', 'mode', 'object_instances', 'view_layer')})
 def skipped(node, output='', value=None):  # The value read in its place, recorded
-    tree = original(node).id_data
+    tree = getattr(original(node), 'id_data', None)
     owner = next((owner for owner in (*bpy.data.materials, *bpy.data.worlds, *bpy.data.lights) if owner.node_tree
         == tree), tree)
-    SKIPPED[f"'{node.name}'" + (f' ({output})' if output else '') + f" of '{owner.name}'"] = True
+    SKIPPED[f"'{node.name}'" + (f' ({output})' if output else '') + (f" of '{owner.name}'" if owner else '')] = True
     return value
 
 # UV maps, colors and any other of a mesh's attributes a material reads by name, in the 6 numbers its triangles' corners
@@ -3257,6 +3257,8 @@ def resolve(socket, groups=()):
         if SIDE['film'] and node.type in ('BSDF_GLASS', 'BSDF_REFRACTION', 'BSDF_PRINCIPLED') and nonzero(transparency) \
                 and not nonzero(fold(('SUBTRACT', ior, 1))):  # A Transparent to the walk, where Blender's film stops at glass
             skipped(node, 'an IOR of 1, clear on a transparent film')
+        if node.type == 'BSDF_REFRACTION' and nonzero(fold(('SUBTRACT', ior, 1))):  # Rendered by Glass's unified BSDF
+            skipped(node, 'Fresnel reflection, rendered as Glass BSDF')
         if node.type in ('BSDF_TRANSPARENT', 'BSDF_RAY_PORTAL'):  # Crossed once per hit, tinted by its color there,
             albedo = 'MULTIPLY', albedo, albedo  # as Cycles: squared, a crossing at IOR 1 taking the albedo's root
         if node.type == 'BSDF_METALLIC' and node.fresnel_type == 'PHYSICAL_CONDUCTOR':  # Its reflectance at normal

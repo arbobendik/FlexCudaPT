@@ -572,6 +572,15 @@ unbent = "'Principled BSDF' (an IOR of 1, clear on a transparent film) of 'passi
 for pane['IOR'].default_value, passing.render.film_transparent, says in ((1.45, True, False), (1, True, True), (1,
         False, False)):
     assert (unbent in named('VIEWPORT')) == says, ('pane of IOR 1', module['SKIPPED'])
+# Refraction BSDF with IOR != 1 warns that Flex renders it as Glass BSDF with Fresnel reflection; IOR 1 and Glass do not
+refract = matte.node_tree.nodes.new('ShaderNodeBsdfRefraction')
+matte.node_tree.links.new(refract.outputs[0], matte.node_tree.nodes['Material Output'].inputs['Surface'])
+refract_note = "'Refraction BSDF' (Fresnel reflection, rendered as Glass BSDF) of 'passing over'"
+for refract.inputs['IOR'].default_value, says in ((1.45, True), (1, False)):
+    assert (refract_note in named('VIEWPORT')) == says, ('refraction warning', module['SKIPPED'])
+matte.node_tree.links.new(matte.node_tree.nodes['Principled BSDF'].outputs[0],
+    matte.node_tree.nodes['Material Output'].inputs['Surface'])
+matte.node_tree.nodes.remove(refract)
 # A Sky Texture's sun and a world's volume, whose box and lamp are the export's own, no objects of Blender's, export
 for kind, input, node_input in (('ShaderNodeTexSky', 'Background', 'Color'), ('ShaderNodeVolumeScatter', 'World Output',
         'Volume')):
