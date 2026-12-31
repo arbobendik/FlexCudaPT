@@ -687,6 +687,13 @@ def bump(node, inputs, index):
     return 'BUMP', normal, height, ('SHIFTED', ('SHIFT', 1), height), ('SHIFTED', ('SHIFT', 2), height), \
         vector(strength, ('MULTIPLY', distance, -1 if node.invert else 1), 0)
 
+# Of a gamma node: a channel of 0 or below as it is; white for no gamma where either input varies, as Cycles' shader has
+# it, but not of two constants, which it folds channel by channel
+def gamma(node, inputs, index):
+    raised = mix(inputs[0], ('POWER', *inputs), ('LESS_THAN', 0, inputs[0]))
+    varies = any(isinstance(fold(unanimated(value)), tuple) for value in inputs)
+    return mix(raised, 1, ('SUBTRACT', 1, ('LESS_THAN', 0, absolute(inputs[1])))) if varies else raised
+
 def fresnel(node, inputs, index):  # Of a fresnel node, as Cycles'
     eta = 'MAXIMUM', inputs[0], 1e-5
     return 'DIELECTRIC', ('DOT_PRODUCT', ('INCOMING',), facing(inputs[1])), mix(eta, ('DIVIDE', 1, eta),
@@ -780,8 +787,7 @@ NODES = {'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs
         + ('_LINEAR' if node.color_ramp.interpolation != 'CONSTANT' else ''),
         ('ADD', ('MULTIPLY', clamp(inputs[0]), 255 / 256), 0.5 / 256), node),
     'INVERT': lambda node, inputs, index: mix(inputs[1], ('SUBTRACT', 1, inputs[1]), inputs[0]),
-    'GAMMA': lambda node, inputs, index: mix(mix(inputs[0], ('POWER', *inputs), ('LESS_THAN', 0, inputs[0])), 1,
-        ('SUBTRACT', 1, ('LESS_THAN', 0, absolute(inputs[1])))),  # White for no gamma
+    'GAMMA': gamma,
     'BRIGHTCONTRAST': lambda node, inputs, index: ('MAXIMUM', ('ADD', ('MULTIPLY', inputs[0], ('ADD', 1, inputs[2])),
         ('SUBTRACT', inputs[1], ('MULTIPLY', inputs[2], 0.5))), 0),
     'RGBTOBW': lambda node, inputs, index: ('DOT_PRODUCT', inputs[0], WEIGHTS['RGBA']),
