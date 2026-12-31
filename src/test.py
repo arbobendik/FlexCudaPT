@@ -1181,6 +1181,22 @@ links.new(bump.outputs[0], flat.inputs['Normal'])
 assert surface_of(flat)[0] == ('NORMAL',), 'bump of a height no point moves'
 links.new(nodes.new('ShaderNodeTexCoord').outputs['UV'], height.inputs['Vector'])
 assert surface_of(flat)[0][0] == 'BUMP', 'bump of a height at the UV'
+# A constant Gamma of 0 turns a constant color's channels above 0 to 1 and leaves those of 0 or below, as Cycles folds
+# them; where either varies it is white, as Cycles' shader has it
+def gamma_of_zero():
+    glow, gamma, color, far = (nodes.new('ShaderNode' + kind) for kind in ('Emission', 'Gamma', 'CombineXYZ',
+        'TexCoord'))
+    links.new(gamma.outputs[0], glow.inputs['Color'])
+    for channel, input in zip((-0.25, 0, 0.5), color.inputs): input.default_value = channel
+    gamma.inputs['Gamma'].default_value = 0
+    of_glow = lambda at=0: flex.fold(flex.moved_to(flex.resolve(glow.inputs['Color']), at, {}, 'OBJECT'))
+    links.new(color.outputs[0], gamma.inputs['Color'])
+    assert numpy.allclose(of_glow(), (-0.25, 0, 1)), ('gamma of 0', of_glow())
+    links.new(far.outputs['Object'], gamma.inputs['Gamma'])
+    assert numpy.allclose(of_glow(), 1), ('gamma of 0 varying', of_glow())
+    links.remove(gamma.inputs['Gamma'].links[0]), links.new(far.outputs['Object'], gamma.inputs['Color'])
+    assert numpy.allclose(of_glow(-1), 1), ('gamma of 0, color varying', of_glow(-1))
+gamma_of_zero()
 metal = nodes.new('ShaderNodeBsdfMetallic')
 metal.fresnel_type, metal.inputs['IOR'].default_value, metal.inputs['Extinction'].default_value = \
     'PHYSICAL_CONDUCTOR', (0.2, 1.5, 3), (3.9, 0, 1)
