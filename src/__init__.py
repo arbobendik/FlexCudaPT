@@ -2102,6 +2102,31 @@ def reads_tangent(material, seen=None):
         node.direction_type == 'UV_MAP' or node.type in ('BSDF_HAIR', 'BSDF_HAIR_PRINCIPLED') or node.type == 'GROUP'
         and reads_tangent(node.node_tree, seen) for node in tree.nodes)
 
+def tangent_maps(material):  # UV map names of connected tangent-space Normal Map and UV Tangent nodes
+    output = material and material.node_tree and material.node_tree.get_output_node('CYCLES')
+    maps, seen = [], set()
+    def walk(socket, groups):
+        if not (link := linked_by(socket)) or (key := (link.from_socket, groups)) in seen: return
+        seen.add(key)
+        node = link.from_node
+        if node.mute or node.type == 'REROUTE':
+            for passed in passing(link): walk(passed, groups)
+        elif node.type == 'SHADERTORGB': return
+        elif node.type == 'GROUP_INPUT':
+            if groups: walk(groups[-1].inputs[[*node.outputs].index(link.from_socket)], groups[:-1])
+        elif node.type == 'GROUP':
+            if node.node_tree and node not in groups and (inner := inside_of(node)):
+                walk(inner.inputs[[*node.outputs].index(link.from_socket)], (*groups, node))
+        else:
+            if node.type == 'NORMAL_MAP' and node.space == 'TANGENT' or node.type == 'TANGENT' and \
+                    node.direction_type == 'UV_MAP':
+                maps.append(node.uv_map)
+            for inp in node.inputs:
+                if inp.enabled: walk(inp, groups)
+    if output:
+        for inp in output.inputs: walk(inp, ())
+    return maps
+
 # Of a tangent node, as Cycles': radial about an axis through the middle of the generated points, turned into the
 # surface's plane, or the active UV map's MikkTSpace tangent; in the world
 def tangent(node, inputs, index):
@@ -4551,8 +4576,8 @@ class Flex(bpy.types.RenderEngine):
             uids = numpy.empty(len(found), 'I')
             found.foreach_get('session_uid', uids)
             return uids.tobytes()
-        visible = [], {}, {}, {material.name: maps for material, nodes in shading.items() if (maps := [node.uv_map
-            for node in nodes if node.type == 'NORMAL_MAP'])}, world and (world.name, limit(world)), {
+        visible = [], {}, {}, {material.name: maps for material in bpy.data.materials if (maps := tangent_maps(
+            material))}, world and (world.name, limit(world)), {
             held.session_uid: (*held.instance_offset, held.hide_viewport, *map(numbers, (held.objects, held.children)))
             for held in bpy.data.collections}, []
         naming, meshes = {material: (names, []) for material, nodes in shading.items() if (names := {*map(asked_name,
@@ -5464,12 +5489,14 @@ class Flex(bpy.types.RenderEngine):
                         mesh.loops.foreach_get('tangent', tangent)
                         mesh.loops.foreach_get('bitangent_sign', sign)
                         return numpy.column_stack((tangent.reshape(-1, 3), sign))[loops].reshape(-1, 3, 4)
-                    tangent = tangents(render.name)  # The UVs exported, but where a slot's normal map names another
+                    tangent = tangents(render.name)  # The UVs exported, but where a slot's normal or tangent map names another
                     for k, slot in enumerate(slotted(ob)):
-                        name = next((node.uv_map for node in nodes_of(slot.material) if node.type == 'NORMAL_MAP'
-                            and node.space == 'TANGENT' and node.uv_map), render.name)
-                        if name != render.name and name in mesh.uv_layers: tangent[index == k] = tangents(name)[
-                            index == k]
+                        if not (index == k).any(): continue
+                        maps = list(dict.fromkeys(m or render.name for m in tangent_maps(slot.material)))
+                        name = next((m for m in maps if m in mesh.uv_layers), render.name)
+                        if len(maps) > 1:
+                            SKIPPED[f"multiple tangent UV maps of '{slot.material.name}' ({', '.join(maps)}; using '{name}')"] = True
+                        if name != render.name: tangent[index == k] = tangents(name)[index == k]
                 color = numpy.zeros((len(loops), 4), 'f')
                 if (layer := mesh.color_attributes.render_color_index) >= 0:
                     attribute = mesh.color_attributes[layer]
