@@ -4817,6 +4817,13 @@ def volume_spaces():
     second_data.filepath, second_data.render.space = path, 'WORLD'
     second_data.materials.append(material)
     second = add(second_data, (0, 0, 0), into=made)
+    third_data = bpy.data.volumes.new('volume space third')
+    third_data.filepath, third_data.render.space = path, 'WORLD'
+    third_data.materials.append(material)
+    third = add(third_data, (0, 0, 1.25), into=made)
+    third.hide_render = True
+    pt = add(bpy.data.lights.new('volume space pt', 'POINT'), (0, 0, 1.5), into=made)
+    pt.data.energy, pt.data.shadow_soft_size, pt.hide_render = 100, 0.01, True
     inst_col = bpy.data.collections.new('volume space inst')
     inst_vol = bpy.data.objects.new('volume space inst vol', volume.data)
     inst_col.objects.link(inst_vol)
@@ -4894,9 +4901,24 @@ def volume_spaces():
         check_overlap('shadow+glossy sun in A&B', math.exp(-0.4 * L))
         second.hide_render = True
         check_overlap('shadow vis sun inside A', math.exp(-0.1 * L))
+        # Shadow-visible outer A overlapping shadow-hidden inner B: point light inside A and sun through inner C
+        volume.visible_shadow, volume.location, volume.scale = True, (0, 0, 0.5), (2, 2, 1.5)
+        volume.data.materials[0], volume.color = mat_info, (0.3, 0.3, 0.3, 1)
+        second.hide_render, second.visible_shadow, second.visible_glossy = False, False, True
+        second.data.materials[0], second.location, second.scale = material, (0, 0, 0), (1, 1, 0.25)
+        sun.hide_render, pt.hide_render = True, False
+        seen = render(made, 16).mean()
+        second.hide_render = True
+        due = render(made, 16).mean() * math.exp(-0.2 * 0.125 * L)
+        print('VOLUME OVERLAP', preferences.device, 'shadow vis pt in A', seen, due, flush=True)
+        if abs(seen / due - 1) > 0.015: wrong.append(('two volumes', preferences.device, 'shadow vis pt in A', seen, due))
+        second.hide_render, third.hide_render, third.scale = False, False, (1, 1, 0.25)
+        pt.hide_render, sun.hide_render = True, False
+        check_overlap('shadow vis inner C in A', math.exp(-(0.3 * (0.5 + 0.75 * L) + 0.2 * 0.25 * L) * 2 - 0.2 * 0.125 * L))
+        volume.location, volume.scale, third.hide_render, pt.hide_render = (0, 0, 0), (1, 1, 1), True, True
     preferences.device, sky_bg.default_value = was, (1, 1, 1, 1)
     volume.data.materials[0], volume.color, volume.visible_shadow = material, (1, 1, 1, 1), True
-    for ob in (second, floor, sun): bpy.data.objects.remove(ob)
+    for ob in (second, third, floor, sun, pt): bpy.data.objects.remove(ob)
     bpy.data.objects.remove(inst), bpy.data.objects.remove(inst_vol), bpy.data.collections.remove(inst_col)
     assert not wrong, ('volume space', *wrong)
     # Media summed scatter each by its own phase: the mean of sigma_s' over the choice is sum sigma_i, of sigma_s' g

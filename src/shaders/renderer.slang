@@ -1422,7 +1422,6 @@ float depthOf(Scene* scene, Domain dom) {
     const bool unlit_alone = !PAST && used(SHADOWLESS) && shadow && filling.y != NONE
         && (scene.materials[filling.y].opaque & 8) != 0;
     if (unlit_alone) filling.y = NONE;
-    bool entered_alone = false;
     transmitted = float3(1, 1, 1);
     // First hit from the start, lifted off its surface, a hair vertex's segment skipped;
     // where it lets light through, an instance blocking all light past it blocks the ray before any medium is
@@ -1439,6 +1438,20 @@ float depthOf(Scene* scene, Domain dom) {
         // The hit itself where the short ray loses a strand's, as nextLayer() keeps it
         const Hit again = nextLayer(scene, from, toward, left, at, NONE, mask, true);
         if (!used(CURVES) || again.triangle != NONE && key(scene, again) <= key(scene, first)) first = again;
+    }
+    // Starting inside a shadow-hidden volume alone: find the innermost shadow-visible one enclosing the origin
+    if (unlit_alone && mask != 0 && (first.triangle == NONE || (scene.materials[key(scene, first)].opaque & 1) == 0)) {
+        float probe = 0;
+        uint depth = 0;
+        for (Hit h = nextLayer(scene, from, toward, POW32, probe, NONE, mask); h.triangle != NONE;
+             h = nextLayer(scene, from, toward, POW32, probe, key(scene, h), mask)) {
+            const uint op = scene.materials[key(scene, h)].opaque;
+            if ((op & 16) != 0 && (op & 8) == 0) {
+                if (dot(faceNormal(scene, h), toward) <= 0) ++depth;
+                else if (depth != 0) --depth;
+                else { filling.y = fills(scene, h.instance, h.triangle); break; }
+            }
+        }
     }
     for (Hit hit = first; hit.triangle != NONE;
         before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), mask)) {
@@ -1457,14 +1470,9 @@ float depthOf(Scene* scene, Domain dom) {
         if ((opaque & 16) != 0) {  // A volume alone's face: past it its second slot alone changes, entered or left;
             // one hidden from shadows leaves it as it is. One slot: one entered inside another replaces it
             transmitted = transmitted * DIMMED(medium, filling, before, at);
-            if ((opaque & 8) == 0 || !shadow) {
-                if (unlit_alone && !entered_alone && leaves)
-                    transmitted = transmitted * DIMMED(NO_MEDIUM, uint2(NONE,
-                        fills(scene, hit.instance, hit.triangle)), 0, at);
-                entered_alone = true;
+            if ((opaque & 8) == 0 || !shadow)
                 filling.y = !leaves ? fills(scene, hit.instance, hit.triangle)
                     : veil != 0 ? NONE : scene.instances[hit.instance].parent;
-            }
             continue;
         }
         if ((opaque & 8) != 0 && shadow) {  // A volume hidden from shadows: its faces and medium pass them whole
