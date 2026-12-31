@@ -1352,8 +1352,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
         static const size_t build = std::hash<std::string>{}(nativeBuild());
         const auto bytes = [](const auto& value) { return std::string((const char*)&value, sizeof(value)); };
         const std::string steps = maskedSteps(loaded.ops.data(), loaded.rows); // None of the bakes
+        const std::vector<unsigned char> roles = programRoles(loaded.ops, loaded.materials, loaded.instances,
+            scene.count, loaded.rows);
         char key[17];
-        std::snprintf(key, sizeof(key), "%016zx", std::hash<std::string>{}(steps + bytes(special->params.ops)
+        std::snprintf(key, sizeof(key), "%016zx", std::hash<std::string>{}(steps
+            + std::string((const char*)roles.data(), roles.size()) + bytes(special->params.ops)
             + (camera ? bytes(scene.camera) + bytes(scene.cameraProjection) + bytes(scene.count) : "")
             + bytes(scene.lampCount) + bytes(build)
             + char('0' + 2 * (view.bidirectional != 0) + (std::getenv("FLEX_NATIVE_EXACT") != nullptr))));
@@ -1374,7 +1377,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     const auto choose = [&] {
         programs = chooseNative(loaded.ops, called());
         const bool exact = std::getenv("FLEX_NATIVE_EXACT"), rare = extended(special->params);
-        const std::string text = generateNative(loaded.ops, programs, exact, loaded.rows);
+        const std::string text = generateNative(loaded.ops, programs, exact, loaded.rows,
+            programRoles(loaded.ops, loaded.materials, loaded.instances, scene.count, loaded.rows));
         const std::string words[2] = {std::to_string(special->params.ops[0]),
             std::to_string(special->params.ops[1])}; // Of its op set, which its module binds
         char key[17]; // Its source's, of this build, its options and its op set

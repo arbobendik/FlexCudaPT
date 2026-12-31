@@ -117,5 +117,23 @@ int main() {
         && sameNative(dynA, dynB) && !sameNative(dynA, ops)
         && maskedSteps(dynA.data(), 29) == maskedSteps(dynB.data(), 29);
     std::printf("dynamic steps keep native source and key: %s\n", dynamic ? "yes" : "no  FAILED");
-    return !same || !sun || !bounded || !covered || !dynamic;
+    // Role-splitting routes surface, emission, volume, and world programs only to their own call-site switches
+    std::vector<Op> rops(56, Op{});
+    for (unsigned p = 0; p < 4; ++p) for (unsigned k = 0; k < 13; ++k) rops[14 * p + k].code = PUSH;
+    std::vector<Material> rmats = {{0.0f, 0, 0, 1, 0}, {1.0f, 0, 0, 1, 14}, {0.0f, 28, 0, 16, 28},
+        {0.0f, 42, 0, 0, 42}};
+    const std::vector<unsigned char> rmask = programRoles(rops, rmats, {}, 3, 56);
+    const std::string rtext = generateNative(rops, {0, 14, 28, 42}, false, 56, rmask);
+    const auto lineOf = [&](const char* macro) {
+        const size_t at = rtext.find(macro);
+        return at == std::string::npos ? std::string() : rtext.substr(at, rtext.find('\n', at) - at);
+    };
+    const std::string sLine = lineOf("#define NATIVE_SURFACE_CASES"), eLine = lineOf("#define NATIVE_EMISSION_CASES");
+    const std::string vLine = lineOf("#define NATIVE_VOLUME_CASES"), wLine = lineOf("#define NATIVE_WORLD_CASES");
+    const bool split = has(sLine, "native0(") && has(sLine, "native28(") && !has(sLine, "native14(")
+        && !has(sLine, "native42(") && has(eLine, "native14(") && !has(eLine, "native0(")
+        && has(vLine, "native28(") && !has(vLine, "native0(") && has(wLine, "native42(") && !has(wLine, "native0(")
+        && has(rtext, "static __device__");
+    std::printf("native cases split by call-site role: %s\n", split ? "yes" : "no  FAILED");
+    return !same || !sun || !bounded || !covered || !dynamic || !split;
 }

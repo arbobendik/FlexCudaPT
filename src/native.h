@@ -158,26 +158,69 @@ inline std::string nativeProgram(const std::vector<Op>& ops, unsigned start, boo
             "__builtin_bit_cast(float, %#xu), __builtin_bit_cast(float, %#xu)}}}", k > start ? ", " : "", ops[k].code,
             dynamic ? 0u : ops[k].texel, dynamic ? 0u : ops[k].width, dynamic ? 0u : ops[k].height), words += word;
     }
-    if (!loaded) text = "__device__ const Op native" + std::to_string(start) + "_[] = {" + words + "};\n";
-    text += "__device__ __forceinline__ Surface native" + std::to_string(start) + "(Shading& x) {\n    const Op* o = "
+    if (!loaded) text = "static __device__ const Op native" + std::to_string(start) + "_[] = {" + words + "};\n";
+    text += "static __device__ __forceinline__ Surface native" + std::to_string(start) + "(Shading& x) {\n    const Op* o = "
         + (loaded ? "x.scene.ops + " + std::to_string(start) : "native" + std::to_string(start) + "_")
         + ";\n" + body + "    return {";
     for (const std::string& field : fields) text += field + (&field == std::end(fields) - 1 ? "" : ", ");
     return text + "};\n}\n";
 }
 
-// The chosen programs' functions and shade()'s cases calling them, those without one left to the interpreter; where
-// every program of the steps' first rows has one, nothing past them
+constexpr unsigned ROLE_SURFACE = 1, ROLE_EMISSION = 2, ROLE_VOLUME = 4, ROLE_WORLD = 8;
+// Which hot call sites may invoke each program start: surfaces, triangle lights, varying/alone volumes, or world/lamps
+inline std::vector<unsigned char> programRoles(const std::vector<Op>& ops, const std::vector<Material>& materials,
+    const std::vector<Instance>& instances, unsigned count, size_t rows) {
+    std::vector<unsigned char> roles(rows, 0);
+    const auto hasDynamic = [&](unsigned start) {
+        for (unsigned k = start; k < rows && ops[k].code; ++k) if (ops[k].code & DYNAMIC) return true;
+        return false;
+    };
+    for (size_t k = 0; k < count && k < materials.size(); ++k) {
+        const Material& m = materials[k];
+        if (m.program < rows) roles[m.program] |= ROLE_SURFACE;
+        if ((m.emitted > 0 || m.emission != m.program || (m.emission < rows && hasDynamic(m.emission)))
+            && m.emission < rows)
+            roles[m.emission] |= ROLE_EMISSION;
+        if ((m.opaque & 24) && m.program < rows) roles[m.program] |= ROLE_VOLUME;
+    }
+    for (const Instance& inst : instances) {
+        if (inst.world != LAMPS && inst.majorant != 0)
+            for (unsigned j = 0; j < inst.count && inst.key + j < materials.size(); ++j)
+                if (materials[inst.key + j].program < rows) roles[materials[inst.key + j].program] |= ROLE_VOLUME;
+        if (inst.parent != NONE && inst.parent < materials.size() && materials[inst.parent].program < rows)
+            roles[materials[inst.parent].program] |= ROLE_VOLUME;
+    }
+    for (size_t k = count; k < materials.size(); ++k)
+        if (materials[k].program < rows) roles[materials[k].program] |= ROLE_WORLD;
+    return roles;
+}
+// The chosen programs' functions and shade()'s cases calling them, split by call-site role when given; those without
+// one left to the interpreter; where every program of the steps' first rows has one, nothing past them
 inline std::string generateNative(const std::vector<Op>& ops, const std::vector<unsigned>& chosen, bool loaded,
-    size_t rows) {
+    size_t rows, const std::vector<unsigned char>& roles = {}) {
     std::string functions, cases = "#define NATIVE_CASES";
-    size_t written = 0;
-    for (const unsigned start : chosen)
-        if (const std::string program = nativeProgram(ops, start, loaded); !program.empty())
-            functions += program, ++written, cases += " case " + std::to_string(start) + ": return native"
-                + std::to_string(start) + "(x);";
-    if (written == everyProgram(ops, rows).size()) cases += " default: __builtin_unreachable();";
-    return functions + cases + "\n";
+    const char* const roleNames[4] = {"NATIVE_SURFACE_CASES", "NATIVE_EMISSION_CASES", "NATIVE_VOLUME_CASES",
+        "NATIVE_WORLD_CASES"};
+    std::string roleCases[4];
+    size_t written = 0, roleWritten[4] = {};
+    for (int r = 0; r < 4; ++r) roleCases[r] = std::string("#define ") + roleNames[r];
+    for (const unsigned start : chosen) {
+        if (const std::string program = nativeProgram(ops, start, loaded); !program.empty()) {
+            const std::string arm = " case " + std::to_string(start) + ": return native" + std::to_string(start) + "(x);";
+            functions += program, ++written, cases += arm;
+            if (!roles.empty() && start < roles.size())
+                for (int r = 0; r < 4; ++r)
+                    if (roles[start] & (1u << r)) roleCases[r] += arm, ++roleWritten[r];
+        }
+    }
+    const bool complete = written == everyProgram(ops, rows).size();
+    if (complete) cases += " default: __builtin_unreachable();";
+    std::string out = functions + cases + "\n";
+    for (int r = 0; r < 4; ++r) {
+        if (roles.empty()) out += roleCases[r] + " NATIVE_CASES\n";
+        else out += roleCases[r] + (complete && roleWritten[r] ? " default: __builtin_unreachable();" : "") + "\n";
+    }
+    return out;
 }
 // Steps' bytes for native keying, with dynamic payloads zeroed so animated values keep one key; static scenes match raw
 inline std::string maskedSteps(const Op* ops, size_t rows) {

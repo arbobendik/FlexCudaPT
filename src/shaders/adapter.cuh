@@ -181,7 +181,7 @@ static __device__ __noinline__ FKSurface fcptLightSurfaceAt(FKHit hit, float3 po
     const Hit at = nativeHit(hit);
     FKSurface light{};
     light.smooth_n = smoothNormal(scene, at);
-    light.material.emissive = shade<true>(scene, at.instance, at.triangle, at.uv.x, at.uv.y, light.smooth_n, dir,
+    light.material.emissive = shade<2>(scene, at.instance, at.triangle, at.uv.x, at.uv.y, light.smooth_n, dir,
         Ray{false, false, LOBE_NONE, float(depth + 1), length}, true).emissive;
     light.random_state = random_state;
     return light;
@@ -362,7 +362,7 @@ static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 ori
         depth == 0 ? raster : make_float2(-1, -1)};
     const float3 position = hitPosition(scene, scene.vertices, at);
     if (used(RAY_LENGTH)) ray.length = length(position - origin);
-    FKSurface surface = walkSurface(scene, at, shade<true>(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
+    FKSurface surface = walkSurface(scene, at, shade<1>(scene, at.instance, at.triangle, at.uv.x, at.uv.y, n, dir,
         ray), position, random_state, dir, hit.distance);
     const Op* table = scene.ops + scene.materials[key(scene, at)].program;
     if (used(CLOSURES) && (table->code & CODE) == CLOSURES) {
