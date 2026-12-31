@@ -8728,14 +8728,14 @@ def circle(lens, width, height):  # A fisheye's frame and the radius on it past 
     return across, up, 2 * lens.fisheye_lens * math.sin(lens.fisheye_fov / 4)
 # Per pixel, bottom row first: its mean color, whether all its area sees and whether none of it does, by the fisheye's
 # circle against the pixel's rectangle on the frame: its farthest point inside, or its nearest outside
-def expected_panorama(lens, width, height, fine=8):
+def expected_panorama(lens, width, height, fine=8, aspect=(1, 1)):
     v, u = numpy.meshgrid((numpy.arange(height * fine) + 0.5) / (height * fine),
         (numpy.arange(width * fine) + 0.5) / (width * fine), indexing='ij')
-    d = seen_directions(lens, u, v, width, height)  # World: forward y, left -x, up z
+    d = seen_directions(lens, u, v, width * aspect[0], height * aspect[1])  # World: forward y, left -x, up z
     color = (0.5 + 0.5 * numpy.stack((-d[..., 1], d[..., 0], d[..., 2]), -1)).reshape(height, fine, width, fine, 3)
     if not lens.panorama_type.startswith('FISHEYE') and lens.panorama_type != 'MIRRORBALL':
         return color.mean((1, 3)), numpy.ones((height, width), bool), numpy.zeros((height, width), bool)
-    across, up, radius = circle(lens, width, height)
+    across, up, radius = circle(lens, width * aspect[0], height * aspect[1])
     x = (numpy.arange(width + 1) / width + lens.shift_x - 0.5) * across
     y = (numpy.arange(height + 1) / height + lens.shift_y - 0.5) * up
     near = lambda e: numpy.where(e[:-1] * e[1:] <= 0, 0, numpy.minimum(abs(e[:-1]), abs(e[1:])))
@@ -8755,17 +8755,19 @@ lens.type = 'PANO'
 preferences.device = 'OPTIX'
 # Mean abs error on seeing pixels and the most any blind one holds, on a width x height image (64 x 64 by default);
 # against another type's directions, or mirrored left to right (flip)
-def fisheye_row(kind, against=None, flip=False, width=64, height=64, **settings):
+def fisheye_row(kind, against=None, flip=False, width=64, height=64, aspect=(1, 1), **settings):
     lens.panorama_type, lens.shift_x, lens.shift_y, lens.sensor_fit = kind, 0, 0, 'AUTO'
     for k in range(5): lens.property_unset(f'fisheye_polynomial_k{k}')  # Of the row before
     scene.render.resolution_x, scene.render.resolution_y = width, height
+    scene.render.pixel_aspect_x, scene.render.pixel_aspect_y = aspect
     for name, value in settings.items(): setattr(lens, name, value)
     bpy.ops.render.render(scene=scene.name, write_still=True)
+    scene.render.pixel_aspect_x, scene.render.pixel_aspect_y = 1, 1
     got = numpy.array(bpy.data.images.load(scene.render.filepath).pixels).reshape(height, width, 4)[..., :3]
     held = types.SimpleNamespace(panorama_type=against, shift_x=lens.shift_x, shift_y=lens.shift_y) \
         if against == 'TANGENT_FACE' else lens  # A plain perspective over a right angle, which Blender has no type for
     if against and held is lens: lens.panorama_type = against
-    color, sees, blind = expected_panorama(held, width, height)
+    color, sees, blind = expected_panorama(held, width, height, aspect=aspect)
     if flip: color, sees, blind = color[:, ::-1], sees[:, ::-1], blind[:, ::-1]
     return abs(got - color)[sees].mean(), abs(got[blind]).max(initial=0), sees.sum(), blind.sum()
 # Positive controls, the panoramas #184 measured by a light's centroid, then the fisheyes at two settings each
@@ -8779,7 +8781,9 @@ PANORAMA_ROWS = (('EQUIRECTANGULAR', dict(longitude_min=-math.pi / 2, longitude_
         ('FISHEYE_EQUISOLID', dict(fisheye_lens=8, fisheye_fov=2.8, sensor_width=30, shift_x=0.04)),
         ('FISHEYE_EQUIDISTANT', dict(fisheye_fov=math.pi, width=96, height=64)),  # An ellipse across the whole frame
         ('FISHEYE_EQUISOLID', dict(fisheye_lens=10.5, fisheye_fov=math.pi, sensor_width=36, width=96, height=64)),
+        ('FISHEYE_EQUISOLID', dict(fisheye_lens=10.5, fisheye_fov=math.pi, sensor_width=36, aspect=(2, 1))),
         ('FISHEYE_LENS_POLYNOMIAL', dict(sensor_width=36, fisheye_fov=math.pi)),  # Blender's default coefficients
+        ('FISHEYE_LENS_POLYNOMIAL', dict(sensor_width=36, fisheye_fov=math.pi, aspect=(2, 1))),
         ('FISHEYE_LENS_POLYNOMIAL', dict(fisheye_polynomial_k0=0, fisheye_polynomial_k1=-0.12,
             fisheye_polynomial_k2=0, fisheye_polynomial_k3=-2e-5, fisheye_polynomial_k4=0, shift_y=0.05)),
         ('FISHEYE_LENS_POLYNOMIAL', dict(fisheye_fov=2.0, width=96, height=64)),
