@@ -117,5 +117,46 @@ int main() {
         && sameNative(dynA, dynB) && !sameNative(dynA, ops)
         && maskedSteps(dynA.data(), 29) == maskedSteps(dynB.data(), 29);
     std::printf("dynamic steps keep native source and key: %s\n", dynamic ? "yes" : "no  FAILED");
-    return !same || !sun || !bounded || !covered || !dynamic;
+    // Role-splitting routes surface, emission, volume, and world programs only to their own call-site switches
+    std::vector<Op> rops(56, Op{});
+    for (unsigned p = 0; p < 4; ++p) for (unsigned k = 0; k < 13; ++k) rops[14 * p + k].code = PUSH;
+    std::vector<Material> rmats = {{0.0f, 0, 0, 1, 0}, {1.0f, 0, 0, 1, 14}, {0.0f, 28, 0, 16, 28},
+        {0.0f, 42, 0, 0, 42}};
+    const std::vector<unsigned char> rmask = programRoles(rops, rmats, {}, 3, 56);
+    const std::string rtext = generateNative(rops, {0, 14, 28, 42}, false, 56, rmask);
+    const auto lineOf = [&](const char* macro) {
+        const size_t at = rtext.find(macro);
+        return at == std::string::npos ? std::string() : rtext.substr(at, rtext.find('\n', at) - at);
+    };
+    const std::string sLine = lineOf("#define NATIVE_SURFACE_CASES"), eLine = lineOf("#define NATIVE_EMISSION_CASES");
+    const std::string vLine = lineOf("#define NATIVE_VOLUME_CASES"), wLine = lineOf("#define NATIVE_WORLD_CASES");
+    const bool split = has(sLine, "native0(") && has(sLine, "native28(") && !has(sLine, "native14(")
+        && !has(sLine, "native42(") && has(eLine, "native14(") && !has(eLine, "native0(")
+        && has(vLine, "native28(") && !has(vLine, "native0(") && has(wLine, "native42(") && !has(wLine, "native0(")
+        && has(rtext, "static __device__");
+    // Values that change by frame on a volume-filling instance and a volume alone, nested or not, keep their roles
+    rops[0].code |= DYNAMIC, rmats[2].opaque = VOLUME_ONLY;
+    std::vector<Instance> filled(1);
+    filled[0].world = 1, filled[0].majorant = 0, filled[0].count = 1, filled[0].key = 0, filled[0].parent = NONE;
+    const std::vector<unsigned char> still = programRoles(rops, rmats, filled, 3, 56);
+    rmats[0].emitted = 1, rmats[2].opaque |= 16, filled[0].majorant = 2;
+    const bool steady = still == programRoles(rops, rmats, filled, 3, 56) && (still[0] & ROLE_VOLUME)
+        && (still[28] & ROLE_VOLUME);
+    // Dynamic surface shaders without volume fill, parent, or flags stay out of inside(); parents and flags stay in
+    std::vector<Instance> surface(1);
+    surface[0].world = 0, surface[0].majorant = 0, surface[0].count = 1, surface[0].key = 0, surface[0].parent = NONE;
+    const std::vector<unsigned char> sroles = programRoles(rops, rmats, surface, 3, 56);
+    const std::string stext = generateNative(rops, {0, 14, 28, 42}, false, 56, sroles);
+    const size_t svAt = stext.find("#define NATIVE_VOLUME_CASES");
+    const std::string svLine = svAt == std::string::npos ? "" : stext.substr(svAt, stext.find('\n', svAt) - svAt);
+    surface[0].parent = 0;
+    const bool asParent = programRoles(rops, rmats, surface, 3, 56)[0] & ROLE_VOLUME;
+    surface[0].parent = NONE, rmats[0].opaque = 8;
+    const bool asFlagged = programRoles(rops, rmats, surface, 3, 56)[0] & ROLE_VOLUME;
+    const bool narrow = !(sroles[0] & ROLE_VOLUME) && (sroles[0] & ROLE_SURFACE) && !has(svLine, "native0(")
+        && has(svLine, "native28(") && asParent && asFlagged;
+    std::printf("roles kept as values change and volumes nest: %s\n", steady ? "yes" : "no  FAILED");
+    std::printf("dynamic surface excluded from volume role unless volume-linked: %s\n", narrow ? "yes" : "no  FAILED");
+    std::printf("native cases split by call-site role: %s\n", split ? "yes" : "no  FAILED");
+    return !same || !sun || !bounded || !covered || !dynamic || !split || !steady || !narrow;
 }
