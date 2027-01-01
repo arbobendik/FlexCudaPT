@@ -2,6 +2,7 @@
 import addon_utils, bpy, bmesh, concurrent.futures, functools, gpu, math, mmap, numpy, os, struct, subprocess, tempfile
 import hashlib, operator, time, types, weakref, _cycles
 import ctypes, gc, importlib.util, sys, threading
+import contextlib, io
 from gpu_extras.presets import draw_texture_2d
 from mathutils import Color, Matrix, Vector
 from mathutils.bvhtree import BVHTree
@@ -4520,6 +4521,7 @@ class Flex(bpy.types.RenderEngine):
     # The engine keeps the renderer's pipes, taken off the Popen, kept for whether it still runs: once the engine drops
     # them, the renderer reads the end of its input and exits.
     def spawn(self):
+        self.pending = None
         if (requests := getattr(self, 'requests', None)) and hasattr(requests, 'closed') and not requests.closed:
             requests.close()
         self.device = device()  # That of the renderer, which the preference may change since
@@ -6205,7 +6207,16 @@ class Flex(bpy.types.RenderEngine):
             matrix, _, camera = self.viewer(depsgraph)
             self.eye = camera, matrix
         # Past the first view what changed is piped: anew where the camera's kind or place needs it alone
-        self.start(telling(depsgraph, []) if k else depsgraph, kept or bool(shutter))
+        lookahead = (self.is_animation and scene.flex_lookahead and not shutter
+            and not scene.render.use_multiview and len(scene.view_layers) == 1)
+        if self.pending and lookahead and scene.frame_current == self.following:
+            packet, changes = self.pending
+            self.requests.write(packet)
+            vars(self).update(changes)
+        else:
+            if self.pending: self.visible = None
+            self.start(telling(depsgraph, []) if k else depsgraph, kept or bool(shutter))
+        self.pending = None
         def viewed():
             if view: return *(own or self.viewer(depsgraph)[:2]), self.camera_override
             evaluated, render = scene.camera.evaluated_get(depsgraph), scene.render
@@ -6262,6 +6273,20 @@ class Flex(bpy.types.RenderEngine):
                 aspect=(scene.render.pixel_aspect_x, scene.render.pixel_aspect_y))
         asked, launched = not self.test_break(), 0
         if asked: ask(1)
+        if asked and lookahead and self.following <= scene.frame_end:
+            ahead = Ahead(**vars(self))
+            ahead.requests, ahead.volumes = io.BytesIO(), self.volumes.copy()
+            ahead.lights, ahead.limits = self.lights.copy(), self.limits.copy()
+            ahead.meshed = (*self.meshed[:4], *(part.copy() for part in self.meshed[4:]))
+            ahead.shape = (*self.shape[:2], self.shape[2].copy())
+            ahead.lattices = self.lattices.copy()
+            with contextlib.ExitStack() as restore_frame:
+                restore_frame.callback(self.frame_set, *frame)
+                self.frame_set(self.following, 0.)
+                ahead.start(depsgraph, True)
+            camera = viewed()
+            self.pending = ahead.requests.getvalue(), {key: value for key, value in vars(ahead).items()
+                if key != 'requests' and vars(self).get(key) is not value}
         while asked:
             launched, sums = self.answer(width, height, configured)
             if sums is None or count and not launched: break
@@ -6373,6 +6398,9 @@ class Flex(bpy.types.RenderEngine):
         self.unbind_display_space_shader()
         gpu.state.blend_set('NONE')
 
+class Ahead(types.SimpleNamespace):
+    start = Flex.start
+
 class FlexPreferences(bpy.types.AddonPreferences):  # The API the renderer traces with
     bl_idname = __package__
     device: bpy.props.EnumProperty(name='Device', items=(('OPTIX', 'OptiX', 'NVIDIA RTX GPUs'),
@@ -6432,7 +6460,12 @@ class Sampling(Below):  # Quality settings of the viewport or of renders, as Cyc
         denoise.active = device() == 'OPTIX'
         denoise.prop(context.scene, PREFIXES[self.viewport] + 'denoise',  # OptiX alone denoises renders
             text='Denoise' if self.viewport else 'Denoise (OptiX)')
-        if not self.viewport: return
+        if not self.viewport:
+            self.layout.prop(context.scene, 'flex_lookahead')
+            if context.scene.flex_lookahead:
+                self.layout.label(text='Each frame must fit in VRAM', icon='ERROR')
+                self.layout.label(text='Revisits frames and repeats frame handlers', icon='ERROR')
+            return
         column = self.layout.column()  # The viewport's denoiser; DLSS's Upscale Mode, or where it lacks it, its needs
         column.active = device() == 'OPTIX' and context.scene.flex_preview_denoise
         chosen = column.row()
@@ -6622,6 +6655,9 @@ PROPERTIES |= {'flex_preview_denoiser': bpy.props.EnumProperty(name='Viewport De
     ('BALANCED', 'Balanced', 'Offers both optimized performance and image quality'),
     ('PERFORMANCE', 'Performance', 'Offers a higher performance boost than balanced mode'),
     ('ULTRA_PERFORMANCE', 'Ultra Performance', 'Offers the highest performance boost')))}
+PROPERTIES['flex_lookahead'] = bpy.props.BoolProperty(name='Animation Pipelining',
+    description='Prepare the next frame in system RAM while rendering. Each frame must fit in VRAM. '
+    'Revisits frames and repeats frame handlers. Use only with keyframes or baked simulations', options=set())
 # Flex keeps its scene from one frame of an animation to the next: Blender keeps an engine and its depsgraph for a job's
 # frames only with persistent data, which a Flex render sets as the job starts, for Blender's copy of the settings, and
 # gives the user's value back before the first frame, so no file ever saves it; the job done, setting the user's off
@@ -6636,6 +6672,9 @@ def restore(scene, *_):
     if scene.name in users: scene.render.use_persistent_data = users.pop(scene.name)
 @bpy.app.handlers.persistent
 def release(scene, *_):  # Only once the job is done: setting it off frees the depsgraph a job's frames keep
+    for engine, _ in renderers:
+        if (owner := engine()) and owner.pending:
+            owner.pending = None
     for requests, process in takers:  # Their memory the viewports' again
         if process.poll() is None: requests.close(), process.wait()
     takers.clear(), undenoised.clear(), SHOWN.clear(), freed()
