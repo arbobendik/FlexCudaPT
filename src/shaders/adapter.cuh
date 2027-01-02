@@ -837,8 +837,13 @@ static __device__ Shift fcptWalkRegen(FKDomain dom, Reservoir r, float scale, Se
     return optixDirectCall<Shift>(0, &native, &r, scale, sel); // Its pipeline's one callable
 }
 static __device__ Shift fcptShiftPrevious(FKDomain dom, Reservoir r) {
-    // Nothing to shift, or nothing seen there
-    if (r.w <= 0.0f || dom.hit.instance_index == NONE) return Shift{make_float3(0, 0, 0), 0};
+    // Nothing to shift, or nothing seen there (except primary sky misses for (RC_NONE, END_ENV) paths)
+    if (r.w <= 0.0f) return Shift{make_float3(0, 0, 0), 0};
+    if (dom.hit.instance_index == NONE) {
+        if (((r.path >> 10u) & 3u) != 0u || ((r.path >> 12u) & 7u) != 3u
+            || dom.spread < 0.0f || used(FILM) || dom.x1 == dom.x0) return Shift{make_float3(0, 0, 0), 0};
+        return Shift{environment(previousScene(), normalize(dom.x1 - dom.x0), {true, false, LOBE_NONE, 1, 0}), 1.0f};
+    }
     const Domain native = nativeDomain(dom);
 #ifdef WAVE_MODULE
     return optixDirectCall<Shift>(hookScene().sample == 0 ? 2 : 1, &native, &r, 0.0f, (Selection*)nullptr);

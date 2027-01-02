@@ -2075,8 +2075,13 @@ struct VkScene : IScene {
     bool reservoirsKept() { return scene.previousHead != nullptr; } // None in a frame nobody reads them of
     Shift shiftPrevious(FKDomain dom, Reservoir r) {
         Selection sel = {};
-        // Nothing to shift, or nothing seen there
-        if (r.w <= 0.0f || dom.hit.instance_index == NONE) return Shift(float3(0, 0, 0), 0.0f);
+        // Nothing to shift, or nothing seen there (except primary sky misses for (RC_NONE, END_ENV) paths)
+        if (r.w <= 0.0f) return Shift(float3(0, 0, 0), 0.0f);
+        if (dom.hit.instance_index == NONE) {
+            if (((r.path >> PATH_RC) & 3u) != RC_NONE || ((r.path >> PATH_TYPE) & 7u) != END_ENV
+                || dom.spread < 0.0f || used(FILM) || all(dom.x1 == dom.x0)) return Shift(float3(0, 0, 0), 0.0f);
+            return Shift(environment(previousScene(), normalize(dom.x1 - dom.x0), Ray(true, false, LOBE_NONE, 1, 0)), 1.0f);
+        }
         return walkDomain<true>(VkScene(previousScene()), dom, r, scene.sample == 0 ? 1.0f : 0.0f, sel);
     }
     Shift walkCallable(FKDomain dom, Reservoir r, bool replay, float scale, inout Selection sel) {
