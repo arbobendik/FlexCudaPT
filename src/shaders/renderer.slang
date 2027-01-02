@@ -2101,6 +2101,13 @@ struct VkScene : IScene {
         return fcpt.inside(scene, filling, p, dir,
             fcpt.Ray(ray.camera, false, ray.lobe, float(ray.depth), ray.length, ray.width), glow);
     }
+    override bool analyticFlight(uint filling, bool is_alone, float3 origin, float3 direction, float distance,
+        float stop_t, bool replay_through, inout uint state, inout float along, inout float3 weight,
+        inout FKMedium medium) {
+        if (!fcpt.analyticHas(scene, filling)) return false;
+        return fcpt.analyticFlight(scene, filling, is_alone, origin, direction, distance, stop_t, replay_through,
+            state, along, weight, medium);
+    }
     void scattered(float3 scatter, float3 extinction) {} // No denoising guides on Vulkan
     float3 hitPosition(FKHit hit) { return fcpt.hitPosition(scene, scene.vertices, nativeHit(hit)); }
     float3x3 worldTriangle(uint instance_index, uint triangle_index) {

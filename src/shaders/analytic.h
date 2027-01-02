@@ -122,7 +122,6 @@ SH_FN float3 analyticAnnulus(float u_start, float du, float px, float py, float 
 SH_INLINE float3 analyticExp(float3 sigma_t, float tau) {
     return SH_F3(SH_EXP(-sigma_t.x * tau), SH_EXP(-sigma_t.y * tau), SH_EXP(-sigma_t.z * tau));
 }
-#ifndef ANALYTIC_MATH_ONLY
 SH_INLINE float analyticScatterTau(float3 sigma_s, float u3) {
     float s = sigma_s.x, frac = u3;
     if (u3 >= 2.0f) { s = sigma_s.z; frac = u3 - 2.0f; }
@@ -270,6 +269,79 @@ SH_FN bool analyticAxialSample(float u_start, float du, float t0, float t1, SH_U
     tau_out = acc;
     return false;
 }
+SH_FN bool analyticAnnulusFlight(float u_start, float du, float px, float py, float dx, float dy,
+    float s0, float s1_bound, float s_stop, bool replay_through, SH_U32 axial_kind, SH_U32 rad_kind,
+    float p0, float p1, float p2, float p3, float p4, float r0, float r1,
+    float3 sigma_s, float3 sigma_t, float sigma_max, SH_INOUT(SH_U32) state,
+    SH_INOUT(float) t_hit, SH_INOUT(float3) w) {
+    if (!(s_stop > s0) || !(sigma_max > 0.0f)) return false;
+    const float A = dx * dx + dy * dy, B = px * dx + py * dy;
+    float tc = s0;
+    if (A > 1e-20f) tc = SH_CLAMP(-B / A, s0, s1_bound);
+    const float rx = px + tc * dx, ry = py + tc * dy, r_min = SH_SQRT(rx * rx + ry * ry);
+    float f_ax_max = 1.0f;
+    if (axial_kind == 1u) f_ax_max = analyticPow(p3, p4);
+    const float bound = sigma_max * f_ax_max * SH_MIN(1.0f,
+        analyticRadVal(SH_MAX(r_min - 1e-4f, r0), rad_kind, r0, r1) + 1e-5f) * (1.0f + 1e-5f);
+    if (!(bound > 0.0f)) return false;
+    const float inv_b = 1.0f / bound;
+    const float mean_s = (sigma_s.x + sigma_s.y + sigma_s.z) * (1.0f / 3.0f);
+    for (float t = s0; ;) {
+        t -= SH_LOG(SH_MAX(1.0f - analyticRand(state), 1e-30f)) * inv_b;
+        if (!(t < s_stop)) break;
+        const float f_ax = analyticAxialVal(u_start + du * t, axial_kind, p0, p1, p2, p3, p4);
+        const float qx = px + t * dx, qy = py + t * dy;
+        const float f = f_ax * analyticRadVal(SH_SQRT(qx * qx + qy * qy), rad_kind, r0, r1);
+        const float m = mean_s * f, u_coin = analyticRand(state);
+        if (!replay_through && u_coin * bound < m) {
+            w = w * (sigma_s * (1.0f / mean_s)); t_hit = t; return true;
+        }
+        w = w * ((SH_F3(bound, bound, bound) - sigma_t * f) * (1.0f / (bound - m)));
+    }
+    return false;
+}
+SH_FN bool analyticCoreFlight(float u0, float du, float a, float b, float stop_t, bool replay_through,
+    SH_U32 axial_kind, float p0, float p1, float p2, float p3, float p4, float3 sigma_s, float3 sigma_t,
+    SH_INOUT(SH_U32) state, SH_INOUT(float) t_hit, SH_INOUT(float3) w) {
+    const float u3 = 3.0f * analyticRand(state);
+    if (replay_through) {
+        const float cb = SH_MIN(b, stop_t);
+        if (cb > a) w = w * analyticFlightWeight(sigma_s, sigma_t, analyticAxialIntegral(u0, du, a, cb, axial_kind, p0, p1, p2, p3, p4), false);
+        return false;
+    }
+    float tau_out = 0.0f;
+    const bool sc = analyticAxialSample(u0, du, a, b, axial_kind, p0, p1, p2, p3, p4, analyticScatterTau(sigma_s, u3), t_hit, tau_out);
+    w = w * analyticFlightWeight(sigma_s, sigma_t, tau_out, sc);
+    return sc;
+}
+SH_NOINLINE SH_FN bool analyticEvalFlight(float u0, float du, float px, float py, float da, float db, float t0, float t1,
+    float stop_t, bool replay_through, SH_U32 axial_kind, SH_U32 rad_kind, float p0, float p1, float p2, float p3,
+    float p4, float r0, float r1, float3 sigma_s, float3 sigma_t, float sigma_max, SH_INOUT(SH_U32) state,
+    SH_INOUT(float) t_hit, SH_INOUT(float3) w) {
+    w = SH_F3(1.0f, 1.0f, 1.0f);
+    if (!(t1 > t0) || !(stop_t > t0)) return false;
+    if (rad_kind == 0u)
+        return analyticCoreFlight(u0, du, t0, t1, stop_t, replay_through, axial_kind, p0, p1, p2, p3, p4, sigma_s, sigma_t, state, t_hit, w);
+    float oa = t0, ob = t1, ia = oa, ib = oa;
+    if (!analyticClipCyl(px, py, da, db, r1, t0, t1, oa, ob)) return false;
+    if (r0 > 0.0f && analyticClipCyl(px, py, da, db, r0, oa, ob, ia, ib)) {
+        if (ia > oa && stop_t > oa && analyticAnnulusFlight(u0, du, px, py, da, db, oa, ia, SH_MIN(ia, stop_t),
+            replay_through, axial_kind, rad_kind, p0, p1, p2, p3, p4, r0, r1, sigma_s, sigma_t, sigma_max, state, t_hit, w))
+            return true;
+        if (replay_through && !(stop_t > ia)) return false;
+        if (ib > ia && stop_t > ia && analyticCoreFlight(u0, du, ia, ib, stop_t, replay_through, axial_kind,
+            p0, p1, p2, p3, p4, sigma_s, sigma_t, state, t_hit, w))
+            return true;
+        if (replay_through && !(stop_t > ib)) return false;
+        if (ob > ib && stop_t > ib && analyticAnnulusFlight(u0, du, px, py, da, db, ib, ob, SH_MIN(ob, stop_t),
+            replay_through, axial_kind, rad_kind, p0, p1, p2, p3, p4, r0, r1, sigma_s, sigma_t, sigma_max, state, t_hit, w))
+            return true;
+        return false;
+    }
+    return analyticAnnulusFlight(u0, du, px, py, da, db, oa, ob, SH_MIN(ob, stop_t), replay_through,
+        axial_kind, rad_kind, p0, p1, p2, p3, p4, r0, r1, sigma_s, sigma_t, sigma_max, state, t_hit, w);
+}
+#ifndef ANALYTIC_MATH_ONLY
 SH_INLINE bool analyticHas(SH_SCENE scene, SH_U32 filling) {
     const SH_U32 base = scene.instances[owner(scene, filling)].cells;
     return base != NONE && scene.cells[base + 6u] < 0.0f;
@@ -334,5 +406,48 @@ SH_FN float3 analyticPass(SH_SCENE scene, SH_U32 filling, bool is_alone, float3 
         return tr;
     }
     return analyticAnnulus(u0, du, px, py, da, db, oa, ob, axial_kind, rad_kind, p0, p1, p2, p3, p4, r0, r1, sigma_t, sigma_max, state);
+}
+SH_NOINLINE SH_FN bool analyticFlight(SH_SCENE scene, SH_U32 filling, bool is_alone, float3 from, float3 toward, float distance,
+    float stop_t, bool replay_through, SH_INOUT(SH_U32) state, SH_INOUT(float) along, SH_INOUT(float3) weight,
+    SH_INOUT(Medium) medium) {
+    SH_CREF(Instance) filled = scene.instances[owner(scene, filling)];
+    const SH_U32 base = filled.cells;
+    if (base == NONE || !(scene.cells[base + 6u] < 0.0f)) return false;
+    along = distance; weight = SH_F3(1.0f, 1.0f, 1.0f);
+    if (!(distance > 0.0f) || !(stop_t > 0.0f)) return true;
+    const SH_U32 n = SH_U32(-scene.cells[base + 6u]);
+    float t0 = 0.0f, t1 = distance;
+    if (is_alone) {
+        const float3 g0 = analyticPoint(scene, filled, from, 2u), gd = analyticPoint(scene, filled, from + toward, 2u) - g0;
+        if (!analyticClip1D(g0.x, gd.x, scene.cells[base + 0u], scene.cells[base + 3u], t0, t1)
+            || !analyticClip1D(g0.y, gd.y, scene.cells[base + 1u], scene.cells[base + 4u], t0, t1)
+            || !analyticClip1D(g0.z, gd.z, scene.cells[base + 2u], scene.cells[base + 5u], t0, t1)) return true;
+    }
+    const SH_U32 d = base + 7u + n * n * n, flags = SH_U32(scene.cells[d + 7u]);
+    const SH_U32 axis = flags & 3u, space = (flags >> 2u) & 3u, axial_kind = (flags >> 4u) & 7u, rad_kind = (flags >> 7u) & 3u;
+    const float3 sigma_t = SH_F3(scene.cells[d + 0u], scene.cells[d + 1u], scene.cells[d + 2u]);
+    const float3 sigma_s = SH_F3(scene.cells[d + 3u], scene.cells[d + 4u], scene.cells[d + 5u]);
+    const float phase = scene.cells[d + 6u], p0 = scene.cells[d + 8u], p1 = scene.cells[d + 9u];
+    const float p2 = scene.cells[d + 10u], p3 = scene.cells[d + 11u], p4 = scene.cells[d + 12u];
+    const float3 q0 = analyticPoint(scene, filled, from, space), qd = analyticPoint(scene, filled, from + toward, space) - q0;
+    float u0 = q0.z, du = qd.z, qa = q0.x, qb = q0.y, da = qd.x, db = qd.y;
+    if (axis == 0u) { u0 = q0.x; du = qd.x; qa = q0.y; qb = q0.z; da = qd.y; db = qd.z; }
+    else if (axis == 1u) { u0 = q0.y; du = qd.y; qa = q0.z; qb = q0.x; da = qd.z; db = qd.x; }
+    const float px = qa - scene.cells[d + 14u], py = qb - scene.cells[d + 15u];
+    const float r0 = scene.cells[d + 16u], r1 = scene.cells[d + 17u], sigma_max = scene.cells[d + 18u];
+    float t_hit = distance;
+    if ((axial_kind == 1u || analyticClip1D(u0, du, p0, p3, t0, t1)) && analyticEvalFlight(u0, du, px, py, da, db,
+        t0, t1, stop_t, replay_through, axial_kind, rad_kind, p0, p1, p2, p3, p4, r0, r1, sigma_s, sigma_t,
+        sigma_max, state, t_hit, weight)) {
+        along = t_hit;
+        float f = analyticAxialVal(u0 + du * t_hit, axial_kind, p0, p1, p2, p3, p4);
+        if (rad_kind != 0u && f > 0.0f) { const float qx = px + t_hit * da, qy = py + t_hit * db; f *= analyticRadVal(SH_SQRT(qx * qx + qy * qy), rad_kind, r0, r1); }
+        medium = SH_NEW(Medium, sigma_s * f, sigma_t * f, phase);
+    } else if (replay_through) {
+        float f = analyticAxialVal(u0 + du * stop_t, axial_kind, p0, p1, p2, p3, p4);
+        if (rad_kind != 0u && f > 0.0f) { const float qx = px + stop_t * da, qy = py + stop_t * db; f *= analyticRadVal(SH_SQRT(qx * qx + qy * qy), rad_kind, r0, r1); }
+        medium = SH_NEW(Medium, sigma_s * f, sigma_t * f, phase);
+    }
+    return true;
 }
 #endif
