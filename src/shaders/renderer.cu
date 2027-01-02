@@ -1868,6 +1868,14 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
             continue;
         }
         if (castless && !used(SUBSURFACE) && scene.instances[hit.instance].world != 1) continue;
+        if ((opaque & VOLUME_ONLY) && used(DENSE) && used(MEDIUM) && scene.instances[hit.instance].majorant != 0
+            && !within) { // A varying volume-only face passes all light; its key alone tracks it
+            if (used(RAY_LENGTH)) layers++;
+            filling.x = !leaves ? fills(scene, hit.instance, hit.triangle) : veil ? NONE : outsideFills(scene, hit);
+            medium = !leaves || veil || filling.x != NONE ? Medium{} : outside(scene, hit, from + toward * at);
+            if (rgb_to_greyscale(transmitted) <= 0) return true;
+            continue;
+        }
         const float3 n = smoothNormal(scene, hit);
         const Ray shadowed{ray.camera && shadow, shadow, ray.lobe, ray.depth + 1 + (used(RAY_LENGTH)
             ? layers++ * 65536 : 0), occluder};
