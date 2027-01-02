@@ -781,8 +781,12 @@ READ_COSTS = {'IMAGE_LINEAR': 5, 'IMAGE_CUBIC': 17}  # Texel fetches of the read
 JACOBIANS = {}  # Of each expression's key, input and point, its Jacobian's norm, once an export
 def jacobian(expression, input, around=0.5):
     if (key := (expression_key(expression), input, around)) in JACOBIANS: return JACOBIANS[key]
-    at = lambda value: lambda e: value if e == (input,) else numpy.full(3, 0.5) if len(e) == 1 and e[0] in POINTS \
-        or e[0] == 'NOISE' else None  # The expression at the value, as fold() takes it
+    def at(value):
+        def replace(e):
+            if e == (input,): return value
+            if len(e) == 1 and e[0] in POINTS or e[0] in ('NOISE', 'NOISE3'): return numpy.full(3, 0.5)
+            if e[0] == 'SHIFTED': return mapped(e[2], replace, {})
+        return replace
     values = [fold(mapped(expression, at(numpy.full(3, around) + 1e-3 * step), {}))
         for step in (*numpy.eye(3), numpy.zeros(3))]
     JACOBIANS[key] = math.inf if any(isinstance(value, tuple) for value in values) else max(numpy.linalg.norm(
@@ -1600,6 +1604,74 @@ def unfiltered(expression, seen):  # Marks the image reads in an expression to r
 # shifted by a bump read at its shift, entering none twice; with them those met again are kept in a slot and loaded.
 def marks(expression, name):  # Whether the expression holds an operation of the name
     return isinstance(expression, tuple) and (expression[0] == name or any(marks(x, name) for x in expression[1:]))
+
+NOISE3_AXES = tuple(numpy.array(axis, 'f') for axis in ((1, 0, 0), (0, 1, 0), (0, 0, 1)))
+MOVED_BUMP = set(MOVED) | {'BUMP'}
+def lower_bump_noise3(surface):  # Fuse 3-point BUMP 3D fBm (type 0) triples bottom-up into NOISE3 and share shift-0 reads
+    is_fbm3d = lambda e: isinstance(e, tuple) and e[0] == 'NOISE' and len(e) == 5 and not isinstance(e[3], tuple) \
+        and not isinstance(e[4], tuple) and int(triple(e[4])[1]) == 3 and int(triple(e[3])[2]) == 0
+    moves_memo, noise_memo, replacements = {}, {}, {}
+    def has_moved(e):
+        if not isinstance(e, tuple): return False
+        if id(e) not in moves_memo:
+            moves_memo[id(e)] = False if e[0] == 'SHIFTED' else e[0] in MOVED_BUMP or any(has_moved(x) for x in e[1:])
+        return moves_memo[id(e)]
+    def has_fbm3d(e):
+        if not isinstance(e, tuple): return False
+        if id(e) not in noise_memo:
+            noise_memo[id(e)] = (is_fbm3d(e) and has_moved(e[1])) or (e[0] not in ('BUMP', 'SHIFTED')
+                and any(has_fbm3d(x) for x in e[1:]))
+        return noise_memo[id(e)]
+    def expand(e, memo):
+        if not isinstance(e, tuple) or not has_moved(e): return e, e, e
+        if id(e) in memo: return memo[id(e)]
+        if e[0] in MOVED_BUMP:
+            res = e, ('SHIFTED', ('SHIFT', 1), e), ('SHIFTED', ('SHIFT', 2), e)
+        elif is_fbm3d(e):
+            p0, p1, p2 = expand(e[1], memo)
+            par0, par1, par2 = expand(e[2], memo)
+            if expression_key(par0) == expression_key(par1) == expression_key(par2):
+                n3 = 'NOISE3', p0, p1, p2, par0
+                res = tuple(('DOT_PRODUCT', n3, ax) for ax in NOISE3_AXES)
+                replacements.setdefault(expression_key(e), res[0])
+            else:
+                res = tuple(('NOISE', pk, prk, e[3], e[4]) for pk, prk in zip((p0, p1, p2), (par0, par1, par2)))
+        else:
+            parts = [expand(a, memo) for a in e[1:]]
+            res = tuple((e[0], *(p[k] for p in parts)) for k in range(3))
+        memo[id(e)] = res
+        return res
+    def rewrite_bumps(e, memo):
+        if not isinstance(e, tuple): return e
+        if id(e) in memo: return memo[id(e)]
+        if isinstance(e, Animated): memo[id(e)] = e; return e
+        if e[0] == 'BUMP' and len(e) == 6:
+            _, norm, h, sh1, sh2, fac = e
+            if (isinstance(sh1, tuple) and sh1[0] == 'SHIFTED' and sh1[1] == ('SHIFT', 1)
+                    and isinstance(sh2, tuple) and sh2[0] == 'SHIFTED' and sh2[1] == ('SHIFT', 2)
+                    and expression_key(h) == expression_key(sh1[2]) == expression_key(sh2[2])
+                    and has_fbm3d(h) and not any(n[0] in ('LOOP', 'CARRIED') for n in walked([h]))):
+                h0, h1, h2 = expand(h, {})
+                res = 'BUMP', rewrite_bumps(norm, memo), h0, h1, h2, rewrite_bumps(fac, memo)
+                memo[id(e)] = res
+                return res
+        res = e[0], *(rewrite_bumps(a, memo) for a in e[1:])
+        memo[id(e)] = res
+        return res
+    memo = {}
+    out = [rewrite_bumps(a, memo) for a in surface]
+    if not replacements: return surface
+    def sub_shift0(e, smemo):
+        if not isinstance(e, tuple): return e
+        if id(e) in smemo: return smemo[id(e)]
+        if isinstance(e, Animated) or e[0] == 'SHIFTED': smemo[id(e)] = e; return e
+        if is_fbm3d(e) and (rep := replacements.get(expression_key(e))) is not None:
+            smemo[id(e)] = rep; return rep
+        res = e[0], *(sub_shift0(a, smemo) for a in e[1:])
+        smemo[id(e)] = res
+        return res
+    smemo = {}
+    return [sub_shift0(a, smemo) for a in out]
 
 SPILL_COSTS = {'NOISE': 300, 'NOISE3': 750, 'NOISE_EXTRA': 200, 'VORONOI': 200, 'OCCLUSION': 200, 'LOOP': 500, 'BUMP': 80,
     'GRID': 60, 'IMAGE_CUBIC': 60, 'ALPHA_CUBIC': 60, 'IMAGE': 40, 'ALPHA': 40, 'IMAGE_LINEAR': 40,
@@ -5071,6 +5143,13 @@ class Flex(bpy.types.RenderEngine):
                     (19, 16, 'ANISOTROPIC'), (16, 14, 'SHEEN'), (14, 13, 'TRANSLUCENT')):
                 if len(surface) == most and not (any(marks(surface[k], name) for name in names) if names else
                         has_val(surface[k])): surface = surface[:k]
+            scalar = lambda k: (lambda x: None if isinstance(x, tuple) else numpy.float32(triple(x)[0]))(
+                plain[k][1] if isinstance(plain[k], tuple) and plain[k][0] == 'ROUGH_DIFFUSE' else plain[k])
+            glass_like = (not prefix and not has(16, 'ANISOTROPIC') and not has(25, 'COAT') and (
+                any(e[0] == 'LIGHT_PATH' and e[1] == 1 for e in walked(surface))
+                or scalar(9) == 1 and scalar(5) not in (None, 0) and scalar(6) not in (None, 1)
+                and scalar(3) is not None and scalar(3) <= 0.15))
+            if not glass_like: surface = lower_bump_noise3(surface)
             emit(surface, [], textures, texels, alpha, uses, keys=keyed)
             load = CODES['LOAD']
             # The slots a step reads, by a LOAD or as its operand, and keeps its result in, numbered once per value
@@ -5109,8 +5188,6 @@ class Flex(bpy.types.RenderEngine):
             ops[first:first] = prefix
             # Opaque where it covers and passes nothing whatever the point: coverage 1, and ior not 1 or transparency 0;
             # a mix where its closures each are, its row's blended ior passing for none of theirs
-            scalar = lambda k: (lambda x: None if isinstance(x, tuple) else numpy.float32(triple(x)[0]))(
-                plain[k][1] if isinstance(plain[k], tuple) and plain[k][0] == 'ROUGH_DIFFUSE' else plain[k])
             opaque = scalar(9) == 1 and (scalar(6) not in (None, 1) or scalar(5) == 0) and (not prefix or shut)
             hints[first] = max(emitted, 1e-6 if isinstance(unanimated(surface[4]), tuple) else 0)
             solid = opaque and scalar(5) == 0 and not has(13, 'TRANSLUCENT') and not has(20, 'HAIR')
