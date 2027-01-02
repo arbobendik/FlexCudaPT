@@ -14658,7 +14658,7 @@ def fog_bounds():
     length.operation = 'LENGTH'  # A density by the place
     for link in ((place.outputs[0], length.inputs[0]), (length.outputs['Value'], block.inputs['Density']),
             (block.outputs[0], laid.inputs[0]), (laid.outputs[0], out.inputs[0])): making.links.new(*link)
-    for name in ('tinted', 'gray', 'plain', 'noise', 'grid', 'gas'):
+    for name in ('tinted', 'gray', 'plain', 'noise', 'ramp', 'grid', 'gas'):
         for ob in scene.collection.objects[1:]: bpy.data.objects.remove(ob)
         if name == 'grid':
             laid.inputs['Material'].default_value = material = bpy.data.materials.new('bound grid')
@@ -14677,26 +14677,44 @@ def fog_bounds():
         tree = material.node_tree
         output = tree.nodes['Material Output']
         haze, glow, both, noise, info, times = (tree.nodes.new('ShaderNode' + kind) for kind in ('VolumePrincipled'
-            if name == 'grid' else 'VolumeScatter', 'Emission', 'AddShader', 'TexNoise', 'VolumeInfo', 'Math'))
+            if name in ('grid', 'ramp') else 'VolumeScatter', 'Emission', 'AddShader', 'TexNoise', 'VolumeInfo', 'Math'))
         for link in output.inputs['Surface'].links: tree.links.remove(link)
-        for node, socket in ((haze, both.inputs[0]), (glow, both.inputs[1]), (both, output.inputs['Volume'])):
-            tree.links.new(node.outputs[0], socket)
+        if name == 'ramp':
+            tree.links.new(haze.outputs[0], output.inputs['Volume'])
+            glow = haze.inputs['Emission Strength']
+            haze.inputs['Anisotropy'].default_value = 0.2
+        else:
+            for node, socket in ((haze, both.inputs[0]), (glow, both.inputs[1]), (both, output.inputs['Volume'])):
+                tree.links.new(node.outputs[0], socket)
+            glow = glow.inputs['Strength']
         haze.inputs['Color'].default_value = (1, 1, 0.7, 1) if name == 'tinted' else (1, 1, 1, 1)
-        value, glow = haze.inputs['Density'], glow.inputs['Strength']
-        if name in ('noise', 'gas'):
+        value = haze.inputs['Density']
+        if name in ('noise', 'ramp', 'gas'):
             times.operation = 'MULTIPLY'
-            tree.links.new(noise.outputs['Fac'] if name == 'noise' else info.outputs['Density'], times.inputs[0])
+            if name == 'ramp':
+                geom, sep, mr = (tree.nodes.new('ShaderNode' + k) for k in ('NewGeometry', 'SeparateXYZ', 'MapRange'))
+                mr.clamp, mr.inputs['From Min'].default_value, mr.inputs['From Max'].default_value = True, -0.5, 0.5
+                tree.links.new(geom.outputs['Position'], sep.inputs['Vector'])
+                tree.links.new(sep.outputs['Z'], mr.inputs['Value'])
+                tree.links.new(mr.outputs['Result'], times.inputs[0])
+            else:
+                tree.links.new(noise.outputs['Fac'] if name == 'noise' else info.outputs['Density'], times.inputs[0])
             tree.links.new(times.outputs[0], value)
             value = times.inputs[1]
         value.default_value, glow.default_value = 8, 0.2 if name in ('gray', 'tinted') else 0
         bpy.context.view_layer.update()
         exporter = exported(depsgraph := bpy.context.evaluated_depsgraph_get())
         exporter.start = lambda *given: Viewport.engine.start(exporter, *given)
-        ob, plain, gray = scene.collection.objects['bound ' + name], name == 'plain', name == 'gray'
-        for socket, given, kind in ((value, 7, flex.UPDATE if gray else False), (value, 8.5, flex.UPDATE if not plain
-                else False), (value, 3, flex.UPDATE if gray else False), (value, 1.5, flex.UPDATE if not plain else
-                False), (ob, 2, True if name == 'grid' else flex.UPDATE), (value, 1.4, flex.UPDATE if gray else False),
-                (glow, 0.4, True if plain else flex.UPDATE if name in ('grid', 'gas') else False), (glow, 0.3, False)):
+        ob, plain, gray, ramp = scene.collection.objects['bound ' + name], name == 'plain', name == 'gray', name == 'ramp'
+        if ramp: assert next(iter(exporter.limits.values()))[3][1][6] < 0, 'ramp recognized as analytic'
+        edits = [(value, 7, flex.UPDATE if gray or ramp else False), (value, 8.5, flex.UPDATE if not plain else False),
+            (value, 3, flex.UPDATE if gray or ramp else False), (value, 1.5, flex.UPDATE if not plain else False),
+            (ob, 2, True if name == 'grid' else flex.UPDATE), (value, 1.4, flex.UPDATE if gray or ramp else False)]
+        if ramp: edits += [(haze.inputs['Color'], (0.5, 0.8, 1, 1), flex.UPDATE),
+            (haze.inputs['Anisotropy'], 0.4, flex.UPDATE)]
+        edits += [(glow, 0.4, True if plain or ramp else flex.UPDATE if name in ('grid', 'gas') else False),
+            (glow, 0.3, False)]
+        for socket, given, kind in edits:
             if socket == ob and name == 'gas': continue  # Which would begin its simulation again
             if socket == ob: ob.location.x, ob.scale = 3, (given,) * 3
             else: socket.default_value = given
@@ -14709,10 +14727,12 @@ def fog_bounds():
                 or flex.STEPS)), ('fog by steps', name, socket.name, given)
             (_, boxes, _, (least, cells)), = anew.limits.values()
             (_, held, _, (most, walls)), = exporter.limits.values()
-            coarsen = lambda c: c[7:].reshape((int(c[6]) // 2, 2) * 3).max((1, 3, 5)).ravel()
-            covered = cells is None or (cells[:6] == walls[:6]).all() and (
-                (cells[7:] <= walls[7:]).all() if len(cells) == len(walls) else
-                (cells[7:] <= coarsen(walls)).all() if cells[6] < walls[6] else (coarsen(cells) <= walls[7:]).all())
+            grid = lambda c: c[7:7 + abs(int(c[6])) ** 3]
+            coarsen = lambda c: grid(c).reshape((abs(int(c[6])) // 2, 2) * 3).max((1, 3, 5)).ravel()
+            desc = lambda c: c[7 + abs(int(c[6])) ** 3:]
+            covered = cells is None or (cells[:6] == walls[:6]).all() and numpy.array_equal(desc(cells), desc(walls)) and (
+                (grid(cells) <= grid(walls)).all() if abs(cells[6]) == abs(walls[6]) else
+                (grid(cells) <= coarsen(walls)).all() if abs(cells[6]) < abs(walls[6]) else (coarsen(cells) <= grid(walls)).all())
             assert abs(least) <= abs(most) and covered and (kind is True
                 or exporter.limits is piped), ('fog bound', name, socket.name, given, least, most)
             assert all(numpy.array_equal(boxes[key], held[key]) for key in boxes), ('fog box', name, socket.name, given)
@@ -14745,6 +14765,25 @@ def fog_bounds():
     small.location.x, ex.requests = 2.8, io.BytesIO(); bpy.context.view_layer.update()
     ex.start(updated(bpy.context.evaluated_depsgraph_get(), small))
     assert struct.unpack_from('<I', ex.requests.getvalue())[0] == flex.SCENE, 'drag separate into overlap'
+    # World analytic height-ramp fog color and phase edits go through UPDATE, not full SCENE, while its box holds
+    for ob in scene.collection.objects[1:]: bpy.data.objects.remove(ob)
+    wt = scene.world.node_tree
+    wo = wt.nodes['World Output']
+    ws, wg, wsep, wmr, wmul = (wt.nodes.new('ShaderNode' + k) for k in ('VolumePrincipled', 'NewGeometry', 'SeparateXYZ', 'MapRange', 'Math'))
+    wmr.clamp, wmr.inputs['From Min'].default_value, wmr.inputs['From Max'].default_value = True, 4, 6
+    wmul.operation, wmul.inputs[1].default_value = 'MULTIPLY', 8
+    ws.inputs['Anisotropy'].default_value = 0.2
+    for a, b in ((wg.outputs['Position'], wsep.inputs['Vector']), (wsep.outputs['Z'], wmr.inputs['Value']),
+            (wmr.outputs['Result'], wmul.inputs[0]), (wmul.outputs[0], ws.inputs['Density']), (ws.outputs[0], wo.inputs['Volume'])): wt.links.new(a, b)
+    bpy.context.view_layer.update()
+    ex = exported(); ex.start = lambda *g: Viewport.engine.start(ex, *g)
+    assert ex.fog[1][1] is not None and ex.fog[1][1][6] < 0, 'world ramp recognized as analytic'
+    for sock, val in ((ws.inputs['Color'], (0.5, 0.8, 1, 1)), (ws.inputs['Anisotropy'], 0.4)):
+        sock.default_value, ex.requests = val, io.BytesIO(); bpy.context.view_layer.update()
+        ex.start(updated(bpy.context.evaluated_depsgraph_get(), scene.world, is_updated_transform=False, is_updated_shading=True))
+        assert struct.unpack_from('<I', ex.requests.getvalue())[0] == flex.UPDATE, ('world analytic update', sock.name)
+        assert numpy.array_equal(ex.fog[1][1], exported().fog[1][1]), ('world analytic desc', sock.name)
+    for link in list(wo.inputs['Volume'].links): wt.links.remove(link)
 fog_bounds()
 
 # White balls one in the other, half translucent and half transparent, under a white sky send on all they get: 1. Every

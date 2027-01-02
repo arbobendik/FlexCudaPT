@@ -6347,9 +6347,13 @@ class Flex(bpy.types.RenderEngine):
             kind, cells = self.fog[1] if shaded and not stale(scene.world) else bounded([box], boxes,
                 Matrix.Identity(4), count=abs(int(self.fog[1][1][6])) if shaded and self.fog[1][1] is not None else None)
             resized = shaded and self.fog[0] != (*low, *high)
-            if resized and kind or shaded and not holds_bound((kind, cells), self.fog[1]):
-                return self.start(depsgraph, keeping, frame)
-            self.fog = (*low, *high), self.fog[1] if shaded else (kind, cells)
+            held_fog = self.fog[1] if shaded else (kind, cells)
+            if resized and kind: return self.start(depsgraph, keeping, frame)
+            if shaded and not holds_bound((kind, cells), self.fog[1]):
+                if not same_majorant((kind, cells), self.fog[1]) or -2 ** 31 not in self.slots:
+                    return self.start(depsgraph, keeping, frame)
+                rebounded[-2 ** 31], held_fog = ((0.5,) * 6, (kind, cells)), (kind, cells)
+            self.fog = (*low, *high), held_fog
         if box and (resized or not shaded):  # Its triangles in the world, generated points over it
             cube = bmesh.new()
             bmesh.ops.create_cube(cube, size=1, matrix=Matrix.LocRotScale(Vector((low + high) / 2), None,
