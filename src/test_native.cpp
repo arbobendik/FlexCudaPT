@@ -2,9 +2,17 @@
 // one PTX: two programs of 13 fields (at 0 pushes alone, at 14 pushes and a multiply), their calls in either order
 #include "native.h"
 #include "environment.h"
+#include <cstring>
+#include "loader.h"
 #include <cstdio>
 #include <fstream>
 #include <sys/wait.h>
+// The loader's allocations, in host memory
+CUresult cuMemAlloc(CUdeviceptr* ptr, size_t bytes) { return *ptr = (CUdeviceptr)std::malloc(bytes), CUDA_SUCCESS; }
+CUresult cuMemGetInfo(size_t* free, size_t* total) { return *free = *total = 0, CUDA_SUCCESS; }
+CUresult cuMemcpyHtoD(CUdeviceptr to, const void* from, size_t bytes) {
+    return std::memcpy((void*)to, from, bytes), CUDA_SUCCESS;
+}
 int main() {
     std::vector<Op> ops(29, Op{});
     for (unsigned k = 0; k < 13; ++k) ops[k].code = ops[14 + k].code = PUSH;
@@ -143,5 +151,22 @@ int main() {
     const bool steady = still == programRoles(rops, rmats, filled, 3, 56) && still[28] & ROLE_VOLUME;
     std::printf("roles kept as values change and volumes nest: %s\n", steady ? "yes" : "no  FAILED");
     std::printf("native cases split by call-site role: %s\n", split ? "yes" : "no  FAILED");
-    return !same || !sun || !bounded || !covered || !dynamic || !split || !steady;
+    // Each lamp alone in the light tree: its leaf's kind, a ball 2 and a soft one 5 whatever its radius, 0 too, a
+    // rectangle 3 and an ellipse 4, its cone's cosine, 1 of a flat one, and its box's width; none of no power or NaN
+    std::string leaves;
+    bool lit = true;
+    for (const auto& [radius, half, round, power, cosine, leaf] : std::initializer_list<std::array<float, 6>>{
+            {0, 0, 0, 1, -1, 2}, {0, 0, 1, 1, -1, 5}, {0, 0, 1, 1, 0.9f, 5}, {0.1f, 0, 0, 1, 0.9f, 2},
+            {0.1f, 0, 1, 1, -1, 5}, {0, 0.5f, 0, 1, 0.25f, 3}, {0, 0.5f, 1, 1, 0.25f, 4}, {0, 0, 0, NAN, 1, 1}}) {
+        unsigned long long* trails;
+        std::vector<std::pair<unsigned, float>> starts;
+        const LightNode node = *loadLights({}, {}, std::vector<Material>(2), {{1, 2, 3, radius}, {half, 0, 0, round},
+            {0, half, 0, power}, {0, 0, -1, cosine}}, trails, starts);
+        const bool some = power > 0;
+        lit = lit && node.leaf == leaf && starts.size() == some && (!some || (node.phi == 1 && node.cos_theta_o
+            == (half > 0 ? 1 : cosine) && std::abs(node.high.x - node.low.x - 2 * (radius + half)) < 1e-6f));
+        leaves += ' ' + std::to_string(int(node.leaf));
+    }
+    std::printf("leaves of lamps by their rows:%s%s\n", leaves.c_str(), lit ? "" : "  FAILED");
+    return !lit || !same || !sun || !bounded || !covered || !dynamic || !split || !steady;
 }

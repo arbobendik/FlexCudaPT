@@ -16045,6 +16045,49 @@ def scaled_spot_cone():
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 scaled_spot_cone()
 
+# Point and spot lights of radius 0, or less wide than their light samples' rays round, are exported as points: of
+# radius 0, of their intensity in place of a radiance, 4 times as bright unless normalized, and of a ball's power.
+# Balls, area lights and suns keep their radiance; an area light without an area has no power, by which the light tree
+# leaves it out
+def point_lamps():
+    kept, shown = bpy.context.window.scene, new('point lamps', sky=(0, 0, 0))
+    bpy.context.window.scene = shown
+    def piped(kind, facing=False, **values):  # Its radius, leaf's cosine, power over three channels and the scene
+        light = bpy.data.lights.new('point lamps', kind)
+        light.energy = 100
+        for name, value in values.items(): setattr(light, name, value)
+        if facing:  # Its color the normal there, a point's its ray's direction
+            nodes, links = light.node_tree.nodes, light.node_tree.links
+            links.new(nodes.new('ShaderNodeNewGeometry').outputs['Normal'], nodes['Emission'].inputs['Color'])
+        ob = add(light, (1, 2, 3), into=shown)
+        exporter = exported()
+        bpy.data.objects.remove(ob)
+        return exporter.lights[0][3], exporter.lights[3][3], exporter.lights[2][3] / 3, exporter.requests.getvalue()
+    sun, edge, point = math.sin(module['SUN_MIN_ANGLE'] / 2), math.cos(math.pi / 8), 100 / (4 * math.pi)
+    spot, strip = dict(spot_size=math.pi / 4, spot_blend=0), dict(shape='RECTANGLE', size=1)
+    for kind, values, radius, cosine, radiance, power in (('POINT', dict(shadow_soft_size=0), 0, -1, point, 100),
+            ('POINT', dict(shadow_soft_size=0, normalize=False), 0, -1, 4 * point, 400),
+            ('SPOT', dict(shadow_soft_size=0, **spot), 0, edge, point, 100),
+            ('POINT', dict(shadow_soft_size=1e-25), 0, -1, point, 100),
+            ('SPOT', dict(shadow_soft_size=1e-6, **spot), 0, edge, point, 100),
+            ('POINT', dict(shadow_soft_size=0.005), 0.005, -1, point / math.pi / 0.005 ** 2, 100),
+            ('SPOT', dict(shadow_soft_size=0.5, **spot), 0.5, edge, point / math.pi / 0.5 ** 2, 100),
+            ('POINT', dict(shadow_soft_size=0.5, normalize=False), 0.5, -1, 100 / math.pi, 100 * math.pi),
+            ('AREA', dict(size=1, spread=math.pi), 0, 1, 100 / math.pi, 100),
+            ('AREA', dict(size=0), 0, None, None, 0), ('AREA', dict(size_y=0, **strip), 0, None, None, 0),
+            ('SUN', dict(angle=0), module['SUN_FAR'] * sun, -1, 100 / math.pi / sun ** 2, None)):
+        for soft in (dict(use_soft_falloff=True), dict(use_soft_falloff=False)) if kind in ('POINT', 'SPOT') else ({},):
+            got = piped(kind, **values, **soft)
+            steps = numpy.frombuffer(got[3], 'f', struct.unpack_from('<11I', got[3])[2] * 4, 44)
+            assert math.isclose(got[0], radius, rel_tol=1e-6) and (cosine is None or math.isclose(got[1], cosine,
+                rel_tol=1e-6)) and (power is None or (math.isclose(got[2], power, rel_tol=1e-5) if power else
+                not got[2] > 0)) and (radiance is None or numpy.isclose(steps, radiance, rtol=1e-5).any()), (
+                'point lamps', kind, values, soft, got[:3], (radius, cosine, radiance, power))
+    assert piped('POINT', True, shadow_soft_size=1e-6, use_soft_falloff=False) == piped('POINT', True,
+        shadow_soft_size=0, use_soft_falloff=False), 'point lamps: normals'
+    bpy.context.window.scene = kept
+point_lamps()
+
 # Volume-only meshes carry an immutable VOLUME_ONLY bit separate from standing()'s mutable slot-1 bit 16 so enclosing
 # another volume preserves AO=1 and Depth pass at pass_alpha_threshold=0 on OptiX and Vulkan
 def nested_volume_ao_depth():
