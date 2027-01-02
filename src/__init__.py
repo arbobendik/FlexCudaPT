@@ -5568,7 +5568,7 @@ class Flex(bpy.types.RenderEngine):
                 # front facing -(a x b), and the area of either; a sun's sphere SUN_FAR away along +z, never
                 # as large: at 180 degrees rounding would take the scene into it, all around lit
                 radius = SUN_FAR * min(math.sin(max(light.angle, SUN_MIN_ANGLE) / 2), 1 - 1e-6) if light.type == 'SUN' \
-                    else max(light.shadow_soft_size, 0.01) * (light.type != 'AREA')
+                    else max(light.shadow_soft_size, 0) * (light.type != 'AREA')
                 size = (light.size, light.size_y if light.shape in {'RECTANGLE', 'ELLIPSE'} else light.size) \
                     if light.type == 'AREA' else (0, 0)
                 a, b = (numpy.array(instance.matrix_world.to_3x3().col[k]) * size[k] / 2 for k in (0, 1))
@@ -5580,11 +5580,12 @@ class Flex(bpy.types.RenderEngine):
                 # Soft falloff: a point or spot light's disk facing the point lit, as Cycles', flagged as an ellipse is
                 soft = light.type in {'POINT', 'SPOT'} and light.use_soft_falloff
                 area = 4 * math.pi * radius ** 2 or numpy.linalg.norm(face) * (math.pi if ellipse else 4)
+                delta = light.type in {'POINT', 'SPOT'} and not radius
                 # Sun irradiance, else watts, by the exposure; unless normalized, by Cycles' area of the light as well:
                 # a sphere's, 4 of a point; a sun's of its angle, 1 of a parallel one; the area light's
                 radiance = light.energy * 2 ** light.exposure \
                     * (1 / (math.pi * math.sin(max(light.angle, SUN_MIN_ANGLE) / 2) ** 2) if light.type == 'SUN'
-                    else 1 / math.pi / area)
+                    else 1 / (4 * math.pi) if delta else 1 / math.pi / area)
                 if not light.normalize:
                     radiance *= area if light.type == 'AREA' else (math.pi * math.sin(light.angle / 2) ** 2 or 1) \
                         if light.type == 'SUN' else 4 * math.pi * light.shadow_soft_size ** 2 or 4
@@ -5647,7 +5648,7 @@ class Flex(bpy.types.RenderEngine):
                         is_updated_transform=False))
                 lights += [(*(SUN_FAR * z if light.type == 'SUN' else instance.matrix_world.translation), radius),
                     (*a, ellipse or soft), (*b, math.pi * lamp_power(unanimated(unshaped),
-                    1e-3 * radiance * sum(light.color)) * area),
+                    1e-3 * radiance * sum(light.color)) * (4 if delta else area)),
                     (*-z, spot_cone(instance.matrix_world, light.spot_size) if light.type == 'SPOT' else math.sin(min(
                         (light.spread or SPREAD_ZERO) / 2 + tilt, math.pi / 2)) ** 2 if light.type == 'AREA' else -1)]
                 named.append(name)
