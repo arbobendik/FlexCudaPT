@@ -1090,8 +1090,10 @@ def fbm3_bounds(p_lo, p_hi, params, kind):  # Exact low-octave + conservative ta
 
 @numpy.errstate(all='ignore')
 def bounds(expression, boxes, memo):
+    grid = boxes.get('OBJECT', (numpy.zeros(3),))[0].ndim == 4
     if not isinstance(expression, tuple):
         value = triple(numpy.asarray(expression, 'd'))
+        if grid and value[0] == value[1] == value[2]: value = value[:1]
         return value, value
     keys = memo.setdefault('_keys', {})
     mk = expression_key(expression, keys)
@@ -1104,6 +1106,7 @@ def bounds(expression, boxes, memo):
         operands]  # A noise's range whatever its point, a grid's its point's in a majorant cell
     unbounded = numpy.full(3, -math.inf), numpy.full(3, math.inf)
     hull = lambda *values: (numpy.min(c := numpy.broadcast_arrays(*values), 0), numpy.max(c, 0))
+    vec3 = lambda p: tuple(numpy.repeat(v, 3, -1) if v.shape[-1] == 1 else v for v in p)
     def product(a, b):
         if (a[0] >= 0).all() and (b[0] >= 0).all() and numpy.isfinite(a[1]).all() and numpy.isfinite(b[1]).all():
             return a[0] * b[0], a[1] * b[1]
@@ -1130,7 +1133,7 @@ def bounds(expression, boxes, memo):
         # with outward float32 slack, plus 0 where any read leaves the grid (its outside reads 0)
         size = numpy.array(operands[1].size)
         values = operands[1].values.reshape(size[::-1])
-        rows = numpy.broadcast_arrays(*parts[0])  # Of one cell, or a grid/rows of many (majorant_cells())
+        rows = numpy.broadcast_arrays(*vec3(parts[0]))  # Of one cell, or a grid/rows of many (majorant_cells())
         low, high = (v.reshape(-1, 3) for v in rows)
         lo_p, hi_p = (numpy.clip(v * size - 0.5, -2, size + 1) for v in (low, high))
         lo = numpy.clip(numpy.floor(lo_p - 2.0 ** -20 * numpy.maximum(numpy.abs(lo_p), 1.0)), -1, size).astype(int)
@@ -1164,7 +1167,9 @@ def bounds(expression, boxes, memo):
             reached = numpy.array([reach(*row) for row in numpy.concatenate((near, far), 1).tolist()], 'd')
         reached = numpy.where(past, (numpy.minimum(reached[:, 0], 0), numpy.maximum(reached[:, 1], 0)),
             reached.T).T
-        box = tuple(numpy.repeat(reached[:, k:k + 1], 3, -1).reshape(rows[0].shape) for k in (0, 1))
+        out_shape = (*rows[0].shape[:-1], 1 if grid else 3)
+        box = tuple((reached[:, k:k + 1] if grid else numpy.repeat(reached[:, k:k + 1], 3, -1)).reshape(out_shape)
+            for k in (0, 1))
     elif name == 'IES':  # Cubic in each angle by weights of absolute sum at most 5 / 4, clamped at 0
         box = numpy.zeros(3), numpy.full(3, 25 / 16 * numpy.abs(table(operands[1])[1:]).max())
     elif name == 'GRID':  # Its voxels, and the 0 read past its faces
@@ -1194,7 +1199,7 @@ def bounds(expression, boxes, memo):
     elif name == 'MULTIPLY':  # Its factors; e times max(e, c)^a of the same e (c > 0, a >= -1 constants) and
         # smoothstep / smootherstep polynomials of the same t in [0, 1] rising in it, so bounded as one function
         flat = lambda e: flat(e[1]) + flat(e[2]) if isinstance(e, tuple) and e[0] == 'MULTIPLY' else [e]
-        factors, box = flat(expression), (numpy.ones(3), numpy.ones(3))
+        factors, box = flat(expression), (numpy.ones(1 if grid else 3), numpy.ones(1 if grid else 3))
         keys = [expression_key(f) for f in factors]  # Of the factors not yet bounded; the same expression built
         # apart (two reads of one grid) of one key
         for i, f in enumerate(factors):
@@ -1222,22 +1227,26 @@ def bounds(expression, boxes, memo):
                         slack = 128 * 2 ** -24 * high ** 3  # Outward float32 roundoff; 0 when high == 0
                         box = product(box, (numpy.maximum(0.0, low ** 3 * (low * (6 * low - 15) + 10) - slack),
                             high ** 3 * (high * (6 * high - 15) + 10) + slack))
-        for b in (bounds(f, boxes, memo) for f, k in zip(factors, keys) if k is not None): box = product(box, b)
+        for b in sorted((bounds(f, boxes, memo) for f, k in zip(factors, keys) if k is not None),
+                key=lambda p: (p[0].shape[-1], p[0].size)):
+            box = product(box, b)
         match operands:  # A projection of a, u (a . u) of a unit u, in (a -+ |a|) / 2
             case b, ('DIVIDE', ('DOT_PRODUCT', a, c), ('DOT_PRODUCT', d, _)) if b is c is d:
-                low, high = bounds(a, boxes, memo)
+                low, high = vec3(bounds(a, boxes, memo))
                 reach = numpy.linalg.norm(numpy.maximum(abs(low), abs(high)), axis=-1, keepdims=True)
                 box = numpy.maximum(box[0], (low - reach) / 2), numpy.minimum(box[1], (high + reach) / 2)
     elif name == 'WHITE_NOISE': box = numpy.zeros(3), numpy.ones(3)
     elif name == 'BRICK':  # Its tint a noise within [0, 1] by the bias, clamped, and its mortar
-        tint = [numpy.clip(v[..., 2:] + k, 0, 1) for k, v in enumerate(parts[1])]
+        tint = [numpy.clip(v[..., 2:] + k, 0, 1) for k, v in enumerate(vec3(parts[1]))]
         box = [numpy.concatenate((v, 0 * v + k, 0 * v), -1) for k, v in enumerate(tint)]
     elif name == 'MAGIC':  # 1 / 2 less a sine, of depth above 0 by the distortion d, over 2 d, or a whole one of no d
-        (_, depth, low), (_, _, high) = (numpy.split(v, 3, -1) for v in parts[1])
+        (_, depth, low), (_, _, high) = (numpy.split(v, 3, -1) for v in vec3(parts[1]))
         near = numpy.where(low * high > 0, numpy.minimum(abs(low), abs(high)), 0)
         reach = numpy.where(depth > 0, 0.5, numpy.where((low == 0) & (high == 0), 1, 0.5 / near))
-        box = numpy.broadcast_arrays(0.5 - reach, 0.5 + reach, parts[1][0])[:2]
-    elif name == 'VORONOI': box = [numpy.broadcast_arrays(v, parts[0][0])[0] for v in voronoi_bounds(*parts)]
+        box = numpy.broadcast_arrays(0.5 - reach, 0.5 + reach, vec3(parts[1])[0])[:2]
+    elif name == 'VORONOI':
+        vp = [vec3(p) for p in parts]
+        box = [numpy.broadcast_arrays(v, vp[0][0])[0] for v in voronoi_bounds(*vp)]
     elif name in ('MAXIMUM', 'MINIMUM'):
         most = numpy.maximum if name == 'MAXIMUM' else numpy.minimum
         box = most(parts[0][0], parts[1][0]), most(parts[0][1], parts[1][1])
@@ -1272,17 +1281,18 @@ def bounds(expression, boxes, memo):
             amplitudes = sum(roughness ** k for k in range(octaves))
             return (-math.inf, math.inf) if bound is None or kind > 1 else (0.5 - bound / 2, 0.5 + bound / 2) \
                 if kind == 0 else (-bound * amplitudes, bound * amplitudes)
-        if ('CELL' in boxes and dims == 3 and parts[0][0].ndim == 1 and parts[0][1].ndim == 1
-                and (parts[0][0] == parts[0][1]).all() and parts[1][0].ndim == 1 and parts[1][1].ndim == 1
-                and parts[1][0][2] == parts[1][1][2] and int(parts[1][1][2]) in (0, 1)):
-            p_lo, p_hi = numpy.broadcast_arrays(*bounds(operands[0], boxes, memo))
-            lo_n, hi_n = fbm3_bounds(p_lo, p_hi, parts[0][1], int(parts[1][1][2]))
-            box = numpy.repeat(lo_n[..., None], 3, -1), numpy.repeat(hi_n[..., None], 3, -1)
-        elif parts[0][1].ndim == 1 and parts[1][0].ndim == 1 and parts[1][1].ndim == 1:
-            lo_r, hi_r = ranged(parts[0][1], parts[1][0], parts[1][1])
-            box = numpy.full(3, lo_r), numpy.full(3, hi_r)
+        p1, p2 = vec3(parts[0]), vec3(parts[1])
+        if ('CELL' in boxes and dims == 3 and p1[0].ndim == 1 and p1[1].ndim == 1 and (p1[0] == p1[1]).all()
+                and p2[0].ndim == 1 and p2[1].ndim == 1 and p2[0][2] == p2[1][2] and int(p2[1][2]) in (0, 1)):
+            p_lo, p_hi = numpy.broadcast_arrays(*vec3(bounds(operands[0], boxes, memo)))
+            lo_n, hi_n = fbm3_bounds(p_lo, p_hi, p1[1], int(p2[1][2]))
+            box = (lo_n[..., None], hi_n[..., None]) if grid else (numpy.repeat(lo_n[..., None], 3, -1),
+                numpy.repeat(hi_n[..., None], 3, -1))
+        elif p1[1].ndim == 1 and p2[0].ndim == 1 and p2[1].ndim == 1:
+            lo_r, hi_r = ranged(p1[1], p2[0], p2[1])
+            box = (numpy.full(1 if grid else 3, lo_r), numpy.full(1 if grid else 3, hi_r))
         else:
-            rows = numpy.broadcast_arrays(parts[0][1], *parts[1])  # Of one cell, or a row each of many
+            rows = numpy.broadcast_arrays(p1[1], *p2)  # Of one cell, or a row each of many
             ranges = [*map(ranged, *(v.reshape(-1, 3) for v in rows))]
             box = tuple(numpy.repeat(numpy.array(ranges)[:, k:k + 1], 3, -1).reshape(rows[0].shape) for k in (0, 1))
     elif name == 'DOT_PRODUCT':
@@ -1294,14 +1304,16 @@ def bounds(expression, boxes, memo):
         axis = next(((1 - j, int(nz[0]), c[nz[0]]) for j, o in enumerate(operands) if not isinstance(o, tuple)
             and len(nz := numpy.flatnonzero(c := triple(o))) == 1), None)
         if axis is not None:
-            lo, hi = collapse(*(v[..., axis[1]:axis[1] + 1] for v in parts[axis[0]]))
+            src = parts[axis[0]]
+            lo, hi = collapse(*(v if v.shape[-1] == 1 else v[..., axis[1]:axis[1] + 1] for v in src))
             lo, hi = (lo * axis[2], hi * axis[2]) if axis[2] >= 0 else (hi * axis[2], lo * axis[2])
-            box = numpy.repeat(lo, 3, -1), numpy.repeat(hi, 3, -1)
+            box = (lo, hi) if grid else (numpy.repeat(lo, 3, -1), numpy.repeat(hi, 3, -1))
         else:
             low, high = product(*parts)
             if operands[0] is operands[1]: low = numpy.where(numpy.sign(parts[0][0]) == numpy.sign(parts[0][1]), low, 0)
-            lo, hi = collapse(low.sum(-1, keepdims=True), high.sum(-1, keepdims=True))
-            box = numpy.repeat(lo, 3, -1), numpy.repeat(hi, 3, -1)
+            k = 3 if low.shape[-1] == 1 else 1
+            lo, hi = collapse(low.sum(-1, keepdims=True) * k, high.sum(-1, keepdims=True) * k)
+            box = (lo, hi) if grid else (numpy.repeat(lo, 3, -1), numpy.repeat(hi, 3, -1))
     elif name in ('SINE', 'COSINE'):  # Its values at the ends and at the extrema between, two of which span [-1, 1]
         f, c = (numpy.sin, math.pi / 2) if name == 'SINE' else (numpy.cos, 0)
         low, high = parts[0]
@@ -1347,15 +1359,16 @@ def bounds(expression, boxes, memo):
         box = pick((least == most) & (least != 0) & (periods[0] == periods[1]), tuple(numpy.fmod(v, least)
             for v in parts[0]), (numpy.clip(low, -reach, 0), numpy.clip(high, 0, reach)))
     elif name == 'CROSS_PRODUCT':
-        turned = lambda box, k: [numpy.roll(v, -k, -1) for v in box]
+        turned = lambda box, k: [numpy.roll(v, -k, -1) for v in vec3(box)]
         (a, b), (c, d) = (product(turned(parts[0], i), turned(parts[1], 3 - i)) for i in (1, 2))
         box = a - d, b - c
     elif name == 'ROTATE':  # About a unit axis: linear in its vector by a constant angle, else no longer than it
+        v0 = vec3(parts[0])
         if any(isinstance(o, tuple) for o in operands[1:]):
-            reach = numpy.linalg.norm(numpy.maximum(*map(abs, parts[0])), axis=-1, keepdims=True)
-            box = numpy.broadcast_arrays(-reach, reach, parts[0][0])[:2]
+            reach = numpy.linalg.norm(numpy.maximum(*map(abs, v0)), axis=-1, keepdims=True)
+            box = numpy.broadcast_arrays(-reach, reach, v0[0])[:2]
         else:
-            columns = [product([v[..., k:k + 1] for v in parts[0]], 2 * (OPS[name](axis, *map(triple, operands[1:])),))
+            columns = [product([v[..., k:k + 1] for v in v0], 2 * (OPS[name](axis, *map(triple, operands[1:])),))
                 for k, axis in enumerate(numpy.eye(3))]
             box = tuple(map(sum, zip(*columns)))
     elif name in ('RGB_TO_HSV', 'RGB_TO_HSL'):  # Its hue within 1, its saturation too of a color none negative, of HSL
@@ -1372,7 +1385,7 @@ def bounds(expression, boxes, memo):
             tints = zero, one
         box = [numpy.stack(v, -1) for v in zip((zero, one), pick(positive, tints, (-math.inf, math.inf)), value)]
     elif name in ('HSV_TO_RGB', 'HSL_TO_RGB'):  # v (1 - s w), and l + (w - 1 / 2) s (1 - |2 l - 1|), over w in [0, 1]
-        s, v = ([x[..., k:k + 1] for x in parts[0]] for k in (1, 2))
+        s, v = ([x[..., k:k + 1] for x in vec3(parts[0])] for k in (1, 2))
         if name == 'HSV_TO_RGB':
             faded = product(s, (numpy.zeros(1), numpy.ones(1)))
             box = product(v, (1 - faded[1], 1 - faded[0]))
@@ -1436,24 +1449,31 @@ def medium(material, boxes):
 # least collisions the whole's. By twice as many per axis where these save tries of a collision enough for what they
 # add: a ray's mean way through a box of sides a, b, c is 4 V / S = 2 / (1 / a + 1 / b + 1 / c), on which it walks
 # as many cells as an axis has, and tries as many collisions as its cells' mean bound times that way
-MAJORANT_CELLS, CELL_TRIES = 16, 1 / 64  # The latter: what a cell more has to save
+MAJORANT_CELLS, CELL_TRIES, FINE_CELL_TRIES = 16, 1 / 64, 1 / 128  # What a cell more has to save (16->32, 32->64)
 def majorant_cells(materials, boxes, matrix, count=None):
-    n, (olow, ohigh), (glow, ghigh) = 2 * MAJORANT_CELLS, boxes['OBJECT'], boxes['GENERATED']
-    matrix = numpy.array(matrix)
-    at = numpy.indices((n, n, n))[::-1].transpose(1, 2, 3, 0)  # Each cell's boxes, (z, y, x, 3), x fastest
-    (low, high), generated = (tuple(least + k / n * (most - least) for k in (at, at + 1)) for least, most in (
-        (olow, ohigh), (glow, ghigh)))
-    # Exact affine box of matrix[:3, :3] @ p + matrix[:3, 3] over [low, high]: center +- |A| @ half
+    (olow, ohigh), (glow, ghigh), matrix = boxes['OBJECT'], boxes['GENERATED'], numpy.array(matrix)
     a, t = matrix[:3, :3].T, matrix[:3, 3]
-    wc, wh = 0.5 * (low + high) @ a + t, 0.5 * (high - low) @ numpy.abs(a)
-    cell = {'POSITION': (wc - wh, wc + wh), 'OBJECT': (low, high), 'CELL': True, 'GENERATED': generated,
-        'WHOLE': boxes['POSITION']}
-    # Every cell's at once, each material's expressions folded and bounded once over the grid
-    cells = numpy.max([numpy.broadcast_to(numpy.abs(medium(m, cell)), (n, n, n)).ravel() for m in materials], 0)
+    def evaluate(n):
+        at = numpy.indices((n, n, n))[::-1].transpose(1, 2, 3, 0)  # Each cell's boxes, (z, y, x, 3), x fastest
+        (low, high), generated = (tuple(least + k / n * (most - least) for k in (at, at + 1)) for least, most in (
+            (olow, ohigh), (glow, ghigh)))
+        # Exact affine box of matrix[:3, :3] @ p + matrix[:3, 3] over [low, high]: center +- |A| @ half
+        wc, wh = 0.5 * (low + high) @ a + t, 0.5 * (high - low) @ numpy.abs(a)
+        cell = {'POSITION': (wc - wh, wc + wh), 'OBJECT': (low, high), 'CELL': True, 'GENERATED': generated,
+            'WHOLE': boxes['POSITION']}
+        return numpy.max([numpy.broadcast_to(numpy.abs(medium(m, cell)), (n, n, n)).ravel() for m in materials], 0)
+    if count is not None and count != MAJORANT_CELLS:
+        return numpy.concatenate((glow, ghigh, (count,), evaluate(count))).astype('f')
+    n = 2 * MAJORANT_CELLS
+    cells = evaluate(n)
     coarse = cells.reshape((MAJORANT_CELLS, 2) * 3).max((1, 3, 5)).ravel()
     way = 2 / (1 / numpy.maximum(numpy.linalg.norm(matrix[:3, :3], axis=0) * (ohigh - olow), 1e-9)).sum()
-    if count == MAJORANT_CELLS or count is None and (coarse.mean() - cells.mean()) * way <= CELL_TRIES * \
-            MAJORANT_CELLS: n, cells = MAJORANT_CELLS, coarse
+    gain = (coarse.mean() - cells.mean()) * way
+    if count == MAJORANT_CELLS or gain <= CELL_TRIES * MAJORANT_CELLS: n, cells = MAJORANT_CELLS, coarse
+    elif coarse.mean() > 1.25 * cells.mean() and cells.max() > 4 * cells.mean() and cells.mean() * way > 0.5:
+        fine = evaluate(2 * n)
+        if (cells.mean() - fine.mean()) * way > FINE_CELL_TRIES * n and fine.mean() < 0.85 * cells.mean():
+            n, cells = 2 * n, fine
     return numpy.concatenate((glow, ghigh, (n,), cells)).astype('f')
 
 # Of the materials filling a volume, over its boxes and by its object's matrix: its largest extinction as medium() has
