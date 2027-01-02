@@ -1604,12 +1604,19 @@ def differentiated(expression, seen=None, height=False):  # Images read in a Bum
         bump = isinstance(expression, tuple) and expression[0] == 'BUMP'
         for k, part in enumerate(expression): yield from differentiated(part, seen, height or bump and 2 <= k <= 4)
 
-def unfiltered(expression, seen):  # Marks the image reads in an expression to read at level 0
-    if id(expression) in seen: return
-    seen.add(id(expression))
-    if isinstance(expression, ImageRead): expression.unfiltered = True
-    elif isinstance(expression, (list, tuple)):
-        for part in expression: unfiltered(part, seen)
+def mark_unfiltered(expression, memo):  # Copies an expression with its image reads marked at level 0
+    if isinstance(expression, ImageRead):
+        if getattr(expression, 'unfiltered', False): return expression
+        if id(expression) not in memo:
+            copy = object.__new__(ImageRead)
+            copy.node, copy.key, copy.unfiltered = expression.node, expression.key, True
+            memo[id(expression)] = copy
+        return memo[id(expression)]
+    if not isinstance(expression, (list, tuple)): return expression
+    if id(expression) not in memo:
+        parts = [mark_unfiltered(part, memo) for part in expression]
+        memo[id(expression)] = type(expression)(parts) if any(a is not b for a, b in zip(parts, expression)) else expression
+    return memo[id(expression)]
 
 # Appends the steps of an expression to ops, operands first, a surface's seven before an end; returns its value under
 # textures of their mean. Without slots it counts in uses each expression met at the point it is read at, a height
@@ -2285,8 +2292,34 @@ def fed(socket, groups=()):
     if not (link.from_node.type == 'REROUTE' or link.from_node.mute): return link
     return link if any(fed(passed, groups) for passed in passing(link)) else None
 
+EXPORT_CACHE = threading.local()  # Thread-local per-export link index, color names and resolve memo
+def export_cache(name): return getattr(EXPORT_CACHE, name, None)
+class ExportScope:  # Scopes per-export caches cleanly per thread without leaking across standalone test edits
+    def __init__(self, resolved=False): self.resolved = resolved
+    def __enter__(self):
+        self.prev = export_cache('links'), export_cache('colors'), export_cache('resolved')
+        if self.prev[0] is None: EXPORT_CACHE.links = {}
+        if self.prev[1] is None:
+            EXPORT_CACHE.colors = {a.name for mesh in bpy.data.meshes for a in mesh.color_attributes}
+        if self.resolved: EXPORT_CACHE.resolved = {}
+    def __exit__(self, *_): EXPORT_CACHE.links, EXPORT_CACHE.colors, EXPORT_CACHE.resolved = self.prev
+
+def has_color_attribute(name):  # Whether any mesh in the scene has a color attribute of the name
+    if (colors := export_cache('colors')) is not None: return name in colors
+    return any(name in mesh.color_attributes for mesh in bpy.data.meshes)
+
 def linked_by(socket):
-    return next((link for link in socket.links if link.is_valid and not (socket.is_output or link.is_muted)), None)
+    if socket.is_output: return None
+    if (links := export_cache('links')) is not None and hasattr(socket, 'as_pointer'):
+        tree = socket.id_data
+        table = links.get(key := tree.as_pointer())
+        if table is None:
+            table = {}
+            for link in tree.links:
+                if link.is_valid and not link.is_muted: table.setdefault(link.to_socket.as_pointer(), link)
+            links[key] = table
+        return table.get(socket.as_pointer())
+    return next((link for link in socket.links if link.is_valid and not link.is_muted), None)
 
 def passing(link):  # The inputs a reroute or muted node passes on as the output linked
     return [passed.from_socket for passed in link.from_node.internal_links if passed.to_socket == link.from_socket] \
@@ -2607,8 +2640,8 @@ NODES = {'NORMAL_MAP': normal_map, 'REROUTE': lambda node, inputs, index: inputs
         else read if node.attribute_type == 'GEOMETRY' and (read := grid(node.attribute_name, ('color', 'color',
         'float', 'alpha')[index])) is not None
         else (('VERTEX_COLOR',), ('VERTEX_COLOR',), ('DOT_PRODUCT', ('VERTEX_COLOR',),
-        WEIGHTS['VECTOR']), ('VERTEX_ALPHA',))[index] if node.attribute_type == 'GEOMETRY' and any(
-        node.attribute_name in mesh.color_attributes for mesh in bpy.data.meshes) else resolve(node.outputs[index]),
+        WEIGHTS['VECTOR']), ('VERTEX_ALPHA',))[index] if node.attribute_type == 'GEOMETRY' and has_color_attribute(
+        node.attribute_name) else resolve(node.outputs[index]),
     'VOLUME_INFO': lambda node, inputs, index: grid(('color', 'density', 'flame', 'temperature')[index],  # A fluid
         'color' if index == 0 else 'float') or 0,  # domain's grids by name; 0 elsewhere
     'LIGHT_PATH': lambda node, inputs, index: {8: SIDE['length'], 9: RAY_DEPTH, 12: RAY_PASSES}.get(index) or (
@@ -3153,8 +3186,7 @@ def translated(node, inputs, scope=None):  # Of a Script node, its outputs by na
                 if 'alpha' in options: values[options['alpha']] = image(stand, [point], 1)
             elif op == 'getattribute' and len(operands) == 2:  # Of the shading point, found at export: 1, else refused;
                 # a mesh's color attribute of the name as the Attribute node reads it
-                colored = scope is None and any(operands[0] in mesh.color_attributes
-                    for mesh in bpy.data.meshes)
+                colored = scope is None and has_color_attribute(operands[0])
                 if operands[0] not in attributes and not colored: refused(f"getattribute of '{operands[0]}'")
                 values[args[0]], values[args[2]] = 1, attributes[operands[0]] if operands[0] in attributes else (
                     'VERTEX_COLOR',) if kinds[2] in TRIPLES else ('DOT_PRODUCT', ('VERTEX_COLOR',),
@@ -3455,6 +3487,14 @@ def resolve(socket, groups=()):
             skipped(socket.node, socket.name)
         return named.get(socket.name, value)
     node, output = link.from_node, link.from_socket
+    cache = export_cache('resolved')
+    key = (output.as_pointer(), tuple(g.as_pointer() for g in groups), SIDE['volume'], SIDE['length']) if (
+        cache is not None and output.type != 'SHADER' and hasattr(output, 'as_pointer')) else None
+    if key is not None and key in cache:
+        value = cache[key]
+        if socket.type in ('VALUE', 'BOOLEAN') and output.type in WEIGHTS: return 'DOT_PRODUCT', value, WEIGHTS[output.type]
+        if socket.type == 'SHADER' and not isinstance(value, list): return [*BLACK[:4], value, *BLACK[5:]]
+        return value
     index = [*node.outputs].index(output)
     # An input an option hides reads as under the option showing it, the closest Flex renders: Subsurface Scattering's
     # IOR and roughness, which Christensen-Burley and Random Walk (Skin) hide, as Random Walk reads them
@@ -3766,6 +3806,7 @@ def resolve(socket, groups=()):
                 value[23] = 'THIN', -1
     if hasattr(output, 'default_value') and animated(output):  # As of a value node
         value = ('ANIMATED', value) if isinstance(value, tuple) else Animated(value, animated_source(output, groups))
+    if key is not None and not isinstance(value, list): cache[key] = value
     if socket.type in ('VALUE', 'BOOLEAN') and output.type in WEIGHTS: return 'DOT_PRODUCT', value, WEIGHTS[output.type]
     if socket.type == 'SHADER' and not isinstance(value, list): value = [*BLACK[:4], value, *BLACK[5:]]  # Emits it
     return value
@@ -4039,7 +4080,7 @@ SIDE = {'volume': False, 'reads': {}, 'groups': (), 'distance': 10, 'film': Fals
     'length': RAY_LENGTH, 'frame': 0, 'world': None}
 def endless(socket):  # A sun's or the world's surface, by rays without an end
     SIDE['length'] = FLT_MAX
-    surface = resolve(socket)
+    with ExportScope(resolved=True): surface = resolve(socket)
     SIDE['length'] = RAY_LENGTH
     return surface
 def sealed():
@@ -4102,7 +4143,7 @@ def filler_medium(material, wide):  # As the attributes of a surface it fills, o
 def fog_of(ob, matrix, frame, lattices):  # A volume object's medium in its own points
     material, own = ob.material_slots[0].material if ob.material_slots else None, spanned(ob, matrix)
     GRIDS.update(fluid(ob, own, frame, lattices)), SIDE.update(volume=True)
-    fog = filler_medium(material, own[1])
+    with ExportScope(resolved=True): fog = filler_medium(material, own[1])
     GRIDS.clear(), SIDE.update(volume=False)
     return fog
 def fog_in(fog, host, matrix, dynamic=False):  # A medium of host in points of matrix: p' = host^-1 matrix p, its own info and axes
@@ -4171,6 +4212,8 @@ def scattering(whole, fogs):
     return [('ADD', ('SUBTRACT', whole[10], whole[12]), scatter), whole[11], scatter], asymmetry
 # filler: a volume object's, spanned()'s: no surface, and the default volume where no Volume output is linked
 def shade(material, program, filler=False):
+    with ExportScope(resolved=True): return _shade(material, program, filler)
+def _shade(material, program, filler=False):
     SIDE['reads'] = carrying(material)[0]
     output = material and material.node_tree.get_output_node('CYCLES')
     if not output and not filler: return program(BLACK)
@@ -4243,10 +4286,11 @@ def shade(material, program, filler=False):
         parts = composed(displaced(part), own=not filled)[1]
         # Its normal not shaded: its slot keeps its material and weight, the walk bends it by the row's. Its other
         # reads of a key its normal reads stay at level 0, as when they loaded the normal's
-        memo = {}
+        memo, seen = {}, {}
         normal = {expression_key(e, memo) for e in walked(parts[:1]) if e[0] in READS}
-        for e in walked(parts[1:]):
-            if e[0] in READS and expression_key(e, memo) in normal: unfiltered(e, set())
+        if normal:
+            parts[1:] = [mapped(part, lambda e: mark_unfiltered(e, seen) if e[0] in READS and expression_key(
+                e, memo) in normal else None, {}) for part in parts[1:]]
         parts[0] = ('NORMAL',)
         reads = [*parts, alpha]
         closure = program(program(parts, reads, emitted=False), reads, cut=False, mixed=viewed)
@@ -4684,6 +4728,8 @@ class Flex(bpy.types.RenderEngine):
     # keeping: whether a later export of this engine may take this one's rows again, as a kept engine's
     # frame: at a moment of a shutter the frame it is of, whose volume grids it keeps
     def start(self, depsgraph, keeping=False, frame=None):
+        with ExportScope(): return Flex._start(self, depsgraph, keeping, frame)
+    def _start(self, depsgraph, keeping=False, frame=None):
         # Each instance by its object's name, and each object's looks, its camera and shadow visibility and its slots'
         # materials, which an update of moves or of the steps alone keeps as last piped: any of them changed, all anew.
         # Read as the instances are iterated, past which an instance's object is not valid
@@ -5116,10 +5162,9 @@ class Flex(bpy.types.RenderEngine):
             surface = [skied(attribute, memo) for memo in [{}] for attribute in surface]  # Skies' chains read once
             surface, alpha, uses, slots, keyed = fold(surface), set(alpha_reads(reads or surface)), {}, {}, {}
             derived.update(differentiated(surface))
-            seen, table = set(), {}  # Reads of attributes shading isn't linear in, or that aren't affine in their reads
-            for k, attribute in enumerate(surface):
-                if k % len(GRAY) in UNFILTERED or summarize(attribute, table, None)[1] is None:
-                    unfiltered(attribute, seen)
+            seen, table = {}, {}  # Reads of attributes shading isn't linear in, or not affine in reads
+            surface = [mark_unfiltered(attribute, seen) if k % len(GRAY) in UNFILTERED
+                or summarize(attribute, table, None)[1] is None else attribute for k, attribute in enumerate(surface)]
             if cut:  # Its expressions as units, all, then its units cut
                 summaries.clear()
                 images['values'] = {}  # Of its parts by their ids, as the summaries
@@ -5250,8 +5295,9 @@ class Flex(bpy.types.RenderEngine):
         def keyed(material, filler, closed, sealed, cut):
             output = material and material.node_tree and material.node_tree.get_output_node('CYCLES')
             SIDE['reads'] = carrying(material)[0]
-            parts = [resolve(output.inputs[name]) if output.inputs[name].is_linked and not SIDE.update(volume=name ==
-                'Volume') else None for name in ('Surface', 'Volume', 'Displacement')] if output else None
+            with ExportScope(resolved=True):
+                parts = [resolve(output.inputs[name]) if output.inputs[name].is_linked and not SIDE.update(volume=name ==
+                    'Volume') else None for name in ('Surface', 'Volume', 'Displacement')] if output else None
             SIDE.update(volume=False, reads={})
             return (material, filler, closed, sealed, tuple(INSTANCER.items()), digest(cut.get('uv')),
                 digest(cut.get('triangles')), repr(cut.get('scales')), parts and expression_key(listed(parts)))
