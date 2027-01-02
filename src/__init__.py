@@ -6268,8 +6268,9 @@ class Flex(bpy.types.RenderEngine):
                 aspect=(scene.render.pixel_aspect_x, scene.render.pixel_aspect_y))
         asked, launched, sums = not self.test_break(), 0, None
         preparing = lookahead and self.following <= scene.frame_end
+        # A renderer's first frame ramps, so that its native program, loaded meanwhile, takes over between batches
         if asked: ask(min(RENDER_SAMPLES, max(sampling(scene, False, follows, animating)[:1 + follows]))
-            if preparing else 1)
+            if preparing and follows else 1)
         if asked and preparing:
             ahead = Ahead(**vars(self))
             ahead.requests, ahead.volumes = io.BytesIO(), self.volumes.copy()
