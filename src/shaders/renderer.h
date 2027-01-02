@@ -1,7 +1,7 @@
 #pragma once
 // renderer.slang includes this for Vulkan too, whose words for C++'s it defines, past what SLANG leaves out
 #ifndef SLANG
-#ifndef __CUDACC_RTC__ // NVRTC has its own
+#if !defined(__CUDACC_RTC__) && !defined(RENDERER_HOST_TYPES) // NVRTC and CPU unit tests provide their own
 #include <vector_types.h>
 #endif
 #define STEP_CODES enum
