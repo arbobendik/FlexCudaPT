@@ -355,6 +355,68 @@ def spawns():
     Viewport.engine.spawn = spawn
     assert list(counts.values()) == [1], ('renderers per engine', counts)
 spawns()
+# Animated provenance survives bake() so shared animated 3D noise CSEs while distinct/grouped/driven sockets never alias
+def animated_provenance():
+    bpy.context.window.scene = ap = new('anim_prov')
+    bm = bmesh.new(); bmesh.ops.create_grid(bm, size=1, calc_uvs=True)
+    bm.to_mesh(mesh := bpy.data.meshes.new('anim_prov')); bm.free()
+    ap.collection.objects.link(ob := bpy.data.objects.new('anim_prov', mesh))
+    ob.data.materials.append(mat := bpy.data.materials.new('anim_prov'))
+    tr = mat.node_tree; bsdf = tr.nodes['Principled BSDF']
+    noise = tr.nodes.new('ShaderNodeTexNoise')
+    noise.inputs['Scale'].default_value = 3.0; noise.inputs['Scale'].keyframe_insert('default_value', frame=1)
+    noise.inputs['Scale'].default_value = 5.0; noise.inputs['Scale'].keyframe_insert('default_value', frame=2)
+    bump = tr.nodes.new('ShaderNodeBump')
+    tr.links.new(noise.outputs['Fac'], bump.inputs['Height'])
+    tr.links.new(bump.outputs['Normal'], bsdf.inputs['Normal'])
+    tr.links.new(noise.outputs['Fac'], bsdf.inputs['Roughness'])
+    tr.links.new(noise.outputs['Fac'], bsdf.inputs['Metallic'])
+    ap.frame_set(1)
+    buf = exported(bpy.context.evaluated_depsgraph_get()).requests.getvalue()
+    ops = numpy.frombuffer(buf, 'I', 4 * struct.unpack_from('<I', buf, 8)[0], 44).reshape(-1, 4)
+    n1 = sum(1 for op in ops if (op[0] & module['CODE']) == module['CODES']['NOISE'])
+    assert n1 == 3, ('shared animated noise CSE', n1)
+    # Distinct animated sockets equal at frame 1 and diverging at frame 2 must never alias
+    m2 = bpy.data.materials.new('anim_div'); t2 = m2.node_tree; b2 = t2.nodes['Principled BSDF']
+    v1, v2 = t2.nodes.new('ShaderNodeValue'), t2.nodes.new('ShaderNodeValue')
+    for v, f2 in ((v1, 0.2), (v2, 0.8)):
+        v.outputs[0].default_value = 0.5; v.outputs[0].keyframe_insert('default_value', frame=1)
+        v.outputs[0].default_value = f2; v.outputs[0].keyframe_insert('default_value', frame=2)
+    t2.links.new(v1.outputs[0], b2.inputs['Roughness']); t2.links.new(v2.outputs[0], b2.inputs['Metallic'])
+    # Reused node group with internal animated value + driven socket must also keep distinct keys
+    ng = bpy.data.node_groups.new('anim_grp', 'ShaderNodeTree')
+    ng.interface.new_socket('In', in_out='INPUT', socket_type='NodeSocketFloat')
+    ng.interface.new_socket('Out', in_out='OUTPUT', socket_type='NodeSocketFloat')
+    gin, gout = ng.nodes.new('NodeGroupInput'), ng.nodes.new('NodeGroupOutput')
+    gv = ng.nodes.new('ShaderNodeValue')
+    gv.outputs[0].default_value = 0.1; gv.outputs[0].keyframe_insert('default_value', frame=1)
+    gv.outputs[0].default_value = 0.4; gv.outputs[0].keyframe_insert('default_value', frame=2)
+    gadd = ng.nodes.new('ShaderNodeMath'); gadd.operation = 'ADD'
+    ng.links.new(gin.outputs[0], gadd.inputs[0]); ng.links.new(gv.outputs[0], gadd.inputs[1])
+    ng.links.new(gadd.outputs[0], gout.inputs[0])
+    g1, g2 = t2.nodes.new('ShaderNodeGroup'), t2.nodes.new('ShaderNodeGroup')
+    g1.node_tree = g2.node_tree = ng
+    t2.links.new(v1.outputs[0], g1.inputs[0]); t2.links.new(v2.outputs[0], g2.inputs[0])
+    drv = t2.nodes.new('ShaderNodeValue')
+    d = drv.outputs[0].driver_add('default_value').driver; d.expression = '0.5 if frame == 1 else 0.9'
+    for src, dst in ((g1.outputs[0], 'Specular IOR Level'), (g2.outputs[0], 'Coat Weight'), (drv.outputs[0], 'Alpha')):
+        t2.links.new(src, b2.inputs[dst])
+    ob.data.materials[0] = m2
+    ap.frame_set(1)
+    keys = {module['expression_key'](module['fold_dynamic'](module['resolve'](b2.inputs[s]))) for s in (
+        'Roughness', 'Metallic', 'Specular IOR Level', 'Coat Weight', 'Alpha')}
+    assert len(keys) == 5, ('distinct animated/group/driver keys', keys)
+    ex1 = exported(bpy.context.evaluated_depsgraph_get())
+    ap.frame_set(2)
+    ex2 = exported(bpy.context.evaluated_depsgraph_get())
+    def dyn_vals(ex):
+        b = ex.requests.getvalue(); n = struct.unpack_from('<I', b, 8)[0]
+        o = numpy.frombuffer(b, 'I', 4 * n, 44).reshape(-1, 4)
+        return [round(float(numpy.array(op[1], 'u4').view('f4')), 3) for op in o if op[0] & module['DYNAMIC']]
+    d1, d2 = dyn_vals(ex1), dyn_vals(ex2)
+    assert d1.count(0.5) >= 2 and 0.2 in d2 and 0.8 in d2, (d1, d2)
+    bpy.context.window.scene = scene; bpy.data.scenes.remove(ap); bpy.data.node_groups.remove(ng)
+animated_provenance()
 # A varying volume's majorant bounds its extinction everywhere in its box: densities of sines, cosines, a divisor of one
 # sign, floors, fractions, comparisons and absolute values of 7 (x + 0.07) at the generated x, against the extinction
 # the CPU shades at 10,000 points of the box; of 0.5 (x + 0.07), where sines and cosines have no extremum, by their
