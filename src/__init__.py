@@ -709,6 +709,12 @@ class Key(tuple):  # An expression's key, of its parts' keys: equal keys made on
         return table.setdefault(key, key)
     def __hash__(self): return self.hash
 
+class Animated(tuple):  # ('ANIMATED', value) with stable provenance so equal sources CSE while distinct sockets never alias
+    def __new__(cls, value, source):
+        node = tuple.__new__(cls, ('ANIMATED', value))
+        node.source = source
+        return node
+
 KEYS = {}  # Expression keys interned across calls of an export so equal keys share identity
 # Recursions over resolve()'s expressions, whose parts are shared, take each part once per outermost call: memo by its
 # id, which the parts keep as they outlive the call, made by that call and passed down; keys made one in table, by
@@ -716,7 +722,8 @@ KEYS = {}  # Expression keys interned across calls of an export so equal keys sh
 def expression_key(expression, memo=None, table=None):
     if type(expression) is str: return expression
     if isinstance(expression, tuple):
-        if expression[0] == 'ANIMATED' and not isinstance(expression[1], tuple): return ('ANIMATED', id(expression))
+        if expression[0] == 'ANIMATED' and not isinstance(expression[1], tuple):
+            return 'ANIMATED', expression.source if isinstance(expression, Animated) else id(expression)
         memo = {} if memo is None else memo
         if id(expression) not in memo: memo[id(expression)] = expression, Key([expression_key(part, memo, table)
             for part in expression], KEYS if table is None else table)
@@ -1516,8 +1523,10 @@ def lamp_place(light, matrix, ball):
 def mapped(expression, change, memo):  # The expression, or a surface, its parts changed where change gives a value
     if isinstance(expression, list): return [mapped(part, change, memo) for part in expression]  # (not None), each
     if not isinstance(expression, tuple): return expression  # shared part once and shared still
-    if id(expression) not in memo: memo[id(expression)] = changed if (changed := change(expression)) is not None \
-        else (expression[0], *(mapped(part, change, memo) for part in expression[1:]))
+    if id(expression) not in memo:
+        if (changed := change(expression)) is not None: memo[id(expression)] = changed
+        elif isinstance(expression, Animated): memo[id(expression)] = expression
+        else: memo[id(expression)] = expression[0], *(mapped(part, change, memo) for part in expression[1:])
     return memo[id(expression)]
 
 def moved_to(expression, point, memo, leaf='UV'):  # The expression, or a surface, with its UV (or another leaf) at the
@@ -1694,6 +1703,7 @@ def alike(value, number):  # Whether a constant is the number in every channel, 
     return value == number if type(value) in (int, float) else {*numpy.asarray(value).ravel().tolist()} == {number}
 
 def folded(expression, memo):
+    if isinstance(expression, Animated): return expression
     name, *operands = [fold(part, memo) if isinstance(part, tuple) else part for part in expression]
     varying = any([isinstance(x, tuple) for x in operands])
     if name == 'LOOP' and not any(isinstance(x, tuple) for x in operands[3:3 + operands[2]]) and (value := ran(
@@ -1727,11 +1737,12 @@ def fold_dynamic(expression, memo=None):  # Like fold(), collapsing animated+con
     name, *operands = [fold_dynamic(part, memo) if isinstance(part, tuple) else part for part in expression]
     is_dyn = lambda x: isinstance(x, tuple) and x[0] == 'ANIMATED' and not isinstance(x[1], tuple)
     if name == 'ANIMATED':
-        result = operands[0] if isinstance(operands[0], tuple) else ('ANIMATED', operands[0])
+        result = operands[0] if isinstance(operands[0], tuple) else expression
     elif all(not isinstance(x, tuple) or is_dyn(x) for x in operands) and name != 'UNASSOCIATE' \
             and name not in MARKS and OPS[name]:
         val = OPS[name](*(triple(x[1] if is_dyn(x) else x) for x in operands))
-        result = ('ANIMATED', val) if any(map(is_dyn, operands)) else val
+        result = Animated(val, (name, *(x.source if isinstance(x, Animated) else ('id', id(x)) if is_dyn(x) else
+            expression_key(x) for x in operands))) if any(map(is_dyn, operands)) else val
     elif name == 'LOOP' and not any(isinstance(x, tuple) for x in operands[3:3 + operands[2]]) \
             and (value := ran(*operands)) is not None:
         result = value
@@ -3308,12 +3319,16 @@ def reading(kind, plain):  # Of a node type reading by name, what the export fou
 NODES.update({kind: reading(kind, NODES.get(kind, lambda *_: ('UV',))) for kind in ('UVMAP', 'VERTEX_COLOR',
     'ATTRIBUTE')})
 
+def animated_source(socket, groups):  # Stable provenance key for an animated socket within its group stack
+    return socket.id_data.as_pointer(), socket.path_from_id('default_value'), tuple(g.as_pointer() for g in groups)
+
 def resolve(socket, groups=()):
     link = fed(socket, groups)
     if not link and socket.type == 'SHADER': return BLACK
     if not link:  # A virtual socket has no value; an animated one is left to the interpreter, never baked
         value = triple(getattr(socket, 'default_value', 0))
-        value = ('ANIMATED', value) if hasattr(socket, 'default_value') and animated(socket) else value
+        value = Animated(value, animated_source(socket, groups)) if hasattr(socket, 'default_value') and animated(
+            socket) else value
         if hasattr(socket, 'node') and socket.node.type == 'NORMAL': return value  # Its own, not the surface's normal
         named = {'Normal': ('NORMAL',), 'Coat Normal': ('NORMAL',), 'UV': ('UV',), 'Tangent': radial('Z')}
         if socket.is_output and socket.node.type in NODES and socket.name not in named and not (socket.node.type ==
@@ -3630,7 +3645,8 @@ def resolve(socket, groups=()):
             if len(shares[0][1]) > 23 and not (len(value) > 23 and marks(value[23], 'DISPERSION')):  # As a whole a sheet too, where rough, so as to ask for no code of rough glass
                 value += LAYERS[len(value) - 19:]
                 value[23] = 'THIN', -1
-    if hasattr(output, 'default_value') and animated(output): value = 'ANIMATED', value  # As of a value node
+    if hasattr(output, 'default_value') and animated(output):  # As of a value node
+        value = ('ANIMATED', value) if isinstance(value, tuple) else Animated(value, animated_source(output, groups))
     if socket.type in ('VALUE', 'BOOLEAN') and output.type in WEIGHTS: return 'DOT_PRODUCT', value, WEIGHTS[output.type]
     if socket.type == 'SHADER' and not isinstance(value, list): value = [*BLACK[:4], value, *BLACK[5:]]  # Emits it
     return value
@@ -4781,6 +4797,7 @@ class Flex(bpy.types.RenderEngine):
         # of its point inputs along them if they lie in [0, 1] without overlap, the bakes made over them
         places = self.placed if shaded else []  # The last export's units, which an update of values keeps in place
         def bake(expression, memo=None):  # Each part once per outermost call, as the recursions above
+            if isinstance(expression, Animated): return expression
             memo = {} if memo is None else memo
             if id(expression) not in memo: memo[id(expression)] = baking(expression, memo)
             return memo[id(expression)]
