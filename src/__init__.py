@@ -1316,6 +1316,172 @@ def majorant_cells(materials, boxes, matrix, count=None):
             MAJORANT_CELLS: n, cells = MAJORANT_CELLS, coarse
     return numpy.concatenate((glow, ghigh, (n,), cells)).astype('f')
 
+ANALYTIC_FLOATS = 20  # Trailing descriptor on cells when cells[6] < 0 for exact 1D/cylindrical analytic media
+ANALYTIC_SPACES = {'POSITION': 0, 'OBJECT': 1, 'GENERATED': 2}
+
+# Prove from folded volume AST (never by material name) that extinction/scatter/phase are constant, glow is zero, no
+# animated nodes exist, and density is scale * exact 1D clamped-power or smoothstep/smootherstep ramp(s) with optional
+# perpendicular cylinder envelope; return immutable 20-float descriptor or None
+def analytic_medium(materials):
+    if not materials: return None
+    scalar = lambda e: None if isinstance(e, tuple) else (float(v[0]) if numpy.isfinite(
+        v := triple(numpy.asarray(e, 'd'))).all() and v[0] == v[1] == v[2] else None)
+    def match_affine(e):
+        match e:
+            case ('DOT_PRODUCT', p, vec) | ('DOT_PRODUCT', vec, p) if not isinstance(vec, tuple):
+                v = triple(numpy.asarray(vec, 'd'))
+                nz = [k for k in range(3) if v[k] != 0]
+                if len(nz) != 1 or not numpy.isfinite(v).all(): return None
+                k, a = nz[0], float(v[nz[0]])
+                if isinstance(p, tuple) and len(p) == 1 and p[0] in ANALYTIC_SPACES:
+                    return ANALYTIC_SPACES[p[0]], k, a, 0.0
+                match p:
+                    case ('SUBTRACT', (src,), c) if src in ANALYTIC_SPACES and not isinstance(c, tuple):
+                        cv = triple(numpy.asarray(c, 'd'))
+                        return (ANALYTIC_SPACES[src], k, a, -a * float(cv[k])) if numpy.isfinite(cv).all() else None
+                    case ('ADD', (src,), c) | ('ADD', c, (src,)) if src in ANALYTIC_SPACES and not isinstance(c, tuple):
+                        cv = triple(numpy.asarray(c, 'd'))
+                        return (ANALYTIC_SPACES[src], k, a, a * float(cv[k])) if numpy.isfinite(cv).all() else None
+            case ('ADD', x, c) | ('ADD', c, x) if (s := scalar(c)) is not None:
+                return (r[0], r[1], r[2], r[3] + s) if (r := match_affine(x)) else None
+            case ('SUBTRACT', x, c) if (s := scalar(c)) is not None:
+                return (r[0], r[1], r[2], r[3] - s) if (r := match_affine(x)) else None
+            case ('SUBTRACT', c, x) if (s := scalar(c)) is not None:
+                return (r[0], r[1], -r[2], s - r[3]) if (r := match_affine(x)) else None
+            case ('MULTIPLY', x, c) | ('MULTIPLY', c, x) if (s := scalar(c)) is not None and s != 0:
+                return (r[0], r[1], r[2] * s, r[3] * s) if (r := match_affine(x)) else None
+            case ('DIVIDE', x, c) if (s := scalar(c)) is not None and s != 0:
+                return (r[0], r[1], r[2] / s, r[3] / s) if (r := match_affine(x)) else None
+            case ('MULTIPLY_ADD', x, c, d) if (sc := scalar(c)) is not None and sc != 0 and (sd := scalar(d)) is not None:
+                return (r[0], r[1], r[2] * sc, r[3] * sc + sd) if (r := match_affine(x)) else None
+        return None
+    def match_radial(e):
+        match e:
+            case ('POWER', ('DOT_PRODUCT', a, b), half) if expression_key(a) == expression_key(b) and alike(half, 0.5):
+                match a:
+                    case ('MULTIPLY', diff, mask) | ('MULTIPLY', mask, diff) if not isinstance(mask, tuple):
+                        mv = triple(numpy.asarray(mask, 'd'))
+                        zs, os_ = [k for k in range(3) if mv[k] == 0], [k for k in range(3) if mv[k] == 1]
+                        if len(zs) != 1 or len(os_) != 2: return None
+                        axis, a_i, b_i = zs[0], (zs[0] + 1) % 3, (zs[0] + 2) % 3
+                        if isinstance(diff, tuple) and len(diff) == 1 and diff[0] in ANALYTIC_SPACES:
+                            return ANALYTIC_SPACES[diff[0]], axis, 0.0, 0.0, 1.0, 0.0
+                        match diff:
+                            case ('SUBTRACT', (src,), c) if src in ANALYTIC_SPACES and not isinstance(c, tuple):
+                                cv = triple(numpy.asarray(c, 'd'))
+                                return (ANALYTIC_SPACES[src], axis, float(cv[a_i]), float(cv[b_i]), 1.0, 0.0) \
+                                    if numpy.isfinite(cv).all() else None
+                            case ('ADD', (src,), c) | ('ADD', c, (src,)) if src in ANALYTIC_SPACES and not isinstance(c, tuple):
+                                cv = triple(numpy.asarray(c, 'd'))
+                                return (ANALYTIC_SPACES[src], axis, -float(cv[a_i]), -float(cv[b_i]), 1.0, 0.0) \
+                                    if numpy.isfinite(cv).all() else None
+            case ('ADD', x, c) | ('ADD', c, x) if (s := scalar(c)) is not None:
+                return (*r[:5], r[5] + s) if (r := match_radial(x)) else None
+            case ('SUBTRACT', x, c) if (s := scalar(c)) is not None:
+                return (*r[:5], r[5] - s) if (r := match_radial(x)) else None
+            case ('MULTIPLY', x, c) | ('MULTIPLY', c, x) if (s := scalar(c)) is not None and s != 0:
+                return (*r[:4], r[4] * s, r[5] * s) if (r := match_radial(x)) else None
+            case ('DIVIDE', x, c) if (s := scalar(c)) is not None and s != 0:
+                return (*r[:4], r[4] / s, r[5] / s) if (r := match_radial(x)) else None
+        return None
+    def match_clamped(e):
+        match e:
+            case ('SUBTRACT', o1, ('MAXIMUM', z1, ('SUBTRACT', o2, ('MAXIMUM', z2, x)))) if not any(isinstance(v, tuple)
+                    for v in (o1, z1, o2, z2)) and alike(o1, 1) and alike(z1, 0) and alike(o2, 1) and alike(z2, 0):
+                return x, 0.0, 1.0
+            case ('MINIMUM', ('MAXIMUM', x, lo), hi) | ('MINIMUM', hi, ('MAXIMUM', x, lo)) | (
+                    'MINIMUM', ('MAXIMUM', lo, x), hi) | ('MINIMUM', hi, ('MAXIMUM', lo, x)) | (
+                    'MAXIMUM', ('MINIMUM', x, hi), lo) | ('MAXIMUM', lo, ('MINIMUM', x, hi)) | (
+                    'MAXIMUM', ('MINIMUM', hi, x), lo) | ('MAXIMUM', lo, ('MINIMUM', hi, x)):
+                lo_s, hi_s = scalar(lo), scalar(hi)
+                if lo_s is not None and hi_s is not None and lo_s < hi_s: return x, lo_s, hi_s
+        return None
+    flat = lambda x: flat(x[1]) + flat(x[2]) if isinstance(x, tuple) and x[0] == 'MULTIPLY' else [x]
+    def match_smooth_poly(e):
+        fs = flat(e)
+        ks = [expression_key(x) for x in fs]
+        if len(fs) == 3:
+            for i, f in enumerate(fs):
+                match f:
+                    case ('SUBTRACT', c, ('MULTIPLY', u, d)) if not any(isinstance(v, tuple) for v in (c, d)) and \
+                            alike(c, 3) and alike(d, 2) and (ku := expression_key(u)) is not None and \
+                            all(ks[j] == ku for j in range(3) if j != i): return 3, u
+        if len(fs) == 4:
+            for i, f in enumerate(fs):
+                match f:
+                    case ('ADD', ('MULTIPLY', u, ('SUBTRACT', ('MULTIPLY', v, c), d)), k10) if not any(isinstance(x, tuple)
+                            for x in (c, d, k10)) and alike(c, 6) and alike(d, 15) and alike(k10, 10) and \
+                            (ku := expression_key(u)) is not None and ku == expression_key(v) and \
+                            all(ks[j] == ku for j in range(4) if j != i): return 5, u
+        return None
+    def parse_factor(f):
+        match f:
+            case ('MAXIMUM', g, z) | ('MAXIMUM', z, g) if scalar(z) == 0.0: f = g
+        inner = cl[0] if (cl := match_clamped(f)) is not None and cl[1] <= 0.0 and cl[2] >= 1.0 else f
+        flipped, poly_e = False, inner
+        match inner:
+            case ('SUBTRACT', one, p) if not isinstance(one, tuple) and alike(one, 1): flipped, poly_e = True, p
+            case ('ADD', one, ('MULTIPLY', p, m1)) | ('ADD', ('MULTIPLY', p, m1), one) | (
+                    'ADD', one, ('MULTIPLY', m1, p)) | ('ADD', ('MULTIPLY', m1, p), one) if not any(
+                    isinstance(v, tuple) for v in (one, m1)) and alike(one, 1) and alike(m1, -1): flipped, poly_e = True, p
+        if (sp := match_smooth_poly(poly_e)) is not None:
+            k, u_expr = sp
+            if (ucl := match_clamped(u_expr)) is None or ucl[1] != 0.0 or ucl[2] != 1.0: return None
+            if (aff := match_affine(ucl[0])) is not None:
+                space, axis, a, b = aff
+                if a < 0: a, b, flipped = -a, 1.0 - b, not flipped
+                return ('ramp', space, axis, k, flipped, -b / a, (1.0 - b) / a)
+            if flipped and (rad := match_radial(ucl[0])) is not None:
+                space, axis, ca, cb, a, b = rad
+                if a > 0 and -b / a >= 0: return ('rad', space, axis, k, ca, cb, -b / a, (1.0 - b) / a)
+            return None
+        pow_e, p_exp = f, 1.0
+        if isinstance(f, tuple) and f[0] == 'POWER':
+            if (pe := scalar(f[2])) is None or pe < 0: return None
+            pow_e, p_exp = f[1], pe
+        if (cl := match_clamped(pow_e)) is not None and cl[1] >= 0.0 and (aff := match_affine(cl[0])) is not None:
+            return ('pow', aff[0], aff[1], aff[2], aff[3], cl[1], cl[2], p_exp)
+        return None
+    descs = []
+    for material in materials:
+        raw, phase_raw = MEDIA.get(media_key(material)), MEDIA_PHASE.get(media_key(material))
+        if raw is None or phase_raw is None or any(e[0] == 'ANIMATED' for e in walked((*raw, phase_raw))): return None
+        absorption, density, scatter, glow = (fold(part) for part in raw)
+        phase_s = scalar(fold(phase_raw))
+        if nonzero(glow) or phase_s is None or isinstance(absorption, tuple) or isinstance(scatter, tuple) or \
+                not isinstance(density, tuple): return None
+        abs_c, sca_c = triple(numpy.asarray(absorption, 'd')), triple(numpy.asarray(scatter, 'd'))
+        if not (numpy.isfinite(abs_c).all() and numpy.isfinite(sca_c).all()): return None
+        scale, parsed = 1.0, []
+        for f in flat(density):
+            if (s := scalar(f)) is not None: scale *= s
+            elif (pf := parse_factor(f)) is not None: parsed.append(pf)
+            else: return None
+        if not parsed or scale <= 0: return None
+        space, axis = parsed[0][1], parsed[0][2]
+        if any(p[1] != space or p[2] != axis for p in parsed): return None
+        pows, ramps, rads = ([p for p in parsed if p[0] == k] for k in ('pow', 'ramp', 'rad'))
+        if len(rads) > 1 or (pows and ramps): return None
+        if pows:
+            if any(p[:7] != pows[0][:7] for p in pows[1:]): return None
+            _, _, _, a, b, lo, hi, _ = pows[0]
+            axial_kind, ax = 1, (a, b, lo, hi, sum(p[7] for p in pows), 0.0)
+        elif ramps:
+            if len({r[3] for r in ramps}) != 1: return None
+            rising, falling = [r for r in ramps if not r[4]], [r for r in ramps if r[4]]
+            if len(rising) > 1 or len(falling) > 1: return None
+            u0, u1 = (rising[0][5], rising[0][6]) if rising else (-1e30, -1e30)
+            u2, u3 = (falling[0][5], falling[0][6]) if falling else (1e30, 1e30)
+            if u1 > u2: return None
+            axial_kind, ax = (2 if ramps[0][3] == 3 else 3), (u0, u1, u2, u3, 0.0, 0.0)
+        else: axial_kind, ax = 2, (-1e30, -1e30, 1e30, 1e30, 0.0, 0.0)
+        rad_kind, rd = (1 if rads[0][3] == 3 else 2, rads[0][4:8]) if rads else (0, (0.0, 0.0, -1.0, -1.0))
+        sigma_s, sigma_t = sca_c * scale, (sca_c + 1.0 - abs_c) * scale
+        if (sigma_s < 0).any() or (sigma_t < 0).any() or not (sigma_t > 0).any(): return None
+        flags = axis | (space << 2) | (axial_kind << 4) | (rad_kind << 7)
+        descs.append(numpy.array((*sigma_t, *sigma_s, phase_s, float(flags), *ax, *rd, float(sigma_t.max()), 0.0), 'f'))
+    return descs[0] if all(numpy.array_equal(d, descs[0]) for d in descs[1:]) else None
+
 # Of the materials filling a volume, over its boxes and by its object's matrix: its largest extinction as medium() has
 # it, and its majorant cells, where it varies or stands alone
 def bounded(materials, boxes, matrix, alone=False, count=None):
@@ -1324,7 +1490,11 @@ def bounded(materials, boxes, matrix, alone=False, count=None):
         kinds = [kind or medium(m, {**boxes, 'CELL': True}) for kind, m in zip(kinds, materials)]
     exact = kinds and kinds[0] < 0 and kinds.count(kinds[0]) == len(kinds)  # As all its volumes are, alike
     kind = kinds[0] if exact else max([0, *map(abs, kinds)])
-    if kind > 0: return kind, majorant_cells(materials, boxes, matrix, count)
+    if kind > 0:
+        cells = majorant_cells(materials, boxes, matrix, count)
+        if (desc := analytic_medium(materials)) is not None:
+            cells = numpy.concatenate((cells[:6], (-cells[6],), cells[7:], desc)).astype('f')
+        return kind, cells
     # A constant volume alone: its box's cells alike, which bound where it adds
     n = count or MAJORANT_CELLS
     return kind, numpy.concatenate((*boxes['GENERATED'], (n,), numpy.full(n ** 3, abs(kind))), dtype='f') \
@@ -1336,13 +1506,16 @@ def bounded(materials, boxes, matrix, alone=False, count=None):
 BOUND_SLACK = 4
 def holds_bound(new, piped):
     (kind, cells), (most, walls) = new, piped
-    return kind == most if min(kind, most) <= 0 else most <= BOUND_SLACK * kind and kind <= most and \
-        len(cells) == len(walls) and (cells <= walls).all()
+    if min(kind, most) <= 0: return kind == most
+    if not (most <= BOUND_SLACK * kind and kind <= most and len(cells) == len(walls) and cells[6] == walls[6]):
+        return False
+    end = 7 + abs(int(cells[6])) ** 3
+    return bool((cells[:end] <= walls[:end]).all() and numpy.array_equal(cells[end:], walls[end:]))
 
 def same_majorant(new, piped):  # Whether new bound fits in place of piped's sign class and majorant cell buffer
     (kind, cells), (most, walls) = new, piped
     return (kind > 0) == (most > 0) and (kind == 0) == (most == 0) and (cells is None) == (walls is None) \
-        and (cells is None or len(cells) == len(walls))
+        and (cells is None or len(cells) == len(walls) and cells[6] == walls[6])
 
 def same_grids(new_map, old_map, textures, replaced=()):  # Whether updated VDB channels fit in place of piped texels
     return old_map is not None and new_map.keys() == old_map.keys() and all(len(new_map[k]) == len(old_map[k])
@@ -3800,6 +3973,7 @@ HAIRS = {}  # Of each hair table, by its entry, its first level
 FOLDED = {}  # Of each sky's folded chain, by its expression's key, its table, until a full export
 SOURCES = {}  # Of each node's table, by its original, the evaluated node it was last read from
 MEDIA = {}  # Of each material shade() resolved, its volume's absorption, density, scattering color and emission
+MEDIA_PHASE = {}  # Of each material shade() resolved, its volume's phase asymmetry (None for non-volume/SSS)
 GRIDS = {}  # Of the fluid domain shaded, its name and its grids by Cycles' attribute names
 media_key = lambda material: (material, GRIDS[None]) if GRIDS else material  # MEDIA's key, a domain's its own
 GRID_WAIT = 120  # Seconds a render's job waits for the main thread to read a volume's grids, as a script holds it
@@ -4184,6 +4358,7 @@ def shade(material, program, filler=False):
     volume, glow = (filled[10:13], filled[4]) if filled else (surface[10:13], 0)
     MEDIA[media_key(material)] = *volume, glow
     if len(fogs) > 1: volume, filled[16] = scattering(filled, fogs)
+    MEDIA_PHASE[media_key(material)] = filled[16] if filled else None
     # Its phase's asymmetry, marked, or FlexKernels' PHASE_SUBSURFACE of a subsurface's medium, marked too, else none
     phase = nonzero(filled[16]) and ('PHASE', filled[16]) if filled else nonzero(fold(surface[11])) and ('SUBSURFACE',
         ('PHASE', 2 ** -11))
@@ -5595,7 +5770,7 @@ class Flex(bpy.types.RenderEngine):
                         for slot in x.material_slots):
                     filled, boxes, alone, piped = self.limits[i]
                     now_bound = bounded([slotted(ob)[k].material for k in filled], boxes, instance.matrix_world,
-                        alone, int(piped[1][6]) if piped[1] is not None else None)
+                        alone, abs(int(piped[1][6])) if piped[1] is not None else None)
                     held_bound = holds_bound(now_bound, piped)
                     if not held_bound and same_majorant(now_bound, piped) and i in self.texspaces:
                         limits[i], rebounded[i], held_bound = (filled, boxes, alone, now_bound), (self.texspaces[i],
@@ -5886,7 +6061,7 @@ class Flex(bpy.types.RenderEngine):
                 filling = [slotted(ob)[k].material for k in filled]
                 prev = self.limits.get(i) if moved else None
                 kind, cells = bounded(filling, boxes, instance.matrix_world, all(alone),
-                    int(prev[3][1][6]) if prev and prev[3][1] is not None else None)
+                    abs(int(prev[3][1][6])) if prev and prev[3][1] is not None else None)
                 limits[i], texspaces[i] = (filled, boxes, all(alone), (kind, cells)), (*space[0], *space[1])
                 media = texspaces[i], kind
                 if cells is not None: media = *media, sum(map(len, majorants))
@@ -5912,7 +6087,7 @@ class Flex(bpy.types.RenderEngine):
             low, high = fog_box(thinned, low - margin, high + margin)
             boxes = dict.fromkeys(('POSITION', 'OBJECT', 'GENERATED'), (low, high))
             kind, cells = self.fog[1] if shaded and not stale(scene.world) else bounded([box], boxes,
-                Matrix.Identity(4), count=int(self.fog[1][1][6]) if shaded and self.fog[1][1] is not None else None)
+                Matrix.Identity(4), count=abs(int(self.fog[1][1][6])) if shaded and self.fog[1][1] is not None else None)
             resized = shaded and self.fog[0] != (*low, *high)
             if resized and kind or shaded and not holds_bound((kind, cells), self.fog[1]):
                 return self.start(depsgraph, keeping, frame)
