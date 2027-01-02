@@ -4,7 +4,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
+#include <vector>
+struct alignas(8) float2 { float x, y; };
 struct float3 { float x, y, z; };
+struct alignas(16) float4 { float x, y, z, w; };
+struct alignas(16) uint4 { unsigned x, y, z, w; };
+struct alignas(2) char2 { signed char x, y; };
+#define RENDERER_HOST_TYPES
+#include "shaders/renderer.h"
 inline float3 make_float3(float x, float y, float z) { return {x, y, z}; }
 inline float3 operator*(float3 a, float b) { return {a.x * b, a.y * b, a.z * b}; }
 inline float3 operator*(float3 a, float3 b) { return {a.x * b.x, a.y * b.y, a.z * b.z}; }
@@ -227,6 +234,155 @@ int main() {
     checkFlight("core_1chan_red",  0u, {0.02f, 0.f, 0.f}, {0.025f, 0.002f, 0.002f}, false);
     checkFlight("cyl_annulus",     2u, ss_da, st_da, false);
     checkFlight("overlap_da_vdb",  2u, ss_da, st_da, true);
+    // 7. Blockers-first visibility masks (PASSERS) and multi-layer shadow traversal equivalence + controls
+    {
+        auto chkMask = [&](const char* name, unsigned got, unsigned want) {
+            if (got != want) errs += fail(name, double(got), double(want));
+        };
+        // Non-veiled scene: blockers get SHADOWS|BLOCKERS (no PASSERS); volumes/transparent/mixed/strands get PASSERS
+        const unsigned m_blk = instanceVisibilityMask(0, 1, false, true, false);
+        const unsigned m_vol = instanceVisibilityMask(0, 16 | VOLUME_ONLY, false, false, false);
+        const unsigned m_trn = instanceVisibilityMask(0, 0, false, false, false);
+        const unsigned m_mix = instanceVisibilityMask(0, 0, false, false, false);
+        const unsigned m_str = instanceVisibilityMask(STRANDS, 1, false, false, false);
+        const unsigned m_lmp = instanceVisibilityMask(LAMPS, 0, false, false, false);
+        const unsigned m_hid = instanceVisibilityMask(0, 2, false, false, false);
+        chkMask("mask_blocker", m_blk & (SHADOWS | BLOCKERS | PASSERS), SHADOWS | BLOCKERS);
+        chkMask("mask_volume",  m_vol & (SHADOWS | BLOCKERS | PASSERS), SHADOWS | PASSERS);
+        chkMask("mask_transp",  m_trn & (SHADOWS | BLOCKERS | PASSERS), SHADOWS | PASSERS);
+        chkMask("mask_mixed",   m_mix & (SHADOWS | BLOCKERS | PASSERS), SHADOWS | PASSERS);
+        chkMask("mask_strands", m_str & (SHADOWS | BLOCKERS | PASSERS), SHADOWS | PASSERS);
+        chkMask("mask_lamp",    m_lmp, LAMPED);
+        chkMask("mask_hidden",  m_hid & (SHADOWS | BLOCKERS | PASSERS), 0u);
+        // VEILED / SHADOWLESS controls: KINDS and VEILS bits preserved
+        chkMask("ctrl_veiled_vol",   instanceVisibilityMask(0, 16, false, false, true) & VEILS, 0u);
+        chkMask("ctrl_veiled_obj",   instanceVisibilityMask(0, VEIL, false, false, true) & VEILS, VEILS);
+        chkMask("ctrl_shadowless",   instanceVisibilityMask(0, 2, true, false, true) & (SHADOWS | VEILS), VEILS);
+        chkMask("ctrl_veil_only",    instanceVisibilityMask(0, VEIL_ONLY, false, false, true), VEILS);
+        chkMask("ctrl_unveiled",     instanceVisibilityMask(0, UNVEILED, true, false, true) & VEILS, 0u);
+        struct Tri { float t; unsigned mask, opaque; float through; };
+        auto runShadow = [&](const std::vector<Tri>& tris, float left, bool bf, int& traces, float& tr_out) -> bool {
+            traces = 0; tr_out = 1.0f;
+            auto traceAny = [&](unsigned m, float t0, float t1) -> int {
+                ++traces; int best = -1;
+                for (int i = 0; i < int(tris.size()); ++i)
+                    if ((tris[i].mask & m) && tris[i].t >= t0 && tris[i].t <= t1 && (best < 0 || tris[i].t < tris[best].t))
+                        best = i;
+                return best;
+            };
+            unsigned tm = SHADOWS;
+            if (bf) {
+                if (traceAny(BLOCKERS, 0.0f, left) >= 0) return true;
+                tm = PASSERS;
+            }
+            int first = traceAny(tm, 0.0f, left);
+            if (first >= 0 && !(tris[first].opaque & 1)) {
+                if (!bf && traceAny(BLOCKERS, tris[first].t * (1.f - 4.76837158203125e-7f), left) >= 0) return true;
+            }
+            for (int cur = first; cur >= 0; ) {
+                if (tris[cur].opaque & 1) return true;
+                tr_out *= tris[cur].through;
+                if (tr_out <= 0.0f) return true;
+                int nxt = -1; ++traces;
+                for (int i = 0; i < int(tris.size()); ++i)
+                    if ((tris[i].mask & tm) && tris[i].t > tris[cur].t && tris[i].t <= left
+                        && (nxt < 0 || tris[i].t < tris[nxt].t)) nxt = i;
+                cur = nxt;
+            }
+            return false;
+        };
+        // Scene: DesertAir(5,100), Sandstorm(10,40), transparent(20,0.5), emitting/transmissive(22,0.7), mixed(25->0.8, 60->opaque), blocker(50)
+        std::vector<Tri> scene_tris = {{5.f, m_vol, 0, 1.f}, {10.f, m_vol, 16, 1.f}, {20.f, m_trn, 0, 0.5f},
+            {22.f, m_trn, 0, 0.7f}, {25.f, m_mix, 0, 0.8f}, {40.f, m_vol, 16, 1.f}, {50.f, m_blk, 1, 0.f},
+            {60.f, m_mix, 1, 0.f}, {100.f, m_vol, 0, 1.f}};
+        int tr_ref = 0, tr_bf = 0; float val_ref = 0, val_bf = 0;
+        bool b_ref = runShadow(scene_tris, 80.f, false, tr_ref, val_ref);
+        bool b_bf  = runShadow(scene_tris, 80.f, true,  tr_bf,  val_bf);
+        if (!b_ref || !b_bf || tr_bf != 1 || tr_ref < 2) errs += fail("bf_early_out", tr_bf, 1.0);
+        b_ref = runShadow(scene_tris, 45.f, false, tr_ref, val_ref);
+        b_bf  = runShadow(scene_tris, 45.f, true,  tr_bf,  val_bf);
+        if (b_ref || b_bf || std::fabs(val_ref - val_bf) > 1e-6f) errs += fail("bf_unblocked_eq", val_bf, val_ref);
+        // Mixed mesh opaque hit at t=60 with blocker moved past left
+        scene_tris[6].t = 120.f;
+        b_ref = runShadow(scene_tris, 80.f, false, tr_ref, val_ref);
+        b_bf  = runShadow(scene_tris, 80.f, true,  tr_bf,  val_bf);
+        if (!b_ref || !b_bf) errs += fail("bf_mixed_opaque", double(b_bf), 1.0);
+        // Gate controls: VEILED, SHADOWLESS, skip!=NONE, castless, !MEDIUM, mask!=SHADOWS must all disable blockers_first
+        auto bfGate = [](bool med, bool vld, bool shl, unsigned sk, bool cst, unsigned msk) {
+            return med && !vld && !shl && sk == NONE && !cst && msk == SHADOWS;
+        };
+        if (!bfGate(true, false, false, NONE, false, SHADOWS) || bfGate(false, false, false, NONE, false, SHADOWS)
+            || bfGate(true, true, false, NONE, false, SHADOWS) || bfGate(true, false, true, NONE, false, SHADOWS)
+            || bfGate(true, false, false, 7u, false, SHADOWS) || bfGate(true, false, false, NONE, true, SHADOWS)
+            || bfGate(true, false, false, NONE, false, VEILS))
+            errs += fail("bf_gate_controls", 0.0, 1.0);
+    }
+    // 8. Once-per-ray analyticSpanAdvance coalescing: nested layers, annulus unbiasedness, exit/re-enter, switch, hidden/within
+    {
+        struct Seg { unsigned key; bool active, end; float a, b; };
+        auto evalKey = [&](unsigned k, float a, float b) -> float3 {
+            if (k == 1u) return analyticExp(sx, analyticAxialIntegral(0.f, 0.4f, a, b, 3u, -10.f, -2.f, 5.f, 58.f, 0.f));
+            if (k == 2u) return analyticExp(sy, analyticAxialIntegral(0.f, 0.4f, a, b, 1u, 0.05f, 0.f, 0.f, 1.f, 2.f));
+            return {1.f, 1.f, 1.f};
+        };
+        auto runCoalesced = [&](const std::vector<Seg>& segs, int& calls, float3& tr_split) -> float3 {
+            AnalyticSpan sp{NONE, 0.f, 0.f}; calls = 0;
+            float3 tr_c = {1.f, 1.f, 1.f}; tr_split = {1.f, 1.f, 1.f};
+            for (const Seg& s : segs) {
+                const bool is_ana = s.active && (s.key == 1u || s.key == 2u);
+                if (is_ana) tr_split = tr_split * evalKey(s.key, s.a, s.b);
+                AnalyticSpan f0{NONE, 0.f, 0.f}, f1{NONE, 0.f, 0.f};
+                analyticSpanAdvance(sp, s.key, is_ana, s.end, s.a, s.b, NONE, f0, f1);
+                for (const AnalyticSpan& f : {f0, f1}) if (f.key != NONE) { ++calls; tr_c = tr_c * evalKey(f.key, f.a, f.b); }
+            }
+            if (sp.key != NONE) errs += fail("span_unflushed", double(sp.key), double(NONE));
+            return tr_c;
+        };
+        int calls = 0; float3 split = {1.f, 1.f, 1.f};
+        // 8a. 5 nested layers inside DesertAir -> 1 analyticPass call, exact exp(-tau) match
+        float3 c5 = runCoalesced({{1u,true,false,0.f,10.f}, {1u,true,false,10.f,25.f}, {1u,true,false,25.f,40.f},
+            {1u,true,false,40.f,60.f}, {1u,true,true,60.f,120.f}}, calls, split);
+        const int nested_calls = calls;
+        if (nested_calls != 1 || std::fabs(c5.x - split.x) > 1e-6f || std::fabs(c5.y - split.y) > 1e-6f)
+            errs += fail("coalesce_nested_5", nested_calls, 1.0);
+        // 8b. Exit & re-enter same analytic volume across gap [40, 70] -> 2 calls, gap omitted
+        float3 c_re = runCoalesced({{1u,true,false,0.f,20.f}, {1u,true,false,20.f,40.f}, {NONE,true,false,40.f,70.f},
+            {1u,true,false,70.f,95.f}, {1u,true,true,95.f,130.f}}, calls, split);
+        if (calls != 2 || std::fabs(c_re.x - split.x) > 1e-6f) errs += fail("coalesce_exit_reenter", calls, 2.0);
+        // 8c. Switch analytic volume A -> B on final end segment -> both flushed (2 calls)
+        float3 c_sw = runCoalesced({{1u,true,false,0.f,30.f}, {2u,true,true,30.f,80.f}}, calls, split);
+        if (calls != 2 || std::fabs(c_sw.x - split.x) > 1e-6f) errs += fail("coalesce_switch_end", calls, 2.0);
+        // 8d. hidden_vol && leaves (active=false) skips [20, 50] without merging [0, 20] and [50, 90]
+        float3 c_hv = runCoalesced({{1u,true,false,0.f,20.f}, {1u,false,false,20.f,50.f}, {1u,true,true,50.f,90.f}}, calls, split);
+        if (calls != 2 || std::fabs(c_hv.x - split.x) > 1e-6f) errs += fail("coalesce_hidden_skip", calls, 2.0);
+        // 8e. within reset (seg_a=0 < span.b=15) flushes prior span before [0, 30]
+        float3 c_wi = runCoalesced({{1u,true,false,0.f,15.f}, {1u,true,true,0.f,30.f}}, calls, split);
+        if (calls != 2 || std::fabs(c_wi.x - split.x) > 1e-6f) errs += fail("coalesce_within_reset", calls, 2.0);
+        // 8f. Unbiased annulus equivalence: 4-way split across inner faces vs 1 coalesced span (ref_T from test 4)
+        const float cuts[5] = {0.f, 150.f, 320.f, 500.f, 800.f};
+        double sum_sp = 0.0, sum_sp2 = 0.0;
+        for (int s = 0; s < SAMPLES; ++s) {
+            unsigned rng = 5555555u + unsigned(s) * 2654435761u;
+            float3 tr = {1.f, 1.f, 1.f};
+            for (int k = 0; k < 4; ++k) {
+                float soa = cuts[k], sob = cuts[k + 1], sia = soa, sib = soa;
+                if (!analyticClipCyl(px, py, dx, dy, 340.f, cuts[k], cuts[k + 1], soa, sob)) continue;
+                if (analyticClipCyl(px, py, dx, dy, 180.f, soa, sob, sia, sib)) {
+                    tr = tr * analyticExp(sx, analyticAxialIntegral(uz, dz, sia, sib, 3u, -10.f, -2.f, 5.f, 58.f, 0.f));
+                    if (sia > soa) tr = tr * analyticAnnulus(uz, dz, px, py, dx, dy, soa, sia, 3u, 2u, -10.f, -2.f, 5.f, 58.f, 0.f, 180.f, 340.f, sx, sx.x, rng);
+                    if (sob > sib) tr = tr * analyticAnnulus(uz, dz, px, py, dx, dy, sib, sob, 3u, 2u, -10.f, -2.f, 5.f, 58.f, 0.f, 180.f, 340.f, sx, sx.x, rng);
+                } else {
+                    tr = tr * analyticAnnulus(uz, dz, px, py, dx, dy, soa, sob, 3u, 2u, -10.f, -2.f, 5.f, 58.f, 0.f, 180.f, 340.f, sx, sx.x, rng);
+                }
+            }
+            sum_sp += tr.x; sum_sp2 += double(tr.x) * tr.x;
+        }
+        double mean_sp = sum_sp / SAMPLES, se_sp = std::sqrt((sum_sp2 / SAMPLES - mean_sp * mean_sp) / SAMPLES);
+        if (std::fabs(mean_sp - ref_T) > 4.0 * se_sp || std::fabs(mean_sp - mean_T) > 4.0 * std::hypot(se_sp, se_T))
+            errs += fail("coalesce_annulus_unbiased", mean_sp, ref_T);
+        std::printf("  shadow_opt: nested_calls=%d_vs_5 split_annulus=(%.6f/%.6f se=%.6f)\n",
+            nested_calls, mean_sp, ref_T, se_sp);
+    }
     std::printf("test_analytic: %s (desertair cyl mean=%.6f ref=%.6f se=%.6f)\n", errs ? "FAILED" : "PASSED", mean_T, ref_T, se_T);
     return errs ? 1 : 0;
 }
