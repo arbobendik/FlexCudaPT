@@ -1,6 +1,14 @@
 // FlexKernels' scene hooks (walk.slang's HookScene) by the renderer's own functions, in the order walk.slang lists
 // them: thin calls, its types converted to and from the renderer's. The scene is the one the raygens read
 static __device__ const Scene& hookScene() { return *(const Scene*)optixGetSbtDataPointer(); }
+// Wave module reads Scene from unbound params.scene so track() reaches zero OptiX calls and stays out of line in SASS
+static __device__ const Scene& trackScene() {
+#ifdef WAVE_MODULE
+    return *(const Scene*)params.scene;
+#else
+    return hookScene();
+#endif
+}
 #include "reuse.cuh"
 static __device__ unsigned fkBlueNoise(unsigned x, unsigned y, unsigned t) {
     const Scene& scene = hookScene();
@@ -21,19 +29,36 @@ static __device__ Hit nativeHit(FKHit hit) { return {hit.triangle_index, hit.ins
 #include "nearest.h"
 // Blocked, all zero; the medium's scattering passing reads none of. The vertex's ray: its incoming segment and cone
 // width
+// Shadow ray arguments passed through __direct_callable__apart when MEDIUM is on so OptiX keeps one copy of occluded()
+struct ShadowRays {
+    FKRay ray; float l; float3 extinction; uint2 filling;
+    unsigned random_state, depth, lobe; float length, width; unsigned skip, mask;
+};
+static __device__ __forceinline__ float3 fcptShadowApart(const ShadowRays& rays) {
+    float3 transmitted;
+    unsigned state = rays.random_state;
+    return occluded(hookScene(), rays.ray.origin, rays.ray.unit_direction, rays.l,
+        Medium{make_float3(0, 0, 0), rays.extinction}, rays.filling, state,
+        Ray{rays.lobe == LOBE_NONE, false, rays.lobe, float(rays.depth), rays.length, rays.width},
+        transmitted, rays.skip, rays.mask) ? make_float3(0, 0, 0) : transmitted;
+}
 static __device__ __noinline__ float3 fcptShadowTransmittanceIn(FKRay ray, float l, float3 extinction, uint2 filling,
     unsigned random_state, unsigned depth, unsigned lobe, bool surface, float length, float width, FKHit left,
     FKHit light) {
-    float3 transmitted;
     unsigned mask = SHADOWS;
 #ifdef BDPT_MODULE // Bidirectional tracing's inner edges, whose surfaces pass them as a path's ray, as SMS's segments
     if (lobe & LOBE_PASSING) lobe &= ~LOBE_PASSING, mask = 255 & ~LAMPED;
 #endif
+    const unsigned skip = left.instance_index != NONE ? key(hookScene(), nativeHit(left)) : NONE;
+    const unsigned rays_mask = light.instance_index != NONE && hookScene().materials[fcptLightSlot(light)].opaque & 4
+        ? 0 : mask; // A light casting none: past all
+    if (used(MEDIUM)) {
+        const ShadowRays rays{ray, l, extinction, filling, random_state, depth, lobe, length, width, skip, rays_mask};
+        return apart(&rays, 2u);
+    }
+    float3 transmitted;
     return occluded(hookScene(), ray.origin, ray.unit_direction, l, Medium{make_float3(0, 0, 0), extinction}, filling,
-        random_state, Ray{lobe == LOBE_NONE, false, lobe, float(depth), length, width}, transmitted,
-        left.instance_index != NONE ? key(hookScene(), nativeHit(left)) : NONE,  // A light casting none: past all
-        light.instance_index != NONE && hookScene().materials[fcptLightSlot(light)].opaque & 4 ? 0
-        : mask)
+        random_state, Ray{lobe == LOBE_NONE, false, lobe, float(depth), length, width}, transmitted, skip, rays_mask)
         ? make_float3(0, 0, 0) : transmitted;
 }
 static __device__ __forceinline__ bool fcptVeiledUsed() { return used(VEILED); }
@@ -624,19 +649,23 @@ static __device__ float4 fcptHairRecord(unsigned index) { return hookScene().hai
 static __device__ float4 fcptHairTexel(unsigned image, float2 uv) {
     return tex2DLod<float4>(hookScene().images[image], uv.x, uv.y, 0);
 }
-// Its size: stored negative, it marks an extinction drawn exactly, which FlexKernels' track() reads by its sign
-static __device__ float fcptMajorant(unsigned filling) {
-    const float stored = hookScene().instances[owner(hookScene(), filling)].majorant;
-    if (stored != 0) return stored;
+static __device__ __noinline__ float majorantConstant(unsigned filling) {
     float3 glow;  // A constant volume alone's, keyed for its slot: its extinction anywhere, exact (negative)
-    const Medium medium = inside(hookScene(), filling, make_float3(0, 0, 0), make_float3(0, 0, 1),
+    const Medium medium = inside(trackScene(), filling, make_float3(0, 0, 0), make_float3(0, 0, 1),
         Ray{false, false, LOBE_NONE, 0.0f, 0.0f}, glow);
     return -fmaxf(medium.extinction.x, fmaxf(medium.extinction.y, medium.extinction.z));
+}
+// Its size: stored negative, it marks an extinction drawn exactly, which FlexKernels' track() reads by its sign
+static __device__ float fcptMajorant(unsigned filling) {
+    const Scene& scene = trackScene();
+    const float stored = scene.instances[owner(scene, filling)].majorant;
+    if (stored != 0) return stored;
+    return majorantConstant(filling);
 }
 // A varying medium's point in units of its majorant cells, its generated point's over their box, w their count per
 // axis, 0 for none (a volume constant or none); a cell's bound
 static __device__ float4 fcptMajorantCells(unsigned filling, float3 p) {
-    const Scene& scene = hookScene();
+    const Scene& scene = trackScene();
     const Instance& filled = scene.instances[owner(scene, filling)];
     if (filled.cells == NONE) return make_float4(0, 0, 0, 0);
     const float *cells = scene.cells + filled.cells, *space = filled.texspace, n = fabsf(cells[6]);
@@ -646,7 +675,8 @@ static __device__ float4 fcptMajorantCells(unsigned filling, float3 p) {
         ((o.z - space[2]) / (2 * space[5]) + 0.5f - cells[2]) / (cells[5] - cells[2]) * n, n);
 }
 static __device__ float fcptMajorantCell(unsigned filling, unsigned cell) {
-    return hookScene().cells[hookScene().instances[owner(hookScene(), filling)].cells + 7 + cell];
+    const Scene& scene = trackScene();
+    return scene.cells[scene.instances[owner(scene, filling)].cells + 7 + cell];
 }
 // Whether varying media are compiled in: the renderer's own constant, which folds the walk's code for them
 static __device__ __forceinline__ bool fcptVaryingUsed() { return used(MEDIUM); }
@@ -663,14 +693,15 @@ static __device__ __noinline__ FKMedium fcptCameraMedium(float3 direction, float
 }
 // Coefficients of a varying medium at a point inside: the renderer's inside(), behind FlexKernels' track()
 static __device__ __noinline__ FKMedium fcptMediumAt(unsigned filling, float3 p, float3 dir, MediumRay ray, float3* glow) {
-    return inside(hookScene(), filling, p, dir, Ray{ray.camera, false, ray.lobe, float(ray.depth), ray.length,
+    return inside(trackScene(), filling, p, dir, Ray{ray.camera, false, ray.lobe, float(ray.depth), ray.length,
         ray.width}, *glow);
 }
 static __device__ __forceinline__ bool fcptAnalyticFlight(unsigned filling, bool is_alone, float3 origin, float3 direction,
     float distance, float stop_t, bool replay_through, unsigned* state, float* along, float3* weight,
     FKMedium* medium) {
-    if (!analyticHas(hookScene(), filling)) return false;
-    return analyticFlight(hookScene(), filling, is_alone, origin, direction, distance, stop_t, replay_through,
+    const Scene& scene = trackScene();
+    if (!analyticHas(scene, filling)) return false;
+    return analyticFlight(scene, filling, is_alone, origin, direction, distance, stop_t, replay_through,
         *state, *along, *weight, *medium);
 }
 static __device__ void fcptScattered(float3 scatter, float3 extinction) { // A scattering vertex's: its guides

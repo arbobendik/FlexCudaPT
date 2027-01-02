@@ -107,6 +107,9 @@ constexpr unsigned REGENERATED = 4;
 // A launch of a program with a caster's mapped normal, a tile's: its corner, the view's size, 0 of a launch over all
 struct Params {
     unsigned long long ops[2]; unsigned noise, restir;
+#ifndef VK_VERSION_1_0
+    unsigned long long scene; // Wave module's Scene address, unbound, so track() reaches no OptiX call
+#endif
 #if !defined(__CUDACC__) && !defined(__CUDACC_RTC__) || defined(MAPPED_CASTERS)
     unsigned left, top, width, height, guess, guesses; // Of a view, a tile, and of SMS's starting guesses those of its
 #endif // launch, 0 for all

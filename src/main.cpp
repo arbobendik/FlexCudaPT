@@ -595,7 +595,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             for (OptixProgramGroup group : set) most = std::max(most, own(group));
             state += most;
         }
-        state += (has(params, OCCLUSION) && has(params, VEILED) ? 2 : 1) * own(apart);
+        state += (has(params, OCCLUSION) && (has(params, VEILED) || has(params, MEDIUM)) ? 2 : 1) * own(apart);
         CHECK(optixPipelineSetStackSize(pipeline, traversal, state, continuation, 2));
 #ifndef VK_VERSION_1_0
         // A launch takes them for each of 96 warps of 32 threads a core, past the ~1.6 KB a thread CUDA holds before
@@ -639,7 +639,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     const auto refoundCallable = [&](const Params& params, OptixModule module, OptixProgramGroup& group) {
         stepCallable(MANIFOLD, "__direct_callable__refound", params, module, group); };
     const auto apartCallable = [&](const Params& params, OptixModule module, OptixProgramGroup& group) {
-        stepCallable(has(params, VEILED) ? VEILED : OCCLUSION, "__direct_callable__apart", params, module, group); };
+        stepCallable(has(params, VEILED) ? VEILED : has(params, MEDIUM) ? MEDIUM : OCCLUSION,
+            "__direct_callable__apart", params, module, group); };
     const auto linked = [&](Tier& tier) { // Its programs and pipeline
         for (unsigned pass = 0; pass < PASSES; ++pass) {
             OptixProgramGroupDesc desc{.kind = OPTIX_PROGRAM_GROUP_KIND_RAYGEN,
@@ -2253,8 +2254,12 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 }
                 if (pass == PASS_INITIAL && waving) { // In waves of the tier's wave module, by its own pipeline
                     const Tier::Wave& w = current->waves[restir];
-                    if (params.restir != unsigned(restir)) { params.restir = restir;
-                        CHECK(cuMemcpyHtoD(launch, &params, sizeof(params))); }
+                    const unsigned long long waveScene = table + RECORD_WAVE_WALK * sizeof(Record)
+                        + offsetof(Record, data);
+                    if (params.restir != unsigned(restir) || params.scene != waveScene) {
+                        params.restir = restir, params.scene = waveScene;
+                        CHECK(cuMemcpyHtoD(launch, &params, sizeof(params)));
+                    }
                     Record& wave = records[RECORD_WAVE_RAYGEN], & walked = records[RECORD_WAVE_WALK],
                         & sms = records[RECORD_WAVE_SMS];
                     wave.data = records[RECORD_REGEN_RAYGEN].data;
@@ -2278,7 +2283,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     for (unsigned k = 0, n = unsigned(pixels); n; ++k) {
                         wave.data.waveStop = k < unsigned(waveStops) && (!k || n >= WAVE_TAIL) ? k + 1 : WAVE_ENDED,
                             wave.data.waveResume = k; // The first wave always suspends
-                        walked.data = sms.data = records[RECORD_WAVE_REFOUND].data = wave.data; // The records,
+                        walked.data = sms.data = records[RECORD_WAVE_APART].data = records[RECORD_WAVE_REFOUND].data = wave.data; // The records,
                         // adjacent, at once: SMS's where it runs
                         CHECK(cuMemcpyHtoD(own.raygenRecord, &wave, (1 + called) * sizeof(Record)));
                         CHECK(launchFitting(w.pipeline, nullptr, launch, launchSize, &own,

@@ -391,7 +391,7 @@ SH_FN Medium analyticInside(SH_SCENE scene, SH_CREF(Instance) filled, float3 p, 
     return SH_NEW(Medium, SH_F3(scene.cells[d + 3u], scene.cells[d + 4u], scene.cells[d + 5u]) * f,
         SH_F3(scene.cells[d + 0u], scene.cells[d + 1u], scene.cells[d + 2u]) * f, scene.cells[d + 6u]);
 }
-SH_FN float3 analyticPass(SH_SCENE scene, SH_U32 filling, bool is_alone, float3 from, float3 toward,
+SH_NOINLINE SH_FN float3 analyticPass(SH_SCENE scene, SH_U32 filling, bool is_alone, float3 from, float3 toward,
     float a, float b, SH_INOUT(SH_U32) state) {
     if (!(b > a)) return SH_F3(1.0f, 1.0f, 1.0f);
     SH_CREF(Instance) filled = scene.instances[owner(scene, filling)];

@@ -612,7 +612,7 @@ OP op_OBJECT_INFO(const Shading& x, float3 a) { // Its location, color, alpha, p
 }
 // The rays few scenes trace, ambient occlusion's and those past hidden objects (veil), by a direct callable past the
 // pipeline's others (main.cpp); linked, and its stack taken, by scenes with either step alone
-__device__ __forceinline__ float3 apart(const void* rays, bool veil) {
+__device__ __forceinline__ float3 apart(const void* rays, unsigned veil) {
 #if defined(BDPT_MODULE)
     constexpr unsigned place = 7;
 #elif defined(REGEN_MODULE) || defined(WAVE_MODULE)
@@ -2194,5 +2194,6 @@ extern "C" __device__ float3 __direct_callable__apart(const void* rays, unsigned
 #ifdef EXTENDED
     if (used(OCCLUSION) && !veil) return make_float3(1, 1, 1) * occlusion(*(const OcclusionRays*)rays);
 #endif
+    if (used(MEDIUM) && veil == 2u) return fcptShadowApart(*(const ShadowRays*)rays);
     return used(VEILED) ? fcptVeiled(*(const VeiledRays*)rays) : make_float3(1, 1, 1);
 }
