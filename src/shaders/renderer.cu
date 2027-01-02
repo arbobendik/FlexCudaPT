@@ -439,6 +439,56 @@ EITHER(class Triple, class Number) __device__ __noinline__ Number fractal(Triple
             return value;
     }
 }
+// Specialized 3D fBm (type 0): fast wrap under 100000, hoisted fade, inlined 3D Jenkins hash and trilinear blend
+__device__ __forceinline__ float wrappedFast(float x) {
+    return fabsf(x) < 100000.0f ? x : fmodf(x, 100000.0f) + 0.5f * (fabsf(x) >= 1000000.0f);
+}
+__device__ __forceinline__ unsigned jenkins3(unsigned x, unsigned y, unsigned z) {
+    unsigned a = 0xdeadbeefu + 25u + x, b = 0xdeadbeefu + 25u + y, c = 0xdeadbeefu + 25u + z;
+    c ^= b; c -= rotate(b, 14); a ^= c; a -= rotate(c, 11); b ^= a; b -= rotate(a, 25); c ^= b; c -= rotate(b, 16);
+    a ^= c; a -= rotate(c, 4); b ^= a; b -= rotate(a, 14); c ^= b; c -= rotate(b, 24);
+    return c;
+}
+__device__ __forceinline__ unsigned hash3Corners(int ix, int iy, int iz) {
+    const unsigned x0 = unsigned(ix), x1 = unsigned(ix + 1), y0 = unsigned(iy), y1 = unsigned(iy + 1),
+        z0 = unsigned(iz), z1 = unsigned(iz + 1);
+    return (jenkins3(x0, y0, z0) & 15u) | (jenkins3(x1, y0, z0) & 15u) << 4
+        | (jenkins3(x0, y1, z0) & 15u) << 8 | (jenkins3(x1, y1, z0) & 15u) << 12
+        | (jenkins3(x0, y0, z1) & 15u) << 16 | (jenkins3(x1, y0, z1) & 15u) << 20
+        | (jenkins3(x0, y1, z1) & 15u) << 24 | (jenkins3(x1, y1, z1) & 15u) << 28;
+}
+__device__ __forceinline__ float grad3(unsigned h, float x, float y, float z) {
+    const float u = h < 8 ? x : y, v = h < 4 ? y : h == 12 || h == 14 ? x : z;
+    return (h & 1 ? -u : u) + (h & 2 ? -v : v);
+}
+__device__ __forceinline__ float evalNoise3(unsigned h, float fx, float fy, float fz) {
+    const float ux = fade(fx), uy = fade(fy), uz = fade(fz), fx1 = fx - 1, fy1 = fy - 1, fz1 = fz - 1;
+    const auto blend = [](float a, float b, float t) { return fmaf(b - a, t, a); };
+    const float x00 = blend(grad3(h & 15u, fx, fy, fz), grad3(h >> 4 & 15u, fx1, fy, fz), ux);
+    const float x10 = blend(grad3(h >> 8 & 15u, fx, fy1, fz), grad3(h >> 12 & 15u, fx1, fy1, fz), ux);
+    const float x01 = blend(grad3(h >> 16 & 15u, fx, fy, fz1), grad3(h >> 20 & 15u, fx1, fy, fz1), ux);
+    const float x11 = blend(grad3(h >> 24 & 15u, fx, fy1, fz1), grad3(h >> 28 & 15u, fx1, fy1, fz1), ux);
+    return 0.9820f * blend(blend(x00, x10, uy), blend(x01, x11, uy), uz);
+}
+__device__ __forceinline__ float noise3d(float3 p) {
+    const float px = wrappedFast(p.x), py = wrappedFast(p.y), pz = wrappedFast(p.z);
+    const float lx = floorf(px), ly = floorf(py), lz = floorf(pz);
+    return evalNoise3(hash3Corners(int(lx), int(ly), int(lz)), px - lx, py - ly, pz - lz);
+}
+__device__ __noinline__ float fractal3d(float3 p, float3 params) {
+    const float detail = fminf(fmaxf(params.x, 0), 15), roughness = fmaxf(params.y, 0), lacunarity = params.z;
+    const float rmd = detail - floorf(detail);
+    const int octaves = int(detail);
+    float scale = 1, amp = 1, maxamp = 0, sum = 0;
+    for (int i = 0; i <= octaves; ++i, amp *= roughness, scale *= lacunarity) {
+        sum += noise3d(p * scale) * amp;
+        maxamp += amp;
+    }
+    const float whole = 0.5f * sum / maxamp + 0.5f;
+    if (rmd == 0) return whole;
+    sum += noise3d(p * scale) * amp;
+    return whole * (1 - rmd) + (0.5f * sum / (maxamp + amp) + 0.5f) * rmd;
+}
 #ifdef EXTENDED
 // Signed gradient noise as noise()'s general loop, equal to it where no period applies, of corners tiled by the periods
 __device__ float periodic(float3 p, float w, int dims, float3 period, float wPeriod) {
@@ -799,7 +849,9 @@ OP op_BRICK(float3 a, float3 b, float3 c, float3 d) { return brick(a, b, c, d); 
 OP op_MAGIC(float3 a, float3 b) { return magic(a, b); }
 OP op_VORONOI(float3 a, float3 b, float3 c, float3 d, float3 e) { return fractalVoronoi(a, b, c, d, e); }
 OP op_WHITE_NOISE(float3 a, float3 b) { return white(a, int(b.x), b.y != 0, b.z); }
-OP op_NOISE(float3 a, float3 b, float3 c, float3 d) { return make_float3(1, 1, 1) * fractal(a, b, c, d.x, d.y); }
+OP op_NOISE(float3 a, float3 b, float3 c, float3 d) {
+    return make_float3(1, 1, 1) * (int(d.y) == 3 && int(c.z) == 0 ? fractal3d(a, b) : fractal(a, b, c, d.x, d.y));
+}
 OP op_POWER(float3 a, float3 b) { return each(a, b, power); }
 OP op_EXPONENT(float3 a) { return each(a, [](float a) { return expf(a); }); }
 OP op_MINIMUM(float3 a, float3 b) { return each(a, b, [](float a, float b) { return fminf(a, b); }); }
