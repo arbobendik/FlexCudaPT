@@ -16171,3 +16171,80 @@ def separated_hsl():
             seen.mean((1, 3, 4)), due)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 separated_hsl()
+
+# A shadow-hidden surface+volume skips its own medium on shadow rays (starting inside, passing through, nested inside
+# or enclosing a shadow-visible volume) while leaving a hollow hidden volume's cavity restores World fog or its visible
+# enclosing volume, matching exact exp(-sigma * d) on OptiX and Vulkan
+def shadow_hidden_surface_volume():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene = opened('shadow hidden surface volume', (0, 0, 0))
+    scene.render.resolution_x = scene.render.resolution_y = 32
+    scene.flex_samples, scene.flex_restir, scene.flex_denoise, scene.flex_light_paths = 128, False, False, False
+    scene.camera = add(bpy.data.cameras.new('shsv cam'), (0, 0, 0.2))
+    scene.camera.data.type, scene.camera.data.ortho_scale, scene.camera.data.clip_start = 'ORTHO', 0.02, 0.1
+    floor_bsdf = shape('shsv floor', lambda bm: bmesh.ops.create_grid(bm, size=0.4), (0, 0, -0.5))
+    for k, v in (('Base Color', (1, 1, 1, 1)), ('Roughness', 1), ('Specular IOR Level', 0)):
+        floor_bsdf.inputs[k].default_value = v
+    floor_ob = bpy.data.objects['shsv floor']
+    lamp_ob = add(bpy.data.lights.new('shsv lamp', 'POINT'), (0, 0, 4.0))
+    lamp_ob.data.shadow_soft_size = 0
+    def make_vol(mat, density):
+        nt = mat.node_tree
+        nt.nodes.clear()
+        out = nt.nodes.new('ShaderNodeOutputMaterial')
+        tr, vol = nt.nodes.new('ShaderNodeBsdfTransparent'), nt.nodes.new('ShaderNodeVolumeAbsorption')
+        tr.inputs['Color'].default_value = (1, 1, 1, 1)
+        vol.inputs['Color'].default_value, vol.inputs['Density'].default_value = (0, 0, 0, 1), density
+        nt.links.new(tr.outputs[0], out.inputs['Surface']), nt.links.new(vol.outputs[0], out.inputs['Volume'])
+        return vol.inputs['Density']
+    def set_world(density):
+        nt = scene.world.node_tree
+        out = nt.nodes['World Output']
+        for l in list(out.inputs['Volume'].links): nt.links.remove(l)
+        if density > 0:
+            vol = nt.nodes.get('SHSVWorldVol') or nt.nodes.new('ShaderNodeVolumeAbsorption')
+            vol.name, vol.inputs['Color'].default_value, vol.inputs['Density'].default_value = ('SHSVWorldVol',
+                (0, 0, 0, 1), density)
+            nt.links.new(vol.outputs[0], out.inputs['Volume'])
+    def cube(name, size, density):
+        shape(name, lambda bm, s=size: bmesh.ops.create_cube(bm, size=s), (0, 0, 0))
+        ob = bpy.data.objects[name]
+        return ob, make_vol(ob.data.materials[0], density)
+    inner, inner_d = cube('shsv inner', 2.0, 0.5)
+    outer, outer_d = cube('shsv outer', 4.0, 0.2)
+    outer_big, _ = cube('shsv outer big', 6.0, 0.2)
+    def hollow_box(bm):
+        bmesh.ops.create_cube(bm, size=3.0)
+        cav = set(bmesh.ops.create_cube(bm, size=1.6)['verts'])
+        faces = [f for f in bm.faces if all(v in cav for v in f.verts)]
+        bmesh.ops.reverse_faces(bm, faces=faces)
+        for f in faces: f.material_index = 1
+    shape('shsv hollow', hollow_box, (0, 0, 0))
+    hollow = bpy.data.objects['shsv hollow']
+    make_vol(hollow.data.materials[0], 0.3)
+    inner_slot = bpy.data.materials.new('shsv hollow inner')
+    make_vol(inner_slot, 0.3)
+    hollow.data.materials.append(inner_slot)
+    hollow.visible_shadow = False
+    def run_case(tag, floor_z, cam_z, lamp_z, world_d, due, vis):
+        floor_ob.location.z, scene.camera.location.z, lamp_ob.location.z = floor_z, cam_z, lamp_z
+        lamp_ob.data.energy = 4 * math.pi * math.pi * (lamp_z - floor_z) ** 2
+        set_world(world_d)
+        for ob in (inner, outer, outer_big, hollow): ob.hide_render = True
+        for ob, sh in vis: ob.hide_render, ob.visible_shadow = False, sh
+        for preferences.device in ('OPTIX', 'VULKAN'):
+            seen = float(render(size=32)[..., 0].mean())
+            assert math.isclose(seen, due, rel_tol=0.02, abs_tol=1e-4), ('shadow hidden surface volume', tag,
+                preferences.device, seen, due)
+    inner_d.default_value, outer_d.default_value = 0.5, 0.2
+    run_case('world_start_in', -0.5, 0.2, 0.5, 0.2, math.exp(-0.5), ((inner, False),))
+    run_case('world_start_out', -0.5, 0.2, 4.0, 0.2, math.exp(-1.2), ((inner, False),))
+    run_case('world_pass_thru', -2.0, -1.3, 4.0, 0.2, math.exp(-1.32), ((inner, False),))
+    run_case('hid_in_vis', -0.5, 0.2, 4.0, 0.0, math.exp(-0.8), ((inner, False), (outer, True)))
+    inner_d.default_value, outer_d.default_value = 0.2, 0.5
+    run_case('vis_in_hid', -0.5, 2.5, 4.0, 0.0, math.exp(-1.1), ((inner, True), (outer, False)))
+    run_case('cavity_world', 0.0, 2.5, 4.5, 0.2, math.exp(-0.99), ((hollow, False),))
+    run_case('cavity_vis_vol', 0.0, 3.5, 4.5, 0.0, math.exp(-0.81), ((hollow, False), (outer_big, True)))
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+shadow_hidden_surface_volume()
