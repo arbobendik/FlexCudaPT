@@ -134,13 +134,27 @@ int main() {
         && !has(sLine, "native42(") && has(eLine, "native14(") && !has(eLine, "native0(")
         && has(vLine, "native28(") && !has(vLine, "native0(") && has(wLine, "native42(") && !has(wLine, "native0(")
         && has(rtext, "static __device__");
-    // Values that change by frame and a volume alone, nested in another or not, keep their roles, so one native set
+    // Values that change by frame on a volume-filling instance and a volume alone, nested or not, keep their roles
     rops[0].code |= DYNAMIC, rmats[2].opaque = VOLUME_ONLY;
-    const std::vector<unsigned char> still = programRoles(rops, rmats, {}, 3, 56);
-    rmats[0].emitted = 1, rmats[2].opaque |= 16;
     std::vector<Instance> filled(1);
-    filled[0].world = 0, filled[0].majorant = 2, filled[0].count = 1, filled[0].key = 0, filled[0].parent = NONE;
-    const bool steady = still == programRoles(rops, rmats, filled, 3, 56) && still[28] & ROLE_VOLUME;
+    filled[0].world = 1, filled[0].majorant = 0, filled[0].count = 1, filled[0].key = 0, filled[0].parent = NONE;
+    const std::vector<unsigned char> still = programRoles(rops, rmats, filled, 3, 56);
+    rmats[0].emitted = 1, rmats[2].opaque |= 16, filled[0].majorant = 2;
+    const bool steady = still == programRoles(rops, rmats, filled, 3, 56) && (still[0] & ROLE_VOLUME)
+        && (still[28] & ROLE_VOLUME);
+    // Dynamic surface shaders without volume fill, parent, or flags stay out of inside(); parents and flags stay in
+    std::vector<Instance> surface(1);
+    surface[0].world = 0, surface[0].majorant = 0, surface[0].count = 1, surface[0].key = 0, surface[0].parent = NONE;
+    const std::vector<unsigned char> sroles = programRoles(rops, rmats, surface, 3, 56);
+    const std::string stext = generateNative(rops, {0, 14, 28, 42}, false, 56, sroles);
+    const size_t svAt = stext.find("#define NATIVE_VOLUME_CASES");
+    const std::string svLine = svAt == std::string::npos ? "" : stext.substr(svAt, stext.find('\n', svAt) - svAt);
+    surface[0].parent = 0;
+    const bool asParent = programRoles(rops, rmats, surface, 3, 56)[0] & ROLE_VOLUME;
+    surface[0].parent = NONE, rmats[0].opaque = 8;
+    const bool asFlagged = programRoles(rops, rmats, surface, 3, 56)[0] & ROLE_VOLUME;
+    const bool narrow = !(sroles[0] & ROLE_VOLUME) && (sroles[0] & ROLE_SURFACE) && !has(svLine, "native0(")
+        && has(svLine, "native28(") && asParent && asFlagged;
     const auto bit = [](unsigned c) { return 1ULL << (c & 63); };
     const uint64_t denseOnly = bit(DENSE) | bit(SUBSURFACE), varying = bit(MEDIUM) | bit(DENSE) | bit(CAMERA_MEDIUM);
     const bool wavePolicy = !waveInterpreterApart((1ULL << 51) - 1, denseOnly)
@@ -149,6 +163,7 @@ int main() {
         && waveInterpreterApart((1ULL << 50) - 1, varying | bit(MANIFOLD));
     std::printf("wave interpreter-apart requires varying media and >=48 ops: %s\n", wavePolicy ? "yes" : "no  FAILED");
     std::printf("roles kept as values change and volumes nest: %s\n", steady ? "yes" : "no  FAILED");
+    std::printf("dynamic surface excluded from volume role unless volume-linked: %s\n", narrow ? "yes" : "no  FAILED");
     std::printf("native cases split by call-site role: %s\n", split ? "yes" : "no  FAILED");
-    return !same || !sun || !bounded || !covered || !dynamic || !split || !steady || !wavePolicy;
+    return !same || !sun || !bounded || !covered || !dynamic || !split || !steady || !narrow || !wavePolicy;
 }
