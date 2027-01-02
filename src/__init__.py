@@ -1560,8 +1560,11 @@ def unfiltered(expression, seen):  # Marks the image reads in an expression to r
 def marks(expression, name):  # Whether the expression holds an operation of the name
     return isinstance(expression, tuple) and (expression[0] == name or any(marks(x, name) for x in expression[1:]))
 
+SPILL_COSTS = {'NOISE': 300, 'NOISE_EXTRA': 200, 'VORONOI': 200, 'OCCLUSION': 200, 'LOOP': 500, 'BUMP': 80,
+    'GRID': 60, 'IMAGE_CUBIC': 60, 'ALPHA_CUBIC': 60, 'IMAGE': 40, 'ALPHA': 40, 'IMAGE_LINEAR': 40,
+    'ALPHA_LINEAR': 40, 'SHIFTED': 40, 'LAYERED': 40, 'EQUIRECTANGULAR': 40, 'IES': 40, 'BAKED': 30}
 # Keys are made once in keys, a memo of expression_key passed down, which both passes of a program share.
-def emit(expression, ops, textures, texels, alphas, uses, slots=None, shift=None, keys=None):
+def emit(expression, ops, textures, texels, alphas, uses, slots=None, shift=None, keys=None, costs=None):
     keys = {} if keys is None else keys
     if isinstance(expression, list): expression = 'END', *expression
     if not isinstance(expression, tuple):
@@ -1578,7 +1581,8 @@ def emit(expression, ops, textures, texels, alphas, uses, slots=None, shift=None
         return uses[key][1]
     if name == 'UNASSOCIATE':
         return emit(('DIVIDE', *operands) if operands[1][-1].key in alphas else operands[0], ops, textures, texels,
-            alphas, uses, slots, shift, keys)
+            alphas, uses, slots, shift, keys, costs)
+    before = costs[None] if costs is not None else 0
     if name in ('LOOP', 'CARRIED'):  # ('LOOP', j, n, k, k first values, k bodies): the first values carried, the bodies
         # run 1 to n times on their CARRIED values, ('CARRIED', i, tag), until carried 0's x is not 0; its value carried
         # j. Refused: n under 1, k over SLOTS, j not under k, a loop in a body (the interpreters keep one loop's state),
@@ -1590,12 +1594,15 @@ def emit(expression, ops, textures, texels, alphas, uses, slots=None, shift=None
                     for tag in tags):
                 raise ValueError('Flex: a loop step of no run, too many or no such values, nested or of a shared tag')
             for k, part in enumerate(operands[3:]):
-                emit(part, ops, textures, texels, alphas, uses, slots, shift, keys)
+                emit(part, ops, textures, texels, alphas, uses, slots, shift, keys, costs)
                 if k + 1 == operands[2]: ops.append((CODES['LOOP'], operands[1], operands[2], 0))
             ops.append((CODES['NEXT'], 0, operands[2], 0))
         ops.append((CODES['CARRIED'], operands[0], 0, 0))
         if slots is None: uses[key] = [1, numpy.ones(3)]
-        elif uses[key][0] > 1: slots[key] = len(slots); ops[-1] = (*ops[-1], None, slots[key])
+        elif uses[key][0] > 1:
+            slots[key] = len(slots); ops[-1] = (*ops[-1], None, slots[key])
+            if costs is not None: costs[slots[key]], costs[None] = costs[None] - before + SPILL_COSTS.get(name, 1), before
+        elif costs is not None: costs[None] += SPILL_COSTS.get(name, 1)
         return numpy.ones(3)
     source = operands[-1] if name in (*READS, 'GRID') else None
     payload = texture(operands.pop(), textures, texels) if name in (*READS, 'GRID', 'IES') else (0, 0, 0,
@@ -1618,7 +1625,7 @@ def emit(expression, ops, textures, texels, alphas, uses, slots=None, shift=None
     kept = next((k for k in (1, 0) if name in IMMEDIATES and held[k] is not None), None)  # Its operand in a slot
     values = [(operand[1] if dyn(operand) else operand) if k == own else uses[shift, expression_key(operand, keys)][1]
         if k == kept else emit(operand, ops, textures, texels, alphas, uses, slots, operands[0] if name == 'SHIFTED'
-        and k else shift, keys) for k, operand in enumerate(operands)]
+        and k else shift, keys, costs) for k, operand in enumerate(operands)]
     code = CODES[name] | (own is not None) * (IMMEDIATE | LEFT * (own == 0)) | (kept is not None) * (FROM
         | FIRST * (kept == 0)) | DYNAMIC * (own is not None and dyn(operands[own])
         or name == 'GRID' and getattr(source, 'dynamic', False))
@@ -1626,10 +1633,16 @@ def emit(expression, ops, textures, texels, alphas, uses, slots=None, shift=None
         + (() if kept is None else (held[kept], None)))
     if name == 'LIGHT_PATH': return float(values[0] in (8, 9))  # Of no ray, length and depth one, as lights' samples
     value = OPS[name](*values) if OPS[name] else triple(payload[3][3:] if 'ALPHA' in name else payload[3][:3])
+    if costs is not None:
+        if name == 'NOISE' and not isinstance(operands[1], tuple) and not isinstance(operands[2], tuple):
+            detail = min(max(float(triple(values[1])[0]), 0), 15)
+            costs[None] += 100 * (int(detail) + 1 + (float(triple(values[2])[2]) < 5 and detail != int(detail)))
+        else: costs[None] += SPILL_COSTS.get(name, 1)
     if slots is None: uses[key] = [1, value]
     elif name != 'SHIFT' and uses[key][0] > 1:
         slots[key] = len(slots)
         ops[-1] = (*ops[-1][:4], ops[-1][4] if len(ops[-1]) > 4 else None, slots[key])  # Kept by its step
+        if costs is not None: costs[slots[key]], costs[None] = costs[None] - before, before
     return value
 
 PUSHES = ('PUSH', 'LOAD', 'CARRIED', 'UV', 'GENERATED', 'OBJECT', 'CAMERA_POINT', 'WINDOW', 'VERTEX_COLOR',
@@ -5004,7 +5017,8 @@ class Flex(bpy.types.RenderEngine):
             while True:
                 del ops[first:]
                 slots.clear()
-                emitted = emit(surface, ops, textures, texels, alpha, uses, slots, keys=keyed)
+                costs = {None: 0}
+                emitted = emit(surface, ops, textures, texels, alpha, uses, slots, keys=keyed, costs=costs)
                 last = {slot: k for k, op in enumerate(ops[first:], first) for slot in reads(op)}
                 ends = [k for k in range(first, len(ops)) if ops[k][0] == CODES['NEXT']]  # Each loop's: what it
                 for start, end in zip([k for k in range(first, len(ops)) if ops[k][0] == CODES['LOOP']], ends):
@@ -5023,8 +5037,10 @@ class Flex(bpy.types.RenderEngine):
                         renamed[op[3]] << 8) | (op[4] is not None and KEEP | renamed[op[4]] << 13), *op[:3])
                         if len(op) > 3 else (code, *op) for code, *op in ops[first:]]
                     break
-                spilled = max(crowded, key=lambda s: last[s] - stored[s])
-                uses[next(key for key, slot in slots.items() if slot == spilled)][0] = 1
+                slot_key = {slot: key for key, slot in slots.items()}
+                spilled = min(crowded, key=lambda s: (costs[s] * max(1, uses[slot_key[s]][0] - 1),
+                    -(last[s] - stored[s])))
+                uses[slot_key[spilled]][0] = 1
             ops[first:first] = prefix
             # Opaque where it covers and passes nothing whatever the point: coverage 1, and ior not 1 or transparency 0;
             # a mix where its closures each are, its row's blended ior passing for none of theirs
