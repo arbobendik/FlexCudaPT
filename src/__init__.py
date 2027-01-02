@@ -991,21 +991,42 @@ def bounds(expression, boxes, memo):
         texels = image_texels(operands[0][-1].node)
         texels = numpy.concatenate((texels[texels[:, 3] > 0, :3], numpy.zeros((1, 3))))
         box = texels.min(0), texels.max(0)
-    elif name == 'GRID' and 'CELL' in boxes:  # In a majorant cell: the voxels its point reaches there, one more each
-        # way for the trilinear filter, 0 too where that reach leaves the grid (its outside reads 0, as the renderer
-        # reads past its faces)
+    elif name == 'GRID' and 'CELL' in boxes:  # In a majorant cell: the exact trilinear footprint {floor(p), floor(p) + 1}
+        # with outward float32 slack, plus 0 where any read leaves the grid (its outside reads 0)
         size = numpy.array(operands[1].size)
         values = operands[1].values.reshape(size[::-1])
         rows = numpy.broadcast_arrays(*parts[0])  # Of one cell, or a row each of many (majorant_cells())
         low, high = map(numpy.atleast_2d, rows)
-        low = numpy.clip(numpy.floor(low * size - 0.5) - 1, -1, size).astype(int)
-        high = numpy.clip(numpy.ceil(high * size - 0.5) + 1, -1, size).astype(int)
-        near, far = numpy.clip(low, 0, size - 1), numpy.clip(high, 0, size - 1) + 1
-        past = (low < 0).any(1) | (high > size - 1).any(1) | (near >= far).any(1)
-        def reach(x, y, z, right, top, back):
-            reached = values[z:back, y:top, x:right]
-            return (reached.min(), reached.max()) if reached.size else (0, 0)
-        reached = numpy.array([reach(*row) for row in numpy.concatenate((near, far), 1).tolist()])
+        lo_p, hi_p = (numpy.clip(v * size - 0.5, -2, size + 1) for v in (low, high))
+        lo = numpy.clip(numpy.floor(lo_p - 2.0 ** -20 * numpy.maximum(numpy.abs(lo_p), 1.0)), -1, size).astype(int)
+        hi = numpy.clip(numpy.floor(hi_p + 2.0 ** -20 * numpy.maximum(numpy.abs(hi_p), 1.0)), -2, size).astype(int)
+        near, far = numpy.clip(lo, 0, size), numpy.clip(hi + 2, 0, size)
+        past = (lo < 0).any(1) | (hi >= size - 1).any(1) | (near >= far).any(1)
+        m = round(len(near) ** (1 / 3))
+        if m > 1 and m ** 3 == len(near):
+            ns, fs = near.reshape(m, m, m, 3), far.reshape(m, m, m, 3)
+            sep = ((ns[..., 0] == ns[:1, :1, :, 0]).all() and (fs[..., 0] == fs[:1, :1, :, 0]).all()
+                and (ns[..., 1] == ns[:1, :, :1, 1]).all() and (fs[..., 1] == fs[:1, :, :1, 1]).all()
+                and (ns[..., 2] == ns[:, :1, :1, 2]).all() and (fs[..., 2] == fs[:, :1, :1, 2]).all())
+        else: sep = False
+        if sep:
+            def red(a, ranges, fn, axis):
+                shape = list(a.shape)
+                shape[axis] = len(ranges)
+                out = numpy.empty(shape, a.dtype)
+                for k, (s, e) in enumerate(ranges):
+                    out[(slice(None),) * axis + (k,)] = fn(a[(slice(None),) * axis + (slice(s, e),)], axis=axis) if e > s else 0
+                return out
+            rz, ry, rx = ([*zip(ns[:, 0, 0, 2], fs[:, 0, 0, 2])], [*zip(ns[0, :, 0, 1], fs[0, :, 0, 1])],
+                [*zip(ns[0, 0, :, 0], fs[0, 0, :, 0])])
+            lo_v = red(red(red(values, rz, numpy.min, 0), ry, numpy.min, 1), rx, numpy.min, 2)
+            hi_v = red(red(red(values, rz, numpy.max, 0), ry, numpy.max, 1), rx, numpy.max, 2)
+            reached = numpy.column_stack((lo_v.ravel(), hi_v.ravel())).astype('d')
+        else:
+            def reach(x, y, z, right, top, back):
+                reached = values[z:back, y:top, x:right]
+                return (reached.min(), reached.max()) if reached.size else (0, 0)
+            reached = numpy.array([reach(*row) for row in numpy.concatenate((near, far), 1).tolist()], 'd')
         reached = numpy.where(past, (numpy.minimum(reached[:, 0], 0), numpy.maximum(reached[:, 1], 0)),
             reached.T).T
         box = tuple(numpy.repeat(reached[:, k:k + 1], 3, -1).reshape(rows[0].shape) for k in (0, 1))
@@ -1104,13 +1125,12 @@ def bounds(expression, boxes, memo):
         box = zeroed((low <= 0) | (least <= 0), product(logs, (1 / bases[1], 1 / bases[0])))
         box = pick((high <= 0) | (most <= 0) | (bases[0] == 0) & (bases[1] == 0), (0, 0), pick((bases[0] <= 0) &
             (bases[1] >= 0), unbounded, box))
-    elif name == 'NOISE':  # The renderer's: a blend of its corners' gradients by weights of sum 1, so within the
-        # largest a corner's gradient reaches (8 at 1D, 1 + 2 at 2D, 2 at 3D, 3 at 4D, offsets within 1) by its scale;
-        # normalized fractal Brownian motion within half of that about 0.5, unnormalized by its octaves' amplitudes
-        # summed; its dimensions a constant of vector(w, dimensions, 0) as noise() makes it
+    elif name == 'NOISE':  # Proven faded-gradient suprema per dimension (1D: 1.0, 2D: 0.9998, 3D: 1.0177, 4D: 1.2825)
+        # with outward float32 margin; normalized fBm within half of that about 0.5, unnormalized by amplitudes summed;
+        # its dimensions a constant of vector(w, dimensions, 0) as noise() makes it
         dims = channel(operands[3], 1)
         dims = int(dims) if dims is not None else None
-        bound = (2, 1.985, 1.964, 2.503)[dims - 1] if dims in (1, 2, 3, 4) else None
+        bound = (1.001, 1.001, 1.018, 1.285)[dims - 1] if dims in (1, 2, 3, 4) else None
         def ranged(params, least, extra):
             kind = int(extra[2]) if least[2] == extra[2] else 2
             roughness, octaves = max(params[1], 0), math.ceil(min(max(params[0], 0), 15)) + 1
