@@ -404,6 +404,42 @@ float noise3d(float3 p) {
     sum += noise3d(p * scale) * amp;
     return whole * (1 - rmd) + (0.5f * sum / (maxamp + amp) + 0.5f) * rmd;
 }
+// 3D fBm (type 0) at three points, sharing packed lattice corner hashes per octave where integer cells match
+float3 noise3dTripleOctave(float3 a, float3 b, float3 c) {
+    const float ax = wrappedFast(a.x), ay = wrappedFast(a.y), az = wrappedFast(a.z);
+    const float bx = wrappedFast(b.x), by = wrappedFast(b.y), bz = wrappedFast(b.z);
+    const float cx = wrappedFast(c.x), cy = wrappedFast(c.y), cz = wrappedFast(c.z);
+    const float alx = floor(ax), aly = floor(ay), alz = floor(az);
+    const float blx = floor(bx), bly = floor(by), blz = floor(bz);
+    const float clx = floor(cx), cly = floor(cy), clz = floor(cz);
+    const int aix = int(alx), aiy = int(aly), aiz = int(alz);
+    const int bix = int(blx), biy = int(bly), biz = int(blz);
+    const int cix = int(clx), ciy = int(cly), ciz = int(clz);
+    const uint h0 = hash3Corners(aix, aiy, aiz);
+    uint h1 = h0, h2 = h0;
+    if (bix != aix || biy != aiy || biz != aiz) h1 = hash3Corners(bix, biy, biz);
+    if (cix != aix || ciy != aiy || ciz != aiz) {
+        if (cix == bix && ciy == biy && ciz == biz) h2 = h1;
+        else h2 = hash3Corners(cix, ciy, ciz);
+    }
+    return float3(evalNoise3(h0, ax - alx, ay - aly, az - alz), evalNoise3(h1, bx - blx, by - bly, bz - blz),
+        evalNoise3(h2, cx - clx, cy - cly, cz - clz));
+}
+[noinline] float3 fractal3dTriple(float3 p0, float3 p1, float3 p2, float3 params) {
+    const float detail = min(max(params.x, 0), 15), roughness = max(params.y, 0), lacunarity = params.z;
+    const float rmd = detail - floor(detail);
+    const int octaves = int(detail);
+    float scale = 1, amp = 1, maxamp = 0;
+    float3 sum = float3(0, 0, 0);
+    [MaxIters(16)] for (int i = 0; i <= octaves; ++i, amp *= roughness, scale *= lacunarity) {
+        sum += noise3dTripleOctave(p0 * scale, p1 * scale, p2 * scale) * amp;
+        maxamp += amp;
+    }
+    const float3 whole = 0.5f * sum / maxamp + 0.5f;
+    if (rmd == 0) return whole;
+    sum += noise3dTripleOctave(p0 * scale, p1 * scale, p2 * scale) * amp;
+    return whole * (1 - rmd) + (0.5f * sum / (maxamp + amp) + 0.5f) * rmd;
+}
 #ifdef EXTENDED
 // Signed gradient noise as noise()'s general loop, equal to it where no period applies, of corners tiled by the periods
 float periodic(float3 p, float w, int dims, float3 period, float wPeriod) {
@@ -624,6 +660,8 @@ float3 layered(float3 v, float3 n, float3 coat, float3 tint, float3 coat_normal,
         } else if (used(LAYERED) && code == LAYERED) {
             top -= 5; stack[top - 1] = layered(incoming, normalize(stack[top - 1]), stack[top], stack[top + 1],
                 stack[top + 2], stack[top + 3], stack[top + 4].x);
+        } else if (used(NOISE3) && code == NOISE3) {
+            top -= 3; stack[top - 1] = fractal3dTriple(stack[top - 1], stack[top], stack[top + 1], stack[top + 2]);
         } else
         switch (code) {
         CASE(PUSH) stack[top++] = op.value; break;
