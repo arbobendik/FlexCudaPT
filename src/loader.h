@@ -357,9 +357,9 @@ inline OptixAabb lampBox(const float* row) {
 // sun, a sphere far off): where bidirectional views' light paths start, by power, soft lamps' as beams
 inline LightNode* loadLights(const std::vector<float3>& vertices, const std::vector<Instance>& instances,
     const std::vector<Material>& materials, const std::vector<float4>& lamps, unsigned long long*& trails,
-    std::vector<std::pair<unsigned, float>>& emitters) {
+    std::vector<std::pair<unsigned, float>>& emitters, bool meshEmitters = true, bool fullTrails = true) {
     std::vector<LightNode> lights, nodes;
-    for (unsigned i = 0; i < instances.size(); ++i) for (unsigned m = instances[i].first; m < instances[i].first +
+    if (meshEmitters) for (unsigned i = 0; i < instances.size(); ++i) for (unsigned m = instances[i].first; m < instances[i].first +
         instances[i].count; ++m) {
         const unsigned t = instances[i].key + m - instances[i].first;
         if (!(materials[t].emitted > 0) || instances[i].world >= STRANDS)
@@ -385,15 +385,29 @@ inline LightNode* loadLights(const std::vector<float3>& vertices, const std::vec
         : instances[light.instance].key + light.child - instances[light.instance].first, light.phi});
     if (lights.empty()) lights.push_back({.leaf = true});
     buildLights(nodes, lights, 0, lights.size());
-    std::vector<unsigned long long> trail(nodes.size()), leaves(materials.size());
+    std::vector<unsigned long long> trail(nodes.size());
     std::vector<unsigned> depth(nodes.size());
-    for (size_t i = 0; i < nodes.size(); ++i) {
+    for (size_t i = 0; i < nodes.size(); ++i)
         if (!nodes[i].leaf) trail[i + 1] = trail[i], trail[nodes[i].child] = trail[i] | 1ull << depth[i],
             depth[i + 1] = depth[nodes[i].child] = depth[i] + 1;
-        else if (nodes[i].phi > 0) leaves[nodes[i].leaf >= 2 ? nodes[i].child : instances[nodes[i].instance].key
+    if (!meshEmitters) {
+        const size_t lampCount = lamps.size() / 4, base = materials.size() - lampCount;
+        std::vector<unsigned long long> lampLeaves(lampCount);
+        for (size_t i = 0; i < nodes.size(); ++i)
+            if (nodes[i].leaf >= 2 && nodes[i].phi > 0) lampLeaves[nodes[i].child - base] = trail[i];
+        if (fullTrails) {
+            trails = (unsigned long long*)allocate(materials.size() * sizeof(unsigned long long));
+            if (!materials.empty()) CHECK(cuMemsetD32((CUdeviceptr)trails, 0, 2 * materials.size()));
+        }
+        if (lampCount)
+            CHECK(cuMemcpyHtoD((CUdeviceptr)(trails + base), lampLeaves.data(), lampCount * sizeof(unsigned long long)));
+        return (LightNode*)allocate(nodes.size() * sizeof(LightNode), nodes.data());
+    }
+    std::vector<unsigned long long> leaves(materials.size());
+    for (size_t i = 0; i < nodes.size(); ++i)
+        if (nodes[i].leaf && nodes[i].phi > 0) leaves[nodes[i].leaf >= 2 ? nodes[i].child : instances[nodes[i].instance].key
             + nodes[i].child - instances[nodes[i].instance].first] = trail[i]; // Not the placeholder of a scene
             // without emitters
-    }
     trails = (unsigned long long*)allocate(leaves.size() * sizeof(unsigned long long), leaves.data());
     return (LightNode*)allocate(nodes.size() * sizeof(LightNode), nodes.data());
 }
@@ -440,6 +454,8 @@ struct Loaded { std::vector<CUdeviceptr> arrays; std::vector<float3> vertices; s
     unsigned changed{}; // What the last steps changed, not only sent again: a material's (1), the world's (2)
     bool sceneSame{}; // Whether the last SCENE kept topology, rigid meshes, images, lamp geometry and material flags
     size_t sceneDigest{}; // Fingerprint of those across SCENE loads, 0 when incompatible
+    std::vector<unsigned char> meshPrograms; // Programs used by non-strand mesh triangles
+    bool meshEmitters{}, hadMeshEmitters{}, lampsChanged{}; // Non-strand mesh emission and lamp moves
     struct { unsigned count, ops, texels, baked, bakes, rows, only, triangles, instances, images; } header; }; // Its counts
 inline size_t hashBytes(size_t h, const void* data, size_t bytes) {
     return h * 1099511628211ull ^ std::hash<std::string_view>{}({(const char*)data, bytes});
@@ -846,7 +862,7 @@ inline bool keepsKinds(const std::vector<Op>& ops) {
 // triangle's number in the scene's order: each mesh's BVH built or refit in its own, the instances' anew in top
 inline unsigned long long buildScene(OptixDeviceContext context, const float3* vertices,
     const std::vector<Instance>& instances, std::map<unsigned, Mesh>& meshes, OptixBuildOperation operation,
-    CUdeviceptr& top, const Loaded& loaded) {
+    CUdeviceptr& top, const Loaded& loaded, const std::set<unsigned>* dirty = nullptr) {
     if (operation == OPTIX_BUILD_OPERATION_BUILD)
         for (auto& [first, mesh] : std::exchange(meshes, {})) release(mesh.temp), release(mesh.output);
     std::map<unsigned, unsigned> counts; // Of each mesh by first triangle its triangle count, of strands by first
@@ -854,6 +870,7 @@ inline unsigned long long buildScene(OptixDeviceContext context, const float3* v
         counts[instance.first | (instance.world >= STRANDS) << 31] = instance.count; // triangles; lamps by boxes too
     if (instances.empty()) counts[0] = 0;
     for (auto [key, count] : counts) { // Strands by their segments' bounds
+        if (operation == OPTIX_BUILD_OPERATION_UPDATE && dirty && !dirty->contains(key)) continue;
         const unsigned first = key & ~(1u << 31);
         meshes[key].handle = buildBVH(context, key >> 31 ? loaded.bounds + first * sizeof(OptixAabb)
             : (CUdeviceptr)(vertices + 3 * first), count, operation, meshes[key].temp, meshes[key].output, key >> 31);
@@ -934,7 +951,7 @@ inline void loadSteps(Scene& scene, Loaded& loaded) {
         hairTables(tables, sigmas);
     });
 }
-inline void loadScene(OptixDeviceContext context, Scene& scene, Loaded& loaded) {
+inline void loadScene(OptixDeviceContext context, Scene& scene, Loaded& loaded, bool keepPrevious = true) {
     const auto& header = loaded.header;
     float3* const last = scene.vertices;
     const size_t corners = loaded.vertices.size();
@@ -984,9 +1001,16 @@ inline void loadScene(OptixDeviceContext context, Scene& scene, Loaded& loaded) 
         {1, 0, 0, 0, 1, 0, 0, 0, 1}, {}, {}, 0, /* cells */ NONE, /* parent */ NONE, /* key */
         unsigned(loaded.materials.size()) - scene.lampCount}); // Its rows'
     std::map<unsigned, Reach> reaches; // Of each mesh, by its first triangle
+    loaded.meshPrograms.assign(loaded.rows, 0), loaded.meshEmitters = loaded.hadMeshEmitters = loaded.lampsChanged = false;
     for (Instance& instance : instances) {
-        for (unsigned k = 0; k < instance.count; ++k)
-            loaded.materials[instance.key + k].hidden |= unsigned(&instance - instances.data()) << 1;
+        for (unsigned k = 0; k < instance.count; ++k) {
+            Material& m = loaded.materials[instance.key + k];
+            m.hidden |= unsigned(&instance - instances.data()) << 1;
+            if (instance.world < STRANDS) {
+                if (m.program < loaded.rows) loaded.meshPrograms[m.program] = 1;
+                if (m.emitted > 0) loaded.meshEmitters = true;
+            }
+        }
         if (instance.world >= STRANDS) continue;
         const auto [mesh, fresh] = reaches.try_emplace(instance.first);
         if (fresh) mesh->second = reached(&loaded.vertices[3 * size_t(instance.first)], 3 * size_t(instance.count));
@@ -1058,7 +1082,10 @@ inline void loadScene(OptixDeviceContext context, Scene& scene, Loaded& loaded) 
     scene.hairs = upload(loaded.hairs);
     scene.images = (CUtexObject*)allocate(images.size() * sizeof(CUtexObject), images.data());
     if (last != scene.previousVertices) release((CUdeviceptr)last);
-    if (3 * meshes != corners) release((CUdeviceptr)scene.previousVertices), scene.previousVertices = scene.vertices;
+    if (!keepPrevious || 3 * meshes != corners) {
+        if (scene.previousVertices != scene.vertices) release((CUdeviceptr)scene.previousVertices);
+        scene.previousVertices = scene.vertices;
+    }
     loaded.arrays = {(CUdeviceptr)scene.normals, (CUdeviceptr)scene.generated, (CUdeviceptr)scene.objects,
         (CUdeviceptr)scene.uvs, (CUdeviceptr)scene.colors, (CUdeviceptr)scene.tangents, (CUdeviceptr)scene.instances,
         (CUdeviceptr)scene.passes, (CUdeviceptr)scene.materials, (CUdeviceptr)scene.lights, (CUdeviceptr)scene.trails,
@@ -1087,7 +1114,12 @@ inline void updateSteps(Scene& scene, Loaded& loaded) {
     std::unordered_map<unsigned, float> hints;
     for (std::pair<unsigned, float> hint; receive(&hint, sizeof(hint), 1) && hint.first != ~0u;)
         hints[hint.first] = hint.second;
-    for (Material& material : loaded.materials) material.emitted = hints.at(material.program);
+    loaded.hadMeshEmitters = loaded.meshEmitters, loaded.meshEmitters = false;
+    for (const auto& [first, hint] : hints)
+        if (first < loaded.meshPrograms.size() && loaded.meshPrograms[first] && hint > 0)
+            loaded.meshEmitters = true;
+    if (loaded.hadMeshEmitters || loaded.meshEmitters)
+        for (Material& material : loaded.materials) material.emitted = hints.at(material.program);
     const unsigned world = loaded.materials[scene.count].program; // Its steps until the next program's first
     unsigned end = loaded.rows;
     for (const auto& [first, hint] : hints) if (first > world) end = std::min(end, first);
@@ -1108,14 +1140,11 @@ inline void updateSteps(Scene& scene, Loaded& loaded) {
 // the slots of its instances: a count of ranges, then per range its first triangle's number and triangle count in the
 // scene's order, each an instance's, then their arrays, in place, and its transform's rows and adjugate. The light BVH
 // is built anew and the meshes' BVHs refit. The vertices last denoised stay the previous ones.
-inline void updateScene(OptixDeviceContext context, Scene& scene, Loaded& loaded) {
-    const size_t bytes = loaded.vertices.size() * sizeof(float3);
-    if (scene.previousVertices == scene.vertices) {
-        scene.previousVertices = (float3*)allocate(bytes);
-        CHECK(cuMemcpyDtoD((CUdeviceptr)scene.previousVertices, (CUdeviceptr)scene.vertices, bytes));
-    }
+inline void updateScene(OptixDeviceContext context, Scene& scene, Loaded& loaded, bool keepPrevious = true) {
     unsigned ranges;
     receive(&ranges, sizeof(ranges), 1);
+    std::set<unsigned> dirty;
+    bool movedTransform = false;
     for (unsigned r = 0; r < ranges; ++r) {
         struct { unsigned first, count; } range;
         receive(&range, sizeof(range), 1);
@@ -1124,9 +1153,16 @@ inline void updateScene(OptixDeviceContext context, Scene& scene, Loaded& loaded
         const unsigned first = loaded.instances[instance].first; // Of the instance's mesh, in place
         std::vector<Info> scratch(range.count); // As large as any of the range's arrays piped in
         const std::vector<float3> last(&loaded.vertices[3 * first], &loaded.vertices[3 * (first + range.count)]);
+        if (keepPrevious && range.count && scene.previousVertices == scene.vertices) {
+            const size_t bytes = loaded.vertices.size() * sizeof(float3);
+            scene.previousVertices = (float3*)allocate(bytes);
+            CHECK(cuMemcpyDtoD((CUdeviceptr)scene.previousVertices, (CUdeviceptr)scene.vertices, bytes));
+        }
         update(scene.vertices, 3 * first, 3 * range.count, &loaded.vertices[3 * first]);
-        loaded.deformed |= !loaded.instances[instance].world && !std::equal(last.begin(), last.end(),
-            &loaded.vertices[3 * first], [](float3 a, float3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; });
+        const bool vertsChanged = range.count && !std::equal(last.begin(), last.end(), &loaded.vertices[3 * first],
+            [](float3 a, float3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; });
+        loaded.deformed |= !loaded.instances[instance].world && vertsChanged;
+        if (vertsChanged) dirty.insert(first);
         update(scene.normals, 3 * first, 3 * range.count, scratch.data());
         update(scene.generated, 3 * first, 3 * range.count, scratch.data());
         update(scene.objects, 3 * first, 3 * range.count, scratch.data());
@@ -1150,7 +1186,10 @@ inline void updateScene(OptixDeviceContext context, Scene& scene, Loaded& loaded
         receive(rows, sizeof(float), 21);
         Instance& entry = loaded.instances[instance];
         if (range.count || entry.world != 1) { // Of strands and of a mesh that moved as it is, piped without arrays
-            if (entry.world != 1) std::copy_n(rows, 12, entry.matrix), std::copy_n(rows + 12, 9, entry.adjugate);
+            if (entry.world != 1) {
+                movedTransform |= std::memcmp(entry.matrix, rows, 12 * sizeof(float)) != 0;
+                std::copy_n(rows, 12, entry.matrix), std::copy_n(rows + 12, 9, entry.adjugate);
+            }
             const unsigned attributes = entry.info.attributes; // Its instancer attributes as last piped
             entry.info = info, entry.info.attributes = attributes;
             if (entry.world < STRANDS) entry.size = sized(entry, reached(&loaded.vertices[3 * size_t(entry.first)],
@@ -1160,6 +1199,8 @@ inline void updateScene(OptixDeviceContext context, Scene& scene, Loaded& loaded
     }
     unsigned lamps; // The lamps moved: each its number and rows, as a scene pipes them
     receive(&lamps, sizeof(lamps), 1);
+    loaded.lampsChanged = lamps > 0;
+    if (lamps) dirty.insert(loaded.instances.back().first | 1u << 31);
     for (unsigned k = 0, j; k < lamps; ++k) {
         receive(&j, sizeof(j), 1);
         float4 was[4] = {loaded.lamps[4 * j], loaded.lamps[4 * j + 1], loaded.lamps[4 * j + 2], loaded.lamps[4 * j + 3]};
@@ -1184,9 +1225,10 @@ inline void updateScene(OptixDeviceContext context, Scene& scene, Loaded& loaded
         CHECK(cuMemcpyHtoD((CUdeviceptr)&scene.instances[instance], &entry, sizeof(Instance)));
         if (cells) update(scene.cells, entry.cells, cells, std::vector<float>(cells).data());
     }
-    if (ranges || lamps) {
+    if (!dirty.empty() || movedTransform) {
         offFaces(scene, loaded);
+        if (flat(loaded.lamps)) dirty.insert(loaded.instances.back().first | 1u << 31);
         scene.handle = buildScene(context, scene.vertices, loaded.instances, loaded.meshes, OPTIX_BUILD_OPERATION_UPDATE,
-            loaded.top, loaded);
+            loaded.top, loaded, &dirty);
     }
 }

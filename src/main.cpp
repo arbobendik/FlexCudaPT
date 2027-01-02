@@ -46,6 +46,8 @@ constexpr bool TIERED = false, QUEUED_TEMPORAL = true;
 #else
 constexpr bool TIERED = true, QUEUED_TEMPORAL = false;
 #endif
+// Deferred light pass / light BVH flags accumulated across SCENE, UPDATE and STEPS until REQUEST
+constexpr unsigned LIGHTS_LAMPS = 1, LIGHTS_FULL = 2, LIGHTS_UPLOAD = 4, LIGHTS_PASS = 8;
 // Whether OptiX runs a pass as a program: not those FlexKernels' own kernels run (passes.cu), nor the temporal round's
 // count and queue, which restir_temporal leaves unqueued; Vulkan's pipelines run every pass
 constexpr bool programmed(unsigned pass) {
@@ -1071,6 +1073,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
     double carried = 1; // The CDF's total over the emitters' power, below 1 of flat lamps of a narrow spread
     std::vector<std::pair<unsigned, float>> emitters; // The light tree's leaves light paths start from, by slot and
     // power
+    unsigned lightsNeed = 0;
     // Of a denoised view's state and scratch, besides its denoised means and the internal guides of the frame last
     // denoised and the next; whether those hold one of its sequence
     OptixDenoiserSizes sizes;
@@ -1536,7 +1539,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             const std::vector<Op> prevSent = loaded.sent;
             const Params prevParams = special ? special->params : Params{};
             const unsigned count = scene.count;
-            kind == SCENE ? loadSteps(scene, loaded) : kind == UPDATE ? updateScene(context, scene, loaded)
+            const bool keepPrevious = history && view.settings.denoise;
+            kind == SCENE ? loadSteps(scene, loaded) : kind == UPDATE ? updateScene(context, scene, loaded, keepPrevious)
                 : updateSteps(scene, loaded);
             // A light's power is told as in a renderer just started, not by the camera of the view before, as a stereo
             // eye's, where its emission reads the point in the camera
@@ -1560,7 +1564,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
             for (const Op& op : std::span(loaded.ops.data(), loaded.rows))
                 if ((op.code & CODE) == CLOSURES) scene.closureCount = std::max(scene.closureCount, op.height);
             retier(next, [&] {
-                if (kind == SCENE) loadScene(context, scene, loaded); // The rest of a scene, as those compile
+                if (kind == SCENE) loadScene(context, scene, loaded, keepPrevious); // The rest of a scene, as those compile
                 hit[1].instances = hit[2].instances = scene.instances, hit[1].segments = scene.segments;
                 hit[1].points = scene.points, hit[2].lamps = scene.lamps;
                 CHECK(cuMemcpyHtoD(sbt.hitgroupRecordBase, hit, sizeof(hit))); // The strands' program reads them, loaded
@@ -1669,19 +1673,18 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     return (op.code & CODE) == BAKED; }); // A bake reading another's room, which keeps it
                 if (!loaded.shrunk && loaded.baked && !chained) room(loaded.piped); // Read through textures alone now
             }
-            std::vector<Material> materials = loaded.materials;
 #ifndef VK_VERSION_1_0
             scene.waveKeyCount = loaded.rows + 2; // Waves' keys: the programs' first rows, then a miss bucket
 #endif
-            if (scene.count) {
-                CHECK(cuMemcpyHtoD((CUdeviceptr)scene.materials, materials.data(), materials.size() * sizeof(Material)));
-                records[PASSES - 1].data = scene;
-                CHECK(cuMemcpyHtoD(table + (PASSES - 1) * sizeof(Record), &records[PASSES - 1], sizeof(Record)));
-                OptixShaderBindingTable own = sbt; // An emission's ambient occlusion calls and traces
-                own.raygenRecord = table + (PASSES - 1) * sizeof(Record);
-                CHECK(launchFitting(pipeline, nullptr, launch, launchSize, &own, scene.count, 1, 1));
-                CHECK(cuMemcpyDtoH(materials.data(), (CUdeviceptr)scene.materials, materials.size() * sizeof(Material)));
-            }
+            if (kind == SCENE)
+                lightsNeed = LIGHTS_FULL | (loaded.meshEmitters ? LIGHTS_PASS : 0);
+            else if (kind == UPDATE)
+                lightsNeed |= (loaded.meshEmitters ? LIGHTS_PASS | LIGHTS_FULL : 0)
+                    | (std::exchange(loaded.lampsChanged, false) ? LIGHTS_LAMPS : 0);
+            else if (loaded.meshEmitters)
+                lightsNeed |= LIGHTS_PASS | LIGHTS_FULL;
+            else if (loaded.hadMeshEmitters)
+                lightsNeed |= LIGHTS_UPLOAD | LIGHTS_FULL;
             const unsigned prevCdfW = scene.cdfWidth, prevCdfH = scene.cdfHeight;
             if (kind == SCENE) scene.environmentCdf = {}, scene.cdfWidth = scene.cdfHeight = 0, scene.sunShare = 0; // Freed with its arrays
             if (kind == SCENE || !(next.ops[SKY >> 6] >> (SKY & 63) & 1)) sky = 0; // Kept while its world is as it was
@@ -1719,23 +1722,42 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 // last frame's sky samples were not drawn from
                 scene.environmentCdf = (float2*)next, scene.cdfWidth = luminance.w + 1, scene.cdfHeight = luminance.h;
             }
-            unsigned long long* trails;
-            const auto lit = emitters; // The slots emitting before
-            LightNode* const lights = loadLights(loaded.vertices, loaded.instances, materials, loaded.lamps, trails,
-                emitters);
-            std::replace(loaded.arrays.begin(), loaded.arrays.end(), (CUdeviceptr)scene.lights, (CUdeviceptr)lights);
-            std::replace(loaded.arrays.begin(), loaded.arrays.end(), (CUdeviceptr)scene.trails, (CUdeviceptr)trails);
-            release((CUdeviceptr)scene.lights), release((CUdeviceptr)scene.trails);
-            scene.lights = lights, scene.trails = trails;
             view.camera = {};
             if (scene.count != count) view.width = 0;
-            stale |= (kind == SCENE && !loaded.sceneSame) || std::exchange(loaded.deformed, false)
-                || !std::ranges::equal(lit, emitters, {}, &std::pair<unsigned, float>::first,
-                    &std::pair<unsigned, float>::first);
+            stale |= (kind == SCENE && !loaded.sceneSame) || std::exchange(loaded.deformed, false);
             bounded = sphered = false, scene.sphereRadius = 0; // Not told where no view asks
             continue;
         }
         receive(&request, sizeof(request), 1);
+        if (const unsigned need = std::exchange(lightsNeed, 0)) {
+            const bool pass = (need & LIGHTS_PASS) && loaded.meshEmitters && scene.count;
+            std::vector<Material> shaded;
+            if (pass) {
+                shaded = loaded.materials;
+                CHECK(cuMemcpyHtoD((CUdeviceptr)scene.materials, shaded.data(), shaded.size() * sizeof(Material)));
+                records[PASSES - 1].data = scene, records[PASSES - 1].data.frame = 0;
+                CHECK(cuMemcpyHtoD(table + (PASSES - 1) * sizeof(Record), &records[PASSES - 1], sizeof(Record)));
+                OptixShaderBindingTable own = sbt; // An emission's ambient occlusion calls and traces
+                own.raygenRecord = table + (PASSES - 1) * sizeof(Record);
+                CHECK(launchFitting(pipeline, nullptr, launch, launchSize, &own, scene.count, 1, 1));
+                CHECK(cuMemcpyDtoH(shaded.data(), (CUdeviceptr)scene.materials, shaded.size() * sizeof(Material)));
+            } else if ((need & (LIGHTS_UPLOAD | LIGHTS_PASS)) && scene.count)
+                CHECK(cuMemcpyHtoD((CUdeviceptr)scene.materials, loaded.materials.data(),
+                    loaded.materials.size() * sizeof(Material)));
+            unsigned long long* trails = scene.trails;
+            const auto lit = emitters; // The slots emitting before
+            LightNode* const lights = loadLights(loaded.vertices, loaded.instances, pass ? shaded : loaded.materials,
+                loaded.lamps, trails, emitters, loaded.meshEmitters, (need & LIGHTS_FULL) != 0);
+            std::replace(loaded.arrays.begin(), loaded.arrays.end(), (CUdeviceptr)scene.lights, (CUdeviceptr)lights);
+            release((CUdeviceptr)scene.lights);
+            if (trails != scene.trails) {
+                std::replace(loaded.arrays.begin(), loaded.arrays.end(), (CUdeviceptr)scene.trails, (CUdeviceptr)trails);
+                release((CUdeviceptr)scene.trails);
+            }
+            scene.lights = lights, scene.trails = trails;
+            stale |= !std::ranges::equal(lit, emitters, {}, &std::pair<unsigned, float>::first,
+                &std::pair<unsigned, float>::first);
+        }
         interactive = request.persist == 0 && request.distance >= 0 && request.launches <= 4;
         // Whether its reservoirs run on from sample to sample, over an animation's frames
         const bool persist = request.persist == 1 && request.view.settings.restir;
@@ -1837,6 +1859,8 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     (CUdeviceptr)scene.normal, (CUdeviceptr)scene.specular, (CUdeviceptr)scene.depth,
                     (CUdeviceptr)scene.specularFlow, (CUdeviceptr)scene.deferred, (CUdeviceptr)scene.mirrors})
                     if (array) release(array);
+                if (!request.view.settings.denoise && scene.previousVertices != scene.vertices)
+                    release((CUdeviceptr)scene.previousVertices), scene.previousVertices = scene.vertices;
 #ifdef DLSS
                 if (view.settings.denoise == 3) dlssDestroy(upscaler), release(upscaled);
 #endif

@@ -3709,6 +3709,15 @@ def nodes_of(material):  # Its nodes not muted, and its groups', each group once
             if node.type == 'GROUP' and node.node_tree and node.node_tree not in trees: trees.append(node.node_tree)
             yield node
 
+def world_trees(world):  # The world's node tree and those of its active groups, by original
+    if not (world and world.node_tree): return set()
+    trees = [world.node_tree]
+    for tree in trees:
+        for node in getattr(tree, 'nodes', ()):
+            if not node.mute and node.type == 'GROUP' and node.node_tree and node.node_tree not in trees:
+                trees.append(node.node_tree)
+    return {getattr(tree, 'original', tree) for tree in trees}
+
 def asked_name(node):  # The name it reads by, '' without
     return node.uv_map if node.type == 'UVMAP' else node.layer_name if node.type == 'VERTEX_COLOR' else \
         node.attribute_name if node.type == 'ATTRIBUTE' and node.attribute_type == 'GEOMETRY' else ''
@@ -6535,8 +6544,12 @@ class Flex(bpy.types.RenderEngine):
             # Then per table its first texel, texel count and texels, until a count of 0, those only bakes read flagged
             # in bit 31, and with bakes to run again their images, as piped, and tiles; per program its first step and
             # light power hint, until a first of 2^32 - 1; then the count and programs of the bakes to run again; then
-            # the world's grid where the world or a node group changed, else none, its last bake kept
-            regrid = grid if any(isinstance(update.id, (bpy.types.World, bpy.types.NodeTree))
+            # the world's grid where the world or a node group it uses changed, else none, its last bake kept
+            worlds = world_trees(scene.world)
+            world_id = scene.world and getattr(scene.world, 'original', scene.world)
+            regrid = grid if any(isinstance(update.id, bpy.types.World)
+                and getattr(update.id, 'original', update.id) == world_id
+                or isinstance(update.id, bpy.types.NodeTree) and getattr(update.id, 'original', update.id) in worlds
                 for update in told) else (0, 0)
             def anew(key):  # An image only bakes read, read again as piped
                 texture(types.SimpleNamespace(type='TEX_IMAGE', image=key[0], extension=key[1]), {}, data := [])
