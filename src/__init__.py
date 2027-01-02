@@ -547,11 +547,18 @@ class File:  # A PNG or JPEG of 8 bits a channel, as texture() takes an image an
         import OpenImageIO as oiio
         config = oiio.ImageSpec()
         config['oiio:UnassociatedAlpha'] = 1
-        if not (file := oiio.ImageInput.open(self.path, config)): return oiio.geterror() and None  # Else printed late
-        self.file_format = {'png': 'PNG', 'jpeg': 'JPEG'}.get(file.format_name())
-        if not self.file_format or file.spec().format != oiio.UINT8 or (levels := file.read_image(oiio.UINT8)) is None:
-            return None
-        self.size, n = (file.spec().width, file.spec().height), file.spec().nchannels
+        path, self.path = self.path, None
+        with contextlib.ExitStack() as held:
+            if isinstance(path, bytes):
+                raw = held.enter_context(os.fdopen(os.memfd_create('flex'), 'wb'))
+                raw.write(path), raw.flush()
+                path = f'/proc/self/fd/{raw.fileno()}'
+            if not (file := oiio.ImageInput.open(path, config)): return oiio.geterror() and None  # Else printed late
+            held.callback(file.close)
+            self.file_format = {'png': 'PNG', 'jpeg': 'JPEG'}.get(file.format_name())
+            if not self.file_format or file.spec().format != oiio.UINT8 or (levels := file.read_image(oiio.UINT8)) is None:
+                return None
+            self.size, n = (file.spec().width, file.spec().height), file.spec().nchannels
         self.levels = numpy.full((*self.size[::-1], 4), 255, 'u1')
         self.levels[..., :3] = (levels := levels.reshape(*self.size[::-1], n)[::-1])[..., :3 if n > 2 else 1]
         if n in (2, 4): self.levels[..., 3] = levels[..., -1]
@@ -4697,11 +4704,14 @@ class Flex(bpy.types.RenderEngine):
             for material in bpy.data.materials if material.name in shown for node in nodes_of(material)
             if node.type == 'TEX_IMAGE' and node.image)
         reader = functools.cache(lambda *file: readers.submit(File(*file).read))  # Once each, as images may share it
-        AHEAD.update({image: reader(image.filepath_from_user(), image.alpha_mode, image.colorspace_settings.is_data,
-            image.colorspace_settings.name)
-            for image in images if image.source == 'FILE' and image.alpha_mode in ('STRAIGHT', 'CHANNEL_PACKED')
-            and not (image.packed_file or image.has_data or image.is_dirty or image.use_multiview
-            or image.use_deinterlace)})
+        for image in images:
+            if image.source != 'FILE' or image.alpha_mode not in ('STRAIGHT', 'CHANNEL_PACKED') or image.has_data \
+                    or image.is_dirty or image.use_multiview or image.use_deinterlace or len(image.packed_files) > 1:
+                continue
+            args = image.alpha_mode, image.colorspace_settings.is_data, image.colorspace_settings.name
+            if not image.packed_file: AHEAD[image] = reader(image.filepath_from_user(), *args)
+            elif (data := image.packed_file.data).startswith((b'\x89PNG\r\n\x1a\n', b'\xff\xd8\xff')):
+                AHEAD[image] = readers.submit(File(data, *args).read)
         self.panoramic, self.custom, self.upended = panoramic, custom, mirrored
         MIRRORED[0] = mirrored
         scene = depsgraph.scene_eval
