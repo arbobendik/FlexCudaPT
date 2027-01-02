@@ -5673,7 +5673,8 @@ class Flex(bpy.types.RenderEngine):
             if all(stops) and not leaks[-1] and not all(int(row[2]) & 128 for row in shades):
                 clear.add(key), sheets.update({i: around(instance, ob)})
             if i in volumes:  # A volume alone, no surface bounding it: bit 16, its faces the walk's second slot's alone
-                materials[-1][:, 3] += (16 + 262144) * numpy.array(alone)[numpy.minimum(index, len(alone) - 1)]  # Bits unset as yet
+                materials[-1][:, 3] += numpy.array([16 * a + 262144 * (a and not s) for a, s in zip(alone, stops)])[
+                    numpy.minimum(index, len(alone) - 1)]  # Bits unset as yet
                 lone.update((i,) * all(alone)), blocks.update({i: materials[-1]})
                 low, high = extent(positions)
                 mask = ray_mask(ob) if seen is None else 0 if seen[3] & 131072 else seen[0] | seen[1] << 1 | (

@@ -53,6 +53,7 @@ static __device__ float3 fcptLightEmission(unsigned light, float2 uv, bool back)
 static __device__ __noinline__ FKSurface fcptSurfaceAt(FKHit hit, float3 origin, unsigned random_state, float3 dir, float length);
 static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 origin, unsigned random_state, float width,
     unsigned depth, unsigned lobe, float3 dir, float2 raster);
+static __device__ bool fcptVolumePass(FKHit hit, float3* face_n, unsigned* fills, bool* alone);
 static __device__ __forceinline__ bool fcptHairUsed();
 static __device__ __forceinline__ bool fcptDispersionUsed();
 static __device__ __forceinline__ bool fcptThinUsed();
