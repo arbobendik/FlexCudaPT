@@ -20,9 +20,9 @@ build/bluenoise: tools/bluenoise.cpp src/shaders/flexkernels/noise.cpp
 		-I$(SLANG_PATH)/include $< -o $@
 
 # The helpers that renderer.cu and renderer.slang both include, each header where its functions stood
-SHARED := src/shaders/project.h src/shaders/strand.h src/shaders/box.h src/shaders/volume.h src/shaders/outside.h \
-	src/shaders/nearest.h src/shaders/seen.h src/shaders/lights.h src/shaders/casters.h src/shaders/connect.h \
-	src/shaders/corners.h
+SHARED := src/shaders/project.h src/shaders/strand.h src/shaders/box.h src/shaders/volume.h src/shaders/analytic.h \
+	src/shaders/outside.h src/shaders/nearest.h src/shaders/seen.h src/shaders/lights.h src/shaders/casters.h \
+	src/shaders/connect.h src/shaders/corners.h
 # What the native programs' helper compiles with NVRTC, which it ships: the renderer's source and the headers it reads
 build/native: src/shaders/renderer.cu src/shaders/renderer.h src/shaders/common.h src/shaders/adapter.h \
 	src/shaders/adapter.cuh $(SHARED) \
