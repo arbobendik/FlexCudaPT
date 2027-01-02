@@ -5189,7 +5189,7 @@ class Flex(bpy.types.RenderEngine):
             # Opaque where it covers and passes nothing whatever the point: coverage 1, and ior not 1 or transparency 0;
             # a mix where its closures each are, its row's blended ior passing for none of theirs
             opaque = scalar(9) == 1 and (scalar(6) not in (None, 1) or scalar(5) == 0) and (not prefix or shut)
-            hints[first] = max(emitted, 1e-6 if isinstance(unanimated(surface[4]), tuple) else 0)
+            hints[first] = max(emitted, 1e-6 if isinstance(fold(unanimated(surface[4])), tuple) else 0)
             solid = opaque and scalar(5) == 0 and not has(13, 'TRANSLUCENT') and not has(20, 'HAIR')
             # A caster of manifold sampling, whose paths through it the walk drops for SMS's: only where SMS evaluates
             # the very BSDF the walk would there, whatever the point: one closure covering whole, of transmission,

@@ -341,6 +341,42 @@ narrow.operation, narrow.inputs[1].default_value = 'MAXIMUM', 0
 assert emitted() == 1e-3, ('narrow lamp power', emitted())
 nodes['Emission'].inputs['Color'].default_value = (0, 0, 0, 1)
 assert emitted() == 0, ('dark lamp power', emitted())
+# A varying emission multiplied by an animated value of 0 folds to no light hint on that frame, then triggers a full
+# scene export when the value turns nonzero on a later frame
+def animated_zero_hint():
+    bpy.context.window.scene = dark = new('dark_animated')
+    bmesh.ops.create_grid(grid := bmesh.new(), size=1)
+    grid.to_mesh(mesh := bpy.data.meshes.new('dark_animated'))
+    grid.free()
+    dark.collection.objects.link(ob := bpy.data.objects.new('dark_animated', mesh))
+    ob.data.materials.append(mat := bpy.data.materials.new('dark_animated'))
+    tree = mat.node_tree
+    bsdf, noise, val, mul = tree.nodes['Principled BSDF'], *(tree.nodes.new('ShaderNode' + k) for k in (
+        'TexNoise', 'Value', 'Math'))
+    mul.operation = 'MULTIPLY'
+    val.outputs[0].default_value = 0.0
+    val.outputs[0].keyframe_insert('default_value', frame=1)
+    val.outputs[0].default_value = 2.0
+    val.outputs[0].keyframe_insert('default_value', frame=2)
+    for a, b in ((noise.outputs['Fac'], mul.inputs[0]), (val.outputs[0], mul.inputs[1]),
+            (mul.outputs[0], bsdf.inputs['Emission Strength'])):
+        tree.links.new(a, b)
+    bsdf.inputs['Emission Color'].default_value = (1, 1, 1, 1)
+    dark.frame_set(1)
+    exporter = exported(bpy.context.evaluated_depsgraph_get())
+    assert not any(row[2] for row in exporter.shape[1]), ('animated-zero emission hint', exporter.shape[1])
+    dark.frame_set(2)
+    exporter.start = lambda dg, *a: Viewport.engine.start(exporter, dg, *a)
+    exporter.requests = io.BytesIO()
+    dg = bpy.context.evaluated_depsgraph_get()
+    Viewport.engine.start(exporter, types.SimpleNamespace(scene_eval=dg.scene_eval, object_instances=dg.object_instances,
+        scene=dg.scene, mode=dg.mode, view_layer=dg.view_layer,
+        updates=[types.SimpleNamespace(id=mat, is_updated_geometry=False, is_updated_transform=False)]))
+    assert struct.unpack('<I', exporter.requests.getvalue()[:4])[0] == module['SCENE'] and any(
+        row[2] for row in exporter.shape[1]), ('animated-nonzero emission rebuild', exporter.shape[1])
+    bpy.context.window.scene = scene
+    bpy.data.scenes.remove(dark)
+animated_zero_hint()
 # One render starts one renderer, of three view layers too, though Blender calls an engine's constructor twice and makes
 # engines to ask them each layer's passes
 def spawns():
