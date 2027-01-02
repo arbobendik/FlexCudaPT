@@ -1533,6 +1533,7 @@ float depthOf(Scene* scene, Domain dom) {
     // First hit from the start, lifted off its surface, a hair vertex's segment skipped;
     // where it lets light through, an instance blocking all light past it blocks the ray before any medium is
     // tracked or layer shaded, else the layers start at it, whose distance is known: no ray more than finding it anew
+    uint passMask = mask;
     Hit first = traverse(scene, from, toward, left, at, skip, 0, mask);
     if (first.triangle != NONE && (veil != 0 || castless || (scene.materials[key(scene, first)].opaque & 1) == 0)) {
         if (!castless && (!used(VEILED) || mask == SHADOWS)) { // Not where the ray passes what may block shadow rays
@@ -1541,9 +1542,10 @@ float depthOf(Scene* scene, Domain dom) {
                 RayDesc(from, at * (1 - 4.76837158203125e-7f), toward, left));
             query.Proceed();
             if (query.CommittedStatus() != COMMITTED_NOTHING) return true;
+            if (!used(VEILED) && !used(SHADOWLESS) && mask == SHADOWS) passMask = PASSERS;
         }
         // The hit itself where the short ray loses a strand's, as nextLayer() keeps it
-        const Hit again = nextLayer(scene, from, toward, left, at, NONE, mask, true);
+        const Hit again = nextLayer(scene, from, toward, left, at, NONE, passMask, true);
         if (!used(CURVES) || again.triangle != NONE && key(scene, again) <= key(scene, first)) first = again;
     }
     // Starting inside a shadow-hidden volume alone: find the innermost shadow-visible one enclosing the origin
@@ -1561,7 +1563,7 @@ float depthOf(Scene* scene, Domain dom) {
         }
     }
     for (Hit hit = first; hit.triangle != NONE;
-        before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), mask)) {
+        before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), passMask)) {
         occluder = used(RAY_LENGTH) ? at : at - before; // As Light Path tells it, from the ray's start
         const uint opaque = scene.materials[key(scene, hit)].opaque;
         if (veil != 0 && ((opaque & veil) == 0 || (opaque & (2 | 8)) != 0)) { // Or shadow rays do
