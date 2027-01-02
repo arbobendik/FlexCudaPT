@@ -986,15 +986,21 @@ def bounds(expression, boxes, memo):
     if not isinstance(expression, tuple):
         value = triple(numpy.asarray(expression, 'd'))
         return value, value
-    if id(expression) in memo: return memo[id(expression)]
+    keys = memo.setdefault('_keys', {})
+    mk = expression_key(expression, keys)
+    if mk is None: mk = id(expression)
+    if mk in memo: return memo[mk]
     name, *operands = expression
-    parts = [] if name in (*READS, 'UNASSOCIATE', 'IES') or name in boxes or name == 'GRID' and 'CELL' not in boxes \
-        else [bounds(o, boxes, memo) for o in operands[:1]] if name == 'GRID' else [bounds(o, boxes, memo)
-        for o in operands[1:3]] if name == 'NOISE' else [bounds(o, boxes, memo) for o in operands]  # A noise's range
-    # whatever its point, a grid's its point's in a majorant cell
+    parts = [] if name in (*READS, 'UNASSOCIATE', 'IES', 'MULTIPLY') or name in boxes or name == 'GRID' \
+        and 'CELL' not in boxes else [bounds(o, boxes, memo) for o in operands[:1]] if name == 'GRID' else \
+        [bounds(o, boxes, memo) for o in operands[1:3]] if name == 'NOISE' else [bounds(o, boxes, memo) for o in
+        operands]  # A noise's range whatever its point, a grid's its point's in a majorant cell
     unbounded = numpy.full(3, -math.inf), numpy.full(3, math.inf)
     hull = lambda *values: (numpy.min(c := numpy.broadcast_arrays(*values), 0), numpy.max(c, 0))
-    product = lambda a, b: hull(*(numpy.where((x == 0) | (y == 0), 0, x * y) for x in a for y in b))
+    def product(a, b):
+        if (a[0] >= 0).all() and (b[0] >= 0).all() and numpy.isfinite(a[1]).all() and numpy.isfinite(b[1]).all():
+            return a[0] * b[0], a[1] * b[1]
+        return hull(*(numpy.where((x == 0) | (y == 0), 0, x * y) for x in a for y in b))
     pick = lambda where, a, b: tuple(numpy.where(where, x, y) for x, y in zip(a, b))
     zeroed = lambda where, box: pick(where, hull(*box, 0), box)  # The box, 0 in it too there
     # Its ends moved out by the renderer's rounding, a few steps of a float, where one step past them jumps
@@ -1017,8 +1023,8 @@ def bounds(expression, boxes, memo):
         # with outward float32 slack, plus 0 where any read leaves the grid (its outside reads 0)
         size = numpy.array(operands[1].size)
         values = operands[1].values.reshape(size[::-1])
-        rows = numpy.broadcast_arrays(*parts[0])  # Of one cell, or a row each of many (majorant_cells())
-        low, high = map(numpy.atleast_2d, rows)
+        rows = numpy.broadcast_arrays(*parts[0])  # Of one cell, or a grid/rows of many (majorant_cells())
+        low, high = (v.reshape(-1, 3) for v in rows)
         lo_p, hi_p = (numpy.clip(v * size - 0.5, -2, size + 1) for v in (low, high))
         lo = numpy.clip(numpy.floor(lo_p - 2.0 ** -20 * numpy.maximum(numpy.abs(lo_p), 1.0)), -1, size).astype(int)
         hi = numpy.clip(numpy.floor(hi_p + 2.0 ** -20 * numpy.maximum(numpy.abs(hi_p), 1.0)), -2, size).astype(int)
@@ -1161,13 +1167,30 @@ def bounds(expression, boxes, memo):
             amplitudes = sum(roughness ** k for k in range(octaves))
             return (-math.inf, math.inf) if bound is None or kind > 1 else (0.5 - bound / 2, 0.5 + bound / 2) \
                 if kind == 0 else (-bound * amplitudes, bound * amplitudes)
-        rows = numpy.broadcast_arrays(parts[0][1], *parts[1])  # Of one cell, or a row each of many
-        ranges = [*map(ranged, *map(numpy.atleast_2d, rows))]
-        box = tuple(numpy.repeat(numpy.array(ranges)[:, k:k + 1], 3, -1).reshape(rows[0].shape) for k in (0, 1))
+        if parts[0][1].ndim == 1 and parts[1][0].ndim == 1 and parts[1][1].ndim == 1:
+            lo_r, hi_r = ranged(parts[0][1], parts[1][0], parts[1][1])
+            box = numpy.full(3, lo_r), numpy.full(3, hi_r)
+        else:
+            rows = numpy.broadcast_arrays(parts[0][1], *parts[1])  # Of one cell, or a row each of many
+            ranges = [*map(ranged, *(v.reshape(-1, 3) for v in rows))]
+            box = tuple(numpy.repeat(numpy.array(ranges)[:, k:k + 1], 3, -1).reshape(rows[0].shape) for k in (0, 1))
     elif name == 'DOT_PRODUCT':
-        low, high = product(*parts)
-        if operands[0] is operands[1]: low = numpy.where(numpy.sign(parts[0][0]) == numpy.sign(parts[0][1]), low, 0)
-        box = tuple(numpy.repeat(v.sum(-1, keepdims=True), 3, -1) for v in (low, high))
+        def collapse(lo, hi):
+            if lo.ndim != 4: return lo, hi
+            sl = tuple(slice(0, 1) if lo.shape[a] > 1 and (lo == lo[(slice(None),) * a + (slice(0, 1),)]).all()
+                and (hi == hi[(slice(None),) * a + (slice(0, 1),)]).all() else slice(None) for a in range(3))
+            return lo[sl], hi[sl]
+        axis = next(((1 - j, int(nz[0]), c[nz[0]]) for j, o in enumerate(operands) if not isinstance(o, tuple)
+            and len(nz := numpy.flatnonzero(c := triple(o))) == 1), None)
+        if axis is not None:
+            lo, hi = collapse(*(v[..., axis[1]:axis[1] + 1] for v in parts[axis[0]]))
+            lo, hi = (lo * axis[2], hi * axis[2]) if axis[2] >= 0 else (hi * axis[2], lo * axis[2])
+            box = numpy.repeat(lo, 3, -1), numpy.repeat(hi, 3, -1)
+        else:
+            low, high = product(*parts)
+            if operands[0] is operands[1]: low = numpy.where(numpy.sign(parts[0][0]) == numpy.sign(parts[0][1]), low, 0)
+            lo, hi = collapse(low.sum(-1, keepdims=True), high.sum(-1, keepdims=True))
+            box = numpy.repeat(lo, 3, -1), numpy.repeat(hi, 3, -1)
     elif name in ('SINE', 'COSINE'):  # Its values at the ends and at the extrema between, two of which span [-1, 1]
         f, c = (numpy.sin, math.pi / 2) if name == 'SINE' else (numpy.cos, 0)
         low, high = parts[0]
@@ -1176,10 +1199,13 @@ def bounds(expression, boxes, memo):
         box = pick(high - low < 2 * math.pi, within, (-1, 1))
     elif name == 'DIVIDE':  # 0 by a divisor 0, next to which unbounded; a vector by its length within 1
         low, high = parts[1]
-        none = (low <= 0) & (high >= 0)
-        inverse = pick(none, (numpy.where(low < 0, -math.inf, numpy.where(high > 0, 1 / high, 0)), numpy.where(high > 0,
-            math.inf, numpy.where(low < 0, 1 / low, 0))), (1 / high, 1 / low))
-        box = zeroed(none, product(parts[0], inverse))
+        if low.ndim == 1 and high.ndim == 1 and (low == high).all() and (low > 0).all() and numpy.isfinite(low).all():
+            box = parts[0][0] / low, parts[0][1] / low
+        else:
+            none = (low <= 0) & (high >= 0)
+            inverse = pick(none, (numpy.where(low < 0, -math.inf, numpy.where(high > 0, 1 / high, 0)), numpy.where(high > 0,
+                math.inf, numpy.where(low < 0, 1 / low, 0))), (1 / high, 1 / low))
+            box = zeroed(none, product(parts[0], inverse))
         match operands:
             case a, ('POWER', ('DOT_PRODUCT', b, c), e) if a is b is c and not isinstance(e, tuple) and triple(e)[0] \
                     == 0.5: box = numpy.maximum(box[0], -1), numpy.minimum(box[1], 1)
@@ -1237,7 +1263,7 @@ def bounds(expression, boxes, memo):
     elif name in ('HSV_TO_RGB', 'HSL_TO_RGB'):  # v (1 - s w), and l + (w - 1 / 2) s (1 - |2 l - 1|), over w in [0, 1]
         s, v = ([x[..., k:k + 1] for x in parts[0]] for k in (1, 2))
         if name == 'HSV_TO_RGB':
-            faded = product(s, (0, 1))
+            faded = product(s, (numpy.zeros(1), numpy.ones(1)))
             box = product(v, (1 - faded[1], 1 - faded[0]))
         else:
             most = numpy.maximum(*map(abs, s)) / 2
@@ -1247,8 +1273,9 @@ def bounds(expression, boxes, memo):
     elif name == 'LESS_THAN': box = numpy.zeros(3), numpy.ones(3)  # A comparison
     elif name == 'SELECT': box = numpy.minimum(parts[1][0], parts[2][0]), numpy.maximum(parts[1][1], parts[2][1])
     else: box = unbounded
-    memo[id(expression)] = pick(numpy.isnan(numpy.broadcast_arrays(*box)).any(0), unbounded, box)
-    return memo[id(expression)]
+    memo[mk] = pick(numpy.isnan(numpy.broadcast_arrays(*box)).any(0), unbounded, box) if numpy.isnan(box[0]).any() \
+        or numpy.isnan(box[1]).any() else box
+    return memo[mk]
 
 # Of the volume of a material filling an instance, varying from point to point (any of its absorption, density and
 # scattering color not a constant) or emitting, which the renderer gathers tracking it: the largest extinction it
@@ -1301,15 +1328,17 @@ def medium(material, boxes):
 MAJORANT_CELLS, CELL_TRIES = 16, 1 / 64  # The latter: what a cell more has to save
 def majorant_cells(materials, boxes, matrix, count=None):
     n, (olow, ohigh), (glow, ghigh) = 2 * MAJORANT_CELLS, boxes['OBJECT'], boxes['GENERATED']
-    corners, matrix = numpy.array([(i & 1, i >> 1 & 1, i >> 2) for i in range(8)]), numpy.array(matrix)
-    at = numpy.indices((n, n, n))[::-1].reshape(3, -1).T  # Each cell's boxes, a row each, x fastest
+    matrix = numpy.array(matrix)
+    at = numpy.indices((n, n, n))[::-1].transpose(1, 2, 3, 0)  # Each cell's boxes, (z, y, x, 3), x fastest
     (low, high), generated = (tuple(least + k / n * (most - least) for k in (at, at + 1)) for least, most in (
         (olow, ohigh), (glow, ghigh)))
-    world = (low[:, None] + corners * (high - low)[:, None]) @ matrix[:3, :3].T + matrix[:3, 3]
-    cell = {'POSITION': (world.min(1), world.max(1)), 'OBJECT': (low, high), 'CELL': True, 'GENERATED': generated,
+    # Exact affine box of matrix[:3, :3] @ p + matrix[:3, 3] over [low, high]: center +- |A| @ half
+    a, t = matrix[:3, :3].T, matrix[:3, 3]
+    wc, wh = 0.5 * (low + high) @ a + t, 0.5 * (high - low) @ numpy.abs(a)
+    cell = {'POSITION': (wc - wh, wc + wh), 'OBJECT': (low, high), 'CELL': True, 'GENERATED': generated,
         'WHOLE': boxes['POSITION']}
-    # Every cell's at once, each material's expressions folded and bounded once over the rows
-    cells = numpy.max([numpy.broadcast_to(numpy.abs(medium(m, cell)), n ** 3) for m in materials], 0)
+    # Every cell's at once, each material's expressions folded and bounded once over the grid
+    cells = numpy.max([numpy.broadcast_to(numpy.abs(medium(m, cell)), (n, n, n)).ravel() for m in materials], 0)
     coarse = cells.reshape((MAJORANT_CELLS, 2) * 3).max((1, 3, 5)).ravel()
     way = 2 / (1 / numpy.maximum(numpy.linalg.norm(matrix[:3, :3], axis=0) * (ohigh - olow), 1e-9)).sum()
     if count == MAJORANT_CELLS or count is None and (coarse.mean() - cells.mean()) * way <= CELL_TRIES * \
