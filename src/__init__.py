@@ -4362,6 +4362,19 @@ def scattering(whole, fogs):
         left = 'SUBTRACT', left, mean
     scatter = 'DIVIDE', ('MULTIPLY', scatter, total), whole[11]
     return [('ADD', ('SUBTRACT', whole[10], whole[12]), scatter), whole[11], scatter], asymmetry
+def order_factors(e):  # Order volume density MULTIPLY factors cheap -> GRID -> NOISE/VORONOI for native zero-guards
+    if not isinstance(e, tuple) or e[0] != 'MULTIPLY': return e
+    flat = lambda x: flat(x[1]) + flat(x[2]) if isinstance(x, tuple) and x[0] == 'MULTIPLY' else [x]
+    factors = flat(e)
+    def rank(f):
+        ops = {n[0] for n in walked([f])} if isinstance(f, tuple) else set()
+        if ops & {'SHIFT', 'SHIFTED', 'LOOP', 'CARRIED', 'BUMP', 'OCCLUSION'}: return None
+        return 2 if ops & {'NOISE', 'VORONOI', 'NOISE_EXTRA'} else 1 if 'GRID' in ops else 0
+    ranks = [rank(f) for f in factors]
+    if None in ranks or max(ranks) == 0: return e
+    groups = [[f for f, r in zip(factors, ranks) if r == k] for k in (0, 1, 2)]
+    parts = [functools.reduce(lambda a, b: ('MULTIPLY', a, b), g) for g in groups if g]
+    return functools.reduce(lambda a, b: ('MULTIPLY', a, b), parts)
 # filler: a volume object's, spanned()'s: no surface, and the default volume where no Volume output is linked
 def shade(material, program, filler=False):
     with ExportScope(resolved=True): return _shade(material, program, filler)
@@ -4380,6 +4393,7 @@ def _shade(material, program, filler=False):
     volume, glow = (filled[10:13], filled[4]) if filled else (surface[10:13], 0)
     MEDIA[media_key(material)] = *volume, glow
     if len(fogs) > 1: volume, filled[16] = scattering(filled, fogs)
+    if filled: volume = volume[0], order_factors(volume[1]), volume[2]
     # Its phase's asymmetry, marked, or FlexKernels' PHASE_SUBSURFACE of a subsurface's medium, marked too, else none
     phase = nonzero(filled[16]) and ('PHASE', filled[16]) if filled else nonzero(fold(surface[11])) and ('SUBSURFACE',
         ('PHASE', 2 ** -11))
