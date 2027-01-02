@@ -3163,8 +3163,6 @@ def unread(depsgraph):  # Of the scene's such settings, those it has; motion blu
         texts += ['spherical stereo'] * bool(render.use_multiview and render.views_format == 'STEREO_3D' and viewer and
             optics(viewer).type == 'PANO' and viewer.data.stereo.use_spherical_stereo)
         if render.use_motion_blur:  # An object is blurred whole or not, line by line of the picture alike
-            texts += [f"the motion blur of the shape of '{ob.name}' switched off" for ob in depsgraph.scene.objects
-                if ob.cycles.use_motion_blur and not ob.cycles.use_deform_motion]
             texts += ['rolling shutter'] * (depsgraph.scene.cycles.rolling_shutter_type != 'NONE')
             texts += [f"the motion blur within volume '{ob.name}'" for ob in depsgraph.scene.objects if ob.type ==
                 'VOLUME' and ob.data.is_sequence or any(m.type == 'FLUID' and m.fluid_type == 'DOMAIN'
@@ -4681,7 +4679,7 @@ class Flex(bpy.types.RenderEngine):
         calm = {update.id for update in updates if not update.is_updated_geometry}
         # Nor of a collection, as lattice() makes Blender tell of all: what each holds and its offset are in visible
         geometric = lambda update: update.is_updated_geometry and not camera(update) and not (
-            isinstance(update.id, bpy.types.Object) and update.id.data in calm
+            isinstance(update.id, bpy.types.Object) and (update.id.data in calm or update.id.original in vars(self).get('rigid', ()))
             or isinstance(update.id, bpy.types.Collection))
         bent = {update.id.name for update in updates if isinstance(update.id, bpy.types.Object) and geometric(update)} \
             if moved else ()  # Asked of an update of moves alone
@@ -6172,7 +6170,12 @@ class Flex(bpy.types.RenderEngine):
             self.report({'WARNING'}, f'Flex: traced at most {MAX_BOUNCES} bounces of the {scene.cycles.max_bounces} asked, '
                 'the most with ReSTIR or Bidirectional')
         kept = scene.render.use_persistent_data or self.is_animation or k + 1 < views  # For a later render or view
-        shutter, self.still = moments(scene), set()  # None still from a render whose export raised at a moment
+        shutter, self.still, self.rigid = moments(scene), set(), set()  # None still from a render whose export raised at a moment
+        frame, rigid = (scene.frame_current, scene.frame_subframe), {ob for ob in scene.objects if ob.cycles.use_motion_blur
+            and not ob.cycles.use_deform_motion and ob.type not in (*BODILESS, 'LIGHT')} if shutter else set()
+        if rigid and scene.render.motion_blur_position != 'CENTER':
+            mid = sum(frame) + scene.render.motion_blur_shutter * (0.5 if scene.render.motion_blur_position == 'START' else -0.5)
+            self.frame_set(int(mid // 1), subframe=float(mid % 1))
         if view:
             self.active_view_set(view)
             matrix, _, camera = self.viewer(depsgraph)
@@ -6196,7 +6199,8 @@ class Flex(bpy.types.RenderEngine):
                 scale_y=render.pixel_aspect_y))), evaluated
         own = None
         if shutter:  # Objects and their data, and the camera, whose own motion blur is off
-            self.still = {part for ob in scene.objects if not ob.cycles.use_motion_blur for part in (ob, ob.data)}
+            self.rigid, self.still = rigid, {part for ob in scene.objects if not ob.cycles.use_motion_blur
+                for part in (ob, ob.data)} | {ob.data for ob in rigid}
             own = viewed()[:2] if (camera.original if view else scene.camera) in self.still else None
         # Of this view layer alone, else the first of them all is written; Blender clips it to the render border
         for name, channels, _ in given: self.add_pass(name, len(channels), channels, layer=layer.name)
@@ -6213,8 +6217,7 @@ class Flex(bpy.types.RenderEngine):
             width, height, x, y, configured = w, h, 0, 0, (*configured[:-2], w, h)
         animating = self.is_animation and views == 1  # Another view's samples between are none to reuse
         follows = animating and scene.frame_current == self.following and not shutter
-        self.following = scene.frame_current + scene.frame_step
-        frame = scene.frame_current, scene.frame_subframe
+        self.following = frame[0] + scene.frame_step
         def move():  # To the shutter's next moment, the scene's update piped: whether anything follows the time
             self.frame_set(shutter[0][1], subframe=shutter[0][2])
             if view and not own: self.eye = self.camera_override, self.viewer(depsgraph)[0]  # Where it is then
@@ -6287,10 +6290,10 @@ class Flex(bpy.types.RenderEngine):
             self.update_stats(f'Mem:{self.memory[0]:.2f}M, Peak:{self.memory[1]:.2f}M',
                 f'Remaining:{remaining:.1f}s | {scene.name}, {depsgraph.view_layer.name} | '
                 f'Sample {count}/{scene.flex_samples} | {count / elapsed:.2f} samples/s')
-        self.still = set()
+        self.still = self.rigid = set()
         if shutter:  # Back at the frame, its scene piped for a later render's updates
             self.frame_set(frame[0], subframe=frame[1])
-            if moving and kept and self.lacking is None and self.process.poll() is None:
+            if (moving or rigid) and kept and self.lacking is None and self.process.poll() is None:
                 self.start(depsgraph, True, frame[0])
         self.end_result(result, cancel=launched is None)
         if launched is None and not self.test_break(): self.render_view(depsgraph, view, k, views)  # The viewports' memory

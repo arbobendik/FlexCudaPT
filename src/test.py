@@ -591,7 +591,7 @@ matte.node_tree.links.new(matte.node_tree.nodes.new('ShaderNodeDisplacement').ou
 due = {'transparent glass of the film',
     "the displacement of 'passing over' (drawn as a bump)"}
 assert named('VIEWPORT') == due, ('passed over', module['SKIPPED'])
-assert named('RENDER') == due | {"the motion blur of the shape of 'passing over' switched off", 'the pass Normal'}, (
+assert named('RENDER') == due | {'the pass Normal'}, (
     'passed over', module['SKIPPED'])
 # A holdout, an object's own or its collection's, and a shadow catcher are named, as they render as any other object, but
 # not where nothing of them is drawn, nor a lamp, which Blender marks from the start as one that lights shadow catchers
