@@ -443,6 +443,72 @@ def export_cache_parity():
     bpy.context.window.scene = scene; bpy.data.scenes.remove(sc)
     bpy.data.images.remove(img); bpy.data.materials.remove(mat)
 export_cache_parity()
+# Bent n-gon exports exact flat per-triangle normals and identical smooth normals with and without tangents
+def ngon_export_parity():
+    bpy.context.window.scene = ng = new('ngon_export')
+    bm = bmesh.new()
+    bm.faces.new([bm.verts.new(c) for c in ((0, 0, 0), (1, 0, 0), (1.3, 1, 0.6), (0.5, 1.6, 0), (-0.3, 0.9, 0.5))])
+    bm.to_mesh(mesh := bpy.data.meshes.new('ngon_export'))
+    bm.free()
+    ng.collection.objects.link(ob := bpy.data.objects.new('ngon_export', mesh))
+    ob.data.materials.append(mat := bpy.data.materials.new('ngon_plain'))
+    def tris_and_normals():
+        buf = exported(bpy.context.evaluated_depsgraph_get()).requests.getvalue()
+        hdr = struct.unpack_from('<11I', buf, 0)
+        off = 44 + 16 * hdr[2]
+        nhair = struct.unpack_from('<I', buf, off)[0]
+        off += 4 + 44 * nhair + 208 * hdr[9]
+        n = hdr[8]
+        pts = numpy.frombuffer(buf, 'f', 9 * n, off).reshape(n, 3, 3)
+        nrm = numpy.frombuffer(buf, 'f', 9 * n, off + 36 * n).reshape(n, 3, 3)
+        return pts, nrm
+    def angle_deg(a, b):
+        a, b = a.astype('d'), b.astype('d')
+        return numpy.degrees(numpy.arctan2(numpy.linalg.norm(numpy.cross(a, b), axis=-1), (a * b).sum(-1)))
+    for smooth in (False, True):
+        mesh.polygons[0].use_smooth = smooth
+        tree = mat.node_tree
+        for link in list(tree.links): tree.links.remove(link)
+        tree.links.new(tree.nodes['Principled BSDF'].outputs[0], tree.get_output_node('CYCLES').inputs['Surface'])
+        p0, n0 = tris_and_normals()
+        tree.links.new(tree.nodes.new('ShaderNodeNormalMap').outputs[0], tree.nodes['Principled BSDF'].inputs['Normal'])
+        p1, n1 = tris_and_normals()
+        assert len(p0) == len(p1) == 3, (len(p0), len(p1))
+        if not smooth:
+            fn = numpy.cross(p0[:, 1].astype('d') - p0[:, 0], p0[:, 2].astype('d') - p0[:, 0])
+            fn /= numpy.linalg.norm(fn, axis=1, keepdims=True)
+            err = angle_deg(n0, fn[:, None, :]).max()
+            assert err < 1e-4, ('flat bent pentagon normal error deg', err)
+        # Match triangles regardless of ear-clip ordering between loop_triangles and bmesh
+        k0 = sorted(range(3), key=lambda k: tuple(numpy.round(p0[k].mean(0), 5)))
+        k1 = sorted(range(3), key=lambda k: tuple(numpy.round(p1[k].mean(0), 5)))
+        for a, b in zip(k0, k1):
+            for v in range(3):
+                j = next(u for u in range(3) if numpy.allclose(p1[b, u], p0[a, v], atol=1e-5))
+                assert numpy.allclose(n0[a, v], n1[b, j], atol=1e-4), (smooth, n0[a, v], n1[b, j])
+    # Mixed flat + smooth bent quads and n-gons have CORNER domain: flat faces keep polygon normal, matching Cycles
+    for name, ring in (('quad', ((0, 0, 0), (1, 0, 0), (1, 1, 0.5), (0, 1, 0))),
+            ('pent', ((0, 0, 0), (1, 0, 0), (1.3, 1, 0.6), (0.5, 1.6, 0), (-0.3, 0.9, 0.5)))):
+        bm = bmesh.new()
+        for dx in (0.0, 3.0): bm.faces.new([bm.verts.new((x + dx, y, z)) for x, y, z in ring])
+        bm.to_mesh(m2 := bpy.data.meshes.new('ngon_mix_' + name)); bm.free()
+        m2.polygons[0].use_smooth, m2.polygons[1].use_smooth = False, True
+        assert m2.normals_domain == 'CORNER', (name, m2.normals_domain)
+        poly_n = numpy.array(m2.polygons[0].normal, 'd')
+        ob.data = m2
+        for tangents in (False, True):
+            tree = mat.node_tree
+            for link in list(tree.links): tree.links.remove(link)
+            tree.links.new(tree.nodes['Principled BSDF'].outputs[0], tree.get_output_node('CYCLES').inputs['Surface'])
+            if tangents: tree.links.new(tree.nodes.new('ShaderNodeNormalMap').outputs[0], tree.nodes['Principled BSDF'].inputs['Normal'])
+            pm, nm = tris_and_normals()
+            flat_n = nm[pm[:, :, 0].mean(-1) < 1.5]
+            assert len(flat_n) == len(ring) - 2 and angle_deg(flat_n, poly_n).max() < 1e-4, (
+                name, tangents, angle_deg(flat_n, poly_n).max())
+        ob.data = mesh; bpy.data.meshes.remove(m2)
+    bpy.context.window.scene = scene
+    bpy.data.scenes.remove(ng)
+ngon_export_parity()
 # One render starts one renderer, of three view layers too, though Blender calls an engine's constructor twice and makes
 # engines to ask them each layer's passes
 def spawns():
