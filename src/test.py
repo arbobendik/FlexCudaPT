@@ -16174,3 +16174,72 @@ def separated_hsl():
             seen.mean((1, 3, 4)), due)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 separated_hsl()
+
+# A VDB sequence keeping its packed voxel count updates box and majorants in UPDATE and voxels in place in STEPS;
+# a resized box falls back to SCENE, and Animation Pipelining (Ahead) leaves the current frame's dicts unmutated
+def vdb_sequence_update():
+    global scene
+    shown, kept = scene, bpy.context.window.scene
+    scene = opened('vdb sequence update', (0, 0, 0))
+    scene.camera = add(bpy.data.cameras.new('vseq cam'), (0, -6, 0))
+    mat = bpy.data.materials.new('vseq mat')
+    mat.node_tree.nodes.remove(mat.node_tree.nodes['Principled BSDF'])
+    vol = mat.node_tree.nodes.new('ShaderNodeVolumePrincipled')
+    vol.inputs['Density Attribute'].default_value = 'density'
+    mat.node_tree.links.new(vol.outputs[0], mat.node_tree.nodes['Material Output'].inputs['Volume'])
+    tree = bpy.data.node_groups.new('vseq make', 'GeometryNodeTree')
+    tree.interface.new_socket('Out', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    tree.links.new((cube := tree.nodes.new('GeometryNodeVolumeCube')).outputs[0], tree.nodes.new('NodeGroupOutput').inputs[0])
+    maker = add(bpy.data.volumes.new('vseq maker'), (0, 0, 0))
+    maker.modifiers.new('vseq', 'NODES').node_group = tree
+    for k, (res, val) in enumerate(((8, 0.4), (8, 1.2), (12, 0.8)), 1):
+        for ax in 'XYZ': cube.inputs['Resolution ' + ax].default_value = res
+        cube.inputs['Density'].default_value = val
+        bpy.context.view_layer.update()
+        maker.evaluated_get(bpy.context.evaluated_depsgraph_get()).data.grids.save(os.path.join(bpy.app.tempdir,
+            f'vseq_{k:04}.vdb'))
+    bpy.data.objects.remove(maker)
+    vob = add(bpy.data.volumes.new('vseq'), (0, 0, 0))
+    vob.data.filepath, vob.data.is_sequence = os.path.join(bpy.app.tempdir, 'vseq_0001.vdb'), True
+    vob.data.frame_start, vob.data.frame_duration = 1, 3
+    vob.data.materials.append(mat)
+    scene.frame_set(1)
+    dg = bpy.context.evaluated_depsgraph_get()
+    exporter, stepped = exported(dg), []
+    exporter.start = lambda *g: (stepped.append(exporter.requests.tell()), Viewport.engine.start(exporter, *g))[1]
+    # Frame 1 -> 2 (same 8x8x8 box): Ahead copy must stay isolated, then real update pipes UPDATE + STEPS
+    first_texel = exporter.shape[2][next(iter(exporter.gridded.values()))['density'][0]][0]
+    snap = (dict(exporter.gridded), dict(exporter.limits), dict(exporter.texspaces), dict(exporter.shape[2]))
+    ahead = flex.Ahead(**{k: v for k, v in vars(exporter).items() if k != 'start'})
+    ahead.requests, ahead.volumes = io.BytesIO(), exporter.volumes.copy()
+    ahead.lights, ahead.limits, ahead.texspaces = exporter.lights.copy(), exporter.limits.copy(), exporter.texspaces.copy()
+    ahead.meshed = (*exporter.meshed[:4], *(p.copy() for p in exporter.meshed[4:]))
+    ahead.shape, ahead.gridded = (*exporter.shape[:2], exporter.shape[2].copy()), exporter.gridded.copy()
+    ahead.lattices = exporter.lattices.copy()
+    scene.frame_set(2)
+    told2 = flex.telling(dg, [types.SimpleNamespace(id=vob.data.evaluated_get(dg), is_updated_geometry=True,
+        is_updated_transform=False, is_updated_shading=True), types.SimpleNamespace(id=vob.evaluated_get(dg),
+        is_updated_geometry=True, is_updated_transform=False, is_updated_shading=True)])
+    ahead.start(told2, True)
+    assert (exporter.gridded, exporter.limits, exporter.texspaces, exporter.shape[2]) == snap, 'Ahead mutated parent'
+    exporter.requests, stepped[:] = io.BytesIO(), []
+    exporter.start(told2, True)
+    sent = exporter.requests.getvalue()
+    assert [struct.unpack_from('<I', sent, at)[0] for at in stepped] == [flex.UPDATE, flex.STEPS], ('vdb same box', stepped)
+    assert sent == ahead.requests.getvalue(), 'Ahead packet mismatch'
+    fresh2 = exported(dg)
+    assert numpy.allclose(next(iter(exporter.limits.values()))[3][1], next(iter(fresh2.limits.values()))[3][1]), 'vdb cells'
+    new_grid = next(iter(exporter.gridded.values()))['density'][0]
+    assert exporter.shape[2][new_grid][0] == first_texel, 'vdb texel offset shifted'
+    assert numpy.allclose(new_grid.values, next(iter(fresh2.gridded.values()))['density'][0].values), 'vdb voxels'
+    # Frame 2 -> 3 (resized 12x12x12 box): falls back cleanly to SCENE
+    scene.frame_set(3)
+    told3 = flex.telling(dg, [types.SimpleNamespace(id=vob.data.evaluated_get(dg), is_updated_geometry=True,
+        is_updated_transform=False, is_updated_shading=True), types.SimpleNamespace(id=vob.evaluated_get(dg),
+        is_updated_geometry=True, is_updated_transform=False, is_updated_shading=True)])
+    exporter.requests, stepped[:] = io.BytesIO(), []
+    exporter.start(told3, True)
+    assert struct.unpack_from('<I', exporter.requests.getvalue())[0] == flex.SCENE, 'vdb resized box fallback'
+    scene, bpy.context.window.scene = shown, kept
+vdb_sequence_update()
+
