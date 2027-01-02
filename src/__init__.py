@@ -4502,9 +4502,10 @@ class Flex(bpy.types.RenderEngine):
     # The engine keeps the renderer's pipes, taken off the Popen, kept for whether it still runs: once the engine drops
     # them, the renderer reads the end of its input and exits.
     def spawn(self):
+        if (pending := getattr(self, 'pending', None)) and isinstance(pending[0], threading.Thread): pending[0].join()
         self.pending = None
         if (requests := getattr(self, 'requests', None)) and hasattr(requests, 'closed') and not requests.closed:
-            requests.close()
+            with contextlib.suppress(OSError, ValueError): requests.close()
         self.device = device()  # That of the renderer, which the preference may change since
         self.pace = 0  # Seconds a sample of the viewport's last redraw, none before
         self.count = 0  # Samples traced in the current view by this renderer
@@ -4526,9 +4527,9 @@ class Flex(bpy.types.RenderEngine):
 
     # A renderer on the device the preference changed to since, as an engine persistent data keeps may see, or after one
     # that stopped or was ended, piped the whole scene, with no reservoirs of a frame before to reuse; an engine's first
-    def restart(self):
+    def restart(self, force=False):
         if not self.process: self.spawn()
-        elif self.device != device() or self.lacking is not None or self.process.poll() is not None:
+        elif force or self.device != device() or self.lacking is not None or self.process.poll() is not None:
             self.spawn()
             self.visible = self.following = None
             self.update_stats('', '')  # What was said over a viewport of the one before
@@ -6193,12 +6194,19 @@ class Flex(bpy.types.RenderEngine):
         # Past the first view what changed is piped: anew where the camera's kind or place needs it alone
         lookahead = (self.is_animation and scene.flex_lookahead and not shutter
             and not scene.render.use_multiview and len(scene.view_layers) == 1)
-        if self.pending and lookahead and scene.frame_current == self.following:
-            packet, changes = self.pending
-            self.requests.write(packet)
-            vars(self).update(changes)
+        if self.pending:
+            sent, changes, *failed = self.pending
+            if isinstance(sent, threading.Thread): sent.join()
+            if lookahead and scene.frame_current == self.following and not (failed and failed[0]):
+                if not isinstance(sent, threading.Thread): self.requests.write(sent)
+                vars(self).update(changes)
+            else:
+                self.visible = None
+                if failed and failed[0]:
+                    self.restart(True)
+                    if takers: takers.append((self.requests, self.process))
+                self.start(telling(depsgraph, []) if k else depsgraph, kept or bool(shutter))
         else:
-            if self.pending: self.visible = None
             self.start(telling(depsgraph, []) if k else depsgraph, kept or bool(shutter))
         self.pending = None
         def viewed():
@@ -6258,7 +6266,7 @@ class Flex(bpy.types.RenderEngine):
             matrix, projection, eye = camera
             self.ask(width, height, chosen, most, configured, matrix, crop @ projection, eye,
                 aspect=(scene.render.pixel_aspect_x, scene.render.pixel_aspect_y))
-        asked, launched = not self.test_break(), 0
+        asked, launched, sums = not self.test_break(), 0, None
         preparing = lookahead and self.following <= scene.frame_end
         if asked: ask(min(RENDER_SAMPLES, max(sampling(scene, False, follows, animating)[:1 + follows]))
             if preparing else 1)
@@ -6310,6 +6318,13 @@ class Flex(bpy.types.RenderEngine):
             self.frame_set(frame[0], subframe=frame[1])
             if moving and kept and self.lacking is None and self.process.poll() is None:
                 self.start(depsgraph, True, frame[0])
+        if (self.pending and self.pending[0] and sums is not None and not self.test_break()
+                and launched is not None and self.lacking is None and self.process.poll() is None):
+            packet, changes = self.pending
+            failed = []
+            thread = threading.Thread(target=pipe_packet, args=(self.requests, packet, failed), daemon=True)
+            thread.start()
+            self.pending = thread, changes, failed
         self.end_result(result, cancel=launched is None)
         if launched is None and not self.test_break(): self.render_view(depsgraph, view, k, views)  # The viewports' memory
             # free: this view again, those before it done
@@ -6389,6 +6404,13 @@ class Flex(bpy.types.RenderEngine):
 
 class Ahead(types.SimpleNamespace):
     start = Flex.start
+
+def pipe_packet(requests, packet, failed):  # Sends a prepared next-frame packet while Blender writes the picture
+    with contextlib.suppress(OSError, ValueError):
+        requests.write(packet)
+        requests.flush()
+        return
+    failed.append(True)
 
 class FlexPreferences(bpy.types.AddonPreferences):  # The API the renderer traces with
     bl_idname = __package__
@@ -6663,9 +6685,14 @@ def restore(scene, *_):
 def release(scene, *_):  # Only once the job is done: setting it off frees the depsgraph a job's frames keep
     for engine, _ in renderers:
         if (owner := engine()) and owner.pending:
+            if isinstance(owner.pending[0], threading.Thread):
+                owner.pending[0].join()
+                owner.visible = None
             owner.pending = None
     for requests, process in takers:  # Their memory the viewports' again
-        if process.poll() is None: requests.close(), process.wait()
+        if process.poll() is None:
+            with contextlib.suppress(OSError, ValueError): requests.close()
+            process.wait()
     takers.clear(), undenoised.clear(), SHOWN.clear(), freed()
     resumed = [*yielding]
     yielding.clear()
