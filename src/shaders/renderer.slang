@@ -1424,6 +1424,15 @@ float depthOf(Scene* scene, Domain dom) {
     }
     return 0;
 }
+float3 passNonAnalytic(Scene* scene, Medium medium, uint2 filling, float3 from, float3 toward, float begin, float end,
+    inout uint state, Ray ray) {
+    if (!used(MEDIUM) || (filling.x == NONE && filling.y == NONE)) {
+        if (medium.extinction.x == 0 && medium.extinction.y == 0 && medium.extinction.z == 0) return float3(1, 1, 1);
+        return analyticExp(medium.extinction, end - begin);
+    }
+    return passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g}, filling, from, toward, begin,
+        end, state, MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
+}
 // Of a shadow ray's light what a medium leaves from one distance to another
 float3 passMedium(Scene* scene, Medium medium, uint2 filling, float3 from, float3 toward, float begin, float end,
     inout uint state, Ray ray) {
@@ -1440,12 +1449,7 @@ float3 passMedium(Scene* scene, Medium medium, uint2 filling, float3 from, float
             filling.y = NONE;
         }
     }
-    if (!used(MEDIUM) || (filling.x == NONE && filling.y == NONE)) {
-        if (medium.extinction.x == 0 && medium.extinction.y == 0 && medium.extinction.z == 0) return tr;
-        return tr * analyticExp(medium.extinction, end - begin);
-    }
-    return tr * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g}, filling, from, toward, begin,
-        end, state, MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
+    return tr * passNonAnalytic(scene, medium, filling, from, toward, begin, end, state, ray);
 }
 #define DIMMED(medium, filling, begin, end) passMedium(scene, medium, filling, from, toward, begin, end, state, ray)
 // Whether a shadow ray is blocked; transmitted: the light passing its occluders and media. PAST: past what is hidden
@@ -1506,36 +1510,55 @@ float3 passMedium(Scene* scene, Medium medium, uint2 filling, float3 from, float
             }
         }
     }
-    for (Hit hit = first; hit.triangle != NONE;
-        before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), trace_mask)) {
-        occluder = used(RAY_LENGTH) ? at : at - before; // As Light Path tells it, from the ray's start
-        const uint opaque = scene.materials[key(scene, hit)].opaque;
-        if (veil != 0 && ((opaque & veil) == 0 || (opaque & (2 | 8)) != 0)) { // Or shadow rays do
-            transmitted = transmitted * DIMMED(medium, filling, before, at);
-            continue;
-        }
-        if (!castless && (opaque & 1) != 0) return true;  // Shading it would pass nothing
-        const bool leaves = dot(faceNormal(scene, hit), toward) > 0;
+    AnalyticSpan span_x = AnalyticSpan(NONE, 0.0f, 0.0f), span_y = AnalyticSpan(NONE, 0.0f, 0.0f);
+    for (Hit hit = first; ; before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), trace_mask)) {
+        const bool end = hit.triangle == NONE;
+        uint opaque = 0;
+        if (!end) opaque = scene.materials[key(scene, hit)].opaque;
+        const bool veiled_skip = !end && veil != 0 && ((opaque & veil) == 0 || (opaque & (2 | 8)) != 0);
+        if (!end && !veiled_skip && !castless && (opaque & 1) != 0) return true;  // Shading it would pass nothing
+        occluder = at - before; // As Light Path tells it, from the ray's start
+        if (used(RAY_LENGTH)) occluder = at;
+        const bool leaves = !end && !veiled_skip && dot(faceNormal(scene, hit), toward) > 0;
         // The first face of a body that hides from a path's rays and is left, never entered: the ray starts within it
-        const bool within = veil != 0 && leaves && !entered;
-        entered = true;
-        if (within) before = 0, filling.y = (opaque & 16) != 0 ? fills(scene, hit.instance, hit.triangle) : NONE;
+        const bool within = !end && !veiled_skip && veil != 0 && leaves && !entered;
+        if (!end && !veiled_skip) entered = true;
+        if (within) {
+            before = 0;
+            if ((opaque & 16) != 0) filling.y = fills(scene, hit.instance, hit.triangle);
+            else filling.y = NONE;
+        }
+        const bool hidden_vol = !end && !veiled_skip && (opaque & 16) == 0 && (opaque & 8) != 0 && shadow;
+        const bool step_medium = end || !hidden_vol || !leaves;
+        float seg_end = at;
+        if (end) seg_end = left;
+        Medium step_m = medium;
+        uint2 step_f = filling;
+        if (used(MEDIUM)) {
+            if (analyticStep(scene, span_x, false, step_f.x, step_medium, end, from, toward, before, seg_end, state, transmitted)) {
+                step_f.x = NONE;
+                step_m.extinction = float3(0, 0, 0);
+                step_m.scatter = float3(0, 0, 0);
+            }
+            if (analyticStep(scene, span_y, true, step_f.y, step_medium, end, from, toward, before, seg_end, state, transmitted))
+                step_f.y = NONE;
+        }
+        if (step_medium)
+            transmitted = transmitted * passNonAnalytic(scene, step_m, step_f, from, toward, before, seg_end, state, ray);
+        if (end) return false;
+        if (veiled_skip) continue;
         if ((opaque & 16) != 0) {  // A volume alone's face: past it its second slot alone changes, entered or left;
             // one hidden from shadows leaves it as it is. One slot: one entered inside another replaces it
-            transmitted = transmitted * DIMMED(medium, filling, before, at);
             if ((opaque & 8) == 0 || !shadow)
                 filling.y = !leaves ? fills(scene, hit.instance, hit.triangle)
                     : veil != 0 ? NONE : scene.instances[hit.instance].parent;
             continue;
         }
-        if ((opaque & 8) != 0 && shadow) {  // A volume hidden from shadows: its faces and medium pass them whole
-            if (!leaves)
-                transmitted = transmitted * DIMMED(medium, filling, before, at);
+        if (hidden_vol) {  // A volume hidden from shadows: its faces and medium pass them whole
             medium = leaves && veil == 0 ? outside(scene, hit, from + toward * at) : NO_MEDIUM;
             filling.x = leaves && veil == 0 ? outsideFills(scene, hit) : NONE;
             continue;
         }
-        transmitted = transmitted * DIMMED(medium, filling, before, at);
         if (castless && !used(SUBSURFACE) && scene.instances[hit.instance].world != 1) continue;
         const float3 n = smoothNormal(scene, hit);
         const Ray shadowed = Ray(ray.camera && shadow, shadow, ray.lobe, ray.depth + 1 + (used(RAY_LENGTH)
@@ -1558,8 +1581,6 @@ float3 passMedium(Scene* scene, Medium medium, uint2 filling, float3 from, float
         if (rgb_to_greyscale(transmitted) <= 0)
             return true;
     }
-    transmitted = transmitted * DIMMED(medium, filling, before, left);
-    return false;
 }
 
 // Medium the camera is in; filling: its material's key if varying, else NONE, and the volume alone's it is in
