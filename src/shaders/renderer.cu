@@ -1583,11 +1583,14 @@ static __device__ __forceinline__ float3 environment(const Scene& scene, float3 
 // Scattering and extinction coefficients and Henyey-Greenstein g of a medium, none by default
 using Medium = FKMedium;
 #include "volume.h"
+#include "analytic.h"
 // Coefficients of a varying medium at a point inside, by its material's volume there
 static __device__ NATIVE_APART Medium inside(const Scene& scene, unsigned material, float3 p, float3 direction,
     const Ray& ray, float3& glow) {
     const unsigned filled = owner(scene, material);
     const Instance& instance = scene.instances[filled];
+    if (instance.cells != NONE && scene.cells[instance.cells + 6] < 0)
+        return analyticInside(scene, instance, p, glow);
     const float* space = instance.texspace;
     const float3 o = transform(scene, p, 3, instance.info);
     const Point point{0, 0, make_float3((o.x - space[0]) / (2 * space[3]) + 0.5f, (o.y - space[1]) / (2 * space[4])
@@ -1691,12 +1694,27 @@ static __device__ __noinline__ float3 passMediumCall(const Medium& medium, uint2
     return passing_hook({medium.scatter, medium.extinction, medium.g}, filling, from, toward, a, b, &state,
         MediumRay{ray.camera, ray.lobe, unsigned(ray.depth), ray.length, ray.width}, false, &dropped);
 }
-static __device__ __forceinline__ float3 passMedium(const Medium& medium, uint2 filling, float3 from, float3 toward,
-    float a, float b, unsigned& state, const Ray& ray) {
-    if ((!used(MEDIUM) || (filling.x == NONE && filling.y == NONE))
-        && medium.extinction.x == 0 && medium.extinction.y == 0 && medium.extinction.z == 0)
-        return make_float3(1, 1, 1);
-    return passMediumCall(medium, filling, from, toward, a, b, state, ray);
+static __device__ __forceinline__ float3 passMedium(const Scene& scene, Medium medium, uint2 filling, float3 from,
+    float3 toward, float a, float b, unsigned& state, const Ray& ray) {
+    float3 tr = make_float3(1, 1, 1);
+    if (used(MEDIUM)) {
+        if (filling.x != NONE && analyticHas(scene, filling.x)) {
+            tr = tr * analyticPass(scene, filling.x, false, from, toward, a, b, state);
+            filling.x = NONE;
+            medium.extinction = make_float3(0, 0, 0);
+            medium.scatter = make_float3(0, 0, 0);
+        }
+        if (filling.y != NONE && analyticHas(scene, filling.y)) {
+            tr = tr * analyticPass(scene, filling.y, true, from, toward, a, b, state);
+            filling.y = NONE;
+        }
+    }
+    if (!used(MEDIUM) || (filling.x == NONE && filling.y == NONE)) {
+        if (medium.extinction.x == 0 && medium.extinction.y == 0 && medium.extinction.z == 0)
+            return tr;
+        return tr * analyticExp(medium.extinction, b - a);
+    }
+    return tr * passMediumCall(medium, filling, from, toward, a, b, state, ray);
 }
 // Whether a shadow ray is blocked; transmitted: the light passing its occluders and media. SMS's segments take medium
 // and filling by reference (Medium&, uint2&), as the ray leaves them; APART its layers' shading (throughApart)
@@ -1756,7 +1774,7 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
         if (within) before = 0, filling.y = opaque & 16 ? fills(scene, hit.instance, hit.triangle) : NONE;
         const bool hidden_vol = !end && !veiled_skip && !(opaque & 16) && (opaque & 8 && shadow);
         if (end || !hidden_vol || !leaves)
-            transmitted = transmitted * passMedium(medium, filling, from, toward, before, end ? left : at, state, ray);
+            transmitted = transmitted * passMedium(scene, medium, filling, from, toward, before, end ? left : at, state, ray);
         if (end) return false;
         if (veiled_skip) continue;
         if (opaque & 16) {  // A volume alone's face: past it its second slot alone changes, entered or left; one
@@ -1780,7 +1798,7 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
         else surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed);
         if (within && encloses(scene, surface, hit.instance)) {
             const Medium held = volume(surface);
-            transmitted = transmitted * passMedium(held, make_uint2(fills(scene, hit.instance, hit.triangle), NONE),
+            transmitted = transmitted * passMedium(scene, held, make_uint2(fills(scene, hit.instance, hit.triangle), NONE),
                 from, toward, 0, at, state, ray);
         }
         if (!castless) {
