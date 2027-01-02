@@ -971,6 +971,135 @@ def voronoi_bounds(point, kind, extra, fractal, shape):
         numpy.where((farthest[1] <= 0) | output, octaves, math.inf))
     return (-s / (1 + 3 * s) * scale, scale) if output else (-s * scale, near * scale)
 
+PERLIN3_GRAD = numpy.array([[1, 1, 0], [-1, 1, 0], [1, -1, 0], [-1, -1, 0], [1, 0, 1], [-1, 0, 1], [1, 0, -1],
+    [-1, 0, -1], [0, 1, 1], [0, -1, 1], [0, 1, -1], [0, -1, -1], [1, 1, 0], [0, -1, 1], [-1, 1, 0], [0, -1, -1]], 'f')
+PERLIN3_CORNERS = numpy.array([(i & 1, i >> 1 & 1, i >> 2) for i in range(8)], 'f')
+PERLIN3_PAIRS = (([0, 2, 4, 6], [1, 3, 5, 7], 1, 2), ([0, 1, 4, 5], [2, 3, 6, 7], 0, 2), ([0, 1, 2, 3], [4, 5, 6, 7],
+    0, 1))
+PERLIN3_OCTAVES = 2
+def jenkins3(x, y, z):  # 32-bit lookup3 hash matching common.h jenkins(3, x, y, z)
+    a = numpy.uint32(0xdeadbf08) + x.astype(numpy.uint32)
+    b = numpy.uint32(0xdeadbf08) + y.astype(numpy.uint32)
+    c = numpy.uint32(0xdeadbf08) + z.astype(numpy.uint32)
+    rot = lambda v, k: (v << numpy.uint32(k)) | (v >> numpy.uint32(32 - k))
+    c ^= b; c -= rot(b, 14); a ^= c; a -= rot(c, 11); b ^= a; b -= rot(a, 25); c ^= b; c -= rot(b, 16)
+    a ^= c; a -= rot(c, 4); b ^= a; b -= rot(a, 14); c ^= b; c -= rot(b, 24)
+    return c
+def perlin3_octave_bounds(p_lo, p_hi):  # Provably conservative bound on noise(p, 0, 3) over boxes [p_lo, p_hi]
+    upsample = p_lo.ndim == 4 and p_lo.shape[0] == p_lo.shape[1] == p_lo.shape[2] > 32 and p_lo.shape[0] % 2 == 0
+    if upsample:
+        m = p_lo.shape[0] // 2
+        p_lo, p_hi = p_lo.reshape(m, 2, m, 2, m, 2, 3).min((1, 3, 5)), p_hi.reshape(m, 2, m, 2, m, 2, 3).max((1, 3, 5))
+    shape = p_lo.shape[:-1]
+    lo, hi = p_lo.reshape(-1, 3), p_hi.reshape(-1, 3)
+    out_lo, out_hi = numpy.full(len(lo), -1.018), numpy.full(len(lo), 1.018)
+    eps = 2.0 ** -18 * numpy.maximum(numpy.maximum(numpy.abs(lo), numpy.abs(hi)), 1.0)
+    lo_w, hi_w = lo - eps, hi + eps  # Outward float32 coordinate margin before lattice floor
+    safe = (numpy.isfinite(lo_w).all(1) & numpy.isfinite(hi_w).all(1) & (numpy.abs(lo_w) < 99999.0).all(1)
+        & (numpy.abs(hi_w) < 99999.0).all(1))
+    c0 = numpy.where(safe[:, None], numpy.floor(lo_w), 0.0).astype(numpy.int32)
+    c1 = numpy.where(safe[:, None], numpy.floor(hi_w), 0.0).astype(numpy.int32)
+    idx = numpy.flatnonzero(safe & (c1 - c0 <= 1).all(1) & (hi_w - lo_w <= 0.55).all(1))
+    if len(idx):
+        lo_e, hi_e, c0_e, c1_e = lo_w[idx], hi_w[idx], c0[idx], c1[idx]
+        gmin, gmax = c0_e.min(0), c1_e.max(0)
+        gshape = gmax - gmin + 2
+        use_lut = int(gshape[0]) * int(gshape[1]) * int(gshape[2]) <= 65536
+        if use_lut:
+            gx, gy, gz = numpy.meshgrid(*(numpy.arange(gmin[k], gmax[k] + 2, dtype=numpy.int32) for k in range(3)),
+                indexing='ij')
+            vlut = PERLIN3_GRAD[jenkins3(gx, gy, gz) & numpy.uint32(15)]
+            sx, sy, sz = gshape - 1
+            cube_gv = numpy.stack([vlut[ci & 1:sx + (ci & 1), ci >> 1 & 1:sy + (ci >> 1 & 1), ci >> 2:sz + (ci >> 2)]
+                for ci in range(8)], 3)
+        fade = lambda t: t * t * t * (t * (t * numpy.float32(6.0) - numpy.float32(15.0)) + numpy.float32(10.0))
+        fade_d = lambda t: numpy.float32(30.0) * (t * (numpy.float32(1.0) - t)) ** 2
+        lerp = lambda al, ah, bl, bh, ul, uh: (numpy.minimum(al + (bl - al) * ul, al + (bl - al) * uh),
+            numpy.maximum(ah + (bh - ah) * ul, ah + (bh - ah) * uh))
+        best_lo, best_hi = numpy.full(len(idx), numpy.inf, 'f'), numpy.full(len(idx), -numpy.inf, 'f')
+        for start in range(0, len(idx), 8192):
+            end = min(start + 8192, len(idx))
+            lo_c, hi_c, c0_c, c1_c = lo_e[start:end], hi_e[start:end], c0_e[start:end], c1_e[start:end]
+            blo, bhi = best_lo[start:end], best_hi[start:end]
+            for mask in range(8):
+                ox, oy, oz = mask & 1, mask >> 1 & 1, mask >> 2
+                if mask == 0: sub, ix, iy, iz = slice(None), c0_c[:, 0], c0_c[:, 1], c0_c[:, 2]
+                else:
+                    sub = numpy.flatnonzero((c0_c[:, 0] + ox <= c1_c[:, 0]) & (c0_c[:, 1] + oy <= c1_c[:, 1])
+                        & (c0_c[:, 2] + oz <= c1_c[:, 2]))
+                    if not len(sub): continue
+                    ix, iy, iz = c0_c[sub, 0] + ox, c0_c[sub, 1] + oy, c0_c[sub, 2] + oz
+                base = numpy.column_stack((ix, iy, iz))
+                a = numpy.clip((lo_c[sub] - base).astype('f') - numpy.float32(1e-6), 0.0, 1.0)
+                b = numpy.clip((hi_c[sub] - base).astype('f') + numpy.float32(1e-6), 0.0, 1.0)
+                gv = cube_gv[ix - gmin[0], iy - gmin[1], iz - gmin[2]] if use_lut else numpy.stack([PERLIN3_GRAD[
+                    jenkins3(ix + (ci & 1), iy + (ci >> 1 & 1), iz + (ci >> 2)) & numpy.uint32(15)] for ci in range(8)], 1)
+                c, hw, ul, uh = numpy.float32(0.5) * (a + b), numpy.float32(0.5) * (b - a), fade(a), fade(b)
+                gc = numpy.sum(gv * (c[:, None, :] - PERLIN3_CORNERS), -1)
+                gr = numpy.sum(numpy.abs(gv) * hw[:, None, :], -1)
+                def trilerp(vl, vh):
+                    x00 = lerp(vl[:, 0], vh[:, 0], vl[:, 1], vh[:, 1], ul[:, 0], uh[:, 0])
+                    x10 = lerp(vl[:, 2], vh[:, 2], vl[:, 3], vh[:, 3], ul[:, 0], uh[:, 0])
+                    x01 = lerp(vl[:, 4], vh[:, 4], vl[:, 5], vh[:, 5], ul[:, 0], uh[:, 0])
+                    x11 = lerp(vl[:, 6], vh[:, 6], vl[:, 7], vh[:, 7], ul[:, 0], uh[:, 0])
+                    return lerp(*lerp(*x00, *x10, ul[:, 1], uh[:, 1]), *lerp(*x01, *x11, ul[:, 1], uh[:, 1]),
+                        ul[:, 2], uh[:, 2])
+                lo1, hi1 = trilerp(gc - gr, gc + gr)
+                fd_l = numpy.minimum(fade_d(a), fade_d(b))
+                fd_h = numpy.where((a <= 0.5) & (b >= 0.5), numpy.float32(1.875), numpy.maximum(fade_d(a), fade_d(b)))
+                p_lo_b, p_hi_b, slack = numpy.empty_like(a), numpy.empty_like(a), numpy.zeros(len(a), 'f')
+                for k, (i0, i1, o1, o2) in enumerate(PERLIN3_PAIRS):
+                    t1l, t1h = trilerp(gv[:, :, k], gv[:, :, k])
+                    dc, dr = gc[:, i1] - gc[:, i0], numpy.sum(numpy.abs(gv[:, i1, :] - gv[:, i0, :]) * hw[:, None, :], -1)
+                    b0 = lerp(dc[:, 0] - dr[:, 0], dc[:, 0] + dr[:, 0], dc[:, 1] - dr[:, 1], dc[:, 1] + dr[:, 1],
+                        ul[:, o1], uh[:, o1])
+                    b1 = lerp(dc[:, 2] - dr[:, 2], dc[:, 2] + dr[:, 2], dc[:, 3] - dr[:, 3], dc[:, 3] + dr[:, 3],
+                        ul[:, o1], uh[:, o1])
+                    bl, bh = lerp(*b0, *b1, ul[:, o2], uh[:, o2])
+                    fl, fh = fd_l[:, k], fd_h[:, k]
+                    p0, p1, p2, p3 = bl * fl, bl * fh, bh * fl, bh * fh
+                    lk = t1l + numpy.minimum(numpy.minimum(p0, p1), numpy.minimum(p2, p3))
+                    uk = t1h + numpy.maximum(numpy.maximum(p0, p1), numpy.maximum(p2, p3))
+                    ak, bk = a[:, k], b[:, k]
+                    both = (lk < 0.0) & (uk > 0.0)
+                    denom = numpy.where(both, uk - lk, numpy.float32(1.0))
+                    p_lo_b[:, k] = numpy.where(lk >= 0.0, ak, numpy.where(uk <= 0.0, bk, (uk * ak - lk * bk) / denom))
+                    p_hi_b[:, k] = numpy.where(lk >= 0.0, bk, numpy.where(uk <= 0.0, ak, (uk * bk - lk * ak) / denom))
+                    slack += numpy.where(both, (-lk * uk / denom) * (bk - ak), numpy.float32(0.0))
+                def eval_s(p):
+                    g, u = numpy.sum(gv * (p[:, None, :] - PERLIN3_CORNERS), -1), fade(p)
+                    x00, x10 = g[:, 0] + (g[:, 1] - g[:, 0]) * u[:, 0], g[:, 2] + (g[:, 3] - g[:, 2]) * u[:, 0]
+                    x01, x11 = g[:, 4] + (g[:, 5] - g[:, 4]) * u[:, 0], g[:, 6] + (g[:, 7] - g[:, 6]) * u[:, 0]
+                    y0 = x00 + (x10 - x00) * u[:, 1]
+                    return y0 + (x01 + (x11 - x01) * u[:, 1] - y0) * u[:, 2]
+                lo1, hi1 = numpy.maximum(lo1, eval_s(p_lo_b) - slack), numpy.minimum(hi1, eval_s(p_hi_b) + slack)
+                blo[sub] = numpy.minimum(blo[sub], numpy.float32(0.9820) * lo1 - numpy.float32(1e-4))
+                bhi[sub] = numpy.maximum(bhi[sub], numpy.float32(0.9820) * hi1 + numpy.float32(1e-4))
+        out_lo[idx], out_hi[idx] = numpy.maximum(best_lo.astype('d'), -1.018), numpy.minimum(best_hi.astype('d'), 1.018)
+    out_lo, out_hi = out_lo.reshape(shape), out_hi.reshape(shape)
+    if upsample:
+        out_lo = out_lo.repeat(2, 0).repeat(2, 1).repeat(2, 2)
+        out_hi = out_hi.repeat(2, 0).repeat(2, 1).repeat(2, 2)
+    return out_lo, out_hi
+def fbm3_bounds(p_lo, p_hi, params, kind):  # Exact low-octave + conservative tail bound for 3D Perlin fBm
+    detail, roughness, lacunarity = min(max(float(params[0]), 0.0), 15.0), max(float(params[1]), 0.0), float(params[2])
+    octaves, rmd = int(detail), detail - math.floor(detail)
+    sum_lo, sum_hi = numpy.zeros(p_lo.shape[:-1]), numpy.zeros(p_lo.shape[:-1])
+    scale, amp, maxamp = 1.0, 1.0, 0.0
+    for i in range(octaves + 1):
+        if i < PERLIN3_OCTAVES and scale != 0.0 and amp != 0.0:
+            olo, ohi = perlin3_octave_bounds(numpy.minimum(p_lo * scale, p_hi * scale),
+                numpy.maximum(p_lo * scale, p_hi * scale))
+        else: olo, ohi = -1.018, 1.018
+        sum_lo += olo * amp; sum_hi += ohi * amp; maxamp += amp; amp *= roughness; scale *= lacunarity
+    w_lo, w_hi = (0.5 * sum_lo / maxamp + 0.5, 0.5 * sum_hi / maxamp + 0.5) if kind == 0 else (sum_lo, sum_hi)
+    if rmd != 0.0:
+        n_lo, n_hi = (0.5 * (sum_lo - 1.018 * amp) / (maxamp + amp) + 0.5, 0.5 * (sum_hi + 1.018 * amp)
+            / (maxamp + amp) + 0.5) if kind == 0 else (sum_lo - 1.018 * amp, sum_hi + 1.018 * amp)
+        w_lo, w_hi = w_lo * (1.0 - rmd) + n_lo * rmd, w_hi * (1.0 - rmd) + n_hi * rmd
+    margin = 2.0 ** -15 * (1.0 if kind == 0 else maxamp + (amp if rmd != 0.0 else 0.0))
+    return w_lo - margin, w_hi + margin
+
 @numpy.errstate(all='ignore')
 def bounds(expression, boxes, memo):
     if not isinstance(expression, tuple):
@@ -1155,7 +1284,13 @@ def bounds(expression, boxes, memo):
             amplitudes = sum(roughness ** k for k in range(octaves))
             return (-math.inf, math.inf) if bound is None or kind > 1 else (0.5 - bound / 2, 0.5 + bound / 2) \
                 if kind == 0 else (-bound * amplitudes, bound * amplitudes)
-        if parts[0][1].ndim == 1 and parts[1][0].ndim == 1 and parts[1][1].ndim == 1:
+        if ('CELL' in boxes and dims == 3 and parts[0][0].ndim == 1 and parts[0][1].ndim == 1
+                and (parts[0][0] == parts[0][1]).all() and parts[1][0].ndim == 1 and parts[1][1].ndim == 1
+                and parts[1][0][2] == parts[1][1][2] and int(parts[1][1][2]) in (0, 1)):
+            p_lo, p_hi = numpy.broadcast_arrays(*bounds(operands[0], boxes, memo))
+            lo_n, hi_n = fbm3_bounds(p_lo, p_hi, parts[0][1], int(parts[1][1][2]))
+            box = numpy.repeat(lo_n[..., None], 3, -1), numpy.repeat(hi_n[..., None], 3, -1)
+        elif parts[0][1].ndim == 1 and parts[1][0].ndim == 1 and parts[1][1].ndim == 1:
             lo_r, hi_r = ranged(parts[0][1], parts[1][0], parts[1][1])
             box = numpy.full(3, lo_r), numpy.full(3, hi_r)
         else:
