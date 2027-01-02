@@ -1295,6 +1295,17 @@ def holds_bound(new, piped):
     return kind == most if min(kind, most) <= 0 else most <= BOUND_SLACK * kind and kind <= most and \
         len(cells) == len(walls) and (cells <= walls).all()
 
+def same_majorant(new, piped):  # Whether new bound fits in place of piped's sign class and majorant cell buffer
+    (kind, cells), (most, walls) = new, piped
+    return (kind > 0) == (most > 0) and (kind == 0) == (most == 0) and (cells is None) == (walls is None) \
+        and (cells is None or len(cells) == len(walls))
+
+def same_grids(new_map, old_map, textures, replaced=(), values=False):  # Whether grids fit in place (and match values)
+    return old_map is not None and new_map.keys() == old_map.keys() and all(len(new_map[k]) == len(old_map[k])
+        and all((old_g in textures or old_g in replaced) and -(-len(new_g.values) // 8) == -(-len(old_g.values) // 8)
+        and (not values or new_g.size == old_g.size and numpy.array_equal(new_g.values, old_g.values))
+        for old_g, new_g in zip(old_map[k], new_map[k])) for k in old_map)
+
 # The box a world's fog of an extinction fills about the scene's, low to high: of the ends of rays out of that, along
 # each axis, a little aside of it, as a fog may vary by height, and over the sphere, whose steps each are a tenth longer
 # than the last, the fog of one the middle of its bounds there
@@ -4457,6 +4468,7 @@ class Flex(bpy.types.RenderEngine):
         self.varying = set()  # Of those, the ones whose volume varies: their bounds, made where they are, made anew
         self.nests = {}  # Of each volume object, the names of those whose media its rows hold too
         self.limits = {}  # Of each volume, what its bound hangs on and that as piped, which a value may move
+        self.texspaces = {}  # Of each volume, its texture space center and half-extents as last piped
         self.alone = set()  # Of those, the volumes alone, which the camera's second slot may start in
         self.parents = {}  # Of each volume, the innermost larger one of its kind holding it
         self.stood = set(), {}  # Raw volumes alone by material and each volume's box center, size and mask
@@ -5144,6 +5156,7 @@ class Flex(bpy.types.RenderEngine):
         # their boxes' centers and whether volume objects; their rows, which a linked duplicate or strands don't pipe
         varying = set()  # Those whose volume varies, bounded inside where they are: moved, exported anew
         limits = {}  # Of each volume, the slots filling it, its boxes, whether it stands alone and its bound as piped
+        texspaces, rebounded = {}, {}  # Each volume's texture space; stationary volumes rebounded in place in shaded
         gridded = {}  # Of each of a gas domain or volume object, its grids read, by name
         # For the mark of fog that samples the sky: the volumes and media, the clear sheets that pass no shadow ray and
         # their meshes, and whether any object passes one that it stops for a path's ray: by casting no shadow or by its
@@ -5409,8 +5422,12 @@ class Flex(bpy.types.RenderEngine):
                 if i in self.limits and any(stale(slot.material) for x in (ob, *(clouds[k][0] for k in outer))
                         for slot in x.material_slots):
                     filled, boxes, alone, piped = self.limits[i]
-                    held_bound = holds_bound(bounded([slotted(ob)[k].material for k in filled], boxes,
-                        instance.matrix_world, alone, int(piped[1][6]) if piped[1] is not None else None), piped)
+                    now_bound = bounded([slotted(ob)[k].material for k in filled], boxes, instance.matrix_world,
+                        alone, int(piped[1][6]) if piped[1] is not None else None)
+                    held_bound = holds_bound(now_bound, piped)
+                    if not held_bound and same_majorant(now_bound, piped) and i in self.texspaces:
+                        limits[i], rebounded[i], held_bound = (filled, boxes, alone, now_bound), (self.texspaces[i],
+                            now_bound), True
                 current.clear(), GRIDS.clear()
                 if not held_bound: return self.start(depsgraph, keeping, frame)
                 continue
@@ -5695,9 +5712,11 @@ class Flex(bpy.types.RenderEngine):
                 filled = [k for k in sorted(set(index.tolist())) if k < len(slotted(ob))
                     and (slotted(ob)[k].material or ob.type == 'VOLUME')]
                 filling = [slotted(ob)[k].material for k in filled]
-                kind, cells = bounded(filling, boxes, instance.matrix_world, all(alone))
-                limits[i] = filled, boxes, all(alone), (kind, cells)
-                media = (*space[0], *space[1]), kind
+                prev = self.limits.get(i) if moved else None
+                kind, cells = bounded(filling, boxes, instance.matrix_world, all(alone),
+                    int(prev[3][1][6]) if prev and prev[3][1] is not None else None)
+                limits[i], texspaces[i] = (filled, boxes, all(alone), (kind, cells)), (*space[0], *space[1])
+                media = texspaces[i], kind
                 if cells is not None: media = *media, sum(map(len, majorants))
                 if cells is not None: majorants.append(cells)
                 if kind: varying.add(i)
@@ -5755,17 +5774,34 @@ class Flex(bpy.types.RenderEngine):
             record(i, types.SimpleNamespace(is_instance=False, matrix_world=Matrix.Identity(4)), ob, entry, media)
         # Update on stdin: slot count; per slot its first triangle and triangle count, then its arrays as in a scene, its
         # object's info and its transform's rows and adjugate; then the lamps moved: their count, each its number, rows
-        def pipe(moves):
-            self.volumes.update(volumes), self.limits.update(limits)
+        def pipe(moves, bounds=()):
+            self.volumes.update(volumes), self.limits.update(limits), self.texspaces.update(texspaces)
             faced = [k for k, slot in enumerate(slots) if slot[1]]  # One without triangles has the next one's number
             self.requests.writelines((struct.pack('<2I', UPDATE, len(faced)), *(array for k in faced for array in (
                 struct.pack('<2I', self.slots[slots[k][0]][0], len(columns[0][k + 1])),
                 *(column[k + 1].astype('f') for column in columns[:8]), instances[k][3][21:40].astype('f'),
                 instances[k][3][:21].astype('f'))), struct.pack('<I', len(moves)),
-                *(struct.pack('<I', j) + numpy.array(rows, 'f').tobytes() for j, rows in moves.items())))
+                *(struct.pack('<I', j) + numpy.array(rows, 'f').tobytes() for j, rows in moves.items()),
+                struct.pack('<I', len(bounds)), *(part for i, space, (kind, cells) in bounds for part in (
+                struct.pack('<I7fI', self.slots[i][0], *space, kind, 0 if cells is None else len(cells)),
+                *([] if cells is None else [cells.astype('f')])))))
         if moved:
-            # No update carries a bound: anew where one is due, or was piped, as of a fog whose glow goes out as it moves
-            if varying or self.varying & {i for i, *_ in slots} or not all(self.slots.get(i, ())[1:] == (count, key)
+            # Majorants update in place while sign class and cell count stay the same; anything else exports anew
+            moved_ids = {i for i, *_ in slots}
+            nested_ids = {k for slot, (host, outer, *_) in self.nests.items() for k in (slot, host, *outer)}
+            if moved_ids & nested_ids: return self.start(depsgraph, keeping, frame)
+            if bpy.data.volumes and volumes:
+                vol_obs = [(i, ob, x.matrix_world.copy()) for i, x in enumerate(depsgraph.object_instances)
+                    if (ob := x.object).type == 'VOLUME' and not hidden(x, ob) and x.matrix_world.determinant()]
+                if len(vol_obs) > 1 and any(k in moved_ids for k, *_ in vol_obs) and any(len(comp) > 1 and any(
+                        b[0] in moved_ids for b in comp) for comp in overlap_groups([sphered(k, mat,
+                        filled_box(ob, now, lattices)) for k, ob, mat in vol_obs])):
+                    return self.start(depsgraph, keeping, frame)
+            changed_vols = varying | (self.varying & moved_ids) | {i for i in limits
+                if limits[i][3][1] is not None}
+            if not all(i in self.limits and i in limits and same_majorant(limits[i][3], self.limits[i][3])
+                    for i in changed_vols) or not all(same_grids(new_map, self.gridded.get(i), self.shape[2],
+                    values=True) for i, new_map in gridded.items()) or not all(self.slots.get(i, ())[1:] == (count, key)
                     for i, count, key in slots) or holds and not all(map(numpy.array_equal, extents[2:],
                     self.held[2:])):  # Or the world's box is another
                 return self.start(depsgraph, keeping, frame)
@@ -5776,7 +5812,8 @@ class Flex(bpy.types.RenderEngine):
                     return self.start(depsgraph, keeping, frame)
                 self.stood = stood
             moves = {self.named.index(key): lights[4 * k:4 * k + 4] for k, key in enumerate(named)}  # By number
-            pipe(moves)
+            pipe(moves, [(i, texspaces[i], limits[i][3]) for i in limits if limits[i][3][0] != 0
+                or limits[i][3][1] is not None])
             for j, rows in moves.items(): self.lights[4 * j:4 * j + 4] = rows
             self.visible, self.held = visible, extents
             if not self.meshed[3] and (fogs or sheets):  # The mark of fog that samples the sky, which steps hold
@@ -5787,7 +5824,6 @@ class Flex(bpy.types.RenderEngine):
             if retags or swung: self.start(telling(depsgraph, [*retags, *swung]), keeping, frame)
             return
         if shaded and lights != self.lights: return self.start(depsgraph, keeping, frame)  # Lights anew
-        if resized: pipe({})
         surface = endless(output.inputs['Surface']) if output else BLACK
         # The grid the world bakes over: its largest Environment Texture's, else 1024 x 512; none where its emission is
         # the same every way or its light is not sampled
@@ -5925,6 +5961,7 @@ class Flex(bpy.types.RenderEngine):
                 for key, entry in textures.items() if again and isinstance(key, tuple) and entry[2] >> 30 & 1
                 for data in [anew(key)]] + [
                 (first | 1 << 31, len(tiles) // 4, [tiles]) for first, tiles in tilings.items() if again]
+            if resized or rebounded: pipe({}, [(i, space, bound) for i, (space, bound) in rebounded.items()])
             self.requests.writelines((struct.pack('<2I', STEPS, len(ops)), numpy.array(ops, 'I'), *(part for first,
                 width, data in tables for part in (struct.pack('<2I', first, width), *data)), struct.pack('<2I', 0, 0),
                 numpy.array([*hints.items(), (2 ** 32 - 1, 0)], 'u4, f4'), struct.pack('<I', len(reruns)),
@@ -5936,6 +5973,7 @@ class Flex(bpy.types.RenderEngine):
         firsts = numpy.cumsum([0] + [count for _, count, _ in slots])
         self.slots = {i: (int(first), count, key) for (i, count, key), first in zip(slots, firsts)}
         self.volumes, self.varying, self.gridded, self.limits, self.nests = volumes, varying, gridded, limits, nests
+        self.texspaces = texspaces
         self.box = len(slots) - 1 if box else 2 ** 32 - 1
         # A mesh's volume alone holding another volume bounds that one's medium (water around glass): no longer alone
         index = {i: k for k, (i, *_) in enumerate(slots)}
@@ -6247,7 +6285,7 @@ class Flex(bpy.types.RenderEngine):
         if asked and lookahead and self.following <= scene.frame_end:
             ahead = Ahead(**vars(self))
             ahead.requests, ahead.volumes = io.BytesIO(), self.volumes.copy()
-            ahead.lights, ahead.limits = self.lights.copy(), self.limits.copy()
+            ahead.lights, ahead.limits, ahead.texspaces = self.lights.copy(), self.limits.copy(), self.texspaces.copy()
             ahead.meshed = (*self.meshed[:4], *(part.copy() for part in self.meshed[4:]))
             ahead.shape = (*self.shape[:2], self.shape[2].copy())
             ahead.lattices = self.lattices.copy()
