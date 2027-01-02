@@ -168,7 +168,7 @@ inline std::string nativeProgram(const std::vector<Op>& ops, unsigned start, boo
 
 constexpr unsigned ROLE_SURFACE = 1, ROLE_EMISSION = 2, ROLE_VOLUME = 4, ROLE_WORLD = 8;
 // Which hot call sites may invoke each program start: surfaces, triangle lights, varying/alone volumes, or world/lamps;
-// of steps that change by frame, or a volume alone, nested now or not, the volumes' too, so that no frame asks another
+// dynamic programs join volumes only on volume-filling instances, volume parents, or materials carrying volume flags
 inline std::vector<unsigned char> programRoles(const std::vector<Op>& ops, const std::vector<Material>& materials,
     const std::vector<Instance>& instances, unsigned count, size_t rows) {
     std::vector<unsigned char> roles(rows, 0), dynamic(rows + 1, 0); // Whether a step from there to its end is
@@ -178,12 +178,14 @@ inline std::vector<unsigned char> programRoles(const std::vector<Op>& ops, const
         if (m.program < rows) roles[m.program] |= ROLE_SURFACE;
         if (m.emission < rows && (m.emitted > 0 || m.emission != m.program || dynamic[m.emission]))
             roles[m.emission] |= ROLE_EMISSION;
-        if (m.program < rows && (m.opaque & (24 | VOLUME_ONLY) || dynamic[m.program])) roles[m.program] |= ROLE_VOLUME;
+        if (m.program < rows && (m.opaque & (24 | VOLUME_ONLY))) roles[m.program] |= ROLE_VOLUME;
     }
     for (const Instance& inst : instances) {
-        if (inst.world != LAMPS && inst.majorant != 0)
-            for (unsigned j = 0; j < inst.count && inst.key + j < materials.size(); ++j)
-                if (materials[inst.key + j].program < rows) roles[materials[inst.key + j].program] |= ROLE_VOLUME;
+        if (inst.world != LAMPS && (inst.majorant != 0 || inst.world == 1))
+            for (unsigned j = 0; j < inst.count && inst.key + j < materials.size(); ++j) {
+                const unsigned p = materials[inst.key + j].program;
+                if (p < rows && (inst.majorant != 0 || dynamic[p])) roles[p] |= ROLE_VOLUME;
+            }
         if (inst.parent != NONE && inst.parent < materials.size() && materials[inst.parent].program < rows)
             roles[materials[inst.parent].program] |= ROLE_VOLUME;
     }
