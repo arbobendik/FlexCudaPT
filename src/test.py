@@ -2082,8 +2082,8 @@ slot = next(i for i, item in enumerate(depsgraph.object_instances)
     if item.is_instance and item.object.original == member)
 exporter.requests = io.BytesIO()  # Its transform where it is, as an update pipes it
 Viewport.engine.start(exporter, updated(depsgraph, instance))
-# Its transform's 12 rows, before its 9 adjugate floats and the update's last word, the moved lamps' count (none)
-ROWS = slice(-21 - 1, -9 - 1)
+# Its transform's 12 rows, before its 9 adjugate floats and the update's trailing counts (lamps, bounds: none)
+ROWS = slice(-21 - 2, -9 - 2)
 before = numpy.frombuffer(exporter.requests.getvalue(), 'f')[ROWS].copy()
 instance.location.x = 1
 bpy.context.view_layer.update()
@@ -3461,8 +3461,8 @@ for frame in (1, 2): grids.frame_set(frame)
 viewed = kept()
 for number, (title, kind, change) in enumerate((('beside', flex.STEPS, put(rough)), ('its glow', flex.SCENE, put(
         dense.inputs['Anisotropy'])), ('beside again', flex.STEPS, put(rough)), ('frame', flex.SCENE, 3), ('beside it',
-        flex.STEPS, put(rough)), ('moved', flex.SCENE, lambda x: setattr(played.location, 'z', x)), ('beside them',
-        flex.STEPS, put(rough)), ('the tank moved', flex.SCENE, lambda x: setattr(tank.location, 'z', x)), (
+        flex.STEPS, put(rough)), ('moved', flex.UPDATE, lambda x: setattr(played.location, 'z', x)), ('beside them',
+        flex.STEPS, put(rough)), ('the tank moved', flex.UPDATE, lambda x: setattr(tank.location, 'z', x)), (
         'beside both', flex.STEPS, put(rough)), ('another gas', flex.SCENE, lambda _: setattr(gas, 'time_scale', 2)), (
         'beside that', flex.STEPS, put(rough)), ('its source', flex.SCENE, lambda _: setattr(flow, 'density', 0.5)), (
         'beside this', flex.STEPS, put(rough)), ('another grid', flex.SCENE, lambda _: setattr(
@@ -7382,9 +7382,9 @@ for ob, count in ((cube, 0), (lamp, 2)):
     bpy.context.view_layer.update()
     exporter.start(updated(depsgraph, ob))
     piped, fresh = exporter.requests.getvalue(), suns(exported(depsgraph))
-    moves = [*struct.iter_unpack('<I16f', piped[len(piped) - 68 * count:])]
+    moves = [*struct.iter_unpack('<I16f', piped[len(piped) - 68 * count - 4:-4])]
     assert struct.unpack_from('<I', piped)[0] == flex.UPDATE and struct.unpack_from('<I', piped, len(piped) - 68 * count
-        - 4)[0] == count == len({k for k, *_ in moves}), ('beside a sky sun, moved', ob.name)
+        - 8)[0] == count == len({k for k, *_ in moves}), ('beside a sky sun, moved', ob.name)
     assert all(numpy.allclose(rows, [x for row in fresh[k] for x in row], rtol=1e-5) for k, *rows in moves), (
         'lamps beside a sky sun', ob.name, moves)
 exporter.requests, sky.sun_elevation = io.BytesIO(), 0.9
@@ -13822,7 +13822,7 @@ assert piped(material)[:4] == struct.pack('<I', flex.STEPS), 'kept color as last
 bare = add(bpy.data.meshes.new('looks bare'), (0, 0, 0))
 piped(bare)
 bare.location.z = 5
-assert piped(bare, moved=True) == struct.pack('<3I', flex.UPDATE, 0, 0), 'kept bare'
+assert piped(bare, moved=True) == struct.pack('<4I', flex.UPDATE, 0, 0, 0), 'kept bare'
 
 # An area lamp scaled spreads its watts over its new area, a radiance its program holds: its rows, then the steps, while
 # one that moved or turned alone pipes its rows; as the exporter itself pipes the steps, by a start of their own
@@ -14346,7 +14346,7 @@ def fog_changed():
     def moved():  # The box's twelve triangles, 67 floats each, and its info and rows, no lamps, then the steps
         piped, due = sent(), walls(exported())
         box = numpy.frombuffer(piped, 'f', 108, 16).reshape(-1, 3)
-        return piped[:8] == struct.pack('<2I', flex.UPDATE, 1) and piped[3396:3400] == struct.pack('<I', flex.STEPS) \
+        return piped[:8] == struct.pack('<2I', flex.UPDATE, 1) and piped[3400:3404] == struct.pack('<I', flex.STEPS) \
             and walls(exporter) == due and numpy.allclose([*box.max(0), *-box.min(0)], due)
     depths = lambda: density.default_value / 32 * walls(exporter)[0]
     assert 1 <= depths() < 1.5, ('fog as exported', depths())
@@ -14459,9 +14459,10 @@ def fog_bounds():
         exporter = exported(depsgraph := bpy.context.evaluated_depsgraph_get())
         exporter.start = lambda *given: Viewport.engine.start(exporter, *given)
         ob, plain, gray = scene.collection.objects['bound ' + name], name == 'plain', name == 'gray'
-        for socket, given, kind in ((value, 7, gray), (value, 8.5, not plain), (value, 3, gray), (value, 1.5,
-                not plain), (ob, 2, flex.UPDATE if plain else True), (value, 1.4, gray), (glow, 0.4,
-                name in ('plain', 'grid', 'gas')), (glow, 0.3, False)):
+        for socket, given, kind in ((value, 7, flex.UPDATE if gray else False), (value, 8.5, flex.UPDATE if not plain
+                else False), (value, 3, flex.UPDATE if gray else False), (value, 1.5, flex.UPDATE if not plain else
+                False), (ob, 2, True if name == 'grid' else flex.UPDATE), (value, 1.4, flex.UPDATE if gray else False),
+                (glow, 0.4, True if plain else flex.UPDATE if name in ('grid', 'gas') else False), (glow, 0.3, False)):
             if socket == ob and name == 'gas': continue  # Which would begin its simulation again
             if socket == ob: ob.location.x, ob.scale = 3, (given,) * 3
             else: socket.default_value = given
@@ -14487,7 +14488,9 @@ def fog_bounds():
         told = updated(depsgraph, ob)
         told.updates += updated(depsgraph, material, is_updated_transform=False, is_updated_shading=True).updates
         exporter.start(told)
-        assert exporter.requests.getvalue() == exported().requests.getvalue(), ('fog moved as its glow ends', name)
+        sent = exporter.requests.getvalue()
+        assert (sent[:4] == struct.pack('<I', flex.UPDATE) if name in ('noise', 'grid') else sent
+            == exported().requests.getvalue()), ('fog moved as its glow ends', name)
 fog_bounds()
 
 # White balls one in the other, half translucent and half transparent, under a white sky send on all they get: 1. Every
@@ -15050,9 +15053,9 @@ def fog_sky_changed():
         bpy.context.view_layer.update()
         exporter.start(updated(depsgraph, cover, is_updated_transform=True))
         piped, exporter.requests = exporter.requests.getvalue(), io.BytesIO()
-        exporter.requests.write(piped[180:])  # Past the update: a slot of no triangles, its info and rows, no lamps
+        exporter.requests.write(piped[184:])  # Past the update: a slot of no triangles, its info and rows, no lamps/bounds
         assert piped[:8] == struct.pack('<2I', flex.UPDATE, 1) and marked(exported())[1] == (off > 0) and (len(piped)
-            > 180 and marked(exporter) == (True, off > 0) if turned else len(piped) == 180), ('fog sky moved', off,
+            > 184 and marked(exporter) == (True, off > 0) if turned else len(piped) == 184), ('fog sky moved', off,
             len(piped))
     scene, bpy.context.window.scene = shown, kept
 fog_sky_changed()

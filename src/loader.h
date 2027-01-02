@@ -1086,7 +1086,23 @@ inline void updateScene(OptixDeviceContext context, Scene& scene, Loaded& loaded
         const OptixAabb box = lampBox(&loaded.lamps[4 * j].x); // Its box, refit with the rest
         CHECK(cuMemcpyHtoD(loaded.bounds + (loaded.instances.back().first + j) * sizeof(OptixAabb), &box, sizeof(box)));
     }
-    offFaces(scene, loaded);
-    scene.handle = buildScene(context, scene.vertices, loaded.instances, loaded.meshes, OPTIX_BUILD_OPERATION_UPDATE,
-        loaded.top, loaded);
+    unsigned bounds; // Varying/lone volumes' bounds and majorant cells, updated in place
+    receive(&bounds, sizeof(bounds), 1);
+    for (unsigned k = 0; k < bounds; ++k) {
+        unsigned first, cells;
+        receive(&first, sizeof(first), 1);
+        const auto instance = std::upper_bound(loaded.instances.begin(), loaded.instances.end(), first,
+            [](unsigned key, const Instance& instance) { return key < instance.key; }) - loaded.instances.begin() - 1;
+        Instance& entry = loaded.instances[instance];
+        receive(entry.texspace, sizeof(float), 6);
+        receive(&entry.majorant, sizeof(float), 1);
+        receive(&cells, sizeof(cells), 1);
+        CHECK(cuMemcpyHtoD((CUdeviceptr)&scene.instances[instance], &entry, sizeof(Instance)));
+        if (cells) update(scene.cells, entry.cells, cells, std::vector<float>(cells).data());
+    }
+    if (ranges || lamps) {
+        offFaces(scene, loaded);
+        scene.handle = buildScene(context, scene.vertices, loaded.instances, loaded.meshes, OPTIX_BUILD_OPERATION_UPDATE,
+            loaded.top, loaded);
+    }
 }
