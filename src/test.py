@@ -881,12 +881,15 @@ for gate.cycles.is_portal, due in ((True, ['uv maps lamp']), (False, ['gate', 'u
     gate.update_tag()
     assert sorted(name for name, *_ in exported().named) == due, ('portal', gate.cycles.is_portal)
 bpy.context.window.scene = scene
-# A grid read in a majorant cell past its active box reads its nearest face's voxels, as the renderer extends its faces:
-# a ramp of 4 voxels 1 to 4 along x at the generated point, over the cell [1.5, 2] past it, at most the last voxel's 4
+# A grid read in a majorant cell past its active box reads 0 strictly outside and its boundary voxel where straddling
+# a face: a ramp of 4 voxels 1 to 4 along x reads 0 over [1.5, 2] and at most 4 (with 0) over [0.875, 1.125]
 ramped = module['Grid'](numpy.arange(1, 5, dtype='f'), [4, 1, 1], ('GENERATED',))
 box = module['bounds'](('GRID', ('GENERATED',), ramped), {'GENERATED': (numpy.full(3, 1.5), numpy.full(3, 2.0)),
     'CELL': True}, {})
-assert box[1][0] == 4, ('grid cell past its box', box)
+assert box[0][0] == 0 and box[1][0] == 0, ('grid cell strictly past its box', box)
+face = module['bounds'](('GRID', ('GENERATED',), ramped), {'GENERATED': (numpy.array([0.875, 0.2, 0.2]),
+    numpy.array([1.125, 0.8, 0.8])), 'CELL': True}, {})
+assert face[0][0] == 0 and face[1][0] == 4, ('grid cell straddling face', face)
 # Volumes under an Add or Mix Shader absorb and scatter what each does per unit length, summed or by its share, their
 # asymmetries weighed by what each scatters: absorption beside scattering, two scatterers, gray and coloured, of like
 # and other densities
@@ -16286,4 +16289,41 @@ def vdb_sequence_update():
     assert struct.unpack_from('<I', gex.requests.getvalue())[0] == flex.SCENE, 'gas playback must update voxels'
     scene, bpy.context.window.scene = shown, kept
 vdb_sequence_update()
+
+# Tightened NOISE bounds and exact trilinear GRID bounds never under-bound GPU evaluation; separable reduction matches
+# the per-row loop bit-for-bit across interior, face-straddling, and strictly-outside cells
+def majorant_tight_bounds():
+    # 1. Exact 3D NOISE supremum check (fade-weighted cube-edge gradients) <= bounds()['NOISE']
+    lo, hi = flex.bounds(('NOISE', ('POSITION',), numpy.array([5.0, 0.5, 2.0]), numpy.array([0.0, 0.0, 0.0]),
+        numpy.array([0.0, 3.0, 0.0])), {'POSITION': (numpy.zeros(3), numpy.ones(3))}, {})
+    assert lo[0] <= -0.009 and hi[0] >= 1.009 and hi[0] < 1.02, ('tight 3D noise bound', lo, hi)
+    # 2. Exact trilinear GRID footprint vs float32 op_GRID across interior, boundary, and exterior cells
+    rng = numpy.random.default_rng(123)
+    size = numpy.array([10, 8, 6])
+    vals = rng.uniform(0.0, 2.0, size[::-1]).astype('f')
+    g = flex.Grid(vals.ravel(), size.tolist(), ('GENERATED',))
+    n = 8
+    at = numpy.indices((n, n, n))[::-1].reshape(3, -1).T
+    g_lo, g_hi = -0.25 + 1.5 * at / n, -0.25 + 1.5 * (at + 1) / n
+    b_lo, b_hi = flex.bounds(('GRID', ('GENERATED',), g), {'GENERATED': (g_lo, g_hi), 'CELL': True}, {})
+    # Compare separable result against single-cell per-row evaluation and random float32 trilinear samples
+    for idx in (0, 7, 291, 511):
+        s_lo, s_hi = flex.bounds(('GRID', ('GENERATED',), g), {'GENERATED': (g_lo[idx], g_hi[idx]), 'CELL': True}, {})
+        assert numpy.array_equal(b_lo[idx], s_lo) and numpy.array_equal(b_hi[idx], s_hi), ('separable mismatch', idx)
+    pts = (g_lo[:, None, :] + rng.random((n ** 3, 16, 3)) * (g_hi - g_lo)[:, None, :]).astype('f')
+    p = pts * size.astype('f') - numpy.float32(0.5)
+    fl = numpy.floor(p).astype(int)
+    f = p - fl.astype('f')
+    sampled = numpy.zeros(pts.shape[:2], 'f')
+    for m in range(8):
+        dx, dy, dz = m & 1, m >> 1 & 1, m >> 2
+        ix, iy, iz = fl[..., 0] + dx, fl[..., 1] + dy, fl[..., 2] + dz
+        ok = (ix >= 0) & (ix < size[0]) & (iy >= 0) & (iy < size[1]) & (iz >= 0) & (iz < size[2])
+        wx = (f[..., 0] if dx else 1 - f[..., 0]) * (f[..., 1] if dy else 1 - f[..., 1]) * (f[..., 2] if dz else 1 - f[..., 2])
+        sampled += numpy.where(ok, wx * vals[numpy.clip(iz, 0, size[2] - 1), numpy.clip(iy, 0, size[1] - 1),
+            numpy.clip(ix, 0, size[0] - 1)], 0.0)
+    assert (sampled >= b_lo[:, :1] - 1e-6).all() and (sampled <= b_hi[:, :1] + 1e-6).all(), ('grid trilinear bound',
+        (sampled - b_hi[:, :1]).max(), (b_lo[:, :1] - sampled).max())
+majorant_tight_bounds()
+
 
