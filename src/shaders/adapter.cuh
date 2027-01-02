@@ -735,9 +735,10 @@ static __device__ void fcptWithReservoirHit(Reservoir* r, const FKHit* hit) { r-
 // A lamp seen first, at its point, none along a blind ray, else within FK's POW32; to the renderer a miss
 static __device__ FKDomain fkDomain(const Domain& dom) {
     const Scene& scene = hookScene();
-    const FKDomain own = {dom.x0, dom.x1, {dom.hit.uv, dom.hit.triangle == NONE ? NONE : dom.hit.instance,
+    FKDomain own = {dom.x0, dom.x1, {dom.hit.uv, dom.hit.triangle == NONE ? NONE : dom.hit.instance,
         dom.hit.triangle, 0, length(dom.x1 - dom.x0)}, dom.width, dom.spread, dom.raster};
     const float reach = dom.hit.triangle != NONE ? own.hit.distance : dom.spread < 0 ? 0 : 4294967296.0f;
+    if (used(FILM) && dom.hit.triangle != NONE && (scene.materials[key(scene, dom.hit)].opaque & HOLDOUT) != 0) own.hit.instance_index = own.hit.triangle_index = NONE;
     if (!scene.lampsSeen || !(reach > 0)) return own; // No lamp the camera sees: none to look for
     const float3 dir = normalize(dom.x1 - dom.x0);
     float t = 0; // Its lamps alone, which pixelDomain passes, but those hidden from it, as the walk's traversal

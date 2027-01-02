@@ -605,7 +605,10 @@ for dim.data.type in ('POINT', 'SPOT', 'AREA', 'SUN'):
 for mask in (masked, passing.view_layers[0].layer_collection.children['held']):
     if mask != masked: held.objects.link(masked)
     setattr(mask, 'is_holdout' if mask == masked else 'holdout', True)
-    assert named('VIEWPORT') == known | {f"the holdout of '{masked.name}'"}, ('holdout', module['SKIPPED'])
+    assert named('VIEWPORT') == known, ('holdout on transparent film', module['SKIPPED'])
+    passing.render.film_transparent = False
+    assert f"the holdout of '{masked.name}'" in named('VIEWPORT'), ('holdout on opaque film', module['SKIPPED'])
+    passing.render.film_transparent = True
     setattr(mask, 'is_holdout' if mask == masked else 'holdout', False)
 masked.is_shadow_catcher = True
 assert named('VIEWPORT') == known | {f"the shadow catcher '{masked.name}'"}, ('shadow catcher', module['SKIPPED'])

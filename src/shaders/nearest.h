@@ -29,6 +29,7 @@ SH_INLINE FKHit SH_HOOK(TraverseInstanceBVH, traverseInstanceBVH)(FKRay ray, boo
                 mask);
             first = false;
         }
+    if (used(FILM) && viewed && hit.triangle != NONE && (scene.materials[key(scene, hit)].opaque & HOLDOUT) != 0) hit.triangle = NONE;
     // At its FK light number, where the scene has lamps
     const bool lamp = used(LAMP) && hit.triangle != NONE && scene.instances[hit.instance].world == LAMPS;
     return SH_NEW(FKHit, hit.uv, hit.triangle == NONE ? NONE : lamp ? hit.triangle - scene.instances[hit.instance].first

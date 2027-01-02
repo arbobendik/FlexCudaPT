@@ -766,7 +766,7 @@ SLOPES, SLOPE_SLOTS = 10, 4  # Values on the stack, and slots, it follows them t
 CASTER_BUMPINESS = 0
 # Marks of a material's faces: a caster of manifold sampling, one of a mapped or bumped normal, and glass whose bent
 # normal leaves its caustics to paths, which fog's aim at the sun through it
-CASTER, MAPPED, BENT, DEPTH_CLEAR = 64, 256, 32768, 524288
+CASTER, MAPPED, BENT, DEPTH_CLEAR, HOLDOUT = 64, 256, 32768, 524288, 1048576
 READ_COSTS = {'IMAGE_LINEAR': 5, 'IMAGE_CUBIC': 17}  # Texel fetches of the reads a unit over UV space may take
 # Largest change of an expression of math on the point inputs per unit of one of them, as its derivative halfway along
 # all, the noises in it held (their frequencies count of their own); infinite unless it's a function of the inputs
@@ -3143,10 +3143,11 @@ BODILESS = 'CAMERA', 'EMPTY'  # Objects no ray meets
 def veil(ob):  # The kinds an object or a lamp is hidden from, as bits 10 to 13 of its materials' rows
     return ob.type not in BODILESS and sum(1024 << k for k, kind in enumerate(KINDS) if not getattr(ob,
         'visible_' + kind, True))  # The sky's sun and the world's box, stand-ins, from none
+clear_film = lambda scene: scene.render.film_transparent and not (scene.world and scene.world.node_tree and (wo := scene.world.node_tree.get_output_node('CYCLES')) and wo.inputs['Volume'].is_linked)
 def unread(depsgraph):  # Of the scene's such settings, those it has; motion blur's and passes a final render's alone
     render, layer = depsgraph.scene.render, getattr(depsgraph, 'view_layer', None)
     texts = ['transparent glass of the film'] * (render.film_transparent and depsgraph.scene.cycles.film_transparent_glass)
-    masked = {ob: [f"the holdout of '{ob.name}'"] * (ob.is_holdout or ob.holdout_get(view_layer=layer)) + [
+    masked = {ob: [f"the holdout of '{ob.name}'"] * ((ob.is_holdout or ob.holdout_get(view_layer=layer)) and not clear_film(depsgraph.scene)) + [
         f"the shadow catcher '{ob.name}'"] * ob.is_shadow_catcher for ob in (layer.objects if layer else ())
         if ob.type not in (*BODILESS, 'LIGHT')}  # A holdout's own or its collection's; lamps mark catchers they light
     if any(masked.values()):  # Of those drawn alone
@@ -4027,7 +4028,8 @@ def shade(material, program, filler=False):
     output = material and material.node_tree.get_output_node('CYCLES')
     if not output and not filler: return program(BLACK)
     filling = output.inputs['Volume'] if output and output.inputs['Volume'].is_linked else filler and DEFAULT_VOLUME
-    surface = resolve(output.inputs['Surface']) if output and not filler else BLACK
+    holdout = bool(SIDE.get('holdout') and output and not filler and (link := fed(output.inputs['Surface'])) and link.from_node.type == 'HOLDOUT')
+    surface = BLACK if holdout else resolve(output.inputs['Surface']) if output and not filler else BLACK
     # Its volume, or the medium its subsurface scattering fills
     SIDE['volume'] = True
     filled = filling and (filler_medium(material, filler) if filler else resolve(filling))
@@ -4111,7 +4113,7 @@ def shade(material, program, filler=False):
     row = program(program(whole, attribute, emitted=False), attribute, cut=False, prefix=prefix, shut=shut,
         depth_clear=depth_clear)
     # Light sampling reads the emission alone, its colors associated as in the row's program
-    return *row, program([*BLACK[:4], base[4], *BLACK[5:]], [*base, *volume])[1]
+    return row[0], row[1], row[2] | (HOLDOUT * holdout), program([*BLACK[:4], base[4], *BLACK[5:]], [*base, *volume])[1]
 
 class Boxed:  # The world as its box's material: its volume, behind faces passing rays straight
     def __init__(self, world):
@@ -4706,7 +4708,7 @@ class Flex(bpy.types.RenderEngine):
         MIRRORED[0] = mirrored
         scene = depsgraph.scene_eval
         SIDE['distance'] = scene.world.light_settings.distance if scene.world else 10  # Blender's default
-        SIDE['film'] = depsgraph.scene.render.film_transparent
+        SIDE['film'], SIDE['holdout'] = depsgraph.scene.render.film_transparent, clear_film(depsgraph.scene)
         SIDE['world'] = scene.world and scene.world.node_tree
         SIDE.update(length=RAY_LENGTH, reads={})  # Else a surface's still whose refused script ended the last export
         # Per object, after none for a scene without triangles, in the renderer's order: vertices, normals, texture
@@ -5157,10 +5159,11 @@ class Flex(bpy.types.RenderEngine):
         # per strand its first point, point count, random number, root's UV and color; per object its texture space
         # Opaque in bit 0; hidden from shadows in bit 1, an object's or a light's casting none, which bit 2 marks too;
         # one filling a volume in bit 3 instead, its faces met by shadow rays, which pass it and its medium whole
-        tabled = lambda shades, ob, filling=False, seen=None: numpy.array([(*row[:2], not (ob.visible_camera if seen is
+        held_ob = lambda ob: getattr(ob, 'type', '') not in (*BODILESS, 'LIGHT') and (getattr(ob, 'is_holdout', False) or bool(depsgraph.view_layer and hasattr(ob, 'holdout_get') and ob.original.holdout_get(view_layer=depsgraph.view_layer)))
+        tabled = lambda shades, ob, filling=False, seen=None: (SKIPPED.update({f"the holdout of '{ob.name}'": True}) if SIDE['holdout'] and held_ob(ob) and any(not (int(r[2]) & 1) for r in shades) else None) or numpy.array([(*row[:2], not (ob.visible_camera if seen is
             None else seen[0]), (veil(ob) if seen is None else seen[2] | seen[3]) | (8 if filling else 2 | dark(ob)
             << 2 | int(row[2]) & 128 if not (ob.visible_shadow if seen is None else seen[1]) or dark(ob) else
-            int(row[2]) & ~(64 * ((veil(ob) if seen is None else seen[2]) % 8192 > 0))),
+            int(row[2]) & ~(64 * ((veil(ob) if seen is None else seen[2]) % 8192 > 0))) | (HOLDOUT if ob.type != 'LIGHT' and SIDE['holdout'] and (int(row[2]) & HOLDOUT or held_ob(ob) and int(row[2]) & 1) else 0),
             row[3] if len(row) > 3 else row[1]) for row in shades])  # Per slot a material, no caster (64) where hidden
         # from rays of surfaces
         pathed = lambda ob: [(system, m) for m in ob.modifiers if ob.type == 'MESH' and m.type == 'PARTICLE_SYSTEM'
@@ -5415,7 +5418,7 @@ class Flex(bpy.types.RenderEngine):
                 if not held_bound: return self.start(depsgraph, keeping, frame)
                 continue
             key = ob.type != 'LIGHT' and not moved and (ob.data and ob.data.as_pointer(), ob.visible_camera,
-                ob.visible_shadow, veil(ob), tuple(slot.material for slot in ob.material_slots), *outer)
+                ob.visible_shadow, veil(ob), held_ob(ob), tuple(slot.material for slot in ob.material_slots), *outer)
             if key in entries:  # Another instance of a mesh, or another object linking it, with the same materials:
                 # its mesh and materials piped once
                 record(i, instance, ob, entries[key])
@@ -5950,6 +5953,7 @@ class Flex(bpy.types.RenderEngine):
         self.held, self.cuts, self.placed, self.piped = extents, cuts, placed, piped
         self.tables = FOLDED, SOURCES, KEYS
         materials = numpy.concatenate(materials)
+        self.holdouts = bool((materials[:, 3].astype('I') & HOLDOUT).any() or any((h[:, 3].astype('I') & HOLDOUT).any() for h in hairs))
         # Scene on stdin: triangle, step, texel, baked texel and bake counts, the steps of the materials' programs and
         # the texels only bakes read, mesh triangle, instance and image counts; the steps of 4 integers, first, as the
         # renderer compiles from them while the rest loads; per instance its mesh's first triangle, count and whether in
@@ -6002,7 +6006,7 @@ class Flex(bpy.types.RenderEngine):
             ('objects hidden from kinds of rays', any(veiled or not shadowed or not seen and getattr(
                 bpy.data.objects.get(name), 'type', None) != 'LIGHT' for name, (seen, shadowed, *_, veiled) in
                 self.visible[1].items())),  # A lamp hidden from the camera alike in both, as camera rays see no lamp
-            ('lamps without shadows', self.shadowless), ('orthographic cameras', ortho),
+            ('lamps without shadows', self.shadowless), ('holdouts', getattr(self, 'holdouts', False)), ('orthographic cameras', ortho),
             ('panoramic and custom cameras', panoramic), ('DLSS', dlss)) if has]
         if reasons != self.fallen:  # Said once per change
             self.fallen = reasons

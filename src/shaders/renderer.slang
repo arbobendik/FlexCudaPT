@@ -1610,7 +1610,9 @@ struct VkScene : IScene {
         const FKDomain own = FKDomain(dom.x0, dom.x1, FKHit(dom.hit.uv, dom.hit.triangle == NONE ? NONE
             : dom.hit.instance, dom.hit.triangle, 0, length(dom.x1 - dom.x0)), dom.width, dom.spread, dom.raster);
         const float reach = dom.hit.triangle != NONE ? own.hit.distance : dom.spread < 0 ? 0 : POW32;
-        if (scene.lampsSeen == 0 || !(reach > 0)) return own;
+        FKDomain res = own;
+        if (used(FILM) && dom.hit.triangle != NONE && (scene.materials[key(scene, dom.hit)].opaque & HOLDOUT) != 0) res.hit.instance_index = res.hit.triangle_index = NONE;
+        if (scene.lampsSeen == 0 || !(reach > 0)) return res;
         const float3 dir = normalize(dom.x1 - dom.x0);
         float t = 0; // Its lamps alone, which pixelDomain passes, but those hidden from it, as the walk's traversal
         Hit lamp = traverse(scene, dom.x0, dir, reach, t, NONE, 0, LAMPED);
@@ -1618,8 +1620,9 @@ struct VkScene : IScene {
             if (first) t = asfloat(asuint(t) - 1);
             lamp = nextLayer(scene, dom.x0, dir, reach, t, first ? NONE : key(scene, lamp), LAMPED);
         }
-        return lamp.triangle != NONE ? FKDomain(dom.x0, dom.x0 + t * dir, FKHit(float2(0),
-            lamp.triangle - scene.instances[lamp.instance].first, 0, 1, t), dom.width, dom.spread, dom.raster) : own;
+        if (lamp.triangle != NONE) return FKDomain(dom.x0, dom.x0 + t * dir, FKHit(float2(0),
+            lamp.triangle - scene.instances[lamp.instance].first, 0, 1, t), dom.width, dom.spread, dom.raster);
+        return res;
     }
     bool veiledUsed() { return used(VEILED); }
     bool reliefUsed() { return used(RELIEF); }
