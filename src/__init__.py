@@ -5258,7 +5258,8 @@ class Flex(bpy.types.RenderEngine):
                 + sum(map(len, hairs)))))
             bounds.append(numpy.hstack(box))
             roots.append(numpy.column_stack((numpy.zeros((len(count), 2)), numpy.random.default_rng(0).random(len(
-                count), 'f'), numpy.zeros(len(count)), numpy.vstack([numpy.empty((0, 2)), *uvs]), numpy.zeros((len(
+                count), 'f'), numpy.bincount(strand[segment], numpy.linalg.norm(p[segment + 1, :3] - p[segment, :3],
+                axis=1), len(count)), numpy.vstack([numpy.empty((0, 2)), *uvs]), numpy.zeros((len(
                 count), 2)), numpy.vstack([numpy.empty((0, 4)), *colors]))).astype('f'))
             roots[-1].view('I')[:, :2] = numpy.column_stack((numpy.cumsum(count) - count + sum(map(len, points)),
                 count))  # As bits, which Blender would flush to 0 through floats, as denormals

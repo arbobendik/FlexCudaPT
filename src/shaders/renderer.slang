@@ -634,11 +634,15 @@ float3 layered(float3 v, float3 n, float3 coat, float3 tint, float3 coat_normal,
             break;
 #endif
         CASE(HAIR_INFO) { // Of the strand at the point, else none: whether one, its intercept, by its points from the
-            const bool strand = scene.instances[point.instance].world == STRANDS; // root, or random
-            const float4 root = strand ? scene.strands[3 * scene.segments[2 * point.triangle + 1]] : float4(0, 0, 0, 0);
-            const float output = stack[top - 1].x;
-            stack[top - 1] = float3(1, 1, 1) * (output == 5 ? root.z : !strand ? 0 : output == 0 ? 1 : output == 1
-                ? (point.s + scene.segments[2 * point.triangle] - asuint(root.x)) / (asuint(root.y) - 1) : 0);
+            const uint o = uint(stack[top - 1].x); stack[top - 1] = float3(0);
+            if (scene.instances[point.instance].world == STRANDS) {
+                const uint seg = scene.segments[2 * point.triangle];
+                const float4 root = scene.strands[3 * scene.segments[2 * point.triangle + 1]];
+                if (o == 0) stack[top - 1] = float3(1); else if (o == 2) stack[top - 1] = float3(root.w); else if (o == 5) stack[top - 1] = float3(root.z);
+                else if (o == 1) stack[top - 1] = float3((point.s + seg - asuint(root.x)) / (asuint(root.y) - 1));
+                else if (o == 3) stack[top - 1] = float3(length(transform(scene, float3(2 * (scene.points[seg].w + (scene.points[seg + 1].w - scene.points[seg].w) * point.s) * 0.577350269f), 1, info)));
+                else if (o == 4) { const float3 T = normalize(transform(scene, tbn[0], 1, info)), tn = incoming - T * dot(incoming, T); if (dot(tn, tn) > 0) stack[top - 1] = normalize(tn); }
+            }
         } break;
         CASE(INSTANCER) { // An instancer attribute of its instance, its color or, odd, its alpha
             const int k = int(stack[top - 1].x);

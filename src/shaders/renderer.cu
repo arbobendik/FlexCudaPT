@@ -647,13 +647,13 @@ OP op_FOOTPRINT(const Shading& x) {
 }
 OP op_NOISE_EXTRA(float3 a, float3 b, float3 c, float3 d) { return make_float3(1, 1, 1) * noiseExtra(a, b, c, d); }
 OP op_HAIR_INFO(const Shading& x, float3 a) { // Of the strand at the point, else none: whether one, its intercept, by
-    const Scene& scene = x.scene; // its points from the root, or random
-    const bool strand = STRAND(scene, x.point.instance);
-    const float4 root = strand ? scene.strands[3 * scene.segments[2 * x.point.triangle + 1]] : make_float4(0, 0, 0, 0);
-    const float output = a.x;
-    return make_float3(1, 1, 1) * (output == 5 ? root.z : !strand ? 0 : output == 0 ? 1 : output == 1
-        ? (x.point.s + scene.segments[2 * x.point.triangle] - __float_as_uint(root.x)) / (__float_as_uint(root.y) - 1)
-        : 0);
+    const Scene& scene = x.scene; // its points from the root, length, thickness, tangent normal, or random
+    if (!STRAND(scene, x.point.instance)) return make_float3(0, 0, 0);
+    const unsigned seg = scene.segments[2 * x.point.triangle], o = unsigned(a.x);
+    const float4 root = scene.strands[3 * scene.segments[2 * x.point.triangle + 1]];
+    if (o == 3) return make_float3(1, 1, 1) * length(transform(scene, make_float3(1, 1, 1) * (2 * (scene.points[seg].w + (scene.points[seg + 1].w - scene.points[seg].w) * x.point.s) * 0.577350269f), 1, x.info));
+    if (o == 4) { const float3 T = normalize(transform(scene, x.tbn.rows[0], 1, x.info)), tn = x.incoming - T * dot(x.incoming, T); return dot(tn, tn) > 0 ? normalize(tn) : make_float3(0, 0, 0); }
+    return make_float3(1, 1, 1) * (o == 5 ? root.z : o == 0 ? 1 : o == 2 ? root.w : o == 1 ? (x.point.s + seg - __float_as_uint(root.x)) / (__float_as_uint(root.y) - 1) : 0);
 }
 #endif
 OP op_INSTANCER(const Shading& x, float3 a) { // An instancer attribute of its instance, its color or, odd, its alpha
