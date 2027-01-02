@@ -122,6 +122,153 @@ SH_FN float3 analyticAnnulus(float u_start, float du, float px, float py, float 
 SH_INLINE float3 analyticExp(float3 sigma_t, float tau) {
     return SH_F3(SH_EXP(-sigma_t.x * tau), SH_EXP(-sigma_t.y * tau), SH_EXP(-sigma_t.z * tau));
 }
+SH_INLINE float analyticScatterTau(float3 sigma_s, float u3) {
+    float s = sigma_s.x, frac = u3;
+    if (u3 >= 2.0f) { s = sigma_s.z; frac = u3 - 2.0f; }
+    else if (u3 >= 1.0f) { s = sigma_s.y; frac = u3 - 1.0f; }
+    if (!(s > 0.0f)) return 1e38f;
+    return -SH_LOG(SH_MAX(1.0f - frac, 1e-30f)) / s;
+}
+SH_INLINE float3 analyticFlightWeight(float3 sigma_s, float3 sigma_t, float tau, bool scatters) {
+    float m = SH_MIN(sigma_s.x, SH_MIN(sigma_s.y, sigma_s.z));
+    if (scatters) {
+        m = 1e30f;
+        if (sigma_s.x > 0.0f) m = SH_MIN(m, sigma_s.x);
+        if (sigma_s.y > 0.0f) m = SH_MIN(m, sigma_s.y);
+        if (sigma_s.z > 0.0f) m = SH_MIN(m, sigma_s.z);
+        if (m >= 1e29f) return SH_F3(0.0f, 0.0f, 0.0f);
+    }
+    const float3 shift = SH_F3(m, m, m);
+    const float3 surv = analyticExp(sigma_s - shift, tau);
+    const float3 pass = analyticExp(sigma_t - shift, tau) * 3.0f;
+    if (scatters) {
+        const float d = sigma_s.x * surv.x + sigma_s.y * surv.y + sigma_s.z * surv.z;
+        if (!(d > 0.0f)) return SH_F3(0.0f, 0.0f, 0.0f);
+        return (sigma_s * pass) * (1.0f / d);
+    }
+    const float s = surv.x + surv.y + surv.z;
+    if (!(s > 0.0f)) return SH_F3(0.0f, 0.0f, 0.0f);
+    return pass * (1.0f / s);
+}
+SH_FN float analyticInvertSmoothInt(float y, float lo, float hi, SH_U32 kind) {
+    float s = 0.5f * (lo + hi);
+    if (y > 0.0f) {
+        float g = y + 0.5f;
+        if (y < 0.2f) {
+            if (kind == 2u) g = SH_POW(y, 1.0f / 3.0f);
+            else g = SH_SQRT(SH_SQRT(0.4f * y));
+        }
+        s = SH_CLAMP(g, lo, hi);
+    }
+    for (int it = 0; it < 6; ++it) {
+        const float err = analyticSmoothInt(s, kind) - y;
+        if (SH_ABS(err) <= 1e-7f) return s;
+        if (err < 0.0f) lo = s; else hi = s;
+        const float deriv = analyticSmooth(s, kind);
+        float next = 0.5f * (lo + hi);
+        if (deriv > 1e-12f) {
+            const float cand = s - err / deriv;
+            if (cand >= lo && cand <= hi) next = cand;
+        }
+        s = next;
+    }
+    return s;
+}
+SH_FN bool analyticRampSample(float u_start, float du, float ta, float tb, float lo, float hi, SH_U32 kind,
+    bool flipped, float tau_rem, SH_INOUT(float) t_hit, SH_INOUT(float) dtau) {
+    const float inv = 1.0f / (hi - lo), dt = tb - ta;
+    float sa = SH_CLAMP((u_start + du * ta - lo) * inv, 0.0f, 1.0f);
+    float sb = SH_CLAMP((u_start + du * tb - lo) * inv, 0.0f, 1.0f);
+    if (flipped) { sa = 1.0f - sa; sb = 1.0f - sb; }
+    const float ds = sb - sa;
+    if (SH_ABS(ds) <= 1e-4f) {
+        dtau = analyticSmooth(0.5f * (sa + sb), kind) * dt;
+        if (tau_rem < dtau && dtau > 0.0f) { t_hit = ta + dt * (tau_rem / dtau); return true; }
+        return false;
+    }
+    const float ia = analyticSmoothInt(sa, kind), ib = analyticSmoothInt(sb, kind);
+    dtau = SH_MAX((ib - ia) * (dt / ds), 0.0f);
+    if (tau_rem < dtau && dtau > 0.0f) {
+        const float y = SH_CLAMP(ia + tau_rem * (ds / dt), SH_MIN(ia, ib), SH_MAX(ia, ib));
+        const float s = analyticInvertSmoothInt(y, SH_MIN(sa, sb), SH_MAX(sa, sb), kind);
+        t_hit = SH_CLAMP(ta + ((s - sa) / ds) * dt, ta, tb);
+        return true;
+    }
+    return false;
+}
+SH_FN bool analyticAxialSample(float u_start, float du, float t0, float t1, SH_U32 kind,
+    float p0, float p1, float p2, float p3, float p4, float tau_target,
+    SH_INOUT(float) t_hit, SH_INOUT(float) tau_out) {
+    tau_out = 0.0f;
+    if (!(t1 > t0)) return false;
+    if (kind == 1u) {
+        const float v0 = p0 * u_start + p1, dv = p0 * du;
+        if (SH_ABS(dv) <= 1e-12f * (SH_ABS(v0) + 1.0f)) {
+            const float c = analyticPow(SH_CLAMP(v0 + dv * (0.5f * (t0 + t1)), p2, p3), p4);
+            tau_out = c * (t1 - t0);
+            if (tau_target < tau_out && c > 0.0f) { t_hit = t0 + tau_target / c; tau_out = tau_target; return true; }
+            return false;
+        }
+        const float t_lo = (p2 - v0) / dv, t_hi = (p3 - v0) / dv;
+        float b0 = SH_CLAMP(t_lo, t0, t1), mb = SH_CLAMP(t_hi, t0, t1);
+        float c0 = analyticPow(p2, p4), c2 = analyticPow(p3, p4);
+        if (dv < 0.0f) { b0 = SH_CLAMP(t_hi, t0, t1); mb = SH_CLAMP(t_lo, t0, t1); c0 = analyticPow(p3, p4); c2 = analyticPow(p2, p4); }
+        float acc = 0.0f, dtau = c0 * (b0 - t0);
+        if (tau_target < dtau && c0 > 0.0f) { t_hit = t0 + tau_target / c0; tau_out = tau_target; return true; }
+        acc += dtau;
+        if (mb > b0) {
+            const float va = SH_CLAMP(v0 + dv * b0, p2, p3), vb = SH_CLAMP(v0 + dv * mb, p2, p3);
+            if (SH_ABS(vb - va) <= 1e-4f * (va + vb + 1e-6f)) {
+                dtau = analyticPow(0.5f * (va + vb), p4) * (mb - b0);
+                if (tau_target < acc + dtau && dtau > 0.0f) {
+                    t_hit = b0 + (mb - b0) * ((tau_target - acc) / dtau); tau_out = tau_target; return true;
+                }
+            } else {
+                const float p1e = p4 + 1.0f;
+                const float pa = SH_POW(SH_MAX(va, 0.0f), p1e), pb = SH_POW(SH_MAX(vb, 0.0f), p1e);
+                dtau = SH_MAX((pb - pa) / (dv * p1e), 0.0f);
+                if (tau_target < acc + dtau && dtau > 0.0f) {
+                    const float v = SH_POW(SH_MAX(pa + (tau_target - acc) * dv * p1e, 0.0f), 1.0f / p1e);
+                    t_hit = SH_CLAMP(b0 + (v - va) / dv, b0, mb); tau_out = tau_target; return true;
+                }
+            }
+            acc += dtau;
+        }
+        dtau = c2 * (t1 - mb);
+        if (tau_target < acc + dtau && c2 > 0.0f) { t_hit = mb + (tau_target - acc) / c2; tau_out = tau_target; return true; }
+        tau_out = acc + dtau;
+        return false;
+    }
+    if (SH_ABS(du) < 1e-20f) {
+        const float c = analyticAxialVal(u_start, kind, p0, p1, p2, p3, p4);
+        tau_out = c * (t1 - t0);
+        if (tau_target < tau_out && c > 0.0f) { t_hit = t0 + tau_target / c; tau_out = tau_target; return true; }
+        return false;
+    }
+    float acc = 0.0f;
+    for (int step = 0; step < 3; ++step) {
+        int zone = step;
+        if (du < 0.0f) zone = 2 - step;
+        float ta = t0, tb = t1, dtau = 0.0f;
+        if (zone == 0 && p1 > p0 && analyticClip1D(u_start, du, p0, p1, ta, tb)) {
+            if (analyticRampSample(u_start, du, ta, tb, p0, p1, kind, false, tau_target - acc, t_hit, dtau)) {
+                tau_out = tau_target; return true;
+            }
+            acc += dtau;
+        } else if (zone == 1 && p2 > p1 && analyticClip1D(u_start, du, p1, p2, ta, tb)) {
+            dtau = tb - ta;
+            if (tau_target - acc < dtau) { t_hit = ta + (tau_target - acc); tau_out = tau_target; return true; }
+            acc += dtau;
+        } else if (zone == 2 && p3 > p2 && analyticClip1D(u_start, du, p2, p3, ta, tb)) {
+            if (analyticRampSample(u_start, du, ta, tb, p2, p3, kind, true, tau_target - acc, t_hit, dtau)) {
+                tau_out = tau_target; return true;
+            }
+            acc += dtau;
+        }
+    }
+    tau_out = acc;
+    return false;
+}
 #ifndef ANALYTIC_MATH_ONLY
 SH_INLINE bool analyticHas(SH_SCENE scene, SH_U32 filling) {
     const SH_U32 base = scene.instances[owner(scene, filling)].cells;
