@@ -4673,18 +4673,30 @@ class Flex(bpy.types.RenderEngine):
         # Blender reports a Grease Pencil at every frame, of which Flex draws only what geometry nodes make or instance
         updates = [update for update in told if not isinstance(update.id, bpy.types.GreasePencil) and (
             getattr(update.id, 'type', '') != 'GREASEPENCIL' or any(m.type == 'NODES' for m in update.id.modifiers))]
-        if same and all(isinstance(update.id, bpy.types.Scene) or camera(update) for update in updates) and (
-                self.box == 2 ** 32 - 1 or not near or unmoved()):
+        if same and all(isinstance(update.id, (bpy.types.Scene, bpy.types.Collection)) or camera(update)
+                for update in updates) and (self.box == 2 ** 32 - 1 or not near or unmoved()):
             return
         # Of other data, what changed in its shading alone, as an Action's evaluation tags its users' at every frame:
         # steps the update of moves pipes after it
         retags = [update for update in updates if not isinstance(update.id, (bpy.types.Scene,
-            bpy.types.Camera, bpy.types.Object, bpy.types.Action, bpy.types.Image)) and not update.is_updated_geometry
-            and not update.is_updated_transform]
+            bpy.types.Camera, bpy.types.Object, bpy.types.Action, bpy.types.Image, bpy.types.Collection))
+            and not update.is_updated_geometry and not update.is_updated_transform]
+        vol_updates = [update for update in updates if isinstance(update.id, bpy.types.Volume)
+            and update.is_updated_geometry]
+        vol_ok = bool(vol_updates) and not self.nests and all(getattr(u.id, 'is_sequence', False) for u in vol_updates)
+        # Collection updates from lattice() are safe once same verified collection membership, offsets and visibility
         moved = same and all(isinstance(update.id, (bpy.types.Scene, bpy.types.Camera, bpy.types.Object,
-            bpy.types.Action)) or update in retags or frame is not None and update.is_updated_geometry for update in
-            updates) and (not retags or tints != self.tints or any((update.is_updated_transform or frame is not None
-            and update.is_updated_geometry) and not camera(update) for update in updates)) and changed  # At a moment
+            bpy.types.Action, bpy.types.Collection)) or update in retags or vol_ok and update in vol_updates
+            or frame is not None and update.is_updated_geometry for update in updates) and (not retags
+            or tints != self.tints or vol_ok or any((update.is_updated_transform or frame is not None
+            and update.is_updated_geometry) and not camera(update) and not isinstance(update.id, bpy.types.Collection)
+            for update in updates)) and changed  # At a moment
+        vol_insts = set()
+        if moved and vol_ok:
+            vol_ids = {u.id.original for u in vol_updates}
+            vol_insts = {k for k, x in enumerate(depsgraph.object_instances) if x.object.type == 'VOLUME'
+                and x.object.data and x.object.data.original in vol_ids}
+            moved = moved | {x.object.name for k, x in enumerate(depsgraph.object_instances) if k in vol_insts}
         # of a shutter their data too, as shape keys bend them, no material of a face changing within one
         # Materials' values alone changed, as an animated one's by frame: the steps go anew, while they keep their shape
         # Blender 5.3 also flags an object's geometry where only a value of its material changed: not geometry where the
@@ -5158,6 +5170,8 @@ class Flex(bpy.types.RenderEngine):
         limits = {}  # Of each volume, the slots filling it, its boxes, whether it stands alone and its bound as piped
         texspaces, rebounded = {}, {}  # Each volume's texture space; stationary volumes rebounded in place in shaded
         gridded = {}  # Of each of a gas domain or volume object, its grids read, by name
+        grid_tables, replaced = [], {}  # Updated VDB channels to stream in STEPS; old->new Grid map
+        vol_shaded = {u.id.original for u in told if isinstance(u.id, bpy.types.Volume)} if shaded else set()
         # For the mark of fog that samples the sky: the volumes and media, the clear sheets that pass no shadow ray and
         # their meshes, and whether any object passes one that it stops for a path's ray: by casting no shadow or by its
         # program, not a cutout or a lamp, which both kinds of rays pass alike
@@ -5410,7 +5424,25 @@ class Flex(bpy.types.RenderEngine):
             if shaded and ob.type != 'LIGHT':  # Its rows alone, cut over its UVs as the last export's, of its grids
                 SEALING['closed'], own = closed(ob, ob.data), (*spanned(ob, instance.matrix_world),
                     *((i, *outer) if outer else ()))
-                if i in self.gridded: GRIDS.update({**fluid(ob, own, self.at, lattices), **self.gridded[i], **summed})
+                if i in self.gridded:
+                    if ob.type == 'VOLUME' and ob.data and ob.data.original in vol_shaded:
+                        new_fluid = fluid(ob, own, self.at, lattices)
+                        new_map = {name: new_fluid['read'](name) for name in self.gridded[i]
+                            if name in new_fluid['names']}
+                        if not same_grids(new_map, self.gridded[i], textures, replaced):
+                            return self.start(depsgraph, keeping, frame)
+                        for name, old_ch in self.gridded[i].items():
+                            for old_g, new_g in zip(old_ch, new_map[name]):
+                                if old_g not in replaced:
+                                    first = textures.pop(old_g)[0]
+                                    textures[new_g] = (first, new_g.size[0], new_g.size[1] | new_g.size[2] << 16,
+                                        numpy.full(4, new_g.values.mean()))
+                                    grid_tables.append((first, new_g))
+                                    replaced[old_g] = new_g
+                        gridded[i] = new_map
+                        GRIDS.update({**new_fluid, **new_map, **summed})
+                    else:
+                        GRIDS.update({**fluid(ob, own, self.at, lattices), **self.gridded[i], **summed})
                 for slot in slotted(ob):  # Of those the last export cut, not its linked duplicates'
                     if variant(slot.material) in rows and not GRIDS or (slot.material, own) in rows \
                         or (slot.material, own) not in self.cuts: continue
@@ -5801,8 +5833,8 @@ class Flex(bpy.types.RenderEngine):
                 if limits[i][3][1] is not None}
             if not all(i in self.limits and i in limits and same_majorant(limits[i][3], self.limits[i][3])
                     for i in changed_vols) or not all(same_grids(new_map, self.gridded.get(i), self.shape[2],
-                    values=True) for i, new_map in gridded.items()) or not all(self.slots.get(i, ())[1:] == (count, key)
-                    for i, count, key in slots) or holds and not all(map(numpy.array_equal, extents[2:],
+                    values=i not in vol_insts) for i, new_map in gridded.items()) or not all(self.slots.get(i, ())[1:]
+                    == (count, key) for i, count, key in slots) or holds and not all(map(numpy.array_equal, extents[2:],
                     self.held[2:])):  # Or the world's box is another
                 return self.start(depsgraph, keeping, frame)
             if not set(named) <= set(self.named): return self.start(depsgraph, keeping, frame)  # A new lamp
@@ -5821,6 +5853,9 @@ class Flex(bpy.types.RenderEngine):
                 self.meshed[4].update(fogs), self.meshed[5].update(sheets)
                 if scene.world and shaded_fog(*self.meshed[4:]) != was: swung.append(types.SimpleNamespace(
                     id=scene.world, is_updated_geometry=False, is_updated_transform=False))
+            if vol_ok and gridded:
+                swung.extend(types.SimpleNamespace(id=u.id, is_updated_geometry=False, is_updated_transform=False)
+                    for u in vol_updates)
             if retags or swung: self.start(telling(depsgraph, [*retags, *swung]), keeping, frame)
             return
         if shaded and lights != self.lights: return self.start(depsgraph, keeping, frame)  # Lights anew
@@ -5956,17 +5991,22 @@ class Flex(bpy.types.RenderEngine):
             def anew(key):  # An image only bakes read, read again as piped
                 texture(types.SimpleNamespace(type='TEX_IMAGE', image=key[0], extension=key[1]), {}, data := [])
                 return data
+            def pack_grid(g):  # Halves, eight to a float4 texel, matching texture()
+                halves = g.values.astype(numpy.float16)
+                return numpy.concatenate((halves, numpy.zeros(-len(halves) % 8, halves.dtype))).view('f')
             tables = [(entry[0] | (entry[2] >> 30 & 1) << 31, sum(map(len, tables[key])) // 4, tables[key])
                 for key, entry in textures.items() if key in tables] + [(entry[0] | 1 << 31, len(data[0]) // 4, data)
                 for key, entry in textures.items() if again and isinstance(key, tuple) and entry[2] >> 30 & 1
                 for data in [anew(key)]] + [
-                (first | 1 << 31, len(tiles) // 4, [tiles]) for first, tiles in tilings.items() if again]
+                (first | 1 << 31, len(tiles) // 4, [tiles]) for first, tiles in tilings.items() if again] + [
+                (first, len(packed) // 4, [packed]) for first, g in grid_tables for packed in [pack_grid(g)]]
             if resized or rebounded: pipe({}, [(i, space, bound) for i, (space, bound) in rebounded.items()])
             self.requests.writelines((struct.pack('<2I', STEPS, len(ops)), numpy.array(ops, 'I'), *(part for first,
                 width, data in tables for part in (struct.pack('<2I', first, width), *data)), struct.pack('<2I', 0, 0),
                 numpy.array([*hints.items(), (2 ** 32 - 1, 0)], 'u4, f4'), struct.pack('<I', len(reruns)),
                 numpy.array(reruns, 'I'), struct.pack('<2I', *regrid)))
             self.visible, self.kept, self.placed = visible, recorded(), placed
+            if gridded: self.gridded, self.shape = {**self.gridded, **gridded}, (*self.shape[:2], textures)
             return
         self.shape, self.hairs = shape, [*HAIRS]
         self.shadowless = shadowless  # A lamp casting no shadow, which bidirectional tracing can't skip
@@ -6287,7 +6327,7 @@ class Flex(bpy.types.RenderEngine):
             ahead.requests, ahead.volumes = io.BytesIO(), self.volumes.copy()
             ahead.lights, ahead.limits, ahead.texspaces = self.lights.copy(), self.limits.copy(), self.texspaces.copy()
             ahead.meshed = (*self.meshed[:4], *(part.copy() for part in self.meshed[4:]))
-            ahead.shape = (*self.shape[:2], self.shape[2].copy())
+            ahead.shape, ahead.gridded = (*self.shape[:2], self.shape[2].copy()), self.gridded.copy()
             ahead.lattices = self.lattices.copy()
             with contextlib.ExitStack() as restore_frame:
                 restore_frame.callback(self.frame_set, *frame)
