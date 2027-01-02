@@ -71,6 +71,8 @@ int main() {
         check("ramp_all5_down",   80.0f, -0.7f, 0.0f, 160.0f, k, -10.f, -2.f, 5.f, 58.f, 0.f);
         check("ramp_oblique",      2.0f,  0.35f,5.0f, 180.0f, k, -10.f, -2.f, 5.f, 58.f, 0.f);
         check("ramp_horiz_plat",   1.0f,  0.0f, 0.0f,  50.0f, k, -10.f, -2.f, 5.f, 58.f, 0.f);
+        check("ramp_horiz_bp1",   -2.0f,  0.0f, 0.0f,  50.0f, k, -10.f, -2.f, 5.f, 58.f, 0.f);
+        check("ramp_horiz_bp2",    5.0f,  0.0f, 0.0f,  50.0f, k, -10.f, -2.f, 5.f, 58.f, 0.f);
         check("ramp_horiz_fall",  25.0f,  0.0f, 0.0f,  50.0f, k, -10.f, -2.f, 5.f, 58.f, 0.f);
         check("ramp_horiz_zero",  70.0f,  0.0f, 0.0f,  50.0f, k, -10.f, -2.f, 5.f, 58.f, 0.f);
         check("ramp_near_horiz",  25.0f,  1e-5f,0.0f,  50.0f, k, -10.f, -2.f, 5.f, 58.f, 0.f);

@@ -64,6 +64,7 @@ SH_FN float analyticAxialIntegral(float u_start, float du, float t0, float t1, S
         }
         return SH_MAX(tau, 0.0f);
     }
+    if (SH_ABS(du) < 1e-20f) return analyticAxialVal(u_start, kind, p0, p1, p2, p3, p4) * (t1 - t0);
     float tau = 0.0f, ta = t0, tb = t1;
     if (p1 > p0 && analyticClip1D(u_start, du, p0, p1, ta, tb)) tau += analyticRampInt(u_start, du, ta, tb, p0, p1, kind);
     ta = t0; tb = t1;
