@@ -1802,6 +1802,15 @@ static __device__ __noinline__ float3 passMediumCall(const Medium& medium, uint2
     return passing_shadow_hook({medium.scatter, medium.extinction, medium.g}, filling, from, toward, a, b, &state,
         MediumRay{ray.camera, ray.lobe, unsigned(ray.depth), ray.length, ray.width}, false);
 }
+static __device__ __forceinline__ float3 passNonAnalytic(Medium medium, uint2 filling, float3 from, float3 toward,
+    float a, float b, unsigned& state, const Ray& ray) {
+    if (!used(MEDIUM) || (filling.x == NONE && filling.y == NONE)) {
+        if (medium.extinction.x == 0 && medium.extinction.y == 0 && medium.extinction.z == 0)
+            return make_float3(1, 1, 1);
+        return analyticExp(medium.extinction, b - a);
+    }
+    return passMediumCall(medium, filling, from, toward, a, b, state, ray);
+}
 static __device__ __forceinline__ float3 passMedium(const Scene& scene, Medium medium, uint2 filling, float3 from,
     float3 toward, float a, float b, unsigned& state, const Ray& ray) {
     float3 tr = make_float3(1, 1, 1);
@@ -1817,12 +1826,7 @@ static __device__ __forceinline__ float3 passMedium(const Scene& scene, Medium m
             filling.y = NONE;
         }
     }
-    if (!used(MEDIUM) || (filling.x == NONE && filling.y == NONE)) {
-        if (medium.extinction.x == 0 && medium.extinction.y == 0 && medium.extinction.z == 0)
-            return tr;
-        return tr * analyticExp(medium.extinction, b - a);
-    }
-    return tr * passMediumCall(medium, filling, from, toward, a, b, state, ray);
+    return tr * passNonAnalytic(medium, filling, from, toward, a, b, state, ray);
 }
 // Whether a shadow ray is blocked; transmitted: the light passing its occluders and media. SMS's segments take medium
 // and filling by reference (Medium&, uint2&), as the ray leaves them; APART its layers' shading (throughApart)
@@ -1878,6 +1882,7 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
             }
         }
     }
+    AnalyticSpan span_x{NONE, 0, 0}, span_y{NONE, 0, 0};
     for (Hit hit = first; ; before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), trace_mask)) {
         const bool end = hit.triangle == NONE;
         const unsigned opaque = end ? 0 : scene.materials[key(scene, hit)].opaque;
@@ -1890,8 +1895,21 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
         if (!end && !veiled_skip) entered = true;
         if (within) before = 0, filling.y = opaque & 16 ? fills(scene, hit.instance, hit.triangle) : NONE;
         const bool hidden_vol = !end && !veiled_skip && !(opaque & 16) && (opaque & 8 && shadow);
-        if (end || !hidden_vol || !leaves)
-            transmitted = transmitted * passMedium(scene, medium, filling, from, toward, before, end ? left : at, state, ray);
+        const bool step_medium = end || !hidden_vol || !leaves;
+        const float seg_end = end ? left : at;
+        Medium step_m = medium;
+        uint2 step_f = filling;
+        if (used(MEDIUM)) {
+            if (analyticStep(scene, span_x, false, step_f.x, step_medium, end, from, toward, before, seg_end, state, transmitted)) {
+                step_f.x = NONE;
+                step_m.extinction = make_float3(0, 0, 0);
+                step_m.scatter = make_float3(0, 0, 0);
+            }
+            if (analyticStep(scene, span_y, true, step_f.y, step_medium, end, from, toward, before, seg_end, state, transmitted))
+                step_f.y = NONE;
+        }
+        if (step_medium)
+            transmitted = transmitted * passNonAnalytic(step_m, step_f, from, toward, before, seg_end, state, ray);
         if (end) return false;
         if (veiled_skip) continue;
         if (opaque & 16) {  // A volume alone's face: past it its second slot alone changes, entered or left; one
