@@ -32,6 +32,7 @@ inline float3 operator-(float3 a, float3 b) { return {a.x - b.x, a.y - b.y, a.z 
 #define SH_CLAMP(x, a, b) std::fmin(std::fmax(x, a), b)
 #define SH_INOUT(T) T&
 #include "shaders/analytic.h"
+#include "shaders/layer.h"
 
 static double quad1D(double u0, double du, double t0, double t1, unsigned kind,
     double p0, double p1, double p2, double p3, double p4, int N = 10000) {
@@ -380,6 +381,130 @@ int main() {
             errs += fail("coalesce_annulus_unbiased", mean_sp, ref_T);
         std::printf("  shadow_opt: nested_calls=%d_vs_5 split_annulus=(%.6f/%.6f se=%.6f)\n",
             nested_calls, mean_sp, ref_T, se_sp);
+    }
+    // 9. Single-traversal shadow layer gather (layer.h) vs multi-traversal nextLayer() bit-equivalence + traversal count
+    {
+        struct MockHit { float t; unsigned key, instance; float u, v; unsigned opaque; float through; unsigned vol; bool leaves; };
+        auto refSeq = [](const std::vector<MockHit>& raw, float left, int& traversals) {
+            std::vector<MockHit> out; traversals = 0;
+            float at = 0.0f; unsigned after = NONE; bool first = true;
+            for (;;) {
+                ++traversals; int best = -1;
+                for (int i = 0; i < int(raw.size()); ++i) {
+                    const MockHit& h = raw[i];
+                    if (!(h.t >= 0.0f && h.t <= left)) continue;
+                    if (!first && !layerPast(h.t, h.key, at, after)) continue;
+                    if (best < 0 || h.t < raw[best].t || (h.t == raw[best].t && h.key < raw[best].key)) best = i;
+                }
+                if (best < 0) break;
+                out.push_back(raw[best]); at = raw[best].t; after = raw[best].key; first = false;
+            }
+            return out;
+        };
+        auto gatherRun = [&](const std::vector<MockHit>& raw, float left, bool duplicate, int& traversals,
+            float3& tr_out, int& span_calls, unsigned& ray_layers) -> bool {
+            traversals = 0; tr_out = {1.f, 1.f, 1.f}; span_calls = 0; ray_layers = 0u;
+            auto doBatch = [&](float tmin, unsigned after, float after_t, bool first_batch, LayerGather& g) {
+                ++traversals; g.count = 0u; g.overflow = 0u;
+                for (const MockHit& h : raw) {
+                    if (!(h.t >= tmin && h.t <= left)) continue;
+                    if (first_batch ? (h.key != after) : layerPast(h.t, h.key, after_t, after)) {
+                        layerGatherInsert(g, h.t, h.key, h.instance, h.u, h.v);
+                        if (duplicate) layerGatherInsert(g, h.t, h.key, h.instance, h.u, h.v);
+                    }
+                }
+            };
+            auto findMock = [&](unsigned key) -> const MockHit& {
+                for (const MockHit& h : raw) if (h.key == key) return h;
+                return raw[0];
+            };
+            LayerGather g{}; unsigned idx = 0u; float before = 0.0f, at = 0.0f;
+            doBatch(0.0f, NONE, 0.0f, true, g);
+            AnalyticSpan sp_y{NONE, 0.f, 0.f}; unsigned fill_y = 1u;
+            auto evalY = [&](float a, float b) {
+                ++span_calls;
+                return analyticExp(sx, analyticAxialIntegral(0.f, 0.4f, a, b, 3u, -10.f, -2.f, 5.f, 58.f, 0.f));
+            };
+            bool has = g.count > 0u;
+            LayerHit cur = has ? g.hits[idx++] : LayerHit{0.f, NONE, NONE, 0.f, 0.f};
+            if (has) at = cur.t;
+            for (;;) {
+                const bool end = !has;
+                const MockHit mh = end ? MockHit{} : findMock(cur.key);
+                if (!end && (mh.opaque & 1u)) return true;
+                const float seg_end = end ? left : at;
+                AnalyticSpan f0{NONE, 0.f, 0.f}, f1{NONE, 0.f, 0.f};
+                analyticSpanAdvance(sp_y, fill_y, fill_y != NONE, end, before, seg_end, NONE, f0, f1);
+                for (const AnalyticSpan& f : {f0, f1}) if (f.key != NONE) tr_out = tr_out * evalY(f.a, f.b);
+                if (end) return false;
+                if (mh.opaque & 16u) fill_y = mh.leaves ? NONE : mh.vol;
+                else { ++ray_layers; tr_out = tr_out * mh.through; if (tr_out.x <= 0.f) return true; }
+                before = at;
+                if (idx < g.count) { cur = g.hits[idx++]; at = cur.t; }
+                else if (g.overflow) {
+                    const LayerHit last = g.hits[SHADOW_GATHER_K - 1u];
+                    doBatch(last.t * (1.f - 4.76837158203125e-7f), last.key, last.t, false, g);
+                    has = g.count > 0u; idx = 0u;
+                    if (has) { cur = g.hits[idx++]; at = cur.t; }
+                } else has = false;
+            }
+        };
+        auto evalRef = [&](const std::vector<MockHit>& seq, float left, float3& tr_out, int& span_calls, unsigned& ray_layers) -> bool {
+            tr_out = {1.f, 1.f, 1.f}; span_calls = 0; ray_layers = 0u;
+            AnalyticSpan sp_y{NONE, 0.f, 0.f}; unsigned fill_y = 1u; float before = 0.0f;
+            auto evalY = [&](float a, float b) {
+                ++span_calls;
+                return analyticExp(sx, analyticAxialIntegral(0.f, 0.4f, a, b, 3u, -10.f, -2.f, 5.f, 58.f, 0.f));
+            };
+            for (size_t i = 0; i <= seq.size(); ++i) {
+                const bool end = i == seq.size();
+                if (!end && (seq[i].opaque & 1u)) return true;
+                const float seg_end = end ? left : seq[i].t;
+                AnalyticSpan f0{NONE, 0.f, 0.f}, f1{NONE, 0.f, 0.f};
+                analyticSpanAdvance(sp_y, fill_y, fill_y != NONE, end, before, seg_end, NONE, f0, f1);
+                for (const AnalyticSpan& f : {f0, f1}) if (f.key != NONE) tr_out = tr_out * evalY(f.a, f.b);
+                if (end) return false;
+                if (seq[i].opaque & 16u) fill_y = seq[i].leaves ? NONE : seq[i].vol;
+                else { ++ray_layers; tr_out = tr_out * seq[i].through; if (tr_out.x <= 0.f) return true; }
+                before = seq[i].t;
+            }
+            return false;
+        };
+        // 9a. 0..24 layers (incl. K-1, K, K+1, 2K, 2K+3), scrambled order, coincident splits across K, SBVH duplicates
+        unsigned rng = 1337u; int max_checked = 0;
+        for (int n : {0, 1, 2, 4, int(SHADOW_GATHER_K) - 1, int(SHADOW_GATHER_K), int(SHADOW_GATHER_K) + 1,
+            int(2 * SHADOW_GATHER_K), int(2 * SHADOW_GATHER_K) + 3, 24}) {
+            std::vector<MockHit> raw;
+            for (int i = 0; i < n; ++i) {
+                // Place a coincident cluster of 6 hits right across the K boundary when n >= 10
+                float t = (n >= 10 && i >= 5 && i < 11) ? 25.0f : 2.0f + float(i) * 3.5f;
+                raw.push_back({t, 100u + unsigned((i * 7 + 3) % 97) * 10u + unsigned(i), unsigned(i % 5),
+                    0.1f * float(i % 7), 0.2f * float(i % 5), (i % 3 == 0) ? 16u : 0u, 0.85f, 1u, (i % 6 == 3)});
+            }
+            for (int i = n - 1; i > 0; --i) { rng = rng * 1664525u + 1013904223u; std::swap(raw[i], raw[rng % unsigned(i + 1)]); }
+            int ref_tr = 0, g_tr = 0, g_tr_dup = 0, sc_ref = 0, sc_g = 0, sc_d = 0;
+            unsigned l_ref = 0, l_g = 0, l_d = 0; float3 tr_ref{}, tr_g{}, tr_d{};
+            const auto seq = refSeq(raw, 120.0f, ref_tr);
+            const bool b_ref = evalRef(seq, 120.0f, tr_ref, sc_ref, l_ref);
+            const bool b_g   = gatherRun(raw, 120.0f, false, g_tr, tr_g, sc_g, l_g);
+            const bool b_d   = gatherRun(raw, 120.0f, true,  g_tr_dup, tr_d, sc_d, l_d);
+            const int want_tr = n == 0 ? 1 : (n + int(SHADOW_GATHER_K) - 1) / int(SHADOW_GATHER_K);
+            if (b_ref != b_g || b_ref != b_d || tr_ref.x != tr_g.x || tr_ref.x != tr_d.x || sc_ref != sc_g || l_ref != l_g
+                || ref_tr != n + 1 || g_tr != want_tr || g_tr_dup != want_tr)
+                errs += fail("shadow_gather_layers", double(g_tr), double(want_tr));
+            max_checked = n;
+        }
+        // 9b. Opaque blocker at layer 3 of 12 stops in batch 1 (1 traversal, never traces batch 2)
+        std::vector<MockHit> blk_raw;
+        for (int i = 0; i < 12; ++i)
+            blk_raw.push_back({4.f + float(i) * 5.f, 500u + unsigned(i), 0u, 0.f, 0.f, i == 3 ? 1u : 0u, 0.9f, 1u, false});
+        for (int i = 11; i > 0; --i) { rng = rng * 1664525u + 1013904223u; std::swap(blk_raw[i], blk_raw[rng % unsigned(i + 1)]); }
+        int blk_ref_tr = 0, blk_g_tr = 0, sc_r = 0, sc_g = 0; unsigned lr = 0, lg = 0; float3 trr{}, trg{};
+        const auto blk_seq = refSeq(blk_raw, 120.0f, blk_ref_tr);
+        const bool br = evalRef(blk_seq, 120.0f, trr, sc_r, lr);
+        const bool bg = gatherRun(blk_raw, 120.0f, false, blk_g_tr, trg, sc_g, lg);
+        if (!br || !bg || blk_g_tr != 1) errs += fail("shadow_gather_opaque_cutoff", double(blk_g_tr), 1.0);
+        std::printf("  shadow_gather: 0..%d_layers_bit_eq K=%u opaque_cutoff_tr=%d\n", max_checked, SHADOW_GATHER_K, blk_g_tr);
     }
     std::printf("test_analytic: %s (desertair cyl mean=%.6f ref=%.6f se=%.6f)\n", errs ? "FAILED" : "PASSED", mean_T, ref_T, se_T);
     return errs ? 1 : 0;
