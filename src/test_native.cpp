@@ -155,8 +155,15 @@ int main() {
     const bool asFlagged = programRoles(rops, rmats, surface, 3, 56)[0] & ROLE_VOLUME;
     const bool narrow = !(sroles[0] & ROLE_VOLUME) && (sroles[0] & ROLE_SURFACE) && !has(svLine, "native0(")
         && has(svLine, "native28(") && asParent && asFlagged;
+    const auto bit = [](unsigned c) { return 1ULL << (c & 63); };
+    const uint64_t denseOnly = bit(DENSE) | bit(SUBSURFACE), varying = bit(MEDIUM) | bit(DENSE) | bit(CAMERA_MEDIUM);
+    const bool wavePolicy = !waveInterpreterApart((1ULL << 51) - 1, denseOnly)
+        && !waveInterpreterApart((1ULL << 44) - 1, varying)
+        && waveInterpreterApart((1ULL << 45) - 1, varying)
+        && waveInterpreterApart((1ULL << 50) - 1, varying | bit(MANIFOLD));
+    std::printf("wave interpreter-apart requires varying media and >=48 ops: %s\n", wavePolicy ? "yes" : "no  FAILED");
     std::printf("roles kept as values change and volumes nest: %s\n", steady ? "yes" : "no  FAILED");
     std::printf("dynamic surface excluded from volume role unless volume-linked: %s\n", narrow ? "yes" : "no  FAILED");
     std::printf("native cases split by call-site role: %s\n", split ? "yes" : "no  FAILED");
-    return !same || !sun || !bounded || !covered || !dynamic || !split || !steady || !narrow;
+    return !same || !sun || !bounded || !covered || !dynamic || !split || !steady || !narrow || !wavePolicy;
 }
