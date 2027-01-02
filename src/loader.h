@@ -999,7 +999,7 @@ inline void updateSteps(Scene& scene, Loaded& loaded) {
     for (unsigned table[2]; receive(table, sizeof(table), 1) && table[1];)
         if (table[0] >> 31) only.resize(std::max<size_t>(only.size(), (table[0] & ~(1u << 31)) + table[1])),
             receive(only.data() + (table[0] & ~(1u << 31)), sizeof(float4), table[1]);
-        else renew(scene.texels, table[0], table[1], std::vector<float4>(table[1]).data()); // Ramps'
+        else update(scene.texels, table[0], table[1], std::vector<float4>(table[1]).data()); // Ramps and dynamic grids
     std::unordered_map<unsigned, float> hints;
     for (std::pair<unsigned, float> hint; receive(&hint, sizeof(hint), 1) && hint.first != ~0u;)
         hints[hint.first] = hint.second;

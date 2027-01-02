@@ -16338,3 +16338,95 @@ def translucent_light_path():
                     scene.world.flex_sample_light, seen, due)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 translucent_light_path()
+
+# A VDB sequence keeping its packed voxel count updates box and majorants in UPDATE and voxels in place in STEPS;
+# a resized box falls back to SCENE, and Animation Pipelining (Ahead) leaves the current frame's dicts unmutated
+def vdb_sequence_update():
+    global scene
+    shown, kept = scene, bpy.context.window.scene
+    scene = opened('vdb sequence update', (0, 0, 0))
+    scene.camera = add(bpy.data.cameras.new('vseq cam'), (0, -6, 0))
+    mat = bpy.data.materials.new('vseq mat')
+    mat.node_tree.nodes.remove(mat.node_tree.nodes['Principled BSDF'])
+    vol = mat.node_tree.nodes.new('ShaderNodeVolumePrincipled')
+    vol.inputs['Density Attribute'].default_value = 'density'
+    mat.node_tree.links.new(vol.outputs[0], mat.node_tree.nodes['Material Output'].inputs['Volume'])
+    tree = bpy.data.node_groups.new('vseq make', 'GeometryNodeTree')
+    tree.interface.new_socket('Out', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    tree.links.new((cube := tree.nodes.new('GeometryNodeVolumeCube')).outputs[0], tree.nodes.new('NodeGroupOutput').inputs[0])
+    maker = add(bpy.data.volumes.new('vseq maker'), (0, 0, 0))
+    maker.modifiers.new('vseq', 'NODES').node_group = tree
+    for k, (res, val) in enumerate(((8, 0.4), (8, 1.2), (12, 0.8)), 1):
+        for ax in 'XYZ': cube.inputs['Resolution ' + ax].default_value = res
+        cube.inputs['Density'].default_value = val
+        bpy.context.view_layer.update()
+        maker.evaluated_get(bpy.context.evaluated_depsgraph_get()).data.grids.save(os.path.join(bpy.app.tempdir,
+            f'vseq_{k:04}.vdb'))
+    bpy.data.objects.remove(maker)
+    vob = add(bpy.data.volumes.new('vseq'), (0, 0, 0))
+    vob.data.filepath, vob.data.is_sequence = os.path.join(bpy.app.tempdir, 'vseq_0001.vdb'), True
+    vob.data.frame_start, vob.data.frame_duration = 1, 3
+    vob.data.materials.append(mat)
+    scene.frame_set(1)
+    dg = bpy.context.evaluated_depsgraph_get()
+    exporter, stepped = exported(dg), []
+    exporter.start = lambda *g: (stepped.append(exporter.requests.tell()), Viewport.engine.start(exporter, *g))[1]
+    # Frame 1 -> 2 via real frame_set (including Blender's Collection update): Ahead stays isolated, pipes UPDATE + STEPS
+    first_texel = exporter.shape[2][next(iter(exporter.gridded.values()))['density'][0]][0]
+    snap = (dict(exporter.gridded), dict(exporter.limits), dict(exporter.texspaces), dict(exporter.shape[2]))
+    ahead = flex.Ahead(**{k: v for k, v in vars(exporter).items() if k != 'start'})
+    ahead.requests, ahead.volumes = io.BytesIO(), exporter.volumes.copy()
+    ahead.lights, ahead.limits, ahead.texspaces = exporter.lights.copy(), exporter.limits.copy(), exporter.texspaces.copy()
+    ahead.meshed = (*exporter.meshed[:4], *(p.copy() for p in exporter.meshed[4:]))
+    ahead.shape, ahead.gridded = (*exporter.shape[:2], exporter.shape[2].copy()), exporter.gridded.copy()
+    ahead.lattices = exporter.lattices.copy()
+    caught = []
+    def capture(sc, d): caught.append([types.SimpleNamespace(id=u.id, is_updated_geometry=u.is_updated_geometry,
+        is_updated_transform=u.is_updated_transform, is_updated_shading=u.is_updated_shading) for u in d.updates])
+    bpy.app.handlers.frame_change_post.append(capture)
+    scene.frame_set(2)
+    bpy.app.handlers.frame_change_post.remove(capture)
+    told2 = flex.telling(dg, caught[-1])
+    ahead.start(told2, True)
+    assert (exporter.gridded, exporter.limits, exporter.texspaces, exporter.shape[2]) == snap, 'Ahead mutated parent'
+    exporter.requests, stepped[:] = io.BytesIO(), []
+    exporter.start(told2, True)
+    sent = exporter.requests.getvalue()
+    assert [struct.unpack_from('<I', sent, at)[0] for at in stepped] == [flex.UPDATE, flex.STEPS], ('vdb same box', stepped)
+    assert sent == ahead.requests.getvalue(), 'Ahead packet mismatch'
+    fresh2 = exported(dg)
+    assert numpy.allclose(next(iter(exporter.limits.values()))[3][1], next(iter(fresh2.limits.values()))[3][1]), 'vdb cells'
+    new_grid = next(iter(exporter.gridded.values()))['density'][0]
+    assert exporter.shape[2][new_grid][0] == first_texel, 'vdb texel offset shifted'
+    assert numpy.allclose(new_grid.values, next(iter(fresh2.gridded.values()))['density'][0].values), 'vdb voxels'
+    # Frame 2 -> 3 (resized 12x12x12 box): falls back cleanly to SCENE
+    caught.clear(); bpy.app.handlers.frame_change_post.append(capture)
+    scene.frame_set(3)
+    bpy.app.handlers.frame_change_post.remove(capture)
+    exporter.requests, stepped[:] = io.BytesIO(), []
+    exporter.start(flex.telling(dg, caught[-1]), True)
+    assert struct.unpack_from('<I', exporter.requests.getvalue())[0] == flex.SCENE, 'vdb resized box fallback'
+    # Gas domain playback (Volume Info Density -> Scatter) must never freeze voxels on UPDATE
+    bpy.data.objects.remove(vob)
+    gdom = shape('vseq gas', lambda bm: bmesh.ops.create_cube(bm, size=2), (0, 0, 0)).id_data
+    gdom.nodes.remove(gdom.nodes['Principled BSDF'])
+    vi, vs = gdom.nodes.new('ShaderNodeVolumeInfo'), gdom.nodes.new('ShaderNodeVolumeScatter')
+    gdom.links.new(vi.outputs['Density'], vs.inputs['Density'])
+    gdom.links.new(vs.outputs[0], gdom.nodes['Material Output'].inputs['Volume'])
+    dom = bpy.data.objects['vseq gas']
+    fm = dom.modifiers.new('Fluid', 'FLUID'); fm.fluid_type = 'DOMAIN'
+    fm.domain_settings.domain_type, fm.domain_settings.resolution_max, fm.domain_settings.cache_type = 'GAS', 16, 'REPLAY'
+    shape('vseq flow', lambda bm: bmesh.ops.create_icosphere(bm, radius=0.4), (0, 0, 0))
+    fl = bpy.data.objects['vseq flow']; fl.hide_render = True
+    ff = fl.modifiers.new('Fluid', 'FLUID'); ff.fluid_type = 'FLOW'
+    ff.flow_settings.flow_type, ff.flow_settings.flow_behavior = 'SMOKE', 'INFLOW'
+    for f in range(1, 5): scene.frame_set(f)
+    gex = exported(bpy.context.evaluated_depsgraph_get()); gex.start = lambda *g: Viewport.engine.start(gex, *g)
+    caught.clear(); bpy.app.handlers.frame_change_post.append(capture)
+    scene.frame_set(5)
+    bpy.app.handlers.frame_change_post.remove(capture)
+    gex.requests = io.BytesIO()
+    gex.start(flex.telling(bpy.context.evaluated_depsgraph_get(), caught[-1]), True)
+    assert struct.unpack_from('<I', gex.requests.getvalue())[0] == flex.SCENE, 'gas playback must update voxels'
+    scene, bpy.context.window.scene = shown, kept
+vdb_sequence_update()
