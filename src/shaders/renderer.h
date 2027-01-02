@@ -194,7 +194,7 @@ constexpr unsigned BLOCKERS = 4; // Visibility bit of instances whose every tria
 // Bits 10 to 13 of opaque mark an object hidden from diffuse, glossy, transmitted and volume scattered rays, whose
 // visibility bits, from KINDS on in that order, its instance lacks, having VEILS; bit 14 one of an open mesh,
 // which no ray starts within but in its volume; bits 16 and 17 split volume copies clearing VEILS or keeping VEILS alone;
-// bit 18 marks a volume-only face (no surface shader), kept even when standing() clears slot-1 bit 16
+// bit 18 marks a volume-only face (no surface shader), kept even when standing() clears slot-1 bit 16.
 constexpr unsigned VEIL = 1024, KINDS = 8, VEILS = 128, OPENED = 16384, UNVEILED = 65536, VEIL_ONLY = 131072,
     VOLUME_ONLY = 262144, DEPTH_CLEAR = 524288;
 // Visibility bit of shadow-visible non-blockers in scenes without VEILED or SHADOWLESS (reuses KINDS bit 3)
@@ -218,6 +218,19 @@ struct LightNode { float3 low, high, w; float phi, cos_theta_o; unsigned child, 
 // generated point, and the largest extinction its volume reaches, 0 unless it varies from point to point
 constexpr unsigned STRANDS = 2; // An instance's world flag of strands, in its object's space
 constexpr unsigned LAMPS = 3, LAMPED = 2; // The lamps' instance's world flag, a box each, and their visibility bit
+#if !defined(SLANG) && !defined(__CUDACC__) && !defined(__CUDACC_RTC__)
+// Instance visibility mask for BVH placement; PASSERS reuses KINDS bit 3 when VEILED and SHADOWLESS are off
+inline unsigned instanceVisibilityMask(unsigned world, unsigned opaque, bool passed, bool blocker, bool keepKinds) {
+    unsigned mask = world == LAMPS ? LAMPED : opaque & VEIL_ONLY ? VEILS
+        : opaque & 2 ? 255 & ~SHADOWS & ~LAMPED : 255 & ~LAMPED; // Hidden from shadows; the lamps apart
+    const unsigned kinds = opaque / VEIL % 16; // And from the kinds of rays it is hidden from
+    if (!(opaque & VEIL_ONLY))
+        mask &= ~(kinds ? kinds * KINDS : passed ? 0 : VEILS) & ~(opaque & UNVEILED ? VEILS : 0);
+    if (!blocker) mask &= ~BLOCKERS;
+    if (!keepKinds && (!(mask & SHADOWS) || blocker)) mask &= ~PASSERS;
+    return mask;
+}
+#endif
 // cells: the first of its majorant cells in the scene's, NONE for none (a volume constant or none); parent: the key
 // of the innermost volume of its kind (alone or not) holding its box's center, which leaving it enters, NONE for none
 // Past what is piped, key and size: size bounds the sum of |x|, |y| and |z|, its transform's terms each, at any of its

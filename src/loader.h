@@ -841,16 +841,6 @@ inline bool keepsKinds(const std::vector<Op>& ops) {
     return std::any_of(ops.begin(), ops.end(),
         [](const Op& op) { return (op.code & CODE) == VEILED || (op.code & CODE) == SHADOWLESS; });
 }
-inline unsigned instanceVisibilityMask(unsigned world, unsigned opaque, bool passed, bool blocker, bool keepKinds) {
-    unsigned mask = world == LAMPS ? LAMPED : opaque & VEIL_ONLY ? VEILS
-        : opaque & 2 ? 255 & ~SHADOWS & ~LAMPED : 255 & ~LAMPED; // Hidden from shadows; the lamps apart
-    const unsigned kinds = opaque / VEIL % 16; // And from the kinds of rays it is hidden from
-    if (!(opaque & VEIL_ONLY))
-        mask &= ~(kinds ? kinds * KINDS : passed ? 0 : VEILS) & ~(opaque & UNVEILED ? VEILS : 0);
-    if (!blocker) mask &= ~BLOCKERS;
-    if (!keepKinds && (!(mask & SHADOWS) || blocker)) mask &= ~PASSERS;
-    return mask;
-}
 
 // BVH rays traverse over the instances of the meshes of vertices by their transforms, each instance's id its first
 // triangle's number in the scene's order: each mesh's BVH built or refit in its own, the instances' anew in top
