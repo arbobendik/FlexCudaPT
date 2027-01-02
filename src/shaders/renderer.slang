@@ -1502,6 +1502,23 @@ float depthOf(Scene* scene, Domain dom) {
         }
         transmitted = transmitted * DIMMED(medium, filling, before, at);
         if (castless && !used(SUBSURFACE) && scene.instances[hit.instance].world != 1) continue;
+        if ((opaque & VOLUME_ONLY) != 0 && used(DENSE) && used(MEDIUM) && scene.instances[hit.instance].majorant != 0
+            && !within) { // A varying volume-only face passes all light; its key alone tracks it
+            if (used(RAY_LENGTH)) layers++;
+            if (!leaves) {
+                filling.x = fills(scene, hit.instance, hit.triangle);
+                medium = NO_MEDIUM;
+            } else if (veil != 0) {
+                filling.x = NONE;
+                medium = NO_MEDIUM;
+            } else {
+                filling.x = outsideFills(scene, hit);
+                if (filling.x != NONE) medium = NO_MEDIUM;
+                else medium = outside(scene, hit, from + toward * at);
+            }
+            if (rgb_to_greyscale(transmitted) <= 0) return true;
+            continue;
+        }
         const float3 n = smoothNormal(scene, hit);
         const Ray shadowed = Ray(ray.camera && shadow, shadow, ray.lobe, ray.depth + 1 + (used(RAY_LENGTH)
             ? layers++ * 65536 : 0), occluder);
