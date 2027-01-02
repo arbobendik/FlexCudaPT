@@ -1805,7 +1805,7 @@ static __device__ __noinline__ float3 passMediumCall(const Medium& medium, uint2
 }
 static __device__ __forceinline__ float3 passNonAnalytic(Medium medium, uint2 filling, float3 from, float3 toward,
     float a, float b, unsigned& state, const Ray& ray) {
-    if (!used(MEDIUM) || (filling.x == NONE && filling.y == NONE)) {
+    if (!used(MEDIUM) || ((filling.x & FILL_HOMOG) != 0 && (filling.y & FILL_HOMOG) != 0)) {
         if (medium.extinction.x == 0 && medium.extinction.y == 0 && medium.extinction.z == 0)
             return make_float3(1, 1, 1);
         return analyticExp(medium.extinction, b - a);
@@ -1839,11 +1839,13 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
     const bool castless = !APART && used(SHADOWLESS) && rays == 0;
     const unsigned mask = veil ? VEILS : castless ? SHADOWS : rays;
     bool entered = false;
+    unsigned hidden_depth = 0;
     float before = 0, at = 0, occluder, layers = 0; // Those passed, each a transparent pass to the next
     const bool shadow = !(rays & ~SHADOWS); // Else a segment of SMS's, whose layers and volumes a path's ray meets
     const bool unlit_alone = used(SHADOWLESS) && shadow && !veil && filling.y != NONE
         && (scene.materials[filling.y].opaque & 8) != 0;
     if (unlit_alone) filling.y = NONE;
+    const bool check_slot0 = used(SHADOWLESS) && used(DENSE) && shadow && !veil && filling.x != NONE;
     transmitted = make_float3(1, 1, 1);
     if (castless && !used(DENSE)) return false;
     // First hit from the start, lifted off its surface, a hair vertex's segment skipped;
@@ -1883,6 +1885,9 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
             }
         }
     }
+    // Starting inside a shadow-hidden surface+volume: fall back to innermost shadow-visible ancestor without probes
+    if (check_slot0 && (first.triangle == NONE || castless || !(scene.materials[key(scene, first)].opaque & 1)))
+        sanitizeSlot0(scene, from, medium, filling);
     AnalyticSpan span_x{NONE, 0, 0}, span_y{NONE, 0, 0};
     for (Hit hit = first; ; before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), trace_mask)) {
         const bool end = hit.triangle == NONE;
@@ -1895,22 +1900,19 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
         const bool within = !end && !veiled_skip && veil && leaves && !entered;
         if (!end && !veiled_skip) entered = true;
         if (within) before = 0, filling.y = opaque & 16 ? fills(scene, hit.instance, hit.triangle) : NONE;
-        const bool hidden_vol = !end && !veiled_skip && !(opaque & 16) && (opaque & 8 && shadow);
-        const bool step_medium = end || !hidden_vol || !leaves;
         const float seg_end = end ? left : at;
         Medium step_m = medium;
         uint2 step_f = filling;
         if (used(MEDIUM)) {
-            if (analyticStep(scene, span_x, false, step_f.x, step_medium, end, from, toward, before, seg_end, state, transmitted)) {
+            if (analyticStep(scene, span_x, false, step_f.x, true, end, from, toward, before, seg_end, state, transmitted)) {
                 step_f.x = NONE;
                 step_m.extinction = make_float3(0, 0, 0);
                 step_m.scatter = make_float3(0, 0, 0);
             }
-            if (analyticStep(scene, span_y, true, step_f.y, step_medium, end, from, toward, before, seg_end, state, transmitted))
+            if (analyticStep(scene, span_y, true, step_f.y, true, end, from, toward, before, seg_end, state, transmitted))
                 step_f.y = NONE;
         }
-        if (step_medium)
-            transmitted = transmitted * passNonAnalytic(step_m, step_f, from, toward, before, seg_end, state, ray);
+        transmitted = transmitted * passNonAnalytic(step_m, step_f, from, toward, before, seg_end, state, ray);
         if (end) return false;
         if (veiled_skip) continue;
         if (opaque & 16) {  // A volume alone's face: past it its second slot alone changes, entered or left; one
@@ -1920,17 +1922,29 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
                     : veil ? NONE : scene.instances[hit.instance].parent;
             continue;
         }
-        if (hidden_vol) {  // A volume hidden from shadows: its faces and medium pass them whole
-            medium = leaves && !veil ? outside(scene, hit, from + toward * at) : Medium{};
-            filling.x = leaves && !veil ? outsideFills(scene, hit) : NONE;
+        if (opaque & 8 && shadow) {  // A volume hidden from shadows: its faces and medium pass them whole
+            if (used(SHADOWLESS) && used(DENSE) && !(opaque & 32)) {
+                if (!leaves) ++hidden_depth;
+                else if (hidden_depth) --hidden_depth;
+                else if (!veil && filling.x == NONE
+                    && medium.extinction.x == 0 && medium.extinction.y == 0 && medium.extinction.z == 0)
+                    leaveSlot0(scene, hit, from + toward * at, shadow, medium, filling);
+            }
             continue;
         }
         if (castless && !used(SUBSURFACE) && scene.instances[hit.instance].world != 1) continue;
         if ((opaque & VOLUME_ONLY) && used(DENSE) && used(MEDIUM) && scene.instances[hit.instance].majorant != 0
             && !within) { // A varying volume-only face passes all light; its key alone tracks it
             if (used(RAY_LENGTH)) layers++;
-            filling.x = !leaves ? fills(scene, hit.instance, hit.triangle) : veil ? NONE : outsideFills(scene, hit);
-            medium = !leaves || veil || filling.x != NONE ? Medium{} : outside(scene, hit, from + toward * at);
+            if (!leaves) {
+                filling.x = fills(scene, hit.instance, hit.triangle);
+                medium = Medium{};
+            } else if (veil) {
+                filling.x = NONE;
+                medium = Medium{};
+            } else {
+                leaveSlot0(scene, hit, from + toward * at, shadow, medium, filling);
+            }
             if (rgb_to_greyscale(transmitted) <= 0) return true;
             continue;
         }
@@ -1950,8 +1964,15 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
             transmitted = transmitted * through;
         }
         if (encloses(scene, surface, hit.instance)) {
-            medium = !leaves ? volume(surface) : veil ? Medium{} : outside(scene, hit, from + toward * at);
-            filling.x = !leaves ? fills(scene, hit.instance, hit.triangle) : veil ? NONE : outsideFills(scene, hit);
+            if (!leaves) {
+                medium = volume(surface);
+                filling.x = fills(scene, hit.instance, hit.triangle);
+            } else if (veil) {
+                medium = Medium{};
+                filling.x = NONE;
+            } else {
+                leaveSlot0(scene, hit, from + toward * at, shadow, medium, filling);
+            }
         }
         if (rgb_to_greyscale(transmitted) <= 0)
             return true;

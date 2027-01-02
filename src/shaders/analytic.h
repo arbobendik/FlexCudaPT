@@ -363,6 +363,7 @@ SH_INLINE bool analyticSpanAdvance(SH_INOUT(AnalyticSpan) span, SH_U32 key, bool
 }
 #ifndef ANALYTIC_MATH_ONLY
 SH_INLINE bool analyticHas(SH_SCENE scene, SH_U32 filling) {
+    if ((filling & FILL_HOMOG) != 0u) return false;
     const SH_U32 base = scene.instances[owner(scene, filling)].cells;
     return base != NONE && scene.cells[base + 6u] < 0.0f;
 }

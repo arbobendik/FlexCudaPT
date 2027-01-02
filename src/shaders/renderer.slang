@@ -1536,7 +1536,7 @@ float depthOf(Scene* scene, Domain dom) {
 }
 float3 passNonAnalytic(Scene* scene, Medium medium, uint2 filling, float3 from, float3 toward, float begin, float end,
     inout uint state, Ray ray) {
-    if (!used(MEDIUM) || (filling.x == NONE && filling.y == NONE)) {
+    if (!used(MEDIUM) || ((filling.x & FILL_HOMOG) != 0 && (filling.y & FILL_HOMOG) != 0)) {
         if (medium.extinction.x == 0 && medium.extinction.y == 0 && medium.extinction.z == 0) return float3(1, 1, 1);
         return analyticExp(medium.extinction, end - begin);
     }
@@ -1572,11 +1572,13 @@ float3 passMedium(Scene* scene, Medium medium, uint2 filling, float3 from, float
     const bool castless = !PAST && used(SHADOWLESS) && rays == 0;
     const uint mask = veil != 0 ? VEILS : castless ? SHADOWS : rays;
     bool entered = false;
+    uint hidden_depth = 0;
     float before = 0, at = 0, occluder, layers = 0; // Those passed, each a transparent pass to the next
     const bool shadow = (rays & ~SHADOWS) == 0; // Else a segment of SMS's, whose layers and volumes a path's ray meets
     const bool unlit_alone = !PAST && used(SHADOWLESS) && shadow && filling.y != NONE
         && (scene.materials[filling.y].opaque & 8) != 0;
     if (unlit_alone) filling.y = NONE;
+    const bool check_slot0 = !PAST && used(SHADOWLESS) && used(DENSE) && shadow && filling.x != NONE;
     transmitted = float3(1, 1, 1);
     if (castless && !used(DENSE)) return false;
     // First hit from the start, lifted off its surface, a hair vertex's segment skipped;
@@ -1620,6 +1622,9 @@ float3 passMedium(Scene* scene, Medium medium, uint2 filling, float3 from, float
             }
         }
     }
+    // Starting inside a shadow-hidden surface+volume: fall back to innermost shadow-visible ancestor without probes
+    if (check_slot0 && (first.triangle == NONE || castless || (scene.materials[key(scene, first)].opaque & 1) == 0))
+        sanitizeSlot0(scene, from, medium, filling);
     AnalyticSpan span_x = AnalyticSpan(NONE, 0.0f, 0.0f), span_y = AnalyticSpan(NONE, 0.0f, 0.0f);
     for (Hit hit = first; ; before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), trace_mask)) {
         const bool end = hit.triangle == NONE;
@@ -1638,23 +1643,20 @@ float3 passMedium(Scene* scene, Medium medium, uint2 filling, float3 from, float
             if ((opaque & 16) != 0) filling.y = fills(scene, hit.instance, hit.triangle);
             else filling.y = NONE;
         }
-        const bool hidden_vol = !end && !veiled_skip && (opaque & 16) == 0 && (opaque & 8) != 0 && shadow;
-        const bool step_medium = end || !hidden_vol || !leaves;
         float seg_end = at;
         if (end) seg_end = left;
         Medium step_m = medium;
         uint2 step_f = filling;
         if (used(MEDIUM)) {
-            if (analyticStep(scene, span_x, false, step_f.x, step_medium, end, from, toward, before, seg_end, state, transmitted)) {
+            if (analyticStep(scene, span_x, false, step_f.x, true, end, from, toward, before, seg_end, state, transmitted)) {
                 step_f.x = NONE;
                 step_m.extinction = float3(0, 0, 0);
                 step_m.scatter = float3(0, 0, 0);
             }
-            if (analyticStep(scene, span_y, true, step_f.y, step_medium, end, from, toward, before, seg_end, state, transmitted))
+            if (analyticStep(scene, span_y, true, step_f.y, true, end, from, toward, before, seg_end, state, transmitted))
                 step_f.y = NONE;
         }
-        if (step_medium)
-            transmitted = transmitted * passNonAnalytic(scene, step_m, step_f, from, toward, before, seg_end, state, ray);
+        transmitted = transmitted * passNonAnalytic(scene, step_m, step_f, from, toward, before, seg_end, state, ray);
         if (end) return false;
         if (veiled_skip) continue;
         if ((opaque & 16) != 0) {  // A volume alone's face: past it its second slot alone changes, entered or left;
@@ -1664,9 +1666,14 @@ float3 passMedium(Scene* scene, Medium medium, uint2 filling, float3 from, float
                     : veil != 0 ? NONE : scene.instances[hit.instance].parent;
             continue;
         }
-        if (hidden_vol) {  // A volume hidden from shadows: its faces and medium pass them whole
-            medium = leaves && veil == 0 ? outside(scene, hit, from + toward * at) : NO_MEDIUM;
-            filling.x = leaves && veil == 0 ? outsideFills(scene, hit) : NONE;
+        if ((opaque & 8) != 0 && shadow) {  // A volume hidden from shadows: its faces and medium pass them whole
+            if (!PAST && used(SHADOWLESS) && used(DENSE) && (opaque & 32) == 0) {
+                if (!leaves) ++hidden_depth;
+                else if (hidden_depth != 0) --hidden_depth;
+                else if (filling.x == NONE
+                    && medium.extinction.x == 0 && medium.extinction.y == 0 && medium.extinction.z == 0)
+                    leaveSlot0(scene, hit, from + toward * at, shadow, medium, filling);
+            }
             continue;
         }
         if (castless && !used(SUBSURFACE) && scene.instances[hit.instance].world != 1) continue;
@@ -1680,9 +1687,7 @@ float3 passMedium(Scene* scene, Medium medium, uint2 filling, float3 from, float
                 filling.x = NONE;
                 medium = NO_MEDIUM;
             } else {
-                filling.x = outsideFills(scene, hit);
-                if (filling.x != NONE) medium = NO_MEDIUM;
-                else medium = outside(scene, hit, from + toward * at);
+                leaveSlot0(scene, hit, from + toward * at, shadow, medium, filling);
             }
             if (rgb_to_greyscale(transmitted) <= 0) return true;
             continue;
@@ -1702,8 +1707,15 @@ float3 passMedium(Scene* scene, Medium medium, uint2 filling, float3 from, float
         const Surface surface = shade(scene, hit.instance, hit.triangle, hit.uv.x, hit.uv.y, n, toward, shadowed);
         if (!castless) transmitted = transmitted * (mixed ? through : occluding(toward, surface));
         if (encloses(scene, surface, hit.instance)) {
-            medium = !leaves ? volume(surface) : veil != 0 ? NO_MEDIUM : outside(scene, hit, from + toward * at);
-            filling.x = !leaves ? fills(scene, hit.instance, hit.triangle) : veil != 0 ? NONE : outsideFills(scene, hit);
+            if (!leaves) {
+                medium = volume(surface);
+                filling.x = fills(scene, hit.instance, hit.triangle);
+            } else if (veil != 0) {
+                medium = NO_MEDIUM;
+                filling.x = NONE;
+            } else {
+                leaveSlot0(scene, hit, from + toward * at, shadow, medium, filling);
+            }
         }
         if (rgb_to_greyscale(transmitted) <= 0)
             return true;

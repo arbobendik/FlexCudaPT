@@ -233,10 +233,11 @@ inline unsigned instanceVisibilityMask(unsigned world, unsigned opaque, bool pas
 #endif
 // cells: the first of its majorant cells in the scene's, NONE for none (a volume constant or none); parent: the key
 // of the innermost volume of its kind (alone or not) holding its box's center, which leaving it enters, NONE for none
-// Past what is piped, key and size: size bounds the sum of |x|, |y| and |z|, its transform's terms each, at any of its
-// points, negative where its every triangle is SOLID, 0 past SIZES (loader.h's sized())
+// Past what is piped, key, size and lit: size bounds the sum of |x|, |y| and |z|, its transform's terms each, at any
+// of its points, negative where its every triangle is SOLID, 0 past SIZES (loader.h's sized()); lit is the first
+// shadow-visible ancestor in the parent chain, NONE for none
 struct Instance { unsigned first, count, world; float matrix[12], adjugate[9]; Info info; float texspace[6], majorant;
-    unsigned cells, parent, key; float size; };
+    unsigned cells, parent, key; float size; unsigned lit; };
 constexpr float SIZES = 64; // Rays start by an instance's size up to it, 3e-5 off at most, else by each triangle's
 // Point of a triangle of an instance at its barycentrics, triangle NONE for no point
 constexpr unsigned NONE = ~0u;

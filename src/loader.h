@@ -1016,6 +1016,12 @@ inline void loadScene(OptixDeviceContext context, Scene& scene, Loaded& loaded, 
         if (fresh) mesh->second = reached(&loaded.vertices[3 * size_t(instance.first)], 3 * size_t(instance.count));
         instance.size = sized(instance, mesh->second, loaded.materials);
     }
+    for (Instance& instance : instances) {
+        unsigned p = instance.parent;
+        for (size_t hops = 0; p != NONE && (loaded.materials[p].opaque & 8) && hops < instances.size(); ++hops)
+            p = instances[loaded.materials[p].hidden >> 1].parent;
+        instance.lit = p != NONE && (loaded.materials[p].opaque & 8) ? NONE : p;
+    }
     scene.instances = upload(instances);
     scene.materials = upload(loaded.materials);
     scene.lights = (LightNode*)allocate(0), scene.trails = (unsigned long long*)allocate(0);

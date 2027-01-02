@@ -35,7 +35,7 @@ struct FKRay { float3 origin, unit_direction; };
 struct FKMedium { float3 scatter, extinction; float g; };
 struct FKSurface {
     float3 smooth_n, geometry_n; float geometry_offset; BSDFMaterial material; FALSE_B(38) skip; unsigned random_state;
-    float coverage; bool encloses; FKMedium volume; OPT_V(MEDIUM, unsigned, 39, -1) fills; OPT_F3(HAIR, 35, 0) hair;
+    float coverage; bool encloses; FKMedium volume; OPT_EITHER(MEDIUM, SHADOWLESS, unsigned, 39, -1) fills; OPT_F3(HAIR, 35, 0) hair;
     OPT_V(CLOSURES, unsigned, 36, 0) closure_offset; OPT_V(CLOSURES, unsigned, 37, 0) closure_count;
     bool alone;  // Of a volume alone, no surface around it: its faces change the ray's second slot alone
     OPT_F3(RELIEF, 40, 0) relief_n;  // The mesh's smooth normal where the shaded one is another, else 0; and where on the
