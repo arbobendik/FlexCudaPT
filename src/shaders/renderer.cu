@@ -1461,10 +1461,24 @@ __device__ float retreat(const Scene& scene, Hit hit, float3 origin, float dista
 __device__ Hit traverse(const Scene& scene, float3 origin, float3 direction, float far, float& distance,
     unsigned skip = NONE, float near = MARGIN, unsigned mask = 255 & ~LAMPED, float gone = 0) {
     const float back = skip == NONE || skip > scene.count ? 0 : near;
+    const float3 start = origin - direction * back;
+    const float tmin = back == 0 ? near : 0, tmax = far + back;
     unsigned layer = __float_as_uint(used(LAMP) && gone > back ? back - gone : -INFINITY);
     // Traverse only; hit data is read from the hit object below.
-    optixTraverse(scene.handle, origin - direction * back, direction, back == 0 ? near : 0, far + back, 0.0f, mask,
-        skip == NONE ? OPTIX_RAY_FLAG_DISABLE_ANYHIT : OPTIX_RAY_FLAG_NONE, 0, 1, 0, skip, layer);
+    if (used(DENSE) && skip < scene.count && (scene.materials[skip].opaque & VOLUME_ONLY) && far > MARGIN) {
+        optixTraverse(scene.handle, start, direction, tmin, back + MARGIN, 0.0f, mask,
+            OPTIX_RAY_FLAG_NONE, 0, 1, 0, skip, layer);
+        if (!optixHitObjectIsHit()) {
+            optixTraverse(scene.handle, start, direction, back + MARGIN * 0.9375f, tmax, 0.0f, mask,
+                OPTIX_RAY_FLAG_DISABLE_ANYHIT, 0, 1, 0, skip, layer);
+            if (!optixHitObjectIsHit()) return {NONE};
+            if (optixHitObjectGetInstanceId() + optixHitObjectGetPrimitiveIndex() == skip)
+                optixTraverse(scene.handle, start, direction, tmin, tmax, 0.0f, mask,
+                    OPTIX_RAY_FLAG_NONE, 0, 1, 0, skip, layer);
+        }
+    } else
+        optixTraverse(scene.handle, start, direction, tmin, tmax, 0.0f, mask,
+            skip == NONE ? OPTIX_RAY_FLAG_DISABLE_ANYHIT : OPTIX_RAY_FLAG_NONE, 0, 1, 0, skip, layer);
     if (!optixHitObjectIsHit()) return {NONE};
     distance = optixHitObjectGetRayTmax() - back;
     // Barycentrics from the first two attributes
