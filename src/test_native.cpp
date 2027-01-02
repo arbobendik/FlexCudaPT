@@ -214,5 +214,16 @@ int main() {
         }
     }
     std::printf("halved mipmaps match scalar reference bit-for-bit: %s\n", mips ? "yes" : "no  FAILED");
-    return !same || !sun || !bounded || !covered || !dynamic || !split || !steady || !narrow || !wavePolicy || !noise3 || !mips;
+    // Zero-factor guard skips pure expensive MULTIPLY RHS when LHS is zero, and declines if RHS leaks a live slot
+    std::vector<Op> gops(20, Op{});
+    for (unsigned k = 0; k < 12; ++k) gops[k].code = PUSH;
+    gops[12].code = POSITION, gops[13].code = PUSH, gops[14].code = PUSH, gops[15].code = PUSH;
+    gops[16].code = NOISE | KEEP, gops[17].code = MULTIPLY, gops[18].code = PUSH;
+    const std::string gYes = generateNative(gops, {0}, false, 20);
+    std::vector<Op> gleak = gops;
+    gleak[18].code = LOAD, gleak[18].texel = 0;
+    const std::string gNo = generateNative(gleak, {0}, false, 20);
+    const bool guarded = has(gYes, "if (") && has(gYes, "op_NOISE(") && !has(gNo, "if (");
+    std::printf("zero-factor guard wraps pure expensive RHS only: %s\n", guarded ? "yes" : "no  FAILED");
+    return !same || !sun || !bounded || !covered || !dynamic || !split || !steady || !narrow || !wavePolicy || !noise3 || !mips || !guarded;
 }

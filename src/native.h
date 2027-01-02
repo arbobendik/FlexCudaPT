@@ -88,35 +88,127 @@ constexpr Emitter EMITTERS[] = {E(PUSH, 'p', 0, ""), E(LOAD, 'l', 0, ""), E(SHIF
     E(IMAGE_CUBIC, 'i', 1, "xco"), E(ALPHA_CUBIC, 'i', 1, "xco"), E(IES, 'f', 1, "xo")};
 #undef E
 
+inline bool expensiveOp(unsigned code) {
+    return code == NOISE || code == GRID || code == VORONOI || code == NOISE_EXTRA || code == BRICK || code == MAGIC
+        || code == IMAGE || code == ALPHA || code == IMAGE_LINEAR || code == ALPHA_LINEAR || code == IMAGE_CUBIC
+        || code == ALPHA_CUBIC;
+}
+inline bool guardSafeOp(const Op& op, bool loaded) {
+    const unsigned word = op.code, code = word & CODE;
+    switch (code) {
+        case PUSH: case LOAD: case UV: case GENERATED: case OBJECT: case NORMAL: case POSITION: case INCOMING:
+        case BACKFACING: case ADD: case SUBTRACT: case MULTIPLY: case DOT_PRODUCT: case MAXIMUM: case MINIMUM:
+        case MULTIPLY_ADD: case SELECT: case LESS_THAN: case FLOOR: case MODULO: case SINE: case COSINE:
+        case ARCSINE: case ARCCOSINE: case ARCTANGENT: case ARCTAN2: case CROSS_PRODUCT:
+        case NOISE: case GRID: case VORONOI: case BRICK: case MAGIC: case WHITE_NOISE:
+        case IMAGE: case ALPHA: case IMAGE_LINEAR: case ALPHA_LINEAR: case IMAGE_CUBIC: case ALPHA_CUBIC:
+            return true;
+        case DIVIDE:
+            return !loaded && (word & IMMEDIATE) && !(word & LEFT) && !(word & DYNAMIC)
+                && op.value.x * op.value.x >= 1e-12f && op.value.y * op.value.y >= 1e-12f
+                && op.value.z * op.value.z >= 1e-12f;
+        default: return false;
+    }
+}
+
 // A program as straight-line CUDA: the stack simulated here, each value a const of its step's op function, a literal
 // read from a constant array of the steps' words, which the compiler folds (loaded, an identity check's: from the
 // scene as the interpreter reads them, none folded); then the Surface as shade() reads the stack. Empty if a step has
 // no emitter.
 inline std::string nativeProgram(const std::vector<Op>& ops, unsigned start, bool loaded) {
+    unsigned end = start;
+    for (; ops[end].code; ++end) {}
+    const unsigned len = end - start;
+    // Pre-pass: track stack depths to find pure, finite, non-leaking expensive MULTIPLY RHS subtrees that can be
+    // skipped whenever the already-evaluated LHS factor is zero
+    std::vector<int> depthBefore(len, 0), minDepth(len, 0);
+    std::vector<unsigned> guardEnd(len, 0);
+    {
+        int d = 0;
+        bool ok = true;
+        for (unsigned i = 0; i < len && ok; ++i) {
+            const unsigned word = ops[start + i].code, code = word & CODE;
+            const Emitter* e = std::find_if(std::begin(EMITTERS), std::end(EMITTERS),
+                [&](const Emitter& e) { return e.code == code; });
+            const int pops = e == std::end(EMITTERS) ? 0 : e->kind == 'b'
+                ? 2 - int(bool(word & IMMEDIATE)) - int(bool(word & FROM)) : e->kind == 'H' ? 1 : e->pops;
+            if (e == std::end(EMITTERS) || d < pops) { ok = false; break; }
+            depthBefore[i] = d;
+            minDepth[i] = d - pops;
+            d += (e->kind == 'm' || e->kind == 'h' || e->kind == 'H' ? 0 : 1) - pops;
+        }
+        for (unsigned m = 0; ok && m < len; ++m) {
+            const unsigned word = ops[start + m].code;
+            if ((word & CODE) != MULTIPLY || (word & (IMMEDIATE | FROM))) continue;
+            const int d0 = depthBefore[m] - 1;
+            if (d0 < 1) continue;
+            unsigned s0 = m;
+            bool hasExpensive = false, safe = true;
+            unsigned written = 0;
+            while (s0 > 0) {
+                --s0;
+                if (!guardSafeOp(ops[start + s0], loaded) || minDepth[s0] < d0) { safe = false; break; }
+                const unsigned sw = ops[start + s0].code;
+                if (expensiveOp(sw & CODE)) hasExpensive = true;
+                if (sw & KEEP) written |= 1u << (sw >> 13 & 31);
+                if (depthBefore[s0] == d0) break;
+            }
+            if (!safe || !hasExpensive || depthBefore[s0] != d0) continue;
+            for (unsigned s = 0; s < 32 && safe; ++s) if (written & (1u << s)) {
+                for (unsigned k = m + 1; k < len; ++k) {
+                    const unsigned kw = ops[start + k].code, kc = kw & CODE;
+                    const bool rd = (kc == LOAD && ops[start + k].texel == s)
+                        || ((kw & FROM) && ((kw >> 8 & 31) == s));
+                    if (rd) { safe = false; break; }
+                    if ((kw & KEEP) && ((kw >> 13 & 31) == s)) break;
+                }
+            }
+            if (safe && guardEnd[s0] < m) guardEnd[s0] = m;
+        }
+    }
     std::vector<std::string> stack, saved(32); // The slots, as many as the interpreter's
+    struct ActiveGuard { unsigned end; std::string res; std::vector<std::string> saved; };
+    std::vector<ActiveGuard> guards;
     std::string body, rough = "0"; // The diffuse's roughness, beside the specular's where marked
     unsigned n = 0;
+    const auto indent = [&] { return std::string(4 * (1 + guards.size()), ' '); };
     const auto value = [&](const std::string& e) {
-        body += "    const float3 v" + std::to_string(++n) + " = " + e + ";\n";
+        body += indent() + "const float3 v" + std::to_string(++n) + " = " + e + ";\n";
         return "v" + std::to_string(n);
     };
     const auto pop = [&] { std::string top = stack.back(); stack.pop_back(); return top; };
-    unsigned end = start;
-    for (; ops[end].code; ++end) {
-        const unsigned word = ops[end].code, code = word & CODE;
+    for (unsigned at = start; at < end; ++at) {
+        const unsigned idx = at - start;
+        if (guardEnd[idx] && (guards.empty() || guardEnd[idx] < guards.back().end)) {
+            const std::string lhs = stack.back(), res = "v" + std::to_string(++n);
+            body += indent() + "float3 " + res + " = make_float3(0, 0, 0);\n" + indent() + "if (" + lhs
+                + ".x != 0.0f || " + lhs + ".y != 0.0f || " + lhs + ".z != 0.0f) {\n";
+            guards.push_back({guardEnd[idx], res, saved});
+        }
+        const unsigned word = ops[at].code, code = word & CODE;
+        if (!guards.empty() && idx == guards.back().end) {
+            const std::string b = pop(), a = pop();
+            const ActiveGuard g = std::move(guards.back());
+            body += indent() + g.res + " = op_MULTIPLY(" + a + ", " + b + ");\n";
+            guards.pop_back(), saved = g.saved;
+            body += indent() + "}\n";
+            stack.push_back(g.res);
+            if (word & KEEP) saved[word >> 13 & 31] = g.res;
+            continue;
+        }
         const Emitter* e = std::find_if(std::begin(EMITTERS), std::end(EMITTERS),
             [&](const Emitter& e) { return e.code == code; });
         // A binary step pops two less its own and its saved operand, as the interpreter's
         if (e == std::end(EMITTERS) || stack.size() < (e->kind == 'b' ? 2u - bool(word & IMMEDIATE) - bool(word & FROM)
             : unsigned(e->pops))) return {};
-        const std::string own = !loaded && (word & DYNAMIC) ? "x.scene.ops[" + std::to_string(end) + "]"
-            : "o[" + std::to_string(end - start) + "]";
+        const std::string own = !loaded && (word & DYNAMIC) ? "x.scene.ops[" + std::to_string(at) + "]"
+            : "o[" + std::to_string(idx) + "]";
         if (code == ROUGH_DIFFUSE) rough = stack.back() + ".y";
         if (e->kind == 'p') stack.push_back(own + ".value");
-        else if (e->kind == 'l' && saved[ops[end].texel].empty()) return {};
-        else if (e->kind == 'l') stack.push_back(saved[ops[end].texel]);
-        else if (e->kind == 'h') body += "    op_SHIFT(x, " + stack.back() + ");\n";
-        else if (e->kind == 'H') { std::string b = pop(); stack.back() = b; body += "    op_SHIFTED(x);\n"; }
+        else if (e->kind == 'l' && saved[ops[at].texel].empty()) return {};
+        else if (e->kind == 'l') stack.push_back(saved[ops[at].texel]);
+        else if (e->kind == 'h') body += indent() + "op_SHIFT(x, " + stack.back() + ");\n";
+        else if (e->kind == 'H') { std::string b = pop(); stack.back() = b; body += indent() + "op_SHIFTED(x);\n"; }
         else if (e->kind == 'c') stack.push_back(value("op_CAMERA_POINT(x, " + std::to_string(code) + ")"));
         else if (e->kind == 'b') {
             const bool imm = word & IMMEDIATE, from = word & FROM, left = word & LEFT, first = word & FIRST;
