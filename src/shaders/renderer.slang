@@ -1424,10 +1424,13 @@ float3 environment(Scene* scene, float3 direction, Ray ray, uint world = 0, floa
 
 static const Medium NO_MEDIUM = {float3(0), float3(0), 0};
 #include "volume.h"
+#include "analytic.h"
 // Coefficients of a varying medium at a point inside, by its material's volume there
 [noinline] Medium inside(Scene* scene, uint material, float3 p, float3 direction, Ray ray, out float3 glow) {
     const uint filled = owner(scene, material);
     const Instance instance = scene.instances[filled];
+    if (instance.cells != NONE && scene.cells[instance.cells + 6] < 0)
+        return analyticInside(scene, instance, p, glow);
     const float3 o = transform(scene, p, 3, instance.info);
     const float3 low = float3(instance.texspace[0], instance.texspace[1], instance.texspace[2]);
     const float3 size = float3(instance.texspace[3], instance.texspace[4], instance.texspace[5]);
@@ -1511,8 +1514,29 @@ float depthOf(Scene* scene, Domain dom) {
     return 0;
 }
 // Of a shadow ray's light what a medium leaves from one distance to another
-#define DIMMED(medium, filling, begin, end) passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g}, \
-    filling, from, toward, begin, end, state, MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width))
+float3 passMedium(Scene* scene, Medium medium, uint2 filling, float3 from, float3 toward, float begin, float end,
+    inout uint state, Ray ray) {
+    float3 tr = float3(1, 1, 1);
+    if (used(MEDIUM)) {
+        if (filling.x != NONE && analyticHas(scene, filling.x)) {
+            tr = tr * analyticPass(scene, filling.x, false, from, toward, begin, end, state);
+            filling.x = NONE;
+            medium.extinction = float3(0, 0, 0);
+            medium.scatter = float3(0, 0, 0);
+        }
+        if (filling.y != NONE && analyticHas(scene, filling.y)) {
+            tr = tr * analyticPass(scene, filling.y, true, from, toward, begin, end, state);
+            filling.y = NONE;
+        }
+    }
+    if (!used(MEDIUM) || (filling.x == NONE && filling.y == NONE)) {
+        if (medium.extinction.x == 0 && medium.extinction.y == 0 && medium.extinction.z == 0) return tr;
+        return tr * analyticExp(medium.extinction, end - begin);
+    }
+    return tr * passing(VkScene(scene), {medium.scatter, medium.extinction, medium.g}, filling, from, toward, begin,
+        end, state, MediumRay(ray.camera, ray.lobe, uint(ray.depth), ray.length, ray.width));
+}
+#define DIMMED(medium, filling, begin, end) passMedium(scene, medium, filling, from, toward, begin, end, state, ray)
 // Whether a shadow ray is blocked; transmitted: the light passing its occluders and media. PAST: past what is hidden
 // from the kinds of rays in veils alone, a function of its own: told apart by veils as it runs, NVIDIA's driver never
 // came back from a soft lamp's light past a hidden body with a volume in a fog that varies (Xid 109)
@@ -1993,7 +2017,7 @@ struct VkScene : IScene {
         const float3 o = transform(scene, p, 3, filled.info), low = float3(scene.cells[filled.cells],
             scene.cells[filled.cells + 1], scene.cells[filled.cells + 2]), high = float3(scene.cells[filled.cells + 3],
             scene.cells[filled.cells + 4], scene.cells[filled.cells + 5]);
-        const float n = scene.cells[filled.cells + 6];
+        const float n = abs(scene.cells[filled.cells + 6]);
         const float3 g = (o - float3(filled.texspace[0], filled.texspace[1], filled.texspace[2])) / (2 * float3(
             filled.texspace[3], filled.texspace[4], filled.texspace[5])) + 0.5f;
         return float4((g - low) / (high - low) * n, n);
