@@ -666,6 +666,13 @@ static __device__ __noinline__ FKMedium fcptMediumAt(unsigned filling, float3 p,
     return inside(hookScene(), filling, p, dir, Ray{ray.camera, false, ray.lobe, float(ray.depth), ray.length,
         ray.width}, *glow);
 }
+static __device__ __forceinline__ bool fcptAnalyticFlight(unsigned filling, bool is_alone, float3 origin, float3 direction,
+    float distance, float stop_t, bool replay_through, unsigned* state, float* along, float3* weight,
+    FKMedium* medium) {
+    if (!analyticHas(hookScene(), filling)) return false;
+    return analyticFlight(hookScene(), filling, is_alone, origin, direction, distance, stop_t, replay_through,
+        *state, *along, *weight, *medium);
+}
 static __device__ void fcptScattered(float3 scatter, float3 extinction) { // A scattering vertex's: its guides
     if (used(GUIDED) && hookScene().guiding) scattered(hookScene(), scatter, extinction);
 }

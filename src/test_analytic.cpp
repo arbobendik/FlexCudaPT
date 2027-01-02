@@ -11,6 +11,7 @@ inline float3 operator*(float3 a, float3 b) { return {a.x * b.x, a.y * b.y, a.z 
 inline float3 operator-(float3 a, float3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
 #define ANALYTIC_MATH_ONLY
 #define SH_FN
+#define SH_NOINLINE
 #define SH_INLINE static inline
 #define SH_U32 unsigned
 #define SH_F3(x, y, z) make_float3(x, y, z)
