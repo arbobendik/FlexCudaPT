@@ -1,6 +1,10 @@
 // FlexKernels' scene hooks (walk.slang's HookScene) by the renderer's own functions, in the order walk.slang lists
 // them: thin calls, its types converted to and from the renderer's. The scene is the one the raygens read
+#if defined(WAVE_MODULE) || defined(REGEN_MODULE)
+static __device__ __forceinline__ const Scene& hookScene() { return *(const Scene*)params.scene; }
+#else
 static __device__ const Scene& hookScene() { return *(const Scene*)optixGetSbtDataPointer(); }
+#endif
 #include "reuse.cuh"
 static __device__ unsigned fkBlueNoise(unsigned x, unsigned y, unsigned t) {
     const Scene& scene = hookScene();

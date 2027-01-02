@@ -2277,8 +2277,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 }
                 if (pass == PASS_INITIAL && waving) { // In waves of the tier's wave module, by its own pipeline
                     const Tier::Wave& w = current->waves[restir];
-                    if (params.restir != unsigned(restir)) { params.restir = restir;
-                        CHECK(cuMemcpyHtoD(launch, &params, sizeof(params))); }
+                    const unsigned long long scenePtr = table + RECORD_WAVE_WALK * sizeof(Record) + offsetof(Record, data);
+                    if (params.restir != unsigned(restir) || params.scene != scenePtr) {
+                        params.restir = restir, params.scene = scenePtr;
+                        CHECK(cuMemcpyHtoD(launch, &params, sizeof(params)));
+                    }
                     Record& wave = records[RECORD_WAVE_RAYGEN], & walked = records[RECORD_WAVE_WALK],
                         & sms = records[RECORD_WAVE_SMS];
                     wave.data = records[RECORD_REGEN_RAYGEN].data;
@@ -2317,6 +2320,11 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                     continue;
                 }
                 if (pass == PASS_INITIAL && scene.items) { // Regenerating, by its own pipeline, raygen and walk
+                    const unsigned long long scenePtr = table + RECORD_REGEN_RAYGEN * sizeof(Record) + offsetof(Record, data);
+                    if (params.scene != scenePtr) {
+                        params.scene = scenePtr;
+                        CHECK(cuMemcpyHtoD(launch, &params, sizeof(params)));
+                    }
                     OptixShaderBindingTable own = sbt; // Its walk's callable, then SMS's
                     own.raygenRecord = table + RECORD_REGEN_RAYGEN * sizeof(Record);
                     own.hitgroupRecordBase = regenHitBase;
