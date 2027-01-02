@@ -341,6 +341,26 @@ SH_NOINLINE SH_FN bool analyticEvalFlight(float u0, float du, float px, float py
     return analyticAnnulusFlight(u0, du, px, py, da, db, oa, ob, SH_MIN(ob, stop_t), replay_through,
         axial_kind, rad_kind, p0, p1, p2, p3, p4, r0, r1, sigma_s, sigma_t, sigma_max, state, t_hit, w);
 }
+struct AnalyticSpan { SH_U32 key; float a, b; };
+SH_INLINE bool analyticSpanAdvance(SH_INOUT(AnalyticSpan) span, SH_U32 key, bool is_ana, bool flush_after,
+    float seg_a, float seg_b, SH_U32 none_key, SH_INOUT(AnalyticSpan) flush0, SH_INOUT(AnalyticSpan) flush1) {
+    flush0.key = none_key; flush0.a = 0.0f; flush0.b = 0.0f;
+    flush1.key = none_key; flush1.a = 0.0f; flush1.b = 0.0f;
+    if (is_ana && span.key == key && span.b == seg_a) {
+        span.b = seg_b;
+        if (flush_after) { flush0 = span; span.key = none_key; }
+        return true;
+    }
+    if (span.key != none_key) { flush0 = span; span.key = none_key; }
+    if (!is_ana) return false;
+    if (flush_after) {
+        if (flush0.key == none_key) { flush0.key = key; flush0.a = seg_a; flush0.b = seg_b; }
+        else { flush1.key = key; flush1.a = seg_a; flush1.b = seg_b; }
+        return true;
+    }
+    span.key = key; span.a = seg_a; span.b = seg_b;
+    return true;
+}
 #ifndef ANALYTIC_MATH_ONLY
 SH_INLINE bool analyticHas(SH_SCENE scene, SH_U32 filling) {
     const SH_U32 base = scene.instances[owner(scene, filling)].cells;
@@ -406,6 +426,20 @@ SH_FN float3 analyticPass(SH_SCENE scene, SH_U32 filling, bool is_alone, float3 
         return tr;
     }
     return analyticAnnulus(u0, du, px, py, da, db, oa, ob, axial_kind, rad_kind, p0, p1, p2, p3, p4, r0, r1, sigma_t, sigma_max, state);
+}
+SH_INLINE bool analyticStep(SH_SCENE scene, SH_INOUT(AnalyticSpan) span, bool is_alone, SH_U32 key, bool active,
+    bool flush_after, float3 from, float3 toward, float seg_a, float seg_b,
+    SH_INOUT(SH_U32) state, SH_INOUT(float3) tr) {
+    const bool is_ana = active && key != NONE && analyticHas(scene, key);
+    AnalyticSpan f0 = SH_NEW(AnalyticSpan, NONE, 0.0f, 0.0f), f1 = SH_NEW(AnalyticSpan, NONE, 0.0f, 0.0f);
+    const bool handled = analyticSpanAdvance(span, key, is_ana, flush_after, seg_a, seg_b, NONE, f0, f1);
+    for (int p = 0; p < 2; ++p) {
+        AnalyticSpan cur = f0;
+        if (p != 0) cur = f1;
+        if (cur.key == NONE) break;
+        tr = tr * analyticPass(scene, cur.key, is_alone, from, toward, cur.a, cur.b, state);
+    }
+    return handled;
 }
 SH_NOINLINE SH_FN bool analyticFlight(SH_SCENE scene, SH_U32 filling, bool is_alone, float3 from, float3 toward, float distance,
     float stop_t, bool replay_through, SH_INOUT(SH_U32) state, SH_INOUT(float) along, SH_INOUT(float3) weight,
