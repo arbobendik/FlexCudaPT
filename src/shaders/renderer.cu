@@ -1902,13 +1902,15 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
 // Medium the camera is in; filling: its material's key if varying, else NONE, and the volume alone's it is in
 __device__ __forceinline__ Medium cameraMedium(const Scene& scene, float3 direction, float distance, uint2& filling) {
     const Hit held = scene.settings.medium == NONE ? Hit{NONE} : owned(scene, scene.settings.medium);
-    const Medium medium = held.triangle == NONE ? Medium{} : volume(shade(scene, held.instance, held.triangle, 0, 0,
-        cornerNormals(scene.normals, scene.instances[held.instance], held.triangle)[0], direction,
-        Ray{true, false, LOBE_NONE, 0.0f, distance}));
     const Hit alone = scene.settings.alone == NONE ? Hit{NONE} : owned(scene, scene.settings.alone);
     filling = make_uint2(held.triangle == NONE ? NONE : fills(scene, held.instance, held.triangle),
         alone.triangle == NONE ? NONE : fills(scene, alone.instance, alone.triangle));
-    return medium;
+    if (held.triangle == NONE || (filling.x != NONE && scene.instances[held.instance].majorant != 0
+        && (!used(SUBSURFACE) || (scene.materials[filling.x].opaque & VOLUME_ONLY) != 0)))
+        return Medium{};
+    return volume(shade(scene, held.instance, held.triangle, 0, 0,
+        cornerNormals(scene.normals, scene.instances[held.instance], held.triangle)[0], direction,
+        Ray{true, false, LOBE_NONE, 0.0f, distance}));
 }
 
 // The walk as direct callables the passes call, one per replay; their records hold the scene the hooks
