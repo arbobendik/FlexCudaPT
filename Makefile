@@ -156,8 +156,8 @@ $(OPTIX_PATH)/include/optix.h:
 install: build/flex.zip  # A running Blender loads the new build within a second
 	blender -b --command extension install-file -r user_default -e $<
 
-test-native: src/test_native.cpp src/native.h src/shaders/renderer.h  # On the CPU: native programs keyed by step
-	@mkdir -p build && $(CXX) $(CXXFLAGS) $(CPPFLAGS) $< -o build/test-native && build/test-native
+test-native: src/test_native.cpp src/native.h src/loader.h src/shaders/renderer.h  # On the CPU: native programs keyed by step
+	@mkdir -p build && $(CXX) $(CXXFLAGS) -ffp-contract=off $(CPPFLAGS) $< -o build/test-native && build/test-native
 test: export BLENDER_USER_RESOURCES = $(CURDIR)/build/blender
 # Its shaders not into the user's own cache
 test: export OPTIX_CACHE_PATH = $(CURDIR)/build/cache

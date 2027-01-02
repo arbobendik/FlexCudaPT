@@ -2,6 +2,7 @@
 // one PTX: two programs of 13 fields (at 0 pushes alone, at 14 pushes and a multiply), their calls in either order
 #include "native.h"
 #include "environment.h"
+#include "loader.h"
 #include <cstdio>
 #include <fstream>
 #include <sys/wait.h>
@@ -143,5 +144,46 @@ int main() {
     const bool steady = still == programRoles(rops, rmats, filled, 3, 56) && still[28] & ROLE_VOLUME;
     std::printf("roles kept as values change and volumes nest: %s\n", steady ? "yes" : "no  FAILED");
     std::printf("native cases split by call-site role: %s\n", split ? "yes" : "no  FAILED");
-    return !same || !sun || !bounded || !covered || !dynamic || !split || !steady;
+    // Mipmap halving matches scalar reference bit-for-bit across all 4 formats, sRGB/linear, and odd/1D/large sizes
+    const auto refHalved = [](const std::vector<char>& above, unsigned width, unsigned height, unsigned form, bool srgb) {
+        const unsigned w = std::max(width / 2, 1u), h = std::max(height / 2, 1u), sizes[] = {16, 4, 8, 8};
+        std::vector<char> out(size_t(w) * h * sizes[form]);
+        auto dec = [](int k) { return k / 255.0f <= 0.04045f ? k / 255.0f / 12.92f : std::pow((k / 255.0f + 0.055f) / 1.055f, 2.4f); };
+        auto rd = [&](size_t i, int c) -> float {
+            if (form == 0) return ((const float*)above.data())[4 * i + c];
+            if (form == 2) return float(((const _Float16*)above.data())[4 * i + c]);
+            if (form == 3) return ((const uint16_t*)above.data())[4 * i + c] / 65535.0f;
+            const unsigned char b = above[4 * i + c];
+            return srgb && c < 3 ? dec(b) : b / 255.0f;
+        };
+        for (unsigned y = 0; y < h; ++y) for (unsigned x = 0; x < w; ++x) for (int c = 0; c < 4; ++c) {
+            const unsigned x0 = std::min(2 * x, width - 1), x1 = std::min(2 * x + 1, width - 1);
+            const unsigned y0 = std::min(2 * y, height - 1), y1 = std::min(2 * y + 1, height - 1);
+            float v = (rd(size_t(y0) * width + x0, c) + rd(size_t(y0) * width + x1, c) + rd(size_t(y1) * width + x0, c) + rd(size_t(y1) * width + x1, c)) / 4;
+            const size_t i = 4 * (size_t(y) * w + x) + c;
+            if (form == 0) ((float*)out.data())[i] = v;
+            else if (form == 2) ((_Float16*)out.data())[i] = _Float16(v);
+            else if (form == 3) ((uint16_t*)out.data())[i] = uint16_t(std::lround(v * 65535));
+            else {
+                if (srgb && c < 3) v = v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1 / 2.4f) - 0.055f;
+                out[i] = char(std::lround(std::clamp(v, 0.0f, 1.0f) * 255));
+            }
+        }
+        return out;
+    };
+    bool mips = true;
+    std::mt19937 rng(42);
+    for (const auto [W, H] : {std::pair{1u, 1u}, {1u, 5u}, {7u, 1u}, {13u, 11u}, {256u, 128u}}) {
+        for (unsigned form = 0; form < 4; ++form) for (bool srgb : {false, true}) {
+            if (form != 1 && srgb) continue;
+            const unsigned sizes[] = {16, 4, 8, 8};
+            std::vector<char> buf(size_t(W) * H * sizes[form]);
+            if (form == 0) for (size_t i = 0; i < size_t(W) * H * 4; ++i) ((float*)buf.data())[i] = (rng() % 1000) / 1000.0f;
+            else if (form == 2) for (size_t i = 0; i < size_t(W) * H * 4; ++i) ((_Float16*)buf.data())[i] = _Float16((rng() % 1000) / 1000.0f);
+            else for (char& b : buf) b = char(rng());
+            if (halved(buf, W, H, form, srgb) != refHalved(buf, W, H, form, srgb)) mips = false;
+        }
+    }
+    std::printf("halved mipmaps match scalar reference bit-for-bit: %s\n", mips ? "yes" : "no  FAILED");
+    return !same || !sun || !bounded || !covered || !dynamic || !split || !steady || !mips;
 }

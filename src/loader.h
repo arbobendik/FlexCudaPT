@@ -22,6 +22,7 @@
 #include <optix_stubs.h>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fcntl.h>
 #include <unistd.h>
 #include <filesystem>
@@ -457,30 +458,111 @@ inline std::vector<char> halved(const std::vector<char>& above, unsigned width, 
             : std::pow((k / 255.0f + 0.055f) / 1.055f, 2.4f);
         return table;
     }();
-    const auto read = [&](size_t i, int c) -> float {
-        if (form == 0) return ((const float*)above.data())[4 * i + c];
-        if (form == 2) return float(((const _Float16*)above.data())[4 * i + c]);
-        if (form == 3) return ((const uint16_t*)above.data())[4 * i + c] / 65535.0f;
-        const unsigned char b = above[4 * i + c];
-        return srgb && c < 3 ? decoded[b] : b / 255.0f;
-    };
-    std::vector<std::thread> workers(std::max(1u, std::min(h, std::thread::hardware_concurrency())));
-    for (unsigned t = 0; t < workers.size(); ++t) workers[t] = std::thread([&, t] { // Rows interleaved among them
-    for (unsigned y = t; y < h; y += workers.size()) for (unsigned x = 0; x < w; ++x) for (int c = 0; c < 4; ++c) {
-        const unsigned x0 = std::min(2 * x, width - 1), x1 = std::min(2 * x + 1, width - 1);
-        const unsigned y0 = std::min(2 * y, height - 1), y1 = std::min(2 * y + 1, height - 1);
-        float v = (read(size_t(y0) * width + x0, c) + read(size_t(y0) * width + x1, c) + read(size_t(y1) * width + x0,
-            c) + read(size_t(y1) * width + x1, c)) / 4;
-        const size_t i = 4 * (size_t(y) * w + x) + c;
-        if (form == 0) ((float*)below.data())[i] = v;
-        else if (form == 2) ((_Float16*)below.data())[i] = _Float16(v);
-        else if (form == 3) ((uint16_t*)below.data())[i] = uint16_t(std::lround(v * 65535));
-        else {
-            if (srgb && c < 3) v = v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1 / 2.4f) - 0.055f;
-            below[i] = char(std::lround(std::clamp(v, 0.0f, 1.0f) * 255));
+    static const auto encoded = [] { // Exact linear thresholds where sRGB byte encoding rounds up to k + 1
+        std::array<float, 255> table;
+        const auto encode = [](float v) {
+            const float s = v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1 / 2.4f) - 0.055f;
+            return std::lround(std::clamp(s, 0.0f, 1.0f) * 255);
+        };
+        for (int k = 0; k < 255; ++k) {
+            uint32_t lo = 0, hi = 0x3f800000u;
+            while (lo < hi) {
+                const uint32_t mid = lo + (hi - lo) / 2;
+                if (encode(std::bit_cast<float>(mid)) > k) hi = mid;
+                else lo = mid + 1;
+            }
+            table[k] = std::bit_cast<float>(lo);
         }
-    } });
-    for (std::thread& worker : workers) worker.join();
+        return table;
+    }();
+    const auto encodeSrgb = [](float v) -> unsigned char {
+        unsigned lo = 0;
+        if (v >= encoded[lo + 127]) lo += 128;
+        if (v >= encoded[lo + 63]) lo += 64;
+        if (v >= encoded[lo + 31]) lo += 32;
+        if (v >= encoded[lo + 15]) lo += 16;
+        if (v >= encoded[lo + 7]) lo += 8;
+        if (v >= encoded[lo + 3]) lo += 4;
+        if (v >= encoded[lo + 1]) lo += 2;
+        if (v >= encoded[lo]) lo += 1;
+        return (unsigned char)lo;
+    };
+    const unsigned dx = width > 1 ? 1u : 0u;
+    const size_t dy = height > 1 ? width : 0u;
+    const auto rows = [&](unsigned y0, unsigned y1) {
+        if (form == 0) {
+            const float* const src = (const float*)above.data();
+            float* const dst = (float*)below.data();
+            for (unsigned y = y0; y < y1; ++y) {
+                const size_t r0 = size_t(2 * y) * width, r1 = r0 + dy, out = size_t(y) * w;
+                for (unsigned x = 0; x < w; ++x) {
+                    const size_t p00 = 4 * (r0 + 2 * x), p01 = p00 + 4 * dx, p10 = 4 * (r1 + 2 * x), p11 = p10 + 4 * dx;
+                    for (int c = 0; c < 4; ++c)
+                        dst[4 * (out + x) + c] = (src[p00 + c] + src[p01 + c] + src[p10 + c] + src[p11 + c]) / 4;
+                }
+            }
+        } else if (form == 2) {
+            const _Float16* const src = (const _Float16*)above.data();
+            _Float16* const dst = (_Float16*)below.data();
+            for (unsigned y = y0; y < y1; ++y) {
+                const size_t r0 = size_t(2 * y) * width, r1 = r0 + dy, out = size_t(y) * w;
+                for (unsigned x = 0; x < w; ++x) {
+                    const size_t p00 = 4 * (r0 + 2 * x), p01 = p00 + 4 * dx, p10 = 4 * (r1 + 2 * x), p11 = p10 + 4 * dx;
+                    for (int c = 0; c < 4; ++c)
+                        dst[4 * (out + x) + c] = _Float16((float(src[p00 + c]) + float(src[p01 + c])
+                            + float(src[p10 + c]) + float(src[p11 + c])) / 4);
+                }
+            }
+        } else if (form == 3) {
+            const uint16_t* const src = (const uint16_t*)above.data();
+            uint16_t* const dst = (uint16_t*)below.data();
+            for (unsigned y = y0; y < y1; ++y) {
+                const size_t r0 = size_t(2 * y) * width, r1 = r0 + dy, out = size_t(y) * w;
+                for (unsigned x = 0; x < w; ++x) {
+                    const size_t p00 = 4 * (r0 + 2 * x), p01 = p00 + 4 * dx, p10 = 4 * (r1 + 2 * x), p11 = p10 + 4 * dx;
+                    for (int c = 0; c < 4; ++c)
+                        dst[4 * (out + x) + c] = uint16_t(std::lround(((src[p00 + c] / 65535.0f
+                            + src[p01 + c] / 65535.0f + src[p10 + c] / 65535.0f + src[p11 + c] / 65535.0f) / 4) * 65535));
+                }
+            }
+        } else if (srgb) {
+            const unsigned char* const src = (const unsigned char*)above.data();
+            unsigned char* const dst = (unsigned char*)below.data();
+            for (unsigned y = y0; y < y1; ++y) {
+                const size_t r0 = size_t(2 * y) * width, r1 = r0 + dy, out = size_t(y) * w;
+                for (unsigned x = 0; x < w; ++x) {
+                    const size_t p00 = 4 * (r0 + 2 * x), p01 = p00 + 4 * dx, p10 = 4 * (r1 + 2 * x), p11 = p10 + 4 * dx;
+                    const size_t d = 4 * (out + x);
+                    for (int c = 0; c < 3; ++c)
+                        dst[d + c] = encodeSrgb((decoded[src[p00 + c]] + decoded[src[p01 + c]] + decoded[src[p10 + c]]
+                            + decoded[src[p11 + c]]) / 4);
+                    dst[d + 3] = (unsigned char)std::lround(((src[p00 + 3] / 255.0f + src[p01 + 3] / 255.0f
+                        + src[p10 + 3] / 255.0f + src[p11 + 3] / 255.0f) / 4) * 255);
+                }
+            }
+        } else {
+            const unsigned char* const src = (const unsigned char*)above.data();
+            unsigned char* const dst = (unsigned char*)below.data();
+            for (unsigned y = y0; y < y1; ++y) {
+                const size_t r0 = size_t(2 * y) * width, r1 = r0 + dy, out = size_t(y) * w;
+                for (unsigned x = 0; x < w; ++x) {
+                    const size_t p00 = 4 * (r0 + 2 * x), p01 = p00 + 4 * dx, p10 = 4 * (r1 + 2 * x), p11 = p10 + 4 * dx;
+                    const size_t d = 4 * (out + x);
+                    for (int c = 0; c < 4; ++c)
+                        dst[d + c] = (unsigned char)std::lround(((src[p00 + c] / 255.0f + src[p01 + c] / 255.0f
+                            + src[p10 + c] / 255.0f + src[p11 + c] / 255.0f) / 4) * 255);
+                }
+            }
+        }
+    };
+    const unsigned threads = size_t(w) * h < 4096 ? 1u : std::max(1u, std::min(h, std::thread::hardware_concurrency()));
+    if (threads == 1) rows(0, h);
+    else {
+        std::vector<std::thread> workers(threads);
+        for (unsigned t = 0; t < threads; ++t)
+            workers[t] = std::thread(rows, unsigned(size_t(h) * t / threads), unsigned(size_t(h) * (t + 1) / threads));
+        for (std::thread& worker : workers) worker.join();
+    }
     return below;
 }
 
