@@ -2381,6 +2381,7 @@ def image(node, inputs, index):
     if name and isinstance(node, Framed) and not node.image:
         SKIPPED[f"missing files of the image '{name}' (pink)"] = True
     if not (node.image and decoded(node.image).size[0]): return numpy.array((1, 0, 1))
+    if node.image.source == 'TILED': skipped(node, 'UDIM tiles')
     source = ImageRead(node, point_of(node, inputs[0], ('UV',)))
     point = point_of(node, inputs[0], ('UV',))
     if node.type == 'TEX_ENVIRONMENT':
@@ -3144,11 +3145,18 @@ def veil(ob):  # The kinds an object or a lamp is hidden from, as bits 10 to 13 
     return ob.type not in BODILESS and sum(1024 << k for k, kind in enumerate(KINDS) if not getattr(ob,
         'visible_' + kind, True))  # The sky's sun and the world's box, stand-ins, from none
 def unread(depsgraph):  # Of the scene's such settings, those it has; motion blur's and passes a final render's alone
-    render, layer = depsgraph.scene.render, getattr(depsgraph, 'view_layer', None)
+    render, layer, world = depsgraph.scene.render, getattr(depsgraph, 'view_layer', None), depsgraph.scene.world
     texts = ['transparent glass of the film'] * (render.film_transparent and depsgraph.scene.cycles.film_transparent_glass)
-    masked = {ob: [f"the holdout of '{ob.name}'"] * (ob.is_holdout or ob.holdout_get(view_layer=layer)) + [
-        f"the shadow catcher '{ob.name}'"] * ob.is_shadow_catcher for ob in (layer.objects if layer else ())
-        if ob.type not in (*BODILESS, 'LIGHT')}  # A holdout's own or its collection's; lamps mark catchers they light
+    texts += ['film exposure'] * (depsgraph.scene.cycles.film_exposure != 1)
+    if world and not all(getattr(world.cycles_visibility, kind) for kind in (
+            'camera', 'diffuse', 'glossy', 'transmission', 'scatter')):
+        texts.append(f"the ray visibility of world '{world.name}'")
+    masked = {ob: [f"the holdout of '{ob.name}'"] * (ob.type != 'LIGHT' and (ob.is_holdout or ob.holdout_get(
+        view_layer=layer))) + [f"the shadow catcher '{ob.name}'"] * (ob.type != 'LIGHT' and ob.is_shadow_catcher) + [
+        f"the {kind} linking of '{ob.name}'" for kind, held in (('light', ob.light_linking.receiver_collection), (
+        'shadow', ob.light_linking.blocker_collection)) if held and held.all_objects]  # Empty ones change nothing
+        for ob in (layer.objects if layer else ())
+        if ob.type not in BODILESS}  # A holdout's own or its collection's; lamps mark catchers they light
     if any(masked.values()):  # Of those drawn alone
         drawn = {instance.object.original for instance in depsgraph.object_instances}
         texts += [text for ob, said in masked.items() if ob.original in drawn for text in said]
@@ -5247,6 +5255,8 @@ class Flex(bpy.types.RenderEngine):
                     of = index[-1] == k
                     six[of] = fill(six[of], carrying(slot.material)[1], lambda name: rooted(name, of))
                 uvs[-1], colors[-1] = six[:, :2], six[:, 2:]
+            if paths and (look := scene.cycles_curves).shape != 'THICK_LINEAR':
+                SKIPPED[f'curve shape {look.shape} (subdivisions {look.subdivisions}, rendered as THICK_LINEAR)'] = True
             count = numpy.hstack([[], *counts]).astype('I')  # Per strand its points
             strand = numpy.repeat(numpy.arange(len(count), dtype='I'), count)
             p = numpy.concatenate([numpy.empty((0, 4)), *paths], dtype='f')
