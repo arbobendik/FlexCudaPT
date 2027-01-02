@@ -489,6 +489,46 @@ __device__ __noinline__ float fractal3d(float3 p, float3 params) {
     sum += noise3d(p * scale) * amp;
     return whole * (1 - rmd) + (0.5f * sum / (maxamp + amp) + 0.5f) * rmd;
 }
+// 3D fBm (type 0) at three points, sharing packed lattice corner hashes per octave where integer cells match
+__device__ __noinline__ float3 fractal3dTriple(float3 p0, float3 p1, float3 p2, float3 params) {
+    const float detail = fminf(fmaxf(params.x, 0), 15), roughness = fmaxf(params.y, 0), lacunarity = params.z;
+    const float rmd = detail - floorf(detail);
+    const int octaves = int(detail);
+    const auto octave = [](float3 a, float3 b, float3 c) {
+        const float ax = wrappedFast(a.x), ay = wrappedFast(a.y), az = wrappedFast(a.z);
+        const float bx = wrappedFast(b.x), by = wrappedFast(b.y), bz = wrappedFast(b.z);
+        const float cx = wrappedFast(c.x), cy = wrappedFast(c.y), cz = wrappedFast(c.z);
+        const float alx = floorf(ax), aly = floorf(ay), alz = floorf(az);
+        const float blx = floorf(bx), bly = floorf(by), blz = floorf(bz);
+        const float clx = floorf(cx), cly = floorf(cy), clz = floorf(cz);
+        const int aix = int(alx), aiy = int(aly), aiz = int(alz);
+        const int bix = int(blx), biy = int(bly), biz = int(blz);
+        const int cix = int(clx), ciy = int(cly), ciz = int(clz);
+        const unsigned h0 = hash3Corners(aix, aiy, aiz);
+        unsigned h1 = h0, h2 = h0;
+        if (bix != aix || biy != aiy || biz != aiz) h1 = hash3Corners(bix, biy, biz);
+        if (cix != aix || ciy != aiy || ciz != aiz)
+            h2 = cix == bix && ciy == biy && ciz == biz ? h1 : hash3Corners(cix, ciy, ciz);
+        return make_float3(evalNoise3(h0, ax - alx, ay - aly, az - alz),
+            evalNoise3(h1, bx - blx, by - bly, bz - blz), evalNoise3(h2, cx - clx, cy - cly, cz - clz));
+    };
+    float scale = 1, amp = 1, maxamp = 0;
+    float3 sum = make_float3(0, 0, 0);
+    for (int i = 0; i <= octaves; ++i, amp *= roughness, scale *= lacunarity) {
+        const float3 n = octave(p0 * scale, p1 * scale, p2 * scale);
+        sum = make_float3(sum.x + n.x * amp, sum.y + n.y * amp, sum.z + n.z * amp);
+        maxamp += amp;
+    }
+    const float3 whole = make_float3(0.5f * sum.x / maxamp + 0.5f, 0.5f * sum.y / maxamp + 0.5f,
+        0.5f * sum.z / maxamp + 0.5f);
+    if (rmd == 0) return whole;
+    const float3 n = octave(p0 * scale, p1 * scale, p2 * scale);
+    sum = make_float3(sum.x + n.x * amp, sum.y + n.y * amp, sum.z + n.z * amp);
+    const float next = maxamp + amp;
+    return make_float3(whole.x * (1 - rmd) + (0.5f * sum.x / next + 0.5f) * rmd,
+        whole.y * (1 - rmd) + (0.5f * sum.y / next + 0.5f) * rmd,
+        whole.z * (1 - rmd) + (0.5f * sum.z / next + 0.5f) * rmd);
+}
 #ifdef EXTENDED
 // Signed gradient noise as noise()'s general loop, equal to it where no period applies, of corners tiled by the periods
 __device__ float periodic(float3 p, float w, int dims, float3 period, float wPeriod) {
@@ -852,6 +892,7 @@ OP op_WHITE_NOISE(float3 a, float3 b) { return white(a, int(b.x), b.y != 0, b.z)
 OP op_NOISE(float3 a, float3 b, float3 c, float3 d) {
     return make_float3(1, 1, 1) * (int(d.y) == 3 && int(c.z) == 0 ? fractal3d(a, b) : fractal(a, b, c, d.x, d.y));
 }
+OP op_NOISE3(float3 a, float3 b, float3 c, float3 d) { return fractal3dTriple(a, b, c, d); }
 OP op_POWER(float3 a, float3 b) { return each(a, b, power); }
 OP op_EXPONENT(float3 a) { return each(a, [](float a) { return expf(a); }); }
 OP op_MINIMUM(float3 a, float3 b) { return each(a, b, [](float a, float b) { return fminf(a, b); }); }
@@ -1007,6 +1048,8 @@ template <unsigned HOT = 0 SLOPED_KIND> __device__ SHADE_INLINE Surface shade(co
             diffuse_roughness = top[-1].y;
         } else if (used(LAYERED) && code == LAYERED) {
             top -= 5; top[-1] = op_LAYERED(x, top[-1], top[0], top[1], top[2], top[3], top[4]);
+        } else if (used(NOISE3) && code == NOISE3) {
+            top -= 3; top[-1] = op_NOISE3(top[-1], top[0], top[1], top[2]);
         } else
         switch (code) {
         CASE(PUSH) *top++ = op->value; break;
