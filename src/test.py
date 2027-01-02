@@ -410,8 +410,9 @@ def animated_provenance():
     ap.frame_set(1)
     buf = exported(bpy.context.evaluated_depsgraph_get()).requests.getvalue()
     ops = numpy.frombuffer(buf, 'I', 4 * struct.unpack_from('<I', buf, 8)[0], 44).reshape(-1, 4)
+    n3 = sum(1 for op in ops if (op[0] & module['CODE']) == module['CODES']['NOISE3'])
     n1 = sum(1 for op in ops if (op[0] & module['CODE']) == module['CODES']['NOISE'])
-    assert n1 == 3, ('shared animated noise CSE', n1)
+    assert (n3, n1) == (1, 0), ('shared animated 3D noise lowered to 1 NOISE3', n3, n1)
     # Distinct animated sockets equal at frame 1 and diverging at frame 2 must never alias
     m2 = bpy.data.materials.new('anim_div'); t2 = m2.node_tree; b2 = t2.nodes['Principled BSDF']
     v1, v2 = t2.nodes.new('ShaderNodeValue'), t2.nodes.new('ShaderNodeValue')
