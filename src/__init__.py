@@ -6864,15 +6864,21 @@ class Flex(bpy.types.RenderEngine):
                     camera = viewed()
                 chosen, most = (*chosen[:-1], 2 * (count > 0)), min(most, shutter[0][0] - count)
             # Its last sample, of those a view reusing reservoirs ends at, asked alone: its denoiser may lack memory
-            rest = (chosen[1] if self.temporals else chosen[0]) - count if configured[5] and count else 0
-            if rest > 1: most = min(most, rest - 1)
-            self.ending = scene.name if rest == 1 else ''
+            if configured[5]:
+                rest = ((chosen[1] if self.temporals else chosen[0]) if count
+                    else min(chosen[:1 + follows])) - count
+                if rest > 0: most = min(most, max(1, rest - 1))
+                self.ending = scene.name if count and rest == 1 else ''
+            else: self.ending = ''
             matrix, projection, eye = camera
             self.ask(width, height, chosen, most, configured, matrix, crop @ projection, eye,
                 aspect=(scene.render.pixel_aspect_x, scene.render.pixel_aspect_y))
         asked, launched = not self.test_break(), 0
-        if asked: ask(1)
-        if asked and lookahead and self.following <= scene.frame_end:
+        preparing = lookahead and self.following <= scene.frame_end
+        # A renderer's first frame ramps, so that its native program, loaded meanwhile, takes over between batches
+        if asked: ask(min(RENDER_SAMPLES, max(sampling(scene, False, follows, animating)[:1 + follows]))
+            if preparing and follows else 1)
+        if asked and preparing:
             ahead = Ahead(**vars(self))
             ahead.requests, ahead.volumes = io.BytesIO(), self.volumes.copy()
             ahead.lights, ahead.limits, ahead.texspaces = self.lights.copy(), self.limits.copy(), self.texspaces.copy()
