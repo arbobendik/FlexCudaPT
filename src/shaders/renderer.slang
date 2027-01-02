@@ -1209,27 +1209,48 @@ float candidate(Scene* scene, inout RayQuery<RAY_FLAG_NONE> query, uint skip, fl
 // Nearest hit of a ray within far and its distance, NONE on a miss
 // Rays start past near; leaving the skipped triangle, back by near, to keep triangles there. Gone: how far the ray came
 // straight from the surface it left last, which a soft lamp's disk faces; past a layer hidden from it as well
-Hit traverse(Scene* scene, float3 origin, float3 direction, float far, inout float distance, uint skip = NONE,
+[noinline] Hit traverse(Scene* scene, float3 origin, float3 direction, float far, inout float distance, uint skip = NONE,
     float near = 1e-4f, uint mask = 255 & ~LAMPED, float gone = 0) {
-    const float back = skip == NONE || skip > scene.count ? 0 : near;
-    // Every candidate but the skipped triangle committed
-    RayQuery<RAY_FLAG_NONE> query;
-    query.TraceRayInline(RaytracingAccelerationStructure(scene.handle),
-        skip == NONE ? RAY_FLAG_FORCE_OPAQUE : RAY_FLAG_NONE, mask,
-        RayDesc(origin - direction * back, back == 0 ? near : 0, direction, far + back));
-    float2 uv = float2(0, 0);
-    while (query.Proceed()) {
-        const float t = candidate(scene, query, skip, query.CommittedStatus() == COMMITTED_NOTHING ? far + back
-            : query.CommittedRayT(), uv, max(gone - back, 0.0f));
-        if (t >= 0 && !skipped(scene, query, skip))
-            if (triangular(query)) query.CommitNonOpaqueTriangleHit();
-            else query.CommitProceduralPrimitiveHit(t);
+    float back = near;
+    if (skip == NONE || skip > scene.count) back = 0;
+    const float3 start = origin - direction * back;
+    float tmin = 0;
+    if (back == 0) tmin = near;
+    const float tmax = far + back;
+    const bool split = used(DENSE) && skip < scene.count
+        && (scene.materials[skip].opaque & 1) == 0 && (scene.materials[skip].opaque & VOLUME_ONLY) != 0 && far > 1e-4f;
+    for (int pass = 0; pass < 3; ++pass) {
+        float lo = tmin, hi = tmax;
+        uint activeSkip = skip;
+        if (split) {
+            if (pass == 0) hi = back + 1e-4f;
+            else if (pass == 1) { lo = back + 0.9375e-4f; activeSkip = NONE; }
+        }
+        uint flags = RAY_FLAG_NONE;
+        if (activeSkip == NONE) flags = RAY_FLAG_FORCE_OPAQUE;
+        // Every candidate but the skipped triangle committed
+        RayQuery<RAY_FLAG_NONE> query;
+        query.TraceRayInline(RaytracingAccelerationStructure(scene.handle), flags, mask,
+            RayDesc(start, lo, direction, hi));
+        float2 uv = float2(0, 0);
+        while (query.Proceed()) {
+            float limit = hi;
+            if (query.CommittedStatus() != COMMITTED_NOTHING) limit = query.CommittedRayT();
+            const float t = candidate(scene, query, activeSkip, limit, uv, max(gone - back, 0.0f));
+            if (t >= 0 && !skipped(scene, query, activeSkip))
+                if (triangular(query)) query.CommitNonOpaqueTriangleHit();
+                else query.CommitProceduralPrimitiveHit(t);
+        }
+        if (query.CommittedStatus() != COMMITTED_NOTHING) {
+            distance = query.CommittedRayT() - back;
+            const uint instance = query.CommittedInstanceIndex();
+            float2 bary = uv;
+            if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) bary = query.CommittedTriangleBarycentrics();
+            const Hit hit = Hit(scene.instances[instance].first + query.CommittedPrimitiveIndex(), instance, bary);
+            if (!split || pass != 1 || key(scene, hit) != skip) return hit;
+        } else if (!split || pass != 0) return Hit(NONE, NONE, float2(0, 0));
     }
-    if (query.CommittedStatus() == COMMITTED_NOTHING) return Hit(NONE, NONE, float2(0, 0));
-    distance = query.CommittedRayT() - back;
-    const uint instance = query.CommittedInstanceIndex();
-    return Hit(scene.instances[instance].first + query.CommittedPrimitiveIndex(), instance,
-        query.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? query.CommittedTriangleBarycentrics() : uv);
+    return Hit(NONE, NONE, float2(0, 0));
 }
 
 // Next layer past the triangle after at distance at, by distance then index; at becomes its distance; known: the
@@ -1955,6 +1976,17 @@ struct VkScene : IScene {
 #endif
         const Hit at = nativeHit(hit);
         const float3 n = smoothNormal(scene, at);
+        const uint matKey = key(scene, at);
+        const uint opaque = scene.materials[matKey].opaque;
+        if (used(DENSE) && used(MEDIUM) && (opaque & 1) == 0 && (opaque & VOLUME_ONLY) != 0 && scene.instances[at.instance].majorant != 0) {
+            Material mat = {};
+            mat.ior = 1.0f;
+            mat.absorption = float3(1, 1, 1);
+            FKSurface surface = {n, faceNormal(scene, at), 0.0f, mat, false, init_random_state, 0.0f, true, NO_MEDIUM,
+                matKey, float3(0, 0, 0)};
+            surface.alone = (opaque & 16) != 0;
+            return surface;
+        }
         Ray ray = Ray(camera, false, lobe, float(depth), hit.distance, width, 0,
             depth == 0 ? raster : float2(-1, -1));
         const float3 position = fcpt.hitPosition(scene, scene.vertices, at);
@@ -2000,6 +2032,20 @@ struct VkScene : IScene {
             }
         }
         return surface;
+    }
+    override bool volumePass(FKHit hit, out float3 face_n, out uint fills, out bool alone) {
+        face_n = float3(0, 0, 0);
+        fills = NONE;
+        alone = false;
+        if (!used(DENSE) || !used(MEDIUM) || hit.instance_index == NONE || hit.is_point_light != 0) return false;
+        const Hit at = nativeHit(hit);
+        const uint matKey = key(scene, at);
+        const uint opaque = scene.materials[matKey].opaque;
+        if ((opaque & 1) != 0 || (opaque & VOLUME_ONLY) == 0 || scene.instances[at.instance].majorant == 0) return false;
+        face_n = faceNormal(scene, at);
+        fills = matKey;
+        alone = (opaque & 16) != 0;
+        return true;
     }
     // Its size: stored negative, it marks an extinction drawn exactly, which FlexKernels' track() reads by its sign
     float majorant(uint filling) {
