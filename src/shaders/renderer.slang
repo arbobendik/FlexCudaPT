@@ -1468,9 +1468,20 @@ float3 passMedium(Scene* scene, Medium medium, uint2 filling, float3 from, float
     // First hit from the start, lifted off its surface, a hair vertex's segment skipped;
     // where it lets light through, an instance blocking all light past it blocks the ray before any medium is
     // tracked or layer shaded, else the layers start at it, whose distance is known: no ray more than finding it anew
-    Hit first = traverse(scene, from, toward, left, at, skip, 0, mask);
+    const bool blockers_first = !PAST && used(MEDIUM) && !used(VEILED) && !used(SHADOWLESS)
+        && skip == NONE && !castless && mask == SHADOWS;
+    uint trace_mask = mask;
+    if (blockers_first) {
+        RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
+        query.TraceRayInline(RaytracingAccelerationStructure(scene.handle), RAY_FLAG_NONE, BLOCKERS,
+            RayDesc(from, 0.0f, toward, left));
+        query.Proceed();
+        if (query.CommittedStatus() != COMMITTED_NOTHING) return true;
+        trace_mask = PASSERS;
+    }
+    Hit first = traverse(scene, from, toward, left, at, skip, 0, trace_mask);
     if (first.triangle != NONE && (veil != 0 || castless || (scene.materials[key(scene, first)].opaque & 1) == 0)) {
-        if (!castless && (!used(VEILED) || mask == SHADOWS)) { // Not where the ray passes what may block shadow rays
+        if (!blockers_first && !castless && (!used(VEILED) || mask == SHADOWS)) { // Not where the ray passes what may block shadow rays
             RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
             query.TraceRayInline(RaytracingAccelerationStructure(scene.handle), RAY_FLAG_NONE, BLOCKERS,
                 RayDesc(from, at * (1 - 4.76837158203125e-7f), toward, left));
@@ -1478,7 +1489,7 @@ float3 passMedium(Scene* scene, Medium medium, uint2 filling, float3 from, float
             if (query.CommittedStatus() != COMMITTED_NOTHING) return true;
         }
         // The hit itself where the short ray loses a strand's, as nextLayer() keeps it
-        const Hit again = nextLayer(scene, from, toward, left, at, NONE, mask, true);
+        const Hit again = nextLayer(scene, from, toward, left, at, NONE, trace_mask, true);
         if (!used(CURVES) || again.triangle != NONE && key(scene, again) <= key(scene, first)) first = again;
     }
     // Starting inside a shadow-hidden volume alone: find the innermost shadow-visible one enclosing the origin
@@ -1496,7 +1507,7 @@ float3 passMedium(Scene* scene, Medium medium, uint2 filling, float3 from, float
         }
     }
     for (Hit hit = first; hit.triangle != NONE;
-        before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), mask)) {
+        before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), trace_mask)) {
         occluder = used(RAY_LENGTH) ? at : at - before; // As Light Path tells it, from the ray's start
         const uint opaque = scene.materials[key(scene, hit)].opaque;
         if (veil != 0 && ((opaque & veil) == 0 || (opaque & (2 | 8)) != 0)) { // Or shadow rays do
