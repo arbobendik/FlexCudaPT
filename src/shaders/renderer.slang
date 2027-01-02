@@ -1546,15 +1546,21 @@ float depthOf(Scene* scene, Domain dom) {
 
 // Medium the camera is in; filling: its material's key if varying, else NONE, and the volume alone's it is in
 [ForceInline] Medium cameraMedium(Scene* scene, float3 direction, float distance, out uint2 filling) {
-    const Hit held = scene.settings.medium == NONE ? Hit(NONE, NONE, float2(0, 0))
-        : owned(scene, scene.settings.medium);
-    const Medium medium = held.triangle == NONE ? NO_MEDIUM : volume(shade(scene, held.instance, held.triangle, 0,
+    Hit held = Hit(NONE, NONE, float2(0, 0));
+    if (scene.settings.medium != NONE) held = owned(scene, scene.settings.medium);
+    Hit alone = Hit(NONE, NONE, float2(0, 0));
+    if (scene.settings.alone != NONE) alone = owned(scene, scene.settings.alone);
+    uint fx = NONE, fy = NONE;
+    if (held.triangle != NONE) fx = fills(scene, held.instance, held.triangle);
+    if (alone.triangle != NONE) fy = fills(scene, alone.instance, alone.triangle);
+    filling = uint2(fx, fy);
+    if (held.triangle == NONE) return NO_MEDIUM;
+    if (fx != NONE && scene.instances[held.instance].majorant != 0
+        && (!used(SUBSURFACE) || (scene.materials[fx].opaque & VOLUME_ONLY) != 0))
+        return NO_MEDIUM;
+    return volume(shade(scene, held.instance, held.triangle, 0,
         0, cornerNormals(scene.normals, scene.instances[held.instance], held.triangle)[0], direction,
         Ray(true, false, LOBE_NONE, 0.0f, distance)));
-    const Hit alone = scene.settings.alone == NONE ? Hit(NONE, NONE, float2(0, 0)) : owned(scene, scene.settings.alone);
-    filling = uint2(held.triangle == NONE ? NONE : fills(scene, held.instance, held.triangle),
-        alone.triangle == NONE ? NONE : fills(scene, alone.instance, alone.triangle));
-    return medium;
 }
 
 static const float MARGIN = 1e-4f; // Rays passing a surface straight, a lamp or leaving a strand start past
