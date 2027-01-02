@@ -881,12 +881,15 @@ for gate.cycles.is_portal, due in ((True, ['uv maps lamp']), (False, ['gate', 'u
     gate.update_tag()
     assert sorted(name for name, *_ in exported().named) == due, ('portal', gate.cycles.is_portal)
 bpy.context.window.scene = scene
-# A grid read in a majorant cell past its active box reads its nearest face's voxels, as the renderer extends its faces:
-# a ramp of 4 voxels 1 to 4 along x at the generated point, over the cell [1.5, 2] past it, at most the last voxel's 4
+# A grid read in a majorant cell past its active box reads 0 strictly outside and its boundary voxel where straddling
+# a face: a ramp of 4 voxels 1 to 4 along x reads 0 over [1.5, 2] and at most 4 (with 0) over [0.875, 1.125]
 ramped = module['Grid'](numpy.arange(1, 5, dtype='f'), [4, 1, 1], ('GENERATED',))
 box = module['bounds'](('GRID', ('GENERATED',), ramped), {'GENERATED': (numpy.full(3, 1.5), numpy.full(3, 2.0)),
     'CELL': True}, {})
-assert box[1][0] == 4, ('grid cell past its box', box)
+assert box[0][0] == 0 and box[1][0] == 0, ('grid cell strictly past its box', box)
+face = module['bounds'](('GRID', ('GENERATED',), ramped), {'GENERATED': (numpy.array([0.875, 0.2, 0.2]),
+    numpy.array([1.125, 0.8, 0.8])), 'CELL': True}, {})
+assert face[0][0] == 0 and face[1][0] == 4, ('grid cell straddling face', face)
 # Volumes under an Add or Mix Shader absorb and scatter what each does per unit length, summed or by its share, their
 # asymmetries weighed by what each scatters: absorption beside scattering, two scatterers, gray and coloured, of like
 # and other densities
