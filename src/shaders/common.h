@@ -3,6 +3,7 @@
 #ifdef __CUDACC__
 #define SH_FN __device__
 #define SH_INLINE static __device__ __forceinline__
+#define SH_FORCE static __device__ __forceinline__
 #define SH_LOCAL static __device__
 #define SH_APART static __device__ __noinline__
 #define SH_U32 unsigned
@@ -71,6 +72,7 @@
 #else
 #define SH_FN
 #define SH_INLINE
+#define SH_FORCE [ForceInline]
 #define SH_LOCAL
 #define SH_APART
 #define SH_U32 uint

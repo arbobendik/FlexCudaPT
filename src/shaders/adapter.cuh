@@ -36,8 +36,7 @@ static __device__ __noinline__ float3 fcptShadowTransmittanceIn(FKRay ray, float
         : mask)
         ? make_float3(0, 0, 0) : transmitted;
 }
-static __device__ __forceinline__ bool fcptVeiledUsed() { return used(VEILED); }
-static __device__ __forceinline__ bool fcptShadowlessUsed() { return used(SHADOWLESS); }
+#include "switches.h"
 // Whether a light casts shadows
 static __device__ bool fcptCasts(FKHit light) {
     return !light.is_point_light && fcptLightSlot(light) == NONE
@@ -409,17 +408,7 @@ static __device__ BSDFMaterial fkClosureMaterial(unsigned offset, unsigned k) {
     return hookScene().closures[offset + k].material;
 }
 static __device__ float fkClosureWeight(unsigned offset, unsigned k) { return hookScene().closures[offset + k].weight; }
-// Whether hair is compiled in: the renderer's own switch, false in the PTX compiled without it, which folds the walk's
-// hair code out; bound per scene where it is compiled
-static __device__ __forceinline__ bool fcptHairUsed() { return used(HAIR); }
-static __device__ __forceinline__ bool fcptDispersionUsed() { return used(DISPERSION); }
 static __device__ __forceinline__ bool fcptThinUsed() { return used(THIN); }
-static __device__ __forceinline__ bool fcptLampsUsed() { return used(LAMP); }  // Folding lamps out where none is
-// The camera's medium crossed at a path's start only in a scene with a volume it may start in
-static __device__ __forceinline__ bool fcptCameraMediaUsed() { return used(CAMERA_MEDIUM); }
-static __device__ __forceinline__ bool fcptSubsurfaceUsed() { return used(SUBSURFACE); }
-static __device__ __forceinline__ bool fcptFogSkyUsed() { return used(FOG_SKY); }
-static __device__ __forceinline__ bool fcptMediaUsed() { return used(DENSE); }  // Folding them out where none is
 static __device__ __forceinline__ bool fcptRoughGlassUsed() { return used(ROUGH_GLASS); }
 static __device__ __forceinline__ bool fcptRoughDiffuseUsed() { return used(ROUGH_DIFFUSE); }
 // A coat, a sheen or a velvet of any material, whose laws of the light they pass the kernels then fold out: without its
@@ -443,17 +432,9 @@ static __device__ float4 fcptSceneSphere() {
     const Scene& scene = hookScene();
     return make_float4(scene.sphereCenter.x, scene.sphereCenter.y, scene.sphereCenter.z, scene.sphereRadius);
 }
-// Whether a surface's bump, normal map or displacement stands for its relief
-static __device__ __forceinline__ bool fcptReliefUsed() { return used(RELIEF); }
 // Whether the walk shades a light sample's emitter only once its shadow ray lets light through: on OptiX, where many
 // emitters each shaded before the test cost more than the test's branch
 static __device__ __forceinline__ constexpr bool fcptShadowFirst() { return true; }
-// Whether the world reads Light Path, so that a sky sample asks it as each lobe's ray at the next depth sees it
-static __device__ __forceinline__ bool fcptWorldReadsPath() { return used(WORLD_PATH); }
-static __device__ __forceinline__ bool fcptShadowsApart() { return used(LIGHT_PATH); } // By Is Shadow Ray
-// Whether a program reads a ray's length or depth, which straight passes neither start anew nor add to: the walk hands
-// surfaceAtPath where the ray set out and, with every depth, its transparent passes in the bits from 16 on
-static __device__ __forceinline__ bool fcptPassesSeen() { return used(RAY_LENGTH); }
 // Whether the walk flags an escape's lobe, for the denoising guides following escapes: where they are compiled in
 static __device__ __forceinline__ bool fcptFlagsEscapes() { return used(GUIDED); }
 // Past cutouts and clear panes of IOR 1 a transparent film shows no sky either, counting the share they let through
@@ -468,8 +449,6 @@ static __device__ __forceinline__ bool fcptClears(float share) {
     if (used(GUIDED) && share > 0 && hookScene().guiding) escaped(hookScene(), make_float3(0, 0, 0)); // Its guides end
     return true;
 }
-static __device__ __forceinline__ bool fcptManifoldUsed() { return used(MANIFOLD); }
-static __device__ __forceinline__ bool fcptPassUsed() { return used(PASSED); }
 // Side-effect-free surface evaluation for manifold walks (no denoising guides or closure slot writes), as a ray arriving
 // along dir sees it
 static __device__ __noinline__ FKSurface fcptSurfaceAt(FKHit hit, float3 origin, unsigned random_state, float3 dir, float length) {
@@ -508,7 +487,6 @@ static __device__ __noinline__ SlangMatrix<float, 4, 4> mappedNormal(const Scene
     return mapped;
 }
 #endif
-static __device__ __forceinline__ bool fcptManifoldNormalUsed() { return NORMALS_SLOPED; }
 static __device__ SlangMatrix<float, 4, 4> fcptManifoldNormal(FKHit hit, float arriving) {
 #ifdef MAPPED_CASTERS
     if (NORMALS_SLOPED) return mappedNormal(hookScene(), nativeHit(hit), arriving);
@@ -521,8 +499,6 @@ static __device__ unsigned fcptManifoldMaterial(FKHit hit) {
     if (!used(MANIFOLD)) return 0;
     return hookScene().materials[key(hookScene(), nativeHit(hit))].program;
 }
-static __device__ __forceinline__ bool fcptAimUsed() { return used(SUNWARD); }
-static __device__ __forceinline__ float fcptAimShare() { return hookScene().sunShare; }
 #include "aim.h"
 // SMS's callable past the pipeline's walks: the tier's three, the regenerating or wave walk's one, else bidirectional
 // tracing's five
@@ -594,8 +570,6 @@ static __device__ float4 fcptMajorantCells(unsigned filling, float3 p) {
 static __device__ float fcptMajorantCell(unsigned filling, unsigned cell) {
     return hookScene().cells[hookScene().instances[owner(hookScene(), filling)].cells + 7 + cell];
 }
-// Whether varying media are compiled in: the renderer's own constant, which folds the walk's code for them
-static __device__ __forceinline__ bool fcptVaryingUsed() { return used(MEDIUM); }
 // The medium a ray leaving a volume through the face of hit enters
 static __device__ FKMedium fcptOutsideMedium(FKHit hit) {
     return outside(hookScene(), nativeHit(hit), fcptHitPosition(hit));
@@ -762,11 +736,6 @@ static __device__ bool fcptSceneUnchanged() { // A view's later frames, but wher
     return scene.sample > 0 && !(used(DLSS_GUIDED) && (scene.jitter.x != scene.previousJitter.x
         || scene.jitter.y != scene.previousJitter.y));
 }
-#ifdef WAVE_MODULE
-static __device__ bool fcptPreviousScenes() { return true; }
-#else
-static __device__ bool fcptPreviousScenes() { return hookScene().sample == 0; }
-#endif
 static __device__ bool fcptReservoirsKept() { return hookScene().previousHead; } // None in a frame nobody reads them of
 // The walk as the callables run it: generating, or replaying in this scene or the previous frame's
 static __device__ Shift fcptWalk(FKDomain dom, const Reservoir& r, bool replay, float scale, Selection* sel) {
@@ -820,8 +789,6 @@ template <class J, class V, class S> static __device__ float3 fcptBdptJoined(J* 
         dvcm, dvc, hero, limits);
 }
 #endif
-static __device__ unsigned fcptSamples() { return hookScene().settings.paths; }
-static __device__ unsigned fcptRestirDecorrelation() { return hookScene().settings.decorrelation; }
 static_assert(sizeof(Shift) == SHIFT_BYTES, "the shifts the host allocates");
 static __device__ uint4 shiftTexel(const Shift& shift) {
     return make_uint4(__float_as_uint(shift.f.x), __float_as_uint(shift.f.y), __float_as_uint(shift.f.z),
@@ -848,11 +815,6 @@ static __device__ int2 fcptLoadTemporalNeighbor(int2 p) {
     const int q = __float_as_int(hookScene().shifts[3 * pixelIndex(p) + 2].f.x);
     return q < 0 ? make_int2(-1, -1) : make_int2(q % int(hookScene().width), q / int(hookScene().width));
 }
-#ifdef WAVE_MODULE
-static __device__ __forceinline__ bool fcptRestirUsed() { return params.restir != 0; }
-#else
-static __device__ __forceinline__ bool fcptRestirUsed() { return hookScene().settings.restir; }
-#endif
 // The world seen along a path whose camera ray hits nothing, at its share of the pixel's paths; none along a blind one
 // (spread -1), off a fisheye's circle, nor on a transparent film, which counts it as clear, atomically, as a
 // regenerating launch's threads trace a pixel's samples together

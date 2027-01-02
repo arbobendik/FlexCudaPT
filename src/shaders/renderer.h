@@ -5,6 +5,7 @@
 #include <vector_types.h>
 #endif
 #define STEP_CODES enum
+#define PASS_CODES enum Pass : unsigned
 using Word = unsigned long long;
 using Texel = float4;
 #endif
@@ -94,12 +95,16 @@ constexpr unsigned FROM = 1u << 29, FIRST = 1u << 28, KEEP = 1u << 27, LAST = 1u
 constexpr const char* PROGRAMS[] = {"__raygen__initial", "__raygen__temporal_count", "__raygen__temporal_prepass",
     "__raygen__temporal_shift", "__raygen__temporal", "__raygen__count", "__raygen__prepass", "__raygen__shift",
     "__raygen__spatial", "__raygen__duplicates", "__raygen__bake", "__raygen__lights", "__raygen__denoise"};
+#endif
 // Their indices, which the passes are picked by: here and as renderer.slang's PASS_ constants
-enum Pass : unsigned { PASS_INITIAL, PASS_TEMPORAL_COUNT, PASS_TEMPORAL_PREPASS, PASS_TEMPORAL_SHIFT, PASS_TEMPORAL,
+PASS_CODES { PASS_INITIAL, PASS_TEMPORAL_COUNT, PASS_TEMPORAL_PREPASS, PASS_TEMPORAL_SHIFT, PASS_TEMPORAL,
     PASS_COUNT, PASS_PREPASS, PASS_SHIFT, PASS_SPATIAL, PASS_DUPLICATES, PASS_BAKE, PASS_LIGHTS, PASS_DENOISE };
+#ifndef SLANG
 static_assert(sizeof(PROGRAMS) / sizeof(*PROGRAMS) == PASS_DENOISE + 1, "a pass named per program");
+#endif
 // The shift queue: dispatch size, jobs per bin and jobs written per bin of 40 bins, then the jobs
 constexpr unsigned QUEUE_HEADER = 3 + 2 * 40;
+#ifndef SLANG
 // Path regeneration's samples per launch at most: a walk whose path ends takes the next of their paths
 constexpr unsigned REGENERATED = 4;
 // Launch parameters, bound at compile time: per step code whether the scene's programs take it

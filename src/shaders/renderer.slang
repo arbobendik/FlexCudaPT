@@ -16,6 +16,7 @@ namespace fcpt {
 #define unsigned uint
 #define constexpr static const
 #define STEP_CODES [UnscopedEnum] enum Code : uint
+#define PASS_CODES [UnscopedEnum] enum Pass : uint
 typealias Word = uint64_t;
 typealias Texel = uint4;
 typealias char2 = int8_t; // A pair's bytes apart
@@ -33,11 +34,6 @@ struct Surface {
 };
 static const uint LOBE_SAMPLED = 7; // The lobe of a light's sample, of no kind of ray, nor a camera's
 struct LightNode { float3 low, high, w; float phi, cos_theta_o; uint child, instance; uint8_t leaf; uint2 padding; };
-static const uint QUEUE_HEADER = 3 + 2 * 40; // The shift queue's dispatch size, jobs per bin and jobs written per bin
-// The passes by their indices in renderer.h's PROGRAMS
-static const uint PASS_INITIAL = 0, PASS_TEMPORAL_COUNT = 1, PASS_TEMPORAL_PREPASS = 2, PASS_TEMPORAL_SHIFT = 3,
-    PASS_TEMPORAL = 4, PASS_COUNT = 5, PASS_PREPASS = 6, PASS_SHIFT = 7, PASS_SPATIAL = 8, PASS_DUPLICATES = 9,
-    PASS_BAKE = 10, PASS_LIGHTS = 11;
 // Workgroups of a launch one high per row of them, the least count in x Vulkan guarantees, as FlexKernels' queue
 // decodes them and optix_stubs.h dispatches them
 static const uint ROW_GROUPS = 65535;
@@ -1621,9 +1617,7 @@ struct VkScene : IScene {
         return lamp.triangle != NONE ? FKDomain(dom.x0, dom.x0 + t * dir, FKHit(float2(0),
             lamp.triangle - scene.instances[lamp.instance].first, 0, 1, t), dom.width, dom.spread, dom.raster) : own;
     }
-    bool veiledUsed() { return used(VEILED); }
-    bool reliefUsed() { return used(RELIEF); }
-    bool shadowlessUsed() { return used(SHADOWLESS); }
+#include "switches.h"
 #include "seen.h"
     uint passingKind(FKHit light) {
         const uint slot = light.instance_index != NONE ? lightSlot(light) : NONE;
@@ -1727,10 +1721,6 @@ struct VkScene : IScene {
     }
     // The emitter shaded before its shadow query
     [ForceInline] bool shadowFirst() { return false; }
-    // Whether the world reads Light Path, its sky samples then asked per lobe
-    [ForceInline] bool worldReadsPath() { return used(WORLD_PATH); }
-    [ForceInline] bool shadowsApart() { return used(LIGHT_PATH); } // By Is Shadow Ray
-    [ForceInline] bool passesSeen() { return used(RAY_LENGTH); } // Its depths' transparent passes from bit 16 on
     bool flagsEscapes() { return false; } // No denoising guides on Vulkan
     // Past cutouts and clear panes of IOR 1 a transparent film shows no sky either, counting the share they let through
     [ForceInline] bool clears(float share) {
@@ -1738,13 +1728,10 @@ struct VkScene : IScene {
         if (share > 0) clearSamples()[index(initialPixel)] += share * launchShare();
         return true;
     }
-    [ForceInline] bool manifoldUsed() { return used(MANIFOLD); }
-    [ForceInline] bool passUsed() { return used(PASSED); }
     float3x3 worldNormals(uint instance_index, uint triangle_index) {
         const Corners normal = cornerNormals(scene.normals, scene.instances[instance_index], triangle_index);
         return float3x3(normal[0], normal[1], normal[2]);
     }
-    [ForceInline] bool manifoldNormalUsed() { return NORMALS_SLOPED; }
     // A caster's mapped normal and its derivatives along the hit's barycentrics and the length of the segment arriving,
     // shaded at the hit as shade() of a triangle, shade<true>; of casters whose normal is mapped (MAPPED), else none
     float4x4 manifoldNormal(FKHit hit, float arriving) {
@@ -1887,25 +1874,13 @@ struct VkScene : IScene {
     float majorantCell(uint filling, uint cell) {
         return scene.cells[scene.instances[owner(scene, filling)].cells + 7 + cell];
     }
-    // Whether varying media are compiled in
-    bool varyingUsed() { return used(MEDIUM); }
     // The medium a ray leaving a volume through the face of hit enters
     FKMedium outsideMedium(FKHit hit) {
         return outside(scene, nativeHit(hit), hitPosition(scene, scene.vertices, nativeHit(hit)));
     }
     // The key of that medium where it varies, else NONE
     uint outsideFills(FKHit hit) { return fcpt.outsideFills(scene, nativeHit(hit)); }
-    // Whether hair is compiled in
-    bool hairUsed() { return used(HAIR); }
-    bool dispersionUsed() { return used(DISPERSION); }
-    bool lampsUsed() { return used(LAMP); }
-    bool cameraMediaUsed() { return used(CAMERA_MEDIUM); }
-    bool subsurfaceUsed() { return used(SUBSURFACE); }
-    bool fogSkyUsed() { return used(FOG_SKY); }
-    [ForceInline] bool aimUsed() { return used(SUNWARD); }
-    float aimShare() { return scene.sunShare; }
 #include "aim.h"
-    bool mediaUsed() { return used(DENSE); }
     // The volume alone a ray leaving one alone through the face of hit enters: its parent's, NONE for none
     uint outsideAlone(FKHit hit) { return scene.instances[hit.instance_index].parent; }
     FKMedium cameraMedium(float3 direction, float distance, out uint2 filling) {
@@ -2001,7 +1976,6 @@ struct VkScene : IScene {
     // Within a view the camera and the scene stay, so every sample keeps its domain; a view's first frame reuses the
     // anchor's, whose scene it shifts into
     bool sceneUnchanged() { return scene.sample > 0; }
-    bool previousScenes() { return scene.sample == 0; }
     bool reservoirsKept() { return scene.previousHead != nullptr; } // None in a frame nobody reads them of
     Shift shiftPrevious(FKDomain dom, Reservoir r) {
         Selection sel = {};
@@ -2034,8 +2008,6 @@ struct VkScene : IScene {
         dom.hit.instance_index = NONE;
         return onImage(p);
     }
-    uint samples() { return scene.settings.paths; }
-    uint restirDecorrelation() { return scene.settings.decorrelation; }
     uint4 shiftData(int2 p, uint layer) {
         const Shift shift = scene.shifts[3 * index(p) + layer];
         return uint4(asuint(shift.f), asuint(shift.jac));
@@ -2063,7 +2035,6 @@ struct VkScene : IScene {
         if (layer == 0) return scene.temporalHead[index(q)];
         return uint4(asuint(scene.temporal[index(q)].f), asuint(scene.temporal[index(q)].jac));
     }
-    bool restirUsed() { return scene.settings.restir != 0; }
     // The world seen along a path whose camera ray hits nothing, at its share of the pixel's paths; none blind, nor on
     // a transparent film, which counts it as clear
     float3 missed(int2 p, FKDomain dom, float scale) {
