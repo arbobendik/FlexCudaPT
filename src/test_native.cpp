@@ -143,5 +143,12 @@ int main() {
     const bool steady = still == programRoles(rops, rmats, filled, 3, 56) && still[28] & ROLE_VOLUME;
     std::printf("roles kept as values change and volumes nest: %s\n", steady ? "yes" : "no  FAILED");
     std::printf("native cases split by call-site role: %s\n", split ? "yes" : "no  FAILED");
-    return !same || !sun || !bounded || !covered || !dynamic || !split || !steady;
+    // NOISE3 emits op_NOISE3 with its 4 stack operands (p0, p1, p2, params)
+    std::vector<Op> n3(18, Op{});
+    for (unsigned k = 0; k < 16; ++k) n3[k].code = PUSH;
+    n3[16].code = NOISE3;
+    const std::string n3text = generateNative(n3, {0}, false, 18);
+    const bool noise3 = has(n3text, "op_NOISE3(") && has(n3text, "native0(");
+    std::printf("NOISE3 emits native op_NOISE3: %s\n", noise3 ? "yes" : "no  FAILED");
+    return !same || !sun || !bounded || !covered || !dynamic || !split || !steady || !noise3;
 }

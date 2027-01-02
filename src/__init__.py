@@ -141,7 +141,8 @@ OPS = {'END': lambda *surface: numpy.sum(triple(surface[4])), **dict.fromkeys(('
     'FILM': None, 'PASSED': None,
     'ROUGH_DIFFUSE': lambda roughness: roughness, 'VEILED': None, 'SUBSURFACE': lambda g: g, 'OCCLUSION': None,
     'THIN': lambda k: k, 'FOG_SKY': None, 'UNSEEN': None, 'RELIEF': None,
-    'SHADOWLESS': None, 'DEEP': None, 'MAPPED_CASTER': None, 'SUNWARD': None, 'LAMP_POINT': None, 'LAYERED': None}
+    'SHADOWLESS': None, 'DEEP': None, 'MAPPED_CASTER': None, 'SUNWARD': None, 'LAMP_POINT': None, 'LAYERED': None,
+    'NOISE3': None}
 NAMES = [*OPS]  # Of each step by its code, and back
 CODES = {name: code for code, name in enumerate(OPS)}
 MARKS = ('SPECULAR', 'TRANSLUCENT', 'SHEEN', 'ANISOTROPIC', 'HAIR', 'PHASE', 'VELVET', 'TOON', 'DISPERSION', 'COAT',
@@ -1569,7 +1570,7 @@ def unfiltered(expression, seen):  # Marks the image reads in an expression to r
 def marks(expression, name):  # Whether the expression holds an operation of the name
     return isinstance(expression, tuple) and (expression[0] == name or any(marks(x, name) for x in expression[1:]))
 
-SPILL_COSTS = {'NOISE': 300, 'NOISE_EXTRA': 200, 'VORONOI': 200, 'OCCLUSION': 200, 'LOOP': 500, 'BUMP': 80,
+SPILL_COSTS = {'NOISE': 300, 'NOISE3': 750, 'NOISE_EXTRA': 200, 'VORONOI': 200, 'OCCLUSION': 200, 'LOOP': 500, 'BUMP': 80,
     'GRID': 60, 'IMAGE_CUBIC': 60, 'ALPHA_CUBIC': 60, 'IMAGE': 40, 'ALPHA': 40, 'IMAGE_LINEAR': 40,
     'ALPHA_LINEAR': 40, 'SHIFTED': 40, 'LAYERED': 40, 'EQUIRECTANGULAR': 40, 'IES': 40, 'BAKED': 30}
 # Keys are made once in keys, a memo of expression_key passed down, which both passes of a program share.
@@ -1646,6 +1647,9 @@ def emit(expression, ops, textures, texels, alphas, uses, slots=None, shift=None
         if name == 'NOISE' and not isinstance(operands[1], tuple) and not isinstance(operands[2], tuple):
             detail = min(max(float(triple(values[1])[0]), 0), 15)
             costs[None] += 100 * (int(detail) + 1 + (float(triple(values[2])[2]) < 5 and detail != int(detail)))
+        elif name == 'NOISE3' and not isinstance(operands[3], tuple):
+            detail = min(max(float(triple(values[3])[0]), 0), 15)
+            costs[None] += 250 * (int(detail) + 1 + (detail != int(detail)))
         else: costs[None] += SPILL_COSTS.get(name, 1)
     if slots is None: uses[key] = [1, value]
     elif name != 'SHIFT' and uses[key][0] > 1:
@@ -1658,7 +1662,7 @@ PUSHES = ('PUSH', 'LOAD', 'CARRIED', 'UV', 'GENERATED', 'OBJECT', 'CAMERA_POINT'
     'VERTEX_ALPHA', 'FOOTPRINT', 'NORMAL', 'POSITION', 'INCOMING', 'BACKFACING')
 POPS = {'TRANSFORM': 1, 'SHIFTED': 1, 'BUMP': 4, 'MULTIPLY_ADD': 2, 'SELECT': 2, 'NOISE': 3, 'NOISE_EXTRA': 3,
     'BRICK': 3, 'MAGIC': 1, 'VORONOI': 4, 'WHITE_NOISE': 1, 'SNAP': 1, 'BOX': 1, 'DIELECTRIC': 1, 'ROTATE': 2,
-    'OCCLUSION': 1, 'LAYERED': 5}
+    'OCCLUSION': 1, 'LAYERED': 5, 'NOISE3': 3}
 def deep(ops):  # Whether a program of the steps, ended by END each, puts more on the stack or keeps more than SHALLOW,
     # or has a loop, whose carried values take the last slots
     effect = numpy.zeros(256, int)
