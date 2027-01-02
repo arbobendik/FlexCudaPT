@@ -358,6 +358,20 @@ static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 ori
 #endif
     const Hit at = nativeHit(hit);
     const float3 n = smoothNormal(scene, at);
+    const unsigned matKey = key(scene, at);
+    const unsigned opaque = scene.materials[matKey].opaque;
+    if (used(DENSE) && used(MEDIUM) && (opaque & VOLUME_ONLY) && scene.instances[at.instance].majorant != 0) {
+        BSDFMaterial mat{{}, {}, 0, 0, 0, 1, make_float3(1, 1, 1)};
+        FKSurface surface = {n, faceNormal(scene, at), 0.0f, mat, false, random_state, 0.0f, true, FKMedium{}, matKey,
+            make_float3(0, 0, 0)};
+        surface.alone = (opaque & 16) != 0;
+#ifdef BDPT_MODULE
+        if (light) return surface;
+#endif
+        if (used(GUIDED) && scene.guiding)
+            guide(scene, surface, dir, hit.distance, depth, lobe, hitPosition(scene, scene.vertices, at));
+        return surface;
+    }
     Ray ray{camera, false, lobe, float(depth), hit.distance, width, 0,
         depth == 0 ? raster : make_float2(-1, -1)};
     const float3 position = hitPosition(scene, scene.vertices, at);
@@ -403,6 +417,20 @@ static __device__ __noinline__ FKSurface fcptSurfaceAtPath(FKHit hit, float3 ori
     if (used(GUIDED) && scene.guiding)
         guide(scene, surface, dir, hit.distance, depth, lobe, hitPosition(scene, scene.vertices, at));
     return surface;
+}
+// In-place fast pass for a varying volume-only face (coverage 0, non-zero majorant), false on DLSS guiding or other hits
+static __device__ bool fcptVolumePass(FKHit hit, float3* face_n, unsigned* fills, bool* alone) {
+    const Scene& scene = hookScene();
+    if (!used(DENSE) || !used(MEDIUM) || hit.instance_index == NONE || hit.is_point_light) return false;
+    if (used(DLSS_GUIDED) && scene.guiding && scene.settings.denoise == 3) return false;
+    const Hit at = nativeHit(hit);
+    const unsigned matKey = key(scene, at);
+    const unsigned opaque = scene.materials[matKey].opaque;
+    if (!(opaque & VOLUME_ONLY) || scene.instances[at.instance].majorant == 0) return false;
+    *face_n = faceNormal(scene, at);
+    *fills = matKey;
+    *alone = (opaque & 16) != 0;
+    return true;
 }
 // Closure k of a hit and its weight, from the slots fcptSurfaceAtPath shaded them into, offset the first
 static __device__ BSDFMaterial fkClosureMaterial(unsigned offset, unsigned k) {
