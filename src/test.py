@@ -377,6 +377,72 @@ def animated_zero_hint():
     bpy.context.window.scene = scene
     bpy.data.scenes.remove(dark)
 animated_zero_hint()
+# Diamond shader DAGs memoize per shade without leaking unfiltered marks, cached links, or thread-local scopes
+def export_cache_parity():
+    mat = bpy.data.materials.new('diamond_dag')
+    tree = mat.node_tree
+    bsdf = tree.nodes['Principled BSDF']
+    prev = tree.nodes.new('ShaderNodeTexCoord').outputs['UV']
+    for k in range(18):
+        node = tree.nodes.new('ShaderNodeVectorMath')
+        node.operation = 'ADD'
+        tree.links.new(prev, node.inputs[0])
+        tree.links.new(prev, node.inputs[1])
+        prev = node.outputs[0]
+    tree.links.new(prev, bsdf.inputs['Base Color'])
+    t0 = time.perf_counter()
+    with module['ExportScope'](resolved=True):
+        a = module['fold'](module['resolve'](tree.get_output_node('CYCLES').inputs['Surface']))
+    assert time.perf_counter() - t0 < 0.5 and a[1][0] == 'ADD', 'diamond DAG resolved in O(N)'
+    # Overlapping threads entering/leaving ExportScope must not leak cached links across edits
+    b1, b2, b3 = (threading.Barrier(2) for _ in range(3))
+    def other():
+        b1.wait()
+        with module['ExportScope'](resolved=True): b2.wait(); b3.wait()
+    t = threading.Thread(target=other); t.start()
+    with module['ExportScope'](resolved=True):
+        b1.wait(); b2.wait()
+    b3.wait(); t.join()
+    val = tree.nodes.new('ShaderNodeValue')
+    val.outputs[0].default_value = 0.25
+    tree.links.new(val.outputs[0], bsdf.inputs['Roughness'])
+    assert numpy.allclose(module['resolve'](bsdf.inputs['Roughness']), 0.25), 'uncached link edit visible'
+    # Shared linear image feeding Base Color and unfiltered sockets keeps Base Color mip-filtered identically to unmemoized
+    img = bpy.data.images.new('shared_mip', 8, 8); img.pixels[:] = [0.5] * (8 * 8 * 4)
+    bpy.context.window.scene = sc = new('mip_parity')
+    bm = bmesh.new(); bmesh.ops.create_grid(bm, size=1, calc_uvs=True)
+    bm.to_mesh(mesh := bpy.data.meshes.new('mip_plane')); bm.free()
+    sc.collection.objects.link(ob := bpy.data.objects.new('mip_plane', mesh))
+    orig_scope = module['ExportScope']
+    for target in ('Roughness', 'Emission Color', 'Specular IOR Level', 'Coat Roughness', 'RAMP', 'MIX'):
+        m = bpy.data.materials.new('mip_' + target); tr = m.node_tree; b = tr.nodes['Principled BSDF']
+        tex = tr.nodes.new('ShaderNodeTexImage'); tex.image = img
+        tr.links.new(tex.outputs['Color'], b.inputs['Base Color'])
+        if target == 'RAMP':
+            ramp = tr.nodes.new('ShaderNodeValToRGB')
+            tr.links.new(tex.outputs['Color'], ramp.inputs['Fac'])
+            tr.links.new(ramp.outputs['Color'], b.inputs['Roughness'])
+        elif target == 'MIX':
+            glossy, mix = tr.nodes.new('ShaderNodeBsdfGlossy'), tr.nodes.new('ShaderNodeMixShader')
+            tr.links.new(tex.outputs['Color'], glossy.inputs['Color'])
+            tr.links.new(tex.outputs['Color'], glossy.inputs['Roughness'])
+            tr.links.new(b.outputs[0], mix.inputs[1]); tr.links.new(glossy.outputs[0], mix.inputs[2])
+            tr.links.new(mix.outputs[0], tr.get_output_node('CYCLES').inputs['Surface'])
+        else: tr.links.new(tex.outputs['Color'], b.inputs[target])
+        ob.data.materials.clear(); ob.data.materials.append(m)
+        def run(memo):
+            module['ExportScope'] = orig_scope if memo else lambda resolved=False: orig_scope(False)
+            buf = exported(bpy.context.evaluated_depsgraph_get()).requests.getvalue()
+            module['ExportScope'] = orig_scope
+            nops = struct.unpack_from('<I', buf, 8)[0]
+            ops = numpy.frombuffer(buf, 'I', 4 * nops, 44).reshape(-1, 4)
+            return ops, [int((op[2] >> 20) & 0xfff) for op in ops if (op[0] & module['CODE']) == module['CODES']['IMAGE_LINEAR']]
+        (ops_on, mips_on), (ops_off, mips_off) = run(True), run(False)
+        assert numpy.array_equal(ops_on, ops_off) and mips_on and mips_on[0] != 2048, (target, mips_on, mips_off)
+        bpy.data.materials.remove(m)
+    bpy.context.window.scene = scene; bpy.data.scenes.remove(sc)
+    bpy.data.images.remove(img); bpy.data.materials.remove(mat)
+export_cache_parity()
 # One render starts one renderer, of three view layers too, though Blender calls an engine's constructor twice and makes
 # engines to ask them each layer's passes
 def spawns():
