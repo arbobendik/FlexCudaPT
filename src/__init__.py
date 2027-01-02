@@ -5031,7 +5031,7 @@ class Flex(bpy.types.RenderEngine):
             scalar = lambda k: (lambda x: None if isinstance(x, tuple) else numpy.float32(triple(x)[0]))(
                 plain[k][1] if isinstance(plain[k], tuple) and plain[k][0] == 'ROUGH_DIFFUSE' else plain[k])
             opaque = scalar(9) == 1 and (scalar(6) not in (None, 1) or scalar(5) == 0) and (not prefix or shut)
-            hints[first] = max(emitted, 1e-6 if isinstance(unanimated(surface[4]), tuple) else 0)
+            hints[first] = max(emitted, 1e-6 if isinstance(fold(unanimated(surface[4])), tuple) else 0)
             solid = opaque and scalar(5) == 0 and not has(13, 'TRANSLUCENT') and not has(20, 'HAIR')
             # A caster of manifold sampling, whose paths through it the walk drops for SMS's: only where SMS evaluates
             # the very BSDF the walk would there, whatever the point: one closure covering whole, of transmission,
