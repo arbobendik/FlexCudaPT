@@ -409,7 +409,12 @@ inline void boundNative(const std::string& directory, size_t limit) {
 
 // What a native PTX is compiled from besides its programs, which its place in the cache is keyed by too: the shipped
 // sources and headers, NVRTC by its size, and the native compile policy version
-constexpr unsigned NATIVE_BUILD_VERSION = 1;
+constexpr unsigned NATIVE_BUILD_VERSION = 2;
+constexpr int INTERPRETER_APART_OPS = 48;
+inline bool waveInterpreterApart(uint64_t mask0, uint64_t mask1) {
+    const bool varying = (MEDIUM < 64 ? mask0 : mask1) >> (MEDIUM & 63) & 1;
+    return varying && std::popcount(mask0) + std::popcount(mask1) >= INTERPRETER_APART_OPS;
+}
 inline std::string nativeBuild() {
     std::vector<std::filesystem::path> paths; // In order, so that the key is the same whatever the directory's
     std::error_code ignored;
@@ -523,12 +528,12 @@ inline int compileNative(const char* dir, bool extended, bool bidirectional, con
     const bool casters = (MANIFOLD < 64 ? mask0 : mask1) >> (MANIFOLD & 63) & 1;
     if (casters) options.push_back("-DCASTERS");
     // Keep the shading interpreter out of line in the main ReSTIR/non-wave and the bidirectional native modules when
-    // manifold casters and a large op set blow up local stack, and in WAVE_MODULE whenever a large op set does:
-    // threshold 48 is drawn between classroom+ball (pop=45, +1.62%) and reef (pop=52, -8.73%), keeping std_ball
-    // (pop=6, +2.05%) and smaller scenes untouched
-    constexpr int INTERPRETER_APART_OPS = 48;
+    // manifold casters and a large op set blow up local stack, and in WAVE_MODULE when varying media (MEDIUM) and a
+    // large op set do: threshold 48 is drawn between classroom+ball (pop=45, +1.62%) and reef (pop=51/52), keeping
+    // non-varying scenes like monster (pop=52, +1.34% regressed when apart) inline and byte-identical
     const bool largeOps = std::popcount(mask0) + std::popcount(mask1) >= INTERPRETER_APART_OPS;
     const bool mainApart = casters && largeOps;
+    const bool waveApart = waveInterpreterApart(mask0, mask1);
     if (std::getenv("FLEX_NATIVE_EXACT")) options.push_back("--fmad=false"); // An identity check's, as its build
     const auto half = [&](const char* module, bool apart = false) { // Its PTX, of the module's define given (none:
         std::vector<const char*> these = options; // the scene's), empty where it fails
@@ -561,7 +566,7 @@ inline int compileNative(const char* dir, bool extended, bool bidirectional, con
     const std::string ptx = half(nullptr, mainApart);
     const std::string regen = !ptx.empty() ? half(bidirectional ? "-DBDPT_MODULE" : "-DREGEN_MODULE",
         bidirectional && mainApart) : std::string();
-    const std::string wave = !ptx.empty() && !bidirectional ? half("-DWAVE_MODULE", largeOps) : std::string();
+    const std::string wave = !ptx.empty() && !bidirectional ? half("-DWAVE_MODULE", waveApart) : std::string();
     dlclose(nvrtc);
     for (void* builtins : loaded) dlclose(builtins);
     malloc_trim(0); // The compiles' freed heap given back
