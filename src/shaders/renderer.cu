@@ -1782,12 +1782,11 @@ static __device__ float depthOf(const Scene& scene, const Domain& dom) {
     }
     return 0;
 }
-// One call body for passing_hook across occluded() so each instantiation keeps a single copy; zero-medium skips inline
+// One call body for passing_shadow_hook across occluded() so each instantiation keeps a single copy; zero-medium skips inline
 static __device__ __noinline__ float3 passMediumCall(const Medium& medium, uint2 filling, float3 from, float3 toward,
     float a, float b, unsigned& state, const Ray& ray) {
-    float3 dropped = make_float3(0, 0, 0);
-    return passing_hook({medium.scatter, medium.extinction, medium.g}, filling, from, toward, a, b, &state,
-        MediumRay{ray.camera, ray.lobe, unsigned(ray.depth), ray.length, ray.width}, false, &dropped);
+    return passing_shadow_hook({medium.scatter, medium.extinction, medium.g}, filling, from, toward, a, b, &state,
+        MediumRay{ray.camera, ray.lobe, unsigned(ray.depth), ray.length, ray.width}, false);
 }
 static __device__ __forceinline__ float3 passMedium(const Scene& scene, Medium medium, uint2 filling, float3 from,
     float3 toward, float a, float b, unsigned& state, const Ray& ray) {
