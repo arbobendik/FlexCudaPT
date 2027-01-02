@@ -1100,6 +1100,16 @@ def fbm3_bounds(p_lo, p_hi, params, kind):  # Exact low-octave + conservative ta
     margin = 2.0 ** -15 * (1.0 if kind == 0 else maxamp + (amp if rmd != 0.0 else 0.0))
     return w_lo - margin, w_hi + margin
 
+def clamped_one(expr, boxes, memo):  # Mask where a [0, 1]-clamped expression is provably exact 1.0f past float32 slack
+    inner = None
+    match expr:
+        case ('SUBTRACT', one, ('MAXIMUM', zero, ('SUBTRACT', one2, inner_e))) if not any(isinstance(v, tuple)
+                for v in (one, zero, one2)) and alike(one, 1) and alike(zero, 0) and alike(one2, 1):
+            inner = inner_e
+        case ('MINIMUM', inner_e, one) | ('MINIMUM', one, inner_e) if not isinstance(one, tuple) and alike(one, 1):
+            inner = inner_e
+    return (bounds(inner, boxes, memo)[0] >= 1.0 + 2.0 ** -14) if inner is not None else False
+
 @numpy.errstate(all='ignore')
 def bounds(expression, boxes, memo):
     if not isinstance(expression, tuple):
@@ -1221,7 +1231,8 @@ def bounds(expression, boxes, memo):
                     low, high = bounds(e, boxes, memo)
                     if (low >= 0).all() and (high <= 1).all():
                         keys[i] = keys[slots[0]] = keys[slots[1]] = None
-                        slack = 16 * 2 ** -24 * high * high  # Outward float32 roundoff; 0 when high == 0
+                        # Outward float32 roundoff; 0 when high == 0 or clamped provably to 1
+                        slack = numpy.where(clamped_one(e, boxes, memo), 0.0, 16 * 2 ** -24 * high * high)
                         box = product(box, (numpy.maximum(0.0, low * low * (3 - 2 * low) - slack),
                             high * high * (3 - 2 * high) + slack))
                 case ('ADD', ('MULTIPLY', a, ('SUBTRACT', ('MULTIPLY', b, c), d)), e) if keys[i] is not None and \
@@ -1231,7 +1242,8 @@ def bounds(expression, boxes, memo):
                     low, high = bounds(a, boxes, memo)
                     if (low >= 0).all() and (high <= 1).all():
                         keys[i] = keys[slots[0]] = keys[slots[1]] = keys[slots[2]] = None
-                        slack = 128 * 2 ** -24 * high ** 3  # Outward float32 roundoff; 0 when high == 0
+                        # Outward float32 roundoff; 0 when high == 0 or clamped provably to 1
+                        slack = numpy.where(clamped_one(a, boxes, memo), 0.0, 128 * 2 ** -24 * high ** 3)
                         box = product(box, (numpy.maximum(0.0, low ** 3 * (low * (6 * low - 15) + 10) - slack),
                             high ** 3 * (high * (6 * high - 15) + 10) + slack))
         for b in (bounds(f, boxes, memo) for f, k in zip(factors, keys) if k is not None): box = product(box, b)
