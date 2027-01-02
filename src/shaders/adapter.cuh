@@ -876,39 +876,6 @@ template <class J, class V, class S> static __device__ float3 fcptBdptJoined(J* 
 #endif
 static __device__ unsigned fcptSamples() { return hookScene().settings.paths; }
 static __device__ unsigned fcptRestirDecorrelation() { return hookScene().settings.decorrelation; }
-static __device__ void storeReservoir(uint4* heads, ReservoirTail* tails, unsigned* bounces, unsigned i,
-    const Reservoir& r) {
-    heads[i] = make_uint4(r.seed, r.path, __float_as_uint(r.w), __float_as_uint(r.c));
-    tails[i] = {r.f, r.jac, r.rc, r.dir, r.radiance};
-    bounces[i] = r.bounces;
-}
-static __device__ Reservoir fcptLoadReservoirInitial(int2 p) {
-    const Scene& scene = hookScene();
-    return loadReservoir(scene.initialHead, scene.initial, scene.initialBounces, pixelIndex(p));
-}
-static __device__ Reservoir fcptLoadReservoirPrevious(int2 q) {
-    const Scene& scene = hookScene();
-    return loadReservoir(scene.previousHead, scene.previous, scene.previousBounces, pixelIndex(q));
-}
-// Without ReSTIR the scene holds one reservoir and the initial pass stores none
-static __device__ void fcptStoreReservoirInitial(int2 p, Reservoir r, FKHit x1) {
-    const Scene& scene = hookScene();
-    if (onImage(p) && scene.settings.restir)
-        storeReservoir(scene.initialHead, scene.initial, scene.initialBounces, pixelIndex(p), r);
-}
-static __device__ void fcptStoreReservoirTemporal(int2 p, Reservoir r, FKHit x1) {
-    const Scene& scene = hookScene();
-    if (onImage(p)) storeReservoir(scene.temporalHead, scene.temporal, scene.temporalBounces, pixelIndex(p), r);
-}
-static __device__ void fcptStoreReservoirPrevious(int2 p, Reservoir r, FKHit x1) {
-    const Scene& scene = hookScene();
-    if (onImage(p)) storeReservoir(scene.previousHead, scene.previous, scene.previousBounces, pixelIndex(p), r);
-}
-// No layer stored beside the reservoir: its primary hit is drawn again from the sample's seed
-static __device__ void fcptStorePreviousLayer(int2 p, unsigned layer, uint4 value) {}
-static __device__ uint4 fcptDuplication(int2 q) {
-    return make_uint4(__float_as_uint(hookScene().duplication[pixelIndex(q)]), 0, 0, 0);
-}
 static_assert(sizeof(Shift) == SHIFT_BYTES, "the shifts the host allocates");
 static __device__ uint4 shiftTexel(const Shift& shift) {
     return make_uint4(__float_as_uint(shift.f.x), __float_as_uint(shift.f.y), __float_as_uint(shift.f.z),
@@ -917,10 +884,7 @@ static __device__ uint4 shiftTexel(const Shift& shift) {
 static __device__ uint4 fcptShiftData(int2 p, unsigned layer) {
     return shiftTexel(hookScene().shifts[3 * pixelIndex(p) + layer]);
 }
-// The temporal round's shifts in the spatial round's first two slots and its neighbours, a pixel index, -1 for none,
-// in the third: all three free until the spatial round's prepass rewrites them
-static __device__ uint4 fcptTemporalShift(int2 p, unsigned layer) { return fcptShiftData(p, layer); }
-static __device__ void fcptStoreTemporalShift(int2 p, unsigned layer, uint4 value) { fcptStoreShiftData(p, layer, value); }
+#include "reservoirs.h"
 static __device__ void fcptStoreTemporalNeighbor(int2 p, int2 q) {
     if (onImage(p)) hookScene().shifts[3 * pixelIndex(p) + 2].f.x = __int_as_float(q.x < 0 ? -1 : int(pixelIndex(q)));
 }
@@ -930,10 +894,6 @@ static __device__ void fcptStoreTemporalRadiance(int2 p, float3 radiance) {
         Shift& slot = hookScene().shifts[3 * pixelIndex(p) + 2];
         slot.f.y = radiance.x, slot.f.z = radiance.y, slot.jac = radiance.z;
     }
-}
-static __device__ float3 fcptLoadTemporalRadiance(int2 p) {
-    const Shift& slot = hookScene().shifts[3 * pixelIndex(p) + 2];
-    return make_float3(slot.f.y, slot.f.z, slot.jac);
 }
 #endif
 // OptiX's temporal round unqueued: restir_temporal makes each pixel's two shifts itself

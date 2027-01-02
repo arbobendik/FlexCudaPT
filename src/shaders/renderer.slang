@@ -2014,14 +2014,11 @@ struct VkScene : IScene {
     bool onImage(int2 p) { return all(p >= int2(0)) && p.x < int(scene.width) && p.y < int(scene.height); }
     // The scene the previous frame traced: the anchor's on a view's first frame, which reuses its reservoirs
     Scene* previousScene() { return scene.sample == 0 ? scene.anchor : scene; }
-    uint2 renderSize() { return uint2(scene.width, scene.height); }
-    uint frame() { return scene.frame; }
+#include "reuse.h"
     int4 pairing(int2 texel, uint t) {
         int8_t* delta = scene.pairing[t] + 2 * (texel.y * PAIRING_SIZES[t] + texel.x);
         return int4(delta[0], delta[1], 0, 0);
     }
-    // A reservoir's layer 0 as the passes read it: seed, path, unbiased contribution weight, confidence
-    uint4 reservoirPrevious(int2 q, uint layer) { return scene.previousHead[index(q)]; }
     FKDomain previousDomain(int2 q, uint seed) {
         return fkDomain(pixelDomain(previousScene(), scene.previousCamera, scene.previousCameraProjection,
             index(q), uint3(renderSize(), 1), seed));
@@ -2032,26 +2029,6 @@ struct VkScene : IScene {
         return fkDomain(previous
             ? pixelDomain(previousScene(), scene.previousCamera, scene.previousCameraProjection, index(p), size, 0, true)
             : pixelDomain(scene, scene.camera, scene.cameraProjection, index(p), size, 0, true));
-    }
-    uint restirNeighbours() { return scene.settings.neighbors; }
-    Reservoir loadReservoir(uint4* heads, ReservoirTail* tails, uint* bounces, uint i) {
-        const uint4 h = heads[i];
-        const ReservoirTail t = tails[i];
-        return Reservoir(h.x, h.y, asfloat(h.z), asfloat(h.w), t.f, t.jac, t.rc, t.dir, t.radiance, bounces[i]);
-    }
-    void storeReservoir(uint4* heads, ReservoirTail* tails, uint* bounces, uint i, Reservoir r) {
-        heads[i] = uint4(r.seed, r.path, asuint(r.w), asuint(r.c));
-        tails[i] = ReservoirTail(r.f, r.jac, r.rc, r.dir, r.radiance);
-        bounces[i] = r.bounces;
-    }
-    Reservoir loadReservoirPrevious(int2 q) {
-        return loadReservoir(scene.previousHead, scene.previous, scene.previousBounces, index(q));
-    }
-    Reservoir loadReservoirInitial(int2 p) {
-        return loadReservoir(scene.initialHead, scene.initial, scene.initialBounces, index(p));
-    }
-    Reservoir loadReservoirTemporal(int2 p) {
-        return loadReservoir(scene.temporalHead, scene.temporal, scene.temporalBounces, index(p));
     }
     bool storedDomainInitial(int2 p, uint seed, out FKDomain dom) {
         dom = {};
@@ -2092,15 +2069,11 @@ struct VkScene : IScene {
         InterlockedAdd(scene.queue[3 + bin], jobs, old);
         return old;
     }
-    uint queueCountLoad(uint bin) { return scene.queue[3 + bin]; }
     uint queueCursorAdd(uint bin, uint jobs) {
         uint old;
         InterlockedAdd(scene.queue[43 + bin], jobs, old);
         return old;
     }
-    void queueJobStore(uint index, uint job) { scene.queue[QUEUE_HEADER + index] = job; }
-    // The indirect dispatch's size, which launches over the whole queue leave unread
-    void queueDispatchStore(uint x, uint y, uint z) {}
     uint queuedShifts(uint index) { return scene.queue[index]; }
     // Every pixel on the image is current, a miss keeping its confidence; the passes draw its domain from the seed
     bool currentDomain(int2 p, out FKDomain dom) {
@@ -2110,21 +2083,6 @@ struct VkScene : IScene {
     }
     uint samples() { return scene.settings.paths; }
     uint restirDecorrelation() { return scene.settings.decorrelation; }
-    // Without ReSTIR the scene holds one reservoir and the initial pass stores none
-    void storeReservoirInitial(int2 p, Reservoir r, FKHit x1) {
-        if (onImage(p) && scene.settings.restir != 0)
-            storeReservoir(scene.initialHead, scene.initial, scene.initialBounces, index(p), r);
-    }
-    void storeReservoirTemporal(int2 p, Reservoir r, FKHit x1) {
-        if (onImage(p)) storeReservoir(scene.temporalHead, scene.temporal, scene.temporalBounces, index(p), r);
-    }
-    void storeReservoirPrevious(int2 p, Reservoir r, FKHit x1) {
-        if (onImage(p)) storeReservoir(scene.previousHead, scene.previous, scene.previousBounces, index(p), r);
-    }
-    // No layer stored beside the reservoir: its primary hit is drawn again from the sample's seed
-    void storePreviousLayer(int2 p, uint layer, uint4 value) {}
-    uint4 duplication(int2 q) { return uint4(asuint(scene.duplication[index(q)]), 0, 0, 0); }
-    void storeDuplication(int2 p, uint4 value) { if (onImage(p)) scene.duplication[index(p)] = asfloat(value.x); }
     uint4 shiftData(int2 p, uint layer) {
         const Shift shift = scene.shifts[3 * index(p) + layer];
         return uint4(asuint(shift.f), asuint(shift.jac));
@@ -2132,10 +2090,7 @@ struct VkScene : IScene {
     void storeShiftData(int2 p, uint layer, uint4 value) {
         if (onImage(p)) scene.shifts[3 * index(p) + layer] = Shift(asfloat(value.xyz), asfloat(value.w));
     }
-    // The temporal round's shifts in the spatial round's first two slots and its neighbours, a pixel index, -1 for
-    // none, in the third: all three free until the spatial round's prepass rewrites them
-    uint4 temporalShift(int2 p, uint layer) { return shiftData(p, layer); }
-    void storeTemporalShift(int2 p, uint layer, uint4 value) { storeShiftData(p, layer, value); }
+#include "reservoirs.h"
     void storeTemporalNeighbor(int2 p, int2 q) {
         if (onImage(p)) scene.shifts[3 * index(p) + 2] = Shift(float3(asfloat(q.x < 0 ? -1 : int(index(q))), 0, 0), 0);
     }
@@ -2144,10 +2099,6 @@ struct VkScene : IScene {
             Shift* slot = scene.shifts + 3 * index(p) + 2;
             slot.f.y = radiance.x; slot.f.z = radiance.y; slot.jac = radiance.z;
         }
-    }
-    float3 loadTemporalRadiance(int2 p) {
-        const Shift slot = scene.shifts[3 * index(p) + 2];
-        return float3(slot.f.y, slot.f.z, slot.jac);
     }
     // Vulkan's temporal round queued, its passes in pipelines of their own
     bool temporalQueued() { return true; }

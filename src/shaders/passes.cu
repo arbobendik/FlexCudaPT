@@ -3,6 +3,7 @@
 #include "renderer.h"
 #define PASS_KERNELS
 #include "adapter.h"
+#include "common.h"
 __constant__ const Scene* passScene;
 static __device__ const Scene& hookScene() { return *passScene; }
 #include "reuse.cuh"

@@ -40,6 +40,8 @@
 #define SH_FLOOR3(v) make_float3(floorf((v).x), floorf((v).y), floorf((v).z))
 #define SH_CREF(T) const T&
 #define SH_PTR(T) const T*
+#define SH_MPTR(T) T*
+#define SH_PIXEL(p) pixelIndex(p)
 #define SH_SCENE const Scene&
 #define SH_ASFLOAT(x) __uint_as_float(x)
 #define SH_XYZ(v) make_float3((v).x, (v).y, (v).z)
@@ -97,6 +99,8 @@
 #define SH_FLOOR3(v) floor(v)
 #define SH_CREF(T) T
 #define SH_PTR(T) T*
+#define SH_MPTR(T) T*
+#define SH_PIXEL(p) index(p)
 #define SH_SCENE Scene*
 #define SH_ASFLOAT(x) asfloat(x)
 #define SH_XYZ(v) (v).xyz
@@ -114,6 +118,7 @@
 #define NO_CASTER FKHit(float2(0, 0), NONE, NONE, 0, 0)
 #endif
 
+#ifndef PASS_KERNELS
 SH_FN float lightPath(SH_CREF(Ray) ray, int output) {
     switch (output) {
         case 0: return float(ray.camera);
@@ -486,3 +491,4 @@ SH_INLINE float3 transform(SH_SCENE scene, float3 v, int mode, SH_CREF(Info) inf
     CASE(VELVET) break; CASE(TOON) break; CASE(DISPERSION) break; CASE(COAT) break; CASE(SUBSURFACE) break; \
     CASE(DENSE) break; CASE(ROUGH_GLASS) break; CASE(METAL) break; CASE(MIXED_METAL) break; \
     CASE(RAY_LENGTH) break; CASE(CLOSURES) break;
+#endif
