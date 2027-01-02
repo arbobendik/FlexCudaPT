@@ -31,7 +31,7 @@ struct Surface {
     float anisotropy, anisotropic_rotation; float3 tangent, glow, hair; float phase, velvet; float3 toon;
     float dispersion; float3 coat, coat_tint, coat_normal; float diffuse_roughness;
 };
-static const uint LOBE_SAMPLED = 7; // The lobe of a light's sample, of no kind of ray, nor a camera's
+static const uint LOBE_SAMPLED = 128; // The lobe of a light's sample, of no kind of ray, nor a camera's
 struct LightNode { float3 low, high, w; float phi, cos_theta_o; uint child, instance; uint8_t leaf; uint2 padding; };
 static const uint QUEUE_HEADER = 3 + 2 * 40; // The shift queue's dispatch size, jobs per bin and jobs written per bin
 // The passes by their indices in renderer.h's PROGRAMS

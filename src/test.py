@@ -16269,3 +16269,49 @@ def separated_hsl():
             seen.mean((1, 3, 4)), due)
     scene, bpy.context.window.scene, preferences.device = shown, kept, device
 separated_hsl()
+
+# A Translucent BSDF ray reads Light Path's Is Diffuse Ray and Is Transmission Ray as 1 and Is Reflection Ray as 0,
+# both when escaping and when sky-sampled, while opaque diffuse sets (1, 0, 1) and glass sets transmission/reflection
+# without diffuse, matching Cycles on OptiX and Vulkan
+def translucent_light_path():
+    global scene
+    shown, kept, device = scene, bpy.context.window.scene, preferences.device
+    scene = opened('translucent light path', (0, 0, 0))
+    out, size = scene.render, 16
+    out.resolution_x = out.resolution_y = size
+    scene.flex_samples, scene.flex_denoise, scene.flex_restir, scene.flex_light_paths = 64, False, False, False
+    scene.cycles.device, scene.cycles.samples, scene.cycles.use_denoising = 'CPU', 64, False
+    scene.cycles.use_adaptive_sampling = False
+    wnodes, wlinks = scene.world.node_tree.nodes, scene.world.node_tree.links
+    lp, rgb = wnodes.new('ShaderNodeLightPath'), wnodes.new('ShaderNodeCombineColor')
+    for i, name in enumerate(('Is Diffuse Ray', 'Is Transmission Ray', 'Is Reflection Ray')):
+        wlinks.new(lp.outputs[name], rgb.inputs[i])
+    wlinks.new(rgb.outputs[0], wnodes['Background'].inputs['Color'])
+    tree = shape('lp sheet', lambda bm: bmesh.ops.create_grid(bm, size=2), (0, 0, 0)).id_data
+    nodes, links, output = tree.nodes, tree.links, tree.nodes['Material Output']
+    translucent, diffuse, glass = (nodes.new('ShaderNodeBsdf' + k) for k in ('Translucent', 'Diffuse', 'Glass'))
+    for node in (translucent, diffuse, glass): node.inputs['Color'].default_value = (1, 1, 1, 1)
+    glass.inputs['Roughness'].default_value, glass.inputs['IOR'].default_value = 0, 1.5
+    scene.camera = add(bpy.data.cameras.new('lp cam'), (0, 0, 3))
+    scene.camera.data.type, scene.camera.data.ortho_scale = 'ORTHO', 1
+    def probe(engine):
+        out.engine = engine
+        bpy.ops.render.render(scene=scene.name, write_still=True)
+        image = bpy.data.images.load(out.filepath)
+        mean = numpy.array(image.pixels, dtype=numpy.float32).reshape(-1, 4)[:, :3].mean(0)
+        bpy.data.images.remove(image)
+        return mean
+    for name, node, sky_modes in (('translucent', translucent, (False, True)), ('diffuse', diffuse, (True,)),
+            ('glass', glass, (True,))):
+        links.new(node.outputs[0], output.inputs['Surface'])
+        due = probe('CYCLES')
+        if name == 'translucent': assert numpy.allclose(due, (1, 1, 0), atol=1e-3), ('cycles translucent', due)
+        elif name == 'diffuse': assert numpy.allclose(due, (1, 0, 1), atol=1e-3), ('cycles diffuse', due)
+        else: assert due[0] < 1e-3 and due[1] > 0.9 and due[2] > 0.01, ('cycles glass', due)
+        for preferences.device in ('OPTIX', 'VULKAN'):
+            for scene.world.flex_sample_light in sky_modes:
+                seen = probe('FLEX')
+                assert numpy.allclose(seen, due, atol=0.02), ('translucent light path', name, preferences.device,
+                    scene.world.flex_sample_light, seen, due)
+    scene, bpy.context.window.scene, preferences.device = shown, kept, device
+translucent_light_path()
