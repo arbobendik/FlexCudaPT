@@ -5650,6 +5650,7 @@ class Flex(bpy.types.RenderEngine):
                 record(i, instance, ob, entries[key])
                 if key in clear: sheets[i] = around(instance, ob)
                 continue
+            flat_tri = numpy.empty(0, 'i')
             if ob.type == 'VOLUME':  # The box it is filled in, as boxed() makes it
                 sides = grow if grow is not None else filled_box(ob, now, lattices)
                 sealing, (co, vertex, loops, index, normal, uv, tangent, color, orco, space) = False, boxed(ob, *sides)
@@ -5669,7 +5670,14 @@ class Flex(bpy.types.RenderEngine):
                 totals = numpy.empty(len(mesh.polygons), 'i')  # Corners per face, by their firsts, read at once
                 mesh.polygons.foreach_get('loop_start', totals)
                 totals = numpy.diff(totals, append=len(mesh.loops))
-                if (totals > 4).any():
+                per_corner = mesh.normals_domain == 'CORNER'
+                reading = any(map(reads_tangent, (slot.material for slot in slotted(ob))))  # Else no tangents
+                saved = None
+                if reading and (totals > 4).any():
+                    orig_n = numpy.empty(3 * len(mesh.loops), 'f')
+                    mesh.corner_normals.foreach_get('vector', orig_n)
+                    tag = mesh.attributes.new('_flex_n', 'FLOAT_VECTOR', 'CORNER').name
+                    mesh.attributes[tag].data.foreach_set('vector', orig_n)
                     bm = bmesh.new()
                     bm.from_mesh(mesh)
                     # By the mesh's own fill, which Cycles triangulates n-gons by, without BMesh's beautify
@@ -5677,6 +5685,12 @@ class Flex(bpy.types.RenderEngine):
                         ngon_method='EAR_CLIP')
                     bm.to_mesh(mesh)
                     bm.free()
+                    saved = numpy.empty(3 * len(mesh.loops), 'f')
+                    mesh.attributes[tag].data.foreach_get('vector', saved)
+                    mesh.attributes.remove(mesh.attributes[tag])
+                    totals = numpy.empty(len(mesh.polygons), 'i')
+                    mesh.polygons.foreach_get('loop_start', totals)
+                    totals = numpy.diff(totals, append=len(mesh.loops))
                 loops, index = (numpy.empty(n * len(mesh.loop_triangles), 'i') for n in (3, 1))
                 co, vertex = numpy.empty(3 * len(mesh.vertices), 'f'), numpy.empty(len(mesh.loops), 'i')
                 normal, uv = numpy.empty(3 * len(mesh.loops), 'f'), numpy.zeros(2 * len(mesh.loops), 'f')
@@ -5690,6 +5704,14 @@ class Flex(bpy.types.RenderEngine):
                 mesh.vertices.foreach_get('co', co)
                 if len(vertex): mesh.attributes['.corner_vert'].data.foreach_get('value', vertex)  # None without faces
                 mesh.corner_normals.foreach_get('vector', normal)
+                smooth = numpy.empty(len(mesh.polygons), '?')
+                mesh.polygons.foreach_get('use_smooth', smooth)
+                if saved is not None:  # Preserve pre-triangulation smooth, sharp-edged and custom normals
+                    if per_corner: normal[:] = saved
+                    else:
+                        keep = numpy.repeat(smooth, totals)
+                        normal.reshape(-1, 3)[keep] = saved.reshape(-1, 3)[keep]
+                if not per_corner and (totals > 3).any(): flat_tri = numpy.flatnonzero(~smooth[polygon] & (totals[polygon] > 3))
                 # Corners without a normal, a sliver's: their face normal, from their triangle's corners: no renderer
                 # reads a zero one
                 none = (normal[::3] == 0) & (normal[1::3] == 0) & (normal[2::3] == 0)
@@ -5703,7 +5725,6 @@ class Flex(bpy.types.RenderEngine):
                 if render: render.uv.foreach_get('vector', uv)
                 others = {name: (layer.domain, fours(layer)) for name in {name for slot in slotted(ob)
                     for name, *_ in carrying(slot.material)[1]} if sized(layer := mesh.attributes.get(name))}
-                reading = any(map(reads_tangent, (slot.material for slot in slotted(ob))))  # Else no tangents
                 if reading and not render:  # Cycles makes default tangents from spherical coordinates of the positions
                     p = co.reshape(-1, 3)[vertex]
                     lengths = numpy.linalg.norm(p, axis=1)
@@ -5744,6 +5765,13 @@ class Flex(bpy.types.RenderEngine):
                 corner = vertex[loops]  # Rows of three gathered by take(), several times as fast as by an index
                 point = co.reshape(-1, 3).take(corner, 0).reshape(-1, 3, 3)
                 normal = normal.reshape(-1, 3).take(loops, 0)
+                if flat_tri.size:  # Flat faces of >3 corners take each triangle's own normal, as Cycles shades them
+                    p = point[flat_tri]
+                    face = numpy.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+                    if filled.size and instance.matrix_world.is_negative: face = -face
+                    norms = numpy.linalg.norm(face, axis=1, keepdims=True)
+                    ok = norms[:, 0] > 0
+                    normal.reshape(-1, 3, 3)[flat_tri[ok]] = (face[ok] / norms[ok])[:, None, :]
                 if filled.size:
                     positions = transformed(co, instance.matrix_world)
                     normals = turned(normal, instance.matrix_world)
