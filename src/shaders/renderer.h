@@ -196,6 +196,8 @@ constexpr unsigned BLOCKERS = 4; // Visibility bit of instances whose every tria
 // bit 18 marks a volume-only face (no surface shader), kept even when standing() clears slot-1 bit 16
 constexpr unsigned VEIL = 1024, KINDS = 8, VEILS = 128, OPENED = 16384, UNVEILED = 65536, VEIL_ONLY = 131072,
     VOLUME_ONLY = 262144, DEPTH_CLEAR = 524288;
+// Visibility bit of shadow-visible non-blockers in scenes without VEILED or SHADOWLESS (reuses KINDS bit 3)
+constexpr unsigned PASSERS = KINDS;
 struct Material { float emitted; unsigned program, hidden, opaque, emission; };
 // Of the object a triangle is of, as Cycles' object info node tells: its location, color, pass index and its random
 // number, then its axes, which with its location transform it into the world

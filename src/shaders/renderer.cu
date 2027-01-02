@@ -1718,15 +1718,17 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
     // First hit from the start, lifted off its surface, a hair vertex's segment skipped;
     // where it lets light through, an instance blocking all light past it blocks the ray before any medium is
     // tracked or layer shaded, else the layers start at it, whose distance is known: no ray more than finding it anew
+    unsigned passMask = mask;
     Hit first = traverse(scene, from, toward, left, at, skip, 0, mask);
     if (first.triangle != NONE && (veil || castless || !(scene.materials[key(scene, first)].opaque & 1))) {
         if (!castless && (!used(VEILED) || mask == SHADOWS)) { // Not where the ray passes what may block shadow rays
             optixTraverse(scene.handle, from, toward, at * (1 - 4.76837158203125e-7f), left, 0.0f, BLOCKERS,
                 OPTIX_RAY_FLAG_DISABLE_ANYHIT | OPTIX_RAY_FLAG_TERMINATE_ON_FIRST_HIT, 0, 1, 0);
             if (optixHitObjectIsHit()) return true;
+            if (!used(VEILED) && !used(SHADOWLESS) && mask == SHADOWS) passMask = PASSERS;
         }
         // The hit itself where the short ray loses a strand's, as nextLayer() keeps it
-        const Hit again = nextLayer(scene, from, toward, left, at, NONE, mask, true);
+        const Hit again = nextLayer(scene, from, toward, left, at, NONE, passMask, true);
         if (!used(CURVES) || again.triangle != NONE && key(scene, again) <= key(scene, first)) first = again;
     }
     // Starting inside a shadow-hidden volume alone: find the innermost shadow-visible one enclosing the origin
@@ -1743,7 +1745,7 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
             }
         }
     }
-    for (Hit hit = first; ; before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), mask)) {
+    for (Hit hit = first; ; before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), passMask)) {
         const bool end = hit.triangle == NONE;
         const unsigned opaque = end ? 0 : scene.materials[key(scene, hit)].opaque;
         const bool veiled_skip = !end && veil && (!(opaque & veil) || opaque & (2 | 8));
