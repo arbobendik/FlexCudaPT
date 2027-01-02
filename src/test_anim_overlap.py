@@ -1,5 +1,5 @@
 # Unit tests for A1 (full-frame request before lookahead), A2 (world-only sky regrid), and A3 (send-before-save).
-import contextlib, importlib.util, numpy, os, subprocess, sys, threading, types
+import contextlib, importlib.util, numpy, os, subprocess, sys, threading, types, unittest.mock
 
 if 'bpy' not in sys.modules:
     bpy = types.ModuleType('bpy')
@@ -93,9 +93,10 @@ class MockEngine:
         self._done += step; self.count = self._done; self.temporals = int(self._reused and self._follows and step > 0)
         return step, numpy.ones((2, 2, 4), 'f')
 
-def run_view(scene, *, is_animation=True, follows=True, reused=False, cancel_at=None, gate=None, pending=None):
+def run_view(scene, *, is_animation=True, follows=True, reused=False, cancel_at=None, gate=None, pending=None, eng=None):
     log = []
-    eng = MockEngine(scene, log, is_animation, follows, reused, cancel_at, gate, pending)
+    eng = eng or MockEngine(scene, log, is_animation, follows, reused, cancel_at, gate, pending)
+    eng._log, eng._done = log, 0
     orig = FLEX.Ahead.start
     FLEX.Ahead.start = lambda a, dg, keep=False: (log.append(('ahead_start',)), a.requests.write(b'NEXT_PKT'),
         setattr(a, 'visible', ('next',)))
@@ -155,6 +156,25 @@ def test_a1_cap():
     asksd = [e for e in log1024d if e[0] == 'ask']
     assert asksd[0] == ('ask', 64, '') and log1024d.index(asksd[0]) < log1024d.index(('ahead_start',)), log1024d[:5]
     assert asksd[-3:-1] == [('ask', 63, ''), ('ask', 1, 'Scene')], asksd[-3:]
+# A1 cold: a renderer's first frame ramps, so that its native program loads between batches; those after ask in full
+def test_a1_cold():
+    scene, ramp, full = make_scene(end=60), [1, 1, 2, 4, 8, 16], [16, 16]
+    def engine():
+        eng = MockEngine(scene, [], True, False, False, None, None, None)
+        eng.process, eng.restart, eng.spawn = None, types.MethodType(FLEX.Flex.restart, eng), lambda: setattr(
+            eng, 'process', types.SimpleNamespace(poll=lambda: None))
+        return eng
+    def asks(eng, frame):
+        scene.frame_current = frame; log = run_view(scene, eng=eng)[1]
+        most = [e[1] for e in log if e[0] == 'ask']
+        assert log.index(('ask', most[0], '')) < log.index(('ahead_start',)) < log.index(('ask', most[1], ''), 2), log
+        return most
+    with unittest.mock.patch.object(FLEX, 'device', lambda: 'OPTIX'):
+        kept = engine()
+        assert (got := [asks(kept, f) for f in (55, 56, 57)]) == [ramp, full, full], f'A1 persistent: {got}'
+        kept.process.poll = lambda: 1  # Ended: the next frame starts another, cold again
+        assert (got := [asks(kept, f) for f in (58, 59)]) == [ramp, full], f'A1 respawn: {got}'
+        assert (got := [asks(engine(), f) for f in (55, 56)]) == [ramp, ramp], f'A1 non-persistent: {got}'
 # A3 dead pipe: 1,000-byte pre-send to dead renderer recovers via respawn (both poll!=None and poll==None)
 def test_a3_dead_pipe():
     for exited in (True, False):
@@ -181,5 +201,6 @@ def test_a3_dead_pipe():
         assert ('start',) in log and eng.visible is None, (exited, log)
 if __name__ == '__main__':
     test_a1_cap()
+    test_a1_cold()
     test_a3_dead_pipe()
     print('test_anim_overlap: ALL PASSED')
