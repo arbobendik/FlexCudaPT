@@ -2131,7 +2131,7 @@ int main(int, char** argv) { // Usage: renderer file parent < scenes, requests >
                 // the total, in double
                 const auto spread = [&](unsigned slot) {
                     const unsigned k = slot - scene.count - 1;
-                    return slot > scene.count && loaded.lamps[4 * k].w <= 0
+                    return slot > scene.count && flat({&loaded.lamps[4 * k], &loaded.lamps[4 * k] + 4})
                         ? std::max(double(loaded.lamps[4 * k + 3].w), 1. / 64) : 1.;
                 };
                 double phis = fromSky + fromSun, fromTree = 0;

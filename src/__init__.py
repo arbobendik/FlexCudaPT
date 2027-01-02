@@ -15,6 +15,7 @@ BOX_MARGIN = 0.01  # Of the world's box past what it holds: of their extent's di
 # or until no more depth than that is left ahead, short of SUN_FAR: a fog of less than FOG_DEPTHS / FOG_FAR ends there
 FOG_DEPTHS, FOG_LEAST, FOG_FAR = 32, 1e-4, 1e8
 SUN_MIN_ANGLE = 1e-4  # Blender's parallel sun of angle 0 as the smallest disk, which delivers the same irradiance
+BALL_MIN_RADIUS = 1e-4  # A point or spot light's less wide is a point, as its light samples' rays would miss its ball
 SPREAD_ZERO = math.radians(5)  # An area light's spread of 0, a parallel beam no light sample meets, as 5 degrees
 # Directions evenly over the sphere, a Fibonacci lattice's 64, over which a light reading its incoming direction emits
 SPHERE = [numpy.array((math.sqrt(1 - z * z) * math.cos(k * math.pi * (3 - math.sqrt(5))), math.sqrt(1 - z * z)
@@ -5568,7 +5569,7 @@ class Flex(bpy.types.RenderEngine):
                 # front facing -(a x b), and the area of either; a sun's sphere SUN_FAR away along +z, never
                 # as large: at 180 degrees rounding would take the scene into it, all around lit
                 radius = SUN_FAR * min(math.sin(max(light.angle, SUN_MIN_ANGLE) / 2), 1 - 1e-6) if light.type == 'SUN' \
-                    else max(light.shadow_soft_size, 0.01) * (light.type != 'AREA')
+                    else light.shadow_soft_size * (light.type != 'AREA' and light.shadow_soft_size >= BALL_MIN_RADIUS)
                 size = (light.size, light.size_y if light.shape in {'RECTANGLE', 'ELLIPSE'} else light.size) \
                     if light.type == 'AREA' else (0, 0)
                 a, b = (numpy.array(instance.matrix_world.to_3x3().col[k]) * size[k] / 2 for k in (0, 1))
@@ -5579,7 +5580,8 @@ class Flex(bpy.types.RenderEngine):
                 ellipse = light.type == 'AREA' and light.shape in {'DISK', 'ELLIPSE'}
                 # Soft falloff: a point or spot light's disk facing the point lit, as Cycles', flagged as an ellipse is
                 soft = light.type in {'POINT', 'SPOT'} and light.use_soft_falloff
-                area = 4 * math.pi * radius ** 2 or numpy.linalg.norm(face) * (math.pi if ellipse else 4)
+                area = 4 * math.pi * radius ** 2 or (light.type != 'AREA' or numpy.linalg.norm(face)) \
+                    * (math.pi if ellipse else 4)  # Of a point 4, its intensity then a quarter of its power over pi
                 # Sun irradiance, else watts, by the exposure; unless normalized, by Cycles' area of the light as well:
                 # a sphere's, 4 of a point; a sun's of its angle, 1 of a parallel one; the area light's
                 radiance = light.energy * 2 ** light.exposure \
@@ -5600,7 +5602,7 @@ class Flex(bpy.types.RenderEngine):
                 # info, which its program holds as constants; a ball of no radius takes its ray's direction for a normal
                 asked = {e[0] if e[0] != 'TRANSFORM' or e[2] < 6 else '' for e in walked([emission])}
                 axial = asked & {'OBJECT_INFO', 'TRANSFORM', 'UV', 'OBJECT', 'GENERATED', 'NORMAL', 'INSTANCER'}
-                place = lamp_place(light, instance.matrix_world, not soft and light.shadow_soft_size) if axial else {}
+                place = lamp_place(light, instance.matrix_world, not soft and radius) if axial else {}
                 info = numpy.array(informed(instance, ob))
                 info = info[:3], info[3:6], info[6], info[7], 0, info[8]  # By output; no material's pass index
                 emission = mapped(axed(emission, instance.matrix_world, {}),
