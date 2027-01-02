@@ -355,6 +355,55 @@ float edge(float q[4], int dims, float randomness, bool sphere) {
             return value;
     }
 }
+// Specialized 3D fBm (type 0): fast wrap under 100000, hoisted fade, inlined 3D Jenkins hash and trilinear blend
+float wrappedFast(float x) {
+    if (abs(x) < 100000.0f) return x;
+    return fmod(x, 100000.0f) + 0.5f * float(abs(x) >= 1000000.0f);
+}
+uint jenkins3(uint x, uint y, uint z) {
+    uint a = 0xdeadbeefu + 25u + x, b = 0xdeadbeefu + 25u + y, c = 0xdeadbeefu + 25u + z;
+    c ^= b; c -= rotate(b, 14); a ^= c; a -= rotate(c, 11); b ^= a; b -= rotate(a, 25); c ^= b; c -= rotate(b, 16);
+    a ^= c; a -= rotate(c, 4); b ^= a; b -= rotate(a, 14); c ^= b; c -= rotate(b, 24);
+    return c;
+}
+uint hash3Corners(int ix, int iy, int iz) {
+    const uint x0 = uint(ix), x1 = uint(ix + 1), y0 = uint(iy), y1 = uint(iy + 1), z0 = uint(iz), z1 = uint(iz + 1);
+    return (jenkins3(x0, y0, z0) & 15u) | (jenkins3(x1, y0, z0) & 15u) << 4
+        | (jenkins3(x0, y1, z0) & 15u) << 8 | (jenkins3(x1, y1, z0) & 15u) << 12
+        | (jenkins3(x0, y0, z1) & 15u) << 16 | (jenkins3(x1, y0, z1) & 15u) << 20
+        | (jenkins3(x0, y1, z1) & 15u) << 24 | (jenkins3(x1, y1, z1) & 15u) << 28;
+}
+float grad3(uint h, float x, float y, float z) {
+    const float u = select(h < 8u, x, y), v = select(h < 4u, y, select(h == 12u || h == 14u, x, z));
+    return select((h & 1u) != 0u, -u, u) + select((h & 2u) != 0u, -v, v);
+}
+float evalNoise3(uint h, float fx, float fy, float fz) {
+    const float ux = fade(fx), uy = fade(fy), uz = fade(fz), fx1 = fx - 1, fy1 = fy - 1, fz1 = fz - 1;
+    const float x00 = lerp(grad3(h & 15u, fx, fy, fz), grad3(h >> 4 & 15u, fx1, fy, fz), ux);
+    const float x10 = lerp(grad3(h >> 8 & 15u, fx, fy1, fz), grad3(h >> 12 & 15u, fx1, fy1, fz), ux);
+    const float x01 = lerp(grad3(h >> 16 & 15u, fx, fy, fz1), grad3(h >> 20 & 15u, fx1, fy, fz1), ux);
+    const float x11 = lerp(grad3(h >> 24 & 15u, fx, fy1, fz1), grad3(h >> 28 & 15u, fx1, fy1, fz1), ux);
+    return 0.9820f * lerp(lerp(x00, x10, uy), lerp(x01, x11, uy), uz);
+}
+float noise3d(float3 p) {
+    const float px = wrappedFast(p.x), py = wrappedFast(p.y), pz = wrappedFast(p.z);
+    const float lx = floor(px), ly = floor(py), lz = floor(pz);
+    return evalNoise3(hash3Corners(int(lx), int(ly), int(lz)), px - lx, py - ly, pz - lz);
+}
+[noinline] float fractal3d(float3 p, float3 params) {
+    const float detail = min(max(params.x, 0), 15), roughness = max(params.y, 0), lacunarity = params.z;
+    const float rmd = detail - floor(detail);
+    const int octaves = int(detail);
+    float scale = 1, amp = 1, maxamp = 0, sum = 0;
+    [MaxIters(16)] for (int i = 0; i <= octaves; ++i, amp *= roughness, scale *= lacunarity) {
+        sum += noise3d(p * scale) * amp;
+        maxamp += amp;
+    }
+    const float whole = 0.5f * sum / maxamp + 0.5f;
+    if (rmd == 0) return whole;
+    sum += noise3d(p * scale) * amp;
+    return whole * (1 - rmd) + (0.5f * sum / (maxamp + amp) + 0.5f) * rmd;
+}
 #ifdef EXTENDED
 // Signed gradient noise as noise()'s general loop, equal to it where no period applies, of corners tiled by the periods
 float periodic(float3 p, float w, int dims, float3 period, float wPeriod) {
@@ -772,10 +821,12 @@ float3 layered(float3 v, float3 n, float3 coat, float3 tint, float3 coat_normal,
         CASE(WHITE_NOISE) --top;
             stack[top - 1] = white(stack[top - 1], int(stack[top].x), stack[top].y != 0, stack[top].z);
             break;
-        CASE(NOISE) top -= 3;
-            stack[top - 1] = float3(1, 1, 1) * fractal(stack[top - 1], stack[top], stack[top + 1], stack[top + 2].x,
-                int(stack[top + 2].y));
-            break;
+        CASE(NOISE) top -= 3; {
+            float v;
+            if (int(stack[top + 2].y) == 3 && int(stack[top + 1].z) == 0) v = fractal3d(stack[top - 1], stack[top]);
+            else v = fractal(stack[top - 1], stack[top], stack[top + 1], stack[top + 2].x, int(stack[top + 2].y));
+            stack[top - 1] = float3(1, 1, 1) * v;
+        } break;
         BINARY(POWER, power(a, b))
         CASE(EXPONENT) stack[top - 1] = exp(stack[top - 1]); break;
         BINARY(MINIMUM, min(a, b))
