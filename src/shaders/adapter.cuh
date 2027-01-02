@@ -1090,8 +1090,8 @@ static __device__ unsigned fcptWaveKey(FKHit hit) {
 // there, a pinhole's own; (-1, -1) off the image
 static __device__ float2 rasterOf(const Camera& camera, float3 o, float3 dir, float c) {
     [[maybe_unused]] const Projection& cameraProjection = hookScene().cameraProjection; // None: perspective alone
-    const float3 q = camera.lens.aperture > 0 ? o + dir * (camera.lens.focus / c) : o + dir;
-    const float2 raster = project(VIEW(camera), q, imageSize());
+    const float3 d = camera.lens.aperture > 0 ? (o - camera.origin) + dir * (camera.lens.focus / c) : dir;
+    const float2 raster = projectDir(VIEW(camera), d, imageSize());
     return raster.x >= 0 && raster.y >= 0 && raster.x < hookScene().width && raster.y < hookScene().height ? raster
         : make_float2(-1, -1);
 }

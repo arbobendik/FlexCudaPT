@@ -1236,8 +1236,8 @@ float3 faceNormal(Scene* scene, Hit hit) {
 // A bidirectional view's camera, perspective alone, as renderer.cu's adapter.cuh has it (pbrt-v3's PerspectiveCamera):
 // its forward, its image's area at depth 1, its lens's, and the pixel a ray from a lens point reaches
 float2 rasterOf(Camera camera, Projection projection, float3 o, float3 dir, float c, uint2 size) {
-    const float3 q = camera.lens.aperture > 0 ? o + dir * (camera.lens.focus / c) : o + dir;
-    const float2 raster = project(camera, projection, q, uint3(size, 1));
+    const float3 d = select(camera.lens.aperture > 0, (o - camera.origin) + dir * (camera.lens.focus / c), dir);
+    const float2 raster = projectDir(camera, projection, d, uint3(size, 1));
     return all(raster >= float2(0)) && raster.x < size.x && raster.y < size.y ? raster : float2(-1, -1);
 }
 // Adds v to *p atomically, its word compared and swapped: no float atomics asked of the device
