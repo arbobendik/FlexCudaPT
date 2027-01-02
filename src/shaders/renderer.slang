@@ -1143,6 +1143,7 @@ Hit traverse(Scene* scene, float3 origin, float3 direction, float far, inout flo
         query.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? query.CommittedTriangleBarycentrics() : uv);
 }
 
+#include "layer.h"
 // Next layer past the triangle after at distance at, by distance then index; at becomes its distance; known: the
 // first one, at itself the distance of the ray's nearest hit
 Hit nextLayer(Scene* scene, float3 origin, float3 direction, float far, inout float at, uint after,
@@ -1188,6 +1189,47 @@ Hit nextLayer(Scene* scene, float3 origin, float3 direction, float far, inout fl
 
 // Whether a hit at distance t of triangle lies past the layer of triangle after at distance at, by distance then index
 bool pastLayer(float t, uint triangle, float at, uint after) { return t > at || (t == at && triangle > after); }
+Hit gatheredHit(Scene* scene, LayerHit h) {
+    return Hit(scene.instances[h.instance].first + h.key - scene.instances[h.instance].key, h.instance,
+        float2(h.u, h.v));
+}
+void gatherLayers(Scene* scene, float3 origin, float3 direction, float tmin, float far, uint after, float after_t,
+    bool first_batch, uint mask, out LayerGather g) {
+    g = {};
+    RayQuery<RAY_FLAG_NONE> query;
+    query.TraceRayInline(RaytracingAccelerationStructure(scene.handle), RAY_FLAG_NONE, mask,
+        RayDesc(origin, tmin, direction, far));
+    while (query.Proceed()) {
+        if (query.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE) continue;
+        const uint instance = query.CandidateInstanceIndex();
+        const uint number = scene.instances[instance].key + query.CandidatePrimitiveIndex();
+        const float t = query.CandidateTriangleRayT();
+        bool take = number != after;
+        if (!first_batch) take = layerPast(t, number, after_t, after);
+        if (take) {
+            const float2 uv = query.CandidateTriangleBarycentrics();
+            layerGatherInsert(g, t, number, instance, uv.x, uv.y);
+        }
+    }
+}
+Hit nextShadowHit(Scene* scene, float3 from, float3 toward, float left, inout float at, uint after, uint mask,
+    bool gather_shadow, inout LayerGather gathered, inout uint gather_idx) {
+    if (!gather_shadow) return nextLayer(scene, from, toward, left, at, after, mask);
+    if (gather_idx < gathered.count) {
+        const LayerHit h = gathered.hits[gather_idx];
+        gather_idx = gather_idx + 1u;
+        at = h.t;
+        return gatheredHit(scene, h);
+    }
+    if (gathered.overflow == 0u) return Hit(NONE, NONE, float2(0, 0));
+    const LayerHit last = gathered.hits[SHADOW_GATHER_K - 1u];
+    gatherLayers(scene, from, toward, last.t * (1 - 4.76837158203125e-7f), left, last.key, last.t, false, mask,
+        gathered);
+    if (gathered.count == 0u) return Hit(NONE, NONE, float2(0, 0));
+    at = gathered.hits[0].t;
+    gather_idx = 1u;
+    return gatheredHit(scene, gathered.hits[0]);
+}
 
 #ifdef EXTENDED
 // As renderer.cu's __direct_callable__occlusion
@@ -1483,8 +1525,15 @@ float3 passMedium(Scene* scene, Medium medium, uint2 filling, float3 from, float
         if (query.CommittedStatus() != COMMITTED_NOTHING) return true;
         trace_mask = PASSERS;
     }
-    Hit first = traverse(scene, from, toward, left, at, skip, 0, trace_mask);
-    if (first.triangle != NONE && (veil != 0 || castless || (scene.materials[key(scene, first)].opaque & 1) == 0)) {
+    const bool gather_shadow = blockers_first && !used(CURVES);
+    LayerGather gathered = {};
+    uint gather_idx = 0u;
+    Hit first = Hit(NONE, NONE, float2(0, 0));
+    if (gather_shadow) {
+        gatherLayers(scene, from, toward, 0.0f, left, NONE, 0.0f, true, trace_mask, gathered);
+        if (gathered.count > 0u) { at = gathered.hits[0].t; first = gatheredHit(scene, gathered.hits[0]); gather_idx = 1u; }
+    } else first = traverse(scene, from, toward, left, at, skip, 0, trace_mask);
+    if (!gather_shadow && first.triangle != NONE && (veil != 0 || castless || (scene.materials[key(scene, first)].opaque & 1) == 0)) {
         if (!blockers_first && !castless && (!used(VEILED) || mask == SHADOWS)) { // Not where the ray passes what may block shadow rays
             RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
             query.TraceRayInline(RaytracingAccelerationStructure(scene.handle), RAY_FLAG_NONE, BLOCKERS,
@@ -1511,7 +1560,8 @@ float3 passMedium(Scene* scene, Medium medium, uint2 filling, float3 from, float
         }
     }
     AnalyticSpan span_x = AnalyticSpan(NONE, 0.0f, 0.0f), span_y = AnalyticSpan(NONE, 0.0f, 0.0f);
-    for (Hit hit = first; ; before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), trace_mask)) {
+    for (Hit hit = first; ; before = at,
+        hit = nextShadowHit(scene, from, toward, left, at, key(scene, hit), trace_mask, gather_shadow, gathered, gather_idx)) {
         const bool end = hit.triangle == NONE;
         uint opaque = 0;
         if (!end) opaque = scene.materials[key(scene, hit)].opaque;

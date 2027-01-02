@@ -1378,6 +1378,7 @@ __device__ Hit traverse(const Scene& scene, float3 origin, float3 direction, flo
         make_float2(__uint_as_float(optixHitObjectGetAttribute_0()), __uint_as_float(optixHitObjectGetAttribute_1()))};
 }
 
+#include "layer.h"
 // Next layer past the triangle after at distance at, by distance then index; at becomes its distance; known: the
 // first one, at itself the distance of the ray's nearest hit
 __device__ Hit nextLayer(const Scene& scene, float3 origin, float3 direction, float far, float& at, unsigned after,
@@ -1401,6 +1402,40 @@ __device__ Hit nextLayer(const Scene& scene, float3 origin, float3 direction, fl
     if (index == NONE) return {NONE};
     return {scene.instances[instance].first + index - scene.instances[instance].key, instance,
         make_float2(__uint_as_float(u), __uint_as_float(v))};
+}
+static __device__ __forceinline__ Hit gatheredHit(const Scene& scene, const LayerHit& h) {
+    return {scene.instances[h.instance].first + h.key - scene.instances[h.instance].key, h.instance,
+        make_float2(h.u, h.v)};
+}
+// Gather up to SHADOW_GATHER_K nearest hits in sorted (t, key) order in one BVH traversal; overflow flags more past last
+static __device__ void gatherLayers(const Scene& scene, float3 origin, float3 direction, float tmin, float far,
+    unsigned after, float after_t, bool first_batch, unsigned mask, LayerGather& g) {
+    g.count = 0;
+    g.overflow = 0;
+    const unsigned long long ptr = (unsigned long long)&g;
+    unsigned layer = __float_as_uint(after_t), gather = __float_as_uint(first_batch ? -1.0f : -2.0f);
+    unsigned lo = unsigned(ptr), hi = unsigned(ptr >> 32);
+    asm volatile("" ::: "memory");
+    optixTraverse(scene.handle, origin, direction, tmin, far, 0.0f, mask, OPTIX_RAY_FLAG_NONE, 0, 1, 0,
+        after, layer, gather, lo, hi);
+    asm volatile("" ::: "memory");
+}
+static __device__ __forceinline__ Hit nextShadowHit(const Scene& scene, float3 from, float3 toward, float left,
+    float& at, unsigned after, unsigned mask, bool gather_shadow, LayerGather& gathered, unsigned& gather_idx) {
+    if (!gather_shadow) return nextLayer(scene, from, toward, left, at, after, mask);
+    if (gather_idx < gathered.count) {
+        const LayerHit& h = gathered.hits[gather_idx++];
+        at = h.t;
+        return gatheredHit(scene, h);
+    }
+    if (!gathered.overflow) return {NONE};
+    const LayerHit last = gathered.hits[SHADOW_GATHER_K - 1u];
+    gatherLayers(scene, from, toward, last.t * (1 - 4.76837158203125e-7f), left, last.key, last.t, false, mask,
+        gathered);
+    if (gathered.count == 0) return {NONE};
+    at = gathered.hits[0].t;
+    gather_idx = 1;
+    return gatheredHit(scene, gathered.hits[0]);
 }
 
 // Strands' and lamps' hit group record: the scene's instances, segments, points and lamps
@@ -1452,6 +1487,16 @@ extern "C" __global__ void __anyhit__skip() {
         return;
     }
     const float t = optixGetRayTmax(), gather = __uint_as_float(optixGetPayload_2());
+    if (used(MEDIUM) && gather < 0) {
+        if (gather == -1.0f ? triangle != skip : layerPast(t, triangle, at, skip)) {
+            LayerGather* g = (LayerGather*)((unsigned long long)optixGetPayload_3()
+                | (unsigned long long)optixGetPayload_4() << 32);
+            layerGatherInsert(*g, t, triangle, optixGetInstanceIndex(),
+                __uint_as_float(optixGetAttribute_0()), __uint_as_float(optixGetAttribute_1()));
+        }
+        optixIgnoreIntersection();
+        return;
+    }
     if (!(t > at || (t == at && triangle > skip)))
         optixIgnoreIntersection();
     else if (gather != INFINITY) {
@@ -1749,8 +1794,16 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
         if (optixHitObjectIsHit()) return true;
         trace_mask = PASSERS;
     }
-    Hit first = traverse(scene, from, toward, left, at, skip, 0, trace_mask);
-    if (first.triangle != NONE && (veil || castless || !(scene.materials[key(scene, first)].opaque & 1))) {
+    const bool gather_shadow = blockers_first && !used(CURVES);
+    LayerGather gathered;
+    gathered.count = 0; gathered.overflow = 0;
+    unsigned gather_idx = 0;
+    Hit first{NONE};
+    if (gather_shadow) {
+        gatherLayers(scene, from, toward, 0.0f, left, NONE, 0.0f, true, trace_mask, gathered);
+        if (gathered.count > 0) { at = gathered.hits[0].t; first = gatheredHit(scene, gathered.hits[0]); gather_idx = 1; }
+    } else first = traverse(scene, from, toward, left, at, skip, 0, trace_mask);
+    if (!gather_shadow && first.triangle != NONE && (veil || castless || !(scene.materials[key(scene, first)].opaque & 1))) {
         if (!blockers_first && !castless && (!used(VEILED) || mask == SHADOWS)) { // Not where the ray passes what may block shadow rays
             optixTraverse(scene.handle, from, toward, at * (1 - 4.76837158203125e-7f), left, 0.0f, BLOCKERS,
                 OPTIX_RAY_FLAG_DISABLE_ANYHIT | OPTIX_RAY_FLAG_TERMINATE_ON_FIRST_HIT, 0, 1, 0);
@@ -1775,7 +1828,8 @@ __device__ __forceinline__ bool occluded(const Scene& scene, float3 from, float3
         }
     }
     AnalyticSpan span_x{NONE, 0, 0}, span_y{NONE, 0, 0};
-    for (Hit hit = first; ; before = at, hit = nextLayer(scene, from, toward, left, at, key(scene, hit), trace_mask)) {
+    for (Hit hit = first; ; before = at,
+        hit = nextShadowHit(scene, from, toward, left, at, key(scene, hit), trace_mask, gather_shadow, gathered, gather_idx)) {
         const bool end = hit.triangle == NONE;
         const unsigned opaque = end ? 0 : scene.materials[key(scene, hit)].opaque;
         const bool veiled_skip = !end && veil && (!(opaque & veil) || opaque & (2 | 8));
